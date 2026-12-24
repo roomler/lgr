@@ -247,6 +247,13 @@ export function sortRefusal(grant: Grant | null | undefined, sortBy: string | nu
 /** FR-27.11.C.1: a movement line's cost figures (a dispatch's `unitCost` is its document price, and is withheld too). */
 export const MOVEMENT_COST_FIELDS = ['unitCost', 'totalCost', 'costAllocations', 'resolvedUnitCost'] as const
 
+/** #1602: what an import kept of the level it found (`StockMovement.lines.levelBefore`) is for the undoing of it alone: no answer carries it. */
+function withoutLevelBefore<T extends Record<string, any>>(line: T): T {
+  if (!Object.hasOwn(line, 'levelBefore')) return line
+  const { levelBefore: _kept, ...rest } = line
+  return rest as unknown as T
+}
+
 /** The capability a price a movement kept needs (`config/movement-prices`): the selling price's, else its slot's. */
 export function capOfMovementPrice(level: unknown): CapabilityId {
   return level === MOVEMENT_PRICE_SELLING ? 'products.price:selling' : capOfTier(level)
@@ -258,8 +265,10 @@ export function capOfMovementPrice(level: unknown): CapabilityId {
  * the line kept when it moved (`prices`, owner 2026-12-10) only the levels the role sees („Доставна цена" by the costs).
  */
 export function redactMovementLine<T extends Record<string, any>>(grant: Grant | null | undefined, line: T): T {
-  if (!line || seesEveryPrice(grant)) return line
-  const out: Record<string, any> = redactProduct(grant, line)
+  if (!line) return line
+  const own = withoutLevelBefore(line)
+  if (seesEveryPrice(grant)) return own
+  const out: Record<string, any> = redactProduct(grant, own)
   if (!seesCosts(grant)) for (const f of [...MOVEMENT_COST_FIELDS, 'lineTotalCost', 'runningValue']) delete out[f]
   if (Array.isArray(out.prices)) out.prices = out.prices.filter((p: any) => seesLevel(grant, capOfMovementPrice(p?.level)))
   return out as T
@@ -285,7 +294,7 @@ export function redactMovementTotals<T extends Record<string, any>>(grant: Grant
  * 2026-12-10 a booked movement's lines carry the selling price and every slot's.
  */
 export function redactMovement<T extends Record<string, any>>(grant: Grant | null | undefined, movement: T): T {
-  if (!movement || seesEveryPrice(grant)) return movement
+  if (!movement || (seesEveryPrice(grant) && !movement.lines?.some?.((l: any) => l && Object.hasOwn(l, 'levelBefore')))) return movement
   const out = Array.isArray(movement.lines) ? { ...movement, lines: movement.lines.map((l: any) => redactMovementLine(grant, l)) } : movement
   return redactMovementTotals(grant, out)
 }

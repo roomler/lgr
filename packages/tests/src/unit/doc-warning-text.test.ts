@@ -3,11 +3,13 @@ import { readFileSync } from 'fs'
 import { join, resolve } from 'path'
 import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notComparedText, reconcileRefusedText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
 import { expandedDocs, preselectedDocs, shownWarnings } from 'ui-shared/composables/useDocImport'
-import { VAT_UNSURE, billCurrencyWarning, currencyWarning, freeLineWarning, misfitWarning, noCostWarning } from 'services/biz/doc-import/line-cost'
+import { VAT_UNSURE, averageKeptWarning, averageOffWarning, billCurrencyWarning, costJumpBooked, costGivenUpWarning, costJumpWarning, costNotBookedWarning, costNotTakenWarning, costStaysWarning, costTakenBackWarning, currencyWarning, freeLineWarning, misfitWarning, noCostWarning } from 'services/biz/doc-import/line-cost'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
 import { HIDDEN_CONVERSION } from 'services/biz/doc-import/conversion'
 import { ALREADY_HERE, tillFor } from 'services/biz/doc-import/duplicate-view'
+import { DocClaimLostError, DocFileBusyError } from 'services/biz/files/doc-claim'
+import { TransactionContendedError } from 'services/biz/transaction'
 import { HIDDEN } from 'services/biz/files/doc-audit-view'
 import { unmatchedPartnerWarning } from 'services/biz/doc-import/supplier-name'
 
@@ -81,6 +83,73 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
       expect([key, preselectedDocs([doc]), expandedDocs([doc])]).toEqual([key, [], ['f']])
     }
     expect(withheld(free)).not.toMatch(/value|cost of 0/)
+  })
+
+  it('#1602: what an import does to an average is said, with its figures and without; the document stays selected and opens', () => {
+    const A = 'Кран 1/2" — мед', kept = (because: any) => averageKeptWarning(A, 0.4, because)
+    const all: Array<[string, string, string, Record<string, string>]> = [
+      [costJumpWarning(A, 2, 0.4), 'costJump', 'costJumpWithheld', { cost: '2', average: '0.4' }],
+      [costJumpBooked(A, 2, 0.4), 'costJumpBooked', 'costJumpBookedWithheld', { cost: '2', average: '0.4' }],
+      [kept({ why: 'free' }), 'keptFree', 'costKeptWithheld', { average: '0.4' }],
+      [kept({ why: 'foreign', currency: 'USD', base: 'EUR' }), 'keptForeign', 'costKeptWithheld', { currency: 'USD', base: 'EUR', average: '0.4' }],
+      [kept({ why: 'currency', currency: 'BGN', cost: 0.00123456 }), 'keptCurrency', 'costKeptWithheld', { cost: '0.001235', currency: 'BGN', average: '0.4' }],
+      [kept({ why: 'vat', cost: 2 }), 'keptVat', 'costKeptWithheld', { cost: '2', average: '0.4' }],
+      [kept({ why: 'figures', cost: 2 }), 'keptFigures', 'costKeptWithheld', { cost: '2', average: '0.4' }],
+      [kept({ why: 'export', cost: 2 }), 'keptExport', 'costKeptWithheld', { cost: '2', average: '0.4' }],
+      [costTakenBackWarning(A, { quantity: 10, cost: 2 }, { quantity: 8, cost: 3 }), 'costTakenBack', 'costTakenBackWithheld', { quantity: '10', was: '2', comes: '8', is: '3' }],
+      [costGivenUpWarning(A, { quantity: 10, cost: 2 }, 0.4), 'costGivenUp', 'costGivenUpWithheld', { quantity: '10', was: '2', average: '0.4' }],
+      [costNotTakenWarning(A, { quantity: 10, cost: 0.4 }, 2), 'costNotTaken', 'costNotTakenWithheld', { quantity: '10', average: '0.4', cost: '2' }],
+      [costStaysWarning(A, { quantity: 10, cost: 20 }), 'costStays', 'costStaysWithheld', { quantity: '10', cost: '20' }],
+      [costNotBookedWarning(A, 2), 'costNotBooked', 'costNotBookedWithheld', { cost: '2' }],
+    ]
+    for (const [w, key, bare, params] of all) {
+      expect(warningKey(w)).toEqual({ key, params: { text: A, ...params } })
+      const [withheld] = withoutStockFigures({ target: 'movement', warnings: [w] }).warnings
+      expect(warningKey(withheld)).toEqual({ key: bare, params: { text: A, ...(params.quantity ? { quantity: '10' } : {}), ...(params.comes ? { comes: '8' } : {}) } })
+      if (/Booked|TakenBack|GivenUp|NotTaken|Stays/.test(key)) continue
+      for (const s of [w, withheld]) {
+        const doc = { fileId: 'f', filename: 'f.pdf', docKind: 'goods_receipt', mapped: { lines: [] }, diagnostics: { perLine: [], warnings: [s] } }
+        expect([key, preselectedDocs([doc]), expandedDocs([doc])]).toEqual([key, ['f'], ['f']])
+      }
+    }
+  })
+
+  it('#1602: goods sold on at a cost that is then corrected', () => {
+    const w = averageOffWarning('A')
+    expect([warningKey(w), withoutStockFigures({ target: 'movement', warnings: [w] }).warnings]).toEqual([{ key: 'averageOff', params: { text: 'A' } }, [w]])
+  })
+
+  it('#1602: the count beside the tick, one or many, in every language', () => {
+    for (const [l, one, many] of [['en', '({n} line)', '({n} lines)'], ['bg', '({n} ред)', '({n} реда)'], ['de', '({n} Zeile)', '({n} Zeilen)'], ['mk', '({n} ред)', '({n} редови)']] as const) {
+      const forms = JSON.parse(source(`ui-shared/src/locales/${l}.json`)).docImport.takeStatedCosts.split(' | ')
+      expect([l, forms.length, forms[0].includes(one), forms[1].includes(many)]).toEqual([l, 2, true, true])
+    }
+    // Every screen hands the count to choose the form by.
+    for (const f of ['web/src/modules/files/views/DocumentsView.vue', 'web/src/modules/files/views/FileUploadView.vue', 'ui-shared/src/components/DocImportDialog.vue']) {
+      const uses = source(f).match(/docImport\.takeStatedCosts'.*/g) ?? []
+      expect([f, uses.length > 0, uses.filter(u => !/^docImport\.takeStatedCosts', \{ n: (.+?) \}, \1\)/.test(u))]).toEqual([f, true, []])
+    }
+  })
+
+  it('#1602: a document somebody else has in hand, or removed', () => {
+    expect(warningKey(new DocFileBusyError('3000702001', '25.12. 00:03').message)).toEqual({ key: 'documentBusy', params: { number: '3000702001', until: '25.12. 00:03' } })
+    expect(warningKey(new DocClaimLostError('3000702001').message)).toEqual({ key: 'documentLate', params: { number: '3000702001' } })
+    expect(warningKey('DocFile not found')?.key).toBe('documentGone')
+  })
+
+  it('#1602: the same goods changed by others all the while, alone and under the number of a removed document', () => {
+    const { message } = new TransactionContendedError()
+    expect([message, `42: ${message}`].map(warningKey)).toEqual([{ key: 'stockBusy', params: {} }, { key: 'stockBusyOf', params: { number: '42' } }])
+  })
+
+  it('#1602: another store, with the way, whose two ticks are named as the screens name them', () => {
+    const t = (k: string, p: Record<string, string>) => (k === 'files.reconcile.otherStore' ? JSON.stringify(p) : `<${k}>`)
+    expect(JSON.parse(reconcileRefusedText({ blocked: true, unmatchedLines: 0, otherStore: { booked: 'Main', named: 'Two' } }, t)!))
+      .toEqual({ booked: 'Main', named: 'Two', force: '<files.delete.optForce>', duplicate: '<files.batch.allowDuplicate>' })
+    for (const l of ['en', 'bg', 'de', 'mk']) {
+      const s: string = JSON.parse(source(`ui-shared/src/locales/${l}.json`)).files.reconcile.otherStore
+      expect([l, [...s.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort()]).toEqual([l, ['booked', 'duplicate', 'force', 'named']])
+    }
   })
 
   it('the till’s overlap, a partner nobody knows, a direction; another text stays as it is', () => {

@@ -14,7 +14,8 @@ allowed-tools: Bash(bun:*)
 > `storeOperations_*.xlsx`, applies the same `Операция: Доставки` gate, header check,
 > `Всичко` cross-check and period↔date guard, and writes the same
 > `storeOperations:<date>` marker into the movement notes. It also applies the same
-> avgCost-invariant `unitCost` rule.
+> avgCost-invariant `unitCost` rule to this export; there a person may take the export's costs with a tick. ⚠ A
+> стокова разписка (PDF) imported in the app moves the average since 2026-12-23 (#1602); this script never does.
 >
 > The UI goes one step further: unmatched rows can be created as products in the review step
 > (see `receive-new-products`) instead of aborting the run.

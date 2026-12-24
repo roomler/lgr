@@ -177,6 +177,17 @@ export interface MappedMovementLine {
   printedPrice?: number
   /** #1571: `unitCost` is 0 because the document prints a value of 0 for it, not because nobody knows its cost. */
   free?: boolean
+  /** #1602: `unitCost` is what the document says the goods cost, and moves the article's average. Kept on the booked line. */
+  documentCost?: boolean
+  /** #1602: `unitCost` is the article's average, which stays. Read again as it is booked: a document before it in the batch may have moved it. */
+  atAverage?: boolean
+  /** #1602: beside `atAverage`, a cost the document states that is not certain. It counts only when a person takes it (`takeStatedCosts`). */
+  statedCost?: number
+  /**
+   * Such a cost that is the very average of now: there is nothing to ask. ⚠ But a document's own goods may have made that
+   * average, so a new version of it is compared by what is stated (`files/doc-reconcile.service`).
+   */
+  statedAsAverage?: number
   /** Staged product-master edits (goods receipts with price columns). */
   productUpdate?: Record<string, any>
   priceTiers?: Array<{ name: string; percent: number; finalPrice: number; manualOverride: boolean; contactIds?: string[]; tags?: string[] }>
@@ -207,6 +218,8 @@ export interface MappedMovement {
   marker: string
   /** The source document's file stem — "stokrazp_3000619317" — persisted on the movement. */
   reference?: string
+  /** The document names this warehouse, and it is one of ours. Else it is the one the import chose. */
+  namesWarehouse?: boolean
   lines: MappedMovementLine[]
   totalAmount: number
   newProducts: NewProductDraft[]

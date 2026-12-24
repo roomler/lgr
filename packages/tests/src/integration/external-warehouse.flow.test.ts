@@ -713,11 +713,11 @@ describe('the engine books nothing on one, whatever reaches it', () => {
     expect([res2.executed, res2.reversals?.length, res2.warnings]).toEqual([true, 1, []])
     expect([await w.stock(), await w.levelsAtSite()]).toEqual([10, 0])
 
-    // Each mirror names only our warehouse, so the rule holds for it too.
+    // Each mirror is the transfer turned round (#1602) and names only our warehouse, so the rule holds for it too.
     const mirrors = await StockMovement.find({ orgId: w.orgId, notes: /docdelete:/ }).lean().exec() as any[]
     expect(mirrors.map(m => [m.type, m.status, String(m.toWarehouseId ?? ''), String(m.fromWarehouseId ?? '')]).sort()).toEqual([
-      ['adjustment', 'completed', '', w.ids.main],
-      ['receipt', 'completed', w.ids.main, ''],
+      ['transfer', 'completed', '', w.ids.main],
+      ['transfer', 'completed', w.ids.main, ''],
     ])
   }, 60_000)
 })

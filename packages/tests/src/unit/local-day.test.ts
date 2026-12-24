@@ -1,11 +1,16 @@
 import { describe, it, expect } from 'bun:test'
-import { calendarDate, endOfDate, isDateOnly, localDayEnd, localDayOf, localDayStart } from 'services/biz/local-day'
+import { calendarDate, endOfDate, isDateOnly, localDayEnd, localDayOf, localDayStart, shopClock } from 'services/biz/local-day'
 import { suptoPeriod } from 'services/biz/supto-export.service'
 
 /**
  * FR-21 B-7 — a Bulgarian calendar day as UTC instants. `new Date('2026-10-21')` is 00:00 UTC,
  * which as the end of a period dropped the whole last day from the SUPTO POS tables.
  */
+
+it('#1602: a moment on the shop’s clock, with its day where that is another than now’s there', () => {
+  const at = new Date('2026-12-24T22:03:00Z'), now = new Date('2026-12-24T21:55:00Z')
+  expect([shopClock(at, 'Europe/Sofia', now), shopClock(at, 'America/New_York', now), shopClock(at, 'Europe/Sofia', at)]).toEqual(['25.12. 00:03', '17:03', '00:03'])
+})
 
 describe('localDayStart / localDayEnd (Europe/Sofia)', () => {
   it('summer time is UTC+3', () => {

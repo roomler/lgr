@@ -90,15 +90,16 @@ beforeAll(async () => {
 afterAll(async () => { await Bun.sleep(200); await teardownTestDB() })
 
 describe('goods that come in', () => {
-  it('cost their average, else the price the document prints, else the purchase price; and nothing is asked of such a document', async () => {
+  it('cost the price the document prints, else the purchase price; and nothing is asked of such a document', async () => {
     for (const who of ['admin', 'keeper']) {
       const [d] = await analyze(who, [file([item(`Болт среден ${who}`, 2, 0.9), item(`Болт нищо ${who}`, 3, 0.6), item(`Болт купен ${who}`, 4)])])
-      expect(d.diagnostics.warnings).toEqual([])
-      if (who === 'admin') expect(d.mapped).toMatchObject({ totalAmount: 5.6, lines: [{ unitCost: 0.4 }, { unitCost: 0.6 }, { unitCost: 0.75 }] })
+      // More than twice its average of 0.4 (#1602): said, and to a role without costs without a figure.
+      expect(d.diagnostics.warnings).toEqual([`"Болт среден ${who}": ${who === 'admin' ? 'the document\'s cost of 0.9 is far from the average cost of 0.4 — it will move the average' : 'the document\'s cost is far from the article\'s average cost'}`])
+      if (who === 'admin') expect(d.mapped).toMatchObject({ totalAmount: 6.6, lines: [{ unitCost: 0.9 }, { unitCost: 0.6 }, { unitCost: 0.75 }] })
       const [r] = await commit(who, [d])
       expect(r).toMatchObject({ ok: true })
-      expect(await costsOf(r.id)).toEqual([0.4, 0.6, 0.75])
-      expect([await average(`Болт нищо ${who}`), await average(`Болт купен ${who}`)]).toEqual([0.6, 0.75])
+      expect(await costsOf(r.id)).toEqual([0.9, 0.6, 0.75])
+      expect([await average(`Болт среден ${who}`), await average(`Болт нищо ${who}`), await average(`Болт купен ${who}`)]).toEqual([expect.closeTo(5.8 / 12, 4), 0.6, 0.75])
     }
   })
 
@@ -183,6 +184,19 @@ describe('the Files app', () => {
       const { json } = await call('GET', `/files/task/${task._id}`, who)
       expect(json.result).toMatchObject({ executed: true, verified: true, deltas: [] })
       expect(json.result.warnings).toEqual([who === 'admin' ? said : '"Болт": quantity 10 does not give the value the document prints — VERIFY before committing'])
+    }
+  })
+
+  it('#1602: what a commit says of the goods it booked quotes no cost to a role without costs, one document or a batch', async () => {
+    const said = '"Болт": booked at 2, far from the average cost of 0.4 it had', bare = '"Болт": booked at a cost far from the article\'s average cost'
+    for (const who of ['admin', 'keeper']) {
+      const userId = (await User.findOne({ username: `izc-${who}` }).lean() as any)._id
+      for (const type of ['files-commit', 'files-commit-batch']) {
+        const one = { ok: true, warnings: [said] }
+        const task: any = await BackgroundTask.create({ orgId, userId, type, status: 'completed', result: type === 'files-commit' ? one : { results: [one] } } as any)
+        const { json } = await call('GET', `/files/task/${task._id}`, who)
+        expect([who, type, (type === 'files-commit' ? json.result : json.result.results[0]).warnings]).toEqual([who, type, [who === 'admin' ? said : bare]])
+      }
     }
   })
 

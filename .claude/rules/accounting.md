@@ -350,8 +350,8 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
   amount; a receipt has no field for the supplier's invoice number.
 
 - ⚠ **A receipt is net, and worth its lines' unit cost.** Compare it with a row's base (`03-31` + `03-32`) and count a
-  match to the gross apart. Only a receipt booked by the API import carries the supplier's prices; a PDF receipt of an
-  existing article and the negative half of a разписка are at average cost.
+  match to the gross apart. Only a receipt booked by the API import carries the supplier's prices; a PDF receipt
+  carries them since #1602 (2026-12-23); one before that, of an existing article, and the negative half of a разписка are at average cost.
 
 - ⚠ **A receipt whose `invoiceId` names an outgoing document is a sale taken back**, never a purchase: leave it out.
 

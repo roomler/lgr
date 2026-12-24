@@ -95,6 +95,7 @@ export async function withWithheldCosts<T extends { fileId?: string; mapped?: an
     const costs = open.some((l: any) => l.productId) && warehouseId
       ? await costsAt(orgId, String(warehouseId), open.map((l: any) => l.productId).filter(Boolean), getRepos()) : new Map<string, number>()
     // A line the document says is free is not booked at what the article costs, in silence: a person who sees costs decides.
+    for (const l of open) if (l.documentCost) delete l.documentCost
     for (const l of open) l.unitCost = (l.free ? undefined : costs.get(String(l.productId))) ?? (comesIn(sides[i], l) ? undefined : 0)
     for (const p of newProducts) if (p && absent(p.cost) && !arrives(p.name)) p.cost = 0
     if (lacks({ lines, newProducts })) return { refused: costUnknown(item.mapped?.reference) }
