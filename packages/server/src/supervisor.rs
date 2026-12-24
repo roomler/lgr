@@ -1620,11 +1620,10 @@ mod tests {
         sup.shutdown().await;
     }
 
-    /// B44: a restart the supervisor was asked for, and its own stop, are no exits of the API.
     /// FR-20.127: an API is told which of those before it are gone: one whose exit was read, and never one let go before.
     #[tokio::test]
     async fn an_api_is_told_the_names_of_those_known_to_be_gone() {
-        let mut spec = api_spec();
+        let mut spec = sleeper(API_CHILD);
         spec.env.insert(crate::instance::INSTANCE_ENV.into(), String::new());
         let name_of = |running: &child::Running| running.name().unwrap().to_string();
         let ended = child::spawn(&spec).unwrap();
@@ -1637,9 +1636,10 @@ mod tests {
         drop(let_go);
         assert!(first != second && !crate::instance::gone().contains(&second), "nobody read its exit");
         // A child of another kind has none.
-        assert!(child::spawn(&api_spec()).unwrap().name().is_none());
+        assert!(child::spawn(&sleeper("other")).unwrap().name().is_none());
     }
 
+    /// B44: a restart the supervisor was asked for, and its own stop, are no exits of the API.
     #[tokio::test]
     async fn a_restart_asked_for_is_no_exit() {
         let sup = Supervisor::start(vec![sleeper(API_CHILD)], FAST);
