@@ -75,6 +75,16 @@ export function printedByHand(doc: any): boolean {
 }
 
 /**
+ * A sale whose receipt's date and time a person typed off its slip with its number: one by hand (#1583), or LGR's own, found after
+ * the sale was settled as not printed (#1617, `own-receipt.ts`). ⚠ Told by its two moments, both off the slip: a settle writes the moment it was said, or its attempt's, beside its own.
+ */
+export function momentTyped(doc: any): boolean {
+  const { settled, printedAt, fiscal } = doc?.register ?? {}
+  return doc?.type === 'cash_sale' && !!settled?.printed && !!settled.receiptNumber && !!printedAt
+    && +new Date(printedAt) === +new Date(fiscal?.printedAt ?? 0) && +new Date(printedAt) !== +new Date(settled.at)
+}
+
+/**
  * The date and time a storno of this document cites: those of its receipt (Н-18 чл. 31 ал. 2), which may have printed hours
  * after the sale: later (`print-later.ts`), or by hand, and then its slip says when. A document from before `printedAt` has
  * its own. ⚠ In one case `printedAt` is not the receipt's: a settle that knew of no attempt wrote its own moment (`settled.at`).

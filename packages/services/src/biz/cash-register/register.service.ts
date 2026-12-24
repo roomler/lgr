@@ -56,7 +56,7 @@ import { deviceTotals } from './receipt-lines.js'
 import { movementLineValue } from '../line-rounding.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
 import { datedAsItPrints, isMoneyDocument, numberDayOf } from './dated-as-it-prints.js'
-import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, assertLeaseOurs, assertOurs, beginPrint, endFailed, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, noFurther, notOverPrinted, printingLater, sameAttempt } from './unsent-sale.js'
+import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, assertLeaseOurs, assertOurs, beginPrint, endFailed, keepDrawn, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, noFurther, notOverPrinted, printingLater, sameAttempt } from './unsent-sale.js'
 import { recordPrinted, recordUnproved } from './record-printed.js'
 import { takeBackReturned } from './storno-goods.js'
 import { giveWay, givingUp, putBackVoided, voidGivenUp } from './give-up.js'
@@ -231,7 +231,7 @@ export async function setRegister(id: unknown, set: Record<string, unknown>, onl
   const $set = Object.fromEntries(Object.entries(set).map(([k, v]) => [`register.${k}`, v]))
   const written = await Invoice.findOneAndUpdate({ _id: id, status: { $ne: 'voided' }, ...notOverPrinted(set), ...only }, { $set }, { new: true }).lean().exec()
   // A УНП drawn is on its document whatever became of that one meanwhile: given up, it is voided with it (#1617).
-  if (!written && set.unp) await Invoice.updateOne({ _id: id, 'register.unp': { $in: [null, ''] }, 'register.fiscal.mode': { $ne: 'text' } }, { $set: { 'register.unp': set.unp } }).exec()
+  if (!written && set.unp) await Invoice.updateOne({ _id: id, 'register.unp': { $in: [null, ''] } }, { $set: { 'register.unp': set.unp } }).exec()
   return written ?? Invoice.findById(id).lean().exec()
 }
 
@@ -731,7 +731,8 @@ export async function rollBack(doc: any): Promise<void> {
  * hears why, with the basket still on the screen. ⚠ Removed, not voided: a sale is flipped to `cancelled` by its
  * storno alone, and a voided one would count in every reader of the rows (`posRowSign`).
  */
-export async function giveWayToTheClose(doc: any): Promise<never> {
+export async function giveWayToTheClose(doc: any, read = doc): Promise<never> {
+  if (doc.type === 'cash_sale' && doc.register?.unp) await keepDrawn(read, SESSION_CLOSING) // never removed (#1617)
   await rollBack(doc)
   throw new RegisterRefusal(409, { ...SESSION_CLOSING })
 }
@@ -767,7 +768,7 @@ export async function runSaleSteps(c: RegisterContext, id: string, opts: { finis
     const printer = c.printer
     doc = printer
       ? await printInTurn(printer, doc, async (fresh) => {
-        if (notStarted(fresh) && !(await sessionIsOpen(fresh))) await (opts.kept ? keepUnsent : giveWayToTheClose)(fresh)
+        if (notStarted(fresh) && !(await sessionIsOpen(fresh))) await (opts.kept ? keepUnsent(fresh) : giveWayToTheClose(fresh, doc))
         const decided = assertOurs(fresh, await decideSaleMode(c, printer, fresh))
         return decided.register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
       }, { refuseOwedZ: opts.kept ? undefined : true, resumed: opts.resumed })
@@ -1492,7 +1493,6 @@ export async function runStornoSteps(c: RegisterContext, id: string, leased?: an
   if (doc.register?.fiscal?.state === 'unknown') return holdInDoubt(doc)
   if (doc.register?.fiscal?.state === 'failed') {
     doc = await givingUp(doc) // ⚠ its first run may have found meanwhile that it printed (#1617)
-    if (doc.status === 'voided') return doc
     if (isPendingNumber(doc.invoiceNumber)) doc = (await numberUnprinted(c.orgId, doc)) ?? doc // a turn that never came
     if (doc.register.movementId) await takeBackReturned(c, doc) // an older version's, held after its goods came back
     await releaseStornoClaim(original, doc._id)

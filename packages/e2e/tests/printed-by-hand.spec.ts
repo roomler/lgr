@@ -16,7 +16,7 @@ const shot = async (page: any, name: string) => {
 }
 
 /** The sale's page and list as the server answers them; `answer` is what the settle door says to each press. */
-async function salePage(page: any, first: Record<string, unknown>, answer: (body: any) => { status?: number; json: any; fiscal?: Record<string, unknown> }, kind = 'sale', extra: Record<string, unknown> = {}) {
+async function salePage(page: any, first: Record<string, unknown>, answer: (body: any) => { status?: number; json: any; fiscal?: Record<string, unknown> }, kind = 'sale', extra: Record<string, unknown> = {}, session?: Record<string, unknown>) {
   const state = { fiscal: { isFiscal: true, unp: 'ED123456-0001-0000001', ...DEVICE, ...first } as Record<string, unknown>, sent: [] as any[] }
   const row = () => ({
     id: SALE.id, store: 'invoice', number: 'CS-2026-00017', kind, origin: 'pos', status: 'completed', date: SALE.at, hasTime: true, currency: 'EUR',
@@ -24,7 +24,7 @@ async function salePage(page: any, first: Record<string, unknown>, answer: (body
     fiscal: state.fiscal, stock: 'moved', invoices: [], invoicingState: 'none', ...extra,
   })
   await page.route(/\/cash-register\/documents(\?.*)?$/, (route: any) => route.fulfill({ json: { rows: [row()], total: 1, page: 0, size: 25, totalPages: 1 } }))
-  await page.route(`**/cash-register/documents/${SALE.id}`, (route: any) => route.fulfill({ json: { row: row(), lines: [], related: [], movements: [] } }))
+  await page.route(`**/cash-register/documents/${SALE.id}`, (route: any) => route.fulfill({ json: { row: row(), lines: [], related: [], movements: [], ...(session ? { session } : {}) } }))
   await page.route(`**/cash-register/documents/${SALE.id}/settle`, (route: any) => {
     const body = route.request().postDataJSON()
     state.sent.push(body)
@@ -218,7 +218,7 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await page.setViewportSize(viewport)
     await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
     const s = await salePage(page, { state: 'printed', byHand: true, receiptNumber: '1234', mayHavePrinted: { at: '2026-12-23T08:06:00.000Z' } }, body => body.confirmNumber
-      ? { json: { document: {} }, fiscal: { state: 'printed', byHand: true, receiptNumber: '1234', alsoPrinted: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' } } }
+      ? { json: { document: {} }, fiscal: { state: 'printed', byHand: true, receiptNumber: '1234', alsoPrinted: { receiptNumber: body.receiptNumber, at: '2026-12-23T08:06:00.000Z', correctable: true } } }
       : { status: 422, json: { code: 'receipt_number_taken', document: 'CS-2026-00009', message: 'taken' } })
     await loginForApp(page)
     await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
@@ -237,6 +237,15 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await expect(page.getByTestId('receipt-maybe-twice')).toHaveCount(0)
     expect(s.sent).toEqual([{ printed: true, ownReceipt: true, receiptNumber: '1233' }, { printed: true, ownReceipt: true, receiptNumber: '1233', confirmNumber: true }])
     await shot(page, `own-3-said-${size}`)
+    // Typed wrong: corrected by the number it replaces.
+    await page.getByTestId('own-receipt-correct').click()
+    await expect(input(page, 'receipt-settle-number')).toHaveValue('1233')
+    await input(page, 'receipt-settle-number').fill('1232')
+    await page.getByTestId('receipt-settle-confirm').click()
+    await expect(page.getByTestId('receipt-number-question')).toBeVisible()
+    await page.getByTestId('receipt-settle-confirm').click()
+    await expect(page.getByTestId('receipt-twice')).toContainText('и от LGR: 1232.')
+    expect(s.sent.slice(2)).toEqual([{ printed: true, ownReceipt: true, corrects: '1233', receiptNumber: '1232' }, { printed: true, ownReceipt: true, corrects: '1233', receiptNumber: '1232', confirmNumber: true }])
   })
 
   test(`and says that there is none, of a sale settled as not printed: the page asks no more (#1617, ${size}, in Bulgarian)`, async ({ page }) => {
@@ -259,16 +268,55 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     expect(s.sent).toEqual([{ printed: false, ownReceipt: true }, { printed: false, ownReceipt: true }])
   })
 
-  test(`it did come out, of a sale settled as not printed: a person reverses it, for its storno prints nothing (#1617, ${size}, in Bulgarian)`, async ({ page }) => {
+  test(`it did come out, of a sale settled as not printed: it is the sale's receipt, with its date and time (#1617, ${size}, in Bulgarian)`, async ({ page }) => {
     await page.setViewportSize(viewport)
     await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
-    await salePage(page, { state: 'failed', failedReceipt: true, alsoPrinted: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' } }, () => ({ json: {} }))
+    let pressed = 0
+    const s = await salePage(page, { state: 'failed', failedReceipt: true, mayHavePrinted: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' } }, body => ++pressed === 1
+      ? { status: 422, json: { code: 'receipt_number_taken', document: 'CS-2026-00009', message: 'taken' } }
+      : { json: { document: {} }, fiscal: { state: 'printed', receiptNumber: body.receiptNumber, numberTyped: true, momentTyped: true, printedAt: '2026-12-23T08:05:00.000Z', failedReceipt: undefined, mayHavePrinted: undefined } }, 'sale', {}, { id: 's1', number: 'POS-2026-00004', status: 'closed' })
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    await page.getByTestId('own-receipt-printed').click({ timeout: 15000 })
+    const dialog = page.getByTestId('by-hand-dialog')
+    await expect(dialog).toContainText('Бонът на LGR е излязъл')
+    await expect(page.getByTestId('own-receipt-closed')).toContainText('остава отчетена като неотпечатана')
+    await expect(page.getByTestId('by-hand-confirm')).toBeDisabled()
+    await input(page, 'by-hand-number').fill('1233')
+    await input(page, 'by-hand-time').fill('10:05')
+    await wide(page)
+    await shot(page, `own-6-its-own-${size}`)
+    await page.getByTestId('by-hand-confirm').click()
+    await expect(page.getByTestId('by-hand-refusal')).toContainText('CS-2026-00009')
+    await expect(page.getByTestId('by-hand-confirm')).toBeEnabled()
+    await page.getByTestId('by-hand-confirm').click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByTestId('receipt-maybe-twice')).toHaveCount(0)
+    await expect(page.getByTestId('journal-document-fiscal-state')).toHaveText('Отпечатан')
+    const said = { printed: true, ownReceipt: true, receiptNumber: '1233', printedAt: '2026-12-23T10:05' }
+    expect(s.sent).toEqual([said, { ...said, confirmNumber: true }])
+    await wide(page)
+    await shot(page, `own-7-printed-${size}`)
+    // Typed wrong: its number, date and time, at the door every typed number has.
+    await page.getByTestId('receipt-correct-number').click()
+    await expect(input(page, 'by-hand-number')).toHaveValue('1233')
+    await expect(input(page, 'by-hand-time')).toHaveValue('10:05')
+    await expect(page.getByTestId('own-receipt-closed')).toHaveCount(0)
+    await input(page, 'by-hand-number').fill('1234')
+    await page.getByTestId('by-hand-confirm').click()
+    await expect(page.getByTestId('journal-document-receipt-number')).toContainText('1234')
+    expect(s.sent.at(-1)).toEqual({ printed: true, receiptNumber: '1234', printedAt: '2026-12-23T10:05' })
+  })
+
+  test(`it did come out, of a sale reversed since with nothing printed: a person reverses it (#1617, ${size}, in Bulgarian)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    await salePage(page, { state: 'failed', alsoPrinted: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z', correctable: true } }, () => ({ json: {} }), 'sale', { status: 'stornoed', stornoedBy: ['x'] })
     await loginForApp(page)
     await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
     await expect(page.getByTestId('receipt-twice')).toContainText('все пак е излязъл (номерът му: 1233)', { timeout: 15000 })
-    // "LGR did not print it" is not said beside it, and one printed by hand can still be.
-    await expect(page.getByTestId('receipt-failed')).toHaveCount(0)
-    await expect(page.getByTestId('receipt-by-hand')).toHaveCount(1)
+    await expect(page.getByTestId('receipt-by-hand')).toHaveCount(0)
+    await expect(page.getByTestId('own-receipt-correct')).toHaveText('Поправи номера на бона на LGR')
     await wide(page)
     await shot(page, `own-5-after-all-${size}`)
   })

@@ -17,7 +17,8 @@ import { Contact, FiscalDevice, Invoice, POSSession, StockMovement, User, Wareho
 import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { whyNotByHand } from './by-hand.js'
-import { moneyMissing, printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
+import { alsoPrintedCorrectable } from './own-receipt.js'
+import { moneyMissing, momentTyped, printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
 import { sameReceipt } from './record-printed.js'
 import { neverSent } from './unsent-sale.js'
 import { atWork, withoutReceipt } from './print-later.js'
@@ -113,12 +114,14 @@ export interface JournalRow {
     printedAt?: string
     /** Its receipt number was typed off the slip by a person, who can correct it until something cites it. */
     numberTyped?: boolean
+    /** #1617: and so were its date and time (`in-doubt.ts#momentTyped`): they are corrected with it. */
+    momentTyped?: boolean
     /** A fiscal receipt that stands printed with no number from the device: a person can bring it off the slip. */
     numberMissing?: boolean
     /** #1583: a person printed its receipt on the device by hand and said so: LGR did not print it. */
     byHand?: boolean
-    /** #1608: LGR's own receipt came out after all, beside one by hand or a sale settled "not printed" (#1617). Its number, where the device or a person gave one. */
-    alsoPrinted?: { receiptNumber?: string; at: string }
+    /** #1608: LGR's own receipt came out after all, beside one by hand or a sale reversed with nothing printed (#1617). Its number, where the device or a person gave one. `correctable`, on the page: a person typed it, or it has none. */
+    alsoPrinted?: { receiptNumber?: string; at: string; correctable?: boolean }
     /** #1608: LGR's own receipt may have come out after a person settled the sale: only the device's counter says so. */
     mayHavePrinted?: { receiptNumber?: string; at: string }
     /** #1608: a storno or a payment that printed, whose money was left out: one press books it, and nobody looks at the device. */
@@ -282,10 +285,10 @@ async function goodsTakenBack(orgId: string, docs: any[]): Promise<Set<string>> 
   const voided = docs.filter(d => d?.type === 'cash_storno' && d.status === 'voided')
   if (!voided.length) return new Set()
   const movements: any[] = await StockMovement.find({
-    orgId: oid(orgId), type: 'return', $or: [{ invoiceId: { $in: voided.map(d => d._id) } }, { _id: { $in: voided.map(d => d.register?.movementId).filter(Boolean) } }],
+    orgId: oid(orgId), type: 'return', invoiceId: { $in: voided.map(d => d._id) },
   }, { invoiceId: 1, reversedBy: 1 }).lean().exec()
   return new Set(voided.filter((d) => {
-    const its = movements.filter(m => String(m.invoiceId) === String(d._id) || String(m._id) === String(d.register?.movementId))
+    const its = movements.filter(m => String(m.invoiceId) === String(d._id))
     return its.length > 0 && its.every(m => m.reversedBy)
   }).map(d => String(d._id)))
 }
@@ -332,6 +335,7 @@ function fromDocument(doc: any, moved: Set<string>, takenBack: Set<string>): Jou
       ...(moneyMissing(doc) ? { moneyMissing: true } : {}),
       // #1553: proved, so nobody is asked: no receipt, nothing was sent.
       ...(withoutReceipt(doc) && !atWork(doc) ? { notSent: true } : {}),
+      ...(momentTyped(doc) ? { momentTyped: true } : {}),
       ...(reg.settled?.receiptNumber ? { numberTyped: true } : {}),
       ...(receiptNumberMissing(doc) ? { numberMissing: true } : {}),
       ...(printedByHand(doc) ? { byHand: true } : {}),
@@ -473,6 +477,7 @@ export async function getJournalDocument(orgId: string, id: string): Promise<Jou
 
   const moved = new Set((await StockMovement.distinct('invoiceId', { orgId: oid(orgId), invoiceId: doc._id }).exec()).map(String))
   const journalRow = fromDocument(doc, moved, await goodsTakenBack(orgId, [doc]))
+  if (journalRow.fiscal.alsoPrinted && await alsoPrintedCorrectable(doc)) journalRow.fiscal.alsoPrinted.correctable = true
   const budget = doc.type === 'cash_sale' ? new Map(saleLines(doc).map(l => [l.index, l])) : null
   const lines: JournalLine[] = (doc.lines || []).map((l: any, i: number) => {
     const b = budget?.get(i)

@@ -1568,15 +1568,24 @@ storno gave its sale back before it was ended; and one that gave way was removed
 - ⚠ **No number drawn leaves with its document** (#1617, SUPTO): a storno, a payment's receipt or a refund's storno that gives way
   under a number stays, voided, with its УНП, and one removed while its number was being drawn is put back under it
   (`putBackVoided`). `noFurther` asks for the number too. A sale with a УНП is never removed: its retry or its close finishes it.
-- ⚠ **Whether LGR's own receipt came out is a person's to say, and moves nothing** (#1617, `own-receipt.ts`, the settle door with
-  `ownReceipt`): there is none, or its number, which stands beside what was settled (`alsoPrinted`). The answer and its entry on
-  the trail (`own_receipt_checked`) are one write; pressed twice it is one answer, and the opposite is refused (409 `own_receipt_answered`).
+- ⚠ **Whether LGR's own receipt came out is a person's to say, and moves no money** (#1617, `own-receipt.ts`, the settle door with
+  `ownReceipt`): there is none, or its number. The answer and its entry on the trail (`own_receipt_checked`) are one write;
+  pressed twice it is one answer, and the opposite is refused (409 `own_receipt_answered`).
+- ⚠ **Of a sale settled "not printed" that receipt is the sale's** (#1617): printed, with its number and the moment off its slip, so its
+  storno prints and cites them. Claimed as `by-hand.ts#failedAndFree` asks, never as `recordPrinted` does: with a storno or a refund's claim on the sale, or one
+  by hand, it stands beside (`alsoPrinted`), for a person to reverse. A closed session's kept report still counts it as not printed.
+- ⚠ **A sale with a УНП whose turn did not come tells its till why, on the code it keeps its basket on** (#1617, `unsent-sale.ts#keepDrawn`):
+  `idempotency_in_progress` with `receipt_not_sent`, and the owed Z or `session_closing`, its lease let go. On `z_owed` or `session_closing`
+  as the code, the till drops its key, and the next press sells the basket twice.
 - A till storno ended hard once it is ended keeps its sale for a lease: the sale's next storno, its session's close or its own retry
   then finds it, voids it, and the sale can be reversed. Ended hard once its sale is free, the sale is reversed at once, and the
   close or the retry finds what is left.
 - A sale still draws its number before its turn, and one that gives way there leaves a gap of one in CS (accepted, #1349).
 - The number typed for LGR's own receipt is held to all a sale's is. The number of the receipt by hand is that slip, and is refused
   (`own_receipt_is_by_hand`). "There is none" is not taken while the device holds a receipt open; a device that is away leaves it to the person.
+- Typed wrong, the number, the date and the time of the sale's own are corrected where every typed number is, until a storno or an invoice
+  cites it (`in-doubt.ts#momentTyped`). One that stands beside is corrected at its own door, by naming the number it replaces (`corrects`):
+  only one a person typed, or one with no number, never what the device told LGR. An invoice made before the answer stays as it is.
 - A voided storno of an older version whose goods were taken back shows so in the list and on its page (`stock: takenBack`), and
   not as moved. Goods that could not be taken back stay an error until somebody takes them back.
 - Tests: `integration/storno-gives-way.flow.test.ts` (two processes), `integration/own-receipt.flow.test.ts`, `e2e/tests/printed-by-hand.spec.ts`.

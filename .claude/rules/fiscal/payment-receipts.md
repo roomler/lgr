@@ -240,9 +240,15 @@ invoice still due until the courier pays).
   that way and in doubt (it has `fiscal.error`, `in-doubt.ts#moneyMissing`) is settled as any, "not printed" too.
 - ⚠ **Two receipts on paper, LGR's and one by hand, are said and never settled by LGR** (#1608, `register.settled.alsoPrinted`,
   `receipt_printed_twice` on the trail): a person reverses one on the device. The same number is the same slip.
-- ⚠ **Whether LGR's own receipt came out is a person's to say, and moves nothing** (#1617, `own-receipt.ts`, the settle door with
-  `ownReceipt`): there is none, or its number, which stands beside what was settled (`alsoPrinted`). The answer and its entry on
-  the trail (`own_receipt_checked`) are one write; pressed twice it is one answer, and the opposite is refused (409 `own_receipt_answered`).
+- ⚠ **Whether LGR's own receipt came out is a person's to say, and moves no money** (#1617, `own-receipt.ts`, the settle door with
+  `ownReceipt`): there is none, or its number. The answer and its entry on the trail (`own_receipt_checked`) are one write;
+  pressed twice it is one answer, and the opposite is refused (409 `own_receipt_answered`).
+- ⚠ **Of a sale settled "not printed" that receipt is the sale's** (#1617): printed, with its number and the moment off its slip, so its
+  storno prints and cites them. Claimed as `by-hand.ts#failedAndFree` asks, never as `recordPrinted` does: with a storno or a refund's claim on the sale, or one
+  by hand, it stands beside (`alsoPrinted`), for a person to reverse. A closed session's kept report still counts it as not printed.
+- ⚠ **A sale with a УНП whose turn did not come tells its till why, on the code it keeps its basket on** (#1617, `unsent-sale.ts#keepDrawn`):
+  `idempotency_in_progress` with `receipt_not_sent`, and the owed Z or `session_closing`, its lease let go. On `z_owed` or `session_closing`
+  as the code, the till drops its key, and the next press sells the basket twice.
 
 - ⚠ **A request that died** (`finishInterruptedReceipt`, `finishInterruptedStorno`, which NEVER print). A lease lapsed is not a
   dead request by itself: `keepLease` renews it for as long as a print waits or runs. A dead receipt is

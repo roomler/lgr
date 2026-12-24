@@ -500,7 +500,6 @@ export async function recordPayment(c: RegisterContext, doc: any): Promise<void>
 async function giveUp(c: RegisterContext, read: any): Promise<any> {
   // ⚠ Its first run may have found meanwhile that it printed (#1617).
   let doc = await givingUp(read)
-  if (doc.status === 'voided') return doc
   await releaseHold(doc)
   await giveBackCited(doc)
   if (isPendingNumber(doc.invoiceNumber)) {

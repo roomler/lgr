@@ -1,23 +1,25 @@
 <template>
   <v-dialog :model-value="modelValue" max-width="520" :persistent="saving" @update:model-value="emit('update:modelValue', $event)">
     <v-card data-testid="by-hand-dialog">
-      <v-card-title class="text-wrap">{{ $t(numberOnly ? 'cashRegister.receipt.bringNumber' : 'cashRegister.byHand.title') }}</v-card-title>
+      <v-card-title class="text-wrap">{{ $t(own ? 'cashRegister.byHand.own.title' : numberOnly ? 'cashRegister.receipt.bringNumber' : 'cashRegister.byHand.title') }}</v-card-title>
       <v-card-text>
         <template v-if="!asking">
-          <p class="text-body-2 mb-4">{{ $t(numberOnly ? 'cashRegister.byHand.numberIntro' : 'cashRegister.byHand.intro') }}</p>
+          <p class="text-body-2 mb-4">{{ $t(own ? 'cashRegister.byHand.own.intro' : numberOnly ? 'cashRegister.byHand.numberIntro' : 'cashRegister.byHand.intro') }}</p>
+          <!-- What was counted before stays as it was. -->
+          <p v-if="own && sessionClosed" class="text-body-2 mb-4" data-testid="own-receipt-closed">{{ $t('cashRegister.byHand.own.sessionClosed') }}</p>
           <!-- Which device's slip: a shop can have two, and a number of the other one would be cited on this one's. -->
           <p v-if="device" class="text-body-2 font-weight-medium mb-4" data-testid="by-hand-device">{{ $t('cashRegister.byHand.device', { device }) }}</p>
           <v-text-field
             v-model="number"
             :label="$t('cashRegister.receipt.receiptNumber')"
-            :hint="numberOnly ? undefined : $t('cashRegister.byHand.numberHint')"
-            :persistent-hint="!numberOnly"
+            :hint="oneStep ? undefined : $t('cashRegister.byHand.numberHint')"
+            :persistent-hint="!oneStep"
             inputmode="numeric"
             maxlength="10"
             class="mb-3"
             data-testid="by-hand-number"
           />
-          <div v-if="numberOnly || typed" class="d-flex flex-wrap ga-3">
+          <div v-if="oneStep || typed" class="d-flex flex-wrap ga-3">
             <DateField v-model="date" :label="$t('cashRegister.foreignReceipt.date')" class="flex-grow-1" data-testid="by-hand-date" />
             <v-text-field v-model="time" type="time" :label="$t('cashRegister.foreignReceipt.time')" class="flex-grow-1" data-testid="by-hand-time" />
           </div>
@@ -36,9 +38,9 @@
         <v-spacer />
         <v-btn v-if="asking" variant="text" :disabled="saving" data-testid="by-hand-back" @click="back">{{ $t('cashRegister.byHand.back') }}</v-btn>
         <v-btn v-else variant="text" :disabled="saving" @click="emit('update:modelValue', false)">{{ $t('common.cancel') }}</v-btn>
-        <v-btn v-if="!numberOnly && !asking" color="primary" variant="flat" :disabled="incomplete" data-testid="by-hand-next" @click="next">{{ $t('cashRegister.byHand.next') }}</v-btn>
+        <v-btn v-if="!oneStep && !asking" color="primary" variant="flat" :disabled="incomplete" data-testid="by-hand-next" @click="next">{{ $t('cashRegister.byHand.next') }}</v-btn>
         <v-btn v-else color="primary" variant="flat" :loading="saving" :disabled="incomplete || !armed" data-testid="by-hand-confirm" @click="save">
-          {{ $t(collides ? 'cashRegister.receipt.slipSaysThisNumber' : numberOnly ? 'common.save' : 'cashRegister.byHand.yes') }}
+          {{ $t(collides ? 'cashRegister.receipt.slipSaysThisNumber' : own ? 'common.confirm' : numberOnly ? 'common.save' : 'cashRegister.byHand.yes') }}
         </v-btn>
       </v-card-actions>
     </v-card>
@@ -50,6 +52,7 @@
  * #1583: LGR could not print a sale's receipt, and a person printed it on the fiscal device by hand. They say so here, on
  * the settle door's right, with what the slip shows: its number, its date and its time, which a storno cites. The number may
  * be left out and brought later (`numberOnly`), here too, because the date and the time come with it.
+ * #1617 (`own`): or LGR's own receipt came out after the sale was settled as not printed. It is the sale's then, by the same three.
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -67,6 +70,11 @@ const props = defineProps<{
   total: string
   /** Its receipt is on record as printed by hand already: only the number, or its correction. */
   numberOnly?: boolean
+  /** What was found is LGR's own receipt; `corrects`: the number on record that this one replaces. */
+  own?: boolean
+  corrects?: string
+  /** Its session is not open: the report it keeps still counts the sale as not printed. */
+  sessionClosed?: boolean
 }>()
 const emit = defineEmits<{ 'update:modelValue': [open: boolean]; saved: []; stale: [] }>()
 const { t } = useI18n()
@@ -98,8 +106,10 @@ function arm() {
   arming = setTimeout(() => { armed.value = true }, ARM_MS)
 }
 onBeforeUnmount(() => clearTimeout(arming))
+/** Nothing to ask once more: the number is what it is about, and it is needed. */
+const oneStep = computed(() => !!props.numberOnly || !!props.own)
 const typed = computed(() => number.value.trim())
-const incomplete = computed(() => (typed.value || props.numberOnly ? !/^\d{1,10}$/.test(typed.value) || !date.value || !time.value : false))
+const incomplete = computed(() => (typed.value || oneStep.value ? !/^\d{1,10}$/.test(typed.value) || !date.value || !time.value : false))
 
 watch(() => props.modelValue, (open) => {
   if (!open) {
@@ -108,7 +118,7 @@ watch(() => props.modelValue, (open) => {
     return
   }
   const { receiptNumber, printedAt } = props.row.fiscal
-  const has = props.numberOnly && receiptNumber && printedAt
+  const has = props.numberOnly && !props.own && receiptNumber && printedAt
   number.value = has ? receiptNumber : ''
   // The day of the sale is where the date starts; the time only the slip knows.
   date.value = dayInZone(has ? printedAt : props.row.date, SHOP_TIME_ZONE)
@@ -116,7 +126,7 @@ watch(() => props.modelValue, (open) => {
   asking.value = false
   refusal.value = ''
   // Here the button that writes is there from the start.
-  if (props.numberOnly) arm()
+  if (oneStep.value) arm()
 }, { immediate: true })
 // A confirm speaks for the number it was asked about, and for no other.
 watch([number, date, time], () => { refusal.value = ''; collides.value = false })
@@ -140,7 +150,7 @@ async function save() {
   try {
     await httpClient.post(`${props.orgUrl}/cash-register/documents/${props.row.id}/settle`, {
       printed: true,
-      ...(props.numberOnly ? {} : { byHand: true }),
+      ...(props.own ? { ownReceipt: true, ...(props.corrects === undefined ? {} : { corrects: props.corrects }) } : props.numberOnly ? {} : { byHand: true }),
       ...(typed.value ? { receiptNumber: typed.value, printedAt: `${date.value}T${time.value}` } : {}),
       ...(collides.value ? { confirmNumber: true } : {}),
     })
@@ -149,7 +159,7 @@ async function save() {
   } catch (e: any) {
     collides.value = ['receipt_number_taken', 'receipt_number_off_device'].includes(e?.response?.data?.code)
     if (collides.value) arm()
-    stale = e?.response?.data?.code === 'receipt_not_by_hand'
+    stale = ['receipt_not_by_hand', 'own_receipt_answered'].includes(e?.response?.data?.code)
     refusal.value = receiptRefusalMessage(t, e, t('common.operationFailed'))
   } finally {
     saving.value = false

@@ -52,7 +52,7 @@ import { AuditLog, Invoice } from 'db/models'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { LEASE_MS, takeLease } from '../hot-path-key.js'
 import { assertByHand, momentOffSlip, withItsUnp, writeByHand, type OffTheSlip } from './by-hand.js'
-import { moneyMissing, printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
+import { moneyMissing, momentTyped, printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
 import { settleOwnReceipt } from './own-receipt.js'
 import { STILL_AT_WORK, neverSent } from './unsent-sale.js'
 import { runReceiptSteps } from './payment-receipt.service.js'
@@ -92,7 +92,7 @@ export const SETTLE_DEVICE_BUSY = {
 } as const
 
 /** Somebody is finishing this sale right now. A person can say once that is done. */
-const SALE_BEING_FINISHED = {
+export const SALE_BEING_FINISHED = {
   code: 'sale_in_progress',
   message: 'This sale is still being rung up. Nothing was changed. Wait for it to finish, then try again.',
 } as const
@@ -126,7 +126,9 @@ export interface SettleAnswer {
   byHand?: boolean
   /** #1617: this answers whether LGR's own receipt came out, beside what was settled (`own-receipt.ts`). */
   ownReceipt?: boolean
-  /** With the number of a receipt printed by hand: the date and time on its slip (`YYYY-MM-DDTHH:mm`, in Bulgarian time). */
+  /** With `ownReceipt`: the number on record beside the sale's that `receiptNumber` replaces, typed wrong; empty where none is. */
+  corrects?: string
+  /** With the number of a receipt printed by hand, or of LGR's own that becomes the sale's: the date and time on its slip (`YYYY-MM-DDTHH:mm`, in Bulgarian time). */
   printedAt?: string
 }
 
@@ -257,18 +259,20 @@ const stornoCites = (reg: any) => reg?.stornoState === 'full' || reg?.stornoStat
  *
  * A receipt with none yet is given one the same way. What a person said goes on the document as a settle's does,
  * and it printed when it tried to, the moment its storno cites. A sale too (#1583); an invoice issued for one with no
- * number carries none, so it cites nothing. ⚠ One printed by hand printed when its slip says, never when LGR tried.
+ * number carries none, so it cites nothing. ⚠ One printed by hand printed when its slip says, never when LGR tried,
+ * and so did LGR's own that a person found (`momentTyped`): their moments are corrected here too.
  */
 async function correctReceiptNumber(c: RegisterContext, doc: any, answer: SettleAnswer, lastOnDevice: number | undefined): Promise<any | null> {
   const old: string | undefined = doc.register.settled?.receiptNumber
   const byHand = printedByHand(doc)
+  const offSlip = byHand || momentTyped(doc) // one by hand with no number yet has no moment either
   const cited = stornoCites(doc.register)
     || await Invoice.exists({ orgId: doc.orgId, 'cashSaleRef.cashSaleId': doc._id, 'cashSaleRef.receiptNumber': { $regex: /^\d+$/ }, status: { $nin: ['voided', 'cancelled'] } }).exec()
   if (cited) throw new RegisterRefusal(409, { ...RECEIPT_NUMBER_CITED })
   const { number, confirmedOver } = await typedReceiptNumber(doc, answer.receiptNumber, lastOnDevice, answer.confirmNumber)
-  const was: Date | undefined = byHand && old ? doc.register.printedAt : undefined
+  const was: Date | undefined = offSlip && old ? doc.register.printedAt : undefined
   // Its number corrected alone keeps the moment it has.
-  const at = byHand && !(was && answer.printedAt === undefined) ? momentOffSlip(doc, answer.printedAt) : was
+  const at = offSlip && !(was && answer.printedAt === undefined) ? momentOffSlip(doc, answer.printedAt) : was
   if (number === old && at?.getTime() === was?.getTime()) return doc
   const write = (session?: ClientSession) => Invoice.findOneAndUpdate(
     {
@@ -280,8 +284,8 @@ async function correctReceiptNumber(c: RegisterContext, doc: any, answer: Settle
       $set: {
         'register.settled.receiptNumber': number, 'register.fiscal.receiptNo': number, 'register.fiscalReceiptNumber': number,
         ...(doc.register.settled ? {} : { 'register.settled.printed': true, 'register.settled.by': oid(c.user.id), 'register.settled.at': new Date() }),
-        ...(byHand
-          ? { 'register.settled.byHand': true, 'register.printedAt': at, 'register.fiscal.printedAt': at }
+        ...(offSlip
+          ? { ...(byHand ? { 'register.settled.byHand': true } : {}), 'register.printedAt': at, 'register.fiscal.printedAt': at }
           : !old && doc.register.fiscal?.attemptedAt ? { 'register.printedAt': doc.register.fiscal.attemptedAt } : {}),
         ...(confirmedOver ? { 'register.settled.confirmedOver': confirmedOver } : {}),
       },
@@ -516,7 +520,7 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
     // Whoever holds its lease is finishing it: not "nothing to settle", because in a moment there is.
     const stands: any = await Invoice.findOne({ _id: doc._id, orgId: oid(c.orgId) }).lean().exec()
     // #1617: its own run said that it printed since this read it in doubt.
-    if (inDoubt && !printed && stands?.register?.fiscal?.state === 'printed' && !stands.register.fiscal.inDoubt && !stands.register.settled) throw new RegisterRefusal(409, { ...PRINTED_AFTER_ALL })
+    if (inDoubt && !printed && stands?.register?.fiscal?.state === 'printed' && !stands.register.settled) throw new RegisterRefusal(409, { ...PRINTED_AFTER_ALL })
     if (isSale && saleProgress(stands) === 'live') throw new RegisterRefusal(409, { ...SALE_BEING_FINISHED })
     return null
   }

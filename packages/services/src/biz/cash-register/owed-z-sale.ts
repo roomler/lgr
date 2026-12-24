@@ -10,7 +10,7 @@ import { Invoice } from 'db/models'
 import { giveWay } from './give-up.js'
 import { RegisterRefusal, numberPending, rollBack } from './register.service.js'
 import { isPendingNumber } from './pending-number.js'
-import { STILL_AT_WORK } from './unsent-sale.js'
+import { STILL_AT_WORK, keepDrawn } from './unsent-sale.js'
 
 /** Nothing of it has happened: not a print, nor the drawer, nor the stock. */
 export function notStarted(doc: any): boolean {
@@ -20,7 +20,8 @@ export function notStarted(doc: any): boolean {
 
 /**
  * Throws the document's refusal when `e` is an owed Z's and the document, read afresh, never started: it gives way (`giveWay`: ended,
- * what it held given back, then removed; under a number an earlier run drew, voided). A sale holds nothing, and is removed. False
+ * what it held given back, then removed; under a number an earlier run drew, voided). A sale holds nothing, and is removed; one with
+ * a УНП stays, and its till hears why its receipt waits (`keepDrawn`). False
  * otherwise: the turn's failure is then the device's being busy, as before. A sale, a storno, a payment receipt.
  * ⚠ Numbered since `doc` was read, it is another run's, which is about to print it (#1617).
  */
@@ -29,6 +30,7 @@ export async function givesWayToOwedZ(doc: any, e: any): Promise<false> {
   const fresh: any = await Invoice.findById(doc._id).lean().exec()
   if (!fresh || !notStarted(fresh)) return false
   if (fresh.invoiceNumber !== doc.invoiceNumber) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
+  if (fresh.type === 'cash_sale' && fresh.register?.unp) await keepDrawn(doc, e)
   await (fresh.type === 'cash_sale' ? rollBack : giveWay)(fresh)
   throw new RegisterRefusal(409, { ...e.refusal, message: e.message })
 }

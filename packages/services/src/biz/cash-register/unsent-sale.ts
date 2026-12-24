@@ -164,6 +164,7 @@ export function notNow(refused: { code?: unknown; message?: unknown; waits?: unk
 const WHY: Record<string, string> = {
   fiscal_device_not_connected: 'The fiscal printer is not connected.',
   till_updating: 'The till that carries the fiscal printer is updating.',
+  session_closing: 'The session is being closed.',
 }
 const UPDATE_WAITS = 'The till that carries the fiscal printer waits for its update to be ended. If it does not sell again within a few minutes, an administrator can release its devices on the Desktops page.'
 
@@ -201,6 +202,15 @@ export async function leaveUnsent(doc: any, e: any): Promise<RegisterRefusal> {
 export async function keepUnsent(doc: any): Promise<never> {
   await lapse(doc)
   throw new RegisterRefusal(409, { ...SESSION_CLOSING })
+}
+
+/**
+ * A sale with a УНП whose turn did not come (its session closes, its device owes a Z): it is never removed, so its till hears
+ * that it stands, and why its receipt waits (#1617). ⚠ `read`: as this run first read it. A УНП drawn since is another run's, which is about to print it.
+ */
+export async function keepDrawn(read: any, e: { code?: unknown; message?: unknown; zOwed?: unknown; refusal?: unknown }): Promise<never> {
+  if (!read.register?.unp) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
+  throw await leaveUnsent(read, e)
 }
 
 /** The same, when its number could not be drawn: its session is open, and the same press tries again. */
