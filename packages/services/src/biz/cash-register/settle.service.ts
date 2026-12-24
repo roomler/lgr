@@ -53,7 +53,8 @@ import { recordAuditEntry } from '../audit-log.service.js'
 import { LEASE_MS, takeLease } from '../hot-path-key.js'
 import { assertByHand, momentOffSlip, withItsUnp, writeByHand, type OffTheSlip } from './by-hand.js'
 import { moneyMissing, printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
-import { neverSent } from './unsent-sale.js'
+import { settleOwnReceipt } from './own-receipt.js'
+import { STILL_AT_WORK, neverSent } from './unsent-sale.js'
 import { runReceiptSteps } from './payment-receipt.service.js'
 import { PAYMENT_RECEIPT, PAYMENT_STORNO } from './pos-union.js'
 import type { RegisterPrinter } from './printer.js'
@@ -123,6 +124,8 @@ export interface SettleAnswer {
   confirmNumber?: boolean
   /** #1583: LGR's print failed, and this person printed the receipt on the device by hand. */
   byHand?: boolean
+  /** #1617: this answers whether LGR's own receipt came out, beside what was settled (`own-receipt.ts`). */
+  ownReceipt?: boolean
   /** With the number of a receipt printed by hand: the date and time on its slip (`YYYY-MM-DDTHH:mm`, in Bulgarian time). */
   printedAt?: string
 }
@@ -137,6 +140,12 @@ const NUMBER_UNCHECKED = {
 const RECEIPT_IS_PRINTED = {
   code: 'receipt_is_printed',
   message: 'The receipt of this document printed, and LGR has that on record: only its money was not booked. Nothing was changed. Confirm that it printed, and it is booked.',
+} as const
+
+/** #1617: they said "not printed", and the run that printed it had the device's answer meanwhile. */
+const PRINTED_AFTER_ALL = {
+  code: 'receipt_printed_after_all',
+  message: 'It did print: the fiscal device confirmed it to LGR while you were answering, and that stands. Nothing was voided or given back. Load the page again.',
 } as const
 
 /** "It did not print" and "a person printed it" are two answers. */
@@ -180,7 +189,7 @@ const TAKEN_WITHIN_MS = 31 * 86_400_000
  *
  * It asks nothing of the document's type, so a receipt's number off its slip is read the same way (R2).
  */
-async function typedReceiptNumber(doc: any, typed: string | undefined, lastOnDevice: number | undefined, confirmed: boolean | undefined): Promise<TypedNumber> {
+export async function typedReceiptNumber(doc: any, typed: string | undefined, lastOnDevice: number | undefined, confirmed: boolean | undefined): Promise<TypedNumber> {
   const number = String(typed ?? '').trim()
   if (!/^\d{1,10}$/.test(number)) {
     throw new RegisterRefusal(422, {
@@ -338,7 +347,7 @@ export async function auditStoppedSettlement(c: RegisterContext, doc: any): Prom
  * answer, which refuses. Answers its last number when `wantsLast`, read in the same turn; undefined when it
  * cannot say.
  */
-async function askDevice(device: RegisterPrinter, wantsLast: boolean): Promise<number | undefined> {
+export async function askDevice(device: RegisterPrinter, wantsLast: boolean): Promise<number | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const asked = device.operation(async () => {
     if ((await device.receiptOpen?.()) === true) throw new RegisterRefusal(409, { ...RECEIPT_OPEN_ON_DEVICE })
@@ -365,7 +374,7 @@ async function askDevice(device: RegisterPrinter, wantsLast: boolean): Promise<n
  * The device's last number, for one a person typed on a document whose print is no question any more. Not here, or here and
  * silent (its bridge is connected, the device is off): either way only the number has to wait, so it says that (#1608).
  */
-async function lastForNumber(doc: any, deviceOf?: (doc: any) => Promise<RegisterPrinter | null>): Promise<number | undefined> {
+export async function lastForNumber(doc: any, deviceOf?: (doc: any) => Promise<RegisterPrinter | null>): Promise<number | undefined> {
   try {
     const device = await deviceOf?.(doc)
     return device ? await askDevice(device, true) : undefined
@@ -393,7 +402,27 @@ async function bookPrinted(c: RegisterContext, doc: any, printed: boolean): Prom
   ).lean().exec()
   if (!claimed) return resumeSettled(c, doc, printed)
   await auditSettlement(c, claimed)
-  return FINISHES[claimed.type](c, String(claimed._id))
+  return finishSettled(c, claimed)
+}
+
+/**
+ * What a person said, done. ⚠ "Not printed" stands only while nothing proves that it did (#1617): the run that printed it may have
+ * the device's answer meanwhile, which stands over their word (`recordPrinted`). Then nothing of it is voided or given back, that
+ * run books it, or this one does where it stopped, and whoever said it hears so.
+ */
+async function finishSettled(c: RegisterContext, doc: any): Promise<any> {
+  const finish = () => FINISHES[doc.type](c, String(doc._id))
+  if (doc.register.settled.printed) return finish()
+  let after: any
+  try {
+    after = await finish()
+  } catch (e: unknown) {
+    if (!(e instanceof RegisterRefusal && e.body.code === STILL_AT_WORK.code)) throw e
+    after = await Invoice.findOne({ _id: doc._id, orgId: doc.orgId }).lean().exec()
+    if (after?.register?.fiscal?.state !== 'printed') throw e
+  }
+  if (after?.register?.fiscal?.state === 'printed') throw new RegisterRefusal(409, { ...PRINTED_AFTER_ALL })
+  return after
 }
 
 /**
@@ -424,6 +453,7 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
   const { printed } = answer
   const doc: any = await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId), type: { $in: SETTLEABLE_TYPES } }).lean().exec()
   if (!doc) return null
+  if (answer.ownReceipt) return settleOwnReceipt(c, doc, answer, deviceOf)
   if (answer.byHand) return settleByHand(c, doc, answer, deviceOf)
   const isSale = doc.type === 'cash_sale'
   const inDoubt = isSale ? saleInDoubt(doc, now.getTime()) : !!doc.register?.fiscal?.inDoubt
@@ -484,13 +514,15 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
     const resumed = await resumeSettled(c, doc, printed)
     if (resumed) return resumed
     // Whoever holds its lease is finishing it: not "nothing to settle", because in a moment there is.
-    const stands: any = isSale ? await Invoice.findOne({ _id: doc._id, orgId: oid(c.orgId) }).lean().exec() : null
-    if (saleProgress(stands) === 'live') throw new RegisterRefusal(409, { ...SALE_BEING_FINISHED })
+    const stands: any = await Invoice.findOne({ _id: doc._id, orgId: oid(c.orgId) }).lean().exec()
+    // #1617: its own run said that it printed since this read it in doubt.
+    if (inDoubt && !printed && stands?.register?.fiscal?.state === 'printed' && !stands.register.fiscal.inDoubt && !stands.register.settled) throw new RegisterRefusal(409, { ...PRINTED_AFTER_ALL })
+    if (isSale && saleProgress(stands) === 'live') throw new RegisterRefusal(409, { ...SALE_BEING_FINISHED })
     return null
   }
   await auditSettlement(c, claimed)
   if (claimed.completedAt) return claimed
-  return FINISHES[claimed.type](c, String(claimed._id))
+  return finishSettled(c, claimed)
 }
 
 /**
@@ -511,5 +543,5 @@ async function resumeSettled(c: RegisterContext, doc: any, printed: boolean): Pr
   }
   if (!(await takeLease(Invoice, c.orgId, stopped._id))) return null
   await auditStoppedSettlement(c, stopped)
-  return FINISHES[stopped.type](c, String(stopped._id))
+  return finishSettled(c, stopped)
 }

@@ -122,7 +122,8 @@ export const cashRegisterController = new Elysia({ prefix: '/org/:orgId/cash-reg
     },
     { isSignIn: true, fiscalDevice: deviceFromSettledDocument, body: t.Object({ printed: t.Boolean(), receiptNumber: t.Optional(t.String({ maxLength: 20 })), confirmNumber: t.Optional(t.Boolean()),
       // #1583: LGR's print failed and this person printed it on the device by hand; with a number, the slip's date and time.
-      byHand: t.Optional(t.Boolean()), printedAt: t.Optional(t.String({ maxLength: 40 })) }) },
+      // #1617: whether LGR's own receipt came out beside what a person settled.
+      ownReceipt: t.Optional(t.Boolean()), byHand: t.Optional(t.Boolean()), printedAt: t.Optional(t.String({ maxLength: 40 })) }) },
   )
   // #1553: the receipt of a sale nothing was ever sent of, once, while its session is open.
   .post('/documents/:id/print-receipt', async ({ params: { orgId, id }, user, status }) => {

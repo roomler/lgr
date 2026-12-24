@@ -12,7 +12,7 @@ import { Invoice } from 'db/models'
 import { fitsDue } from '../invoice-payment.js'
 import { PAYMENT_STORNO } from './pos-union.js'
 import { giveBackBudget } from './refund-budget.js'
-import { RegisterRefusal } from './register.service.js'
+import { RegisterRefusal, releaseStornoClaim } from './register.service.js'
 import { STILL_AT_WORK, assertStillPending, noFurther } from './unsent-sale.js'
 
 /** Said on one that ended here and was not removed any more: whoever presses again reads why nothing was recorded. */
@@ -52,13 +52,16 @@ export async function giveBackCited(doc: any): Promise<void> {
 }
 
 /**
- * One that gives way before anything of it printed: what it holds goes back, and its caller removes it as this answers it. ⚠ Ended
- * first, and only while no run is further: the hold is the other run's too, and one that finds it `failed` takes nothing more (#1608).
+ * One that gives way before anything of it printed: what it holds goes back, a till storno's claim on its sale too (#1617), and its
+ * caller removes it as this answers it (`giveWay`). ⚠ Ended first, and only while no run is further: what it holds is the other run's
+ * too, and one that finds it `failed` takes nothing more, and prints nothing (#1608). Given back first, a sale was free for a second
+ * storno while the other run printed this one. Stopped anywhere in between, its lease finds it, for its sale's next storno or its session's close.
  */
 export async function letGo(doc: any): Promise<any> {
   const ended = await Invoice.findOneAndUpdate({ _id: doc._id, orgId: doc.orgId, ...noFurther(doc) }, { $set: { 'register.fiscal.state': 'failed', 'register.fiscal.error': GAVE_WAY, 'register.receiptError': GAVE_WAY } }, { new: true }).lean().exec()
   if (!ended && await Invoice.exists({ _id: doc._id, orgId: doc.orgId }).exec()) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
   await releaseHold(doc)
   await giveBackCited(doc)
+  if (doc.type === 'cash_storno') await releaseStornoClaim({ _id: doc.relatedInvoiceId, orgId: doc.orgId }, doc._id)
   return ended ?? doc
 }

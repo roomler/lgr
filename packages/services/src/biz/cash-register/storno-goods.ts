@@ -19,7 +19,13 @@ export async function takeBackReturned(c: RegisterContext, storno: any): Promise
     { orgId: storno.orgId, invoiceId: storno._id, type: 'return', status: 'completed', reversedBy: { $exists: false } }, { _id: 1 },
   ).lean().exec()
   try {
-    for (const m of returned) await revertMovement(c.orgId, String(m._id), c.user.id, undefined, { forDocument: String(storno._id) })
+    for (const m of returned) {
+      try {
+        await revertMovement(c.orgId, String(m._id), c.user.id, undefined, { forDocument: String(storno._id) })
+      } catch (e: any) {
+        if (e?.code !== 'revert_already_reverted') throw e // by another run of this one's, a moment ago (#1617)
+      }
+    }
   } catch (e: any) {
     logger.error({ documentId: String(storno._id), error: e?.message }, 'The goods of a storno that did not print could not be taken back')
     await setRegister(storno._id, { stockError: e?.message })

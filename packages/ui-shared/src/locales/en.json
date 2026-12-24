@@ -1750,6 +1750,7 @@
         "service_cash_in": "Service cash in",
         "print_receipt": "Receipt printed later",
         "print_receipt_attempt": "Attempt to print a receipt later",
+        "own_receipt_checked": "LGR's own receipt checked",
         "receipt_by_hand": "Receipt printed by hand on the device",
         "receipt_printed_twice": "Two receipts on paper for one sale",
         "settle_receipt": "Receipt settled",
@@ -3779,6 +3780,7 @@
       "paymentUnbooked": "This receipt printed, but its money was not booked: the payment is missing from the invoice and the session. Press the button, and it is booked. Nothing prints. The figures of a session that is closed by now stay as they are.",
       "bookPrinted": "It printed: book its money",
       "isPrinted": "LGR has on record that this receipt printed. Only its money was not booked. Nothing was changed. Load the page again, then book it there.",
+      "printedAfterAll": "It did print: the fiscal device confirmed it to LGR while you were answering, and that stands. Nothing was voided and nothing was given back. Load the page again.",
       "settlePrinted": "It printed",
       "settleNotPrinted": "It did not print",
       "settleWho": "A manager or an admin settles it.",
@@ -3871,6 +3873,7 @@
     },
     "stock": {
       "moved": "Moved",
+      "takenBack": "Return undone",
       "error": "Error",
       "none": "—"
     },
@@ -3931,6 +3934,16 @@
       "bringNumber": "Type the receipt number as it is on the slip. A storno cites it.",
       "twice": "Two receipts are on paper for this sale. Printed by hand: {byHand}. Printed by LGR after all: {lgr}. One of them has to be reversed on the fiscal device, by hand. LGR reverses neither by itself.",
       "maybeTwice": "LGR's own receipt of this sale may have come out after all (its number: {lgr}). The fiscal device reported an error, so LGR cannot tell. Look at the device. If two receipts are on paper for this sale, one of them has to be reversed on the fiscal device, by hand.",
+      "printedAfterAll": "This sale was settled as not printed, but LGR's own receipt of it did come out (its number: {lgr}). It has to be reversed on the fiscal device, by hand: LGR does not reverse it, and a storno of this sale prints nothing.",
+      "own": {
+        "printed": "It came out",
+        "none": "There is no such receipt",
+        "confirmPrinted": "LGR's own receipt of this sale is on paper. Type its number off the slip. The page will show it, and LGR reverses nothing by itself. This cannot be undone.",
+        "confirmNone": "You looked at the fiscal device, and LGR's own receipt of this sale is not there. Nothing else changes. This cannot be undone.",
+        "done": "LGR's own receipt: your answer is recorded",
+        "answered": "Somebody has already answered whether LGR's own receipt of this sale came out. Nothing was changed. Load the page again.",
+        "isByHand": "This is the number of the receipt printed by hand, so it is not a second receipt. Nothing was changed. If there is no other receipt of this sale on the device, say that there is none."
+      },
       "twiceNoNumber": "no number on record",
       "refused": {
         "already": "It is noted already that this receipt was printed by hand. Nothing was changed.",

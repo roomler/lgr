@@ -64,13 +64,18 @@
           <v-btn size="small" variant="outlined" class="by-hand" data-testid="receipt-by-hand" @click="byHandOpen = true">{{ $t('cashRegister.byHand.button') }}</v-btn>
         </div>
       </v-alert>
-      <!-- #1608: printed by hand, and LGR's own came out after all. A person reverses one on the device: nothing here does. -->
+      <!-- #1608: LGR's own came out after all, beside one by hand or a sale settled as not printed (#1617). A person reverses it on the device: nothing here does. -->
       <v-alert v-if="doc.row.fiscal.alsoPrinted" type="error" variant="tonal" class="mb-4" data-testid="receipt-twice">
-        {{ $t('cashRegister.byHand.twice', { byHand: doc.row.fiscal.receiptNumber || $t('cashRegister.byHand.twiceNoNumber'), lgr: doc.row.fiscal.alsoPrinted.receiptNumber || $t('cashRegister.byHand.twiceNoNumber') }) }}
+        {{ $t(doc.row.fiscal.byHand ? 'cashRegister.byHand.twice' : 'cashRegister.byHand.printedAfterAll', { byHand: doc.row.fiscal.receiptNumber || $t('cashRegister.byHand.twiceNoNumber'), lgr: doc.row.fiscal.alsoPrinted.receiptNumber || $t('cashRegister.byHand.twiceNoNumber') }) }}
       </v-alert>
-      <!-- #1608: and where only the device's counter says so, a person looks. -->
+      <!-- #1608: and where only the device's counter says so, a person looks, and says it here (#1617). -->
       <v-alert v-else-if="doc.row.fiscal.mayHavePrinted" type="warning" variant="tonal" class="mb-4" data-testid="receipt-maybe-twice">
         {{ $t('cashRegister.byHand.maybeTwice', { lgr: doc.row.fiscal.mayHavePrinted.receiptNumber || $t('cashRegister.byHand.twiceNoNumber') }) }}
+        <div v-if="canSettle" class="mt-2 d-flex flex-wrap ga-2">
+          <v-btn size="small" variant="outlined" class="by-hand" data-testid="own-receipt-printed" @click="settling = 'ownPrinted'">{{ $t('cashRegister.byHand.own.printed') }}</v-btn>
+          <v-btn size="small" variant="outlined" class="by-hand" data-testid="own-receipt-none" @click="settling = 'ownNone'">{{ $t('cashRegister.byHand.own.none') }}</v-btn>
+        </div>
+        <div v-else class="mt-2 text-caption">{{ $t('cashRegister.receipt.settleWho') }}</div>
       </v-alert>
       <ByHandDialog
         v-if="doc.row.fiscal.failedReceipt || doc.row.fiscal.byHand"
@@ -87,10 +92,10 @@
         <v-card>
           <v-card-title>{{ doc.row.number }}</v-card-title>
           <v-card-text>
-            {{ settling === 'correct' ? $t(doc.row.fiscal.numberMissing ? doc.row.kind === 'sale' ? 'cashRegister.byHand.bringNumber' : 'cashRegister.receipt.bringNumberConfirm' : 'cashRegister.receipt.correctNumberConfirm') : settling ? $t(`cashRegister.receipt.${settleWords.confirm}.${settling}`) : '' }}
+            {{ settleAsks }}
             <!-- A storno cites it, and only the slip knows it. -->
             <v-text-field
-              v-if="settling === 'correct' || (settling === 'printed' && takesNumber)"
+              v-if="settling === 'correct' || settling === 'ownPrinted' || (settling === 'printed' && takesNumber)"
               v-model="settleNumber"
               :label="$t('cashRegister.receipt.receiptNumber')"
               :hint="doc.row.kind === 'payment' ? $t('cashRegister.receipt.receiptNumberHint') : undefined"
@@ -370,7 +375,20 @@ async function printLater() {
     void load()
   }
 }
-const settling = ref<'printed' | 'notPrinted' | 'correct' | null>(null)
+const settling = ref<'printed' | 'notPrinted' | 'correct' | 'ownPrinted' | 'ownNone' | null>(null)
+/** What the dialog asks to be confirmed. `own…`: whether LGR's own receipt came out beside what was settled (#1617). */
+const settleAsks = computed(() => {
+  const fiscal = doc.value?.row.fiscal
+  switch (settling.value) {
+    case null: return ''
+    case 'ownPrinted': return t('cashRegister.byHand.own.confirmPrinted')
+    case 'ownNone': return t('cashRegister.byHand.own.confirmNone')
+    case 'correct':
+      if (!fiscal?.numberMissing) return t('cashRegister.receipt.correctNumberConfirm')
+      return t(doc.value?.row.kind === 'sale' ? 'cashRegister.byHand.bringNumber' : 'cashRegister.receipt.bringNumberConfirm')
+    default: return t(`cashRegister.receipt.${settleWords.value.confirm}.${settling.value}`)
+  }
+})
 /**
  * A storno cites the number: a sale must bring it, and a fiscal receipt may (R2's refund cites it). A fiscal
  * storno may bring its own too (#454): SUPTO 18.4 lists it by that number.
@@ -379,7 +397,7 @@ const takesNumber = computed(() => doc.value?.row.kind === 'sale' || (['payment'
 const settleNumberBad = computed(() => {
   const typed = settleNumber.value.trim()
   const digits = /^\d{1,10}$/.test(typed)
-  if (settling.value === 'correct') return !digits
+  if (settling.value === 'correct' || settling.value === 'ownPrinted') return !digits
   if (settling.value !== 'printed' || !takesNumber.value) return false
   return !digits && (doc.value?.row.kind === 'sale' || typed !== '')
 })
@@ -416,13 +434,15 @@ async function settle() {
   let asked = false
   try {
     const correcting = settling.value === 'correct'
-    const printed = settling.value !== 'notPrinted'
+    const own = settling.value === 'ownPrinted' || settling.value === 'ownNone'
+    const printed = settling.value !== 'notPrinted' && settling.value !== 'ownNone'
     await httpClient.post(`${props.orgUrl}/cash-register/documents/${props.id}/settle`, {
       printed,
+      ...(own ? { ownReceipt: true } : {}),
       ...(printed && takesNumber.value && settleNumber.value.trim() ? { receiptNumber: settleNumber.value.trim() } : {}),
       ...(numberQuestion.value ? { confirmNumber: true } : {}),
     })
-    sayOfSettle(() => showSuccess(t(correcting ? 'cashRegister.receipt.numberCorrected' : `cashRegister.receipt.${settleWords.value.done}`)))
+    sayOfSettle(() => showSuccess(t(own ? 'cashRegister.byHand.own.done' : correcting ? 'cashRegister.receipt.numberCorrected' : `cashRegister.receipt.${settleWords.value.done}`)))
   } catch (e: any) {
     if (['receipt_number_taken', 'receipt_number_off_device'].includes(e?.response?.data?.code)) {
       asked = true

@@ -78,7 +78,8 @@ import {
   saleInDoubtRefusal, setRegister, type RegisterContext, type RegisterSession, type RegisterUser,
 } from './register.service.js'
 import { givesWayToOwedZ, numberInTurn } from './owed-z-sale.js'
-import { documentIdOf, giveBackCited, holdAmount, letGo, releaseHold } from './payment-hold.js'
+import { giveWay, givingUp, voidGivenUp } from './give-up.js'
+import { documentIdOf, giveBackCited, holdAmount, releaseHold } from './payment-hold.js'
 import { assertDecided, assertLeaseOurs, assertOurs, assertStillPending, printingLater, sameAttempt } from './unsent-sale.js'
 
 type ObjectId = InstanceType<typeof Invoice.base.Types.ObjectId>
@@ -496,24 +497,17 @@ export async function recordPayment(c: RegisterContext, doc: any): Promise<void>
  * Numbered, it stays a voided document, its number and УНП accounted for (SUPTO 18.5); one that
  * never got as far as a number leaves nothing behind.
  */
-async function giveUp(c: RegisterContext, doc: any): Promise<any> {
+async function giveUp(c: RegisterContext, read: any): Promise<any> {
+  // ⚠ Its first run may have found meanwhile that it printed (#1617).
+  const doc = await givingUp(read)
+  if (doc.status === 'voided') return doc
   await releaseHold(doc)
   await giveBackCited(doc)
   if (isPendingNumber(doc.invoiceNumber)) {
     await rollBack(doc)
     return { ...doc, status: 'voided', completedAt: new Date() }
   }
-  const now = new Date()
-  const voided: any = await Invoice.findOneAndUpdate(
-    { _id: doc._id, completedAt: { $exists: false } },
-    {
-      $set: { status: 'voided', 'register.cancelledAt': now, completedAt: now },
-      $push: { statusHistory: { status: 'voided', fromStatus: 'paid', changedAt: now, changedBy: oid(c.user.id), reason: 'receipt_not_printed' } },
-      $unset: { leaseUntil: 1 },
-    },
-    { new: true },
-  ).lean().exec()
-  return voided ?? Invoice.findById(doc._id).lean().exec()
+  return voidGivenUp(doc, c.user.id, 'receipt_not_printed')
 }
 
 /**
@@ -557,7 +551,8 @@ async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
   if (!printer) return couldNotPrint(doc, 'The fiscal device is no longer connected, so the receipt was not printed.')
   try {
     return await inTurn(printer, doc, async (fresh) => {
-      fresh = await numberInTurn(c.orgId, fresh, letGo)
+      fresh = await numberInTurn(c.orgId, fresh)
+      if (fresh.register?.fiscal?.state !== 'pending') return fresh
       // In the turn, so that a close finds this receipt or this receipt finds the close: money that
       // lands after the day was counted is in no session's drawer (`pos.controller.ts`, the close).
       const open = await POSSession.exists({ _id: fresh.register?.sessionId, status: 'open' }).exec()
@@ -573,7 +568,7 @@ async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
       return assertOurs(fresh, decided).register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
     })
   } catch (e: any) {
-    if (e?.code !== 'device_busy' || await givesWayToOwedZ(doc, e, letGo)) throw e // FR-9.12: a Z went first in its turn, so it has no number.
+    if (e?.code !== 'device_busy' || await givesWayToOwedZ(doc, e)) throw e // FR-9.12: a Z went first in its turn, so it has no number.
     const read = doc
     // A turn that never came: numbered, as it was before its turn, for the moment it was written (#1402), and given up.
     if (isPendingNumber(doc.invoiceNumber)) doc = (await numberUnprinted(c.orgId, doc)) ?? doc
@@ -597,20 +592,20 @@ export async function runReceiptSteps(c: RegisterContext, id: string, opts: { ne
     if (!(await holdAmount(doc))) {
       const invoice: any = await Invoice.findOne({ _id: documentIdOf(doc), orgId: doc.orgId }).lean().exec()
       const refusal = await paymentRefusal(String(doc.orgId), invoice, Number(doc.total) || 0)
-      await rollBack(await letGo(doc))
+      await giveWay(doc)
       throw refusal ?? new RegisterRefusal(409, { ...PAYMENT_IN_PROGRESS })
     }
     // A later claim that does not fit gives way, and its hold goes with it.
     const refused = await takeFromCited(doc)
     if (refused) {
-      await rollBack(await letGo(doc))
+      await giveWay(doc)
       throw refused
     }
     // One that prints is numbered in its turn (`printReceiptStep`), after an owed Z went first.
     if (!c.printer) {
       const numbered = await numberPending(c.orgId, doc)
       if (!numbered) {
-        await rollBack(await letGo(doc))
+        await giveWay(doc)
         throw new RegisterRefusal(409, { message: 'Could not allocate the cash-register number after 3 attempts' })
       }
       doc = numbered

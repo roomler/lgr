@@ -52,9 +52,10 @@ export function notOverPrinted(set: Record<string, unknown>): Record<string, unk
  * What the record of a print asks of its document: that no person settled meanwhile what it printed. ⚠ A run can wake long
  * after its lease (its process stood still), and the number off the slip is what a storno may cite by then. One settled "not
  * printed" takes it: that it printed is news. So does a payment's receipt settled with no number; a sale with none was printed by hand.
+ * ⚠ Not one being given up: what it held is going back (`givingUp`, #1617).
  */
 export function notOverSettled(doc: any): Record<string, unknown> {
-  return doc?.type === 'cash_sale' ? { 'register.settled.printed': { $ne: true } } : { 'register.settled.receiptNumber': { $in: [null, ''] } }
+  return doc?.type === 'cash_sale' ? { 'register.settled.printed': { $ne: true } } : { 'register.settled.receiptNumber': { $in: [null, ''] }, 'register.cancelledAt': null }
 }
 
 /** The document's attempt as this run read it: another's that began since is that run's to judge. */
@@ -78,10 +79,11 @@ export function beginPrint(doc: any, counterBefore?: number): Promise<any | null
  * What ends or removes a document asks of it: that it is no further than this run read it. ⚠ A storno that prints nothing has no
  * attempt to tell two runs apart: one that was finished meanwhile, its refund booked, was ended as `failed` when its session had
  * closed, and its sale given back for a second refund (#1608). Its state tells one booked that way since, its totals one that is
- * being finished, and its end one whose session had closed, which has no totals.
+ * being finished, and its end one whose session had closed, which has no totals. ⚠ And its number: one another run drew since would
+ * leave with it, and none may be missing (SUPTO, #1617).
  */
 export function noFurther(doc: any): Record<string, unknown> {
-  return { ...sameAttempt(doc), 'register.fiscal.state': doc.register?.fiscal?.state ?? null, completedAt: doc.completedAt ?? null, 'register.sessionTotalsApplied': doc.register?.sessionTotalsApplied ?? null }
+  return { ...sameAttempt(doc), invoiceNumber: doc.invoiceNumber, 'register.fiscal.state': doc.register?.fiscal?.state ?? null, completedAt: doc.completedAt ?? null, 'register.sessionTotalsApplied': doc.register?.sessionTotalsApplied ?? null }
 }
 
 /**

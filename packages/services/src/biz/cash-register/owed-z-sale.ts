@@ -7,8 +7,10 @@
  * Out of `register.service.ts`, which is on the large-files list (FR-32.26).
  */
 import { Invoice } from 'db/models'
+import { giveWay } from './give-up.js'
 import { RegisterRefusal, numberPending, rollBack } from './register.service.js'
 import { isPendingNumber } from './pending-number.js'
+import { STILL_AT_WORK } from './unsent-sale.js'
 
 /** Nothing of it has happened: not a print, nor the drawer, nor the stock. */
 export function notStarted(doc: any): boolean {
@@ -17,27 +19,30 @@ export function notStarted(doc: any): boolean {
 }
 
 /**
- * Throws the document's refusal when `e` is an owed Z's and the document, read afresh, never started: what it held is
- * given back (`giveBack`: a storno's claim on its sale, a receipt's hold; it may answer the document as it left it), and it is removed, never voided. False
+ * Throws the document's refusal when `e` is an owed Z's and the document, read afresh, never started: it gives way (`giveWay`: ended,
+ * what it held given back, then removed; under a number an earlier run drew, voided). A sale holds nothing, and is removed. False
  * otherwise: the turn's failure is then the device's being busy, as before. A sale, a storno, a payment receipt.
+ * ⚠ Numbered since `doc` was read, it is another run's, which is about to print it (#1617).
  */
-export async function givesWayToOwedZ(doc: any, e: any, giveBack?: (doc: any) => Promise<unknown>): Promise<false> {
+export async function givesWayToOwedZ(doc: any, e: any): Promise<false> {
   if (!e?.zOwed || !e.refusal) return false
   const fresh: any = await Invoice.findById(doc._id).lean().exec()
   if (!fresh || !notStarted(fresh)) return false
-  await rollBack(await giveBack?.(fresh) ?? fresh)
+  if (fresh.invoiceNumber !== doc.invoiceNumber) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
+  await (fresh.type === 'cash_sale' ? rollBack : giveWay)(fresh)
   throw new RegisterRefusal(409, { ...e.refusal, message: e.message })
 }
 
 /**
  * A storno or a receipt that prints draws its number first thing in its turn on the device, so after an owed Z went first
  * in that turn: one that gives way to it has drawn no number, nor a УНП (each drawn after this). A number that cannot be
- * drawn gives back what it held (`giveBack`), and the document never was, as before its turn.
+ * drawn gives way (`giveWay`), and the document never was, as before its turn. ⚠ Another run may have ended it meanwhile: whoever
+ * calls this prints nothing, and draws no УНП, for one that is not `pending` any more (#1617).
  */
-export async function numberInTurn(orgId: string, doc: any, giveBack: (doc: any) => Promise<unknown>): Promise<any> {
+export async function numberInTurn(orgId: string, doc: any): Promise<any> {
   if (!isPendingNumber(doc.invoiceNumber)) return doc
   const numbered = await numberPending(orgId, doc)
   if (numbered) return numbered
-  await rollBack(await giveBack(doc) ?? doc)
+  await giveWay(doc)
   throw new RegisterRefusal(409, { message: 'Could not allocate the cash-register number after 3 attempts' })
 }
