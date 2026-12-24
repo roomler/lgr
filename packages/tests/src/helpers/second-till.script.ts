@@ -12,7 +12,10 @@ import { createApiApp } from '../../../api/src/api.js'
  * place a request names until it is told to go on, as a process whose machine froze there.
  */
 
-/** Where it can stand still: right before the query named here is sent. `held`: only once it wrote its document or took its lease. */
+/**
+ * Where it can stand still: right before the query named here is sent. `held`: only once it wrote its document or took its
+ * lease. And `wire35`: right before it sends the device that command (35h).
+ */
 const PLACES: Record<string, (q: { model: string; op: string; filter: any; set: any; push: any }) => boolean> = {
   // The first read of the document its lease is on (or of the sale it reverses, a moment before).
   lease: q => q.model === 'Invoice' && q.op === 'findOne' && !!q.filter._id && !!q.filter.orgId,
@@ -35,16 +38,17 @@ let place: string | undefined
 let held = false
 let goOn: (() => void) | undefined
 const tell = (m: unknown) => (process as any).send(m)
+function standStill(): Promise<void> {
+  const at = place
+  place = undefined
+  return new Promise(resolve => { goOn = resolve; tell({ stopped: at }) })
+}
 
 const exec = mongoose.Query.prototype.exec
 mongoose.Query.prototype.exec = async function (this: any, ...args: any[]) {
   const update = this.getUpdate?.() ?? {}
   const q = { model: this.model.modelName, op: this.op, filter: this.getFilter(), set: update.$set, push: update.$push }
-  if (place && held && PLACES[place](q)) {
-    const at = place
-    place = undefined
-    await new Promise<void>(resolve => { goOn = resolve; tell({ stopped: at }) })
-  }
+  if (place && held && PLACES[place]?.(q)) await standStill()
   const out = await exec.apply(this, args as any)
   if (q.model === 'Invoice' && q.op === 'findOneAndUpdate' && q.set?.leaseUntil && q.filter.$or && out) held = true
   return out
@@ -67,6 +71,7 @@ process.on('message', async (m: any) => {
     if (device) unregisterPrinter(device)
     device = m.device
     registerPrinter(device, new EltradeFiscalPrinter(async frame => {
+      if (place && held && place === `wire${frame[3].toString(16)}`) await standStill()
       const res = await fetch(m.wire, { method: 'POST', body: new Uint8Array(frame), signal: AbortSignal.timeout(60_000) })
       if (!res.ok) throw new Error(await res.text())
       return Buffer.from(await res.arrayBuffer())

@@ -57,7 +57,8 @@ import { movementLineValue } from '../line-rounding.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
 import { datedAsItPrints, isMoneyDocument, numberDayOf } from './dated-as-it-prints.js'
 import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, assertLeaseOurs, assertOurs, beginPrint, endFailed, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, noFurther, notOverPrinted, printingLater, sameAttempt } from './unsent-sale.js'
-import { recordPrinted } from './record-printed.js'
+import { recordPrinted, recordUnproved } from './record-printed.js'
+import { takeBackReturned } from './storno-goods.js'
 import { givesWayToOwedZ, notStarted, numberInTurn } from './owed-z-sale.js'
 
 export { PENDING_NUMBER, isPendingNumber }
@@ -405,18 +406,15 @@ async function afterFailedPrint(printer: RegisterPrinter, doc: any, before: numb
   // ⚠ `printed` stands, and the failure is not dropped: a driver that finishes a part-paid receipt
   // tenders the rest in cash, whatever LGR recorded, so the device's day may not read as the document.
   if (verdict === 'printed') {
-    return recordPrinted(doc, String(now).padStart(7, '0'), {
-      error: e?.message,
+    return recordUnproved(doc, {
+      state: 'printed', number: String(now).padStart(7, '0'), error: e?.message,
       receiptError: `The receipt printed, but the device reported a problem, so its payment types may differ from this document's. Check the device: ${e?.message}`,
     })
   }
   // A device that refused a refund and took the receipt back is in working order: that was the law, not a fault.
   if (verdict !== 'failed' || !e?.refusedRefund) await printer.failed().catch(() => {})
   if (verdict === 'failed') return endFailed(doc, e?.message)
-  return setRegister(doc._id, {
-    'fiscal.state': 'unknown', 'fiscal.error': e?.message,
-    receiptError: `The receipt may have printed, so it will not be printed again. Check the device: ${e?.message}`,
-  }, sameAttempt(doc))
+  return recordUnproved(doc, { state: 'unknown', error: e?.message, receiptError: `The receipt may have printed, so it will not be printed again. Check the device: ${e?.message}` })
 }
 
 /**
@@ -444,8 +442,11 @@ async function printInTurn(printer: RegisterPrinter, doc: any, step: (fresh: any
   } catch (e: any) {
     if (e?.code !== 'device_busy' || (opts.refuseOwedZ && await givesWayToOwedZ(doc, e, opts.refuseOwedZ === true ? undefined : opts.refuseOwedZ))) throw e
     if (opts.resumed && neverSent(doc)) throw await leaveUnsent(doc, e) // #1553
-    const state = doc.register?.fiscal?.attemptedAt ? 'unknown' : 'failed'
-    return setRegister(doc._id, { 'fiscal.state': state, 'fiscal.error': e.message, receiptError: e.message }, sameAttempt(doc))
+    if (doc.register?.fiscal?.attemptedAt) return setRegister(doc._id, { 'fiscal.state': 'unknown', 'fiscal.error': e.message, receiptError: e.message }, sameAttempt(doc))
+    // ⚠ Never one another run booked meanwhile: a slip's storno finished as `none` was ended here, and its sale given back (#1608).
+    const ended = await endFailed(doc, e.message)
+    if (ended?.register?.fiscal?.state !== 'failed') throw new RegisterRefusal(409, { ...STILL_AT_WORK })
+    return ended
   }
 }
 
@@ -1487,6 +1488,7 @@ export async function runStornoSteps(c: RegisterContext, id: string, leased?: an
   if (doc.register?.fiscal?.state === 'unknown') return holdInDoubt(doc)
   if (doc.register?.fiscal?.state === 'failed') {
     if (isPendingNumber(doc.invoiceNumber)) doc = (await numberUnprinted(c.orgId, doc)) ?? doc // a turn that never came
+    if (doc.register.movementId) await takeBackReturned(c, doc) // an older version's, held after its goods came back
     await releaseStornoClaim(original, doc._id)
     const now = new Date()
     const voided: any = await Invoice.findOneAndUpdate(

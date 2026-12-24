@@ -77,10 +77,11 @@ export function beginPrint(doc: any, counterBefore?: number): Promise<any | null
 /**
  * What ends or removes a document asks of it: that it is no further than this run read it. ⚠ A storno that prints nothing has no
  * attempt to tell two runs apart: one that was finished meanwhile, its refund booked, was ended as `failed` when its session had
- * closed, and its sale given back for a second refund (#1608).
+ * closed, and its sale given back for a second refund (#1608). Its state tells one booked that way since, its totals one that is
+ * being finished, and its end one whose session had closed, which has no totals.
  */
 export function noFurther(doc: any): Record<string, unknown> {
-  return { ...sameAttempt(doc), completedAt: doc.completedAt ?? null, 'register.sessionTotalsApplied': doc.register?.sessionTotalsApplied ?? null }
+  return { ...sameAttempt(doc), 'register.fiscal.state': doc.register?.fiscal?.state ?? null, completedAt: doc.completedAt ?? null, 'register.sessionTotalsApplied': doc.register?.sessionTotalsApplied ?? null }
 }
 
 /**
@@ -121,6 +122,21 @@ export function assertOurs(read: any, now: any): any {
 export function assertLeaseOurs(leased: any, now: any): any {
   if (leased && now && +new Date(leased.leaseUntil ?? 0) !== +new Date(now.leaseUntil ?? 0)) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
   return now
+}
+
+/**
+ * Asked right after a receipt or a refund took what it holds (its money on the invoice, its claim on the receipt it cites): that
+ * nobody printed it, gave it up or removed it since, for whoever did gave back what it held, and what is put there after that stays
+ * for good (#1608). ⚠ By its print's state and not its end: that is decided first, and given back after. `giveBack` hears
+ * whether it was given up.
+ */
+export async function assertStillPending(doc: any, giveBack: (ended: boolean) => Promise<unknown>): Promise<void> {
+  const now: any = await Invoice.findById(doc._id, { 'register.fiscal.state': 1 }).lean().exec()
+  const state = now?.register?.fiscal?.state
+  const ended = !now || state === 'failed'
+  if (!ended && state === 'pending') return
+  await giveBack(ended)
+  throw new RegisterRefusal(409, { ...STILL_AT_WORK })
 }
 
 /**

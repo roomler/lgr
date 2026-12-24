@@ -1528,10 +1528,15 @@ simulated device: 38 of the 87 cases of the first list were wrong before.
   down as `leased`). Another run's attempt taken for its own interrupted one was judged, held for a person, or printed again. A
   new step that reads the document again asks it, and a caller of the steps hands down the lease it took.
 - ⚠ **What removes, ends or holds money for a document asks that it is no further than this run read it** (#1608, `noFurther` in
-  `endFailed` and `rollBack`; `holdAmount`): a storno that prints nothing has no attempt to tell two runs apart.
+  `endFailed` and `rollBack`; `assertStillPending` in `holdAmount` and `takeFromCited`): a storno that prints nothing has no attempt to tell two runs apart. A claim of a refund the other run printed stays.
 - ⚠ **The paper takes the doubt off** (#1608, `record-printed.ts#recordPrinted`): a run that wakes and finds that it printed
   books its document, held for a person or not, and one that knows nothing printed ends it (`endFailed`). One that stands `printed` and `inDoubt` was left by an older version: the settle
   door books it with one press (`bookPrinted`), asks no device, and refuses "not printed" (409 `receipt_is_printed`).
+- ⚠ **What only the counter says is never proof** (#1608, `recordUnproved`, the one place for a sale, a storno and a payment): a
+  print that threw is `printed` by a counter that moved by one only on its own attempt, still `pending`. A run that stood still
+  is in no turn, and another till's receipt moved it. It takes no doubt off, gives no number to what a person holds, and says of
+  a sale settled meanwhile only that LGR's own may have come out (`register.settled.mayHavePrinted`). An older document printed
+  that way and in doubt (it has `fiscal.error`, `in-doubt.ts#moneyMissing`) is settled as any, "not printed" too.
 - ⚠ **Two receipts on paper, LGR's and one by hand, are said and never settled by LGR** (#1608, `register.settled.alsoPrinted`,
   `receipt_printed_twice` on the trail): a person reverses one on the device. The same number is the same slip.
 - Whoever loses answers 409 `idempotency_in_progress`, also where the other run is done: the same press then gets the document.
@@ -1539,5 +1544,9 @@ simulated device: 38 of the 87 cases of the first list were wrong before.
 - A document held for a person is only ever one that nobody decided: `holdInDoubt` asks for `pending` or `unknown`.
 - A number corrected while the device is silent, or not here, answers `receipt_number_unchecked`, as its first entry does.
 - A storno settled after its session closed is on its own record and in no session's total: a closed session is never changed.
-- Tests: `integration/till-two-processes.flow.test.ts` (`helpers/second-till.ts` starts the second process and stops it at a named
+- An older version's storno settled as not printed had brought its goods back: its return is reversed (`storno-goods.ts`). Sold since,
+  they cannot be, and the storno says so (`register.stockError`).
+- ⚠ Left as it is: a document nobody touched while its run stood still still takes the counter's word, another till's too. A turn is
+  one process's.
+- Tests: `integration/till-woken-run.flow.test.ts` (what a run may say when it wakes) and `integration/till-two-processes.flow.test.ts` (`helpers/second-till.ts` starts the second process and stops it at a named
   place), and two of #1592's guards that had none, in `integration/print-taken-by-another.flow.test.ts`.

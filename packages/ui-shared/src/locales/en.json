@@ -3925,6 +3925,7 @@
       "numberIntro": "Type the number, the date and the time as they are on the slip. A storno cites them.",
       "bringNumber": "Type the receipt number as it is on the slip. A storno cites it.",
       "twice": "Two receipts are on paper for this sale. Printed by hand: {byHand}. Printed by LGR after all: {lgr}. One of them has to be reversed on the fiscal device, by hand. LGR reverses neither by itself.",
+      "maybeTwice": "LGR's own receipt of this sale may have come out after all (its number: {lgr}). The fiscal device reported an error, so LGR cannot tell. Look at the device. If two receipts are on paper for this sale, one of them has to be reversed on the fiscal device, by hand.",
       "twiceNoNumber": "no number on record",
       "refused": {
         "already": "It is noted already that this receipt was printed by hand. Nothing was changed.",

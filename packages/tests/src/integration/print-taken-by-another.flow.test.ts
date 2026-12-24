@@ -14,6 +14,7 @@ import { settleDevice } from '../../../api/src/invoicing/lib/cash-register-till.
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { captureRejection } from '../helpers/capture-rejection'
 import { forgetDevices, tillWorld, type TillWorld } from '../helpers/till-world'
+import { around } from '../helpers/two-runs'
 import { draftOf, line, pay, raw, receiptsOf, send, sessionOf, until } from '../helpers/receipt-world'
 import { dead, failed, opens, print, printed, read } from '../helpers/unsent-world'
 
@@ -39,32 +40,6 @@ const PAST = () => new Date(Date.now() - 1000)
 const set = (id: unknown, $set: Record<string, unknown>, $unset: Record<string, 1> = {}) =>
   Invoice.updateOne({ _id: id }, { $set, ...(Object.keys($unset).length ? { $unset } : {}) }).exec()
 const close = (w: TillWorld, cash: number) => w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash } })
-
-/** `run` once, right before the first write of an invoice that `when` names (`after`: right after it). */
-async function around<T>(when: (update: any) => boolean, run: (id: string) => Promise<unknown>, go: () => Promise<T>, after = false): Promise<T> {
-  const real = Invoice.findOneAndUpdate
-  let done = false
-  ;(Invoice as any).findOneAndUpdate = function (f: any, u: any, ...rest: any[]) {
-    if (done || !when(u)) return (real as any).call(Invoice, f, u, ...rest)
-    done = true
-    const write = () => (real as any).call(Invoice, f, u, ...rest).lean().exec()
-    const chain = {
-      lean: () => chain,
-      exec: async () => {
-        if (!after) { await run(String(f._id)); return write() }
-        const written = await write()
-        await run(String(f._id))
-        return written
-      },
-    }
-    return chain
-  }
-  try {
-    const out = await go()
-    expect(done).toBe(true)
-    return out
-  } finally { (Invoice as any).findOneAndUpdate = real }
-}
 
 /** Slips of text the device began: its open, the command that starts one. */
 const slips = (w: TillWorld) => w.sim!.executed.filter(c => c.cmd === 0x26).length

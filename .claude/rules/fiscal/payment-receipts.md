@@ -175,7 +175,7 @@ invoice still due until the courier pays).
   down as `leased`). Another run's attempt taken for its own interrupted one was judged, held for a person, or printed again. A
   new step that reads the document again asks it, and a caller of the steps hands down the lease it took.
 - ⚠ **What removes, ends or holds money for a document asks that it is no further than this run read it** (#1608, `noFurther` in
-  `endFailed` and `rollBack`; `holdAmount`): a storno that prints nothing has no attempt to tell two runs apart.
+  `endFailed` and `rollBack`; `assertStillPending` in `holdAmount` and `takeFromCited`): a storno that prints nothing has no attempt to tell two runs apart. A claim of a refund the other run printed stays.
 - ⚠ **What ends a document as `failed`, `unknown` or held carries the attempt that run made or read** (#1592, `endFailed`,
   `holdInDoubt`): a print that threw judges the document `beginPrint` gave it, never the one it read before. Without it a run that
   woke late ended another run's print as `failed`, which a person may then print again. A write of the whole `fiscal` block
@@ -221,6 +221,11 @@ invoice still due until the courier pays).
 - ⚠ **The paper takes the doubt off** (#1608, `record-printed.ts#recordPrinted`): a run that wakes and finds that it printed
   books its document, held for a person or not, and one that knows nothing printed ends it (`endFailed`). One that stands `printed` and `inDoubt` was left by an older version: the settle
   door books it with one press (`bookPrinted`), asks no device, and refuses "not printed" (409 `receipt_is_printed`).
+- ⚠ **What only the counter says is never proof** (#1608, `recordUnproved`, the one place for a sale, a storno and a payment): a
+  print that threw is `printed` by a counter that moved by one only on its own attempt, still `pending`. A run that stood still
+  is in no turn, and another till's receipt moved it. It takes no doubt off, gives no number to what a person holds, and says of
+  a sale settled meanwhile only that LGR's own may have come out (`register.settled.mayHavePrinted`). An older document printed
+  that way and in doubt (it has `fiscal.error`, `in-doubt.ts#moneyMissing`) is settled as any, "not printed" too.
 - ⚠ **Two receipts on paper, LGR's and one by hand, are said and never settled by LGR** (#1608, `register.settled.alsoPrinted`,
   `receipt_printed_twice` on the trail): a person reverses one on the device. The same number is the same slip.
 

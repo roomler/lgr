@@ -1,10 +1,10 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { AuditLog, Invoice, POSSession } from 'db/models'
-import { BULGARIAN_TIME_ZONE, localDayOf } from 'services/biz/local-day'
 import { createApiApp } from '../../../api/src/api.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { draftOf, gate, pay, raw, send, sessionOf, TODAY, until } from '../helpers/receipt-world'
 import { secondTill, type Answer, type SecondTill } from '../helpers/second-till'
+import { closed, fiscalOf, KEY, lapse, payment, sale, settle, slipNow, storno, the, type Case } from '../helpers/two-runs'
 import { forgetDevices, tillWorld, type TillWorld } from '../helpers/till-world'
 import { printed, read } from '../helpers/unsent-world'
 
@@ -27,54 +27,6 @@ beforeAll(async () => {
 afterAll(async () => { await other?.stop(); await teardownTestDB() }, 60_000)
 afterEach(async () => { forgetDevices(); await clearCollections() }, 30_000)
 
-const KEY = 'key-of-both-runs'
-type Kind = 'cash_sale' | 'cash_storno' | 'payment_receipt'
-const the = (w: TillWorld, type: Kind): Promise<any> => Invoice.findOne({ orgId: w.oid, type }).lean().exec()
-const slips = (w: TillWorld) => w.sim!.executed.filter(c => c.cmd === 0x27).length
-
-/** What a press of each kind asks, and what it left once it is done, once. */
-interface Case { type: Kind; path: string; body: unknown; press: () => Promise<Answer>; done: () => Promise<void> }
-
-async function sale(w: TillWorld, text = false): Promise<Case> {
-  w.sim!.unfiscalizedUnit = text
-  return {
-    type: 'cash_sale', path: `/trade/pos/session/${w.sessionId}/transaction`, body: w.saleBody(1), press: () => w.sell(1, { text }, KEY),
-    done: async () => {
-      expect(await Invoice.countDocuments({ orgId: w.oid, type: 'cash_sale' })).toBe(1)
-      expect(await sessionOf(w)).toMatchObject({ totalCash: 12, transactionCount: 1 })
-      expect([(await w.stock()).quantity, text ? slips(w) : printed(w)]).toEqual([9, 1])
-    },
-  }
-}
-
-async function storno(w: TillWorld, text = false): Promise<Case> {
-  const saleId = String((await w.sell(1, { text })).json.transaction._id)
-  w.sim!.unfiscalizedUnit = text
-  return {
-    type: 'cash_storno', path: `/trade/pos/session/${w.sessionId}/storno`, body: { originalTransactionId: saleId, reason: 'customer_return' }, press: () => w.storno(saleId, KEY),
-    done: async () => {
-      expect(await Invoice.countDocuments({ orgId: w.oid, type: 'cash_storno' })).toBe(1)
-      expect((await read(saleId)).register.stornoState).toBe('full')
-      expect(await sessionOf(w)).toMatchObject({ totalCash: 0, transactionCount: 2 })
-      expect([(await w.stock()).quantity, text ? slips(w) : printed(w)]).toEqual([10, 2])
-    },
-  }
-}
-
-async function payment(w: TillWorld): Promise<Case> {
-  const inv = await draftOf(w, { method: 'bank_transfer' })
-  expect((await send(w, inv.id)).status).toBe(200)
-  return {
-    type: 'payment_receipt', path: `/invoices/${inv.id}/payments`, body: { date: TODAY(), amount: 24, method: 'cash' }, press: () => pay(w, inv.id, 24, 'cash', KEY),
-    done: async () => {
-      expect(await Invoice.countDocuments({ orgId: w.oid, type: 'payment_receipt' })).toBe(1)
-      const now = await raw(inv.id)
-      expect([now.status, now.amountPaid, now.payments.length, now.receiptHolds?.length ?? 0]).toEqual(['paid', 24, 1, 0])
-      expect([(await sessionOf(w)).totalCash, printed(w)]).toEqual([24, 1])
-    },
-  }
-}
-
 /** Holds the device before it runs `cmd` for the first time, whoever sends it. */
 function holdAt(w: TillWorld, cmd: number) {
   const { closed, open } = gate()
@@ -86,28 +38,12 @@ function holdAt(w: TillWorld, cmd: number) {
   }
   return { reached: () => until(() => there, `command ${cmd.toString(16)}`), open: () => { open(); w.sim!.beforeCommand = null } }
 }
-/** Its lease runs out under it. The renewal it sent as it took its turn may still be on its way, and would undo that. */
-const lapse = async (w: TillWorld, type: Kind) => {
-  const { _id } = await the(w, type)
-  for (let quiet = 0; quiet < 3; quiet++) {
-    const renewed = await Invoice.updateOne({ _id, leaseUntil: { $gte: new Date() } }, { $set: { leaseUntil: new Date(Date.now() - 1000) } }).exec()
-    if (renewed.modifiedCount) quiet = 0
-    await Bun.sleep(20)
-  }
-}
 const stillAtWork = (r: Answer) => expect(r).toMatchObject({ status: 409, json: { code: 'idempotency_in_progress' } })
 /** The document as the run that prints it holds it: its own attempt, and nobody's word against it. */
 const atWork = (doc: any, began: any) => {
   expect([doc.status, doc.register.fiscal.state, doc.register.fiscal.attemptedAt, doc.register.unp]).toEqual(['paid', 'pending', began.register.fiscal.attemptedAt, began.register.unp])
   expect([doc.register.fiscal.inDoubt, doc.register.fiscal.error, doc.register.receiptError, doc.completedAt, doc.register.fiscal.mode]).toEqual([undefined, undefined, undefined, undefined, began.register.fiscal.mode])
 }
-
-/** Its session closed meanwhile, whoever closed it. */
-const closed = (w: TillWorld) => POSSession.updateOne({ _id: w.sessionId }, { $set: { status: 'closed', closedAt: new Date() } }).exec()
-const settle = (w: TillWorld, id: unknown, body: Record<string, unknown>) => w.call('POST', `/cash-register/documents/${id}/settle`, body)
-/** Now, as a slip shows it. */
-const slipNow = () => `${localDayOf(new Date(), BULGARIAN_TIME_ZONE)}T${new Intl.DateTimeFormat('en-GB', { timeZone: BULGARIAN_TIME_ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date())}`
-const fiscalOf = async (w: TillWorld, id: unknown) => (await w.call('GET', `/cash-register/documents/${id}`)).json.row.fiscal
 
 const KINDS: Record<string, (w: TillWorld) => Promise<Case>> = {
   'a sale': sale, 'a sale on a slip': w => sale(w, true), 'a storno': storno, 'a storno on a slip': w => storno(w, true), 'a payment': payment,

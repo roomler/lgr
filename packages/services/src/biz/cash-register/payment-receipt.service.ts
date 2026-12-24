@@ -78,7 +78,7 @@ import {
   saleInDoubtRefusal, setRegister, type RegisterContext, type RegisterSession, type RegisterUser,
 } from './register.service.js'
 import { givesWayToOwedZ, numberInTurn } from './owed-z-sale.js'
-import { STILL_AT_WORK, assertDecided, assertLeaseOurs, assertOurs, printingLater, sameAttempt } from './unsent-sale.js'
+import { assertDecided, assertLeaseOurs, assertOurs, assertStillPending, printingLater, sameAttempt } from './unsent-sale.js'
 
 type ObjectId = InstanceType<typeof Invoice.base.Types.ObjectId>
 const oid = (v: unknown): ObjectId => new Invoice.base.Types.ObjectId(String(v))
@@ -414,8 +414,7 @@ export function paymentReceiptDocument(input: PaymentReceiptInput): Record<strin
 
 /**
  * Hold the receipt's amount on its invoice, atomically. False when it does not fit, or a claim stands
- * on the invoice (`fitsDue`): of a void and a payment at once, one gives way. ⚠ Never for a receipt another run finished
- * meanwhile: it gave its hold back, and one put there after that would stay on the invoice for good (#1608).
+ * on the invoice (`fitsDue`): of a void and a payment at once, one gives way. ⚠ Never for one another run finished (`assertStillPending`).
  */
 async function holdAmount(doc: any): Promise<boolean> {
   const invoiceId = documentIdOf(doc)
@@ -428,7 +427,7 @@ async function holdAmount(doc: any): Promise<boolean> {
     { $push: { receiptHolds: { receiptId: doc._id, amount } } },
     { new: true },
   ).lean().exec()
-  if (held && !(await Invoice.exists({ _id: doc._id, completedAt: null }).exec())) { await releaseHold(doc); throw new RegisterRefusal(409, { ...STILL_AT_WORK }) }
+  if (held) await assertStillPending(doc, () => releaseHold(doc))
   return !!held || !!(await Invoice.exists({ _id: invoiceId, orgId: doc.orgId, 'receiptHolds.receiptId': doc._id }).exec())
 }
 
@@ -777,6 +776,7 @@ async function takeFromCited(doc: any): Promise<RegisterRefusal | null> {
     ])
     return exceedsReceipts(fittingAmount(note, stornos.filter((s: any) => String(s._id) !== String(doc._id)), now ? [now] : [], Number(doc.total) || 0))
   }
+  await assertStillPending(doc, async ended => { if (ended) await giveBackCited(doc) }) // ⚠ one document, one claim: what the other run printed keeps it
   const claimed: any = await Invoice.findOne({ _id: cited._id, orgId: doc.orgId }, { type: 1, createdAt: 1, issueDate: 1, 'register.fiscalReceiptNumber': 1, 'register.printedAt': 1, 'register.settled': 1, 'register.fiscal.attemptedAt': 1, 'register.foreignReceipt': 1 }).lean().exec()
   // #1248: a receipt a person brought is corrected until a claim stands; one corrected since the door read it never prints.
   const moved = citationMoved(doc, claimed)

@@ -10,18 +10,18 @@ import { logger } from '../../logger/logger.js'
 import { recordAuditEntry, systemActor } from '../audit-log.service.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { printedByHand } from './in-doubt.js'
-import { notOverSettled } from './unsent-sale.js'
+import { notOverSettled, sameAttempt } from './unsent-sale.js'
 
 /**
  * The receipt printed. ⚠ Its number only when the device gave one: a Tremol closes before it can be asked, and 'unknown'
- * stored as a number printed on an invoice as „ФБ № unknown". `warning`: it printed through an error, and that stays on the
- * document and in the answer. ⚠ Never over what a person settled meanwhile (`notOverSettled`).
+ * stored as a number printed on an invoice as „ФБ № unknown". ⚠ Never over what a person settled meanwhile (`notOverSettled`).
+ * ⚠ Only for a print whose every command was answered: what the counter alone says is `recordUnproved`'s.
  *
  * ⚠ #1608: one another run held for a person (`holdInDoubt`) is in doubt no longer: left so, its storno was completed with its
  * refund in no session, and no door let a person say so. It gets its lease back too, which the hold took: this run books it
  * now, and should it die first, the next touch or the close finds it by that lapsing.
  */
-export async function recordPrinted(doc: any, receiptNo: string | undefined, warning?: { error: string; receiptError: string }): Promise<any> {
+export async function recordPrinted(doc: any, receiptNo: string | undefined): Promise<any> {
   const known = receiptNo && receiptNo !== 'unknown' ? String(receiptNo) : undefined
   const now = new Date()
   const write = (where: Record<string, unknown>, also: Record<string, unknown> = {}) => Invoice.findOneAndUpdate(
@@ -30,9 +30,8 @@ export async function recordPrinted(doc: any, receiptNo: string | undefined, war
       $set: {
         'register.fiscal.state': 'printed', 'register.fiscal.printedAt': now, 'register.printedAt': now, ...also,
         ...(known ? { 'register.fiscal.receiptNo': known, 'register.fiscalReceiptNumber': known } : {}),
-        ...(warning ? { 'register.fiscal.error': warning.error, 'register.receiptError': warning.receiptError } : {}),
       },
-      $unset: { 'register.fiscal.inDoubt': 1, ...(warning ? {} : { 'register.fiscal.error': 1, 'register.receiptError': 1 }) },
+      $unset: { 'register.fiscal.inDoubt': 1, 'register.fiscal.error': 1, 'register.receiptError': 1 },
     },
     { new: true },
   ).lean().exec()
@@ -42,6 +41,45 @@ export async function recordPrinted(doc: any, receiptNo: string | undefined, war
   if (written) return written
   const stands: any = await Invoice.findById(doc._id).lean().exec()
   return printedByHand(stands) ? printedTwice(stands, known, now) : stands
+}
+
+/**
+ * A print that threw, and that nothing proves: `printed` where the counter moved by one (its `number`), or `unknown`.
+ *
+ * ⚠ What the counter alone says is never proof (#1608). A run that stood still past its lease wakes in a turn that is no turn
+ * any more: another till printed on the same device, and its receipt was read as this document's. So it is written only on
+ * this run's own attempt while nobody decided anything, for a sale, a storno and a payment alike. It takes no doubt off, it
+ * gives no number to what a person holds or settled, and it claims no second receipt: a sale's page asks a person to look.
+ */
+export async function recordUnproved(doc: any, said: { state: 'printed' | 'unknown'; number?: string; error: string; receiptError: string }): Promise<any> {
+  const now = new Date()
+  const written = await Invoice.findOneAndUpdate(
+    { _id: doc._id, 'register.fiscal.state': 'pending', ...sameAttempt(doc) },
+    {
+      $set: {
+        'register.fiscal.state': said.state, 'register.fiscal.error': said.error, 'register.receiptError': said.receiptError,
+        ...(said.state === 'printed' ? { 'register.fiscal.printedAt': now, 'register.printedAt': now } : {}),
+        ...(said.number ? { 'register.fiscal.receiptNo': said.number, 'register.fiscalReceiptNumber': said.number } : {}),
+      },
+    },
+    { new: true },
+  ).lean().exec()
+  return written ?? mayHavePrinted(await Invoice.findById(doc._id).lean().exec(), said.number, now)
+}
+
+/**
+ * A person settled this sale as not printed, or as printed by hand, and LGR's own receipt may have come out after all. Said on
+ * its page as a maybe, with the number it would have. ⚠ The number of the receipt by hand is that one slip: it moved the counter.
+ */
+async function mayHavePrinted(sale: any, number: string | undefined, at: Date): Promise<any> {
+  const settled = sale?.type === 'cash_sale' ? sale.register?.settled : undefined
+  if (!settled || (settled.printed && !printedByHand(sale)) || sameReceipt(settled.receiptNumber, number)) return sale
+  logger.warn({ documentId: String(sale._id), byHand: settled.receiptNumber, number }, 'A receipt may have printed after a person settled its sale')
+  return await Invoice.findOneAndUpdate(
+    { _id: sale._id, 'register.settled.at': settled.at },
+    { $set: { 'register.settled.mayHavePrinted': { at, ...(number ? { receiptNumber: number } : {}) } } },
+    { new: true },
+  ).lean().exec() ?? sale
 }
 
 /**

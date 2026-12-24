@@ -13,7 +13,8 @@
  *     A number a person typed is corrected at this door too, until something cites it.
  *   - **A till sale whose receipt failed** (#1583, `byHand`): a person printed one on the device by hand (`by-hand.ts`).
  *   - **One that stands `printed` and in doubt at once** (#1608), which an older version left: its paper is proved, and only its
- *     money is missing. One press books it (`bookPrinted`), nobody asks the device, and "not printed" is refused.
+ *     money is missing. One press books it (`bookPrinted`), nobody asks the device, and "not printed" is refused. ⚠ Where only
+ *     the device's counter said that it printed (`moneyMissing`), it is in doubt like every other: a person looks, and says either.
  *
  * ⚠ What they said is durable from the claim on, and the claim leaves a lease: a document is found by
  * its lapsing until `completedAt`. A settle that stops before the money is booked is finished by the
@@ -51,7 +52,7 @@ import { AuditLog, Invoice } from 'db/models'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { LEASE_MS, takeLease } from '../hot-path-key.js'
 import { assertByHand, momentOffSlip, withItsUnp, writeByHand, type OffTheSlip } from './by-hand.js'
-import { printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
+import { moneyMissing, printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
 import { neverSent } from './unsent-sale.js'
 import { runReceiptSteps } from './payment-receipt.service.js'
 import { PAYMENT_RECEIPT, PAYMENT_STORNO } from './pos-union.js'
@@ -383,7 +384,7 @@ async function bookPrinted(c: RegisterContext, doc: any, printed: boolean): Prom
   if (!printed) throw new RegisterRefusal(409, { ...RECEIPT_IS_PRINTED })
   const now = new Date()
   const claimed: any = await Invoice.findOneAndUpdate(
-    { _id: doc._id, orgId: oid(c.orgId), status: { $ne: 'voided' }, 'register.fiscal.state': 'printed', 'register.fiscal.inDoubt': true },
+    { _id: doc._id, orgId: oid(c.orgId), status: { $ne: 'voided' }, 'register.fiscal.state': 'printed', 'register.fiscal.inDoubt': true, 'register.fiscal.error': null },
     {
       $set: { 'register.settled': { printed: true, by: oid(c.user.id), at: now }, leaseUntil: new Date(now.getTime() + LEASE_MS) },
       $unset: { 'register.fiscal.inDoubt': 1, 'register.receiptError': 1, completedAt: 1 },
@@ -426,7 +427,9 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
   if (answer.byHand) return settleByHand(c, doc, answer, deviceOf)
   const isSale = doc.type === 'cash_sale'
   const inDoubt = isSale ? saleInDoubt(doc, now.getTime()) : !!doc.register?.fiscal?.inDoubt
-  if (!isSale && inDoubt && doc.register.fiscal.state === 'printed') return bookPrinted(c, doc, printed)
+  if (moneyMissing(doc)) return bookPrinted(c, doc, printed)
+  // #1608: printed by the counter's word alone. ⚠ That number may be another receipt's, and a storno was called complete.
+  const counted = !isSale && inDoubt && doc.register.fiscal.state === 'printed'
   // #1553: proved, whatever number is typed: nothing of it reached a printer, so another sale's number would be booked as its own.
   if (inDoubt && printed && neverSent(doc)) throw new RegisterRefusal(409, { ...SALE_NEVER_SENT })
   // A sale must say. A fiscal receipt may: without it the refund of a credit note has nothing to cite.
@@ -456,13 +459,13 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
   const claimed: any = isSale && printed && !receiptNumber ? null : await Invoice.findOneAndUpdate(
     {
       _id: doc._id, orgId: oid(c.orgId), status: { $ne: 'voided' },
-      ...(isSale ? saleInDoubtFilter(now) : { 'register.fiscal.inDoubt': true, completedAt: { $exists: false } }),
+      ...(isSale ? saleInDoubtFilter(now) : { 'register.fiscal.inDoubt': true, ...(counted ? { 'register.fiscal.state': 'printed' } : { completedAt: { $exists: false } }) }),
     },
     {
       $set: {
         'register.settled': { printed, by: oid(c.user.id), at: now, ...(receiptNumber ? { receiptNumber } : {}), ...(typed?.confirmedOver ? { confirmedOver: typed.confirmedOver } : {}) },
         // A finished sale has nothing left to find it by, and nothing left to do.
-        ...(doc.completedAt ? {} : { leaseUntil: new Date(now.getTime() + LEASE_MS) }),
+        ...(doc.completedAt && !counted ? {} : { leaseUntil: new Date(now.getTime() + LEASE_MS) }),
         ...(printed
           // ⚠ What has its number printed when it tried to, which is what a device's last number is read
           // against, and the moment a storno of it cites.
@@ -470,7 +473,10 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
           : { 'register.fiscal.state': 'failed', 'register.fiscal.error': receiptError, 'register.receiptError': receiptError }),
         ...(receiptNumber ? { 'register.fiscal.receiptNo': receiptNumber, 'register.fiscalReceiptNumber': receiptNumber } : {}),
       },
-      $unset: { 'register.fiscal.inDoubt': 1, ...(printed ? { 'register.receiptError': 1 } : {}) },
+      $unset: {
+        'register.fiscal.inDoubt': 1, ...(printed ? { 'register.receiptError': 1 } : {}),
+        ...(counted ? { completedAt: 1, ...(printed ? { 'register.fiscal.error': 1 } : {}), ...(receiptNumber ? {} : { 'register.fiscal.receiptNo': 1, 'register.fiscalReceiptNumber': 1 }) } : {}),
+      },
     },
     { new: true },
   ).lean().exec()

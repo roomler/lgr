@@ -56,6 +56,15 @@ export function saleInDoubtFilter(now = new Date()): Record<string, unknown> {
 }
 
 /**
+ * #1608: a storno or a payment's receipt an older version left printed and in doubt at once, whose paper is proved: only its
+ * money is missing. ⚠ With an error on its print only the counter said so, which another till moves: that one is in doubt like every other.
+ */
+export function moneyMissing(doc: any): boolean {
+  const fiscal = doc?.register?.fiscal
+  return doc?.type !== 'cash_sale' && !!fiscal?.inDoubt && fiscal.state === 'printed' && !fiscal.error
+}
+
+/**
  * #1583: a sale whose receipt a person printed on the fiscal device by hand, and said so at the settle door (`by-hand.ts`).
  * LGR did not print it. ⚠ One settled as printed with no number is one too: the door has always asked a sale for its
  * number, so only a script that wrote what the owner said (2026-12-23) left such.

@@ -68,6 +68,10 @@
       <v-alert v-if="doc.row.fiscal.alsoPrinted" type="error" variant="tonal" class="mb-4" data-testid="receipt-twice">
         {{ $t('cashRegister.byHand.twice', { byHand: doc.row.fiscal.receiptNumber || $t('cashRegister.byHand.twiceNoNumber'), lgr: doc.row.fiscal.alsoPrinted.receiptNumber || $t('cashRegister.byHand.twiceNoNumber') }) }}
       </v-alert>
+      <!-- #1608: and where only the device's counter says so, a person looks. -->
+      <v-alert v-else-if="doc.row.fiscal.mayHavePrinted" type="warning" variant="tonal" class="mb-4" data-testid="receipt-maybe-twice">
+        {{ $t('cashRegister.byHand.maybeTwice', { lgr: doc.row.fiscal.mayHavePrinted.receiptNumber || $t('cashRegister.byHand.twiceNoNumber') }) }}
+      </v-alert>
       <ByHandDialog
         v-if="doc.row.fiscal.failedReceipt || doc.row.fiscal.byHand"
         v-model="byHandOpen"
@@ -335,7 +339,7 @@ const settleWords = computed(() => (({
   sale: { inDoubt: 'saleInDoubt', confirm: 'settleConfirmSale', done: 'saleSettled' },
 } as Record<string, { inDoubt: string; confirm: string; done: string }>)[doc.value?.row.kind] ?? { inDoubt: 'inDoubt', confirm: 'settleConfirm', done: 'settled' }))
 /** #1608: it stands printed, and in doubt all the same. A sale's money stands either way, so it is never one. */
-const unbooked = computed(() => !!doc.value?.row.fiscal.inDoubt && doc.value.row.fiscal.state === 'printed' && doc.value.row.kind !== 'sale')
+const unbooked = computed(() => !!doc.value?.row.fiscal.moneyMissing)
 const settleNumber = ref('')
 // FR-27: the settle door's right, `cash-sales.settle` (a storno's roles).
 const canSettle = computed(() => can(accessGrant(), 'cash-sales.settle'))

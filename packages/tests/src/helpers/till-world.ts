@@ -212,7 +212,7 @@ export async function tillWorld(app: Elysia, opts: TillWorldOptions = {}) {
 
   return {
     org, orgId, warehouse, user, product, sim, deviceId, token, tokenAs, session, sessionId, clerk, clerkToken,
-    call, saleBody, sell, storno, backOfficeSale, sessionlessSale, cashierBackOfficeSale, stock,
+    call, saleBody, cashSaleBody, sell, storno, backOfficeSale, sessionlessSale, cashierBackOfficeSale, stock,
     oid: org._id as Types.ObjectId,
   }
 }

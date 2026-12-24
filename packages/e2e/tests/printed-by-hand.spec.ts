@@ -199,11 +199,39 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await shot(page, `by-hand-9-twice-${size}`)
   })
 
+  test(`LGR's own receipt may have come out: a person is asked to look, and nothing is claimed (${size}, in Bulgarian)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    await salePage(page, { state: 'printed', byHand: true, receiptNumber: '1234', mayHavePrinted: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' } }, () => ({ json: {} }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    const maybe = page.getByTestId('receipt-maybe-twice')
+    await expect(maybe).toContainText('може все пак да е излязъл (номерът му: 1233)', { timeout: 15000 })
+    await expect(maybe).toContainText('Проверете устройството')
+    await expect(page.getByTestId('receipt-twice')).toHaveCount(0)
+    await wide(page)
+    await shot(page, `by-hand-10-maybe-twice-${size}`)
+  })
+
+  test(`a storno only the device's counter called printed: a person looks, and says either (${size}, in Bulgarian)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    const s = await salePage(page, { state: 'printed', inDoubt: true }, () => ({ json: { document: {} }, fiscal: { state: 'failed' } }), 'storno')
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    await expect(page.getByTestId('receipt-in-doubt')).toBeVisible({ timeout: 15000 })
+    await expect(page.getByTestId('receipt-unbooked')).toHaveCount(0)
+    await page.getByTestId('receipt-settle-not-printed').click()
+    await page.getByTestId('receipt-settle-confirm').click()
+    await expect(page.getByTestId('receipt-in-doubt')).toHaveCount(0)
+    expect(s.sent).toEqual([{ printed: false }])
+  })
+
   for (const [kind, says] of [['storno', 'върнатата сума липсва в сесията'], ['payment', 'плащането липсва по фактурата и в сесията']] as const) {
     test(`a ${kind} that stands printed and in doubt: one press books it, and nobody is asked whether it printed (${size}, in Bulgarian)`, async ({ page }) => {
       await page.setViewportSize(viewport)
       await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
-      const s = await salePage(page, { state: 'printed', inDoubt: true, receiptNumber: '0000777' }, () => ({ json: { document: {} }, fiscal: { state: 'printed', receiptNumber: '0000777' } }), kind)
+      const s = await salePage(page, { state: 'printed', inDoubt: true, moneyMissing: true, receiptNumber: '0000777' }, () => ({ json: { document: {} }, fiscal: { state: 'printed', receiptNumber: '0000777' } }), kind)
       await loginForApp(page)
       await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
       await expect(page.getByTestId('receipt-unbooked')).toContainText(says, { timeout: 15000 })
