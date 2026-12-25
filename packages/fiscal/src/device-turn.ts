@@ -228,6 +228,9 @@ const holding = new AsyncLocalStorage<ReadonlySet<string>>()
  */
 const looks = new AsyncLocalStorage<Held>()
 
+/** What this run holds, for work it sets going behind its turn (`outsideTurns`): that sends nothing either once the run stood still. */
+export const heldNow = (): Held | undefined => looks.getStore()
+
 /** Whether this run stood still: from then on it sends the device nothing. False where nothing is held (a Z, a report, a status read). */
 export async function runStoodStill(): Promise<boolean> {
   const held = looks.getStore()

@@ -11,7 +11,7 @@ import { EltradeFiscalPrinter } from './eltrade.js'
 import { IslTcpTransport } from './isl-tcp.js'
 import { tracked } from './in-flight.js'
 import { outsideRequest } from 'db/home/request-context'
-import { PRINTING_COMMANDS, deviceTurn, outsideTurns } from './device-turn.js'
+import { PRINTING_COMMANDS, deviceTurn, heldNow, outsideTurns, runStoodStill } from './device-turn.js'
 import { watchReceipt } from './receipt-left.js'
 import { noteAnswered } from './device-reach.js'
 import { FiscalNotConnectedError } from './errors.js'
@@ -210,17 +210,19 @@ const asking = new Set<string>()
  * after a command that failed (`askIfUnknown`); every 6 hours (`time-sync.service.ts`) and by the device's page, for a
  * memory replaced while the connection stood. Never throws: a device that does not say it still sells.
  */
-export async function askMemoryNumber(deviceId: string, opts: { waitMs?: number; unlessKnown?: boolean } = {}): Promise<boolean> {
+export async function askMemoryNumber(deviceId: string, opts: { waitMs?: number; unlessKnown?: boolean; held?: ReturnType<typeof heldNow> } = {}): Promise<boolean> {
   if (!activeConnections.get(deviceId)?.readFiscalMemoryNumber) return false
   try {
     return await outsideRequest(() => outsideTurns(() => deviceTurn(deviceId, async () => {
       const printer = activeConnections.get(deviceId)
       if (!printer?.readFiscalMemoryNumber || (opts.unlessKnown && printer.fiscalMemoryNumber)) return false
+      // ⚠ Behind a run that stood still, another till may be printing on the device by now (#1626).
+      if (await runStoodStill()) return false
       if (opts.unlessKnown) saysNone.add(printer) // whatever comes of it: it was answering a moment ago
       else saysNone.delete(printer)
       if (await getPrinter(deviceId).readFiscalMemoryNumber!()) saysNone.delete(printer)
       return true
-    }, { printsNothing: true, waitMs: opts.waitMs })))
+    }, { printsNothing: true, waitMs: opts.waitMs, held: opts.held })))
   } catch (e: any) {
     logger.info({ deviceId, error: e?.message }, 'The fiscal device did not say the number of its fiscal memory')
     return false
@@ -232,7 +234,7 @@ function askIfUnknown(deviceId: string, printer: IFiscalPrinter, method: string,
   if (printer.fiscalMemoryNumber || method === 'readFiscalMemoryNumber' || saysNone.has(printer) || asking.has(deviceId)) return
   if (method === 'getStatus' && (result as { connected?: boolean } | undefined)?.connected === false) return
   asking.add(deviceId)
-  void askMemoryNumber(deviceId, { unlessKnown: true }).finally(() => asking.delete(deviceId))
+  void askMemoryNumber(deviceId, { unlessKnown: true, held: heldNow() }).finally(() => asking.delete(deviceId))
 }
 
 /** A device busy for longer is asked by the next refresh: one long report does not hold the others up. */

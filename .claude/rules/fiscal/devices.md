@@ -78,7 +78,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   device on the line said (`memory-number.ts`, `fiscalMemoryNumber` on the driver), written with the attempt and again with
   its outcome, or none. Never of the device's row, of another attempt or of one printed by hand. A print judged or settled
   later keeps what stood. ⚠ **No sale asks for it**: `askMemoryNumber` has a turn of its own, as the device connects, once it
-  answers again after a command that failed, with the clocks' cycle (start, then 6 h) and from the device's page. A driver
+  answers again after a command that failed (never behind a run that stood still: another till may print there by now), with
+  the clocks' cycle (start, then 6 h) and from the device's page. A driver
   forgets it when an exchange fails, and an Eltrade when its document count goes back. ⚠ 5Ah never goes through the Datecs
   `buildFrame`: +20h makes it 7Ah, which opens a service receipt.
 
