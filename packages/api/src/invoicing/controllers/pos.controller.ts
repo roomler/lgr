@@ -21,6 +21,7 @@ import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { buildSessionReport, reportErrorCode, reportErrorRef, type SessionReport } from 'services/biz/cash-register/session-report'
 import { owedZDoor } from '../lib/owed-z.js'
 import { otherDevicesOf, otherDevicesOfClosed } from '../lib/other-devices.js'
+import { withOwedBeside } from '../lib/auto-close-device.js'
 import {
   carriesLgrsZ, closeIsDead, closeSession, closedAutomatically, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, afterLostReopen, SESSION_PUT_BACK, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
 } from '../lib/session-close.js'
@@ -344,7 +345,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
     const result = await r.posSessions.findAll(filter, { page, size, sort: { [sortBy]: sortOrder } })
     // #1553: the till asks with its sessions, so that a page that lost its basket shows the sale nothing was sent of.
     const open = query.unsent === 'true' ? result.items.filter((s: any) => s.status === 'open').map((s: any) => s.id) : null
-    return { sessions: result.items, ...result, ...(open ? { unsentSales: await unsentSales(orgId, open) } : {}) }
+    const items = await withOwedBeside(orgId, result.items) // #1646
+    return { sessions: items, ...result, items, ...(open ? { unsentSales: await unsentSales(orgId, open) } : {}) }
   }, { isSignIn: true })
   .get('/session/:id', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })

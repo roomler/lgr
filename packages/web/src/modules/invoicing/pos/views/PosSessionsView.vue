@@ -96,14 +96,27 @@
               >
                 {{ $t('pos.sessions.zOwed') }}
               </v-chip>
-              <!-- #1349 (fourth, fifth review): the automatic close left it open for a person: the device refused its Z (device_refused), or it never ran on a device that is online (z_not_run). -->
+              <!-- #1646: closed by itself on the device of its sales; another one has a storno of it and no Z since. -->
+              <v-chip
+                v-for="d in item.otherDevices"
+                :key="d.deviceNumber ?? d.name"
+                size="x-small"
+                color="warning"
+                variant="tonal"
+                prepend-icon="mdi-printer-alert"
+                :title="$t('pos.sessions.otherDeviceZTitle', { device: d.deviceNumber ? `${d.name} (${d.deviceNumber})` : d.name })"
+                data-testid="session-other-device-z"
+              >
+                {{ $t('pos.sessions.otherDeviceZ', { device: d.name }) }}
+              </v-chip>
+              <!-- #1349 (fourth, fifth review): the automatic close left it open for a person: the device refused its Z (device_refused), or it never ran on a device that is online (z_not_run). #1646: or its sales are not on one device (device_ambiguous). -->
               <v-chip
                 v-if="item.status === 'open' && item.autoCloseLeft"
                 size="x-small"
                 color="warning"
                 variant="tonal"
                 prepend-icon="mdi-printer-alert"
-                :title="$t(item.autoCloseLeft.reason === 'z_not_run' ? 'pos.sessions.autoCloseLeftNotRunTitle' : 'pos.sessions.autoCloseLeftTitle', { error: item.autoCloseLeft.error || '-' })"
+                :title="$t(AUTO_CLOSE_LEFT[item.autoCloseLeft.reason] ?? 'pos.sessions.autoCloseLeftTitle', { error: item.autoCloseLeft.error || '-' })"
                 data-testid="session-auto-close-left"
               >
                 {{ $t('pos.sessions.autoCloseLeft') }}
@@ -360,6 +373,12 @@ const dateFrom = ref<string | null>(null)
 const dateTo = ref<string | null>(null)
 
 const statusOptions = computed(() => ['open', 'closed'].map(value => ({ title: t(`pos.sessions.states.${value}`), value })))
+
+/** What the chip of a session the automatic close left says, by its reason; else the device refused its Z. */
+const AUTO_CLOSE_LEFT: Record<string, string> = {
+  z_not_run: 'pos.sessions.autoCloseLeftNotRunTitle',
+  device_ambiguous: 'pos.sessions.autoCloseLeftDeviceTitle',
+}
 
 // A session whose close died in its Z: the dialog asks the server, which puts it back and says what to do.
 const closing = ref<any>(null)

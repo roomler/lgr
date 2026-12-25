@@ -10,7 +10,7 @@ import { eventBus } from 'services/events/event-bus'
 import { inTransaction } from 'services/biz/transaction'
 import { enqueuePosting } from 'services/biz/postings/posting.service'
 import { logger } from 'services/logger'
-import { Invoice, Org, POSSession } from 'db/models'
+import { Org, POSSession } from 'db/models'
 import { loadPosRows } from 'services/biz/cash-register/pos-union'
 import { SESSION_CLOSING, bookedOnItsSession, releaseOrphanClaimsOfSession } from 'services/biz/cash-register/register.service'
 import { isDeviceConnected, lostHereAt } from 'fiscal/fiscal-device.service'
@@ -28,6 +28,7 @@ import { REPORT_MAX_MS, SERVICE_CASH_MAX_MS } from 'fiscal/eltrade'
 import { finishDeadSales, finishInterruptedDocuments, zIsTheDevices, zReportOwingFloat } from './cash-register-till.js'
 import { receiptOpenAnswer, receiptOpenOnDevice } from './z-receipt-open.js'
 import { otherDevicesOfClosed } from './other-devices.js'
+import { DEVICE_AMBIGUOUS, autoCloseDevice } from './auto-close-device.js'
 import {
   CARRIES_LGRS_Z, CLOSE_NOT_RECORDED, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR, SESSION_UNREAD, CLOSE_NOT_RUN_OWED_Z, Z_NOT_RECORDED, CLOSE_TAKEN_OVER, CLOSE_TAKEN_OVER_AFTER_OWED_Z, DEVICE_REFUSED_Z, Z_NOT_RUN, carriesLgrsZ, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, type LgrsZElsewhere,
 } from './close-not-recorded.js'
@@ -215,25 +216,6 @@ export async function resolveFiscalDeviceForClose(orgId: string, warehouseId: st
 }
 
 /**
- * FR-9.11 (#1349, third review): the device an automatic close closes the session's day on, and owes its Z on: the one
- * the session's documents printed on (`register.fiscalDeviceNumber`, and its opening float's), and with nothing printed
- * yet, the warehouse's only active device. `ambiguous` when that is not one active device of the warehouse (documents on
- * two, a device since deactivated, two devices and nothing printed): the session is then a person's to close. A Z owed
- * on the wrong device closed the other till's day and left this one's open. `device` null: the warehouse has none.
- */
-export async function autoCloseDevice(orgId: string, session: any): Promise<{ device: any | null } | { ambiguous: true }> {
-  const devices = await getRepos().fiscalDevices.findMany({ orgId, warehouseId: String(session.warehouseId), isActive: true })
-  const printedOn = (await Invoice.distinct('register.fiscalDeviceNumber', { orgId, 'register.sessionId': session._id ?? session.id }).exec())
-    .filter(Boolean).map(String)
-  const numbers = new Set([...printedOn, ...(session.deviceFloat?.deviceNumber ? [String(session.deviceFloat.deviceNumber)] : [])])
-  if (!numbers.size) return devices.length <= 1 ? { device: devices[0] ?? null } : { ambiguous: true }
-  if (numbers.size > 1) return { ambiguous: true }
-  const [number] = numbers
-  const device = devices.find(d => String(d.deviceNumber) === number)
-  return device ? { device } : { ambiguous: true }
-}
-
-/**
  * FR-9.11 (#1349, fourth review): who holds the device now, read from this process and from the presence rows of every
  * pod: `held_here`, `held_elsewhere` (another process holds it, and its turn is there), or null when nothing does.
  */
@@ -243,12 +225,6 @@ export async function deviceHeldNow(orgId: string, device: { id: string; deviceN
   if (row && !isOurs(row, fiscalSelf())) return 'held_elsewhere'
   return null
 }
-
-/** FR-9.11: what an automatic close answers for a session whose device is not one device (`autoCloseDevice`). */
-export const DEVICE_AMBIGUOUS = {
-  code: 'device_ambiguous',
-  message: 'This session\'s documents are not on one fiscal device of its warehouse: a person closes it, on the device they choose.',
-} as const
 
 /**
  * The device a session's reports print on: the one its close used, once it is closed, and until
@@ -515,6 +491,8 @@ export async function closeSession(input: CloseInput): Promise<any> {
 
   let breakdown: ClosingLine[]
   let device: any
+  /** #1646: the other devices an automatic close's session has stornos on, for the mark in POS Sessions. */
+  let beside: string[] | undefined
   let held: boolean
   let zByHand: boolean
   /** LGR's Z the session carries (an earlier close's, which printed and could not be recorded), read afresh. */
@@ -534,20 +512,22 @@ export async function closeSession(input: CloseInput): Promise<any> {
     }
     // ⚠ The session as it stands after that look, not as claimed: one that finished between the two is
     // found by neither, and what it booked is here. Nothing can land after this.
-    const expected = expectedTotals((await POSSession.findOne({ _id: id, orgId }).lean().exec()) ?? claimed)
+    const stands = (await POSSession.findOne({ _id: id, orgId }).lean().exec()) ?? claimed
+    const expected = expectedTotals(stands)
     // FR-9.11: nobody counted an automatic close: expected only, no difference, nothing over or short to book. Read
     // before the Z: after it, nothing may throw before the close is recorded.
     breakdown = counted ? buildClosingBreakdown(expected, counted) : uncountedBreakdown(expected)
 
     // FR-9.11: the automatic close closes on the device the session's documents printed on, or not at all (a person's):
-    // read now that nothing new can land on the session.
+    // read now that nothing new can land on the session, its opening amount as it stands too (#1646).
     if (auto) {
-      const which = await autoCloseDevice(orgId, session)
+      const which = await autoCloseDevice(orgId, stands)
       if ('ambiguous' in which) {
         await release()
         return status(409, { ...DEVICE_AMBIGUOUS })
       }
       device = which.device
+      beside = which.beside
     } else {
       device = await resolveFiscalDeviceForClose(orgId, String(session.warehouseId))
     }
@@ -818,6 +798,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
             // This close's own Z printed on `device`. Otherwise the device is written below, never over LGR's Z.
             ...(device && zPrinted ? { fiscalDeviceId: device.id } : {}),
             ...(auto ? { autoClosedAt: closedAt } : {}),
+            ...(beside ? { autoClosedBeside: beside } : {}),
             ...(zOwed ? { zOwed } : {}),
           },
           $unset: { fiscalError: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, zNotRun: 1, autoCloseLeft: 1, closeNotRecorded: 1, closeZUnsent: 1 },

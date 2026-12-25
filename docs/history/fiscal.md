@@ -1371,7 +1371,7 @@ one printed the owed Z, then an empty second; a long turn with an owed Z first l
 refused for no paper was read as never run; and a counter that did not move was read as "not printed".
 
 - **The claim carries the read's filter** (`autoClosable`): the pass's list is stale by its claim.
-- **The session's device, or a person's** (`autoCloseDevice`, `device_ambiguous`).
+- **The session's device, or a person's** (`autoCloseDevice`, `device_ambiguous`; since #1646 the device of its sales, when the other holds only stornos).
 - **Only a sale can spend a CS number** (it draws it before its turn); a keyless storno now waits under a placeholder
   and draws in its turn. No УНП is ever spent.
 - **A paper or printer state in a Z's refusal, or a counter that did not move, is `unknown`**, for a manager.
@@ -1663,8 +1663,10 @@ storno gave its sale back before it was ended; and one that gave way was removed
   to turn it on on its page (`why: 'missing'` now). Tests: `integration/sale-device-busy.flow.test.ts`, with one for each condition by which a
   document's own device is found.
   A session that reverses a sale of another device closed with a Z on its own device and said nothing of the other, whose day stayed open. The
-  close still prints that one Z, and names the other device now. Tests: `integration/session-other-device.flow.test.ts`. Open: the automatic
-  close leaves such a session to a person (`device_ambiguous`), and no screen tells anybody.
+  close still prints that one Z, and names the other device now. Tests: `integration/session-other-device.flow.test.ts`. The automatic
+  close left such a session to a person (`device_ambiguous`), and no screen told anybody. By the owner's ruling of 2026-12-25 it closes it on the
+  device of its sales when the other one holds only stornos of it, and POS Sessions marks that the other owes a Z; a session with sales on both is
+  a person's, and is marked too (`auto-close-device.ts`). Tests: `integration/session-auto-close-two-devices.flow.test.ts`.
 - That the device proved it is on the document and on the trail all the same, and then its number is no typing mistake: it is not taken back,
   not even by a person who presses as the device answers (late-RV8's probe: the trail alone was read before, and written after). One that came out with
   no number, of a sale settled "not printed" with a receipt said to be reversed, may be that one: it stands beside, and a person says.
