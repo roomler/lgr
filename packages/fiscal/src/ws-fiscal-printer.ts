@@ -23,6 +23,7 @@ import type {
 } from './types.js'
 import { paymentCode } from './types.js'
 import { buildFrame, formatDatecsDate, formatDatecsDateTime, parseDatecsDateTime, parseResponse, CMD } from './datecs.js'
+import { DIAGNOSTIC_READ_MS, diagnosticsFrame, memoryInAnswer } from './memory-number.js'
 import { logger } from 'services/logger'
 import { stagedPrint } from './print-stage.js'
 import { assertNotStoodStill } from './device-turn.js'
@@ -52,6 +53,8 @@ export class WebSocketFiscalPrinter implements IFiscalPrinter {
   private sendCommand: SendCommandFn
   private seq = 0
   private deviceId: string
+  /** ⚠ Of the device that answers now: forgotten when an exchange fails (#1650). */
+  private memory?: string
 
   constructor(sendCommand: SendCommandFn, deviceId: string) {
     this.sendCommand = sendCommand
@@ -64,11 +67,27 @@ export class WebSocketFiscalPrinter implements IFiscalPrinter {
   }
 
   private async send(cmd: number, data: string = ''): Promise<string> {
+    return parseResponse(await this.exchange(buildFrame(this.nextSeq(), cmd, data))).data
+  }
+
+  private async exchange(frame: Buffer, opts?: FiscalExchangeOptions): Promise<Buffer> {
     await assertNotStoodStill() // #1617
-    const frame = buildFrame(this.nextSeq(), cmd, data)
-    const responseBuffer = await this.sendCommand(frame)
-    const response = parseResponse(responseBuffer)
-    return response.data
+    try {
+      return await this.sendCommand(frame, opts)
+    } catch (e) {
+      this.memory = undefined
+      throw e
+    }
+  }
+
+  get fiscalMemoryNumber(): string | undefined {
+    return this.memory
+  }
+
+  async readFiscalMemoryNumber(): Promise<string | undefined> {
+    this.memory = undefined
+    const frame = diagnosticsFrame(this.nextSeq())
+    return this.memory = memoryInAnswer(frame, await this.exchange(frame, { protocol: 'isl', timeoutMs: DIAGNOSTIC_READ_MS }))
   }
 
   async connect(): Promise<void> {
@@ -87,6 +106,7 @@ export class WebSocketFiscalPrinter implements IFiscalPrinter {
         connected: true,
         paperPresent: true,
         fiscalMemoryOk: true,
+        fiscalMemoryNumber: this.memory,
         serialNumber: parts[0] || undefined,
         firmwareVersion: parts[1] || undefined,
         errors: [],

@@ -151,6 +151,11 @@ export interface IInvoiceRegister {
     mode?: 'fiscal' | 'text'
     attemptedAt?: Date
     counterBefore?: number
+    /**
+     * #1650: the number of the device's fiscal memory, as the device said it when this receipt printed: a storno names it, and
+     * nobody can read it once the device is gone. On a fiscal print LGR began, printed or not. Absent: the device did not say.
+     */
+    memoryNumber?: string
     receiptNo?: string
     printedAt?: Date
     error?: string
@@ -746,6 +751,7 @@ const invoiceSchema = new Schema<IInvoice>(
             mode: { type: String, enum: ['fiscal', 'text'] },
             attemptedAt: Date,
             counterBefore: Number,
+            memoryNumber: String,
             receiptNo: String,
             printedAt: Date,
             error: String,

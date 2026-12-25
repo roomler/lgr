@@ -105,8 +105,11 @@ async function refusedNow(read: TurnRefusal, deviceId: string): Promise<string |
  */
 export type TurnRefusal = (deviceId: string, maxTimeMS: number) => Promise<string | null>
 let refusal: TurnRefusal | null = null
-export function setTurnRefusal(fn: TurnRefusal | null): void {
+/** Answers the one that stood, for whoever puts it back. */
+export function setTurnRefusal(fn: TurnRefusal | null): TurnRefusal | null {
+  const was = refusal
   refusal = fn
+  return was
 }
 
 /**
@@ -270,6 +273,14 @@ export function lookingAnew<T>(stillOurs: (() => Promise<boolean>) | undefined, 
 /** Whether this async context holds the device's turn. (#869: only an operation that does not is an outermost one.) */
 export function inDeviceTurn(deviceId: string): boolean {
   return !!holding.getStore()?.has(deviceId)
+}
+
+/**
+ * #1650: work a document's command only sets going, which is none of that document's: it queues for a turn of its own,
+ * where inside the document's it would land between two of its commands.
+ */
+export function outsideTurns<T>(run: () => T): T {
+  return holding.exit(() => looks.exit(run))
 }
 
 /**

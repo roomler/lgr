@@ -11,7 +11,7 @@ import { recordAuditEntry, systemActor } from '../audit-log.service.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { printedByHand } from './in-doubt.js'
 import { asSaid, isReversed, movesReversed, notReversed, saysReversed } from './said-reversed.js'
-import { notOverSettled, sameAttempt } from './unsent-sale.js'
+import { memoryOf, notOverSettled, sameAttempt } from './unsent-sale.js'
 
 /**
  * The receipt printed. ⚠ Its number only when the device gave one: a Tremol closes before it can be asked, and 'unknown'
@@ -35,7 +35,7 @@ export async function recordPrinted(doc: any, receiptNo: string | undefined, loo
     { _id: doc._id, status: { $ne: 'voided' }, ...notOverSettled(doc), $nor: [notOverAnothers(doc), ...(known ? saysReversed(known) : [mayBeReversed])], ...where },
     {
       $set: {
-        'register.fiscal.state': 'printed', 'register.fiscal.printedAt': now, 'register.printedAt': now, ...also,
+        'register.fiscal.state': 'printed', 'register.fiscal.printedAt': now, 'register.printedAt': now, ...memoryOf(doc), ...also,
         ...(known ? { 'register.fiscal.receiptNo': known, 'register.fiscalReceiptNumber': known } : {}),
         ...(look ? { 'register.receiptError': look } : {}),
       },
@@ -120,7 +120,7 @@ export async function recordUnproved(doc: any, said: { state: 'printed' | 'unkno
     { _id: doc._id, 'register.fiscal.state': 'pending', ...sameAttempt(doc) },
     {
       $set: {
-        'register.fiscal.state': said.state, 'register.fiscal.error': said.error, 'register.receiptError': said.receiptError,
+        'register.fiscal.state': said.state, 'register.fiscal.error': said.error, 'register.receiptError': said.receiptError, ...memoryOf(doc),
         ...(said.state === 'printed' ? { 'register.fiscal.printedAt': now, 'register.printedAt': now } : {}),
         ...(said.number ? { 'register.fiscal.receiptNo': said.number, 'register.fiscalReceiptNumber': said.number } : {}),
       },

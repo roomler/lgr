@@ -7,10 +7,11 @@ import { createTestOrg, createTestWarehouse, createTestFiscalDevice, createTestP
 import { tokenize } from 'services/biz/auth.service'
 import { mongoose } from 'db/connection'
 import { EltradeSimulator } from '../helpers/eltrade-simulator'
-import { setupFiscalBridgeWS } from '../../../api/src/websocket/fiscal-bridge'
+import { rebindBridgePrinter, setupFiscalBridgeWS } from '../../../api/src/websocket/fiscal-bridge'
 import { fiscalDeviceController } from '../../../api/src/controllers/fiscal-device.controller'
 import { getPrinter, isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
+import { buildTremolFrame } from 'fiscal/tremol'
 import { IslResponseCollector } from 'ui-shared/composables/fiscalIslResponse'
 
 /**
@@ -54,7 +55,7 @@ interface FakeBrowser {
 }
 
 /** Connect and relay like the browser does; resolves once registered. */
-async function connectBrowser(orgId: string, deviceNumber: string, sim: EltradeSimulator): Promise<FakeBrowser> {
+async function connectBrowser(orgId: string, deviceNumber: string, sim: EltradeSimulator, asItCame = false): Promise<FakeBrowser> {
   const ws = new WebSocket(`ws://localhost:${port}/ws/fiscal-bridge`)
   sockets.push(ws)
   const messages: any[] = []
@@ -73,8 +74,9 @@ async function connectBrowser(orgId: string, deviceNumber: string, sim: EltradeS
     const frame = Buffer.from(msg.frame, 'base64')
     try {
       const collector = new IslResponseCollector(frame[2])
-      collector.push(new Uint8Array(await sim.exchange(frame)))
-      ws.send(JSON.stringify({ type: 'fiscal:response', commandId: msg.commandId, frame: Buffer.from(collector.bytes()).toString('base64') }))
+      const answer = new Uint8Array(await sim.exchange(frame))
+      collector.push(answer)
+      ws.send(JSON.stringify({ type: 'fiscal:response', commandId: msg.commandId, frame: Buffer.from(asItCame ? answer : collector.bytes()).toString('base64') }))
     } catch (e: any) {
       ws.send(JSON.stringify({ type: 'fiscal:response:error', commandId: msg.commandId, error: e.message }))
     }
@@ -182,6 +184,22 @@ async function listDevices(orgId: string) {
   const res = await fetch(`http://localhost:${port}/org/${orgId}/fiscal/device?isActive=true&size=0`, { headers: { authorization: `Bearer ${token}` } })
   return res.json() as Promise<any>
 }
+
+it('a Tremol says its fiscal memory as its bridge registers, and again when its driver is changed under it (#1650)', async () => {
+  const org = await createTestOrg()
+  const warehouse = await createTestWarehouse(org._id)
+  const device = await createTestFiscalDevice(org._id, warehouse._id, { deviceNumber: 'ZK123456', manufacturer: 'tremol', connectionType: 'browser' } as any)
+  const [orgId, deviceId] = [String(org._id), String(device._id)]
+  const asked: number[] = []
+  // The browser relays what the device says as it came. This one says its numbers (60h), and acknowledges the rest.
+  const says = { exchange: async (f: Uint8Array) => { asked.push(f[3]); return f[3] === 0x60 ? buildTremolFrame(1, 0x60, 'ZK123456;50123456') : Buffer.from([0x06]) } }
+  await connectBrowser(orgId, 'ZK123456', says as any, true)
+  const known = async () => { for (let i = 0; i < 100 && !getPrinter(deviceId).fiscalMemoryNumber; i++) await Bun.sleep(10); return getPrinter(deviceId).fiscalMemoryNumber }
+  expect([await known(), asked]).toEqual(['50123456', [0x60]])
+  expect(rebindBridgePrinter(deviceId, orgId, 'ZK123456', 'tremol')).toBe(true)
+  expect(getPrinter(deviceId).fiscalMemoryNumber).toBeUndefined()
+  expect([await known(), asked]).toEqual(['50123456', [0x60, 0x60]])
+}, 30_000)
 
 describe('the device list, as the POS terminal reads it', () => {
   it('says a device is connected exactly while a bridge holds it', async () => {

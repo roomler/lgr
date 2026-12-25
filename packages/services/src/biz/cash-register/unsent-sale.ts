@@ -10,6 +10,7 @@
 import { Invoice } from 'db/models'
 import { LEASE_MS } from '../hot-path-key.js'
 import { attemptIs } from './held.js'
+import type { RegisterPrinter } from './printer.js'
 import { RegisterRefusal, SESSION_CLOSING, runSaleSteps, setRegister, settleKeyedDocument, type RegisterContext } from './register.service.js'
 
 /** What stands on a sale finished with nothing sent (its close, its storno, a shop that sells without a printer). */
@@ -68,15 +69,35 @@ export function sameAttempt(doc: any): Record<string, unknown> {
  * ⚠ The one write that lets a document print: `attemptedAt`, before its first command, only while it is still `pending`
  * and nobody else began since it was read. Of two runs one gets it, and null means: send nothing.
  */
-export async function beginPrint(doc: any, counterBefore?: number): Promise<any | null> {
+export async function beginPrint(doc: any, counterBefore?: number, memoryNumber?: string): Promise<any | null> {
   const begun: any = await Invoice.findOneAndUpdate(
     { _id: doc._id, status: { $ne: 'voided' }, 'register.fiscal.state': 'pending', ...sameAttempt(doc) },
-    { $set: { 'register.fiscal.attemptedAt': new Date(), ...(counterBefore === undefined ? {} : { 'register.fiscal.counterBefore': counterBefore }) } },
+    {
+      $set: {
+        'register.fiscal.attemptedAt': new Date(), ...(counterBefore === undefined ? {} : { 'register.fiscal.counterBefore': counterBefore }),
+        ...(memoryNumber ? { 'register.fiscal.memoryNumber': memoryNumber } : {}),
+      },
+      // ⚠ #1650: never the number an earlier attempt met: the memory, or the device, may be another one by now.
+      ...(memoryNumber ? {} : { $unset: { 'register.fiscal.memoryNumber': 1 } }),
+    },
     { new: true },
   ).lean().exec()
   if (begun) attemptIs(begun.register.fiscal.attemptedAt)
   return begun
 }
+
+/**
+ * #1650: `begun` with the memory's number as the device says it now that the receipt went out, or tried to: a print that began
+ * before LGR had it may know it by its end. What it said at the beginning stands where it says nothing now.
+ */
+export function withMemory(begun: any, printer: RegisterPrinter): any {
+  const memoryNumber = printer.memoryNumber?.()
+  return memoryNumber ? { ...begun, register: { ...begun.register, fiscal: { ...begun.register.fiscal, memoryNumber } } } : begun
+}
+
+/** That number, for the write that says a receipt printed, or may have. */
+export const memoryOf = (doc: any): Record<string, string> =>
+  doc.register?.fiscal?.memoryNumber ? { 'register.fiscal.memoryNumber': doc.register.fiscal.memoryNumber } : {}
 
 /**
  * What ends or removes a document asks of it: that it is no further than this run read it. ⚠ A storno that prints nothing has no

@@ -1719,3 +1719,23 @@ and both sales got one number; the opening amount went out twice. 32 of the 36 c
 - Tests: `unit/print-look.test.ts` (each driver, the clocks, the verdicts) and `integration/till-late-command.flow.test.ts` (two processes; the
   one that stood still wakes with its steady clock 130 s on), and `integration/till-short-stall.flow.test.ts` (25 to 130 s, with another
   till on the device meanwhile and with none, and a database that is away).
+
+## A receipt keeps the number of its device's fiscal memory (2026-12-25, #1650)
+
+A storno names the fiscal memory of the receipt it reverses (Н-18 чл. 31 ал. 2). LGR kept the device's number only, and a memory
+that is replaced takes its number with it: nobody could say afterwards which one a receipt was in.
+
+- **Where each driver reads it**: Eltrade in 5Ah, which it read already for its model; Tremol in 60h; Datecs (and Daisy) in 5Ah, in the
+  right ISL frame. The pages are quoted in `fiscal/memory-number.ts`. The Datecs and Tremol reads are built from the protocols and
+  have met no hardware. A server connects neither a Tremol nor anything else by the `TremolFiscalPrinter` class, so it reads none.
+- **The Eltrade read took the last field of 8 digits.** With the memory missing that could be `<Sw>`, the switches ("00001000"). It is
+  now the field beside the serial, and never one of only zeros and ones.
+- **How soon a replaced memory is known.** At once when the device connects again or LGR starts; at the first command answered after one
+  that failed. Where the connection outlived the swap and nothing was asked while the device was off: from an Eltrade at the next
+  read of its document count when that went back, else from the device's page or the clocks' cycle, within 6 hours.
+- **A receipt with none**: a device that does not say it; a sale on a Datecs or a Tremol that is in its turn before the question asked
+  at the connect; a slip in text; one a person printed by hand; everything before this release.
+- **Old receipts are left as they are.** Those of a device whose memory never changed could be filled later from what it says now, where
+  its receipts' numbers run on without going back and the service's papers show no replacement. Not built.
+- SUPTO version 13: `register.fiscal.memoryNumber`.
+- Tests: `unit/fiscal-memory-number.test.ts` (each driver) and `integration/fiscal-memory-number.flow.test.ts` (the receipts).

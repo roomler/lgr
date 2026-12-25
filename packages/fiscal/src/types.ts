@@ -162,6 +162,15 @@ export interface IFiscalPrinter {
   getStatus(): Promise<FiscalDeviceStatus>
 
   /**
+   * #1650: the fiscal memory's number as the device on this connection said it. Undefined until it has, once it stopped
+   * answering (what answers next may be another device, or have another memory), and where it says none. Sends nothing.
+   */
+  readonly fiscalMemoryNumber?: string
+
+  /** Asks the device for it, one command, and forgets what it said before. ⚠ Never as a part of a sale. */
+  readFiscalMemoryNumber?(): Promise<string | undefined>
+
+  /**
    * The number of the last document the device recorded, or undefined if it cannot say.
    *
    * Optional, and what makes a POS sale crash-safe (FR-20.37): read before printing, and read

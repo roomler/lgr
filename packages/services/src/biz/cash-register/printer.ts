@@ -26,6 +26,8 @@ export interface RegisterPrinter {
    * before printing and again on a resume: it is how print-once tells "printed" from "not printed".
    */
   lastReceiptNumber(): Promise<number | undefined>
+  /** #1650: the number of the device's fiscal memory, as the device on the line said it, or `undefined`. Sends nothing. */
+  memoryNumber?(): string | undefined
   /** Whether a receipt is open on the device, or `undefined` when it cannot say. */
   receiptOpen?(): Promise<boolean | undefined>
   /**

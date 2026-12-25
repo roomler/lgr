@@ -146,7 +146,8 @@ async function claim(orgId: string, doc: any, by: string, slip: OffTheSlip | und
         // One whose request died after its print was given up: whoever says this finishes it, as a settle does.
         ...(doc.completedAt ? {} : { leaseUntil: new Date(now.getTime() + LEASE_MS) }),
       },
-      $unset: { 'register.receiptError': 1, 'register.fiscal.error': 1 },
+      // #1650: the memory LGR's own attempt met is not proved to be the one this receipt is in.
+      $unset: { 'register.receiptError': 1, 'register.fiscal.error': 1, 'register.fiscal.memoryNumber': 1 },
     },
     { new: true, session },
   ).lean().exec()

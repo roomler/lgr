@@ -60,6 +60,7 @@ import {
   parseDeviceDateTime,
 } from './zoned-time.js'
 import { logger } from 'services/logger'
+import { parseEltradeDiagnostics, type EltradeDiagnostics } from './eltrade-diagnostics.js'
 import { goesOutAgain, isFatalTransportError, unanswered } from './eltrade-transport.js'
 import { stagedPrint } from './print-stage.js'
 import { assertNotStoodStill } from './device-turn.js'
@@ -324,34 +325,6 @@ function stateHints(s: EltradeStatus): string[] {
 
 // ── Parsing helpers ────────────────────────────────────────────────────────
 
-export interface EltradeDiagnostics {
-  model?: string
-  firmwareVersion?: string
-  serialNumber?: string
-  fiscalMemoryNumber?: string
-  raw: string
-}
-
-/**
- * 5Ah answer. The protocol lists `<Name>,<FwRev> <FwDate> <FwTime>,<Chk>,<Sw>,<Ser>,<FM>`
- * but real devices send an extra field (ErpNet.FP reads 7), so fields are recognised by
- * shape rather than position: the serial is two letters + six digits (ED123456), the fiscal
- * memory number eight digits.
- */
-export function parseEltradeDiagnostics(text: string): EltradeDiagnostics {
-  const fields = text.split(',').map(f => f.trim())
-  const serialNumber = fields.find(f => /^[A-Z]{2}\d{6}$/.test(f))
-  const fiscalMemoryNumber = [...fields].reverse().find(f => /^\d{8}$/.test(f))
-  const firmwareVersion = fields.find(f => /\d{2}[A-Za-z]{3}\d{2}/.test(f)) ?? fields[1]
-  return {
-    model: fields[0] || undefined,
-    firmwareVersion: firmwareVersion || undefined,
-    serialNumber,
-    fiscalMemoryNumber,
-    raw: text,
-  }
-}
-
 /**
  * An amount as a device reports it. With a decimal point it is read as written; without one
  * it is an integer count of cents — the ISL convention ErpNet.FP also relies on.
@@ -475,7 +448,10 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   private receipt: ReceiptState | null = null
   /** A service (non-fiscal) receipt this driver is printing: set before its 26h is sent. */
   private textReceipt = false
+  /** ⚠ Of the device that answers now: forgotten when an exchange fails, for it may come back as another one (#1650). */
   private diagnostics: EltradeDiagnostics | null = null
+  /** The last document number it said. */
+  private lastDocument = 0
   private taxRates: (number | null)[] | null = null
   /** Status carried by the most recent answer. */
   lastStatus: EltradeStatus | null = null
@@ -581,6 +557,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       try {
         raw = new Uint8Array(await this.exchangeFn(frame, { protocol: 'isl', timeoutMs }))
       } catch (e: any) {
+        this.diagnostics = null
         const message = String(e?.message || e)
         if (isFatalTransportError(message)) {
           // A bridge that gave up waiting is a timeout; one that is gone is not connected.
@@ -661,6 +638,15 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     return d
   }
 
+  get fiscalMemoryNumber(): string | undefined {
+    return this.diagnostics?.fiscalMemoryNumber
+  }
+
+  async readFiscalMemoryNumber(): Promise<string | undefined> {
+    this.diagnostics = null
+    return (await this.readDiagnostics()).fiscalMemoryNumber
+  }
+
   async getStatus(): Promise<FiscalDeviceStatus> {
     try {
       const status = await this.readStatus()
@@ -700,7 +686,11 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   private async readLastDocumentNumber(): Promise<string | undefined> {
     const { data } = await this.request(ELTRADE_CMD.LAST_DOCUMENT_NUMBER, '', { check: false })
     const n = data.trim()
-    return /^\d+$/.test(n) ? n : undefined
+    if (!/^\d+$/.test(n)) return undefined
+    // #1650: a count that went back is not the count of the device, or of the memory, that was here.
+    if (Number(n) < this.lastDocument) this.diagnostics = null
+    this.lastDocument = Number(n)
+    return n
   }
 
   private async readTaxRates(): Promise<(number | null)[]> {

@@ -29,6 +29,7 @@ import type {
   StornoReason,
 } from './types.js'
 import { paymentCode } from './types.js'
+import { DIAGNOSTIC_READ_MS, answersFrame, diagnosticsFrame, memoryInAnswer } from './memory-number.js'
 import { logger } from 'services/logger'
 import { formatDeviceDateTime, parseDeviceDateTime } from './zoned-time.js'
 import { stagedPrint } from './print-stage.js'
@@ -146,6 +147,8 @@ class DatecsTransport {
   private socket: any = null // TCP socket or serial port
   private config: FiscalConnectionConfig
   private seq = 0
+  /** ⚠ The memory of the device that answers now: forgotten when an exchange fails (#1650). */
+  memory?: string
 
   constructor(config: FiscalConnectionConfig) {
     this.config = config
@@ -175,28 +178,41 @@ class DatecsTransport {
   }
 
   async sendCommand(cmd: number, data: string = ''): Promise<string> {
+    return parseResponse(await this.exchange(buildFrame(this.nextSeq(), cmd, data), buf => buf.includes(ETX_FRAME), 10_000)).data
+  }
+
+  /** #1650: 5Ah. Kept until the device stops answering. */
+  async readMemory(): Promise<string | undefined> {
+    this.memory = undefined
+    const frame = diagnosticsFrame(this.nextSeq())
+    return this.memory = memoryInAnswer(frame, await this.exchange(frame, buf => answersFrame(frame, buf), DIAGNOSTIC_READ_MS))
+  }
+
+  private nextSeq(): number {
+    this.seq = (this.seq + 1) % 0xFF
+    return this.seq
+  }
+
+  /** One frame and what came back for it, as it came, once `whole` says that it is all there. */
+  private async exchange(frame: Buffer, whole: (buf: Buffer) => boolean, timeoutMs: number): Promise<Buffer> {
     if (!this.socket) throw new Error('Not connected to fiscal device')
 
     await assertNotStoodStill() // #1617
-    this.seq = (this.seq + 1) % 0xFF
-    const frame = buildFrame(this.seq, cmd, data)
-
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Fiscal device timeout')), 10000)
       const chunks: Buffer[] = []
+      const timeout = setTimeout(() => {
+        this.memory = undefined
+        this.socket?.removeListener('data', onData)
+        reject(new Error('Fiscal device timeout'))
+      }, timeoutMs)
 
       const onData = (chunk: Buffer) => {
         chunks.push(chunk)
         const buf = Buffer.concat(chunks)
-        if (buf.includes(ETX_FRAME)) {
+        if (whole(buf)) {
           clearTimeout(timeout)
           this.socket.removeListener('data', onData)
-          try {
-            const response = parseResponse(buf)
-            resolve(response.data)
-          } catch (e) {
-            reject(e)
-          }
+          resolve(buf)
         }
       }
 
@@ -232,6 +248,14 @@ export class DatecsFiscalPrinter implements IFiscalPrinter {
     logger.info({ deviceId: this.deviceId }, 'Datecs fiscal printer disconnected')
   }
 
+  get fiscalMemoryNumber(): string | undefined {
+    return this.transport.memory
+  }
+
+  async readFiscalMemoryNumber(): Promise<string | undefined> {
+    return this.transport.readMemory()
+  }
+
   async getStatus(): Promise<FiscalDeviceStatus> {
     try {
       const data = await this.transport.sendCommand(CMD.GET_STATUS)
@@ -241,6 +265,7 @@ export class DatecsFiscalPrinter implements IFiscalPrinter {
         connected: true,
         paperPresent: true, // Parse from status bits
         fiscalMemoryOk: true,
+        fiscalMemoryNumber: this.transport.memory,
         serialNumber: parts[0] || undefined,
         firmwareVersion: parts[1] || undefined,
         errors: [],

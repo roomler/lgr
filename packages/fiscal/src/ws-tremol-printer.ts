@@ -17,6 +17,7 @@ import type {
 } from './types.js'
 import { paymentCode } from './types.js'
 import { buildTremolFrame, parseTremolResponse, readTremolClock, tremolClock, tremolFiscalized, tremolPayload, TREMOL_CMD } from './tremol.js'
+import { memoryInFdNumbers } from './memory-number.js'
 import { logger } from 'services/logger'
 import { formatDeviceDate, formatDeviceDateTime } from './zoned-time.js'
 import { stagedPrint } from './print-stage.js'
@@ -36,6 +37,8 @@ export class WsTremolFiscalPrinter implements IFiscalPrinter {
   private sendCommand: SendCommandFn
   private seq = 0
   private deviceId: string
+  /** ⚠ Of the device that answers now: forgotten when an exchange fails (#1650). */
+  private memory?: string
 
   constructor(sendCommand: SendCommandFn, deviceId: string) {
     this.sendCommand = sendCommand
@@ -56,7 +59,10 @@ export class WsTremolFiscalPrinter implements IFiscalPrinter {
     await assertNotStoodStill() // #1617
     const frame = buildTremolFrame(this.nextSeq(), cmd, data)
     logger.info({ deviceId: this.deviceId, cmd, data, frameBytes: Array.from(frame).map(b => '0x' + b.toString(16).padStart(2, '0')).join(' '), frameLen: frame.length }, 'Tremol command SENT')
-    const responseBuffer = Buffer.from(await this.sendCommand(frame))
+    const responseBuffer = Buffer.from(await this.sendCommand(frame).catch((e: unknown) => {
+      this.memory = undefined
+      throw e
+    }))
     logger.info({ deviceId: this.deviceId, cmd, responseBytes: Array.from(responseBuffer).map(b => '0x' + b.toString(16).padStart(2, '0')).join(' '), responseLen: responseBuffer.length }, 'Tremol raw response received')
     parseTremolResponse(responseBuffer)
     return responseBuffer
@@ -65,11 +71,20 @@ export class WsTremolFiscalPrinter implements IFiscalPrinter {
   async connect(): Promise<void> { /* managed by WS bridge */ }
   async disconnect(): Promise<void> { /* managed by WS bridge */ }
 
+  get fiscalMemoryNumber(): string | undefined {
+    return this.memory
+  }
+
+  async readFiscalMemoryNumber(): Promise<string | undefined> {
+    this.memory = undefined
+    return this.memory = memoryInFdNumbers(tremolPayload(await this.sendRaw(TREMOL_CMD.READ_FD_NUMBERS)))
+  }
+
   async getStatus(): Promise<FiscalDeviceStatus> {
     try {
       // #467: what the device says of its fiscal memory decides whether a sale prints a slip (`tremolFiscalized`).
       const fiscalized = tremolFiscalized(tremolPayload(await this.sendRaw(TREMOL_CMD.STATUS)))
-      return { connected: true, paperPresent: true, fiscalMemoryOk: true, errors: [], ...(fiscalized === undefined ? {} : { fiscalized }) }
+      return { connected: true, paperPresent: true, fiscalMemoryOk: true, fiscalMemoryNumber: this.memory, errors: [], ...(fiscalized === undefined ? {} : { fiscalized }) }
     } catch (e: any) {
       return { connected: false, paperPresent: false, fiscalMemoryOk: false, errors: [e.message] }
     }

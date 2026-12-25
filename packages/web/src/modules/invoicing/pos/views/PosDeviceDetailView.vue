@@ -168,7 +168,7 @@
                           </v-chip>
                         </td>
                       </tr>
-                      <tr v-if="deviceStatus.fiscalMemoryNumber"><td>{{ t('pos.device.status.fiscalMemory') }}</td><td>{{ deviceStatus.fiscalMemoryNumber }}</td></tr>
+                      <tr v-if="deviceStatus.connected" data-testid="fiscal-memory"><td>{{ t('pos.device.status.fiscalMemory') }}</td><td>{{ deviceStatus.fiscalMemoryNumber || t('pos.device.status.fiscalMemoryUnsaid') }}</td></tr>
                       <tr v-if="deviceStatus.firmwareVersion"><td>{{ t('pos.device.status.firmware') }}</td><td>{{ deviceStatus.firmwareVersion }}</td></tr>
                       <tr v-if="deviceStatus.fiscalized !== undefined"><td>{{ t('pos.device.status.fiscalized') }}</td><td>{{ deviceStatus.fiscalized ? t('common.yes') : t('pos.device.status.notFiscalized') }}</td></tr>
                       <tr v-if="deviceStatus.dateTime"><td>{{ t('pos.device.status.clock') }}</td><td>{{ formatDateTime(deviceStatus.dateTime) }}</td></tr>
