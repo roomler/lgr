@@ -4,8 +4,9 @@
 //!   environment. Every request an ingress forwards carries it, and the API answers nothing that
 //!   does not (`api/src/front/front-guard.ts`). Any other process on the machine can reach
 //!   the API's loopback port; none of them knows this.
-//! - **The front port**: the API's one listener, on 127.0.0.1, picked free at boot. Nothing outside
-//!   the supervisor needs to know it.
+//! - **The front port**: the API's one listener, on 127.0.0.1, picked free at boot, and again before a
+//!   start that finds it taken (#1642, `supervisor.rs#take_a_free_port`). Nothing outside the supervisor
+//!   needs to know it.
 //! - **The control socket**: `<data>/run/api.sock`, AF_UNIX, in a directory only the service and
 //!   administrators can open (`control.rs`).
 //! - **The names** a request may carry in `Host`: this machine's, and the operator's
@@ -67,6 +68,32 @@ fn free_loopback_ports() -> Result<(u16, u16)> {
     let a = std::net::TcpListener::bind(("127.0.0.1", 0)).context("finding a free loopback port for the API")?;
     let b = std::net::TcpListener::bind(("127.0.0.1", 0)).context("finding a free loopback port for the egress")?;
     Ok((a.local_addr()?.port(), b.local_addr()?.port()))
+}
+
+/// A free port on 127.0.0.1.
+pub fn free_loopback_port() -> Result<u16> {
+    Ok(std::net::TcpListener::bind(("127.0.0.1", 0)).context("finding a free loopback port for the API")?.local_addr()?.port())
+}
+
+/// An API could not open 127.0.0.1:`port`: something listens there, or holds it for a connection of its own. ⚠ Windows says
+/// "permission denied" of a port that a program holds on every address for itself alone, and of one in a range it keeps back.
+/// Any other failure says nothing of the port.
+///
+/// ⚠ Asked for without listening on it: a request that waits for the API tries this port all the time, and one that got through
+/// to this look would be answered 502.
+pub fn port_taken(port: u16) -> bool {
+    let ask = || {
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        // As the API's own: a connection of the one before that is only waited out holds nothing.
+        #[cfg(unix)]
+        socket.set_reuseaddr(true)?;
+        socket.bind(([127, 0, 0, 1], port).into())
+    };
+    ask().is_err_and(|e: std::io::Error| says_taken(e.kind()))
+}
+
+fn says_taken(kind: std::io::ErrorKind) -> bool {
+    matches!(kind, std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied)
 }
 
 /// This machine's name, lowercase: `kasa-1`.
@@ -137,7 +164,7 @@ pub fn beside(serving: &Front) -> Result<Front> {
     if socket.as_os_str().len() > crate::control::MAX_SOCKET_PATH {
         bail!("{} is too long for a control socket (at most {} bytes)", socket.display(), crate::control::MAX_SOCKET_PATH);
     }
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).context("finding a free loopback port for a second API")?.local_addr()?.port();
+    let port = free_loopback_port()?;
     Ok(Front { secret: random_token(), port, socket, ..serving.clone() })
 }
 
@@ -328,6 +355,12 @@ mod tests {
         let err = node_id(dir.path()).unwrap_err().to_string();
         assert!(err.contains("orphan every org"), "{err}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"nodeId\":\"garbage\"}");
+    }
+
+    #[test]
+    fn a_port_is_taken_by_these_failures_alone() {
+        use std::io::ErrorKind::*;
+        assert_eq!([AddrInUse, PermissionDenied, OutOfMemory, AddrNotAvailable, Other].map(says_taken), [true, true, false, false, false]);
     }
 
     #[test]
