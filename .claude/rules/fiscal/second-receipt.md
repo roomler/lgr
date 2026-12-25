@@ -46,6 +46,8 @@ Every section stands here as it stood in [`payment-receipts.md`](payment-receipt
 - ⚠ **A receipt said to be reversed stays so** (#1632, `said-reversed.ts`), whatever the device proves or prints after it: `recordPrinted` neither
   makes it the document's own nor asks about it again. One more that comes out takes its place beside, and its number goes to `register.reversedReceipts` (the last 50).
   Whatever writes over an `alsoPrinted` spreads `movesReversed` and asks `asSaid`; every write that makes a number the document's own, or puts it beside, asks `notReversed`.
+- ⚠ **A sale's receipt by hand is a slip of its own device** (#1636): its storno prints only on the device its УНП names. So numbers are compared with no
+  device beside them, and `receipt_number_reversed` of a sale names the device (`deviceNumbers`) and the way out for a slip of another one.
 - ⚠ **A number typed wrong for LGR's own receipt, and said to be reversed, is taken back** (#1632, `takeBackNumber`, the settle door with `takeBack`):
   only one a person typed and the device never confirmed, and only until something cites the sale's number. The page asks again; `own_number_taken_back` is on the trail.
   The device's word for a receipt beside is on the document (`register.provedReceipts`), written with it (`movesReversed(its, proved)`, `itsWord`), and `takeBackNumber`

@@ -105,7 +105,7 @@ const NOT_BY_HAND_KEYS: Record<string, string> = {
 }
 
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
-export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; why?: string; waits?: boolean; note?: boolean; zOnDevice?: boolean; zOwed?: unknown; gateOff?: boolean; elsewhere?: boolean; owedZ?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
+export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; why?: string; waits?: boolean; note?: boolean; zOnDevice?: boolean; zOwed?: unknown; gateOff?: boolean; elsewhere?: boolean; owedZ?: boolean; receipts?: unknown[]; waiting?: unknown[]; deviceNumbers?: string[] } | null | undefined): string | null {
   switch (data?.code) {
     case 'fiscal_device_not_connected':
       if (data.noSession) return 'cashRegister.receipt.noSession'
@@ -164,7 +164,8 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'receipt_number_taken': return 'cashRegister.receipt.numberTaken'
     case 'receipt_number_off_device': return 'cashRegister.receipt.numberOffDevice'
     case 'receipt_number_cited': return 'cashRegister.receipt.numberCited'
-    case 'receipt_number_reversed': return 'cashRegister.receipt.numberReversed'
+    // #1636: of a sale it names the device its slip has to be of, and what to do with one of another.
+    case 'receipt_number_reversed': return data.deviceNumbers?.length ? 'cashRegister.receipt.numberReversedDevice' : 'cashRegister.receipt.numberReversed'
     case 'delivery_receipt_owed': return 'cashRegister.receipt.deliveryOwed'
     case 'receipts_unfinished': return 'cashRegister.receipt.unfinished'
     case 'close_interrupted': return 'pos.close.interrupted'

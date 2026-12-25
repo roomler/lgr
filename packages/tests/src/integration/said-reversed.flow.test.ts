@@ -286,6 +286,41 @@ describe('"reversed", said while another person types that number (#1632)', () =
   })
 })
 
+describe('the slip of another device with the number of the reversed one (#1636)', () => {
+  // A receipt number is unique on its own device alone, and a sale's is of the device its УНП names: a storno prints there.
+  it('is refused with the device it has to be of, and the receipt printed there after it is taken and reversed', async () => {
+    const { w, id } = await maybe({ byHand: true })
+    await proved(id, '0000041')
+    expect((await became(w, id, 'reversed')).status).toBe(200)
+    const device = (await read(id)).register.fiscalDeviceNumber
+    expect(device).toBeTruthy()
+    // The slip of the other device says 41 as well. Confirming it changes nothing, and the device's own number is nobody's to remove.
+    for (const typed of [number('41'), { ...number('41'), confirmNumber: true }]) {
+      const res = await settle(w, id, typed)
+      expect(res).toMatchObject({ status: 409, json: { code: 'receipt_number_reversed', deviceNumbers: [device] } })
+      expect(res.json.message).toContain(device)
+    }
+    expect((await own(w, id, { printed: true, takeBack: '41' })).status).toBe(409)
+    expect((await w.storno(id)).json.code).toBe('sale_number_missing')
+    // The way out it names: by hand on the sale's own device.
+    expect((await settle(w, id, number('42'))).status).toBe(200)
+    expect((await w.storno(id)).status).toBe(200)
+    expect(cited(w)).toBe('42')
+  })
+
+  it('of a storno and a payment, which nobody prints by hand elsewhere, no device is said', async () => {
+    for (const [kind, make] of [['cash_storno', storno], ['payment_receipt', payment]] as const) {
+      const w = await tillWorld(app)
+      await (await make(w)).press()
+      const id = String((await the(w, kind))._id)
+      await Invoice.updateOne({ _id: id }, { $set: { 'register.reversedReceipts': ['41'], 'register.fiscal.state': 'unknown', 'register.fiscal.inDoubt': true }, $unset: { completedAt: 1, 'register.fiscalReceiptNumber': 1 } }).exec()
+      const res = await settle(w, id, { printed: true, receiptNumber: '41' })
+      expect(res).toMatchObject(REFUSED)
+      expect(res.json.deviceNumbers).toBeUndefined()
+    }
+  })
+})
+
 describe('a number typed wrong for LGR\'s own receipt is taken back (#1632)', () => {
   const back = (w: TillWorld, id: string, takeBack: string) => own(w, id, { printed: true, takeBack })
   const taken = (id: string) => entries(id, 'own_number_taken_back')

@@ -2070,6 +2070,7 @@
       "slipSaysThisNumber": "Auf dem Bon steht diese Nummer",
       "numberCited": "Ein Storno oder eine Rechnung nennt diese Belegnummer, daher bleibt sie bestehen.",
       "numberReversed": "Erfasst ist, dass der Beleg mit dieser Nummer am Fiskalgerät storniert wurde, er ist also nicht der Beleg dieses Dokuments. Nichts wurde geändert. Sehen Sie auf dem Beleg nach.",
+      "numberReversedDevice": "Erfasst ist, dass der Beleg mit dieser Nummer am Fiskalgerät storniert wurde, er ist also nicht der Beleg dieses Verkaufs. Nichts wurde geändert. Sehen Sie auf dem Beleg nach: Er muss vom Gerät {devices} sein. Ist er von einem anderen Gerät, stornieren Sie ihn dort, drucken Sie den Beleg von Hand am Gerät {devices} und geben Sie dessen Nummer ein.",
       "correctNumber": "Nummer korrigieren",
       "bringNumber": "Nummer vom Bon eintragen",
       "bringNumberConfirm": "Geben Sie die Belegnummer so ein, wie sie auf dem Bon steht. Eine Erstattung nennt sie auf dem Gerät, und das Protokoll behält sie.",

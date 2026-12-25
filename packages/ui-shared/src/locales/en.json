@@ -3897,6 +3897,7 @@
       "slipSaysThisNumber": "The slip says this number",
       "numberCited": "A storno or an invoice cites this receipt number, so it stands.",
       "numberReversed": "It is on record that the receipt with this number was reversed on the fiscal device, so it is not the receipt of this document. Nothing was changed. Check the slip.",
+      "numberReversedDevice": "It is on record that the receipt with this number was reversed on the fiscal device, so it is not the receipt of this sale. Nothing was changed. Check the slip: it must be of device {devices}. If it is of another device, reverse it there, print the receipt by hand on {devices}, and type its number.",
       "correctNumber": "Correct the number",
       "bringNumber": "Add the number off the slip",
       "bringNumberConfirm": "Type the receipt number as it is on the slip. A refund cites it on the device, and the audit trail keeps it.",
