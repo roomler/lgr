@@ -400,4 +400,47 @@ describe('a sale\'s own retry finishes on the device it started on (#1640)', () 
       expect(w.sim!.receipts).toHaveLength(away ? 0 : 1)
     }
   })
+
+  /** While `second` is about to insert, with the other device its first, `first` inserts under the same key on the sale's own and dies before the print. */
+  async function racing(w: TillWorld, b: { id: string; sim: EltradeSimulator }, type: string, press: () => Promise<any>) {
+    const [create, claim] = [Invoice.create, Invoice.findOneAndUpdate]
+    let died: string | undefined
+    ;(Invoice as any).create = async function (...args: any[]) {
+      if (args[0]?.type !== type) return (create as any).apply(Invoice, args)
+      ;(Invoice as any).create = create
+      unregisterPrinter(b.id)
+      ;(Invoice as any).findOneAndUpdate = function (filter: any, update: any, ...rest: any[]) {
+        if (!update?.$set?.['register.fiscal.attemptedAt']) return (claim as any).call(Invoice, filter, update, ...rest)
+        const chain = { lean: () => chain, exec: async () => { throw new Error('the process ended') } }
+        return chain
+      }
+      try { await press() } finally { (Invoice as any).findOneAndUpdate = claim }
+      const one: any = await Invoice.findOneAndUpdate({ orgId: w.oid, type }, { $set: { leaseUntil: new Date(Date.now() - 1000) } }).sort({ _id: -1 }).lean().exec()
+      expect([one.register.fiscalDeviceNumber, one.register.fiscal.state]).toEqual([A, 'pending'])
+      died = String(one._id)
+      registerPrinter(b.id, new EltradeFiscalPrinter(b.sim.exchange, b.id))
+      return (create as any).apply(Invoice, args)
+    }
+    try {
+      const r = await press()
+      expect(died).toBeDefined()
+      expect([r.status, await Invoice.countDocuments({ orgId: w.oid, type })]).toEqual([200, 1])
+      expect((await read(died)).register).toMatchObject({ fiscalDeviceNumber: A, fiscal: { state: 'printed' } })
+      expect([w.sim!.receipts.length, b.sim.receipts.length]).toEqual([1, 0])
+    } finally { (Invoice as any).create = create }
+  }
+
+  it('a press that lost the race for the key goes on on the device of the one that won it, not on its own', async () => {
+    const till = await tillWorld(app)
+    await racing(till, await other(till), 'cash_sale', () => till.sell(1, {}, KEY))
+    const office = await tillWorld(app)
+    await racing(office, await other(office), 'cash_sale', () => office.cashierBackOfficeSale(1, { receipt: 'fiscal' }, KEY))
+  })
+
+  it('nor does the receipt of a payment', async () => {
+    const w = await tillWorld(app)
+    const inv = await draftOf(w, { method: 'bank_transfer' })
+    expect((await send(w, inv.id)).status).toBe(200)
+    await racing(w, await other(w), 'payment_receipt', () => pay(w, inv.id, 24, 'cash', KEY))
+  })
 })
