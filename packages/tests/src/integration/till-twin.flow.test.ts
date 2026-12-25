@@ -75,7 +75,7 @@ const register = async (ws: any, token: string, over: object = {}) => {
   await handleMessage(ws, { type: 'fiscal:bridge:register', deviceNumber: 'DT1', token, ...over })
   return performance.now() - from
 }
-const REFUSED = { type: 'fiscal:bridge:error', code: 'bridge_in_use', message: 'Another computer is connected as this same till, and has this fiscal device. Close LGR Desktop on one of the two.' }
+const REFUSED = { type: 'fiscal:bridge:error', code: 'bridge_in_use', message: 'Another computer is connected as this same till, and has this fiscal device. Close LGR Desktop on the computer the printer is not plugged into.' }
 
 describe('two PCs connected as one till, on one process (#1649)', () => {
   it('the one that has the printer answers, and keeps it: its print is whole, and the other is refused each time it asks', async () => {
