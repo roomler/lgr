@@ -670,6 +670,8 @@ migrations `0006`/`0007` applied). What remains is in `docs/fr/FR-21-HANDOVER.md
     its device (`unsent-sale.ts#waitsForItsDevice`, asked before its lease), and the route says it for `fiscal_holder_moved` too (`started`).
     ⚠ It must end: the till neither sells nor closes meanwhile. Held by nobody, five minutes after it was sent, or at its session's close, it
     is booked `unknown` with nothing printed, for a person. In error and held by nobody is as away: nothing says that it comes back.
+    Only a press ends it, so "Complete sale" stays open for such a sale with no printer connected (`answerLost`). And the retry goes on with the
+    sale as it was read last (storno-RV17): with the one its press had found, a sale printed meanwhile was refused 503, and its key was lost.
   - ⚠ **A refund that prints nothing asks for no device** (#1646, `fiscal-route.ts#deviceFromCounter`): by bank, or with the printer gate off, it
     runs where it is. What a dead request left on the document still goes to its own device first.
   - ⚠ **The storno's return restocks at the cost the goods LEFT at** (the dispatch line's

@@ -247,7 +247,9 @@ export const waitsForItsDevice = (sale: any, now = Date.now()): boolean =>
  * asks the `door` a new sale asks too, and is told that nothing was. ⚠ `context` gets the sale as it was read last, not as the press found it.
  */
 export function resumeKeyedSale(existing: any, hash: string, context: (sale: any) => Promise<RegisterContext>, door: (c: RegisterContext) => Promise<void>, run = (c: RegisterContext, id: string, leased: any) => runSaleSteps(c, id, { resumed: true, leased })): Promise<any> {
-  return settleKeyedDocument(existing, hash, () => context(existing), run, async doc => {
+  let last = existing
+  return settleKeyedDocument(existing, hash, () => context(last), run, async doc => {
+    last = doc
     if (doc.register?.fiscal?.state !== 'pending') return undefined
     // Somebody is at it now: its answer is waited for, like any document's.
     if (doc.leaseUntil && new Date(doc.leaseUntil).getTime() >= Date.now()) return 'wait'
