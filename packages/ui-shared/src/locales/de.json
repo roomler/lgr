@@ -2173,7 +2173,8 @@
         "answered": "Ob der Beleg von LGR für diesen Verkauf gedruckt wurde, ist schon beantwortet. Nichts wurde geändert. Laden Sie die Seite neu.",
         "oneSlip": "Das ist die Nummer des von Hand gedruckten Belegs, es gibt also nur einen Beleg. Erfasst ist, dass es keinen Beleg von LGR gibt.",
         "typedWrong": "Für den Beleg dieses Verkaufs ist noch keine Nummer erfasst. Die Nummer {number} wird dafür nicht angenommen: Sie wurde für den Beleg von LGR eingegeben, und dieser Beleg ist als storniert erfasst. Wurde sie versehentlich eingegeben, entfernen Sie sie.",
-        "takeBack": "Falsche Nummer {number} entfernen",
+        "takeBack": "Nummer {number} entfernen, falls sie falsch ist",
+        "earlierReversed": "Auch für den Beleg von LGR mit der Nummer {number} wurde angegeben, dass er storniert ist.",
         "confirmTakeBack": "Die Nummer {number} wurde versehentlich eingegeben: Sie steht nicht auf dem Beleg von LGR für diesen Verkauf. Die Nummer wird entfernt, und mit ihr die Antwort, dass der Beleg storniert ist. Es wird kein Geld bewegt, und das Protokoll behält alles.",
         "takenBack": "Die Nummer ist entfernt. Sehen Sie auf den Belegen nach und geben Sie die richtige ein.",
         "became": {

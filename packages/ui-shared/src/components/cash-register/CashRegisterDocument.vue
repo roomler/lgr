@@ -83,8 +83,9 @@
         <div v-else class="mt-2 text-caption">{{ $t('cashRegister.receipt.settleWho') }}</div>
       </v-alert>
       <!-- #1632: of one said to be reversed before another took its place. -->
-      <div v-if="quietTakeBack.earlier.length" class="mb-4 d-flex flex-wrap ga-2">
-        <v-btn v-for="its in quietTakeBack.earlier" :key="its" size="x-small" variant="text" class="by-hand" data-testid="own-take-back-earlier" @click="openTakeBack(its)">{{ $t('cashRegister.byHand.own.takeBack', { number: its }) }}</v-btn>
+      <div v-for="its in quietTakeBack.earlier" :key="its" class="mb-4 text-body-2" data-testid="own-reversed-earlier">
+        {{ $t('cashRegister.byHand.own.earlierReversed', { number: its }) }}
+        <v-btn size="x-small" variant="text" class="by-hand px-0" @click="openTakeBack(its)">{{ $t('cashRegister.byHand.own.takeBack', { number: its }) }}</v-btn>
       </div>
       <!-- #1632: a number typed wrong for it, said to be reversed since, is refused for the sale itself. While the sale has no number of its own that is a dead end, so it is said in a box. -->
       <v-alert v-for="its in doc.row.fiscal.numberMissing ? takeBacks : []" :key="its" type="info" variant="tonal" class="mb-4" data-testid="own-typed-wrong">
