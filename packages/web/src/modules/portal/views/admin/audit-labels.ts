@@ -7,10 +7,10 @@
 
 /** The actions: every one the live trail holds, and every one the code writes. */
 export const AUDIT_ACTIONS = [
-  'adopt', 'analyze', 'approve', 'auto_close', 'auto_close_left', 'auto_create', 'billed', 'bulk_price_adjust', 'calculate', 'cancel', 'close', 'close_interrupted',
+  'adopt', 'analyze', 'approve', 'auto_close', 'auto_close_left', 'auto_create', 'billed', 'bulk_price_adjust', 'calculate', 'came_out_checked', 'cancel', 'close', 'close_interrupted',
   'commit', 'compare', 'complete', 'confirm', 'convert', 'copy_reconcile', 'correct_receipt_number', 'create', 'deactivate', 'delete', 'email', 'execute',
   'export', 'file', 'foreign_receipt', 'generate', 'generate_external', 'import', 'in_use', 'invoiced', 'issue_overlap_acknowledged', 'login', 'logout',
-  'mismatch', 'note', 'ocr', 'overwrite', 'post', 'preempt', 'print_receipt', 'print_receipt_attempt', 'print_session_report', 'program_operator', 'program_payment_name',
+  'mismatch', 'note', 'ocr', 'overwrite', 'own_receipt_checked', 'post', 'preempt', 'print_receipt', 'print_receipt_attempt', 'print_session_report', 'program_operator', 'program_payment_name',
   'receipt_by_hand', 'receipt_came_out', 'receipt_printed_twice', 'receive', 'receive_overlap_acknowledged', 'reconcile', 'record_payment', 'release', 'release_reservation', 'retry', 'reveal',
   'revert', 'revoke', 'send', 'sent', 'service_cash_in', 'settle_receipt', 'storno', 'supersede', 'update', 'upload', 'view', 'void',
   'x_report', 'z_owed', 'z_owed_not_printed', 'z_owed_settled', 'z_report', 'z_report_failed', 'z_report_found',
@@ -54,7 +54,7 @@ export const AUDIT_FIELDS = [
   'purchasePrice', 'qtyMismatches', 'quantity', 'reExport', 'reason', 'receipt', 'receiptNumber', 'receipts', 'recordedSupplier',
   'reference', 'registrationCode', 'registrationNumber', 'relays', 'removed', 'representative', 'repricedLines', 'repricedProducts',
   'result', 'reversals', 'reversedMovements',
-  'revokedAt', 'role', 'salary', 'sellingPrice', 'settings', 'sku', 'snapshotRows', 'source', 'standardCost', 'startPath',
+  'revokedAt', 'role', 'salary', 'sameAsByHand', 'secondReceipt', 'sellingPrice', 'settings', 'sku', 'snapshotRows', 'source', 'standardCost', 'startPath',
   'state', 'status', 'stockSource', 'subtotal', 'supersededBy', 'supplierGroups', 'tags', 'target', 'tariffCode',
   'taxDepreciationRate', 'taxId', 'taxNumber', 'taxRate', 'taxTotal', 'terms', 'to', 'total', 'totalBase', 'twins', 'type',
   'unit', 'unlinked', 'updateRequested', 'updated', 'username', 'vatNumber', 'vatRows', 'version', 'voidedInvoices',

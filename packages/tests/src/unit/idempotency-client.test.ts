@@ -78,6 +78,9 @@ describe('a sale recorded whose receipt is still to be sent (#1553)', () => {
     // #1566: past its till's update's time, the way out is an administrator's, and the words say so.
     expect(receiptRefusalKey({ code: 'idempotency_in_progress', reason: 'receipt_not_sent', why: 'till_updating', waits: true })).toBe('cashRegister.receipt.notSentTillWaits')
     expect(receiptRefusalKey({ code: 'idempotency_in_progress', reason: 'receipt_not_sent', why: 'till_updating', waits: false })).toBe('cashRegister.receipt.notSentYet')
+    // #1617: a sale with a УНП stays, and hears what went before it.
+    expect(receiptRefusalKey({ code: 'idempotency_in_progress', reason: 'receipt_not_sent', why: 'device_busy', zOwed: { code: 'z_owed' } })).toBe('cashRegister.receipt.notSentZOwed')
+    expect(receiptRefusalKey({ code: 'idempotency_in_progress', reason: 'receipt_not_sent', why: 'session_closing' })).toBe('cashRegister.receipt.notSentClosing')
     // #1566: a storno, a payment, an issue: nothing is known of it but that the same press is safe.
     expect(receiptRefusalKey({ code: 'idempotency_in_progress' })).toBe('cashRegister.receipt.stillAtWork')
   })

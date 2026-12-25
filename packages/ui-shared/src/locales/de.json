@@ -1958,6 +1958,7 @@
       "paymentUnbooked": "Dieser Beleg wurde gedruckt, aber sein Geld wurde nicht gebucht: Die Zahlung fehlt auf der Rechnung und in der Sitzung. Drücken Sie die Schaltfläche, dann wird sie gebucht. Es wird nichts gedruckt. Die Zahlen einer bereits geschlossenen Sitzung bleiben, wie sie sind.",
       "bookPrinted": "Wurde gedruckt: Geld buchen",
       "isPrinted": "In LGR ist erfasst, dass dieser Beleg gedruckt wurde. Nur sein Geld wurde nicht gebucht. Nichts wurde geändert. Laden Sie die Seite neu und buchen Sie es dort.",
+      "printedAfterAll": "Der Beleg wurde gedruckt: Das Fiskalgerät hat es LGR bestätigt, während Sie geantwortet haben, und das gilt. Nichts wurde annulliert und nichts zurückgegeben. Laden Sie die Seite neu.",
       "settlePrinted": "Wurde gedruckt",
       "settleNotPrinted": "Wurde nicht gedruckt",
       "settleWho": "Das klärt ein Manager oder ein Administrator.",
@@ -1988,6 +1989,8 @@
       "saleInProgress": "Dieser Verkauf wird noch erfasst. Nichts wurde geändert. Warten Sie, bis er abgeschlossen ist, und versuchen Sie es erneut.",
       "notSentYet": "Der Verkauf ist gebucht, aber sein Beleg wurde noch nicht an den Fiskaldrucker gesendet: Der Drucker ist nicht verbunden oder gerade beschäftigt. Sobald er bereit ist, drücken Sie dieselbe Schaltfläche erneut: Der Beleg wird dann gedruckt, und der Verkauf wird nicht doppelt gebucht.",
       "notSentTillWaits": "Der Verkauf ist gebucht, aber sein Beleg wurde noch nicht an den Fiskaldrucker gesendet: Die Kasse, an der der Fiskaldrucker angeschlossen ist, wartet darauf, dass ihre Aktualisierung beendet wird. Drücken Sie in einigen Minuten dieselbe Schaltfläche erneut: Der Beleg wird dann gedruckt, und der Verkauf wird nicht doppelt gebucht. Wird er auch dann nicht gedruckt, kann ein Administrator ihre Geräte auf der Seite „Desktops“ freigeben.",
+      "notSentZOwed": "Der Verkauf ist gebucht, aber sein Beleg wurde noch nicht an den Fiskaldrucker gesendet: Der Drucker schuldet noch den Z-Bericht einer Sitzung, die sich selbst geschlossen hat, und dieser wird zuerst gedruckt. Prüfen Sie den Drucker (Papier, Verbindung) und drücken Sie dieselbe Schaltfläche erneut: Der Beleg wird dann gedruckt, und der Verkauf wird nicht doppelt gebucht.",
+      "notSentClosing": "Der Verkauf ist gebucht, aber sein Beleg wurde nicht an den Fiskaldrucker gesendet: Die Sitzung wird gerade geschlossen. Warten Sie, bis sie geschlossen ist, und drücken Sie dieselbe Schaltfläche erneut: Sie sehen dann, was aus dem Beleg geworden ist, und der Verkauf wird nicht doppelt gebucht.",
       "stillAtWork": "Das wird noch ausgeführt. Warten Sie einen Moment und drücken Sie dann dieselbe Schaltfläche erneut: Es wird nichts doppelt ausgeführt.",
       "notSent": "Von diesem Verkauf wurde nichts an den Fiskaldrucker gesendet, er hat also keinen Beleg. Der Beleg lässt sich drucken, solange die Sitzung des Verkaufs offen ist.",
       "neverSentRefused": "Von diesem Verkauf wurde nichts an den Fiskaldrucker gesendet, sein Beleg wurde also nicht gedruckt und es gibt keine Nummer einzugeben. Solange seine Sitzung offen ist, drucken Sie den Beleg von dieser Seite.",
@@ -1996,10 +1999,42 @@
       "cameOutNeither": "Für dieses Dokument ist ein weiterer Beleg gedruckt worden, und LGR kennt von keinem der beiden die Nummer. Sehen Sie auf dem Papier nach. Gibt es zwei Belege, muss einer davon von Hand am Fiskalgerät storniert werden.",
       "cameOutVoidedUnknown": "Dieses Dokument ist als nicht gedruckt erfasst, sein Beleg ist aber doch noch gedruckt worden. LGR kennt seine Nummer nicht. LGR storniert nichts selbst: Sehen Sie auf dem Papier nach und stornieren Sie den Beleg von Hand am Fiskalgerät.",
       "cameOut": "Für dieses Dokument ist ein Beleg mit der Nummer {lgr} gedruckt worden, erfasst ist die Nummer {number}. Sehen Sie auf dem Papier nach. Gibt es zwei Belege, muss einer davon von Hand am Fiskalgerät storniert werden.",
-      "cameOutCorrect": "Gibt es nur einen, tragen Sie hier seine Nummer ein.",
+      "cameOutCorrect": "Gibt es nur einen und ist die erfasste Nummer falsch, korrigieren Sie die Nummer unten.",
       "numberUnread": "Dieser Beleg ist gedruckt, aber LGR konnte seine Nummer nicht lesen, sie ist also nicht erfasst. Sehen Sie auf dem Beleg nach.",
       "numberUnreadAdd": "Tragen Sie die Nummer hier ein.",
       "cameOutVoided": "Dieses Dokument ist als nicht gedruckt erfasst, sein Beleg ist aber doch noch gedruckt worden (seine Nummer: {lgr}). LGR storniert nichts selbst: Sehen Sie auf dem Papier nach und stornieren Sie den Beleg von Hand am Fiskalgerät.",
+      "itsNumber": "(seine Nummer: {number})",
+      "itsNumberUnknown": "(LGR kennt seine Nummer nicht)",
+      "cameOutOfStanding": {
+        "button": {
+          "none": "Es gibt nur einen Beleg{number}",
+          "reversed": "Der andere ist am Gerät storniert"
+        },
+        "confirm": {
+          "none": "Sie haben am Fiskalgerät nachgesehen, und für dieses Dokument gibt es nur einen Beleg: den erfassten{number}. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen.",
+          "reversed": "Der andere Beleg{lgr} wurde von Hand am Fiskalgerät storniert, und der erfasste{number} bleibt bestehen. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen."
+        },
+        "said": {
+          "none": "LGR hat einen zweiten Beleg für dieses Dokument erfasst{lgr}. Am Fiskalgerät wurde nachgesehen und angegeben, dass es nur einen gibt: den erfassten{number}.",
+          "reversed": "Für dieses Dokument wurde ein zweiter Beleg gedruckt{lgr}. Es wurde angegeben, dass er von Hand am Fiskalgerät storniert wurde. Der erfasste{number} bleibt bestehen."
+        }
+      },
+      "cameOutOfVoided": {
+        "button": {
+          "none": "Es gibt keinen solchen Beleg",
+          "reversed": "Er ist am Gerät storniert"
+        },
+        "confirm": {
+          "none": "Sie haben am Fiskalgerät nachgesehen, und dort gibt es keinen Beleg für dieses Dokument. Es wird kein Geld bewegt, und das Dokument bleibt annulliert. Das lässt sich nicht rückgängig machen.",
+          "reversed": "Der Beleg für dieses Dokument{lgr} wurde von Hand am Fiskalgerät storniert. Es wird kein Geld bewegt, und das Dokument bleibt annulliert. Das lässt sich nicht rückgängig machen."
+        },
+        "said": {
+          "none": "LGR hat erfasst, dass für dieses annullierte Dokument ein Beleg gedruckt wurde{lgr}. Am Fiskalgerät wurde nachgesehen und angegeben, dass es keinen solchen Beleg gibt.",
+          "reversed": "Für dieses annullierte Dokument wurde ein Beleg gedruckt{lgr}. Es wurde angegeben, dass er von Hand am Fiskalgerät storniert wurde."
+        }
+      },
+      "cameOutDone": "Ihre Antwort zum Beleg ist erfasst",
+      "cameOutAnswered": "Das ist schon beantwortet oder hat sich inzwischen geändert. Nichts wurde geändert. Laden Sie die Seite neu.",
       "notSentClosed": "Dieser Verkauf hat keinen Beleg: Es wurde nichts an den Fiskaldrucker gesendet.",
       "notSentShort": "Kein Beleg, nichts gesendet",
       "printLater": "Beleg drucken",
@@ -2030,6 +2065,7 @@
       "numberOffDevice": "Diese Belegnummer liegt über der letzten, die dieses Gerät vergeben hat ({last}). Prüfen Sie den Bon. Steht diese Nummer darauf, bestätigen Sie sie: Das Protokoll hält das fest.",
       "slipSaysThisNumber": "Auf dem Bon steht diese Nummer",
       "numberCited": "Ein Storno oder eine Rechnung nennt diese Belegnummer, daher bleibt sie bestehen.",
+      "numberReversed": "Erfasst ist, dass der Beleg mit dieser Nummer am Fiskalgerät storniert wurde, er ist also nicht der Beleg dieses Dokuments. Nichts wurde geändert. Sehen Sie auf dem Beleg nach.",
       "correctNumber": "Nummer korrigieren",
       "bringNumber": "Nummer vom Bon eintragen",
       "bringNumberConfirm": "Geben Sie die Belegnummer so ein, wie sie auf dem Bon steht. Eine Erstattung nennt sie auf dem Gerät, und das Protokoll behält sie.",
@@ -2059,6 +2095,7 @@
     },
     "stock": {
       "moved": "Ausgebucht",
+      "takenBack": "Rückgabe zurückgenommen",
       "error": "Fehler",
       "none": "—"
     },
@@ -2119,6 +2156,37 @@
       "bringNumber": "Geben Sie die Belegnummer so ein, wie sie auf dem Beleg steht. Ein Storno nennt sie.",
       "twice": "Für diesen Verkauf gibt es zwei Belege auf Papier. Von Hand gedruckt: {byHand}. Doch noch von LGR gedruckt: {lgr}. Einer davon muss von Hand am Fiskalgerät storniert werden. LGR storniert keinen von beiden selbst.",
       "maybeTwice": "Der Beleg von LGR für diesen Verkauf ist möglicherweise doch noch gedruckt worden (seine Nummer: {lgr}). Das Fiskalgerät hat einen Fehler gemeldet, daher kann LGR es nicht sagen. Sehen Sie am Gerät nach. Gibt es für diesen Verkauf zwei Belege auf Papier, muss einer davon von Hand am Fiskalgerät storniert werden.",
+      "printedAfterAll": "Dieser Verkauf wurde als nicht gedruckt geklärt, deshalb hat sein Storno nichts gedruckt, aber der Beleg von LGR ist doch herausgekommen (seine Nummer: {lgr}). Er muss von Hand am Fiskalgerät storniert werden: LGR storniert ihn nicht.",
+      "own": {
+        "printed": "Er wurde gedruckt",
+        "none": "Es gibt keinen solchen Beleg",
+        "title": "Der Beleg von LGR ist herausgekommen",
+        "intro": "Geben Sie Nummer, Datum und Uhrzeit so ein, wie sie auf dem Beleg stehen. Er wird der Beleg dieses Verkaufs, und ein Storno nennt ihn. Es wird kein Geld bewegt und nichts gedruckt.",
+        "sessionClosed": "Die Sitzung dieses Verkaufs ist nicht mehr offen. Ihr gespeicherter Bericht ändert sich nicht: Er zählt den Verkauf weiterhin als nicht gedruckt.",
+        "correct": "Nummer des Belegs von LGR korrigieren",
+        "confirmCorrect": "Geben Sie die Nummer des Belegs von LGR so ein, wie sie auf dem Beleg steht. Das Protokoll behält beide.",
+        "correctIsByHand": "Ist es der von Hand gedruckte Beleg, geben Sie seine Nummer ein ({byHand}): Dann gibt es keinen zweiten.",
+        "confirmPrinted": "Der Beleg von LGR für diesen Verkauf liegt auf Papier vor. Geben Sie seine Nummer vom Beleg ein. Die Seite zeigt sie an, und LGR storniert von sich aus nichts.",
+        "confirmNone": "Sie haben am Fiskalgerät nachgesehen, und der Beleg von LGR für diesen Verkauf ist nicht da. Die Seite fragt nicht mehr danach. Das lässt sich nicht rückgängig machen.",
+        "done": "Ihre Antwort zum Beleg von LGR ist erfasst",
+        "answered": "Ob der Beleg von LGR für diesen Verkauf gedruckt wurde, ist schon beantwortet. Nichts wurde geändert. Laden Sie die Seite neu.",
+        "oneSlip": "Das ist die Nummer des von Hand gedruckten Belegs, es gibt also nur einen Beleg. Erfasst ist, dass es keinen Beleg von LGR gibt.",
+        "became": {
+          "button": {
+            "none": "Es gibt keinen Beleg von LGR",
+            "reversed": "Der Beleg von LGR ist am Gerät storniert"
+          },
+          "confirm": {
+            "none": "Sie haben am Fiskalgerät nachgesehen, und der Beleg von LGR für diesen Verkauf{lgr} ist nicht da. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen.",
+            "reversed": "Der Beleg von LGR für diesen Verkauf{lgr} wurde von Hand am Fiskalgerät storniert. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen."
+          },
+          "said": {
+            "none": "LGR hat erfasst, dass auch sein eigener Beleg für diesen Verkauf gedruckt wurde{lgr}. Am Fiskalgerät wurde nachgesehen und angegeben, dass es keinen solchen Beleg gibt.",
+            "reversed": "Auch der Beleg von LGR für diesen Verkauf wurde gedruckt{lgr}. Es wurde angegeben, dass er von Hand am Fiskalgerät storniert wurde."
+          },
+          "byHandReversed": "Wurde stattdessen der von Hand gedruckte Beleg storniert, korrigieren Sie zuerst unten seine Nummer auf die des Belegs von LGR{number}, mit Datum und Uhrzeit darauf: Dann gilt dieser Beleg, und ein Storno nennt ihn."
+        }
+      },
       "twiceNoNumber": "keine Nummer erfasst",
       "refused": {
         "already": "Es ist schon vermerkt, dass dieser Beleg von Hand gedruckt wurde. Nichts wurde geändert.",
@@ -2502,8 +2570,10 @@
         "service_cash_in": "Bareinlage",
         "print_receipt": "Beleg nachträglich gedruckt",
         "print_receipt_attempt": "Versuch, einen Beleg nachträglich zu drucken",
+        "own_receipt_checked": "Eigener Beleg von LGR geprüft",
         "receipt_by_hand": "Beleg von Hand am Gerät gedruckt",
         "receipt_came_out": "Ein Beleg ist gedruckt worden, den das Dokument nicht zeigt",
+        "came_out_checked": "Gedruckter Beleg geprüft",
         "receipt_printed_twice": "Zwei Belege auf Papier für einen Verkauf",
         "settle_receipt": "Beleg abgeschlossen",
         "storno": "Storno",
@@ -2979,6 +3049,8 @@
         "printed": "Gedruckt",
         "printedAt": "Gedruckt am",
         "receiptError": "Druckfehler",
+        "secondReceipt": "Zweiter Beleg",
+        "sameAsByHand": "Eingegebene Nummer, die des von Hand gedruckten Belegs",
         "priority": "Priorität",
         "productId": "Produkt",
         "productionOrderId": "Fertigungsauftrag",

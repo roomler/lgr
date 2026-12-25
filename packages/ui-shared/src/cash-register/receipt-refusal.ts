@@ -105,7 +105,7 @@ const NOT_BY_HAND_KEYS: Record<string, string> = {
 }
 
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
-export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; why?: string; waits?: boolean; note?: boolean; zOnDevice?: boolean; gateOff?: boolean; elsewhere?: boolean; owedZ?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
+export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; why?: string; waits?: boolean; note?: boolean; zOnDevice?: boolean; zOwed?: unknown; gateOff?: boolean; elsewhere?: boolean; owedZ?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
   switch (data?.code) {
     case 'fiscal_device_not_connected':
       if (data.noSession) return 'cashRegister.receipt.noSession'
@@ -127,6 +127,9 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'receipt_device_away': return 'cashRegister.receipt.deviceAway'
     // #1608: "it did not print" of one LGR saw print, whose money alone is missing.
     case 'receipt_is_printed': return 'cashRegister.receipt.isPrinted'
+    case 'receipt_printed_after_all': return 'cashRegister.receipt.printedAfterAll'
+    case 'own_receipt_answered': return 'cashRegister.byHand.own.answered'
+    case 'came_out_answered': return 'cashRegister.receipt.cameOutAnswered'
     case 'device_busy': return 'cashRegister.receipt.deviceBusy'
     case 'fiscal_holder_unreachable': return 'cashRegister.receipt.holderUnreachable'
     case 'fiscal_holder_moved': return 'cashRegister.receipt.holderMoved'
@@ -137,6 +140,9 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     // `waits`: its till's update is past its time, and an administrator can release the printer (#1566).
     case 'idempotency_in_progress':
       if (data.reason !== 'receipt_not_sent') return 'cashRegister.receipt.stillAtWork'
+      // #1617: a sale that stands with a УНП, whose turn a Z the printer owes, or its session's close, went before.
+      if (data.zOwed) return 'cashRegister.receipt.notSentZOwed'
+      if (data.why === 'session_closing') return 'cashRegister.receipt.notSentClosing'
       return data.waits ? 'cashRegister.receipt.notSentTillWaits' : 'cashRegister.receipt.notSentYet'
     // Part B: the receipt of a sale nothing was sent of, printed later: by its `why`, and the printer's for any other.
     case 'receipt_not_now': return PRINT_NOT_NOW_KEYS[data.waits ? 'till_update_waits' : String(data.why)] ?? 'cashRegister.receipt.printNotNow'
@@ -157,6 +163,7 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'receipt_number_taken': return 'cashRegister.receipt.numberTaken'
     case 'receipt_number_off_device': return 'cashRegister.receipt.numberOffDevice'
     case 'receipt_number_cited': return 'cashRegister.receipt.numberCited'
+    case 'receipt_number_reversed': return 'cashRegister.receipt.numberReversed'
     case 'delivery_receipt_owed': return 'cashRegister.receipt.deliveryOwed'
     case 'receipts_unfinished': return 'cashRegister.receipt.unfinished'
     case 'close_interrupted': return 'pos.close.interrupted'

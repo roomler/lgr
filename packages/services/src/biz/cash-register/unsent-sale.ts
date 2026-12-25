@@ -53,9 +53,10 @@ export function notOverPrinted(set: Record<string, unknown>): Record<string, unk
  * What the record of a print asks of its document: that no person settled meanwhile what it printed. ⚠ A run can wake long
  * after its lease (its process stood still), and the number off the slip is what a storno may cite by then. One settled "not
  * printed" takes it: that it printed is news. So does a payment's receipt settled with no number; a sale with none was printed by hand.
+ * ⚠ Not one being given up: what it held is going back (`givingUp`, #1617).
  */
 export function notOverSettled(doc: any): Record<string, unknown> {
-  return doc?.type === 'cash_sale' ? { 'register.settled.printed': { $ne: true } } : { 'register.settled.receiptNumber': { $in: [null, ''] } }
+  return doc?.type === 'cash_sale' ? { 'register.settled.printed': { $ne: true } } : { 'register.settled.receiptNumber': { $in: [null, ''] }, 'register.cancelledAt': null }
 }
 
 /** The document's attempt as this run read it: another's that began since is that run's to judge. */
@@ -81,10 +82,11 @@ export async function beginPrint(doc: any, counterBefore?: number): Promise<any 
  * What ends or removes a document asks of it: that it is no further than this run read it. ⚠ A storno that prints nothing has no
  * attempt to tell two runs apart: one that was finished meanwhile, its refund booked, was ended as `failed` when its session had
  * closed, and its sale given back for a second refund (#1608). Its state tells one booked that way since, its totals one that is
- * being finished, and its end one whose session had closed, which has no totals.
+ * being finished, and its end one whose session had closed, which has no totals. ⚠ And its number: one another run drew since would
+ * leave with it, and none may be missing (SUPTO, #1617).
  */
 export function noFurther(doc: any): Record<string, unknown> {
-  return { ...sameAttempt(doc), 'register.fiscal.state': doc.register?.fiscal?.state ?? null, completedAt: doc.completedAt ?? null, 'register.sessionTotalsApplied': doc.register?.sessionTotalsApplied ?? null }
+  return { ...sameAttempt(doc), invoiceNumber: doc.invoiceNumber, 'register.fiscal.state': doc.register?.fiscal?.state ?? null, completedAt: doc.completedAt ?? null, 'register.sessionTotalsApplied': doc.register?.sessionTotalsApplied ?? null }
 }
 
 /**
@@ -165,6 +167,7 @@ export function notNow(refused: { code?: unknown; message?: unknown; waits?: unk
 const WHY: Record<string, string> = {
   fiscal_device_not_connected: 'The fiscal printer is not connected.',
   till_updating: 'The till that carries the fiscal printer is updating.',
+  session_closing: 'The session is being closed.',
 }
 const UPDATE_WAITS = 'The till that carries the fiscal printer waits for its update to be ended. If it does not sell again within a few minutes, an administrator can release its devices on the Desktops page.'
 
@@ -202,6 +205,15 @@ export async function leaveUnsent(doc: any, e: any): Promise<RegisterRefusal> {
 export async function keepUnsent(doc: any): Promise<never> {
   await lapse(doc)
   throw new RegisterRefusal(409, { ...SESSION_CLOSING })
+}
+
+/**
+ * A sale with a УНП whose turn did not come (its session closes, its device owes a Z): it is never removed, so its till hears
+ * that it stands, and why its receipt waits (#1617). ⚠ `read`: as this run first read it. A УНП drawn since is another run's, which is about to print it.
+ */
+export async function keepDrawn(read: any, e: { code?: unknown; message?: unknown; zOwed?: unknown; refusal?: unknown }): Promise<never> {
+  if (!read.register?.unp) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
+  throw await leaveUnsent(read, e)
 }
 
 /** The same, when its number could not be drawn: its session is open, and the same press tries again. */
