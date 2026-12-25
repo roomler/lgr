@@ -75,9 +75,25 @@ pub fn free_loopback_port() -> Result<u16> {
     Ok(std::net::TcpListener::bind(("127.0.0.1", 0)).context("finding a free loopback port for the API")?.local_addr()?.port())
 }
 
-/// Something listens on 127.0.0.1:`port`, or holds it for a connection of its own. Any other failure says nothing of the port.
+/// An API could not open 127.0.0.1:`port`: something listens there, or holds it for a connection of its own. ⚠ Windows says
+/// "permission denied" of a port that a program holds on every address for itself alone, and of one in a range it keeps back.
+/// Any other failure says nothing of the port.
+///
+/// ⚠ Asked for without listening on it: a request that waits for the API tries this port all the time, and one that got through
+/// to this look would be answered 502.
 pub fn port_taken(port: u16) -> bool {
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_err_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
+    let ask = || {
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        // As the API's own: a connection of the one before that is only waited out holds nothing.
+        #[cfg(unix)]
+        socket.set_reuseaddr(true)?;
+        socket.bind(([127, 0, 0, 1], port).into())
+    };
+    ask().is_err_and(|e: std::io::Error| says_taken(e.kind()))
+}
+
+fn says_taken(kind: std::io::ErrorKind) -> bool {
+    matches!(kind, std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied)
 }
 
 /// This machine's name, lowercase: `kasa-1`.
@@ -339,6 +355,12 @@ mod tests {
         let err = node_id(dir.path()).unwrap_err().to_string();
         assert!(err.contains("orphan every org"), "{err}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"nodeId\":\"garbage\"}");
+    }
+
+    #[test]
+    fn a_port_is_taken_by_these_failures_alone() {
+        use std::io::ErrorKind::*;
+        assert_eq!([AddrInUse, PermissionDenied, OutOfMemory, AddrNotAvailable, Other].map(says_taken), [true, true, false, false, false]);
     }
 
     #[test]

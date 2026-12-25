@@ -268,7 +268,9 @@ yet" (exit 2) until P1-9 / P1-8.
   went red once (#1639, two supervisors on one runner), a sale answered 403 `front_required`. Both had picked one port, and Elysia opens
   a port to be shared unless it is told `reusePort: false`: both APIs started, and each got a part of the requests (40 split 22 to 18). The
   same on Windows. Now an API that finds its port taken exits 1, and its keeper looks before each start: a port that another program
-  has is left for a free one, said to who serves and to the ingresses' way, or the ladder would try the same one for ever. An exclusive
+  has is left for a free one, said to who serves and to the ingresses' way, or the ladder would try the same one for ever.
+  port-RV14 found that Windows says "permission denied" of a port held on every address, which the look took for free; that a look that
+  listens lets a waiting request in; and that the program on the port before can have read the secret, so a moved API has another. An exclusive
   port is free again at once after an API is killed with requests under way (60 of 60, both systems).
 - **The API's environment is built, never inherited** (`config.rs`): OS basics, then `HOST`/`PORT`
   /`UPLOAD_DIR` defaults, then `<data>/config/api.env`, then the API's own keys

@@ -802,11 +802,14 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
     impl Shop {
         /// The API's port, by whoever asks for it, and that it answers there with its secret.
         async fn answers_at(&self) -> u16 {
-            let port = self.sup.serving().api().unwrap().front.port;
+            let Front { port, secret, .. } = self.sup.serving().api().unwrap().front;
             // What the ingresses hold since before the move.
             let place = Upstream { port: self.serving.port, secret: self.serving.secret.clone() }.way().place();
-            assert_eq!((place.port, &*place.secret), (port, self.serving.secret.as_str()));
-            assert_eq!(crate::ingress::ask(port, &self.serving.secret, "/").await.unwrap(), 200);
+            assert_eq!((place.port, &*place.secret), (port, secret.as_str()));
+            assert_eq!(crate::ingress::ask(port, &secret, "/").await.unwrap(), 200);
+            // One that moved answers nothing that the program on its port before can have read.
+            assert_eq!(port != self.serving.port, secret != self.serving.secret);
+            assert_eq!(crate::ingress::ask(port, &self.serving.secret, "/").await.unwrap(), if port == self.serving.port { 200 } else { 403 });
             assert_eq!(self.sup.status()["front"]["apiPort"].as_u64(), Some(port as u64));
             port
         }
@@ -838,13 +841,61 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         assert!(shop.sup.restart(crate::supervisor::API_CHILD).await.ok);
         until("a third one", || async { shop.first().await.is_some_and(|pid| pid != second) }).await;
         assert_eq!(shop.answers_at().await, moved);
+        // Both stops were asked with the secret it has now, and it ended by its own word.
         shop.sup.shutdown().await;
+        assert_eq!(shop.wrote("1.0.0", "whole"), ["11"]);
+    }
+
+    /// #1642: a request that waits for the API never reaches the look at its port.
+    /// ⚠ Its tries come from 127.0.0.2, which macOS has not: from the port's own address one can be connected to itself.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_look_at_a_port_lets_no_connection_in() {
+        let port = crate::front::free_loopback_port().unwrap();
+        let ends = Instant::now() + s(3);
+        let gets_in = move || async move {
+            let from = tokio::net::TcpSocket::new_v4()?;
+            from.bind(([127, 0, 0, 2], 0).into())?;
+            from.connect(([127, 0, 0, 1], port).into()).await
+        };
+        // Windows tries a refused port for two seconds before it says so: many at once, and none waited out.
+        let waiting: Vec<_> = (0..200)
+            .map(|_| tokio::spawn(async move { tokio::time::timeout_at(ends, async { while gets_in().await.is_err() { tokio::task::yield_now().await } }).await.is_ok() }))
+            .collect();
+        let mut looks = 0;
+        while Instant::now() < ends {
+            assert!(!crate::front::port_taken(port));
+            looks += 1;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let mut through = 0;
+        for w in waiting {
+            through += w.await.unwrap() as u32;
+        }
+        assert_eq!(through, 0, "in {looks} looks");
+    }
+
+    /// #1642: a port that a program holds on every address for itself alone, as Windows services do: "permission denied" there.
+    #[cfg(windows)]
+    #[test]
+    fn a_port_held_on_every_address_is_taken() {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{setsockopt, SOL_SOCKET, SO_EXCLUSIVEADDRUSE};
+        let theirs = tokio::net::TcpSocket::new_v4().unwrap();
+        let alone = 1i32.to_ne_bytes();
+        assert_eq!(0, unsafe { setsockopt(theirs.as_raw_socket() as usize, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, alone.as_ptr(), 4) });
+        theirs.bind(([0, 0, 0, 0], 0).into()).unwrap();
+        let port = theirs.local_addr().unwrap().port();
+        assert_eq!(takes(port).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(crate::front::port_taken(port));
     }
 
     impl Shop {
         /// The process that serves, as it answers on its own socket.
         pub async fn first(&self) -> Option<u64> {
-            let (_, body) = crate::control::call(&self.serving.socket, &self.serving.secret, "GET", "/status", s(5)).await.ok()?;
+            // With the secret it has now: another one than its first once it moved (#1642).
+            let secret = self.sup.serving().api().filter(|api| api.front.socket == self.serving.socket).map_or(self.serving.secret.clone(), |api| api.front.secret);
+            let (_, body) = crate::control::call(&self.serving.socket, &secret, "GET", "/status", s(5)).await.ok()?;
             serde_json::from_str::<serde_json::Value>(&body).ok()?["pid"].as_u64()
         }
 
@@ -1452,6 +1503,8 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         assert!(!main.contains("front.socket.clone()"));
         assert_eq!(main.matches("front.secret.clone()").count(), 2, "the two `Upstream`s, which find the way that is moved");
         assert_eq!(main.matches("updates::running_version(&paths)").count(), 3);
+        let at = |call: &str| main.find(call).unwrap_or_else(|| panic!("{call}"));
+        assert!(at("sup.set_way(") < at("sup.add(api);") && at("sup.serving().started(first)") < at("sup.add(api);"), "both said before its first start, which can move it (#1642)");
         assert!(main.contains("config::api_spec(&api_paths, mongo_uri"), "a reload starts the version handed over to");
         assert!(main.contains("sup.serving().first(&front, &mut api.env,"), "and holds its contract steps by the switch's rule");
     }

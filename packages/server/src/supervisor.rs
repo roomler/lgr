@@ -527,20 +527,28 @@ impl Adopted {
     }
 }
 
-/// #1642: says that the API starts on this port from now on: who serves, and where the ingresses send.
-type Moves = Box<dyn Fn(u16) + Send>;
+/// #1642: says that the API starts on this port, with this secret, from now on: who serves, and where the ingresses send.
+type Moves = Box<dyn Fn(u16, &str) + Send>;
 
 /// #1642: the API's port was free when it was picked, and another program can have taken it since: before the first start, or
 /// while the API was away. The API opens its port for itself alone and ends where it cannot, so each start would end the same
 /// way for as long as the other one stays. It starts on another port then. One that is taken between this look and the API's own
 /// ask costs that start, and the next one looks again.
+///
+/// ⚠ With a secret of its own: until this look, what waited for the API can have been sent to that other program, with the
+/// secret in it, and who knows it is the supervisor to an API.
 fn take_a_free_port(spec: &mut ChildSpec, moves: &Moves) {
     let Some(port) = spec.env.get("PORT").and_then(|p| p.parse().ok()).filter(|p| crate::front::port_taken(*p)) else { return };
     match crate::front::free_loopback_port() {
         Ok(free) => {
             tracing::warn!(child = %spec.name, port, free, "another program has the API's loopback port: it starts on another one");
+            let new = crate::front::random_token();
             spec.env.insert("PORT".into(), free.to_string());
-            moves(free);
+            spec.env.insert("LGR_FRONT_SECRET".into(), new.clone());
+            if let child::Stop::Control { secret, .. } = &mut spec.stop {
+                secret.clone_from(&new);
+            }
+            moves(free, &new);
         }
         Err(e) => tracing::error!(child = %spec.name, port, error = %format!("{e:#}"), "another program has the API's loopback port, and no other was found"),
     }
@@ -893,10 +901,10 @@ impl Supervisor {
         let api = (spec.name == API_CHILD).then(|| self.api_watch.clone());
         let (serving, way) = (self.serving.clone(), self.way.clone());
         let moves = api.is_some().then(|| -> Moves {
-            Box::new(move |port| {
-                let secret = serving.moved(port);
-                if let (Some(secret), Some(way)) = (secret, way.lock().unwrap().as_ref()) {
-                    way.send_to(port, &secret);
+            Box::new(move |port, secret| {
+                serving.moved(port, secret);
+                if let Some(way) = way.lock().unwrap().as_ref() {
+                    way.send_to(port, secret);
                 }
             })
         });
