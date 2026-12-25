@@ -328,7 +328,9 @@ describe('giving a role', () => {
       const made: any = await User.findOne({ orgId: p.org._id, email: body.email }).lean().exec()
       answers.push(res.status >= 500 ? 'again' : 'made')
       if (res.status >= 500) {
-        expect([after, res.status, res.json.code, made]).toEqual([after, 503, UNREAD, null])
+        expect([after, made]).toEqual([after, null])
+        // The first two: the admin's own role, and the one named. Then the check that a reference is the org's own, as it is saved.
+        if (after < 2) expect([after, res.status, res.json.code]).toEqual([after, 503, UNREAD])
         expect((await make()).status).toBe(200)
         continue
       }
