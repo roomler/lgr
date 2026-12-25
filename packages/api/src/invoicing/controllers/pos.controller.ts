@@ -20,6 +20,7 @@ import { saleInDoubt, saleProgress } from 'services/biz/cash-register/in-doubt'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { buildSessionReport, reportErrorCode, reportErrorRef, type SessionReport } from 'services/biz/cash-register/session-report'
 import { owedZDoor } from '../lib/owed-z.js'
+import { otherDevicesOf, otherDevicesOfClosed } from '../lib/other-devices.js'
 import {
   carriesLgrsZ, closeIsDead, closeSession, closedAutomatically, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, afterLostReopen, SESSION_PUT_BACK, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
 } from '../lib/session-close.js'
@@ -411,6 +412,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       deadDocuments: unfinishedRefusal(interrupted).receipts,
       fiscalDevice: device ? { id: device.id, name: device.name, deviceNumber: device.deviceNumber, connected } : null,
       ...(await closesHow()),
+      // #1646: a device other than this one that the session printed on, whose Z the close does not print.
+      ...(await otherDevicesOf(orgId, session, device)),
     }
   }, { isSignIn: true, fiscalDevice: deviceFromSession })
 
@@ -429,6 +432,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       // #1349 (sixteenth review): the server's own failure, which a page says in the org's language.
       // Seventeenth review: with the ref of its log line, for a person to quote.
       ...(reportErrorCode(session.reportError) ? { errorCode: reportErrorCode(session.reportError), errorRef: reportErrorRef(session.reportError) } : {}),
+      // #1646: as it stands now, so that a Z printed since from the device's page is seen.
+      ...(await otherDevicesOf(orgId, session, await sessionReportDevice(orgId, session))),
     }
   }, { isSignIn: true })
   /** Print the session's report again, on its warehouse's connected device. */
@@ -591,7 +596,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
           }
           if (s.status === 'closed') {
             // The close it already made, with its report — printed then, never again.
-            return { session: await r.posSessions.findByIdInOrg(id, orgId), fiscalStatus: s.fiscalStatus, zReportNumber: s.zReportNumber, report: s.report }
+            const others = await otherDevicesOfClosed(orgId, s, await sessionReportDevice(orgId, s))
+            return { session: await r.posSessions.findByIdInOrg(id, orgId), fiscalStatus: s.fiscalStatus, zReportNumber: s.zReportNumber, report: s.report, ...others }
           }
           if (Date.now() >= deadline) {
             return status(409, { code: 'idempotency_in_progress', message: 'This close is still being processed — retry with the same Idempotency-Key.' })

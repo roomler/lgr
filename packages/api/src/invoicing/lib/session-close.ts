@@ -27,6 +27,7 @@ import { TURN_WAIT_MS } from 'fiscal/device-turn'
 import { REPORT_MAX_MS, SERVICE_CASH_MAX_MS } from 'fiscal/eltrade'
 import { finishDeadSales, finishInterruptedDocuments, zIsTheDevices, zReportOwingFloat } from './cash-register-till.js'
 import { receiptOpenAnswer, receiptOpenOnDevice } from './z-receipt-open.js'
+import { otherDevicesOfClosed } from './other-devices.js'
 import {
   CARRIES_LGRS_Z, CLOSE_NOT_RECORDED, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR, SESSION_UNREAD, CLOSE_NOT_RUN_OWED_Z, Z_NOT_RECORDED, CLOSE_TAKEN_OVER, CLOSE_TAKEN_OVER_AFTER_OWED_Z, DEVICE_REFUSED_Z, Z_NOT_RUN, carriesLgrsZ, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, type LgrsZElsewhere,
 } from './close-not-recorded.js'
@@ -968,5 +969,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
     // #1349 (eleventh review): the fiscal day was closed by LGR's Z No. …, printed by an earlier close: the dialog says so.
     // Thirteenth review: LGR's Z of another device, both devices named (`elsewhere`).
     ...(closedByLgrsZ ? { lgrsZ: lgrsZOf(lgrsZ) } : elsewhere ? { lgrsZ: elsewhere } : {}),
+    // #1646: this close printed the Z of its own device alone; another one its session printed on is named.
+    ...(await otherDevicesOfClosed(orgId, updated, device)),
   }
 }

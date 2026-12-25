@@ -3371,6 +3371,7 @@
       "lgrsZElsewhereByHandNoNumber": "LGR's Z-report, printed on the fiscal device {device} by an earlier close of this session, closed its fiscal day: print no Z-report on {device}. The session closes on {here} without a Z-report from LGR: if {here} has sales of this session, close its fiscal day on {here} by hand.",
       "lgrsZElsewhereByHandDone": "This session's fiscal day was closed by LGR's Z-report No. {n} on the fiscal device {device}: print no Z-report on {device}. If {here} has sales of this session, close its fiscal day on {here} by hand.",
       "lgrsZElsewhereByHandDoneNoNumber": "This session's fiscal day was closed by LGR's Z-report on the fiscal device {device}: print no Z-report on {device}. If {here} has sales of this session, close its fiscal day on {here} by hand.",
+      "otherDeviceOwesZ": "This session also printed on the fiscal device {device}, and LGR has no Z-report of that device since then. Closing the session prints none there. A manager prints it from the device's page, once nobody is selling on that device.",
       "otherSessionsOpen": "{n} other session(s) are still open on this warehouse. A Z-report closes the fiscal day for the whole device.",
       "notCounted": "With the courier, not counted",
       "receiptOpenTitle": "The session is still open",

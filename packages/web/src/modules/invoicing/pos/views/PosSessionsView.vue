@@ -254,6 +254,10 @@
           <v-alert v-if="reportError" type="warning" variant="tonal" density="compact" class="mb-2">
             {{ reportError }}
           </v-alert>
+          <!-- #1646: another device this session printed on, whose Z its close did not print. -->
+          <v-alert v-for="line in otherDevicesOwing(t, reportOtherDevices)" :key="line" type="warning" variant="tonal" density="compact" class="mb-2" data-testid="session-other-device">
+            {{ line }}
+          </v-alert>
           <SessionReportCard v-if="report" :report="report" />
         </v-card-text>
         <v-card-actions>
@@ -325,6 +329,7 @@ import { dayInZone, formatDateTime as dateTime, intlLocale } from 'ui-shared/for
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { receiptRefusalMessage, sessionReportError, zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
+import { otherDevicesOwing, type OtherDevice } from 'ui-shared/cash-register/other-devices'
 import { useAppStore } from '../../store/app.store'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
@@ -436,16 +441,19 @@ const reportPrinting = ref(false)
 const report = ref<SessionReportData | null>(null)
 const reportError = ref('')
 const reportSessionId = ref('')
+const reportOtherDevices = ref<OtherDevice[] | undefined>()
 
 async function openReport(item: any) {
   reportSessionId.value = item._id
   report.value = null
   reportError.value = ''
+  reportOtherDevices.value = undefined
   reportOpen.value = true
   reportLoading.value = true
   try {
     const data = await getSessionReport(reportSessionId.value)
     report.value = data.report
+    reportOtherDevices.value = data.otherDevices
     reportError.value = sessionReportError(t, data.error, data.errorCode, data.errorRef) ?? ''
   } catch (e: any) {
     showError(e?.response?.data?.message || t('common.operationFailed'))
