@@ -215,10 +215,12 @@ describe('a receipt that did print, settled "not printed" meanwhile (#1608)', ()
     const was = await read(_id)
     expect(was.status).toBe('voided')
     await first.goOn()
-    const { alsoPrinted, ...fiscal } = (await read(_id)).register.fiscal
+    const now = (await read(_id)).register
+    const { alsoPrinted, ...fiscal } = now.fiscal
     expect(fiscal).toEqual(was.register.fiscal)
-    expect(alsoPrinted.receiptNumber).toBe(w.sim!.receipts.at(-1)!.number)
-    await set(_id, {}, { 'register.fiscal.alsoPrinted': 1 })
+    const its = w.sim!.receipts.at(-1)!.number
+    expect([alsoPrinted.receiptNumber, now.provedReceipts]).toEqual([its, [its]])
+    await set(_id, {}, { 'register.fiscal.alsoPrinted': 1, 'register.provedReceipts': 1 })
     await same(_id, was)
   }, 90_000)
 })
