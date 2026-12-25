@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import App from './App.vue'
-import { registerPlugins, whenI18nReady } from 'ui-shared/plugins'
+import { getI18n, registerPlugins, whenI18nReady } from 'ui-shared/plugins'
+import { sayRefusalsIn } from 'ui-shared/composables/refusal-words'
 import { router } from './router'
 import { installChunkRecovery, watchBuild } from './stale'
 import { startTillWord } from 'ui-shared/cash-register/till-word'
@@ -9,6 +10,8 @@ import { orgZoneKnown } from 'ui-shared/composables/useOrgDay'
 // FR-24.10: the one SPA — the portal and every module, one Vue app, one router, one Pinia, one bridge.
 const app = createApp(App)
 registerPlugins(app, { router })
+// #1628: before any request answers, so no refusal is said in the server's English.
+sayRefusalsIn(getI18n(), whenI18nReady())
 watchBuild()
 installChunkRecovery(router)
 // #1286: in a till's window the page says at its load that it holds nothing, whatever it opens on and signed in or

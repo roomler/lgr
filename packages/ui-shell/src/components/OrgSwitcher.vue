@@ -175,8 +175,8 @@ const confirmOpen = ref(false)
 let pending: (() => void) | null = null
 
 /** #493 item 4: a Seller and a Sales Consultant see their org, and change nothing from here (FR-27, `org.switch`). */
-const switches = useAccess().can('org.switch')
-const shown = computed(() => (switches ? orgs.value : orgs.value.filter(o => o.current)))
+const switches = computed(() => useAccess().can('org.switch'))
+const shown = computed(() => (switches.value ? orgs.value : orgs.value.filter(o => o.current)))
 
 const allOrgsHref = computed(() => portalHref('/orgs'))
 const accountHref = computed(() => portalHref('/account'))

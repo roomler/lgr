@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterAll } from 'bun:test'
 import { setSession } from 'ui-shared/session/session'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { landingWithoutPortal, pageAt, startPage } from 'ui-shared/nav/page-registry'
-import { accessSettled, liveLanding, setAccessRefetch, setLiveAccess, settleAccess, type LiveAccess } from 'ui-shared/access/live-grant'
+import { ASK_AGAIN_MAX_MS, ASK_AGAIN_MS, accessSettled, followAccessVersion, liveLanding, setAccessRefetch, setLiveAccess, settleAccess, untilAccessSettled, whenAccessSettled, type LiveAccess } from 'ui-shared/access/live-grant'
 import { pageAccessState, searchOf } from 'ui-shared/access/page-access'
 
 /**
@@ -23,7 +23,7 @@ const g = globalThis as any
 const real = { window: g.window, document: g.document }
 if (typeof g.window === 'undefined') {
   g.window = { sessionStorage: new MemoryStorage(), localStorage: new MemoryStorage(), addEventListener() {}, location: { pathname: '/' } }
-  g.document ??= { addEventListener() {}, visibilityState: 'visible' }
+  g.document ??= { addEventListener() {}, querySelector: () => null, visibilityState: 'visible' }
 }
 
 // Every unit file shares one process: leave no session, grant or window behind.
@@ -45,6 +45,9 @@ function rolesSession(extra: Record<string, unknown> = {}) {
   setSession(token({ ...clerk, id: `r${++n}`, rid: 'role1', ...extra }), org)
 }
 const live = (caps: string[], landing: string | null = null): LiveAccess => ({ all: false, caps, role: { id: 'role1', name: 'Counter', version: 'role1:1' }, landing })
+
+/** `/auth/me` that failed so; undefined: no answer came. */
+const failed = (status?: number) => Object.assign(new Error(String(status)), status ? { response: { status, data: {} } } : {})
 
 let answer: LiveAccess | null = null
 let asked = 0
@@ -133,13 +136,126 @@ describe('FR-27.7: an org on roles waits for the live grant', () => {
     expect(pageAccessState('/invoicing/invoices/new', '').state).toBe('blocked')
   })
 
-  it('/auth/me failing ends the wait: nothing is granted', async () => {
+  it('/auth/me refusing ends the wait: nothing is granted', async () => {
     rolesSession()
-    setAccessRefetch(async () => { asked++; throw new Error('offline') })
+    setAccessRefetch(async () => { throw failed(403) })
     settleAccess()
     await tick()
     expect(accessSettled()).toBe(true)
     expect(pageAccessState('/payroll/employees', '').state).toBe('blocked')
+  })
+
+  it('#1628: only a refusal is one: a server or a gateway that failed, or no answer, leaves the page waiting', async () => {
+    // A 401 the tab is still signed in after: its token ran out, and the refresh was told to try again.
+    for (const status of [500, 502, 503, 504, 401, 408, 429, undefined]) {
+      rolesSession()
+      setAccessRefetch(async () => { throw failed(status) })
+      await whenAccessSettled()
+      expect([status, pageAccessState('/payroll/employees', '').state]).toEqual([status, 'waiting'])
+    }
+  })
+
+  it("#1628: every page of an org waits, one no rule covers too: an app's home picks its page by the grant, a record hides what it writes", async () => {
+    rolesSession()
+    for (const path of ['/orders', '/payroll', '/apps', '/dashboard', '/inventory/products/0123/edit']) {
+      expect([path, pageAccessState(path, '').state]).toEqual([path, 'waiting'])
+    }
+    // An invitation, the person's own account: no role is asked there.
+    expect(pageAccessState('/account', '', true).state).toBe('open')
+    setLiveAccess(live(['orders.view']))
+    expect(pageAccessState('/orders', '').state).toBe('open')
+  })
+
+  it('#1628: /auth/me that could not read the role (503) is no answer: the page waits, and it is asked again by itself', async () => {
+    rolesSession()
+    const quiet: unknown[] = []
+    setAccessRefetch(async (q) => {
+      asked++
+      quiet.push(q)
+      if (asked === 1) throw failed(503)
+      return live(['payroll-people.view'])
+    })
+    await whenAccessSettled() // the router goes on, deciding nothing
+    expect(accessSettled()).toBe(false)
+    expect(pageAccessState('/payroll/employees', '').state).toBe('waiting')
+    // The portal's guard moves nobody meanwhile: the settings page a person stands on stays under them.
+    const { portalGuard } = await import('../../../web/src/modules/portal/routes')
+    const went: unknown[] = []
+    for (const path of ['/settings/organization', '/orgs']) portalGuard({ path, matched: [], meta: {} } as any, ((to?: unknown) => { went.push(to) }) as any)
+    expect(went).toEqual([undefined, undefined])
+    await new Promise(r => setTimeout(r, ASK_AGAIN_MS + 200))
+    expect(quiet).toEqual([false, true]) // the first failure is shown, the repeats are not
+    expect(pageAccessState('/payroll/employees', '').state).toBe('open')
+  })
+
+  it('#1628: the asking never ends: a question of another response that fails while the timer fires is followed by the next', async () => {
+    rolesSession()
+    let failSecond = () => {}
+    setAccessRefetch(() => {
+      asked++
+      if (asked === 1) return Promise.reject(failed(503))
+      if (asked === 2) return new Promise((_, reject) => { failSecond = () => reject(failed(503)) })
+      return Promise.resolve(live(['payroll-people.view']))
+    })
+    await whenAccessSettled()
+    followAccessVersion('role1:1', true) // a response brought a version: asked now, and still in flight as the timer fires
+    expect(asked).toBe(2)
+    await new Promise(r => setTimeout(r, ASK_AGAIN_MS + 100))
+    failSecond()
+    let known = false
+    void untilAccessSettled().then(() => { known = true })
+    await new Promise(r => setTimeout(r, 2 * ASK_AGAIN_MS + 100))
+    expect([asked, known, pageAccessState('/payroll/employees', '').state]).toEqual([3, true, 'open'])
+  }, 15_000)
+
+  it('#1628: another organisation entered while it waits is asked about, and an answer about the one before is not taken for it', async () => {
+    rolesSession()
+    let answerFirst = (_: LiveAccess) => {}
+    setAccessRefetch(() => {
+      asked++
+      return asked === 1 ? new Promise((resolve) => { answerFirst = resolve }) : asked === 2 ? Promise.reject(failed(503)) : Promise.resolve(live(['products.view']))
+    })
+    settleAccess()
+    rolesSession({ orgId: 'o2' })
+    answerFirst(live(['payroll-people.view']))
+    await tick()
+    expect(pageAccessState('/payroll/employees', '').state).toBe('waiting')
+    await new Promise(r => setTimeout(r, 2 * ASK_AGAIN_MS + 200))
+    expect([asked, pageAccessState('/payroll/employees', '').state]).toEqual([3, 'blocked'])
+    expect(pageAccessState('/inventory/products', '').state).toBe('open')
+  }, 15_000)
+
+  it('#1628: seconds apart however long it lasts, and a tab nobody looks at asks at once when it is looked at', async () => {
+    const waits: number[] = []
+    const realTimeout = globalThis.setTimeout
+    const looked: Array<() => void> = []
+    const document = g.document
+    g.document = { visibilityState: 'visible', addEventListener: (_: string, fn: () => void) => { looked.push(fn) } }
+    let fire = () => {}
+    rolesSession()
+    try {
+      globalThis.setTimeout = ((fn: () => void, ms: number) => { waits.push(ms); fire = fn; return 1 }) as any
+      setAccessRefetch(async () => { asked++; throw failed(503) })
+      const turns = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
+      settleAccess()
+      for (let i = 0; i < 8; i++) { await turns(); fire() }
+      await turns()
+      expect(Math.max(...waits)).toBeLessThanOrEqual(ASK_AGAIN_MAX_MS)
+      expect(Math.min(...waits.slice(2))).toBeGreaterThanOrEqual(ASK_AGAIN_MAX_MS / 2)
+      g.document.visibilityState = 'hidden'
+      fire()
+      await turns()
+      expect(waits.at(-1)).toBeGreaterThan(ASK_AGAIN_MAX_MS)
+      const before = asked
+      g.document.visibilityState = 'visible'
+      for (const fn of looked) fn()
+      expect(asked).toBe(before + 1)
+    } finally {
+      globalThis.setTimeout = realTimeout
+      g.document = document
+      setSession('', null)
+      fire() // the timer it holds is this test's: let go of it
+    }
   })
 })
 

@@ -17,7 +17,10 @@ export interface AccessCaller {
   readonly access?: Grant
 }
 
-/** The session's grant: its role's, attached by the auth plugins. A session without one holds nothing. */
+/**
+ * The session's grant: its role's, attached by the auth plugins. A session without one holds nothing. ⚠ #1628: reading
+ * the grant of a role that could not be read throws `RoleCheckUnavailableError` (`./live.ts#attachAccess`), a 503.
+ */
 export function grantOf(user: AccessCaller | null | undefined): Grant {
   return user?.access ?? NOTHING
 }
@@ -89,9 +92,10 @@ export function floorRefusal(user: AccessCaller | null | undefined, method: stri
  * legacy claims decide nothing any more.
  */
 export function decideAccess(user: AccessCaller | null | undefined, method: string, route: string): AccessRefusal | null {
-  if (user && !user.access && method.toUpperCase() !== 'OPTIONS') {
+  if (user && method.toUpperCase() !== 'OPTIONS') {
     const path = route.startsWith('/api/') ? route : `/api${route.startsWith('/') ? '' : '/'}${route}`
-    if (orgRouteRest(path) !== null) return { message: NO_ROLE_MESSAGE, code: 'no_role' }
+    // The route first: `access` throws for a role that could not be read, and only an org's route needs one (#1628).
+    if (orgRouteRest(path) !== null && !user.access) return { message: NO_ROLE_MESSAGE, code: 'no_role' }
   }
   return accessRefusal(user, method, route)
 }

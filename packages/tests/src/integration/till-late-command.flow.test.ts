@@ -4,6 +4,7 @@ import { recordPrinted } from 'services/biz/cash-register/record-printed'
 import { createApiApp } from '../../../api/src/api.js'
 import { floatInItsOwnTurn } from '../../../api/src/invoicing/lib/cash-register-till.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
+import { databaseAlwaysHeard } from '../helpers/database-heard'
 import { clerkSale, clerkSession, gate, pay, raw, sessionOf, until } from '../helpers/receipt-world'
 import { secondTill, type Answer, type SecondTill } from '../helpers/second-till'
 import { fiscalOf, KEY, lapse, payment, sale, settle, storno, type Case, type Kind } from '../helpers/two-runs'
@@ -253,6 +254,9 @@ describe('the opening amount (#1617)', () => {
 
 describe('the opening amount in a turn of its own, which holds no lease (#1617)', () => {
   const steady = performance.now
+  let silenceCounts: () => void
+  beforeAll(() => { silenceCounts = databaseAlwaysHeard() })
+  afterAll(() => silenceCounts())
   afterEach(() => { performance.now = steady })
   const owing = async () => {
     const w = await tillWorld(app)

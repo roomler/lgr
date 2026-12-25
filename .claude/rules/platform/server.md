@@ -80,6 +80,13 @@ token and issues none, and admits no identity-only token. The portal's own contr
 A person and their memberships (multi-org sign-in), each browser tab keeping its own org (⚠ never read
 `lgr_token` / `lgr_org` yourself), OAuth and FR-27's roles: [`.claude/rules/access.md`](../access.md).
 
+## Whether the database is there (#1628)
+
+- ⚠ **Mongoose's `readyState` goes by the wall clock; ours does not.** It calls a connection down 20 s after the last
+  heartbeat by `Date.now()`, so a clock set forward read as an outage. `db/connection.ts` keeps that stamp on the steady
+  clock. A Mongoose upgrade that renames `_lastHeartbeatAt` undoes it: `clock-forward.flow.test.ts` fails then.
+- ⚠ A test that moves `performance.now` past 20 s moves that silence too: `helpers/database-heard.ts`.
+
 ## Startup & Shutdown
 
 - **Startup**: NTP time verification, schedule periodic time sync. No reset of fiscal device statuses at boot

@@ -14,13 +14,14 @@ import {
   type SessionUser,
 } from 'services/biz/auth.service'
 import { chooseLanding, identityClaims, keptOnServer, membershipsOf, orgWarehouseOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
-import { accessAnswerFor, accessAnswerOf } from 'services/biz/access/live'
+import { RoleCheckUnavailableError, accessAnswerFor, accessAnswerOf } from 'services/biz/access/live'
 import {
   BEARER_REQUIRED,
   NOT_A_PERSON,
   auditSignIn,
   bearerPresent,
   callerOf,
+  enterJoined,
   enterOrg,
   grantRefreshToken,
   orgBrief,
@@ -204,6 +205,8 @@ export const authController = new Elysia({ prefix: '/auth' })
           set.status = err.status
           return { message: err.message, code: err.code }
         }
+        // #1628: the invitation's role could not be read, before anything was written: try again.
+        if (err instanceof RoleCheckUnavailableError) throw err
         set.status = 400
         return { message: err.message }
       }
@@ -293,6 +296,8 @@ export const authController = new Elysia({ prefix: '/auth' })
           access: await accessAnswerFor(user),
         }
       } catch (err: any) {
+        // #1628: the password was right and nothing is issued yet: try again, never "wrong password".
+        if (err instanceof RoleCheckUnavailableError) throw err
         set.status = 401
         if (err instanceof LoginRefusedError) {
           // Several people use this username: ask for the email or the org. Nothing was checked
@@ -430,6 +435,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       if (retryAfter > 0) {
         return status(429, { message: 'Too many attempts. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
       }
+      accessAnswerOf(user) // #1628: every session ends with the change; this tab's next one names the role
       try {
         // Every refresh family of the person ended with the change (`setOwnPassword`); this browser gets a new one,
         // so the session that made the change stays signed in.
@@ -526,6 +532,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       if (!caller?.iid) return status(403, NOT_A_PERSON)
       const ownMember = (m: { identityId?: unknown; isActive?: boolean } | null) => !!m?.isActive && String(m.identityId) === caller.iid
       if (!ownMember(await userDao.findById(user.id))) return status(401, { message: 'Unauthorized' })
+      accessAnswerOf(user) // #1628: as a password change
       let identity: Awaited<ReturnType<typeof confirmAddressChange>>
       try {
         identity = await confirmAddressChange(caller.iid, body.code, body.newPassword, { tv: caller.tv, oldCode: body.oldCode })
@@ -572,6 +579,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
       const caller = callerOf(user, person)
       if (!caller?.iid) return status(403, NOT_A_PERSON)
+      accessAnswerOf(user) // #1628: before the name is written; this tab's next session names the role
       try {
         const identity = await changeOwnName(caller.iid, body)
         if (!identity) return status(401, { message: 'Unauthorized' })
@@ -654,9 +662,8 @@ export const authController = new Elysia({ prefix: '/auth' })
       const caller = callerOf(user, person)
       if (!caller?.iid) return status(403, NOT_A_PERSON)
       try {
-        const { member } = await createOrgForPerson(caller.iid, body)
-        const identity = await Identity.findById(caller.iid, { tokenVersion: 1 }).exec()
-        return await enterOrg({ jwt, cookie, headers }, member, identity!, caller.exp, 'new_org')
+        const { member, identity } = await createOrgForPerson(caller.iid, body)
+        return await enterJoined({ jwt, cookie, headers }, member, identity, caller.exp, 'new_org')
       } catch (err) {
         if (err instanceof IdentityError) return status(err.status, { message: err.message, code: err.code })
         throw err

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { Desktop, Org } from 'db/models'
 import { HomeElsewhereError } from 'db/home/home'
 import {
+  DESKTOP_UNREAD,
+  DesktopError,
   clockSkewMs,
   loadActiveDesktop,
   verifyDesktopToken,
@@ -273,7 +275,7 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
       logger.info({ desktopId: id, orgId: String(desktop.orgId) }, 'Desktop socket authenticated')
     } catch (e: any) {
       // #1222: a row a move's import has not put back yet is no revocation (`goneWhileAway`): it tries again.
-      const { code, message } = (await goneWhileAway(claims, e)) ?? { code: e?.code ?? 'unauthenticated', message: e?.message ?? 'Refused.' }
+      const { code, message } = (await goneWhileAway(claims, e)) ?? (e instanceof DesktopError ? e : DESKTOP_UNREAD)
       send(ws, { type: 'desktop:error', code, message })
       closeSocket(ws, code)
     }

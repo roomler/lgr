@@ -5,6 +5,29 @@ let isConnected = false
 let warmupHooked = false
 
 /**
+ * #1628: how long the database has said nothing, counted on the steady clock and not on the wall clock.
+ *
+ * Mongoose (8.24.7, `lib/connection.js`, `readyState`) calls a connection down when `Date.now()` is two heartbeats
+ * (20 s) past `_lastHeartbeatAt`, which it stamps with `Date.now()` at each heartbeat of the driver. A clock set forward
+ * by 20 s or more made that true with the database there, until the next heartbeat (up to 10 s): each role read as none
+ * (a false 403), and each transaction waited out Mongoose's 10 s buffer and failed. Kept here as a moment of the steady
+ * clock, the stamp moves with a clock that is set, so only real silence counts, and two heartbeats of it still do.
+ * The driver's own word that it lost the database (`_readyState`) is not touched.
+ *
+ * A Mongoose that stamps another field ignores this one: `integration/clock-forward.flow.test.ts` fails then.
+ */
+function countSilenceOnSteadyClock(connection: mongoose.Connection): void {
+  let heardAt: number | null = null
+  Object.defineProperty(connection, '_lastHeartbeatAt', {
+    configurable: true,
+    enumerable: true,
+    get: () => (heardAt === null ? null : Date.now() - (performance.now() - heardAt)),
+    set: (at: number | null) => { heardAt = typeof at === 'number' ? performance.now() - (Date.now() - at) : null },
+  })
+}
+countSilenceOnSteadyClock(mongoose.connection)
+
+/**
  * Comprehensive schema warmup: touch EVERY registered model once so Mongoose compiles its
  * schema + first query plan up front, instead of paying that cost on the first real request
  * for each module. Cheap (one indexed findOne per model, run in parallel) and best-effort.

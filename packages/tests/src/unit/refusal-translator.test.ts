@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { createHttpClient, saysLost, setRefusalTranslator } from 'ui-shared/composables/useHttpClient'
+import { createHttpClient, quietly, saysLost, setRefusalTranslator } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 
 /**
@@ -76,5 +76,13 @@ describe('a call whose screen says a lost answer itself (#1496)', () => {
     expect(await toldAfter({ status: 500, data: { message: 'the printer jammed' } }, saysLost({}))).toBe('the printer jammed')
     expect(await toldAfter(undefined)).toBe(GENERIC)
     expect(await toldAfter({ status: 504 })).toBe(GENERIC)
+  })
+})
+
+describe('a question the page repeats by itself (#1628)', () => {
+  it('says its failure the first time, not at each repeat', async () => {
+    const unread = { status: 503, data: { code: 'role_check_unavailable', message: 'try again' } }
+    expect(await toldAfter(unread)).toBe('try again')
+    expect(await toldAfter(unread, quietly())).toBeNull()
   })
 })

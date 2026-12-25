@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'crypto'
-import { RoleRefusal, assertAssignable, assignRole, defaultRoleOf, giveStartingRole, startingRoleOf } from '../access/role.service.js'
+import { RoleRefusal, assertAssignable, assignRole, defaultRoleOf, giveStartingRole, mayAssign, startingRoleFields, startingRoleOf, type StartingRole } from '../access/role.service.js'
 import { config } from 'config'
 import { AuthToken, Identity, Invite, Org, Role, User, type IIdentity, type IInvite, type IOrg, type IUser } from 'db/models'
 import { homeNewOrg, homeScope, isHomeHere, unhomeNewOrg } from 'db/home/home'
@@ -293,8 +293,11 @@ export async function resetPassword(token: string, next: string): Promise<void> 
  * B40 (mend 4): a member's invitation (`existingMember`) records nothing here: a one-time code goes to the invited
  * address (`member-confirmation.service#mailMemberConfirmation`), and the join is recorded when it comes back
  * ({@link confirmJoinByInvite}).
+ *
+ * #1628: the invitation's role is read before anything is written or mailed (`startingRoleOf`), and the membership is
+ * made with it. `start`: read already, by a confirmation that did so before its code was spent.
  */
-export async function joinOrgByInvite(identityId: unknown, code: string): Promise<{ member: IUser; org: IOrg } | NodeJoinAnswer | ConfirmationMailed> {
+export async function joinOrgByInvite(identityId: unknown, code: string, start?: StartingRole | null): Promise<{ member: IUser; org: IOrg; identity: IIdentity } | NodeJoinAnswer | ConfirmationMailed> {
   const identity = await Identity.findById(identityId).select('+password').exec()
   const invite = await inviteDao.findByCode(code)
   if (!identity || !invite) throw new IdentityError('invite_invalid')
@@ -332,16 +335,14 @@ export async function joinOrgByInvite(identityId: unknown, code: string): Promis
     throw new IdentityError('org_home_elsewhere')
   }
   await assertNotMember(identity, org._id)
+  if (start === undefined) start = await startingRoleOf(org._id, { roleId: invite.assignRoleId })
   if (proveFirst) return mailAddressConfirmation(identity, invite, org)
 
   const claimed = await inviteDao.incrementUseCount(String(invite._id))
   if (!claimed) throw new IdentityError('invite_invalid')
   try {
-    const member = await createMembership(identity, org)
-    // FR-27.3: the invite's role, else (an invitation from before FR-27 P3-5) the built-in role of its legacy key, else
-    // the org's default role, else the built-in Member.
-    await giveStartingRole(org._id, member._id, await startingRoleOf(org._id, { roleId: invite.assignRoleId }), invite.inviterId)
-    return { member, org }
+    // FR-27.3: the invite's role, else the org's default role, else the built-in Member.
+    return { member: await createMembership(identity, org, startingRoleFields(start, invite.inviterId)), org, identity }
   } catch (err: any) {
     await inviteDao.releaseUse(String(invite._id)).catch(() => undefined)
     // B40 (mend 5): two acceptances at once by one person, or a row of the org at the person's address made meanwhile:
@@ -434,6 +435,8 @@ async function confirmAddressByInvite(
   if (typeof newPassword !== 'string' || newPassword.length < PASSWORD_MIN || newPassword.length > 256) {
     throw new IdentityError('confirmation_password')
   }
+  // #1628: a membership made here gets the invitation's role: read before a try of the code is counted and the password set.
+  const start = (await isHomeHere(invite.orgId)) ? await startingRoleOf(invite.orgId, { roleId: invite.assignRoleId }) : undefined
   const passwordHash = await Bun.password.hash(newPassword)
   const proof = await redeemMemberConfirmation(identity, invite, given)
   // #1412: the code is used in the proof's own transaction, and only with it: a proof that gives way leaves it open.
@@ -448,7 +451,7 @@ async function confirmAddressByInvite(
   })
   if (!proven) throw new IdentityError('confirmation_spent')
   forgetIdentity(identity._id)
-  const joined = await joinOrgByInvite(identity._id, code)
+  const joined = await joinOrgByInvite(identity._id, code, start)
   const fresh = (await Identity.findById(identity._id).exec())!
   if ('joined' in joined) {
     // The address is proven now: no code is asked again. A server's invitation is a join, which its server takes.
@@ -651,7 +654,7 @@ async function inviteToConfirm(actor: AddingActor, org: IOrg, address: string, r
 /** The role an add that names none gives: the org's default when the actor may give it, else the built-in Member (as an invitation). */
 async function roleWhenNoneNamed(actor: AddingActor, orgId: string): Promise<string> {
   const fallback = await defaultRoleOf(orgId)
-  if (fallback && (await assertAssignable(actor, orgId, fallback).then(() => true, () => false))) return fallback
+  if (fallback && (await mayAssign(actor, orgId, fallback))) return fallback
   const member: any = await Role.findOne({ orgId, isBuiltin: true, templateKey: 'member' }, { _id: 1 }).lean().exec()
   if (!member) throw new RoleRefusal(422, { code: 'no_role', message: 'This organization has no role to give.' })
   return String(member._id)
@@ -671,7 +674,7 @@ const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 export async function createOrgForPerson(
   identityId: unknown,
   input: { name: string; slug: string; baseCurrency?: string; locale?: string },
-): Promise<{ member: IUser; org: IOrg }> {
+): Promise<{ member: IUser; org: IOrg; identity: IIdentity }> {
   // FR-20.42 (B29): a linked master founds no org: one is founded on lgrai.app and moved to it. Refused before
   // anything is read or written.
   if (isLinkedMaster()) throw new IdentityError('found_on_lgrai')
@@ -700,7 +703,7 @@ export async function createOrgForPerson(
     await homeNewOrg(org._id)
     member = await createMembership(identity, org)
     await provisionNewOrg(org, member)
-    return { member, org }
+    return { member, org, identity }
   } catch (err) {
     if (member) await User.deleteOne({ _id: member._id }).catch(() => undefined)
     await Org.deleteOne({ _id: org._id }).catch(() => undefined)
@@ -712,10 +715,10 @@ export async function createOrgForPerson(
 /**
  * A membership for an existing person: their address and names, the operator code a POS receipt
  * is printed under, and a username free in that org. Its legacy password copy is the person's own
- * hash. FR-27 P3-5 (#529): no legacy role, sets or permissions; the caller gives the role
- * (`giveStartingRole`, which opens the role history, Н-18).
+ * hash. FR-27 P3-5 (#529): no legacy role, sets or permissions; the caller gives the role, with the row (`role`:
+ * `startingRoleFields`) or after it (`giveStartingRole`). Either opens the role history (Н-18).
  */
-async function createMembership(identity: IIdentity, org: IOrg): Promise<IUser> {
+async function createMembership(identity: IIdentity, org: IOrg, role: ReturnType<typeof startingRoleFields> = {}): Promise<IUser> {
   const operatorCode = await allocateOperatorCode(String(org._id))
   const hash = identity.password // the legacy per-org copy is the person's own hash
   const member = await User.create({
@@ -730,6 +733,7 @@ async function createMembership(identity: IIdentity, org: IOrg): Promise<IUser> 
     operatorCode,
     orgId: org._id,
     isActive: true,
+    ...role,
   })
   return member
 }

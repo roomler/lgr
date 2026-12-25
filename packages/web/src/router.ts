@@ -1,8 +1,8 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import { createRouter, createWebHistory, type NavigationGuardNext, type RouteLocationRaw } from 'vue-router'
 import { signInHref } from 'ui-shared/nav/navigate'
 import { hasOrgSession } from 'ui-shared/session/session'
 import { restoreSession } from 'ui-shared/session/refresh'
-import { whenAccessSettled } from 'ui-shared/access/live-grant'
+import { accessSettled, untilAccessSettled, whenAccessSettled } from 'ui-shared/access/live-grant'
 import { useAppStore } from 'ui-shared/stores/app.store'
 import { getI18n } from 'ui-shared/plugins'
 import { portalGuard } from './modules/portal/routes'
@@ -43,6 +43,7 @@ router.beforeEach(async (to, from, next) => {
   if (hasOrgSession()) {
     useAppStore() // registers how to ask `/auth/me` (`setAccessRefetch`)
     await whenAccessSettled()
+    if (!accessSettled()) void decideOnceKnown()
   }
   // #1447: a link that names its org (the grace mail's pay link) moves the tab into it first, an Administrator only.
   const linked = await followOrgLink(to)
@@ -56,6 +57,27 @@ router.beforeEach(async (to, from, next) => {
   if (!hasOrgSession()) return next(signInHref(to.fullPath))
   next()
 })
+
+let undecided = false
+
+/**
+ * #1628: a page opened while the role could not be read was let through with nothing decided. Once the role is known the
+ * same rules are asked of the page the tab stands on, and move it where they would have: a Seller out of the App Hub, a
+ * till's operator to the till.
+ */
+async function decideOnceKnown(): Promise<void> {
+  if (undecided) return
+  undecided = true
+  await untilAccessSettled()
+  undecided = false
+  const here = router.currentRoute.value
+  if (!here.matched.length || !hasOrgSession()) return
+  let goes: RouteLocationRaw | null = null
+  if (moduleOf(here)) goes = await tillRedirect(here)
+  else portalGuard(here, ((to?: RouteLocationRaw) => { goes = to ?? null }) as NavigationGuardNext)
+  // Not when the person went on meanwhile: that move asked the rules itself.
+  if (goes && router.currentRoute.value === here) await router.replace(goes)
+}
 
 /** A key in the app's language. Either i18n mode's `global` has a `t` of this shape; this SPA's is a Composer. */
 function translate(key: string): string {

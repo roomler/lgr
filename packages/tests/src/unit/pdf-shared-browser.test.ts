@@ -76,17 +76,22 @@ describe('FR-30.20: a limit on renders at once', () => {
   }, 180_000)
 
   it('a render that waits for its turn waits inside its deadline', async () => {
+    // A Chrome that is up: while one starts, the two hold their slots past the third's deadline, and it never gets one.
+    await onRenderedPage('# 0', undefined, async () => 'up')
     const was = config.pdf.renderTimeoutMs
-    ;(config.pdf as any).renderTimeoutMs = 2_000
+    ;(config.pdf as any).renderTimeoutMs = 4_000
     try {
-      const hold = () => new Promise<string>((r) => setTimeout(() => r('held'), 1_500))
+      const hold = () => new Promise<string>((r) => setTimeout(() => r('held'), 3_000))
       const busy = [onRenderedPage('# 1', undefined, hold), onRenderedPage('# 2', undefined, hold)]
-      // The third waits for a slot; its deadline counts from when it was asked for.
-      const started = Date.now()
+      let freed = Infinity
+      const free = () => { freed = Date.now() }
+      void Promise.race(busy).then(free, free)
+      // The third waits for a slot; its deadline counts from when it was asked for. Counted from the slot, it would fail a
+      // whole deadline after one was free, on a machine of any speed.
       let error = ''
-      try { await onRenderedPage('# 3', undefined, () => new Promise((r) => setTimeout(r, 1_500))) } catch (e: any) { error = String(e?.message) }
-      expect(error).toContain('did not finish within 2000 ms')
-      expect(Date.now() - started).toBeLessThan(2_000 + 1_000)
+      try { await onRenderedPage('# 3', undefined, () => new Promise((r) => setTimeout(r, 3_000))) } catch (e: any) { error = String(e?.message) }
+      expect(error).toContain('did not finish within 4000 ms')
+      expect(Date.now() - freed).toBeLessThan(4_000)
       await Promise.allSettled(busy)
     } finally {
       ;(config.pdf as any).renderTimeoutMs = was

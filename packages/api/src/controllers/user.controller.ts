@@ -5,7 +5,7 @@ import { publicUser, userDao, USER_PUBLIC_PROJECTION } from 'services/dao/user.d
 import { User } from 'db/models'
 import { paginateQuery } from 'services/utils/pagination'
 import { createAuditEntry } from 'services/biz/audit-log.service'
-import { RoleRefusal, assertAssignable, assertNotLastAdministrator, assignRole, giveStartingRole, namedRoleId, startingRoleOf } from 'services/biz/access/role.service'
+import { RoleRefusal, assertAssignable, assertNotLastAdministrator, assignRole, auditRoleGiven, namedRoleId, startingRoleFields, startingRoleOf, type StartingRole } from 'services/biz/access/role.service'
 
 import { allocateOperatorCode } from 'services/biz/sequence.service'
 import {
@@ -100,10 +100,13 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
       // FR-27.3: a role named here (`roleId`, or `roleKey`: the built-in role of that key) must be one the admin may
       // give, before anything is created.
       const { roleId: _roleId, roleKey: _roleKey, role: _legacyKey, ...fields } = body
-      let roleId: string | undefined
+      // #1628: and it is read here, named or not: the membership is written with it, and nothing after asks for a role.
+      let start: StartingRole | null
+      let named: StartingRole['role'] | undefined
       try {
-        roleId = await namedRoleId(orgId, body)
-        if (roleId) await assertAssignable(user as any, orgId, roleId)
+        const roleId = await namedRoleId(orgId, body)
+        if (roleId) named = await assertAssignable(user as any, orgId, roleId)
+        start = named ? { role: named, chosen: true } : await startingRoleOf(orgId, {})
       } catch (e) {
         if (e instanceof RoleRefusal) return status(e.status, e.body)
         throw e
@@ -145,7 +148,8 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
           operatorCode,
           orgId: orgId as unknown as import('mongoose').Types.ObjectId,
           isActive: true,
-          // FR-27 P3-5 (#529): no legacy role, sets or permissions. The role below opens the role history.
+          // FR-27 P3-5 (#529): no legacy role, sets or permissions. The role opens the role history.
+          ...startingRoleFields(start, user.id),
         })
       } catch (err) {
         await discardIdentity(identity._id)
@@ -153,8 +157,7 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
       }
 
       createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'admin', entityType: 'user', entityId: String(created._id), entityName: `${body.firstName} ${body.lastName}` })
-      if (roleId) await assignRole(user as any, orgId, String(created._id), roleId)
-      else await giveStartingRole(orgId, created._id, await startingRoleOf(orgId, {}), user.id)
+      if (named) auditRoleGiven(user as any, orgId, created, named)
 
       // Never echo the hash back — the same rule as the list (FR-11.3) and the `/:userId` routes.
       return { user: publicUser(created.toJSON() as Record<string, any>) }

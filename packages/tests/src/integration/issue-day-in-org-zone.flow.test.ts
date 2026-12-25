@@ -72,14 +72,9 @@ const JAN_5_NOON_SOFIA = new Date('2027-01-05T10:00:00.000Z')
 let app: Elysia
 let tzBefore: string | undefined
 
-/**
- * The clock at `moment`. Mongoose counts a connection whose last heartbeat is two heartbeats old as down, by this
- * clock: moved on weeks, every read refused (the person had "no role"), until the driver's next beat. So the beat is
- * moved with it, as `till-sells.flow.test.ts` does.
- */
+/** The clock at `moment`, weeks on. The connection stays up: its silence is counted on the steady clock (#1628). */
 function at(moment: Date) {
   setSystemTime(moment)
-  ;(mongoose.connection as any)._lastHeartbeatAt = moment.getTime()
 }
 
 beforeAll(async () => {
@@ -101,7 +96,6 @@ afterAll(async () => {
 
 afterEach(async () => {
   setSystemTime()
-  ;(mongoose.connection as any)._lastHeartbeatAt = Date.now()
   await clearCollections()
 }, 30_000)
 

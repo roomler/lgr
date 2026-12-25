@@ -41,15 +41,10 @@ let app: any
 // ⚠ The clock only goes forward, from test to test: a cache read under a later moment would stay fresh for good.
 let T0 = Date.now()
 let clock = T0
-/**
- * Move the fake clock. ⚠ mongoose 8 calls its connection down once `Date.now()` is two heartbeats past its last one
- * (`Connection#readyState`), and the live role lookup (`access/live.ts`) then reads no role: so a move stamps that
- * heartbeat at the new moment, as the driver's next one would.
- */
+/** Move the fake clock. The connection stays up through it: its silence is counted on the steady clock (#1628). */
 async function at(ms: number) {
   clock = T0 + ms
   setSystemTime(new Date(clock))
-  ;(mongoose.connection as any)._lastHeartbeatAt = clock
   // The printer's bridge beats on, as a live one does: a device is routed to only while its presence is live.
   await FiscalPresence.updateMany({}, { $set: { heartbeatAt: new Date(clock) } })
 }

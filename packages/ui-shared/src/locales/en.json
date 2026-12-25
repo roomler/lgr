@@ -351,6 +351,7 @@
     "errors": {
       "failed": "Sign-in failed. Please try again.",
       "invalid_credentials": "The username or password is not right.",
+      "role_check_unavailable": "The server could not check your role just now. Try to sign in again in a moment.",
       "ambiguous_login": "Several people use this username. Sign in with your email address, or enter the organization.",
       "too_many_attempts": "Too many attempts. Wait a few minutes and try again.",
       "not_activated": "Your account is not activated yet. Check your email for the activation link.",
@@ -580,6 +581,8 @@
     },
     "exportInReport": "Opens this list's report, which exports to Excel and PDF",
     "sessionCheckUnavailable": "The session could not be checked just now. You are still signed in: try again in a moment.",
+    "roleCheckUnavailable": "The role could not be checked just now. You are still signed in: try again in a moment.",
+    "tillCheckUnavailable": "The server could not check this till just now. Try again in a moment.",
     "tillUpdating": "This till is updating. Nothing was written and nothing printed; try again in a minute, once it is back.",
     "tillUpdateWaits": "This till waits for its update to be ended. Nothing was written and nothing printed. If it does not sell again within a few minutes, an administrator can release its devices on the Desktops page.",
     "queryTimeout": "This took too long and was stopped. Try again, or narrow what you asked for.",

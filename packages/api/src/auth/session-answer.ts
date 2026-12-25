@@ -1,9 +1,10 @@
 import { Identity, Org, type IIdentity, type IUser } from 'db/models'
 import { sessionFor, stampLastLogin, type SessionUser } from 'services/biz/auth.service'
-import { membershipsOf, orgWarehouseOf, type Membership } from 'services/biz/identity/session.service'
+import { identityClaims, membershipsOf, orgWarehouseOf, type Membership } from 'services/biz/identity/session.service'
 import type { OrgWarehouse } from 'config/warehouse-colors'
 import { accessAnswerFor } from 'services/biz/access/live'
 import { recordAuditEntry } from 'services/biz/audit-log.service'
+import { logger } from 'services/logger'
 import { zoneOrBulgarian } from 'services/biz/local-day'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
 import type { RefreshScope } from 'services/biz/identity/refresh-scope'
@@ -176,5 +177,28 @@ export async function enterOrg(
     needsOrgChoice: false,
     // FR-27 P3-5 (#529): the token carries no grant; the SPA decides where it lands on this.
     access: await accessAnswerFor(claims),
+  }
+}
+
+/**
+ * #1628: into the org the person has just JOINED or FOUNDED. That is done by now, and asked again it is refused
+ * (`already_member`, `slug_taken`), so what fails here is never "try again": the person is signed in as themselves, as
+ * after a sign-in that names no org (`needsOrgChoice`), and picks the org from their list, which has it.
+ */
+export async function enterJoined(
+  ctx: Parameters<typeof enterOrg>[0],
+  member: IUser,
+  identity: Pick<IIdentity, '_id' | 'tokenVersion' | 'email'>,
+  exp: number | undefined,
+  method: 'join' | 'new_org',
+) {
+  try {
+    return await enterOrg(ctx, member, identity, exp, method)
+  } catch (err) {
+    logger.warn({ err, orgId: String(member.orgId), userId: String(member._id), method }, 'Joined, but the org could not be entered: the person picks it')
+    const person = identityClaims(identity)
+    const token = await ctx.jwt.sign({ ...person, exp: exp ?? Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS })
+    await grantRefreshToken(ctx.cookie, person, ctx.headers).catch((e: unknown) => logger.warn({ err: e }, 'No refresh token after a join'))
+    return { token, needsOrgChoice: true }
   }
 }

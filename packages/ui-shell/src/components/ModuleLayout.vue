@@ -67,6 +67,7 @@ import AppShell from './AppShell.vue'
 import TopMenuBar, { type TopMenuItem, type TopMenuChild } from './TopMenuBar.vue'
 import PendingChangesPanel from './PendingChangesPanel.vue'
 import NotAvailable from './NotAvailable.vue'
+import { untilAccessSettled } from 'ui-shared/access/live-grant'
 import { usePageAccess } from 'ui-shared/access/page-access'
 import { appHomeHref, goTo, portalHref } from 'ui-shared/nav/navigate'
 import { inModule, pendingRestoreUrl, viewKey } from 'ui-shared/nav/open-page'
@@ -142,6 +143,8 @@ onMounted(async () => {
     if (appStore.currentOrg?.id && !pendingChangesStore.currentOrgId) pendingChangesStore.load(appStore.currentOrg.id, jwtUserId())
   }
   loadPending()
+  // #1628: with the role unread the server answers none of this; asked then, the apps stayed switched off for good.
+  await untilAccessSettled()
   if (!appStore.user && appStore.token) {
     await appStore.fetchProfile()
   }
