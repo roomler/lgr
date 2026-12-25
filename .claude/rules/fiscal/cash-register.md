@@ -212,6 +212,8 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
   inactive in LGR, or has no row, is `gone`: LGR prints none there, and its day is closed on the device itself.
 - ⚠ **A slip a person said printed counts from `attemptedAt`**, never from `fiscal.printedAt`, which is then the moment they said it: after that
   device's Z it read as a Z owed. One by hand, or whose moment was typed off the slip, keeps the slip's.
+- ⚠ **A print that failed may have a receipt on paper all the same** (`alsoPrinted`, `mayHavePrinted`, a doubt, a reversed or proved number):
+  `other-devices.ts#MAY_HAVE_PRINTED` counts it, never `fiscal.state` alone, and whoever asks what a session printed uses that one filter.
 - ⚠ **Until a session is closed, no other device is named while nobody holds the one it would close on** (`otherDevicesSeen`): that one is then the
   warehouse's first row, a guess, and a session's one device, away, was named as the other. An open session's report runs where its device is
   (`deviceFromOpenSession`), as the preview.

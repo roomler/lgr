@@ -24,6 +24,26 @@ interface OwnDevice { id?: unknown; _id?: unknown; deviceNumber?: unknown }
 interface Slip { type?: string; register?: { fiscalDeviceNumber?: string; printedAt?: Date; settled?: { printed?: boolean }; fiscal?: { printedAt?: Date; attemptedAt?: Date } }; createdAt: Date }
 
 /**
+ * What printed, or may have. A print that failed did not, unless a doubt, a receipt that came out after all or a number of
+ * one says otherwise (`record-printed.ts`, `said-reversed.ts`). A document that says nothing of its print counts. The automatic
+ * close asks the same of a session's documents (#1646): one filter for both.
+ */
+export const MAY_HAVE_PRINTED = {
+  $or: [
+    { 'register.fiscal.state': { $nin: ['failed', 'none'] } },
+    { 'register.fiscal.inDoubt': true },
+    { 'register.fiscal.alsoPrinted': { $exists: true } },
+    { 'register.settled.alsoPrinted': { $exists: true } },
+    { 'register.settled.mayHavePrinted': { $exists: true } },
+    { 'register.reversedReceipts.0': { $exists: true } },
+    { 'register.provedReceipts.0': { $exists: true } },
+  ],
+}
+
+/** Proof that nothing of a print was sent: `attemptedAt` is stored before its first command. */
+const NEVER_SENT = { 'register.fiscal.state': 'pending', 'register.fiscal.attemptedAt': null }
+
+/**
  * When a slip printed. ⚠ One in doubt that a person said printed has the moment they SAID it (`settle.service.ts`), which may be
  * after the Z that closed its day: it printed when LGR tried to (`attemptedAt`, stored before the first command). One by hand,
  * or whose moment was typed off the slip, has the slip's.
@@ -38,11 +58,11 @@ function printedWhen(slip: Slip): Date {
 async function lastSlips(orgId: string, session: SessionPrints, own: string): Promise<Map<string, Date>> {
   const last = new Map<string, Date>()
   const add = (number: string, at: Date) => { if (at > (last.get(number) ?? new Date(0))) last.set(number, at) }
-  // Printed, or may have. A text slip moves none of a device's counters, so no Z is owed for it (`isFiscal`).
+  // A text slip moves none of a device's counters, so no Z is owed for it (`isFiscal`).
   const slips = await Invoice.find(
     {
-      orgId, 'register.sessionId': session._id ?? session.id, 'register.isFiscal': true, 'register.fiscal.state': { $in: ['printed', 'unknown'] },
-      'register.fiscalDeviceNumber': { $nin: [own, null, ''] },
+      orgId, 'register.sessionId': session._id ?? session.id, 'register.isFiscal': true,
+      'register.fiscalDeviceNumber': { $nin: [own, null, ''] }, ...MAY_HAVE_PRINTED, $nor: [NEVER_SENT],
     },
     { type: 1, 'register.fiscalDeviceNumber': 1, 'register.printedAt': 1, 'register.settled': 1, 'register.fiscal.printedAt': 1, 'register.fiscal.attemptedAt': 1, createdAt: 1 },
   ).lean<Slip[]>().exec()

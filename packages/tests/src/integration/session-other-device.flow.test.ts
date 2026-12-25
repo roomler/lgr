@@ -203,6 +203,35 @@ describe('a close names the other device its session printed on (#1646)', () => 
     expect(await named()).toBeUndefined()
   })
 
+  it('a print that failed counts when its receipt came out after all, or may have; one never sent does not', async () => {
+    const { w, s, sale } = await twoDevices()
+    await s.storno(sale)
+    const doc = (await Invoice.findOne({ type: 'cash_storno', orgId: w.oid }).lean().exec())!
+    const is = async (fiscal: Record<string, unknown>, register: Record<string, unknown> = {}) => {
+      await Invoice.updateOne({ _id: doc._id }, { $set: { register: { ...doc.register, ...register, fiscal: { mode: 'fiscal', attemptedAt: doc.register!.fiscal!.attemptedAt, ...fiscal } } } }).exec()
+      return (await s.report()).otherDevices
+    }
+    const its = { at: new Date(), receiptNumber: '0000009' }
+    const settled = { printed: false, by: w.user._id, at: new Date() }
+    for (const state of ['failed', 'none']) {
+      expect(await is({ state })).toBeUndefined()
+      expect(await is({ state }, { settled })).toBeUndefined()
+      expect(await is({ state, inDoubt: true })).toEqual(onA(true))
+      expect(await is({ state, alsoPrinted: its })).toEqual(onA(true))
+      expect(await is({ state }, { settled: { ...settled, alsoPrinted: its } })).toEqual(onA(true))
+      expect(await is({ state }, { settled: { ...settled, mayHavePrinted: its } })).toEqual(onA(true))
+      expect(await is({ state }, { reversedReceipts: ['9'] })).toEqual(onA(true))
+      expect(await is({ state }, { provedReceipts: ['9'] })).toEqual(onA(true))
+    }
+    // One LGR is at, or died in: sent, or nothing of it was.
+    expect(await is({ state: 'pending' })).toEqual(onA(true))
+    expect(await is({ state: 'pending', attemptedAt: undefined })).toBeUndefined()
+    // It came out when LGR tried it: a Z of that device since then settles it, whenever LGR heard of the receipt.
+    await is({ state: 'failed', alsoPrinted: { ...its, at: new Date(Date.now() + 60_000) } })
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { fiscalClosedAt: new Date(Date.now() + 1000) } }).exec()
+    expect((await s.report()).otherDevices).toEqual(onA(false))
+  })
+
   it('the opening amount told to another device counts, one still owed does not', async () => {
     const { s } = await twoDevices()
     const float = (state: string) => POSSession.updateOne({ _id: s.id }, { $set: { deviceFloat: { state, deviceNumber: A, registeredAt: new Date() } } }).exec()
