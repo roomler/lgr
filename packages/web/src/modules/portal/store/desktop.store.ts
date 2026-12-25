@@ -43,6 +43,8 @@ export interface Desktop {
   appVersion?: string
   capabilities?: { fiscalBridge?: boolean; serialPorts?: string[] }
   fiscalDeviceIds: string[]
+  /** Taken off this till and still held by it: let go once nothing prints there. */
+  leavingDeviceIds?: string[]
   startPath?: string
   lastSeenAt?: string
   clockSkewMs?: number

@@ -10,8 +10,8 @@
 //!   Chrome. The server's own `/opt/lgr-server` tree never changes under a running version, and data
 //!   files (the locale archive, fonts) are not code.
 //! - **When:** inside `UPDATE_WINDOW` (22:00–06:00 by default, the machine's own clock and zone), with
-//!   no till session open and no fiscal command in flight by the API's own account (the update gate's
-//!   rule), and no background task running (B44, [`tasks_counted`]: one that held a whole window is
+//!   no till session open, no fiscal command in flight and no till in its turn (#1287, 15 minutes at
+//!   most from its install) by the API's own account (the update gate's rule), and no background task running (B44, [`tasks_counted`]: one that held a whole window is
 //!   not counted in the next), not while the update helper watches a switch to the version that runs
 //!   or an update installs, and once a night at most.
 //! - **How:** with no privilege, because the unit runs as `lgr`, which may not ask systemd for a
@@ -31,6 +31,7 @@
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
+use crate::updates::TillTurn;
 use std::collections::BTreeMap;
 
 /// What `run_supervisor_blocking` returns when the supervisor stopped to start again in place.
@@ -188,6 +189,8 @@ pub struct Facts<'a> {
     /// By the API's own account; `None` when it cannot say.
     pub pos_open: Option<u64>,
     pub fiscal_in_flight: Option<u64>,
+    /// #1287: whether a till holds its turn (`tillTurn`), as the update's gate asks it.
+    pub till_turn: Option<TillTurn>,
     /// B44: how long each background task the API runs has run (`backgroundTaskSecs`), and how long
     /// tonight's window has been open ([`window_open_secs`]).
     pub background_task_secs: &'a [u64],
@@ -219,12 +222,13 @@ pub fn night_of(date: time::Date, minutes: u32, window: (u32, u32)) -> Option<(t
 }
 
 /// What the API's own `/status` says for the gate: its tills open (`posOpen`), its fiscal commands
-/// in flight (`fiscalInFlight`), each `None` where it does not say, and how long each of its
+/// in flight (`fiscalInFlight`), a till in its turn (`tillTurn`), each `None` where it does not say, and how long each of its
 /// background tasks has run (`backgroundTaskSecs`, B44; none from an API that does not say them).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ApiFacts {
     pub pos_open: Option<u64>,
     pub fiscal_in_flight: Option<u64>,
+    pub till_turn: Option<TillTurn>,
     pub background_task_secs: Vec<u64>,
 }
 
@@ -234,6 +238,7 @@ pub fn api_facts_from(body: &str) -> ApiFacts {
     ApiFacts {
         pos_open: v["posOpen"].as_u64(),
         fiscal_in_flight: v["fiscalInFlight"].as_u64(),
+        till_turn: crate::updates::till_turn_from(&v),
         background_task_secs: v["backgroundTaskSecs"].as_array().into_iter().flatten().filter_map(|s| s.as_u64()).collect(),
     }
 }
@@ -273,14 +278,22 @@ pub fn decide(f: &Facts) -> Decision {
         _ => {}
     }
     match f.fiscal_in_flight {
-        None => busy("waits: the API cannot say whether a fiscal command is in flight"),
-        Some(n) if n > 0 => busy("waits: a fiscal command is in flight"),
-        // B44: a background task in mid-run, an import's commit or a backup, which a stop would cut.
-        // Not a till: it keeps the night out, and counts nothing toward the alarm.
-        _ => match tasks_counted(f.background_task_secs, f.window_open_secs) {
-            0 => Decision::Restart,
-            n => Decision::Wait(format!("waits: {n} background task(s) running")),
-        },
+        None => return busy("waits: the API cannot say whether a fiscal command is in flight"),
+        Some(n) if n > 0 => return busy("waits: a fiscal command is in flight"),
+        _ => {}
+    }
+    // #1287: a till in its turn, as the gate of the server's own update asks it: its install would come
+    // back to a server that is away, and its check find the server changed under it.
+    match f.till_turn {
+        None => return busy("waits: the API cannot say whether a till holds its turn"),
+        Some(t) if t.holds() => return busy("waits: a till is updating in its turn"),
+        _ => {}
+    }
+    // B44: a background task in mid-run, an import's commit or a backup, which a stop would cut.
+    // Not a till: it keeps the night out, and counts nothing toward the alarm.
+    match tasks_counted(f.background_task_secs, f.window_open_secs) {
+        0 => Decision::Restart,
+        n => Decision::Wait(format!("waits: {n} background task(s) running")),
     }
 }
 
@@ -475,6 +488,7 @@ mod linux {
                 binary_gone: binary_gone(),
                 pos_open: api.pos_open,
                 fiscal_in_flight: api.fiscal_in_flight,
+                till_turn: api.till_turn,
                 background_task_secs: &api.background_task_secs,
                 window_open_secs: night.map_or(0, |(_, secs)| secs),
             });
@@ -605,6 +619,7 @@ mod tests {
             binary_gone: false,
             pos_open: Some(0),
             fiscal_in_flight: Some(0),
+            till_turn: Some(TillTurn { held: false, install_secs_ago: None }),
             background_task_secs: &[],
             window_open_secs: 3600,
         }
@@ -643,7 +658,18 @@ mod tests {
             (Facts { pos_open: None, ..facts(&libs) }, "cannot say whether a till is open"),
             (Facts { fiscal_in_flight: Some(1), ..facts(&libs) }, "a fiscal command is in flight"),
             (Facts { fiscal_in_flight: None, ..facts(&libs) }, "cannot say whether a fiscal command"),
+            (Facts { till_turn: Some(TillTurn { held: true, install_secs_ago: None }), ..facts(&libs) }, "a till is updating in its turn"),
+            (Facts { till_turn: Some(TillTurn { held: true, install_secs_ago: Some(899) }), ..facts(&libs) }, "a till is updating in its turn"),
+            (Facts { till_turn: None, ..facts(&libs) }, "cannot say whether a till holds its turn"),
         ];
+        // #1287: 15 minutes from its install at most, as the update's gate.
+        let long_ago = Facts { till_turn: Some(TillTurn { held: true, install_secs_ago: Some(900) }), ..facts(&libs) };
+        assert_eq!(decide(&long_ago), Decision::Restart);
+        assert_eq!(
+            api_facts_from(r#"{"tillTurn":{"held":true,"installSince":null,"installSecsAgo":61}}"#).till_turn,
+            Some(TillTurn { held: true, install_secs_ago: Some(61) })
+        );
+        assert_eq!(api_facts_from(r#"{"posOpen":0,"tillTurn":null}"#).till_turn, None, "an API that cannot say");
         for (f, why) in busy {
             match decide(&f) {
                 Decision::Busy(w) => assert!(w.contains(why), "{w:?} should say {why:?}"),
@@ -689,7 +715,7 @@ mod tests {
     #[test]
     fn the_gate_reads_the_apis_background_tasks_and_the_windows_age() {
         let said = api_facts_from(r#"{"ok":true,"posOpen":0,"fiscalInFlight":0,"backgroundTasks":2,"backgroundTaskSecs":[4000,30]}"#);
-        assert_eq!(said, ApiFacts { pos_open: Some(0), fiscal_in_flight: Some(0), background_task_secs: vec![4000, 30] });
+        assert_eq!(said, ApiFacts { pos_open: Some(0), fiscal_in_flight: Some(0), till_turn: None, background_task_secs: vec![4000, 30] });
         assert!(api_facts_from(r#"{"posOpen":0,"fiscalInFlight":0,"backgroundTasksSecs":[30]}"#).background_task_secs.is_empty(), "another key is not the API's");
         assert_eq!(api_facts_from("not json"), ApiFacts::default());
         assert_eq!(api_facts_from(r#"{"posOpen":1}"#), ApiFacts { pos_open: Some(1), ..ApiFacts::default() }, "an API from before B44 says no tasks");

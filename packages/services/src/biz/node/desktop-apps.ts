@@ -6,7 +6,7 @@
  * desktop app each such till last said it runs, in its control socket's status (`desktopApps`), beside
  * the till sessions it counts for the same gate.
  *
- * - A till is a desktop of an org homed here (`homeScope`) that is not revoked: a revoked one counts no
+ * - A till is a desktop of an org homed here (`hubScope`: one freezing for a move too) that is not revoked: a revoked one counts no
  *   more, and one somebody else installed counts the same.
  * - Its version is what it last reported (`appVersion`), or `null` when it never said: the gate counts
  *   such a till as below the line, since nothing says it runs what the release needs.
@@ -14,7 +14,7 @@
  *   every few minutes.
  */
 import { Desktop } from 'db/models'
-import { homeScope } from 'db/home/home'
+import { hubScope } from 'db/home/home'
 
 /** The most tills the status names. */
 export const DESKTOP_APPS_MAX = 50
@@ -39,7 +39,7 @@ function older(a: DesktopApp, b: DesktopApp): number {
 
 /** The tills registered to this server and not revoked, with the desktop app each runs, the oldest first. */
 export async function desktopAppsHere(): Promise<DesktopApp[]> {
-  const rows = await Desktop.find({ status: { $ne: 'revoked' }, ...(await homeScope()) }, { name: 1, appVersion: 1 }).lean().exec()
+  const rows = await Desktop.find({ status: { $ne: 'revoked' }, ...(await hubScope()) }, { name: 1, appVersion: 1 }).lean().exec()
   return rows
     .map((d: { name?: string; appVersion?: string }) => ({ name: String(d.name ?? ''), version: d.appVersion?.trim() || null }))
     .sort(older)
