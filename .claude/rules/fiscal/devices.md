@@ -388,7 +388,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **Of two claims of one process the ROW says which came last, never the order of their answers** (#1637, `passedBy`): a till that
   connected again was answered before its old connection, whose late answer then took the printer to a dead socket. A bridge is
   routed only after it asked, with nothing awaited in between, that its socket is open (`goneSockets`) and that no newer
-  connection has the device (`heldByAnother`); and it lets go whoever is routed THEN, not whoever was before its claim.
+  connection has the device (`heldByAnother`), and a socket that has closed does not claim; and it lets go whoever is routed THEN, not whoever was before its claim.
 - ⚠ **A test's clock is `helpers/wall-clock.ts#setClock`**: Mongoose knows a date by its class's name, `Date`, and stored one of a
   class without a name as a number, so that no query found it.
 

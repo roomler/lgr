@@ -700,6 +700,8 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   // compiler cannot narrow through a boolean helper and `evict` needs a `userId`. The two must
   // agree: a desktop never evicts.
   const takeover = principal.kind === 'user' && canTakeOver(principal, msg)
+  // #1637: closed already, so it claims nothing: the claim of a gone one takes the row from under a receipt its new one prints.
+  if (goneSockets.has(socketKey(ws))) return
   const claim = await claimPresence(
     { orgId, deviceNumber: String(deviceNumber), deviceId: deviceIdStr },
     holderFor(principal),

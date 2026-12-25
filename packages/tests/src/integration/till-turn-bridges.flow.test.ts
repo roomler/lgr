@@ -250,6 +250,31 @@ describe('a till that connects again while its first connection still waits for 
     } finally { slow.back() }
   })
 
+  it('the old connection closed before it claimed: it claims nothing, and the receipt that the new one prints is not cut', async () => {
+    const w = await shop()
+    const old = bridgeSocket(w.sim)
+    const slow = slowAnswer(FiscalDevice, 'findOne', true)
+    const printing = gate()
+    try {
+      const first = handleMessage(old, { type: 'fiscal:bridge:register', deviceNumber: w.device.deviceNumber, token: w.tillA.token })
+      await slow.there
+      const live = await w.bridge(w.tillA)
+      const [n, receipts] = [live.commands(), w.sim.receipts.length]
+      live.hold = printing.wait
+      const sale = w.sell()
+      await until(() => live.commands() > n)
+      await handleClose(old)
+      slow.come()
+      await first
+      await presenceTick()
+      live.hold = null
+      printing.open()
+      const sold = await sale
+      expect({ status: sold.status, fiscal: sold.body.transaction?.fiscal?.state, receipts: w.sim.receipts.length - receipts, live: live.closed })
+        .toEqual({ status: 200, fiscal: 'printed', receipts: 1, live: null })
+    } finally { printing.open(); slow.back() }
+  })
+
   it('the new connection claims while the old one is being routed: the old one is let go, and the new one prints', async () => {
     const w = await shop()
     const [old, live] = [bridgeSocket(w.sim), bridgeSocket(w.sim)]
