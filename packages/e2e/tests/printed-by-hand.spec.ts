@@ -257,7 +257,7 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await page.getByTestId('receipt-settle-confirm').click()
     await expect(page.getByText('Номерът е върнат.')).toBeVisible()
     await expect(wrong).toHaveCount(0)
-    await expect(page.getByTestId('receipt-twice').getByRole('button')).toHaveText(['Няма бон на LGR', 'Бонът на LGR е сторниран на устройството', 'Добави номера от бона'])
+    await expect(page.getByTestId('receipt-twice').getByRole('button')).toHaveText(['Няма бон на LGR', 'Бонът на LGR е сторниран на устройството', 'Въведи номера от бона'])
     expect(s.sent).toEqual([{ printed: true, ownReceipt: true, takeBack: '1234' }])
     await wide(page)
     await shot(page, `back-3-asks-${size}`)
