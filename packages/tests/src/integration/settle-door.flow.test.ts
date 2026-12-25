@@ -1005,7 +1005,7 @@ describe('the route: the document\'s own device (finding 1)', () => {
     const ctx = { params: { orgId: w.orgId, id: held.id }, user: { id: String(w.user._id) }, body: {} }
 
     expect(await deviceFromSettledDocument(ctx)).toEqual({ orgId: w.orgId, deviceId: String(other._id), deviceNumber: 'ED654321' })
-    // The storno's route stays the warehouse's, and that is why the settle door has its own.
+    // A document's session or warehouse is what a storno's route falls back on, and that is why the settle door has its own.
     expect((await deviceFromJournalDocument(ctx))?.deviceNumber).toBe('ED123456')
   })
 

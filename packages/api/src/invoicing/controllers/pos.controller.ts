@@ -1,4 +1,4 @@
-import { FiscalRoute, deviceFromBodyWarehouse, deviceFromSession } from 'fiscal/fiscal-route'
+import { FiscalRoute, deviceFromBodyWarehouse, deviceFromSession, deviceFromTillSale, deviceFromTillStorno } from 'fiscal/fiscal-route'
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { livePresence } from 'services/biz/fiscal-presence.service'
@@ -35,7 +35,7 @@ import { clientKeyIs, readIdempotencyKey, requestHash, isDuplicateKey, WAIT_MS }
 import { withVisibleTrails } from 'services/biz/access/price-trails'
 import { typedPriceRefusal } from 'services/biz/sales-lines'
 import {
-  assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, assertTillTender, deviceRefusal, findKeyedTillDocument, floatInItsOwnTurn, getFiscalContext, owesDeviceFloat, saleResponse, stornoDoor, tillContext, tillSettings, zIsTheDevices,
+  assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, assertTillTender, deviceRefusal, findKeyedTillDocument, floatInItsOwnTurn, getFiscalContext, owesDeviceFloat, saleResponse, saleRetryContext, stornoDoor, tillContext, tillSettings, zIsTheDevices,
 } from '../lib/cash-register-till.js'
 
 // FR-21: the till's device, its receipts and the price a device is given live with the cash-register
@@ -684,9 +684,9 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       }
       const hash = key ? requestHash(`pos.sale:${sessionId}`, body) : undefined
       /** The device and the checks that depend on it — for a new sale or a resumed one. */
-      const context = () => tillContext(orgId, user, session, { needsOperator: false })
+      const context = (doc?: any) => (doc ? saleRetryContext(orgId, user, session, doc) : tillContext(orgId, user, session, { needsOperator: false }))
       /** One nothing was sent of asks the printer's door again, before anything of it is touched (#1553). */
-      const resume = (doc: any) => resumeKeyedSale(doc, hash!, context, c => assertPrinterConnected(orgId, String(session.warehouseId), c)).then(saleResponse)
+      const resume = (doc: any) => resumeKeyedSale(doc, hash!, () => context(doc), c => assertPrinterConnected(orgId, String(session.warehouseId), c)).then(saleResponse)
       const asRetry = () => (key ? findKeyedTillDocument(orgId, key).then(doc => doc && resume(doc)) : null)
 
       try {
@@ -762,7 +762,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       }
     },
     {
-      isSignIn: true, fiscalDevice: deviceFromSession,
+      isSignIn: true, fiscalDevice: deviceFromTillSale,
       body: SALE_BODY,
     },
   )
@@ -801,7 +801,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       return 'status' in out ? status(out.status, out.body) : out
     },
     {
-      isSignIn: true, fiscalDevice: deviceFromSession,
+      isSignIn: true, fiscalDevice: deviceFromTillStorno,
       body: t.Object({
         originalTransactionId: t.String(),
         reason: t.Union([t.Literal('operator_error'), t.Literal('customer_return'), t.Literal('price_reduction'), t.Literal('tax_base_reduction')]),

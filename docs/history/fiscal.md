@@ -648,6 +648,11 @@ migrations `0006`/`0007` applied). What remains is in `docs/fr/FR-21-HANDOVER.md
     sale). Refused: an imported day, an INVOICED sale (its credit note corrects it), a storno. A
     POS-row sale is stornoed as its copy (0008/0009; R2's on-the-spot `copyPosRow` went in R4); the
     frozen row is never written.
+  - ⚠ **A till sale's storno prints on the device that printed the sale, by its number, and on no other** (#1640, `storno-device.ts#stornoDeviceOf`,
+    `cash-register-till.ts#ownDeviceContext`): not here, it is refused before the claim, 409 `storno_device_away` with `why` and the device. LGR's
+    Datecs and Tremol drivers never look whose receipt it is. Nothing asks for "the first device connected" once a document names one: its retry
+    goes by number (`saleRetryContext`, `documentContext`), and its ROUTE too (`fiscal-route.ts#deviceFromTillStorno`, `deviceFromTillSale`,
+    `deviceOfRefund`), or it runs in the process that holds the shop's other device. A slip, and a sale with no number on record, go to the first.
   - ⚠ **The storno's return restocks at the cost the goods LEFT at** (the dispatch line's
     `resolvedUnitCost`), through `confirmMovement`. Not `reverseInvoiceStockMovement`: on a void
     it restores the consumed layers AND confirms a receipt that layers them again, at the sale
@@ -1602,7 +1607,7 @@ storno gave its sale back before it was ended; and one that gave way was removed
   makes it the document's own nor asks about it again. One more that comes out takes its place beside, and its number goes to `register.reversedReceipts` (the last 50).
   Whatever writes over an `alsoPrinted` spreads `movesReversed` and asks `asSaid`; every write that makes a number the document's own, or puts it beside, asks `notReversed`.
 - ⚠ **A sale's receipt by hand is a slip of its own device** (#1636): its storno belongs on the device its УНП names. So numbers are compared with no device
-  beside them, and `receipt_number_reversed` names it (`deviceNumbers`) and the way out, only of a sale with no receipt known by a number (`needsReceiptByHand`). ⚠ #1640: the till's storno still takes the first device connected.
+  beside them, and `receipt_number_reversed` names it (`deviceNumbers`) and the way out, only of a sale with no receipt known by a number (`needsReceiptByHand`). Its storno goes there (#1640).
 - ⚠ **A number typed wrong for LGR's own receipt, and said to be reversed, is taken back** (#1632, `takeBackNumber`, the settle door with `takeBack`):
   only one a person typed and the device never confirmed, and only until something cites the sale's number. The page asks again; `own_number_taken_back` is on the trail.
   The device's word for a receipt beside is on the document (`register.provedReceipts`), written with it (`movesReversed(its, proved)`, `itsWord`), and `takeBackNumber`
@@ -1637,7 +1642,10 @@ storno gave its sale back before it was ended; and one that gave way was removed
   person had a slip in hand, a sale no storno could cite, and no word of what to do. Whether a receipt by hand may be another device's was
   settled by the storno: it belongs where the УНП names, and would cite there a receipt that device never gave. The advice was first given of
   every sale (device-RV12): of one that has its receipt, typed for LGR's own beside it, it asked for a second fiscal receipt.
-  The same review found that the till's storno goes to the first device connected (#1640).
+  The same review found that the till's storno went to the first device connected (#1640). With two in a shop, an Eltrade refused it by its
+  УНП, and the advice was to give the device another number. LGR's Datecs and Tremol drivers sent it whole to a device that never gave the
+  receipt, and the sale was reversed in LGR on a 200 (`unit/storno-wrong-device.test.ts`). The retry of a sale had the same fault: one that may
+  have printed was judged by the other device's counter. Tests: `integration/storno-own-device.flow.test.ts`.
 - That the device proved it is on the document and on the trail all the same, and then its number is no typing mistake: it is not taken back,
   not even by a person who presses as the device answers (late-RV8's probe: the trail alone was read before, and written after). One that came out with
   no number, of a sale settled "not printed" with a receipt said to be reversed, may be that one: it stands beside, and a person says.

@@ -143,7 +143,8 @@ export async function printReceipt(orgId: string, prepared: PreparedReceipt, doc
   if (!body) throw NOT_PRINTABLE('This document\'s money cannot be split per VAT rate.')
   const document = paymentReceiptDocument({ invoice: doc, body, tender, session: c.session!, user: c.user, printer: c.printer!, baseCurrency: prepared.baseCurrency })
   const outcome = await insertRegisterDocument(orgId, document, keyed)
-  if ('existing' in outcome) return settleKeyedDocument(outcome.existing, keyed!.hash, async () => c, (ctx, id, leased) => runReceiptSteps(ctx, id, { leased }))
+  // On the device that one prints on, which need not be this one's (#1640).
+  if ('existing' in outcome) return settleKeyedReceipt(orgId, c.user, outcome.existing, keyed!.hash)
   return runReceiptSteps(c, String(outcome.inserted._id), { leased: outcome.inserted })
 }
 

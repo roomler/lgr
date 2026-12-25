@@ -73,6 +73,8 @@ Status*.
   second line on 2026-12-06 (§8). A device that refuses the text prints the receipt without it, and one that
   refuses the second line gets the name cut to the first. On the walk: sell something priced in fractions of a
   cent, and hold the name, the amount and the line under it against the sale on the screen.
+- **A storno prints on the device that printed the sale**, also with another one connected in the shop. With that device
+  not connected, deactivated or set to another warehouse, LGR reverses nothing and names the device.
 - **A partial storno** (FR-23 R3, "Part of it" in the storno dialog) prints only the lines that came back, citing
   the sale's УНП and number, and takes one payment type for the whole of it, the first the refund names. ⚠ Not run
   on a physical device yet. On the walk: storno one line of a sale with two, then the rest, and hold both slips

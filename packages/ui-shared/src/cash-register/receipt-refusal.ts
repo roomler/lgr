@@ -104,6 +104,15 @@ const NOT_BY_HAND_KEYS: Record<string, string> = {
   no_fiscal_receipt: 'cashRegister.byHand.refused.noFiscalReceipt',
 }
 
+/** #1640: why a sale's storno does not print on the device that printed the sale, the only one it prints on, by the refusal's `why`. */
+const STORNO_DEVICE_KEYS: Record<string, string> = {
+  away: 'cashRegister.receipt.stornoDevice.away',
+  held: 'cashRegister.receipt.stornoDevice.held',
+  changing: 'cashRegister.receipt.stornoDevice.changing',
+  inactive: 'cashRegister.receipt.stornoDevice.inactive',
+  moved: 'cashRegister.receipt.stornoDevice.moved',
+}
+
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
 export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; why?: string; waits?: boolean; note?: boolean; zOnDevice?: boolean; zOwed?: unknown; gateOff?: boolean; elsewhere?: boolean; owedZ?: boolean; receipts?: unknown[]; waiting?: unknown[]; deviceNumbers?: string[] } | null | undefined): string | null {
   switch (data?.code) {
@@ -211,6 +220,7 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'refund_exceeds_receipts': return data.atIssue ? 'cashRegister.receipt.refundExceedsAtIssue' : 'cashRegister.receipt.refundExceeds'
     case 'refund_exceeds_paid': return data.atIssue ? 'cashRegister.receipt.refundExceedsPaidAtIssue' : 'cashRegister.receipt.refundExceedsPaid'
     case 'receipt_on_other_device': return 'cashRegister.receipt.refundOtherDevice'
+    case 'storno_device_away': return STORNO_DEVICE_KEYS[String(data.why)] ?? STORNO_DEVICE_KEYS.away
     case 'refund_requires_manager': return 'cashRegister.receipt.refundNeedsManager'
     case 'cash_sale_refunded': return 'cashRegister.receipt.saleRefunded'
     // FR-23 R3: a partial storno at the till.

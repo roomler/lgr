@@ -3,7 +3,10 @@ import { mongoose } from 'db/connection'
 import { FiscalDevice, Invoice, POSSession } from 'db/models'
 import { isDeviceConnected, lostHereAt } from './fiscal-device.service.js'
 import { holdForBridge, justLost } from './bridge-hold.js'
+import { refundBacking, devicesThatCite } from 'services/biz/cash-register/payment-receipt.service'
+import { stornoDeviceOf } from 'services/biz/cash-register/storno-device'
 import { isOurs, livePresence } from 'services/biz/fiscal-presence.service'
+import { clientKeyIs } from 'services/biz/hot-path-key'
 import { logger } from 'services/logger'
 
 /**
@@ -43,7 +46,8 @@ export interface FiscalTarget {
   lostAt?: Date | null
 }
 
-export type FiscalResolver = (ctx: { user: any; params: any; body: any }) => Promise<FiscalTarget | null> | FiscalTarget | null
+/** `key`: the request's `Idempotency-Key`, as it was sent. */
+export type FiscalResolver = (ctx: { user: any; params: any; body: any; key?: string | null }) => Promise<FiscalTarget | null> | FiscalTarget | null
 
 export interface FiscalForwarding {
   /** Send `request` to `podAddr` as a fiscal hop; null when that pod cannot be reached. */
@@ -128,7 +132,7 @@ export const FiscalRoute = new Elysia({ name: 'Service.FiscalRoute' }).macro({
         const hop = !!forwarding?.isHop(request)
         let target: FiscalTarget | null = null
         try {
-          target = await resolve({ user, params, body })
+          target = await resolve({ user, params, body, key: request.headers.get('idempotency-key') })
         } catch (e: any) {
           logger.warn({ error: e?.message, path: new URL(request.url).pathname }, 'Fiscal route: the device could not be resolved; running here')
           return
@@ -203,7 +207,41 @@ export const deviceFromSession: FiscalResolver = async ({ params }) => {
   return s ? deviceForWarehouse(params.orgId, s.warehouseId) : null
 }
 
-/** The journal's storno: the session named in the body, else the document's own session or warehouse. */
+/** A device by its number, wherever it stands now: what a document names (#1640). Null: no such device. */
+async function deviceByNumber(orgId: string, deviceNumber: string | undefined): Promise<FiscalTarget | null> {
+  if (!deviceNumber) return null
+  const d: any = await FiscalDevice.findOne({ orgId, deviceNumber }, { deviceNumber: 1 }).lean().exec()
+  return d ? { orgId, deviceId: String(d._id), deviceNumber: String(d.deviceNumber) } : null
+}
+
+/**
+ * #1640: the device a storno of this sale prints on: the sale's own, by number (`stornoDeviceOf`), as its door asks for it. ⚠ Never
+ * the warehouse's: with two in a shop, each held by a process of its own, the storno ran where the other one was, and was refused.
+ */
+async function deviceOfStorno(orgId: string, saleId: unknown): Promise<FiscalTarget | null> {
+  const _id = oid(saleId)
+  if (!_id) return null
+  const sale: any = await Invoice.findOne({ _id, orgId }, { 'register.isFiscal': 1, 'register.fiscalReceiptNumber': 1, 'register.fiscal.state': 1, 'register.fiscalDeviceNumber': 1 }).lean().exec()
+  return deviceByNumber(orgId, stornoDeviceOf(sale))
+}
+
+/** The till's storno, of the sale its body names. */
+export const deviceFromTillStorno: FiscalResolver = async ctx => (await deviceOfStorno(ctx.params.orgId, ctx.body?.originalTransactionId)) ?? deviceFromSession(ctx)
+
+/** The journal's storno, of the sale its address names. */
+export const deviceFromJournalStorno: FiscalResolver = async ctx => (await deviceOfStorno(ctx.params.orgId, ctx.params?.id)) ?? deviceFromJournalDocument(ctx)
+
+/** The device a sale this key already made was given, while that sale is not finished: its retry goes on there (#1640). */
+async function deviceOfKeyedSale(orgId: string, key: string | null | undefined): Promise<FiscalTarget | null> {
+  if (!key) return null
+  const sale: any = await Invoice.findOne({ orgId, clientKey: clientKeyIs(key), type: 'cash_sale', completedAt: { $exists: false } }, { 'register.fiscalDeviceNumber': 1 }).lean().exec()
+  return deviceByNumber(orgId, sale?.register?.fiscalDeviceNumber)
+}
+
+/** A sale at the till: a new one on its session's device, a retry on the one it started on. */
+export const deviceFromTillSale: FiscalResolver = async ctx => (await deviceOfKeyedSale(ctx.params.orgId, ctx.key)) ?? deviceFromSession(ctx)
+
+/** A document's session or warehouse: the session named in the body, else the document's own. */
 export const deviceFromJournalDocument: FiscalResolver = async ({ params, body }) => {
   const sessionId = oid(body?.sessionId)
   if (sessionId) {
@@ -245,15 +283,18 @@ export const deviceFromUnsentSale: FiscalResolver = async ctx => (await deviceFr
  * on that session's device. The device follows from the author, not from the path, which is why
  * a resolver gets `user` and `body`. Any other document reaches no device.
  */
-export const deviceFromAuthorSession: FiscalResolver = async ({ params, user, body }) => {
+export const deviceFromAuthorSession: FiscalResolver = async ({ params, user, body, key }) => {
   if (body?.type !== 'cash_sale') return null
-  return deviceOfOpenSession(params.orgId, user?.id)
+  return (await deviceOfKeyedSale(params.orgId, key)) ?? deviceOfOpenSession(params.orgId, user?.id)
+}
+
+async function openSessionOf(orgId: string, userId: unknown): Promise<any | null> {
+  const cashierId = oid(String(userId ?? ''))
+  return cashierId && POSSession.findOne({ orgId, cashierId, status: 'open' }, { warehouseId: 1 }).sort({ openedAt: -1 }).lean().exec()
 }
 
 async function deviceOfOpenSession(orgId: string, userId: unknown): Promise<FiscalTarget | null> {
-  const cashierId = oid(String(userId ?? ''))
-  if (!cashierId) return null
-  const s: any = await POSSession.findOne({ orgId, cashierId, status: 'open' }, { warehouseId: 1 }).sort({ openedAt: -1 }).lean().exec()
+  const s: any = await openSessionOf(orgId, userId)
   return s ? deviceForWarehouse(orgId, s.warehouseId) : null
 }
 
@@ -282,16 +323,33 @@ export const deviceFromDeadReceipt: FiscalResolver = async ({ params }) => {
     },
     { 'register.fiscalDeviceNumber': 1 },
   ).sort({ _id: 1 }).lean().exec()
-  const deviceNumber = receipt?.register?.fiscalDeviceNumber
-  if (!deviceNumber) return null
-  const device: any = await FiscalDevice.findOne({ orgId: params.orgId, deviceNumber }, { deviceNumber: 1 }).lean().exec()
-  return device ? { orgId: params.orgId, deviceId: String(device._id), deviceNumber: String(device.deviceNumber) } : null
+  return deviceByNumber(params.orgId, receipt?.register?.fiscalDeviceNumber)
+}
+
+/**
+ * #1640: a refund on a credit note prints on a device whose receipt it can cite, the first of them that some process holds in
+ * the warehouse of the person's session, as its door asks for it (`counter-refund.ts`, `connectedInWarehouse`). None: null, and the
+ * session's device answers, naming the one it takes.
+ */
+async function deviceOfRefund(orgId: string, documentId: unknown, userId: unknown): Promise<FiscalTarget | null> {
+  const _id = oid(documentId)
+  const note: any = _id && await Invoice.findOne({ _id, orgId, type: 'credit_note' }).lean().exec()
+  const session = note && await openSessionOf(orgId, userId)
+  if (!session) return null
+  const cite = devicesThatCite((await refundBacking(orgId, note)).cited)
+  if (!cite.length) return null
+  const devices: any[] = await FiscalDevice.find({ orgId, warehouseId: session.warehouseId, isActive: true, deviceNumber: { $in: cite } }, { deviceNumber: 1 }).lean().exec()
+  for (const n of cite) {
+    const d = devices.find(x => x.deviceNumber === n)
+    if (d && (isDeviceConnected(String(d._id)) || await livePresence({ orgId, deviceNumber: n }))) return { orgId, deviceId: String(d._id), deviceNumber: n }
+  }
+  return null
 }
 
 /**
  * FR-23: `/invoices/:id/send`, `/payments` and `/receipt`. What a person issues or pays at the counter
  * prints on the device of THEIR open session (D-13), so the device follows from the user, whichever
- * document it is. One that turns out to print nothing, a bank transfer, runs there all the same: a
+ * document it is. A refund's storno alone follows from the receipt it cites (`deviceOfRefund`). One that turns out to print nothing, a bank transfer, runs there all the same: a
  * hop, no more.
  *
  * ⚠ A dead receipt on the document comes first. Only its own device can prove anything about it, and
@@ -299,4 +357,4 @@ export const deviceFromDeadReceipt: FiscalResolver = async ({ params }) => {
  * from `getFiscalContext`, with nothing written, and the retry finds that receipt gone.
  */
 export const deviceFromCounter: FiscalResolver = async (ctx) =>
-  (await deviceFromDeadReceipt(ctx)) ?? deviceOfOpenSession(ctx.params.orgId, ctx.user?.id)
+  (await deviceFromDeadReceipt(ctx)) ?? (await deviceOfRefund(ctx.params.orgId, ctx.params?.id, ctx.user?.id)) ?? deviceOfOpenSession(ctx.params.orgId, ctx.user?.id)

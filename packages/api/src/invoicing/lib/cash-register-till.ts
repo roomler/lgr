@@ -8,7 +8,7 @@
  * `/trade/pos/session/:id/storno` and the journal's `/cash-register/documents/:id/storno` — and
  * both come through `stornoDoor`.
  */
-import { Invoice, Org, POSSession } from 'db/models'
+import { FiscalDevice, Invoice, Org, POSSession } from 'db/models'
 import { getRepos } from 'services/context'
 import { orgDao } from 'services/dao/org.dao'
 import { logger } from 'services/logger'
@@ -19,6 +19,8 @@ import { hasReceiptNumber, saleProgress } from 'services/biz/cash-register/in-do
 import { asEntity } from 'services/biz/cash-register/pos-union'
 import { assertNotPrintedSince, endUnsentPrintOf, endUnsentPrints } from 'services/biz/cash-register/print-later'
 import { saleNumberMissing } from 'services/biz/cash-register/by-hand'
+import { stornoDeviceAway, stornoDeviceOf } from 'services/biz/cash-register/storno-device'
+import { neverSent } from 'services/biz/cash-register/unsent-sale'
 import { RECEIPT_DEVICE_AWAY, auditStoppedSettlement } from 'services/biz/cash-register/settle.service'
 import type { RegisterPrinter } from 'services/biz/cash-register/printer'
 import { clientKeyIs, takeLease } from 'services/biz/hot-path-key'
@@ -504,6 +506,43 @@ export async function documentContext(orgId: string, user: RegisterUser, doc: an
 }
 
 /**
+ * What a sale's own retry goes on with: the device it started on, by its number (#1640). Another one's counter says nothing about
+ * it, and its УНП names this one. ⚠ With that device in error, or held by another pod, one that was never sent stays as it is, and
+ * its till is told so; one that may have printed goes on with no device, as with one that is away: its money stands, and a person looks.
+ */
+export async function saleRetryContext(orgId: string, user: RegisterUser, session: any, sale: any): Promise<RegisterContext> {
+  const deviceNumber: string | undefined = sale.register?.fiscalDeviceNumber
+  try {
+    return await tillContext(orgId, user, session, { needsOperator: false, deviceNumber })
+  } catch (e) {
+    if (!(e instanceof RegisterRefusal && e.statusCode === 503) || !deviceNumber || neverSent(sale)) throw e
+    return { ...deviceless(orgId, user), session: registerSession(session), allowNegative: true }
+  }
+}
+
+/**
+ * The till's context on the device that printed this sale (#1640), or the refusal that names it: with it away, another one's
+ * is no answer. Before the claim, so nothing is written. ⚠ In the session's warehouse and active, as a refund's is
+ * (`connectedInWarehouse`): only a storno that started goes back to its device wherever that stands (`contextOf`).
+ */
+async function ownDeviceContext(orgId: string, user: RegisterUser, session: any, sale: any, deviceNumber: string): Promise<RegisterContext> {
+  const away = (why: Parameters<typeof stornoDeviceAway>[1]) => new RegisterRefusal(409, stornoDeviceAway(sale, why))
+  const device = await FiscalDevice.findOne({ orgId, deviceNumber }, { warehouseId: 1, isActive: 1 }).lean().exec()
+  if (!device || device.isActive === false) throw away('inactive')
+  if (String(device.warehouseId) !== String(session.warehouseId)) throw away('moved')
+  const context = await tillContext(orgId, user, session, { needsOperator: true, deviceNumber }).catch((e: unknown) => {
+    // In error, held by another pod, or on its way out: said below, by what stands now.
+    if (e instanceof RegisterRefusal && e.statusCode === 503) return null
+    throw e
+  })
+  if (context?.printer) return context
+  // A till that updates has its bridge down: that is why, and it is back in a minute.
+  await assertTillNotUpdating(orgId, String(device._id))
+  const row = await livePresence({ orgId, deviceNumber })
+  throw away(!row ? 'away' : row.podId === POD_ID ? 'changing' : 'held')
+}
+
+/**
  * The device a person's word about `doc` has to get past at the settle door, by the number on the document.
  * Null when the word stands: a text document, which leaves no money on a device; one with no number; and a
  * device with no row or deactivated, which is the way out for one gone for good. Otherwise it refuses,
@@ -639,8 +678,8 @@ export interface StornoDoorInput {
  * Storno a sale (D-2, §3.5), from the till or from the journal.
  *
  * - **A till sale** goes back through a till: an open session in the sale's own warehouse, so the
- *   same fiscal device prints the storno receipt (it cites that device's receipt number) and the
- *   refund leaves the drawer that took the money.
+ *   refund leaves a drawer of the shop that took the money. ⚠ Its storno receipt prints on the device that
+ *   printed the sale, by its number, and on no other (`ownDeviceContext`, #1640): it cites that device's receipt.
  * - **A back-office sale** has no receipt and no drawer: its storno prints nothing and needs no session.
  * - **An imported till day** and **an invoiced sale** are refused (`stornoRefusal`).
  *
@@ -742,7 +781,10 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
       }
     }
 
-    const c = tillSale ? await tillContext(orgId, user, session, { needsOperator: printedFiscally(original) }) : backOffice()
+    // #1640: with no device on record to go to (a slip, a sale that printed nothing, an old row), the first one connected.
+    const own = tillSale ? stornoDeviceOf(original) : undefined
+    const c = own ? await ownDeviceContext(orgId, user, session, original, own)
+      : tillSale ? await tillContext(orgId, user, session, { needsOperator: printedFiscally(original) }) : backOffice()
     // #1287 (row 67): before the claim, so a storno refused while its till updates writes nothing.
     await assertTillNotUpdating(orgId, c.printer?.deviceId)
     // #281 (owner, 2026-10-27): a sale that printed a FISCAL receipt is reversed by a storno receipt

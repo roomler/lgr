@@ -1051,13 +1051,7 @@ export function originOf(doc: any): RegisterOrigin {
   return 'backoffice'
 }
 
-/**
- * Whether the sale's receipt was a fiscal one, which its storno must reverse on the device. A device
- * that gave no number (a Tremol, which is busy printing when it could be asked) still printed one.
- */
-export function printedFiscally(original: any): boolean {
-  return !!original.register?.isFiscal && (!!original.register?.fiscalReceiptNumber || original.register?.fiscal?.state === 'printed')
-}
+export { printedFiscally } from './storno-device.js'
 
 /** Whether the sale printed a text slip: its storno prints one too, where the device still prints them (#467). */
 export function printedAsText(original: any): boolean {

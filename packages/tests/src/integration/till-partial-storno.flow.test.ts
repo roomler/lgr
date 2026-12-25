@@ -295,7 +295,7 @@ describe('one article of three comes back', () => {
     const s = await threeArticles(w)
     forgetDevices()
     const r = await back(w, s, [[0, 1]])
-    expect([r.status, r.json.code]).toEqual([503, 'fiscal_device_unavailable'])
+    expect([r.status, r.json.code]).toEqual([409, 'storno_device_away'])
     const sale = await read(s.saleId)
     expect(sale.register.stornoState).toBe('none')
     expect(sale.register.stornoClaims ?? []).toHaveLength(0)

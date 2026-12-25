@@ -1,4 +1,4 @@
-import { FiscalRoute, deviceFromJournalDocument, deviceFromSettledDocument, deviceFromUnsentSale } from 'fiscal/fiscal-route'
+import { FiscalRoute, deviceFromJournalStorno, deviceFromSettledDocument, deviceFromUnsentSale } from 'fiscal/fiscal-route'
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { orgDao } from 'services/dao/org.dao'
@@ -172,7 +172,7 @@ export const cashRegisterController = new Elysia({ prefix: '/org/:orgId/cash-reg
       return 'status' in out ? status(out.status, out.body) : out
     },
     {
-      isSignIn: true, fiscalDevice: deviceFromJournalDocument,
+      isSignIn: true, fiscalDevice: deviceFromJournalStorno,
       body: t.Object({
         reason: t.Union([t.Literal('operator_error'), t.Literal('customer_return'), t.Literal('price_reduction'), t.Literal('tax_base_reduction')]),
         /** The open session a till sale's refund leaves; a back-office sale takes none. */

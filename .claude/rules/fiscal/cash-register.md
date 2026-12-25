@@ -189,6 +189,12 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
   POS-row sale is stornoed as its copy (0008/0009; R2's on-the-spot `copyPosRow` went in R4); the
   frozen row is never written.
 
+- ⚠ **A till sale's storno prints on the device that printed the sale, by its number, and on no other** (#1640, `storno-device.ts#stornoDeviceOf`,
+  `cash-register-till.ts#ownDeviceContext`): not here, it is refused before the claim, 409 `storno_device_away` with `why` and the device. LGR's
+  Datecs and Tremol drivers never look whose receipt it is. Nothing asks for "the first device connected" once a document names one: its retry
+  goes by number (`saleRetryContext`, `documentContext`), and its ROUTE too (`fiscal-route.ts#deviceFromTillStorno`, `deviceFromTillSale`,
+  `deviceOfRefund`), or it runs in the process that holds the shop's other device. A slip, and a sale with no number on record, go to the first.
+
 - ⚠ **The storno's return restocks at the cost the goods LEFT at** (the dispatch line's
   `resolvedUnitCost`), through `confirmMovement`. Not `reverseInvoiceStockMovement`: on a void
   it restores the consumed layers AND confirms a receipt that layers them again, at the sale
