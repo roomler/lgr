@@ -389,6 +389,13 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   connected again was answered before its old connection, whose late answer then took the printer to a dead socket. A bridge is
   routed only after it asked, with nothing awaited in between, that its socket is open (`goneSockets`) and that no newer
   connection has the device (`heldByAnother`), and a socket that has closed does not claim; and it lets go whoever is routed THEN, not whoever was before its claim.
+- ⚠ **Of two connections of the same page or till the one OPENED later has the device** (#1641, `claimPresence`), whatever order their
+  claims land in: an earlier one's claim, on its way while its socket closed, cut the receipt of the later one. In one process their
+  ids say it (`nextConnId`, given at the opening, `handleOpen`: never `randomUUID` for a bridge); of a row another process wrote, its
+  `takenAt`, by the database's clock. A new way to take a row asks `isLater` first.
+- ⚠ **`fiscal:bridge:evicted` only when ANOTHER page or till has the device, or it was revoked** (`samePrincipal`, `takeBack`): a
+  shell does not come back from it until LGR Desktop starts again. Its own other connection is closed `replaced`, with no word. And a
+  bridge takes a row back only while it is still the routed one, asked before the claim and after it.
 - ⚠ **A test's clock is `helpers/wall-clock.ts#setClock`**: Mongoose knows a date by its class's name, `Date`, and stored one of a
   class without a name as a number, so that no query found it.
 

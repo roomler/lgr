@@ -2,7 +2,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, setSystemTime } f
 import { mongoose } from 'db/connection'
 import { FiscalDevice, FiscalPresence } from 'db/models'
 import { devicesBeingLetGo, devicesHeldBy } from 'services/biz/desktop/till-bridges.service'
-import { DEAD_MS, claimPresence, heartbeatPresence, livePresence, livePresenceByDevice, markUnheldDevicesOffline, releasePresence, watchDevice } from 'services/biz/fiscal-presence.service'
+import { DEAD_MS, claimPresence, heartbeatPresence, livePresence, livePresenceByDevice, markUnheldDevicesOffline, nextConnId, releasePresence, watchDevice } from 'services/biz/fiscal-presence.service'
+import { moment } from 'services/biz/hot-path-key'
 import { STALE_HOLDER_MS, yesParts } from '../../../api/src/lib/till-turn.js'
 import { createTestFiscalDevice, createTestOrg, createTestWarehouse } from '../helpers/factories'
 import { beatenAgo, setClock } from '../helpers/wall-clock'
@@ -262,6 +263,20 @@ function slowClaim(k: Key) {
   return { there, done, letCome: () => answer(), answer: async () => { answer(); expect((await done).ok).toBe(true) } }
 }
 
+/** While `go` writes for the first time: `before` it is done, and `after` it is done but not answered. */
+async function aroundItsWrite<T>(go: () => Promise<T>, { before, after }: { before?: () => Promise<unknown>; after?: () => Promise<unknown> }): Promise<T> {
+  const the = FiscalPresence as any
+  const real = the.updateOne
+  the.updateOne = (...a: any[]) => ({ exec: async () => {
+    the.updateOne = real
+    await before?.()
+    const r = await real.apply(the, a).exec()
+    await after?.()
+    return r
+  } })
+  try { return await go() } finally { the.updateOne = real }
+}
+
 describe('what memory keeps of a claim (#1630)', () => {
   /** Its row went, it is claimed back, that answer is slower than one heartbeat, and a print begins in between. */
   async function claimedBackSlowly() {
@@ -382,6 +397,90 @@ describe('what memory keeps of a claim (#1630)', () => {
     expect(await watchDevice(k).alone()).toBe(true)
   })
 
+  /** The next read of a row is done, and `meanwhile` runs before it is answered. */
+  function atTheNextRead(meanwhile: () => Promise<unknown>) {
+    const the = FiscalPresence as any
+    const real = the.findOne
+    the.findOne = (...a: any[]) => {
+      the.findOne = real
+      return { lean: () => ({ exec: async () => { const r = await real.apply(the, a).lean().exec(); await meanwhile(); return r } }) }
+    }
+  }
+
+  it('#1641: the row goes while the claim asks whose it is: it claims again, and is no failed registration', async () => {
+    const k = key()
+    const said = await aroundItsWrite(() => claim(k), { after: async () => { await claim(k, 'tab', 'conn-2'); await FiscalPresence.deleteOne(k).exec() } })
+    expect([said.ok, (await rowOf(k)).connId, await watchDevice(k).alone()]).toEqual([true, 'conn-1', true])
+  })
+
+  it('#1641: and a print begun on the claim whose row went stays lost', async () => {
+    const k = key()
+    setSystemTime(new Date())
+    const its: Date[] = []
+    await aroundItsWrite(() => claim(k), { after: async () => { its.push((await rowOf(k)).connectedAt); await claim(k, 'tab', 'conn-2'); await FiscalPresence.deleteOne(k).exec() } })
+    expect(+(await rowOf(k)).connectedAt).not.toBe(+its[0])
+  })
+
+  it('#1641: nor is it held by a line of its own that came meanwhile, for a row that went too', async () => {
+    const k = key()
+    const said = await aroundItsWrite(() => claim(k), { after: async () => {
+      await claim(k, 'tab', 'conn-2')
+      await FiscalPresence.deleteOne(k).exec()
+      atTheNextRead(async () => { await claim(k); await FiscalPresence.deleteOne(k).exec() })
+    } })
+    expect([said.ok, await watchDevice(k).alone()]).toEqual([true, true])
+  })
+
+  it('#1641: whose device it took over is still said after it had to claim again', async () => {
+    const k = key()
+    await claim(k, 'their tab', 'theirs')
+    await FiscalPresence.updateOne(k, { $set: { podId: 'another#1' } }).exec()
+    const boss = (connId: string) => claimPresence({ ...k, deviceId: String(new mongoose.Types.ObjectId()) }, { kind: 'user', label: 'boss', instanceId: 'boss' }, { connId }, { takeover: true })
+    const the = FiscalPresence as any
+    const real = the.updateOne
+    let writes = 0
+    the.updateOne = (...a: any[]) => ({ exec: async () => {
+      writes++
+      const r = await real.apply(the, a).exec() // the first one is refused: the device has a row
+      the.updateOne = real
+      await boss('conn-2')
+      await FiscalPresence.deleteOne(k).exec()
+      return r
+    } })
+    const said = await boss('conn-1').finally(() => { the.updateOne = real })
+    expect([writes, said.ok, (said as any).previous?.connId]).toEqual([2, true, 'theirs'])
+  })
+
+  it('#1641: another connection\'s claim of the very same moment is told by its connection', async () => {
+    const k = key()
+    setSystemTime(new Date())
+    const said = await aroundItsWrite(() => claim(k), { after: () => claim(k, 'tab', 'conn-2') })
+    expect([said.ok, (said as any).holder?.connId, await watchDevice(k).alone()]).toEqual([false, 'conn-2', true])
+  })
+
+  it('#1641: the row is its own by a later claim, not answered yet: it stands by that one', async () => {
+    const k = key()
+    let again!: ReturnType<typeof slowClaim>
+    const said = await aroundItsWrite(() => claim(k), { after: async () => {
+      await claim(k, 'tab', 'conn-2')
+      await Bun.sleep(5)
+      again = slowClaim(k)
+      await again.there
+    } })
+    expect([said.ok, await watchDevice(k).alone()]).toEqual([true, true])
+    await again.answer()
+    expect(await watchDevice(k).alone()).toBe(true)
+  })
+
+  it('#1641: one more connection claims while the row is read: the row is read again', async () => {
+    const k = key()
+    const said = await aroundItsWrite(() => claim(k), {
+      before: async () => { await claim(k, 'tab', 'conn-2'); await FiscalPresence.deleteOne(k).exec() },
+      after: async () => atTheNextRead(() => claim(k, 'tab', 'conn-3')),
+    })
+    expect([said.ok, (said as any).holder?.connId, (await rowOf(k)).connId, await watchDevice(k).alone()]).toEqual([false, 'conn-3', 'conn-3', true])
+  })
+
   it('a claim is another one though the clock, set back, gives it the moment of the one before', async () => {
     const k = key()
     setSystemTime(new Date())
@@ -448,5 +547,88 @@ describe('what memory keeps of a claim (#1630)', () => {
     expect([row.evict, row.desktopId, row.podAddr, row.kind]).toEqual([undefined, undefined, undefined, 'user'])
     expect(await beat(k)).toEqual([])
     expect(await watchDevice(k).alone()).toBe(true)
+  })
+})
+
+describe('a connection never takes a device from a later one of the same page or till (#1641)', () => {
+  /** The row as the tab's other connection wrote it, `ms` ago by the database's clock; `null`: as an older version did. */
+  async function rowOfTheOther(k: Key, connId: string, ms: number | null, over: Record<string, unknown> = {}) {
+    await FiscalPresence.collection.insertOne({ orgId: new mongoose.Types.ObjectId(k.orgId), deviceNumber: k.deviceNumber, deviceId: new mongoose.Types.ObjectId(), kind: 'user', label: 'tab', instanceId: 'tab', podId: 'another#1', connId, connectedAt: new Date(), heartbeatAt: new Date(), ...over } as any)
+    if (ms !== null) await FiscalPresence.updateOne(k, [{ $set: { takenAt: { $subtract: ['$$NOW', ms] } } }] as any).exec()
+  }
+  const ask = (k: Key, conn: Parameters<typeof claimPresence>[2], opts = {}) =>
+    claimPresence({ ...k, deviceId: String(new mongoose.Types.ObjectId()) }, { kind: 'user', label: 'tab', instanceId: 'tab' }, conn, opts)
+  const openedAgo = (ms: number) => { const m = moment(); return { wall: m.wall - ms, steady: m.steady - ms } }
+
+  it('here: by the order they were opened in, though the later one\'s claim is not answered yet', async () => {
+    const [older, later] = [nextConnId(), nextConnId()]
+    const k = key()
+    await rowOfTheOther(k, later, null)
+    const said = await ask(k, { connId: older })
+    expect([said.ok, (said as any).holder.connId, (await rowOf(k)).connId]).toEqual([false, later, later])
+    const other = key()
+    await rowOfTheOther(other, older, 0)
+    expect((await ask(other, { connId: later, openedAt: openedAgo(60_000) })).ok).toBe(true)
+  })
+
+  it('here: nor where the later one\'s row has gone, and it holds the device again at once', async () => {
+    const [older, later] = [nextConnId(), nextConnId()]
+    const k = key()
+    expect((await ask(k, { connId: later })).ok).toBe(true)
+    await FiscalPresence.deleteOne(k).exec()
+    expect((await ask(k, { connId: older })).ok).toBe(false)
+    expect(await rowOf(k)).toBeNull()
+    expect((await ask(k, { connId: later }, { back: true })).ok).toBe(true)
+    expect(await watchDevice(k).alone()).toBe(true)
+  })
+
+  it('here: a row that it put in where the later one\'s had just gone is taken out again, or the device is held by nobody', async () => {
+    const [older, later] = [nextConnId(), nextConnId()]
+    const k = key()
+    const said = await aroundItsWrite(() => ask(k, { connId: older }), { before: async () => { await ask(k, { connId: later }); await FiscalPresence.deleteOne(k).exec() } })
+    expect([said.ok, (said as any).holder.connId, await rowOf(k)]).toEqual([false, later, null])
+  })
+
+  it('here: only of the same page or till. An admin takes over from a page that was opened after his', async () => {
+    const [older, later] = [nextConnId(), nextConnId()]
+    for (const instanceId of ['boss', undefined]) {
+      const k = key()
+      const by = (connId: string, tab?: string) => claimPresence({ ...k, deviceId: String(new mongoose.Types.ObjectId()) }, { kind: 'user', label: 'x', instanceId: tab }, { connId }, { takeover: true })
+      expect((await by(later, instanceId && 'tab')).ok).toBe(true)
+      expect([(await by(older, instanceId)).ok, (await rowOf(k)).connId]).toEqual([true, older])
+    }
+  })
+
+  it('here: the earlier one\'s row, found while the later one asks whose the device is, is taken', async () => {
+    const [older, later] = [nextConnId(), nextConnId()]
+    const k = key()
+    const said = await aroundItsWrite(() => ask(k, { connId: later }), { after: async () => { await FiscalPresence.deleteOne(k).exec(); await ask(k, { connId: older }) } })
+    expect([said.ok, (await rowOf(k)).connId, await watchDevice(k).alone()]).toEqual([true, later, true])
+  })
+
+  for (const [what, ms, opened, opts, ok] of [
+    ['taken since this one opened: the later one\'s', 1_000, 5_000, {}, false],
+    ['taken before this one opened: this one is the later', 5_000, 1_000, {}, true],
+    ['of a moment to come, by a clock that was set back: not kept off by it', -3_600_000, 5_000, {}, true],
+    ['of an older version, which does not say: taken, as before', null, 5_000, {}, true],
+    ['and one that only takes its own row back takes none from another process', 5_000, 1_000, { back: true }, false],
+  ] as const) it(`in another process, ${what}`, async () => {
+    const k = key()
+    await rowOfTheOther(k, 'theirs', ms)
+    expect((await ask(k, { connId: nextConnId(), openedAt: openedAgo(opened) }, opts)).ok).toBe(ok)
+    expect((await rowOf(k)).connId === 'theirs').toBe(!ok)
+  })
+
+  it('each claim says since when, by the database\'s clock, and a heartbeat does not change it', async () => {
+    setClock(-3_600_000)
+    const k = key()
+    await ask(k, { connId: 'conn-0' })
+    const ofNow = () => FiscalPresence.exists({ ...k, takenAt: { $exists: true }, $expr: { $lt: [{ $abs: { $subtract: ['$$NOW', '$takenAt'] } }, 5_000] } }).exec()
+    expect(await ofNow()).toBeTruthy()
+    await FiscalPresence.updateOne(k, [{ $set: { takenAt: { $subtract: ['$$NOW', 60_000] } } }] as any).exec()
+    await heartbeatPresence([{ ...k, connId: 'conn-0' }])
+    expect(await ofNow()).toBeNull()
+    await ask(k, { connId: 'conn-1' })
+    expect(await ofNow()).toBeTruthy()
   })
 })
