@@ -55,8 +55,8 @@ import { recordAuditEntry } from '../audit-log.service.js'
 import { LEASE_MS, takeLease } from '../hot-path-key.js'
 import { assertByHand, momentOffSlip, withItsUnp, writeByHand, type OffTheSlip } from './by-hand.js'
 import { moneyMissing, momentTyped, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
-import { settleCameOut, settleOwnReceipt } from './own-receipt.js'
-import { sameReceipt } from './record-printed.js'
+import { settleCameOut, settleOwnReceipt, takeBackNumber } from './own-receipt.js'
+import { BESIDE, asNumber, assertNotReversed, notReversed } from './said-reversed.js'
 import { STILL_AT_WORK, neverSent } from './unsent-sale.js'
 import { runReceiptSteps } from './payment-receipt.service.js'
 import { PAYMENT_RECEIPT, PAYMENT_STORNO } from './pos-union.js'
@@ -136,6 +136,8 @@ export interface SettleAnswer {
   corrects?: string
   /** #1617: this answers for a receipt that came out beside what the document stands with, or with `ownReceipt` for LGR's own beside what a person said, and nothing else is read of the answer. */
   cameOut?: CameOutAnswer
+  /** #1632: a number typed wrong for LGR's own receipt, said to be reversed since: it is taken back (`own-receipt.ts#takeBackNumber`), and nothing else is read of the answer. */
+  takeBack?: string
   /** With the number of a receipt printed by hand, or of LGR's own that becomes the sale's: the date and time on its slip (`YYYY-MM-DDTHH:mm`, in Bulgarian time). */
   printedAt?: string
 }
@@ -163,24 +165,6 @@ const BY_HAND_NOT_PRINTED = {
   code: 'receipt_answer_contradicts',
   message: 'A receipt printed by hand is printed: `byHand` goes with `printed: true`. Nothing was changed.',
 } as const
-
-/** #1617: a person said that this receipt was reversed on the device. A storno of the document would cite a receipt that stands no more. */
-const RECEIPT_NUMBER_REVERSED = {
-  code: 'receipt_number_reversed',
-  message: 'It is on record that the receipt with this number was reversed on the fiscal device, so it is not the receipt of this document. Nothing was changed. Check the slip.',
-} as const
-
-/** As a number: a device pads it, a person does not, and which padding a real slip prints is not known. */
-const asNumber = (number: string) => ({ $regex: `^0*${Number(number)}$` })
-/** The two places where a receipt stands beside the document's own: LGR's beside what a person said, and one that came out beside its number. */
-const BESIDE = ['register.settled.alsoPrinted', 'register.fiscal.alsoPrinted'] as const
-/** What a write that makes `number` the document's own asks: no person said that it was reversed on the device. */
-const notReversed = (number: string) => ({ $nor: BESIDE.map(at => ({ [`${at}.said.answer`]: 'reversed', [`${at}.receiptNumber`]: asNumber(number) })) })
-/** The same of the document as it was read. */
-function assertNotReversed(doc: any, number: string): void {
-  const beside = [doc?.register?.settled?.alsoPrinted, doc?.register?.fiscal?.alsoPrinted]
-  if (beside.some(its => its?.said?.answer === 'reversed' && sameReceipt(its.receiptNumber, number))) throw new RegisterRefusal(409, { ...RECEIPT_NUMBER_REVERSED })
-}
 
 /** A number as typed, and, when a person confirmed it, what it collided with: what the trail has to say. */
 interface TypedNumber {
@@ -248,7 +232,7 @@ export async function typedReceiptNumber(doc: any, typed: string | undefined, la
   const around = new Date(doc.createdAt ?? Date.now()).getTime()
   const taken: any = await Invoice.findOne({
     orgId: doc.orgId, _id: { $ne: doc._id }, 'register.fiscalDeviceNumber': deviceNumber,
-    $or: [{ 'register.fiscalReceiptNumber': asNumber(number) }, ...BESIDE.map(at => ({ [`${at}.receiptNumber`]: asNumber(number), [`${at}.said.answer`]: { $ne: 'none' } }))],
+    $or: [{ 'register.fiscalReceiptNumber': asNumber(number) }, { 'register.reversedReceipts': asNumber(number) }, ...BESIDE.map(at => ({ [`${at}.receiptNumber`]: asNumber(number), [`${at}.said.answer`]: { $ne: 'none' } }))],
     createdAt: { $gte: new Date(around - TAKEN_WITHIN_MS), $lte: new Date(around + TAKEN_WITHIN_MS) },
   }, { invoiceNumber: 1 }).lean().exec()
   if (taken) {
@@ -265,7 +249,7 @@ export async function typedReceiptNumber(doc: any, typed: string | undefined, la
 }
 
 /** A storno cites this number, or an invoice for the sale carries it, so it is a legal citation now. */
-const RECEIPT_NUMBER_CITED = {
+export const RECEIPT_NUMBER_CITED = {
   code: 'receipt_number_cited',
   message: 'A storno or an invoice cites this receipt number, so it stands.',
 } as const
@@ -488,6 +472,7 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
   const { printed } = answer
   const doc: any = await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId), type: { $in: SETTLEABLE_TYPES } }).lean().exec()
   if (!doc) return null
+  if (answer.takeBack !== undefined) return takeBackNumber(c, doc, answer.takeBack)
   if (answer.cameOut) return settleCameOut(c, doc, answer.cameOut, deviceOf, answer.ownReceipt)
   if (answer.ownReceipt) return settleOwnReceipt(c, doc, answer, deviceOf)
   if (answer.byHand) return settleByHand(c, doc, answer, deviceOf)
@@ -526,6 +511,7 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
     {
       _id: doc._id, orgId: oid(c.orgId), status: { $ne: 'voided' },
       ...(isSale ? saleInDoubtFilter(now) : { 'register.fiscal.inDoubt': true, ...(counted ? { 'register.fiscal.state': 'printed' } : { completedAt: { $exists: false } }) }),
+      ...(receiptNumber ? notReversed(receiptNumber) : {}), // said while this one was typed (#1632)
     },
     {
       $set: {
@@ -553,6 +539,7 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
     const stands: any = await Invoice.findOne({ _id: doc._id, orgId: oid(c.orgId) }).lean().exec()
     // #1617: its own run said that it printed since this read it in doubt.
     if (inDoubt && !printed && stands?.register?.fiscal?.state === 'printed' && !stands.register.settled) throw new RegisterRefusal(409, { ...PRINTED_AFTER_ALL })
+    if (receiptNumber) assertNotReversed(stands, receiptNumber)
     if (isSale && saleProgress(stands) === 'live') throw new RegisterRefusal(409, { ...SALE_BEING_FINISHED })
     return null
   }

@@ -237,6 +237,32 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await shot(page, `became-${name}-3-said-${size}`)
   })
 
+  test(`a number typed wrong for LGR's own, said to be reversed: taken back, and the page asks again (${size}, in Bulgarian, #1632)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    const byHand = { state: 'printed', byHand: true, numberMissing: true }
+    const at = '2026-12-23T08:06:00.000Z'
+    const s = await salePage(page, { ...byHand, alsoPrinted: { receiptNumber: '1234', at, said: 'reversed' }, takeBack: ['1234'] },
+      () => ({ json: { document: {} }, fiscal: { ...byHand, alsoPrinted: { at, correctable: true } } }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    const wrong = page.getByTestId('own-typed-wrong')
+    await expect(wrong).toContainText('Номер 1234 е въведен от човек за бона на LGR', { timeout: 15000 })
+    await wide(page)
+    await shot(page, `back-1-said-${size}`)
+    await page.getByTestId('own-take-back').click()
+    await expect(page.getByText('Номер 1234 не е на бона на LGR за тази продажба')).toBeVisible()
+    await expect(page.getByTestId('receipt-settle-number')).toHaveCount(0)
+    await shot(page, `back-2-sure-${size}`)
+    await page.getByTestId('receipt-settle-confirm').click()
+    await expect(page.getByText('Номерът е върнат.')).toBeVisible()
+    await expect(wrong).toHaveCount(0)
+    await expect(page.getByTestId('receipt-twice').getByRole('button')).toHaveText(['Няма бон на LGR', 'Бонът на LGR е сторниран на устройството', 'Добави номера от бона'])
+    expect(s.sent).toEqual([{ printed: true, ownReceipt: true, takeBack: '1234' }])
+    await wide(page)
+    await shot(page, `back-3-asks-${size}`)
+  })
+
   test(`the number of the one by hand typed as the first answer: one slip, and the page says what it was taken for (#1617, ${size}, in Bulgarian)`, async ({ page }) => {
     await page.setViewportSize(viewport)
     await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))

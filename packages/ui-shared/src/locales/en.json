@@ -1751,6 +1751,7 @@
         "print_receipt": "Receipt printed later",
         "print_receipt_attempt": "Attempt to print a receipt later",
         "own_receipt_checked": "LGR's own receipt checked",
+        "own_number_taken_back": "Number typed wrong for LGR's receipt: taken back",
         "receipt_by_hand": "Receipt printed by hand on the device",
         "receipt_came_out": "A receipt came out that the document does not have",
         "came_out_checked": "A receipt that came out: checked",
@@ -3997,6 +3998,10 @@
         "done": "LGR's own receipt: your answer is recorded",
         "answered": "Somebody has already answered whether LGR's own receipt of this sale came out. Nothing was changed. Load the page again.",
         "oneSlip": "This is the number of the receipt printed by hand, so there is one receipt. It is recorded that there is none of LGR's.",
+        "typedWrong": "Number {number} was typed by a person for LGR's receipt, and that receipt was said to be reversed. So this number is not taken for the receipt of the sale. If it was typed by mistake, take it back.",
+        "takeBack": "Number {number} was typed by mistake",
+        "confirmTakeBack": "Number {number} is not the one on LGR's own receipt of this sale: it was typed by mistake. The answer that the receipt was reversed is taken back with it. No money moves, and the audit trail keeps everything. Then type the right number.",
+        "takenBack": "The number is taken back. Type the right one, and say again what became of LGR's receipt.",
         "became": {
           "button": {
             "none": "There is no receipt of LGR's",
@@ -4004,7 +4009,7 @@
           },
           "confirm": {
             "none": "You looked at the fiscal device, and LGR's own receipt of this sale{lgr} is not there. No money moves and no number changes. This cannot be undone.",
-            "reversed": "LGR's own receipt of this sale{lgr} was reversed on the fiscal device, by hand. No money moves and no number changes. This cannot be undone."
+            "reversed": "LGR's own receipt of this sale{lgr} was reversed on the fiscal device, by hand. No money moves and no number changes. It will not be taken for the receipt of the sale."
           },
           "said": {
             "none": "LGR recorded that its own receipt of this sale came out too{lgr}. A person looked at the fiscal device and said that there is no such receipt.",

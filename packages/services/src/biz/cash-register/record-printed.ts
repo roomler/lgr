@@ -10,6 +10,7 @@ import { logger } from '../../logger/logger.js'
 import { recordAuditEntry, systemActor } from '../audit-log.service.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { printedByHand } from './in-doubt.js'
+import { asSaid, isReversed, movesReversed, notReversed, saysReversed } from './said-reversed.js'
 import { notOverSettled, sameAttempt } from './unsent-sale.js'
 
 /**
@@ -24,12 +25,14 @@ import { notOverSettled, sameAttempt } from './unsent-sale.js'
  * ⚠ #1617: `doc` as `beginPrint` wrote it. A number another run's receipt stands printed with is never written over, and
  * neither is a document that was given up: this one's goes beside it, and a person is told (`besideIt`). `look`: what is said
  * of one whose number could not be read (`stood-still.ts#numberLeft`).
+ *
+ * ⚠ #1632: nor is a receipt a person said was reversed on the device the document's own by it, and what they said stands.
  */
 export async function recordPrinted(doc: any, receiptNo: string | undefined, look?: string): Promise<any> {
   const known = receiptNo && receiptNo !== 'unknown' ? String(receiptNo) : undefined
   const now = new Date()
   const write = (where: Record<string, unknown>, also: Record<string, unknown> = {}) => Invoice.findOneAndUpdate(
-    { _id: doc._id, status: { $ne: 'voided' }, ...notOverSettled(doc), ...notOverAnothers(doc), ...where },
+    { _id: doc._id, status: { $ne: 'voided' }, ...notOverSettled(doc), $nor: [notOverAnothers(doc), ...(known ? saysReversed(known) : [mayBeReversed])], ...where },
     {
       $set: {
         'register.fiscal.state': 'printed', 'register.fiscal.printedAt': now, 'register.printedAt': now, ...also,
@@ -48,20 +51,29 @@ export async function recordPrinted(doc: any, receiptNo: string | undefined, loo
     if (written.register.settled?.printed === false) await onTheTrail(written, 'receipt_came_out', 'not printed', known)
     return written
   }
-  const stands: any = await Invoice.findById(doc._id).lean().exec()
-  return printedByHand(stands) ? printedTwice(stands, known, now) : besideIt(stands, known, now)
+  // What a person says of what stands beside while this is written is read first (#1632).
+  for (let tries = 5; ; tries--) {
+    const stands: any = await Invoice.findById(doc._id).lean().exec()
+    const said = printedByHand(stands) ? await printedTwice(stands, known, now) : await besideIt(stands, known, now)
+    if (said || !stands || !tries) return said ?? stands
+  }
 }
 
 /** Not over the receipt another run printed of the same document: its attempt is not this one's. */
-const notOverAnothers = (doc: any) => ({
-  $nor: [{ 'register.fiscal.state': 'printed', 'register.fiscal.attemptedAt': { $ne: doc.register?.fiscal?.attemptedAt ?? null } }],
-})
+const notOverAnothers = (doc: any) => ({ 'register.fiscal.state': 'printed', 'register.fiscal.attemptedAt': { $ne: doc.register?.fiscal?.attemptedAt ?? null } })
+
+/** #1632: a sale settled "not printed" whose own receipt was said to be reversed: one that came out with no number may be that one. */
+const mayBeReversed = {
+  type: 'cash_sale', 'register.settled.printed': false,
+  $or: [{ 'register.settled.alsoPrinted.said.answer': 'reversed' }, { 'register.reversedReceipts.0': { $exists: true } }],
+}
 
 /**
  * #1617: this run's receipt came out, and its document says otherwise: another run printed it too, it was given up as not
  * printed, or a person typed another number for it. What stands is left as it is, for the money, a storno and an invoice go by
  * it, and the number goes beside it, on the document's page and on the trail. ⚠ LGR cannot say which of them it is: a person
- * looks, and reverses a second receipt on the device or corrects the number.
+ * looks, and reverses a second receipt on the device or corrects the number. One said to be reversed stays so, and only the trail
+ * has the device's word for it (#1632). Null: a person said something meanwhile, and it is read again.
  */
 async function besideIt(stands: any, number: string | undefined, at: Date): Promise<any> {
   if (!stands) return stands
@@ -70,14 +82,16 @@ async function besideIt(stands: any, number: string | undefined, at: Date): Prom
   if (stands.status !== 'voided' && stands.register.fiscal?.mode === 'text') return stands
   // One that stands with a number, and no number of ours to tell it from: one receipt, as far as anybody can say.
   if (stands.status !== 'voided' && (sameReceipt(has, number) || (!number && stands.register.settled?.printed))) return stands
-  logger.error({ documentId: String(stands._id), status: stands.status, has, number }, 'A receipt came out that its document does not stand printed with')
-  const said: any = await Invoice.findOneAndUpdate(
-    { _id: stands._id },
-    { $set: { 'register.fiscal.alsoPrinted': { at, ...(number ? { receiptNumber: number } : {}) } } },
+  const known = isReversed(stands, number)
+  if (!known) logger.error({ documentId: String(stands._id), status: stands.status, has, number }, 'A receipt came out that its document does not stand printed with')
+  const said: any = known ? stands : await Invoice.findOneAndUpdate(
+    { _id: stands._id, ...asSaid(stands), ...(number ? notReversed(number) : {}) },
+    { $set: { 'register.fiscal.alsoPrinted': { at, ...(number ? { receiptNumber: number } : {}) } }, ...movesReversed(stands.register.fiscal?.alsoPrinted) },
     { new: true },
   ).lean().exec()
+  if (!said) return null
   await onTheTrail(stands, 'receipt_came_out', stands.status === 'voided' ? 'not printed' : has ?? null, number)
-  return said ?? stands
+  return said
 }
 
 const onTheTrail = (doc: any, action: string, oldValue: string | null, number: string | undefined) => recordAuditEntry({
@@ -117,10 +131,10 @@ export async function recordUnproved(doc: any, said: { state: 'printed' | 'unkno
  */
 async function mayHavePrinted(sale: any, number: string | undefined, at: Date): Promise<any> {
   const settled = sale?.type === 'cash_sale' ? sale.register?.settled : undefined
-  if (!settled || (settled.printed && !printedByHand(sale)) || sameReceipt(settled.receiptNumber, number)) return sale
+  if (!settled || (settled.printed && !printedByHand(sale)) || sameReceipt(settled.receiptNumber, number) || isReversed(sale, number)) return sale
   logger.warn({ documentId: String(sale._id), byHand: settled.receiptNumber, number }, 'A receipt may have printed after a person settled its sale')
   return await Invoice.findOneAndUpdate(
-    { _id: sale._id, 'register.settled.at': settled.at },
+    { _id: sale._id, 'register.settled.at': settled.at, ...(number ? notReversed(number) : {}) },
     { $set: { 'register.settled.mayHavePrinted': { at, ...(number ? { receiptNumber: number } : {}) } } },
     { new: true },
   ).lean().exec() ?? sale
@@ -130,19 +144,21 @@ async function mayHavePrinted(sale: any, number: string | undefined, at: Date): 
  * #1608: a person said that they printed this sale's receipt on the device by hand, and LGR's came out after all. Two receipts
  * are on paper for one sale, and one has to be reversed on the device, by a person: LGR reverses nothing by itself. What stands
  * is what they said, and LGR's receipt goes beside it, on the sale's page and on the trail. ⚠ The same number is the same slip:
- * they had typed it off LGR's own.
+ * they had typed it off LGR's own. ⚠ One they said was reversed stays so, as in `besideIt` (#1632).
  */
 async function printedTwice(sale: any, number: string | undefined, at: Date): Promise<any> {
   const byHand: string | undefined = sale.register.settled.receiptNumber
   if (sameReceipt(byHand, number)) return sale
-  logger.error({ documentId: String(sale._id), byHand, number }, 'A receipt printed after a person said it was printed by hand: two are on paper')
-  const said: any = await Invoice.findOneAndUpdate(
-    { _id: sale._id, 'register.settled.printed': true },
-    { $set: { 'register.settled.alsoPrinted': { at, ...(number ? { receiptNumber: number } : {}) } } },
+  const known = isReversed(sale, number)
+  if (!known) logger.error({ documentId: String(sale._id), byHand, number }, 'A receipt printed after a person said it was printed by hand: two are on paper')
+  const said: any = known ? sale : await Invoice.findOneAndUpdate(
+    { _id: sale._id, 'register.settled.printed': true, ...asSaid(sale), ...(number ? notReversed(number) : {}) },
+    { $set: { 'register.settled.alsoPrinted': { at, ...(number ? { receiptNumber: number } : {}) } }, ...movesReversed(sale.register.settled.alsoPrinted) },
     { new: true },
   ).lean().exec()
+  if (!said) return null
   await onTheTrail(sale, 'receipt_printed_twice', byHand ?? null, number)
-  return said ?? sale
+  return said
 }
 
 /** Two receipt numbers of one device that are one: a device pads them, and a person does not. */

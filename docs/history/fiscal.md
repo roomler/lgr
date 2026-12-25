@@ -1574,7 +1574,12 @@ storno gave its sale back before it was ended; and one that gave way was removed
   ⚠ A typed number never replaces one that the device gave LGR meanwhile: the write names what stood beside as it was read.
 - ⚠ **What became of LGR's own beside the one by hand is said as of any receipt that came out** (#1617, `settleCameOut` with `ownReceipt`,
   `settled.alsoPrinted.said`): there is none, or it was reversed. "Reversed" is LGR's own: where the one by hand was, its number is
-  corrected to LGR's first. Answered, its number is corrected no more, and one said to be reversed is never the document's own (`settle.service.ts#notReversed`): a storno would cite it.
+  corrected to LGR's first. Answered, its number is corrected no more, and one said to be reversed is never the document's own (`said-reversed.ts`): a storno would cite it.
+- ⚠ **A receipt said to be reversed stays so** (#1632, `said-reversed.ts`), whatever the device proves or prints after it: `recordPrinted` neither
+  makes it the document's own nor asks about it again. One more that comes out takes its place beside, and its number goes to `register.reversedReceipts` (the last 50).
+  Whatever writes over an `alsoPrinted` spreads `movesReversed` and asks `asSaid`; every write that makes a number the document's own, or puts it beside, asks `notReversed`.
+- ⚠ **A number typed wrong for LGR's own receipt, and said to be reversed, is taken back** (#1632, `takeBackNumber`, the settle door with `takeBack`):
+  only one a person typed and the device never confirmed, and only until something cites the sale's number. The page asks again; `own_number_taken_back` is on the trail.
 - ⚠ **Of a sale settled "not printed" that receipt is the sale's** (#1617): printed, with its number and the moment off its slip, so its
   storno prints and cites them. Claimed as `by-hand.ts#failedAndFree` asks, never as `recordPrinted` does: with a storno or a refund's claim on the sale, or one
   by hand, it stands beside (`alsoPrinted`), for a person to reverse. A closed session's kept report still counts it as not printed.
@@ -1593,9 +1598,17 @@ storno gave its sale back before it was ended; and one that gave way was removed
   and cites nothing, so the page offers the correction all the same (`numberCited`, by the door's own answer).
 - A number that stands only beside another document (`alsoPrinted`) is taken too, and is asked about once more, unless a person said that there is no such receipt.
 - The same answer again finishes a sale whose first press stopped before `finishSale`.
+- What a receipt said to be reversed could still do (#1632, the closing review of #1624): the run that printed it woke with its number, and
+  the page asked again, or the sale of which a part was reversed took it as its own; one more receipt took its place, and its number was free; and
+  "reversed", said while another person typed that number for a receipt in doubt, was not seen by that write. Each ended in a storno that cites a
+  receipt that stands no more. And the number of the slip printed by hand, typed by mistake for LGR's own and said to be reversed, was
+  refused for the sale for good, so no storno of it could print.
+- That the device proved it is on the trail all the same, and then its number is no typing mistake: it is not taken back. One that came out with
+  no number, of a sale settled "not printed" with a receipt said to be reversed, may be that one: it stands beside, and a person says.
+- "There is none" is another matter: the device's word that there is one is news, and is asked about, as before.
 - A voided storno of an older version whose goods were taken back shows so in the list and on its page (`stock: takenBack`), and
   not as moved. Goods that could not be taken back stay an error until somebody takes them back.
-- Tests: `integration/storno-gives-way.flow.test.ts` (two processes), `integration/own-receipt.flow.test.ts`, `integration/receipt-came-out.flow.test.ts`, `e2e/tests/printed-by-hand.spec.ts`.
+- Tests: `integration/storno-gives-way.flow.test.ts` (two processes), `integration/own-receipt.flow.test.ts`, `integration/receipt-came-out.flow.test.ts`, `integration/said-reversed.flow.test.ts`, `e2e/tests/printed-by-hand.spec.ts`.
 
 ### A run that stands still after its own attempt (2026-12-24, #1617)
 
@@ -1646,7 +1659,7 @@ and both sales got one number; the opening amount went out twice. 32 of the 36 c
 - A sale that stood still stands with its money and no receipt, as one whose print failed. A storno and a payment are given back.
 - A run that stood still in its turn before its own attempt asks the device nothing either.
 - `datedAsItPrints` dates only its own attempt: a woken run dated a receipt another had printed.
-- SUPTO version 10: `register.fiscal.alsoPrinted`. Version 11: `alsoPrinted.said`, there and in `register.settled`.
+- SUPTO version 10: `register.fiscal.alsoPrinted`. Version 11: `alsoPrinted.said`, there and in `register.settled`. Version 12 (#1632): `register.reversedReceipts`.
 - Tests: `unit/print-look.test.ts` (each driver, the clocks, the verdicts) and `integration/till-late-command.flow.test.ts` (two processes; the
   one that stood still wakes with its steady clock 130 s on), and `integration/till-short-stall.flow.test.ts` (25 to 130 s, with another
   till on the device meanwhile and with none, and a database that is away).

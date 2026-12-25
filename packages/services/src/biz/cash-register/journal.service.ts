@@ -17,7 +17,7 @@ import { Contact, FiscalDevice, Invoice, POSSession, StockMovement, User, Wareho
 import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { whyNotByHand } from './by-hand.js'
-import { alsoPrintedCorrectable, cameOutOf, mayHaveOf } from './own-receipt.js'
+import { alsoPrintedCorrectable, cameOutOf, mayHaveOf, typedAndReversed } from './own-receipt.js'
 import { receiptNumberCited, type CameOutAnswer } from './settle.service.js'
 import { moneyMissing, momentTyped, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
 import { sameReceipt } from './record-printed.js'
@@ -129,6 +129,8 @@ export interface JournalRow {
     alsoPrinted?: { receiptNumber?: string; at: string; correctable?: boolean; said?: CameOutAnswer }
     /** #1608: LGR's own receipt may have come out after a person settled the sale: only the device's counter says so. */
     mayHavePrinted?: { receiptNumber?: string; at: string }
+    /** #1632: numbers a person typed for LGR's own receipt, said to be reversed since: one typed wrong is taken back. On the document's page. */
+    takeBack?: string[]
     /** #1617: a receipt of it came out that it does not stand printed with: its own number is another, or it was given up. `said`: what a person who looked answered. */
     cameOut?: { receiptNumber?: string; at: string; said?: CameOutAnswer }
     /** #1608: a storno or a payment that printed, whose money was left out: one press books it, and nobody looks at the device. */
@@ -495,6 +497,8 @@ export async function getJournalDocument(orgId: string, id: string): Promise<Jou
   const moved = new Set((await StockMovement.distinct('invoiceId', { orgId: oid(orgId), invoiceId: doc._id }).exec()).map(String))
   const journalRow = fromDocument(doc, moved, await goodsTakenBack(orgId, [doc]))
   if (journalRow.fiscal.alsoPrinted && await alsoPrintedCorrectable(doc)) journalRow.fiscal.alsoPrinted.correctable = true
+  const typedWrong = await typedAndReversed(doc)
+  if (typedWrong.length) journalRow.fiscal.takeBack = typedWrong
   if ((journalRow.fiscal.numberTyped || journalRow.fiscal.numberMissing) && await receiptNumberCited(doc)) journalRow.fiscal.numberCited = true
   const budget = doc.type === 'cash_sale' ? new Map(saleLines(doc).map(l => [l.index, l])) : null
   const lines: JournalLine[] = (doc.lines || []).map((l: any, i: number) => {

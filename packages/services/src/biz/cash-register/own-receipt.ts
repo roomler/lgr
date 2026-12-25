@@ -16,7 +16,10 @@
  * What became of a receipt that stands beside (`settleCameOut`): there is none, or it was reversed on the device. Of LGR's own here
  * (`ownReceipt` with `cameOut`), and of any document's that came out beside what it stands with (`register.fiscal.alsoPrinted`,
  * `cameOut` alone). That changes nothing of the document but what is said of it, and nothing of it is corrected after. ⚠ "Reversed"
- * says it of the one beside: where the one by hand was, its number is corrected to LGR's first. A receipt reversed on the device is never the document's own (`settle.service.ts#notReversed`).
+ * says it of the one beside: where the one by hand was, its number is corrected to LGR's first. A receipt reversed on the device is never the document's own (`said-reversed.ts`).
+ *
+ * A number typed wrong for LGR's own, and said to be reversed, is refused for its sale from then on, and it may be the one on the sale's
+ * own slip: it is taken back (`takeBackNumber`, #1632).
  */
 import type { ClientSession } from 'mongoose'
 import { AuditLog, Invoice } from 'db/models'
@@ -28,7 +31,8 @@ import { printedByHand } from './in-doubt.js'
 import type { RegisterPrinter } from './printer.js'
 import { sameReceipt } from './record-printed.js'
 import { RegisterRefusal, finishSale, type RegisterContext } from './register.service.js'
-import { RECEIPT_DEVICE_AWAY, SALE_BEING_FINISHED, askDevice, lastForNumber, typedReceiptNumber, type CameOutAnswer, type SettleAnswer } from './settle.service.js'
+import { asNumber, isReversed, movesReversed, notReversed } from './said-reversed.js'
+import { RECEIPT_DEVICE_AWAY, RECEIPT_NUMBER_CITED, SALE_BEING_FINISHED, askDevice, lastForNumber, receiptNumberCited, typedReceiptNumber, type CameOutAnswer, type SettleAnswer } from './settle.service.js'
 
 const ACTION = 'own_receipt_checked'
 type DeviceOf = (doc: any) => Promise<RegisterPrinter | null>
@@ -79,14 +83,14 @@ async function saidBefore(c: RegisterContext, doc: any, answer: SettleAnswer): P
 
 /**
  * What is asked of this sale, as it was read: whether it came out at all, or another number for the one that stands beside it.
- * ⚠ Either names what stands beside: a number the device gave LGR meanwhile is never written over.
+ * ⚠ Either names what stands beside, and what was said of it: neither a number the device gave LGR meanwhile nor an answer is written over.
  */
 async function questionOf(doc: any, answer: SettleAnswer): Promise<{ at: Date; number?: string; where: Record<string, unknown> } | null> {
   const its = doc?.register?.settled?.alsoPrinted
   const maybe = answer.corrects === undefined ? mayHaveOf(doc) : undefined
-  if (maybe) return { at: maybe.at, number: maybe.receiptNumber, where: { 'register.settled.mayHavePrinted.at': maybe.at, 'register.settled.alsoPrinted.at': its?.at ?? null } }
+  if (maybe) return { at: maybe.at, number: maybe.receiptNumber, where: { 'register.settled.mayHavePrinted.at': maybe.at, 'register.settled.alsoPrinted.at': its?.at ?? null, 'register.settled.alsoPrinted.said.at': its?.said?.at ?? null } }
   if (!its || !answer.printed || answer.corrects !== (its.receiptNumber ?? '') || !await alsoPrintedCorrectable(doc)) return null
-  return { at: its.at, number: its.receiptNumber, where: { 'register.settled.alsoPrinted.at': its.at, 'register.settled.alsoPrinted.receiptNumber': its.receiptNumber ?? null } }
+  return { at: its.at, number: its.receiptNumber, where: { 'register.settled.alsoPrinted.at': its.at, 'register.settled.alsoPrinted.receiptNumber': its.receiptNumber ?? null, 'register.settled.alsoPrinted.said.at': null } }
 }
 
 /**
@@ -106,10 +110,10 @@ export async function settleOwnReceipt(c: RegisterContext, doc: any, answer: Set
   const now = new Date()
   const written = await inTransaction(async (session: ClientSession) => {
     const sale: any = await Invoice.findOneAndUpdate(
-      { _id: doc._id, orgId: doc.orgId, ...question.where, ...(typed?.at ? failedAndFree(doc, now) : {}) },
+      { _id: doc._id, orgId: doc.orgId, ...question.where, ...(typed?.at ? failedAndFree(doc, now) : {}), ...(typed ? notReversed(typed.number) : {}) },
       typed?.at ? itsReceipt(c, doc, typed as OwnSlip, now) : {
         $unset: { 'register.settled.mayHavePrinted': 1, ...(slip && answer.corrects !== undefined ? { 'register.settled.alsoPrinted': 1 } : {}) },
-        ...(typed ? { $set: { 'register.settled.alsoPrinted': { at: question.at, receiptNumber: typed.number } } } : {}),
+        ...(typed ? { $set: { 'register.settled.alsoPrinted': { at: question.at, receiptNumber: typed.number } }, ...movesReversed(doc.register.settled.alsoPrinted) } : {}),
       },
       { new: true, session },
     ).lean().exec()
@@ -218,4 +222,63 @@ export async function settleCameOut(c: RegisterContext, doc: any, answer: CameOu
     return said
   })
   return written ?? heard(await Invoice.findOne({ _id: doc._id, orgId: doc.orgId }).lean().exec())
+}
+
+const TAKEN_BACK = 'own_number_taken_back'
+/** What the device said of a number of this document's, whatever was on record: a run that printed it had its word. */
+const saidByDevice = (doc: any, number: string) => AuditLog.exists({
+  orgId: doc.orgId, entityId: doc._id, action: { $in: ['receipt_printed_twice', 'receipt_came_out'] }, changes: { $elemMatch: { field: 'receiptNumber', newValue: asNumber(number) } },
+}).exec()
+
+/**
+ * #1632: the numbers a person typed for LGR's own receipt of this sale, and that are said to be reversed: one of them typed wrong is
+ * taken back. ⚠ Never one the device gave LGR or confirmed. None once something cites the sale's number, as with every typed number.
+ */
+export async function typedAndReversed(doc: any): Promise<string[]> {
+  const its = doc.register?.settled?.alsoPrinted
+  const said: string[] = [...(its?.said?.answer === 'reversed' && its.receiptNumber ? [its.receiptNumber] : []), ...(doc.register?.reversedReceipts ?? [])]
+  if (!said.length || await receiptNumberCited(doc)) return []
+  const typed = await Promise.all(said.map(async number => !!await saidByPerson(doc, number) && !await saidByDevice(doc, number)))
+  return said.filter((_, i) => typed[i])
+}
+
+/**
+ * Takes back a number typed wrong for LGR's own receipt, which is refused for its sale since that receipt was said to be reversed: the
+ * slip printed by hand may have it, and then no storno of the sale could print. ⚠ No money moves and no number of the sale's changes. The
+ * receipt stands beside as before it was typed, with no number, and its page asks what became of it. The trail keeps what was said and
+ * who took it back.
+ */
+export async function takeBackNumber(c: RegisterContext, doc: any, typed: string, again = true): Promise<any> {
+  const number = (await typedAndReversed(doc)).find(its => sameReceipt(its, typed))
+  if (!number) {
+    if (isReversed(doc, typed)) throw new RegisterRefusal(409, await receiptNumberCited(doc) ? { ...RECEIPT_NUMBER_CITED } : { ...CAME_OUT_ANSWERED })
+    // Pressed twice: the first took it.
+    const before = /^\d+$/.test(typed) && await AuditLog.exists({ orgId: doc.orgId, entityId: doc._id, action: TAKEN_BACK, changes: { $elemMatch: { field: 'receiptNumber', oldValue: asNumber(typed) } } }).exec()
+    if (before) return doc
+    throw new RegisterRefusal(409, { ...CAME_OUT_ANSWERED })
+  }
+  const its = doc.register.settled?.alsoPrinted
+  const stands = its?.said?.answer === 'reversed' && its.receiptNumber === number
+  const written = await inTransaction(async (session: ClientSession) => {
+    const sale: any = await Invoice.findOneAndUpdate(
+      {
+        // A storno that claimed the sale meanwhile cites its number.
+        _id: doc._id, orgId: doc.orgId, 'register.stornoState': { $nin: ['full', 'partial'] }, 'register.refundClaims.0': { $exists: false },
+        ...(stands ? { 'register.settled.alsoPrinted.receiptNumber': number, 'register.settled.alsoPrinted.said.at': its.said.at } : { 'register.reversedReceipts': number }),
+      },
+      stands ? { $unset: { 'register.settled.alsoPrinted.said': 1, 'register.settled.alsoPrinted.receiptNumber': 1 } } : { $pull: { 'register.reversedReceipts': number } },
+      { new: true, session },
+    ).lean().exec()
+    if (!sale) return null
+    await insertAuditEntries([{
+      orgId: c.orgId, userId: c.user.id, operatorCode: c.user.operatorCode,
+      action: TAKEN_BACK, module: c.audit.module, entityType: c.audit.entityType,
+      entityId: String(doc._id), entityName: doc.invoiceNumber, unpNumber: doc.register.unp,
+      changes: [{ field: 'receiptNumber', oldValue: number, newValue: null }, { field: 'secondReceipt', oldValue: 'reversed', newValue: null }],
+    }], session)
+    return sale
+  })
+  if (written) return written
+  if (!again) throw new RegisterRefusal(409, { ...CAME_OUT_ANSWERED })
+  return takeBackNumber(c, await Invoice.findOne({ _id: doc._id, orgId: doc.orgId }).lean().exec(), typed, false)
 }

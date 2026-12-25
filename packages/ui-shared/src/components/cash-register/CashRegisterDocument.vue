@@ -79,6 +79,11 @@
         </div>
         <div v-else class="mt-2 text-caption">{{ $t('cashRegister.receipt.settleWho') }}</div>
       </v-alert>
+      <!-- #1632: a number typed wrong for it, said to be reversed since, is refused for the sale itself: whoever may settle takes it back. -->
+      <v-alert v-for="its in canSettle ? doc.row.fiscal.takeBack ?? [] : []" :key="its" type="info" variant="tonal" class="mb-4" data-testid="own-typed-wrong">
+        {{ $t('cashRegister.byHand.own.typedWrong', { number: its }) }}
+        <div class="mt-2"><v-btn size="small" variant="outlined" class="by-hand" data-testid="own-take-back" @click="openTakeBack(its)">{{ $t('cashRegister.byHand.own.takeBack', { number: its }) }}</v-btn></div>
+      </v-alert>
       <!-- #1608: and where only the device's counter says so, a person looks, and says it here (#1617). Once more after what they said, where one more may have. -->
       <v-alert v-if="doc.row.fiscal.mayHavePrinted" type="warning" variant="tonal" class="mb-4" data-testid="receipt-maybe-twice">
         {{ $t('cashRegister.byHand.maybeTwice', { lgr: doc.row.fiscal.mayHavePrinted.receiptNumber || $t('cashRegister.byHand.twiceNoNumber') }) }}
@@ -453,7 +458,13 @@ const ownText = (key: string) => {
   const number = doc.value?.row.fiscal.alsoPrinted?.receiptNumber
   return t(`cashRegister.byHand.own.became.${key}`, { lgr: itsNumber(number), number: number ? ` (${number})` : '' })
 }
-const settling = ref<'printed' | 'notPrinted' | 'correct' | 'ownPrinted' | 'ownCorrect' | 'ownNone' | 'ownBecameNone' | 'ownBecameReversed' | 'cameOutNone' | 'cameOutReversed' | null>(null)
+const settling = ref<'printed' | 'notPrinted' | 'correct' | 'ownPrinted' | 'ownCorrect' | 'ownNone' | 'ownBecameNone' | 'ownBecameReversed' | 'ownTakeBack' | 'cameOutNone' | 'cameOutReversed' | null>(null)
+/** #1632: the number typed wrong for LGR's own receipt that is taken back. */
+const takingBack = ref('')
+function openTakeBack(number: string) {
+  takingBack.value = number
+  settling.value = 'ownTakeBack'
+}
 /** What the dialog asks to be confirmed. `own…`: whether LGR's own receipt came out beside what was settled (#1617). */
 const settleAsks = computed(() => {
   const fiscal = doc.value?.row.fiscal
@@ -464,6 +475,7 @@ const settleAsks = computed(() => {
     case 'ownBecameNone': case 'ownBecameReversed': return ownText(`confirm.${CAME_OUT[settling.value]}`)
     case 'cameOutNone': case 'cameOutReversed': return cameOutText(`confirm.${CAME_OUT[settling.value]}`)
     case 'ownNone': return t('cashRegister.byHand.own.confirmNone')
+    case 'ownTakeBack': return t('cashRegister.byHand.own.confirmTakeBack', { number: takingBack.value })
     case 'correct':
       if (!fiscal?.numberMissing) return t('cashRegister.receipt.correctNumberConfirm')
       return t(doc.value?.row.kind === 'sale' ? 'cashRegister.byHand.bringNumber' : 'cashRegister.receipt.bringNumberConfirm')
@@ -514,21 +526,23 @@ async function settle() {
   let asked = false
   try {
     const correcting = settling.value === 'correct'
-    const own = settling.value === 'ownPrinted' || settling.value === 'ownCorrect' || settling.value === 'ownNone' || settling.value === 'ownBecameNone' || settling.value === 'ownBecameReversed'
+    const takesBack = settling.value === 'ownTakeBack'
+    const own = takesBack || settling.value === 'ownPrinted' || settling.value === 'ownCorrect' || settling.value === 'ownNone' || settling.value === 'ownBecameNone' || settling.value === 'ownBecameReversed'
     const cameOut = CAME_OUT[settling.value ?? '']
     const printed = settling.value !== 'notPrinted' && settling.value !== 'ownNone'
     const said = await httpClient.post(`${props.orgUrl}/cash-register/documents/${props.id}/settle`, {
       printed,
       ...(own ? { ownReceipt: true } : {}),
       ...(cameOut ? { cameOut } : {}),
+      ...(takesBack ? { takeBack: takingBack.value } : {}),
       ...(settling.value === 'ownCorrect' ? { corrects: ownCorrects.value } : {}),
-      ...(printed && !cameOut && takesNumber.value && settleNumber.value.trim() ? { receiptNumber: settleNumber.value.trim() } : {}),
+      ...(printed && !cameOut && !takesBack && takesNumber.value && settleNumber.value.trim() ? { receiptNumber: settleNumber.value.trim() } : {}),
       ...(numberQuestion.value ? { confirmNumber: true } : {}),
     })
     // The number of the one by hand was typed for LGR's: one slip, taken as "there is none", and nothing stands beside.
     const now = said?.data?.document?.row?.fiscal
-    const oneSlip = own && printed && !cameOut && !!now?.byHand && (!now.alsoPrinted || !!now.alsoPrinted.said)
-    sayOfSettle(() => showSuccess(t(cameOut ? 'cashRegister.receipt.cameOutDone' : oneSlip ? 'cashRegister.byHand.own.oneSlip' : own ? 'cashRegister.byHand.own.done' : correcting ? 'cashRegister.receipt.numberCorrected' : `cashRegister.receipt.${settleWords.value.done}`)))
+    const oneSlip = own && printed && !cameOut && !takesBack && !!now?.byHand && (!now.alsoPrinted || !!now.alsoPrinted.said)
+    sayOfSettle(() => showSuccess(t(takesBack ? 'cashRegister.byHand.own.takenBack' : cameOut ? 'cashRegister.receipt.cameOutDone' : oneSlip ? 'cashRegister.byHand.own.oneSlip' : own ? 'cashRegister.byHand.own.done' : correcting ? 'cashRegister.receipt.numberCorrected' : `cashRegister.receipt.${settleWords.value.done}`)))
   } catch (e: any) {
     if (['receipt_number_taken', 'receipt_number_off_device'].includes(e?.response?.data?.code)) {
       asked = true

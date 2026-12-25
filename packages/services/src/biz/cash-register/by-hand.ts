@@ -23,6 +23,7 @@ import { slipMoment } from './foreign-receipt.js'
 import { printedByHand, saleInDoubt } from './in-doubt.js'
 import { NO_OPERATOR, atWork, sellerOf } from './print-later.js'
 import { RegisterRefusal, originOf, stornoClaimed } from './register.service.js'
+import { assertNotReversed, notReversed } from './said-reversed.js'
 import { neverSent, sameAttempt } from './unsent-sale.js'
 
 /** Why a sale cannot be said to have its receipt printed by hand. */
@@ -122,7 +123,7 @@ async function claim(orgId: string, doc: any, by: string, slip: OffTheSlip | und
   const now = new Date()
   const Id = Invoice.base.Types.ObjectId
   return Invoice.findOneAndUpdate(
-    { _id: doc._id, orgId: new Id(orgId), ...failedAndFree(doc, now) },
+    { _id: doc._id, orgId: new Id(orgId), ...failedAndFree(doc, now), ...(slip ? notReversed(slip.number) : {}) },
     {
       $set: {
         'register.settled': {
@@ -156,5 +157,6 @@ export async function writeByHand(orgId: string, doc: any, by: string, slip: Off
   const claimed = await withItsUnp(orgId, doc, session => claim(orgId, doc, by, slip, session))
   if (claimed) return claimed
   const now: any = await Invoice.findOne({ _id: doc._id, orgId: new Invoice.base.Types.ObjectId(orgId) }).lean().exec()
+  if (slip) assertNotReversed(now, slip.number)
   throw notByHand(whyNotByHand(now) ?? 'at_work')
 }
