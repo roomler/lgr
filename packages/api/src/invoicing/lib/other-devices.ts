@@ -11,7 +11,7 @@
  */
 import { AuditLog, FiscalDevice, Invoice, POSSession, type IFiscalDevice } from 'db/models'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
-import { momentTyped, printedByHand } from 'services/biz/cash-register/in-doubt'
+import { momentTyped } from 'services/biz/cash-register/in-doubt'
 import { livePresence } from 'services/biz/fiscal-presence.service'
 import { logger } from 'services/logger'
 import { CARRIES_LGRS_Z, deviceName, type DeviceName } from './close-not-recorded.js'
@@ -30,7 +30,7 @@ interface Slip { type?: string; register?: { fiscalDeviceNumber?: string; printe
  */
 function printedWhen(slip: Slip): Date {
   const { settled, fiscal } = slip.register!
-  const byWord = settled?.printed && !printedByHand(slip) && !momentTyped(slip)
+  const byWord = settled?.printed && !momentTyped(slip)
   return (byWord ? undefined : fiscal?.printedAt) ?? fiscal?.attemptedAt ?? slip.createdAt
 }
 

@@ -7,6 +7,7 @@ import { EltradeFiscalPrinter } from 'fiscal/eltrade'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { deviceFromOpenSession, setFiscalForwarding } from 'fiscal/fiscal-route'
 import { fiscalDeviceController } from 'api/src/controllers/fiscal-device.controller'
+import { otherDevicesOf } from 'api/src/invoicing/lib/other-devices'
 import { otherDevicesOwing } from 'ui-shared/cash-register/other-devices'
 import bg from '../../../ui-shared/src/locales/bg.json'
 import de from '../../../ui-shared/src/locales/de.json'
@@ -113,6 +114,10 @@ describe('a close names the other device its session printed on (#1646)', () => 
 
     const again = await s.close('close-of-today-0001')
     expect([again.status, again.json.otherDevices]).toEqual([200, onA(true)])
+    expect((await s.report()).otherDevices).toEqual(onA(true))
+    // The device it closed on, not the one a close would find now.
+    unregisterPrinter(b.id)
+    expect((await s.close('close-of-today-0001')).json.otherDevices).toEqual(onA(true))
     expect((await s.report()).otherDevices).toEqual(onA(true))
     expect([zs(b.sim), zs(w.sim!)]).toEqual([1, 0])
   })
@@ -461,6 +466,14 @@ describe('a session with one device sees no difference (#1646)', () => {
     expect(await close()).toEqual(['fiscalStatus', 'report', 'session', 'zReportNumber'])
     expect(await get('report')).toEqual(['error', 'printedAt', 'report'])
     expect(zs(w.sim!)).toBe(1)
+  })
+
+  it('with no device a close uses, nothing is told from it', async () => {
+    const { w, s, sale } = await twoDevices()
+    await s.storno(sale)
+    const session = (await POSSession.findById(s.id).lean().exec())!
+    expect(await otherDevicesOf(w.orgId, session, null)).toEqual({})
+    expect((await otherDevicesOf(w.orgId, session, { deviceNumber: B })).otherDevices).toEqual(onA(true))
   })
 
   it('nor does one in a shop with no device, or whose device is off now', async () => {

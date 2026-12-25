@@ -217,9 +217,10 @@ export const deviceFromSession: FiscalResolver = async ({ params }) => {
  * A session's report (#1646): until it is closed, its session's device, as the close's preview, so that both tell the same device
  * from the others. A closed one is told from what is stored, so it runs where it is.
  */
-export const deviceFromOpenSession: FiscalResolver = async (ctx) => {
-  const _id = oid(ctx.params?.id)
-  return _id && await POSSession.exists({ _id, orgId: ctx.params.orgId, status: { $ne: 'closed' } }).exec() ? deviceFromSession(ctx) : null
+export const deviceFromOpenSession: FiscalResolver = async ({ params }) => {
+  const _id = oid(params?.id)
+  const s = _id && await POSSession.findOne({ _id, orgId: params.orgId, status: { $ne: 'closed' } }, { warehouseId: 1 }).lean().exec()
+  return s ? deviceForWarehouse(params.orgId, s.warehouseId) : null
 }
 
 /** A device by its number, wherever it stands now: what a document names (#1640). Null: no such device. */
