@@ -22,7 +22,9 @@ export const MAY_BE_TAKEN_MS = 15_000
 
 /**
  * #1626: when this process last SENT a heartbeat of each row it holds that landed, a claim counted as one, so that a print need
- * not read the database to know that its device is its own. `claimedAt`: the row's `connectedAt`.
+ * not read the database to know that its device is its own. `claimedAt`: the row's `connectedAt`, as written. ⚠ A claim is told
+ * by itself, its connection and that moment, and never by which of two moments came first: a wall clock set back after a till had
+ * connected made its claim younger than every print, and none printed until the clock had passed it again.
  */
 interface Beat { connId: string; kind: FiscalHolderKind; claimedAt: Date; at: Moment; gone?: boolean }
 const beats = new Map<string, Beat>()
@@ -195,8 +197,8 @@ export async function heartbeatPresence(held: Array<PresenceKey & { connId: stri
 }
 
 /**
- * #1617: whether nobody but this process has held the device since `since`: its row names this process and is no younger. A
- * row it lost and claimed back is a new one (`connectedAt`), and what was printed in between is anybody's. ⚠ One write, and it
+ * #1617: whether nobody but this process has held the device since `claim`: the row that stands is that very one. A row it lost
+ * and claimed back is another (`connectedAt`), and what was printed in between is anybody's. ⚠ One write, and it
  * is a heartbeat: a process that stood still has a row the next to ask for the device may take, and from here on not before
  * `DEAD_MS`.
  *
@@ -204,35 +206,34 @@ export async function heartbeatPresence(held: Array<PresenceKey & { connId: stri
  * APIs serve there, a till that reconnects gives its row to the new one at once, and a run of the old one that stood still would
  * have taken the new one's device for its own. Nor does a run of the new one need an old row: it prints on what it claimed itself.
  */
-export async function heldAllAlong(key: PresenceKey, since: Date): Promise<boolean> {
+export async function heldAllAlong(key: PresenceKey, claim: { connId: string; claimedAt: Date }): Promise<boolean> {
   const at = moment()
   const mine = await FiscalPresence.findOneAndUpdate(
-    { orgId: new mongoose.Types.ObjectId(key.orgId), deviceNumber: key.deviceNumber, podId: POD_ID, connectedAt: { $lte: since }, evict: { $exists: false } },
+    { orgId: new mongoose.Types.ObjectId(key.orgId), deviceNumber: key.deviceNumber, podId: POD_ID, connId: claim.connId, connectedAt: claim.claimedAt, evict: { $exists: false } },
     { $set: { heartbeatAt: new Date() } },
   ).lean().exec()
-  if (mine) landed(key, mine.connId, at)
+  if (mine) landed(key, claim.connId, at)
   return !!mine
 }
 
 /**
- * #1626: the device as the run in its turn now holds it, by the connection it prints on. `from()`: since when nobody else may
- * have had it. Late where the last heartbeat is old, where this very connection lost its row, claimed back since or not,
- * and where the server let go of a device of its own under the print (a stop that waits no longer).
+ * #1626: the device as this process holds it now, by the claim that stands: nobody else may have it from here on. Late where the
+ * last heartbeat is old. Lost where this very connection lost its row, claimed back since or not, and where the server let go of a
+ * device of its own under the print (a stop that waits no longer).
  *
  * ⚠ Never late: a device this process has no row on, for there is nothing to grow old, and one whose connection is another by
  * now (its page came back, it was let go), for a print keeps the printer it began on, and its commands go nowhere any more.
  * Every device a till prints on has a row: a bridge claims before its printer is registered, and the server before it opens a TCP
  * one. One that another process holds is printed on there (`fiscal-route.ts`).
  */
-export function watchDevice(key: PresenceKey, from: () => Date): DeviceHeld {
-  const connId = beats.get(beatKey(key))?.connId
-  const mine = () => { const beat = beats.get(beatKey(key)); return beat?.connId === connId ? beat : undefined }
+export function watchDevice(key: PresenceKey): DeviceHeld {
+  const claim = beats.get(beatKey(key))
+  const mine = () => { const beat = beats.get(beatKey(key)); return beat?.connId === claim?.connId ? beat : undefined }
+  const lost = () => { const beat = mine(); return !!beat && (!!beat.gone || beat !== claim) }
   return {
-    late() {
-      const beat = mine()
-      return !!beat && (!!beat.gone || beat.claimedAt > from() || agoOf(beat.at) > MAY_BE_TAKEN_MS)
-    },
-    alone: async () => !mine()?.gone && await heldAllAlong(key, from()),
+    late() { const beat = mine(); return !!beat && agoOf(beat.at) > MAY_BE_TAKEN_MS },
+    lost,
+    alone: async () => !!claim && !lost() && await heldAllAlong(key, claim),
   }
 }
 

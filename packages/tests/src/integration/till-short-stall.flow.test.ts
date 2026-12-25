@@ -1,15 +1,15 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { FiscalPresence, Invoice, POSSession } from 'db/models'
+import { FiscalDevice, FiscalPresence, Invoice, POSSession } from 'db/models'
 import { DEAD_MS, POD_ID, claimPresence, heartbeatPresence, heldAllAlong, isOurs, releasePresence, watchDevice } from 'services/biz/fiscal-presence.service'
 import { deviceTurn } from 'fiscal/device-turn'
 import { createApiApp } from '../../../api/src/api.js'
-import { holdServerDevice, releaseAllServerDevices } from '../../../api/src/websocket/fiscal-server-holds.js'
+import { heartbeatServerHolds, holdServerDevice, releaseAllServerDevices } from '../../../api/src/websocket/fiscal-server-holds.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { clerkSale, clerkSession, gate, until } from '../helpers/receipt-world'
 import { secondTill, type SecondTill } from '../helpers/second-till'
-import { KEY, fiscalOf, lapse, payment, sale, settle, storno, type Case, type Kind } from '../helpers/two-runs'
+import { KEY, fiscalOf, lapse, payment, refund, sale, settle, storno, type Case, type Kind } from '../helpers/two-runs'
 import { forgetDevices, tillWorld, type TillWorld } from '../helpers/till-world'
 
 /**
@@ -28,10 +28,24 @@ beforeAll(async () => {
   app = { handle: (r: Request) => api.handle(new Request(r.url.replace('localhost/org/', 'localhost/api/org/'), r)) }
   other = await secondTill()
 }, 120_000)
-afterAll(async () => { await other?.stop(); await teardownTestDB() }, 60_000)
+afterAll(async () => { delete (mongoose.connection as any)._lastHeartbeatAt; await other?.stop(); await teardownTestDB() }, 60_000)
 const steady = performance.now
 const role = config.node.role
+const RealDate = Date
+/**
+ * The whole wall clock of this process, `by` ms from the real one: `new Date()` does not go by a patched `Date.now`. ⚠ Mongoose
+ * reads its connection as gone, until its next heartbeat, when that clock goes past the last one by 20 s: not what is tested here.
+ */
+function setClock(by: number) {
+  Object.defineProperty(mongoose.connection, '_lastHeartbeatAt', { get: () => null, set() {}, configurable: true })
+  globalThis.Date = !by ? RealDate : class extends RealDate {
+    constructor(...a: any[]) { if (a.length) super(...(a as [any])); else super(RealDate.now() + by) }
+    static now() { return RealDate.now() + by }
+    static [Symbol.hasInstance](d: unknown) { return Object.prototype.toString.call(d) === '[object Date]' }
+  } as any
+}
 afterEach(async () => {
+  setClock(0)
   performance.now = steady
   config.node.role = role
   forgetDevices()
@@ -181,6 +195,10 @@ describe('an ordinary print, in the process that holds its device (#1626)', () =
     w.sim!.beforeCommand = cmd => { if (cmd === at && !there) { there = true; performance.now = () => steady.call(performance) + by } }
     return w
   }
+  /** The till of this device back on another connection. */
+  const comesBack = async (w: TillWorld) => {
+    expect((await claimPresence({ orgId: w.orgId, deviceNumber: ED, deviceId: w.deviceId }, { kind: 'server', label: 'here' }, { connId: 'its-next-connection' })).ok).toBe(true)
+  }
   /** What asks whether the device is its own, counted, and `run` in its place. */
   const asked = async (run: ((real: () => Promise<any>) => Promise<any>) | undefined, go: () => Promise<any>) => {
     const exec = mongoose.Query.prototype.exec
@@ -269,10 +287,33 @@ describe('an ordinary print, in the process that holds its device (#1626)', () =
     const sold = w.sell(1, {}, KEY)
     await until(async () => !!await the(w, 'cash_sale'), 'the sale to be written')
     await Bun.sleep(200)
-    await FiscalPresence.updateOne({ orgId: w.oid }, { $set: { connectedAt: new Date() } }).exec()
+    await comesBack(w)
     open()
     await ahead
     expect([(await sold).json.receiptError, paper(w).length]).toEqual([undefined, 1])
+  }, 60_000)
+  it('and it is watched as it came back: it stands still there, another takes the device, and nothing more is sent', async () => {
+    const w = await here(25_000)
+    const jumps = w.sim!.beforeCommand!
+    let sent: number | undefined
+    w.sim!.beforeCommand = async cmd => {
+      await jumps(cmd)
+      if (cmd !== 0x31 || sent !== undefined) return
+      sent = w.sim!.executed.length
+      await FiscalPresence.updateOne({ orgId: w.oid }, { $set: { connId: 'conn-of-another', podId: 'another#1', connectedAt: new Date() } }).exec()
+    }
+    const { closed, open } = gate()
+    const ahead = deviceTurn(w.deviceId, () => closed)
+    const sold = w.sell(1, {}, KEY)
+    await until(async () => !!await the(w, 'cash_sale'), 'the sale to be written')
+    await Bun.sleep(200)
+    await comesBack(w)
+    open()
+    await ahead
+    await sold
+    // The line it stood still in, and after it only what it reads.
+    expect(w.sim!.executed.slice(sent! + 1).filter(x => ![0x4a, 0x71].includes(x.cmd))).toEqual([])
+    expect([(await the(w, 'cash_sale')).register.fiscal.state, paper(w).length]).toEqual(['failed', 0])
   }, 60_000)
   it('a slip that was interrupted, printed again on a device fiscalized since: late before its own attempt, it goes on', async () => {
     const w = await tillWorld(app)
@@ -298,6 +339,57 @@ describe('an ordinary print, in the process that holds its device (#1626)', () =
       const { register } = await the(w, c.type)
       expect([register.fiscal.state, register.fiscalReceiptNumber, register.receiptError]).toEqual(['printed', paper(w).at(-1)!.number, undefined])
     } finally { Date.now = now }
+  }, 60_000)
+})
+
+describe('the wall clock of its PC is set, and nobody else has had the device: it prints, as if it had not been (#1617)', () => {
+  /** A finished sale nothing was sent of, printed from its page. */
+  const later = async (w: TillWorld) => {
+    await sale(w)
+    w.sim!.beforeCommand = cmd => { if (cmd === 0x90) throw new Error('refused') }
+    await w.sell(1, {}, KEY)
+    w.sim!.beforeCommand = null
+    const { _id } = await the(w, 'cash_sale')
+    await Invoice.updateOne({ _id }, { $set: { 'register.fiscal.state': 'failed', 'register.fiscal.error': 'x', 'register.receiptError': 'x' }, $unset: { leaseUntil: 1, 'register.fiscal.attemptedAt': 1, 'register.fiscal.counterBefore': 1 } }).exec()
+    await FiscalDevice.updateOne({ _id: w.deviceId }, { $set: { status: 'online' } }).exec()
+    return { type: 'cash_sale', press: () => w.call('POST', `/cash-register/documents/${_id}/print-receipt`, {}) }
+  }
+  const PRINTS: Record<string, (w: TillWorld) => Promise<{ type: string; press: () => Promise<any> }>> = {
+    ...KINDS, later, 'a slip': w => sale(w, true), 'a refund': async w => ({ type: 'payment_storno', press: (await refund(w)).press }),
+  }
+  const owesItsFloat = async (w: TillWorld) => {
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { deviceFloat: { state: 'pending' } } }).exec()
+    w.sim!.serviceIn = 0; w.sim!.cash = 0; w.sim!.serviceSlips.length = 0
+  }
+  for (const by of [-3_600_000, -180_000, -2_000, 2_000, 180_000, 3_600_000]) for (const kind of Object.keys(PRINTS)) it(`${kind}, ${by / 1000} s, after its till connected, and in the next one`, async () => {
+    const w = await tillWorld(app)
+    const c = await PRINTS[kind](w)
+    expect(await holdServerDevice({ orgId: w.orgId, deviceNumber: ED, deviceId: w.deviceId, label: 'here' })).toBeNull()
+    await Bun.sleep(5)
+    setClock(by)
+    await heartbeatServerHolds()
+    await c.press()
+    const doc: any = await Invoice.findOne({ orgId: w.oid, type: c.type as Kind, clientKey: KEY }).lean().exec()
+    expect([doc.register.fiscal.state, doc.register.receiptError, w.sim!.receipts.some(r => r.voided)]).toEqual(['printed', undefined, false])
+    // Set again, in the middle of the next print.
+    w.sim!.unfiscalizedUnit = false
+    w.sim!.beforeCommand = cmd => { if (cmd === 0x31) { w.sim!.beforeCommand = null; setClock(-by) } }
+    expect((await w.sell(1, {}, 'the-next-sale')).json.receiptError).toBeUndefined()
+  }, 60_000)
+  it('its opening amount, 20 s after the read it goes by', async () => {
+    for (const by of [-3_600_000, -2_000, 180_000]) {
+      const w = await tillWorld(app)
+      expect(await holdServerDevice({ orgId: w.orgId, deviceNumber: ED, deviceId: w.deviceId, label: 'here' })).toBeNull()
+      await owesItsFloat(w)
+      await Bun.sleep(5)
+      setClock(by)
+      w.sim!.beforeCommand = cmd => { if (cmd === 0x46) { w.sim!.beforeCommand = null; performance.now = () => steady.call(performance) + 20_000 } }
+      expect((await w.sell(1, {}, KEY)).json.receiptError).toBeUndefined()
+      expect([by, w.sim!.serviceSlips.length, paper(w).length]).toEqual([by, 1, 1])
+      performance.now = steady
+      setClock(0)
+      await releaseAllServerDevices()
+    }
   }, 60_000)
 })
 
@@ -331,9 +423,9 @@ describe('whose row it is (#1626)', () => {
 
   it('a claim and a heartbeat that landed make it fresh, and so does a yes', async () => {
     const k = key()
-    const nobody = watchDevice(k, () => new Date())
+    const nobody = watchDevice(k)
     await claim(k)
-    const d = watchDevice(k, () => new Date())
+    const d = watchDevice(k)
     // Held here for nobody when the print began: there is no row of its own to grow old.
     later(10_000)
     expect(d.late()).toBe(false)
@@ -344,70 +436,93 @@ describe('whose row it is (#1626)', () => {
     later(20_000)
     expect([d.late(), await d.alone(), d.late()]).toEqual([true, true, false])
   })
-  it('one told to let go is not its own any more, nor one whose row is younger than the print', async () => {
+  /** The claim that stands, as its row says it. */
+  const standing = async (k: ReturnType<typeof key>) => { const row: any = await FiscalPresence.findOne(k).lean().exec(); return { connId: row.connId, claimedAt: row.connectedAt } }
+  it('one told to let go is not its own any more, nor one that is another claim, an older one or a younger', async () => {
     const k = key()
-    const before = new Date(Date.now() - 1000)
     await claim(k)
-    expect([await heldAllAlong(k, new Date()), await heldAllAlong(k, before)]).toEqual([true, false])
+    const its = await standing(k)
+    expect(await heldAllAlong(k, its)).toBe(true)
+    for (const by of [-1, 1]) expect(await heldAllAlong(k, { ...its, claimedAt: new Date(+its.claimedAt + by) })).toBe(false)
+    expect(await heldAllAlong(k, { ...its, connId: 'conn-2' })).toBe(false)
     await FiscalPresence.updateOne(k, { $set: { evict: { reason: 'desktop_revoked', at: new Date() } } }).exec()
-    expect(await heldAllAlong(k, new Date())).toBe(false)
+    expect(await heldAllAlong(k, its)).toBe(false)
   })
   it('a yes is a heartbeat: nobody takes the device right after it', async () => {
     const k = key()
     await claim(k)
     await FiscalPresence.updateOne(k, { $set: { heartbeatAt: new Date(Date.now() - DEAD_MS - 1_000) } }).exec()
-    expect(await heldAllAlong(k, new Date())).toBe(true)
+    expect(await heldAllAlong(k, await standing(k))).toBe(true)
     expect((await claimPresence({ ...k, deviceId: String(new mongoose.Types.ObjectId()) }, { kind: 'user', label: 'another', instanceId: 'its tab' }, { connId: 'conn-2' })).ok).toBe(false)
   })
-  it('lost and claimed back by the same connection: late at once, and a no', async () => {
+  it('a heartbeat counts from its sending: its answer may take as long as a row counts', async () => {
     const k = key()
     await claim(k)
-    const from = new Date()
-    const d = watchDevice(k, () => from)
+    const d = watchDevice(k)
+    const real = FiscalPresence.updateOne
+    ;(FiscalPresence as any).updateOne = (...a: any[]) => ({ exec: async () => { const r = await (real as any).apply(FiscalPresence, a).exec(); later(16_000); return r } })
+    try { await heartbeatPresence([{ ...k, connId: 'conn-1' }]) } finally { (FiscalPresence as any).updateOne = real }
+    expect(d.late()).toBe(true)
+  })
+  it('lost and claimed back by the same connection: lost at once, and a no', async () => {
+    const k = key()
+    await claim(k)
+    const d = watchDevice(k)
     await Bun.sleep(5)
     await FiscalPresence.deleteOne(k).exec()
     expect((await heartbeatPresence([{ ...k, connId: 'conn-1' }]))[0].reason).toBe('released')
     await claim(k)
-    expect([d.late(), await d.alone()]).toEqual([true, false])
+    expect([d.lost(), await d.alone(), watchDevice(k).lost()]).toEqual([true, false, false])
+  })
+  it('and so it is where the clock was set back in between, and the new claim reads as older than the print', async () => {
+    const k = key()
+    await claim(k)
+    const d = watchDevice(k)
+    setClock(-180_000)
+    await FiscalPresence.deleteOne(k).exec()
+    await heartbeatPresence([{ ...k, connId: 'conn-1' }])
+    await claim(k)
+    expect([d.lost(), await d.alone()]).toEqual([true, false])
   })
   it('a bridge that goes takes its line with it, and a device the server let go still answers: that one is lost', async () => {
     for (const kind of ['user', 'server'] as const) {
       const k = key()
       await claim(k, kind)
-      const d = watchDevice(k, () => new Date())
+      const d = watchDevice(k)
       await releasePresence(k, 'conn-1')
-      expect([kind, d.late(), await d.alone()]).toEqual([kind, kind === 'server', false])
+      expect([kind, d.lost(), await d.alone()]).toEqual([kind, kind === 'server', false])
     }
     // Its row still stands where the delete did not land, and it is let go all the same.
     const stays = key()
     await claim(stays, 'server')
-    const d2 = watchDevice(stays, () => new Date())
+    const d2 = watchDevice(stays)
     const real = FiscalPresence.deleteOne
     ;(FiscalPresence as any).deleteOne = () => ({ exec: async () => { throw new Error('the database is away') } })
     try { await releasePresence(stays, 'conn-1').catch(() => {}) } finally { (FiscalPresence as any).deleteOne = real }
-    expect([d2.late(), await d2.alone(), await FiscalPresence.countDocuments(stays)]).toEqual([true, false, 1])
+    expect([d2.lost(), await d2.alone(), await FiscalPresence.countDocuments(stays)]).toEqual([true, false, 1])
     // Lost to another process: the line still stands for a moment, and a print hears of it first.
     const lost = key()
     await claim(lost)
-    const its = watchDevice(lost, () => new Date())
+    const its = watchDevice(lost)
     await FiscalPresence.updateOne(lost, { $set: { connId: 'conn-of-another', podId: 'another#1' } }).exec()
     expect((await heartbeatPresence([{ ...lost, connId: 'conn-1' }]))[0].reason).toBe('taken_over')
-    expect([its.late(), await its.alone()]).toEqual([true, false])
+    expect([its.lost(), await its.alone()]).toEqual([true, false])
     // Its page came back on another connection: what it began on prints nothing any more, and says so itself.
     const k = key()
     await claim(k)
-    const d = watchDevice(k, () => new Date())
+    const d = watchDevice(k)
     await claim(k, 'user', 'conn-2')
     later(20_000)
-    expect(d.late()).toBe(false)
+    expect([d.late(), d.lost(), await d.alone()]).toEqual([false, false, false])
   })
   it('on a master while a standby takes over, a row of the other API is not its own, though `isOurs` says so of every row', async () => {
     const k = key()
     await claim(k)
+    const its = await standing(k)
     const row = { podId: `${POD_ID}0` }
     await FiscalPresence.updateOne(k, { $set: row }).exec()
     config.node.role = 'master'
-    expect([isOurs(row), await heldAllAlong(k, new Date())]).toEqual([true, false])
+    expect([isOurs(row), await heldAllAlong(k, its)]).toEqual([true, false])
   })
 })
 

@@ -3,10 +3,11 @@
  * (`fiscal/device-turn.ts#assertNotStoodStill`); what it left on the device is judged here, by what is still known.
  *
  * ⚠ The device may be another process's by now, and what is open on it another document's. So a receipt is voided only where
- * nobody but this process has had the device since the print began (`RegisterPrinter.afterStandingStill`), and by a driver
+ * nobody but this process has had the device since the run's turn came (`RegisterPrinter.afterStandingStill`), and by a driver
  * that can void: one that cannot would close it, which makes it real. Everything else is left to a person, who is told.
  */
 import { logger } from '../../logger/logger.js'
+import { deviceOfRun } from './held.js'
 import type { RegisterPrinter } from './printer.js'
 import { verdictAfterStandingStill, verdictOfFailedPrint, type FailedPrint, type PrintVerdict } from './print-verdict.js'
 
@@ -39,14 +40,14 @@ export async function judgeLeft(printer: RegisterPrinter, begun: any, before: nu
     const verdict = alone ? verdictOfFailedPrint(left) : verdictAfterStandingStill(left, !!printer.voids)
     return { ...left, verdict, late, ...(late && isNext(left.now, before) ? { maybe: asNumber(left.now) } : {}), ...(late && left.open !== false && abandoned !== 'voided' ? { look: lookAt(alone) } : {}) }
   }
-  return late && printer.afterStandingStill ? printer.afterStandingStill(new Date(begun.register.fiscal.attemptedAt), judge) : judge(true)
+  return late && printer.afterStandingStill ? printer.afterStandingStill(deviceOfRun(), judge) : judge(true)
 }
 
 /** The same of a slip, which has no legal weight: closed where it is this run's, and otherwise left to the next document. */
 export async function leaveText(printer: RegisterPrinter, begun: any): Promise<void> {
   const close = async (alone: boolean) => { if (alone) await printer.abandonText() }
   const left = await printer.stoodStill?.() && printer.afterStandingStill
-    ? printer.afterStandingStill(new Date(begun.register.fiscal.attemptedAt), close)
+    ? printer.afterStandingStill(deviceOfRun(), close)
     : close(true)
   await left.catch(notLeft(begun))
 }
@@ -65,6 +66,6 @@ const NO_NUMBER = 'The receipt printed, but LGR stood still before it had read i
 export async function numberLeft(printer: RegisterPrinter, begun: any, before: number | undefined, read: string): Promise<[number?: string, look?: string]> {
   if (read && read !== 'unknown') return [read]
   if (!(await printer.stoodStill?.()) || !printer.afterStandingStill) return []
-  const now = await printer.afterStandingStill(new Date(begun.register.fiscal.attemptedAt), async alone => (alone ? printer.lastReceiptNumber().catch(notRead(begun)) : undefined))
+  const now = await printer.afterStandingStill(deviceOfRun(), async alone => (alone ? printer.lastReceiptNumber().catch(notRead(begun)) : undefined))
   return isNext(now, before) ? [asNumber(now)] : [undefined, NO_NUMBER]
 }

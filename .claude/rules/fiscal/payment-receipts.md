@@ -236,12 +236,14 @@ invoice still due until the courier pays).
   `hot-path-key.ts#leaseClock`): looked at by both clocks of the process where a frame leaves a driver, repeats and reads included. Its lease
   is late after 100 s of 120, its device 15 s after the last heartbeat that landed (`fiscal-presence.service.ts#watchDevice`, kept in
   memory). Late is not lost: the database is asked once, and only then, whether both are its own still: the document by its attempt and a
-  lease this run wrote, the device by its row (`cash-register/held.ts`, `heldAllAlong`). Yes: it goes on. No: it stays late, and its device is not marked in error.
+  lease this run wrote, the device by the claim that stood when the run's turn came (`cash-register/held.ts`, `heldAllAlong`). Yes: it goes on. No: it stays late, and its device is not marked in error.
+  ⚠ **Whose it is, is asked by equality, never by which of two moments is older**: the claim's connection and its `connectedAt` as written, the
+  lease, the attempt. How long ago something was, is read by both clocks (`since`), a wait and its end too, never by a timer.
   ⚠ No answer about the lease is a no. No answer about the device alone is none, within 3 s: a database away for a minute cuts no receipt.
   A new driver takes the look (`unit/print-look.test.ts`), awaited, with nothing awaited after it; a new way to print on a lease runs
   `asOneRun` and hands its `held` to `printer.operation`. ⚠ `heldAllAlong` asks for this process, never `isOurs`, which is true of every row on a master.
 - ⚠ **What it left on the device is closed only where nobody else has had the device** (#1617, `stood-still.ts#judgeLeft`,
-  `heldAllAlong`: the presence row names this process and is older than the attempt). Eltrade then voids it. Otherwise it only
+  `held.ts#deviceOfRun`: the claim that stood when the turn came stands still). Eltrade then voids it. Otherwise it only
   reads: what had no payment sent is `failed`, what had is `unknown` unless the counter stands and nothing is open. Datecs and Tremol cannot void,
   and what they close is a real receipt, so there a person looks, always.
 - ⚠ **A number is never written over another run's** (#1617, `record-printed.ts#besideIt`, `register.fiscal.alsoPrinted`, `receipt_came_out` on
