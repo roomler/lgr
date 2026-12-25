@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 import type { Elysia } from 'elysia'
-import { DesktopRollout, FiscalDevice, FiscalPresence, Invoice, POSSession, Sequence } from 'db/models'
+import { DesktopRollout, FiscalDevice, FiscalPresence, Invoice, Org, POSSession, Sequence } from 'db/models'
 import { decodeCp1251 } from 'fiscal/cp1251'
 import { CMD } from 'fiscal/datecs'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
@@ -377,6 +377,21 @@ describe('a sale\'s own retry finishes on the device it started on (#1640)', () 
       expect([w.sim!.receipts.length, b.sim.receipts.length]).toEqual([1, 0])
       expect((await read(id)).register).toMatchObject({ fiscalDeviceNumber: A, fiscal: { state: 'printed' } })
     }
+  })
+
+  it('one nothing was sent of waits for a device in error too, where the shop may sell with none connected', async () => {
+    const w = await tillWorld(app)
+    const id = await dead(w)
+    await Org.updateOne({ _id: w.oid }, { $set: { 'settings.cashRegister.requireConnectedDevice': false } })
+    const b = await other(w)
+    unregisterPrinter(w.deviceId)
+    await FiscalDevice.updateOne({ _id: w.deviceId }, { $set: { status: 'error' } })
+
+    const r = await w.sell(1, {}, KEY)
+    expect([r.status, r.json.code, r.json.reason]).toEqual([409, 'idempotency_in_progress', 'receipt_not_sent'])
+
+    const sale = await read(id)
+    expect([sale.register.fiscal.state, sale.completedAt, b.sim.receipts.length]).toEqual(['pending', undefined, 0])
   })
 
   it('one that may have printed is judged by that device\'s counter alone, and with it away it is a person\'s to look at', async () => {
