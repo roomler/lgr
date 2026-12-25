@@ -660,6 +660,10 @@ migrations `0006`/`0007` applied). What remains is in `docs/fr/FR-21-HANDOVER.md
     is booked `unknown` with nothing printed, for a person. In error and held by nobody is as away: nothing says that it comes back.
   - ⚠ **A refund that prints nothing asks for no device** (#1646, `fiscal-route.ts#deviceFromCounter`): by bank, or with the printer gate off, it
     runs where it is. What a dead request left on the document still goes to its own device first.
+  - ⚠ **A close prints the Z of its own device alone, and names every other one its session printed on** (#1646, `invoicing/lib/other-devices.ts`,
+    `otherDevices` with `owesZ` in the preview, the close's answer, its retry's and the session's report): a storno on its sale's own device leaves a
+    slip there, and another cashier may be selling on it, so no second Z prints by itself. `owesZ` is what LGR has on record since that slip (a
+    session's `fiscalClosedAt`, or the page's Z on the trail, found by the ObjectId, never by its text): a Z from the keypad is not on it.
   - ⚠ **The storno's return restocks at the cost the goods LEFT at** (the dispatch line's
     `resolvedUnitCost`), through `confirmMovement`. Not `reverseInvoiceStockMovement`: on a void
     it restores the consumed layers AND confirms a receipt that layers them again, at the sale
@@ -1657,7 +1661,10 @@ storno gave its sale back before it was ended; and one that gave way was removed
   booked at once as `unknown`; before #1640 it got a 503, on which the till dropped its key and sold the basket again. It waits now, five minutes at
   most. A credit note by bank was refused while the process with the receipt's device did not answer. A sale whose device has no row in LGR was told
   to turn it on on its page (`why: 'missing'` now). Tests: `integration/sale-device-busy.flow.test.ts`, with one for each condition by which a
-  document's own device is found. Open: a session that reverses a sale of another device closes with a Z on its own device alone.
+  document's own device is found.
+  A session that reverses a sale of another device closed with a Z on its own device and said nothing of the other, whose day stayed open. The
+  close still prints that one Z, and names the other device now. Tests: `integration/session-other-device.flow.test.ts`. Open: the automatic
+  close leaves such a session to a person (`device_ambiguous`), and no screen tells anybody.
 - That the device proved it is on the document and on the trail all the same, and then its number is no typing mistake: it is not taken back,
   not even by a person who presses as the device answers (late-RV8's probe: the trail alone was read before, and written after). One that came out with
   no number, of a sale settled "not printed" with a receipt said to be reversed, may be that one: it stands beside, and a person says.

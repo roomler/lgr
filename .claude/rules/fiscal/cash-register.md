@@ -8,7 +8,7 @@ paths:
   - "packages/api/src/invoicing/controllers/invoice.controller.ts"
   - "packages/api/src/invoicing/lib/cash-register-*"
   - "packages/api/src/invoicing/lib/counter-*"
-  - "packages/api/src/invoicing/lib/{session-close,session-auto-close,owed-z,z-receipt-open,close-not-recorded}.ts"
+  - "packages/api/src/invoicing/lib/{session-close,session-auto-close,owed-z,z-receipt-open,close-not-recorded,other-devices}.ts"
   - "packages/services/src/biz/document/**"
   - "packages/config/src/pos-*"
   - "packages/db/src/models/pos-*"
@@ -201,6 +201,10 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
   is booked `unknown` with nothing printed, for a person. In error and held by nobody is as away: nothing says that it comes back.
 - ⚠ **A refund that prints nothing asks for no device** (#1646, `fiscal-route.ts#deviceFromCounter`): by bank, or with the printer gate off, it
   runs where it is. What a dead request left on the document still goes to its own device first.
+- ⚠ **A close prints the Z of its own device alone, and names every other one its session printed on** (#1646, `invoicing/lib/other-devices.ts`,
+  `otherDevices` with `owesZ` in the preview, the close's answer, its retry's and the session's report): a storno on its sale's own device leaves a
+  slip there, and another cashier may be selling on it, so no second Z prints by itself. `owesZ` is what LGR has on record since that slip (a
+  session's `fiscalClosedAt`, or the page's Z on the trail, found by the ObjectId, never by its text): a Z from the keypad is not on it.
 
 - ⚠ **The storno's return restocks at the cost the goods LEFT at** (the dispatch line's
   `resolvedUnitCost`), through `confirmMovement`. Not `reverseInvoiceStockMovement`: on a void

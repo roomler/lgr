@@ -250,7 +250,8 @@ describe('a session with one device sees no difference (#1646)', () => {
     expect((await w.sell(1)).status).toBe(200)
     await FiscalDevice.updateOne({ _id: w.deviceId }, { $set: { isActive: false } }).exec()
     for (const x of [none, w]) {
-      expect((await x.call('GET', `/trade/pos/session/${x.sessionId}/close-preview`)).json.otherDevices).toBeUndefined()
+      const before = await x.call('GET', `/trade/pos/session/${x.sessionId}/close-preview`)
+      expect([before.status, before.json.fiscalDevice, before.json.otherDevices]).toEqual([200, null, undefined])
       const closed = await x.call('POST', `/trade/pos/session/${x.sessionId}/close`, { counted: { cash: 112 } })
       expect([closed.status, closed.json.fiscalStatus, closed.json.otherDevices]).toEqual([200, 'skipped', undefined])
     }
