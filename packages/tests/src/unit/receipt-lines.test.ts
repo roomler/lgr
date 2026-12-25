@@ -734,6 +734,19 @@ describe('the refusal, in words', () => {
     expect([slipAt, otherAt].map(at => at.replaceAll('/', '.'))).toEqual(['23.12.2026 09:05', '24.12.2026 00:30'])
     expect(receiptRefusalKey({ code: 'seller_no_operator' })).toBe('cashRegister.receipt.printNoOperator')
   })
+  it('a number said to be reversed: of a sale it names the device its slip has to be of, twice, in every language (#1636)', () => {
+    const [sale, other] = [{ code: 'receipt_number_reversed', deviceNumbers: ['ED123456'] }, { code: 'receipt_number_reversed' }]
+    expect(receiptRefusalKey(sale)).toBe('cashRegister.receipt.numberReversedDevice')
+    expect(receiptRefusalKey(other)).toBe('cashRegister.receipt.numberReversed')
+    for (const words of [en, bg, de, mk]) {
+      const said = receiptRefusalMessage((key, params) => {
+        const text = key.split('.').reduce((at: any, k) => at[k], words) as string
+        return text.replace(/\{(\w+)\}/g, (_, name) => String(params?.[name] ?? `{${name}}`))
+      }, { response: { data: sale } }, '')
+      expect(said.split('ED123456')).toHaveLength(3)
+      expect(said).not.toContain('{')
+    }
+  })
   it('says what to do about a session and a device', () => {
     expect(receiptRefusalKey({ code: 'fiscal_device_not_connected', noSession: true })).toBe('cashRegister.receipt.noSession')
     expect(receiptRefusalKey({ code: 'fiscal_device_not_connected', deviceConfigured: true })).toBe('pos.printerRequired.notConnected')

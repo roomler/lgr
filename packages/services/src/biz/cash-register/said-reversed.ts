@@ -11,6 +11,7 @@
  * that has its word for a receipt beside writes the number into `register.provedReceipts` in the same write (`movesReversed`), and
  * the taking back asks that it is not there (`notProved`). So of the two at once the second reads what the first one wrote.
  */
+import { needsReceiptByHand } from './by-hand.js'
 import { sameReceipt } from './record-printed.js'
 import { RegisterRefusal } from './register.service.js'
 
@@ -41,8 +42,22 @@ const RECEIPT_NUMBER_REVERSED = {
   message: 'It is on record that the receipt with this number was reversed on the fiscal device, so it is not the receipt of this document. Nothing was changed. Check the slip.',
 } as const
 
+/**
+ * ⚠ #1636: a number is unique on its own device alone, and the slip a person holds can be another device's. That one is never the
+ * sale's: its storno belongs on the device its УНП names, and would cite there a receipt of the other. So the numbers of the
+ * two are not told apart here: the refusal of a sale names its device, and what to do with a slip of another one. Only of one that
+ * has no receipt with a number (`needsReceiptByHand`): the way out is a receipt by hand. (#1640: the till's storno does not look for that device yet.)
+ */
 export function assertNotReversed(doc: any, number: string): void {
-  if (isReversed(doc, number)) throw new RegisterRefusal(409, { ...RECEIPT_NUMBER_REVERSED })
+  if (!isReversed(doc, number)) return
+  const device: string | undefined = needsReceiptByHand(doc) ? doc.register.fiscalDeviceNumber : undefined
+  throw new RegisterRefusal(409, {
+    ...RECEIPT_NUMBER_REVERSED,
+    ...(device ? {
+      deviceNumbers: [device],
+      message: `${RECEIPT_NUMBER_REVERSED.message} It must be a slip of device ${device}. One of another device is not the receipt of this sale: reverse it on that device, print the receipt by hand on ${device}, and type its number.`,
+    } : {}),
+  })
 }
 
 /** What a write over what stands beside asks: that nobody has said anything of it since it was read. */
