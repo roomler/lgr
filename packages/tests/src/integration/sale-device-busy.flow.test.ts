@@ -114,14 +114,17 @@ describe('a sale that may have printed, retried while its device is held by anot
   })
 
   it('it waits as its last read says, not as the sale was when the press came: another run tried it meanwhile', async () => {
-    const w = await tillWorld(app)
-    const id = await dead(w, { live: true })
-    await heldBy(w, POD_ID)
-    const pressed = press(w)
-    await new Promise(res => setTimeout(res, 600))
-    await Invoice.updateOne({ _id: id }, { $set: { 'register.fiscal.attemptedAt': new Date(), 'register.fiscal.mode': 'fiscal', leaseUntil: new Date(Date.now() - 1000) } })
+    for (const office of [false, true]) {
+      const w = await tillWorld(app)
+      const id = await dead(w, { live: true, office })
+      await heldBy(w, POD_ID)
+      const pressed = press(w, office)
+      await new Promise(res => setTimeout(res, 600))
+      await Invoice.updateOne({ _id: id }, { $set: { 'register.fiscal.attemptedAt': new Date(), 'register.fiscal.mode': 'fiscal', leaseUntil: new Date(Date.now() - 1000) } })
 
-    expect(code(await pressed)).toEqual([409, 'idempotency_in_progress', undefined])
+      expect(code(await pressed)).toEqual([409, 'idempotency_in_progress', undefined])
+      await clearCollections()
+    }
   }, 30_000)
 
   describe('what ends the waiting, with nothing printed again and a person to look', () => {
@@ -257,6 +260,9 @@ describe('each condition by which a document\'s own device is found (#1646)', ()
     const sold = String((await theirs.sell(2)).json.transaction._id)
     const unfinished = await dead(theirs)
     await Invoice.updateMany({ _id: { $in: [sold, unfinished] } }, { $set: { 'register.fiscalDeviceNumber': B } })
+    const inv = await draftOf(theirs, { method: 'cash' })
+    expect((await send(theirs, inv.id)).status).toBe(200)
+    const note = await draftOf(theirs, { type: 'credit_note', method: 'bank_transfer', extra: { relatedInvoiceId: inv.id, contactId: inv.contactId } })
     await other(theirs)
     const w = await tillWorld(app)
     const b = await other(w)
@@ -265,6 +271,8 @@ describe('each condition by which a document\'s own device is found (#1646)', ()
 
     expect(await deviceFromTillSale(at(w, { key: KEY }))).toEqual(own)
     expect(await deviceFromTillStorno(at(w, { body: { originalTransactionId: sold } }))).toEqual(own)
+    // Theirs by bank asks for no device: found here, this one's request would not either.
+    expect(await deviceFromCounter(at(w, { params: { orgId: w.orgId, id: note.id } }))).toMatchObject(own)
     const mine = String((await w.sell(2)).json.transaction._id)
     unregisterPrinter(w.deviceId) // or the shop's lookup finds it all the same
     expect(await deviceFromTillStorno(at(w, { body: { originalTransactionId: mine } }))).toEqual(own)
