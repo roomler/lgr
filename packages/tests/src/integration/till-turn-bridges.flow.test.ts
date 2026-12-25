@@ -178,6 +178,20 @@ const until = async (what: () => boolean | Promise<boolean>) => {
   throw new Error('what the test waits for did not come')
 }
 
+/** `meanwhile` runs when a bridge is about to write its claim: the first write of a presence row. */
+async function beforeItsClaim<T>(meanwhile: () => Promise<unknown>, go: () => Promise<T>): Promise<T> {
+  const real = FiscalPresence.updateOne
+  let reached = false
+  ;(FiscalPresence as any).updateOne = (...args: any[]) => ({ exec: async () => {
+    if (!reached) { reached = true; await meanwhile() }
+    return (real as any).apply(FiscalPresence, args).exec()
+  } })
+  try { return await go() } finally {
+    (FiscalPresence as any).updateOne = real
+    expect(reached).toBe(true)
+  }
+}
+
 describe('a device taken off a till (#1287)', () => {
   it('its bridge goes at the admin\'s save, and the till it is given to gets it', async () => {
     const w = await shop()
@@ -260,14 +274,9 @@ describe('a device taken off a till (#1287)', () => {
 
   it('taken off between its bridge\'s sign in and its claim: nothing is routed, and no row is left', async () => {
     const w = await shop()
-    const create = (FiscalPresence as any).create
-    ;(FiscalPresence as any).create = async function (this: unknown, ...args: any[]) {
-      ;(FiscalPresence as any).create = create
+    const a: any = await beforeItsClaim(async () => {
       await updateDesktop(w.orgId, w.tillA.id, { fiscalDeviceIds: [] })
-      return create.apply(FiscalPresence, args)
-    }
-    let a: any
-    try { a = await w.bridge(w.tillA) } finally { (FiscalPresence as any).create = create }
+    }, () => w.bridge(w.tillA))
     expect({ code: a.code(), registered: a.registered(), routed: isDeviceConnected(w.deviceId), holder: await w.holder() })
       .toEqual({ code: 'device_taken_off', registered: false, routed: false, holder: null })
   })
@@ -355,14 +364,9 @@ describe('a device taken off a till and given back (#1287)', () => {
 
   for (const taken of [true, false]) it(`${taken ? 'taken off and ' : ''}revoked between its bridge's sign in and its claim: nothing is routed`, async () => {
     const w = await shop()
-    const create = (FiscalPresence as any).create
-    ;(FiscalPresence as any).create = async function (this: unknown, ...args: any[]) {
-      ;(FiscalPresence as any).create = create
+    const a: any = await beforeItsClaim(async () => {
       await Desktop.updateOne({ _id: w.tillA.id, orgId: w.orgId }, { $set: { status: 'revoked', ...(taken ? { fiscalDeviceIds: [] } : {}) } })
-      return create.apply(FiscalPresence, args)
-    }
-    let a: any
-    try { a = await w.bridge(w.tillA) } finally { (FiscalPresence as any).create = create }
+    }, () => w.bridge(w.tillA))
     expect({ registered: a.registered(), routed: isDeviceConnected(w.deviceId), holder: await w.holder() }).toEqual({ registered: false, routed: false, holder: null })
     expect((await triesAgain(w, w.tillA, a)).code()).toBe('desktop_revoked')
   })
