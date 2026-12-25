@@ -353,17 +353,18 @@ describe('a device taken off a till and given back (#1287)', () => {
     expect({ code: next.code(), final: FATAL.has(next.code()) }).toEqual({ code: 'desktop_revoked', final: true })
   })
 
-  it('taken off and revoked between its bridge\'s sign in and its claim: nothing is routed', async () => {
+  for (const taken of [true, false]) it(`${taken ? 'taken off and ' : ''}revoked between its bridge's sign in and its claim: nothing is routed`, async () => {
     const w = await shop()
     const create = (FiscalPresence as any).create
     ;(FiscalPresence as any).create = async function (this: unknown, ...args: any[]) {
       ;(FiscalPresence as any).create = create
-      await Desktop.updateOne({ _id: w.tillA.id, orgId: w.orgId }, { $set: { status: 'revoked', fiscalDeviceIds: [] } })
+      await Desktop.updateOne({ _id: w.tillA.id, orgId: w.orgId }, { $set: { status: 'revoked', ...(taken ? { fiscalDeviceIds: [] } : {}) } })
       return create.apply(FiscalPresence, args)
     }
     let a: any
     try { a = await w.bridge(w.tillA) } finally { (FiscalPresence as any).create = create }
     expect({ registered: a.registered(), routed: isDeviceConnected(w.deviceId), holder: await w.holder() }).toEqual({ registered: false, routed: false, holder: null })
+    expect((await triesAgain(w, w.tillA, a)).code()).toBe('desktop_revoked')
   })
 
   it('a sale while the bridge is out of the routing reads that the printer is being taken off or changed, in the four languages', async () => {

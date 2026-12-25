@@ -256,7 +256,7 @@ function routeAgain(h: HeldBridge): boolean {
  * write is refused. Before, that refusal closed the bridge at once, under the command.
  */
 export async function letGo(h: HeldBridge, hub: HubOfBridges, registered = true, why: BridgeRefusal = OFF_HOME): Promise<boolean> {
-  const said = { orgId: h.orgId, deviceNumber: h.deviceNumber, why: why.code }
+  const said = { orgId: h.orgId, deviceNumber: h.deviceNumber, desktopId: h.holder?.desktopId, why: why.code }
   if (why === TAKEN_OFF && h.deviceId && anyOnItsWay(h.deviceId)) return false
   if (hub.holds(h) && (hub.commandOut(h) || (!!h.deviceId && deviceTurnTaken(h.deviceId)))) {
     if (!registered && leaving.has(h.key)) leaving.set(h.key, null)
