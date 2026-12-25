@@ -159,6 +159,18 @@ function cancelReconnect(): void {
   reconnectAttempt = 0
 }
 
+/**
+ * #1649: a first connect (a press, a page load, the printer plugged back in) that the server refuses only because this page's own
+ * connection from just before still stands (`own`) tries again by itself after these pauses, on the port that is open: no picker.
+ * ⚠ One that another till or page refuses is told at once, and does not fight for the device.
+ */
+const OWN_STANDS_DELAYS_MS = [1_000, 2_000, 4_000]
+let ownStands = false
+/** Counted up by each connect and each disconnect: a pause that ends in another one's time goes no further. */
+let connects = 0
+/** A page load gave up on that: nobody pressed anything, so nobody is told by the view (`useFiscalBridgeAlerts`). */
+const notResumed = ref(false)
+
 /** What a page load needs to bring the bridge back without the picker (FR-24.41). */
 interface RememberedBridge {
   orgId: string
@@ -223,7 +235,9 @@ async function resume(currentOrgId: string): Promise<boolean> {
     status.value = 'disconnected'
     return false
   }
-  return connect(r.orgId, r.deviceNumber, r.warehouseId)
+  const ok = await connect(r.orgId, r.deviceNumber, r.warehouseId)
+  notResumed.value = !ok && ownStands
+  return ok
 }
 
 /** Open `serialPort` and take both its ends. */
@@ -351,6 +365,20 @@ async function requestPort(): Promise<boolean> {
  * Connect to LGR's fiscal bridge WebSocket and start relaying commands.
  */
 async function connect(orgId: string, devNumber: string, warehouseId?: string, opts: { reconnecting?: boolean } = {}): Promise<boolean> {
+  const its = ++connects
+  const port = serialPort
+  for (const pause of opts.reconnecting ? [] : OWN_STANDS_DELAYS_MS) {
+    if (await connectOnce(orgId, devNumber, warehouseId, { again: true })) return true
+    if (!ownStands) return false
+    await new Promise(r => setTimeout(r, pause))
+    if (its !== connects || serialPort !== port) return false
+  }
+  return connectOnce(orgId, devNumber, warehouseId, opts)
+}
+
+/** `again`: tried again by itself where its own connection stands, so that is not said yet. */
+async function connectOnce(orgId: string, devNumber: string, warehouseId?: string, opts: { reconnecting?: boolean; again?: boolean } = {}): Promise<boolean> {
+  ownStands = false
   if (!serialPort || !line || !writer) {
     errorMessage.value = 'Serial port not open. Call requestPort() first.'
     status.value = 'error'
@@ -409,6 +437,7 @@ async function connect(orgId: string, devNumber: string, warehouseId?: string, o
           clearTimeout(timeout)
           const err: any = new Error(msg.message)
           err.bridgeCode = msg.code
+          ownStands = msg.own === true
           reject(err)
         }
       }
@@ -472,6 +501,10 @@ async function connect(orgId: string, devNumber: string, warehouseId?: string, o
     remember()
     return true
   } catch (e: any) {
+    if (ownStands && opts.again) {
+      try { ws?.close() } catch { /* already gone */ }
+      return false
+    }
     errorMessage.value = e.message
     // ⚠ A refusal the cashier can act on is NOT status 'error'. That status is what gets a device
     // record marked `error`, and once no bridge holds the device the server 503s every sale — so
@@ -717,6 +750,7 @@ function handlePortDisconnect() {
 async function disconnect() {
   // On purpose: nothing reconnects, and the next page load does not bring it back.
   stopped = true
+  connects++
   cancelReconnect()
   forget()
   if (serialPort) await letPortGo()
@@ -743,6 +777,7 @@ export function useFiscalBridge() {
     deviceNumber,
     manufacturer,
     deviceInfo,
+    notResumed,
     selectedBaudRate,
     baudRateOptions,
     isSupported,

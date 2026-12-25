@@ -110,6 +110,8 @@ function socket(name: string): Socket {
     name, raw: { name }, open: true, said: [], commands: 0,
     send: (text: string) => {
       const msg = JSON.parse(text)
+      // Nobody is at the other end of a till's connection once it opened its next one: here that is known at once (#1649).
+      if (msg.type === 'fiscal:command' && !msg.frame) throw new Error('the socket is gone')
       if (msg.type === 'fiscal:command') ws.commands++
       else if (ws.open) ws.said.push(msg.code ?? msg.type.split(':')[2])
     },

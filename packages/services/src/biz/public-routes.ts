@@ -160,6 +160,10 @@ const PUBLIC_ROUTES = new Set<string>([
   // whether a receipt is open.
   'GET /api/fiscal-hop/receipt-open/:deviceId',
 
+  // #1649: one pod asking the pod that holds a till's fiscal device whether the PC connected there still answers. Its caller
+  // is a pod, authenticated by the fiscal hop as the route above, 404 to anything else (`api/src/websocket/till-twin.ts`).
+  'GET /api/fiscal-hop/till-answers/:deviceId',
+
   // #1287, "The turn": one pod asking the pod that holds a fiscal device for its part of a till's yes, given only when no
   // receipt is open on it, and giving it back. Its caller is a pod, authenticated by the fiscal hop as the route above,
   // 404 to anything else (`api/src/lib/till-turn.ts`).

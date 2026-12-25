@@ -234,6 +234,9 @@
         <div v-for="d in item.leavingDeviceIds ?? []" :key="d" class="text-caption" data-testid="desktop-device-leaving">
           {{ $t('desktops.deviceLeaving', { device: deviceLabel(d) }) }}
         </div>
+        <div v-for="d in item.twoPcsDeviceIds ?? []" :key="`two-${d}`" class="text-caption text-error" data-testid="desktop-two-pcs">
+          {{ $t('desktops.twoPcs', { device: deviceLabel(d) }) }}
+        </div>
       </template>
 
       <template #item.startPath="{ item }">

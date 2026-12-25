@@ -16,7 +16,7 @@ import {
 import { START_PATH_PATTERN } from 'services/biz/desktop/desktop-crypto'
 import { isDesktopOnline, notifyDesktopRevoked, requestDesktopUpdate } from '../websocket/desktop.js'
 import { letGoUnassigned, stopDesktopBridges } from '../websocket/fiscal-bridge.js'
-import { devicesBeingLetGo } from 'services/biz/desktop/till-bridges.service'
+import { devicesBeingLetGo, devicesTwoPcsWant } from 'services/biz/desktop/till-bridges.service'
 
 /**
  * The admin side of desktop registration — what the Desktops page (FR-14.23) talks to.
@@ -44,7 +44,7 @@ function fail(status: any, e: unknown) {
 }
 
 /** What the list and detail endpoints return. Presence is computed, never stored. */
-function toWire(d: any, leaving?: Map<string, string[]>) {
+function toWire(d: any, leaving?: Map<string, string[]>, twoPcs?: Map<string, string[]>) {
   return {
     id: String(d._id),
     name: d.name,
@@ -60,6 +60,8 @@ function toWire(d: any, leaving?: Map<string, string[]>) {
     fiscalDeviceIds: (d.fiscalDeviceIds ?? []).map(String),
     // #1287: taken off this till, and still held by it: let go once nothing prints there, within seconds.
     leavingDeviceIds: leaving?.get(String(d._id)) ?? [],
+    // #1649: held by one PC while another, connected as this same till, asks for them.
+    twoPcsDeviceIds: twoPcs?.get(String(d._id)) ?? [],
     startPath: d.startPath,
     lastSeenAt: d.lastSeenAt,
     clockSkewMs: d.lastPresence?.clockSkewMs,
@@ -99,8 +101,8 @@ export const desktopController = new Elysia({ prefix: '/org/:orgId/desktops' })
 
       const result = await paginateQuery(Desktop as any, filter, query, { sortBy: 'lastSeenAt', size: 25 })
       // The store destructures a named key — never `{ data }` (CLAUDE.md's store contract).
-      const leaving = await devicesBeingLetGo(orgId, result.items)
-      return { desktops: result.items.map((d: any) => toWire(d, leaving)), total: result.total, page: result.page, pageSize: result.size }
+      const [leaving, twoPcs] = await Promise.all([devicesBeingLetGo(orgId, result.items), devicesTwoPcsWant(orgId, result.items)])
+      return { desktops: result.items.map((d: any) => toWire(d, leaving, twoPcs)), total: result.total, page: result.page, pageSize: result.size }
     },
     { isSignIn: true },
   )
@@ -112,7 +114,7 @@ export const desktopController = new Elysia({ prefix: '/org/:orgId/desktops' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
       const d = await Desktop.findOne({ _id: id, orgId }).lean()
       if (!d) return status(404, { message: 'Desktop not found' })
-      return { desktop: toWire(d, await devicesBeingLetGo(orgId, [d])) }
+      return { desktop: toWire(d, await devicesBeingLetGo(orgId, [d]), await devicesTwoPcsWant(orgId, [d])) }
     },
     { isSignIn: true },
   )

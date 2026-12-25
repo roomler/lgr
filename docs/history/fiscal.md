@@ -49,10 +49,21 @@ this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one are
     only for another page or till, or a revocation, so the shells already installed come back by themselves, with no update of theirs.
     A row that goes while a claim asks whose it is is claimed again, where the bridge was told `registration_failed`.
     Between two processes the later connection may be refused once, when the earlier one's claim lands between its opening and its
-    own claim: it tries again after a second or two. Not closed: two PCs with one till's identity (a copied disk) take the device
-    from each other again and again, across processes too, where the first was told `evicted` and stayed out.
+    own claim: it tries again after a second or two, a page's first connect too since #1649.
     Tests: `integration/fiscal-bridge-orders.flow.test.ts` walks the orders of the claims, their answers, the closes and the tick,
     all of them in the short scenarios and 2 000 in each long one.
+  - **What the review of #1641 left** (#1649, none of it seen in a shop). A slow answer of the database could still hide that a row
+    was taken since the connection opened: the moment is now counted on both ways of the question, and an answer that says nothing is
+    asked for again, for 2 s at most. A page's first connect that only its own connection from just before stands in the way of tries again
+    after 1, 2 and 4 s, on the port that is open, and then says so; on another's it stops at once, as before.
+    **Two PCs with one till's identity** (a copied disk) took the device from each other for ever, 57 of 59 prints cut in a minute on
+    one process. Now the one that has it is asked whether it is there (`till-twin.ts`) and keeps it if it answers: the other is refused
+    `bridge_in_use` and asks again, at last once a minute. It is said once in the log, and on the Desktops page while it lasts (`twinAt`
+    of the presence row). The price: a till that comes back before the server knows that its old connection is dead waits 1 s for its
+    printer, 3 s where a command was out. Weighed and not taken: a limit on swaps in a minute, which also stops a till on a bad line
+    that reconnects as often, and still lets the two swap; `evicted` to the one that loses, which keeps the shop's own till out until
+    LGR Desktop starts again. Not closed: a command longer than 3 s (a Z) is not waited for, and a PC that does not answer in that
+    second loses the device to the other. Tests: `integration/till-twin.flow.test.ts`, `unit/fiscal-bridge-own-connection.test.ts`.
   - `connected` / `bridgedBy` (device list, close preview, terminal) = held by this process OR a live
     row anywhere.
 - **No reset at boot** (FR-24.46): the `fiscal-presence` scheduler marks offline only `online` devices
