@@ -10,6 +10,7 @@ import { DatecsFiscalPrinter } from './datecs.js'
 import { EltradeFiscalPrinter } from './eltrade.js'
 import { IslTcpTransport } from './isl-tcp.js'
 import { tracked } from './in-flight.js'
+import { outsideRequest } from 'db/home/request-context'
 import { PRINTING_COMMANDS, deviceTurn, outsideTurns } from './device-turn.js'
 import { watchReceipt } from './receipt-left.js'
 import { noteAnswered } from './device-reach.js'
@@ -205,21 +206,21 @@ const asking = new Set<string>()
  * (`IFiscalPrinter.fiscalMemoryNumber`) and every fiscal receipt takes. True when it was asked and it answered.
  *
  * ⚠ In a turn of its own, never as part of a document: a sale sends the device what it always sent, and the drivers with no
- * queue of their own (Datecs, Tremol) never get two commands at once. Asked as the device connects; once it answers again
+ * queue of their own (Datecs, Tremol) never get two commands at once. Outside the request too, which it may outlive. Asked as the device connects; once it answers again
  * after a command that failed (`askIfUnknown`); every 6 hours (`time-sync.service.ts`) and by the device's page, for a
  * memory replaced while the connection stood. Never throws: a device that does not say it still sells.
  */
 export async function askMemoryNumber(deviceId: string, opts: { waitMs?: number; unlessKnown?: boolean } = {}): Promise<boolean> {
   if (!activeConnections.get(deviceId)?.readFiscalMemoryNumber) return false
   try {
-    return await outsideTurns(() => deviceTurn(deviceId, async () => {
+    return await outsideRequest(() => outsideTurns(() => deviceTurn(deviceId, async () => {
       const printer = activeConnections.get(deviceId)
       if (!printer?.readFiscalMemoryNumber || (opts.unlessKnown && printer.fiscalMemoryNumber)) return false
       if (opts.unlessKnown) saysNone.add(printer) // whatever comes of it: it was answering a moment ago
       else saysNone.delete(printer)
       if (await getPrinter(deviceId).readFiscalMemoryNumber!()) saysNone.delete(printer)
       return true
-    }, { printsNothing: true, waitMs: opts.waitMs }))
+    }, { printsNothing: true, waitMs: opts.waitMs })))
   } catch (e: any) {
     logger.info({ deviceId, error: e?.message }, 'The fiscal device did not say the number of its fiscal memory')
     return false

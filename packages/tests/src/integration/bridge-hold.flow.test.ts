@@ -327,12 +327,14 @@ describe('#869: the hub says when a bridge went away by itself', () => {
 
   it('a command in flight when its bridge drops fails, and is never sent through the bridge that comes back', async () => {
     const b = await browserBridge()
+    // Every command but the read of the fiscal memory's number, which each bridge asks as it registers (#1650).
+    const commands = (ws: ReturnType<typeof fakeWs>) => ws.sent.filter(m => m.type === 'fiscal:command' && Buffer.from(m.frame, 'base64')[3] !== 0x5A)
     const first = fakeWs()
     await b.registerOn(first)
     const held = getPrinter(b.deviceId)
 
     const inFlight = captureRejection(held.openFiscalReceipt('0001', 'Иван Петров', 'DT000001-0001-0000001'))
-    await until(() => first.has('fiscal:command'))
+    await until(() => commands(first).length === 1)
     await handleClose(first)
     const err = await inFlight
     expect(String(err?.message)).toBe('Fiscal bridge disconnected')
@@ -343,7 +345,7 @@ describe('#869: the hub says when a bridge went away by itself', () => {
     const second = fakeWs()
     await b.registerOn(second)
     await new Promise(r => setTimeout(r, 300))
-    expect(second.has('fiscal:command')).toBe(false)
+    expect(commands(second)).toEqual([])
     expect(getPrinter(b.deviceId)).not.toBe(held)
   })
 })
