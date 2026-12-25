@@ -1627,7 +1627,7 @@ storno gave its sale back before it was ended; and one that gave way was removed
 - The slip of another device can carry the number of the one that was reversed (#1636, late-RV8's probe E): a print that failed on one device, a
   receipt by hand on the other, and the first one's came out after all and was reversed. The refusal said only that the number was reversed, so the
   person had a slip in hand, a sale no storno could cite, and no word of what to do. Whether a receipt by hand may be another device's was
-  settled by the storno: it belongs where the УНП names, and would cite there a receipt that device never gave. ⚠ The advice was first given of
+  settled by the storno: it belongs where the УНП names, and would cite there a receipt that device never gave. The advice was first given of
   every sale (device-RV12): of one that has its receipt, typed for LGR's own beside it, it asked for a second fiscal receipt.
   The same review found that the till's storno goes to the first device connected (#1640).
 - That the device proved it is on the document and on the trail all the same, and then its number is no typing mistake: it is not taken back,
