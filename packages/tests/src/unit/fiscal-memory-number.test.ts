@@ -155,7 +155,9 @@ for (const [name, d] of Object.entries(ON_A_BRIDGE)) {
       let open!: () => void
       const document = deviceTurn(ID, () => new Promise<void>(r => { open = r }))
       await settled()
-      expect((await getDeviceStatusAnew(ID)).fiscalMemoryNumber).toBe('50123456')
+      const page = getDeviceStatusAnew(ID)
+      expect(await Promise.race([page.then(() => 'answered'), Bun.sleep(1000).then(() => 'waited')])).toBe('answered')
+      expect((await page).fiscalMemoryNumber).toBe('50123456')
       open()
       await document
     })
