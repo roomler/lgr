@@ -27,7 +27,7 @@ export const BUSY_MS = 3_000
 const THERE_MS = BUSY_MS + 1_000
 
 export const TWO_PCS: BridgeRefusal = {
-  message: 'Another computer is connected as this same till, and has this fiscal device. Close LGR Desktop on one of the two.',
+  message: 'Another computer is connected as this same till, and has this fiscal device. Close LGR Desktop on the computer the printer is not plugged into.',
   code: 'bridge_in_use',
 }
 
