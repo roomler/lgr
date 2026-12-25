@@ -12,6 +12,8 @@
  *     with no digits to cite. Not printed makes it `failed`, whose storno prints nothing, which is true.
  *     A number a person typed is corrected at this door too, until something cites it.
  *   - **A till sale whose receipt failed** (#1583, `byHand`): a person printed one on the device by hand (`by-hand.ts`).
+ *   - **Any of them, of which one more receipt came out** (#1617, `cameOut`): a person says that there is none, or that it was
+ *     reversed on the device (`own-receipt.ts#settleCameOut`). LGR's own beside one by hand too (with `ownReceipt`).
  *   - **One that stands `printed` and in doubt at once** (#1608), which an older version left: its paper is proved, and only its
  *     money is missing. One press books it (`bookPrinted`), nobody asks the device, and "not printed" is refused. ⚠ Where only
  *     the device's counter said that it printed (`moneyMissing`), it is in doubt like every other: a person looks, and says either.
@@ -52,8 +54,10 @@ import { AuditLog, Invoice } from 'db/models'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { LEASE_MS, takeLease } from '../hot-path-key.js'
 import { assertByHand, momentOffSlip, withItsUnp, writeByHand, type OffTheSlip } from './by-hand.js'
-import { moneyMissing, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
-import { neverSent } from './unsent-sale.js'
+import { moneyMissing, momentTyped, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
+import { settleCameOut, settleOwnReceipt } from './own-receipt.js'
+import { sameReceipt } from './record-printed.js'
+import { STILL_AT_WORK, neverSent } from './unsent-sale.js'
 import { runReceiptSteps } from './payment-receipt.service.js'
 import { PAYMENT_RECEIPT, PAYMENT_STORNO } from './pos-union.js'
 import type { RegisterPrinter } from './printer.js'
@@ -91,7 +95,7 @@ export const SETTLE_DEVICE_BUSY = {
 } as const
 
 /** Somebody is finishing this sale right now. A person can say once that is done. */
-const SALE_BEING_FINISHED = {
+export const SALE_BEING_FINISHED = {
   code: 'sale_in_progress',
   message: 'This sale is still being rung up. Nothing was changed. Wait for it to finish, then try again.',
 } as const
@@ -113,6 +117,9 @@ const SALE_NEVER_SENT = {
   message: 'Nothing of this sale was sent to the fiscal printer, so its receipt did not print and it has no number. While its session is open, print the receipt from its page.',
 }
 
+/** #1617: of a receipt that came out beside the one on record: there is none, or it was reversed on the device. */
+export type CameOutAnswer = 'none' | 'reversed'
+
 /**
  * What a person says about a document in doubt. `receiptNumber`: off the slip, for a sale that printed, and for a
  * receipt when they have it. `confirmNumber`: the slip says this number, whatever it collides with (`typedReceiptNumber`).
@@ -123,7 +130,13 @@ export interface SettleAnswer {
   confirmNumber?: boolean
   /** #1583: LGR's print failed, and this person printed the receipt on the device by hand. */
   byHand?: boolean
-  /** With the number of a receipt printed by hand: the date and time on its slip (`YYYY-MM-DDTHH:mm`, in Bulgarian time). */
+  /** #1617: this answers whether LGR's own receipt came out, beside what was settled (`own-receipt.ts`). */
+  ownReceipt?: boolean
+  /** With `ownReceipt`: the number on record beside the sale's that `receiptNumber` replaces, typed wrong; empty where none is. */
+  corrects?: string
+  /** #1617: this answers for a receipt that came out beside what the document stands with, or with `ownReceipt` for LGR's own beside what a person said, and nothing else is read of the answer. */
+  cameOut?: CameOutAnswer
+  /** With the number of a receipt printed by hand, or of LGR's own that becomes the sale's: the date and time on its slip (`YYYY-MM-DDTHH:mm`, in Bulgarian time). */
   printedAt?: string
 }
 
@@ -139,11 +152,35 @@ const RECEIPT_IS_PRINTED = {
   message: 'The receipt of this document printed, and LGR has that on record: only its money was not booked. Nothing was changed. Confirm that it printed, and it is booked.',
 } as const
 
+/** #1617: they said "not printed", and the run that printed it had the device's answer meanwhile. */
+const PRINTED_AFTER_ALL = {
+  code: 'receipt_printed_after_all',
+  message: 'It did print: the fiscal device confirmed it to LGR while you were answering, and that stands. Nothing was voided or given back. Load the page again.',
+} as const
+
 /** "It did not print" and "a person printed it" are two answers. */
 const BY_HAND_NOT_PRINTED = {
   code: 'receipt_answer_contradicts',
   message: 'A receipt printed by hand is printed: `byHand` goes with `printed: true`. Nothing was changed.',
 } as const
+
+/** #1617: a person said that this receipt was reversed on the device. A storno of the document would cite a receipt that stands no more. */
+const RECEIPT_NUMBER_REVERSED = {
+  code: 'receipt_number_reversed',
+  message: 'It is on record that the receipt with this number was reversed on the fiscal device, so it is not the receipt of this document. Nothing was changed. Check the slip.',
+} as const
+
+/** As a number: a device pads it, a person does not, and which padding a real slip prints is not known. */
+const asNumber = (number: string) => ({ $regex: `^0*${Number(number)}$` })
+/** The two places where a receipt stands beside the document's own: LGR's beside what a person said, and one that came out beside its number. */
+const BESIDE = ['register.settled.alsoPrinted', 'register.fiscal.alsoPrinted'] as const
+/** What a write that makes `number` the document's own asks: no person said that it was reversed on the device. */
+const notReversed = (number: string) => ({ $nor: BESIDE.map(at => ({ [`${at}.said.answer`]: 'reversed', [`${at}.receiptNumber`]: asNumber(number) })) })
+/** The same of the document as it was read. */
+function assertNotReversed(doc: any, number: string): void {
+  const beside = [doc?.register?.settled?.alsoPrinted, doc?.register?.fiscal?.alsoPrinted]
+  if (beside.some(its => its?.said?.answer === 'reversed' && sameReceipt(its.receiptNumber, number))) throw new RegisterRefusal(409, { ...RECEIPT_NUMBER_REVERSED })
+}
 
 /** A number as typed, and, when a person confirmed it, what it collided with: what the trail has to say. */
 interface TypedNumber {
@@ -166,7 +203,8 @@ const TAKEN_WITHIN_MS = 31 * 86_400_000
  *    not reached is on a slip. A device that cannot say skips this, and so does one whose counter has gone
  *    back since this document read it: its fiscal memory was replaced, and it speaks for another series.
  *  - Not one the same device gave another document around then: another session's too, because two on one
- *    device is normal. As a number, because a device pads it and a person does not.
+ *    device is normal. As a number, because a device pads it and a person does not. One that stands only beside another document
+ *    (`alsoPrinted`) is taken too, unless a person said that there is no such receipt.
  *
  * ⚠ No lower bound. `getLastReceiptNumber` and the stored number are both 71h, but nobody has held a real
  * slip against 71h, and if the slip's series is the fiscal one it runs below the device's document counter.
@@ -180,7 +218,7 @@ const TAKEN_WITHIN_MS = 31 * 86_400_000
  *
  * It asks nothing of the document's type, so a receipt's number off its slip is read the same way (R2).
  */
-async function typedReceiptNumber(doc: any, typed: string | undefined, lastOnDevice: number | undefined, confirmed: boolean | undefined): Promise<TypedNumber> {
+export async function typedReceiptNumber(doc: any, typed: string | undefined, lastOnDevice: number | undefined, confirmed: boolean | undefined): Promise<TypedNumber> {
   const number = String(typed ?? '').trim()
   if (!/^\d{1,10}$/.test(number)) {
     throw new RegisterRefusal(422, {
@@ -190,6 +228,7 @@ async function typedReceiptNumber(doc: any, typed: string | undefined, lastOnDev
         : 'A receipt number is the digits off the slip. Leave it out if you do not have it: the receipt stands as printed, and a refund of it goes by bank.',
     })
   }
+  assertNotReversed(doc, number)
   const counterBefore = doc.register?.fiscal?.counterBefore
   const sameSeries = !(typeof counterBefore === 'number' && lastOnDevice !== undefined && counterBefore > lastOnDevice)
   const collisions: string[] = []
@@ -209,8 +248,7 @@ async function typedReceiptNumber(doc: any, typed: string | undefined, lastOnDev
   const around = new Date(doc.createdAt ?? Date.now()).getTime()
   const taken: any = await Invoice.findOne({
     orgId: doc.orgId, _id: { $ne: doc._id }, 'register.fiscalDeviceNumber': deviceNumber,
-    // As a number. The field holds digits as a string, and which padding a real slip prints is not known.
-    'register.fiscalReceiptNumber': { $regex: `^0*${Number(number)}$` },
+    $or: [{ 'register.fiscalReceiptNumber': asNumber(number) }, ...BESIDE.map(at => ({ [`${at}.receiptNumber`]: asNumber(number), [`${at}.said.answer`]: { $ne: 'none' } }))],
     createdAt: { $gte: new Date(around - TAKEN_WITHIN_MS), $lte: new Date(around + TAKEN_WITHIN_MS) },
   }, { invoiceNumber: 1 }).lean().exec()
   if (taken) {
@@ -238,6 +276,10 @@ const RECEIPT_NUMBER_CITED = {
  */
 const stornoCites = (reg: any) => reg?.stornoState === 'full' || reg?.stornoState === 'partial' || !!reg?.refundClaims?.length
 
+/** Whether anything cites this document's number, so that it stands. Its page offers a correction by the same answer (`numberCited`). */
+export const receiptNumberCited = async (doc: any): Promise<boolean> => stornoCites(doc.register)
+  || !!await Invoice.exists({ orgId: doc.orgId, 'cashSaleRef.cashSaleId': doc._id, 'cashSaleRef.receiptNumber': { $regex: /^\d+$/ }, status: { $nin: ['voided', 'cancelled'] } }).exec()
+
 /**
  * A number typed off a slip, corrected by the door and the rights that took it, under the same checks. All
  * three places it is stored are rewritten and the trail says old to new. Once a storno cites it, it stands:
@@ -248,22 +290,22 @@ const stornoCites = (reg: any) => reg?.stornoState === 'full' || reg?.stornoStat
  *
  * A receipt with none yet is given one the same way. What a person said goes on the document as a settle's does,
  * and it printed when it tried to, the moment its storno cites. A sale too (#1583); an invoice issued for one with no
- * number carries none, so it cites nothing. ⚠ One printed by hand printed when its slip says, never when LGR tried.
+ * number carries none, so it cites nothing. ⚠ One printed by hand printed when its slip says, never when LGR tried,
+ * and so did LGR's own that a person found (`momentTyped`): their moments are corrected here too.
  */
 async function correctReceiptNumber(c: RegisterContext, doc: any, answer: SettleAnswer, lastOnDevice: number | undefined): Promise<any | null> {
   const old: string | undefined = doc.register.settled?.receiptNumber
   const byHand = printedByHand(doc)
-  const cited = stornoCites(doc.register)
-    || await Invoice.exists({ orgId: doc.orgId, 'cashSaleRef.cashSaleId': doc._id, 'cashSaleRef.receiptNumber': { $regex: /^\d+$/ }, status: { $nin: ['voided', 'cancelled'] } }).exec()
-  if (cited) throw new RegisterRefusal(409, { ...RECEIPT_NUMBER_CITED })
+  const offSlip = byHand || momentTyped(doc) // one by hand with no number yet has no moment either
+  if (await receiptNumberCited(doc)) throw new RegisterRefusal(409, { ...RECEIPT_NUMBER_CITED })
   const { number, confirmedOver } = await typedReceiptNumber(doc, answer.receiptNumber, lastOnDevice, answer.confirmNumber)
-  const was: Date | undefined = byHand && old ? doc.register.printedAt : undefined
+  const was: Date | undefined = offSlip && old ? doc.register.printedAt : undefined
   // Its number corrected alone keeps the moment it has.
-  const at = byHand && !(was && answer.printedAt === undefined) ? momentOffSlip(doc, answer.printedAt) : was
+  const at = offSlip && !(was && answer.printedAt === undefined) ? momentOffSlip(doc, answer.printedAt) : was
   if (number === old && at?.getTime() === was?.getTime()) return doc
   const write = (session?: ClientSession) => Invoice.findOneAndUpdate(
     {
-      _id: doc._id, orgId: doc.orgId, 'register.stornoState': { $nin: ['full', 'partial'] }, 'register.refundClaims.0': { $exists: false },
+      _id: doc._id, orgId: doc.orgId, 'register.stornoState': { $nin: ['full', 'partial'] }, 'register.refundClaims.0': { $exists: false }, ...notReversed(number),
       ...(old ? { 'register.settled.receiptNumber': old } : { 'register.fiscalReceiptNumber': doc.register.fiscalReceiptNumber ?? null }),
       ...(was ? { 'register.printedAt': was } : {}),
     },
@@ -271,8 +313,8 @@ async function correctReceiptNumber(c: RegisterContext, doc: any, answer: Settle
       $set: {
         'register.settled.receiptNumber': number, 'register.fiscal.receiptNo': number, 'register.fiscalReceiptNumber': number,
         ...(doc.register.settled ? {} : { 'register.settled.printed': true, 'register.settled.by': oid(c.user.id), 'register.settled.at': new Date() }),
-        ...(byHand
-          ? { 'register.settled.byHand': true, 'register.printedAt': at, 'register.fiscal.printedAt': at }
+        ...(offSlip
+          ? { ...(byHand ? { 'register.settled.byHand': true } : {}), 'register.printedAt': at, 'register.fiscal.printedAt': at }
           : !old && doc.register.fiscal?.attemptedAt ? { 'register.printedAt': doc.register.fiscal.attemptedAt } : {}),
         ...(confirmedOver ? { 'register.settled.confirmedOver': confirmedOver } : {}),
       },
@@ -284,8 +326,9 @@ async function correctReceiptNumber(c: RegisterContext, doc: any, answer: Settle
   // One marked by a script (2026-12-23) may have no УНП yet, and its storno cites one.
   const corrected: any = byHand ? await withItsUnp(c.orgId, doc, write) : await write()
   if (!corrected) {
-    const now: any = await Invoice.findOne({ _id: doc._id, orgId: doc.orgId }, { 'register.stornoState': 1, 'register.refundClaims': 1 }).lean().exec()
+    const now: any = await Invoice.findOne({ _id: doc._id, orgId: doc.orgId }).lean().exec()
     if (stornoCites(now?.register)) throw new RegisterRefusal(409, { ...RECEIPT_NUMBER_CITED })
+    assertNotReversed(now, number)
     return null
   }
   await recordAuditEntry({
@@ -339,7 +382,7 @@ export async function auditStoppedSettlement(c: RegisterContext, doc: any): Prom
  * answer, which refuses. Answers its last number when `wantsLast`, read in the same turn; undefined when it
  * cannot say.
  */
-async function askDevice(device: RegisterPrinter, wantsLast: boolean): Promise<number | undefined> {
+export async function askDevice(device: RegisterPrinter, wantsLast: boolean): Promise<number | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const asked = device.operation(async () => {
     if ((await device.receiptOpen?.()) === true) throw new RegisterRefusal(409, { ...RECEIPT_OPEN_ON_DEVICE })
@@ -366,7 +409,7 @@ async function askDevice(device: RegisterPrinter, wantsLast: boolean): Promise<n
  * The device's last number, for one a person typed on a document whose print is no question any more. Not here, or here and
  * silent (its bridge is connected, the device is off): either way only the number has to wait, so it says that (#1608).
  */
-async function lastForNumber(doc: any, deviceOf?: (doc: any) => Promise<RegisterPrinter | null>): Promise<number | undefined> {
+export async function lastForNumber(doc: any, deviceOf?: (doc: any) => Promise<RegisterPrinter | null>): Promise<number | undefined> {
   try {
     const device = await deviceOf?.(doc)
     return device ? await askDevice(device, true) : undefined
@@ -394,7 +437,27 @@ async function bookPrinted(c: RegisterContext, doc: any, printed: boolean): Prom
   ).lean().exec()
   if (!claimed) return resumeSettled(c, doc, printed)
   await auditSettlement(c, claimed)
-  return FINISHES[claimed.type](c, String(claimed._id))
+  return finishSettled(c, claimed)
+}
+
+/**
+ * What a person said, done. ⚠ "Not printed" stands only while nothing proves that it did (#1617): the run that printed it may have
+ * the device's answer meanwhile, which stands over their word (`recordPrinted`). Then nothing of it is voided or given back, that
+ * run books it, or this one does where it stopped, and whoever said it hears so.
+ */
+async function finishSettled(c: RegisterContext, doc: any): Promise<any> {
+  const finish = () => FINISHES[doc.type](c, String(doc._id))
+  if (doc.register.settled.printed) return finish()
+  let after: any
+  try {
+    after = await finish()
+  } catch (e: unknown) {
+    if (!(e instanceof RegisterRefusal && e.body.code === STILL_AT_WORK.code)) throw e
+    after = await Invoice.findOne({ _id: doc._id, orgId: doc.orgId }).lean().exec()
+    if (after?.register?.fiscal?.state !== 'printed') throw e
+  }
+  if (after?.register?.fiscal?.state === 'printed') throw new RegisterRefusal(409, { ...PRINTED_AFTER_ALL })
+  return after
 }
 
 /**
@@ -425,6 +488,8 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
   const { printed } = answer
   const doc: any = await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId), type: { $in: SETTLEABLE_TYPES } }).lean().exec()
   if (!doc) return null
+  if (answer.cameOut) return settleCameOut(c, doc, answer.cameOut, deviceOf, answer.ownReceipt)
+  if (answer.ownReceipt) return settleOwnReceipt(c, doc, answer, deviceOf)
   if (answer.byHand) return settleByHand(c, doc, answer, deviceOf)
   const isSale = doc.type === 'cash_sale'
   const inDoubt = isSale ? saleInDoubt(doc, now.getTime()) : !!doc.register?.fiscal?.inDoubt
@@ -485,13 +550,15 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
     const resumed = await resumeSettled(c, doc, printed)
     if (resumed) return resumed
     // Whoever holds its lease is finishing it: not "nothing to settle", because in a moment there is.
-    const stands: any = isSale ? await Invoice.findOne({ _id: doc._id, orgId: oid(c.orgId) }).lean().exec() : null
-    if (saleProgress(stands) === 'live') throw new RegisterRefusal(409, { ...SALE_BEING_FINISHED })
+    const stands: any = await Invoice.findOne({ _id: doc._id, orgId: oid(c.orgId) }).lean().exec()
+    // #1617: its own run said that it printed since this read it in doubt.
+    if (inDoubt && !printed && stands?.register?.fiscal?.state === 'printed' && !stands.register.settled) throw new RegisterRefusal(409, { ...PRINTED_AFTER_ALL })
+    if (isSale && saleProgress(stands) === 'live') throw new RegisterRefusal(409, { ...SALE_BEING_FINISHED })
     return null
   }
   await auditSettlement(c, claimed)
   if (claimed.completedAt) return claimed
-  return FINISHES[claimed.type](c, String(claimed._id))
+  return finishSettled(c, claimed)
 }
 
 /**
@@ -512,5 +579,5 @@ async function resumeSettled(c: RegisterContext, doc: any, printed: boolean): Pr
   }
   if (!(await takeLease(Invoice, c.orgId, stopped._id))) return null
   await auditStoppedSettlement(c, stopped)
-  return FINISHES[stopped.type](c, String(stopped._id))
+  return finishSettled(c, stopped)
 }

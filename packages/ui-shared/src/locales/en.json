@@ -1750,8 +1750,10 @@
         "service_cash_in": "Service cash in",
         "print_receipt": "Receipt printed later",
         "print_receipt_attempt": "Attempt to print a receipt later",
+        "own_receipt_checked": "LGR's own receipt checked",
         "receipt_by_hand": "Receipt printed by hand on the device",
         "receipt_came_out": "A receipt came out that the document does not have",
+        "came_out_checked": "A receipt that came out: checked",
         "receipt_printed_twice": "Two receipts on paper for one sale",
         "settle_receipt": "Receipt settled",
         "storno": "Storno",
@@ -2227,6 +2229,8 @@
         "printed": "Printed",
         "printedAt": "Printed on",
         "receiptError": "Print error",
+        "secondReceipt": "Second receipt",
+        "sameAsByHand": "Number typed, the one of the receipt by hand",
         "priority": "Priority",
         "productId": "Product",
         "productionOrderId": "Production order",
@@ -3780,6 +3784,7 @@
       "paymentUnbooked": "This receipt printed, but its money was not booked: the payment is missing from the invoice and the session. Press the button, and it is booked. Nothing prints. The figures of a session that is closed by now stay as they are.",
       "bookPrinted": "It printed: book its money",
       "isPrinted": "LGR has on record that this receipt printed. Only its money was not booked. Nothing was changed. Load the page again, then book it there.",
+      "printedAfterAll": "It did print: the fiscal device confirmed it to LGR while you were answering, and that stands. Nothing was voided and nothing was given back. Load the page again.",
       "settlePrinted": "It printed",
       "settleNotPrinted": "It did not print",
       "settleWho": "A manager or an admin settles it.",
@@ -3811,6 +3816,8 @@
       "saleInProgress": "This sale is still being rung up. Nothing was changed. Wait for it to finish, then try again.",
       "notSentYet": "The sale is recorded, but its receipt has not been sent to the fiscal printer yet: the printer is not connected, or it is busy. Once it is ready, press the same button again: the receipt prints then, and the sale is not made twice.",
       "notSentTillWaits": "The sale is recorded, but its receipt has not been sent to the fiscal printer yet: the till that carries the fiscal printer waits for its update to be ended. In a few minutes press the same button again: the receipt prints then, and the sale is not made twice. If it still does not print, an administrator can release its devices on the Desktops page.",
+      "notSentZOwed": "The sale is recorded, but its receipt has not been sent to the fiscal printer yet: the printer still owes the Z-report of a session that closed by itself, and that prints first. Check the printer (paper, connection), then press the same button again: the receipt prints then, and the sale is not made twice.",
+      "notSentClosing": "The sale is recorded, but its receipt has not been sent to the fiscal printer: the session is being closed. Wait for the close to finish, then press the same button again: you will read what became of the receipt, and the sale is not made twice.",
       "stillAtWork": "This is still being done. Wait a moment, then press the same button again: nothing is done twice.",
       "notSent": "Nothing of this sale was sent to the fiscal printer, so it has no receipt. It can be printed while the sale's session is open.",
       "neverSentRefused": "Nothing of this sale was sent to the fiscal printer, so its receipt did not print and there is no number to enter. While its session is open, print the receipt from this page.",
@@ -3819,10 +3826,42 @@
       "cameOutNeither": "One more receipt came out for this document, and LGR knows the number of neither. Look at the paper. If there are two receipts, one of them has to be reversed on the fiscal device, by hand.",
       "cameOutVoidedUnknown": "This document is on record as not printed, and its receipt came out after all. LGR does not know its number. LGR reverses nothing by itself: look at the paper, and reverse the receipt on the fiscal device, by hand.",
       "cameOut": "A receipt with number {lgr} came out for this document, and the number on record is {number}. Look at the paper. If there are two receipts, one of them has to be reversed on the fiscal device, by hand.",
-      "cameOutCorrect": "If there is one, enter its number here.",
+      "cameOutCorrect": "If there is one, and the number on record is wrong, correct the number below.",
       "numberUnread": "This receipt printed, and LGR could not read its number, so the number is not on record. Look at the slip.",
       "numberUnreadAdd": "Add the number here.",
       "cameOutVoided": "This document is on record as not printed, and its receipt came out after all (its number: {lgr}). LGR reverses nothing by itself: look at the paper, and reverse the receipt on the fiscal device, by hand.",
+      "itsNumber": "(its number: {number})",
+      "itsNumberUnknown": "(LGR does not know its number)",
+      "cameOutOfStanding": {
+        "button": {
+          "none": "There is one receipt only{number}",
+          "reversed": "The other one is reversed on the device"
+        },
+        "confirm": {
+          "none": "You looked at the fiscal device, and it holds one receipt for this document: the one on record{number}. No money moves and no number changes. This cannot be undone.",
+          "reversed": "The other receipt{lgr} was reversed on the fiscal device, by hand, and the one on record{number} stands. No money moves and no number changes. This cannot be undone."
+        },
+        "said": {
+          "none": "LGR recorded a second receipt for this document{lgr}. A person looked at the fiscal device and said that there is one only: the one on record{number}.",
+          "reversed": "A second receipt came out for this document{lgr}. A person said that it was reversed on the fiscal device, by hand. The one on record{number} stands."
+        }
+      },
+      "cameOutOfVoided": {
+        "button": {
+          "none": "There is no such receipt",
+          "reversed": "It is reversed on the device"
+        },
+        "confirm": {
+          "none": "You looked at the fiscal device, and it holds no receipt of this document. No money moves, and the document stays voided. This cannot be undone.",
+          "reversed": "The receipt of this document{lgr} was reversed on the fiscal device, by hand. No money moves, and the document stays voided. This cannot be undone."
+        },
+        "said": {
+          "none": "LGR recorded that a receipt came out for this voided document{lgr}. A person looked at the fiscal device and said that there is no such receipt.",
+          "reversed": "A receipt came out for this voided document{lgr}. A person said that it was reversed on the fiscal device, by hand."
+        }
+      },
+      "cameOutDone": "Your answer about the receipt is recorded",
+      "cameOutAnswered": "Somebody has already answered this, or it has changed since. Nothing was changed. Load the page again.",
       "notSentClosed": "This sale has no receipt: nothing of it was sent to the fiscal printer.",
       "notSentShort": "No receipt, nothing was sent",
       "printLater": "Print receipt",
@@ -3853,6 +3892,7 @@
       "numberOffDevice": "That receipt number is above the last one this device has given ({last}). Check the slip. If it says this number, confirm it: the audit trail keeps that you did.",
       "slipSaysThisNumber": "The slip says this number",
       "numberCited": "A storno or an invoice cites this receipt number, so it stands.",
+      "numberReversed": "It is on record that the receipt with this number was reversed on the fiscal device, so it is not the receipt of this document. Nothing was changed. Check the slip.",
       "correctNumber": "Correct the number",
       "bringNumber": "Add the number off the slip",
       "bringNumberConfirm": "Type the receipt number as it is on the slip. A refund cites it on the device, and the audit trail keeps it.",
@@ -3882,6 +3922,7 @@
     },
     "stock": {
       "moved": "Moved",
+      "takenBack": "Return undone",
       "error": "Error",
       "none": "—"
     },
@@ -3942,6 +3983,37 @@
       "bringNumber": "Type the receipt number as it is on the slip. A storno cites it.",
       "twice": "Two receipts are on paper for this sale. Printed by hand: {byHand}. Printed by LGR after all: {lgr}. One of them has to be reversed on the fiscal device, by hand. LGR reverses neither by itself.",
       "maybeTwice": "LGR's own receipt of this sale may have come out after all (its number: {lgr}). The fiscal device reported an error, so LGR cannot tell. Look at the device. If two receipts are on paper for this sale, one of them has to be reversed on the fiscal device, by hand.",
+      "printedAfterAll": "This sale was settled as not printed, so its storno printed nothing, but LGR's own receipt of it did come out (its number: {lgr}). It has to be reversed on the fiscal device, by hand: LGR does not reverse it.",
+      "own": {
+        "printed": "It came out",
+        "none": "There is no such receipt",
+        "title": "LGR's own receipt came out",
+        "intro": "Type the number, the date and the time as they are on the slip. It becomes the receipt of this sale, and a storno cites it. No money moves, and nothing prints.",
+        "sessionClosed": "The session of this sale is not open any more. The report it keeps does not change: it still counts the sale as not printed.",
+        "correct": "Correct the number of LGR's receipt",
+        "confirmCorrect": "Type the number of LGR's own receipt as it is on the slip. The audit trail keeps both.",
+        "correctIsByHand": "If it is the one printed by hand, type its number ({byHand}): there is no second receipt then.",
+        "confirmPrinted": "LGR's own receipt of this sale is on paper. Type its number off the slip. The page will show it, and LGR reverses nothing by itself.",
+        "confirmNone": "You looked at the fiscal device, and LGR's own receipt of this sale is not there. The page will not ask again. This cannot be undone.",
+        "done": "LGR's own receipt: your answer is recorded",
+        "answered": "Somebody has already answered whether LGR's own receipt of this sale came out. Nothing was changed. Load the page again.",
+        "oneSlip": "This is the number of the receipt printed by hand, so there is one receipt. It is recorded that there is none of LGR's.",
+        "became": {
+          "button": {
+            "none": "There is no receipt of LGR's",
+            "reversed": "LGR's receipt is reversed on the device"
+          },
+          "confirm": {
+            "none": "You looked at the fiscal device, and LGR's own receipt of this sale{lgr} is not there. No money moves and no number changes. This cannot be undone.",
+            "reversed": "LGR's own receipt of this sale{lgr} was reversed on the fiscal device, by hand. No money moves and no number changes. This cannot be undone."
+          },
+          "said": {
+            "none": "LGR recorded that its own receipt of this sale came out too{lgr}. A person looked at the fiscal device and said that there is no such receipt.",
+            "reversed": "LGR's own receipt of this sale came out too{lgr}. A person said that it was reversed on the fiscal device, by hand."
+          },
+          "byHandReversed": "If the one that was reversed is the one printed by hand, first correct its number below to the one of LGR's receipt{number}, with the date and the time on it: that receipt stands then, and a storno cites it."
+        }
+      },
       "twiceNoNumber": "no number on record",
       "refused": {
         "already": "It is noted already that this receipt was printed by hand. Nothing was changed.",

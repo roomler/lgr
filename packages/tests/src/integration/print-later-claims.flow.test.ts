@@ -299,6 +299,31 @@ describe('what a refused press says (#1553)', () => {
 })
 
 describe('rules the first tests did not hold (#1553)', () => {
+  it('one that is refused after its claim lapsed, and another run\'s claim stands on the sale, ends nothing of that run\'s (#1617)', async () => {
+    const w = await tillWorld(app)
+    const id = await failed(w)
+    const others = new Date(Date.now() + 90_000)
+    const real = Invoice.findOneAndUpdate
+    let claimed = false
+    ;(Invoice as any).findOneAndUpdate = function (f: any, u: any, ...rest: any[]) {
+      if (claimed || u?.$set?.['register.fiscal.state'] !== 'pending') return (real as any).call(Invoice, f, u, ...rest)
+      claimed = true
+      const chain = { lean: () => chain, exec: async () => {
+        const mine = await (real as any).call(Invoice, f, u, ...rest).lean().exec()
+        // This process stood still right after its claim; the other's stands now, with nothing sent yet, and the session begins to close.
+        await set(id, { leaseUntil: others })
+        await POSSession.updateOne({ _id: w.sessionId }, { $set: { status: 'closing_control' } })
+        return mine
+      } }
+      return chain
+    }
+    try { expect(await print(w, id)).toMatchObject({ status: 409, json: { code: 'session_closing' } }) } finally { (Invoice as any).findOneAndUpdate = real }
+    expect(claimed).toBe(true)
+    const now = await read(id)
+    expect([now.register.fiscal.state, now.register.receiptError, now.leaseUntil]).toEqual(['pending', undefined, others])
+    expect(opens(w)).toBe(0)
+  }, 60_000)
+
   it('one sent since the door read it is not claimed', async () => {
     const w = await tillWorld(app)
     const id = await failed(w)

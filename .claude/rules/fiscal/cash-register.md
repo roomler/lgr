@@ -210,6 +210,14 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
   `confirmTransferMovements(orgId, ids)` confirms only draft TRANSFERS of that org, and
   `checkPendingTransfers` refuses the whole list (422 `pending_transfer_invalid`) before a sale
   draws its number.
+- ⚠ **A sale whose request died is finished before anything reads its session's figures or reverses it**
+  (`saleProgress`, `finishDeadSale`), printing nothing: the rows count it and its session does not. Dead means no
+  `completedAt`, never "`pending`": a sale can stop after its print. The close runs it before `expected`, the
+  preview adds what that would book, and the storno door runs it before `stornoRefusal`. What is left, live or
+  whose finish threw, holds the close. A joined sale's transfers are on the document (`register.transfersToConfirm`).
+- ⚠ **A sale with a УНП whose turn did not come tells its till why, on the code it keeps its basket on** (#1617, `unsent-sale.ts#keepDrawn`):
+  `idempotency_in_progress` with `receipt_not_sent`, and the owed Z or `session_closing`, its lease let go. On `z_owed` or `session_closing`
+  as the code, the till drops its key, and the next press sells the basket twice.
 
 ## A storno for every refund on a credit note (2026-11-01, FR-23 R2)
 

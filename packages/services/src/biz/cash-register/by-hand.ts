@@ -107,23 +107,29 @@ export async function withItsUnp(orgId: string, doc: any, write: (session?: Clie
   })
 }
 
-/** The claim: the sale as it was read, still `failed` with nobody at it and nothing of it reversed. Null: it lost. */
+/** What the claim of a sale's receipt asks: the sale as it was read, still `failed`, with nobody at it and nothing of it reversed. */
+export const failedAndFree = (doc: any, now: Date): Record<string, unknown> => ({
+  type: 'cash_sale', status: 'paid', 'register.isFiscal': true,
+  'register.fiscal.state': 'failed', 'register.fiscal.mode': { $ne: 'text' }, 'register.fiscal.inDoubt': { $ne: true }, ...sameAttempt(doc),
+  'register.stornoState': { $nin: ['full', 'partial'] }, 'register.stornoedBy.0': { $exists: false }, 'register.refundClaims.0': { $exists: false },
+  // What a person said meanwhile of LGR's own beside it is not written over (#1617).
+  'register.settled.alsoPrinted.said.at': doc.register.settled?.alsoPrinted?.said?.at ?? null,
+  $or: [{ leaseUntil: null }, { leaseUntil: { $lt: now } }],
+})
+
+/** The claim (`failedAndFree`). Null: it lost. */
 async function claim(orgId: string, doc: any, by: string, slip: OffTheSlip | undefined, session?: ClientSession): Promise<any | null> {
   const now = new Date()
   const Id = Invoice.base.Types.ObjectId
   return Invoice.findOneAndUpdate(
-    {
-      _id: doc._id, orgId: new Id(orgId), type: 'cash_sale', status: 'paid', 'register.isFiscal': true,
-      'register.fiscal.state': 'failed', 'register.fiscal.mode': { $ne: 'text' }, 'register.fiscal.inDoubt': { $ne: true }, ...sameAttempt(doc),
-      'register.stornoState': { $nin: ['full', 'partial'] }, 'register.stornoedBy.0': { $exists: false }, 'register.refundClaims.0': { $exists: false },
-      $or: [{ leaseUntil: null }, { leaseUntil: { $lt: now } }],
-    },
+    { _id: doc._id, orgId: new Id(orgId), ...failedAndFree(doc, now) },
     {
       $set: {
         'register.settled': {
           printed: true, byHand: true, by: new Id(by), at: now,
           ...(slip ? { receiptNumber: slip.number } : {}), ...(slip?.confirmedOver ? { confirmedOver: slip.confirmedOver } : {}),
           ...(doc.register.settled?.mayHavePrinted ? { mayHavePrinted: doc.register.settled.mayHavePrinted } : {}), // #1608
+          ...(doc.register.settled?.alsoPrinted ? { alsoPrinted: doc.register.settled.alsoPrinted } : {}), // #1617
         },
         'register.fiscal.state': 'printed',
         ...(slip ? { 'register.fiscal.receiptNo': slip.number, 'register.fiscalReceiptNumber': slip.number, 'register.fiscal.printedAt': slip.at, 'register.printedAt': slip.at } : {}),
