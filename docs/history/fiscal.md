@@ -1593,8 +1593,8 @@ storno gave its sale back before it was ended; and one that gave way was removed
 - ⚠ **A receipt said to be reversed stays so** (#1632, `said-reversed.ts`), whatever the device proves or prints after it: `recordPrinted` neither
   makes it the document's own nor asks about it again. One more that comes out takes its place beside, and its number goes to `register.reversedReceipts` (the last 50).
   Whatever writes over an `alsoPrinted` spreads `movesReversed` and asks `asSaid`; every write that makes a number the document's own, or puts it beside, asks `notReversed`.
-- ⚠ **A sale's receipt by hand is a slip of its own device** (#1636): its storno prints only on the device its УНП names. So numbers are compared with no
-  device beside them, and `receipt_number_reversed` of a sale names the device (`deviceNumbers`) and the way out for a slip of another one.
+- ⚠ **A sale's receipt by hand is a slip of its own device** (#1636): its storno belongs on the device its УНП names. So numbers are compared with no device
+  beside them, and `receipt_number_reversed` names it (`deviceNumbers`) and the way out, only of a sale with no receipt known by a number (`needsReceiptByHand`). ⚠ #1640: the till's storno still takes the first device connected.
 - ⚠ **A number typed wrong for LGR's own receipt, and said to be reversed, is taken back** (#1632, `takeBackNumber`, the settle door with `takeBack`):
   only one a person typed and the device never confirmed, and only until something cites the sale's number. The page asks again; `own_number_taken_back` is on the trail.
   The device's word for a receipt beside is on the document (`register.provedReceipts`), written with it (`movesReversed(its, proved)`, `itsWord`), and `takeBackNumber`
@@ -1627,7 +1627,9 @@ storno gave its sale back before it was ended; and one that gave way was removed
 - The slip of another device can carry the number of the one that was reversed (#1636, late-RV8's probe E): a print that failed on one device, a
   receipt by hand on the other, and the first one's came out after all and was reversed. The refusal said only that the number was reversed, so the
   person had a slip in hand, a sale no storno could cite, and no word of what to do. Whether a receipt by hand may be another device's was
-  settled by the storno: it prints only where the УНП names, and would cite there a receipt that device never gave.
+  settled by the storno: it belongs where the УНП names, and would cite there a receipt that device never gave. ⚠ The advice was first given of
+  every sale (device-RV12): of one that has its receipt, typed for LGR's own beside it, it asked for a second fiscal receipt.
+  The same review found that the till's storno goes to the first device connected (#1640).
 - That the device proved it is on the document and on the trail all the same, and then its number is no typing mistake: it is not taken back,
   not even by a person who presses as the device answers (late-RV8's probe: the trail alone was read before, and written after). One that came out with
   no number, of a sale settled "not printed" with a receipt said to be reversed, may be that one: it stands beside, and a person says.

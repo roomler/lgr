@@ -287,7 +287,7 @@ describe('"reversed", said while another person types that number (#1632)', () =
 })
 
 describe('the slip of another device with the number of the reversed one (#1636)', () => {
-  // A receipt number is unique on its own device alone, and a sale's is of the device its УНП names: a storno prints there.
+  // A receipt number is unique on its own device alone, and a sale's is of the device its УНП names: its storno belongs there.
   it('is refused with the device it has to be of, and the receipt printed there after it is taken and reversed', async () => {
     const { w, id } = await maybe({ byHand: true })
     await proved(id, '0000041')
@@ -298,7 +298,7 @@ describe('the slip of another device with the number of the reversed one (#1636)
     for (const typed of [number('41'), { ...number('41'), confirmNumber: true }]) {
       const res = await settle(w, id, typed)
       expect(res).toMatchObject({ status: 409, json: { code: 'receipt_number_reversed', deviceNumbers: [device] } })
-      expect(res.json.message).toContain(device)
+      expect(res.json.message).toContain(`print the receipt by hand on ${device}`)
     }
     expect((await own(w, id, { printed: true, takeBack: '41' })).status).toBe(409)
     expect((await w.storno(id)).json.code).toBe('sale_number_missing')
@@ -308,6 +308,44 @@ describe('the slip of another device with the number of the reversed one (#1636)
     expect(cited(w)).toBe('42')
   })
 
+  /** Refused in the words that ask for no receipt by hand. */
+  const noAdvice = (res: any) => {
+    expect(res).toMatchObject(REFUSED)
+    expect(res.json.deviceNumbers).toBeUndefined()
+    expect(res.json.message).not.toContain('by hand')
+  }
+  const askedAgain = async (id: string) => { await Bun.sleep(5); await recordUnproved(await read(id), { state: 'unknown', error: 'x', receiptError: 'x' }) }
+
+  it('of a sale whose receipt by hand has its number, typed for LGR\'s own: no second receipt is asked for', async () => {
+    const { w, id } = await maybe({ byHand: true, slip: '50' })
+    await reversed(w, id)
+    await askedAgain(id)
+    noAdvice(await own(w, id, { printed: true, receiptNumber: '41' }))
+    // Nor when that number is corrected.
+    noAdvice(await settle(w, id, number('41')))
+  })
+
+  it('of a sale reversed already, with nothing printed: a receipt by hand would be taken by nothing', async () => {
+    const { w, id } = await maybe()
+    expect((await w.storno(id)).status).toBe(200)
+    await reversed(w, id)
+    await askedAgain(id)
+    noAdvice(await own(w, id, { printed: true, receiptNumber: '41' }))
+  })
+
+  it('of a sale that names no device: there is none to name', async () => {
+    const { w, id } = await maybe({ byHand: true })
+    await Invoice.updateOne({ _id: id }, { $set: { 'register.reversedReceipts': ['41'] }, $unset: { 'register.fiscalDeviceNumber': 1 } }).exec()
+    noAdvice(await settle(w, id, number('41')))
+  })
+
+  it('of one said to be by hand only now: the device is named there too', async () => {
+    const { w, id } = await maybe()
+    await Invoice.updateOne({ _id: id }, { $set: { 'register.reversedReceipts': ['41'] } }).exec()
+    expect(await settle(w, id, { byHand: true, ...number('41') })).toMatchObject({ status: 409, json: { code: 'receipt_number_reversed', deviceNumbers: ['ED123456'] } })
+    expect((await settle(w, id, { byHand: true, ...number('42') })).status).toBe(200)
+  })
+
   it('of a storno and a payment, which nobody prints by hand elsewhere, no device is said', async () => {
     for (const [kind, make] of [['cash_storno', storno], ['payment_receipt', payment]] as const) {
       const w = await tillWorld(app)
@@ -315,8 +353,7 @@ describe('the slip of another device with the number of the reversed one (#1636)
       const id = String((await the(w, kind))._id)
       await Invoice.updateOne({ _id: id }, { $set: { 'register.reversedReceipts': ['41'], 'register.fiscal.state': 'unknown', 'register.fiscal.inDoubt': true }, $unset: { completedAt: 1, 'register.fiscalReceiptNumber': 1 } }).exec()
       const res = await settle(w, id, { printed: true, receiptNumber: '41' })
-      expect(res).toMatchObject(REFUSED)
-      expect(res.json.deviceNumbers).toBeUndefined()
+      noAdvice(res)
     }
   })
 })

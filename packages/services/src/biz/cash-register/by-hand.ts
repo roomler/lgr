@@ -55,6 +55,15 @@ export function whyNotByHand(doc: any): NotByHand | null {
   return state === 'failed' ? null : 'no_fiscal_receipt'
 }
 
+/**
+ * #1636: no receipt of this sale is known by a number, so one by hand on its device is the way on: it can be said to be by hand,
+ * or it is and its number was left out. ⚠ Of any other sale that advice is a second fiscal receipt, or one that nothing takes.
+ */
+export const needsReceiptByHand = (doc: any): boolean => {
+  const why = whyNotByHand(doc)
+  return why === null || (why === 'already' && !doc.register.settled?.receiptNumber)
+}
+
 /** A storno of a sale whose receipt has no number on record: nothing to cite, until a person adds it off the slip. */
 export const saleNumberMissing = (sale: any) => ({
   code: 'sale_number_missing',

@@ -164,7 +164,7 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'receipt_number_taken': return 'cashRegister.receipt.numberTaken'
     case 'receipt_number_off_device': return 'cashRegister.receipt.numberOffDevice'
     case 'receipt_number_cited': return 'cashRegister.receipt.numberCited'
-    // #1636: of a sale it names the device its slip has to be of, and what to do with one of another.
+    // #1636: of a sale with no receipt known by a number it names the device its slip has to be of, and what to do with one of another.
     case 'receipt_number_reversed': return data.deviceNumbers?.length ? 'cashRegister.receipt.numberReversedDevice' : 'cashRegister.receipt.numberReversed'
     case 'delivery_receipt_owed': return 'cashRegister.receipt.deliveryOwed'
     case 'receipts_unfinished': return 'cashRegister.receipt.unfinished'
