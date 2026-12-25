@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { config } from 'config'
-import { Desktop, Identity, Invite, Invoice, Org, RefreshToken, Role, User } from 'db/models'
+import { AuditLog, Desktop, Identity, Invite, Invoice, Org, RefreshToken, Role, User } from 'db/models'
 import { sessionFor, tokenize } from 'services/biz/auth.service'
 import { accessAnswerFor, forgetMember, forgetRole } from 'services/biz/access/live'
 import { signDesktopToken } from 'services/biz/desktop/desktop.service'
@@ -315,6 +315,31 @@ describe('an invitation accepted', () => {
 })
 
 describe('giving a role', () => {
+  it('a person an admin makes is there with the role named, or is not there: whichever read of the role fails', async () => {
+    const answers: string[] = []
+    for (let after = 0; after < 20 && !answers.includes('made'); after++) {
+      const p = await person()
+      const seller = await builtinRoleIdOf(p.org._id, 'seller')
+      const body = { email: `made-${++seq}@unread.test`, username: `made-${seq}`, password: 'a-long-password-1', firstName: 'Made', lastName: 'Up', roleId: seller }
+      const make = () => call('POST', `/org/${p.orgId}/user`, { token: p.token, body })
+      unread('roles', { after })
+      const res = await make()
+      readAgain()
+      const made: any = await User.findOne({ orgId: p.org._id, email: body.email }).lean().exec()
+      answers.push(res.status >= 500 ? 'again' : 'made')
+      if (res.status >= 500) {
+        expect([after, res.status, res.json.code, made]).toEqual([after, 503, UNREAD, null])
+        expect((await make()).status).toBe(200)
+        continue
+      }
+      expect([after, res.status, String(made?.roleId), made?.roleHistory?.length]).toEqual([after, 200, seller, 1])
+      // The trail says which role was given, as when it is given to somebody who is there.
+      const given: any = await AuditLog.findOne({ orgId: p.org._id, entityId: made._id, action: 'update', 'changes.field': 'role' }).lean().exec()
+      expect(given?.changes.map((c: any) => c.field)).toEqual(['role', 'caps'])
+    }
+    expect([...new Set(answers)]).toEqual(['again', 'made'])
+  }, 60_000)
+
   it("a person added at once gets no other role because the org's default could not be read", async () => {
     const p = await person()
     const other = await createTestOrg()

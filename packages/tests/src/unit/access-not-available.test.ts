@@ -146,7 +146,8 @@ describe('FR-27.7: an org on roles waits for the live grant', () => {
   })
 
   it('#1628: only a refusal is one: a server or a gateway that failed, or no answer, leaves the page waiting', async () => {
-    for (const status of [500, 502, 503, 504, 408, 429, undefined]) {
+    // A 401 the tab is still signed in after: its token ran out, and the refresh was told to try again.
+    for (const status of [500, 502, 503, 504, 401, 408, 429, undefined]) {
       rolesSession()
       setAccessRefetch(async () => { throw failed(status) })
       await whenAccessSettled()

@@ -92,9 +92,10 @@ export function accessSettled(): boolean {
 
 /**
  * #1628: `/auth/me` said nothing of the person: the role could not be read (503), the server or what stands before it
- * failed (500, 502, 504), or no answer came. The grant then stays unknown, the page waits, and it is asked again by
+ * failed (500, 502, 504), no answer came, or a 401 the tab is still signed in after: its token ran out and the refresh was
+ * told to try again (one that is over signs the tab out, `useHttpClient`). The grant then stays unknown, the page waits, and it is asked again by
  * itself after 2 s, then at most 6 s apart, so a page goes on within seconds of the role being read again. Only a
- * refusal (a 4xx) settles as a person who holds nothing. It used to be every failure, and every page said "Not
+ * refusal (any other 4xx) settles as a person who holds nothing. It used to be every failure, and every page said "Not
  * available for your role".
  *
  * Many tabs: each waits a little less than its time, so they do not ask together, and a tab nobody looks at asks at
@@ -112,7 +113,7 @@ const hidden = () => typeof document !== 'undefined' && document.visibilityState
 /** Whether this failure of `/auth/me` is an answer about the person. */
 function refused(e: unknown): boolean {
   const status = (e as { response?: { status?: number } } | null)?.response?.status
-  return !!status && status >= 400 && status < 500 && status !== 408 && status !== 429
+  return !!status && status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 429
 }
 
 function askNow(): void {

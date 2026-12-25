@@ -842,9 +842,11 @@ A clock set forward by 20 s or more answered every org route 403 `no_role` for u
 - **An invitation** read its role after the membership was written: a read that failed there left a member with no role,
   told to try again and then refused (`already_member`). The role is read first and written with the membership, on every
   path (accept, confirm, register, a provider), and a failure after the join signs the person in to their list of orgs
-  (`enterJoined`). An org founded is the same. The dead `accessRole` throw went: nothing reads it before `access`.
+  (`enterJoined`). An org founded is the same, and a person an admin makes
+  with a role named: the role came in a second write. The dead `accessRole` throw went: nothing reads it before `access`.
 - **A shop's network.** `front-guard.ts#lanRefusal` answered 500 for a till whose row could not be read.
-- **The page.** A 500, a 502, a 504 and no answer said "Not available for your role". A module's home picked its page
+- **The page.** A 500, a 502, a 504, no answer, and the 401 of a tab whose token ran out while its refresh was told to try
+  again, said "Not available for your role". A module's home picked its page
   before the role was known, so a Seller who opened `/orders` stood on `/orders/customer-orders`, refused. The asking
   ended for good when the timer fired beside another question, or when the org changed under one, and was up to 30 s
   apart. What a page let through while nothing was known is decided again once it is (`web/src/router.ts#decideOnceKnown`).

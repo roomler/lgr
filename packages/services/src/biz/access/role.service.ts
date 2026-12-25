@@ -483,9 +483,11 @@ export async function giveStartingRole(orgId: unknown, userId: unknown, start: S
   forgetMember(userId)
 }
 
-/** Whether this actor may give this role (FR-27.8), before anything that would carry it is created. */
-export async function assertAssignable(actor: Actor, orgId: string, roleId: string): Promise<void> {
-  assertWithin(actor, grantOfRole(await roleInOrg(orgId, roleId)))
+/** Whether this actor may give this role (FR-27.8), before anything that would carry it is created. Answers the role as it was read. */
+export async function assertAssignable(actor: Actor, orgId: string, roleId: string): Promise<StartingRole['role']> {
+  const role = await roleInOrg(orgId, roleId)
+  assertWithin(actor, grantOfRole(role))
+  return role
 }
 
 /** The same as a yes or a no. ⚠ A role that could not be read is neither, and throws (#1628). */
@@ -535,6 +537,11 @@ export async function assignRole(actor: Actor, orgId: string, userId: string, ro
   const history = historyWith(person.roleHistory, role, new Date(), actor.id)
   await User.updateOne({ _id: person._id, orgId }, { $set: { roleId: role._id, roleHistory: history } }).exec()
   forgetMember(person._id)
+  auditRoleGiven(actor, orgId, person, role, previous)
+}
+
+/** The trail's entry of a role a person gave: to a member who is there, or with one made by them (`previous`: none). */
+export function auditRoleGiven(actor: Actor, orgId: string, person: { _id: unknown; username?: string; role?: unknown }, role: any, previous: any = null): void {
   createAuditEntry({
     orgId, userId: actor.id, action: 'update', module: 'admin', entityType: 'user', entityId: String(person._id), entityName: person.username,
     changes: [

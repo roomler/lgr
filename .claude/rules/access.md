@@ -285,8 +285,8 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   person in as themselves, and they pick the org.
 - A till's own row not read is `desktop_check_unavailable`, a server's `server_check_unavailable` (uplink close 4503):
   never `unauthenticated`, 4401 or 4403, on which each gives up or signs in anew. A master's LAN gate says it too.
-- ⚠ **In the SPA only a refusal (a 4xx but 408 and 429) of `/auth/me` settles the grant** (`live-grant.ts`). A 5xx, a
-  gateway's too, or no answer leaves it unknown, and it is asked again by itself, quietly, at most 6 s apart.
+- ⚠ **In the SPA only a refusal (a 4xx but 401, 408 and 429) of `/auth/me` settles the grant** (`live-grant.ts`). A 5xx, a
+  gateway's too, a 401 the tab stays signed in after, or no answer leaves it unknown, and it is asked again by itself, quietly, at most 6 s apart.
 - ⚠ **Every page of an org waits until the grant is known** (`usePageAccess`), one no rule covers too, but a route marked
   `meta.public` or `meta.person`. What runs outside a page asks for itself: a guard `accessSettled()` before it moves a
   person, what a layout loads once `untilAccessSettled()` (`whenAccessSettled` waits for one answer, which may be none).
