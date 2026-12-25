@@ -1,5 +1,6 @@
 import { httpClient, saysLost } from 'ui-shared/composables/useHttpClient'
 import { orgPath, type ListPage } from './org-path'
+import type { OtherDevice } from 'ui-shared/cash-register/other-devices'
 import type { PriceStep } from './documents'
 import type { FiscalCapabilities } from './fiscal-devices'
 
@@ -157,6 +158,8 @@ export interface ClosePreview {
    * it closes without a fiscal report. With `zOnDevice` only when that Z printed on another device (`byHandOn`).
    */
   lgrsZ?: LgrsZ
+  /** #1646: the other devices the session printed on, whose Z its close does not print. None: no field. */
+  otherDevices?: OtherDevice[]
 }
 
 /**
@@ -202,6 +205,8 @@ export interface PosSessionClosed {
   zOnDevice?: boolean
   /** #1349 (eleventh review): closed with no Z, its fiscal day closed by LGR's Z an earlier close printed: none by hand. */
   lgrsZ?: LgrsZ
+  /** #1646: as the preview's. */
+  otherDevices?: OtherDevice[]
 }
 
 export async function closePosSession(sessionId: string, body: PosSessionCloseBody, headers: Headers): Promise<PosSessionClosed> {
@@ -210,7 +215,7 @@ export async function closePosSession(sessionId: string, body: PosSessionCloseBo
 }
 
 /** The report its close printed, or, while it is open, its figures so far. */
-export async function getSessionReport(sessionId: string): Promise<{ report: SessionReport; printedAt: string | null; error: string | null; errorCode?: 'unreadable'; errorRef?: string }> {
+export async function getSessionReport(sessionId: string): Promise<{ report: SessionReport; printedAt: string | null; error: string | null; errorCode?: 'unreadable'; errorRef?: string; otherDevices?: OtherDevice[] }> {
   const { data } = await httpClient.get(orgPath(`${BASE}/${sessionId}/report`))
   return data
 }

@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
 import { registerPrinter } from 'fiscal/fiscal-device.service'
+import type { AutoCloseOutcome } from 'api/src/invoicing/lib/session-auto-close'
 import { testDbUri } from '../setup'
 import type { TillWorld } from './till-world'
 
@@ -76,6 +77,17 @@ export async function secondTill() {
       if (!('at' in first)) throw new Error(`it never came to "${stop}": ${JSON.stringify(first.a)}`)
       // `onTime`: it was held up only, and what it holds is still its own. `by`: how long it stood, by its own clock.
       return { goOn: (opts: { onTime?: boolean; by?: number } = {}) => { child.send({ goOn: true, ...opts }); return answer } }
+    },
+    /** The automatic close's pass in the second process (#1646). */
+    async ticks(now: Date) {
+      child.send({ tick: now.toISOString() })
+      return next<AutoCloseOutcome[]>('ticked')
+    },
+    /** The same, stopped at `stop`: resolves once it stands there. */
+    async stoppedTick(now: Date, stop: string) {
+      child.send({ tick: now.toISOString(), stop })
+      await next<string>('stopped')
+      return { goOn: (opts: { onTime?: boolean } = {}) => { child.send({ goOn: true, ...opts }); return next<AutoCloseOutcome[]>('ticked') } }
     },
     async stop() {
       wire.stop(true)

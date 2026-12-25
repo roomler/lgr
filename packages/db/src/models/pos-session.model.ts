@@ -63,6 +63,11 @@ export interface IPOSSession extends Document {
    */
   autoClosedAt?: Date
   /**
+   * #1646: the numbers of the other fiscal devices its documents name, when the automatic close closed it on the device its
+   * sales were made on: only stornos of it printed there. POS Sessions marks those LGR has no Z of since (`withOwedBeside`).
+   */
+  autoClosedBeside?: string[]
+  /**
    * FR-9.11 (#1349): a close of this session ran a Z that may have printed (or did, and the close could not be recorded),
    * and the session is open again. Only a person who looked at the device closes it: the automatic close never runs a
    * second Z over it. Set by `reopenDeadClose`, a close whose Z got no answer, and a close whose record failed after its
@@ -86,7 +91,8 @@ export interface IPOSSession extends Document {
   /**
    * FR-9.11 (#1349, fourth review): the automatic close left this session open for a person, and why (`reason`:
    * `device_refused`, the device answered and refused the Z; `z_not_run`, the Z did not run on a device that is online
-   * and did not refuse it: `bad_input`, `unsupported`, a Tremol NAK; `error`, the words). POS Sessions shows it on an
+   * and did not refuse it: `bad_input`, `unsupported`, a Tremol NAK; `error`, the words; `device_ambiguous` (#1646), its
+   * sales are not on one device: no failure, and each pass looks again). POS Sessions shows it on an
    * open session; a close that completes clears it, and so does a person's close that records a failure of its own.
    */
   autoCloseLeft?: { reason: string; at: Date; error?: string }
@@ -214,6 +220,7 @@ const posSessionSchema = new Schema<IPOSSession>(
     fiscalStatus: { type: String, enum: ['closed', 'skipped', 'failed', 'owed'] },
     fiscalError: String,
     autoClosedAt: Date,
+    autoClosedBeside: { type: [String], default: undefined },
     zInDoubtAt: Date,
     zNotRun: { type: new Schema({ at: Date, error: String }, { _id: false }), default: undefined },
     autoCloseClaimedAt: Date,
@@ -283,6 +290,8 @@ posSessionSchema.index({ orgId: 1, sessionNumber: 1 })
 posSessionSchema.index({ orgId: 1, cashierId: 1, openedAt: -1 }, { name: 'open_session_of_cashier', partialFilterExpression: { status: 'open' } })
 // FR-9.12: every turn on a device asks whether a Z is owed on it, so the question is an index's.
 posSessionSchema.index({ 'zOwed.deviceId': 1 }, { name: 'z_owed_on_device', partialFilterExpression: { fiscalStatus: 'owed' } })
+// #1646: whether LGR has a Z of a device since a slip (`other-devices.ts`): without it, every session of the org is read.
+posSessionSchema.index({ orgId: 1, fiscalDeviceId: 1, fiscalClosedAt: 1 })
 posSessionSchema.index(
   { orgId: 1, clientKey: 1 },
   { unique: true, partialFilterExpression: { clientKey: { $type: 'string' } } },

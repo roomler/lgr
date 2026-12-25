@@ -8,7 +8,7 @@ paths:
   - "packages/api/src/invoicing/controllers/invoice.controller.ts"
   - "packages/api/src/invoicing/lib/cash-register-*"
   - "packages/api/src/invoicing/lib/counter-*"
-  - "packages/api/src/invoicing/lib/{session-close,session-auto-close,owed-z,z-receipt-open,close-not-recorded}.ts"
+  - "packages/api/src/invoicing/lib/{session-close,session-auto-close,owed-z,z-receipt-open,close-not-recorded,other-devices}.ts"
   - "packages/services/src/biz/document/**"
   - "packages/config/src/pos-*"
   - "packages/db/src/models/pos-*"
@@ -202,6 +202,21 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
   ⚠ Only a press ends it, so "Complete sale" stays open for such a sale with no printer connected (`answerLost`).
 - ⚠ **A refund that prints nothing asks for no device** (#1646, `fiscal-route.ts#deviceFromCounter`): by bank, or with the printer gate off, it
   runs where it is. What a dead request left on the document still goes to its own device first.
+- ⚠ **A close prints the Z of its own device alone, and names every other one its session printed on** (#1646, `invoicing/lib/other-devices.ts`,
+  `otherDevices` with `owesZ` in the preview, the close's answer, its retry's and the session's report): a storno on its sale's own device leaves a
+  slip there, and another cashier may be selling on it, so no second Z prints by itself. `owesZ` is what LGR has on record since that slip (a
+  session's `fiscalClosedAt`, or the page's Z on the trail, found by the ObjectId, never by its text): a Z from the keypad is not on it.
+- ⚠ **What those words lead to is never a second Z** (`other-devices.ts`, `ui-shared/cash-register/other-devices.ts`): with another session open on
+  that device (`sessionOpen`: its newest document but a storno is there, or with none its opening amount) its own close prints the Z and nobody
+  prints one now; with none, a manager prints it from the device's page, after a look that none was printed since, on the device too. One that is
+  inactive in LGR, or has no row, is `gone`: LGR prints none there, and its day is closed on the device itself.
+- ⚠ **A slip a person said printed counts from `attemptedAt`**, never from `fiscal.printedAt`, which is then the moment they said it: after that
+  device's Z it read as a Z owed. One by hand, or whose moment was typed off the slip, keeps the slip's.
+- ⚠ **A print that failed may have a receipt on paper all the same** (`alsoPrinted`, `mayHavePrinted`, a doubt, a reversed or proved number):
+  `other-devices.ts#MAY_HAVE_PRINTED` counts it, never `fiscal.state` alone, and whoever asks what a session printed uses that one filter.
+- ⚠ **Until a session is closed, no other device is named while nobody holds the one it would close on** (`otherDevicesSeen`): that one is then the
+  warehouse's first row, a guess, and a session's one device, away, was named as the other. An open session's report runs where its device is
+  (`deviceFromOpenSession`), as the preview.
 
 - ⚠ **The storno's return restocks at the cost the goods LEFT at** (the dispatch line's
   `resolvedUnitCost`), through `confirmMovement`. Not `reverseInvoiceStockMovement`: on a void
