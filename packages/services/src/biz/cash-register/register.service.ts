@@ -1498,6 +1498,7 @@ export async function runStornoSteps(c: RegisterContext, id: string, leased?: an
   if (doc.register?.fiscal?.state === 'unknown') return holdInDoubt(doc)
   if (doc.register?.fiscal?.state === 'failed') {
     doc = await givingUp(doc) // ⚠ its first run may have found meanwhile that it printed (#1617)
+    if (doc.status === 'voided') return doc // given up already, or removed by the run that ended it: no number is drawn for it
     if (isPendingNumber(doc.invoiceNumber)) doc = (await numberUnprinted(c.orgId, doc)) ?? doc // a turn that never came
     if (doc.register.movementId) await takeBackReturned(c, doc) // an older version's, held after its goods came back
     await releaseStornoClaim(original, doc._id)

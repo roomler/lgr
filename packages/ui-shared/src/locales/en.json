@@ -2230,6 +2230,7 @@
         "printedAt": "Printed on",
         "receiptError": "Print error",
         "secondReceipt": "Second receipt",
+        "sameAsByHand": "Number typed, the one of the receipt by hand",
         "priority": "Priority",
         "productId": "Product",
         "productionOrderId": "Production order",
@@ -3884,6 +3885,7 @@
       "numberOffDevice": "That receipt number is above the last one this device has given ({last}). Check the slip. If it says this number, confirm it: the audit trail keeps that you did.",
       "slipSaysThisNumber": "The slip says this number",
       "numberCited": "A storno or an invoice cites this receipt number, so it stands.",
+      "numberReversed": "It is on record that the receipt with this number was reversed on the fiscal device, so it is not the receipt of this document. Nothing was changed. Check the slip.",
       "correctNumber": "Correct the number",
       "bringNumber": "Add the number off the slip",
       "bringNumberConfirm": "Type the receipt number as it is on the slip. A refund cites it on the device, and the audit trail keeps it.",
@@ -3988,7 +3990,33 @@
         "confirmNone": "You looked at the fiscal device, and LGR's own receipt of this sale is not there. The page will not ask again. This cannot be undone.",
         "done": "LGR's own receipt: your answer is recorded",
         "answered": "Somebody has already answered whether LGR's own receipt of this sale came out. Nothing was changed. Load the page again.",
-        "isByHand": "This is the number of the receipt printed by hand, so it is not a second receipt. Nothing was changed. If there is no other receipt of this sale on the device, say that there is none."
+        "oneSlip": "This is the number of the receipt printed by hand, so there is one receipt. It is recorded that there is none of LGR's.",
+        "became": {
+          "button": {
+            "none": "There is no receipt of LGR's",
+            "reversed": "LGR's receipt is reversed on the device"
+          },
+          "confirm": {
+            "none": "You looked at the fiscal device, and LGR's own receipt of this sale (its number: {lgr}) is not there. No money moves and no number changes. This cannot be undone.",
+            "reversed": "LGR's own receipt of this sale (its number: {lgr}) was reversed on the fiscal device, by hand. No money moves and no number changes. This cannot be undone."
+          },
+          "said": {
+            "none": "LGR recorded that its own receipt of this sale came out too (its number: {lgr}). A person looked at the fiscal device and said that there is no such receipt.",
+            "reversed": "LGR's own receipt of this sale came out too (its number: {lgr}). A person said that it was reversed on the fiscal device, by hand."
+          },
+          "byHandReversed": "If the one that was reversed is the one printed by hand, first correct its number below to the one of LGR's receipt ({lgr}), with the date and the time on it: that receipt stands then, and a storno cites it."
+        },
+        "becameUnknown": {
+          "confirm": {
+            "none": "You looked at the fiscal device, and LGR's own receipt of this sale is not there. No money moves and no number changes. This cannot be undone.",
+            "reversed": "LGR's own receipt of this sale was reversed on the fiscal device, by hand. No money moves and no number changes. This cannot be undone."
+          },
+          "said": {
+            "none": "LGR recorded that its own receipt of this sale came out too, and does not know its number. A person looked at the fiscal device and said that there is no such receipt.",
+            "reversed": "LGR's own receipt of this sale came out too, and LGR does not know its number. A person said that it was reversed on the fiscal device, by hand."
+          },
+          "byHandReversed": "If the one that was reversed is the one printed by hand, first correct its number below to the one on LGR's receipt, with the date and the time on it: that receipt stands then, and a storno cites it."
+        }
       },
       "twiceNoNumber": "no number on record",
       "refused": {

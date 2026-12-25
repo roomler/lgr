@@ -112,6 +112,8 @@ export const failedAndFree = (doc: any, now: Date): Record<string, unknown> => (
   type: 'cash_sale', status: 'paid', 'register.isFiscal': true,
   'register.fiscal.state': 'failed', 'register.fiscal.mode': { $ne: 'text' }, 'register.fiscal.inDoubt': { $ne: true }, ...sameAttempt(doc),
   'register.stornoState': { $nin: ['full', 'partial'] }, 'register.stornoedBy.0': { $exists: false }, 'register.refundClaims.0': { $exists: false },
+  // What a person said meanwhile of LGR's own beside it is not written over (#1617).
+  'register.settled.alsoPrinted.said.at': doc.register.settled?.alsoPrinted?.said?.at ?? null,
   $or: [{ leaseUntil: null }, { leaseUntil: { $lt: now } }],
 })
 

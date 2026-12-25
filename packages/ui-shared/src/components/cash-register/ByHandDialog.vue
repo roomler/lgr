@@ -60,6 +60,7 @@ import DateField from '../DateField.vue'
 import { dayInZone, timeInZone } from '../../format/format'
 import { httpClient } from '../../composables/useHttpClient'
 import { SHOP_TIME_ZONE, receiptRefusalMessage } from '../../cash-register/receipt-refusal'
+import { slipDevice } from '../../cash-register/slip-device'
 
 const props = defineProps<{
   modelValue: boolean
@@ -88,11 +89,7 @@ const refusal = ref('')
 const collides = ref(false)
 /** The sale is not what the page shows any more: said here, and the page reads it again as this closes. */
 let stale = false
-/** The device whose slip it is, by its name and its number. */
-const device = computed(() => {
-  const { deviceName, deviceNumber } = props.row.fiscal
-  return deviceName && deviceNumber ? `${deviceName} (${deviceNumber})` : deviceNumber || deviceName || ''
-})
+const device = computed(() => slipDevice(props.row.fiscal))
 /**
  * ⚠ Whether the last button takes a press. Not for half a second after it appears, or after it comes to say something else
  * (the number collides): the second click of a double click lands on it, and nobody has read it.

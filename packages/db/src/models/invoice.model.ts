@@ -165,8 +165,8 @@ export interface IInvoiceRegister {
   movementId?: Types.ObjectId
   /** On a `payment_receipt` (FR-23): the invoice or debit note it took money for. */
   paidInvoiceId?: Types.ObjectId
-  /** What the person who settled a receipt in doubt said, and who it was. `byHand` (#1583): they printed it on the device. `alsoPrinted` (#1608): and LGR's came out too. `mayHavePrinted`: it may have. */
-  settled?: { printed: boolean; byHand?: boolean; by: Types.ObjectId; at: Date; receiptNumber?: string; confirmedOver?: string; alsoPrinted?: { at: Date; receiptNumber?: string }; mayHavePrinted?: { at: Date; receiptNumber?: string } }
+  /** What the person who settled a receipt in doubt said, and who it was. `byHand` (#1583): they printed it on the device. `alsoPrinted` (#1608): and LGR's came out too; `said` (#1617): whoever looked found none, or reversed it on the device. `mayHavePrinted`: it may have. */
+  settled?: { printed: boolean; byHand?: boolean; by: Types.ObjectId; at: Date; receiptNumber?: string; confirmedOver?: string; alsoPrinted?: { at: Date; receiptNumber?: string; said?: { answer: 'none' | 'reversed'; by: Types.ObjectId; at: Date } }; mayHavePrinted?: { at: Date; receiptNumber?: string } }
   /** The transfers a sale asked for, as its request named them. Confirmed, they are `pendingTransferIds`. */
   transfersToConfirm?: Types.ObjectId[]
   paidInvoiceNumber?: string
@@ -473,6 +473,7 @@ const addressSchema = new Schema(
 
 /** #1608: LGR's own receipt beside what a person said of a sale. Absent until there is one. */
 const secondReceiptSchema = new Schema({ at: Date, receiptNumber: String }, { _id: false })
+/** #1617: and what a person who looked said became of it. */
 const cameOutSchema = new Schema({
   at: Date, receiptNumber: String,
   said: { type: new Schema({ answer: { type: String, enum: ['none', 'reversed'] }, by: { type: Schema.Types.ObjectId, ref: 'User' }, at: Date }, { _id: false }) },
@@ -750,7 +751,7 @@ const invoiceSchema = new Schema<IInvoice>(
             alsoPrinted: cameOutSchema,
           },
           /** What the person who settled a document in doubt said, and who it was. A sale's number comes off its slip. */
-          settled: { printed: Boolean, byHand: Boolean, by: { type: Schema.Types.ObjectId, ref: 'User' }, at: Date, receiptNumber: String, confirmedOver: String, alsoPrinted: secondReceiptSchema, mayHavePrinted: secondReceiptSchema },
+          settled: { printed: Boolean, byHand: Boolean, by: { type: Schema.Types.ObjectId, ref: 'User' }, at: Date, receiptNumber: String, confirmedOver: String, alsoPrinted: cameOutSchema, mayHavePrinted: secondReceiptSchema },
           /** The transfers a sale asked for, as its request named them. Confirmed, they are `pendingTransferIds`. */
           transfersToConfirm: [{ type: Schema.Types.ObjectId, ref: 'StockMovement' }],
           changeDue: Number,

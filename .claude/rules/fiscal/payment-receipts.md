@@ -198,12 +198,6 @@ invoice still due until the courier pays).
 - ⚠ **A storno claims its sale only in the print state it was decided from** (`asItWasRead`), and one that lost to a print stops
   (`assertNotPrintedSince`): going round again with the old decision, a part was refunded with nothing on the device (#281).
 
-- ⚠ **A sale whose request died is finished before anything reads its session's figures or reverses it**
-  (`saleProgress`, `finishDeadSale`), printing nothing: the rows count it and its session does not. Dead means no
-  `completedAt`, never "`pending`": a sale can stop after its print. The close runs it before `expected`, the
-  preview adds what that would book, and the storno door runs it before `stornoRefusal`. What is left, live or
-  whose finish threw, holds the close. A joined sale's transfers are on the document (`register.transfersToConfirm`).
-
 - **The settle door** (`settle.service.ts`, `POST /cash-register/documents/:id/settle`, `STORNO_ROLES`) takes a
   receipt, a storno and a sale, by the table `FINISHES`; R2's `payment_storno` is one more row. A sale's
   "printed" needs `receiptNumber` off the slip, because its storno cites it and the drivers refuse one with
@@ -243,13 +237,14 @@ invoice still due until the courier pays).
 - ⚠ **Whether LGR's own receipt came out is a person's to say, and moves no money** (#1617, `own-receipt.ts`, the settle door with
   `ownReceipt`): there is none, or its number. The answer and its entry on the trail (`own_receipt_checked`) are one write;
   pressed twice it is one answer, and the opposite is refused (409 `own_receipt_answered`).
-  A number beside the sale's, corrected to the one of the receipt by hand, is one slip: taken as "there is none".
+  The number of the receipt by hand, typed for LGR's own first or as its correction, is one slip: taken as "there is none".
+  ⚠ A typed number never replaces one that the device gave LGR meanwhile: the write names what stood beside as it was read.
+- ⚠ **What became of LGR's own beside the one by hand is said as of any receipt that came out** (#1617, `settleCameOut` with `ownReceipt`,
+  `settled.alsoPrinted.said`): there is none, or it was reversed. "Reversed" is LGR's own: where the one by hand was, its number is
+  corrected to LGR's first. Answered, its number is corrected no more, and one said to be reversed is never the document's own (`settle.service.ts#notReversed`): a storno would cite it.
 - ⚠ **Of a sale settled "not printed" that receipt is the sale's** (#1617): printed, with its number and the moment off its slip, so its
   storno prints and cites them. Claimed as `by-hand.ts#failedAndFree` asks, never as `recordPrinted` does: with a storno or a refund's claim on the sale, or one
   by hand, it stands beside (`alsoPrinted`), for a person to reverse. A closed session's kept report still counts it as not printed.
-- ⚠ **A sale with a УНП whose turn did not come tells its till why, on the code it keeps its basket on** (#1617, `unsent-sale.ts#keepDrawn`):
-  `idempotency_in_progress` with `receipt_not_sent`, and the owed Z or `session_closing`, its lease let go. On `z_owed` or `session_closing`
-  as the code, the till drops its key, and the next press sells the basket twice.
 - ⚠ **A run that stood still, and may have lost what it holds, sends the printer nothing more** (#1617, #1626, `device-turn.ts#assertNotStoodStill`,
   `hot-path-key.ts#leaseClock`): looked at by both clocks of the process where a frame leaves a driver, repeats and reads included. Its lease
   is late after 100 s of 120, its device 15 s after the last heartbeat that landed (`fiscal-presence.service.ts#watchDevice`, kept in

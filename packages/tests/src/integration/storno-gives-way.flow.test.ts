@@ -334,6 +334,18 @@ describe('no number drawn is missing when one gives way (#1617)', () => {
     await noneMissing(w)
   }, 90_000)
 
+  it('a storno removed by the run that ended it, while its retry, whose turn did not come, gives it up: nothing is left and no number is drawn', async () => {
+    const { w, m, doc } = await unnumbered('a storno')
+    let ended: any
+    const busy = { ...alone(w), printer: { deviceNumber: 'ED123456', operation: async () => { ended = await letGo(doc); throw Object.assign(new Error('busy'), { code: 'device_busy' }) } } as unknown as RegisterContext['printer'] }
+    const left = await around(u => !!u.$set?.['register.cancelledAt'], () => rollBack(ended), () => runStornoSteps(busy, String(doc._id)))
+    expect([left.status, await read(doc._id)]).toEqual(['voided', null])
+    await m.free()
+    expect((await m.again()).status).toBe(200)
+    expect((await documents(w)).filter(d => d.type === 'cash_storno')).toHaveLength(1)
+    await noneMissing(w)
+  }, 90_000)
+
   it('a sale removed while its number was being drawn is never put back: its run reads that it is not made', async () => {
     const w = await world()
     const c = await sale(w)

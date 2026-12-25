@@ -2059,6 +2059,7 @@
       "numberOffDevice": "Diese Belegnummer liegt über der letzten, die dieses Gerät vergeben hat ({last}). Prüfen Sie den Bon. Steht diese Nummer darauf, bestätigen Sie sie: Das Protokoll hält das fest.",
       "slipSaysThisNumber": "Auf dem Bon steht diese Nummer",
       "numberCited": "Ein Storno oder eine Rechnung nennt diese Belegnummer, daher bleibt sie bestehen.",
+      "numberReversed": "Erfasst ist, dass der Beleg mit dieser Nummer am Fiskalgerät storniert wurde, er ist also nicht der Beleg dieses Dokuments. Nichts wurde geändert. Sehen Sie auf dem Beleg nach.",
       "correctNumber": "Nummer korrigieren",
       "bringNumber": "Nummer vom Bon eintragen",
       "bringNumberConfirm": "Geben Sie die Belegnummer so ein, wie sie auf dem Bon steht. Eine Erstattung nennt sie auf dem Gerät, und das Protokoll behält sie.",
@@ -2163,7 +2164,33 @@
         "confirmNone": "Sie haben am Fiskalgerät nachgesehen, und der Beleg von LGR für diesen Verkauf ist nicht da. Die Seite fragt nicht mehr danach. Das lässt sich nicht rückgängig machen.",
         "done": "Ihre Antwort zum Beleg von LGR ist erfasst",
         "answered": "Ob der Beleg von LGR für diesen Verkauf gedruckt wurde, ist schon beantwortet. Nichts wurde geändert. Laden Sie die Seite neu.",
-        "isByHand": "Das ist die Nummer des von Hand gedruckten Belegs, also kein zweiter Beleg. Nichts wurde geändert. Gibt es auf dem Gerät keinen anderen Beleg für diesen Verkauf, geben Sie an, dass es keinen solchen Beleg gibt."
+        "oneSlip": "Das ist die Nummer des von Hand gedruckten Belegs, es gibt also nur einen Beleg. Erfasst ist, dass es keinen Beleg von LGR gibt.",
+        "became": {
+          "button": {
+            "none": "Es gibt keinen Beleg von LGR",
+            "reversed": "Der Beleg von LGR ist am Gerät storniert"
+          },
+          "confirm": {
+            "none": "Sie haben am Fiskalgerät nachgesehen, und der Beleg von LGR für diesen Verkauf (seine Nummer: {lgr}) ist nicht da. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen.",
+            "reversed": "Der Beleg von LGR für diesen Verkauf (seine Nummer: {lgr}) wurde von Hand am Fiskalgerät storniert. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen."
+          },
+          "said": {
+            "none": "LGR hat erfasst, dass auch sein eigener Beleg für diesen Verkauf gedruckt wurde (seine Nummer: {lgr}). Am Fiskalgerät wurde nachgesehen und angegeben, dass es keinen solchen Beleg gibt.",
+            "reversed": "Auch der Beleg von LGR für diesen Verkauf wurde gedruckt (seine Nummer: {lgr}). Es wurde angegeben, dass er von Hand am Fiskalgerät storniert wurde."
+          },
+          "byHandReversed": "Wurde stattdessen der von Hand gedruckte Beleg storniert, korrigieren Sie zuerst unten seine Nummer auf die des Belegs von LGR ({lgr}), mit Datum und Uhrzeit darauf: Dann gilt dieser Beleg, und ein Storno nennt ihn."
+        },
+        "becameUnknown": {
+          "confirm": {
+            "none": "Sie haben am Fiskalgerät nachgesehen, und der Beleg von LGR für diesen Verkauf ist nicht da. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen.",
+            "reversed": "Der Beleg von LGR für diesen Verkauf wurde von Hand am Fiskalgerät storniert. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen."
+          },
+          "said": {
+            "none": "LGR hat erfasst, dass auch sein eigener Beleg für diesen Verkauf gedruckt wurde, kennt aber seine Nummer nicht. Am Fiskalgerät wurde nachgesehen und angegeben, dass es keinen solchen Beleg gibt.",
+            "reversed": "Auch der Beleg von LGR für diesen Verkauf wurde gedruckt, LGR kennt aber seine Nummer nicht. Es wurde angegeben, dass er von Hand am Fiskalgerät storniert wurde."
+          },
+          "byHandReversed": "Wurde stattdessen der von Hand gedruckte Beleg storniert, korrigieren Sie zuerst unten seine Nummer auf die Nummer auf dem Beleg von LGR, mit Datum und Uhrzeit darauf: Dann gilt dieser Beleg, und ein Storno nennt ihn."
+        }
       },
       "twiceNoNumber": "keine Nummer erfasst",
       "refused": {
@@ -3028,6 +3055,7 @@
         "printedAt": "Gedruckt am",
         "receiptError": "Druckfehler",
         "secondReceipt": "Zweiter Beleg",
+        "sameAsByHand": "Eingegebene Nummer, die des von Hand gedruckten Belegs",
         "priority": "Priorität",
         "productId": "Produkt",
         "productionOrderId": "Fertigungsauftrag",

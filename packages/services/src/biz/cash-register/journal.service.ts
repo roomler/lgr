@@ -17,8 +17,8 @@ import { Contact, FiscalDevice, Invoice, POSSession, StockMovement, User, Wareho
 import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { whyNotByHand } from './by-hand.js'
-import { alsoPrintedCorrectable, cameOutOf } from './own-receipt.js'
-import type { CameOutAnswer } from './settle.service.js'
+import { alsoPrintedCorrectable, cameOutOf, mayHaveOf } from './own-receipt.js'
+import { receiptNumberCited, type CameOutAnswer } from './settle.service.js'
 import { moneyMissing, momentTyped, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
 import { sameReceipt } from './record-printed.js'
 import { neverSent } from './unsent-sale.js'
@@ -115,6 +115,8 @@ export interface JournalRow {
     printedAt?: string
     /** Its receipt number was typed off the slip by a person, who can correct it until something cites it. */
     numberTyped?: boolean
+    /** #1617, on the page: a storno or an invoice cites its number, so nobody corrects or brings one (`receiptNumberCited`). An invoice made before the number carries none, and cites nothing. */
+    numberCited?: boolean
     /** #1617: and so were its date and time (`in-doubt.ts#momentTyped`): they are corrected with it. */
     momentTyped?: boolean
     /** A fiscal receipt that stands printed with no number from the device: a person can bring it off the slip. */
@@ -123,8 +125,8 @@ export interface JournalRow {
     numberUnread?: boolean
     /** #1583: a person printed its receipt on the device by hand and said so: LGR did not print it. */
     byHand?: boolean
-    /** #1608: LGR's own receipt came out after all, beside one by hand or a sale reversed with nothing printed (#1617). Its number, where the device or a person gave one. `correctable`, on the page: a person typed it, or it has none. */
-    alsoPrinted?: { receiptNumber?: string; at: string; correctable?: boolean }
+    /** #1608: LGR's own receipt came out after all, beside one by hand or a sale reversed with nothing printed (#1617). Its number, where the device or a person gave one. `correctable`, on the page: a person typed it, or it has none. `said`: what a person who looked answered, and then nothing is asked. */
+    alsoPrinted?: { receiptNumber?: string; at: string; correctable?: boolean; said?: CameOutAnswer }
     /** #1608: LGR's own receipt may have come out after a person settled the sale: only the device's counter says so. */
     mayHavePrinted?: { receiptNumber?: string; at: string }
     /** #1617: a receipt of it came out that it does not stand printed with: its own number is another, or it was given up. `said`: what a person who looked answered. */
@@ -278,7 +280,7 @@ function label(payments: JournalPayment[]): string {
 /** LGR's receipt beside the number the document has, unless it is the same one: a person who corrects it answers the question. */
 function secondReceipt(key: 'alsoPrinted' | 'mayHavePrinted', its: any, number: string | undefined) {
   if (!its || sameReceipt(its.receiptNumber, number)) return {}
-  return { [key]: { ...(its.receiptNumber ? { receiptNumber: its.receiptNumber as string } : {}), at: new Date(its.at).toISOString() } }
+  return { [key]: { ...(its.receiptNumber ? { receiptNumber: its.receiptNumber as string } : {}), at: new Date(its.at).toISOString(), ...(its.said ? { said: its.said.answer as CameOutAnswer } : {}) } }
 }
 
 /** The same of any document, with what a person who looked said of it (#1617). */
@@ -353,7 +355,7 @@ function fromDocument(doc: any, moved: Set<string>, takenBack: Set<string>): Jou
       ...(printedByHand(doc) ? { byHand: true } : {}),
       // The same number is the same slip: whoever typed it had LGR's own in hand.
       ...secondReceipt('alsoPrinted', reg.settled?.alsoPrinted, reg.settled?.receiptNumber),
-      ...secondReceipt('mayHavePrinted', reg.settled?.mayHavePrinted, reg.settled?.receiptNumber),
+      ...secondReceipt('mayHavePrinted', mayHaveOf(doc), reg.settled?.receiptNumber),
       ...cameOut(doc),
       ...(whyNotByHand(doc) === null ? { failedReceipt: true } : {}),
     },
@@ -377,7 +379,9 @@ function fromDocument(doc: any, moved: Set<string>, takenBack: Set<string>): Jou
 /** Names for the ids the rows carry, batched. */
 async function hydrate(orgId: string, rows: JournalRow[]): Promise<void> {
   const ids = (k: keyof JournalRow) => [...new Set(rows.map(r => r[k]).filter(Boolean).map(String))].filter(isOid).map(oid)
-  const slipOf = rows.filter(r => r.fiscal.deviceNumber && (r.fiscal.failedReceipt || r.fiscal.byHand)).map(r => r.fiscal.deviceNumber!)
+  // Its page asks for a slip of that device: one by hand, or LGR's own (#1617).
+  const ofItsDevice = (r: JournalRow) => !!(r.fiscal.failedReceipt || r.fiscal.byHand || r.fiscal.alsoPrinted || r.fiscal.mayHavePrinted)
+  const slipOf = rows.filter(r => r.fiscal.deviceNumber && ofItsDevice(r)).map(r => r.fiscal.deviceNumber!)
   const [contacts, users, warehouses, sessions, devices] = await Promise.all([
     Contact.find({ _id: { $in: ids('contactId') }, orgId: oid(orgId) }, { companyName: 1, firstName: 1, lastName: 1, email: 1 }).lean().exec(),
     User.find({ _id: { $in: ids('cashierId') }, orgId: oid(orgId) }, { firstName: 1, lastName: 1, username: 1 }).lean().exec(),
@@ -394,7 +398,7 @@ async function hydrate(orgId: string, rows: JournalRow[]): Promise<void> {
   const openTill = name(sessions.filter((s: any) => s.status === 'open'), s => String(s.cashierId))
   const deviceName = new Map<unknown, string>(devices.map((d: any) => [d.deviceNumber, d.name]))
   for (const r of rows) {
-    if ((r.fiscal.failedReceipt || r.fiscal.byHand) && deviceName.get(r.fiscal.deviceNumber)) r.fiscal.deviceName = deviceName.get(r.fiscal.deviceNumber)
+    if (ofItsDevice(r) && deviceName.get(r.fiscal.deviceNumber)) r.fiscal.deviceName = deviceName.get(r.fiscal.deviceNumber)
     if (r.contactId) {
       r.contactName = contactName.get(r.contactId) || ''
       if (contactEmail.get(r.contactId)) r.contactEmail = contactEmail.get(r.contactId)
@@ -491,6 +495,7 @@ export async function getJournalDocument(orgId: string, id: string): Promise<Jou
   const moved = new Set((await StockMovement.distinct('invoiceId', { orgId: oid(orgId), invoiceId: doc._id }).exec()).map(String))
   const journalRow = fromDocument(doc, moved, await goodsTakenBack(orgId, [doc]))
   if (journalRow.fiscal.alsoPrinted && await alsoPrintedCorrectable(doc)) journalRow.fiscal.alsoPrinted.correctable = true
+  if ((journalRow.fiscal.numberTyped || journalRow.fiscal.numberMissing) && await receiptNumberCited(doc)) journalRow.fiscal.numberCited = true
   const budget = doc.type === 'cash_sale' ? new Map(saleLines(doc).map(l => [l.index, l])) : null
   const lines: JournalLine[] = (doc.lines || []).map((l: any, i: number) => {
     const b = budget?.get(i)

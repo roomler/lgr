@@ -54,7 +54,7 @@ export const AUDIT_FIELDS = [
   'purchasePrice', 'qtyMismatches', 'quantity', 'reExport', 'reason', 'receipt', 'receiptNumber', 'receipts', 'recordedSupplier',
   'reference', 'registrationCode', 'registrationNumber', 'relays', 'removed', 'representative', 'repricedLines', 'repricedProducts',
   'result', 'reversals', 'reversedMovements',
-  'revokedAt', 'role', 'salary', 'secondReceipt', 'sellingPrice', 'settings', 'sku', 'snapshotRows', 'source', 'standardCost', 'startPath',
+  'revokedAt', 'role', 'salary', 'sameAsByHand', 'secondReceipt', 'sellingPrice', 'settings', 'sku', 'snapshotRows', 'source', 'standardCost', 'startPath',
   'state', 'status', 'stockSource', 'subtotal', 'supersededBy', 'supplierGroups', 'tags', 'target', 'tariffCode',
   'taxDepreciationRate', 'taxId', 'taxNumber', 'taxRate', 'taxTotal', 'terms', 'to', 'total', 'totalBase', 'twins', 'type',
   'unit', 'unlinked', 'updateRequested', 'updated', 'username', 'vatNumber', 'vatRows', 'version', 'voidedInvoices',
