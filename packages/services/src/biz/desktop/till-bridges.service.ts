@@ -1,5 +1,5 @@
 import { Desktop, FiscalPresence } from 'db/models'
-import { DEAD_MS } from '../fiscal-presence.service'
+import { DEAD_MS, beatWithin } from '../fiscal-presence.service'
 
 /**
  * #1287 (B56): the devices a till's shell HOLDS, beside those an admin assigned to it (`Desktop.fiscalDeviceIds`). A
@@ -8,11 +8,12 @@ import { DEAD_MS } from '../fiscal-presence.service'
  * till would cut. So "does this till sell" and the yes at the second question read both.
  *
  * By the presence rows, which every process writes before it routes a bridge. One that went stale only just now counts
- * too (twice `DEAD_MS`, as `api/lib/till-turn.ts#STALE_HOLDER_MS`): its process may be slow and still printing.
+ * too (twice `DEAD_MS`, as `api/lib/till-turn.ts#STALE_HOLDER_MS`): its process may be slow and still printing. ⚠ By the
+ * database's clock (`beatWithin`, #1630): by this process's, 30 s ahead of it, a till that prints read as one that holds nothing.
  */
 export async function devicesHeldBy(orgId: string, desktopId: unknown, maxTimeMS?: number): Promise<string[]> {
   const q = FiscalPresence.find(
-    { orgId, kind: 'desktop', desktopId: String(desktopId), heartbeatAt: { $gte: new Date(Date.now() - 2 * DEAD_MS) } },
+    { orgId, kind: 'desktop', desktopId: String(desktopId), ...beatWithin(2 * DEAD_MS) },
     { deviceId: 1 },
   )
   if (maxTimeMS) q.maxTimeMS(maxTimeMS)
@@ -37,7 +38,7 @@ export async function devicesBeingLetGo(orgId: string, tills: Array<{ _id: unkno
   const out = new Map<string, string[]>()
   if (!tills.length) return out
   const rows = await FiscalPresence.find(
-    { orgId, kind: 'desktop', desktopId: { $in: tills.map(t => String(t._id)) }, heartbeatAt: { $gte: new Date(Date.now() - DEAD_MS) } },
+    { orgId, kind: 'desktop', desktopId: { $in: tills.map(t => String(t._id)) }, ...beatWithin(DEAD_MS) },
     { deviceId: 1, desktopId: 1 },
   ).lean().exec()
   for (const t of tills) {

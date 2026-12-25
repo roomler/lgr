@@ -16,6 +16,7 @@ import {
 } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { EltradeSimulator } from '../helpers/eltrade-simulator'
+import { beatenAgo } from '../helpers/wall-clock'
 import { getRepos } from 'services/context'
 import { getNextNumber } from 'services/biz/sequence.service'
 import { revokeDesktop, signDesktopToken, updateDesktop } from 'services/biz/desktop/desktop.service'
@@ -1699,12 +1700,13 @@ describe('mend 3, F5: a device held until just now by another process gets no pa
     // The device's bridge is not on this process; its row is another pod's, heartbeated 30 s ago.
     unregisterPrinter(w.deviceId)
     expect(STALE_HOLDER_MS).toBe(40_000)
-    await FiscalPresence.updateOne({ deviceId: w.device._id }, { $set: { podId: 'pod-b#1', podAddr: 'http://pod-b:4001', heartbeatAt: new Date(Date.now() - 30_000) } })
+    await FiscalPresence.updateOne({ deviceId: w.device._id }, { $set: { podId: 'pod-b#1', podAddr: 'http://pod-b:4001' } })
+    await beatenAgo({ deviceId: w.device._id }, 30_000)
     const { answer } = await confirmWith(w, yesParts, () => performance.now())
     expect(answer).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: BUSY_AGAIN_SEC })
     expect((await rollout(w)).turn).toBeNull()
     // Older than twice the presence's window: no process holds it, and the record refuses wherever its bridge comes back.
-    await FiscalPresence.updateOne({ deviceId: w.device._id }, { $set: { heartbeatAt: new Date(Date.now() - STALE_HOLDER_MS - 5_000) } })
+    await beatenAgo({ deviceId: w.device._id }, STALE_HOLDER_MS + 5_000)
     expect((await confirmWith(w, yesParts, () => performance.now())).answer).toMatchObject({ answer: 'yes' })
   })
 })

@@ -375,6 +375,19 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   claim and before it routes (`carriesNow`): else a till holds a device that no yes of its turn names. Never let such a
   bridge go by an eviction of its presence row: that cuts the receipt, and stops the heartbeat that keeps the next till off.
 
+## Who holds a device: its presence row (#1630)
+
+- ⚠ **`fiscal_presence.heartbeatAt` is the database's clock, never this process's**: write it with `$currentDate` and read it against
+  `$$NOW` (`fiscal-presence.service.ts#beatWithin`), in every query of it: read by a clock 30 s ahead, a till that prints looked free to
+  its update (`till-bridges.service.ts`). Its TTL index deletes a row 300 s after that date by the database's clock, so one written by a
+  clock 5 minutes behind went at every sweep, under a print. ⚠ A test makes a row old with `helpers/wall-clock.ts#beatenAgo`.
+- ⚠ **A claim is answered ok only when it stands in memory** (`stands`): its answer may have been lost, and `watchDevice` then refuses
+  every print. A row of this very connection is read and taken as its own, by the claim it names, at the next claim or heartbeat.
+- ⚠ **An answer to a claim never replaces what came into memory while it was on its way** (`claimed`): the next heartbeat may have met
+  the row first, and a print begun on that. Only the line from before the claim goes, whatever moment it names.
+- ⚠ **A test's clock is `helpers/wall-clock.ts#setClock`**: Mongoose knows a date by its class's name, `Date`, and stored one of a
+  class without a name as a number, so that no query found it.
+
 ## A sale waits for a bridge that has just dropped (#869, 2026-11-19)
 
 - ⚠ **A fiscal operation's printer is chosen only at its OUTERMOST start, never inside one.** A command already

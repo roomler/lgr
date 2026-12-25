@@ -12,6 +12,7 @@ import { clerkSale, clerkSession, gate, until } from '../helpers/receipt-world'
 import { secondTill, type SecondTill } from '../helpers/second-till'
 import { KEY, fiscalOf, lapse, payment, refund, sale, settle, storno, type Case, type Kind } from '../helpers/two-runs'
 import { forgetDevices, tillWorld, type TillWorld } from '../helpers/till-world'
+import { beatenAgo, setClock } from '../helpers/wall-clock'
 
 /**
  * #1626: a stall of 20 to 100 s. Another process may take the device `DEAD_MS` after the last heartbeat, long before the lease of
@@ -33,17 +34,6 @@ const silenceCounts = databaseAlwaysHeard()
 afterAll(async () => { silenceCounts(); await other?.stop(); await teardownTestDB() }, 60_000)
 const steady = performance.now
 const role = config.node.role
-const RealDate = Date
-/**
- * The whole wall clock of this process, `by` ms from the real one: `new Date()` does not go by a patched `Date.now`.
- */
-function setClock(by: number) {
-  globalThis.Date = !by ? RealDate : class extends RealDate {
-    constructor(...a: any[]) { if (a.length) super(...(a as [any])); else super(RealDate.now() + by) }
-    static now() { return RealDate.now() + by }
-    static [Symbol.hasInstance](d: unknown) { return Object.prototype.toString.call(d) === '[object Date]' }
-  } as any
-}
 afterEach(async () => {
   setClock(0)
   performance.now = steady
@@ -66,7 +56,7 @@ const twoLines = async (w: TillWorld): Promise<Case> => {
 }
 /** Its heartbeats stopped with it, and this process opens the device, as whoever finds its row dead does. */
 async function takesTheDevice(w: TillWorld) {
-  await FiscalPresence.updateOne({ orgId: w.oid }, { $set: { heartbeatAt: new Date(Date.now() - DEAD_MS - 1_000) } }).exec()
+  await beatenAgo({ orgId: w.oid }, DEAD_MS + 1_000)
   expect(await holdServerDevice({ orgId: w.orgId, deviceNumber: ED, deviceId: w.deviceId, label: 'here' })).toBeNull()
 }
 async function stalls(make: (w: TillWorld) => Promise<Case>, place: string) {
@@ -376,6 +366,20 @@ describe('the wall clock of its PC is set, and nobody else has had the device: i
     w.sim!.beforeCommand = cmd => { if (cmd === 0x31) { w.sim!.beforeCommand = null; setClock(-by) } }
     expect((await w.sell(1, {}, 'the-next-sale')).json.receiptError).toBeUndefined()
   }, 60_000)
+  // #1630: the claim is written by that clock too, and then the device is asked about: nothing came of it for 17 s.
+  for (const by of [-3_600_000, -360_000, -2_000, 2_000, 360_000, 3_600_000]) for (const kind of Object.keys(PRINTS)) it(`${kind}, ${by / 1000} s, before its till connected`, async () => {
+    const w = await tillWorld(app)
+    const c = await PRINTS[kind](w)
+    setClock(by)
+    expect(await holdServerDevice({ orgId: w.orgId, deviceNumber: ED, deviceId: w.deviceId, label: 'here' })).toBeNull()
+    const real = FiscalPresence.findOneAndUpdate
+    let asked = 0
+    ;(FiscalPresence as any).findOneAndUpdate = (...a: any[]) => { asked++; return (real as any).apply(FiscalPresence, a) }
+    w.sim!.beforeCommand = cmd => { if (cmd === (kind === 'a slip' ? 0x2A : 0x31)) { w.sim!.beforeCommand = null; performance.now = () => steady.call(performance) + 17_000 } }
+    try { await c.press() } finally { (FiscalPresence as any).findOneAndUpdate = real }
+    const doc: any = await Invoice.findOne({ orgId: w.oid, type: c.type as Kind, clientKey: KEY }).lean().exec()
+    expect([doc.register.fiscal.state, doc.register.receiptError, w.sim!.receipts.some(r => r.voided), asked > 0]).toEqual(['printed', undefined, false, true])
+  }, 60_000)
   it('its opening amount, 20 s after the read it goes by', async () => {
     for (const by of [-3_600_000, -2_000, 180_000]) {
       const w = await tillWorld(app)
@@ -451,7 +455,7 @@ describe('whose row it is (#1626)', () => {
   it('a yes is a heartbeat: nobody takes the device right after it', async () => {
     const k = key()
     await claim(k)
-    await FiscalPresence.updateOne(k, { $set: { heartbeatAt: new Date(Date.now() - DEAD_MS - 1_000) } }).exec()
+    await beatenAgo(k, DEAD_MS + 1_000)
     expect(await heldAllAlong(k, await standing(k))).toBe(true)
     expect((await claimPresence({ ...k, deviceId: String(new mongoose.Types.ObjectId()) }, { kind: 'user', label: 'another', instanceId: 'its tab' }, { connId: 'conn-2' })).ok).toBe(false)
   })

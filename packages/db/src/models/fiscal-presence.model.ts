@@ -66,7 +66,7 @@ const presenceSchema = new Schema<IFiscalPresence>(
 
 presenceSchema.index({ orgId: 1, deviceNumber: 1 }, { unique: true })
 presenceSchema.index({ desktopId: 1 }, { sparse: true })
-/** A floor, not the liveness rule (20 s, checked by date): a row a crashed pod left goes in 5 minutes. */
+/** A floor, not the liveness rule (20 s, asked by `beatWithin`): a row a crashed pod left goes in 5 minutes. ⚠ By the database's clock, so `heartbeatAt` is written by that clock alone (#1630). */
 presenceSchema.index({ heartbeatAt: 1 }, { expireAfterSeconds: 300 })
 
 replicate(presenceSchema, { class: 'N' })

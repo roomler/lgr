@@ -18,6 +18,21 @@ this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one are
     own row over at once; a dead row is anyone's; an admin takeover replaces it.
   - A close releases the row only while `connId` is its own. A takeover or a revocation decided on
     another pod is acted on by the holder's next heartbeat (`presenceTick`, `evict`).
+  - **`heartbeatAt` goes by the database's clock alone** (#1630): written with `$currentDate`, read against `$$NOW` (`beatWithin`).
+    The row's TTL index deletes it 300 s after that date by the database's clock, and each process wrote its own: one 5 minutes behind
+    had its row deleted at every sweep, its next heartbeat claimed it back as another claim, and a print in progress was cut. Now a dead
+    process's row frees its device after 20 s whatever the clocks say. The index is as it was, so there is no migration. During a
+    rollout the processes before write their own clock still, as before. Not closed: a database clock set forward by more than 5 minutes
+    between a heartbeat and a sweep.
+  - **A claim answered ok stands in memory too** (#1630, `stands`): a claim that landed and whose answer was lost left the device
+    "lost" for every print until its page connected again. Asked again on the same connection, or at the next heartbeat, the row that
+    is its own is now read, and memory goes by it. A print that began before that claim stays lost. Without a row there is no ok.
+    An answer slower than one heartbeat cut the print that had begun meanwhile on what that heartbeat put in memory: what is put there
+    while a claim waits for its answer now stays, and a row that went again is still lost at the next heartbeat.
+  - **What a till's bridges hold** (`till-bridges.service.ts`: the yes to its update, and the Desktops page) goes by the same clock: by
+    a process's own, 30 s ahead, a till whose heartbeats were late counted as one that holds nothing.
+  - Tests: `integration/fiscal-presence-clocks.flow.test.ts` (the clocks 6 minutes and 1 hour apart, the database sweeping every
+    second), and the rows "before its till connected" of `integration/till-short-stall.flow.test.ts`.
   - `connected` / `bridgedBy` (device list, close preview, terminal) = held by this process OR a live
     row anywhere.
 - **No reset at boot** (FR-24.46): the `fiscal-presence` scheduler marks offline only `online` devices
