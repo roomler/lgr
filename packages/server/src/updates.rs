@@ -204,6 +204,13 @@ pub struct TillTurn {
     pub install_secs_ago: Option<u64>,
 }
 
+impl TillTurn {
+    /// Whether it holds a gate now: the update's, and the night's restart for libraries.
+    pub fn holds(&self) -> bool {
+        self.held && self.install_secs_ago.is_none_or(|s| s < TILL_TURN_WAIT.as_secs())
+    }
+}
+
 /// B56: how long the gate waits for a till in its turn, from that till's install.
 pub const TILL_TURN_WAIT: Duration = Duration::from_secs(15 * 60);
 
@@ -249,7 +256,7 @@ pub fn gate(f: &GateFacts) -> Gate {
     // for a busy till, when the API cannot say.
     match f.till_turn {
         None => return Gate::Closed { reason: "the API cannot say whether a till holds its turn".into(), busy: true },
-        Some(TillTurn { held: true, install_secs_ago }) if install_secs_ago.is_none_or(|s| s < TILL_TURN_WAIT.as_secs()) => {
+        Some(t) if t.holds() => {
             return Gate::Closed { reason: "a till is updating in its turn".into(), busy: true };
         }
         _ => {}

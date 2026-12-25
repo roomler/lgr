@@ -22,7 +22,7 @@ import { saleNumberMissing } from 'services/biz/cash-register/by-hand'
 import { RECEIPT_DEVICE_AWAY, auditStoppedSettlement } from 'services/biz/cash-register/settle.service'
 import type { RegisterPrinter } from 'services/biz/cash-register/printer'
 import { clientKeyIs, takeLease } from 'services/biz/hot-path-key'
-import { isOurs, livePresence } from 'services/biz/fiscal-presence.service'
+import { POD_ID, isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import {
   RegisterRefusal, SESSION_CLOSING, claimForStorno, markStornoWritten, finishInterruptedStorno, finishSale, insertRegisterDocument, invoicedRefusal, newDocumentId, originOf, printedAsText, printedFiscally,
   releaseOrphanClaims, releaseStornoClaim, runStornoSteps, settleKeyedDocument, stornoClaimed, stornoDocument, stornoInDoubtRefusal, stornoRefusal,
@@ -60,6 +60,13 @@ export type FiscalCtx = {
   lineNameMax?: number
 } | null
 
+/** What a cashier reads while the printer is out of the routing (#1287); the screens say it by `fiscal_device_changing`. */
+const changing = (name: string) =>
+  `The fiscal device "${name}" is being taken off this till, or its connection is just changing. Nothing was done. Wait a few seconds and try again. If it stays so, ask an administrator which till the device is assigned to.`
+
+/** The body a device's refusal is answered with: its words, and its code where the screens have words of their own. */
+export const deviceRefusal = (e: any) => ({ ...(e?.code === 'fiscal_device_changing' ? { code: e.code } : {}), message: e.message })
+
 /**
  * Look up the active fiscal device for a warehouse.
  * Returns { deviceId, deviceNumber, printer } if connected, or null if no fiscal device.
@@ -91,7 +98,10 @@ export async function getFiscalContext(orgId: string, warehouseId: string, devic
     // ⚠ Any live row, never `isOurs`: on a master that is true of the row an API that is gone left behind, whose bridge is
     // on its way back, and the sale would be finished here without its receipt (FR-20.127, `dead-api-rows.flow.test.ts`).
     for (const d of devices) {
-      if (await livePresence({ orgId, deviceNumber: String(d.deviceNumber) })) {
+      const row = await livePresence({ orgId, deviceNumber: String(d.deviceNumber) })
+      // #1287: held by THIS very process and not routed: its bridge is on its way out, or just coming in.
+      if (row?.podId === POD_ID) throw Object.assign(new Error(changing(d.name)), { code: 'fiscal_device_changing' })
+      if (row) {
         throw Object.assign(
           new Error(`Fiscal device "${d.name}" is connected to another server process. Nothing was done; try again.`),
           { code: 'fiscal_held_elsewhere' },
@@ -456,7 +466,7 @@ export async function tillContext(orgId: string, user: RegisterUser, session: an
   try {
     fiscal = await getFiscalContext(orgId, String(session.warehouseId), opts.deviceNumber)
   } catch (e: any) {
-    throw new RegisterRefusal(503, { message: e.message })
+    throw new RegisterRefusal(503, deviceRefusal(e))
   }
   if (!user.operatorCode && fiscal && opts.needsOperator) {
     throw new RegisterRefusal(400, { message: 'User has no operator code. Contact admin to assign one before using POS with fiscal device.' })

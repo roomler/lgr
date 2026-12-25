@@ -3,6 +3,7 @@ import { Desktop, DesktopRollout, type IDesktopRollout } from 'db/models'
 import { HomeElsewhereError } from 'db/home/home'
 import { isQueryTimeout } from 'db/plugins/query-time-limit'
 import { logger } from '../../logger/logger.js'
+import { devicesOfTill } from './till-bridges.service'
 import { TurnDeadlineError, within } from './till-turn-deadline.js'
 import {
   TRIES, YES_BUDGET_MS, busyNo, endTurn, endedTurnOf, no, same, turnFree, writeIf, type BusyPath, type Till, type TurnAnswer, type TurnCtx,
@@ -154,6 +155,11 @@ export async function backToFailed(r: IDesktopRollout, name: string, part?: stri
  * since its row was read is in no part, and the yes is not said (`busy`). The move refuses itself while the turn is
  * live (`desktop.service.ts#updateDesktop`); of the two, the later reader sees the other.
  *
+ * #1287: **the till's devices are those it is assigned AND those its bridges hold** (`devicesOfTill`): a device taken off
+ * the till keeps its bridge until the hub lets it go, and a receipt open on it is cut by the install all the same. One
+ * registered after this read is refused by its registration, which reads the assignment again after it claimed the
+ * device (`fiscal-bridge.ts`), so nothing of the till holds a device the yes does not name.
+ *
  * #1434 mend 2 (ruling 1): **a way back asks it too.** A turn at `failed` (its verdict failed, nothing refused yet) is
  * asked the same question when the till is free, with the same checks (`sells`, the server's trial, each device's part
  * and `receipt_open`, the budget, the devices read again, the seal) but the rollout's stop, which that verdict made. Its
@@ -184,7 +190,7 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
   // The hops of "does it sell" to the devices' processes obey the deadline too.
   const signal = AbortSignal.timeout(cut(answerLeft))
   const busy = (path: BusyPath, ended = true) => busyNo(path, { turn: input.turn }, ended)
-  const deviceIds = (till.fiscalDeviceIds ?? []).map(String)
+  let deviceIds = (till.fiscalDeviceIds ?? []).map(String)
   /**
    * The turn's end: waited for while the deadline allows, and left to run after it. #1434 (N2): true once its write
    * answered; false when it failed or runs on past the deadline, so it may not have landed.
@@ -207,6 +213,7 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
     // #1434 mend 4 (ruling 1): an ended turn is not replaced by a new one, nor by a way back's yes, until its word.
     const ended = await bounded(endedTurnOf(orgId, till, cut(answerLeft)))
     if (ended) return ended
+    deviceIds = await bounded(devicesOfTill(orgId, till, cut(answerLeft)))
     for (let i = 0; i < TRIES; i++) {
       const r = await bounded(
         DesktopRollout.findOne({ orgId, version: input.version, 'turn.name': input.turn }).maxTimeMS(cut(answerLeft)).lean<IDesktopRollout>().exec(),

@@ -1,6 +1,7 @@
 import { Desktop, type ITillWord } from 'db/models'
 import { HomeElsewhereError, homeOf, isHomeHere } from 'db/home/home'
 import { nodeRole } from 'config'
+import { devicesOfTill } from './till-bridges.service'
 
 /**
  * #1286, "The server knows which till sells" (`docs/architecture/updates-without-a-gap.md`): the hub's one answer
@@ -604,7 +605,9 @@ export async function tillSells(
   noteHubAnswering(now)
   const row: any = await Desktop.findOne({ _id: desktopId, orgId, status: 'active' }, { fiscalDeviceIds: 1, lastSeenAt: 1, keyRotatedAt: 1, lastPresence: 1 }).lean()
   if (!row) return null
-  const devices = new Set<string>((row.fiscalDeviceIds ?? []).map(String))
+  // #1287: the devices its shell still holds count beside those it is assigned: one just taken off it may be printing.
+  row.fiscalDeviceIds = await devicesOfTill(orgId, row)
+  const devices = new Set<string>(row.fiscalDeviceIds)
   const others: any[] = devices.size
     ? await Desktop.find({ orgId, _id: { $ne: row._id }, 'lastPresence.words.deviceIds': { $in: [...devices] } }, { 'lastPresence.words': 1 }).lean()
     : []

@@ -89,6 +89,8 @@ const REFUSALS: Record<string, string> = {
   // FR-29.23, FR-29.26: "try again", never a sign-out.
   session_check_unavailable: 'common.sessionCheckUnavailable',
   query_timeout: 'common.queryTimeout',
+  // #1287: the till's printer is being taken off it, or is just being changed (a 503, which is said here).
+  fiscal_device_changing: 'cashRegister.receipt.deviceChanging',
   // #1474: an address whose id cannot name a record: the server's 404 (`services/biz/route-ids.ts`), and the web's own
   // for an address it does not send (`ui-shared/composables/missing-id.ts`).
   no_such_record: 'common.noSuchRecord',

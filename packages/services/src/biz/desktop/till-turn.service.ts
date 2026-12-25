@@ -556,6 +556,8 @@ async function askedTurn(orgId: string, till: Till, input: AskInput, ctx: TurnCt
     // "no" (0.1.18, `update.rs#learn_turn`); refused, it would hold on to a turn that is gone.
     const stop = input.runs === input.version ? 'open' : await readStop(orgId, input.version)
     if (stop === 'unread') return busyNo('before_read')
+    // The order of the org's tills, and its stop, are its own server's: no leave from here (`readStop`).
+    if (stop === 'elsewhere') return no('home_elsewhere')
     if (stop === 'open') return { answer: 'no_turn' }
     // As below: an own yes it did not hear ends before the refusal.
     if (mineAt && !own && (await endedOwn(orgId, mineAt, till, input, ctx, now)) === 'older') return busyNo('before_read')
@@ -763,7 +765,7 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
     // #1476 mend 1 (ruling 1): a till that goes back takes its device's proof of the version with it.
     let wentBack = false
     switch (word.step) {
-      case 'installing':
+      case 'installing': {
         if (!ofVersion || freeNow) return answer(false, false)
         // #1434 mend 1 (P6): said again (its answer lost): acknowledged, and nothing renewed (`installingAt` stands).
         if (t.step === 'installing') return answer(true, false)
@@ -779,12 +781,15 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
           if (await writeIf(r, { turn: null }, keepShut(t, now), { 'turn.name': t.name, 'turn.step': t.step })) return answer(false, false, told)
           continue
         }
-        // A till with a device has taken the version: the next one with a device waits for a printer that answered.
-        set = { 'turn.step': 'installing', 'turn.installingAt': new Date(now), 'turn.lastWordAt': new Date(now), ...(t.deviceIds.length ? { deviceTillTook: true } : {}) }
-        if (t.deviceIds.length) more = { $push: { deviceTook: { desktopId: t.desktopId, turn: t.name, at: new Date(now) } } }
+        // A till with a device has taken the version: the next one with a device waits for a printer that answered. By its
+        // assignment: the yes names a device it only still holds too, and that one's answer proves nothing for it.
+        const carries = (till.fiscalDeviceIds ?? []).length > 0 && t.deviceIds.length > 0
+        set = { 'turn.step': 'installing', 'turn.installingAt': new Date(now), 'turn.lastWordAt': new Date(now), ...(carries ? { deviceTillTook: true } : {}) }
+        if (carries) more = { $push: { deviceTook: { desktopId: t.desktopId, turn: t.name, at: new Date(now) } } }
         // N1: written only while the turn is not taken back, by the clock read again for the write.
         only = { 'turn.lastWordAt': { $gte: new Date(clock() - TAKE_BACK_MS) } }
         break
+      }
       case 'started':
         if ((t.step === 'going_back' || t.step === 'failed') && word.version && word.version !== r.version) {
           // Back on the version before: the turn that failed ends here (#1434 mend 2: at `failed` too, a way back with

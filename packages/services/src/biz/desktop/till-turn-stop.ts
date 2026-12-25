@@ -1,4 +1,5 @@
 import { DesktopRollout, type IDesktopRollout } from 'db/models'
+import { homeOf, isHomeHere } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { within } from './till-turn-deadline.js'
 
@@ -14,12 +15,21 @@ export const isStopped = (r: Pick<IDesktopRollout, 'state'> | null | undefined):
 export const STOP_READ_MS = 3_000
 
 /**
- * Whether the org's rollout of the version is stopped now. `unread`: the record could not be read in time, or at all.
+ * Whether the org's rollout of the version is stopped now. `elsewhere` (#1287, and #1507's second point): the org is not
+ * written here, its home being another server or a move having frozen it, so its rollout is not here to be read: no till
+ * may install on this server's word, or two would at once, or one a version stopped at home. Nothing is lost by it: the
+ * till sells on, and gets its turn from the org's home once it is pointed there, or here once the org is active here
+ * again. `unread`: the record could not be read in time, or at all.
  * The till is then told to ask again, never given the version (it may be the one that crash-loops) and never an error of
  * ours: a till that waits for a version sells as before.
  */
-export async function readStop(orgId: string, version: string, withinMs = STOP_READ_MS): Promise<'stopped' | 'open' | 'unread'> {
+export async function readStop(orgId: string, version: string, withinMs = STOP_READ_MS): Promise<'stopped' | 'open' | 'unread' | 'elsewhere'> {
   try {
+    if (!(await within(isHomeHere(orgId), () => withinMs))) {
+      const { home, state } = await homeOf(orgId)
+      logger.info({ orgId, version, home, state }, 'The turn: a till asks here for an update, and its organisation is not written here: it is told to wait for its own server')
+      return 'elsewhere'
+    }
     // Bounded on the server, and here too: a read may wait for a connection first.
     const r = await within(
       DesktopRollout.findOne({ orgId, version }, { state: 1 }).maxTimeMS(withinMs).lean<Pick<IDesktopRollout, 'state'>>().exec(),

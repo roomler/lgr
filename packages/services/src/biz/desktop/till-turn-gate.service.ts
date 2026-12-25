@@ -1,8 +1,16 @@
-import { DesktopRollout } from 'db/models'
-import { homeScope } from 'db/home/home'
+import { DesktopRollout, POSSession } from 'db/models'
+import { hubScope } from 'db/home/home'
 import { installBegan, turnFree } from './till-turn.service'
 
 const ms = (d: Date | string | number | null | undefined): number => (d == null ? 0 : new Date(d).getTime())
+
+/**
+ * The till sessions open on this server's tills, a control Z in doubt among them: what the gate of the server's own update
+ * defers on (FR-20.20), said as `posOpen` in the control socket's status. An org `freezing` for a move counts (`hubScope`).
+ */
+export async function openTillSessions(): Promise<number> {
+  return POSSession.countDocuments({ status: { $in: ['open', 'closing_control'] }, ...(await hubScope()) }).exec()
+}
 
 /**
  * The API's answer to the gate of the server's own update (row 84): whether a till holds the turn, and once its
@@ -15,10 +23,11 @@ const ms = (d: Date | string | number | null | undefined): number => (d == null 
  * A till gone on without (`silentRefused`) holds no gate: it was silent past the gate's 15 minutes already.
  * A way back counts as an install (mend 3, F4): at `failed` timed from the verdict that failed, at `going_back` from
  * the way back's yes (#1434 mend 2).
+ * An org `freezing` here for a move counts (`hubScope`): its till installs whatever the org's record says of writes.
  */
 export async function tillTurnForGate(now = Date.now()): Promise<{ held: boolean; installSince: string | null; installSecsAgo: number | null }> {
   const rows = await DesktopRollout.find(
-    { ...(await homeScope()), $or: [{ turn: { $ne: null } }, { 'yeses.until': { $gt: new Date(now) } }] },
+    { ...(await hubScope()), $or: [{ turn: { $ne: null } }, { 'yeses.until': { $gt: new Date(now) } }] },
     { turn: 1, yeses: 1 },
   ).lean()
   let held = false
