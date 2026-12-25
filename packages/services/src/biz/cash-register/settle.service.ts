@@ -52,7 +52,7 @@ import { AuditLog, Invoice } from 'db/models'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { LEASE_MS, takeLease } from '../hot-path-key.js'
 import { assertByHand, momentOffSlip, withItsUnp, writeByHand, type OffTheSlip } from './by-hand.js'
-import { moneyMissing, printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
+import { moneyMissing, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
 import { neverSent } from './unsent-sale.js'
 import { runReceiptSteps } from './payment-receipt.service.js'
 import { PAYMENT_RECEIPT, PAYMENT_STORNO } from './pos-union.js'
@@ -276,7 +276,8 @@ async function correctReceiptNumber(c: RegisterContext, doc: any, answer: Settle
           : !old && doc.register.fiscal?.attemptedAt ? { 'register.printedAt': doc.register.fiscal.attemptedAt } : {}),
         ...(confirmedOver ? { 'register.settled.confirmedOver': confirmedOver } : {}),
       },
-      ...(confirmedOver ? {} : { $unset: { 'register.settled.confirmedOver': 1 } }),
+      // What stood of a number that could not be read (`numberUnread`) is answered by it.
+      $unset: { ...(confirmedOver ? {} : { 'register.settled.confirmedOver': 1 }), ...(numberUnread(doc) ? { 'register.receiptError': 1 } : {}) },
     },
     { new: true, session },
   ).lean().exec()

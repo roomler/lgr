@@ -95,3 +95,9 @@ export function receiptNumberMissing(doc: any): boolean {
   // One from before the print's state was kept: only what stands for its number says that it printed.
   return reg?.fiscal?.state ? reg.fiscal.state === 'printed' : !!reg?.fiscalReceiptNumber
 }
+
+/** #1617: one that printed, a storno too, whose number LGR could not read, and says so (`stood-still.ts#numberLeft`): a person looks at the slip. */
+export function numberUnread(doc: any): boolean {
+  const reg = doc?.register
+  return !!reg?.isFiscal && reg.fiscal?.state === 'printed' && !reg.fiscal.inDoubt && doc.status !== 'voided' && !!reg.receiptError && !hasReceiptNumber(doc)
+}
