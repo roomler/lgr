@@ -41,6 +41,18 @@ this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one are
     device "connected" by nobody. It is let go at once. One that closed before it claimed claims nothing: its claim took the row from
     under a receipt that the new connection was printing, and the sale was booked `failed` (late-RV11). Tests: the rows of #1637 in `integration/till-turn-bridges.flow.test.ts` (real
     registrations, a simulated device) and in `integration/fiscal-presence-clocks.flow.test.ts`.
+  - **What an old connection of a till left its new one** (#1641, from the review of #1638, walked and never seen in a shop): a claim
+    on its way when its socket closed still took the row, and the receipt of the new connection was booked `failed`; and a tick that fell
+    between the two told a till's own live connection `evicted`, after which its shell does not come back until LGR Desktop starts
+    again. Now the connection opened later has the device, here by the order of their opening, between two processes by `takenAt` (a new
+    field of the row, by the database's clock; a row without it is taken as before, so there is no migration). The server says `evicted`
+    only for another page or till, or a revocation, so the shells already installed come back by themselves, with no update of theirs.
+    A row that goes while a claim asks whose it is is claimed again, where the bridge was told `registration_failed`.
+    Between two processes the later connection may be refused once, when the earlier one's claim lands between its opening and its
+    own claim: it tries again after a second or two. Not closed: two PCs with one till's identity (a copied disk) take the device
+    from each other again and again, across processes too, where the first was told `evicted` and stayed out.
+    Tests: `integration/fiscal-bridge-orders.flow.test.ts` walks the orders of the claims, their answers, the closes and the tick,
+    all of them in the short scenarios and 2 000 in each long one.
   - `connected` / `bridgedBy` (device list, close preview, terminal) = held by this process OR a live
     row anywhere.
 - **No reset at boot** (FR-24.46): the `fiscal-presence` scheduler marks offline only `online` devices

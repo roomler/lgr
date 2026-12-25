@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
@@ -30,7 +31,7 @@ export const MAY_BE_TAKEN_MS = 15_000
  * by itself, its connection and that moment, and never by which of two moments came first: a wall clock set back after a till had
  * connected made its claim younger than every print, and none printed until the clock had passed it again.
  */
-interface Beat { connId: string; kind: FiscalHolderKind; claimedAt: Date; at: Moment; /** Its row went, or it was let go here: a row that is its own again brings only the first back (#1630). */ gone?: 'lost' | 'let-go' }
+interface Beat { connId: string; kind: FiscalHolderKind; /** Whose connection it is (`principalOf`). */ who?: string; claimedAt: Date; at: Moment; /** Its row went, or it was let go here: a row that is its own again brings only the first back (#1630). */ gone?: 'lost' | 'let-go' }
 const beats = new Map<string, Beat>()
 const beatKey = (key: PresenceKey) => `${key.orgId}:${key.deviceNumber}`
 function landed(key: PresenceKey, connId: string, at: Moment): void {
@@ -38,10 +39,10 @@ function landed(key: PresenceKey, connId: string, at: Moment): void {
   if (beat?.connId === connId) beat.at = at
 }
 /** #1630: the row that stands is this connection's, by the claim it names. What a print began on is kept only while it is that very claim. */
-function stands(key: PresenceKey, row: Pick<IFiscalPresence, 'connId' | 'kind' | 'connectedAt' | 'evict'>, at: Moment): void {
+function stands(key: PresenceKey, row: IFiscalPresence, at: Moment): void {
   const beat = beats.get(beatKey(key))
   if (beat?.connId === row.connId && !beat.gone && +beat.claimedAt === +row.connectedAt) beat.at = at
-  else beats.set(beatKey(key), { connId: row.connId, kind: row.kind, claimedAt: row.connectedAt, at })
+  else beats.set(beatKey(key), { connId: row.connId, kind: row.kind, claimedAt: row.connectedAt, at, who: principalOf(row) })
   if (row.evict) beats.get(beatKey(key))!.gone = 'lost'
 }
 /** ⚠ A bridge that goes takes its line with it. A device the server opened over TCP still answers until it is closed, and that is after. */
@@ -56,6 +57,21 @@ function letGo(key: PresenceKey, connId: string): void {
 export function heldByAnother(key: PresenceKey, connId: string): boolean {
   const beat = beats.get(beatKey(key))
   return !!beat && beat.connId !== connId
+}
+
+/**
+ * #1641: the ids of this process's connections, in the order they were OPENED. A page and a till open the next one only once they
+ * gave the one before up, so of two of the same page or till the later opened is the one it listens on, whatever order their
+ * registrations and the database's answers come in. ⚠ `RUN`: a container started again in its pod has the same `POD_ID`, and counts from 1.
+ */
+const RUN = randomUUID()
+let opened = 0
+export const nextConnId = (): string => `${RUN}:${++opened}`
+const orderOf = (connId: string): number => connId.startsWith(`${RUN}:`) ? Number(connId.slice(RUN.length + 1)) : NaN
+/** Whether `a` was opened after `b`; undefined where one of them is no numbered connection of this run. */
+function openedAfter(a: string, b: string): boolean | undefined {
+  const by = orderOf(a) - orderOf(b)
+  return Number.isNaN(by) ? undefined : by > 0
 }
 
 /** ⚠ Never an ok without a row (#1630): whoever asked tries again. */
@@ -111,19 +127,24 @@ function indexesReady(): Promise<unknown> {
 
 /** A heartbeat, by the database's clock. */
 const beatNow = { $currentDate: { heartbeatAt: true } } as const
+/** A claim: a heartbeat, and since when the row is this connection's (#1641), by that clock too. */
+const claimNow = { $currentDate: { heartbeatAt: true, takenAt: true } } as const
 /** What a query asks of a row that heartbeated within `ms`, by the database's clock. A live one: within `DEAD_MS`. */
 export const beatWithin = (ms: number) => ({ $expr: { $gte: ['$heartbeatAt', { $subtract: ['$$NOW', ms] }] } })
 
 /**
- * The same principal as the row's, reconnecting: it takes its own row over at once.
+ * Who holds a device, the same across its reconnects; undefined where nothing tells two of them apart.
  * ⚠ A browser tab is recognised by its `instanceId` only. Two tabs of the same cashier are two
  * principals, and only one of them may hold the port.
  */
-function samePrincipal(row: IFiscalPresence, holder: FiscalHolder): boolean {
-  if (row.kind !== holder.kind) return false
-  if (holder.kind === 'desktop') return !!holder.desktopId && row.desktopId === holder.desktopId
-  if (holder.kind === 'user') return !!holder.instanceId && row.instanceId === holder.instanceId
-  return holder.kind === 'server' && row.podId === POD_ID
+function principalOf(h: Pick<FiscalHolder, 'kind' | 'desktopId' | 'instanceId'> & { podId?: string }): string | undefined {
+  const id = h.kind === 'desktop' ? h.desktopId : h.kind === 'user' ? h.instanceId : h.podId ?? POD_ID
+  return id ? `${h.kind}:${id}` : undefined
+}
+/** The same principal as the row's, reconnecting: it takes its own row over at once, and is never told that somebody took its device (#1641). */
+export function samePrincipal(row: Parameters<typeof principalOf>[0], holder: FiscalHolder): boolean {
+  const who = principalOf(holder)
+  return !!who && principalOf(row) === who
 }
 
 export type ClaimResult =
@@ -135,17 +156,21 @@ export type ClaimResult =
  * when the holder is this same principal reconnecting, or when `takeover` is asked for (an admin;
  * the caller checks the right). `previous` is the row that was replaced, so the caller can evict a
  * socket of its own or audit the takeover.
+ *
+ * ⚠ #1641: a connection never takes a device from a LATER one of the same page or till, whose print it would cut. Here the order
+ * of their opening says which is later; of another process's, whether its row was taken since this one opened (`openedAt`), by the
+ * database's clock. The later one refused by that, in the moment both sign in, tries again and is then the latest.
+ * `back`: a routed bridge whose row went takes it back, and takes none from another process: that one is the later.
  */
 export async function claimPresence(
   key: PresenceKey & { deviceId: string },
   holder: FiscalHolder,
-  conn: { connId: string; podAddr?: string | null },
-  opts: { takeover?: boolean } = {},
+  conn: { connId: string; podAddr?: string | null; openedAt?: Moment },
+  opts: { takeover?: boolean; back?: boolean } = {},
 ): Promise<ClaimResult> {
   // ⚠ The unique index IS the rule: wait until it exists (Mongoose builds indexes in the background).
   await indexesReady()
-  const now = new Date()
-  const at = moment()
+  let at = moment()
   const doc = {
     orgId: new mongoose.Types.ObjectId(key.orgId),
     deviceNumber: key.deviceNumber,
@@ -158,8 +183,9 @@ export async function claimPresence(
     podId: POD_ID,
     ...(conn.podAddr ? { podAddr: conn.podAddr } : {}),
     connId: conn.connId,
-    connectedAt: now,
+    connectedAt: new Date(),
   }
+  const who = principalOf(doc)
   // What the row it replaces may have, and this one has not.
   const without = Object.fromEntries(['userId', 'desktopId', 'instanceId', 'podAddr', 'evict'].filter(f => !(f in doc)).map(f => [f, 1]))
   let before = beats.get(beatKey(key))
@@ -168,54 +194,86 @@ export async function claimPresence(
   const claimed = () => {
     const beat = beats.get(beatKey(key))
     if (beat !== before && beat?.connId === conn.connId) return
-    beats.set(beatKey(key), { connId: conn.connId, kind: holder.kind, claimedAt: now, at })
+    beats.set(beatKey(key), { connId: conn.connId, kind: holder.kind, claimedAt: doc.connectedAt, at, who })
+  }
+  /** #1641: this page's or till's later connection has the line: this one is given up, whatever the row says. Its line is the answer. */
+  const laterHere = (): IFiscalPresence | null => {
+    const line = beats.get(beatKey(key))
+    if (!line || !who || line.who !== who || !openedAfter(line.connId, conn.connId)) return null
+    return { ...doc, connId: line.connId, connectedAt: line.claimedAt } as unknown as IFiscalPresence
+  }
+  /** The same of a row that was read, its own principal's. */
+  const isLater = async (row: IFiscalPresence): Promise<boolean> => {
+    const here = openedAfter(row.connId, conn.connId)
+    if (here !== undefined) return here
+    if (opts.back) return true
+    if (!conn.openedAt) return false
+    // ⚠ Not one of a moment to come: a database whose clock was set back would keep a till off its own device until then.
+    const since = { $gte: ['$takenAt', { $subtract: ['$$NOW', agoOf(conn.openedAt)] }] }
+    return !!await FiscalPresence.exists({ _id: row._id, connId: row.connId, $expr: { $and: [since, { $lte: ['$takenAt', '$$NOW'] }] } }).exec()
   }
   /**
-   * #1637: the row, once it is another's: a later claim of another connection here (the page, the till connected again) was answered
-   * before this one, and its bridge prints. ⚠ Which of the two came last only the row says, and it is read again for as long as the
-   * line changes meanwhile. Null: this claim stands, and nothing ran since that was known.
+   * #1637: this claim was written, and another connection here may have been answered before it, and prints. A later one of the
+   * same page or till has the device: a row this one put in where the later one's had gone is taken out again (#1641). Of any
+   * other, only the row says which claim came last, and it is read again for as long as the line changes meanwhile.
+   * Null: this claim stands, and nothing ran since that was known. `again`: the row went, or is another claim of this very
+   * connection, or of an earlier one, so the claim is made once more.
    */
-  const passedBy = async (claimedAt: Date): Promise<IFiscalPresence | null> => {
+  const passedBy = async (claimedAt: Date): Promise<IFiscalPresence | 'again' | null> => {
     for (let line = beats.get(beatKey(key)); line && line !== before && line.connId !== conn.connId; line = beats.get(beatKey(key))) {
+      const later = laterHere()
+      if (later) {
+        await FiscalPresence.deleteOne({ orgId: doc.orgId, deviceNumber: key.deviceNumber, connId: conn.connId }).exec()
+        return later
+      }
       before = line
       const row = await FiscalPresence.findOne({ orgId: doc.orgId, deviceNumber: key.deviceNumber }).lean<IFiscalPresence>().exec()
-      if (!row) throw cameAndWent()
-      if (row.connId !== conn.connId || +row.connectedAt !== +claimedAt) return row
+      if (row && row.connId !== conn.connId && openedAfter(conn.connId, row.connId) !== true) return row
+      if (row?.connId !== conn.connId || +row.connectedAt !== +claimedAt) return 'again'
     }
     return null
   }
+  let previous: IFiscalPresence | null = null
   for (let attempt = 0; attempt < 5; attempt++) {
+    const later = laterHere()
+    if (later) return { ok: false, holder: later }
+    let wrote = false
     try {
       // An insert: no row has this id. ⚠ Not `create`, which knows no `$currentDate`.
-      await FiscalPresence.updateOne({ _id: new mongoose.Types.ObjectId() }, { $set: doc, ...beatNow }, { upsert: true }).exec()
-      const its = await passedBy(now)
-      if (its) return { ok: false, holder: its }
-      claimed()
-      return { ok: true, previous: null }
+      await FiscalPresence.updateOne({ _id: new mongoose.Types.ObjectId() }, { $set: doc, ...claimNow }, { upsert: true }).exec()
+      wrote = true
     } catch (e: any) {
       if (e?.code !== 11000) throw e
     }
-    // Lean: a hydrated row has an `evict`, an empty one, whether it was asked to let go or not.
-    const row = await FiscalPresence.findOne({ orgId: doc.orgId, deviceNumber: key.deviceNumber }).lean<IFiscalPresence>().exec()
-    if (!row) continue // released between the insert and the read: try again
-    // A re-register of this very connection. ⚠ Its claim may be one whose answer never came: it is put in memory by its row (#1630).
-    if (row.connId === conn.connId) {
-      if (!await beatOf(row)) continue
-      const newer = await passedBy(row.connectedAt)
-      if (newer) return { ok: false, holder: newer }
-      stands(key, row, at)
-      return { ok: true, previous: null }
+    if (!wrote) {
+      // Lean: a hydrated row has an `evict`, an empty one, whether it was asked to let go or not.
+      const row = await FiscalPresence.findOne({ orgId: doc.orgId, deviceNumber: key.deviceNumber }).lean<IFiscalPresence>().exec()
+      if (!row) continue // released between the insert and the read: try again
+      // A re-register of this very connection. ⚠ Its claim may be one whose answer never came: it is put in memory by its row (#1630).
+      if (row.connId === conn.connId) {
+        if (!await beatOf(row)) continue
+        const its = await passedBy(row.connectedAt)
+        if (its === 'again') continue
+        if (its) return { ok: false, holder: its }
+        stands(key, row, at)
+        return { ok: true, previous }
+      }
+      // Replace only the row we read: if someone else replaced it meanwhile, read again. A live one of somebody else stays.
+      const its = { _id: row._id, connId: row.connId }
+      if (samePrincipal(row, holder) ? await isLater(row) : !opts.takeover && await FiscalPresence.exists({ ...its, ...beatWithin(DEAD_MS) }).exec()) return { ok: false, holder: row }
+      if ((await FiscalPresence.updateOne(its, { $set: doc, $unset: without, ...claimNow }).exec()).matchedCount !== 1) continue
+      previous ??= row
     }
-    // Replace only the row we read: if someone else replaced it meanwhile, read again. A live one of somebody else stays.
-    const its = { _id: row._id, connId: row.connId }
-    if (!samePrincipal(row, holder) && !opts.takeover && await FiscalPresence.exists({ ...its, ...beatWithin(DEAD_MS) }).exec()) return { ok: false, holder: row }
-    const replaced = await FiscalPresence.updateOne(its, { $set: doc, $unset: without, ...beatNow }).exec()
-    if (replaced.matchedCount === 1) {
-      const newer = await passedBy(now)
-      if (newer) return { ok: false, holder: newer }
+    const its = await passedBy(doc.connectedAt)
+    if (!its) {
       claimed()
-      return { ok: true, previous: row }
+      return { ok: true, previous }
     }
+    if (its !== 'again') return { ok: false, holder: its }
+    // ⚠ Another claim from here on, by its moment too: a print begun on the one that went stays lost.
+    doc.connectedAt = new Date(Math.max(Date.now(), +doc.connectedAt + 1))
+    at = moment()
+    before = beats.get(beatKey(key))
   }
   const row = await FiscalPresence.findOne({ orgId: doc.orgId, deviceNumber: key.deviceNumber }).exec()
   if (row) return { ok: false, holder: row }
@@ -228,17 +286,17 @@ async function beatOf(row: Pick<IFiscalPresence, '_id' | 'connId' | 'connectedAt
 }
 
 /** Why a holder lost its row: another connection has it, or someone asked it to let go. */
-export type LostReason = { connId: string; reason: 'taken_over' | 'released' | string; by?: string }
+export type LostReason = { connId: string; reason: 'taken_over' | 'replaced' | 'released' | string; by?: string }
 
 /**
  * The holder's heartbeat. Returns the connections that no longer own their row, with why: the row
- * names another connection (taken over), carries an `evict` (a revocation or a takeover decided on
- * another pod), or is gone.
+ * names another connection (taken over, or `replaced` where that is the same page or till, `as`, #1641),
+ * carries an `evict` (a revocation or a takeover decided on another pod), or is gone.
  *
  * ⚠ #1630: a row that is this connection's, by a claim memory does not know (its answer never came), is its own from here on. A
  * print that began before that claim stays lost.
  */
-export async function heartbeatPresence(held: Array<PresenceKey & { connId: string }>): Promise<LostReason[]> {
+export async function heartbeatPresence(held: Array<PresenceKey & { connId: string; as?: FiscalHolder }>): Promise<LostReason[]> {
   const at = moment()
   const lost: LostReason[] = []
   for (const h of held) {
@@ -251,13 +309,14 @@ export async function heartbeatPresence(held: Array<PresenceKey & { connId: stri
     if (res.matchedCount === 1 && its?.gone !== 'lost') { landed(h, h.connId, at); continue }
     // Lost, and its line is only cut by whoever is told of it: a print has to hear of it first.
     if (its) its.gone ??= 'lost'
-    const row = await FiscalPresence.findOne({ orgId: new mongoose.Types.ObjectId(h.orgId), deviceNumber: h.deviceNumber }).lean().exec()
+    const row = await FiscalPresence.findOne({ orgId: new mongoose.Types.ObjectId(h.orgId), deviceNumber: h.deviceNumber }).lean<IFiscalPresence>().exec()
     if (row && row.connId === h.connId && !row.evict) {
       // #1637: unless another connection claimed it here while this was asked.
       if (its?.gone === 'lost' && await beatOf(row) && beats.get(beatKey(h)) === its) stands(h, row, at)
       continue
     }
     if (row && row.connId === h.connId && row.evict) lost.push({ connId: h.connId, reason: row.evict.reason })
+    else if (row && h.as && samePrincipal(row, h.as)) lost.push({ connId: h.connId, reason: 'replaced' })
     else if (row) lost.push({ connId: h.connId, reason: 'taken_over', by: row.label })
     else lost.push({ connId: h.connId, reason: 'released' })
   }

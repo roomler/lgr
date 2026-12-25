@@ -6,11 +6,13 @@ import { anyOnItsWay, deviceTurnTaken } from 'fiscal/device-turn'
 import { isDeviceConnected, registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { Desktop } from 'db/models'
 import { carriesNow } from 'services/biz/desktop/till-bridges.service'
+import { claimPresence, releasePresence, samePrincipal, type FiscalHolder, type LostReason } from 'services/biz/fiscal-presence.service'
 import { HomeElsewhereError, anyOrgAwayFromHome, homeOf, isHomeHere } from 'db/home/home'
 import { getRepos } from 'services/context'
 import { RoleCheckUnavailableError, attachAccess } from 'services/biz/access/live'
 import { can, type AccessCaller } from 'services/biz/access/evaluate'
 import { logger } from 'services/logger'
+import { podAddr } from '../tunnel/pod.js'
 
 /**
  * What a fiscal bridge's registration does with its device, beside the socket itself (`fiscal-bridge.ts`): the driver
@@ -163,6 +165,8 @@ export interface HeldBridge {
   key: object
   /** The till a desktop's bridge is; a browser's is none. */
   holder?: PrinterHolder
+  /** Who holds it, as its presence row says: a till or a page. */
+  as?: FiscalHolder
 }
 
 /** What only the hub knows of a held bridge: whether it is still the registered one, has a command out, and how it goes. */
@@ -244,6 +248,26 @@ export async function takenOffMeanwhile(till: PrinterHolder | undefined, deviceI
   if (carried) toldOff.delete(offKey(till, deviceId))
   else sayTakenOff(till, deviceId, deviceNumber)
   return !carried
+}
+
+/**
+ * #1641: a held bridge whose presence row is not its own any more. Where the row went (a manual cleanup, a sweep), or an earlier
+ * connection of the same till or page put its own in, it is claimed back rather than a working till dropped. Null: nothing is
+ * left to do. Else why the bridge goes: `replaced` by a later connection of its own, which is no eviction, or taken by another.
+ *
+ * ⚠ Only for the bridge that is routed, asked before the claim and after it: one whose socket closed, or whose till came back,
+ * meanwhile left a row that nobody would ever let go of, and the till's new connection lost its device to it.
+ */
+export async function takeBack(h: HeldBridge, lost: LostReason, hub: HubOfBridges): Promise<LostReason | null> {
+  if (!hub.holds(h)) return null
+  if (!['released', 'replaced'].includes(lost.reason) || !h.deviceId || !h.as) return lost
+  const again = await claimPresence({ orgId: h.orgId, deviceNumber: h.deviceNumber, deviceId: h.deviceId }, h.as, { connId: h.connId, podAddr: podAddr() }, { back: true })
+  if (!hub.holds(h)) {
+    if (again.ok) await releasePresence(h, h.connId)
+    return null
+  }
+  if (again.ok) return null
+  return samePrincipal(again.holder, h.as) ? { connId: h.connId, reason: 'replaced' } : { connId: h.connId, reason: 'taken_over', by: again.holder.label }
 }
 
 /** A bridge out of the routing whose reason to go is over before its command ended: routed again (#1222). */

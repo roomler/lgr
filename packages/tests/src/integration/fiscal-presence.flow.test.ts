@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup.js'
 import { createTestOrg, createTestUser, createTestWarehouse, createTestFiscalDevice } from '../helpers/factories.js'
 import { beatenAgo } from '../helpers/wall-clock'
-import { FiscalDevice, FiscalPresence } from 'db/models'
+import { AuditLog, FiscalDevice, FiscalPresence } from 'db/models'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import {
   DEAD_MS,
@@ -139,13 +139,43 @@ describe('FR-24.45: the presence row decides who holds a device', () => {
     const ws = fakeWs()
     await handleMessage(ws, register(t, { instanceId: 'tab-1' }))
     // Pod B replaced the row (its own admin took over).
-    await FiscalPresence.updateOne({}, { $set: { connId: 'conn-b', label: 'Boss on pod B', podId: 'pod-b' } })
+    await FiscalPresence.updateOne({}, { $set: { connId: 'conn-b', label: 'Boss on pod B', podId: 'pod-b', instanceId: 'boss-tab' } })
     await presenceTick()
     expect(ws.last('fiscal:bridge:evicted').message).toContain('Boss on pod B')
     expect(ws.closed.length).toBeGreaterThan(0)
     expect(isDeviceConnected(String(t.device._id))).toBe(false)
     // The row is pod B's: the drop here did not release it.
     expect(await FiscalPresence.countDocuments({ connId: 'conn-b' })).toBe(1)
+  })
+
+  it('#1641: an admin whose own page connects again with a takeover does not evict himself: his page would stop for good', async () => {
+    const t = await till()
+    const [old, live] = [fakeWs(), fakeWs()]
+    for (const ws of [old, live]) await handleMessage(ws, register({ device: t.device, token: t.adminToken }, { takeover: true, instanceId: 'admin-tab' }))
+    expect({ evicted: old.last('fiscal:bridge:evicted'), closed: old.closed.map(c => c.reason), live: !!live.last('fiscal:bridge:registered') })
+      .toEqual({ evicted: undefined, closed: ['replaced'], live: true })
+    const other = fakeWs()
+    await handleMessage(other, register({ device: t.device, token: t.adminToken }, { takeover: true, instanceId: 'another-tab' }))
+    expect(live.last('fiscal:bridge:evicted')).toBeTruthy()
+  })
+
+  it('#1641: nor is it on the trail that he took it from himself, on another pod; from another page it is', async () => {
+    const took: string[] = []
+    for (const instanceId of ['admin-tab', 'tab-on-b']) {
+      const t = await till()
+      await siblingRow(t, { instanceId })
+      const ws = fakeWs()
+      await handleMessage(ws, register({ device: t.device, token: t.adminToken }, { takeover: true, instanceId: 'admin-tab' }))
+      expect(ws.last('fiscal:bridge:registered')).toBeTruthy()
+      took.push(String(t.device._id))
+    }
+    // An entry is written beside the answer: once the second one's is there, the first one's would be.
+    let trail: any[] = []
+    for (let i = 0; i < 250 && !trail.some(e => String(e.entityId) === took[1]); i++) {
+      await Bun.sleep(20)
+      trail = await AuditLog.find({ entityType: 'fiscalDevice' }).lean()
+    }
+    expect(trail.map(e => String(e.entityId))).toEqual([took[1]])
   })
 
   it('a revocation asked for on another pod (evict) drops the bridge here on the next tick', async () => {
