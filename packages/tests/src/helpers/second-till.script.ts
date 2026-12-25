@@ -5,6 +5,7 @@ import { EltradeFiscalPrinter } from 'fiscal/eltrade'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { initServiceContext } from 'services/context'
 import { createApiApp } from '../../../api/src/api.js'
+import { autoCloseTick } from '../../../api/src/invoicing/lib/session-auto-close.js'
 import { holdServerDevice } from '../../../api/src/websocket/fiscal-server-holds.js'
 import { databaseAlwaysHeard } from './database-heard'
 
@@ -35,6 +36,8 @@ const PLACES: Record<string, (q: { model: string; op: string; filter: any; set: 
   printed: q => q.set?.['register.fiscal.state'] === 'printed',
   failed: q => q.set?.['register.fiscal.state'] === 'failed',
   none: q => q.set?.['register.fiscal']?.state === 'none',
+  // A close's claim on its session (#1646).
+  claim: q => q.model === 'POSSession' && q.set?.status === 'closing_control',
 }
 /**
  * Or right after the write named here landed: its money is held on the invoice, its claim is on the receipt it cites, its
@@ -105,6 +108,12 @@ process.on('message', async (m: any) => {
     if (m.holds) await holdServerDevice({ ...m.holds, deviceId: device, label: 'the second process' })
     tell({ ready: true })
     return
+  }
+  if (m.tick) {
+    // The automatic close's pass (#1646), which holds no document of its own.
+    place = m.stop
+    held = true
+    return tell({ ticked: (await autoCloseTick(new Date(m.tick))).outcomes })
   }
   place = m.stop
   held = false

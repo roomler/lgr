@@ -50,9 +50,14 @@ requirements added since.
      shows as „Closed by itself". The posting job and the event carry no person (`userId` is an ObjectId): the
      entry's actor is the system;
    - the device: **the one the session's documents printed on** (`register.fiscalDeviceNumber`, and its float's), and
-     with nothing printed the warehouse's only device (`session-close.ts#autoCloseDevice`). A session whose documents
-     are on two devices, or a warehouse of two devices and nothing printed, or on a device deactivated since, is left for
-     a person (`device_ambiguous`): a Z owed on the wrong device closes another till's day. Its Z closes the device's
+     with nothing printed the warehouse's only device (`auto-close-device.ts#autoCloseDevice`). **On two devices** (the
+     owner, 2026-12-25, #1646): when all that printed or may have printed on the other one is stornos of the session, it
+     closes on the device its **sales** (a till sale, a payment receipt) were made on, found by its number. That one Z
+     prints; POS Sessions marks the session „No Z-report: …" for the other device (`autoClosedBeside`, `otherDevices`)
+     until LGR has a Z of it. Sales, a payment receipt or the opening amount on both, no sale at all on two, two devices
+     and nothing printed, or a device deactivated since: left for a person (`device_ambiguous`), marked in POS Sessions
+     („Left open for a person", `autoCloseLeft`) and once on the trail, with no failure, so each pass looks again. A Z
+     owed on the wrong device closes another till's day. Its Z closes the device's
      day, sales of a session opened after the closing moment on the same device included, as a person's close does;
    - the Z: when the device is held here, it runs as a person's close runs it. When **the device is not online**
      (nothing holds it, it went before the Z was sent, or it gave no answer), the session closes without it and **the Z

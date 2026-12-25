@@ -24,6 +24,9 @@
  *    (locked, not fiscalized) leaves the session open, a person's, marked `autoCloseLeft` (`device_refused`) for POS
  *    Sessions, and the till keeps selling (#1349, fourth review); so does a Z that never ran on an online device the
  *    device did not refuse (`z_not_run`: `bad_input`, `unsupported`, a Tremol NAK; fifth review).
+ *  - **On two devices** (#1646, the owner's ruling of 2026-12-25): the one its sales were made on, when the other holds only
+ *    stornos of it; that one Z prints, and POS Sessions marks that the other device owes one. Anything else is a person's,
+ *    marked `autoCloseLeft` (`device_ambiguous`), and each pass looks again (`auto-close-device.ts`).
  *  - A session being closed (`closing_control`) is not touched: a live close is somebody's, and a person's dead one goes
  *    back to `open` only when a person presses (`reopenDeadClose`). The automatic close's own dead close (its process
  *    died in the Z) is put back by the pass, past the same lease, marked `zInDoubtAt`: a person's from then on, and the
@@ -39,7 +42,9 @@ import { logger } from 'services/logger'
 import { leaveTheRest } from 'services/scheduler/run-signal'
 import { BULGARIAN_TIME_ZONE, knownTimeZone, localDayOf, localInstant } from 'services/biz/local-day'
 import { deviceTurnTaken } from 'fiscal/device-turn'
-import { DEVICE_AMBIGUOUS, autoClosable, autoCloseDevice, awayTooRecently, closeIsDead, closeSession, deviceHeldNow, reopenDeadClose } from './session-close.js'
+import { createAuditEntry, systemActor } from 'services/biz/audit-log.service'
+import { DEVICE_AMBIGUOUS, autoCloseDevice, markLeftForItsDevice, unmarkLeftForItsDevice } from './auto-close-device.js'
+import { AUTO_CLOSE_ACTOR, autoClosable, awayTooRecently, closeIsDead, closeSession, deviceHeldNow, reopenDeadClose } from './session-close.js'
 
 export { RECENTLY_LOST_MS } from './session-close.js'
 
@@ -89,12 +94,25 @@ async function deviceWait(orgId: string, device: { id: string; deviceNumber?: st
   return awayTooRecently(device.id)
 }
 
+/** The session's device is not one: a person's to close, said in POS Sessions and once on the trail (#1646). */
+async function leftForItsDevice(orgId: string, session: any): Promise<AutoCloseOutcome> {
+  const sessionId = String(session._id)
+  if (await markLeftForItsDevice(orgId, sessionId, autoClosable())) {
+    createAuditEntry({
+      orgId, actor: systemActor(AUTO_CLOSE_ACTOR), action: 'auto_close_left',
+      module: 'pos', entityType: 'pos_session', entityId: sessionId, entityName: session.sessionNumber,
+    })
+  }
+  return { sessionId, closed: false, reason: DEVICE_AMBIGUOUS.code }
+}
+
 /** One session, closed by itself if nothing keeps it open this pass. */
 export async function autoCloseSession(orgId: string, session: any): Promise<AutoCloseOutcome> {
   const sessionId = String(session._id)
   // The device its documents printed on; not one device, a person's (the close asks again once it holds the session).
   const which = await autoCloseDevice(orgId, session)
-  if ('ambiguous' in which) return { sessionId, closed: false, reason: DEVICE_AMBIGUOUS.code }
+  if ('ambiguous' in which) return leftForItsDevice(orgId, session)
+  if (session.autoCloseLeft?.reason === DEVICE_AMBIGUOUS.code) await unmarkLeftForItsDevice(orgId, sessionId)
   const wait = which.device ? await deviceWait(orgId, which.device) : null
   if (wait) return { sessionId, closed: false, reason: wait }
 
@@ -107,6 +125,7 @@ export async function autoCloseSession(orgId: string, session: any): Promise<Aut
     auto: { waitMs: AUTO_CLOSE_TURN_WAIT_MS },
   })
   if (answer?.refused) {
+    if (answer.body?.code === DEVICE_AMBIGUOUS.code) return leftForItsDevice(orgId, session)
     return { sessionId, closed: false, reason: String(answer.body?.code ?? answer.body?.message ?? answer.refused) }
   }
   return { sessionId, closed: true, fiscalStatus: answer.fiscalStatus }

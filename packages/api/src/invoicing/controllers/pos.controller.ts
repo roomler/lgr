@@ -1,4 +1,4 @@
-import { FiscalRoute, deviceFromBodyWarehouse, deviceFromSession, deviceFromTillSale, deviceFromTillStorno } from 'fiscal/fiscal-route'
+import { FiscalRoute, deviceFromBodyWarehouse, deviceFromOpenSession, deviceFromSession, deviceFromTillSale, deviceFromTillStorno } from 'fiscal/fiscal-route'
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { livePresence } from 'services/biz/fiscal-presence.service'
@@ -20,6 +20,8 @@ import { saleInDoubt, saleProgress } from 'services/biz/cash-register/in-doubt'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { buildSessionReport, reportErrorCode, reportErrorRef, type SessionReport } from 'services/biz/cash-register/session-report'
 import { owedZDoor } from '../lib/owed-z.js'
+import { otherDevicesSeen } from '../lib/other-devices.js'
+import { withOwedBeside } from '../lib/auto-close-device.js'
 import {
   carriesLgrsZ, closeIsDead, closeSession, closedAutomatically, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, afterLostReopen, SESSION_PUT_BACK, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
 } from '../lib/session-close.js'
@@ -343,7 +345,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
     const result = await r.posSessions.findAll(filter, { page, size, sort: { [sortBy]: sortOrder } })
     // #1553: the till asks with its sessions, so that a page that lost its basket shows the sale nothing was sent of.
     const open = query.unsent === 'true' ? result.items.filter((s: any) => s.status === 'open').map((s: any) => s.id) : null
-    return { sessions: result.items, ...result, ...(open ? { unsentSales: await unsentSales(orgId, open) } : {}) }
+    const items = await withOwedBeside(orgId, result.items) // #1646
+    return { sessions: items, ...result, items, ...(open ? { unsentSales: await unsentSales(orgId, open) } : {}) }
   }, { isSignIn: true })
   .get('/session/:id', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -411,6 +414,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       deadDocuments: unfinishedRefusal(interrupted).receipts,
       fiscalDevice: device ? { id: device.id, name: device.name, deviceNumber: device.deviceNumber, connected } : null,
       ...(await closesHow()),
+      // #1646: a device other than this one that the session printed on, whose Z the close does not print.
+      ...(await otherDevicesSeen(orgId, session, async () => device)),
     }
   }, { isSignIn: true, fiscalDevice: deviceFromSession })
 
@@ -429,8 +434,10 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       // #1349 (sixteenth review): the server's own failure, which a page says in the org's language.
       // Seventeenth review: with the ref of its log line, for a person to quote.
       ...(reportErrorCode(session.reportError) ? { errorCode: reportErrorCode(session.reportError), errorRef: reportErrorRef(session.reportError) } : {}),
+      // #1646: as it stands now, so that a Z printed since from the device's page is seen.
+      ...(await otherDevicesSeen(orgId, session, () => sessionReportDevice(orgId, session))),
     }
-  }, { isSignIn: true })
+  }, { isSignIn: true, fiscalDevice: deviceFromOpenSession })
   /** Print the session's report again, on its warehouse's connected device. */
   .post('/session/:id/report/print', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -591,7 +598,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
           }
           if (s.status === 'closed') {
             // The close it already made, with its report — printed then, never again.
-            return { session: await r.posSessions.findByIdInOrg(id, orgId), fiscalStatus: s.fiscalStatus, zReportNumber: s.zReportNumber, report: s.report }
+            const others = await otherDevicesSeen(orgId, s, () => sessionReportDevice(orgId, s))
+            return { session: await r.posSessions.findByIdInOrg(id, orgId), fiscalStatus: s.fiscalStatus, zReportNumber: s.zReportNumber, report: s.report, ...others }
           }
           if (Date.now() >= deadline) {
             return status(409, { code: 'idempotency_in_progress', message: 'This close is still being processed — retry with the same Idempotency-Key.' })

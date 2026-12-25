@@ -1,6 +1,6 @@
 ---
 paths:
-  - "packages/api/src/invoicing/lib/{session-close,session-auto-close,owed-z,z-receipt-open,close-not-recorded}.ts"
+  - "packages/api/src/invoicing/lib/{session-close,session-auto-close,auto-close-device,owed-z,z-receipt-open,close-not-recorded}.ts"
   - "packages/api/src/invoicing/controllers/pos*"
   - "packages/api/src/controllers/fiscal-device.controller.ts"
   - "packages/services/src/biz/cash-register/owed-z-sale.ts"
@@ -71,8 +71,7 @@ session carries). Tests:
   without the counter when a float of ours printed between the two: the float moved it.
 - ⚠ **The automatic close claims with the filter its pass read with** (`autoClosable`, in both): a claim on
   `status: 'open'` alone took a session a person's close had put back `zInDoubtAt` since the read, and printed a second
-  Z. It closes on the device the session's documents printed on (`autoCloseDevice`), and a session on two devices, or
-  on none of two, is a person's (`device_ambiguous`). ⚠ Its Z closes the device's fiscal day, so the sales of a session
+  Z. It closes on the device the session's documents printed on (`auto-close-device.ts#autoCloseDevice`). ⚠ Its Z closes the device's fiscal day, so the sales of a session
   opened after the closing moment on the same device (somebody working) land in that Z, not in their own session's: a
   person's close does the same today, and it is not changed. An owed Z first in a close's turn extends its lease
   (`OWED_Z_LEASE_MS`), renewed in the turn after it. The device page's Z on a device that owes one IS that Z
@@ -82,6 +81,14 @@ session carries). Tests:
   others, a manager who confirmed printed another Z over it (eleventh review). ⚠ It still asks (twelfth review): with
   only such sessions open, 409 `closed_by_lgrs_z`, in words that say their day was closed by LGR's Z No. … and this Z
   closes the device's NEXT fiscal day (empty, or the sales rung after it). Whether that day takes a Z is unchanged.
+- ⚠ **A session on two devices closes by itself only when the other one holds nothing but stornos of it** (#1646, the owner's
+  ruling of 2026-12-25), on the device of its sales, by its number, never "the first one connected". What printed and what
+  MAY have decides (`MAY_HAVE_PRINTED`: a doubt, a receipt that came out after all), a payment receipt and the opening
+  amount among it, read again once the close holds the session. Anything else is a person's (`device_ambiguous`): marked
+  `autoCloseLeft` with no `fiscalStatus: 'failed'`, or no later pass would look again.
+- ⚠ **The mark of the other device sends nobody to print a Z while a session is open on it** (#1646, `withOwedBeside`,
+  `pos.sessions.otherDeviceZTitle`): that session's own close prints it. It is read as the list is, and goes with LGR's next Z
+  of that device; a person's close is not marked, for its dialog said it.
 - ⚠ **LGR's Z closes a session's day only on the device it printed on** (`lgrsZOn`: the session's `fiscalDeviceId`, or
   none named; twelfth review). The gate-off close (`closedByLgrsZ`), its preview's `lgrsZ` and the device page's list
   all ask it. Two devices, LGR's Z on A and its record failed, the gate off: the close resolved B (the warehouse's
