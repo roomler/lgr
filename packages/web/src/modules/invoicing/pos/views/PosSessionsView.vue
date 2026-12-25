@@ -104,7 +104,7 @@
                 color="warning"
                 variant="tonal"
                 prepend-icon="mdi-printer-alert"
-                :title="$t('pos.sessions.otherDeviceZTitle', { device: d.deviceNumber ? `${d.name} (${d.deviceNumber})` : d.name })"
+                :title="d.gone || d.sessionOpen ? otherDevicesOwing(t, [d])[0] : $t('pos.sessions.otherDeviceZTitle', { device: d.deviceNumber ? `${d.name} (${d.deviceNumber})` : d.name })"
                 data-testid="session-other-device-z"
               >
                 {{ $t('pos.sessions.otherDeviceZ', { device: d.name }) }}

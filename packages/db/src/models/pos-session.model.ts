@@ -290,6 +290,8 @@ posSessionSchema.index({ orgId: 1, sessionNumber: 1 })
 posSessionSchema.index({ orgId: 1, cashierId: 1, openedAt: -1 }, { name: 'open_session_of_cashier', partialFilterExpression: { status: 'open' } })
 // FR-9.12: every turn on a device asks whether a Z is owed on it, so the question is an index's.
 posSessionSchema.index({ 'zOwed.deviceId': 1 }, { name: 'z_owed_on_device', partialFilterExpression: { fiscalStatus: 'owed' } })
+// #1646: whether LGR has a Z of a device since a slip (`other-devices.ts`): without it, every session of the org is read.
+posSessionSchema.index({ orgId: 1, fiscalDeviceId: 1, fiscalClosedAt: 1 })
 posSessionSchema.index(
   { orgId: 1, clientKey: 1 },
   { unique: true, partialFilterExpression: { clientKey: { $type: 'string' } } },

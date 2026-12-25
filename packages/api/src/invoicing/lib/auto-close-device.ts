@@ -5,25 +5,9 @@
 import { getRepos } from 'services/context'
 import { Invoice, POSSession } from 'db/models'
 import { logger } from 'services/logger'
-import { otherDevicesOfClosed, type OtherDevice } from './other-devices.js'
+import { MAY_HAVE_PRINTED, otherDevicesOfClosed, type OtherDevice } from './other-devices.js'
 
 const STORNOS = ['cash_storno', 'payment_storno']
-
-/**
- * What printed, or may have. A print that failed did not, unless a doubt, a receipt that came out after all or a number of
- * one says otherwise (`record-printed.ts`, `said-reversed.ts`). A document that says nothing of its print counts.
- */
-const MAY_HAVE_PRINTED = {
-  $or: [
-    { 'register.fiscal.state': { $nin: ['failed', 'none'] } },
-    { 'register.fiscal.inDoubt': true },
-    { 'register.fiscal.alsoPrinted': { $exists: true } },
-    { 'register.settled.alsoPrinted': { $exists: true } },
-    { 'register.settled.mayHavePrinted': { $exists: true } },
-    { 'register.reversedReceipts.0': { $exists: true } },
-    { 'register.provedReceipts.0': { $exists: true } },
-  ],
-}
 
 /** `beside`: the numbers of the other devices its documents name. */
 export type AutoCloseDevice = { device: any | null; beside?: string[] } | { ambiguous: true }

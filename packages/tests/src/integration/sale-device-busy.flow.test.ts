@@ -191,6 +191,29 @@ describe('a sale that may have printed, retried while its device is held by anot
   })
 })
 
+describe('a sale that was decided while its retry waited for the press before it (#1646)', () => {
+  for (const was of ['unsent', 'sent']) for (const office of [false, true]) it(`${office ? 'in the back office' : 'at the till'}, found ${was}: what stands now is answered, and its key is not lost`, async () => {
+    const w = await tillWorld(app)
+    const id = await dead(w, { live: true, office })
+    const went = { 'register.fiscal.attemptedAt': new Date(), 'register.fiscal.mode': 'fiscal' }
+    if (was === 'sent') await Invoice.updateOne({ _id: id }, { $set: went })
+    await heldBy(w, 'pod-b')
+
+    const retry = press(w, office)
+    await new Promise(done => setTimeout(done, 600))
+    // It printed, and the process that ran it went: its lease is over.
+    await Invoice.updateOne({ _id: id }, { $set: { ...went, 'register.fiscal.state': 'printed', 'register.fiscalReceiptNumber': '0000123', leaseUntil: new Date(Date.now() - 1000) } })
+
+    expect((await retry).status).toBe(200)
+    expect([await sales(w), w.sim!.receipts.length, !!(await read(id)).completedAt]).toEqual([1, 0, true])
+  })
+
+  it('the till lets it be pressed with no printer connected: nothing else ends a waiting whose printer stays away', async () => {
+    const page = await Bun.file(`${import.meta.dir}/../../../web/src/modules/invoicing/pos/views/PosTerminalView.vue`).text()
+    expect(page).toContain(':disabled="cart.length === 0 || (saleBlocked && !answerLost)" :loading="loading" data-testid="complete-sale"')
+  })
+})
+
 describe('a request that finds its device gone from the process it was sent to (#1646)', () => {
   beforeEach(() => setFiscalForwarding({ forward: async () => null, isHop: () => true, clientIp: () => null }))
 
