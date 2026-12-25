@@ -152,8 +152,9 @@ describe('a storno of a till sale', () => {
       await w.storno(saleId),
       await w.call('POST', `/cash-register/documents/${saleId}/storno`, { reason: 'operator_error', sessionId: w.sessionId }),
     ]) {
-      expect(res.status).toBe(503)
-      expect(res.json.code).toBe('fiscal_device_unavailable')
+      // #1640: its own device, by name: another one connected would be no answer either.
+      expect(res.status).toBe(409)
+      expect(res.json).toMatchObject({ code: 'storno_device_away', why: 'away' })
     }
 
     const original: any = await Invoice.findById(saleId).lean()

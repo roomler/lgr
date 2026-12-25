@@ -46,7 +46,7 @@ const RECEIPT_NUMBER_REVERSED = {
  * ⚠ #1636: a number is unique on its own device alone, and the slip a person holds can be another device's. That one is never the
  * sale's: its storno belongs on the device its УНП names, and would cite there a receipt of the other. So the numbers of the
  * two are not told apart here: the refusal of a sale names its device, and what to do with a slip of another one. Only of one that
- * has no receipt with a number (`needsReceiptByHand`): the way out is a receipt by hand. (#1640: the till's storno does not look for that device yet.)
+ * has no receipt with a number (`needsReceiptByHand`): the way out is a receipt by hand. Its storno prints on that device and no other (#1640).
  */
 export function assertNotReversed(doc: any, number: string): void {
   if (!isReversed(doc, number)) return

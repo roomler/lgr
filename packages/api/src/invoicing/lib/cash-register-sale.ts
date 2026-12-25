@@ -13,7 +13,7 @@ import { statusEntry } from 'services/biz/document/document-checks'
 import { refuse } from 'services/biz/document/refused'
 import { syncOrderForInvoice } from 'services/biz/reservation.service'
 import { upsertTags } from 'services/biz/tag.service'
-import { assertJoinedSaleTender, assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, noOpenSession, openSessionOf, tillContext, tillSettings } from './cash-register-till.js'
+import { assertJoinedSaleTender, assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, noOpenSession, openSessionOf, saleRetryContext, tillContext, tillSettings } from './cash-register-till.js'
 
 /**
  * FR-32.21 (#797): the cash-register part of `POST /invoices`, which `services/biz/document#createDocument` hands a cash
@@ -29,10 +29,12 @@ import { assertJoinedSaleTender, assertOperatorFor, assertPrinterConnected, asse
  * FR-21.31 (D-13): when its author has an open session, it joins it. The session's drawer takes the
  * money (its totals, its close JE) and, when the request asks for a receipt, the session's device
  * prints it as the till's would, as the device says (`decideSaleMode`). `tillContext` may refuse (a device in
- * error), so a joined sale's context is built before its document is.
+ * error), so a joined sale's context is built before its document is. `started`: the sale this is the retry of, which
+ * goes on on its own device (#1640).
  */
-async function cashSaleContext(c: CreateCtx): Promise<RegisterContext> {
-  const till = c.joined ? await tillContext(c.orgId, c.user, c.joined, { needsOperator: false }) : null
+async function cashSaleContext(c: CreateCtx, started?: any): Promise<RegisterContext> {
+  const till = !c.joined ? null
+    : started ? await saleRetryContext(c.orgId, c.user, c.joined, started) : await tillContext(c.orgId, c.user, c.joined, { needsOperator: false })
   return {
     ...(till ? { session: till.session, printer: c.receipt ? till.printer : null } : {}),
     orgId: c.orgId,
@@ -67,7 +69,7 @@ async function resumeCashSale(existing: any, hash: string, c: CreateCtx) {
   const resume: CreateCtx = reg.joinedFrom && reg.sessionId
     ? { ...c, joined: await POSSession.findOne({ _id: reg.sessionId, orgId: c.orgId }).lean().exec(), receipt: reg.fiscal?.mode }
     : c
-  return cashSaleAnswer(c, () => resumeKeyedSale(existing, hash, () => cashSaleContext(resume), printerDoor(resume)))
+  return cashSaleAnswer(c, () => resumeKeyedSale(existing, hash, () => cashSaleContext(resume, existing), printerDoor(resume)))
 }
 
 /**
@@ -190,7 +192,7 @@ async function createCashSale(sale: CashSaleRequest) {
   return cashSaleAnswer(createCtx, async () => {
     const outcome = await insertRegisterDocument(orgId, fields, key ? { key, hash: hash! } : undefined)
     // A racing duplicate of this keyed request won the insert: answer as it does.
-    if ('existing' in outcome) return resumeKeyedSale(outcome.existing, hash!, async () => context, printerDoor(createCtx))
+    if ('existing' in outcome) return resumeKeyedSale(outcome.existing, hash!, () => cashSaleContext(createCtx, outcome.existing), printerDoor(createCtx))
     await upsertTags(orgId, 'invoice', body.tags)
     return runSaleSteps(context, String(outcome.inserted._id), { leased: outcome.inserted })
   })
