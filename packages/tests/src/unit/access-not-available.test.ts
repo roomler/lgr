@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterAll } from 'bun:test'
 import { setSession } from 'ui-shared/session/session'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { landingWithoutPortal, pageAt, startPage } from 'ui-shared/nav/page-registry'
-import { accessSettled, liveLanding, setAccessRefetch, setLiveAccess, settleAccess, type LiveAccess } from 'ui-shared/access/live-grant'
+import { ASK_AGAIN_MS, accessSettled, liveLanding, setAccessRefetch, setLiveAccess, settleAccess, whenAccessSettled, type LiveAccess } from 'ui-shared/access/live-grant'
 import { pageAccessState, searchOf } from 'ui-shared/access/page-access'
 
 /**
@@ -23,7 +23,7 @@ const g = globalThis as any
 const real = { window: g.window, document: g.document }
 if (typeof g.window === 'undefined') {
   g.window = { sessionStorage: new MemoryStorage(), localStorage: new MemoryStorage(), addEventListener() {}, location: { pathname: '/' } }
-  g.document ??= { addEventListener() {}, visibilityState: 'visible' }
+  g.document ??= { addEventListener() {}, querySelector: () => null, visibilityState: 'visible' }
 }
 
 // Every unit file shares one process: leave no session, grant or window behind.
@@ -140,6 +140,28 @@ describe('FR-27.7: an org on roles waits for the live grant', () => {
     await tick()
     expect(accessSettled()).toBe(true)
     expect(pageAccessState('/payroll/employees', '').state).toBe('blocked')
+  })
+
+  it('#1628: /auth/me that could not read the role (503) is no answer: the page waits, and it is asked again by itself', async () => {
+    rolesSession()
+    const quiet: unknown[] = []
+    setAccessRefetch(async (q) => {
+      asked++
+      quiet.push(q)
+      if (asked === 1) throw Object.assign(new Error('503'), { response: { status: 503, data: { code: 'role_check_unavailable' } } })
+      return live(['payroll-people.view'])
+    })
+    await whenAccessSettled() // the router goes on, deciding nothing
+    expect(accessSettled()).toBe(false)
+    expect(pageAccessState('/payroll/employees', '').state).toBe('waiting')
+    // The portal's guard moves nobody meanwhile: the settings page a person stands on stays under them.
+    const { portalGuard } = await import('../../../web/src/modules/portal/routes')
+    const went: unknown[] = []
+    for (const path of ['/settings/organization', '/orgs']) portalGuard({ path, matched: [], meta: {} } as any, ((to?: unknown) => { went.push(to) }) as any)
+    expect(went).toEqual([undefined, undefined])
+    await new Promise(r => setTimeout(r, ASK_AGAIN_MS + 200))
+    expect(quiet).toEqual([false, true]) // the first failure is shown, the repeats are not
+    expect(pageAccessState('/payroll/employees', '').state).toBe('open')
   })
 })
 

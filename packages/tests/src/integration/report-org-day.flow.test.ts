@@ -11,7 +11,6 @@ import { createApiApp } from '../../../api/src/api.js'
 import { exportTable } from '../../../api/src/reports/controllers/report.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
-import { mongoose } from 'db/connection'
 import { AccountingAnalytic, BOOKS_IMPORT, FiscalPeriod, FiscalYear, Invoice, Order, Org, StockMovement, User } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
 import { reportById, validateParams } from 'services/biz/report-registry'
@@ -71,10 +70,9 @@ async function runAt(id: string, orgId: string, params: Record<string, unknown>,
 
 let tzBefore: string | undefined
 
-/** The clock at `moment`, and the driver's heartbeat with it: moved on, mongoose counts the connection as down. */
+/** The clock at `moment`. The connection stays up: its silence is counted on the steady clock (#1628). */
 function clockAt(moment: Date) {
   setSystemTime(moment)
-  ;(mongoose.connection as any)._lastHeartbeatAt = moment.getTime()
 }
 
 beforeAll(async () => {
@@ -86,7 +84,6 @@ beforeAll(async () => {
 })
 afterEach(() => {
   setSystemTime()
-  ;(mongoose.connection as any)._lastHeartbeatAt = Date.now()
 })
 afterAll(async () => {
   if (tzBefore === undefined) delete process.env.TZ

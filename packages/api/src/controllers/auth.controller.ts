@@ -14,7 +14,7 @@ import {
   type SessionUser,
 } from 'services/biz/auth.service'
 import { chooseLanding, identityClaims, keptOnServer, membershipsOf, orgWarehouseOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
-import { accessAnswerFor, accessAnswerOf } from 'services/biz/access/live'
+import { RoleCheckUnavailableError, accessAnswerFor, accessAnswerOf } from 'services/biz/access/live'
 import {
   BEARER_REQUIRED,
   NOT_A_PERSON,
@@ -293,6 +293,8 @@ export const authController = new Elysia({ prefix: '/auth' })
           access: await accessAnswerFor(user),
         }
       } catch (err: any) {
+        // #1628: the password was right and nothing is issued yet: try again, never "wrong password".
+        if (err instanceof RoleCheckUnavailableError) throw err
         set.status = 401
         if (err instanceof LoginRefusedError) {
           // Several people use this username: ask for the email or the org. Nothing was checked
@@ -430,6 +432,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       if (retryAfter > 0) {
         return status(429, { message: 'Too many attempts. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
       }
+      accessAnswerOf(user) // #1628: every session ends with the change; this tab's next one names the role
       try {
         // Every refresh family of the person ended with the change (`setOwnPassword`); this browser gets a new one,
         // so the session that made the change stays signed in.
@@ -526,6 +529,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       if (!caller?.iid) return status(403, NOT_A_PERSON)
       const ownMember = (m: { identityId?: unknown; isActive?: boolean } | null) => !!m?.isActive && String(m.identityId) === caller.iid
       if (!ownMember(await userDao.findById(user.id))) return status(401, { message: 'Unauthorized' })
+      accessAnswerOf(user) // #1628: as a password change
       let identity: Awaited<ReturnType<typeof confirmAddressChange>>
       try {
         identity = await confirmAddressChange(caller.iid, body.code, body.newPassword, { tv: caller.tv, oldCode: body.oldCode })

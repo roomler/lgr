@@ -37,7 +37,7 @@ export function setRefusalTranslator(fn: RefusalTranslator): () => void {
 
 /** Calls that never refresh the session: signing in, signing out, and the refresh itself. */
 const SESSION_CALL = /\/auth\/(?:login|logout|refresh)(?:[?#]|$)/
-type RetriableConfig = InternalAxiosRequestConfig & { lgrRetried?: boolean; lgrSaysLost?: boolean }
+type RetriableConfig = InternalAxiosRequestConfig & { lgrRetried?: boolean; lgrSaysLost?: boolean; lgrQuiet?: boolean }
 
 /**
  * #1496: a call whose screen says a lost answer itself (`isOutcomeUnknown`): a till sale, a close. The shell's "Something
@@ -47,6 +47,12 @@ type RetriableConfig = InternalAxiosRequestConfig & { lgrRetried?: boolean; lgrS
 export function saysLost(config: AxiosRequestConfig): AxiosRequestConfig {
   const said: AxiosRequestConfig & { lgrSaysLost: true } = { ...config, lgrSaysLost: true }
   return said
+}
+
+/** #1628: a call the page repeats by itself while the server cannot answer: the first failure was shown, these are not. */
+export function quietly(config: AxiosRequestConfig = {}): AxiosRequestConfig {
+  const quiet: AxiosRequestConfig & { lgrQuiet: true } = { ...config, lgrQuiet: true }
+  return quiet
 }
 
 const bearerOf = (config?: RetriableConfig) => String(config?.headers?.Authorization ?? '').replace(/^Bearer\s+/i, '')
@@ -137,6 +143,8 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
         // failed nothing. It has no response, and without this it read as a network failure.
       } else if ((error.config as RetriableConfig | undefined)?.lgrSaysLost && isOutcomeUnknown(error)) {
         // The caller's screen says it, and what to do about it.
+      } else if ((error.config as RetriableConfig | undefined)?.lgrQuiet) {
+        // Said already (`quietly`).
       } else if (!error.response || error.response.status >= 500) {
         // Only show snackbar for server errors (5xx) and network failures.
         // 4xx errors are handled by the calling code (forms, views).

@@ -88,6 +88,8 @@ const REFUSALS: Record<string, string> = {
   employee_number_is_national_id: 'payroll.employeeNumberNationalId',
   // FR-29.23, FR-29.26: "try again", never a sign-out.
   session_check_unavailable: 'common.sessionCheckUnavailable',
+  // #1628: the same for the role, on any route.
+  role_check_unavailable: 'common.roleCheckUnavailable',
   query_timeout: 'common.queryTimeout',
   // #1287: the till's printer is being taken off it, or is just being changed (a 503, which is said here).
   fiscal_device_changing: 'cashRegister.receipt.deviceChanging',

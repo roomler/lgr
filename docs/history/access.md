@@ -815,3 +815,29 @@ PIN's code refused for a password.
 The second review found no test of a code mailed for one org redeemed for another org of the same person on the same
 server. "Mend 2, ruling 7" in describe "#1444" refuses it (`code_spent`) and then sets the PIN for the org it was
 mailed for; it fails with the org dropped from `forKey`.
+
+## A role that could not be read is not "no role" (2026-12-25, #1628)
+
+A clock set forward by 20 s or more answered every org route 403 `no_role` for up to 10 s, to people who have the role.
+- **The cause.** Mongoose 8.24.7's `readyState` (`lib/connection.js`) says "disconnected" when `Date.now()` is two
+  heartbeats (20 s) past `_lastHeartbeatAt`, which it stamps with `Date.now()` at each heartbeat of the driver.
+  `liveRoleOf` answered null on that, as for a person with no role. Transactions waited too: `startSession` waits out
+  Mongoose's 10 s buffer while `readyState` says so, and then failed with a 500.
+- **Can the check be told apart from a database that is away?** Yes. The driver's own word is `_readyState`, set by its
+  topology events; the silence check is a second opinion for a connection whose driver has not noticed yet. Counted on the
+  steady clock (`db/connection.ts`, an accessor over `_lastHeartbeatAt`) a clock that is set changes nothing, and 20 s of
+  real silence still counts. It is one property of one connection, and nothing else of Mongoose is changed. It also closed
+  a gap: `membershipSwitchedOff` decides nothing while `readyState` is not 1.
+- **The doors.** The guard and the routes' rules, `/auth/me`, every sign-in, the refresh, a password's and an address's
+  change, an invitation's role, a role by id, the page's and the desktop's printer bridge, the desktop's socket and HTTP,
+  a server's HTTP and uplink. `/ws/tasks` asks for no role. The refresh asks for the role before it trades the token: a
+  failure after it would have signed the browser out once the old token's 60 s of grace were over.
+- **An outage, before and after,** through a proxy to a real database: refused connections and a network that swallows
+  everything. The answer is 503 where it was 403 `no_role`, as fast (1 to 12 ms once the driver or the silence says it is
+  away), with as many log lines. A request sent in the first 10 to 15 s of a swallowing network hangs as it did: no
+  deadline was added to the role's read.
+- **Left as it was.** The caches of a role, a membership and a person count their 60 s by the wall clock, so a clock set
+  BACK keeps an entry for longer.
+- Tests: `role-unread.flow.test.ts` (each door), `clock-forward.flow.test.ts` (20 s, 3 min, 1 h; a database really away),
+  `unit/access-not-available.test.ts` (the page waits). `till-sells`, `issue-day-in-org-zone` and `report-org-day` stamped
+  the heartbeat by hand when they moved the clock, and do not any more.

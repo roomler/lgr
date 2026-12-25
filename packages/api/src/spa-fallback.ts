@@ -268,6 +268,11 @@ export function spaErrorHandler(given?: OneSpaShell | Record<string, never> | nu
       set.status = 503
       return { code: 'session_check_unavailable', message: err.message }
     }
+    // #1628: the person's role could not be read: try again, never "no role" (a 403).
+    if (err?.name === 'RoleCheckUnavailableError') {
+      set.status = 503
+      return { code: 'role_check_unavailable', message: err.message }
+    }
     // FR-29.26: a query that ran past the request's time limit (`db/plugins/query-time-limit.ts`). Logged with the route and the
     // shape of what it asked, never its values.
     if (isQueryTimeout(err)) {

@@ -8,7 +8,7 @@
  */
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { httpClient } from '../composables/useHttpClient'
+import { httpClient, quietly } from '../composables/useHttpClient'
 import {
   getOrg,
   getToken,
@@ -349,8 +349,8 @@ export const useAppStore = defineStore('app', () => {
   }
 
   // FR-27.5: a response's new access version asks `/auth/me` again through here.
-  setAccessRefetch(async () => {
-    const { data } = await httpClient.get('/auth/me')
+  setAccessRefetch(async (quiet) => {
+    const { data } = await httpClient.get('/auth/me', quiet ? quietly() : undefined)
     applyProfile(data)
     return data.access ?? null
   })

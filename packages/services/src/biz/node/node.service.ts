@@ -56,6 +56,12 @@ export class NodeError extends Error {
   }
 }
 
+/** #1628: a server's own row could not be read (the database did not answer): it tries again, and is not refused. */
+export const NODE_UNREAD = {
+  message: 'This server could not be checked just now. Try again in a moment.',
+  code: 'server_check_unavailable',
+} as const
+
 const ENROLL_REFUSED = 'That registration code is not valid. Ask an administrator of the organization for a new one.'
 const CODE_TTL_MS = 10 * 60 * 1000
 const MAX_CODE_ATTEMPTS = 10

@@ -44,7 +44,7 @@
  */
 
 import { FiscalDevice } from 'db/models'
-import { TAKEN_OFF, TRY_AGAIN, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, probeBridgeDevice, refusalFor, sayTakenOff, takenOffMeanwhile, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
+import { TAKEN_OFF, TRY_AGAIN, bridgeRoleRefusal, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, probeBridgeDevice, refusalFor, sayTakenOff, takenOffMeanwhile, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { answerPing, refusedInWords } from './till-give-back.js'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
@@ -55,11 +55,11 @@ import { requestVia } from '../front/front-guard.js'
 import { logger } from 'services/logger'
 import { randomUUID } from 'crypto'
 import { verifyToken } from '../auth/verify-token.js'
-import { attachAccess } from 'services/biz/access/live'
 import { SessionCheckUnavailableError, liveSessionUser } from 'services/biz/identity/session.service'
-import { can, grantOf } from 'services/biz/access/evaluate'
+import { grantOf } from 'services/biz/access/evaluate'
 import type { Grant } from 'config/access'
 import {
+  DESKTOP_UNREAD,
   DesktopError,
   loadActiveDesktop,
   verifyDesktopToken,
@@ -333,16 +333,14 @@ async function authenticateBridge(ws: any, msg: any): Promise<BridgePrincipal | 
     return null
   }
 
-  // FR-27.5 (#529): the person's role decides, read live as the auth plugins read it (`attachAccess`). A role that
+  // FR-27.5 (#529): the person's role decides, read live as the auth plugins read it (`bridgeRoleRefusal`). A role that
   // sells at the till bridges its printer (`till.sell`, what a sale asks). FR-27 P3-5: the token's claims are never
   // read (it carries none); a person with no role bridges nothing.
   const session: { id: string; orgId: string; access?: Grant } = { id: String(payload.id), orgId }
-  await attachAccess(session)
-  const mayBridge = !!session.access && can(session, 'till.sell')
-
-  if (!mayBridge) {
-    refuse(ws, 'You do not have permission to connect a fiscal device.', 'forbidden')
-    closeSocket(ws, 'forbidden')
+  const refused = await bridgeRoleRefusal(session)
+  if (refused) {
+    refuse(ws, refused.message, refused.code)
+    closeSocket(ws, refused.code)
     return null
   }
 
@@ -386,7 +384,7 @@ async function authenticateDesktopBridge(
     // `desktop_revoked` / `key_rotated` — the shell acts differently on each (FR-14.22), so the
     // code is passed through rather than flattened into `unauthenticated`. #1222: a row a move's
     // import has not put back yet is no revocation (`goneWhileAway`).
-    const { code, message } = (await goneWhileAway(claims, e)) ?? (e instanceof DesktopError ? e : { code: 'unauthenticated', message: 'A desktop credential is required.' })
+    const { code, message } = (await goneWhileAway(claims, e)) ?? (e instanceof DesktopError ? e : DESKTOP_UNREAD)
     refuse(ws, message, code)
     closeSocket(ws, code)
     return null

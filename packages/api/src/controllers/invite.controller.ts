@@ -1,8 +1,9 @@
 import { Elysia, t } from 'elysia'
-import { RoleRefusal, assertAssignable, defaultRoleOf } from 'services/biz/access/role.service'
+import { RoleRefusal, assertAssignable, defaultRoleOf, mayAssign } from 'services/biz/access/role.service'
 import { Role, type IInvite } from 'db/models'
 import { roleDisplay } from 'config/access'
 import { can } from 'services/biz/access/evaluate'
+import { accessAnswerOf } from 'services/biz/access/live'
 import { AuthService } from '../auth/auth.service.js'
 import { inviteDao, isWithheldInviteCode } from 'services/dao/invite.dao'
 import { orgDao } from 'services/dao/org.dao'
@@ -142,6 +143,7 @@ export const inviteController = new Elysia()
       if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
       const caller = callerOf(user, person)
       if (!caller?.iid) return status(403, NOT_A_PERSON)
+      accessAnswerOf(user) // #1628: every session ends with it, this one too; its next one names the role
       try {
         const joined = await confirmJoinByInvite(caller.iid, code, body.confirmation, body.newPassword, user?.id)
         // #1411 (mend 3): a membership here, made once the address was proven: the session in it (the person's new one).
@@ -260,7 +262,7 @@ export const inviteController = new Elysia()
       let assignRoleId = body.assignRoleId
       if (!assignRoleId) {
         const fallback = await defaultRoleOf(orgId)
-        if (fallback) assignRoleId = await assertAssignable(actor, orgId, fallback).then(() => fallback, () => undefined)
+        if (fallback && (await mayAssign(actor, orgId, fallback))) assignRoleId = fallback
       }
       if (!assignRoleId) {
         const member: any = await Role.findOne({ orgId, isBuiltin: true, templateKey: 'member' }, { _id: 1 }).lean().exec()

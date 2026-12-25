@@ -7,6 +7,7 @@ import { deviceTurn } from 'fiscal/device-turn'
 import { createApiApp } from '../../../api/src/api.js'
 import { heartbeatServerHolds, holdServerDevice, releaseAllServerDevices } from '../../../api/src/websocket/fiscal-server-holds.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
+import { databaseAlwaysHeard } from '../helpers/database-heard'
 import { clerkSale, clerkSession, gate, until } from '../helpers/receipt-world'
 import { secondTill, type SecondTill } from '../helpers/second-till'
 import { KEY, fiscalOf, lapse, payment, refund, sale, settle, storno, type Case, type Kind } from '../helpers/two-runs'
@@ -28,16 +29,15 @@ beforeAll(async () => {
   app = { handle: (r: Request) => api.handle(new Request(r.url.replace('localhost/org/', 'localhost/api/org/'), r)) }
   other = await secondTill()
 }, 120_000)
-afterAll(async () => { delete (mongoose.connection as any)._lastHeartbeatAt; await other?.stop(); await teardownTestDB() }, 60_000)
+const silenceCounts = databaseAlwaysHeard()
+afterAll(async () => { silenceCounts(); await other?.stop(); await teardownTestDB() }, 60_000)
 const steady = performance.now
 const role = config.node.role
 const RealDate = Date
 /**
- * The whole wall clock of this process, `by` ms from the real one: `new Date()` does not go by a patched `Date.now`. ⚠ Mongoose
- * reads its connection as gone, until its next heartbeat, when that clock goes past the last one by 20 s: not what is tested here.
+ * The whole wall clock of this process, `by` ms from the real one: `new Date()` does not go by a patched `Date.now`.
  */
 function setClock(by: number) {
-  Object.defineProperty(mongoose.connection, '_lastHeartbeatAt', { get: () => null, set() {}, configurable: true })
   globalThis.Date = !by ? RealDate : class extends RealDate {
     constructor(...a: any[]) { if (a.length) super(...(a as [any])); else super(RealDate.now() + by) }
     static now() { return RealDate.now() + by }

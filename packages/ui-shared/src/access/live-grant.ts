@@ -89,22 +89,46 @@ export function accessSettled(): boolean {
   return answered.value === membership()
 }
 
-/** Ask `/auth/me` for the grant now, once, when it is not known yet (a page waits on it). */
-export function settleAccess(): void {
+/**
+ * #1628: `/auth/me` answered that it could not say (503, `role_check_unavailable` or the session's own): no answer, so
+ * the grant stays unknown, the page waits, and it is asked again by itself after 2 s, then less often, at most 30 s
+ * apart. It used to settle as a person who holds nothing, and every page said "Not available for your role".
+ */
+export const ASK_AGAIN_MS = 2_000
+const ASK_AGAIN_MAX_MS = 30_000
+let unanswered = 0
+let askAgain: ReturnType<typeof setTimeout> | null = null
+
+const couldNotSay = (e: unknown) => (e as { response?: { status?: number } } | null)?.response?.status === 503
+
+function askLater(who: string | null): void {
+  if (askAgain) return
+  askAgain = setTimeout(() => {
+    askAgain = null
+    if (who === membership()) settleAccess(true)
+  }, Math.min(ASK_AGAIN_MS * 2 ** unanswered++, ASK_AGAIN_MAX_MS))
+}
+
+/** Ask `/auth/me` for the grant now, once, when it is not known yet (a page waits on it). `again`: by itself, so quietly. */
+export function settleAccess(again = false): void {
   if (accessSettled() || !refetch || inFlight) {
     if (!refetch && !accessSettled()) answered.value = membership()
     return
   }
   const who = membership()
-  inFlight = refetch()
-    .then(access => setLiveAccess(access))
-    .catch(() => { answered.value = who })
+  inFlight = refetch(again)
+    .then(access => { unanswered = 0; setLiveAccess(access) })
+    .catch((e: unknown) => {
+      if (couldNotSay(e)) askLater(who)
+      else answered.value = who
+    })
     .finally(() => { inFlight = null })
 }
 
 /**
  * FR-27 P3-5: resolves once the session's grant is known, asking `/auth/me` when it is not (a page load, a new tab).
- * The router waits on it before its first decision. Never rejects: a failed `/auth/me` settles with no grant.
+ * The router waits on it before its first decision. Never rejects: a failed `/auth/me` settles with no grant, and one
+ * that could not say (503) leaves it unknown (`accessSettled` false), which decides nothing.
  */
 export function whenAccessSettled(): Promise<void> {
   if (accessSettled()) return Promise.resolve()
@@ -124,13 +148,16 @@ export function liveAccessVersion(): string | null {
   return h && h.who === membership() ? h.version : null
 }
 
-let refetch: (() => Promise<LiveAccess | null | undefined>) | null = null
+let refetch: ((quiet?: boolean) => Promise<LiveAccess | null | undefined>) | null = null
 let inFlight: Promise<void> | null = null
 /** When a response without a version last asked: a route outside the auth plugins never sends one, so at most a minute. */
 let askedWithout = 0
 
-/** How to ask `/auth/me` again; the app store registers it (the HTTP client cannot import the store). */
-export function setAccessRefetch(fn: () => Promise<LiveAccess | null | undefined>): void {
+/**
+ * How to ask `/auth/me` again; the app store registers it (the HTTP client cannot import the store). `quiet`: a failure
+ * is not shown again, the first one was.
+ */
+export function setAccessRefetch(fn: (quiet?: boolean) => Promise<LiveAccess | null | undefined>): void {
   refetch = fn
 }
 

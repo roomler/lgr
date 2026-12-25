@@ -6,7 +6,7 @@ import { Org, Role, User, type IRoleHistoryEntry } from 'db/models'
 import { mongoose } from 'db/connection'
 import { createAuditEntry, recordAuditEntry } from '../audit-log.service'
 import { grantOf, type AccessCaller } from './evaluate'
-import { forgetMember, forgetRole } from './live'
+import { RoleCheckUnavailableError, forgetMember, forgetRole } from './live'
 
 /**
  * FR-27.3, FR-27.8 (#529) — roles: create, copy, edit, delete, and give one to a person. The one place that writes
@@ -96,7 +96,11 @@ function cleanCaps(caps: readonly string[] | undefined): { caps: CapabilityId[];
 }
 
 async function roleInOrg(orgId: string, roleId: string): Promise<any> {
-  const role = await Role.findOne({ _id: roleId, orgId }).lean().exec().catch(() => null)
+  const role = await Role.findOne({ _id: roleId, orgId }).lean().exec().catch((e: unknown) => {
+    // An id that is no id is a role that is not there. A read that failed is not (#1628).
+    if ((e as { name?: string })?.name === 'CastError') return null
+    throw new RoleCheckUnavailableError(e)
+  })
   if (!role) refuse(404, 'role_not_found', 'Role not found')
   return role
 }
@@ -471,6 +475,17 @@ export async function giveStartingRole(orgId: unknown, userId: unknown, start: S
 /** Whether this actor may give this role (FR-27.8), before anything that would carry it is created. */
 export async function assertAssignable(actor: Actor, orgId: string, roleId: string): Promise<void> {
   assertWithin(actor, grantOfRole(await roleInOrg(orgId, roleId)))
+}
+
+/** The same as a yes or a no. ⚠ A role that could not be read is neither, and throws (#1628). */
+export async function mayAssign(actor: Actor, orgId: string, roleId: string): Promise<boolean> {
+  try {
+    await assertAssignable(actor, orgId, roleId)
+    return true
+  } catch (e) {
+    if (e instanceof RoleRefusal) return false
+    throw e
+  }
 }
 
 /**

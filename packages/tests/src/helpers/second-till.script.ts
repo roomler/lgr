@@ -6,6 +6,7 @@ import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service
 import { initServiceContext } from 'services/context'
 import { createApiApp } from '../../../api/src/api.js'
 import { holdServerDevice } from '../../../api/src/websocket/fiscal-server-holds.js'
+import { databaseAlwaysHeard } from './database-heard'
 
 /**
  * #1608: the second process of `till-two-processes.flow.test.ts` (`second-till.ts` starts it): the API on the test's own
@@ -54,6 +55,7 @@ const STOOD_STILL_MS = 130_000
 let ahead = 0
 const steady = performance.now.bind(performance)
 performance.now = () => steady() + ahead
+databaseAlwaysHeard()
 
 let place: string | undefined
 let held = false

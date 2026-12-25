@@ -270,6 +270,20 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   (`web/src/router.ts` awaits `whenAccessSettled`, one `/auth/me`). A response whose `x-access-version` is not the one held asks `/auth/me`
   again, once (`followAccessVersion`, from `useHttpClient`). The grant belongs to one membership (`id@orgId`).
 
+## A role that could not be read (2026-12-25, #1628)
+
+- ⚠ **A role read has three outcomes: a role, no role (403 `no_role`), and not read (503 `role_check_unavailable`).**
+  `access/live.ts` throws `RoleCheckUnavailableError` for the third, where the role is ASKED for: reading `user.access`
+  throws, so the guard, `can`, `grantOf` and `/auth/me` answer 503 with no line of their own, and a door that asks for no
+  role (a sign-out) stays open. Never catch a role read into null, false or "no": `mayAssign` is the yes-or-no of
+  `assertAssignable`, and a socket sends the code and closes.
+- ⚠ **Ask for the role before the step that cannot be undone** (a refresh token traded, a password, an address, an
+  invitation redeemed): a 503 after it says "try again" for something that is done.
+- A till's own row not read is `desktop_check_unavailable`, a server's `server_check_unavailable` (uplink close 4503):
+  never `unauthenticated`, 4401 or 4403, on which each gives up or signs in anew.
+- In the SPA a 503 of `/auth/me` settles nothing (`live-grant.ts`): the page waits, and it is asked again by itself,
+  quietly. A guard that moves a person off a page for a missing capability asks `accessSettled()` first.
+
 ## Test copies of real orgs, and the PROD / DEV badge (2026-11-09)
 
 - ⚠ **`Org.settings.environment` (`prod` | `dev`, unset = no badge) is not an org admin's to set.** The `PUT /org/:orgId`

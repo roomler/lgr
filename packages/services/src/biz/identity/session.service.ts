@@ -2,6 +2,7 @@ import { Identity, Org, Role, User, Warehouse, type IIdentity, type IUser } from
 import { isHomeHere } from 'db/home/home'
 import { roleDisplay } from 'config/access'
 import { isWarehouseColor, type OrgWarehouse } from 'config/warehouse-colors'
+import { readingRoles } from '../access/live'
 import { normalizeEmail } from './email.js'
 
 /**
@@ -119,7 +120,7 @@ export async function keptOnServer(member: Pick<IUser, 'roleId' | 'orgId'>): Pro
 export async function administratorMembers(users: readonly Pick<IUser, '_id' | 'roleId' | 'orgId'>[]): Promise<Set<string>> {
   const ids = users.map(u => u.roleId).filter(Boolean)
   if (!ids.length) return new Set()
-  const roles = await Role.find({ _id: { $in: ids }, all: true }, { _id: 1, orgId: 1 }).lean().exec()
+  const roles = await readingRoles(Role.find({ _id: { $in: ids }, all: true }, { _id: 1, orgId: 1 }).lean().exec())
   const all = new Set(roles.map(r => `${String(r._id)}:${String(r.orgId)}`))
   return new Set(users.filter(u => u.roleId && all.has(`${String(u.roleId)}:${String(u.orgId)}`)).map(u => String(u._id)))
 }
@@ -127,7 +128,7 @@ export async function administratorMembers(users: readonly Pick<IUser, '_id' | '
 /** The display of each membership's role (`roleDisplay`), by user id; empty without one (FR-27 P3-9: no legacy key). */
 export async function roleDisplaysOf(users: readonly Pick<IUser, '_id' | 'roleId'>[]): Promise<Map<string, string>> {
   const ids = users.map(u => u.roleId).filter(Boolean)
-  const roles = ids.length ? await Role.find({ _id: { $in: ids } }, { name: 1, isBuiltin: 1, templateKey: 1 }).lean().exec() : []
+  const roles = ids.length ? await readingRoles(Role.find({ _id: { $in: ids } }, { name: 1, isBuiltin: 1, templateKey: 1 }).lean().exec()) : []
   const byId = new Map(roles.map(r => [String(r._id), roleDisplay(r)]))
   return new Map(users.map(u => [String(u._id), (u.roleId && byId.get(String(u.roleId))) || '']))
 }

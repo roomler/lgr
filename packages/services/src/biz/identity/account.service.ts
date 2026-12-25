@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'crypto'
-import { RoleRefusal, assertAssignable, assignRole, defaultRoleOf, giveStartingRole, startingRoleOf } from '../access/role.service.js'
+import { RoleRefusal, assertAssignable, assignRole, defaultRoleOf, giveStartingRole, mayAssign, startingRoleOf } from '../access/role.service.js'
 import { config } from 'config'
 import { AuthToken, Identity, Invite, Org, Role, User, type IIdentity, type IInvite, type IOrg, type IUser } from 'db/models'
 import { homeNewOrg, homeScope, isHomeHere, unhomeNewOrg } from 'db/home/home'
@@ -651,7 +651,7 @@ async function inviteToConfirm(actor: AddingActor, org: IOrg, address: string, r
 /** The role an add that names none gives: the org's default when the actor may give it, else the built-in Member (as an invitation). */
 async function roleWhenNoneNamed(actor: AddingActor, orgId: string): Promise<string> {
   const fallback = await defaultRoleOf(orgId)
-  if (fallback && (await assertAssignable(actor, orgId, fallback).then(() => true, () => false))) return fallback
+  if (fallback && (await mayAssign(actor, orgId, fallback))) return fallback
   const member: any = await Role.findOne({ orgId, isBuiltin: true, templateKey: 'member' }, { _id: 1 }).lean().exec()
   if (!member) throw new RoleRefusal(422, { code: 'no_role', message: 'This organization has no role to give.' })
   return String(member._id)

@@ -47,6 +47,15 @@ export class DesktopError extends Error {
   }
 }
 
+/**
+ * #1628: a till's own row could not be read (the database did not answer): no final refusal. It was `unauthenticated`,
+ * on which LGR Desktop gives its fiscal device up until it is restarted (`bridge.rs#is_fatal`).
+ */
+export const DESKTOP_UNREAD = {
+  message: 'The server could not check this till just now. Try again in a moment.',
+  code: 'desktop_check_unavailable',
+} as const
+
 /** What every refusal on the enroll path says, whatever the real reason. */
 const ENROLL_REFUSED = 'That registration code is not valid. Ask an administrator for a new one.'
 

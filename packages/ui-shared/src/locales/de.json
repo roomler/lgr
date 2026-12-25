@@ -351,6 +351,7 @@
     "errors": {
       "failed": "Anmeldung fehlgeschlagen. Bitte versuchen Sie es erneut.",
       "invalid_credentials": "Benutzername oder Passwort ist nicht richtig.",
+      "role_check_unavailable": "Der Server konnte Ihre Rolle gerade nicht prüfen. Versuchen Sie gleich noch einmal, sich anzumelden.",
       "ambiguous_login": "Mehrere Personen verwenden diesen Benutzernamen. Melden Sie sich mit Ihrer E-Mail-Adresse an oder geben Sie die Organisation an.",
       "too_many_attempts": "Zu viele Versuche. Warten Sie einige Minuten und versuchen Sie es erneut.",
       "not_activated": "Ihr Konto ist noch nicht aktiviert. Prüfen Sie Ihre E-Mails auf den Aktivierungslink.",
@@ -580,6 +581,7 @@
     },
     "exportInReport": "Öffnet den Bericht zu dieser Liste, der nach Excel und PDF exportiert",
     "sessionCheckUnavailable": "Die Sitzung konnte gerade nicht geprüft werden. Sie sind weiterhin angemeldet: Versuchen Sie es gleich noch einmal.",
+    "roleCheckUnavailable": "Die Rolle konnte gerade nicht geprüft werden. Sie sind weiterhin angemeldet: Versuchen Sie es gleich noch einmal.",
     "tillUpdating": "Diese Kasse wird aktualisiert. Es wurde nichts gespeichert und nichts gedruckt; versuchen Sie es in einer Minute erneut, sobald sie wieder bereit ist.",
     "tillUpdateWaits": "Diese Kasse wartet darauf, dass ihre Aktualisierung beendet wird. Es wurde nichts gespeichert und nichts gedruckt. Wenn sie in einigen Minuten noch nicht verkauft, kann ein Administrator ihre Geräte auf der Seite „Desktops“ freigeben.",
     "queryTimeout": "Das hat zu lange gedauert und wurde abgebrochen. Versuchen Sie es erneut oder grenzen Sie die Anfrage ein.",
