@@ -2175,6 +2175,11 @@
         "done": "Ihre Antwort zum Beleg von LGR ist erfasst",
         "answered": "Ob der Beleg von LGR für diesen Verkauf gedruckt wurde, ist schon beantwortet. Nichts wurde geändert. Laden Sie die Seite neu.",
         "oneSlip": "Das ist die Nummer des von Hand gedruckten Belegs, es gibt also nur einen Beleg. Erfasst ist, dass es keinen Beleg von LGR gibt.",
+        "typedWrong": "Für den Beleg dieses Verkaufs ist noch keine Nummer erfasst. Die Nummer {number} wird dafür nicht angenommen: Sie wurde für den Beleg von LGR eingegeben, und dieser Beleg ist als storniert erfasst. Wurde sie versehentlich eingegeben, entfernen Sie sie.",
+        "takeBack": "Nummer {number} entfernen, falls sie falsch ist",
+        "earlierReversed": "Auch für den Beleg von LGR mit der Nummer {number} wurde angegeben, dass er storniert ist.",
+        "confirmTakeBack": "Die Nummer {number} wurde versehentlich eingegeben: Sie steht nicht auf dem Beleg von LGR für diesen Verkauf. Die Nummer wird entfernt, und mit ihr die Antwort, dass der Beleg storniert ist. Es wird kein Geld bewegt, und das Protokoll behält alles.",
+        "takenBack": "Die Nummer ist entfernt. Sehen Sie auf den Belegen nach und geben Sie die richtige ein.",
         "became": {
           "button": {
             "none": "Es gibt keinen Beleg von LGR",
@@ -2182,7 +2187,8 @@
           },
           "confirm": {
             "none": "Sie haben am Fiskalgerät nachgesehen, und der Beleg von LGR für diesen Verkauf{lgr} ist nicht da. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen.",
-            "reversed": "Der Beleg von LGR für diesen Verkauf{lgr} wurde von Hand am Fiskalgerät storniert. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen."
+            "reversed": "Der Beleg von LGR für diesen Verkauf{lgr} wurde von Hand am Fiskalgerät storniert. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen.",
+            "reversedTyped": "Der Beleg von LGR für diesen Verkauf{lgr} wurde von Hand am Fiskalgerät storniert. Es wird kein Geld bewegt und keine Nummer geändert. Prüfen Sie die Nummer: Stellt sie sich als versehentlich eingegeben heraus, können Sie sie auf dieser Seite entfernen, solange kein Storno und keine Rechnung den Verkauf nennt."
           },
           "said": {
             "none": "LGR hat erfasst, dass auch sein eigener Beleg für diesen Verkauf gedruckt wurde{lgr}. Am Fiskalgerät wurde nachgesehen und angegeben, dass es keinen solchen Beleg gibt.",
@@ -2575,6 +2581,7 @@
         "print_receipt": "Beleg nachträglich gedruckt",
         "print_receipt_attempt": "Versuch, einen Beleg nachträglich zu drucken",
         "own_receipt_checked": "Eigener Beleg von LGR geprüft",
+        "own_number_taken_back": "Falsche Nummer des Belegs von LGR entfernt",
         "receipt_by_hand": "Beleg von Hand am Gerät gedruckt",
         "receipt_came_out": "Ein Beleg ist gedruckt worden, den das Dokument nicht zeigt",
         "came_out_checked": "Gedruckter Beleg geprüft",
