@@ -6,6 +6,10 @@
  * It is said of the one receipt that stands beside (`alsoPrinted`, in two places). When one more comes out it takes that place, and
  * the number of the one before goes to `register.reversedReceipts`: the last `KEPT`, and each took a print that stood still and
  * a person's answer. ⚠ Whatever writes over an `alsoPrinted` spreads `movesReversed`, and asks `asSaid` of the document.
+ *
+ * A number a person typed wrong for such a receipt can be taken back (`own-receipt.ts#takeBackNumber`), one the device gave cannot: a run
+ * that has its word for a receipt beside writes the number into `register.provedReceipts` in the same write (`movesReversed`), and
+ * the taking back asks that it is not there (`notProved`). So of the two at once the second reads what the first one wrote.
  */
 import { sameReceipt } from './record-printed.js'
 import { RegisterRefusal } from './register.service.js'
@@ -44,6 +48,21 @@ export function assertNotReversed(doc: any, number: string): void {
 /** What a write over what stands beside asks: that nobody has said anything of it since it was read. */
 export const asSaid = (doc: any): Record<string, unknown> => Object.fromEntries(BESIDE.map((at, i) => [`${at}.said.at`, besideOf(doc)[i]?.said?.at ?? null]))
 
-/** With a write that puts another receipt in the place of `its`: the number of one said to be reversed is kept. */
-export const movesReversed = (its: any): Record<string, unknown> =>
-  its?.said?.answer === 'reversed' && its.receiptNumber ? { $push: { 'register.reversedReceipts': { $each: [its.receiptNumber], $slice: -KEPT } } } : {}
+const keeps = (at: string, number: string) => ({ [at]: { $each: [number], $slice: -KEPT } })
+/**
+ * With a write that puts another receipt in the place of `its`: the number of one said to be reversed is kept. `proved`: the number
+ * the device gave the run that writes; with no `its`, nothing but that is written.
+ */
+export const movesReversed = (its: any, proved?: string): Record<string, unknown> => {
+  const kept = {
+    ...(its?.said?.answer === 'reversed' && its.receiptNumber ? keeps('register.reversedReceipts', its.receiptNumber) : {}),
+    ...(proved ? keeps('register.provedReceipts', proved) : {}),
+  }
+  return Object.keys(kept).length ? { $push: kept } : {}
+}
+
+/** The device itself gave LGR this number of a receipt beside the document. Of one from before #1632 only the trail says so. */
+export const isProved = (doc: any, number: string | undefined): boolean =>
+  (doc?.register?.provedReceipts ?? []).some((its: string) => sameReceipt(its, number))
+/** What a write that takes `number` back asks: the device did not give it since the document was read. */
+export const notProved = (number: string) => ({ $nor: [{ 'register.provedReceipts': asNumber(number) }] })

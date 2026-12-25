@@ -48,6 +48,10 @@ Every section stands here as it stood in [`payment-receipts.md`](payment-receipt
   Whatever writes over an `alsoPrinted` spreads `movesReversed` and asks `asSaid`; every write that makes a number the document's own, or puts it beside, asks `notReversed`.
 - ⚠ **A number typed wrong for LGR's own receipt, and said to be reversed, is taken back** (#1632, `takeBackNumber`, the settle door with `takeBack`):
   only one a person typed and the device never confirmed, and only until something cites the sale's number. The page asks again; `own_number_taken_back` is on the trail.
+  The device's word for a receipt beside is on the document (`register.provedReceipts`), written with it (`movesReversed(its, proved)`, `itsWord`), and `takeBackNumber`
+  asks `notProved`: of the two at once the second sees the first. ⚠ Never by the trail alone, which is written after the document.
+  Its page says before "reversed" whether it can be undone (`mayTakeBack`), and offers it in a box only while the sale has no number; else by a quiet button beside the receipt.
+  ⚠ In Bulgarian and Macedonian a number is „премахнат“ / „отстранет“, never „върнат“: at a till that word is a refund.
 - ⚠ **Of a sale settled "not printed" that receipt is the sale's** (#1617): printed, with its number and the moment off its slip, so its
   storno prints and cites them. Claimed as `by-hand.ts#failedAndFree` asks, never as `recordPrinted` does: with a storno or a refund's claim on the sale, or one
   by hand, it stands beside (`alsoPrinted`), for a person to reverse. A closed session's kept report still counts it as not printed.

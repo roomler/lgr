@@ -65,7 +65,10 @@
         </div>
       </v-alert>
       <!-- #1608: LGR's own came out after all, beside one by hand or a sale settled as not printed (#1617). A person reverses it on the device: nothing here does, and says so here. -->
-      <v-alert v-if="doc.row.fiscal.alsoPrinted?.said" type="info" variant="tonal" class="mb-4" data-testid="receipt-twice-said">{{ ownText(`said.${doc.row.fiscal.alsoPrinted.said}`) }}</v-alert>
+      <v-alert v-if="doc.row.fiscal.alsoPrinted?.said" type="info" variant="tonal" class="mb-4" data-testid="receipt-twice-said">
+        {{ ownText(`said.${doc.row.fiscal.alsoPrinted.said}`) }}
+        <v-btn v-if="quietTakeBack.its" size="x-small" variant="text" class="by-hand px-0" data-testid="own-take-back-quiet" @click="openTakeBack(quietTakeBack.its)">{{ $t('cashRegister.byHand.own.takeBack', { number: quietTakeBack.its }) }}</v-btn>
+      </v-alert>
       <v-alert v-else-if="doc.row.fiscal.alsoPrinted" type="error" variant="tonal" class="mb-4" data-testid="receipt-twice">
         {{ $t(doc.row.fiscal.byHand ? 'cashRegister.byHand.twice' : 'cashRegister.byHand.printedAfterAll', { byHand: doc.row.fiscal.receiptNumber || $t('cashRegister.byHand.twiceNoNumber'), lgr: doc.row.fiscal.alsoPrinted.receiptNumber || $t('cashRegister.byHand.twiceNoNumber') }) }}
         <!-- Below they say it of LGR's. A storno cites the one by hand, so where that one was reversed its number is put right first. -->
@@ -79,8 +82,12 @@
         </div>
         <div v-else class="mt-2 text-caption">{{ $t('cashRegister.receipt.settleWho') }}</div>
       </v-alert>
-      <!-- #1632: a number typed wrong for it, said to be reversed since, is refused for the sale itself: whoever may settle takes it back. -->
-      <v-alert v-for="its in canSettle ? doc.row.fiscal.takeBack ?? [] : []" :key="its" type="info" variant="tonal" class="mb-4" data-testid="own-typed-wrong">
+      <!-- #1632: of one said to be reversed before another took its place. -->
+      <div v-if="quietTakeBack.earlier.length" class="mb-4 d-flex flex-wrap ga-2">
+        <v-btn v-for="its in quietTakeBack.earlier" :key="its" size="x-small" variant="text" class="by-hand" data-testid="own-take-back-earlier" @click="openTakeBack(its)">{{ $t('cashRegister.byHand.own.takeBack', { number: its }) }}</v-btn>
+      </div>
+      <!-- #1632: a number typed wrong for it, said to be reversed since, is refused for the sale itself. While the sale has no number of its own that is a dead end, so it is said in a box. -->
+      <v-alert v-for="its in doc.row.fiscal.numberMissing ? takeBacks : []" :key="its" type="info" variant="tonal" class="mb-4" data-testid="own-typed-wrong">
         {{ $t('cashRegister.byHand.own.typedWrong', { number: its }) }}
         <div class="mt-2"><v-btn size="small" variant="outlined" class="by-hand" data-testid="own-take-back" @click="openTakeBack(its)">{{ $t('cashRegister.byHand.own.takeBack', { number: its }) }}</v-btn></div>
       </v-alert>
@@ -459,7 +466,16 @@ const ownText = (key: string) => {
   return t(`cashRegister.byHand.own.became.${key}`, { lgr: itsNumber(number), number: number ? ` (${number})` : '' })
 }
 const settling = ref<'printed' | 'notPrinted' | 'correct' | 'ownPrinted' | 'ownCorrect' | 'ownNone' | 'ownBecameNone' | 'ownBecameReversed' | 'ownTakeBack' | 'cameOutNone' | 'cameOutReversed' | null>(null)
-/** #1632: the number typed wrong for LGR's own receipt that is taken back. */
+/** #1632: numbers a person typed for LGR's own receipt, which whoever may settle takes back. */
+const takeBacks = computed<string[]>(() => (canSettle.value && doc.value?.row.fiscal.takeBack) || [])
+/** Where the sale has a number of its own nothing waits for it: a quiet button beside the receipt it is about, `earlier` where another stands there since. */
+const quietTakeBack = computed(() => {
+  const fiscal = doc.value?.row.fiscal
+  const all = fiscal?.numberMissing ? [] : takeBacks.value
+  const its = fiscal?.alsoPrinted?.said ? all.find(n => n === fiscal.alsoPrinted.receiptNumber) : undefined
+  return { its, earlier: all.filter(n => n !== its) }
+})
+/** The one that is taken back. */
 const takingBack = ref('')
 function openTakeBack(number: string) {
   takingBack.value = number
@@ -472,7 +488,9 @@ const settleAsks = computed(() => {
     case null: return ''
     case 'ownPrinted': case 'ownCorrect':
       return [t(`cashRegister.byHand.own.${settling.value === 'ownPrinted' ? 'confirmPrinted' : 'confirmCorrect'}`), ...(fiscal?.byHand && fiscal.receiptNumber ? [t('cashRegister.byHand.own.correctIsByHand', { byHand: fiscal.receiptNumber })] : [])].join(' ')
-    case 'ownBecameNone': case 'ownBecameReversed': return ownText(`confirm.${CAME_OUT[settling.value]}`)
+    case 'ownBecameNone': return ownText('confirm.none')
+    // Only of a number a person typed can it be undone (#1632).
+    case 'ownBecameReversed': return ownText(`confirm.${fiscal?.alsoPrinted?.mayTakeBack ? 'reversedTyped' : 'reversed'}`)
     case 'cameOutNone': case 'cameOutReversed': return cameOutText(`confirm.${CAME_OUT[settling.value]}`)
     case 'ownNone': return t('cashRegister.byHand.own.confirmNone')
     case 'ownTakeBack': return t('cashRegister.byHand.own.confirmTakeBack', { number: takingBack.value })

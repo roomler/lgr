@@ -169,6 +169,8 @@ export interface IInvoiceRegister {
   settled?: { printed: boolean; byHand?: boolean; by: Types.ObjectId; at: Date; receiptNumber?: string; confirmedOver?: string; alsoPrinted?: { at: Date; receiptNumber?: string; said?: { answer: 'none' | 'reversed'; by: Types.ObjectId; at: Date } }; mayHavePrinted?: { at: Date; receiptNumber?: string } }
   /** #1632: numbers of receipts said to be reversed on the device, whose place beside this document another one took (`said-reversed.ts`): never its own number. */
   reversedReceipts?: string[]
+  /** #1632: numbers of receipts beside this document that the device itself gave LGR: a person takes back none of them. */
+  provedReceipts?: string[]
   /** The transfers a sale asked for, as its request named them. Confirmed, they are `pendingTransferIds`. */
   transfersToConfirm?: Types.ObjectId[]
   paidInvoiceNumber?: string
@@ -755,6 +757,7 @@ const invoiceSchema = new Schema<IInvoice>(
           /** What the person who settled a document in doubt said, and who it was. A sale's number comes off its slip. */
           settled: { printed: Boolean, byHand: Boolean, by: { type: Schema.Types.ObjectId, ref: 'User' }, at: Date, receiptNumber: String, confirmedOver: String, alsoPrinted: cameOutSchema, mayHavePrinted: secondReceiptSchema },
           reversedReceipts: { type: [String], default: undefined },
+          provedReceipts: { type: [String], default: undefined },
           /** The transfers a sale asked for, as its request named them. Confirmed, they are `pendingTransferIds`. */
           transfersToConfirm: [{ type: Schema.Types.ObjectId, ref: 'StockMovement' }],
           changeDue: Number,

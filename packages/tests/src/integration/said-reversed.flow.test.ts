@@ -68,6 +68,8 @@ const part = async (w: TillWorld, id: string) => {
 const entries = (id: string, action: string): Promise<any[]> => AuditLog.find({ entityId: new Invoice.base.Types.ObjectId(id), action }).sort({ _id: 1 }).lean().exec() as any
 const money = async (w: TillWorld) => { const s = await sessionOf(w); return [s.totalCash, s.transactionCount, (await w.stock()).quantity, printed(w)] }
 const cited = (w: TillWorld) => w.sim!.receipts.filter(r => !r.voided).at(-1)?.header[5]
+/** All of a document but the device's own word for a receipt beside it. */
+const besideItsWord = ({ updatedAt: _, register: { provedReceipts: __, ...register }, ...doc }: any) => ({ ...doc, register })
 const REFUSED = { status: 409, json: { code: 'receipt_number_reversed' } }
 
 describe('the device proves a receipt a person said was reversed (#1632)', () => {
@@ -76,8 +78,9 @@ describe('the device proves a receipt a person said was reversed (#1632)', () =>
     await reversed(w, id)
     const was = await read(id)
     await proved(id, '0000041')
-    expect(await read(id)).toEqual(was)
+    expect(besideItsWord(await read(id))).toEqual(besideItsWord(was))
     // That it did is a fact all the same.
+    expect((await read(id)).register.provedReceipts).toEqual(['0000041'])
     expect((await entries(id, 'receipt_printed_twice')).map(t => t.changes[0].newValue)).toEqual(['0000041'])
     expect(await settle(w, id, number('41'))).toMatchObject(REFUSED)
     expect((await w.storno(id)).status).toBe(200)
@@ -90,7 +93,7 @@ describe('the device proves a receipt a person said was reversed (#1632)', () =>
     await reversed(w, id)
     const [was, before] = [await read(id), await money(w)]
     await proved(id, '0000041')
-    expect(await read(id)).toEqual(was)
+    expect(besideItsWord(await read(id))).toEqual(besideItsWord(was))
     expect(await money(w)).toEqual(before)
     await part(w, id)
     expect(printed(w)).toBe(0)
@@ -125,6 +128,36 @@ describe('the device proves a receipt a person said was reversed (#1632)', () =>
     expect(await settle(w, id, number(its))).toMatchObject(REFUSED)
   })
 
+  for (const place of ['settled', 'fiscal'] as const) it(`beside (${place}), said while the device proves another one: its number is kept`, async () => {
+    const { w, id } = await maybe({ byHand: true, slip: '50' })
+    const at = new Date()
+    // The sale stands printed by LGR's word for the second place, and by a person's for the first.
+    await Invoice.updateOne({ _id: id }, { $set: { [`register.${place}.alsoPrinted`]: { at, receiptNumber: '0000041' }, ...(place === 'fiscal' ? { 'register.settled.byHand': false } : {}) } }).exec()
+    const say = () => settle(w, id, { printed: true, ...(place === 'settled' ? { ownReceipt: true } : {}), cameOut: 'reversed' })
+    await around(u => !!u.$set?.[`register.${place}.alsoPrinted`], say, () => proved(id, '0000044'))
+    const now = await read(id)
+    expect([now.register[place].alsoPrinted.receiptNumber, now.register.reversedReceipts]).toEqual(['0000044', ['0000041']])
+    expect(await settle(w, id, number('41'))).toMatchObject(REFUSED)
+  })
+
+  it('not the last one beside, of a sale settled "not printed": neither its number nor one that could not be read makes the sale printed', async () => {
+    const { w, id } = await maybe({ quantity: 2 })
+    await part(w, id)
+    await reversed(w, id)
+    await Bun.sleep(5)
+    await recordUnproved(await read(id), { state: 'unknown', maybe: '0000044', error: 'x', receiptError: 'x' })
+    expect((await own(w, id, { printed: true, receiptNumber: '44' })).status).toBe(200)
+    expect((await became(w, id, 'none')).status).toBe(200)
+    expect((await read(id)).register).toMatchObject({ reversedReceipts: ['41'], settled: { alsoPrinted: { receiptNumber: '44', said: { answer: 'none' } } } })
+    for (const its of ['0000041', undefined]) {
+      await proved(id, its)
+      expect((await read(id)).register).toMatchObject({ fiscal: { state: 'failed' }, settled: { printed: false } })
+      expect((await read(id)).register.fiscalReceiptNumber).toBeUndefined()
+    }
+    await part(w, id)
+    expect(printed(w)).toBe(0)
+  })
+
   it('one a person said is not there, and the device proves that it is: that is news, and is asked about', async () => {
     const { w, id } = await maybe({ byHand: true, slip: '50' })
     expect((await own(w, id, { printed: true, receiptNumber: '41' })).status).toBe(200)
@@ -146,7 +179,7 @@ describe('a number once said to be reversed stays refused, whatever came out aft
     for (const typed of ['41', '0041']) expect(await settle(w, id, number(typed))).toMatchObject(REFUSED)
     // Nor does the device's word for it ask anything any more.
     await proved(id, '0000041')
-    expect(await read(id)).toEqual(was)
+    expect(besideItsWord(await read(id))).toEqual(besideItsWord(was))
     expect((await w.storno(id)).status).toBe(200)
     expect(cited(w)).toBe('50')
   })
@@ -291,6 +324,96 @@ describe('a number typed wrong for LGR\'s own receipt is taken back (#1632)', ()
     expect((await fiscalOf(w, id)).alsoPrinted).toMatchObject({ receiptNumber: '0000044' })
     expect((await settle(w, id, number('52'))).status).toBe(200)
   })
+
+  const TURNED = { status: 409, json: { code: 'came_out_answered' } }
+  for (const kept of [false, true]) it(`the device proves it at that moment, ${kept ? 'one more beside it since' : 'the one that stands beside'}: a number the device gave stays, whichever is written first`, async () => {
+    const world = async () => {
+      const { w, id } = await maybe({ byHand: true })
+      await reversed(w, id, '52')
+      if (kept) await proved(id, '0000044')
+      return { w, id }
+    }
+    const taking = (u: any) => !!u.$unset?.['register.settled.alsoPrinted.said'] || !!u.$pull?.['register.reversedReceipts']
+    const proving = (u: any) => !!u.$push?.['register.provedReceipts']
+    // The proof first: its word is on the document, whether its entry is on the trail yet or not.
+    const a = await world()
+    const r = await around(taking, async () => {
+      await proved(a.id, '0000052')
+      await AuditLog.deleteMany({ action: 'receipt_printed_twice' }).exec()
+    }, () => back(a.w, a.id, '52'))
+    expect(r).toMatchObject(TURNED)
+    expect(await taken(a.id)).toHaveLength(0)
+    expect((await fiscalOf(a.w, a.id)).takeBack).toBeUndefined()
+    expect(await settle(a.w, a.id, number('52'))).toMatchObject(REFUSED)
+    // The person first: then the device's receipt stands beside, as one nobody answered for, and its number is nobody's to correct.
+    const b = await world()
+    let said: any
+    await around(proving, async () => { said = await back(b.w, b.id, '52') }, () => proved(b.id, '52'))
+    expect(said.status).toBe(200)
+    const its = (await fiscalOf(b.w, b.id)).alsoPrinted
+    expect(its).toEqual({ receiptNumber: '52', at: expect.any(String) })
+    expect((await became(b.w, b.id, 'reversed')).status).toBe(200)
+    expect(await back(b.w, b.id, '52')).toMatchObject(TURNED)
+  }, 60_000)
+
+  it('never what the device gave of a sale settled "not printed", by the document or by the trail of one from before', async () => {
+    for (const forget of ['trail', 'document'] as const) {
+      const { w, id } = await maybe({ quantity: 2 })
+      await part(w, id)
+      await reversed(w, id)
+      await proved(id, '0000041')
+      expect(await entries(id, 'receipt_came_out')).toHaveLength(1)
+      // The storno of that part was given up since, so nothing cites the sale.
+      await Invoice.updateOne({ _id: id }, { $unset: { 'register.stornoState': 1, 'register.stornoClaims': 1, 'register.stornoedBy': 1, 'register.refundClaims': 1, ...(forget === 'document' ? { 'register.provedReceipts': 1 } : {}) } }).exec()
+      if (forget === 'trail') await AuditLog.deleteMany({ action: 'receipt_came_out' }).exec()
+      expect((await fiscalOf(w, id)).takeBack).toBeUndefined()
+      expect(await back(w, id, '41')).toMatchObject(TURNED)
+    }
+  }, 60_000)
+
+  it('never one nobody typed, though nothing says that the device gave it', async () => {
+    const { w, id } = await maybe({ byHand: true, slip: '50' })
+    await Invoice.updateOne({ _id: id }, { $set: { 'register.settled.alsoPrinted': { at: new Date(), receiptNumber: '0000041' } } }).exec()
+    expect((await became(w, id, 'reversed')).status).toBe(200)
+    expect((await fiscalOf(w, id)).takeBack).toBeUndefined()
+    expect(await back(w, id, '41')).toMatchObject(TURNED)
+  })
+
+  it('taken back by another person at that moment, and typed again: what they typed stands', async () => {
+    const { w, id } = await maybe({ byHand: true })
+    await reversed(w, id, '52')
+    await around(u => !!u.$unset?.['register.settled.alsoPrinted.said'], async () => {
+      expect((await back(w, id, '52')).status).toBe(200)
+      expect((await own(w, id, { printed: true, receiptNumber: '52', corrects: '' })).status).toBe(200)
+    }, () => back(w, id, '52'))
+    expect((await read(id)).register.settled.alsoPrinted).toEqual({ at: expect.any(Date), receiptNumber: '52' })
+    expect(await taken(id)).toHaveLength(1)
+  })
+
+  it('taken back while another person types the number of one more: it is not kept as reversed', async () => {
+    const { w, id } = await maybe({ byHand: true })
+    await reversed(w, id, '52')
+    await Bun.sleep(5)
+    await recordUnproved(await read(id), { state: 'unknown', maybe: '0000044', error: 'x', receiptError: 'x' })
+    await around(u => !!u.$set?.['register.settled.alsoPrinted'], () => back(w, id, '52'), () => own(w, id, { printed: true, receiptNumber: '44' }))
+    expect((await read(id)).register.reversedReceipts).toBeUndefined()
+    expect((await settle(w, id, number('52'))).status).toBe(200)
+  })
+
+  it('the page is told before they say "reversed" whether that can be undone: only of a number a person typed, and until something cites the sale', async () => {
+    const { w, id } = await maybe({ byHand: true, slip: '50' })
+    const beside = async () => (await fiscalOf(w, id)).alsoPrinted
+    expect((await own(w, id, { printed: true, receiptNumber: '41' })).status).toBe(200)
+    expect(await beside()).toMatchObject({ receiptNumber: '41', mayTakeBack: true })
+    expect((await w.storno(id)).status).toBe(200)
+    expect((await beside()).mayTakeBack).toBeUndefined()
+    const given = await maybe({ byHand: true, slip: '50' })
+    await proved(given.id, '0000041')
+    expect((await fiscalOf(given.w, given.id)).alsoPrinted.mayTakeBack).toBeUndefined()
+    const nameless = await maybe({ byHand: true, slip: '50' })
+    await proved(nameless.id)
+    expect((await fiscalOf(nameless.w, nameless.id)).alsoPrinted).toEqual({ at: expect.any(String), correctable: true })
+  }, 60_000)
 
   it('pressed twice and at once: one answer and one entry', async () => {
     const { w, id } = await maybe({ byHand: true })

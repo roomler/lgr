@@ -17,7 +17,7 @@ import { Contact, FiscalDevice, Invoice, POSSession, StockMovement, User, Wareho
 import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { whyNotByHand } from './by-hand.js'
-import { alsoPrintedCorrectable, cameOutOf, mayHaveOf, typedAndReversed } from './own-receipt.js'
+import { alsoPrintedCorrectable, cameOutOf, mayHaveOf, mayTakeBack, typedAndReversed } from './own-receipt.js'
 import { receiptNumberCited, type CameOutAnswer } from './settle.service.js'
 import { moneyMissing, momentTyped, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
 import { sameReceipt } from './record-printed.js'
@@ -125,8 +125,8 @@ export interface JournalRow {
     numberUnread?: boolean
     /** #1583: a person printed its receipt on the device by hand and said so: LGR did not print it. */
     byHand?: boolean
-    /** #1608: LGR's own receipt came out after all, beside one by hand or a sale reversed with nothing printed (#1617). Its number, where the device or a person gave one. `correctable`, on the page: a person typed it, or it has none. `said`: what a person who looked answered, and then nothing is asked. */
-    alsoPrinted?: { receiptNumber?: string; at: string; correctable?: boolean; said?: CameOutAnswer }
+    /** #1608: LGR's own receipt came out after all, beside one by hand or a sale reversed with nothing printed (#1617). Its number, where the device or a person gave one. `correctable`, on the page: a person typed it, or it has none. `said`: what a person who looked answered, and then nothing is asked. `mayTakeBack` (#1632), on the page: "reversed", said of it now, could be undone, for its number is one a person typed. */
+    alsoPrinted?: { receiptNumber?: string; at: string; correctable?: boolean; said?: CameOutAnswer; mayTakeBack?: boolean }
     /** #1608: LGR's own receipt may have come out after a person settled the sale: only the device's counter says so. */
     mayHavePrinted?: { receiptNumber?: string; at: string }
     /** #1632: numbers a person typed for LGR's own receipt, said to be reversed since: one typed wrong is taken back. On the document's page. */
@@ -497,6 +497,7 @@ export async function getJournalDocument(orgId: string, id: string): Promise<Jou
   const moved = new Set((await StockMovement.distinct('invoiceId', { orgId: oid(orgId), invoiceId: doc._id }).exec()).map(String))
   const journalRow = fromDocument(doc, moved, await goodsTakenBack(orgId, [doc]))
   if (journalRow.fiscal.alsoPrinted && await alsoPrintedCorrectable(doc)) journalRow.fiscal.alsoPrinted.correctable = true
+  if (journalRow.fiscal.alsoPrinted && await mayTakeBack(doc)) journalRow.fiscal.alsoPrinted.mayTakeBack = true
   const typedWrong = await typedAndReversed(doc)
   if (typedWrong.length) journalRow.fiscal.takeBack = typedWrong
   if ((journalRow.fiscal.numberTyped || journalRow.fiscal.numberMissing) && await receiptNumberCited(doc)) journalRow.fiscal.numberCited = true

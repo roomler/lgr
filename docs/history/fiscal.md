@@ -1580,6 +1580,10 @@ storno gave its sale back before it was ended; and one that gave way was removed
   Whatever writes over an `alsoPrinted` spreads `movesReversed` and asks `asSaid`; every write that makes a number the document's own, or puts it beside, asks `notReversed`.
 - ⚠ **A number typed wrong for LGR's own receipt, and said to be reversed, is taken back** (#1632, `takeBackNumber`, the settle door with `takeBack`):
   only one a person typed and the device never confirmed, and only until something cites the sale's number. The page asks again; `own_number_taken_back` is on the trail.
+  The device's word for a receipt beside is on the document (`register.provedReceipts`), written with it (`movesReversed(its, proved)`, `itsWord`), and `takeBackNumber`
+  asks `notProved`: of the two at once the second sees the first. ⚠ Never by the trail alone, which is written after the document.
+  Its page says before "reversed" whether it can be undone (`mayTakeBack`), and offers it in a box only while the sale has no number; else by a quiet button beside the receipt.
+  ⚠ In Bulgarian and Macedonian a number is „премахнат“ / „отстранет“, never „върнат“: at a till that word is a refund.
 - ⚠ **Of a sale settled "not printed" that receipt is the sale's** (#1617): printed, with its number and the moment off its slip, so its
   storno prints and cites them. Claimed as `by-hand.ts#failedAndFree` asks, never as `recordPrinted` does: with a storno or a refund's claim on the sale, or one
   by hand, it stands beside (`alsoPrinted`), for a person to reverse. A closed session's kept report still counts it as not printed.
@@ -1603,7 +1607,8 @@ storno gave its sale back before it was ended; and one that gave way was removed
   "reversed", said while another person typed that number for a receipt in doubt, was not seen by that write. Each ended in a storno that cites a
   receipt that stands no more. And the number of the slip printed by hand, typed by mistake for LGR's own and said to be reversed, was
   refused for the sale for good, so no storno of it could print.
-- That the device proved it is on the trail all the same, and then its number is no typing mistake: it is not taken back. One that came out with
+- That the device proved it is on the document and on the trail all the same, and then its number is no typing mistake: it is not taken back,
+  not even by a person who presses as the device answers (late-RV8's probe: the trail alone was read before, and written after). One that came out with
   no number, of a sale settled "not printed" with a receipt said to be reversed, may be that one: it stands beside, and a person says.
 - "There is none" is another matter: the device's word that there is one is news, and is asked about, as before.
 - A voided storno of an older version whose goods were taken back shows so in the list and on its page (`stock: takenBack`), and
@@ -1659,7 +1664,7 @@ and both sales got one number; the opening amount went out twice. 32 of the 36 c
 - A sale that stood still stands with its money and no receipt, as one whose print failed. A storno and a payment are given back.
 - A run that stood still in its turn before its own attempt asks the device nothing either.
 - `datedAsItPrints` dates only its own attempt: a woken run dated a receipt another had printed.
-- SUPTO version 10: `register.fiscal.alsoPrinted`. Version 11: `alsoPrinted.said`, there and in `register.settled`. Version 12 (#1632): `register.reversedReceipts`.
+- SUPTO version 10: `register.fiscal.alsoPrinted`. Version 11: `alsoPrinted.said`, there and in `register.settled`. Version 12 (#1632): `register.reversedReceipts` and `register.provedReceipts`.
 - Tests: `unit/print-look.test.ts` (each driver, the clocks, the verdicts) and `integration/till-late-command.flow.test.ts` (two processes; the
   one that stood still wakes with its steady clock 130 s on), and `integration/till-short-stall.flow.test.ts` (25 to 130 s, with another
   till on the device meanwhile and with none, and a database that is away).

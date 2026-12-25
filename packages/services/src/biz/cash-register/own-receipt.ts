@@ -31,7 +31,7 @@ import { printedByHand } from './in-doubt.js'
 import type { RegisterPrinter } from './printer.js'
 import { sameReceipt } from './record-printed.js'
 import { RegisterRefusal, finishSale, type RegisterContext } from './register.service.js'
-import { asNumber, isReversed, movesReversed, notReversed } from './said-reversed.js'
+import { asNumber, isProved, isReversed, movesReversed, notProved, notReversed } from './said-reversed.js'
 import { RECEIPT_DEVICE_AWAY, RECEIPT_NUMBER_CITED, SALE_BEING_FINISHED, askDevice, lastForNumber, receiptNumberCited, typedReceiptNumber, type CameOutAnswer, type SettleAnswer } from './settle.service.js'
 
 const ACTION = 'own_receipt_checked'
@@ -45,7 +45,7 @@ const saidByPerson = (doc: any, number?: string) => AuditLog.exists({
 /** Whether the number beside the sale's is a person's to correct: they typed it, or LGR never had one. What the device told LGR stands, and what somebody answered for. */
 export async function alsoPrintedCorrectable(doc: any): Promise<boolean> {
   const its = doc.register?.settled?.alsoPrinted
-  return !!its && !its.said && (!its.receiptNumber || !!await saidByPerson(doc, its.receiptNumber))
+  return !!its && !its.said && (!its.receiptNumber || (!isProved(doc, its.receiptNumber) && !!await saidByPerson(doc, its.receiptNumber)))
 }
 
 /** That it may have come out, while that is a question: not once one stands beside, until a person answered for that one and one more may have. */
@@ -192,7 +192,8 @@ const CAME_OUT_ANSWERED = {
 
 /**
  * What a person who looked says of it, for a sale, a storno, a payment and a refund alike: there is no second receipt, or it was
- * reversed on the device. ⚠ It moves no money, changes no number and is not taken back: the page says it, and asks nothing more.
+ * reversed on the device. ⚠ It moves no money and changes no number: the page says it, and asks nothing more. It is not taken back, but
+ * for "reversed" of a number a person typed (`takeBackNumber`), which the page says before they confirm (`mayTakeBack`).
  * Of two people one answers, and the answer names the receipt as it was read, and the number on record: of one that came out since,
  * or of one that is the document's own since, nobody has said anything.
  */
@@ -225,21 +226,28 @@ export async function settleCameOut(c: RegisterContext, doc: any, answer: CameOu
 }
 
 const TAKEN_BACK = 'own_number_taken_back'
-/** What the device said of a number of this document's, whatever was on record: a run that printed it had its word. */
-const saidByDevice = (doc: any, number: string) => AuditLog.exists({
+/** What the device said of a number of this document's, whatever was on record: a run that printed it had its word. By the trail for one from before #1632. */
+const saidByDevice = async (doc: any, number: string) => isProved(doc, number) || !!await AuditLog.exists({
   orgId: doc.orgId, entityId: doc._id, action: { $in: ['receipt_printed_twice', 'receipt_came_out'] }, changes: { $elemMatch: { field: 'receiptNumber', newValue: asNumber(number) } },
 }).exec()
 
-/**
- * #1632: the numbers a person typed for LGR's own receipt of this sale, and that are said to be reversed: one of them typed wrong is
- * taken back. ⚠ Never one the device gave LGR or confirmed. None once something cites the sale's number, as with every typed number.
- */
-export async function typedAndReversed(doc: any): Promise<string[]> {
+/** Of these numbers, the ones a person typed for LGR's own receipt. ⚠ Never one the device gave LGR or confirmed. None once something cites the sale's number, as with every typed number. */
+async function typedOnly(doc: any, numbers: string[]): Promise<string[]> {
+  if (!numbers.length || await receiptNumberCited(doc)) return []
+  const typed = await Promise.all(numbers.map(async number => !!await saidByPerson(doc, number) && !await saidByDevice(doc, number)))
+  return numbers.filter((_, i) => typed[i])
+}
+
+/** #1632: the numbers a person typed for LGR's own receipt of this sale, and that are said to be reversed: one of them typed wrong is taken back. */
+export function typedAndReversed(doc: any): Promise<string[]> {
   const its = doc.register?.settled?.alsoPrinted
-  const said: string[] = [...(its?.said?.answer === 'reversed' && its.receiptNumber ? [its.receiptNumber] : []), ...(doc.register?.reversedReceipts ?? [])]
-  if (!said.length || await receiptNumberCited(doc)) return []
-  const typed = await Promise.all(said.map(async number => !!await saidByPerson(doc, number) && !await saidByDevice(doc, number)))
-  return said.filter((_, i) => typed[i])
+  return typedOnly(doc, [...(its?.said?.answer === 'reversed' && its.receiptNumber ? [its.receiptNumber] : []), ...(doc.register?.reversedReceipts ?? [])])
+}
+
+/** Whether "reversed", said now of the one that stands beside, could be undone so: its page says it before a person confirms. */
+export async function mayTakeBack(doc: any): Promise<boolean> {
+  const its = doc.register?.settled?.alsoPrinted
+  return !!its?.receiptNumber && !its.said && !!(await typedOnly(doc, [its.receiptNumber])).length
 }
 
 /**
@@ -262,8 +270,8 @@ export async function takeBackNumber(c: RegisterContext, doc: any, typed: string
   const written = await inTransaction(async (session: ClientSession) => {
     const sale: any = await Invoice.findOneAndUpdate(
       {
-        // A storno that claimed the sale meanwhile cites its number.
-        _id: doc._id, orgId: doc.orgId, 'register.stornoState': { $nin: ['full', 'partial'] }, 'register.refundClaims.0': { $exists: false },
+        // A storno that claimed the sale meanwhile cites its number, and one the device gave meanwhile is not a person's (`notProved`).
+        _id: doc._id, orgId: doc.orgId, ...notProved(number), 'register.stornoState': { $nin: ['full', 'partial'] }, 'register.refundClaims.0': { $exists: false },
         ...(stands ? { 'register.settled.alsoPrinted.receiptNumber': number, 'register.settled.alsoPrinted.said.at': its.said.at } : { 'register.reversedReceipts': number }),
       },
       stands ? { $unset: { 'register.settled.alsoPrinted.said': 1, 'register.settled.alsoPrinted.receiptNumber': 1 } } : { $pull: { 'register.reversedReceipts': number } },

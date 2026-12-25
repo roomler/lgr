@@ -72,8 +72,8 @@ const mayBeReversed = {
  * #1617: this run's receipt came out, and its document says otherwise: another run printed it too, it was given up as not
  * printed, or a person typed another number for it. What stands is left as it is, for the money, a storno and an invoice go by
  * it, and the number goes beside it, on the document's page and on the trail. ⚠ LGR cannot say which of them it is: a person
- * looks, and reverses a second receipt on the device or corrects the number. One said to be reversed stays so, and only the trail
- * has the device's word for it (#1632). Null: a person said something meanwhile, and it is read again.
+ * looks, and reverses a second receipt on the device or corrects the number. One said to be reversed stays so, and only the device's
+ * word for it is written (#1632, `itsWord`). Null: a person said something meanwhile, and it is read again.
  */
 async function besideIt(stands: any, number: string | undefined, at: Date): Promise<any> {
   if (!stands) return stands
@@ -84,15 +84,20 @@ async function besideIt(stands: any, number: string | undefined, at: Date): Prom
   if (stands.status !== 'voided' && (sameReceipt(has, number) || (!number && stands.register.settled?.printed))) return stands
   const known = isReversed(stands, number)
   if (!known) logger.error({ documentId: String(stands._id), status: stands.status, has, number }, 'A receipt came out that its document does not stand printed with')
-  const said: any = known ? stands : await Invoice.findOneAndUpdate(
+  const said: any = known ? await itsWord(stands, number!) : await Invoice.findOneAndUpdate(
     { _id: stands._id, ...asSaid(stands), ...(number ? notReversed(number) : {}) },
-    { $set: { 'register.fiscal.alsoPrinted': { at, ...(number ? { receiptNumber: number } : {}) } }, ...movesReversed(stands.register.fiscal?.alsoPrinted) },
+    { $set: { 'register.fiscal.alsoPrinted': { at, ...(number ? { receiptNumber: number } : {}) } }, ...movesReversed(stands.register.fiscal?.alsoPrinted, number) },
     { new: true },
   ).lean().exec()
   if (!said) return null
   await onTheTrail(stands, 'receipt_came_out', stands.status === 'voided' ? 'not printed' : has ?? null, number)
   return said
 }
+
+/** The device's word for a receipt a person said was reversed: nobody takes that number back from now on. Null: somebody did meanwhile, so it is asked about. */
+const itsWord = (doc: any, number: string): Promise<any> => Invoice.findOneAndUpdate(
+  { _id: doc._id, $or: saysReversed(number) }, movesReversed(undefined, number), { new: true },
+).lean().exec()
 
 const onTheTrail = (doc: any, action: string, oldValue: string | null, number: string | undefined) => recordAuditEntry({
   orgId: String(doc.orgId), actor: systemActor('cash-register-print'), action, module: 'trade', entityType: 'pos_transaction',
@@ -151,9 +156,9 @@ async function printedTwice(sale: any, number: string | undefined, at: Date): Pr
   if (sameReceipt(byHand, number)) return sale
   const known = isReversed(sale, number)
   if (!known) logger.error({ documentId: String(sale._id), byHand, number }, 'A receipt printed after a person said it was printed by hand: two are on paper')
-  const said: any = known ? sale : await Invoice.findOneAndUpdate(
+  const said: any = known ? await itsWord(sale, number!) : await Invoice.findOneAndUpdate(
     { _id: sale._id, 'register.settled.printed': true, ...asSaid(sale), ...(number ? notReversed(number) : {}) },
-    { $set: { 'register.settled.alsoPrinted': { at, ...(number ? { receiptNumber: number } : {}) } }, ...movesReversed(sale.register.settled.alsoPrinted) },
+    { $set: { 'register.settled.alsoPrinted': { at, ...(number ? { receiptNumber: number } : {}) } }, ...movesReversed(sale.register.settled.alsoPrinted, number) },
     { new: true },
   ).lean().exec()
   if (!said) return null
