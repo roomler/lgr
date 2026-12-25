@@ -427,6 +427,11 @@ describe('one that comes out after the answer (#1617)', () => {
     expect((await became(w, id, 'none')).status).toBe(200)
     expect((await read(id)).register.settled.mayHavePrinted).toBeTruthy()
     expect((await fiscalOf(w, id)).mayHavePrinted).toBeUndefined()
+    // From a page read before: the same answer is no news, and its number is the opposite.
+    const was = await read(id)
+    expect((await own(w, id, { printed: false })).status).toBe(200)
+    expect((await own(w, id, { printed: true, receiptNumber: '0000041' })).json.code).toBe('own_receipt_answered')
+    expect(await read(id)).toEqual(was)
   })
 
   it('while they answer: it is not the one they looked for', async () => {
