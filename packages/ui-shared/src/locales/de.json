@@ -1784,6 +1784,7 @@
         "mismatch": "stimmt nicht mit der Gerätenummer {device} überein",
         "fiscalMemory": "Nummer des Fiskalspeichers",
         "fiscalMemoryUnsaid": "Vom Gerät nicht gemeldet, Belege werden ohne sie gespeichert",
+        "fiscalMemoryNotRead": "LGR liest sie bei Geräten dieses Herstellers noch nicht aus, Belege werden ohne sie gespeichert",
         "firmware": "Firmware",
         "fiscalized": "Fiskalisiert",
         "notFiscalized": "Nein — Belege werden als Servicedokumente gedruckt",

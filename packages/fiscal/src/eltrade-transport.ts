@@ -51,6 +51,12 @@ export async function goesOutAgain(message: string, cmd: number, attempt: number
   return true
 }
 
+/**
+ * #1650: whether a command failed because the device said nothing to it. By the words too: a till's shell says "did not answer
+ * within", where a page and a TCP connection say "timeout".
+ */
+export const saidNothing = (e: any): boolean => e?.kind === 'timeout' || /did not answer within/i.test(String(e?.message))
+
 /** Why the last attempt failed, in the words of the refusal, and what to look at. */
 export function unanswered(problem: string): { kind: 'timeout' | 'protocol'; message: string } {
   if (/timeout|no valid answer \(nothing/i.test(problem) || !problem) {

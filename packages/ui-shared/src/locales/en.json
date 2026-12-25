@@ -3612,6 +3612,7 @@
         "mismatch": "does not match Device Number {device}",
         "fiscalMemory": "Fiscal memory number",
         "fiscalMemoryUnsaid": "The device did not say it, so receipts are kept without it",
+        "fiscalMemoryNotRead": "LGR does not read it from devices of this make yet, so receipts are kept without it",
         "firmware": "Firmware",
         "fiscalized": "Fiscalized",
         "notFiscalized": "No — receipts print as service documents",

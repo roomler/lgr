@@ -49,8 +49,7 @@ beforeAll(async () => {
   await setupTestDB()
   process.env.FISCAL_TCP_ALLOW_LOOPBACK = '1'
   app = new Elysia().use(fiscalDeviceController)
-  // It reads what it is sent and answers nothing: a socket with bytes nobody read never hears that it was closed (#1650).
-  printer = createServer((s) => { accepted++; sockets.push(s); s.on('error', () => undefined); s.resume() })
+  printer = createServer((s) => { accepted++; sockets.push(s); s.on('error', () => undefined) })
   await new Promise<void>((resolve) => printer.listen(0, '127.0.0.1', resolve))
   printerPort = (printer.address() as any).port
   const off = createServer()

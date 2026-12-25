@@ -61,7 +61,7 @@ import {
 } from './zoned-time.js'
 import { logger } from 'services/logger'
 import { parseEltradeDiagnostics, type EltradeDiagnostics } from './eltrade-diagnostics.js'
-import { goesOutAgain, isFatalTransportError, unanswered } from './eltrade-transport.js'
+import { goesOutAgain, isFatalTransportError, saidNothing, unanswered } from './eltrade-transport.js'
 import { stagedPrint } from './print-stage.js'
 import { assertNotStoodStill } from './device-turn.js'
 import type { AbandonOutcome } from 'services/biz/cash-register/print-verdict'
@@ -450,6 +450,8 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   private textReceipt = false
   /** ⚠ Of the device that answers now: forgotten when an exchange fails, for it may come back as another one (#1650). */
   private diagnostics: EltradeDiagnostics | null = null
+  /** It answers and said nothing to 5Ah: no document asks it again, 7.5 s each time, until another command fails too (#1650). */
+  private ignoresDiagnostics = false
   /** The last document number it said. */
   private lastDocument = 0
   private taxRates: (number | null)[] | null = null
@@ -558,6 +560,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
         raw = new Uint8Array(await this.exchangeFn(frame, { protocol: 'isl', timeoutMs }))
       } catch (e: any) {
         this.diagnostics = null
+        if (cmd !== ELTRADE_CMD.DIAGNOSTIC_INFO) this.ignoresDiagnostics = false
         const message = String(e?.message || e)
         if (isFatalTransportError(message)) {
           // A bridge that gave up waiting is a timeout; one that is gone is not connected.
@@ -635,7 +638,17 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       throw new EltradeError(`Eltrade ${cmdLabel(ELTRADE_CMD.DIAGNOSTIC_INFO)}: unexpected answer "${data}"`, 'protocol', ELTRADE_CMD.DIAGNOSTIC_INFO)
     }
     this.diagnostics = d
+    this.ignoresDiagnostics = false
     return d
+  }
+
+  /** The same, for a document or a status, which go on without it. ⚠ Behind a command the device answered. */
+  private async diagnosticsIfSaid(): Promise<EltradeDiagnostics | null> {
+    if (this.ignoresDiagnostics) return null
+    return this.readDiagnostics().catch((e: unknown) => {
+      this.ignoresDiagnostics = saidNothing(e)
+      return null
+    })
   }
 
   get fiscalMemoryNumber(): string | undefined {
@@ -650,7 +663,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   async getStatus(): Promise<FiscalDeviceStatus> {
     try {
       const status = await this.readStatus()
-      const diag = await this.readDiagnostics().catch(() => null)
+      const diag = await this.diagnosticsIfSaid()
       const dateTime = await this.readDateTime().catch(() => undefined)
       const last = await this.readLastDocumentNumber().catch(() => undefined)
       const { errors, warnings } = describeEltradeStatus(status)
@@ -847,7 +860,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   /** Explains the most likely rejection of 90h: the УНП names another device. */
   private async unpHint(unp: string): Promise<string | undefined> {
     const prefix = unp.split('-')[0]?.toUpperCase()
-    const serial = (await this.readDiagnostics().catch(() => null))?.serialNumber?.toUpperCase()
+    const serial = (await this.diagnosticsIfSaid())?.serialNumber?.toUpperCase()
     if (!serial || !prefix || serial === prefix) return undefined
     logger.warn({ deviceId: this.deviceId, unpPrefix: prefix, serial }, 'Eltrade: УНП prefix does not match the device serial number')
     return `The УНП starts with ${prefix} but this device's serial number is ${serial} — set the device number in LGR to ${serial}`

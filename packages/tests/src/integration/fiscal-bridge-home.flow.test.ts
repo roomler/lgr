@@ -33,21 +33,15 @@ const saved = { role: config.node.role, id: config.node.id }
 function fakeWs() {
   const sent: any[] = []
   const closed: Array<{ code?: number; reason?: string }> = []
-  const ws = {
+  return {
     raw: { id: Math.random() },
-    send: (s: string) => {
-      const m = JSON.parse(s)
-      // The read of the fiscal memory's number, which a bridge asks as it registers (#1650), ends at once: none of these is about it.
-      if (m.type === 'fiscal:command' && Buffer.from(m.frame, 'base64')[3] === 0x5A) void answer(ws, m)
-      else sent.push(m)
-    },
+    send: (s: string) => { sent.push(JSON.parse(s)) },
     close: (code?: number, reason?: string) => { closed.push({ code, reason }) },
     sent,
     closed,
     last: (type: string) => [...sent].reverse().find(m => m.type === type),
     has: (type: string) => sent.some(m => m.type === type),
   }
-  return ws
 }
 
 /**

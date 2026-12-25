@@ -45,7 +45,7 @@
 
 import { FiscalDevice } from 'db/models'
 import { TAKEN_OFF, TRY_AGAIN, bridgeRoleRefusal, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, probeBridgeDevice, refusalFor, sayTakenOff, takeBack, takenOffMeanwhile, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
-import { askMemoryNumber, registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
+import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { answerPing, refusedInWords } from './till-give-back.js'
 import { TWO_PCS, anotherPcHas, heardFrom, setTwinHub } from './till-twin.js'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
@@ -778,7 +778,6 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   askPrinterAfterUpdate(printerHolderOf(principal), deviceIdStr, () => sameSocket(bridgeConnections.get(key), ws)) // #1526
   // The Eltrade answers a harmless identity read: check now that the port is this device and listens, not on the first sale.
   if (manufacturer === 'eltrade') void probeBridgeDevice(ws, device, printer, () => sameSocket(bridgeConnections.get(key), ws))
-  else void askMemoryNumber(deviceIdStr) // #1650
 }
 
 /** #1222: a registration that failed is answered with a code the bridge tries again on, and closed: never left authenticated and unanswered. */
@@ -1077,7 +1076,6 @@ export function rebindBridgePrinter(
   const ws = bridgeConnections.get(bridgeKey(orgId, deviceNumber))
   if (!ws) return false
   registerPrinter(deviceId, createBridgePrinter(manufacturer, createSendCommand(ws), deviceId), printerHolderOf(wsAuthMap.get(socketKey(ws))?.principal))
-  void askMemoryNumber(deviceId)
   logger.info({ deviceId, deviceNumber, manufacturer }, 'Fiscal bridge printer rebound to a new manufacturer')
   return true
 }

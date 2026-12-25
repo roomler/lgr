@@ -11,7 +11,7 @@ import { EltradeFiscalPrinter } from './eltrade.js'
 import { IslTcpTransport } from './isl-tcp.js'
 import { tracked } from './in-flight.js'
 import { outsideRequest } from 'db/home/request-context'
-import { PRINTING_COMMANDS, deviceTurn, heldNow, outsideTurns, runStoodStill } from './device-turn.js'
+import { PRINTING_COMMANDS, deviceTurn, outsideTurns } from './device-turn.js'
 import { watchReceipt } from './receipt-left.js'
 import { noteAnswered } from './device-reach.js'
 import { FiscalNotConnectedError } from './errors.js'
@@ -186,7 +186,6 @@ export function getPrinter(deviceId: string): IFiscalPrinter {
       (method, result) => {
         noteAnswered(deviceId, method, result)
         heardFromHolder(deviceId, printer, method, result)
-        askIfUnknown(deviceId, printer, method, result)
       },
       // #1286: each command's outcome says whether a receipt may be left open on the device (`receipt-left.ts`).
       (method, run) => watchReceipt(deviceId, method, PRINTING_COMMANDS.has(method) ? deviceTurn(deviceId, async () => run()) : run()),
@@ -196,45 +195,30 @@ export function getPrinter(deviceId: string): IFiscalPrinter {
   return view
 }
 
-/** #1650: the printers that answer and do not say their memory's number: not asked after each command. Asked again as below. */
-const saysNone = new WeakSet<IFiscalPrinter>()
-/** The devices whose question waits for its turn already. */
-const asking = new Set<string>()
-
 /**
  * #1650: asks a device for the number of its fiscal memory, which its driver keeps while the device answers
  * (`IFiscalPrinter.fiscalMemoryNumber`) and every fiscal receipt takes. True when it was asked and it answered.
  *
- * ⚠ In a turn of its own, never as part of a document: a sale sends the device what it always sent, and the drivers with no
- * queue of their own (Datecs, Tremol) never get two commands at once. Outside the request too, which it may outlive. Asked as the device connects; once it answers again
- * after a command that failed (`askIfUnknown`); every 6 hours (`time-sync.service.ts`) and by the device's page, for a
- * memory replaced while the connection stood. Never throws: a device that does not say it still sells.
+ * ⚠ **An Eltrade only**: no other driver has the read, and a device of another make is sent nothing by this. A Tremol that
+ * ignores 60h holds a sale for 30 s, and its late answer is read as the next command's (#1651, on real devices first).
+ *
+ * In a turn of its own, and outside the request, which it may outlive. Asked as the server connects a device, every 6 hours
+ * (`time-sync.service.ts`) and by the device's page, for a memory replaced while the connection stood. Never throws: a device
+ * that does not say it still sells.
  */
-export async function askMemoryNumber(deviceId: string, opts: { waitMs?: number; unlessKnown?: boolean; held?: ReturnType<typeof heldNow> } = {}): Promise<boolean> {
+export async function askMemoryNumber(deviceId: string, opts: { waitMs?: number } = {}): Promise<boolean> {
   if (!activeConnections.get(deviceId)?.readFiscalMemoryNumber) return false
   try {
     return await outsideRequest(() => outsideTurns(() => deviceTurn(deviceId, async () => {
-      const printer = activeConnections.get(deviceId)
-      if (!printer?.readFiscalMemoryNumber || (opts.unlessKnown && printer.fiscalMemoryNumber)) return false
-      // ⚠ Behind a run that stood still, another till may be printing on the device by now (#1626).
-      if (await runStoodStill()) return false
-      if (opts.unlessKnown) saysNone.add(printer) // whatever comes of it: it was answering a moment ago
-      else saysNone.delete(printer)
-      if (await getPrinter(deviceId).readFiscalMemoryNumber!()) saysNone.delete(printer)
+      const printer = getPrinter(deviceId) // the one that is there now: it may have waited
+      if (!printer.readFiscalMemoryNumber) return false
+      await printer.readFiscalMemoryNumber()
       return true
-    }, { printsNothing: true, waitMs: opts.waitMs, held: opts.held })))
+    }, { printsNothing: true, waitMs: opts.waitMs })))
   } catch (e: any) {
     logger.info({ deviceId, error: e?.message }, 'The fiscal device did not say the number of its fiscal memory')
     return false
   }
-}
-
-/** #1650: a device that answers, and whose memory's number is not known, is asked for it once: after the document it answered. */
-function askIfUnknown(deviceId: string, printer: IFiscalPrinter, method: string, result: unknown): void {
-  if (printer.fiscalMemoryNumber || method === 'readFiscalMemoryNumber' || saysNone.has(printer) || asking.has(deviceId)) return
-  if (method === 'getStatus' && (result as { connected?: boolean } | undefined)?.connected === false) return
-  asking.add(deviceId)
-  void askMemoryNumber(deviceId, { unlessKnown: true, held: heldNow() }).finally(() => asking.delete(deviceId))
 }
 
 /** A device busy for longer is asked by the next refresh: one long report does not hold the others up. */
@@ -283,13 +267,21 @@ export async function getDeviceStatus(deviceId: string): Promise<FiscalDeviceSta
   return getPrinter(deviceId).getStatus()
 }
 
+/** How long the device's page waits for the memory's number: a device that ignores the question is asked three times, 2.5 s each. */
+const PAGE_WAIT_MS = 5_000
+
 /**
  * #1650: the status as the device's page shows it, with the memory's number asked for anew. ⚠ Not in line behind a
- * document: while one prints, a status read still answers, with the number the device said last.
+ * document: while one prints, a status read still answers, with the number the device said last. The same once the wait is over.
  */
 export async function getDeviceStatusAnew(deviceId: string): Promise<FiscalDeviceStatus> {
   const status = await getDeviceStatus(deviceId)
-  if (!status.connected || !(await askMemoryNumber(deviceId, { waitMs: 0 }))) return status
+  if (!status.connected) return status
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), PAGE_WAIT_MS) })
+  const said = await Promise.race([askMemoryNumber(deviceId, { waitMs: 0 }), late])
+  clearTimeout(timer)
+  if (!said) return status
   return { ...status, fiscalMemoryNumber: activeConnections.get(deviceId)?.fiscalMemoryNumber }
 }
 

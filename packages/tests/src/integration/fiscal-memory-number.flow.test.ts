@@ -1,13 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
+import { createServer, type Server } from 'node:net'
 import { Invoice } from 'db/models'
 import { CMD } from 'fiscal/datecs'
-import { askMemoryNumber, getPrinter, registerPrinter } from 'fiscal/fiscal-device.service'
-import { buildIslResponseFrame } from 'fiscal/isl-frame'
+import { connectDevice, disconnectDevice, getActiveDeviceIds, getPrinter, registerPrinter } from 'fiscal/fiscal-device.service'
 import { runTimeSyncCycle } from 'fiscal/time-sync.service'
-import { TREMOL_CMD, buildTremolFrame } from 'fiscal/tremol'
-import { WebSocketFiscalPrinter } from 'fiscal/ws-fiscal-printer'
-import { WsTremolFiscalPrinter } from 'fiscal/ws-tremol-printer'
 import { createApiApp } from '../../../api/src/api.js'
+import { createBridgePrinter } from '../../../api/src/websocket/fiscal-bridge-device.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { draftOf, receiptsOf, send } from '../helpers/receipt-world'
 import { forgetDevices, reconnect, tillWorld, type TillWorld } from '../helpers/till-world'
@@ -30,7 +28,20 @@ beforeAll(async () => {
   app = { handle: (r: Request) => api.handle(new Request(r.url.replace('localhost/org/', 'localhost/api/org/'), r)) }
 }, 60_000)
 afterAll(async () => { await teardownTestDB() }, 60_000)
-afterEach(async () => { forgetDevices(); await clearCollections() }, 30_000)
+const servers: Server[] = []
+afterEach(async () => {
+  forgetDevices()
+  for (const id of getActiveDeviceIds()) await disconnectDevice(id)
+  for (const s of servers.splice(0)) s.close()
+  await clearCollections()
+}, 30_000)
+
+/** The clocks' cycle, with no time source: no clock is set, and the memories are asked for all the same. */
+async function clockCycle() {
+  const real = globalThis.fetch
+  globalThis.fetch = (async () => { throw new Error('no network in a test') }) as unknown as typeof fetch
+  try { await runTimeSyncCycle() } finally { globalThis.fetch = real }
+}
 
 const sold = async (w: TillWorld, o: Parameters<TillWorld['sell']>[1] = {}) => String((await w.sell(1, o)).json.transaction._id)
 const memory = async (id: string) => (await read(id)).register.fiscal.memoryNumber
@@ -124,43 +135,73 @@ describe('a device that does not say it still sells, and the receipt has none (#
     expect([fiscal.state, 'memoryNumber' in fiscal]).toEqual(['printed', false])
   })
 
-  /** Bridges whose every command is taken, and which say their memory's number when `memory` is set. */
-  const TAKES = {
-    tremol: {
-      read: TREMOL_CMD.READ_FD_NUMBERS as number,
-      make: (id: string, asked: number[], memory: string | null) => new WsTremolFiscalPrinter((async (frame: Buffer) => {
-        asked.push(frame[3])
-        return frame[3] === TREMOL_CMD.READ_FD_NUMBERS && memory ? buildTremolFrame(1, frame[3], `ZK123456;${memory}`) : Buffer.from([0x06])
-      }) as any, id),
-    },
-    datecs: {
-      read: 0x5A,
-      make: (id: string, asked: number[], memory: string | null) => new WebSocketFiscalPrinter((async (frame: Buffer) => {
-        asked.push(frame[3])
-        if (frame[3] === 0x5A) return memory ? Buffer.from(buildIslResponseFrame(frame[2], 0x5A, Buffer.from(`FP-800,4.01BG 13Nov19 1015,FFFF,00000000,DT123456,${memory}`), new Uint8Array(6).fill(0x80))) : Buffer.from([0x15])
-        const said = frame[3] - 0x20 === CMD.CLOSE_RECEIPT ? '77,1' : ''
-        return Buffer.from([0x01, 0x20, 0x20, frame[3], ...Buffer.from(said), 0x05, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x03])
-      }) as any, id),
-    },
+  it('one that ignores 5Ah: its sales print, and only the first of them asks', async () => {
+    const w = await tillWorld(app)
+    reconnect(w)
+    let asked = 0
+    w.sim!.beforeCommand = cmd => { if (cmd === 0x5A) { asked++; throw new Error('Serial read timeout — no answer from the device') } }
+    const fiscal = [(await read(await sold(w))).register.fiscal, (await read(await sold(w))).register.fiscal]
+    expect(fiscal.map(f => [f.state, 'memoryNumber' in f])).toEqual([['printed', false], ['printed', false]])
+    expect(asked).toBe(3)
+  })
+})
+
+/**
+ * ⚠ The owner's word: LGR asks an Eltrade only. A Tremol that ignores 60h holds a sale for 30 s, and its late answer is read as
+ * the next command's, so one that refused a sale was recorded as printed. Theirs comes with #1651, on real devices.
+ */
+describe('a Tremol, a Datecs and a Daisy are sent what they were sent before #1650, and nothing more', () => {
+  const datecsAnswer = (frame: Buffer) => Buffer.from([0x01, 0x20, 0x20, frame[3], ...Buffer.from(frame[3] - 0x20 === CMD.CLOSE_RECEIPT ? '77,1' : ''), 0x05, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x03])
+  type Sent = string[]
+  const onBridge = (manufacturer: string) => (w: TillWorld, sent: Sent) => {
+    registerPrinter(w.deviceId, createBridgePrinter(manufacturer, async (frame) => {
+      sent.push(frame[3].toString(16))
+      return manufacturer === 'tremol' ? Buffer.from([0x06]) : datecsAnswer(frame)
+    }, w.deviceId))
   }
-  for (const [manufacturer, d] of Object.entries(TAKES)) {
-    it(`${manufacturer}: with the number and without it a sale is the same commands, and only one has it`, async () => {
+  const overTcp = (manufacturer: string) => async (w: TillWorld, sent: Sent) => {
+    const server = createServer(socket => socket.on('data', (frame: Buffer) => { sent.push(frame[3].toString(16)); socket.write(datecsAnswer(frame)) }))
+    servers.push(server)
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()))
+    await connectDevice(w.deviceId, manufacturer, { type: 'tcp', tcp: { ip: '127.0.0.1', port: (server.address() as any).port } }, { tcpPolicy: 'loopback-test' })
+  }
+  // As master sent them on 25 December, before #1650 (this list was run against it).
+  const TREMOL = { connect: [], sale: ['20', '30', '31', '35', '38'], storno: ['30', '31', '35', '38', '72'], cycle: [], page: ['20'], z: ['7c'] }
+  const DATECS = { connect: [], sale: ['6a', '50', '51', '55', '58'], storno: ['4e', '51', '55', '58'], cycle: [], page: ['6a'], z: ['65'] }
+  const MAKES: Array<[string, string, (w: TillWorld, sent: Sent) => void | Promise<void>, Record<string, Sent>]> = [
+    ['a Tremol on a bridge', 'tremol', onBridge('tremol'), TREMOL],
+    ['a Datecs on a bridge', 'datecs', onBridge('datecs'), DATECS],
+    ['a Daisy on a bridge', 'daisy', onBridge('daisy'), DATECS],
+    ['a Datecs over TCP', 'datecs', overTcp('datecs'), DATECS],
+    ['a Tremol over TCP, by the Datecs driver', 'tremol', overTcp('tremol'), DATECS],
+  ]
+  for (const [name, manufacturer, connect, expected] of MAKES) {
+    it(name, async () => {
       const w = await tillWorld(app, { manufacturer })
-      const sales: number[][] = []
-      for (const number of ['50123456', null]) {
-        const asked: number[] = []
-        registerPrinter(w.deviceId, d.make(w.deviceId, asked, number))
-        await askMemoryNumber(w.deviceId) // as its bridge does when it registers
-        expect(asked).toEqual([d.read])
-        asked.length = 0
-        const id = await sold(w)
-        const { fiscal } = (await read(id)).register
-        expect([fiscal.state, fiscal.memoryNumber]).toEqual(['printed', number ?? undefined])
-        sales.push([...asked].filter((c, i) => !(c === d.read && i === asked.length - 1)))
+      const sent: Sent = []
+      const during = async (run: () => unknown) => { sent.length = 0; const r: any = await run(); await Bun.sleep(30); if (r?.status) expect(r.status).toBe(200); return [...sent] }
+      let id = ''
+      const seen = {
+        connect: await during(() => connect(w, sent)),
+        sale: await during(async () => {
+          id = await sold(w)
+          // A Tremol gives its receipt no number, and a storno cites one: as a person would have typed it.
+          if (manufacturer === 'tremol') await Invoice.updateOne({ _id: id }, { $set: { 'register.fiscal.receiptNo': '77', 'register.fiscalReceiptNumber': '77' } })
+        }),
+        storno: await during(() => w.storno(id)),
+        cycle: await during(clockCycle),
+        page: await during(async () => {
+          const page = await w.call('GET', `/fiscal/device/${w.deviceId}/status`)
+          expect(page.json.deviceStatus.connected).toBe(true)
+          expect(page.json.deviceStatus.fiscalMemoryNumber).toBeUndefined()
+          return page
+        }),
+        z: await during(() => w.call('POST', `/fiscal/device/${w.deviceId}/z-report`, { confirmed: true })),
       }
-      expect(sales[0].length).toBeGreaterThan(3)
-      expect(sales[0]).not.toContain(d.read)
-      expect(sales[1]).toEqual(sales[0])
+      expect(seen as Record<string, Sent>).toEqual(expected)
+      for (const doc of [await read(id), await stornoOf(w)]) {
+        expect([doc.register.fiscal.state, 'memoryNumber' in doc.register.fiscal]).toEqual(['printed', false])
+      }
     })
   }
 })
@@ -202,14 +243,27 @@ it('a number learned while the receipt printed is on it (#1650)', async () => {
   expect(getPrinter(w.deviceId).fiscalMemoryNumber).toBe(FIRST)
 })
 
+it('a number learned while a receipt printed is on it when its print failed and it came out all the same (#1650)', async () => {
+  const w = await tillWorld(app)
+  let lost = 0
+  reconnect(w)
+  // The 5Ah of the status is lost and the open's answered. The close finds no paper, the cancel is refused after a payment, and the
+  // driver finishes the receipt: the counter moved by one.
+  w.sim!.beforeCommand = (cmd) => {
+    if (cmd === 0x5A && !lost++) throw new Error('Fiscal bridge disconnected')
+    if (cmd === 0x38 && w.sim!.paper && lost < 100) { lost = 100; w.sim!.paper = false } else if (cmd === 0x3C) w.sim!.paper = true
+  }
+  const { fiscal, receiptError } = (await read(await sold(w))).register
+  expect(lost).toBe(100)
+  expect(receiptError).toContain('The receipt printed, but the device reported a problem')
+  expect([fiscal.state, fiscal.memoryNumber]).toEqual(['printed', FIRST])
+})
+
 it('a memory replaced on a connection that stood: known by the clock\'s cycle, by the device\'s page, and on the sales after (#1650)', async () => {
   const w = await tillWorld(app)
   const first = await sold(w)
   w.sim!.fiscalMemory = NEXT
-  const real = globalThis.fetch
-  // No time source: no clock is set, and the memory is asked for all the same.
-  globalThis.fetch = (async () => { throw new Error('no network in a test') }) as unknown as typeof fetch
-  try { await runTimeSyncCycle() } finally { globalThis.fetch = real }
+  await clockCycle()
   expect([await memory(await sold(w)), await memory(first)]).toEqual([NEXT, FIRST])
   w.sim!.fiscalMemory = '44888888'
   const page = await w.call('GET', `/fiscal/device/${w.deviceId}/status`)

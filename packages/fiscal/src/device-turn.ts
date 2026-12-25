@@ -228,9 +228,6 @@ const holding = new AsyncLocalStorage<ReadonlySet<string>>()
  */
 const looks = new AsyncLocalStorage<Held>()
 
-/** What this run holds, for work it sets going behind its turn (`outsideTurns`): that sends nothing either once the run stood still. */
-export const heldNow = (): Held | undefined => looks.getStore()
-
 /** Whether this run stood still: from then on it sends the device nothing. False where nothing is held (a Z, a report, a status read). */
 export async function runStoodStill(): Promise<boolean> {
   const held = looks.getStore()
@@ -278,12 +275,9 @@ export function inDeviceTurn(deviceId: string): boolean {
   return !!holding.getStore()?.has(deviceId)
 }
 
-/**
- * #1650: work a document's command only sets going, which is none of that document's: it queues for a turn of its own,
- * where inside the document's it would land between two of its commands.
- */
+/** #1650: work that a turn only sets going and does not wait for: it queues for one of its own, where this one may be over by then. */
 export function outsideTurns<T>(run: () => T): T {
-  return holding.exit(() => looks.exit(run))
+  return holding.exit(run)
 }
 
 /**
