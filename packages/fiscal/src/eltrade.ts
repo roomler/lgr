@@ -62,6 +62,7 @@ import {
 import { logger } from 'services/logger'
 import { goesOutAgain, isFatalTransportError, unanswered } from './eltrade-transport.js'
 import { stagedPrint } from './print-stage.js'
+import { assertNotStoodStill } from './device-turn.js'
 import type { AbandonOutcome } from 'services/biz/cash-register/print-verdict'
 
 export const ELTRADE_CMD = {
@@ -574,6 +575,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     let problem = ''
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      await assertNotStoodStill() // #1617, each repeat too
       logger.info({ deviceId: this.deviceId, cmd: cmdLabel(cmd), data, frame: toHex(frame), attempt }, 'Eltrade command SENT')
       let raw: Uint8Array
       try {
@@ -1041,7 +1043,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   ): Promise<FiscalStornoResult> {
     this.receipt = null
     return stagedPrint(async (reached) => {
-      reached('refused')
+      await reached('refused')
       // A reversal carries the ORIGINAL sale's УНП — it is an operation on that sale.
       const unp = originalUNP || unpNumber
       this.assertUnp(unp)
@@ -1049,7 +1051,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       if (!/^\d+$/.test(receiptNumber)) {
         throw new EltradeError('This sale has no fiscal receipt number on record, so its storno has nothing to cite. Nothing was sent to the device.', 'input', ELTRADE_CMD.OPEN_FISCAL)
       }
-      reached('opening')
+      await reached('opening')
       await this.ensureNoOpenReceipt()
       const diag = await this.readDiagnostics()
       if (!diag.fiscalMemoryNumber) {
@@ -1065,7 +1067,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
         formatDeviceIsoDateTime(originalDate, this.timeZone),
       ].join(',')
       await this.openReceipt(header, await this.unpHint(unp))
-      reached('lines')
+      await reached('lines')
 
       // ⚠ No cancel of its own here. Its caller abandons a print that threw, as it does a sale's, and has
       // to hear what that did: a cancel in here left the second one nothing to see (`AbandonOutcome`).
@@ -1073,7 +1075,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       for (const line of lines) {
         await this.printSaleLine(line.name, Math.abs(line.quantity), Math.abs(line.price), line.vatGroup, line.discount, line.taxRate, line.note)
       }
-      reached('paying')
+      await reached('paying')
       await this.printPayment(payment.type, Math.abs(payment.amount)).catch((e: any) => {
         // Н-18 чл. 31 ал. 3: no storno above the cash the device holds, an operator's error aside. No device has
         // shown what that refusal looks like, so this says what a refused cash refund may be, not that it is.
@@ -1083,7 +1085,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
         }
         throw e
       })
-      reached('closing')
+      await reached('closing')
       const result = await this.closeFiscalReceipt()
       logger.info({ deviceId: this.deviceId, stornoReceiptNumber: result.fiscalReceiptNumber, originalReceiptNumber, reason }, 'Eltrade storno receipt printed')
       return result

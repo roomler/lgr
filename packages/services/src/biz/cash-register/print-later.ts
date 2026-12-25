@@ -13,13 +13,15 @@
  * What only the door has (the device, the session, who sold) it hands in: `api/src/invoicing/lib/print-later.ts`.
  */
 import { Invoice, User } from 'db/models'
-import { LEASE_MS } from '../hot-path-key.js'
+import { LEASE_MS, holdLease, type StillOurs } from '../hot-path-key.js'
+import { asOneRun } from './held.js'
 import { saleProgress } from './in-doubt.js'
 import { isPendingNumber } from './pending-number.js'
 import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, neverSent, notNow, printingLater, resumeKeyedSale } from './unsent-sale.js'
 import {
   RegisterRefusal, SESSION_CLOSING, decideSaleMode, originOf, printSaleStep, runSaleSteps, sessionIsOpen, stornoClaimed, type RegisterContext, type RegisterUser,
 } from './register.service.js'
+import type { RegisterPrinter } from './printer.js'
 
 /** Nothing of this sale was ever sent to a printer, nothing of it was reversed, and it is LGR's own till sale. The session is the door's to ask. */
 export function withoutReceipt(doc: any): boolean {
@@ -111,31 +113,42 @@ export async function resumeUnsent(doc: any, context: () => Promise<RegisterCont
   }
 }
 
-/**
- * The claim of a later print, held while it runs: the lease it wrote is its name, so it renews and gives back only its own.
- * A device that answers late takes minutes, and a lease that lapsed under it would let a storno or a second print in.
- * Answers what stops it, which answers the lease as it stands.
- */
-export function holdPrint(where: Record<string, unknown>, lease: Date, everyMs = LEASE_MS / 3): () => Promise<Date> {
-  let mine = lease
-  let last: Promise<unknown> = Promise.resolve()
-  const timer = setInterval(() => {
-    last = last.then(async () => {
-      const next = new Date(Date.now() + LEASE_MS)
-      const renewed = await Invoice.updateOne({ ...where, leaseUntil: mine }, { $set: { leaseUntil: next } }).exec()
-      if (renewed.matchedCount) mine = next
-    }).catch(() => { /* the next one, or the lease lapses, which is the safe way round */ })
-  }, everyMs)
-  timer.unref?.()
-  return async () => {
-    clearInterval(timer)
-    await last
-    return mine
-  }
-}
-
 /** Another run is at this receipt now. */
 const beingPrinted = () => notNow({ code: 'receipt_printing', message: 'It is being printed already.' })
+
+/**
+ * The one claimed, printed. ⚠ The claim is held while it runs, for a device that answers late takes minutes, and a lease that
+ * lapsed under it would let a storno or a second print in: `lease` is its name, so it renews and gives back only its own.
+ */
+async function printClaimed(c: RegisterContext, printer: RegisterPrinter, where: Record<string, unknown>, claim: { before: any; lease: Date; its: StillOurs }): Promise<{ doc: any; ran: boolean }> {
+  const { before, lease, its } = claim
+  const stop = holdLease(Invoice, where, lease, undefined, its)
+  try {
+    // Asked in the turn, as a new sale asks it: a close takes its session first and its Z after, in a turn of its own.
+    if (!(await sessionIsOpen(before))) throw new RegisterRefusal(409, { ...SESSION_CLOSING })
+    // #1617: from here on every command asks how old the claim is.
+    const held = <T>(step: () => Promise<T>) => printer.operation(step, { held: stop.held })
+    const decided = await held(async () => decideSaleMode(c, printer, await Invoice.findOne(where).lean().exec()))
+    // ⚠ Claimed with no attempt, so one that stands here is another run's: never taken for this one's interrupted print.
+    const lost = (d: any) => d.register?.fiscal?.state === 'pending' && !!d.register.fiscal.attemptedAt
+    if (lost(decided)) throw beingPrinted()
+    const doc = decided.register?.fiscal?.state === 'pending' ? await held(() => printSaleStep(c, decided)) : decided
+    // ⚠ And after it: a print that failed before its own attempt answers the document as another run has it by now (`endFailed`).
+    if (lost(doc)) throw beingPrinted()
+    return { doc, ran: true }
+  } catch (e) {
+    // ⚠ Only while nothing was sent and the claim is still this one's: from `attemptedAt` on, what it left behind is a
+    // person's to settle, never `failed`.
+    const said = before.register.receiptError ?? NOTHING_SENT
+    await Invoice.updateOne(
+      { ...where, 'register.fiscal.state': 'pending', 'register.fiscal.attemptedAt': null, leaseUntil: { $in: await stop() } },
+      { $set: { 'register.fiscal.state': 'failed', 'register.fiscal.error': before.register.fiscal.error ?? said, 'register.receiptError': said } },
+    ).exec()
+    throw e
+  } finally {
+    await Invoice.updateOne({ ...where, leaseUntil: { $in: await stop() } }, { $unset: { leaseUntil: 1 } }).exec()
+  }
+}
 
 /** A finished one: its receipt alone, claimed in the device's turn. True when THIS press sent it. */
 export async function printUnsent(c: RegisterContext, id: unknown): Promise<{ doc: any; ran: boolean }> {
@@ -154,30 +167,7 @@ export async function printUnsent(c: RegisterContext, id: unknown): Promise<{ do
         if (printingLater(doc)) throw beingPrinted()
         return { doc, ran: false }
       }
-      const stop = holdPrint(where, lease)
-      try {
-        // Asked in the turn, as a new sale asks it: a close takes its session first and its Z after, in a turn of its own.
-        if (!(await sessionIsOpen(before))) throw new RegisterRefusal(409, { ...SESSION_CLOSING })
-        const decided = await decideSaleMode(c, printer, await Invoice.findOne(where).lean().exec())
-        // ⚠ Claimed with no attempt, so one that stands here is another run's: never taken for this one's interrupted print.
-        const lost = (d: any) => d.register?.fiscal?.state === 'pending' && !!d.register.fiscal.attemptedAt
-        if (lost(decided)) throw beingPrinted()
-        const doc = decided.register?.fiscal?.state === 'pending' ? await printSaleStep(c, decided) : decided
-        // ⚠ And after it: a print that failed before its own attempt answers the document as another run has it by now (`endFailed`).
-        if (lost(doc)) throw beingPrinted()
-        return { doc, ran: true }
-      } catch (e) {
-        // ⚠ Only while nothing was sent and the claim is still this one's: from `attemptedAt` on, what it left behind is a
-        // person's to settle, never `failed`.
-        const said = before.register.receiptError ?? NOTHING_SENT
-        await Invoice.updateOne(
-          { ...where, 'register.fiscal.state': 'pending', 'register.fiscal.attemptedAt': null, leaseUntil: await stop() },
-          { $set: { 'register.fiscal.state': 'failed', 'register.fiscal.error': before.register.fiscal.error ?? said, 'register.receiptError': said } },
-        ).exec()
-        throw e
-      } finally {
-        await Invoice.updateOne({ ...where, leaseUntil: await stop() }, { $unset: { leaseUntil: 1 } }).exec()
-      }
+      return asOneRun(printer.deviceNumber, before, its => printClaimed(c, printer, where, { before, lease, its }))
     })
   } catch (e: any) {
     // Its turn never came: the device is busy, owes a Z that did not print, or its till is updating.

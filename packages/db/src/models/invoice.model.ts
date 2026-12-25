@@ -154,6 +154,8 @@ export interface IInvoiceRegister {
     receiptNo?: string
     printedAt?: Date
     error?: string
+    /** #1617: a receipt of it that came out although it stands with another number, or as not printed. */
+    alsoPrinted?: { at: Date; receiptNumber?: string }
   }
   changeDue?: number
   sessionTotalsApplied?: boolean
@@ -740,6 +742,8 @@ const invoiceSchema = new Schema<IInvoice>(
             error: String,
             /** FR-23: nothing can prove whether it printed: no money booked, until a person settles it. */
             inDoubt: Boolean,
+            /** #1617: a receipt of it that came out although it stands with another number, or as not printed. */
+            alsoPrinted: secondReceiptSchema,
           },
           /** What the person who settled a document in doubt said, and who it was. A sale's number comes off its slip. */
           settled: { printed: Boolean, byHand: Boolean, by: { type: Schema.Types.ObjectId, ref: 'User' }, at: Date, receiptNumber: String, confirmedOver: String, alsoPrinted: secondReceiptSchema, mayHavePrinted: secondReceiptSchema },

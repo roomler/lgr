@@ -203,7 +203,7 @@ it('a run the counter tells "printed" while another run is at the document: it i
 }, 60_000)
 
 describe('a receipt that did print, settled "not printed" meanwhile (#1608)', () => {
-  for (const kind of ['a storno', 'a payment']) it(`${kind} given up: its run writes nothing over it`, async () => {
+  for (const kind of ['a storno', 'a payment']) it(`${kind} given up: its run writes nothing over it, and says beside it that it printed (#1617)`, async () => {
     const w = await world()
     const c = await KINDS[kind](w)
     const first = await other.stopped(c.path, c.body, KEY, 'printed')
@@ -215,6 +215,10 @@ describe('a receipt that did print, settled "not printed" meanwhile (#1608)', ()
     const was = await read(_id)
     expect(was.status).toBe('voided')
     await first.goOn()
+    const { alsoPrinted, ...fiscal } = (await read(_id)).register.fiscal
+    expect(fiscal).toEqual(was.register.fiscal)
+    expect(alsoPrinted.receiptNumber).toBe(w.sim!.receipts.at(-1)!.number)
+    await set(_id, {}, { 'register.fiscal.alsoPrinted': 1 })
     await same(_id, was)
   }, 90_000)
 })
@@ -383,7 +387,7 @@ it('a later print that stood still in the clearing before it, which then fails, 
   }
   registerPrinter(w.deviceId, driver)
   expect(await print(w, id)).toMatchObject({ status: 409, json: { code: 'receipt_not_now', why: 'receipt_printing' } })
-  expect(await b!.goOn()).toMatchObject({ status: 200, json: { printed: true } })
+  expect(await b!.goOn({ onTime: true })).toMatchObject({ status: 200, json: { printed: true } })
   expect(printed(w)).toBe(1)
 }, 60_000)
 

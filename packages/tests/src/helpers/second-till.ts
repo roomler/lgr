@@ -49,8 +49,8 @@ export async function secondTill() {
   })
 
   return {
-    /** The world whose device it prints on from here. */
-    async joins(world: TillWorld) {
+    /** The world whose device it prints on from here. `holds`: as the one process that holds that device (`fiscal_presence`). */
+    async joins(world: TillWorld, opts: { holds?: boolean } = {}) {
       w = world
       last = 'here'
       registerPrinter(world.deviceId, new EltradeFiscalPrinter(frame => {
@@ -60,7 +60,7 @@ export async function secondTill() {
       // A test that failed halfway left its request standing there: it goes on first, and its answer is nobody's.
       if (open) { child.send({ goOn: true }); await open.catch(() => {}) }
       waiting.length = early.length = 0
-      child.send({ device: world.deviceId, wire: `http://127.0.0.1:${wire.port}/` })
+      child.send({ device: world.deviceId, wire: `http://127.0.0.1:${wire.port}/`, ...(opts.holds ? { holds: { orgId: world.orgId, deviceNumber: 'ED123456' } } : {}) })
       await next('ready')
     },
     /** A request in the second process, stopped at `stop`: resolves once it stands there. `answer` once it is let go. */
@@ -74,7 +74,8 @@ export async function secondTill() {
       open.catch(() => {})
       const first = await Promise.race([next<string>('stopped').then(at => ({ at })), answer.then(a => ({ a }))])
       if (!('at' in first)) throw new Error(`it never came to "${stop}": ${JSON.stringify(first.a)}`)
-      return { goOn: () => { child.send({ goOn: true }); return answer } }
+      // `onTime`: it was held up only, and what it holds is still its own. `by`: how long it stood, by its own clock.
+      return { goOn: (opts: { onTime?: boolean; by?: number } = {}) => { child.send({ goOn: true, ...opts }); return answer } }
     },
     async stop() {
       wire.stop(true)

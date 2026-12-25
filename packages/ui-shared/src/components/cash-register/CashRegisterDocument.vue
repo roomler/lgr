@@ -72,6 +72,17 @@
       <v-alert v-else-if="doc.row.fiscal.mayHavePrinted" type="warning" variant="tonal" class="mb-4" data-testid="receipt-maybe-twice">
         {{ $t('cashRegister.byHand.maybeTwice', { lgr: doc.row.fiscal.mayHavePrinted.receiptNumber || $t('cashRegister.byHand.twiceNoNumber') }) }}
       </v-alert>
+      <!-- #1617: a receipt of this document came out that it does not stand printed with. A person looks at the paper. -->
+      <v-alert v-if="doc.row.fiscal.cameOut" type="error" variant="tonal" class="mb-4" data-testid="receipt-came-out">
+        {{ $t(cameOutKey, { number: doc.row.fiscal.receiptNumber, lgr: doc.row.fiscal.cameOut.receiptNumber }) }}
+        <!-- Only where the door takes a number: of one LGR printed itself, and of a storno, it takes none. -->
+        <template v-if="canCorrectNumber">{{ $t('cashRegister.receipt.cameOutCorrect') }}</template>
+      </v-alert>
+      <!-- #1617: it printed, and LGR could not read its number. -->
+      <v-alert v-if="doc.row.fiscal.numberUnread" type="warning" variant="tonal" class="mb-4" data-testid="receipt-number-unread">
+        {{ $t('cashRegister.receipt.numberUnread') }}
+        <template v-if="canCorrectNumber">{{ $t('cashRegister.receipt.numberUnreadAdd') }}</template>
+      </v-alert>
       <ByHandDialog
         v-if="doc.row.fiscal.failedReceipt || doc.row.fiscal.byHand"
         v-model="byHandOpen"
@@ -310,6 +321,13 @@ const documentLink = computed(() => (doc.value && props.documentRoute && doc.val
 // FR-27.5: the session's grant (the role, live, in an org on `roles`), as the server's storno and settle doors decide.
 const canStorno = computed(() => canStornoJournalRow(doc.value?.row, accessGrant()))
 
+/** #1617: a receipt that came out beside the one on record. A number nobody knows has a sentence of its own, in no other one's place. */
+const cameOutKey = computed(() => {
+  const its = doc.value?.row.fiscal.cameOut?.receiptNumber
+  if (doc.value?.row.status === 'voided') return its ? 'cashRegister.receipt.cameOutVoided' : 'cashRegister.receipt.cameOutVoidedUnknown'
+  if (doc.value?.row.fiscal.receiptNumber) return its ? 'cashRegister.receipt.cameOut' : 'cashRegister.receipt.cameOutUnknown'
+  return its ? 'cashRegister.receipt.cameOutNoNumber' : 'cashRegister.receipt.cameOutNeither'
+})
 const localeCode = computed(() => intlLocale(props.locale || 'en'))
 function fmtCurrency(amount: number, currency?: string) {
   return formatCurrency(amount, currency || 'EUR', localeCode.value)

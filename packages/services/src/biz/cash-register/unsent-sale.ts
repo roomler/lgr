@@ -9,6 +9,7 @@
  */
 import { Invoice } from 'db/models'
 import { LEASE_MS } from '../hot-path-key.js'
+import { attemptIs } from './held.js'
 import { RegisterRefusal, SESSION_CLOSING, runSaleSteps, setRegister, settleKeyedDocument, type RegisterContext } from './register.service.js'
 
 /** What stands on a sale finished with nothing sent (its close, its storno, a shop that sells without a printer). */
@@ -66,12 +67,14 @@ export function sameAttempt(doc: any): Record<string, unknown> {
  * ⚠ The one write that lets a document print: `attemptedAt`, before its first command, only while it is still `pending`
  * and nobody else began since it was read. Of two runs one gets it, and null means: send nothing.
  */
-export function beginPrint(doc: any, counterBefore?: number): Promise<any | null> {
-  return Invoice.findOneAndUpdate(
+export async function beginPrint(doc: any, counterBefore?: number): Promise<any | null> {
+  const begun: any = await Invoice.findOneAndUpdate(
     { _id: doc._id, status: { $ne: 'voided' }, 'register.fiscal.state': 'pending', ...sameAttempt(doc) },
     { $set: { 'register.fiscal.attemptedAt': new Date(), ...(counterBefore === undefined ? {} : { 'register.fiscal.counterBefore': counterBefore }) } },
     { new: true },
   ).lean().exec()
+  if (begun) attemptIs(begun.register.fiscal.attemptedAt)
+  return begun
 }
 
 /**

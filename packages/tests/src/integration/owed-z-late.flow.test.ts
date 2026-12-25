@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { POSSession } from 'db/models'
-import { deviceTurn } from 'fiscal/device-turn'
+import { assertNotStoodStill, deviceTurn } from 'fiscal/device-turn'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { owedZDoor, printOwedZ, settleAsOpener } from 'api/src/invoicing/lib/owed-z'
 import { createTestFiscalDevice, createTestOrg, createTestPOSSession, createTestUser, createTestWarehouse } from '../helpers/factories'
@@ -246,6 +246,21 @@ describe('a try whose answer was lost, judged by both reads before the next Z (F
     await onRecord(lost)
     expect(await printOwedZ(deviceId)).toMatchObject({ printed: false, refusal: { reason: 'unknown' } })
     expect({ floats, printed: d.printed, now: await owed() }).toMatchObject({ floats: 1, printed: 0, now: { state: 'unknown', ...lost } })
+  })
+
+  it('a float whose read is 20 s old is not sent (#1617), and the Z prints', async () => {
+    const d = device()
+    const steady = performance.now
+    let floats = 0, reads = 0
+    const read = d.printer.readServiceCash
+    const owed = await owes({
+      ...d.printer,
+      readServiceCash: async () => { const said = await read(); reads++; performance.now = () => steady.call(performance) + 20_000 * reads; return said },
+      moveServiceCash: async () => { await assertNotStoodStill(); floats++; return { accepted: true } },
+    })
+    await POSSession.updateOne({ 'zOwed.deviceId': deviceId }, { $set: { openingBalance: 100, 'deviceFloat.state': 'pending' } }).exec()
+    try { expect(await printOwedZ(deviceId)).toEqual({ printed: true }) } finally { performance.now = steady }
+    expect({ floats, printed: d.printed, now: await owed() }).toMatchObject({ floats: 0, printed: 1, now: { state: 'printed' } })
   })
 
   it('"the device cannot say" is written of the try that was judged, never of a newer one', async () => {

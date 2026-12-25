@@ -199,6 +199,71 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await shot(page, `by-hand-9-twice-${size}`)
   })
 
+  test(`a receipt came out under another number than the one on record: both are said, and nothing is done (${size}, in Bulgarian, #1617)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    const s = await salePage(page, { state: 'printed', receiptNumber: '1234', cameOut: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' } }, () => ({ json: {} }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    const came = page.getByTestId('receipt-came-out')
+    await expect(came).toContainText('излязъл бон с номер 1233, а записаният номер е 1234', { timeout: 15000 })
+    await expect(came.getByRole('button')).toHaveCount(0)
+    // LGR printed the one on record itself, and the server takes no other number for it: the page does not ask for one.
+    await expect(came).not.toContainText('въведете номера')
+    await expect(page.getByTestId('receipt-correct-number')).toHaveCount(0)
+    expect(s.sent).toEqual([])
+    await wide(page)
+    await shot(page, `by-hand-11-came-out-${size}`)
+  })
+
+  test(`and where a person typed the one on record, it can be corrected, and the page says so (${size}, in Bulgarian, #1617)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    await salePage(page, { state: 'printed', numberTyped: true, receiptNumber: '1234', cameOut: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' } }, () => ({ json: {} }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    await expect(page.getByTestId('receipt-came-out')).toContainText('Ако бонът е един, въведете номера му тук.', { timeout: 15000 })
+    await expect(page.getByTestId('receipt-correct-number')).toBeVisible()
+    await wide(page)
+  })
+
+  for (const kind of ['sale', 'storno']) test(`a ${kind} that printed and whose number LGR could not read: said, and asked for only where it can be given (${size}, in Bulgarian, #1617)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    await salePage(page, { state: 'printed', numberUnread: true, ...(kind === 'sale' ? { numberMissing: true } : {}) }, () => ({ json: {} }), kind)
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    const unread = page.getByTestId('receipt-number-unread')
+    await expect(unread).toContainText('LGR не можа да прочете номера му', { timeout: 15000 })
+    await expect(unread.getByText('Добавете номера тук.')).toHaveCount(kind === 'sale' ? 1 : 0)
+    await expect(page.getByTestId('receipt-correct-number')).toHaveCount(kind === 'sale' ? 1 : 0)
+    await wide(page)
+    await shot(page, `by-hand-12-unread-${kind}-${size}`)
+  })
+
+  for (const [case_, voided, has, lgr, says] of [
+    ['the document has none', false, undefined, '1233', 'излязъл бон с номер 1233, а за самия документ няма записан номер'],
+    ['nobody knows its own', false, '1234', undefined, 'чийто номер LGR не знае. Записаният номер е 1234.'],
+    ['there is none at all', false, undefined, undefined, 'LGR не знае номера на нито един от двата'],
+    ['given up, and nobody knows its own', true, undefined, undefined, 'но бонът му все пак е излязъл. LGR не знае номера му.'],
+  ] as const) test(`and a number that is missing is said by a sentence of its own: ${case_} (${size}, in Bulgarian, #1617)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    await salePage(page, { state: voided ? 'failed' : 'printed', ...(has ? { receiptNumber: has } : {}), cameOut: { ...(lgr ? { receiptNumber: lgr } : {}), at: '2026-12-23T08:06:00.000Z' } }, () => ({ json: {} }))
+    if (voided) {
+      await page.route(`**/cash-register/documents/${SALE.id}`, async (route: any) => {
+        const res = { id: SALE.id, store: 'invoice', number: 'CS-2026-00017', kind: 'payment', origin: 'pos', status: 'voided', date: SALE.at, hasTime: true, currency: 'EUR', subtotal: 31, discountTotal: 0, taxTotal: 6.2, total: 37.2, payments: [], paymentLabel: 'cash', cashierId: 'x', cashierName: 'Мария', fiscal: { isFiscal: true, state: 'failed', cameOut: { at: '2026-12-23T08:06:00.000Z' } }, stock: 'none', invoices: [], invoicingState: 'none' }
+        await route.fulfill({ json: { row: res, lines: [], related: [], movements: [] } })
+      })
+    }
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    const came = page.getByTestId('receipt-came-out')
+    await expect(came).toContainText(says, { timeout: 15000 })
+    await expect(came).not.toContainText('без записан номер')
+    await wide(page)
+  })
+
   test(`LGR's own receipt may have come out: a person is asked to look, and nothing is claimed (${size}, in Bulgarian)`, async ({ page }) => {
     await page.setViewportSize(viewport)
     await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
