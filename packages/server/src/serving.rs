@@ -101,6 +101,14 @@ impl Serving {
         (now.api, now.over) = (Some(api), Some(over));
     }
 
+    /// #1642: the API starts on another port than it had. The secret it is asked with; none before the round's first is started.
+    pub fn moved(&self, port: u16) -> Option<String> {
+        let mut now = self.now();
+        let front = &mut now.api.as_mut()?.front;
+        front.port = port;
+        Some(front.secret.clone())
+    }
+
     /// The API that serves; none before the round's first is started.
     pub fn api(&self) -> Option<Api> {
         self.now().api.clone()

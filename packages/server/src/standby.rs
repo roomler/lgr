@@ -764,10 +764,17 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
 
     /// Version 1.0.0's API, kept by the supervisor and answering.
     pub(crate) async fn shop() -> Shop {
-        shop_kept_by(Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: s(30) }).await
+        shop_kept_by(QUICKLY).await
     }
 
+    const QUICKLY: Policy = Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: s(30) };
+
     pub(crate) async fn shop_kept_by(policy: Policy) -> Shop {
+        shop_whose_front(policy, |_| ()).await.0
+    }
+
+    /// `meanwhile`: what happens once its front is picked and before its API starts; kept as long as the caller keeps it.
+    async fn shop_whose_front<T>(policy: Policy, meanwhile: impl FnOnce(&Front) -> T) -> (Shop, T) {
         let dir = tempfile::tempdir().unwrap();
         let paths = version(dir.path(), "1.0.0", "serves");
         let serving = crate::front::prepare(&paths, &Default::default()).unwrap();
@@ -778,13 +785,60 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         sup.set_home("1.0.0".into(), Some(root));
         let mut spec = crate::config::api_spec(&sup.serving().begin(&paths), None, Some(&serving)).unwrap();
         let first = sup.serving().first(&serving, &mut spec.env, None);
-        sup.add(spec);
-        sup.serving().started(first);
         sup.set_way(Upstream { port: serving.port, secret: serving.secret.clone() }.way());
+        sup.serving().started(first);
+        let its = meanwhile(&serving);
+        sup.add(spec);
         sup.set_front_info(serde_json::json!({ "hosts": [] }));
         let shop = Shop { dir, sup, serving };
         until("the first API answers", || async { shop.first().await.is_some() }).await;
-        shop
+        (shop, its)
+    }
+
+    fn takes(port: u16) -> std::io::Result<std::net::TcpListener> {
+        std::net::TcpListener::bind(("127.0.0.1", port))
+    }
+
+    impl Shop {
+        /// The API's port, by whoever asks for it, and that it answers there with its secret.
+        async fn answers_at(&self) -> u16 {
+            let port = self.sup.serving().api().unwrap().front.port;
+            // What the ingresses hold since before the move.
+            let place = Upstream { port: self.serving.port, secret: self.serving.secret.clone() }.way().place();
+            assert_eq!((place.port, &*place.secret), (port, self.serving.secret.as_str()));
+            assert_eq!(crate::ingress::ask(port, &self.serving.secret, "/").await.unwrap(), 200);
+            assert_eq!(self.sup.status()["front"]["apiPort"].as_u64(), Some(port as u64));
+            port
+        }
+    }
+
+    /// #1642: its port was free when it was picked, and is not when it starts.
+    #[tokio::test]
+    async fn an_api_whose_port_another_program_took_starts_on_another_one() {
+        let (shop, _theirs) = shop_whose_front(QUICKLY, |front| takes(front.port).unwrap()).await;
+        assert_ne!(shop.answers_at().await, shop.serving.port);
+        let api = &shop.sup.status()["children"][0];
+        assert_eq!((api["starts"].as_u64(), api["failures"].as_u64()), (Some(1), Some(0)), "no start is lost by it");
+        shop.sup.shutdown().await;
+    }
+
+    /// #1642: taken while the API was away. And one that finds its port free keeps it.
+    #[tokio::test]
+    async fn an_api_that_comes_back_leaves_a_port_that_was_taken_and_keeps_one_that_was_not() {
+        let shop = shop_kept_by(Policy { initial: s(1), ..QUICKLY }).await;
+        let first = shop.first().await.unwrap() as u32;
+        ends(first);
+        let theirs = std::cell::RefCell::new(None);
+        until("its port to be taken", || async { theirs.replace_with(|t| t.take().or_else(|| takes(shop.serving.port).ok())); theirs.borrow().is_some() }).await;
+        until("another API", || async { shop.first().await.is_some_and(|pid| pid as u32 != first) }).await;
+        let moved = shop.answers_at().await;
+        assert_ne!(moved, shop.serving.port);
+
+        let second = shop.first().await.unwrap();
+        assert!(shop.sup.restart(crate::supervisor::API_CHILD).await.ok);
+        until("a third one", || async { shop.first().await.is_some_and(|pid| pid != second) }).await;
+        assert_eq!(shop.answers_at().await, moved);
+        shop.sup.shutdown().await;
     }
 
     impl Shop {
@@ -870,6 +924,16 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         return unsafe { libc::kill(pid as i32, 0) } == 0;
         #[cfg(not(target_os = "macos"))]
         crate::preflight::used_by(pid).is_some()
+    }
+
+    /// Ends a process at once, as a crash would.
+    fn ends(pid: u32) {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        assert!(std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output().unwrap().status.success());
     }
 
     fn pid_of(report: &serde_json::Value) -> u32 {

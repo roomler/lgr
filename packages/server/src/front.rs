@@ -4,8 +4,9 @@
 //!   environment. Every request an ingress forwards carries it, and the API answers nothing that
 //!   does not (`api/src/front/front-guard.ts`). Any other process on the machine can reach
 //!   the API's loopback port; none of them knows this.
-//! - **The front port**: the API's one listener, on 127.0.0.1, picked free at boot. Nothing outside
-//!   the supervisor needs to know it.
+//! - **The front port**: the API's one listener, on 127.0.0.1, picked free at boot, and again before a
+//!   start that finds it taken (#1642, `supervisor.rs#take_a_free_port`). Nothing outside the supervisor
+//!   needs to know it.
 //! - **The control socket**: `<data>/run/api.sock`, AF_UNIX, in a directory only the service and
 //!   administrators can open (`control.rs`).
 //! - **The names** a request may carry in `Host`: this machine's, and the operator's
@@ -67,6 +68,16 @@ fn free_loopback_ports() -> Result<(u16, u16)> {
     let a = std::net::TcpListener::bind(("127.0.0.1", 0)).context("finding a free loopback port for the API")?;
     let b = std::net::TcpListener::bind(("127.0.0.1", 0)).context("finding a free loopback port for the egress")?;
     Ok((a.local_addr()?.port(), b.local_addr()?.port()))
+}
+
+/// A free port on 127.0.0.1.
+pub fn free_loopback_port() -> Result<u16> {
+    Ok(std::net::TcpListener::bind(("127.0.0.1", 0)).context("finding a free loopback port for the API")?.local_addr()?.port())
+}
+
+/// Something listens on 127.0.0.1:`port`, or holds it for a connection of its own. Any other failure says nothing of the port.
+pub fn port_taken(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_err_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
 }
 
 /// This machine's name, lowercase: `kasa-1`.
@@ -137,7 +148,7 @@ pub fn beside(serving: &Front) -> Result<Front> {
     if socket.as_os_str().len() > crate::control::MAX_SOCKET_PATH {
         bail!("{} is too long for a control socket (at most {} bytes)", socket.display(), crate::control::MAX_SOCKET_PATH);
     }
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).context("finding a free loopback port for a second API")?.local_addr()?.port();
+    let port = free_loopback_port()?;
     Ok(Front { secret: random_token(), port, socket, ..serving.clone() })
 }
 

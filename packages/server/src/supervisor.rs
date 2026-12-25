@@ -527,11 +527,30 @@ impl Adopted {
     }
 }
 
+/// #1642: says that the API starts on this port from now on: who serves, and where the ingresses send.
+type Moves = Box<dyn Fn(u16) + Send>;
+
+/// #1642: the API's port was free when it was picked, and another program can have taken it since: before the first start, or
+/// while the API was away. The API opens its port for itself alone and ends where it cannot, so each start would end the same
+/// way for as long as the other one stays. It starts on another port then. One that is taken between this look and the API's own
+/// ask costs that start, and the next one looks again.
+fn take_a_free_port(spec: &mut ChildSpec, moves: &Moves) {
+    let Some(port) = spec.env.get("PORT").and_then(|p| p.parse().ok()).filter(|p| crate::front::port_taken(*p)) else { return };
+    match crate::front::free_loopback_port() {
+        Ok(free) => {
+            tracing::warn!(child = %spec.name, port, free, "another program has the API's loopback port: it starts on another one");
+            spec.env.insert("PORT".into(), free.to_string());
+            moves(free);
+        }
+        Err(e) => tracing::error!(child = %spec.name, port, error = %format!("{e:#}"), "another program has the API's loopback port, and no other was found"),
+    }
+}
+
 /// Keep `spec` running until shut down.
 ///
 /// `api` is the API's [`ApiWatch`], given to its keeper only: an exit the supervisor did not ask
-/// for, and a start that failed, are counted there.
-async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mpsc::Receiver<Ctl>, policy: Policy, api: Option<Arc<Mutex<ApiWatch>>>) {
+/// for, and a start that failed, are counted there. `moves`, the API's keeper's too: see [`take_a_free_port`].
+async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mpsc::Receiver<Ctl>, policy: Policy, api: Option<Arc<Mutex<ApiWatch>>>, moves: Option<Moves>) {
     let set = |f: &dyn Fn(&mut ChildStatus)| f(&mut status.lock().unwrap());
     let exited = || {
         if let Some(w) = &api {
@@ -549,6 +568,9 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
             s.state = State::Starting;
             s.next_start = None;
         });
+        if let (None, Some(moves)) = (&adopted, &moves) {
+            take_a_free_port(&mut spec, moves);
+        }
         let started = Instant::now();
         let reaction = match adopted.take().map_or_else(|| child::spawn(&spec), Ok) {
             Err(e) => {
@@ -764,7 +786,7 @@ pub struct Supervisor {
     api_watch: Arc<Mutex<ApiWatch>>,
     /// B52: another version's API beside the one that serves, and what became of the last one.
     standby: Mutex<StandbySlot>,
-    way: Mutex<Option<Arc<crate::ingress::Way>>>,
+    way: Arc<Mutex<Option<Arc<crate::ingress::Way>>>>,
     /// #370: asked to stop and start again in place.
     reexec: tokio::sync::Notify,
     /// FR-20.18: setup applied a setting, or `setup reset` reopened it: start again in this process.
@@ -855,7 +877,8 @@ impl Supervisor {
         self.children.lock().unwrap().push(Kept { status: Arc::new(Mutex::new(status)), ctl: None, keeper: None });
     }
 
-    /// Start keeping `spec`: a child listed as pending under its name, or a new one.
+    /// Start keeping `spec`: a child listed as pending under its name, or a new one. ⚠ The API only once who serves and the way
+    /// are said ([`Serving::started`], [`Supervisor::set_way`]): its first start can already be on another port (#1642).
     pub fn add(&self, spec: ChildSpec) {
         let mut children = self.children.lock().unwrap();
         let index = match children.iter().position(|k| k.status.lock().unwrap().name == spec.name) {
@@ -868,7 +891,16 @@ impl Supervisor {
         let kept = &mut children[index];
         let (tx, rx) = mpsc::channel(4);
         let api = (spec.name == API_CHILD).then(|| self.api_watch.clone());
-        kept.keeper = Some(tokio::spawn(keep(spec, kept.status.clone(), rx, self.policy, api)));
+        let (serving, way) = (self.serving.clone(), self.way.clone());
+        let moves = api.is_some().then(|| -> Moves {
+            Box::new(move |port| {
+                let secret = serving.moved(port);
+                if let (Some(secret), Some(way)) = (secret, way.lock().unwrap().as_ref()) {
+                    way.send_to(port, &secret);
+                }
+            })
+        });
+        kept.keeper = Some(tokio::spawn(keep(spec, kept.status.clone(), rx, self.policy, api, moves)));
         kept.ctl = Some(tx);
     }
 
