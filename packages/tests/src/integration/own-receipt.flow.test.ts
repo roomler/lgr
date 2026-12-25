@@ -394,7 +394,7 @@ describe('one that comes out after the answer (#1617)', () => {
     expect((await looked(id)).map(t => t.changes[0].oldValue)).toEqual(['41', '0000044'])
   })
 
-  for (const [what, body, left] of [['there is none', { printed: false }, { receiptNumber: '41', said: 'reversed' }], ['its number', { printed: true, receiptNumber: '44' }, { receiptNumber: '44' }]] as const) {
+  for (const [what, body, left] of [['there is none', { printed: false }, { receiptNumber: '41', said: 'reversed' }], ['its number', { printed: true, receiptNumber: '44' }, { receiptNumber: '44' }], ['the number of the one by hand', { printed: true, receiptNumber: '50' }, { receiptNumber: '41', said: 'reversed' }]] as const) {
     it(`only its counter says that it may have: the page asks, beside what was said, and hears "${what}"`, async () => {
       const { w, id } = await beside()
       expect((await became(w, id, 'reversed')).status).toBe(200)
@@ -408,6 +408,19 @@ describe('one that comes out after the answer (#1617)', () => {
       expect(stands).toEqual(left)
     })
   }
+
+  it('of a sale whose storno let it go since, it becomes the sale\'s, and what was said of the one before stays said', async () => {
+    const { w, id } = await beside({})
+    expect((await became(w, id, 'reversed')).status).toBe(200)
+    const sale = await read(id)
+    await releaseStornoClaim(sale, sale.register.stornoedBy[0])
+    await Bun.sleep(5)
+    await recordUnproved(await read(id), { state: 'unknown', maybe: '0000044', error: 'x', receiptError: 'x' })
+    expect((await own(w, id, cameOut('44'))).status).toBe(200)
+    expect((await read(id)).register).toMatchObject({ fiscalReceiptNumber: '44', settled: { printed: true, receiptNumber: '44', alsoPrinted: { receiptNumber: '41', said: { answer: 'reversed' } } } })
+    // So its number is still no number of the sale's.
+    expect((await settle(w, id, cameOut('41'))).json.code).toBe('receipt_number_reversed')
+  })
 
   it('and a correction of the number that was answered for, from a page read before, is no answer to it', async () => {
     const { w, id } = await maybe({ byHand: true, slip: '50' })
