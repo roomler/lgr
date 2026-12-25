@@ -5,6 +5,7 @@ import type { IFiscalPrinter, FiscalExchangeOptions } from 'fiscal/types'
 import { anyOnItsWay, deviceTurnTaken } from 'fiscal/device-turn'
 import { isDeviceConnected, registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { Desktop } from 'db/models'
+import { carriesNow } from 'services/biz/desktop/till-bridges.service'
 import { HomeElsewhereError, anyOrgAwayFromHome, homeOf, isHomeHere } from 'db/home/home'
 import { getRepos } from 'services/context'
 import { logger } from 'services/logger'
@@ -172,6 +173,23 @@ export async function letGoNotOurs(held: HeldBridge[], hub: HubOfBridges): Promi
     logger.error({ err: e }, 'Fiscal bridges: letting go of those not served here any more failed; the heartbeat goes on')
   }
   return gone
+}
+
+/**
+ * #1287 (B56): whether a device was taken off the till between its bridge's sign in and its claim of the device: then the
+ * claim is released, and the caller routes nothing. Without it the till would hold a device that no yes of its turn
+ * names: the yes reads the presence rows (`devicesOfTill`), and this reads the assignment after the claim wrote one, so
+ * of the admin's change and the claim the later reader sees the other. A read that fails releases the claim too.
+ */
+export async function takenOffMeanwhile(till: PrinterHolder | undefined, deviceId: string, release: () => Promise<unknown>): Promise<boolean> {
+  if (!till) return false
+  let carried = false
+  try {
+    carried = await carriesNow(till.orgId, till.desktopId, deviceId)
+  } finally {
+    if (!carried) await release()
+  }
+  return !carried
 }
 
 /** A bridge out of the routing whose reason to go is over before its command ended: routed again (#1222). */

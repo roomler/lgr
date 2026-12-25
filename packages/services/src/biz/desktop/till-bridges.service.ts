@@ -4,7 +4,7 @@ import { DEAD_MS } from '../fiscal-presence.service'
 /**
  * #1287 (B56): the devices a till's shell HOLDS, beside those an admin assigned to it (`Desktop.fiscalDeviceIds`). A
  * bridge outlives its assignment: a device taken off the till stays on its port until the hub lets the bridge go
- * (`api/websocket/fiscal-bridge.ts#letGoUnassigned`), and until then a receipt may be open on it that an install of that
+ * (`api/websocket/fiscal-bridge-device.ts#letGoNotOurs`), and until then a receipt may be open on it that an install of that
  * till would cut. So "does this till sell" and the yes at the second question read both.
  *
  * By the presence rows, which every process writes before it routes a bridge. One that went stale only just now counts

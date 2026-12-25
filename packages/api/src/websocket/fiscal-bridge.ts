@@ -44,7 +44,7 @@
  */
 
 import { FiscalDevice } from 'db/models'
-import { NOT_ASSIGNED, TRY_AGAIN, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, probeBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
+import { NOT_ASSIGNED, TRY_AGAIN, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, probeBridgeDevice, takenOffMeanwhile, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { answerPing, refusedInWords } from './till-give-back.js'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
@@ -66,7 +66,6 @@ import {
   type DesktopTokenClaims,
 } from 'services/biz/desktop/desktop.service'
 import { movedFor } from 'services/biz/desktop/repoint.service'
-import { carriesNow } from 'services/biz/desktop/till-bridges.service'
 import type { IDesktop } from 'db/models'
 import {
   HEARTBEAT_MS,
@@ -565,6 +564,12 @@ function closeSocket(ws: any, reason: string): void {
   }
 }
 
+/** Refuse a registration, and close its socket. */
+function turnAway(ws: any, why: BridgeRefusal): void {
+  refuse(ws, why.message, why.code)
+  closeSocket(ws, why.code)
+}
+
 /**
  * Handle incoming WebSocket messages for the fiscal bridge.
  *
@@ -661,11 +666,7 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
 
   // ── Only where the organisation is written (FR-20.4, #1222): before the lookup, the presence row and the routing ──
   const away = await offHome(orgId, { deviceNumber: String(deviceNumber), kind: principal.kind })
-  if (away) {
-    refuse(ws, away.message, away.code)
-    closeSocket(ws, away.code)
-    return
-  }
+  if (away) return turnAway(ws, away)
 
   // ⚠ The device must be of a type THIS kind of bridge may serve. The filter is what keeps
   // the two bridges off one port: a browser never finds a `desktop` device here, and a
@@ -701,11 +702,7 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   }
 
   // ── The assignment is the desktop's authority over the device (FR-14.26) ─────────────
-  if (principal.kind === 'desktop' && !mayDesktopBridge(principal, device)) {
-    refuse(ws, NOT_ASSIGNED.message, NOT_ASSIGNED.code)
-    closeSocket(ws, NOT_ASSIGNED.code)
-    return
-  }
+  if (principal.kind === 'desktop' && !mayDesktopBridge(principal, device)) return turnAway(ws, NOT_ASSIGNED)
 
   const key = bridgeKey(orgId, deviceNumber)
   const held = bridgeConnections.get(key)
@@ -730,17 +727,9 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
     refuse(ws, `This device is already connected by ${claim.holder.label}.`, 'bridge_in_use')
     return
   }
-  // #1287: the assignment read again now that the device is claimed, before anything is routed: taken off this till since
-  // it signed in, its bridge would hold a device that no yes of its turn names. Of the change and the claim, the later
-  // reader sees the other (`letGoUnassigned`, `till-turn-confirm.service.ts`).
-  if (principal.kind === 'desktop' && !(await carriesNow(orgId, principal.desktopId, deviceIdStr).catch(async (e: unknown) => {
-    await releasePresence({ orgId, deviceNumber: String(deviceNumber) }, connIdOf(ws))
-    throw e
-  }))) {
-    await releasePresence({ orgId, deviceNumber: String(deviceNumber) }, connIdOf(ws))
-    refuse(ws, NOT_ASSIGNED.message, NOT_ASSIGNED.code)
-    closeSocket(ws, NOT_ASSIGNED.code)
-    return
+  // #1287: the assignment read again now that the device is claimed, before anything is routed.
+  if (await takenOffMeanwhile(printerHolderOf(principal), deviceIdStr, () => releasePresence({ orgId, deviceNumber: String(deviceNumber) }, connIdOf(ws)))) {
+    return turnAway(ws, NOT_ASSIGNED)
   }
   if (held && !sameSocket(held, ws)) {
     const holder = wsAuthMap.get(socketKey(held))?.principal ?? null
@@ -878,9 +867,6 @@ async function recordClose(ws: any): Promise<void> {
   logger.info({ deviceNumber }, 'Fiscal bridge disconnected')
 }
 
-/**
- * Set up the fiscal bridge WebSocket endpoint on the Elysia app.
- */
 /**
  * A socket has opened. It is anonymous until its first message, so start the deadline.
  *
@@ -1068,15 +1054,9 @@ export async function stopDesktopBridges(desktopId: string): Promise<number> {
   return doomed.length
 }
 
-/**
- * #1287 (B56): after an admin changed a till's devices: the bridges this process holds of that till for a device it is
- * not assigned any more go now, by `letGo`: at once when nothing of theirs is in flight; else out of the routing at once,
- * so nothing new prints there, and gone on the first tick after the receipt or the command ends. Never waited for: the
- * admin is answered meanwhile. Another process's go on its own next tick, within `HEARTBEAT_MS`.
- */
+/** #1287: an admin changed a till's devices: its bridges here do now what the next tick would (`letGoNotOurs`), and no print is waited for. */
 export async function letGoUnassigned(desktopId: string): Promise<void> {
-  const its = [...bridgeConnections.values()].map(heldOf).filter((h): h is HeldBridge => h?.holder?.desktopId === desktopId)
-  if (its.length) await letGoNotOurs(its, hub)
+  await letGoNotOurs([...bridgeConnections.values()].map(heldOf).filter((h): h is HeldBridge => h?.holder?.desktopId === desktopId), hub)
 }
 
 // `isBridgeConnected(deviceNumber)` used to live here with no callers — the live `connected` flag

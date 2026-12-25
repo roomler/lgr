@@ -16,7 +16,7 @@ A reviewer in a fresh session looked for a path on which the turn's rules break,
   through it. The yes, and "does this till sell", now count what the till's bridges hold (`till-bridges.service.ts`), and the
   bridge is let go, at once or as soon as the receipt or the command on it has ended (`fiscal-bridge-device.ts#letGoNotOurs`,
   the rule of a moved organisation, #1222). The admin is answered at once; the Desktops page says that the device is still
-  connected there. The next till's shell is told it is in use, and tries again until it gets it. ⚠ A shell reads which devices
+  connected there. The next till's shell is told it is in use, and tries again until it gets it. A shell reads which devices
   it carries at its start, as before: one that was just given a device opens it after its next start.
 - **An organisation freezing for a move vanished from the gate** of the server's own update, with its open sessions and its
   till in its turn, though its tills sell and install there until the move is done. The gate's reads go by `hubScope` now.
