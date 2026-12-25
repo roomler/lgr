@@ -142,7 +142,7 @@ export const moment = (): Moment => ({ wall: Date.now(), steady: performance.now
 /** How long ago it was, by the clock that says longer. */
 export const since = (m: Moment): number => Math.max(Date.now() - m.wall, performance.now() - m.steady)
 
-/** #1626: how long a command waits to hear whether its device is still this process's, and how long after no answer it asks again. */
+/** #1626: how long a command waits to hear whether its device is still this process's, and for how long after that, with no answer, the next ones go on. */
 const ANSWER_WITHIN_MS = 3_000
 const ASK_AGAIN_MS = 5_000
 
@@ -150,6 +150,8 @@ const ASK_AGAIN_MS = 5_000
 export interface DeviceHeld {
   /** Whether that is so old, by what is kept in memory, that another process may have the device by now. */
   late(): boolean
+  /** Whether this process knows by itself that it is not. Nothing is asked then. */
+  lost(): boolean
   /** Asks the database, and throws where it cannot be read. A yes makes it fresh, there and in memory. */
   alone(): Promise<boolean>
 }
@@ -170,28 +172,32 @@ export interface DeviceHeld {
  * #1626: and the `device`, whose row another process may take long before a lease lapses. It is the same look, asked earlier, and
  * a no is a no. ⚠ But no answer is none: a database that is away for a minute lets no heartbeat land, and nobody else can take
  * the device then either. So a command waits for it no longer than `ANSWER_WITHIN_MS`, and goes on while the lease is young. The
- * question stays asked, and its no still counts when it comes.
+ * question stays asked, and its no still counts when it comes. ⚠ Both by the clocks and not by a timer: a process that stood still
+ * in the wait or after it has a timer that ran out as it woke, and nobody was away.
  */
 export function leaseClock(stillOurs: () => Promise<boolean> = async () => false, maxMs = STOOD_STILL_MS, device?: DeviceHeld) {
   let from = moment()
   let lost = false
   let asking: Promise<void> | undefined
-  let askingDevice: Promise<void> | undefined
-  let goesOn = false
+  let askingDevice: Promise<boolean> | undefined
+  /** When the last wait began that heard nothing of the device. */
+  let unheard: Moment | undefined
+  const goesOn = () => !!unheard && since(unheard) <= ANSWER_WITHIN_MS + ASK_AGAIN_MS
   const age = () => since(from)
-  const late = () => lost || age() > maxMs || (!goesOn && !!device?.late())
+  const late = () => lost || age() > maxMs || !!device && (device.lost() || (device.late() && !goesOn()))
   const askDevice = async () => {
+    const began = moment()
     askingDevice ??= device!.alone().then(
-      (ours) => { if (!ours) lost = true; goesOn = false },
+      (ours) => { if (!ours) lost = true; unheard = undefined; return true },
       (e: any) => {
         logger.warn({ error: e?.message }, 'Whether the fiscal device is still held here could not be read: the print goes on, as its lease is young')
-        goesOn = true
-        setTimeout(() => { goesOn = false }, ASK_AGAIN_MS).unref?.()
+        return false
       },
     ).finally(() => { askingDevice = undefined })
     let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([askingDevice, new Promise<void>(resolve => { timer = setTimeout(() => { goesOn = true; resolve() }, ANSWER_WITHIN_MS) })])
+    const heard = await Promise.race([askingDevice, new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), ANSWER_WITHIN_MS) })])
     clearTimeout(timer)
+    if (!heard) unheard = began
   }
   const ask = async () => {
     const sent = moment()
@@ -206,7 +212,10 @@ export function leaseClock(stillOurs: () => Promise<boolean> = async () => false
     age,
     late,
     async stoodStill(): Promise<boolean> {
-      while (!lost && late()) await (age() > maxMs ? (asking ??= ask().finally(() => { asking = undefined })) : askDevice())
+      while (!lost && late()) {
+        if (device?.lost()) lost = true
+        else await (age() > maxMs ? (asking ??= ask().finally(() => { asking = undefined })) : askDevice())
+      }
       return lost
     },
     /** Before a renewal is sent; what it answers is called once that renewal landed, and only then does it count, from when it was sent. */

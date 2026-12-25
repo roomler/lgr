@@ -434,7 +434,7 @@ export async function inTurn(printer: RegisterPrinter, doc: any, step: (fresh: a
       return await printer.operation(async () => {
         const fresh: any = assertOurs(doc, await Invoice.findById(doc._id).lean().exec())
         if (!fresh || fresh.status === 'voided' || fresh.register?.fiscal?.state !== 'pending') return fresh ?? doc
-        turnBegun(fresh.register.fiscal.attemptedAt)
+        turnBegun()
         return step(fresh)
       }, { held: stop.held })
     } finally {

@@ -22,7 +22,7 @@ import { saleNumberMissing } from 'services/biz/cash-register/by-hand'
 import { RECEIPT_DEVICE_AWAY, auditStoppedSettlement } from 'services/biz/cash-register/settle.service'
 import type { RegisterPrinter } from 'services/biz/cash-register/printer'
 import { clientKeyIs, takeLease } from 'services/biz/hot-path-key'
-import { heldAllAlong, isOurs, livePresence } from 'services/biz/fiscal-presence.service'
+import { isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import {
   RegisterRefusal, SESSION_CLOSING, claimForStorno, markStornoWritten, finishInterruptedStorno, finishSale, insertRegisterDocument, invoicedRefusal, newDocumentId, originOf, printedAsText, printedFiscally,
   releaseOrphanClaims, releaseStornoClaim, runStornoSteps, settleKeyedDocument, stornoClaimed, stornoDocument, stornoInDoubtRefusal, stornoRefusal,
@@ -253,8 +253,7 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
       }, opts))
     },
     stoodStill: runStoodStill,
-    async afterStandingStill(since, run) {
-      const stillOurs = () => heldAllAlong({ orgId, deviceNumber: fiscal.deviceNumber }, since)
+    async afterStandingStill(stillOurs, run) {
       const alone = await stillOurs().catch((e: any) => {
         logger.warn({ deviceNumber: fiscal.deviceNumber, error: e?.message }, 'Who held the fiscal device meanwhile could not be read: nothing on it is closed')
         return false

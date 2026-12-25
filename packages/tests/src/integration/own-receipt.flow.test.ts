@@ -409,6 +409,26 @@ describe('one that comes out after the answer (#1617)', () => {
     })
   }
 
+  it('and a correction of the number that was answered for, from a page read before, is no answer to it', async () => {
+    const { w, id } = await maybe({ byHand: true, slip: '50' })
+    expect((await own(w, id, { printed: true, receiptNumber: '41' })).status).toBe(200)
+    expect((await became(w, id, 'reversed')).status).toBe(200)
+    await Bun.sleep(5)
+    await recordUnproved(await read(id), { state: 'unknown', maybe: '0000044', error: 'x', receiptError: 'x' })
+    const was = await read(id)
+    expect((await own(w, id, { printed: true, receiptNumber: '43', corrects: '41' })).json.code).toBe('own_receipt_answered')
+    expect(await read(id)).toEqual(was)
+  })
+
+  it('a maybe from before it is that receipt, and is not asked about once somebody answered', async () => {
+    const { w, id } = await maybe({ byHand: true, slip: '50' })
+    await Bun.sleep(5)
+    await again(id, '0000041')
+    expect((await became(w, id, 'none')).status).toBe(200)
+    expect((await read(id)).register.settled.mayHavePrinted).toBeTruthy()
+    expect((await fiscalOf(w, id)).mayHavePrinted).toBeUndefined()
+  })
+
   it('while they answer: it is not the one they looked for', async () => {
     const { w, id } = await beside()
     const r = await around(u => !!u.$set?.['register.settled.alsoPrinted.said'], () => again(id, '0000044'), () => became(w, id, 'none'))

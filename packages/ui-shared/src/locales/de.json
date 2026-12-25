@@ -1994,23 +1994,29 @@
       "stillAtWork": "Das wird noch ausgeführt. Warten Sie einen Moment und drücken Sie dann dieselbe Schaltfläche erneut: Es wird nichts doppelt ausgeführt.",
       "notSent": "Von diesem Verkauf wurde nichts an den Fiskaldrucker gesendet, er hat also keinen Beleg. Der Beleg lässt sich drucken, solange die Sitzung des Verkaufs offen ist.",
       "neverSentRefused": "Von diesem Verkauf wurde nichts an den Fiskaldrucker gesendet, sein Beleg wurde also nicht gedruckt und es gibt keine Nummer einzugeben. Solange seine Sitzung offen ist, drucken Sie den Beleg von dieser Seite.",
+      "cameOutNoNumber": "Für dieses Dokument ist ein Beleg mit der Nummer {lgr} gedruckt worden, für das Dokument selbst ist keine Nummer erfasst. Sehen Sie auf dem Papier nach. Gibt es zwei Belege, muss einer davon von Hand am Fiskalgerät storniert werden.",
+      "cameOutUnknown": "Für dieses Dokument ist ein weiterer Beleg gedruckt worden, dessen Nummer LGR nicht kennt. Erfasst ist die Nummer {number}. Sehen Sie auf dem Papier nach. Gibt es zwei Belege, muss einer davon von Hand am Fiskalgerät storniert werden.",
+      "cameOutNeither": "Für dieses Dokument ist ein weiterer Beleg gedruckt worden, und LGR kennt von keinem der beiden die Nummer. Sehen Sie auf dem Papier nach. Gibt es zwei Belege, muss einer davon von Hand am Fiskalgerät storniert werden.",
+      "cameOutVoidedUnknown": "Dieses Dokument ist als nicht gedruckt erfasst, sein Beleg ist aber doch noch gedruckt worden. LGR kennt seine Nummer nicht. LGR storniert nichts selbst: Sehen Sie auf dem Papier nach und stornieren Sie den Beleg von Hand am Fiskalgerät.",
       "cameOut": "Für dieses Dokument ist ein Beleg mit der Nummer {lgr} gedruckt worden, erfasst ist die Nummer {number}. Sehen Sie auf dem Papier nach. Gibt es zwei Belege, muss einer davon von Hand am Fiskalgerät storniert werden.",
       "cameOutCorrect": "Gibt es nur einen und ist die erfasste Nummer falsch, korrigieren Sie die Nummer unten.",
       "numberUnread": "Dieser Beleg ist gedruckt, aber LGR konnte seine Nummer nicht lesen, sie ist also nicht erfasst. Sehen Sie auf dem Beleg nach.",
       "numberUnreadAdd": "Tragen Sie die Nummer hier ein.",
       "cameOutVoided": "Dieses Dokument ist als nicht gedruckt erfasst, sein Beleg ist aber doch noch gedruckt worden (seine Nummer: {lgr}). LGR storniert nichts selbst: Sehen Sie auf dem Papier nach und stornieren Sie den Beleg von Hand am Fiskalgerät.",
+      "itsNumber": "(seine Nummer: {number})",
+      "itsNumberUnknown": "(LGR kennt seine Nummer nicht)",
       "cameOutOfStanding": {
         "button": {
-          "none": "Es gibt nur einen Beleg: {number}",
+          "none": "Es gibt nur einen Beleg{number}",
           "reversed": "Der andere ist am Gerät storniert"
         },
         "confirm": {
-          "none": "Sie haben am Fiskalgerät nachgesehen, und für dieses Dokument gibt es nur einen Beleg: den erfassten ({number}). Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen.",
-          "reversed": "Der andere Beleg (seine Nummer: {lgr}) wurde von Hand am Fiskalgerät storniert, und der erfasste ({number}) bleibt bestehen. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen."
+          "none": "Sie haben am Fiskalgerät nachgesehen, und für dieses Dokument gibt es nur einen Beleg: den erfassten{number}. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen.",
+          "reversed": "Der andere Beleg{lgr} wurde von Hand am Fiskalgerät storniert, und der erfasste{number} bleibt bestehen. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen."
         },
         "said": {
-          "none": "LGR hat einen zweiten Beleg für dieses Dokument erfasst (seine Nummer: {lgr}). Am Fiskalgerät wurde nachgesehen und angegeben, dass es nur einen gibt: den erfassten ({number}).",
-          "reversed": "Für dieses Dokument wurde ein zweiter Beleg gedruckt (seine Nummer: {lgr}). Es wurde angegeben, dass er von Hand am Fiskalgerät storniert wurde. Der erfasste ({number}) bleibt bestehen."
+          "none": "LGR hat einen zweiten Beleg für dieses Dokument erfasst{lgr}. Am Fiskalgerät wurde nachgesehen und angegeben, dass es nur einen gibt: den erfassten{number}.",
+          "reversed": "Für dieses Dokument wurde ein zweiter Beleg gedruckt{lgr}. Es wurde angegeben, dass er von Hand am Fiskalgerät storniert wurde. Der erfasste{number} bleibt bestehen."
         }
       },
       "cameOutOfVoided": {
@@ -2020,11 +2026,11 @@
         },
         "confirm": {
           "none": "Sie haben am Fiskalgerät nachgesehen, und dort gibt es keinen Beleg für dieses Dokument. Es wird kein Geld bewegt, und das Dokument bleibt annulliert. Das lässt sich nicht rückgängig machen.",
-          "reversed": "Der Beleg für dieses Dokument (seine Nummer: {lgr}) wurde von Hand am Fiskalgerät storniert. Es wird kein Geld bewegt, und das Dokument bleibt annulliert. Das lässt sich nicht rückgängig machen."
+          "reversed": "Der Beleg für dieses Dokument{lgr} wurde von Hand am Fiskalgerät storniert. Es wird kein Geld bewegt, und das Dokument bleibt annulliert. Das lässt sich nicht rückgängig machen."
         },
         "said": {
-          "none": "LGR hat erfasst, dass für dieses annullierte Dokument ein Beleg gedruckt wurde (seine Nummer: {lgr}). Am Fiskalgerät wurde nachgesehen und angegeben, dass es keinen solchen Beleg gibt.",
-          "reversed": "Für dieses annullierte Dokument wurde ein Beleg gedruckt (seine Nummer: {lgr}). Es wurde angegeben, dass er von Hand am Fiskalgerät storniert wurde."
+          "none": "LGR hat erfasst, dass für dieses annullierte Dokument ein Beleg gedruckt wurde{lgr}. Am Fiskalgerät wurde nachgesehen und angegeben, dass es keinen solchen Beleg gibt.",
+          "reversed": "Für dieses annullierte Dokument wurde ein Beleg gedruckt{lgr}. Es wurde angegeben, dass er von Hand am Fiskalgerät storniert wurde."
         }
       },
       "cameOutDone": "Ihre Antwort zum Beleg ist erfasst",
@@ -2171,25 +2177,14 @@
             "reversed": "Der Beleg von LGR ist am Gerät storniert"
           },
           "confirm": {
-            "none": "Sie haben am Fiskalgerät nachgesehen, und der Beleg von LGR für diesen Verkauf (seine Nummer: {lgr}) ist nicht da. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen.",
-            "reversed": "Der Beleg von LGR für diesen Verkauf (seine Nummer: {lgr}) wurde von Hand am Fiskalgerät storniert. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen."
+            "none": "Sie haben am Fiskalgerät nachgesehen, und der Beleg von LGR für diesen Verkauf{lgr} ist nicht da. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen.",
+            "reversed": "Der Beleg von LGR für diesen Verkauf{lgr} wurde von Hand am Fiskalgerät storniert. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen."
           },
           "said": {
-            "none": "LGR hat erfasst, dass auch sein eigener Beleg für diesen Verkauf gedruckt wurde (seine Nummer: {lgr}). Am Fiskalgerät wurde nachgesehen und angegeben, dass es keinen solchen Beleg gibt.",
-            "reversed": "Auch der Beleg von LGR für diesen Verkauf wurde gedruckt (seine Nummer: {lgr}). Es wurde angegeben, dass er von Hand am Fiskalgerät storniert wurde."
+            "none": "LGR hat erfasst, dass auch sein eigener Beleg für diesen Verkauf gedruckt wurde{lgr}. Am Fiskalgerät wurde nachgesehen und angegeben, dass es keinen solchen Beleg gibt.",
+            "reversed": "Auch der Beleg von LGR für diesen Verkauf wurde gedruckt{lgr}. Es wurde angegeben, dass er von Hand am Fiskalgerät storniert wurde."
           },
-          "byHandReversed": "Wurde stattdessen der von Hand gedruckte Beleg storniert, korrigieren Sie zuerst unten seine Nummer auf die des Belegs von LGR ({lgr}), mit Datum und Uhrzeit darauf: Dann gilt dieser Beleg, und ein Storno nennt ihn."
-        },
-        "becameUnknown": {
-          "confirm": {
-            "none": "Sie haben am Fiskalgerät nachgesehen, und der Beleg von LGR für diesen Verkauf ist nicht da. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen.",
-            "reversed": "Der Beleg von LGR für diesen Verkauf wurde von Hand am Fiskalgerät storniert. Es wird kein Geld bewegt und keine Nummer geändert. Das lässt sich nicht rückgängig machen."
-          },
-          "said": {
-            "none": "LGR hat erfasst, dass auch sein eigener Beleg für diesen Verkauf gedruckt wurde, kennt aber seine Nummer nicht. Am Fiskalgerät wurde nachgesehen und angegeben, dass es keinen solchen Beleg gibt.",
-            "reversed": "Auch der Beleg von LGR für diesen Verkauf wurde gedruckt, LGR kennt aber seine Nummer nicht. Es wurde angegeben, dass er von Hand am Fiskalgerät storniert wurde."
-          },
-          "byHandReversed": "Wurde stattdessen der von Hand gedruckte Beleg storniert, korrigieren Sie zuerst unten seine Nummer auf die Nummer auf dem Beleg von LGR, mit Datum und Uhrzeit darauf: Dann gilt dieser Beleg, und ein Storno nennt ihn."
+          "byHandReversed": "Wurde stattdessen der von Hand gedruckte Beleg storniert, korrigieren Sie zuerst unten seine Nummer auf die des Belegs von LGR{number}, mit Datum und Uhrzeit darauf: Dann gilt dieser Beleg, und ein Storno nennt ihn."
         }
       },
       "twiceNoNumber": "keine Nummer erfasst",

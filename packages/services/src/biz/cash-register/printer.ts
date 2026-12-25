@@ -88,8 +88,8 @@ export interface RegisterPrinter {
   /** Whether it is lost in this operation: what is on the device now may be another run's. */
   stoodStill?(): Promise<boolean>
   /**
-   * What is left to do then, with commands going out again. `alone`: nobody but this process has had the device since `since`,
-   * so what is open on it is what this run opened. ⚠ Without it `run` reads the device and closes nothing.
+   * What is left to do then, with commands going out again. `stillOurs`: whether nobody but this process has had
+   * the device since the run's turn came, so that what is open on it is what this run opened. ⚠ Not `alone`, `run` reads the device and closes nothing.
    */
-  afterStandingStill?<T>(since: Date, run: (alone: boolean) => Promise<T>): Promise<T>
+  afterStandingStill?<T>(stillOurs: () => Promise<boolean>, run: (alone: boolean) => Promise<T>): Promise<T>
 }

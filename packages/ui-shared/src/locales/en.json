@@ -3820,23 +3820,29 @@
       "stillAtWork": "This is still being done. Wait a moment, then press the same button again: nothing is done twice.",
       "notSent": "Nothing of this sale was sent to the fiscal printer, so it has no receipt. It can be printed while the sale's session is open.",
       "neverSentRefused": "Nothing of this sale was sent to the fiscal printer, so its receipt did not print and there is no number to enter. While its session is open, print the receipt from this page.",
+      "cameOutNoNumber": "A receipt with number {lgr} came out for this document, and the document itself has no number on record. Look at the paper. If there are two receipts, one of them has to be reversed on the fiscal device, by hand.",
+      "cameOutUnknown": "One more receipt came out for this document, and LGR does not know its number. The number on record is {number}. Look at the paper. If there are two receipts, one of them has to be reversed on the fiscal device, by hand.",
+      "cameOutNeither": "One more receipt came out for this document, and LGR knows the number of neither. Look at the paper. If there are two receipts, one of them has to be reversed on the fiscal device, by hand.",
+      "cameOutVoidedUnknown": "This document is on record as not printed, and its receipt came out after all. LGR does not know its number. LGR reverses nothing by itself: look at the paper, and reverse the receipt on the fiscal device, by hand.",
       "cameOut": "A receipt with number {lgr} came out for this document, and the number on record is {number}. Look at the paper. If there are two receipts, one of them has to be reversed on the fiscal device, by hand.",
       "cameOutCorrect": "If there is one, and the number on record is wrong, correct the number below.",
       "numberUnread": "This receipt printed, and LGR could not read its number, so the number is not on record. Look at the slip.",
       "numberUnreadAdd": "Add the number here.",
       "cameOutVoided": "This document is on record as not printed, and its receipt came out after all (its number: {lgr}). LGR reverses nothing by itself: look at the paper, and reverse the receipt on the fiscal device, by hand.",
+      "itsNumber": "(its number: {number})",
+      "itsNumberUnknown": "(LGR does not know its number)",
       "cameOutOfStanding": {
         "button": {
-          "none": "There is one receipt only: {number}",
+          "none": "There is one receipt only{number}",
           "reversed": "The other one is reversed on the device"
         },
         "confirm": {
-          "none": "You looked at the fiscal device, and it holds one receipt for this document: the one on record ({number}). No money moves and no number changes. This cannot be undone.",
-          "reversed": "The other receipt (its number: {lgr}) was reversed on the fiscal device, by hand, and the one on record ({number}) stands. No money moves and no number changes. This cannot be undone."
+          "none": "You looked at the fiscal device, and it holds one receipt for this document: the one on record{number}. No money moves and no number changes. This cannot be undone.",
+          "reversed": "The other receipt{lgr} was reversed on the fiscal device, by hand, and the one on record{number} stands. No money moves and no number changes. This cannot be undone."
         },
         "said": {
-          "none": "LGR recorded a second receipt for this document (its number: {lgr}). A person looked at the fiscal device and said that there is one only: the one on record ({number}).",
-          "reversed": "A second receipt came out for this document (its number: {lgr}). A person said that it was reversed on the fiscal device, by hand. The one on record ({number}) stands."
+          "none": "LGR recorded a second receipt for this document{lgr}. A person looked at the fiscal device and said that there is one only: the one on record{number}.",
+          "reversed": "A second receipt came out for this document{lgr}. A person said that it was reversed on the fiscal device, by hand. The one on record{number} stands."
         }
       },
       "cameOutOfVoided": {
@@ -3846,11 +3852,11 @@
         },
         "confirm": {
           "none": "You looked at the fiscal device, and it holds no receipt of this document. No money moves, and the document stays voided. This cannot be undone.",
-          "reversed": "The receipt of this document (its number: {lgr}) was reversed on the fiscal device, by hand. No money moves, and the document stays voided. This cannot be undone."
+          "reversed": "The receipt of this document{lgr} was reversed on the fiscal device, by hand. No money moves, and the document stays voided. This cannot be undone."
         },
         "said": {
-          "none": "LGR recorded that a receipt came out for this voided document (its number: {lgr}). A person looked at the fiscal device and said that there is no such receipt.",
-          "reversed": "A receipt came out for this voided document (its number: {lgr}). A person said that it was reversed on the fiscal device, by hand."
+          "none": "LGR recorded that a receipt came out for this voided document{lgr}. A person looked at the fiscal device and said that there is no such receipt.",
+          "reversed": "A receipt came out for this voided document{lgr}. A person said that it was reversed on the fiscal device, by hand."
         }
       },
       "cameOutDone": "Your answer about the receipt is recorded",
@@ -3997,25 +4003,14 @@
             "reversed": "LGR's receipt is reversed on the device"
           },
           "confirm": {
-            "none": "You looked at the fiscal device, and LGR's own receipt of this sale (its number: {lgr}) is not there. No money moves and no number changes. This cannot be undone.",
-            "reversed": "LGR's own receipt of this sale (its number: {lgr}) was reversed on the fiscal device, by hand. No money moves and no number changes. This cannot be undone."
+            "none": "You looked at the fiscal device, and LGR's own receipt of this sale{lgr} is not there. No money moves and no number changes. This cannot be undone.",
+            "reversed": "LGR's own receipt of this sale{lgr} was reversed on the fiscal device, by hand. No money moves and no number changes. This cannot be undone."
           },
           "said": {
-            "none": "LGR recorded that its own receipt of this sale came out too (its number: {lgr}). A person looked at the fiscal device and said that there is no such receipt.",
-            "reversed": "LGR's own receipt of this sale came out too (its number: {lgr}). A person said that it was reversed on the fiscal device, by hand."
+            "none": "LGR recorded that its own receipt of this sale came out too{lgr}. A person looked at the fiscal device and said that there is no such receipt.",
+            "reversed": "LGR's own receipt of this sale came out too{lgr}. A person said that it was reversed on the fiscal device, by hand."
           },
-          "byHandReversed": "If the one that was reversed is the one printed by hand, first correct its number below to the one of LGR's receipt ({lgr}), with the date and the time on it: that receipt stands then, and a storno cites it."
-        },
-        "becameUnknown": {
-          "confirm": {
-            "none": "You looked at the fiscal device, and LGR's own receipt of this sale is not there. No money moves and no number changes. This cannot be undone.",
-            "reversed": "LGR's own receipt of this sale was reversed on the fiscal device, by hand. No money moves and no number changes. This cannot be undone."
-          },
-          "said": {
-            "none": "LGR recorded that its own receipt of this sale came out too, and does not know its number. A person looked at the fiscal device and said that there is no such receipt.",
-            "reversed": "LGR's own receipt of this sale came out too, and LGR does not know its number. A person said that it was reversed on the fiscal device, by hand."
-          },
-          "byHandReversed": "If the one that was reversed is the one printed by hand, first correct its number below to the one on LGR's receipt, with the date and the time on it: that receipt stands then, and a storno cites it."
+          "byHandReversed": "If the one that was reversed is the one printed by hand, first correct its number below to the one of LGR's receipt{number}, with the date and the time on it: that receipt stands then, and a storno cites it."
         }
       },
       "twiceNoNumber": "no number on record",

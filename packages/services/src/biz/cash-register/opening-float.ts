@@ -1,7 +1,7 @@
 import { POSSession } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { createAuditEntry } from '../audit-log.service.js'
-import { heldAllAlong } from '../fiscal-presence.service.js'
+import { watchDevice } from '../fiscal-presence.service.js'
 import { leaseClock } from '../hot-path-key.js'
 import type { RegisterPrinter } from './printer.js'
 
@@ -92,9 +92,9 @@ export async function registerOpeningFloat(printer: FloatPrinter, sessionId: unk
     const { deviceNumber } = printer
     const float = session.deviceFloat
     const amount = round2(session.openingBalance)
-    const readAt = new Date()
+    const device = watchDevice({ orgId: String(session.orgId), deviceNumber })
     const clock = leaseClock(async () => !!await POSSession.exists({ _id: session._id, 'deviceFloat.state': 'pending', 'deviceFloat.deviceNumber': deviceNumber, 'deviceFloat.serviceInBefore': serviceIn }).exec()
-      && await heldAllAlong({ orgId: String(session.orgId), deviceNumber }, readAt), SEND_WITHIN_MS)
+      && await device.alone(), SEND_WITHIN_MS)
     const { serviceIn } = await printer.readServiceCash()
     const sentHere = float.deviceNumber === deviceNumber && typeof float.serviceInBefore === 'number'
     if (sentHere && serviceIn >= round2(float.serviceInBefore + amount)) {

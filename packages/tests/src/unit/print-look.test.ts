@@ -186,9 +186,9 @@ describe('late, and asked whether it is still its own (#1617)', () => {
 describe('the device, whose row another process may take long before a lease lapses (#1626)', () => {
   /** A device whose row is `late`, and what each question of it hears: an answer, an error, or nothing until it is let go. */
   const held = (answers: Array<boolean | Error | Promise<boolean>>) => {
-    const its = { late: true, asked: 0 }
+    const its = { late: true, lost: false, asked: 0 }
     const clock = leaseClock(async () => true, STOOD_STILL_MS, {
-      late: () => its.late,
+      late: () => its.late, lost: () => its.lost,
       alone: async () => { const a = await answers[its.asked++]; if (a instanceof Error) throw a; if (a) its.late = false; return a },
     })
     return { clock, its }
@@ -207,9 +207,40 @@ describe('the device, whose row another process may take long before a lease lap
   it('it cannot be read: the print goes on, without asking at each command, and asks again after a while', async () => {
     const { clock, its } = held([new Error('the database is away'), false])
     expect([await clock.stoodStill(), clock.late(), its.asked]).toEqual([false, false, 1])
-    await Bun.sleep(5_200)
+    steady(7_000)
+    expect(clock.late()).toBe(false)
+    steady(1_500)
     expect([clock.late(), await clock.stoodStill(), its.asked]).toEqual([true, true, 2])
+  })
+  it('it stands still while it goes on without an answer: by either clock it asks again, for the device may be another\'s by then', async () => {
+    for (const jump of [wall, steady]) {
+      const { clock, its } = held([new Error('the database is away'), false])
+      expect(await clock.stoodStill()).toBe(false)
+      jump(40_000)
+      expect([await clock.stoodStill(), its.asked]).toEqual([true, 2])
+      Date.now = real.now; performance.now = real.steady
+    }
+  })
+  it('it stood still in the wait itself: that is no answer that did not come, and it waits for the one on its way', async () => {
+    const { clock, its } = held([Bun.sleep(3_500).then(() => false)])
+    setTimeout(() => steady(40_000), 20)
+    expect([await clock.stoodStill(), its.asked]).toEqual([true, 1])
   }, 10_000)
+  it('once the answer has come nothing goes on without one: late again, it asks at once', async () => {
+    let answer!: (a: boolean) => void
+    const { clock, its } = held([new Promise<boolean>(resolve => { answer = resolve }), false])
+    expect(await clock.stoodStill()).toBe(false)
+    answer(true)
+    await Bun.sleep(5)
+    its.late = true
+    expect([await clock.stoodStill(), its.asked]).toEqual([true, 2])
+  }, 10_000)
+  it('known to be another\'s: lost at once, with nothing asked, though it was going on without an answer', async () => {
+    const { clock, its } = held([new Error('the database is away'), true])
+    expect(await clock.stoodStill()).toBe(false)
+    its.lost = true
+    expect([clock.late(), await clock.stoodStill(), its.asked]).toEqual([true, true, 1])
+  })
   it('no answer comes: a command waits 3 s for it, the next ones not at all, and a no that comes later counts', async () => {
     let answer!: (a: boolean) => void
     const { clock, its } = held([new Promise<boolean>(resolve => { answer = resolve })])
@@ -223,7 +254,7 @@ describe('the device, whose row another process may take long before a lease lap
   }, 10_000)
   it('and past the lease\'s own limit an answer is needed', async () => {
     let answer!: (a: boolean) => void
-    const clock = leaseClock(() => new Promise<boolean>(resolve => { answer = resolve }), STOOD_STILL_MS, { late: () => true, alone: async () => { throw new Error('the database is away') } })
+    const clock = leaseClock(() => new Promise<boolean>(resolve => { answer = resolve }), STOOD_STILL_MS, { late: () => true, lost: () => false, alone: async () => { throw new Error('the database is away') } })
     expect(await clock.stoodStill()).toBe(false)
     steady(LEASE_MS)
     const said = clock.stoodStill()
@@ -255,7 +286,7 @@ function leased(lease: Date | undefined) {
     updateOne: (f: any, u: any) => answer(() => { if (!matches(f)) return { matchedCount: 0 }; doc.leaseUntil = u.$set.leaseUntil; return { matchedCount: 1 } }),
     exists: (f: any) => answer(() => (matches(f) ? { _id: 1 } : null)),
   }
-  const still: StillOurs = { stands: () => { its.asked++; return { attempt: 1 } }, device: { late: () => false, alone: async () => its.alone } }
+  const still: StillOurs = { stands: () => { its.asked++; return { attempt: 1 } }, device: { late: () => false, lost: () => false, alone: async () => its.alone } }
   return { doc, its, model, still }
 }
 const HOLDS: Record<string, (w: ReturnType<typeof leased>, lease: Date | undefined, everyMs?: number) => { (): Promise<unknown>; held: Held }> = {
@@ -403,7 +434,7 @@ describe('what a run that stood still does with what it left (#1617)', () => {
   const printer = (over: Record<string, unknown>, alone: boolean) => {
     const did: string[] = []
     const p: any = {
-      stoodStill: async () => true, afterStandingStill: (_: Date, run: (a: boolean) => unknown) => run(alone),
+      stoodStill: async () => true, afterStandingStill: (_: unknown, run: (a: boolean) => unknown) => run(alone),
       abandonReceipt: async () => { did.push('abandon'); return over.voids ? 'voided' : 'finished' }, abandonText: async () => { did.push('close text') }, ...over,
     }
     return { p, did }
