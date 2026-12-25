@@ -109,6 +109,9 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
         throw e
       }
 
+      // #1628: the role of someone who is given none is read before anything is created.
+      const start = roleId ? null : await startingRoleOf(orgId, {})
+
       const hashedPassword = await Bun.password.hash(body.password)
 
       let identity
@@ -154,7 +157,7 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
 
       createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'admin', entityType: 'user', entityId: String(created._id), entityName: `${body.firstName} ${body.lastName}` })
       if (roleId) await assignRole(user as any, orgId, String(created._id), roleId)
-      else await giveStartingRole(orgId, created._id, await startingRoleOf(orgId, {}), user.id)
+      else await giveStartingRole(orgId, created._id, start, user.id)
 
       // Never echo the hash back — the same rule as the list (FR-11.3) and the `/:userId` routes.
       return { user: publicUser(created.toJSON() as Record<string, any>) }

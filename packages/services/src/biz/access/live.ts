@@ -1,13 +1,15 @@
 import { grantOfRole, ownerGrantedOf, roleDisplay, type Grant } from 'config/access'
 import { mongoose } from 'db/connection'
 import { Role, User } from 'db/models'
+import { ageOf, momentNow, type Moment } from '../../utils/moment'
 
 /**
  * FR-27.5 (#529) — an org on `roles`: each request's grant comes from the person's role, read live.
  *
  * The membership's role and the role itself are cached per process for a minute, as `identityStillValid` caches a
  * person: a role edit, or a change of a person's role, reaches every pod within the minute, and nobody is signed
- * out. A change made in this process is seen at once (`forgetMember`, `forgetRole`).
+ * out. A change made in this process is seen at once (`forgetMember`, `forgetRole`). #1628: a minute whatever the clock
+ * is set to (`utils/moment.ts`).
  *
  * FR-27 P3-5: the session carries the grant and nothing of the legacy model. Its token names no `role`, `permissions`
  * or `areas` any more, and what used to read them reads the grant (`evaluate.ts#grantOf`, `can`). A person with no
@@ -53,10 +55,10 @@ interface LiveRole {
   name?: string
 }
 
-const memberRoles = new Map<string, { at: number; roleId: string | null }>()
-const roles = new Map<string, { at: number; role: LiveRole | null }>()
+const memberRoles = new Map<string, { at: Moment; roleId: string | null }>()
+const roles = new Map<string, { at: Moment; role: LiveRole | null }>()
 
-const fresh = (at: number) => Date.now() - at < TTL_MS
+const fresh = (at: Moment) => ageOf(at) < TTL_MS
 const collection = (name: string) => mongoose.connection.db!.collection(name)
 const oid = (id: string) => (mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(id) : null)
 
@@ -68,7 +70,7 @@ async function roleIdOf(userId: string, orgId: string): Promise<string | null> {
   const doc: any = id && org ? await collection(User.collection.collectionName).findOne({ _id: id, orgId: org }, { projection: { roleId: 1 } }) : null
   const roleId = doc?.roleId ? String(doc.roleId) : null
   if (memberRoles.size >= MAX) memberRoles.clear()
-  memberRoles.set(userId, { at: Date.now(), roleId })
+  memberRoles.set(userId, { at: momentNow(), roleId })
   return roleId
 }
 
@@ -80,7 +82,7 @@ async function roleById(roleId: string, orgId: string): Promise<LiveRole | null>
   // Tenant-scoped (FR-27.8): another org's role id resolves to nothing, as a set does in tokenize().
   const role = (id && org ? await collection(Role.collection.collectionName).findOne({ _id: id, orgId: org }) : null) as LiveRole | null
   if (roles.size >= MAX) roles.clear()
-  roles.set(roleId, { at: Date.now(), role })
+  roles.set(roleId, { at: momentNow(), role })
   return role
 }
 
@@ -136,7 +138,7 @@ export async function liveRoleOf(user: LiveSession): Promise<LiveRole | null> {
  * Called by both auth plugins after `liveSessionUser`: the session's grant from its role (`access`, never serialised).
  * Returns the access version for the `x-access-version` header, or null when the person has no role.
  *
- * ⚠ #1628: a role that could not be read is thrown where it is ASKED for (`access`, `accessRole`), not here: the guard,
+ * ⚠ #1628: a role that could not be read is thrown where it is ASKED for (`access`), not here: the guard,
  * `grantOf`, `can` and `/auth/me` each answer 503 without a line of their own, and a door that asks for no role (a
  * sign-out, a public route) stays open.
  */
@@ -146,8 +148,7 @@ export async function attachAccess(user: LiveSession | null | undefined): Promis
   try {
     role = await liveRoleOf(user)
   } catch (e) {
-    const unread = { get(): never { throw e }, enumerable: false, configurable: true }
-    Object.defineProperties(user, { access: unread, accessRole: unread })
+    Object.defineProperty(user, 'access', { get(): never { throw e }, enumerable: false, configurable: true })
     return null
   }
   if (!role) return null

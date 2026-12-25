@@ -85,8 +85,9 @@ export async function fetchMyOrgs(): Promise<{ orgs: OrgChoice[]; invitations: I
   return { orgs: data.orgs ?? [], invitations: data.invitations ?? [] }
 }
 
+/** ⚠ #1628: joined or founded, but the server could not enter it (`needsOrgChoice`, no `org`): the person alone, whom the router sends to their org list. */
 function enter(data: OrgSessionAnswer): OrgSessionAnswer {
-  setSession(data.token, data.org)
+  setSession(data.token, data.org ?? null)
   // FR-27 P3-5: where the tab lands next is decided on the new org's grant, which the answer carries.
   if ('access' in data) setLiveAccess(data.access ?? null)
   return data

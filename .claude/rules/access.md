@@ -277,12 +277,22 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   throws, so the guard, `can`, `grantOf` and `/auth/me` answer 503 with no line of their own, and a door that asks for no
   role (a sign-out) stays open. Never catch a role read into null, false or "no": `mayAssign` is the yes-or-no of
   `assertAssignable`, and a socket sends the code and closes.
-- ⚠ **Ask for the role before the step that cannot be undone** (a refresh token traded, a password, an address, an
-  invitation redeemed): a 503 after it says "try again" for something that is done.
+- ⚠ **Ask for the role before the step that cannot be undone** (a refresh token traded, a password, an address, a name):
+  a 503 after it says "try again" for something that is done.
+- ⚠ **A new membership is written WITH its role** (`startingRoleFields`), and that role is read (`startingRoleOf`) before
+  anything else is written: an invitation accepted, confirmed, registered by or signed in by a provider, a user an admin
+  makes. What fails after the join is never "try again" (asked again it is `already_member`): `enterJoined` signs the
+  person in as themselves, and they pick the org.
 - A till's own row not read is `desktop_check_unavailable`, a server's `server_check_unavailable` (uplink close 4503):
-  never `unauthenticated`, 4401 or 4403, on which each gives up or signs in anew.
-- In the SPA a 503 of `/auth/me` settles nothing (`live-grant.ts`): the page waits, and it is asked again by itself,
-  quietly. A guard that moves a person off a page for a missing capability asks `accessSettled()` first.
+  never `unauthenticated`, 4401 or 4403, on which each gives up or signs in anew. A master's LAN gate says it too.
+- ⚠ **In the SPA only a refusal (a 4xx but 408 and 429) of `/auth/me` settles the grant** (`live-grant.ts`). A 5xx, a
+  gateway's too, or no answer leaves it unknown, and it is asked again by itself, quietly, at most 6 s apart.
+- ⚠ **Every page of an org waits until the grant is known** (`usePageAccess`), one no rule covers too, but a route marked
+  `meta.public` or `meta.person`. What runs outside a page asks for itself: a guard `accessSettled()` before it moves a
+  person, what a layout loads once `untilAccessSettled()` (`whenAccessSettled` waits for one answer, which may be none).
+- **A role, a person and a membership are remembered for 60 s, whatever the clock is set to**: `utils/moment.ts` takes the
+  greater age of the steady clock and the wall clock. ⚠ The steady clock does not count sleep on Linux; the wall clock does.
+  Only a machine that slept AND had its clock set back by as long serves an older entry.
 
 ## Test copies of real orgs, and the PROD / DEV badge (2026-11-09)
 

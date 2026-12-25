@@ -34,7 +34,8 @@
 import { timingSafeEqual } from 'node:crypto'
 import { isIP } from 'node:net'
 import { config, nodeRole } from 'config'
-import { DesktopError, loadActiveDesktop, verifyDesktopToken } from 'services/biz/desktop/desktop.service'
+import { logger } from 'services/logger'
+import { DESKTOP_UNREAD, DesktopError, loadActiveDesktop, verifyDesktopToken } from 'services/biz/desktop/desktop.service'
 
 export type FrontSource = 'lan' | 'tunnel' | 'console'
 const SOURCES = new Set<string>(['lan', 'tunnel', 'console'])
@@ -166,7 +167,9 @@ async function lanRefusal(request: Request, exactPath: string): Promise<Response
     return undefined
   } catch (e) {
     if (e instanceof DesktopError) return refuse(e.statusCode, e.code, e.message)
-    throw e
+    // #1628: the row could not be read: not let in, and told to try again, as every other door says it (it was a 500).
+    logger.warn({ err: e, desktopId: claims.desktopId }, "LAN gate: a desktop's row could not be read")
+    return refuse(503, DESKTOP_UNREAD.code, DESKTOP_UNREAD.message)
   }
 }
 

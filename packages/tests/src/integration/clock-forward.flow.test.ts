@@ -3,8 +3,8 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { User } from 'db/models'
-import { tokenize } from 'services/biz/auth.service'
+import { Identity, User } from 'db/models'
+import { sessionFor, tokenize } from 'services/biz/auth.service'
 import { forgetMember, forgetRole } from 'services/biz/access/live'
 import { forgetMembership } from 'services/biz/identity/session.service'
 import { createApiApp } from '../../../api/src/api.js'
@@ -96,6 +96,38 @@ for (const [name, ms] of [['20 s', 20_000], ['3 min', 180_000], ['1 h', 3_600_00
     }, 40_000)
   })
 }
+
+describe('access taken away by another process ends within the minute', () => {
+  // Written straight to the database, as another pod, a script or a restore does: nothing in this process is told.
+  const TAKEN: Array<[string, (who: { user: any; identity: any }) => Promise<unknown>, number]> = [
+    ['the role', ({ user }) => User.updateOne({ _id: user._id }, { $unset: { roleId: 1 } }).exec(), 403],
+    ['the person', ({ identity }) => Identity.updateOne({ _id: identity._id }, { $set: { isActive: false } }).exec(), 401],
+    ['the membership', ({ user }) => User.updateOne({ _id: user._id }, { $set: { isActive: false } }).exec(), 401],
+  ]
+  const CLOCKS: Array<[string, { steady: number; wall: number }]> = [
+    ['the clock set back by an hour', { steady: 61_000, wall: 61_000 - 3_600_000 }],
+    // Linux: the steady clock stands still while the machine sleeps, and the wall clock comes back right.
+    ['the machine asleep for an hour', { steady: 1_000, wall: 3_600_000 }],
+  ]
+  for (const [clock, moved] of CLOCKS) for (const [what, take, status] of TAKEN) {
+    it(`${what}, with ${clock}`, async () => {
+      const org = await createTestOrg()
+      const email = `${crypto.randomUUID()}@clock.test`
+      const identity: any = await Identity.create({ email, firstName: 'A', lastName: 'B', password: 'x', passwordSetBy: 'self', isActive: true } as any)
+      const user: any = await createTestUser(org._id, { role: 'admin', email, identityId: identity._id, isActive: true } as any)
+      const token = await signer.sign({ ...(await sessionFor(user, identity)), exp: Math.floor(Date.now() / 1000) + 86_400 })
+      const ask = async () => {
+        heard()
+        return (await app.handle(new Request(`http://localhost/org/${org._id}/roles`, { headers: { authorization: `Bearer ${token}` } }))).status
+      }
+      expect(await ask()).toBe(200)
+      await take({ user, identity })
+      performance.now = () => realPerformanceNow.call(performance) + moved.steady
+      moveClock(moved.wall)
+      expect(await ask()).toBe(status)
+    }, 20_000)
+  }
+})
 
 describe('a database that is really away', () => {
   it('nothing heard for two heartbeats of the steady clock: told to try again, at once', async () => {

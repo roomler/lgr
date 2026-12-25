@@ -10,12 +10,14 @@ import { isOutcomeUnknown } from './idempotency'
 import { missingIdRefusal, missingPathValue } from './missing-id'
 
 /**
- * FR-20.75 (P3-5): the app shell's words for a refusal the server names by code. The client has no
- * i18n of its own, and every view shows `data.message`: the shell registers this once, and a
+ * FR-20.75 (P3-5): the app's words for a refusal the server names by code (`refusal-words.ts`). The client has no
+ * i18n of its own, and every view shows `data.message`: the app registers this once, as it starts, and a
  * refusal it knows reaches every view in the reader's language.
  */
 type RefusalTranslator = (code: string, data?: Record<string, unknown>) => string | null
 let translateRefusal: RefusalTranslator | null = null
+/** #1628: the reader's language is loaded: a page's first question may fail before it is. */
+let wordsReady: Promise<void> | undefined
 
 /**
  * FR-31.9: the code the translator is asked for when an answer says nothing a person can read (a network failure,
@@ -23,13 +25,10 @@ let translateRefusal: RefusalTranslator | null = null
  */
 export const UNEXPECTED_ERROR_CODE = 'unexpected_error'
 
-/**
- * Returns the way to take it back. ⚠ That undoes THIS translator only: in the one SPA two shells
- * trade places in one document (the portal's and a module's), and the new one's banner sets its
- * translator before the old one's unmount runs.
- */
-export function setRefusalTranslator(fn: RefusalTranslator): () => void {
+/** Returns the way to take it back. ⚠ That undoes THIS translator only, never one set after it. */
+export function setRefusalTranslator(fn: RefusalTranslator, ready?: Promise<void>): () => void {
   translateRefusal = fn
+  wordsReady = ready
   return () => {
     if (translateRefusal === fn) translateRefusal = null
   }
@@ -117,6 +116,7 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
       return response
     },
     async (error) => {
+      await wordsReady
       const data = error.response?.data
       // FR-31.9: a coded refusal the shell knows is said in the reader's language, whatever its status (it was a
       // 409's only); the server's English sentence is kept for a code the UI does not know.
@@ -149,7 +149,7 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
         // Only show snackbar for server errors (5xx) and network failures.
         // 4xx errors are handled by the calling code (forms, views).
         // FR-31.9: the server's own sentence when it sent one; otherwise the shell's words, never the browser's
-        // English ("Network Error"). The English literal is only what a page with no shell yet would show.
+        // English ("Network Error"). The English literal is only what an app that set no words would show.
         const message = error.response?.data?.message || translateRefusal?.(UNEXPECTED_ERROR_CODE) || 'Something went wrong. Try again.'
         const { showError } = useSnackbar()
         showError(message)

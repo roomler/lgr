@@ -11,6 +11,8 @@ import { accessSettled, settleAccess } from './live-grant'
  * (the page is not one the role opens: the layout shows `NotAvailable` instead of the view, which never mounts, so
  * none of its requests is made), or `waiting` (an org on `roles` whose live grant `/auth/me` has not answered yet,
  * and the token's claims, the role's projection, would not open it: asked now, nothing shown meanwhile).
+ * #1628: `waiting` holds for EVERY page of an org, one no rule covers too (a record, an app's home): a view reads the
+ * grant as it is set up, and one that did before the grant was known chose a page, or hid what it writes, for good.
  *
  * The same rule as the menus, ★ and „+ Нов" (`canOpenPage`), so a page that is offered always opens. Presentation:
  * the server answers every request on its own.
@@ -38,18 +40,23 @@ export function opensTarget(path: string, query: Record<string, unknown> = {}): 
   return !who || canOpenPage(page, who)
 }
 
-/** The rule itself, for a path, a query string and a session: what `usePageAccess` answers. */
-export function pageAccessState(path: string, search: string): { page: PageDef | null; state: PageAccessState } {
+/**
+ * The rule itself, for a path, a query string and a session: what `usePageAccess` answers. `asksNoRole`: a page for
+ * anyone, or for the person whatever their org (an invitation, the account), which waits for nothing.
+ */
+export function pageAccessState(path: string, search: string, asksNoRole = false): { page: PageDef | null; state: PageAccessState } {
   const page = pageAt(path, search)
+  if (!asksNoRole && !accessSettled()) return { page, state: 'waiting' }
   if (!page) return { page, state: 'open' }
   const who = sessionViewer()
   if (!who || canOpenPage(page, who)) return { page, state: 'open' }
-  return { page, state: accessSettled() ? 'blocked' : 'waiting' }
+  return { page, state: 'blocked' }
 }
 
 export function usePageAccess(): { page: ComputedRef<PageDef | null>; state: ComputedRef<PageAccessState> } {
   const route = useRoute()
-  const answer = computed(() => pageAccessState(route.path, searchOf(route.query as Record<string, unknown>)))
+  const asksNoRole = () => route.matched.some(r => r.meta.public || r.meta.person)
+  const answer = computed(() => pageAccessState(route.path, searchOf(route.query as Record<string, unknown>), asksNoRole()))
   watch(() => answer.value.state, s => { if (s === 'waiting') settleAccess() }, { immediate: true })
   return { page: computed(() => answer.value.page), state: computed(() => answer.value.state) }
 }

@@ -1,0 +1,91 @@
+import { describe, it, expect, afterAll, afterEach } from 'bun:test'
+import { memoryStorage, withSetup } from '../helpers/vue-harness'
+import bg from '../../../ui-shared/src/locales/bg.json'
+import de from '../../../ui-shared/src/locales/de.json'
+import en from '../../../ui-shared/src/locales/en.json'
+import mk from '../../../ui-shared/src/locales/mk.json'
+
+// The browser's storage before anything of the UI loads: its plugins read it as they are imported.
+const storage = memoryStorage()
+localStorage.setItem('lgr_locale', 'en')
+const { setSession } = await import('ui-shared/session/session')
+const { refusalWords, sayRefusalsIn } = await import('ui-shared/composables/refusal-words')
+const { httpClient } = await import('ui-shared/composables/useHttpClient')
+const { useSnackbar } = await import('ui-shared/composables/useSnackbar')
+const { useAppStore } = await import('ui-shared/stores/app.store')
+const { accessSettled, setLiveAccess, whenAccessSettled, ASK_AGAIN_MS } = await import('ui-shared/access/live-grant')
+// The session's window, once Vuetify is loaded (it takes one for a whole browser).
+const g = globalThis as any
+const real = { window: g.window, document: g.document }
+g.window = { sessionStorage: g.sessionStorage, localStorage: g.localStorage, addEventListener() {}, location: { pathname: '/', hash: '' } }
+g.document = { addEventListener() {}, querySelector: () => null, visibilityState: 'visible' }
+
+/**
+ * #1628: a refusal said by its code is in the reader's language from the first request of a page, before any shell is
+ * mounted, and at the sign-in, where there is none. The words are set once, as the app starts (`web/src/main.ts`).
+ */
+
+const LANGUAGES: Record<string, any> = { en, bg, de, mk }
+const at = (cat: any, key: string): unknown => key.split('.').reduce((o, k) => o?.[k], cat)
+const wordsOf = (cat: any) => ({ t: (key: string) => String(at(cat, key) ?? key), te: (key: string) => at(cat, key) !== undefined })
+const token = (claims: Record<string, unknown>) => `h.${btoa(JSON.stringify(claims)).replace(/=+$/, '')}.s`
+const signIn = () => setSession(token({ id: `w${Math.random()}`, orgId: 'o1', rid: 'r1', exp: 4102444800 }), { id: 'o1', slug: 'o1', name: 'O1' } as any)
+const { snackbar, hideSnackbar } = useSnackbar()
+const adapter = httpClient.defaults.adapter
+const refuse = (status: number, data: unknown) => (config: any) => Promise.reject(Object.assign(new Error('refused'), { config, response: { status, data, headers: {}, config } }))
+
+afterEach(() => {
+  httpClient.defaults.adapter = adapter
+  setSession('', null)
+  setLiveAccess(null)
+  snackbar.queue = []
+  hideSnackbar()
+})
+afterAll(() => {
+  storage.restore()
+  g.window = real.window
+  g.document = real.document
+})
+
+describe('the words of a refusal that could not check', () => {
+  for (const [lang, cat] of Object.entries(LANGUAGES)) {
+    it(`${lang}: the role, to a person signed in and at the sign-in; the till; each its own sentence`, () => {
+      signIn()
+      const signedIn = refusalWords(wordsOf(cat), 'role_check_unavailable')
+      const till = refusalWords(wordsOf(cat), 'desktop_check_unavailable')
+      setSession('', null)
+      const signingIn = refusalWords(wordsOf(cat), 'role_check_unavailable')
+      expect([signedIn, signingIn, till]).toEqual([cat.common.roleCheckUnavailable, cat.auth.errors.role_check_unavailable, cat.common.tillCheckUnavailable])
+      expect(new Set([signedIn, signingIn, till]).size).toBe(3)
+    })
+  }
+
+  it('a code it does not know keeps the server\'s sentence', () => {
+    expect(refusalWords(wordsOf(en), 'whatever')).toBeNull()
+  })
+})
+
+describe('a page load whose first question fails', () => {
+  it('says it once, in the reader\'s language, though the language had not loaded; the repeats say nothing', async () => {
+    let loaded = false
+    let load = () => {}
+    const ready = new Promise<void>((resolve) => { load = () => { loaded = true; resolve() } })
+    const stop = sayRefusalsIn({ global: { ...wordsOf(bg), t: (key: string) => (loaded ? wordsOf(bg).t(key) : key) } } as any, ready)
+    try {
+      signIn()
+      let asked = 0
+      httpClient.defaults.adapter = (config) => { asked++; return refuse(503, { code: 'role_check_unavailable', message: 'the server said' })(config) }
+      await withSetup(() => useAppStore()) // registers how the page asks (`setAccessRefetch`)
+      const settled = whenAccessSettled()
+      setTimeout(load, 20)
+      await settled
+      expect([snackbar.visible, snackbar.message]).toEqual([true, bg.common.roleCheckUnavailable])
+      hideSnackbar()
+      await new Promise(r => setTimeout(r, ASK_AGAIN_MS + 200))
+      expect(asked).toBe(2)
+      expect([snackbar.visible, snackbar.queue.length, accessSettled()]).toEqual([false, 0, false])
+    } finally {
+      stop()
+    }
+  }, 15_000)
+})

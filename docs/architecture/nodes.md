@@ -1090,8 +1090,8 @@ holds (`VERIFYVAT_TOKEN`, FR-20 D-12), so a server asks lgrai.app to check it.
   node token, no answer within 15 s, or an answer it does not know), `cloud_too_old` (lgrai.app
   answered 404: it does not have the route yet) and `cloud_lookup_unavailable`. The contact form
   and the contact picker's create dialog show the sentence in the clerk's language
-  (`invoicing.vatLookupUnavailable.*`, in en, bg, de and mk), and the shell's refusal translator
-  (`HomeBanner.vue`) says the 5xx in the same words, so a clerk reads them once.
+  (`invoicing.vatLookupUnavailable.*`, in en, bg, de and mk), and the app's refusal translator
+  (`refusal-words.ts`) says the 5xx in the same words, so a clerk reads them once.
 - **The level** is the one the server registered with (`upsertNode`, Control when none is given).
   The `link_not_full` sentence tells an admin to register the server again at Full, with a code from
   lgrai.app's Servers page.

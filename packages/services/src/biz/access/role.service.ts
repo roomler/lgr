@@ -2,11 +2,11 @@ import {
   CAPABILITIES, PAGE_ACCESS, ROLE_TEMPLATES, TEMPLATE_WITHHOLDS, canOpen, grantOfRole, isCapability, isLockedRole, isOwnerGranted,
   ownerGrantedOf, templateDefaults, templateOf, unknownCaps, withImplied, type CapabilityId, type Grant,
 } from 'config/access'
-import { Org, Role, User, type IRoleHistoryEntry } from 'db/models'
+import { Org, Role, User, type IRoleHistoryEntry, type IUser } from 'db/models'
 import { mongoose } from 'db/connection'
 import { createAuditEntry, recordAuditEntry } from '../audit-log.service'
 import { grantOf, type AccessCaller } from './evaluate'
-import { RoleCheckUnavailableError, forgetMember, forgetRole } from './live'
+import { RoleCheckUnavailableError, forgetMember, forgetRole, readingRoles } from './live'
 
 /**
  * FR-27.3, FR-27.8 (#529) — roles: create, copy, edit, delete, and give one to a person. The one place that writes
@@ -440,19 +440,30 @@ export interface StartingRole {
  * key was named either, the org's default role, else the built-in role of the key (`legacyRole`: the founder's
  * `admin`, a script's `--role`), else the built-in Member. Null in an org that has no roles. FR-27 P3-9: an invitation
  * names its role by id only (its legacy `assignRole` went with migrations 0017 and 0020).
+ *
+ * ⚠ #1628: asked BEFORE anything is written: one that could not be read throws (503, try again), and trying again must
+ * find nothing done.
  */
 export async function startingRoleOf(orgId: unknown, opts: { roleId?: unknown; legacyRole?: string }): Promise<StartingRole | null> {
   if (opts.roleId) {
-    const named = await Role.findOne({ _id: opts.roleId, orgId }).lean().exec()
+    const named = await readingRoles(Role.findOne({ _id: opts.roleId, orgId }).lean().exec())
     if (named) return { role: named, chosen: true }
   }
   if (!opts.legacyRole) {
     const fallback = await defaultRoleOf(String(orgId))
-    const role = fallback ? await Role.findOne({ _id: fallback, orgId }).lean().exec() : null
+    const role = fallback ? await readingRoles(Role.findOne({ _id: fallback, orgId }).lean().exec()) : null
     if (role) return { role, chosen: true }
   }
-  const builtin = await Role.findOne({ orgId, isBuiltin: true, templateKey: opts.legacyRole || 'member' }).lean().exec()
+  const builtin = await readingRoles(Role.findOne({ orgId, isBuiltin: true, templateKey: opts.legacyRole || 'member' }).lean().exec())
   return builtin ? { role: builtin, chosen: false } : null
+}
+
+/**
+ * A first role as a NEW membership's row carries it: written with the row, so no membership is ever there without its
+ * role (#1628), as a join on the org's server writes it (`member-join-take.service.ts`).
+ */
+export function startingRoleFields(start: StartingRole | null, assignedBy?: unknown): Pick<IUser, 'roleId' | 'roleHistory'> | Record<string, never> {
+  return start ? { roleId: start.role._id, roleHistory: [roleHistoryEntry(start.role, new Date(), assignedBy)] } : {}
 }
 
 /**

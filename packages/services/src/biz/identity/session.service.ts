@@ -3,6 +3,7 @@ import { isHomeHere } from 'db/home/home'
 import { roleDisplay } from 'config/access'
 import { isWarehouseColor, type OrgWarehouse } from 'config/warehouse-colors'
 import { readingRoles } from '../access/live'
+import { ageOf, momentNow, type Moment } from '../../utils/moment'
 import { normalizeEmail } from './email.js'
 
 /**
@@ -248,11 +249,12 @@ export function asIdentityClaims(payload: unknown): IdentityClaims | null {
  * Cached per process for a minute, because the auth derive runs on every request. A change made
  * in this process is seen at once (`forgetIdentity`); another pod sees it within a minute. A token
  * without `iid` (a membership the migration has not linked, or one issued before Phase 2) is not
- * checked here: it expires on its own within the session TTL.
+ * checked here: it expires on its own within the session TTL. #1628: a minute whatever the clock is set to
+ * (`utils/moment.ts`).
  */
 const REVOCATION_TTL_MS = 60_000
 const MAX_CACHED = 10_000
-const live = new Map<string, { at: number; isActive: boolean; tokenVersion: number }>()
+const live = new Map<string, { at: Moment; isActive: boolean; tokenVersion: number }>()
 
 /**
  * FR-29.23: the lookup a session's check needs could not be made (the database did not answer). Not an answer: the
@@ -275,7 +277,7 @@ export class SessionCheckUnavailableError extends Error {
  */
 export async function identityStillValid(iid: string, tv: unknown): Promise<boolean> {
   let entry = live.get(iid)
-  if (!entry || Date.now() - entry.at > REVOCATION_TTL_MS) {
+  if (!entry || ageOf(entry.at) > REVOCATION_TTL_MS) {
     let doc: { isActive?: boolean; tokenVersion?: number } | null
     try {
       doc = await Identity.findById(iid, { isActive: 1, tokenVersion: 1 }).lean().exec()
@@ -285,7 +287,7 @@ export async function identityStillValid(iid: string, tv: unknown): Promise<bool
       else throw new SessionCheckUnavailableError(e)
     }
     if (live.size >= MAX_CACHED) live.clear()
-    entry = { at: Date.now(), isActive: !!doc?.isActive, tokenVersion: doc ? (doc.tokenVersion ?? 0) : -1 }
+    entry = { at: momentNow(), isActive: !!doc?.isActive, tokenVersion: doc ? (doc.tokenVersion ?? 0) : -1 }
     live.set(iid, entry)
   }
   return entry.isActive && entry.tokenVersion === (typeof tv === 'number' ? tv : 0)
@@ -324,11 +326,11 @@ export async function endSessionsOf(identityId: unknown): Promise<boolean> {
  * "Active" is cached a minute per process, like the person's state. "Switched off" is never cached, so a member
  * switched on again is not kept out by a stale answer.
  */
-const activeMembers = new Map<string, number>()
+const activeMembers = new Map<string, Moment>()
 
 export async function membershipSwitchedOff(userId: string): Promise<boolean> {
   const seen = activeMembers.get(userId)
-  if (seen !== undefined && Date.now() - seen <= REVOCATION_TTL_MS) return false
+  if (seen !== undefined && ageOf(seen) <= REVOCATION_TTL_MS) return false
   // No database to ask (a unit test, a server still starting): a read would wait out the driver's buffer.
   if (User.db.readyState !== 1) return false
   const doc: any = await User.findById(userId, { isActive: 1 }).lean().exec().catch(() => undefined)
@@ -339,7 +341,7 @@ export async function membershipSwitchedOff(userId: string): Promise<boolean> {
   // Only what was read as active is remembered: a missing row or a failed read is asked again next time.
   if (doc) {
     if (activeMembers.size >= MAX_CACHED) activeMembers.clear()
-    activeMembers.set(userId, Date.now())
+    activeMembers.set(userId, momentNow())
   }
   return false
 }

@@ -7,7 +7,7 @@
  * does for an id the server does not know, and nothing reaches the server.
  */
 
-/** The code of that refusal. The shell says it in the reader's language (`ui-shell/HomeBanner.vue`). */
+/** The code of that refusal. The shell says it in the reader's language (`refusal-words.ts`). */
 export const RECORD_ID_MISSING = 'record_id_missing'
 
 /** What a missing value reads as once written into a string. */

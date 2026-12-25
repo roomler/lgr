@@ -21,6 +21,7 @@ import {
   auditSignIn,
   bearerPresent,
   callerOf,
+  enterJoined,
   enterOrg,
   grantRefreshToken,
   orgBrief,
@@ -204,6 +205,8 @@ export const authController = new Elysia({ prefix: '/auth' })
           set.status = err.status
           return { message: err.message, code: err.code }
         }
+        // #1628: the invitation's role could not be read, before anything was written: try again.
+        if (err instanceof RoleCheckUnavailableError) throw err
         set.status = 400
         return { message: err.message }
       }
@@ -576,6 +579,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
       const caller = callerOf(user, person)
       if (!caller?.iid) return status(403, NOT_A_PERSON)
+      accessAnswerOf(user) // #1628: before the name is written; this tab's next session names the role
       try {
         const identity = await changeOwnName(caller.iid, body)
         if (!identity) return status(401, { message: 'Unauthorized' })
@@ -658,9 +662,8 @@ export const authController = new Elysia({ prefix: '/auth' })
       const caller = callerOf(user, person)
       if (!caller?.iid) return status(403, NOT_A_PERSON)
       try {
-        const { member } = await createOrgForPerson(caller.iid, body)
-        const identity = await Identity.findById(caller.iid, { tokenVersion: 1 }).exec()
-        return await enterOrg({ jwt, cookie, headers }, member, identity!, caller.exp, 'new_org')
+        const { member, identity } = await createOrgForPerson(caller.iid, body)
+        return await enterJoined({ jwt, cookie, headers }, member, identity, caller.exp, 'new_org')
       } catch (err) {
         if (err instanceof IdentityError) return status(err.status, { message: err.message, code: err.code })
         throw err

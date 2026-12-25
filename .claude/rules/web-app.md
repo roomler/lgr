@@ -63,7 +63,8 @@ The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go throug
 
 - ⚠ **Two shells trade places in one document** in the one SPA: the portal's layout and `ModuleLayout`. The new
   one renders before the old one's unmount runs, so a shell-wide slot is set by a setter that returns its own
-  undo, never cleared with `null` (`setRefusalTranslator`).
+  undo, never cleared with `null`. What must be there before any shell is set in `main.ts`: the words of a refusal
+  (`refusal-words.ts`, #1628), as a page load's first request may be refused.
 
 - Budget (FR-24.15, FR-30.25): `bun run check:web` (CI and the Dockerfile): first-load JS ≤ 360 KB gzipped, styles
   ≤ 60 KB gzipped, fonts ≤ 40 KB, 450 KB in all; no view in the entry, the fiscal bridge in one chunk. Read the

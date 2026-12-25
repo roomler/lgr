@@ -23,7 +23,7 @@ import { getI18n, getVuetify } from '../plugins'
 import { initialLocale, loadLocale } from '../plugins/i18n'
 import { portalHref } from '../nav/navigate'
 import { currentAppId } from '../session/useOrgSession'
-import { setAccessRefetch, setLiveAccess, type LiveAccess } from '../access/live-grant'
+import { currentMembership, setAccessRefetch, setLiveAccess, type LiveAccess } from '../access/live-grant'
 import type { OrgWarehouse } from 'config/warehouse-colors'
 
 export interface User {
@@ -119,6 +119,9 @@ export interface SignInAnswer {
   /** FR-27 P3-5: the role's grant in the org entered (the token carries none). */
   access?: LiveAccess | null
 }
+
+/** How long the page waits for one `/auth/me` before it asks again (#1628). */
+const ACCESS_ASK_MS = 20_000
 
 export const useAppStore = defineStore('app', () => {
   // Auth state: this tab's session (multi-org: each tab keeps its own org, see ui-shared/session).
@@ -350,8 +353,12 @@ export const useAppStore = defineStore('app', () => {
 
   // FR-27.5: a response's new access version asks `/auth/me` again through here.
   setAccessRefetch(async (quiet) => {
-    const { data } = await httpClient.get('/auth/me', quiet ? quietly() : undefined)
-    applyProfile(data)
+    const who = currentMembership()
+    // #1628: a deadline, or a question nobody answers is the last one: the next waits for it.
+    const config = { timeout: ACCESS_ASK_MS }
+    const { data } = await httpClient.get('/auth/me', quiet ? quietly(config) : config)
+    // The tab went to another organisation meanwhile: this answer is not about it.
+    if (who === currentMembership()) applyProfile(data)
     return data.access ?? null
   })
 

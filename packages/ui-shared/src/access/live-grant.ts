@@ -1,4 +1,4 @@
-import { shallowRef } from 'vue'
+import { shallowRef, watch } from 'vue'
 import { isCapability, isOwnerGranted, type CapabilityId, type Grant } from 'config/access'
 import { claims } from '../session/session'
 
@@ -35,14 +35,14 @@ const held = shallowRef<Held | null>(null)
 /** The membership `/auth/me` last answered for (with a grant or with null), or failed to. */
 const answered = shallowRef<string | null>(null)
 
-function membership(): string | null {
+export function currentMembership(): string | null {
   const c = claims()
   return c?.id && c?.orgId ? `${c.id}@${c.orgId}` : null
 }
 
 /** What `/auth/me` or a sign-in said about the session's access; null: the person holds no role, so nothing. */
 export function setLiveAccess(access: LiveAccess | null | undefined): void {
-  const who = membership()
+  const who = currentMembership()
   answered.value = who
   if (!access || !who) {
     held.value = null
@@ -65,7 +65,7 @@ export function setLiveAccess(access: LiveAccess | null | undefined): void {
 /** FR-27.4: the role's landing page id, live, or null (no role decides, or it names none). */
 export function liveLanding(): string | null {
   const h = held.value
-  return h && h.who === membership() ? h.landing : null
+  return h && h.who === currentMembership() ? h.landing : null
 }
 
 /**
@@ -75,7 +75,7 @@ export function liveLanding(): string | null {
  */
 export function liveRoleDisplay(): string {
   const h = held.value
-  return h && h.who === membership() ? h.role : ''
+  return h && h.who === currentMembership() ? h.role : ''
 }
 
 /**
@@ -84,51 +84,90 @@ export function liveRoleDisplay(): string {
  * than says no (FR-27 P3-5: the token says nothing of what the role allows).
  */
 export function accessSettled(): boolean {
+  const about = answered.value // read first, so whoever watches this is woken by an answer whatever the session was
   const c = claims()
   if (!c?.rid) return true
-  return answered.value === membership()
+  return about === currentMembership()
 }
 
 /**
- * #1628: `/auth/me` answered that it could not say (503, `role_check_unavailable` or the session's own): no answer, so
- * the grant stays unknown, the page waits, and it is asked again by itself after 2 s, then less often, at most 30 s
- * apart. It used to settle as a person who holds nothing, and every page said "Not available for your role".
+ * #1628: `/auth/me` said nothing of the person: the role could not be read (503), the server or what stands before it
+ * failed (500, 502, 504), or no answer came. The grant then stays unknown, the page waits, and it is asked again by
+ * itself after 2 s, then at most 6 s apart, so a page goes on within seconds of the role being read again. Only a
+ * refusal (a 4xx) settles as a person who holds nothing. It used to be every failure, and every page said "Not
+ * available for your role".
+ *
+ * Many tabs: each waits a little less than its time, so they do not ask together, and a tab nobody looks at asks at
+ * most every 30 s, and at once when it is looked at.
  */
 export const ASK_AGAIN_MS = 2_000
-const ASK_AGAIN_MAX_MS = 30_000
+export const ASK_AGAIN_MAX_MS = 6_000
+const ASK_AGAIN_HIDDEN_MS = 30_000
 let unanswered = 0
 let askAgain: ReturnType<typeof setTimeout> | null = null
+let looksOutOn: Document | null = null
 
-const couldNotSay = (e: unknown) => (e as { response?: { status?: number } } | null)?.response?.status === 503
+const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
 
-function askLater(who: string | null): void {
-  if (askAgain) return
-  askAgain = setTimeout(() => {
-    askAgain = null
-    if (who === membership()) settleAccess(true)
-  }, Math.min(ASK_AGAIN_MS * 2 ** unanswered++, ASK_AGAIN_MAX_MS))
+/** Whether this failure of `/auth/me` is an answer about the person. */
+function refused(e: unknown): boolean {
+  const status = (e as { response?: { status?: number } } | null)?.response?.status
+  return !!status && status >= 400 && status < 500 && status !== 408 && status !== 429
 }
 
-/** Ask `/auth/me` for the grant now, once, when it is not known yet (a page waits on it). `again`: by itself, so quietly. */
-export function settleAccess(again = false): void {
-  if (accessSettled() || !refetch || inFlight) {
-    if (!refetch && !accessSettled()) answered.value = membership()
-    return
+function askNow(): void {
+  if (askAgain) clearTimeout(askAgain)
+  askAgain = null
+  settleAccess()
+}
+
+function askLater(): void {
+  if (askAgain) return
+  if (typeof document !== 'undefined' && looksOutOn !== document) {
+    looksOutOn = document
+    document.addEventListener('visibilitychange', () => { if (askAgain && !hidden()) askNow() })
   }
-  const who = membership()
-  inFlight = refetch(again)
-    .then(access => { unanswered = 0; setLiveAccess(access) })
-    .catch((e: unknown) => {
-      if (couldNotSay(e)) askLater(who)
-      else answered.value = who
+  const wait = Math.min(ASK_AGAIN_MS * 2 ** Math.max(0, unanswered - 1), hidden() ? ASK_AGAIN_HIDDEN_MS : ASK_AGAIN_MAX_MS)
+  askAgain = setTimeout(askNow, wait * (0.75 + Math.random() / 4))
+}
+
+/**
+ * Asks `/auth/me`, one question at a time. ⚠ Whoever asked, and whatever came of it, a grant still unknown afterwards is
+ * asked for again: a question about another organisation, or one that failed beside the timer, once ended the asking.
+ */
+function ask(): void {
+  if (!refetch || inFlight) return
+  const who = currentMembership()
+  if (who !== askedFor) unanswered = 0
+  askedFor = who
+  inFlight = refetch(unanswered > 0)
+    .then((access) => {
+      if (who !== currentMembership()) return
+      unanswered = 0
+      setLiveAccess(access)
     })
-    .finally(() => { inFlight = null })
+    .catch((e: unknown) => {
+      if (who !== currentMembership()) return
+      if (refused(e)) answered.value = who
+      else unanswered++
+    })
+    .finally(() => {
+      inFlight = null
+      if (!accessSettled()) askLater()
+    })
+}
+
+/** Ask `/auth/me` for the grant now, once, when it is not known yet (a page waits on it). A repeat is quiet. */
+export function settleAccess(): void {
+  if (accessSettled()) return
+  if (!refetch) answered.value = currentMembership()
+  else ask()
 }
 
 /**
  * FR-27 P3-5: resolves once the session's grant is known, asking `/auth/me` when it is not (a page load, a new tab).
- * The router waits on it before its first decision. Never rejects: a failed `/auth/me` settles with no grant, and one
- * that could not say (503) leaves it unknown (`accessSettled` false), which decides nothing.
+ * The router waits on it before its first decision. Never rejects: a refusal settles with no grant, and a `/auth/me` that
+ * said nothing (above) leaves it unknown (`accessSettled` false), which decides nothing.
  */
 export function whenAccessSettled(): Promise<void> {
   if (accessSettled()) return Promise.resolve()
@@ -136,20 +175,37 @@ export function whenAccessSettled(): Promise<void> {
   return inFlight ?? Promise.resolve()
 }
 
+/**
+ * #1628: resolves when the grant IS known, however long that takes (`whenAccessSettled` waits for one answer): for what a
+ * layout asks once and then keeps (the apps, a menu entry).
+ */
+export function untilAccessSettled(): Promise<void> {
+  if (accessSettled()) return Promise.resolve()
+  return new Promise((resolve) => {
+    const stop = watch(accessSettled, (settled) => {
+      if (!settled) return
+      stop()
+      resolve()
+    })
+  })
+}
+
 /** The live grant of this tab's session, or null while it is not known (or the person holds no role). */
 export function liveGrant(): Grant | null {
   const h = held.value
-  return h && h.who === membership() ? h.grant : null
+  return h && h.who === currentMembership() ? h.grant : null
 }
 
 /** The access version the live grant was read at. */
 export function liveAccessVersion(): string | null {
   const h = held.value
-  return h && h.who === membership() ? h.version : null
+  return h && h.who === currentMembership() ? h.version : null
 }
 
 let refetch: ((quiet?: boolean) => Promise<LiveAccess | null | undefined>) | null = null
 let inFlight: Promise<void> | null = null
+/** The membership the last question was about. */
+let askedFor: string | null = null
 /** When a response without a version last asked: a route outside the auth plugins never sends one, so at most a minute. */
 let askedWithout = 0
 
@@ -172,8 +228,5 @@ export function followAccessVersion(version: string | undefined, orgResponse: bo
   const stale = version ? version !== current : left
   if (!stale || !refetch || inFlight) return
   if (left) askedWithout = Date.now()
-  inFlight = refetch()
-    .then(access => setLiveAccess(access))
-    .catch(() => { /* the next response asks again */ })
-    .finally(() => { inFlight = null })
+  ask() // of a grant already held, a failure changes nothing: the next response asks again
 }

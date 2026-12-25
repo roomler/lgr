@@ -31,7 +31,7 @@ import {
   type OAuthJoin,
 } from './identity/identity.service.js'
 import { logger } from '../logger/logger.js'
-import { giveStartingRole, startingRoleOf } from './access/role.service.js'
+import { startingRoleFields, startingRoleOf } from './access/role.service.js'
 import { inviteDao } from '../dao/invite.dao.js'
 import { assertPersonAdmits } from './identity/person-admits.js'
 import { fetchWithTimeout } from './outbound-fetch.js'
@@ -539,6 +539,8 @@ export async function getOrCreateUser(
 
     // FR-20.5: never a membership in an org whose home is elsewhere — refused before the invite is used.
     if (!(await isHomeHere(org._id))) throw new Error('This organization is managed on its own server. Join it there.')
+    // FR-27.3: the invite's role (as `account.service#joinOrgByInvite`), read before the invite is used (#1628).
+    const start = await startingRoleOf(org._id, { roleId: invite?.assignRoleId })
 
     // ⚠ Consume the invite BEFORE creating the user. `incrementUseCount` is the atomic check
     // that the last remaining use is ours; creating first and claiming after would let two
@@ -579,7 +581,7 @@ export async function getOrCreateUser(
     try {
       // What `register()` gives an invited user, and what this path skipped (S-23): the fiscal
       // operator code a POS receipt is printed under. FR-27 P3-5 (#529): no legacy role or permissions; the role
-      // below opens the role history (Н-18).
+      // opens the role history (Н-18).
       const operatorCode = await allocateOperatorCode(String(org._id))
       user = await User.create({
         email: memberEmail,
@@ -594,6 +596,7 @@ export async function getOrCreateUser(
         oauthProviders: [
           { provider: info.provider, providerId: info.providerId },
         ],
+        ...startingRoleFields(start, invite?.inviterId),
       })
     } catch (err) {
       if (createdIdentity) await discardIdentity(identityId)
@@ -601,9 +604,6 @@ export async function getOrCreateUser(
       throw err
     }
     isNew = true
-    // FR-27.3, as an invite accepted with a password (`account.service#joinOrgByInvite`): the invite's role, else (an
-    // invitation from before P3-5) the built-in role of its legacy key. Since P3-2 the role decides.
-    await giveStartingRole(org._id, user._id, await startingRoleOf(org._id, { roleId: invite?.assignRoleId }), invite?.inviterId)
     logger.info({ orgId: org._id, userId: user._id, provider: info.provider }, 'OAuth user created')
   }
 

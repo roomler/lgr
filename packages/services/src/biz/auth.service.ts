@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'crypto'
 import { AuthToken, Code, Identity, Invite, LocalCredential, Org, User, OrgApp, type IIdentity, type IOrg, type IUser } from 'db/models'
-import { giveStartingRole, seedBuiltinRoles, startingRoleOf } from './access/role.service'
+import { giveStartingRole, seedBuiltinRoles, startingRoleFields, startingRoleOf, type StartingRole } from './access/role.service'
 import { HomeElsewhereError, homeNewOrg, isHomeHere, unhomeNewOrg } from 'db/home/home'
 import { MODULES, APP_IDS } from 'config/constants'
 import { liveRoleOf } from './access/live'
@@ -176,6 +176,7 @@ export async function register(
 
   let existingOrg: IOrg | null = null
   let invite: Awaited<ReturnType<typeof inviteDao.findByCode>> = null
+  let start: StartingRole | null = null
 
   // Everything that can refuse is checked before anything is written.
   if (input.inviteCode) {
@@ -200,7 +201,9 @@ export async function register(
     if (await User.exists({ orgId: existingOrg._id, username: input.username })) {
       throw new Error('This username is already taken in this organization')
     }
-
+    // FR-27 P3-2: the invite's role, as joining by invite gives it (`joinOrgByInvite`): with no role, sign-in refuses
+    // the membership. #1628: read here, before anything is written.
+    start = await startingRoleOf(existingOrg._id, { roleId: invite.assignRoleId })
   } else {
     // Normal registration: create new org
     if (!input.orgName || !input.orgSlug) throw new Error('Organization name and slug are required')
@@ -263,16 +266,11 @@ export async function register(
       operatorCode,
       orgId: org._id,
       isActive: active,
+      // FR-27 P3-5 (#529): no legacy role, sets or permissions; the role alone, with its history entry.
+      ...startingRoleFields(start, invite?.inviterId),
     })
 
-    // FR-27 P3-5 (#529): no legacy role, sets or permissions; the role alone, with its history entry.
-    if (!invite) {
-      await provisionNewOrg(org, user)
-    } else {
-      // FR-27 P3-2: the invite's role, as joining by invite gives it (`joinOrgByInvite`): with no role, sign-in refuses
-      // the membership. An invitation from before P3-5 names only its legacy key.
-      await giveStartingRole(org._id, user._id, await startingRoleOf(org._id, { roleId: invite.assignRoleId }), invite.inviterId)
-    }
+    if (!invite) await provisionNewOrg(org, user)
   } catch (err) {
     // Leave no half-registered person behind: they could not register again with this address.
     await discardIdentity(identity._id)
