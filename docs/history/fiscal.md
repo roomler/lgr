@@ -653,8 +653,8 @@ migrations `0006`/`0007` applied). What remains is in `docs/fr/FR-21-HANDOVER.md
     Datecs and Tremol drivers never look whose receipt it is. Nothing asks for "the first device connected" once a document names one: its retry
     goes by number (`saleRetryContext`, `documentContext`), and its ROUTE too (`fiscal-route.ts#deviceFromTillStorno`, `deviceFromTillSale`,
     `deviceOfRefund`), or it runs in the process that holds the shop's other device. A slip, and a sale with no number on record, go to the first.
-  - ⚠ **A till's key ends on every refusal but `idempotency_in_progress`, and the next press then sells the basket again** (#1646). So the retry of
-    a sale that is made is never told anything else of a device it cannot ask now: one that may have printed waits while some process holds
+  - ⚠ **A till drops its key on every refusal that `isOutcomeUnknown` does not name, and its next press sells the basket again** (#1646). So the retry of
+    a sale that is made hears `idempotency_in_progress` of a device that cannot be asked now: one that may have printed waits while some process holds
     its device (`unsent-sale.ts#waitsForItsDevice`, asked before its lease), and the route says it for `fiscal_holder_moved` too (`started`).
     ⚠ It must end: the till neither sells nor closes meanwhile. Held by nobody, five minutes after it was sent, or at its session's close, it
     is booked `unknown` with nothing printed, for a person. In error and held by nobody is as away: nothing says that it comes back.
