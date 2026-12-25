@@ -1,5 +1,6 @@
 import { Elysia } from 'elysia'
 import {
+  DESKTOP_UNREAD,
   DesktopError,
   loadActiveDesktop,
   verifyDesktopToken,
@@ -59,7 +60,9 @@ export const DesktopAuth = new Elysia({ name: 'Service.DesktopAuth' })
       // ⚠ Carried rather than thrown, so the guard below can answer with the specific code —
       // `desktop_revoked` vs `key_rotated` — which is what tells the shell whether to delete its
       // key or just re-authenticate (FR-14.22).
-      return { desktop: null as IDesktop | null, desktopError: e instanceof DesktopError ? e : null, desktopArrived }
+      // #1628: a row that could not be read is no answer: try again (`DESKTOP_UNREAD`), never `unauthenticated`.
+      const desktopError = e instanceof DesktopError ? e : new DesktopError(503, DESKTOP_UNREAD.code, DESKTOP_UNREAD.message)
+      return { desktop: null as IDesktop | null, desktopError: desktopError as DesktopError | null, desktopArrived }
     }
   })
   // S-15: refused in the transform hook as well, before the body or query is validated. From the
@@ -76,7 +79,8 @@ export const DesktopAuth = new Elysia({ name: 'Service.DesktopAuth' })
 /** The guard's answer for a request, or null to let it through. Both hooks above ask it. */
 function desktopRefusal({ desktop, desktopError, request, route }: any): { status: number; body: Record<string, string> } | null {
   if (desktop) return null
-  if (desktopError) {
+  // Not read (#1628): a route that needs no till is open meanwhile, as it is to a caller with no credential.
+  if (desktopError && !(desktopError.code === DESKTOP_UNREAD.code && isPublicRoute(request.method, route))) {
     return { status: desktopError.statusCode, body: { code: desktopError.code, message: desktopError.message } }
   }
   // Fails CLOSED: an unexpected route value makes everything non-public.

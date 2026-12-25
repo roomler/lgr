@@ -7,7 +7,7 @@ import { BSON, decodePage, type Page } from 'services/biz/replication/pages'
 import { BlobFrameError, decodeBlobChunk, isBlobFrame, type BlobChunk } from 'services/biz/replication/blob-frame'
 import { acceptChunk, blobUnavailable, wantBlobs } from 'services/biz/replication/mirror-blobs'
 import { config } from 'config'
-import { loadActiveNode, NodeError, sanitizeHealth, verifyNodeToken, type NodeTokenClaims } from 'services/biz/node/node.service'
+import { loadActiveNode, NODE_UNREAD, NodeError, sanitizeHealth, verifyNodeToken, type NodeTokenClaims } from 'services/biz/node/node.service'
 import { countTraffic } from 'services/biz/node/node-traffic'
 import { meetsMinimum } from 'services/biz/desktop/version'
 import { issueLicences, licenceTerms } from 'services/biz/licence/licence-issue.service'
@@ -75,7 +75,7 @@ export const DEAD_AFTER_MS = 75_000
 export const CONTEST_GRACE_MS = 10_000
 /** A contest older than this proves nothing any more: a master retries within five minutes at the latest. */
 export const CONTEST_OPEN_MS = 10 * 60_000
-export const CLOSE = { badRequest: 4400, unauthenticated: 4401, revoked: 4403, timeout: 4408, replaced: 4409, homeChanged: 4410, contested: 4411 } as const
+export const CLOSE = { badRequest: 4400, unauthenticated: 4401, revoked: 4403, timeout: 4408, replaced: 4409, homeChanged: 4410, contested: 4411, tryAgain: 4503 } as const
 /** One health frame per this long per socket is kept; the rest are dropped. */
 export const HEALTH_EVERY_MS = 20_000
 /** How often a connection's licences are re-checked, and resent even when nothing changed. */
@@ -380,6 +380,15 @@ async function blobFrame(ws: any, conn: Conn, bytes: Uint8Array): Promise<void> 
   }
 }
 
+/**
+ * #1628: the node's row could not be read. Closed, since nobody stays in on an unread row, and with a code the
+ * supervisor comes back after by itself: neither 4401 (a new token) nor 4403 (its registration is gone).
+ */
+function unread(ws: any): void {
+  send(ws, { t: 'error', ...NODE_UNREAD })
+  close(ws, CLOSE.tryAgain, NODE_UNREAD.code)
+}
+
 async function hello(ws: any, conn: Conn, msg: any): Promise<void> {
   if (msg.v !== 1 || msg.ch !== conn.ch || typeof msg.bootNonce !== 'string' || msg.bootNonce.length < 8 || msg.bootNonce.length > 64) {
     send(ws, { t: 'error', code: 'bad_hello', message: 'hello needs v 1, the URL\'s ch, and a bootNonce.' })
@@ -396,8 +405,9 @@ async function hello(ws: any, conn: Conn, msg: any): Promise<void> {
   try {
     node = await loadActiveNode(claims)
   } catch (e) {
-    const revoked = e instanceof NodeError && e.code === 'node_revoked'
-    send(ws, { t: 'error', code: e instanceof NodeError ? e.code : 'unauthenticated', message: e instanceof Error ? e.message : 'Refused.' })
+    if (!(e instanceof NodeError)) return unread(ws)
+    const revoked = e.code === 'node_revoked'
+    send(ws, { t: 'error', code: e.code, message: e.message })
     close(ws, revoked ? CLOSE.revoked : CLOSE.unauthenticated, revoked ? 'node_revoked' : 'unauthenticated')
     return
   }
@@ -616,8 +626,9 @@ export async function tickConn(ws: any, now = Date.now()): Promise<void> {
   try {
     node = await loadActiveNode(conn.claims)
   } catch (e) {
-    const revoked = e instanceof NodeError && e.code === 'node_revoked'
-    send(ws, { t: revoked ? 'revoked' : 'error', code: e instanceof NodeError ? e.code : 'unauthenticated', message: e instanceof Error ? e.message : 'Refused.' })
+    if (!(e instanceof NodeError)) return unread(ws)
+    const revoked = e.code === 'node_revoked'
+    send(ws, { t: revoked ? 'revoked' : 'error', code: e.code, message: e.message })
     close(ws, revoked ? CLOSE.revoked : CLOSE.unauthenticated, revoked ? 'node_revoked' : 'key_rotated')
     return
   }

@@ -8,6 +8,8 @@ import { Desktop } from 'db/models'
 import { carriesNow } from 'services/biz/desktop/till-bridges.service'
 import { HomeElsewhereError, anyOrgAwayFromHome, homeOf, isHomeHere } from 'db/home/home'
 import { getRepos } from 'services/context'
+import { RoleCheckUnavailableError, attachAccess } from 'services/biz/access/live'
+import { can, type AccessCaller } from 'services/biz/access/evaluate'
 import { logger } from 'services/logger'
 
 /**
@@ -15,6 +17,21 @@ import { logger } from 'services/logger'
  * it builds, whether this server serves the device at all, and since when no longer (`letGoNotOurs`), and the device
  * row's status.
  */
+
+/**
+ * Why this session's role bridges no fiscal device, or null when it does (`till.sell`). Attaches its grant. ⚠ #1628: a
+ * role that could not be read is not "no permission", after which the page's bridge does not try again.
+ */
+export async function bridgeRoleRefusal(session: { id: string; orgId: string } & AccessCaller): Promise<BridgeRefusal | null> {
+  await attachAccess(session)
+  try {
+    if (session.access && can(session, 'till.sell')) return null
+  } catch (e) {
+    if (!(e instanceof RoleCheckUnavailableError)) throw e
+    return { message: e.message, code: e.code }
+  }
+  return { message: 'You do not have permission to connect a fiscal device.', code: 'forbidden' }
+}
 
 /**
  * Printer driver for a browser-bridged device. Datecs/Daisy keep the historical

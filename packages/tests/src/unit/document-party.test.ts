@@ -52,9 +52,9 @@ describe('the party a document is issued with (#1263)', () => {
     expect(at(bg, 'invoicing.contactRequired.chooseSupplier')).toBe('Изберете доставчик')
   })
 
-  it('the shell says the refusal by its code, on every path that meets it', () => {
-    const banner = read('ui-shell/src/components/HomeBanner.vue')
-    expect(banner).toContain('if (code === CONTACT_REQUIRED) return t(contactRequiredKey(data?.party))')
+  it('the app says the refusal by its code, on every path that meets it', () => {
+    const words = read('ui-shared/src/composables/refusal-words.ts')
+    expect(words).toContain('if (code === CONTACT_REQUIRED) return t(contactRequiredKey(data?.party))')
     expect(CONTACT_REQUIRED).toBe('contact_required')
     // The two routes that make a document from stock notes name their party too.
     expect(read('api/src/invoicing/controllers/dispatch-invoice.controller.ts')).toContain("code: 'contact_required', party: 'customer'")

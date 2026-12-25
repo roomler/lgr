@@ -2,11 +2,11 @@ import {
   CAPABILITIES, PAGE_ACCESS, ROLE_TEMPLATES, TEMPLATE_WITHHOLDS, canOpen, grantOfRole, isCapability, isLockedRole, isOwnerGranted,
   ownerGrantedOf, templateDefaults, templateOf, unknownCaps, withImplied, type CapabilityId, type Grant,
 } from 'config/access'
-import { Org, Role, User, type IRoleHistoryEntry } from 'db/models'
+import { Org, Role, User, type IRoleHistoryEntry, type IUser } from 'db/models'
 import { mongoose } from 'db/connection'
 import { createAuditEntry, recordAuditEntry } from '../audit-log.service'
 import { grantOf, type AccessCaller } from './evaluate'
-import { forgetMember, forgetRole } from './live'
+import { RoleCheckUnavailableError, forgetMember, forgetRole, readingRoles } from './live'
 
 /**
  * FR-27.3, FR-27.8 (#529) — roles: create, copy, edit, delete, and give one to a person. The one place that writes
@@ -96,7 +96,11 @@ function cleanCaps(caps: readonly string[] | undefined): { caps: CapabilityId[];
 }
 
 async function roleInOrg(orgId: string, roleId: string): Promise<any> {
-  const role = await Role.findOne({ _id: roleId, orgId }).lean().exec().catch(() => null)
+  const role = await Role.findOne({ _id: roleId, orgId }).lean().exec().catch((e: unknown) => {
+    // An id that is no id is a role that is not there. A read that failed is not (#1628).
+    if ((e as { name?: string })?.name === 'CastError') return null
+    throw new RoleCheckUnavailableError(e)
+  })
   if (!role) refuse(404, 'role_not_found', 'Role not found')
   return role
 }
@@ -436,19 +440,30 @@ export interface StartingRole {
  * key was named either, the org's default role, else the built-in role of the key (`legacyRole`: the founder's
  * `admin`, a script's `--role`), else the built-in Member. Null in an org that has no roles. FR-27 P3-9: an invitation
  * names its role by id only (its legacy `assignRole` went with migrations 0017 and 0020).
+ *
+ * ⚠ #1628: asked BEFORE anything is written: one that could not be read throws (503, try again), and trying again must
+ * find nothing done.
  */
 export async function startingRoleOf(orgId: unknown, opts: { roleId?: unknown; legacyRole?: string }): Promise<StartingRole | null> {
   if (opts.roleId) {
-    const named = await Role.findOne({ _id: opts.roleId, orgId }).lean().exec()
+    const named = await readingRoles(Role.findOne({ _id: opts.roleId, orgId }).lean().exec())
     if (named) return { role: named, chosen: true }
   }
   if (!opts.legacyRole) {
     const fallback = await defaultRoleOf(String(orgId))
-    const role = fallback ? await Role.findOne({ _id: fallback, orgId }).lean().exec() : null
+    const role = fallback ? await readingRoles(Role.findOne({ _id: fallback, orgId }).lean().exec()) : null
     if (role) return { role, chosen: true }
   }
-  const builtin = await Role.findOne({ orgId, isBuiltin: true, templateKey: opts.legacyRole || 'member' }).lean().exec()
+  const builtin = await readingRoles(Role.findOne({ orgId, isBuiltin: true, templateKey: opts.legacyRole || 'member' }).lean().exec())
   return builtin ? { role: builtin, chosen: false } : null
+}
+
+/**
+ * A first role as a NEW membership's row carries it: written with the row, so no membership is ever there without its
+ * role (#1628), as a join on the org's server writes it (`member-join-take.service.ts`).
+ */
+export function startingRoleFields(start: StartingRole | null, assignedBy?: unknown): Pick<IUser, 'roleId' | 'roleHistory'> | Record<string, never> {
+  return start ? { roleId: start.role._id, roleHistory: [roleHistoryEntry(start.role, new Date(), assignedBy)] } : {}
 }
 
 /**
@@ -468,9 +483,22 @@ export async function giveStartingRole(orgId: unknown, userId: unknown, start: S
   forgetMember(userId)
 }
 
-/** Whether this actor may give this role (FR-27.8), before anything that would carry it is created. */
-export async function assertAssignable(actor: Actor, orgId: string, roleId: string): Promise<void> {
-  assertWithin(actor, grantOfRole(await roleInOrg(orgId, roleId)))
+/** Whether this actor may give this role (FR-27.8), before anything that would carry it is created. Answers the role as it was read. */
+export async function assertAssignable(actor: Actor, orgId: string, roleId: string): Promise<StartingRole['role']> {
+  const role = await roleInOrg(orgId, roleId)
+  assertWithin(actor, grantOfRole(role))
+  return role
+}
+
+/** The same as a yes or a no. ⚠ A role that could not be read is neither, and throws (#1628). */
+export async function mayAssign(actor: Actor, orgId: string, roleId: string): Promise<boolean> {
+  try {
+    await assertAssignable(actor, orgId, roleId)
+    return true
+  } catch (e) {
+    if (e instanceof RoleRefusal) return false
+    throw e
+  }
 }
 
 /**
@@ -509,6 +537,11 @@ export async function assignRole(actor: Actor, orgId: string, userId: string, ro
   const history = historyWith(person.roleHistory, role, new Date(), actor.id)
   await User.updateOne({ _id: person._id, orgId }, { $set: { roleId: role._id, roleHistory: history } }).exec()
   forgetMember(person._id)
+  auditRoleGiven(actor, orgId, person, role, previous)
+}
+
+/** The trail's entry of a role a person gave: to a member who is there, or with one made by them (`previous`: none). */
+export function auditRoleGiven(actor: Actor, orgId: string, person: { _id: unknown; username?: string; role?: unknown }, role: any, previous: any = null): void {
   createAuditEntry({
     orgId, userId: actor.id, action: 'update', module: 'admin', entityType: 'user', entityId: String(person._id), entityName: person.username,
     changes: [

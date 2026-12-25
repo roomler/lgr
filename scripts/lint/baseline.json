@@ -319,7 +319,6 @@
     "lgr/catch-drops-error": 2
   },
   "packages/services/src/biz/access/role.service.ts": {
-    "lgr/catch-drops-error": 1,
     "lgr/no-as-any": 3
   },
   "packages/services/src/biz/accounting-books/analytics.service.ts": {
@@ -732,9 +731,6 @@
   },
   "packages/services/src/dao/invite.dao.ts": {
     "lgr/no-as-any": 4
-  },
-  "packages/ui-shared/src/access/live-grant.ts": {
-    "lgr/catch-drops-error": 1
   },
   "packages/ui-shared/src/composables/useFiscalBridge.ts": {
     "lgr/catch-drops-error": 2

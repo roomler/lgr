@@ -78,6 +78,7 @@ import { useRouter } from 'vue-router'
 import AppShell from 'ui-shell/components/AppShell'
 import PendingChangesPanel from 'ui-shell/components/PendingChangesPanel'
 import NotAvailable from 'ui-shell/components/NotAvailable'
+import { untilAccessSettled } from 'ui-shared/access/live-grant'
 import { usePageAccess, useRoleLanding } from 'ui-shared/access/page-access'
 import { accessGrant } from 'ui-shared/access/useAccess'
 import { can } from 'config/access'
@@ -131,6 +132,8 @@ onMounted(async () => {
     // Keyed on the session, as ModuleLayout's is, and never on `/auth/me`'s answer: this list and
     // that one are the same list.
     pendingChangesStore.load(appStore.currentOrg.id, jwtUserId())
+    // #1628: with the role unread the server answers none of this, and what is asked once stayed hidden for good.
+    await untilAccessSettled()
     try {
       const { data } = await httpClient.get(`/org/${appStore.currentOrg.id}/apps`)
       apps.value = data.apps

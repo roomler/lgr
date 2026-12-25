@@ -3,6 +3,7 @@ import { servedByMaster } from 'ui-shared/nav/node-role'
 import { getToken, hasOrgSession } from 'ui-shared/session/session'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { holdsPortal, isPortalAreaPath, landingWithoutPortal } from 'ui-shared/nav/page-registry'
+import { accessSettled } from 'ui-shared/access/live-grant'
 import { useAccess } from 'ui-shared/access/useAccess'
 
 /**
@@ -118,16 +119,18 @@ export function portalGuard(to: RouteLocationNormalized, next: NavigationGuardNe
   const isGuest = to.matched.some(r => r.meta.guest)
   const forPerson = to.matched.some(r => r.meta.person)
   const signedIn = !!getToken()
+  // #1628: a grant that is not known (its role could not be read) moves nobody: the page waits for it instead.
+  const known = accessSettled()
   if (!isPublic && !signedIn) {
     next({ name: signedOutHome })
   } else if (signedIn && !isPublic && !forPerson && !hasOrgSession()) {
     // Signed in as a person who has not entered an org yet: every other screen needs one.
     next({ name: 'orgs' })
-  } else if (signedIn && hasOrgSession() && to.path.replace(/\/+$/, '') === '/orgs' && !useAccess().can('org.switch')) {
+  } else if (signedIn && hasOrgSession() && known && to.path.replace(/\/+$/, '') === '/orgs' && !useAccess().can('org.switch')) {
     // #493 item 4 (FR-27): inside an org, a session that changes no org (a Seller) has no All organizations either.
     // Before an org is entered, the screen after sign-in, it is the way in, as ever (the branch above).
     next({ path: landingWithoutPortal(sessionViewer()), replace: true })
-  } else if (signedIn && hasOrgSession() && isPortalAreaPath(to.path) && !holdsPortal(sessionViewer())) {
+  } else if (signedIn && hasOrgSession() && known && isPortalAreaPath(to.path) && !holdsPortal(sessionViewer())) {
     // FR-26.8.4: a session without the portal (a Seller) lands in its first app instead. Presentation:
     // the server refuses what it must on its own (`config/access/routes.ts`).
     next({ path: landingWithoutPortal(sessionViewer()), replace: true })

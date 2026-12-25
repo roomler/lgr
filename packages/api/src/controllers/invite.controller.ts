@@ -1,17 +1,19 @@
 import { Elysia, t } from 'elysia'
-import { RoleRefusal, assertAssignable, defaultRoleOf } from 'services/biz/access/role.service'
+import { RoleRefusal, assertAssignable, defaultRoleOf, mayAssign } from 'services/biz/access/role.service'
 import { Role, type IInvite } from 'db/models'
 import { roleDisplay } from 'config/access'
 import { can } from 'services/biz/access/evaluate'
+import { accessAnswerOf } from 'services/biz/access/live'
 import { AuthService } from '../auth/auth.service.js'
 import { inviteDao, isWithheldInviteCode } from 'services/dao/invite.dao'
 import { orgDao } from 'services/dao/org.dao'
 import { userDao } from 'services/dao/user.dao'
-import { Identity, Invite } from 'db/models'
+import { Invite } from 'db/models'
 import { sessionFor } from 'services/biz/auth.service'
 import { identityClaims } from 'services/biz/identity/session.service'
 import { SESSION_TTL_SECONDS, setSessionCookie } from '../auth/session-cookie.js'
 import { paginateQuery } from 'services/utils/pagination'
+import { logger } from 'services/logger'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { IdentityError } from 'services/biz/identity/identity.service'
 import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
@@ -21,7 +23,7 @@ import { inviteUrl, isEmailAddress, mailInvite } from 'services/biz/invite-email
 import { heldMember, memberItemFree, memberRequestRefusal, proposeForMember, proposeInvitation, renewMemberItem } from 'services/biz/relay/invite-proposal.service'
 import { normalizeEmail } from 'services/biz/identity/email'
 import { listInvitations, withdrawInvitation } from 'services/biz/relay/invite-items.service'
-import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterOrg, grantRefreshToken } from '../auth/session-answer.js'
+import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterJoined, grantRefreshToken } from '../auth/session-answer.js'
 
 /** The role an invitation gives, for display (`roleDisplay`); empty when it names none (FR-27 P3-9: no legacy key). */
 async function inviteRoleDisplay(invite: Pick<IInvite, 'orgId' | 'assignRoleId'>): Promise<string> {
@@ -112,8 +114,7 @@ export const inviteController = new Elysia()
       }
       // FR-20.42 (B29): the org's server makes the membership when it takes the join; there is none to enter yet.
       if ('joined' in joined) return status(202, { joined: joined.joined, org: { name: joined.org.name, slug: joined.org.slug } })
-      const identity = await Identity.findById(caller.iid, { tokenVersion: 1 }).exec()
-      return await enterOrg({ jwt, cookie, headers }, joined.member, identity!, caller.exp, 'join')
+      return await enterJoined({ jwt, cookie, headers }, joined.member, joined.identity, caller.exp, 'join')
     } catch (err) {
       if (err instanceof IdentityError) return status(err.status, { message: err.message, code: err.code })
       throw err
@@ -142,15 +143,20 @@ export const inviteController = new Elysia()
       if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
       const caller = callerOf(user, person)
       if (!caller?.iid) return status(403, NOT_A_PERSON)
+      accessAnswerOf(user) // #1628: every session ends with it, this one too; its next one names the role
       try {
         const joined = await confirmJoinByInvite(caller.iid, code, body.confirmation, body.newPassword, user?.id)
         // #1411 (mend 3): a membership here, made once the address was proven: the session in it (the person's new one).
-        if (joined.joined === 'here') return await enterOrg({ jwt, cookie, headers }, joined.member, joined.identity, undefined, 'join')
+        if (joined.joined === 'here') return await enterJoined({ jwt, cookie, headers }, joined.member, joined.identity, undefined, 'join')
         const answer = { joined: joined.joined, org: { name: joined.org.name, slug: joined.org.slug } }
         if (!joined.identity) return status(202, answer)
         const exp = caller.exp ?? Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS
-        if (joined.member) {
-          const claims = await sessionFor(joined.member, joined.identity)
+        // #1628: the join is recorded and the password set: with the role unread now, this browser goes on as the person.
+        const claims = joined.member && (await sessionFor(joined.member, joined.identity).catch((err: unknown) => {
+          logger.warn({ err, identityId: caller.iid }, 'Join recorded, and its browser goes on as the person: the session could not be made')
+          return null
+        }))
+        if (claims) {
           const token: string = await jwt.sign({ ...claims, exp })
           setSessionCookie(cookie, token, Math.max(0, exp - Math.floor(Date.now() / 1000)))
           await grantRefreshToken(cookie, claims, headers)
@@ -260,7 +266,7 @@ export const inviteController = new Elysia()
       let assignRoleId = body.assignRoleId
       if (!assignRoleId) {
         const fallback = await defaultRoleOf(orgId)
-        if (fallback) assignRoleId = await assertAssignable(actor, orgId, fallback).then(() => fallback, () => undefined)
+        if (fallback && (await mayAssign(actor, orgId, fallback))) assignRoleId = fallback
       }
       if (!assignRoleId) {
         const member: any = await Role.findOne({ orgId, isBuiltin: true, templateKey: 'member' }, { _id: 1 }).lean().exec()

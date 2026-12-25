@@ -1,6 +1,6 @@
 import { Elysia } from 'elysia'
 import { nodeRole } from 'config'
-import { NodeError, loadActiveNode, verifyNodeToken } from 'services/biz/node/node.service'
+import { NODE_UNREAD, NodeError, loadActiveNode, verifyNodeToken } from 'services/biz/node/node.service'
 import { isPublicRoute } from 'services/biz/public-routes'
 import type { IServerNode } from 'db/models'
 
@@ -28,7 +28,9 @@ export const NodeAuth = new Elysia({ name: 'Service.NodeAuth' })
     } catch (e) {
       // Carried, so the guard answers `node_revoked` or `key_rotated`: the master deletes its
       // registration on the first and only re-authenticates on the second.
-      return { node: null as IServerNode | null, nodeError: e instanceof NodeError ? e : null }
+      // #1628: a row that could not be read is no answer: try again, never `unauthenticated`.
+      const nodeError = e instanceof NodeError ? e : new NodeError(503, NODE_UNREAD.code, NODE_UNREAD.message)
+      return { node: null as IServerNode | null, nodeError: nodeError as NodeError | null }
     }
   })
   // S-15: refused in the transform hook as well, before the body is validated. From the
@@ -46,7 +48,8 @@ export const NodeAuth = new Elysia({ name: 'Service.NodeAuth' })
 function nodeRefusal({ node, nodeError, request, route }: any): { status: number; body: Record<string, string> } | null {
   if (nodeRole() !== 'global') return { status: 404, body: { message: 'Not found' } }
   if (node) return null
-  if (nodeError) return { status: nodeError.statusCode, body: { code: nodeError.code, message: nodeError.message } }
+  // Not read (#1628): a route that needs no server is open meanwhile, as it is to a caller with no credential.
+  if (nodeError && !(nodeError.code === NODE_UNREAD.code && isPublicRoute(request.method, route))) return { status: nodeError.statusCode, body: { code: nodeError.code, message: nodeError.message } }
   // Fails CLOSED: an unexpected route value makes everything non-public.
   if (!isPublicRoute(request.method, route)) {
     return { status: 401, body: { code: 'unauthenticated', message: 'A server credential is required.' } }
