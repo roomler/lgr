@@ -199,6 +199,7 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
   its device (`unsent-sale.ts#waitsForItsDevice`, asked before its lease), and the route says it for `fiscal_holder_moved` too (`started`).
   ⚠ It must end: the till neither sells nor closes meanwhile. Held by nobody, five minutes after it was sent, or at its session's close, it
   is booked `unknown` with nothing printed, for a person. In error and held by nobody is as away: nothing says that it comes back.
+  ⚠ Only a press ends it, so "Complete sale" stays open for such a sale with no printer connected (`answerLost`).
 - ⚠ **A refund that prints nothing asks for no device** (#1646, `fiscal-route.ts#deviceFromCounter`): by bank, or with the printer gate off, it
   runs where it is. What a dead request left on the document still goes to its own device first.
 - ⚠ **A close prints the Z of its own device alone, and names every other one its session printed on** (#1646, `invoicing/lib/other-devices.ts`,

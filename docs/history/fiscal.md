@@ -41,6 +41,18 @@ this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one are
     device "connected" by nobody. It is let go at once. One that closed before it claimed claims nothing: its claim took the row from
     under a receipt that the new connection was printing, and the sale was booked `failed` (late-RV11). Tests: the rows of #1637 in `integration/till-turn-bridges.flow.test.ts` (real
     registrations, a simulated device) and in `integration/fiscal-presence-clocks.flow.test.ts`.
+  - **What an old connection of a till left its new one** (#1641, from the review of #1638, walked and never seen in a shop): a claim
+    on its way when its socket closed still took the row, and the receipt of the new connection was booked `failed`; and a tick that fell
+    between the two told a till's own live connection `evicted`, after which its shell does not come back until LGR Desktop starts
+    again. Now the connection opened later has the device, here by the order of their opening, between two processes by `takenAt` (a new
+    field of the row, by the database's clock; a row without it is taken as before, so there is no migration). The server says `evicted`
+    only for another page or till, or a revocation, so the shells already installed come back by themselves, with no update of theirs.
+    A row that goes while a claim asks whose it is is claimed again, where the bridge was told `registration_failed`.
+    Between two processes the later connection may be refused once, when the earlier one's claim lands between its opening and its
+    own claim: it tries again after a second or two. Not closed: two PCs with one till's identity (a copied disk) take the device
+    from each other again and again, across processes too, where the first was told `evicted` and stayed out.
+    Tests: `integration/fiscal-bridge-orders.flow.test.ts` walks the orders of the claims, their answers, the closes and the tick,
+    all of them in the short scenarios and 2 000 in each long one.
   - `connected` / `bridgedBy` (device list, close preview, terminal) = held by this process OR a live
     row anywhere.
 - **No reset at boot** (FR-24.46): the `fiscal-presence` scheduler marks offline only `online` devices
@@ -658,6 +670,8 @@ migrations `0006`/`0007` applied). What remains is in `docs/fr/FR-21-HANDOVER.md
     its device (`unsent-sale.ts#waitsForItsDevice`, asked before its lease), and the route says it for `fiscal_holder_moved` too (`started`).
     ⚠ It must end: the till neither sells nor closes meanwhile. Held by nobody, five minutes after it was sent, or at its session's close, it
     is booked `unknown` with nothing printed, for a person. In error and held by nobody is as away: nothing says that it comes back.
+    Only a press ends it, so "Complete sale" stays open for such a sale with no printer connected (`answerLost`). And the retry goes on with the
+    sale as it was read last (storno-RV17): with the one its press had found, a sale printed meanwhile was refused 503, and its key was lost.
   - ⚠ **A refund that prints nothing asks for no device** (#1646, `fiscal-route.ts#deviceFromCounter`): by bank, or with the printer gate off, it
     runs where it is. What a dead request left on the document still goes to its own device first.
   - ⚠ **A close prints the Z of its own device alone, and names every other one its session printed on** (#1646, `invoicing/lib/other-devices.ts`,

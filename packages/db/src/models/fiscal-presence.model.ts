@@ -41,6 +41,8 @@ export interface IFiscalPresence extends Document {
   connId: string
   connectedAt: Date
   heartbeatAt: Date
+  /** #1641: since when it is this connection's, by the database's clock. Absent from a row an older version wrote. */
+  takenAt?: Date
   evict?: { reason: string; at: Date }
 }
 
@@ -59,6 +61,7 @@ const presenceSchema = new Schema<IFiscalPresence>(
     connId: { type: String, required: true },
     connectedAt: { type: Date, required: true },
     heartbeatAt: { type: Date, required: true },
+    takenAt: { type: Date },
     evict: { reason: String, at: Date },
   },
   { collection: 'fiscal_presence' },

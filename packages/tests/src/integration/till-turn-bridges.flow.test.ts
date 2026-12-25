@@ -17,6 +17,7 @@ import { signDesktopToken, updateDesktop } from 'services/biz/desktop/desktop.se
 import { desktopAppsHere } from 'services/biz/node/desktop-apps'
 import { logger } from 'services/logger'
 import { devicesOfTill } from 'services/biz/desktop/till-bridges.service'
+import { nextConnId } from 'services/biz/fiscal-presence.service'
 import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
 import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import { askTurn, deviceRefusedBy, takeTurnWord, type TurnCtx } from 'services/biz/desktop/till-turn.service'
@@ -29,7 +30,7 @@ import { receiptRefusalKey } from 'ui-shared/cash-register/receipt-refusal'
 import { createApiApp } from '../../../api/src/api.js'
 import { tillSellsHere } from '../../../api/src/lib/till-receipts.js'
 import { yesParts } from '../../../api/src/lib/till-turn.js'
-import { handleClose, handleMessage, presenceTick } from '../../../api/src/websocket/fiscal-bridge.js'
+import { handleClose, handleMessage, handleOpen, presenceTick } from '../../../api/src/websocket/fiscal-bridge.js'
 
 /**
  * #1287, "The turn" (FR-20 B56), what its review found (2026-12-25): the devices a till's bridges HOLD count for its
@@ -299,6 +300,151 @@ describe('a till that connects again while its first connection still waits for 
       const n = live.commands()
       expect([(await w.sell()).status, live.commands() > n, live.closed]).toEqual([200, true, null])
     } finally { its.back() }
+  })
+})
+
+describe('what an old connection of a till leaves its new one (#1641)', () => {
+  const register = (w: Awaited<ReturnType<typeof shop>>, ws: any, token = w.tillA.token) =>
+    handleMessage(ws, { type: 'fiscal:bridge:register', deviceNumber: w.device.deviceNumber, token })
+  const evicted = (ws: any) => ws.sent.filter((m: any) => m.type === 'fiscal:bridge:evicted').map((m: any) => m.message)
+
+  /** The till's row goes, and right after the tick's heartbeat read that, `theirs` is there: who claimed it on another process. */
+  async function tickMeets(w: Awaited<ReturnType<typeof shop>>, theirs: Record<string, unknown>) {
+    const row = await FiscalPresence.findOneAndDelete({ deviceId: w.device._id }).lean()
+    const real = FiscalPresence.findOne
+    ;(FiscalPresence as any).findOne = (...a: any[]) => ({ lean: () => ({ exec: async () => {
+      ;(FiscalPresence as any).findOne = real
+      const read = await (real as any).apply(FiscalPresence, a).lean().exec()
+      await FiscalPresence.collection.insertOne({ ...row, ...theirs, heartbeatAt: new Date() } as any)
+      return read
+    } }) })
+    try { await presenceTick() } finally { (FiscalPresence as any).findOne = real }
+  }
+
+  it('the old one ends while its claim is on its way: the receipt that the new one prints is not cut', async () => {
+    const w = await shop()
+    const old = bridgeSocket(w.sim)
+    handleOpen(old)
+    const real = FiscalPresence.updateOne
+    const [asked, answer, printing] = [gate(), gate(), gate()]
+    ;(FiscalPresence as any).updateOne = (...a: any[]) => {
+      ;(FiscalPresence as any).updateOne = real
+      return { exec: async () => { asked.open(); await answer.wait; return (real as any).apply(FiscalPresence, a).exec() } }
+    }
+    try {
+      const first = register(w, old)
+      await asked.wait
+      const live = await w.bridge(w.tillA)
+      const [n, receipts] = [live.commands(), w.sim.receipts.length]
+      live.hold = printing.wait
+      const sale = w.sell()
+      await until(() => live.commands() > n)
+      answer.open()
+      await handleClose(old)
+      await first
+      await presenceTick()
+      live.hold = null
+      printing.open()
+      const sold = await sale
+      expect({ status: sold.status, fiscal: sold.body.transaction?.fiscal?.state, receipts: w.sim.receipts.length - receipts, live: live.closed, old: old.commands() })
+        .toEqual({ status: 200, fiscal: 'printed', receipts: 1, live: null, old: 0 })
+    } finally { answer.open(); printing.open(); (FiscalPresence as any).updateOne = real }
+  })
+
+  it('a till that came back on another process is let go here with no word of an eviction, so its shell comes back', async () => {
+    const w = await shop()
+    const ws = await w.bridge(w.tillA)
+    await FiscalPresence.updateOne({ deviceId: w.device._id }, { $set: { connId: 'theirs', podId: 'another#1' } })
+    await presenceTick()
+    expect({ evicted: evicted(ws), closed: ws.closed, routed: isDeviceConnected(w.deviceId) }).toEqual({ evicted: [], closed: 'replaced', routed: false })
+    expect((await FiscalPresence.findOne({ deviceId: w.device._id }).lean())?.connId).toBe('theirs')
+  })
+
+  it('and where its row went, and the till came back on another process before the tick', async () => {
+    const w = await shop()
+    const ws = await w.bridge(w.tillA)
+    await tickMeets(w, { connId: 'theirs', podId: 'another#1' })
+    expect({ evicted: evicted(ws), closed: ws.closed }).toEqual({ evicted: [], closed: 'replaced' })
+    expect((await FiscalPresence.findOne({ deviceId: w.device._id }).lean())?.connId).toBe('theirs')
+  })
+
+  it('another till that has the device is still an eviction, with its name, whether its row was found at the heartbeat or at the claim back', async () => {
+    for (const back of [false, true]) {
+      const w = await shop()
+      const ws = await w.bridge(w.tillA)
+      const theirs = { connId: 'theirs', podId: 'another#1', desktopId: w.tillB.id, label: 'TILL-B' }
+      if (!back) await FiscalPresence.updateOne({ deviceId: w.device._id }, { $set: theirs })
+      else await tickMeets(w, theirs)
+      await presenceTick()
+      expect({ back, evicted: evicted(ws), closed: ws.closed }).toEqual({ back, evicted: ['TILL-B took over this fiscal device.'], closed: 'taken_over' })
+    }
+  })
+
+  it('it signs in only after the till came back on another process: refused, and the device stays there', async () => {
+    const w = await shop()
+    const [old, next] = [bridgeSocket(w.sim), bridgeSocket(w.sim)]
+    handleOpen(old)
+    await Bun.sleep(50)
+    // As the other process claims it, by the database's clock; nothing of it is in this one's memory.
+    await FiscalPresence.updateOne({ orgId: w.org._id, deviceNumber: w.device.deviceNumber }, {
+      $set: { deviceId: w.device._id, kind: 'desktop', label: 'TILL-A', desktopId: w.tillA.id, connId: 'theirs', podId: 'another#1', connectedAt: new Date() },
+      $currentDate: { heartbeatAt: true, takenAt: true },
+    }, { upsert: true })
+    await register(w, old)
+    expect({ code: old.code(), row: (await FiscalPresence.findOne({ deviceId: w.device._id }).lean())?.connId }).toEqual({ code: 'bridge_in_use', row: 'theirs' })
+    // And one opened after that has it at once.
+    await Bun.sleep(50)
+    handleOpen(next)
+    await register(w, next)
+    expect(next.registered()).toBe(true)
+  })
+
+  it('its row is an earlier connection\'s of the same till: the routed one takes it back, and goes on printing', async () => {
+    const w = await shop()
+    const older = nextConnId()
+    const ws = await w.bridge(w.tillA)
+    const { connId } = (await FiscalPresence.findOneAndUpdate({ deviceId: w.device._id }, { $set: { connId: older } }).lean())!
+    await presenceTick()
+    expect({ closed: ws.closed, back: (await FiscalPresence.findOne({ deviceId: w.device._id }).lean())?.connId === connId }).toEqual({ closed: null, back: true })
+    const n = ws.commands()
+    expect([(await w.sell()).body.transaction?.fiscal?.state, ws.commands() > n]).toEqual(['printed', true])
+  })
+
+  it('its socket closes while the tick reads that its row went: it claims nothing any more', async () => {
+    const w = await shop()
+    const ws = await w.bridge(w.tillA)
+    await FiscalPresence.deleteOne({ deviceId: w.device._id })
+    const [find, update] = [FiscalPresence.findOne, FiscalPresence.updateOne]
+    let writes = 0
+    ;(FiscalPresence as any).findOne = (...a: any[]) => ({ lean: () => ({ exec: async () => {
+      ;(FiscalPresence as any).findOne = find
+      const read = await (find as any).apply(FiscalPresence, a).lean().exec()
+      await handleClose(ws)
+      ;(FiscalPresence as any).updateOne = (...b: any[]) => { writes++; return (update as any).apply(FiscalPresence, b) }
+      return read
+    } }) })
+    try { await presenceTick() } finally { Object.assign(FiscalPresence, { findOne: find, updateOne: update }) }
+    expect({ writes, evicted: evicted(ws) }).toEqual({ writes: 0, evicted: [] })
+  })
+
+  it('its row went, and its socket closes while the tick claims it back: no row is left of it', async () => {
+    const w = await shop()
+    const ws = await w.bridge(w.tillA)
+    await FiscalPresence.deleteOne({ deviceId: w.device._id })
+    const real = FiscalPresence.updateOne
+    let writes = 0
+    ;(FiscalPresence as any).updateOne = (...a: any[]) => ({ exec: async () => {
+      const r = await (real as any).apply(FiscalPresence, a).exec()
+      if (++writes === 2) await handleClose(ws)
+      return r
+    } })
+    // The close's own delete ran before the claim's write did.
+    const del = FiscalPresence.deleteOne
+    let kept = 0
+    ;(FiscalPresence as any).deleteOne = (...a: any[]) => kept++ ? (del as any).apply(FiscalPresence, a) : { exec: async () => ({ deletedCount: 0 }) }
+    try { await presenceTick() } finally { Object.assign(FiscalPresence, { updateOne: real, deleteOne: del }) }
+    expect({ writes, row: await FiscalPresence.countDocuments({ deviceId: w.device._id }), routed: isDeviceConnected(w.deviceId), evicted: evicted(ws) })
+      .toEqual({ writes: 2, row: 0, routed: false, evicted: [] })
   })
 })
 

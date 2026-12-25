@@ -44,7 +44,7 @@
  */
 
 import { FiscalDevice } from 'db/models'
-import { TAKEN_OFF, TRY_AGAIN, bridgeRoleRefusal, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, probeBridgeDevice, refusalFor, sayTakenOff, takenOffMeanwhile, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
+import { TAKEN_OFF, TRY_AGAIN, bridgeRoleRefusal, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, probeBridgeDevice, refusalFor, sayTakenOff, takeBack, takenOffMeanwhile, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { answerPing, refusedInWords } from './till-give-back.js'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
@@ -74,10 +74,13 @@ import {
   heartbeatPresence,
   livePresence,
   heldByAnother,
+  nextConnId,
   releasePresence,
   requestEviction,
+  samePrincipal,
   type FiscalHolder,
 } from 'services/biz/fiscal-presence.service'
+import { moment, type Moment } from 'services/biz/hot-path-key'
 import { podAddr } from '../tunnel/pod.js'
 
 const COMMAND_TIMEOUT_MS = 60000 // 60s — device may be physically printing (step-by-step mode)
@@ -182,16 +185,14 @@ const pendingCommands = new Map<string, {
 /** Device number + org stored per WS connection, keyed by `socketKey` */
 const wsDeviceMap = new WeakMap<any, { deviceNumber: string; orgId: string; deviceId?: string }>()
 
-/** FR-24.45: each socket's presence connection id, keyed by `socketKey`. */
-const wsConnIds = new WeakMap<any, string>()
-const connIdOf = (ws: any): string => {
-  let id = wsConnIds.get(socketKey(ws))
-  if (!id) {
-    id = randomUUID()
-    wsConnIds.set(socketKey(ws), id)
-  }
-  return id
+/** FR-24.45: each socket's presence connection id, keyed by `socketKey`, and when it opened: numbered THEN, not at its registration (#1641). */
+const wsConns = new WeakMap<any, { connId: string; openedAt: Moment }>()
+const connOf = (ws: any) => {
+  const conn = wsConns.get(socketKey(ws)) ?? { connId: nextConnId(), openedAt: moment() }
+  wsConns.set(socketKey(ws), conn)
+  return conn
 }
+const connIdOf = (ws: any): string => connOf(ws).connId
 
 /** #1476: the till a desktop's bridge is, kept on its printer (`registerPrinter`); a browser's bridge is none. */
 function printerHolderOf(principal: BridgePrincipal | null | undefined): PrinterHolder | undefined {
@@ -496,7 +497,8 @@ async function withdraw(ws: any, refusal: BridgeRefusal): Promise<void> {
 /** A socket's bridge as `letGo` sees it, or null once it is no device's. */
 function heldOf(ws: any): HeldBridge | null {
   const entry = wsDeviceMap.get(socketKey(ws))
-  return entry ? { ...entry, deviceNumber: String(entry.deviceNumber), connId: connIdOf(ws), ws, key: socketKey(ws), holder: printerHolderOf(wsAuthMap.get(socketKey(ws))?.principal) } : null
+  const principal = wsAuthMap.get(socketKey(ws))?.principal
+  return entry ? { ...entry, deviceNumber: String(entry.deviceNumber), connId: connIdOf(ws), ws, key: socketKey(ws), holder: printerHolderOf(principal), as: principal ? holderFor(principal) : undefined } : null
 }
 
 /** What `letGo` asks of the hub (#1222): the same on the tick and on a refused registration. */
@@ -705,7 +707,7 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   const claim = await claimPresence(
     { orgId, deviceNumber: String(deviceNumber), deviceId: deviceIdStr },
     holderFor(principal),
-    { connId: connIdOf(ws), podAddr: podAddr() },
+    { ...connOf(ws), podAddr: podAddr() },
     { takeover },
   )
   if (!claim.ok) {
@@ -731,13 +733,13 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   const held = bridgeConnections.get(key)
   if (held && !sameSocket(held, ws)) {
     const holder = wsAuthMap.get(socketKey(held))?.principal ?? null
-    if (takeover && principal.kind === 'user') {
+    if (takeover && principal.kind === 'user' && !(holder && samePrincipal(holderFor(holder), holderFor(principal)))) {
       evict(held, principal, device, holder)
     } else {
       // The same principal reconnected, or the old socket's row had died: it is stale here.
       dropLocal(held, 'replaced', null)
     }
-  } else if (takeover && principal.kind === 'user' && claim.previous && claim.previous.podId !== POD_ID_SELF) {
+  } else if (takeover && principal.kind === 'user' && claim.previous && claim.previous.podId !== POD_ID_SELF && !samePrincipal(claim.previous, holderFor(principal))) {
     // Held on a sibling pod: its next heartbeat sees the row is no longer its own and lets go.
     auditTakeover(principal, device, claim.previous.label)
   }
@@ -881,6 +883,7 @@ export function handleOpen(ws: any): void {
     closeSocket(ws, 'unauthenticated')
   }, AUTH_DEADLINE_MS)
   wsAuthMap.set(socketKey(ws), { timer, principal: null })
+  connOf(ws)
 }
 
 /**
@@ -893,23 +896,12 @@ export async function presenceTick(): Promise<void> {
   if (!held.length) return
   // #1222, #1287: first, the bridges not served here any more go, each once nothing of it is in flight.
   const gone = await letGoNotOurs(held, hub)
-  for (const lost of await heartbeatPresence(held.filter(h => !gone.has(h)))) {
-    const h = held.find(x => x.connId === lost.connId)
-    if (!h) continue
-    if (lost.reason === 'released') {
-      // The row went without anyone taking it (a manual cleanup): claim it back rather than drop a working till.
-      const entry = wsDeviceMap.get(socketKey(h.ws))
-      const principal = wsAuthMap.get(socketKey(h.ws))?.principal
-      if (entry?.deviceId && principal) {
-        const again = await claimPresence(
-          { orgId: h.orgId, deviceNumber: h.deviceNumber, deviceId: entry.deviceId },
-          holderFor(principal),
-          { connId: h.connId, podAddr: podAddr() },
-        )
-        if (again.ok) continue
-      }
-    }
-    const message = lost.reason === 'taken_over'
+  for (const word of await heartbeatPresence(held.filter(h => !gone.has(h)))) {
+    const h = held.find(x => x.connId === word.connId)
+    const lost = h && await takeBack(h, word, hub)
+    if (!h || !lost) continue
+    // ⚠ #1641: told `evicted`, a till's shell does not come back until LGR Desktop starts again. Its own other connection is no eviction.
+    const message = lost.reason === 'replaced' ? null : lost.reason === 'taken_over'
       ? `${lost.by ?? 'Another bridge'} took over this fiscal device.`
       : lost.reason === 'desktop_revoked'
         ? 'This desktop has been removed from the organization.'
