@@ -73,6 +73,7 @@ import {
   claimPresence,
   heartbeatPresence,
   livePresence,
+  heldByAnother,
   releasePresence,
   requestEviction,
   type FiscalHolder,
@@ -689,7 +690,6 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   if (refused) return turnAway(ws, refused)
 
   const key = bridgeKey(orgId, deviceNumber)
-  const held = bridgeConnections.get(key)
 
   // ── No silent eviction, on any pod (FR-24.45) ────────────────────────────────────────
   // A second opener used to unregister the first without telling anybody, which is how a
@@ -714,6 +714,19 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   if (await takenOffMeanwhile(printerHolderOf(principal), deviceIdStr, String(deviceNumber), () => releasePresence({ orgId, deviceNumber: String(deviceNumber) }, connIdOf(ws)))) {
     return turnAway(ws, TAKEN_OFF)
   }
+  // #1637: its socket closed while the database was asked. Its close found nothing to let go of, and nobody would after this.
+  if (goneSockets.has(socketKey(ws))) {
+    await releasePresence({ orgId, deviceNumber: String(deviceNumber) }, connIdOf(ws))
+    return
+  }
+  // ⚠ #1637: both read here, with nothing awaited from here to the routing. The same page or till may have connected again since
+  // this one claimed, and its bridge prints: this one, whose answer came late, is not routed over it. And whoever is routed is the
+  // one to let go, not whoever was before the claim.
+  if (heldByAnother({ orgId, deviceNumber: String(deviceNumber) }, connIdOf(ws))) {
+    refuse(ws, 'This device is already connected by a newer connection.', 'bridge_in_use')
+    return
+  }
+  const held = bridgeConnections.get(key)
   if (held && !sameSocket(held, ws)) {
     const holder = wsAuthMap.get(socketKey(held))?.principal ?? null
     if (takeover && principal.kind === 'user') {

@@ -52,6 +52,15 @@ function letGo(key: PresenceKey, connId: string): void {
   else beats.delete(beatKey(key))
 }
 
+/** #1637: whether another connection of this process has the device by now: this one claimed it before, and heard so only after. */
+export function heldByAnother(key: PresenceKey, connId: string): boolean {
+  const beat = beats.get(beatKey(key))
+  return !!beat && beat.connId !== connId
+}
+
+/** ⚠ Never an ok without a row (#1630): whoever asked tries again. */
+const cameAndWent = () => new Error('The fiscal device came and went while it was being connected. Try again.')
+
 /**
  * This process, as the rows name it: its host and its process id. ⚠ Not the hostname alone: two
  * processes on one machine (a test's two pods, a developer's) share it, and each would read the
@@ -153,7 +162,7 @@ export async function claimPresence(
   }
   // What the row it replaces may have, and this one has not.
   const without = Object.fromEntries(['userId', 'desktopId', 'instanceId', 'podAddr', 'evict'].filter(f => !(f in doc)).map(f => [f, 1]))
-  const before = beats.get(beatKey(key))
+  let before = beats.get(beatKey(key))
   // ⚠ What a heartbeat, or a later claim of this connection, put here before this answer came is younger than it, and a print may
   // have begun on it: it stays, gone since or not. The line from before this claim never does: its row was another.
   const claimed = () => {
@@ -161,10 +170,26 @@ export async function claimPresence(
     if (beat !== before && beat?.connId === conn.connId) return
     beats.set(beatKey(key), { connId: conn.connId, kind: holder.kind, claimedAt: now, at })
   }
+  /**
+   * #1637: the row, once it is another's: a later claim of another connection here (the page, the till connected again) was answered
+   * before this one, and its bridge prints. ⚠ Which of the two came last only the row says, and it is read again for as long as the
+   * line changes meanwhile. Null: this claim stands, and nothing ran since that was known.
+   */
+  const passedBy = async (claimedAt: Date): Promise<IFiscalPresence | null> => {
+    for (let line = beats.get(beatKey(key)); line && line !== before && line.connId !== conn.connId; line = beats.get(beatKey(key))) {
+      before = line
+      const row = await FiscalPresence.findOne({ orgId: doc.orgId, deviceNumber: key.deviceNumber }).lean<IFiscalPresence>().exec()
+      if (!row) throw cameAndWent()
+      if (row.connId !== conn.connId || +row.connectedAt !== +claimedAt) return row
+    }
+    return null
+  }
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       // An insert: no row has this id. ⚠ Not `create`, which knows no `$currentDate`.
       await FiscalPresence.updateOne({ _id: new mongoose.Types.ObjectId() }, { $set: doc, ...beatNow }, { upsert: true }).exec()
+      const its = await passedBy(now)
+      if (its) return { ok: false, holder: its }
       claimed()
       return { ok: true, previous: null }
     } catch (e: any) {
@@ -176,6 +201,8 @@ export async function claimPresence(
     // A re-register of this very connection. ⚠ Its claim may be one whose answer never came: it is put in memory by its row (#1630).
     if (row.connId === conn.connId) {
       if (!await beatOf(row)) continue
+      const newer = await passedBy(row.connectedAt)
+      if (newer) return { ok: false, holder: newer }
       stands(key, row, at)
       return { ok: true, previous: null }
     }
@@ -184,14 +211,15 @@ export async function claimPresence(
     if (!samePrincipal(row, holder) && !opts.takeover && await FiscalPresence.exists({ ...its, ...beatWithin(DEAD_MS) }).exec()) return { ok: false, holder: row }
     const replaced = await FiscalPresence.updateOne(its, { $set: doc, $unset: without, ...beatNow }).exec()
     if (replaced.matchedCount === 1) {
+      const newer = await passedBy(now)
+      if (newer) return { ok: false, holder: newer }
       claimed()
       return { ok: true, previous: row }
     }
   }
   const row = await FiscalPresence.findOne({ orgId: doc.orgId, deviceNumber: key.deviceNumber }).exec()
   if (row) return { ok: false, holder: row }
-  // ⚠ Never an ok without a row (#1630): whoever asked tries again.
-  throw new Error('The fiscal device came and went while it was being connected. Try again.')
+  throw cameAndWent()
 }
 
 /** A heartbeat of the row as it was read: whether it still stands, by the same claim. */
@@ -225,7 +253,8 @@ export async function heartbeatPresence(held: Array<PresenceKey & { connId: stri
     if (its) its.gone ??= 'lost'
     const row = await FiscalPresence.findOne({ orgId: new mongoose.Types.ObjectId(h.orgId), deviceNumber: h.deviceNumber }).lean().exec()
     if (row && row.connId === h.connId && !row.evict) {
-      if (its?.gone === 'lost' && await beatOf(row)) stands(h, row, at)
+      // #1637: unless another connection claimed it here while this was asked.
+      if (its?.gone === 'lost' && await beatOf(row) && beats.get(beatKey(h)) === its) stands(h, row, at)
       continue
     }
     if (row && row.connId === h.connId && row.evict) lost.push({ connId: h.connId, reason: row.evict.reason })
