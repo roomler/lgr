@@ -137,7 +137,7 @@ const onTheirWay = new Map<string, Map<symbol, number>>()
  * the returned function is called (its request's end): meanwhile no part of a yes is given for the device
  * (`giveYesPart`). Without it a yes given while the document was being written refused its print, and a paid sale stood
  * with no receipt. ⚠ Marked BEFORE the door reads whether a yes refuses it, so of the two one always sees the other.
- * Nothing else reads it: it delays no document and sends nothing. In this process, as the turn is: a document that prints
+ * It delays no document and sends nothing; a bridge an admin took off its till waits for it too (`anyOnItsWay`). In this process, as the turn is: a document that prints
  * runs in the process that holds the device (FR-24.50), which is the one asked for the device's part.
  */
 export function documentOnItsWay(deviceId: string, now = performance.now()): () => void {
@@ -151,7 +151,8 @@ export function documentOnItsWay(deviceId: string, now = performance.now()): () 
   }
 }
 
-function anyOnItsWay(deviceId: string, now: number): boolean {
+/** Whether a document that a door let through owes the device a receipt now: its bridge is not let go under it (#1287). */
+export function anyOnItsWay(deviceId: string, now = performance.now()): boolean {
   return [...(onTheirWay.get(deviceId)?.values() ?? [])].some(at => now - at < ON_ITS_WAY_MS)
 }
 

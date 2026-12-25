@@ -275,10 +275,10 @@ if (config.front.controlSocket && config.front.secret) {
       const { fiscalInFlight } = await import('fiscal/in-flight')
       const { clockTrusted, lastClockVerification } = await import('fiscal/clock')
       const { POSSession } = await import('db/models')
-      const { homeScope } = await import('db/home/home')
-      // What the updater defers on (FR-20.20): a till mid-session, a receipt mid-print.
-      const posOpen = await POSSession.countDocuments({ status: { $in: ['open', 'closing_control'] }, ...(await homeScope()) })
-        .exec().catch(() => null)
+      const { hubScope } = await import('db/home/home')
+      // What the updater defers on (FR-20.20): a till mid-session, a receipt mid-print. An org freezing for a move counts.
+      const posOpen = await hubScope().then(scope => POSSession.countDocuments({ status: { $in: ['open', 'closing_control'] }, ...scope }).exec())
+        .catch(() => null)
       // B44: the background tasks this process runs, the count the drain reads, and how long each has run.
       const taskSecs = (await import('services/background/task.store')).taskStore.runningSecs()
       return {

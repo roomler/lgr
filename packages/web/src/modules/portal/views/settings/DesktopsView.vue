@@ -231,6 +231,9 @@
       <template #item.fiscalDevices="{ item }">
         <span v-if="!item.fiscalDeviceIds?.length" class="text-medium-emphasis">—</span>
         <span v-else>{{ item.fiscalDeviceIds.map(deviceLabel).join(', ') }}</span>
+        <div v-for="d in item.leavingDeviceIds ?? []" :key="d" class="text-caption" data-testid="desktop-device-leaving">
+          {{ $t('desktops.deviceLeaving', { device: deviceLabel(d) }) }}
+        </div>
       </template>
 
       <template #item.startPath="{ item }">

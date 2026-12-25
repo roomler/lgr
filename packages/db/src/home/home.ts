@@ -44,6 +44,7 @@ export function forgetAllHomes(): void {
   cache.clear()
   awayCache = undefined
   scopeCache = undefined
+  hubScopeCache = undefined
 }
 
 /**
@@ -170,6 +171,32 @@ let scopeCache: { at: number; cond: Record<string, unknown> | null } | undefined
 export async function homeScope(field = 'orgId'): Promise<Record<string, unknown>> {
   if (!scopeCache || Date.now() - scopeCache.at >= HOME_CACHE_MS) scopeCache = { at: Date.now(), cond: await scopeCondition() }
   return scopeCache.cond ? { [field]: scopeCache.cond } : {}
+}
+
+let hubScopeCache: typeof scopeCache
+
+/**
+ * #1287 (B56): a filter fragment for a READ of the orgs whose tills this node is the hub of: `homeScope`'s, and those
+ * `freezing` here for a move, which it leaves out because nothing of them may be written. Their tills are still this
+ * hub's until the move flips, and a move called off leaves them here: what waits for a till (the gate of the server's own
+ * update and restart, by a till's turn and the open sessions) must see them, or it opens under a till that installs.
+ * Not `frozen`: a copy coming in, or one being replaced, which no till of this hub sells on.
+ *
+ * ⚠ Never for a write, nor for a sweep that ends in one: that is `homeScope`.
+ */
+export async function hubScope(field = 'orgId'): Promise<Record<string, unknown>> {
+  if (!hubScopeCache || Date.now() - hubScopeCache.at >= HOME_CACHE_MS) {
+    const leaving = await OrgHome.distinct('orgId', { home: thisNode(), state: 'freezing' }).exec()
+    const cond = await scopeCondition()
+    const out = new Set(leaving.map(String))
+    hubScopeCache = {
+      at: Date.now(),
+      cond: !cond || !leaving.length ? cond
+        : '$in' in cond ? { $in: [...(cond.$in as unknown[]), ...leaving] }
+          : { $nin: (cond.$nin as unknown[]).filter(id => !out.has(String(id))) },
+    }
+  }
+  return hubScopeCache.cond ? { [field]: hubScopeCache.cond } : {}
 }
 
 async function scopeCondition(): Promise<Record<string, unknown> | null> {

@@ -73,6 +73,8 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
 - ⚠ **A device with no live presence row is granted its part in the asking process only when no OTHER process's row
   went stale within `STALE_HOLDER_MS`** (twice `DEAD_MS`, 40 s; mend 3, F5): otherwise `busy`. A read or hop that runs
   past its deadline is `busy` too; `receipt_open` is said only when the process that holds the device said no.
+- ⚠ **A till's devices are those it is assigned AND those its bridges hold** (`devicesOfTill`): a yes, or "does it sell",
+  by `fiscalDeviceIds` alone installs over a receipt on a device just taken off it (`fiscal/devices.md`).
 - ⚠ **One deadline for the whole confirm** (#1425; `till-turn-confirm.service.ts`): answered within
   `CONFIRM_ANSWER_MS` (8 s) of the request's arrival, noted by the route before the window's word, inside the shell's
   10 s wait. Every read, hop and write on its path is bounded in the process (`within`, the hop's signal) as well as on
@@ -183,7 +185,7 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   A yes given before the stop gets no `ack: true` to its `installing` (#1507); one acknowledged before it always does.
 - ⚠ **A stop holds on the cloud too** (#1501, `till-turn-stop.ts#readStop`): `no_turn` and the cloud's manifest without
   `turn=1` both let a till install, so each reads the org's record first (`stopped`, 204). A new way for the cloud to hand
-  out a version reads it too. Unread is `busy` or 503, never the version. An ask with `runs` = `version` stays `no_turn`:
+  out a version reads it too. It says `elsewhere` while the org is not written there: no leave to install (#1287). Unread is `busy` or 503, never the version. An ask with `runs` = `version` stays `no_turn`:
   0.1.18 learns by it that its turn is gone (`learn_turn`), and knows no `stopped` there.
 - ⚠ **`desktop:update` says who asked** (`by`, the row's `updateRequestedBy`): `admin` (*Update now*/*Update all*,
   installs even where automatic updates are off) or `turn` (the turn is free). A turn's notice never overwrites an
@@ -192,7 +194,8 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   `route-class.ts#GET_WRITERS`. A shell of the turn says `turn=1` there, and is served as always.
 - ⚠ **The gate's `tillTurn`**: absent or null is "cannot say", and the gate stays shut, as busy
   (`updates.rs#till_turn_from`). An API and its supervisor ship together, so a supervisor of B56 under an API
-  without it is shut until the API is too.
+  without it is shut until the API is too. The night's restart asks it too, and a gate's read of the tills goes by
+  `hubScope`, never `homeScope`: that hides an org freezing for a move, whose till still installs (#1287).
 - ⚠ **"End this till's turn" is an Administrator's only** (#1434 mend 2, ruling 2; `till-turn-page.service.ts#endTillTurn`,
   `POST …/desktops/rollout/tills/:desktopId/end-turn`, `grantOf(user).all`, a reason, audited): only once the turn has
   had no word for `END_TURN_AFTER_MS` (15 minutes, `turnEndable`, heard from or not), written on the turn read (name,

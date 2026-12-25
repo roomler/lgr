@@ -1,5 +1,5 @@
 import { DesktopRollout } from 'db/models'
-import { homeScope } from 'db/home/home'
+import { hubScope } from 'db/home/home'
 import { installBegan, turnFree } from './till-turn.service'
 
 const ms = (d: Date | string | number | null | undefined): number => (d == null ? 0 : new Date(d).getTime())
@@ -15,10 +15,11 @@ const ms = (d: Date | string | number | null | undefined): number => (d == null 
  * A till gone on without (`silentRefused`) holds no gate: it was silent past the gate's 15 minutes already.
  * A way back counts as an install (mend 3, F4): at `failed` timed from the verdict that failed, at `going_back` from
  * the way back's yes (#1434 mend 2).
+ * An org `freezing` here for a move counts (`hubScope`): its till installs whatever the org's record says of writes.
  */
 export async function tillTurnForGate(now = Date.now()): Promise<{ held: boolean; installSince: string | null; installSecsAgo: number | null }> {
   const rows = await DesktopRollout.find(
-    { ...(await homeScope()), $or: [{ turn: { $ne: null } }, { 'yeses.until': { $gt: new Date(now) } }] },
+    { ...(await hubScope()), $or: [{ turn: { $ne: null } }, { 'yeses.until': { $gt: new Date(now) } }] },
     { turn: 1, yeses: 1 },
   ).lean()
   let held = false

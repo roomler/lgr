@@ -416,8 +416,9 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       // nothing to install. A record that cannot be read is no 204 (that shell drops its wait until its next check, hours
       // later): 503, a failed check to it, tried again. A shell of the turn (`turn=1`) is told at its ask.
       if (query.turn !== '1') {
+        // The same while the org's home is another server, which orders its tills (#1287).
         const stop = await readStop(String(desktop.orgId), release.version)
-        if (stop === 'stopped') {
+        if (stop === 'stopped' || stop === 'elsewhere') {
           set.status = 204
           return ''
         }

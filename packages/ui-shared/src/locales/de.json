@@ -6800,6 +6800,7 @@
     "os": "Betriebssystem",
     "fiscalDevices": "Fiskalgeräte",
     "fiscalDevicesHint": "Geräte, die dieser Desktop bedienen darf.",
+    "deviceLeaving": "{device}: hier noch verbunden. Es wird freigegeben, sobald nichts mehr darauf druckt.",
     "startPath": "Startpfad",
     "startPathHint": "Wohin „LGR öffnen“ führt, z. B. /invoicing/cash-sales/new für eine Kasse. Leer bedeutet App-Hub.",
     "lastSeen": "Zuletzt gesehen",

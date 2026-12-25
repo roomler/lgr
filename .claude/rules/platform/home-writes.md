@@ -38,6 +38,8 @@ which is every org today. `db/home/home.ts`: `homeOf` (5 s cache, `forgetHome`) 
 - ⚠ **Raw driver writes (`Model.collection.*`) bypass it.** Each is listed in
   `home-write-guard.flow.test.ts#RAW_WRITE_SITES`, guarded by `assertHomeIsHere(orgId)` or exempt with a
   reason; a new one fails that test.
+- **A read of what this node's tills do** (a gate that waits for them) uses `hubScope()`, which keeps an org `freezing`
+  here for a move; `homeScope()` leaves it out, since nothing of it may be written (#1287). Never `hubScope()` for a write.
 - **Writes that fan out across orgs use `homeScope()`** (FR-20.5, `db/home/home.ts`): `{}` on global
   today, `{orgId: {$nin: away}}` once an org moves, `{orgId: {$in: mine}}` on a master. ⚠ Merge it into
   any `updateMany`/sweep that is not scoped to one org (`{ ...filter, ...(await homeScope()) }`): unscoped,

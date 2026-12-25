@@ -7,6 +7,27 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## What the turn's review found: held devices, a move on its way, lgrai.app (2026-12-25, FR-20 B56, #1287)
+
+A reviewer in a fresh session looked for a path on which the turn's rules break, and showed each by a test.
+
+- **A device taken off a till stayed on its bridge**, and the hub's yes asked only about the devices the till is assigned. So a
+  till could install in the middle of a receipt on a printer just given to another, and a sale after the yes still printed
+  through it. The yes, and "does this till sell", now count what the till's bridges hold (`till-bridges.service.ts`), and the
+  bridge is let go, at once or as soon as the receipt or the command on it has ended (`fiscal-bridge-device.ts#letGoNotOurs`,
+  the rule of a moved organisation, #1222). The admin is answered at once; the Desktops page says that the device is still
+  connected there. The next till's shell is told it is in use, and tries again until it gets it. ⚠ A shell reads which devices
+  it carries at its start, as before: one that was just given a device opens it after its next start.
+- **An organisation freezing for a move vanished from the gate** of the server's own update, with its open sessions and its
+  till in its turn, though its tills sell and install there until the move is done. The gate's reads go by `hubScope` now.
+- **lgrai.app told a till to install by itself while its organisation lived on its own server**, so a till there and a till on
+  the server could install at once, and a version stopped on the server was still handed out (#1507's second point). It is
+  told `home_elsewhere` now, which every shell of the turn takes as "not now", and an older shell gets nothing to install.
+- **The night's restart for libraries asks for a till in its turn** as the update's gate does (`night_restart.rs#decide`).
+- Ruled known limits, in the design page's rows 71 and 84: a new version put on by a shell from before the turn that dies
+  before its window comes up, and a server clock that steps forward in the minutes of an install.
+- No desktop release and no migration is needed. Tests: `integration/till-turn-bridges.flow`; `night_restart.rs`'s own.
+
 ## No till's update yes between a document's door and its print (#1545)
 
 The door looked at the turn, then the document was written, then the print took the device's turn and looked again. A yes

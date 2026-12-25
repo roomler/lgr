@@ -44,7 +44,7 @@
  */
 
 import { FiscalDevice } from 'db/models'
-import { OFF_HOME, TRY_AGAIN, createBridgePrinter, goneWhileAway, letGo, letGoOffHome, markLost, markOnline, offHome, probeBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
+import { NOT_ASSIGNED, TRY_AGAIN, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, probeBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { answerPing, refusedInWords } from './till-give-back.js'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
@@ -66,6 +66,7 @@ import {
   type DesktopTokenClaims,
 } from 'services/biz/desktop/desktop.service'
 import { movedFor } from 'services/biz/desktop/repoint.service'
+import { carriesNow } from 'services/biz/desktop/till-bridges.service'
 import type { IDesktop } from 'db/models'
 import {
   HEARTBEAT_MS,
@@ -497,14 +498,14 @@ async function withdraw(ws: any, refusal: BridgeRefusal): Promise<void> {
 /** A socket's bridge as `letGo` sees it, or null once it is no device's. */
 function heldOf(ws: any): HeldBridge | null {
   const entry = wsDeviceMap.get(socketKey(ws))
-  return entry ? { ...entry, deviceNumber: String(entry.deviceNumber), connId: connIdOf(ws), ws, key: socketKey(ws) } : null
+  return entry ? { ...entry, deviceNumber: String(entry.deviceNumber), connId: connIdOf(ws), ws, key: socketKey(ws), holder: printerHolderOf(wsAuthMap.get(socketKey(ws))?.principal) } : null
 }
 
 /** What `letGo` asks of the hub (#1222): the same on the tick and on a refused registration. */
 const hub: HubOfBridges = {
   holds: h => sameSocket(bridgeConnections.get(bridgeKey(h.orgId, h.deviceNumber)), h.ws),
   commandOut: h => [...pendingCommands.values()].some(p => sameSocket(p.ws, h.ws)),
-  withdraw: h => withdraw(h.ws, OFF_HOME),
+  withdraw: (h, why) => withdraw(h.ws, why),
 }
 
 /** The audit entry of a takeover, wherever the evicted bridge was (FR-24.48). */
@@ -701,12 +702,8 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
 
   // ── The assignment is the desktop's authority over the device (FR-14.26) ─────────────
   if (principal.kind === 'desktop' && !mayDesktopBridge(principal, device)) {
-    refuse(
-      ws,
-      'This fiscal device is not assigned to this desktop.',
-      'device_not_assigned',
-    )
-    closeSocket(ws, 'device_not_assigned')
+    refuse(ws, NOT_ASSIGNED.message, NOT_ASSIGNED.code)
+    closeSocket(ws, NOT_ASSIGNED.code)
     return
   }
 
@@ -731,6 +728,18 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   )
   if (!claim.ok) {
     refuse(ws, `This device is already connected by ${claim.holder.label}.`, 'bridge_in_use')
+    return
+  }
+  // #1287: the assignment read again now that the device is claimed, before anything is routed: taken off this till since
+  // it signed in, its bridge would hold a device that no yes of its turn names. Of the change and the claim, the later
+  // reader sees the other (`letGoUnassigned`, `till-turn-confirm.service.ts`).
+  if (principal.kind === 'desktop' && !(await carriesNow(orgId, principal.desktopId, deviceIdStr).catch(async (e: unknown) => {
+    await releasePresence({ orgId, deviceNumber: String(deviceNumber) }, connIdOf(ws))
+    throw e
+  }))) {
+    await releasePresence({ orgId, deviceNumber: String(deviceNumber) }, connIdOf(ws))
+    refuse(ws, NOT_ASSIGNED.message, NOT_ASSIGNED.code)
+    closeSocket(ws, NOT_ASSIGNED.code)
     return
   }
   if (held && !sameSocket(held, ws)) {
@@ -892,14 +901,14 @@ export function handleOpen(ws: any): void {
 
 /**
  * FR-24.45/24.48: heartbeat the rows this pod holds, and let go of every bridge whose row is no longer its own: taken
- * over on another pod, revoked there, or released. #1222: before that, of every bridge whose organisation is not written
- * here now (`letGoOffHome`). Runs every `HEARTBEAT_MS` until `closeAllBridges` stops it. Exported for the tests.
+ * over on another pod, revoked there, or released. #1222, #1287: before that, of every bridge whose organisation is not
+ * written here now, or whose till is not assigned its device any more (`letGoNotOurs`). Runs every `HEARTBEAT_MS` until `closeAllBridges` stops it. Exported for the tests.
  */
 export async function presenceTick(): Promise<void> {
   const held = [...bridgeConnections.values()].map(heldOf).filter((h): h is HeldBridge => !!h)
   if (!held.length) return
-  // #1222: first, the bridges of an organisation not written here go, each once nothing of it is in flight.
-  const gone = await letGoOffHome(held, hub)
+  // #1222, #1287: first, the bridges not served here any more go, each once nothing of it is in flight.
+  const gone = await letGoNotOurs(held, hub)
   for (const lost of await heartbeatPresence(held.filter(h => !gone.has(h)))) {
     const h = held.find(x => x.connId === lost.connId)
     if (!h) continue
@@ -1057,6 +1066,17 @@ export async function stopDesktopBridges(desktopId: string): Promise<number> {
 
   if (doomed.length) logger.warn({ desktopId, stopped: doomed.length }, 'Fiscal bridges stopped: desktop revoked')
   return doomed.length
+}
+
+/**
+ * #1287 (B56): after an admin changed a till's devices: the bridges this process holds of that till for a device it is
+ * not assigned any more go now, by `letGo`: at once when nothing of theirs is in flight; else out of the routing at once,
+ * so nothing new prints there, and gone on the first tick after the receipt or the command ends. Never waited for: the
+ * admin is answered meanwhile. Another process's go on its own next tick, within `HEARTBEAT_MS`.
+ */
+export async function letGoUnassigned(desktopId: string): Promise<void> {
+  const its = [...bridgeConnections.values()].map(heldOf).filter((h): h is HeldBridge => h?.holder?.desktopId === desktopId)
+  if (its.length) await letGoNotOurs(its, hub)
 }
 
 // `isBridgeConnected(deviceNumber)` used to live here with no callers — the live `connected` flag

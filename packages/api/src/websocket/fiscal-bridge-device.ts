@@ -2,8 +2,8 @@ import { WebSocketFiscalPrinter } from 'fiscal/ws-fiscal-printer'
 import { WsTremolFiscalPrinter } from 'fiscal/ws-tremol-printer'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
 import type { IFiscalPrinter, FiscalExchangeOptions } from 'fiscal/types'
-import { deviceTurnTaken } from 'fiscal/device-turn'
-import { isDeviceConnected, registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
+import { anyOnItsWay, deviceTurnTaken } from 'fiscal/device-turn'
+import { isDeviceConnected, registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { Desktop } from 'db/models'
 import { HomeElsewhereError, anyOrgAwayFromHome, homeOf, isHomeHere } from 'db/home/home'
 import { getRepos } from 'services/context'
@@ -11,7 +11,7 @@ import { logger } from 'services/logger'
 
 /**
  * What a fiscal bridge's registration does with its device, beside the socket itself (`fiscal-bridge.ts`): the driver
- * it builds, whether this server serves the device at all, and since when no longer (`letGoOffHome`), and the device
+ * it builds, whether this server serves the device at all, and since when no longer (`letGoNotOurs`), and the device
  * row's status.
  */
 
@@ -44,6 +44,12 @@ export interface BridgeRefusal {
 export const OFF_HOME: BridgeRefusal = {
   message: 'This organisation is not written on this server now: it is moving, or its home is another server. The bridge will try again.',
   code: 'org_home_elsewhere',
+}
+
+/** The device is not assigned to the till that holds or asks for it. Final for its bridge: only an admin changes it. */
+export const NOT_ASSIGNED: BridgeRefusal = {
+  message: 'This fiscal device is not assigned to this desktop.',
+  code: 'device_not_assigned',
 }
 
 /**
@@ -103,13 +109,15 @@ export interface HeldBridge {
   connId: string
   ws: any
   key: object
+  /** The till a desktop's bridge is; a browser's is none. */
+  holder?: PrinterHolder
 }
 
 /** What only the hub knows of a held bridge: whether it is still the registered one, has a command out, and how it goes. */
 export interface HubOfBridges {
   holds(h: HeldBridge): boolean
   commandOut(h: HeldBridge): boolean
-  withdraw(h: HeldBridge): Promise<void>
+  withdraw(h: HeldBridge, why: BridgeRefusal): Promise<void>
 }
 
 /**
@@ -120,10 +128,24 @@ export interface HubOfBridges {
 const leaving = new WeakMap<object, IFiscalPrinter | null>()
 
 /**
- * Let go of every held bridge whose organisation this server does not write now (FR-20.4, roomler/lgr#1222): a move
+ * #1287 (B56): the held bridges whose till is not assigned their device any more. Read from the tills' rows on every tick
+ * of every process, never from a message: an admin's change reaches the process that holds the bridge whichever one took
+ * it, and a lost word loses nothing. A till with no active row says nothing here (its revocation, or a move's import).
+ */
+async function unassigned(held: HeldBridge[]): Promise<Set<HeldBridge>> {
+  const tills = held.filter(h => h.holder && h.deviceId)
+  if (!tills.length) return new Set()
+  const rows = await Desktop.find({ _id: { $in: [...new Set(tills.map(h => h.holder!.desktopId))] }, status: 'active' }, { fiscalDeviceIds: 1 }).lean()
+  const carried = new Map(rows.map(r => [String(r._id), new Set((r.fiscalDeviceIds ?? []).map(String))]))
+  return new Set(tills.filter(h => carried.get(h.holder!.desktopId)?.has(h.deviceId!) === false))
+}
+
+/**
+ * Let go of every held bridge whose till is not assigned its device any more (#1287), and of every one
+ * whose organisation this server does not write now (FR-20.4, roomler/lgr#1222): a move
  * froze it here, or it lives on another server. Each goes by `letGo`, refused with `org_home_elsewhere` and closed, and
  * tries again: refused, as a registration is (`offHome`), until the organisation is home here again. One out of the
- * routing whose organisation is home again first is routed again. On the hub's timer, before the heartbeat. Returns
+ * routing whose organisation is home again first, or whose device is assigned to its till again, is routed again. On the hub's timer, before the heartbeat. Returns
  * the bridges let go, whose presence rows are released.
  *
  * ⚠ In time: a move's freeze forgets the cached home, and the org leaves no sooner than `DRAIN_AFTER_MS` (20 s) after
@@ -131,7 +153,7 @@ const leaving = new WeakMap<object, IFiscalPrinter | null>()
  * ⚠ Never the tick's end: what fails here (a home that cannot be read) is logged, and the heartbeat of every bridge not
  * let go still runs. Before, one failed read skipped every bridge's heartbeat.
  */
-export async function letGoOffHome(held: HeldBridge[], hub: HubOfBridges): Promise<Set<HeldBridge>> {
+export async function letGoNotOurs(held: HeldBridge[], hub: HubOfBridges): Promise<Set<HeldBridge>> {
   const gone = new Set<HeldBridge>()
   try {
     const away = new Set<string>()
@@ -139,30 +161,32 @@ export async function letGoOffHome(held: HeldBridge[], hub: HubOfBridges): Promi
     if (await anyOrgAwayFromHome()) {
       for (const orgId of new Set(held.map(h => h.orgId))) if (!(await isHomeHere(orgId))) away.add(orgId)
     }
+    const off = await unassigned(held)
     for (const h of held) {
-      if ((!away.has(h.orgId) && !leaving.has(h.key)) || !hub.holds(h)) continue
-      if (!away.has(h.orgId) && routeAgain(h)) continue
-      if (await letGo(h, hub)) gone.add(h)
+      const why = away.has(h.orgId) ? OFF_HOME : off.has(h) ? NOT_ASSIGNED : null
+      if ((!why && !leaving.has(h.key)) || !hub.holds(h)) continue
+      if (!why && routeAgain(h)) continue
+      if (await letGo(h, hub, true, why ?? OFF_HOME)) gone.add(h)
     }
   } catch (e) {
-    logger.error({ err: e }, 'Fiscal bridges: letting go of those whose organisation is not written here failed; the heartbeat goes on')
+    logger.error({ err: e }, 'Fiscal bridges: letting go of those not served here any more failed; the heartbeat goes on')
   }
   return gone
 }
 
-/** A bridge out of the routing whose organisation is home here again before its command ended: routed again (#1222). */
+/** A bridge out of the routing whose reason to go is over before its command ended: routed again (#1222). */
 function routeAgain(h: HeldBridge): boolean {
   const printer = leaving.get(h.key)
   if (!printer || !h.deviceId) return false
   leaving.delete(h.key)
-  if (!isDeviceConnected(h.deviceId)) registerPrinter(h.deviceId, printer)
-  logger.info({ orgId: h.orgId, deviceNumber: h.deviceNumber }, 'Fiscal bridge routed again: its organisation is written here again')
+  if (!isDeviceConnected(h.deviceId)) registerPrinter(h.deviceId, printer, h.holder)
+  logger.info({ orgId: h.orgId, deviceNumber: h.deviceNumber }, 'Fiscal bridge routed again: it is served here again')
   return true
 }
 
 /**
  * The one rule of letting a bridge go (#1222), on the hub's tick and on a registration whose status write the home
- * guard refused: at once when nothing of it is in flight, refused with `org_home_elsewhere` and closed; else out of
+ * guard refused: at once when nothing of it is in flight, refused with `why` (`org_home_elsewhere`, `device_not_assigned`) and closed; else out of
  * the routing at once, so nothing new reaches it, and let go on the first tick after that has ended. True when it
  * went. `registered`: the bridge was told so, and is routed again if its organisation is home here first.
  *
@@ -171,22 +195,25 @@ function routeAgain(h: HeldBridge): boolean {
  * ⚠ Never cut. A command handed to a socket may have reached the device, and is never sent again (#869), and between
  * two commands of a document none is out: its device's turn says so. The check and the withdrawal run with no await
  * between them. ⚠ A till closes its socket on any `fiscal:bridge:error`, so a busy bridge is told nothing until then.
+ * ⚠ #1287: a device taken off its till stays in the routing while a document a door let through is on its way to it
+ * (`documentOnItsWay`): out of it, a sale already written would find no printer. The next look, a tick later, asks again.
  * ⚠ A registration wakes the prints waiting for its device, and one may send its first command before the status
  * write is refused. Before, that refusal closed the bridge at once, under the command.
  */
-export async function letGo(h: HeldBridge, hub: HubOfBridges, registered = true): Promise<boolean> {
-  const said = { orgId: h.orgId, deviceNumber: h.deviceNumber }
+export async function letGo(h: HeldBridge, hub: HubOfBridges, registered = true, why: BridgeRefusal = OFF_HOME): Promise<boolean> {
+  const said = { orgId: h.orgId, deviceNumber: h.deviceNumber, why: why.code }
+  if (why === NOT_ASSIGNED && h.deviceId && anyOnItsWay(h.deviceId)) return false
   if (hub.holds(h) && (hub.commandOut(h) || (!!h.deviceId && deviceTurnTaken(h.deviceId)))) {
     if (!registered && leaving.has(h.key)) leaving.set(h.key, null)
     if (leaving.has(h.key)) return false
     const printer = h.deviceId ? unregisterPrinter(h.deviceId) : undefined
     leaving.set(h.key, registered ? printer ?? null : null)
-    logger.warn(said, 'Fiscal bridge out of the routing: its organisation is not written here now. It goes once its command has ended')
+    logger.warn(said, 'Fiscal bridge out of the routing. It goes once its command has ended')
     return false
   }
   leaving.delete(h.key)
-  logger.warn(said, 'Fiscal bridge let go: its organisation is not written here now')
-  await hub.withdraw(h)
+  logger.warn(said, 'Fiscal bridge let go')
+  await hub.withdraw(h, why)
   return true
 }
 

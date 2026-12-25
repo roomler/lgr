@@ -90,8 +90,14 @@ The checks of an ask, in the hub's order (the first that answers ends the ask):
    a new turn (on the cloud never `no_turn`), until a word naming THAT turn frees it (`started`, `give_back` or a
    verdict, `acted: false`) or an admin releases its devices. A word of a later turn frees nothing: there is none.
 4. **On the cloud, an ask not at the shell's start** is answered `no_turn` (`cloud_at_start` when it says
-   `startInstall`): the cloud gives a turn only at a shell's start. Before `no_turn` one thing of the version is read,
-   whether its rollout is stopped in the org (#1501):
+   `startInstall`): the cloud gives a turn only at a shell's start. Before `no_turn` two things are read, whether the org
+   is written here, and whether the version's rollout is stopped in it (#1501):
+   - **the org's home is its own server, or a move has frozen it** (PROTOCOL CHANGED in #1287's mends): `home_elsewhere`
+     (60): the shell waits, sells, and asks again. Its order and its stops are its own server's, and two tills would install
+     at once on two servers' words. The till gets on when it is pointed at that server, by the instruction it is given at
+     its next connection or heartbeat, or paired with it by hand where lgrai.app does not know its address: its next ask
+     there gets its turn. A move called off, or back, and the cloud answers it again. Until then it keeps its version;
+     an installer run by hand is held by nothing;
    - **stopped**: `stopped` (60), as on an org's own server, so the shell waits, sells, and asks again. Its own turn at
      `confirmed`, or of another version at `asked`, ends first, as at check 5. *Release again*, or a newer version
      offered, and the next ask is answered `no_turn` again;
@@ -569,7 +575,7 @@ minutes); a turn's notice never replaces an admin's request still being delivere
   ends: at that report, as passed, when the report carries `seq` (the new version is a shell of the turn); otherwise 5
   minutes after it. A stopped rollout answers it 204 too.
 - **On the cloud** (#1501) that manifest gives no turn and waits for none: it is answered with the version, or 204 while
-  the version's rollout is stopped in the org. That shell reads 204 as "no update offered" and asks again at its next
+  the version's rollout is stopped in the org, or while the org is not written there (`home_elsewhere`, section 2). That shell reads 204 as "no update offered" and asks again at its next
   check (every 4 hours, at its start, or an admin's *Update now*). When the record cannot be read within 3 seconds, or at
   all, it is answered 503 (`busy`): a failed check to that shell, which installs nothing, sells on, and tries
   again (in 15 minutes where the install was promised before, else at its next check).
@@ -598,7 +604,8 @@ skipped, ended, failed or gone back holds it still, dropped or not: section 4, "
 #1476 and its mends 1 and 2), `server_on_trial`, `sells` (+`why`), `cloud_at_start`, `home_elsewhere`, `busy`
 (out of tries, 10), `runs_version`, `own_turn` (+`turn`, `version`, `step`, `legacy`?, `backTo`? at `failed` and
 `going_back`; 0), `turn_ended` (+`turn`, `version`: a turn of its own the hub ended while it refused; #1434 mend 4); on
-the cloud, `no_turn` (an answer of its own, not a refusal), and since #1501 `stopped` and `busy` (10) at any ask, not only
+the cloud, `no_turn` (an answer of its own, not a refusal), and since #1501 `stopped` and `busy` (10), since #1287's mends
+`home_elsewhere` too, at any ask, not only
 at the shell's start.
 
 **Refusals of the second question:** `turn_ended` (+`turn`, `version`; before anything of the named turn is read, #1434
@@ -705,9 +712,8 @@ again (#1434 mend 3).
 - **The record is the home's** (class N): after an org moves home its stopped rollouts and its refusals kept for a till
   gone on without stay on the home it left. A till still registered on the home it left is held back by a rollout stopped
   there, and *Release again* is refused there, until a newer version is offered (#1501 on the cloud, as on a server).
-- **A stop on an org's own server does not bind lgrai.app** (#1507): the record is never replicated, while the till's row is
-  mirrored there. A till told that its org moved, and not yet pointed at the org's server, still asks lgrai.app, and can get
-  from it a version stopped on the server. It ends once the till is pointed at the server, or lgrai.app offers another version.
+- **A till that asks lgrai.app while its org's home is its own server is not updated** until it is pointed there or paired
+  with it (section 2, check 4; it closes #1507's second point: a stop on that server was not lgrai.app's to know).
 - **The printer's proof by the device needs a command after `started`** (#1476). The hub reads only what the device
   answers through its counted printer; the Eltrade's identity read right after a bridge registers goes around it,
   and a till's new shell refuses every command until its `started` is acknowledged. So a device till that, after its

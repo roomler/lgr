@@ -6800,6 +6800,7 @@
     "os": "OS",
     "fiscalDevices": "Fiscal devices",
     "fiscalDevicesHint": "Devices this desktop is allowed to bridge.",
+    "deviceLeaving": "{device}: still connected here. It is let go as soon as nothing prints on it.",
     "startPath": "Start path",
     "startPathHint": "Where Open LGR lands, e.g. /invoicing/cash-sales/new for a till. Blank means the app hub.",
     "lastSeen": "Last seen",
