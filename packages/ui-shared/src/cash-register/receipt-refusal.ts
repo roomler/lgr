@@ -110,6 +110,7 @@ const STORNO_DEVICE_KEYS: Record<string, string> = {
   held: 'cashRegister.receipt.stornoDevice.held',
   changing: 'cashRegister.receipt.stornoDevice.changing',
   inactive: 'cashRegister.receipt.stornoDevice.inactive',
+  missing: 'cashRegister.receipt.stornoDevice.missing',
   moved: 'cashRegister.receipt.stornoDevice.moved',
 }
 

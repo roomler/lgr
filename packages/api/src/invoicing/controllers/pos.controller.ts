@@ -686,7 +686,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       /** The device and the checks that depend on it — for a new sale or a resumed one. */
       const context = (doc?: any) => (doc ? saleRetryContext(orgId, user, session, doc) : tillContext(orgId, user, session, { needsOperator: false }))
       /** One nothing was sent of asks the printer's door again, before anything of it is touched (#1553). */
-      const resume = (doc: any) => resumeKeyedSale(doc, hash!, () => context(doc), c => assertPrinterConnected(orgId, String(session.warehouseId), c)).then(saleResponse)
+      const resume = (doc: any) => resumeKeyedSale(doc, hash!, context, c => assertPrinterConnected(orgId, String(session.warehouseId), c)).then(saleResponse)
       const asRetry = () => (key ? findKeyedTillDocument(orgId, key).then(doc => doc && resume(doc)) : null)
 
       try {
