@@ -143,13 +143,21 @@ describe('an Eltrade that answers everything but 5Ah (#1650)', () => {
     expect((await w.p.getStatus()).fiscalMemoryNumber).toBe('44123456')
   })
 
-  it('one that said nothing to the refresh alone, in a menu or off, is asked by the next document', async () => {
+  it('asked by the refresh first: the sale after does not wait for it again', async () => {
     const w = world()
-    await w.p.getStatus()
     w.silent = PAGE
     await refreshMemoryNumbers(() => false)
+    await w.p.getStatus()
+    expect(w.sent).toBe(3)
+  })
+
+  it('one that said nothing at all to the refresh, in a menu or off, is asked by the next document', async () => {
+    const w = world()
+    await w.p.getStatus()
+    w.sim.silent = true
+    await refreshMemoryNumbers(() => false)
     expect(w.p.fiscalMemoryNumber).toBeUndefined()
-    w.silent = ''
+    w.sim.silent = false
     expect((await w.p.getStatus()).fiscalMemoryNumber).toBe('44123456')
   })
 

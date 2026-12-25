@@ -628,11 +628,13 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     return (await this.request(ELTRADE_CMD.GET_STATUS, 'X', { check: false })).status
   }
 
-  async readDiagnostics(): Promise<EltradeDiagnostics> {
+  /** ⚠ Only right behind a command the device answered: silence here is then a device that ignores 5Ah (`ignoresDiagnostics`). */
+  private async readDiagnostics(): Promise<EltradeDiagnostics> {
     if (this.diagnostics) return this.diagnostics
     // Calc '0': skip the firmware checksum (the device then answers FFFF for it) — nothing here
     // needs it, and computing it on every connect only keeps the device busy.
     const { data } = await this.request(ELTRADE_CMD.DIAGNOSTIC_INFO, '0', { check: false, timeoutMs: TIMEOUT_MS.print })
+      .catch((e: unknown) => { this.ignoresDiagnostics = saidNothing(e); throw e })
     const d = parseEltradeDiagnostics(data)
     if (!d.serialNumber && !d.fiscalMemoryNumber) {
       throw new EltradeError(`Eltrade ${cmdLabel(ELTRADE_CMD.DIAGNOSTIC_INFO)}: unexpected answer "${data}"`, 'protocol', ELTRADE_CMD.DIAGNOSTIC_INFO)
@@ -642,13 +644,9 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     return d
   }
 
-  /** The same, for a document or a status, which go on without it. ⚠ Behind a command the device answered. */
+  /** The same, for a sale or a status, which go on without it. */
   private async diagnosticsIfSaid(): Promise<EltradeDiagnostics | null> {
-    if (this.ignoresDiagnostics) return null
-    return this.readDiagnostics().catch((e: unknown) => {
-      this.ignoresDiagnostics = saidNothing(e)
-      return null
-    })
+    return this.ignoresDiagnostics ? null : this.readDiagnostics().catch(() => null)
   }
 
   get fiscalMemoryNumber(): string | undefined {
@@ -657,6 +655,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
 
   async readFiscalMemoryNumber(): Promise<string | undefined> {
     this.diagnostics = null
+    await this.readStatus()
     return (await this.readDiagnostics()).fiscalMemoryNumber
   }
 

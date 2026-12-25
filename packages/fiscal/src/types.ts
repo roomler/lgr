@@ -168,7 +168,7 @@ export interface IFiscalPrinter {
   readonly fiscalMemoryNumber?: string
 
   /**
-   * Asks the device for it, one command, and forgets what it said before. ⚠ Never as a part of a sale, and only where a device
+   * Asks the device for it, and forgets what it said before. ⚠ Never as a part of a sale, and only where a device
    * that ignores the command cannot hold a sale up or have its late answer read as another's: an Eltrade's so far (#1651).
    */
   readFiscalMemoryNumber?(): Promise<string | undefined>
