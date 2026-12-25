@@ -150,7 +150,7 @@ describe('with the sale\'s device not here it is refused, nothing is written, an
     ['just being taken off its till', 'changing', async w => { gone(w); await held(w, POD_ID) }],
     ['deactivated, still connected', 'inactive', w => row(w, { isActive: false })],
     ['deactivated and away', 'inactive', async w => { gone(w); await row(w, { isActive: false }) }],
-    ['deleted', 'inactive', async w => { gone(w); await FiscalDevice.deleteOne({ _id: w.deviceId }) }],
+    ['with no row in LGR', 'missing', async w => { gone(w); await FiscalDevice.deleteOne({ _id: w.deviceId }) }],
     ['moved to another warehouse', 'moved', async w => row(w, { warehouseId: (await createTestWarehouse(w.oid, { code: 'WH-FAR', name: 'Far' }))._id })],
   ]
   for (const [what, why, make] of CASES) {
@@ -179,8 +179,8 @@ describe('with the sale\'s device not here it is refused, nothing is written, an
   }
 
   it('each case has its own words', () => {
-    const keys = ['away', 'held', 'changing', 'inactive', 'moved'].map(why => receiptRefusalKey({ code: 'storno_device_away', why }))
-    expect(new Set(keys).size).toBe(5)
+    const keys = ['away', 'held', 'changing', 'inactive', 'missing', 'moved'].map(why => receiptRefusalKey({ code: 'storno_device_away', why }))
+    expect(new Set(keys).size).toBe(6)
     expect(receiptRefusalKey({ code: 'storno_device_away', why: 'one of a newer server' })).toBe(keys[0])
   })
 
@@ -291,7 +291,7 @@ describe('what is asked before it is asked of the same device (#1640)', () => {
 
       expect((await pay(w, note.id, 24, 'cash')).json).toEqual({ from: 'pod-b' })
       // A payment is new, and prints wherever its session prints.
-      const at = (id: string) => ({ params: { orgId: w.orgId, id }, user: { id: String(w.user._id) }, body: {} })
+      const at = (id: string) => ({ params: { orgId: w.orgId, id }, user: { id: String(w.user._id) }, body: { method: 'cash' } })
       expect((await deviceFromCounter(at(note.id)))?.deviceNumber).toBe(A)
       expect((await deviceFromCounter(at(inv.id)))?.deviceNumber).toBe(B)
       await FiscalPresence.deleteMany({})

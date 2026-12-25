@@ -20,7 +20,7 @@ import { asEntity } from 'services/biz/cash-register/pos-union'
 import { assertNotPrintedSince, endUnsentPrintOf, endUnsentPrints } from 'services/biz/cash-register/print-later'
 import { saleNumberMissing } from 'services/biz/cash-register/by-hand'
 import { stornoDeviceAway, stornoDeviceOf } from 'services/biz/cash-register/storno-device'
-import { neverSent } from 'services/biz/cash-register/unsent-sale'
+import { STILL_AT_WORK, neverSent, waitsForItsDevice } from 'services/biz/cash-register/unsent-sale'
 import { RECEIPT_DEVICE_AWAY, auditStoppedSettlement } from 'services/biz/cash-register/settle.service'
 import type { RegisterPrinter } from 'services/biz/cash-register/printer'
 import { clientKeyIs, takeLease } from 'services/biz/hot-path-key'
@@ -509,7 +509,8 @@ export async function documentContext(orgId: string, user: RegisterUser, doc: an
 /**
  * What a sale's own retry goes on with: the device it started on, by its number (#1640). Another one's counter says nothing about
  * it, and its УНП names this one. ⚠ With that device in error, or held by another pod, one that was never sent stays as it is, and
- * its till is told so; one that may have printed goes on with no device, as with one that is away: its money stands, and a person looks.
+ * its till is told so. One that may have printed waits while some process holds the device (`waitsForItsDevice`, #1646), whatever its
+ * row says. Held by nobody, in error too, it goes on with no device: its money stands, and a person looks.
  */
 export async function saleRetryContext(orgId: string, user: RegisterUser, session: any, sale: any): Promise<RegisterContext> {
   const deviceNumber: string | undefined = sale.register?.fiscalDeviceNumber
@@ -517,6 +518,7 @@ export async function saleRetryContext(orgId: string, user: RegisterUser, sessio
     return await tillContext(orgId, user, session, { needsOperator: false, deviceNumber })
   } catch (e) {
     if (!(e instanceof RegisterRefusal && e.statusCode === 503) || !deviceNumber || neverSent(sale)) throw e
+    if (waitsForItsDevice(sale) && await livePresence({ orgId, deviceNumber })) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
     return { ...deviceless(orgId, user), session: registerSession(session), allowNegative: true }
   }
 }
@@ -529,7 +531,8 @@ export async function saleRetryContext(orgId: string, user: RegisterUser, sessio
 async function ownDeviceContext(orgId: string, user: RegisterUser, session: any, sale: any, deviceNumber: string): Promise<RegisterContext> {
   const away = (why: Parameters<typeof stornoDeviceAway>[1]) => new RegisterRefusal(409, stornoDeviceAway(sale, why))
   const device = await FiscalDevice.findOne({ orgId, deviceNumber }, { warehouseId: 1, isActive: 1 }).lean().exec()
-  if (!device || device.isActive === false) throw away('inactive')
+  if (!device) throw away('missing')
+  if (device.isActive === false) throw away('inactive')
   if (String(device.warehouseId) !== String(session.warehouseId)) throw away('moved')
   const context = await tillContext(orgId, user, session, { needsOperator: true, deviceNumber }).catch((e: unknown) => {
     // In error, held by another pod, or on its way out: said below, by what stands now.

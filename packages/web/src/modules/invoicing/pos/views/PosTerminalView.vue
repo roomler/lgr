@@ -144,7 +144,7 @@
               <v-alert v-if="saleBlocked" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="printer-required">
                 {{ warehouseHasDevice === false ? $t('pos.printerRequired.notConfigured') : $t('pos.printerRequired.notConnected') }}
               </v-alert>
-              <v-btn color="success" size="large" block :disabled="cart.length === 0 || saleBlocked" :loading="loading" data-testid="complete-sale" @click="completeSale">
+              <v-btn color="success" size="large" block :disabled="cart.length === 0 || (saleBlocked && !answerLost)" :loading="loading" data-testid="complete-sale" @click="completeSale">
                 {{ $t('pos.completeSale') }}
               </v-btn>
         </template>
@@ -464,6 +464,8 @@ async function refreshConnectedElsewhere() {
  * no device. The device is this tab's, or held by another tab or the till's desktop, which the
  * server prints through — a text receipt needs it as much as a fiscal one. The server refuses the
  * sale regardless; this says so before the cart is filled.
+ * ⚠ Not the press that asks again for a sale whose answer is awaited (`answerLost`, #1646): it sells nothing new, and it is the
+ * only one that ends the waiting of a sale whose printer does not come back, with the basket and the session's close locked till then.
  */
 const printerRequired = computed(() => (appStore.currentOrg as any)?.settings?.cashRegister?.requireConnectedDevice !== false)
 const saleBlocked = computed(() => printerRequired.value && fiscalBridge.status.value !== 'connected' && !connectedElsewhere.value)

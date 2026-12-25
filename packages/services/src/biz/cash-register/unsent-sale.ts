@@ -250,21 +250,37 @@ async function lapse(doc: any): Promise<void> {
   ).exec()
 }
 
+/** How long after it was sent a sale waits for its own device (`waitsForItsDevice`). Its run's lease is the first two minutes of it. */
+const WAITS_FOR_DEVICE_MS = 5 * 60_000
+
 /**
- * The keyed retry of a sale (`settleKeyedDocument`). One nothing was sent of asks the `door` a new sale asks first, and
- * only then takes its lease: refused there, it is told so and stays as it was, for the next retry to print.
+ * #1646: a sale that may have printed, whose device some process holds and this one cannot ask now (held by another, or its
+ * connection just changing), waits for it: its counter says whether it printed. Its till keeps its key on that answer.
+ * ⚠ Not for ever, for the till can neither sell nor close meanwhile: once nobody holds the device, five minutes after it was sent,
+ * or at its session's close, it is booked with no device, as `unknown`, and a person looks. Nothing is printed for it then.
  */
-export function resumeKeyedSale(existing: any, hash: string, context: () => Promise<RegisterContext>, door: (c: RegisterContext) => Promise<void>, run = (c: RegisterContext, id: string, leased: any) => runSaleSteps(c, id, { resumed: true, leased })): Promise<any> {
-  return settleKeyedDocument(existing, hash, context, run, async doc => {
-    if (!neverSent(doc)) return undefined
+export const waitsForItsDevice = (sale: any, now = Date.now()): boolean =>
+  sale.register?.fiscal?.state === 'pending' && !!sale.register.fiscal.attemptedAt && now - new Date(sale.register.fiscal.attemptedAt).getTime() < WAITS_FOR_DEVICE_MS
+
+/**
+ * The keyed retry of a sale (`settleKeyedDocument`). One whose print is not decided asks for its device before it takes its lease:
+ * refused, it stays as it was for the next retry, which would wait two minutes for a lease left behind (#1646). One nothing was sent of
+ * asks the `door` a new sale asks too, and is told that nothing was. ⚠ `context` gets the sale as it was read last, not as the press found it.
+ */
+export function resumeKeyedSale(existing: any, hash: string, context: (sale: any) => Promise<RegisterContext>, door: (c: RegisterContext) => Promise<void>, run = (c: RegisterContext, id: string, leased: any) => runSaleSteps(c, id, { resumed: true, leased })): Promise<any> {
+  let last = existing
+  return settleKeyedDocument(existing, hash, () => context(last), run, async doc => {
+    last = doc
+    if (doc.register?.fiscal?.state !== 'pending') return undefined
     // Somebody is at it now: its answer is waited for, like any document's.
     if (doc.leaseUntil && new Date(doc.leaseUntil).getTime() >= Date.now()) return 'wait'
+    const unsent = neverSent(doc)
     try {
-      const c = await context()
-      await door(c)
+      const c = await context(doc)
+      if (unsent) await door(c)
       return c
     } catch (e: unknown) {
-      throw e instanceof RegisterRefusal ? receiptNotSent(e.body) : e
+      throw unsent && e instanceof RegisterRefusal ? receiptNotSent(e.body) : e
     }
   })
 }

@@ -194,6 +194,14 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
   Datecs and Tremol drivers never look whose receipt it is. Nothing asks for "the first device connected" once a document names one: its retry
   goes by number (`saleRetryContext`, `documentContext`), and its ROUTE too (`fiscal-route.ts#deviceFromTillStorno`, `deviceFromTillSale`,
   `deviceOfRefund`), or it runs in the process that holds the shop's other device. A slip, and a sale with no number on record, go to the first.
+- ⚠ **A till drops its key on every refusal that `isOutcomeUnknown` does not name, and its next press sells the basket again** (#1646). So the retry of
+  a sale that is made hears `idempotency_in_progress` of a device that cannot be asked now: one that may have printed waits while some process holds
+  its device (`unsent-sale.ts#waitsForItsDevice`, asked before its lease), and the route says it for `fiscal_holder_moved` too (`started`).
+  ⚠ It must end: the till neither sells nor closes meanwhile. Held by nobody, five minutes after it was sent, or at its session's close, it
+  is booked `unknown` with nothing printed, for a person. In error and held by nobody is as away: nothing says that it comes back.
+  ⚠ Only a press ends it, so "Complete sale" stays open for such a sale with no printer connected (`answerLost`).
+- ⚠ **A refund that prints nothing asks for no device** (#1646, `fiscal-route.ts#deviceFromCounter`): by bank, or with the printer gate off, it
+  runs where it is. What a dead request left on the document still goes to its own device first.
 
 - ⚠ **The storno's return restocks at the cost the goods LEFT at** (the dispatch line's
   `resolvedUnitCost`), through `confirmMovement`. Not `reverseInvoiceStockMovement`: on a void

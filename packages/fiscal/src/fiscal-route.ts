@@ -3,8 +3,10 @@ import { mongoose } from 'db/connection'
 import { FiscalDevice, Invoice, POSSession } from 'db/models'
 import { isDeviceConnected, lostHereAt } from './fiscal-device.service.js'
 import { holdForBridge, justLost } from './bridge-hold.js'
-import { refundBacking, devicesThatCite } from 'services/biz/cash-register/payment-receipt.service'
+import { refundBacking, devicesThatCite, printsRefund } from 'services/biz/cash-register/payment-receipt.service'
 import { stornoDeviceOf } from 'services/biz/cash-register/storno-device'
+import { STILL_AT_WORK } from 'services/biz/cash-register/unsent-sale'
+import { printsHere } from 'services/biz/sale-counting'
 import { isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import { clientKeyIs } from 'services/biz/hot-path-key'
 import { logger } from 'services/logger'
@@ -23,7 +25,8 @@ import { logger } from 'services/logger'
  *  - that pod cannot be reached: 503 `fiscal_holder_unreachable`, nothing written. The terminal
  *    retries under the sale's idempotency key;
  *  - a hop that arrives where the device has just left: 409 `fiscal_holder_moved`, nothing done, and the
- *    person presses again, as the message says. No client retries it. ⚠ A hop is never forwarded again.
+ *    person presses again, as the message says. No client retries it. ⚠ A hop is never forwarded again. The retry of a sale that
+ *    is made hears 409 `idempotency_in_progress` instead: a till drops its key on any other code, and sells its basket again (#1646).
  *
  * On one pod, and on a master, the row is always this process's part (`isOurs`): nothing is ever forwarded. That
  * includes the row an earlier run of this process left at this address, and on a master at any. When the API restarts, the
@@ -44,6 +47,8 @@ export interface FiscalTarget {
   deviceNumber: string
   /** `FiscalDevice.bridgeLostAt`, when the resolver read one (#869). Absent: the hold reads the row itself. */
   lostAt?: Date | null
+  /** The request is the retry of a sale that is made and not finished, on its device (#1646). */
+  started?: boolean
 }
 
 /** `key`: the request's `Idempotency-Key`, as it was sent. */
@@ -140,6 +145,7 @@ export const FiscalRoute = new Elysia({ name: 'Service.FiscalRoute' }).macro({
         if (target && mayWaitForBridge(request)) await holdForBridge(target, { self: fiscalSelf() })
         if (!forwarding) return
         const decision = await decideFiscal(target, { hop, self: forwarding.self?.() ?? null })
+        if ('refuse' in decision && decision.code === 'fiscal_holder_moved' && target?.started) return status(409, { ...STILL_AT_WORK })
         if ('refuse' in decision) return status(decision.refuse, { code: decision.code, message: MESSAGES[decision.code] })
         if (decision.run === 'here') return
         const raw = rawBodies.get(request)
@@ -235,7 +241,8 @@ export const deviceFromJournalStorno: FiscalResolver = async ctx => (await devic
 async function deviceOfKeyedSale(orgId: string, key: string | null | undefined): Promise<FiscalTarget | null> {
   if (!key) return null
   const sale: any = await Invoice.findOne({ orgId, clientKey: clientKeyIs(key), type: 'cash_sale', completedAt: { $exists: false } }, { 'register.fiscalDeviceNumber': 1 }).lean().exec()
-  return deviceByNumber(orgId, sale?.register?.fiscalDeviceNumber)
+  const device = await deviceByNumber(orgId, sale?.register?.fiscalDeviceNumber)
+  return device && { ...device, started: true }
 }
 
 /** A sale at the till: a new one on its session's device, a retry on the one it started on. */
@@ -331,10 +338,8 @@ export const deviceFromDeadReceipt: FiscalResolver = async ({ params }) => {
  * the warehouse of the person's session, as its door asks for it (`counter-refund.ts`, `connectedInWarehouse`). None: null, and the
  * session's device answers, naming the one it takes.
  */
-async function deviceOfRefund(orgId: string, documentId: unknown, userId: unknown): Promise<FiscalTarget | null> {
-  const _id = oid(documentId)
-  const note: any = _id && await Invoice.findOne({ _id, orgId, type: 'credit_note' }).lean().exec()
-  const session = note && await openSessionOf(orgId, userId)
+async function deviceOfRefund(orgId: string, note: any, userId: unknown): Promise<FiscalTarget | null> {
+  const session = await openSessionOf(orgId, userId)
   if (!session) return null
   const cite = devicesThatCite((await refundBacking(orgId, note)).cited)
   if (!cite.length) return null
@@ -349,12 +354,21 @@ async function deviceOfRefund(orgId: string, documentId: unknown, userId: unknow
 /**
  * FR-23: `/invoices/:id/send`, `/payments` and `/receipt`. What a person issues or pays at the counter
  * prints on the device of THEIR open session (D-13), so the device follows from the user, whichever
- * document it is. A refund's storno alone follows from the receipt it cites (`deviceOfRefund`). One that turns out to print nothing, a bank transfer, runs there all the same: a
- * hop, no more.
+ * document it is. An invoice's that turns out to print nothing, a bank transfer, runs there all the same: a hop, no more.
+ *
+ * A credit note's refund alone follows from the receipt it cites (`deviceOfRefund`), and only one that prints: by bank, or where
+ * the shop prints nothing, it asks for no device and runs where it is (#1646). It was refused while another process did not answer.
  *
  * ⚠ A dead receipt on the document comes first. Only its own device can prove anything about it, and
  * it is finished before the request does anything else. A print on another device then answers 503
  * from `getFiscalContext`, with nothing written, and the retry finds that receipt gone.
  */
-export const deviceFromCounter: FiscalResolver = async (ctx) =>
-  (await deviceFromDeadReceipt(ctx)) ?? (await deviceOfRefund(ctx.params.orgId, ctx.params?.id, ctx.user?.id)) ?? deviceOfOpenSession(ctx.params.orgId, ctx.user?.id)
+export const deviceFromCounter: FiscalResolver = async (ctx) => {
+  const dead = await deviceFromDeadReceipt(ctx)
+  if (dead) return dead
+  const { orgId, id } = ctx.params
+  const note: any = await Invoice.findOne({ _id: oid(id), orgId, type: 'credit_note' }).lean().exec()
+  // Its method: the payment's, or at its issue the note's own.
+  if (note && !(printsRefund(note, ctx.body?.method ?? note.paymentMethod) && await printsHere(orgId))) return null
+  return (note && await deviceOfRefund(orgId, note, ctx.user?.id)) ?? deviceOfOpenSession(orgId, ctx.user?.id)
+}

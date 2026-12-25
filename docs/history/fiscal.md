@@ -665,6 +665,15 @@ migrations `0006`/`0007` applied). What remains is in `docs/fr/FR-21-HANDOVER.md
     Datecs and Tremol drivers never look whose receipt it is. Nothing asks for "the first device connected" once a document names one: its retry
     goes by number (`saleRetryContext`, `documentContext`), and its ROUTE too (`fiscal-route.ts#deviceFromTillStorno`, `deviceFromTillSale`,
     `deviceOfRefund`), or it runs in the process that holds the shop's other device. A slip, and a sale with no number on record, go to the first.
+  - ⚠ **A till drops its key on every refusal that `isOutcomeUnknown` does not name, and its next press sells the basket again** (#1646). So the retry of
+    a sale that is made hears `idempotency_in_progress` of a device that cannot be asked now: one that may have printed waits while some process holds
+    its device (`unsent-sale.ts#waitsForItsDevice`, asked before its lease), and the route says it for `fiscal_holder_moved` too (`started`).
+    ⚠ It must end: the till neither sells nor closes meanwhile. Held by nobody, five minutes after it was sent, or at its session's close, it
+    is booked `unknown` with nothing printed, for a person. In error and held by nobody is as away: nothing says that it comes back.
+    Only a press ends it, so "Complete sale" stays open for such a sale with no printer connected (`answerLost`). And the retry goes on with the
+    sale as it was read last (storno-RV17): with the one its press had found, a sale printed meanwhile was refused 503, and its key was lost.
+  - ⚠ **A refund that prints nothing asks for no device** (#1646, `fiscal-route.ts#deviceFromCounter`): by bank, or with the printer gate off, it
+    runs where it is. What a dead request left on the document still goes to its own device first.
   - ⚠ **The storno's return restocks at the cost the goods LEFT at** (the dispatch line's
     `resolvedUnitCost`), through `confirmMovement`. Not `reverseInvoiceStockMovement`: on a void
     it restores the consumed layers AND confirms a receipt that layers them again, at the sale
@@ -1658,6 +1667,11 @@ storno gave its sale back before it was ended; and one that gave way was removed
   УНП, and the advice was to give the device another number. LGR's Datecs and Tremol drivers sent it whole to a device that never gave the
   receipt, and the sale was reversed in LGR on a 200 (`unit/storno-wrong-device.test.ts`). The retry of a sale had the same fault: one that may
   have printed was judged by the other device's counter. Tests: `integration/storno-own-device.flow.test.ts`.
+- What the review of #1640 left (#1646). A sale that may have printed, retried while its device was held by another process or just changing, was
+  booked at once as `unknown`; before #1640 it got a 503, on which the till dropped its key and sold the basket again. It waits now, five minutes at
+  most. A credit note by bank was refused while the process with the receipt's device did not answer. A sale whose device has no row in LGR was told
+  to turn it on on its page (`why: 'missing'` now). Tests: `integration/sale-device-busy.flow.test.ts`, with one for each condition by which a
+  document's own device is found. Open: a session that reverses a sale of another device closes with a Z on its own device alone.
 - That the device proved it is on the document and on the trail all the same, and then its number is no typing mistake: it is not taken back,
   not even by a person who presses as the device answers (late-RV8's probe: the trail alone was read before, and written after). One that came out with
   no number, of a sale settled "not printed" with a receipt said to be reversed, may be that one: it stands beside, and a person says.
