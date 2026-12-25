@@ -1,8 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, setSystemTime } from 'bun:test'
+import { randomUUID } from 'node:crypto'
 import { mongoose } from 'db/connection'
 import { FiscalDevice, FiscalPresence } from 'db/models'
 import { devicesBeingLetGo, devicesHeldBy } from 'services/biz/desktop/till-bridges.service'
-import { DEAD_MS, claimPresence, heartbeatPresence, livePresence, livePresenceByDevice, markUnheldDevicesOffline, nextConnId, releasePresence, watchDevice } from 'services/biz/fiscal-presence.service'
+import { DEAD_MS, claimPresence, heartbeatPresence, livePresence, livePresenceByDevice, markUnheldDevicesOffline, nextConnId, noteTwoPcs, releasePresence, watchDevice } from 'services/biz/fiscal-presence.service'
 import { moment } from 'services/biz/hot-path-key'
 import { STALE_HOLDER_MS, yesParts } from '../../../api/src/lib/till-turn.js'
 import { createTestFiscalDevice, createTestOrg, createTestWarehouse } from '../helpers/factories'
@@ -617,6 +618,94 @@ describe('a connection never takes a device from a later one of the same page or
     await rowOfTheOther(k, 'theirs', ms)
     expect((await ask(k, { connId: nextConnId(), openedAt: openedAgo(opened) }, opts)).ok).toBe(ok)
     expect((await rowOf(k)).connId === 'theirs').toBe(!ok)
+  })
+
+  // ── #1649 ──
+  /** While `go` asks since when the row is taken: each question is `there` ms on its way, and each of the first `slow` answers `back` ms. */
+  async function overASlowLine<T>(go: () => Promise<T>, { there = 0, back = 0, slow = Infinity }): Promise<T> {
+    const the = FiscalPresence as any
+    const real = { findOne: the.findOne, exists: the.exists }
+    let asked = 0
+    for (const m of ['findOne', 'exists'] as const) the[m] = (...a: any[]) => {
+      const q = real[m].apply(the, a)
+      if (m === 'findOne' ? !a[1]?.now : !JSON.stringify(a[0]).includes('takenAt')) return q
+      const exec = q.exec.bind(q)
+      q.exec = async () => { await Bun.sleep(there); const r = await exec(); if (asked++ < slow) await Bun.sleep(back); return r }
+      return q
+    }
+    try { return await go() } finally { Object.assign(the, real) }
+  }
+
+  it('#1649, in another process: taken since this one opened, and the question is slow on its way: refused all the same', async () => {
+    const k = key()
+    const openedAt = moment()
+    await Bun.sleep(50)
+    await rowOfTheOther(k, 'theirs', 0)
+    const said = await overASlowLine(() => ask(k, { connId: nextConnId(), openedAt }), { there: 600 })
+    expect([said.ok, (await rowOf(k)).connId]).toEqual([false, 'theirs'])
+  })
+
+  it('#1649, in another process: taken just before this one opened, and one answer is slow: asked again, and this one has the device', async () => {
+    const k = key()
+    await rowOfTheOther(k, 'theirs', 300)
+    expect((await overASlowLine(() => ask(k, { connId: nextConnId(), openedAt: moment() }), { back: 600, slow: 1 })).ok).toBe(true)
+  })
+
+  it('#1649, in another process: and where every answer is slow, it is refused once, and the next one it opens is not', async () => {
+    const k = key()
+    await rowOfTheOther(k, 'theirs', 300)
+    const slowly = () => overASlowLine(() => ask(k, { connId: nextConnId(), openedAt: moment() }), { back: 600 })
+    const from = performance.now()
+    expect((await slowly()).ok).toBe(false)
+    expect(performance.now() - from).toBeLessThan(10_000)
+    await Bun.sleep(1_000)
+    expect((await slowly()).ok).toBe(true)
+  })
+
+  it('#1649, in another run of this process: its number says nothing of the order here, however high', async () => {
+    const k = key()
+    await rowOfTheOther(k, `${randomUUID()}:9999999`, 5_000)
+    expect((await ask(k, { connId: nextConnId(), openedAt: openedAgo(1_000) })).ok).toBe(true)
+  })
+
+  it('#1649, in another process: the row is another page\'s by the time it is asked: that page is said, not this one\'s own', async () => {
+    const k = key()
+    await rowOfTheOther(k, 'theirs', 5_000)
+    const the = FiscalPresence as any
+    const real = the.findOne
+    // The row as it was read, and another page has the device before the question goes out.
+    the.findOne = (...a: any[]) => {
+      the.findOne = real
+      const q = real.apply(the, a), exec = q.exec.bind(q)
+      q.exec = async () => { const read = await exec(); await FiscalPresence.updateOne(k, { $set: { connId: 'a guest', instanceId: 'guest' }, $currentDate: { takenAt: true, heartbeatAt: true } }).exec(); return read }
+      return q
+    }
+    const said = await ask(k, { connId: nextConnId(), openedAt: openedAgo(1_000) }).finally(() => { the.findOne = real })
+    expect([said.ok, (said as any).holder.instanceId]).toEqual([false, 'guest'])
+  })
+
+  it('#1649, here: a later one whose answer was lost, and that memory has by its row, is known for the page\'s own', async () => {
+    const [older, later] = [nextConnId(), nextConnId()]
+    const k = key()
+    await rowOfTheOther(k, later, 0)
+    expect((await ask(k, { connId: later })).ok).toBe(true)
+    await FiscalPresence.deleteOne(k).exec()
+    expect([(await ask(k, { connId: older })).ok, await rowOf(k)]).toEqual([false, null])
+  })
+
+  it('#1649: that two PCs want a device is kept on its row alone, and only while it is that till\'s', async () => {
+    const [mine, theirs] = [key(), key()]
+    for (const k of [mine, theirs]) await rowOfTheOther(k, 'x', 0, { kind: 'desktop', desktopId: 'till' })
+    await noteTwoPcs(theirs, 'another till')
+    expect((await rowOf(theirs)).twinAt).toBeUndefined()
+    await noteTwoPcs(theirs, 'till')
+    expect([!!(await rowOf(mine)).twinAt, !!(await rowOf(theirs)).twinAt]).toEqual([false, true])
+  })
+
+  it('#1649: a connection lets go of its row in its own organisation alone', async () => {
+    const [mine, theirs] = [key(), key()]
+    for (const k of [mine, theirs]) await rowOfTheOther(k, 'same', 0)
+    expect([await releasePresence(theirs, 'same'), await rowOf(theirs), !!await rowOf(mine)]).toEqual([true, null, true])
   })
 
   it('each claim says since when, by the database\'s clock, and a heartbeat does not change it', async () => {

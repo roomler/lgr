@@ -147,9 +147,12 @@ export function samePrincipal(row: Parameters<typeof principalOf>[0], holder: Fi
   return !!who && principalOf(row) === who
 }
 
+/** #1649: how long a claim asks again which of two connections is the later: no longer than a refused till waits for its next try. */
+const ASK_SINCE_MS = 2_000
+
 export type ClaimResult =
   | { ok: true; previous: IFiscalPresence | null }
-  | { ok: false; holder: IFiscalPresence }
+  | { ok: false; holder: IFiscalPresence; /** The holder is another PC, connected as this same till (`anotherPc`). */ twoPcs?: true }
 
 /**
  * Claim a device for this connection. Succeeds when nobody holds it, when the holder's row is dead,
@@ -159,18 +162,20 @@ export type ClaimResult =
  *
  * ⚠ #1641: a connection never takes a device from a LATER one of the same page or till, whose print it would cut. Here the order
  * of their opening says which is later; of another process's, whether its row was taken since this one opened (`openedAt`), by the
- * database's clock. The later one refused by that, in the moment both sign in, tries again and is then the latest.
+ * database's clock, however slowly it answers (#1649). The later one refused by that, in the moment both sign in, tries again and is then the latest.
  * `back`: a routed bridge whose row went takes it back, and takes none from another process: that one is the later.
+ * `anotherPc` (#1649): asked before a row is taken, whether another PC, connected as this same till, is there still.
+ * ⚠ After `isLater`: it may take a second, in which an old connection's claim may land.
  */
 export async function claimPresence(
   key: PresenceKey & { deviceId: string },
   holder: FiscalHolder,
   conn: { connId: string; podAddr?: string | null; openedAt?: Moment },
-  opts: { takeover?: boolean; back?: boolean } = {},
+  opts: { takeover?: boolean; back?: boolean; anotherPc?: () => Promise<boolean> } = {},
 ): Promise<ClaimResult> {
   // ⚠ The unique index IS the rule: wait until it exists (Mongoose builds indexes in the background).
   await indexesReady()
-  let at = moment()
+  const at = moment()
   const doc = {
     orgId: new mongoose.Types.ObjectId(key.orgId),
     deviceNumber: key.deviceNumber,
@@ -187,7 +192,7 @@ export async function claimPresence(
   }
   const who = principalOf(doc)
   // What the row it replaces may have, and this one has not.
-  const without = Object.fromEntries(['userId', 'desktopId', 'instanceId', 'podAddr', 'evict'].filter(f => !(f in doc)).map(f => [f, 1]))
+  const without = Object.fromEntries(['userId', 'desktopId', 'instanceId', 'podAddr', 'evict', 'twinAt'].filter(f => !(f in doc)).map(f => [f, 1]))
   let before = beats.get(beatKey(key))
   // ⚠ What a heartbeat, or a later claim of this connection, put here before this answer came is younger than it, and a print may
   // have begun on it: it stays, gone since or not. The line from before this claim never does: its row was another.
@@ -208,9 +213,21 @@ export async function claimPresence(
     if (here !== undefined) return here
     if (opts.back) return true
     if (!conn.openedAt) return false
-    // ⚠ Not one of a moment to come: a database whose clock was set back would keep a till off its own device until then.
-    const since = { $gte: ['$takenAt', { $subtract: ['$$NOW', agoOf(conn.openedAt)] }] }
-    return !!await FiscalPresence.exists({ _id: row._id, connId: row.connId, $expr: { $and: [since, { $lte: ['$takenAt', '$$NOW'] }] } }).exec()
+    // #1649: the moment it opened, by the database's clock. ⚠ That lies between two: the answer names a moment of its own way, and
+    // each way may be slow. Counted as the question went out alone, a slow one hid a later claim, and its print was cut. A row
+    // taken between the two says nothing yet, and it is asked again: one quick answer tells.
+    const from = moment()
+    do {
+      const before = agoOf(conn.openedAt)
+      const its = await FiscalPresence.findOne({ _id: row._id, connId: row.connId }, { takenAt: 1, now: '$$NOW' }).lean<{ takenAt?: Date; now: Date }>().exec()
+      // ⚠ Not one of a moment to come: a database whose clock was set back would keep a till off its own device until then.
+      if (!its?.takenAt || its.takenAt > its.now) return false
+      const held = +its.now - +its.takenAt
+      if (held <= before) return true
+      if (held > agoOf(conn.openedAt)) return false
+    } while (agoOf(from) < ASK_SINCE_MS)
+    // Still not known: refused, which cuts nothing. The next connection opens a second or more later, and the row's moment stays.
+    return true
   }
   /**
    * #1637: this claim was written, and another connection here may have been answered before it, and prints. A later one of the
@@ -223,7 +240,7 @@ export async function claimPresence(
     for (let line = beats.get(beatKey(key)); line && line !== before && line.connId !== conn.connId; line = beats.get(beatKey(key))) {
       const later = laterHere()
       if (later) {
-        await FiscalPresence.deleteOne({ orgId: doc.orgId, deviceNumber: key.deviceNumber, connId: conn.connId }).exec()
+        await releasePresence(key, conn.connId)
         return later
       }
       before = line
@@ -261,6 +278,7 @@ export async function claimPresence(
       // Replace only the row we read: if someone else replaced it meanwhile, read again. A live one of somebody else stays.
       const its = { _id: row._id, connId: row.connId }
       if (samePrincipal(row, holder) ? await isLater(row) : !opts.takeover && await FiscalPresence.exists({ ...its, ...beatWithin(DEAD_MS) }).exec()) return { ok: false, holder: row }
+      if (await opts.anotherPc?.()) return { ok: false, holder: row, twoPcs: true }
       if ((await FiscalPresence.updateOne(its, { $set: doc, $unset: without, ...claimNow }).exec()).matchedCount !== 1) continue
       previous ??= row
     }
@@ -272,7 +290,6 @@ export async function claimPresence(
     if (its !== 'again') return { ok: false, holder: its }
     // ⚠ Another claim from here on, by its moment too: a print begun on the one that went stays lost.
     doc.connectedAt = new Date(Math.max(Date.now(), +doc.connectedAt + 1))
-    at = moment()
     before = beats.get(beatKey(key))
   }
   const row = await FiscalPresence.findOne({ orgId: doc.orgId, deviceNumber: key.deviceNumber }).exec()
@@ -369,6 +386,11 @@ export async function releasePresence(key: PresenceKey, connId: string): Promise
   letGo(key, connId)
   const res = await FiscalPresence.deleteOne({ orgId: new mongoose.Types.ObjectId(key.orgId), deviceNumber: key.deviceNumber, connId }).exec()
   return res.deletedCount === 1
+}
+
+/** #1649: another PC, connected as this same till, asked for the device it holds. For the Desktops page (`devicesTwoPcsWant`). */
+export async function noteTwoPcs(key: PresenceKey, desktopId: string): Promise<void> {
+  await FiscalPresence.updateOne({ orgId: new mongoose.Types.ObjectId(key.orgId), deviceNumber: key.deviceNumber, desktopId }, { $currentDate: { twinAt: true } }).exec()
 }
 
 /** Ask the holders of these rows to let go; each acts on its next heartbeat (FR-24.48). */

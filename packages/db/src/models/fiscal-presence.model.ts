@@ -43,6 +43,8 @@ export interface IFiscalPresence extends Document {
   heartbeatAt: Date
   /** #1641: since when it is this connection's, by the database's clock. Absent from a row an older version wrote. */
   takenAt?: Date
+  /** #1649: when another PC, connected as this same till, last asked for the device, by the database's clock. */
+  twinAt?: Date
   evict?: { reason: string; at: Date }
 }
 
@@ -62,6 +64,7 @@ const presenceSchema = new Schema<IFiscalPresence>(
     connectedAt: { type: Date, required: true },
     heartbeatAt: { type: Date, required: true },
     takenAt: { type: Date },
+    twinAt: { type: Date },
     evict: { reason: String, at: Date },
   },
   { collection: 'fiscal_presence' },

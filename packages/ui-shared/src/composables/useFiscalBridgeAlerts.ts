@@ -22,6 +22,9 @@ export function useFiscalBridgeAlerts() {
   const bridge = useFiscalBridge()
   const { showSnackbar } = useSnackbar()
 
+  // #1649: a page load that could not bring its printer back. A press is answered where it was made.
+  watch(() => bridge.notResumed.value, (left) => { if (left) showSnackbar(t('pos.bridge.ownStands'), 'warning', 15000) })
+
   watch(() => bridge.deviceInfo.value, (info) => {
     if (!info) return
     if (!info.responding) {

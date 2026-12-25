@@ -171,6 +171,8 @@ export interface HeldBridge {
 
 /** What only the hub knows of a held bridge: whether it is still the registered one, has a command out, and how it goes. */
 export interface HubOfBridges {
+  /** The routed bridge of a device (#1649). */
+  of(deviceId: string): HeldBridge | undefined
   holds(h: HeldBridge): boolean
   commandOut(h: HeldBridge): boolean
   withdraw(h: HeldBridge, why: BridgeRefusal): Promise<void>

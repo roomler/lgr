@@ -14,7 +14,7 @@
  *
  *   Server → Browser:
  *     { type: 'fiscal:bridge:registered', deviceNumber, manufacturer }
- *     { type: 'fiscal:bridge:error', message, code? }
+ *     { type: 'fiscal:bridge:error', message, code?, own? }   (`own`: in use by this page's own other connection, #1649)
  *     { type: 'fiscal:bridge:evicted', message }     (an admin took the device over)
  *     { type: 'fiscal:command', commandId, frame: base64, protocol?: 'isl', timeoutMs? }
  *     { type: 'fiscal:bridge:info', deviceNumber, device, responding }   (Eltrade, after registration)
@@ -47,6 +47,7 @@ import { FiscalDevice } from 'db/models'
 import { TAKEN_OFF, TRY_AGAIN, bridgeRoleRefusal, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, probeBridgeDevice, refusalFor, sayTakenOff, takeBack, takenOffMeanwhile, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { answerPing, refusedInWords } from './till-give-back.js'
+import { TWO_PCS, anotherPcHas, heardFrom, setTwinHub } from './till-twin.js'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
 import type { FiscalExchangeOptions } from 'fiscal/types'
 import { createAuditEntry } from 'services/biz/audit-log.service'
@@ -278,9 +279,9 @@ function createSendCommand(ws: any): (frame: Buffer, opts?: FiscalExchangeOption
 }
 
 /** Answer a refusal, with a machine-readable `code` the relay can act on. */
-function refuse(ws: any, message: string, code?: string): void {
+function refuse(ws: any, message: string, code?: string, own?: true): void {
   try {
-    ws.send(JSON.stringify({ type: 'fiscal:bridge:error', message, ...(code ? { code } : {}) }))
+    ws.send(JSON.stringify({ type: 'fiscal:bridge:error', message, ...(code ? { code } : {}), own }))
   } catch {
     /* the socket is already gone; the refusal stands either way */
   }
@@ -503,10 +504,12 @@ function heldOf(ws: any): HeldBridge | null {
 
 /** What `letGo` asks of the hub (#1222): the same on the tick and on a refused registration. */
 const hub: HubOfBridges = {
+  of: deviceId => [...bridgeConnections.values()].map(heldOf).find(h => h?.deviceId === deviceId) ?? undefined,
   holds: h => sameSocket(bridgeConnections.get(bridgeKey(h.orgId, h.deviceNumber)), h.ws),
   commandOut: h => [...pendingCommands.values()].some(p => sameSocket(p.ws, h.ws)),
   withdraw: (h, why) => withdraw(h.ws, why),
 }
+setTwinHub(hub)
 
 /** The audit entry of a takeover, wherever the evicted bridge was (FR-24.48). */
 function auditTakeover(taker: UserPrincipal, device: any, fromLabel: string | null, holder: BridgePrincipal | null = null): void {
@@ -602,6 +605,7 @@ export async function handleMessage(ws: any, raw: any) {
 
     case 'fiscal:response:error': {
       const { commandId, error } = msg
+      heardFrom(commandId) // #1649: a question, not a command: a shell answers its empty frame so
       const pending = pendingCommands.get(commandId)
       if (pending) {
         clearTimeout(pending.timer)
@@ -704,14 +708,18 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   const takeover = principal.kind === 'user' && canTakeOver(principal, msg)
   // #1637: closed already, so it claims nothing: the claim of a gone one takes the row from under a receipt its new one prints.
   if (goneSockets.has(socketKey(ws))) return
+  const till = printerHolderOf(principal)
   const claim = await claimPresence(
     { orgId, deviceNumber: String(deviceNumber), deviceId: deviceIdStr },
     holderFor(principal),
     { ...connOf(ws), podAddr: podAddr() },
-    { takeover },
+    { takeover, anotherPc: till && (() => anotherPcHas(till, deviceIdStr, String(deviceNumber))) },
   )
   if (!claim.ok) {
-    refuse(ws, `This device is already connected by ${claim.holder.label}.`, 'bridge_in_use')
+    // #1649: its own other connection is still there. The page's first connect tries again on `own`, and on nobody else's.
+    if (claim.twoPcs) refuse(ws, TWO_PCS.message, TWO_PCS.code)
+    else if (samePrincipal(claim.holder, holderFor(principal))) refuse(ws, 'The connection to this device from just before has not ended yet. Try again in a few seconds.', 'bridge_in_use', true)
+    else refuse(ws, `This device is already connected by ${claim.holder.label}.`, 'bridge_in_use')
     return
   }
   // #1287: the assignment read again now that the device is claimed, before anything is routed.

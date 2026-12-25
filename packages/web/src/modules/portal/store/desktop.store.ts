@@ -45,6 +45,8 @@ export interface Desktop {
   fiscalDeviceIds: string[]
   /** Taken off this till and still held by it: let go once nothing prints there. */
   leavingDeviceIds?: string[]
+  /** Held by one PC while another, connected as this same till, asks for them. */
+  twoPcsDeviceIds?: string[]
   startPath?: string
   lastSeenAt?: string
   clockSkewMs?: number
