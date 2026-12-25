@@ -21,6 +21,10 @@
           <v-alert v-if="result.reportError" type="warning" variant="tonal" density="compact" class="mb-2" data-testid="session-report-error">
             {{ result.reportError }}
           </v-alert>
+          <!-- #1646: another device the session printed on: this close printed no Z there. -->
+          <v-alert v-for="line in otherDevicesOwing(t, result.otherDevices)" :key="line" type="warning" variant="tonal" density="compact" class="mb-2" data-testid="closed-other-device">
+            {{ line }}
+          </v-alert>
           <SessionReportCard v-if="result.report" :report="result.report" />
         </template>
 
@@ -145,6 +149,19 @@
               {{ lgrsZWords(preview.lgrsZ) }}
             </v-alert>
 
+            <!-- #1646: a storno printed on its sale's own device: the close prints the Z of its device alone, never this one's. -->
+            <v-alert
+              v-for="line in otherDevicesOwing(t, preview?.otherDevices)"
+              :key="line"
+              type="warning"
+              variant="tonal"
+              density="compact"
+              class="mb-3"
+              data-testid="close-other-device"
+            >
+              {{ line }}
+            </v-alert>
+
             <!-- Before the Z prints: it will leave out the session's text receipts, all of them on a unit not yet
                  fiscalized, and read 0.00 against a session that sold (2026-11-08). -->
             <v-alert
@@ -264,6 +281,7 @@ import { closePosSession, getClosePreview, printSessionReport, type ClosePreview
 import { createIdempotentAction, isOutcomeUnknown } from 'ui-shared/composables/idempotency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { receiptRefusalMessage, sessionReportError, zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
+import { otherDevicesOwing, type OtherDevice } from 'ui-shared/cash-register/other-devices'
 import { useAppStore } from '../../store/app.store'
 import UnsentSales from './UnsentSales.vue'
 import SessionReportCard, { type SessionReportData } from './SessionReportCard.vue'
@@ -325,6 +343,8 @@ const result = ref<{
   reportError?: string
   /** #1349 (tenth review): the session carries LGR's Z (`z_not_recorded`): it closes only without a fiscal report. */
   zNotRecorded?: boolean
+  /** #1646: the other devices the session printed on. */
+  otherDevices?: OtherDevice[]
 } | null>(null)
 
 /**
@@ -433,6 +453,7 @@ async function submit() {
         title: t('pos.close.fiscalClosed'),
         // Tremol reports no number; showing the literal "unknown" would be worse than nothing.
         detail: data.zReportNumber ? t('pos.close.zReportNumber', { n: data.zReportNumber }) : undefined,
+        otherDevices: data.otherDevices,
         report: data.report,
         reportError: sessionReportError(t, data.reportError, data.reportErrorCode, data.reportErrorRef),
       }
@@ -442,6 +463,7 @@ async function submit() {
         title: t('pos.close.fiscalSkipped'),
         // #1349 (eleventh review): never "print it on the device" over LGR's Z: a second Z by hand.
         detail: data.lgrsZ ? lgrsZWords(data.lgrsZ, true) : data.zOnDevice ? t('pos.close.zOnDeviceDone') : undefined,
+        otherDevices: data.otherDevices,
         report: data.report,
         reportError: sessionReportError(t, data.reportError, data.reportErrorCode, data.reportErrorRef),
       }

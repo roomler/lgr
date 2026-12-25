@@ -401,7 +401,15 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **Of two connections of the same page or till the one OPENED later has the device** (#1641, `claimPresence`), whatever order their
   claims land in: an earlier one's claim, on its way while its socket closed, cut the receipt of the later one. In one process their
   ids say it (`nextConnId`, given at the opening, `handleOpen`: never `randomUUID` for a bridge); of a row another process wrote, its
-  `takenAt`, by the database's clock. A new way to take a row asks `isLater` first.
+  `takenAt`, by the database's clock. A new way to take a row asks `isLater` first. ⚠ How long ago a connection opened is counted
+  both before the question and after its answer (#1649): counted before it alone, a slow question hid a later claim, and its print was cut.
+- ⚠ **Before a till's connection takes the device from another of the same till, that one is asked whether anybody is there** (#1649,
+  `till-twin.ts`, in its own process or over a fiscal hop): one that answers is a second PC with a copied identity, and keeps its
+  printer. The question is a `fiscal:command` with an empty frame, which every shell answers before it touches the port: never let
+  `bridge.rs#relay` drop that answer, and never ask a page so (it opens its next connection while the one before is up). A stand-in
+  socket of a test that does not answer costs its till's next connection `IDLE_MS`; one whose `send` throws, nothing.
+- ⚠ **A refusal says `own: true` only where the page's own other connection has the device** (#1649): its first connect then tries
+  again by itself, three times. One without it is another's, and the page never fights for the device.
 - ⚠ **`fiscal:bridge:evicted` only when ANOTHER page or till has the device, or it was revoked** (`samePrincipal`, `takeBack`): a
   shell does not come back from it until LGR Desktop starts again. Its own other connection is closed `replaced`, with no word. And a
   bridge takes a row back only while it is still the routed one, asked before the claim and after it.

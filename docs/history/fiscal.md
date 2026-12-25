@@ -49,10 +49,21 @@ this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one are
     only for another page or till, or a revocation, so the shells already installed come back by themselves, with no update of theirs.
     A row that goes while a claim asks whose it is is claimed again, where the bridge was told `registration_failed`.
     Between two processes the later connection may be refused once, when the earlier one's claim lands between its opening and its
-    own claim: it tries again after a second or two. Not closed: two PCs with one till's identity (a copied disk) take the device
-    from each other again and again, across processes too, where the first was told `evicted` and stayed out.
+    own claim: it tries again after a second or two, a page's first connect too since #1649.
     Tests: `integration/fiscal-bridge-orders.flow.test.ts` walks the orders of the claims, their answers, the closes and the tick,
     all of them in the short scenarios and 2 000 in each long one.
+  - **What the review of #1641 left** (#1649, none of it seen in a shop). A slow answer of the database could still hide that a row
+    was taken since the connection opened: the moment is now counted on both ways of the question, and an answer that says nothing is
+    asked for again, for 2 s at most. A page's first connect that only its own connection from just before stands in the way of tries again
+    after 1, 2 and 4 s, on the port that is open, and then says so; on another's it stops at once, as before.
+    **Two PCs with one till's identity** (a copied disk) took the device from each other for ever, 57 of 59 prints cut in a minute on
+    one process. Now the one that has it is asked whether it is there (`till-twin.ts`) and keeps it if it answers: the other is refused
+    `bridge_in_use` and asks again, at last once a minute. It is said once in the log, and on the Desktops page while it lasts (`twinAt`
+    of the presence row). The price: a till that comes back before the server knows that its old connection is dead waits 1 s for its
+    printer, 3 s where a command was out. Weighed and not taken: a limit on swaps in a minute, which also stops a till on a bad line
+    that reconnects as often, and still lets the two swap; `evicted` to the one that loses, which keeps the shop's own till out until
+    LGR Desktop starts again. Not closed: a command longer than 3 s (a Z) is not waited for, and a PC that does not answer in that
+    second loses the device to the other. Tests: `integration/till-twin.flow.test.ts`, `unit/fiscal-bridge-own-connection.test.ts`.
   - `connected` / `bridgedBy` (device list, close preview, terminal) = held by this process OR a live
     row anywhere.
 - **No reset at boot** (FR-24.46): the `fiscal-presence` scheduler marks offline only `online` devices
@@ -674,6 +685,21 @@ migrations `0006`/`0007` applied). What remains is in `docs/fr/FR-21-HANDOVER.md
     sale as it was read last (storno-RV17): with the one its press had found, a sale printed meanwhile was refused 503, and its key was lost.
   - ⚠ **A refund that prints nothing asks for no device** (#1646, `fiscal-route.ts#deviceFromCounter`): by bank, or with the printer gate off, it
     runs where it is. What a dead request left on the document still goes to its own device first.
+  - ⚠ **A close prints the Z of its own device alone, and names every other one its session printed on** (#1646, `invoicing/lib/other-devices.ts`,
+    `otherDevices` with `owesZ` in the preview, the close's answer, its retry's and the session's report): a storno on its sale's own device leaves a
+    slip there, and another cashier may be selling on it, so no second Z prints by itself. `owesZ` is what LGR has on record since that slip (a
+    session's `fiscalClosedAt`, or the page's Z on the trail, found by the ObjectId, never by its text): a Z from the keypad is not on it.
+  - ⚠ **What those words lead to is never a second Z** (`other-devices.ts`, `ui-shared/cash-register/other-devices.ts`): with another session open on
+    that device (`sessionOpen`: its newest document but a storno is there, or with none its opening amount) its own close prints the Z and nobody
+    prints one now; with none, a manager prints it from the device's page, after a look that none was printed since, on the device too. One that is
+    inactive in LGR, or has no row, is `gone`: LGR prints none there, and its day is closed on the device itself.
+  - ⚠ **A slip a person said printed counts from `attemptedAt`**, never from `fiscal.printedAt`, which is then the moment they said it: after that
+    device's Z it read as a Z owed. One by hand, or whose moment was typed off the slip, keeps the slip's.
+  - ⚠ **A print that failed may have a receipt on paper all the same** (`alsoPrinted`, `mayHavePrinted`, a doubt, a reversed or proved number):
+    `other-devices.ts#MAY_HAVE_PRINTED` counts it, never `fiscal.state` alone, and whoever asks what a session printed uses that one filter.
+  - ⚠ **Until a session is closed, no other device is named while nobody holds the one it would close on** (`otherDevicesSeen`): that one is then the
+    warehouse's first row, a guess, and a session's one device, away, was named as the other. An open session's report runs where its device is
+    (`deviceFromOpenSession`), as the preview.
   - ⚠ **The storno's return restocks at the cost the goods LEFT at** (the dispatch line's
     `resolvedUnitCost`), through `confirmMovement`. Not `reverseInvoiceStockMovement`: on a void
     it restores the consumed layers AND confirms a receipt that layers them again, at the sale
@@ -1381,7 +1407,7 @@ one printed the owed Z, then an empty second; a long turn with an owed Z first l
 refused for no paper was read as never run; and a counter that did not move was read as "not printed".
 
 - **The claim carries the read's filter** (`autoClosable`): the pass's list is stale by its claim.
-- **The session's device, or a person's** (`autoCloseDevice`, `device_ambiguous`).
+- **The session's device, or a person's** (`autoCloseDevice`, `device_ambiguous`; since #1646 the device of its sales, when the other holds only stornos).
 - **Only a sale can spend a CS number** (it draws it before its turn); a keyless storno now waits under a placeholder
   and draws in its turn. No УНП is ever spent.
 - **A paper or printer state in a Z's refusal, or a counter that did not move, is `unknown`**, for a manager.
@@ -1671,7 +1697,15 @@ storno gave its sale back before it was ended; and one that gave way was removed
   booked at once as `unknown`; before #1640 it got a 503, on which the till dropped its key and sold the basket again. It waits now, five minutes at
   most. A credit note by bank was refused while the process with the receipt's device did not answer. A sale whose device has no row in LGR was told
   to turn it on on its page (`why: 'missing'` now). Tests: `integration/sale-device-busy.flow.test.ts`, with one for each condition by which a
-  document's own device is found. Open: a session that reverses a sale of another device closes with a Z on its own device alone.
+  document's own device is found.
+  A session that reverses a sale of another device closed with a Z on its own device and said nothing of the other, whose day stayed open. The
+  close still prints that one Z, and names the other device now. Tests: `integration/session-other-device.flow.test.ts`. Its review found it said
+  "no Z" of a device that had one, named a session's own device as the other when that was away or on the other API pod, and led to a second Z where
+  another session was open there. A session's Z of a device is found by an index of its own (`{ orgId, fiscalDeviceId, fiscalClosedAt }`), a plain one
+  that the API builds as it starts; a standby finds it missing and does not serve, so a master comes to that version by a restart. The automatic
+  close left such a session to a person (`device_ambiguous`), and no screen told anybody. By the owner's ruling of 2026-12-25 it closes it on the
+  device of its sales when the other one holds only stornos of it, and POS Sessions marks that the other owes a Z; a session with sales on both is
+  a person's, and is marked too (`auto-close-device.ts`). Tests: `integration/session-auto-close-two-devices.flow.test.ts`.
 - That the device proved it is on the document and on the trail all the same, and then its number is no typing mistake: it is not taken back,
   not even by a person who presses as the device answers (late-RV8's probe: the trail alone was read before, and written after). One that came out with
   no number, of a sale settled "not printed" with a receipt said to be reversed, may be that one: it stands beside, and a person says.

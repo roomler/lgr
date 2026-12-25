@@ -1,6 +1,9 @@
 import { Desktop, FiscalPresence } from 'db/models'
 import { DEAD_MS, beatWithin } from '../fiscal-presence.service'
 
+/** #1649: a PC refused because another is connected as its till asks again once a minute: three of its questions. */
+const TWIN_MS = 180_000
+
 /**
  * #1287 (B56): the devices a till's shell HOLDS, beside those an admin assigned to it (`Desktop.fiscalDeviceIds`). A
  * bridge outlives its assignment: a device taken off the till stays on its port until the hub lets the bridge go
@@ -46,5 +49,17 @@ export async function devicesBeingLetGo(orgId: string, tills: Array<{ _id: unkno
     const still = rows.filter(r => r.desktopId === String(t._id) && !carried.has(String(r.deviceId))).map(r => String(r.deviceId))
     if (still.length) out.set(String(t._id), still)
   }
+  return out
+}
+
+/** #1649: the devices of each till that a second PC, connected as that same till, asks for: what the Desktops page says of it. */
+export async function devicesTwoPcsWant(orgId: string, tills: Array<{ _id: unknown }>): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>()
+  if (!tills.length) return out
+  const rows = await FiscalPresence.find(
+    { orgId, kind: 'desktop', desktopId: { $in: tills.map(t => String(t._id)) }, $and: [beatWithin(DEAD_MS), { $expr: { $gte: ['$twinAt', { $subtract: ['$$NOW', TWIN_MS] }] } }] },
+    { deviceId: 1, desktopId: 1 },
+  ).lean().exec()
+  for (const r of rows) out.set(r.desktopId!, [...(out.get(r.desktopId!) ?? []), String(r.deviceId)])
   return out
 }
