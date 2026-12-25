@@ -193,6 +193,115 @@ async function beforeItsClaim<T>(meanwhile: () => Promise<unknown>, go: () => Pr
   }
 }
 
+/** The next answer of `model[method]` waits for `open`; `there`: the database has done what was asked. */
+function slowAnswer(model: any, method: string, exec: boolean) {
+  const real = model[method]
+  const [there, answer] = [gate(), gate()]
+  const slow = async (asked: Promise<unknown>) => { const said = await asked; there.open(); await answer.wait; return said }
+  model[method] = (...a: any[]) => {
+    model[method] = real
+    return exec ? { exec: () => slow(real.apply(model, a).exec()) } : slow(real.apply(model, a).exec())
+  }
+  return { there: there.wait, come: answer.open, back: () => { model[method] = real } }
+}
+
+describe('a till that connects again while its first connection still waits for the database (#1637)', () => {
+  for (const [what, model, method, exec] of [
+    ['its claim', FiscalPresence, 'updateOne', true],
+    ['the look at its assignment after the claim', Desktop, 'exists', false],
+  ] as const) it(`the answer to ${what} comes last: the device stays with the new connection, and it prints`, async () => {
+    const w = await shop()
+    const old = bridgeSocket(w.sim)
+    const slow = slowAnswer(model, method, exec)
+    try {
+      const first = handleMessage(old, { type: 'fiscal:bridge:register', deviceNumber: w.device.deviceNumber, token: w.tillA.token })
+      await slow.there
+      const live = await w.bridge(w.tillA)
+      expect(live.registered()).toBe(true)
+      slow.come()
+      await first
+      expect({ old: old.registered(), code: old.code(), live: live.closed }).toEqual({ old: false, code: 'bridge_in_use', live: null })
+      const sells = async () => { const n = live.commands(); return [(await w.sell()).status, live.commands() > n, old.commands()] }
+      expect(await sells()).toEqual([200, true, 0])
+      await presenceTick()
+      expect(await sells()).toEqual([200, true, 0])
+      // And the old connection's end takes nothing with it.
+      await handleClose(old)
+      await presenceTick()
+      expect({ routed: isDeviceConnected(w.deviceId), holder: await w.holder(), live: live.closed, sold: await sells() })
+        .toEqual({ routed: true, holder: w.tillA.id, live: null, sold: [200, true, 0] })
+    } finally { slow.back() }
+  })
+
+  it('the connection closes before its answer comes: nothing is routed to it, and its device is free', async () => {
+    const w = await shop()
+    const gone = bridgeSocket(w.sim)
+    const slow = slowAnswer(FiscalPresence, 'updateOne', true)
+    try {
+      const first = handleMessage(gone, { type: 'fiscal:bridge:register', deviceNumber: w.device.deviceNumber, token: w.tillA.token })
+      await slow.there
+      await handleClose(gone)
+      slow.come()
+      await first
+      expect({ routed: isDeviceConnected(w.deviceId), holder: await w.holder(), sent: gone.sent.length }).toEqual({ routed: false, holder: null, sent: 0 })
+      expect((await w.bridge(w.tillB)).registered()).toBe(false) // not assigned to it: free is not anyone's
+      expect((await w.bridge(w.tillA)).registered()).toBe(true)
+      expect((await w.sell()).status).toBe(200)
+    } finally { slow.back() }
+  })
+
+  it('the old connection closed before it claimed: it claims nothing, and the receipt that the new one prints is not cut', async () => {
+    const w = await shop()
+    const old = bridgeSocket(w.sim)
+    const slow = slowAnswer(FiscalDevice, 'findOne', true)
+    const printing = gate()
+    try {
+      const first = handleMessage(old, { type: 'fiscal:bridge:register', deviceNumber: w.device.deviceNumber, token: w.tillA.token })
+      await slow.there
+      const live = await w.bridge(w.tillA)
+      const [n, receipts] = [live.commands(), w.sim.receipts.length]
+      live.hold = printing.wait
+      const sale = w.sell()
+      await until(() => live.commands() > n)
+      await handleClose(old)
+      slow.come()
+      await first
+      await presenceTick()
+      live.hold = null
+      printing.open()
+      const sold = await sale
+      expect({ status: sold.status, fiscal: sold.body.transaction?.fiscal?.state, receipts: w.sim.receipts.length - receipts, live: live.closed })
+        .toEqual({ status: 200, fiscal: 'printed', receipts: 1, live: null })
+    } finally { printing.open(); slow.back() }
+  })
+
+  it('the new connection claims while the old one is being routed: the old one is let go, and the new one prints', async () => {
+    const w = await shop()
+    const [old, live] = [bridgeSocket(w.sim), bridgeSocket(w.sim)]
+    const register = (ws: any) => handleMessage(ws, { type: 'fiscal:bridge:register', deviceNumber: w.device.deviceNumber, token: w.tillA.token })
+    const its = slowAnswer(Desktop, 'exists', false) // the old one's
+    try {
+      const first = register(old)
+      await its.there
+      // The new one looks who is routed (nobody) and claims after the old one was.
+      const real = (FiscalPresence as any).updateOne
+      ;(FiscalPresence as any).updateOne = (...a: any[]) => ({ exec: async () => {
+        ;(FiscalPresence as any).updateOne = real
+        its.come()
+        await first
+        return real.apply(FiscalPresence, a).exec()
+      } })
+      try { await register(live) } finally { (FiscalPresence as any).updateOne = real }
+      expect({ old: old.registered(), closed: old.closed, live: live.registered() }).toEqual({ old: true, closed: 'replaced', live: true })
+      await until(() => live.commands() > 0 && !deviceTurnTaken(w.deviceId))
+      await handleClose(old)
+      await presenceTick()
+      const n = live.commands()
+      expect([(await w.sell()).status, live.commands() > n, live.closed]).toEqual([200, true, null])
+    } finally { its.back() }
+  })
+})
+
 describe('a device taken off a till (#1287)', () => {
   it('its bridge goes at the admin\'s save, and the till it is given to gets it', async () => {
     const w = await shop()

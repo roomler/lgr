@@ -33,6 +33,14 @@ this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one are
     a process's own, 30 s ahead, a till whose heartbeats were late counted as one that holds nothing.
   - Tests: `integration/fiscal-presence-clocks.flow.test.ts` (the clocks 6 minutes and 1 hour apart, the database sweeping every
     second), and the rows "before its till connected" of `integration/till-short-stall.flow.test.ts`.
+  - **A till that connects again while its first connection waits for the database** (#1637, found by reading, never seen): the
+    first one's answer, when it came last, was routed over the new connection. The next heartbeat heard that the row was the new one's
+    and let the old one go, and the new one stayed open, told that it is registered, with no printer behind it: no sale printed until
+    it connected again. The old one is now refused (`bridge_in_use`) and nothing of the new one is touched. And a socket that closed
+    before its answer came was routed all the same, and its row was kept alive by each heartbeat for as long as the process ran: a
+    device "connected" by nobody. It is let go at once. One that closed before it claimed claims nothing: its claim took the row from
+    under a receipt that the new connection was printing, and the sale was booked `failed` (late-RV11). Tests: the rows of #1637 in `integration/till-turn-bridges.flow.test.ts` (real
+    registrations, a simulated device) and in `integration/fiscal-presence-clocks.flow.test.ts`.
   - `connected` / `bridgedBy` (device list, close preview, terminal) = held by this process OR a live
     row anywhere.
 - **No reset at boot** (FR-24.46): the `fiscal-presence` scheduler marks offline only `online` devices

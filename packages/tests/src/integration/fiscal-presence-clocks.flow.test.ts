@@ -256,9 +256,10 @@ function slowClaim(k: Key) {
   const wait = new Promise<void>(r => { answer = r })
   let landed!: () => void
   const there = new Promise<void>(r => { landed = r })
-  the.updateOne = (...a: any[]) => ({ exec: async () => { the.updateOne = real; const r = await real.apply(the, a).exec(); landed(); await wait; return r } })
+  // The insert of a device that has a row is refused at once: the slow one is the write after it.
+  the.updateOne = (...a: any[]) => ({ exec: async () => { const r = await real.apply(the, a).exec(); the.updateOne = real; landed(); await wait; return r } })
   const done = claim(k)
-  return { there, answer: async () => { answer(); expect((await done).ok).toBe(true) } }
+  return { there, done, letCome: () => answer(), answer: async () => { answer(); expect((await done).ok).toBe(true) } }
 }
 
 describe('what memory keeps of a claim (#1630)', () => {
@@ -325,6 +326,59 @@ describe('what memory keeps of a claim (#1630)', () => {
     the.updateOne = (...a: any[]) => ({ exec: async () => { the.updateOne = real; await claim(k, 'tab', 'conn-2'); return real.apply(the, a).exec() } })
     try { expect((await claim(k)).ok).toBe(true) } finally { the.updateOne = real }
     expect((await rowOf(k)).connId).toBe('conn-1')
+    expect(await watchDevice(k).alone()).toBe(true)
+  })
+
+  for (const from of ['a free device', 'its own row of a connection before']) it(`#1637: the answer to a claim of ${from} that comes after a later one of another connection: the later one stands, and prints`, async () => {
+    const k = key()
+    if (from !== 'a free device') await claim(k, 'tab', 'conn-0')
+    const old = slowClaim(k)
+    await old.there
+    expect((await claim(k, 'tab', 'conn-2')).ok).toBe(true)
+    const print = watchDevice(k)
+    old.letCome()
+    const said = await old.done
+    expect([said.ok, (said as any).holder?.connId]).toEqual([false, 'conn-2'])
+    expect([print.lost(), await print.alone(), await watchDevice(k).alone()]).toEqual([false, true, true])
+    expect(await heartbeatPresence([{ ...k, connId: 'conn-2' }])).toEqual([])
+    expect(await watchDevice(k).alone()).toBe(true)
+  })
+
+  it('#1637: the old connection asks again, its row still its own, and the answer comes after the new one claimed: the new one stands', async () => {
+    const k = key()
+    await claim(k)
+    const the = FiscalPresence as any
+    const real = the.updateOne
+    let writes = 0
+    the.updateOne = (...a: any[]) => ({ exec: async () => {
+      const r = await real.apply(the, a).exec().catch((e: unknown) => { if (++writes) throw e })
+      // The insert was refused, and the heartbeat of its own row has landed.
+      the.updateOne = real
+      expect((await claim(k, 'tab', 'conn-2')).ok).toBe(true)
+      return r
+    } })
+    const said = await claim(k).finally(() => { the.updateOne = real })
+    expect([writes, said.ok, (said as any).holder?.connId, await watchDevice(k).alone()]).toEqual([1, false, 'conn-2', true])
+  })
+
+  it('#1637: nor does a heartbeat of the old connection, answered after the new one claimed, put the old one back', async () => {
+    const k = key()
+    await claim(k)
+    await FiscalPresence.deleteOne(k).exec()
+    expect((await beat(k))[0].reason).toBe('released')
+    // Its row is its own again, unknown to memory, and the heartbeat that finds it so is slow.
+    await FiscalPresence.collection.insertOne({ orgId: new mongoose.Types.ObjectId(k.orgId), deviceNumber: k.deviceNumber, deviceId: new mongoose.Types.ObjectId(), kind: 'user', label: 'tab', instanceId: 'tab', podId: 'x', connId: 'conn-1', connectedAt: new Date(), heartbeatAt: new Date() } as any)
+    const the = FiscalPresence as any
+    const real = the.updateOne
+    let writes = 0
+    the.updateOne = (...a: any[]) => ({ exec: async () => {
+      const r = await real.apply(the, a).exec()
+      if (++writes === 2) { the.updateOne = real; expect((await claim(k, 'tab', 'conn-2')).ok).toBe(true) }
+      return r
+    } })
+    try { await beat(k) } finally { the.updateOne = real }
+    expect(writes).toBe(2)
+    expect((await rowOf(k)).connId).toBe('conn-2')
     expect(await watchDevice(k).alone()).toBe(true)
   })
 
