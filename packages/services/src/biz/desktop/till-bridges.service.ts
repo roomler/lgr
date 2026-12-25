@@ -25,11 +25,11 @@ export async function devicesOfTill(orgId: string, till: { _id: unknown; fiscalD
 }
 
 /**
- * Whether the till's row carries the device now. A till with no active row here is not answered for (true): a revoked
- * one is let go by its revocation, and a missing one may be a move's import that has not put it back yet (#1222).
+ * Whether the till's row carries the device now, revoked or not: a revoked till that comes again is refused for good. One
+ * with no row here is not answered for (true): it may be a move's import that has not put it back yet (#1222).
  */
 export async function carriesNow(orgId: string, desktopId: string, deviceId: string): Promise<boolean> {
-  return !(await Desktop.exists({ _id: desktopId, orgId, status: 'active', fiscalDeviceIds: { $ne: deviceId } }))
+  return !(await Desktop.exists({ _id: desktopId, orgId, fiscalDeviceIds: { $ne: deviceId } }))
 }
 
 /** The devices still held by a till that is not assigned them, by till: what the Desktops page shows meanwhile. */

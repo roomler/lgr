@@ -333,7 +333,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - **Fiscal bridge WebSocket**: `ws[s]://host/ws/fiscal-bridge` — a browser tab (Web Serial) or a
   registered LGR Desktop (Rust `serialport`) relays commands from the LGR server to a USB fiscal
   printer. Protocol: `fiscal:bridge:register` → `fiscal:command` / `fiscal:response`, with
-  `fiscal:bridge:evicted` and `fiscal:bridge:error` codes (`bridge_in_use`, `device_not_assigned`,
+  `fiscal:bridge:evicted` and `fiscal:bridge:error` codes (`bridge_in_use`, `device_taken_off`, `device_not_assigned`,
   `bridged_by_desktop`, `desktop_revoked`, `key_rotated`, `org_moved`, `org_home_elsewhere`,
   `registration_failed`). ⚠ An unauthenticated socket is closed after 10 s. ⚠ A till closes its socket on any
   `fiscal:bridge:error`, so a bridge with a command out is told nothing until the command has ended.
@@ -366,8 +366,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **A device taken off a till is let go by its bridge, in that device's turn** (#1287). The same tick reads the tills' rows
   (`unassigned`), in every process, never a message; the admin's `PUT /desktops/:id` only makes it come at once
   (`letGoUnassigned`) and waits for no print: `leavingDeviceIds` says what is still held. By `letGo`, with
-  `device_not_assigned`, final for the shell; and not even out of the routing while a document a door let through is on its
-  way (`anyOnItsWay`), or a sale already written finds no printer. ⚠ A registration reads the assignment again AFTER its
+  `device_taken_off`, and not even out of the routing while a document a door let through is on its
+  way (`anyOnItsWay`), or a sale already written finds no printer. ⚠ Never `device_not_assigned` for it, at the let go or at a
+  registration (`refusalFor`): every shell ends the device's thread on a code of `bridge.rs#is_fatal` until LGR Desktop is
+  started again, and a device given back stayed without its printer. That code is left for a device bound to another till
+  (`bridgeDesktopId`). The till asks again once a minute, so the log says it once (`sayTakenOff`). A sale while the bridge is out
+  of the routing is refused with `fiscal_device_changing` (`getFiscalContext`), never "another server process". ⚠ A registration reads the assignment again AFTER its
   claim and before it routes (`carriesNow`): else a till holds a device that no yes of its turn names. Never let such a
   bridge go by an eviction of its presence row: that cuts the receipt, and stops the heartbeat that keeps the next till off.
 

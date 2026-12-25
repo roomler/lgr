@@ -1,9 +1,11 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
-import { Desktop, DesktopRollout, FiscalDevice, FiscalPresence, OrgHome, POSSession } from 'db/models'
+import { Desktop, DesktopRollout, FiscalDevice, FiscalPresence, Org, OrgHome, POSSession } from 'db/models'
 import { forgetAllHomes, homeScope, hubScope } from 'db/home/home'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestFiscalDevice, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
@@ -12,13 +14,17 @@ import { getRepos } from 'services/context'
 import { getNextNumber } from 'services/biz/sequence.service'
 import { signDesktopToken, updateDesktop } from 'services/biz/desktop/desktop.service'
 import { desktopAppsHere } from 'services/biz/node/desktop-apps'
+import { logger } from 'services/logger'
+import { devicesOfTill } from 'services/biz/desktop/till-bridges.service'
+import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
 import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import { askTurn, deviceRefusedBy, takeTurnWord, type TurnCtx } from 'services/biz/desktop/till-turn.service'
 import { confirmTurn } from 'services/biz/desktop/till-turn-confirm.service'
-import { tillTurnForGate } from 'services/biz/desktop/till-turn-gate.service'
-import { isDeviceConnected } from 'fiscal/fiscal-device.service'
+import { openTillSessions, tillTurnForGate } from 'services/biz/desktop/till-turn-gate.service'
+import { getPrinter, isDeviceConnected, onDesktopDeviceAnswered } from 'fiscal/fiscal-device.service'
 import { deviceTurn, deviceTurnTaken, documentOnItsWay } from 'fiscal/device-turn'
 import { IslResponseCollector } from 'ui-shared/composables/fiscalIslResponse'
+import { receiptRefusalKey } from 'ui-shared/cash-register/receipt-refusal'
 import { createApiApp } from '../../../api/src/api.js'
 import { tillSellsHere } from '../../../api/src/lib/till-receipts.js'
 import { yesParts } from '../../../api/src/lib/till-turn.js'
@@ -181,7 +187,7 @@ describe('a device taken off a till (#1287)', () => {
     expect(put.status).toBe(200)
     expect(put.body.desktop.leavingDeviceIds).toEqual([])
     expect({ code: a.code(), closed: a.closed, holder: await w.holder(), routed: isDeviceConnected(w.deviceId) })
-      .toEqual({ code: 'device_not_assigned', closed: 'device_not_assigned', holder: null, routed: false })
+      .toEqual({ code: 'device_taken_off', closed: 'device_taken_off', holder: null, routed: false })
     expect((await w.assign(w.tillB, [w.deviceId])).status).toBe(200)
     const b = await w.bridge(w.tillB)
     expect(b.registered()).toBe(true)
@@ -214,7 +220,7 @@ describe('a device taken off a till (#1287)', () => {
     const sold = await sale
     expect({ status: sold.status, receipts: w.sim.receipts.length - receipts }).toEqual({ status: 200, receipts: 1 })
     await presenceTick()
-    expect({ closed: a.closed, holder: await w.holder() }).toEqual({ closed: 'device_not_assigned', holder: null })
+    expect({ closed: a.closed, holder: await w.holder() }).toEqual({ closed: 'device_taken_off', holder: null })
     expect((await w.bridge(w.tillB)).registered()).toBe(true)
   })
 
@@ -226,7 +232,7 @@ describe('a device taken off a till (#1287)', () => {
     expect({ leaving: put.body.desktop.leavingDeviceIds, routed: isDeviceConnected(w.deviceId) }).toEqual({ leaving: [w.deviceId], routed: true })
     over()
     await presenceTick()
-    expect({ closed: a.closed, routed: isDeviceConnected(w.deviceId) }).toEqual({ closed: 'device_not_assigned', routed: false })
+    expect({ closed: a.closed, routed: isDeviceConnected(w.deviceId) }).toEqual({ closed: 'device_taken_off', routed: false })
   })
 
   it('a change made in another process is found on the tick; a device put back meanwhile is routed again', async () => {
@@ -242,9 +248,14 @@ describe('a device taken off a till (#1287)', () => {
     expect({ routed: isDeviceConnected(w.deviceId), closed: a.closed }).toEqual({ routed: true, closed: null })
     printing.open()
     await print
+    // What its device answers still counts for that till's turn (#1476).
+    const heard: string[] = []
+    const stop = onDesktopDeviceAnswered((id, till) => { heard.push(`${id} ${till.desktopId}`) })
+    try { await getPrinter(w.deviceId).getStatus() } finally { stop() }
+    expect(heard).toContain(`${w.deviceId} ${w.tillA.id}`)
     await updateDesktop(w.orgId, w.tillA.id, { fiscalDeviceIds: [] })
     await presenceTick()
-    expect({ holder: await w.holder(), closed: a.closed }).toEqual({ holder: null, closed: 'device_not_assigned' })
+    expect({ holder: await w.holder(), closed: a.closed }).toEqual({ holder: null, closed: 'device_taken_off' })
   })
 
   it('taken off between its bridge\'s sign in and its claim: nothing is routed, and no row is left', async () => {
@@ -258,7 +269,122 @@ describe('a device taken off a till (#1287)', () => {
     let a: any
     try { a = await w.bridge(w.tillA) } finally { (FiscalPresence as any).create = create }
     expect({ code: a.code(), registered: a.registered(), routed: isDeviceConnected(w.deviceId), holder: await w.holder() })
-      .toEqual({ code: 'device_not_assigned', registered: false, routed: false, holder: null })
+      .toEqual({ code: 'device_taken_off', registered: false, routed: false, holder: null })
+  })
+})
+
+/**
+ * What `bridge.rs#is_fatal` ends a device's thread on, from the shell's own source: never tried again until LGR Desktop
+ * starts anew there (`main.rs#start_bridges`). The list is the same in 0.1.17, 0.1.18 and master.
+ */
+const FATAL = (() => {
+  const src = readFileSync(join(import.meta.dir, '../../../desktop/src-tauri/src/bridge.rs'), 'utf8')
+  const body = /pub fn is_fatal\(code: &str\) -> bool \{([\s\S]*?)\n\}/.exec(src)?.[1] ?? ''
+  return new Set([...[...body.matchAll(/"([a-z_]+)"/g)].map(m => m[1]), 'evicted'])
+})()
+
+describe('a device taken off a till and given back (#1287)', () => {
+  /** The till's shell after its socket closed, as `bridge.rs#run` goes on: another try, unless the code was final. */
+  const triesAgain = async (w: Awaited<ReturnType<typeof shop>>, t: { token: string }, ws: any) => {
+    expect(FATAL.has('desktop_revoked')).toBe(true) // the list was read
+    if (FATAL.has(ws.code())) throw new Error(`the shell gave its device up until its next start: ${ws.code()}`)
+    return w.bridge(t)
+  }
+
+  for (const [name, between] of [['at once', async () => {}], ['a tick later', presenceTick]] as const) {
+    it(`given back ${name}: the till registers at its next try and prints`, async () => {
+      const w = await shop()
+      const a = await w.bridge(w.tillA)
+      await w.assign(w.tillA, [])
+      await between()
+      await w.assign(w.tillA, [w.deviceId])
+      await presenceTick()
+      const again = await triesAgain(w, w.tillA, a)
+      const receipts = w.sim.receipts.length
+      const sold = await w.sell()
+      expect({ registered: again.registered(), status: sold.status, receipts: w.sim.receipts.length - receipts }).toEqual({ registered: true, status: 200, receipts: 1 })
+    })
+  }
+
+  it('while it is off the till each try is refused with a word the shell tries again on, and one line says so', async () => {
+    const w = await shop()
+    const lines: string[] = []
+    const spies = (['info', 'warn', 'error'] as const).map(l => spyOn(logger, l).mockImplementation(((...a: unknown[]) => { lines.push(String(a[1] ?? a[0])) }) as any))
+    try {
+      // The process that let the bridge go was another one: this one hears only the tries.
+      let ws: any = null
+      await updateDesktop(w.orgId, w.tillA.id, { fiscalDeviceIds: [] })
+      lines.length = 0
+      for (let i = 0; i < 5; i++) {
+        ws = ws ? await triesAgain(w, w.tillA, ws) : await w.bridge(w.tillA)
+        await handleClose(ws)
+        expect({ code: ws.code(), closed: ws.closed, held: await w.holder() }).toEqual({ code: 'device_taken_off', closed: 'device_taken_off', held: null })
+      }
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('taken off')
+      // Given back and taken off again: the let go says it, and the tries after it nothing.
+      await updateDesktop(w.orgId, w.tillA.id, { fiscalDeviceIds: [w.deviceId] })
+      const back = await triesAgain(w, w.tillA, ws)
+      expect(back.registered()).toBe(true)
+      await w.assign(w.tillA, [])
+      expect(lines.filter(l => l === 'Fiscal bridge let go')).toHaveLength(1)
+      lines.length = 0
+      await handleClose(await triesAgain(w, w.tillA, back))
+      expect(lines).toEqual([])
+    } finally { for (const s of spies) s.mockRestore() }
+  })
+
+  it('a till revoked after its device was taken off is never routed again, and its next word is final', async () => {
+    const w = await shop()
+    const a = await w.bridge(w.tillA)
+    const printing = gate()
+    const print = deviceTurn(w.deviceId, () => printing.wait)
+    await updateDesktop(w.orgId, w.tillA.id, { fiscalDeviceIds: [] })
+    await presenceTick()
+    // Revoked by another process, whose word to let go is not here yet.
+    await Desktop.updateOne({ _id: w.tillA.id, orgId: w.orgId }, { $set: { status: 'revoked' } })
+    await presenceTick()
+    expect(isDeviceConnected(w.deviceId)).toBe(false)
+    printing.open()
+    await print
+    await presenceTick()
+    expect(a.closed).toBe('device_taken_off')
+    const next = await triesAgain(w, w.tillA, a)
+    expect({ code: next.code(), final: FATAL.has(next.code()) }).toEqual({ code: 'desktop_revoked', final: true })
+  })
+
+  it('taken off and revoked between its bridge\'s sign in and its claim: nothing is routed', async () => {
+    const w = await shop()
+    const create = (FiscalPresence as any).create
+    ;(FiscalPresence as any).create = async function (this: unknown, ...args: any[]) {
+      ;(FiscalPresence as any).create = create
+      await Desktop.updateOne({ _id: w.tillA.id, orgId: w.orgId }, { $set: { status: 'revoked', fiscalDeviceIds: [] } })
+      return create.apply(FiscalPresence, args)
+    }
+    let a: any
+    try { a = await w.bridge(w.tillA) } finally { (FiscalPresence as any).create = create }
+    expect({ registered: a.registered(), routed: isDeviceConnected(w.deviceId), holder: await w.holder() }).toEqual({ registered: false, routed: false, holder: null })
+  })
+
+  it('a sale while the bridge is out of the routing reads that the printer is being taken off or changed, in the four languages', async () => {
+    const w = await shop()
+    await w.bridge(w.tillA)
+    const printing = gate()
+    const print = deviceTurn(w.deviceId, () => printing.wait)
+    await w.assign(w.tillA, [])
+    const refused = await w.sell()
+    const session = await w.request('POST', '/trade/pos/session', { warehouseId: String(w.wh._id), openingBalance: 0, currency: 'EUR' })
+    printing.open()
+    await print
+    expect({ status: refused.status, code: refused.body.code }).toEqual({ status: 503, code: 'fiscal_device_changing' })
+    expect(refused.body.message).toContain('taken off this till')
+    expect(refused.body.message).not.toContain('server process')
+    const key = receiptRefusalKey(refused.body)
+    const said = ['bg', 'de', 'en', 'mk'].map(l => key!.split('.').reduce((o: any, k) => o?.[k], JSON.parse(readFileSync(join(import.meta.dir, `../../../ui-shared/src/locales/${l}.json`), 'utf8'))))
+    expect(said.every(t => typeof t === 'string' && t.length > 40)).toBe(true)
+    expect(new Set(said).size).toBe(4)
+    // The cashier has a session open already, so opening one says that first.
+    expect(session.status).toBe(400)
   })
 })
 
@@ -294,6 +420,18 @@ describe('the yes counts what the till\'s bridges hold (#1287)', () => {
     expect(await deviceRefusedBy(w.deviceId)).toBeNull()
   })
 
+  it('a row that went stale only just now still names its device, one older does not, and another till\'s never', async () => {
+    const { w } = await takenOff()
+    const of = async (t: { id: string }) => devicesOfTill(w.orgId, await w.row(t))
+    const at = (ms: number) => FiscalPresence.updateOne({ deviceId: w.deviceId }, { $set: { heartbeatAt: new Date(Date.now() - ms) } })
+    const live = await of(w.tillA)
+    const other = await of(w.tillB)
+    await at(35_000)
+    const stale = await of(w.tillA)
+    await at(41_000)
+    expect({ live, other, stale, dead: await of(w.tillA) }).toEqual({ live: [w.deviceId], other: [], stale: [w.deviceId], dead: [] })
+  })
+
   it('a device moved to another warehouse, or deactivated, still counts for the till that carries it', async () => {
     const w = await shop()
     await w.bridge(w.tillA)
@@ -322,7 +460,7 @@ describe('an org on its way to another home (#1287)', () => {
     expect(await w.word(w.tillA, { step: 'installing', turn })).toMatchObject({ ack: true })
     const sees = async () => ({
       held: (await tillTurnForGate()).held,
-      sessions: await POSSession.countDocuments({ status: 'open', ...(await hubScope()) }),
+      sessions: await openTillSessions(),
       tills: (await desktopAppsHere()).length,
       written: await POSSession.countDocuments({ status: 'open', ...(await homeScope()) }),
     })
@@ -342,6 +480,68 @@ describe('an org on its way to another home (#1287)', () => {
     await homed(b._id, 'active', 'node-x')
     expect((await seen()).$nin.map(String)).toEqual([String(b._id)])
     expect(((await homeScope()).orgId as any).$nin.map(String).sort()).toEqual([String(a._id), String(b._id)].sort())
+  })
+
+  /** Its org starts to freeze right after the scope's first read of the homes. */
+  const freezesInBetween = async (orgId: unknown, read: () => Promise<unknown>) => {
+    const distinct = (OrgHome as any).distinct
+    let n = 0
+    ;(OrgHome as any).distinct = function (this: unknown, ...args: any[]) {
+      const q = distinct.apply(OrgHome, args)
+      if (n++) return q
+      return { exec: async () => {
+        const r = await q.exec()
+        await OrgHome.collection.updateOne({ orgId } as any, { $set: { state: 'freezing' } })
+        return r
+      } }
+    }
+    try { return await read() } finally { (OrgHome as any).distinct = distinct }
+  }
+
+  for (const role of ['master', 'global'] as const) {
+    it(`one that starts to freeze while the scope is read is still seen (${role})`, async () => {
+      const w = await shop()
+      const here = role === 'master' ? 'node-this-master' : 'global'
+      Object.assign(config.node, { role, id: 'node-this-master' })
+      await homed(w.org._id, 'active', here)
+      await homed((await createTestOrg())._id, 'active', 'node-x')
+      expect(await freezesInBetween(w.org._id, openTillSessions)).toBe(1)
+      forgetAllHomes()
+      expect(await openTillSessions()).toBe(1)
+    })
+  }
+
+  it('on the cloud an org that moved before is seen while it freezes again', async () => {
+    const w = await shop()
+    await homed(w.org._id, 'freezing', 'global')
+    await Org.updateOne({ _id: w.org._id }, { $set: { homeEpochHighWater: 1 } })
+    forgetAllHomes()
+    expect(await openTillSessions()).toBe(1)
+  })
+
+  it('a release really served: 200 to a shell from before the turn while the org is written here, 204 while it is not', async () => {
+    const real = globalThis.fetch
+    const signature = 'dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkK'
+    const assets = ['LGR.Desktop_1.2.3_x64-setup.exe', 'LGR.Desktop_aarch64.app.tar.gz', 'LGR.Desktop_x64.app.tar.gz'].flatMap((name, i) => [
+      { id: 2 * i + 1, name, size: 10 }, { id: 2 * i + 2, name: `${name}.sig`, size: signature.length },
+    ])
+    resetDesktopReleaseCache()
+    config.desktop.releaseVersion = V
+    globalThis.fetch = (async (input: any) => (/\.sig$|\/assets\//.test(String(input)) ? new Response(signature)
+      : Response.json({ tag_name: `desktop-v${V}`, draft: false, prerelease: false, assets }))) as unknown as typeof fetch
+    try {
+      const w = await shop()
+      const manifest = async () => (await app.handle(new Request('http://localhost/api/desktop/v1/update?platform=windows-x86_64&current=0.2.0', { headers: { authorization: `Bearer ${w.tillA.token}` } }))).status
+      const said: Record<string, number> = { here: await manifest() }
+      for (const [name, state, home] of [['away', 'active', 'node-x'], ['freezing', 'freezing', 'global'], ['back', 'active', 'global']] as const) {
+        await homed(w.org._id, state, home)
+        said[name] = await manifest()
+      }
+      expect(said).toEqual({ here: 200, away: 204, freezing: 204, back: 200 })
+    } finally {
+      globalThis.fetch = real
+      resetDesktopReleaseCache()
+    }
   })
 
   it('lgrai.app gives no leave to install while the org is not written there, to a shell of the turn nor to one from before it', async () => {

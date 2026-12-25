@@ -44,7 +44,7 @@
  */
 
 import { FiscalDevice } from 'db/models'
-import { NOT_ASSIGNED, TRY_AGAIN, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, probeBridgeDevice, takenOffMeanwhile, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
+import { TAKEN_OFF, TRY_AGAIN, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, probeBridgeDevice, refusalFor, sayTakenOff, takenOffMeanwhile, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { answerPing, refusedInWords } from './till-give-back.js'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
@@ -535,26 +535,6 @@ function auditTakeover(taker: UserPrincipal, device: any, fromLabel: string | nu
   )
 }
 
-/**
- * May this desktop bridge this device? (FR-14.26)
- *
- * Two independent conditions, both of which must hold:
- *
- *  1. the device is in the desktop's **assignment** — what an admin set on the Desktops page, and
- *     the authority for "this till owns that printer";
- *  2. `connectionParams.bridgeDesktopId`, **when set**, names this desktop.
- *
- * ⚠ (2) is a narrowing, never a widening: a `bridgeDesktopId` pointing at desktop A does not let
- * A bridge a device that is not assigned to it. A shop with one till leaves it unset and relies
- * on (1); a shop with two tills on one counter pins the device so a reinstall of the wrong
- * machine cannot claim it.
- */
-function mayDesktopBridge(principal: DesktopPrincipal, device: any): boolean {
-  if (!principal.deviceIds.includes(String(device._id))) return false
-  const pinned = device.connectionParams?.bridgeDesktopId
-  return !pinned || String(pinned) === principal.desktopId
-}
-
 /** Close a socket without letting a dead one throw out of the caller. */
 function closeSocket(ws: any, reason: string): void {
   try {
@@ -643,7 +623,8 @@ export async function handleMessage(ws: any, raw: any) {
 /** A bridge's registration (`fiscal:bridge:register`): authenticate it, route the device it names, and answer it. */
 async function registerBridge(ws: any, msg: any): Promise<void> {
   const { deviceNumber, warehouseId } = msg
-  logger.info({ deviceNumber, warehouseId }, 'Fiscal bridge registration request received')
+  // Said of every registration but one of a device taken off its till, which comes each minute (`sayTakenOff`).
+  const received = () => logger.info({ deviceNumber, warehouseId }, 'Fiscal bridge registration request received')
   if (!deviceNumber) {
     refuse(ws, 'deviceNumber required')
     return
@@ -651,7 +632,7 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
 
   // ── Authenticate BEFORE anything else ────────────────────────────────────────────────
   const principal = await authenticateBridge(ws, msg)
-  if (!principal) return // authenticateBridge has already answered and closed
+  if (!principal) return received() // authenticateBridge has already answered and closed
   const orgId = principal.orgId
 
   // ⚠ The org comes from the TOKEN, never from the message. A caller naming another org's id
@@ -679,6 +660,7 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   }).exec()
 
   if (!device) {
+    received()
     // Within an authenticated org, saying WHY is worth more than uniformity: "it exists but
     // a till owns its port" is the one answer that stops a cashier retrying for ten minutes.
     // Nothing here is an oracle — the caller already proved it belongs to this org.
@@ -702,11 +684,14 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   }
 
   // ── The assignment is the desktop's authority over the device (FR-14.26) ─────────────
-  if (principal.kind === 'desktop' && !mayDesktopBridge(principal, device)) return turnAway(ws, NOT_ASSIGNED)
+  const deviceIdStr = String(device._id)
+  const refused = principal.kind === 'desktop' ? refusalFor(principal, device) : null
+  if (refused === TAKEN_OFF) sayTakenOff(printerHolderOf(principal), deviceIdStr, String(deviceNumber))
+  else received()
+  if (refused) return turnAway(ws, refused)
 
   const key = bridgeKey(orgId, deviceNumber)
   const held = bridgeConnections.get(key)
-  const deviceIdStr = String(device._id)
 
   // ── No silent eviction, on any pod (FR-24.45) ────────────────────────────────────────
   // A second opener used to unregister the first without telling anybody, which is how a
@@ -728,8 +713,8 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
     return
   }
   // #1287: the assignment read again now that the device is claimed, before anything is routed.
-  if (await takenOffMeanwhile(printerHolderOf(principal), deviceIdStr, () => releasePresence({ orgId, deviceNumber: String(deviceNumber) }, connIdOf(ws)))) {
-    return turnAway(ws, NOT_ASSIGNED)
+  if (await takenOffMeanwhile(printerHolderOf(principal), deviceIdStr, String(deviceNumber), () => releasePresence({ orgId, deviceNumber: String(deviceNumber) }, connIdOf(ws)))) {
+    return turnAway(ws, TAKEN_OFF)
   }
   if (held && !sameSocket(held, ws)) {
     const holder = wsAuthMap.get(socketKey(held))?.principal ?? null
@@ -875,7 +860,7 @@ async function recordClose(ws: any): Promise<void> {
  * stops an unauthenticated socket sitting open until the process restarts.
  */
 export function handleOpen(ws: any): void {
-  logger.info('Fiscal bridge WebSocket connected, waiting for registration...')
+  logger.debug('Fiscal bridge WebSocket connected, waiting for registration...') // each minute from a till a device was taken off
   const timer = setTimeout(() => {
     if (wsAuthMap.get(socketKey(ws))?.principal) return
     logger.warn('Fiscal bridge socket closed: never authenticated')

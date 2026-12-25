@@ -47,10 +47,44 @@ export const OFF_HOME: BridgeRefusal = {
   code: 'org_home_elsewhere',
 }
 
-/** The device is not assigned to the till that holds or asks for it. Final for its bridge: only an admin changes it. */
+/** The device is bound to another till (`connectionParams.bridgeDesktopId`). Final for a till's bridge: `bridge.rs#is_fatal`. */
 export const NOT_ASSIGNED: BridgeRefusal = {
   message: 'This fiscal device is not assigned to this desktop.',
   code: 'device_not_assigned',
+}
+
+/**
+ * #1287: the device is not among those an admin assigned to the till: taken off it, since a shell bridges only what it was
+ * assigned at its start. ⚠ Never `device_not_assigned`: every shell ends the device's thread on that for good, and a device
+ * given back stayed without its printer until LGR Desktop was started again. A code a shell does not know is tried again
+ * (`bridge.rs#is_fatal`), after 2, 4, 8, 16 and 32 s and then once a minute, until the device is given back.
+ */
+export const TAKEN_OFF: BridgeRefusal = {
+  message: 'This fiscal device was taken off this desktop. The bridge will try again.',
+  code: 'device_taken_off',
+}
+
+/** What a till's bridge is refused a device for (FR-14.26), or null: it is not in the till's assignment, or an admin bound it to another till. */
+export function refusalFor(till: { desktopId: string; deviceIds: string[] }, device: { _id: unknown; connectionParams?: { bridgeDesktopId?: unknown } }): BridgeRefusal | null {
+  if (!till.deviceIds.includes(String(device._id))) return TAKEN_OFF
+  // ⚠ A narrowing, never a widening: it lets no till bridge a device that is not assigned to it. A shop with one till
+  // leaves it unset; one with two tills on a counter pins the device, so a reinstall of the wrong machine cannot claim it.
+  const pinned = device.connectionParams?.bridgeDesktopId
+  return !pinned || String(pinned) === till.desktopId ? null : NOT_ASSIGNED
+}
+
+/**
+ * The devices taken off a till whose bridge has been told so here. It asks again once a minute until its shell is started
+ * anew, some 1 440 times a day, so the log says it once: at the let go, or at the first refusal. Until it registers.
+ */
+const toldOff = new Set<string>()
+const offKey = (till: PrinterHolder, deviceId: string) => `${till.desktopId}:${deviceId}`
+
+/** Say in the log that a till was refused a device taken off it, the first time only. */
+export function sayTakenOff(till: PrinterHolder | undefined, deviceId: string, deviceNumber: string): void {
+  if (!till || toldOff.has(offKey(till, deviceId))) return
+  toldOff.add(offKey(till, deviceId))
+  logger.warn({ ...till, deviceId, deviceNumber }, 'Fiscal bridge refused: its device was taken off this till. It tries again each minute, and that is not logged')
 }
 
 /**
@@ -131,12 +165,13 @@ const leaving = new WeakMap<object, IFiscalPrinter | null>()
 /**
  * #1287 (B56): the held bridges whose till is not assigned their device any more. Read from the tills' rows on every tick
  * of every process, never from a message: an admin's change reaches the process that holds the bridge whichever one took
- * it, and a lost word loses nothing. A till with no active row says nothing here (its revocation, or a move's import).
+ * it, and a lost word loses nothing. A till with no row says nothing here (a move's import, #1222). A revoked one's row counts:
+ * left out, its bridge on the way out would be routed again.
  */
 async function unassigned(held: HeldBridge[]): Promise<Set<HeldBridge>> {
   const tills = held.filter(h => h.holder && h.deviceId)
   if (!tills.length) return new Set()
-  const rows = await Desktop.find({ _id: { $in: [...new Set(tills.map(h => h.holder!.desktopId))] }, status: 'active' }, { fiscalDeviceIds: 1 }).lean()
+  const rows = await Desktop.find({ _id: { $in: [...new Set(tills.map(h => h.holder!.desktopId))] } }, { fiscalDeviceIds: 1 }).lean()
   const carried = new Map(rows.map(r => [String(r._id), new Set((r.fiscalDeviceIds ?? []).map(String))]))
   return new Set(tills.filter(h => carried.get(h.holder!.desktopId)?.has(h.deviceId!) === false))
 }
@@ -144,8 +179,8 @@ async function unassigned(held: HeldBridge[]): Promise<Set<HeldBridge>> {
 /**
  * Let go of every held bridge whose till is not assigned its device any more (#1287), and of every one
  * whose organisation this server does not write now (FR-20.4, roomler/lgr#1222): a move
- * froze it here, or it lives on another server. Each goes by `letGo`, refused with `org_home_elsewhere` and closed, and
- * tries again: refused, as a registration is (`offHome`), until the organisation is home here again. One out of the
+ * froze it here, or it lives on another server. Each goes by `letGo`, refused with `device_taken_off` or `org_home_elsewhere` and closed, and
+ * tries again: refused, as a registration is (`refusalFor`, `offHome`), until the device is given back or the organisation is home here again. One out of the
  * routing whose organisation is home again first, or whose device is assigned to its till again, is routed again. On the hub's timer, before the heartbeat. Returns
  * the bridges let go, whose presence rows are released.
  *
@@ -164,7 +199,7 @@ export async function letGoNotOurs(held: HeldBridge[], hub: HubOfBridges): Promi
     }
     const off = await unassigned(held)
     for (const h of held) {
-      const why = away.has(h.orgId) ? OFF_HOME : off.has(h) ? NOT_ASSIGNED : null
+      const why = away.has(h.orgId) ? OFF_HOME : off.has(h) ? TAKEN_OFF : null
       if ((!why && !leaving.has(h.key)) || !hub.holds(h)) continue
       if (!why && routeAgain(h)) continue
       if (await letGo(h, hub, true, why ?? OFF_HOME)) gone.add(h)
@@ -181,7 +216,7 @@ export async function letGoNotOurs(held: HeldBridge[], hub: HubOfBridges): Promi
  * names: the yes reads the presence rows (`devicesOfTill`), and this reads the assignment after the claim wrote one, so
  * of the admin's change and the claim the later reader sees the other. A read that fails releases the claim too.
  */
-export async function takenOffMeanwhile(till: PrinterHolder | undefined, deviceId: string, release: () => Promise<unknown>): Promise<boolean> {
+export async function takenOffMeanwhile(till: PrinterHolder | undefined, deviceId: string, deviceNumber: string, release: () => Promise<unknown>): Promise<boolean> {
   if (!till) return false
   let carried = false
   try {
@@ -189,6 +224,8 @@ export async function takenOffMeanwhile(till: PrinterHolder | undefined, deviceI
   } finally {
     if (!carried) await release()
   }
+  if (carried) toldOff.delete(offKey(till, deviceId))
+  else sayTakenOff(till, deviceId, deviceNumber)
   return !carried
 }
 
@@ -197,14 +234,14 @@ function routeAgain(h: HeldBridge): boolean {
   const printer = leaving.get(h.key)
   if (!printer || !h.deviceId) return false
   leaving.delete(h.key)
-  if (!isDeviceConnected(h.deviceId)) registerPrinter(h.deviceId, printer, h.holder)
+  if (!isDeviceConnected(h.deviceId)) registerPrinter(h.deviceId, printer) // its till is kept by the printer
   logger.info({ orgId: h.orgId, deviceNumber: h.deviceNumber }, 'Fiscal bridge routed again: it is served here again')
   return true
 }
 
 /**
  * The one rule of letting a bridge go (#1222), on the hub's tick and on a registration whose status write the home
- * guard refused: at once when nothing of it is in flight, refused with `why` (`org_home_elsewhere`, `device_not_assigned`) and closed; else out of
+ * guard refused: at once when nothing of it is in flight, refused with `why` (`org_home_elsewhere`, `device_taken_off`) and closed; else out of
  * the routing at once, so nothing new reaches it, and let go on the first tick after that has ended. True when it
  * went. `registered`: the bridge was told so, and is routed again if its organisation is home here first.
  *
@@ -220,7 +257,7 @@ function routeAgain(h: HeldBridge): boolean {
  */
 export async function letGo(h: HeldBridge, hub: HubOfBridges, registered = true, why: BridgeRefusal = OFF_HOME): Promise<boolean> {
   const said = { orgId: h.orgId, deviceNumber: h.deviceNumber, why: why.code }
-  if (why === NOT_ASSIGNED && h.deviceId && anyOnItsWay(h.deviceId)) return false
+  if (why === TAKEN_OFF && h.deviceId && anyOnItsWay(h.deviceId)) return false
   if (hub.holds(h) && (hub.commandOut(h) || (!!h.deviceId && deviceTurnTaken(h.deviceId)))) {
     if (!registered && leaving.has(h.key)) leaving.set(h.key, null)
     if (leaving.has(h.key)) return false
@@ -231,6 +268,7 @@ export async function letGo(h: HeldBridge, hub: HubOfBridges, registered = true,
   }
   leaving.delete(h.key)
   logger.warn(said, 'Fiscal bridge let go')
+  if (why === TAKEN_OFF && h.holder && h.deviceId) toldOff.add(offKey(h.holder, h.deviceId))
   await hub.withdraw(h, why)
   return true
 }

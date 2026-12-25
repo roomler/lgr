@@ -60,7 +60,7 @@ function fakeWs() {
  * An org with a till: one desktop-bridged fiscal device, assigned to one registered desktop.
  *
  * `assign: false` creates the same pair WITHOUT the assignment, which is the negative case the
- * `device_not_assigned` rule exists for.
+ * `device_taken_off` rule exists for.
  */
 async function seedDesktop(opts: { assign?: boolean; pin?: boolean } = {}) {
   const org = await createTestOrg()
@@ -170,7 +170,8 @@ describe('the native bridge authenticates as a desktop', () => {
 
     await handleMessage(ws, registerMsg({ deviceNumber: device.deviceNumber, orgId: String(org._id), token }))
 
-    expect(ws.last('fiscal:bridge:error')?.code).toBe('device_not_assigned')
+    // ⚠ Never `device_not_assigned`, final for every shell: a device given back must open at its next try (#1287).
+    expect(ws.last('fiscal:bridge:error')?.code).toBe('device_taken_off')
     expect(ws.has('fiscal:bridge:registered')).toBe(false)
     expect(isDeviceConnected(String(device._id))).toBe(false)
   })

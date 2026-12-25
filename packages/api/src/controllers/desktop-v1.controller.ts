@@ -471,7 +471,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
    * to avoid, and the narrow list also means `connectionParams` can be returned at all.
    *
    * ⚠ And it does not pretend to be the authority. The bridge's own registration re-checks the
-   * assignment against the row (`mayDesktopBridge`), so a desktop that cached this list and kept
+   * assignment against the row (`refusalFor`), so a desktop that cached this list and kept
    * using it after being unassigned is refused at the socket. This is a convenience for opening
    * ports, not a grant.
    */

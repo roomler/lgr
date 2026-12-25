@@ -35,7 +35,7 @@ import { clientKeyIs, readIdempotencyKey, requestHash, isDuplicateKey, WAIT_MS }
 import { withVisibleTrails } from 'services/biz/access/price-trails'
 import { typedPriceRefusal } from 'services/biz/sales-lines'
 import {
-  assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, assertTillTender, findKeyedTillDocument, floatInItsOwnTurn, getFiscalContext, owesDeviceFloat, saleResponse, stornoDoor, tillContext, tillSettings, zIsTheDevices,
+  assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, assertTillTender, deviceRefusal, findKeyedTillDocument, floatInItsOwnTurn, getFiscalContext, owesDeviceFloat, saleResponse, stornoDoor, tillContext, tillSettings, zIsTheDevices,
 } from '../lib/cash-register-till.js'
 
 // FR-21: the till's device, its receipts and the price a device is given live with the cash-register
@@ -270,7 +270,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       try {
         fiscal = await getFiscalContext(orgId, body.warehouseId)
       } catch (e: any) {
-        return status(503, { message: e.message })
+        return status(503, deviceRefusal(e))
       }
 
       const sessionNumber = await nextRegistryNumber(orgId, 'pos_session')
