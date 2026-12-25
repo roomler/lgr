@@ -81,7 +81,7 @@ for (const [what, o] of [['settled as not printed', {}], ['printed by hand', { b
     const was = await besides(w, id)
     const r = await own(w, id, { printed: true, receiptNumber: '41' })
     expect(r.status).toBe(200)
-    expect(r.json.document.row.fiscal.alsoPrinted).toEqual({ receiptNumber: '41', at: expect.any(String), correctable: true })
+    expect(r.json.document.row.fiscal.alsoPrinted).toEqual({ receiptNumber: '41', at: expect.any(String), correctable: true, ...('byHand' in o ? { mayTakeBack: true } : {}) })
     expect(r.json.document.row.fiscal.mayHavePrinted).toBeUndefined()
     expect(await besides(w, id)).toBe(was)
     expect((await trail(id)).map(t => [String(t.userId), t.changes.map((c: any) => [c.field, c.newValue])])).toEqual([[String(w.user._id), [['printed', 'yes'], ['receiptNumber', '41']]]])
@@ -404,7 +404,7 @@ describe('one that comes out after the answer (#1617)', () => {
       expect((await own(w, id, body)).status).toBe(200)
       const now = await fiscalOf(w, id)
       expect(now.mayHavePrinted).toBeUndefined()
-      const { at: _at, correctable: _c, ...stands } = now.alsoPrinted
+      const { at: _at, correctable: _c, mayTakeBack: _m, ...stands } = now.alsoPrinted
       expect(stands).toEqual(left)
     })
   }
