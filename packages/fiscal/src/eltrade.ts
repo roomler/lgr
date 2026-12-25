@@ -560,7 +560,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
         raw = new Uint8Array(await this.exchangeFn(frame, { protocol: 'isl', timeoutMs }))
       } catch (e: any) {
         this.diagnostics = null
-        if (cmd !== ELTRADE_CMD.DIAGNOSTIC_INFO) this.ignoresDiagnostics = false
+        this.ignoresDiagnostics = false // 5Ah's own silence is noted once it is given up on (`readDiagnostics`)
         const message = String(e?.message || e)
         if (isFatalTransportError(message)) {
           // A bridge that gave up waiting is a timeout; one that is gone is not connected.

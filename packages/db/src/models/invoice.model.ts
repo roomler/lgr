@@ -153,7 +153,8 @@ export interface IInvoiceRegister {
     counterBefore?: number
     /**
      * #1650: the number of the device's fiscal memory, as the device said it when this receipt printed: a storno names it, and
-     * nobody can read it once the device is gone. On a fiscal print LGR began, printed or not. Absent: the device did not say.
+     * nobody can read it once the device is gone. On a fiscal print LGR began, printed or not. Absent: the device did not say, or is
+     * no Eltrade (#1651).
      */
     memoryNumber?: string
     receiptNo?: string

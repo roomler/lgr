@@ -220,7 +220,7 @@ paper: where the line lands on the receipt. Deliberately handled both ways becau
 specific:
 
 - the field layout of the diagnostic answer (the serial is found by its shape, and the fiscal memory's number is the field
-  beside it: anything there but 8 digits is no number, and the receipts are kept without one, #1650);
+  right after it: anything there but 8 digits is no number, and the receipts are kept without one, #1650);
 - whether amounts come back with a decimal point or in cents (the A3 sends whole cents in 33h, 35h and
   45h, and a decimal point in 46h);
 - the width of a service-receipt line on 58 mm paper (the POS formats it to 28 characters);

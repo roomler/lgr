@@ -291,7 +291,7 @@ describe('who asks, and when (#1650)', () => {
     w.sim.silent = true
     expect((await getDeviceStatusAnew(ID)).connected).toBe(false)
     w.sim.silent = false
-    expect(w.sent).toBe(0)
+    expect(w.sim.frames).toBe(3) // the status alone, which goes out three times
     unregisterPrinter(ID)
     expect((await getDeviceStatusAnew(ID)).connected).toBe(false)
     expect(await askMemoryNumber(ID)).toBe(false)

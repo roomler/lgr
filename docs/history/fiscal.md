@@ -1768,22 +1768,27 @@ and both sales got one number; the opening amount went out twice. 32 of the 36 c
   one that stood still wakes with its steady clock 130 s on), and `integration/till-short-stall.flow.test.ts` (25 to 130 s, with another
   till on the device meanwhile and with none, and a database that is away).
 
-## A receipt keeps the number of its device's fiscal memory (2026-12-25, #1650)
+## An Eltrade's receipt keeps the number of its fiscal memory (2026-12-26, #1650)
 
 A storno names the fiscal memory of the receipt it reverses (Н-18 чл. 31 ал. 2). LGR kept the device's number only, and a memory
 that is replaced takes its number with it: nobody could say afterwards which one a receipt was in.
 
-- **Where each driver reads it**: Eltrade in 5Ah, which it read already for its model; Tremol in 60h; Datecs (and Daisy) in 5Ah, in the
-  right ISL frame. The pages are quoted in `fiscal/memory-number.ts`. The Datecs and Tremol reads are built from the protocols and
-  have met no hardware. A server connects neither a Tremol nor anything else by the `TremolFiscalPrinter` class, so it reads none.
-- **The Eltrade read took the last field of 8 digits.** With the memory missing that could be `<Sw>`, the switches ("00001000"). It is
-  now the field beside the serial, and never one of only zeros and ones.
-- **How soon a replaced memory is known.** At once when the device connects again or LGR starts; at the first command answered after one
-  that failed. Where the connection outlived the swap and nothing was asked while the device was off: from an Eltrade at the next
-  read of its document count when that went back, else from the device's page or the clocks' cycle, within 6 hours.
-- **A receipt with none**: a device that does not say it; a sale on a Datecs or a Tremol that is in its turn before the question asked
-  at the connect; a slip in text; one a person printed by hand; everything before this release.
+- **An Eltrade only.** It says the number in 5Ah, which its driver read already for the model. The first build asked a Tremol (60h)
+  and a Datecs or Daisy (5Ah) too, as they connected, and its review stopped it: a Tremol that ignores 60h held a sale for 30 s, and
+  an answer that came later was read as the next command's, so a sale the device refused was recorded as printed. Their drivers
+  send what they sent before. Theirs comes with #1651, on real devices.
+- **The read took the last field of 8 digits.** With the memory missing that could be `<Sw>`, the switches ("00001000"). It is now
+  the field after the serial, and never zeros.
+- **How soon a replaced memory is known.** At once when the device connects again or LGR starts; at the next status read after an
+  exchange that failed. Where the connection outlived the swap and nothing was asked while the device was off: at the next read of
+  its document count when that went back, else from the device's page or the clocks' cycle, within 6 hours.
+- **An Eltrade that ignores 5Ah** cost every sale 15 s before this (5Ah three times at the status, and three at the open), and 7.5 s
+  behind it with the first build. The driver now remembers it until another command fails too: 7.5 s once, measured over TCP with the
+  simulator. A storno still asks, for it cannot go without the number. The page waits 5 s for it at most.
+- **A receipt with none**: every make but Eltrade; an Eltrade that does not say it; a slip in text; one a person printed by hand;
+  everything before this release.
 - **Old receipts are left as they are.** Those of a device whose memory never changed could be filled later from what it says now, where
   its receipts' numbers run on without going back and the service's papers show no replacement. Not built.
 - SUPTO version 13: `register.fiscal.memoryNumber`.
-- Tests: `unit/fiscal-memory-number.test.ts` (each driver) and `integration/fiscal-memory-number.flow.test.ts` (the receipts).
+- Tests: `unit/fiscal-memory-number.test.ts` (the driver, and who asks when) and `integration/fiscal-memory-number.flow.test.ts` (the
+  receipts, and the commands the other makes are sent, which are master's).
