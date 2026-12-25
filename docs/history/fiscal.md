@@ -27,6 +27,10 @@ this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one are
   - **A claim answered ok stands in memory too** (#1630, `stands`): a claim that landed and whose answer was lost left the device
     "lost" for every print until its page connected again. Asked again on the same connection, or at the next heartbeat, the row that
     is its own is now read, and memory goes by it. A print that began before that claim stays lost. Without a row there is no ok.
+    An answer slower than one heartbeat cut the print that had begun meanwhile on what that heartbeat put in memory: what is put there
+    while a claim waits for its answer now stays, and a row that went again is still lost at the next heartbeat.
+  - **What a till's bridges hold** (`till-bridges.service.ts`: the yes to its update, and the Desktops page) goes by the same clock: by
+    a process's own, 30 s ahead, a till whose heartbeats were late counted as one that holds nothing.
   - Tests: `integration/fiscal-presence-clocks.flow.test.ts` (the clocks 6 minutes and 1 hour apart, the database sweeping every
     second), and the rows "before its till connected" of `integration/till-short-stall.flow.test.ts`.
   - `connected` / `bridgedBy` (device list, close preview, terminal) = held by this process OR a live

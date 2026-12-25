@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup.js'
 import { createTestOrg, createTestUser, createTestWarehouse, createTestFiscalDevice } from '../helpers/factories.js'
+import { beatenAgo } from '../helpers/wall-clock'
 import { FiscalDevice, FiscalPresence } from 'db/models'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import {
@@ -115,7 +116,8 @@ describe('FR-24.45: the presence row decides who holds a device', () => {
 
   it('a dead row (no heartbeat for 20 s) is anyone\'s', async () => {
     const t = await till()
-    await siblingRow(t, { heartbeatAt: new Date(Date.now() - DEAD_MS - 1000) })
+    await siblingRow(t)
+    await beatenAgo({ deviceId: t.device._id }, DEAD_MS + 1000)
     const ws = fakeWs()
     await handleMessage(ws, register(t, { instanceId: 'tab-new' }))
     expect(ws.last('fiscal:bridge:registered')).toBeTruthy()

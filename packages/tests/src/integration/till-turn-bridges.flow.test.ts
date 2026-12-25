@@ -10,6 +10,7 @@ import { forgetAllHomes, homeScope, hubScope } from 'db/home/home'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestFiscalDevice, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
 import { EltradeSimulator } from '../helpers/eltrade-simulator'
+import { beatenAgo } from '../helpers/wall-clock'
 import { getRepos } from 'services/context'
 import { getNextNumber } from 'services/biz/sequence.service'
 import { signDesktopToken, updateDesktop } from 'services/biz/desktop/desktop.service'
@@ -428,7 +429,7 @@ describe('the yes counts what the till\'s bridges hold (#1287)', () => {
   it('a row that went stale only just now still names its device, one older does not, and another till\'s never', async () => {
     const { w } = await takenOff()
     const of = async (t: { id: string }) => devicesOfTill(w.orgId, await w.row(t))
-    const at = (ms: number) => FiscalPresence.updateOne({ deviceId: w.deviceId }, { $set: { heartbeatAt: new Date(Date.now() - ms) } })
+    const at = (ms: number) => beatenAgo({ deviceId: w.deviceId }, ms)
     const live = await of(w.tillA)
     const other = await of(w.tillB)
     await at(35_000)

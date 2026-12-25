@@ -11,7 +11,7 @@ import { clerkSale, clerkSession, gate, until } from '../helpers/receipt-world'
 import { secondTill, type SecondTill } from '../helpers/second-till'
 import { KEY, fiscalOf, lapse, payment, refund, sale, settle, storno, type Case, type Kind } from '../helpers/two-runs'
 import { forgetDevices, tillWorld, type TillWorld } from '../helpers/till-world'
-import { setClock } from '../helpers/wall-clock'
+import { beatenAgo, setClock } from '../helpers/wall-clock'
 
 /**
  * #1626: a stall of 20 to 100 s. Another process may take the device `DEAD_MS` after the last heartbeat, long before the lease of
@@ -54,7 +54,7 @@ const twoLines = async (w: TillWorld): Promise<Case> => {
 }
 /** Its heartbeats stopped with it, and this process opens the device, as whoever finds its row dead does. */
 async function takesTheDevice(w: TillWorld) {
-  await FiscalPresence.updateOne({ orgId: w.oid }, { $set: { heartbeatAt: new Date(Date.now() - DEAD_MS - 1_000) } }).exec()
+  await beatenAgo({ orgId: w.oid }, DEAD_MS + 1_000)
   expect(await holdServerDevice({ orgId: w.orgId, deviceNumber: ED, deviceId: w.deviceId, label: 'here' })).toBeNull()
 }
 async function stalls(make: (w: TillWorld) => Promise<Case>, place: string) {
@@ -453,7 +453,7 @@ describe('whose row it is (#1626)', () => {
   it('a yes is a heartbeat: nobody takes the device right after it', async () => {
     const k = key()
     await claim(k)
-    await FiscalPresence.updateOne(k, { $set: { heartbeatAt: new Date(Date.now() - DEAD_MS - 1_000) } }).exec()
+    await beatenAgo(k, DEAD_MS + 1_000)
     expect(await heldAllAlong(k, await standing(k))).toBe(true)
     expect((await claimPresence({ ...k, deviceId: String(new mongoose.Types.ObjectId()) }, { kind: 'user', label: 'another', instanceId: 'its tab' }, { connId: 'conn-2' })).ok).toBe(false)
   })

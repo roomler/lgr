@@ -1,4 +1,5 @@
 import { mongoose } from 'db/connection'
+import { FiscalPresence } from 'db/models'
 
 const RealDate = Date
 /**
@@ -14,4 +15,10 @@ export function setClock(by: number) {
     static now() { return RealDate.now() + by }
     static [Symbol.hasInstance](d: unknown) { return Object.prototype.toString.call(d) === '[object Date]' }
   } as any
+}
+
+/** The presence rows of `filter` last heartbeated `ms` ago, by the DATABASE's clock, as everything that reads them asks (#1630). */
+export async function beatenAgo(filter: Record<string, unknown>, ms: number): Promise<void> {
+  const { matchedCount } = await FiscalPresence.updateMany(filter, [{ $set: { heartbeatAt: { $subtract: ['$$NOW', ms] } } }] as any).exec()
+  if (!matchedCount) throw new Error('no presence row to make older')
 }

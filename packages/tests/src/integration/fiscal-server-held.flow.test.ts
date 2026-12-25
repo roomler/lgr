@@ -7,6 +7,7 @@ import { config } from 'config'
 import { tokenize } from 'services/biz/auth.service'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestWarehouse, createTestUser } from '../helpers/factories'
+import { beatenAgo } from '../helpers/wall-clock'
 import { fiscalDeviceController, setOpenCloseTurnWait } from '../../../api/src/controllers/fiscal-device.controller'
 import {
   SERVER_HOLDER_WAIT_MS, heartbeatServerHolds, markServerHeldLost, releaseAllServerDevices, reopenServerHeld,
@@ -228,7 +229,8 @@ describe('B51: the API that serves next opens each device the server held over T
     const id = await device(orgId, warehouseId, { serverHeldAt: new Date() })
     const d = await stored(id)
     // The API before it ended without freeing its row, 18 s ago: it lapses at 20.
-    await FiscalPresence.create({ orgId, deviceNumber: d.deviceNumber, deviceId: id, kind: 'server', label: 'the server', podId: 'ended#1', connId: 'ended', connectedAt: new Date(), heartbeatAt: new Date(Date.now() - 18_000) } as any)
+    await FiscalPresence.create({ orgId, deviceNumber: d.deviceNumber, deviceId: id, kind: 'server', label: 'the server', podId: 'ended#1', connId: 'ended', connectedAt: new Date(), heartbeatAt: new Date() } as any)
+    await beatenAgo({ deviceId: id }, 18_000)
     const started = Date.now()
     expect(await reopenServerHeld({ pollMs: 200 })).toEqual([{ deviceNumber: d.deviceNumber, outcome: 'opened' }])
     expect(Date.now() - started).toBeGreaterThanOrEqual(1_000)
@@ -246,7 +248,8 @@ describe('B51: the API that serves next opens each device the server held over T
     const [l, v] = [await stored(lapses), await stored(live)]
     // The API before it ended 3 s ago: its row lapses 17 s from now. A person's browser keeps its row live (a holder of
     // kind `server` is waited for longer, #1448: below).
-    await FiscalPresence.create({ orgId, deviceNumber: l.deviceNumber, deviceId: lapses, kind: 'server', label: 'the server', podId: 'ended#1', connId: 'ended', connectedAt: new Date(), heartbeatAt: new Date(Date.now() - 3_000) } as any)
+    await FiscalPresence.create({ orgId, deviceNumber: l.deviceNumber, deviceId: lapses, kind: 'server', label: 'the server', podId: 'ended#1', connId: 'ended', connectedAt: new Date(), heartbeatAt: new Date() } as any)
+    await beatenAgo({ deviceId: lapses }, 3_000)
     await FiscalPresence.create({ orgId, deviceNumber: v.deviceNumber, deviceId: live, kind: 'user', label: 'a browser', instanceId: 'tab-1', podId: 'elsewhere#1', connId: 'theirs', connectedAt: new Date(), heartbeatAt: new Date(Date.now() + 60_000) } as any)
     const started = Date.now()
     const out = await reopenServerHeld({ pollMs: 250 })

@@ -7,6 +7,7 @@ import { Desktop, FiscalPresence, OrgHome } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestWarehouse, createTestFiscalDevice, createTestPOSSession } from '../helpers/factories'
+import { beatenAgo } from '../helpers/wall-clock'
 import { makeDesktopStub, enrollBody } from '../helpers/desktop-stub'
 import { createApiApp } from '../../../api/src/api.js'
 import { fiscalHopController, receiptOpenOn } from '../../../api/src/lib/till-receipts.js'
@@ -50,8 +51,8 @@ async function at(ms: number) {
   clock = T0 + ms
   setSystemTime(new Date(clock))
   ;(mongoose.connection as any)._lastHeartbeatAt = clock
-  // The printer's bridge beats on, as a live one does: a device is routed to only while its presence is live.
-  await FiscalPresence.updateMany({}, { $set: { heartbeatAt: new Date(clock) } })
+  // The printer's bridge beats on, as a live one does, by the database's clock, which is never the fake one (#1630): a device is routed to only while its presence is live.
+  await FiscalPresence.updateMany({}, { $currentDate: { heartbeatAt: true } })
 }
 const SERVED = 'build-new'
 
@@ -150,6 +151,7 @@ async function world() {
     orgId: org._id, deviceNumber: device.deviceNumber, deviceId: device._id, kind: 'desktop', label: 'TILL-A',
     podId: POD_ID, podAddr: 'http://pod-a:4001', connId: 'c-a', connectedAt: new Date(clock), heartbeatAt: new Date(clock),
   } as any)
+  await beatenAgo({ deviceId: device._id }, 0)
   const session = await createTestPOSSession(org._id, wh._id, seller._id, { status: 'open' } as any)
   return {
     org, orgId, wh, device, deviceId, tillA, tillB, session: String(session._id),

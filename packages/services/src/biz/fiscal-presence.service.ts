@@ -153,7 +153,14 @@ export async function claimPresence(
   }
   // What the row it replaces may have, and this one has not.
   const without = Object.fromEntries(['userId', 'desktopId', 'instanceId', 'podAddr', 'evict'].filter(f => !(f in doc)).map(f => [f, 1]))
-  const claimed = () => { beats.delete(beatKey(key)); stands(key, doc, at) }
+  const before = beats.get(beatKey(key))
+  // ⚠ What a heartbeat, or a later claim of this connection, put here before this answer came is younger than it, and a print may
+  // have begun on it: it stays, gone since or not. The line from before this claim never does: its row was another.
+  const claimed = () => {
+    const beat = beats.get(beatKey(key))
+    if (beat !== before && beat?.connId === conn.connId) return
+    beats.set(beatKey(key), { connId: conn.connId, kind: holder.kind, claimedAt: now, at })
+  }
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       // An insert: no row has this id. ⚠ Not `create`, which knows no `$currentDate`.
