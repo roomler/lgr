@@ -550,6 +550,30 @@ async function until(what: string, cond: () => boolean | Promise<boolean>, ms = 
 const phaseOf = async (socket: string): Promise<string | null> =>
   control(socket, '/status').then(async r => (await r.json() as any).standby?.phase ?? null, () => null)
 
+describe('the port of an API is its own (#1642)', () => {
+  test('nobody shares it while it serves, and an API that finds its port taken ends, though the other one would share it', async () => {
+    await versionBefore('port')
+    const shares = (port: number) => Bun.serve({ hostname: '127.0.0.1', port, reusePort: true, fetch: () => new Response('not this one') })
+    const theirs = shares(0)
+    const [socket, uri] = [join(scratch, 'p.sock'), mongo.getUri('port')]
+    const late = startsOnly(socket, uri, { PORT: String(theirs.port) })
+    try {
+      await until('the one that came second ends', () => late.exitCode !== null)
+      // Not 7 nor 8, which the supervisor leaves stopped: it starts it again, on another port.
+      expect(late.exitCode).toBe(1)
+      const port = theirs.port!
+      theirs.stop(true)
+      const api = startsOnly(socket, uri, { PORT: String(port) })
+      try {
+        await until('the API serves', () => fetch(`http://127.0.0.1:${port}/api/health`, { headers: FRONT }).then(r => r.status === 200, () => false))
+        let code = 'shared'
+        try { shares(port).stop(true) } catch (e: any) { code = e.code }
+        expect(code).toBe('EADDRINUSE')
+      } finally { api.kill(); await api.exited }
+    } finally { theirs.stop(true); late.kill(); await late.exited }
+  }, 180_000)
+})
+
 describe('B52: a standby answers its supervisor from before it is ready', () => {
   test('before the database answers: it says it starts, refuses the serve and takes the stop; an API with no word opens its control socket no sooner than before', async () => {
     const database = await stallingDatabase('')

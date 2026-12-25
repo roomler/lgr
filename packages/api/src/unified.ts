@@ -185,7 +185,9 @@ if (config.supto.mode === 'production') {
   logger.info('SUPTO mode: PRODUCTION — data immutability enforced, fiscal receipts required')
 }
 
-app.listen({ hostname: config.host, port: config.port })
+// #1642: for this process alone. Elysia shares its port by default: a second server on it then starts without an error, and each
+// gets a part of the requests, on Linux and Windows alike. A port that is taken ends this start instead.
+app.listen({ hostname: config.host, port: config.port, reusePort: false })
 
 logger.info(`LGR Unified running at http://${config.host}:${config.port}`)
 if (apiDocsServed()) logger.info(`Swagger docs at http://${config.host}:${config.port}/swagger`)

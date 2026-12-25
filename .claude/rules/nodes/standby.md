@@ -183,6 +183,10 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
   (`migration_hold.rs#hold_until_settled`, one rule for the switch and a reload in place): never by the attempt's mark
   alone, which may be gone, or say that the version failed, while its API still serves.
 
+- ⚠ **The API's port is its own, and is looked at before each start** (#1642, `supervisor.rs#take_a_free_port`): Elysia shares a port
+  unless told `reusePort: false`, and two servers on one then both start and split its requests, on Linux and Windows. An API that finds
+  its port taken exits 1; its keeper picks another one, with another secret, and says it to who serves and to the ingresses' way. So `main.rs` says both before `sup.add(api)`.
+  The look binds and never listens (a waiting request would get in), and "permission denied" is a taken port on Windows.
 - ⚠ **A standby is never in the supervisor's list of children**: `keep` starts again what exits and counts its exits
   against the version that serves. Every way out of `standby.rs#tend` but a taken one ends the process first; a new way
   out does the same, or a second API is left running with its memory and its port.

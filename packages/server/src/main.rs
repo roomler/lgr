@@ -619,8 +619,11 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             held.extend(api.log.clone());
             let root = install::Root::here();
             let first = sup.serving().first(&front, &mut api.env, root.as_ref().map(install::UpdateState::load).as_ref());
-            sup.add(api);
+            // #1642: both before its first start, which says it here when it finds its port taken.
+            let upstream = std::sync::Arc::new(ingress::Upstream { port: front.port, secret: front.secret.clone() });
+            sup.set_way(upstream.way());
             sup.serving().started(first);
+            sup.add(api);
             if let Some(root) = root {
                 // #980: a start the update helper watches holds the contract migrations, until it is confirmed.
                 sup.add_service(tokio::spawn(migration_hold::run(sup.clone(), root)));
@@ -630,8 +633,6 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             sup.add_service(tokio::spawn(logs::run(held, mongod_plan, log_limits, logs::EVERY)));
 
             // The ingresses last (FR-20.11): the console only while setup is not complete.
-            let upstream = std::sync::Arc::new(ingress::Upstream { port: front.port, secret: front.secret.clone() });
-            sup.set_way(upstream.way());
             let console = !front::setup_complete(&paths.data);
             sup.set_front_info(serde_json::json!({
                 "hosts": front.hosts,
