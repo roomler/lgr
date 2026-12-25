@@ -3766,6 +3766,7 @@
         "held": "Sale {number} printed its receipt on fiscal device {devices}, and its storno prints only there. That device is connected through another server process right now. Nothing was reversed. Try again in a moment.",
         "changing": "Sale {number} printed its receipt on fiscal device {devices}, and its storno prints only there. That device is being taken off its till, or its connection is just changing. Nothing was reversed. Wait a few seconds and try again. If it stays so, ask an administrator which till the device is assigned to.",
         "inactive": "Sale {number} printed its receipt on fiscal device {devices}, and its storno prints only there. That device is not active in LGR. Nothing was reversed. If it is still in use, an administrator turns it on on its page; then connect it and try again.",
+        "missing": "Sale {number} printed its receipt on fiscal device {devices}, and its storno prints only there. LGR has no fiscal device with that number. Nothing was reversed. If it is still in use, an administrator adds it with that number, in the warehouse of the sale; then connect it and try again.",
         "moved": "Sale {number} printed its receipt on fiscal device {devices}, and its storno prints only there. That device is set to another warehouse now. Nothing was reversed. An administrator sets it back to the warehouse of the sale on its page; then connect it and try again."
       },
       "refundNeedsManager": "A refund on a storno receipt needs a manager or an admin.",

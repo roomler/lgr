@@ -69,7 +69,7 @@ async function resumeCashSale(existing: any, hash: string, c: CreateCtx) {
   const resume: CreateCtx = reg.joinedFrom && reg.sessionId
     ? { ...c, joined: await POSSession.findOne({ _id: reg.sessionId, orgId: c.orgId }).lean().exec(), receipt: reg.fiscal?.mode }
     : c
-  return cashSaleAnswer(c, () => resumeKeyedSale(existing, hash, () => cashSaleContext(resume, existing), printerDoor(resume)))
+  return cashSaleAnswer(c, () => resumeKeyedSale(existing, hash, sale => cashSaleContext(resume, sale), printerDoor(resume)))
 }
 
 /**
@@ -192,7 +192,7 @@ async function createCashSale(sale: CashSaleRequest) {
   return cashSaleAnswer(createCtx, async () => {
     const outcome = await insertRegisterDocument(orgId, fields, key ? { key, hash: hash! } : undefined)
     // A racing duplicate of this keyed request won the insert: answer as it does.
-    if ('existing' in outcome) return resumeKeyedSale(outcome.existing, hash!, () => cashSaleContext(createCtx, outcome.existing), printerDoor(createCtx))
+    if ('existing' in outcome) return resumeKeyedSale(outcome.existing, hash!, started => cashSaleContext(createCtx, started), printerDoor(createCtx))
     await upsertTags(orgId, 'invoice', body.tags)
     return runSaleSteps(context, String(outcome.inserted._id), { leased: outcome.inserted })
   })
