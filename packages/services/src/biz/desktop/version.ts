@@ -109,3 +109,9 @@ export function isUpgrade(current: unknown, candidate: unknown): boolean {
   if (!cur) return false
   return compareVersions(next, cur) > 0
 }
+
+/** Whether `a` is an older version than `b`; false where either cannot be read. */
+export function olderVersion(a: unknown, b: unknown): boolean {
+  const [x, y] = [parseVersion(a), parseVersion(b)]
+  return !!x && !!y && compareVersions(x, y) < 0
+}

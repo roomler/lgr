@@ -319,4 +319,72 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await card.getByTestId('rollout-release-devices').click()
     await expect.poll(() => sent.map(s => s.split(' ').slice(0, 2).join(' '))).toEqual([`POST /tills/${TILL_B}/release-devices`])
   })
+
+  test('FR-20.128: sends a till back with a reason, only where one is kept, and says who asked and where it stands', async ({ page }) => {
+    await loginAsAdmin(page)
+    const state = {
+      rollout: rollout({
+        turn: null, state: 'stopped', stoppedBy: 'back', stopReason: 'back_admin', stoppedTill: TILL_B, stoppedWho: 'Maria Petrova',
+        backAsks: [{ desktopId: TILL_B, who: 'Maria Petrova', reason: 'slow page', at: new Date().toISOString(), state: 'asked', ended: null, why: null }],
+      }),
+    }
+    const sent = await stub(page, state)
+    await page.route(/\/api\/org\/[^/]+\/desktops(\?.*)?$/, route => route.fulfill({
+      json: { desktops: [{ ...desktop(TILL_A, 'TILL-A', null), wayBackTo: '0.1.9' }, desktop(TILL_B, 'TILL-B', null)], total: 2, page: 0, size: 25 },
+    }))
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    await expect(page.getByTestId('rollout-state')).toContainText('Maria Petrova')
+    await expect(page.getByTestId('rollout-state')).toContainText('TILL-B')
+    await expect(page.getByTestId('rollout-back-ask')).toContainText('slow page')
+
+    const menuOf = (name: string) => page.locator('tr', { hasText: name }).locator('button').first()
+    await menuOf('TILL-B').click()
+    await expect(page.locator('.v-overlay--active').getByText('Update now')).toBeVisible()
+    await expect(page.getByTestId('desktop-go-back')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.v-overlay--active').getByText('Update now')).toHaveCount(0)
+    await menuOf('TILL-A').click()
+    await page.getByTestId('desktop-go-back').click()
+    await expect(page.getByTestId('go-back-dialog')).toContainText('0.1.9')
+    await expect(page.getByTestId('go-back-confirm')).toBeDisabled()
+    await page.getByTestId('go-back-reason').locator('input').fill('the page is slow')
+    await page.getByTestId('go-back-confirm').click()
+    await expect.poll(() => sent).toContain(`POST /tills/${TILL_A}/go-back {"version":"0.2.0","reason":"the page is slow"}`)
+  })
+
+  test('FR-20.128: an ask is withdrawn; Release again says first that it ends the asks; a press and a way back not made are told', async ({ page }) => {
+    await loginAsAdmin(page)
+    const at = new Date().toISOString()
+    const ask = { id: 'ask-1', desktopId: TILL_B, who: 'Maria Petrova', reason: 'slow page', at, state: 'taken', ended: null as string | null, endedBy: null as string | null, why: null }
+    const stopped = rollout({
+      turn: null, state: 'stopped', stoppedBy: 'back', stopReason: 'back_person', stoppedTill: TILL_A, stoppedWho: null, backAsks: [ask],
+      backPresses: [{ desktopId: TILL_A, at, times: 3 }], backNotMade: [{ desktopId: TILL_A, at, reason: 'installer_did_not_start', to: '0.1.9' }, { desktopId: TILL_C, at, reason: 'called_off', to: '0.1.9' }],
+    })
+    const sent = await stub(page, { rollout: stopped })
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    await expect(page.getByTestId('rollout-back-press')).toContainText('TILL-A')
+    await expect(page.getByTestId('rollout-back-press')).toContainText('3')
+    await expect(page.getByTestId('rollout-back-not-made').first()).toContainText('The installer did not start')
+    await expect(page.getByTestId('rollout-back-not-made').last()).toContainText('called off')
+    await expect(page.getByTestId('desktops-rollout')).not.toContainText(/installer_did_not_start|called_off/)
+    // *Release again* asks first, and does nothing until it is answered.
+    await page.getByTestId('rollout-release').click()
+    await expect(page.getByTestId('release-dialog')).toContainText('TILL-B')
+    expect(sent.filter(s => s.includes('/release'))).toEqual([])
+    await page.getByTestId('release-confirm').click()
+    await expect.poll(() => sent.filter(s => s.includes('/release')).length).toBe(1)
+    await expect(page.getByTestId('release-dialog')).toHaveCount(0)
+
+    await page.getByTestId('rollout-back-withdraw').click()
+    await expect.poll(() => sent).toContain(`POST /tills/${TILL_B}/go-back/withdraw {"id":"ask-1"}`)
+    // Over: nothing to withdraw, and *Release again* asks nothing.
+    Object.assign(ask, { state: 'ended', ended: 'withdrawn', endedBy: 'Ivan Ivanov' })
+    await page.reload({ waitUntil: 'networkidle' })
+    await expect(page.getByTestId('rollout-back-ask')).toContainText('Ivan Ivanov')
+    await expect(page.getByTestId('rollout-back-withdraw')).toHaveCount(0)
+    await page.getByTestId('rollout-release').click()
+    await expect.poll(() => sent.filter(s => s.includes('/release')).length).toBe(2)
+  })
 })

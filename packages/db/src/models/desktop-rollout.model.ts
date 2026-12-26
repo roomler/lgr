@@ -87,6 +87,50 @@ export interface IRolloutTurn {
    * ends by itself at `until` (a part's life), with the turn, or when the write that keeps the yes takes it out.
    */
   parts?: IRolloutPart[]
+  /** FR-20.128: a turn to go BACK in, that somebody asked (`till-turn-back.service.ts`); `backTo` says to what. */
+  back?: IRolloutBack
+}
+
+/** FR-20.128 (B57, step 3): who asked a way back: a person at the till, an administrator (`backAsks`), or the till's own failed check. */
+export type BackBy = 'person' | 'admin' | 'check'
+/** `id`: the shell's own of a person's press, the administrator's ask's, or the check's. */
+export interface IRolloutBack {
+  id: string
+  by: BackBy
+  /** The till's own turn was at `started`, its check not failed: `give_back` returns it there, and its check still counts. */
+  inCheck?: boolean
+}
+
+/** FR-20.128 (section 7): a way back whose installer did not start, or ended without replacing the version; the newest of each till. `over`: *Release again*, so the page shows it no more. */
+export interface IRolloutBackNotMade { desktopId: Types.ObjectId; turn: string; at: Date; reason?: string; to?: string; over?: Date }
+
+/** FR-20.128: a person's press at a till, as the hub first heard it. */
+export interface IRolloutPress { id: string; desktopId: Types.ObjectId; at: Date }
+
+/**
+ * FR-20.128 (B57, step 3): an administrator's ask to send a till back from this version, kept and said to its shell until it
+ * is acknowledged (`takenAt`), and over once the till reports another version (row 92).
+ */
+export interface IRolloutBackAsk {
+  id: string
+  desktopId: Types.ObjectId
+  userId?: string
+  /** The administrator's name, as the page shows it. */
+  who?: string
+  reason: string
+  at: Date
+  takenAt?: Date
+  endedAt?: Date
+  /**
+   * `back`: it reports an older version; `moved`: a newer one; `other_version`, `cannot`: the shell's own answer, or a way
+   * back it could not make; `withdrawn`: by an administrator (`endedBy`); `released`: by *Release again*.
+   */
+  ended?: 'back' | 'moved' | 'other_version' | 'cannot' | 'withdrawn' | 'released'
+  endedBy?: string
+  /** `withdrawn`, `released`: when its shell said that it dropped the ask. Until then a shell that took it is told. */
+  droppedAt?: Date
+  /** `cannot`: why, in the shell's word. */
+  why?: string
 }
 
 /** #1425: one confirm's part of a yes, kept in the record while it asks the processes for theirs. */
@@ -186,6 +230,8 @@ export interface IRolloutCheck {
   devices?: Array<{ id: string; bridge: IRolloutCheckResult; printer: IRolloutCheckResult }>
   /** An admin went on without this till at its `held`: it holds the rollout, and the next till with a device, no more. */
   goneOn?: boolean
+  /** FR-20.128: `back`, and that way back could not be made: this check gives no turn again by itself. */
+  notMade?: boolean
 }
 
 export interface IDesktopRollout extends Document {
@@ -194,9 +240,18 @@ export interface IDesktopRollout extends Document {
   version: string
   state: 'open' | 'stopped'
   stoppedAt?: Date
-  /** `failure`: a till's verdict, or its report that the version crash-loops (#1488); `admin`: *Stop*. */
-  stoppedBy?: 'failure' | 'admin'
+  /** `failure`: a till's verdict, or its report that the version crash-loops (#1488); `admin`: *Stop*; `back`: a way back asked (FR-20.128). */
+  stoppedBy?: 'failure' | 'admin' | 'back'
   stopReason?: string
+  /** `back`: the till that goes back, and the administrator who asked it. */
+  stoppedTill?: Types.ObjectId
+  stoppedWho?: string
+  /** FR-20.128: the administrators' asks to go back from this version, the newest of each till. */
+  backAsks?: IRolloutBackAsk[]
+  /** FR-20.128: the presses at the tills heard, so that one press stops the rollout once, and the page says where and when. */
+  backPresses?: IRolloutPress[]
+  /** FR-20.128: the ways back that could not be made, until the till runs another version or *Release again*. */
+  backNotMade?: IRolloutBackNotMade[]
   /** The admin's first till: the others wait until it has passed, or *Go on without it*. */
   firstTillId?: Types.ObjectId
   turn?: IRolloutTurn | null
@@ -212,7 +267,8 @@ export interface IDesktopRollout extends Document {
   /** Of those, the ones whose printing was refused: refused still, until each speaks again (row 41). */
   silentRefused: IRolloutSilent[]
   /** Tills that asked and were told to wait: the hub tells them at once when the turn is free. */
-  waiting: Array<{ desktopId: Types.ObjectId; since: Date; reason: string }>
+  /** `back`: it waits to go BACK; one that asks no more has given it up (`till-turn-page.service.ts#stillWaits`). */
+  waiting: Array<{ desktopId: Types.ObjectId; since: Date; reason: string; back?: boolean }>
   /** Verdicts of earlier turns, kept under the version they name (row 90). */
   verdicts: Array<{ desktopId: Types.ObjectId; turn: string; verdict: string; at: Date }>
   /**
@@ -271,6 +327,25 @@ const turnSchema = new Schema<IRolloutTurn>(
       type: [new Schema<IRolloutPart>({ name: { type: String, required: true }, deviceIds: { type: [String], default: [] }, until: { type: Date, required: true } }, { _id: false })],
       default: undefined,
     },
+    back: { type: new Schema<IRolloutBack>({ id: { type: String, required: true }, by: { type: String, enum: ['person', 'admin', 'check'], required: true }, inCheck: Boolean }, { _id: false }), default: undefined },
+  },
+  { _id: false },
+)
+
+const backAskSchema = new Schema<IRolloutBackAsk>(
+  {
+    id: { type: String, required: true },
+    desktopId: { type: Schema.Types.ObjectId, required: true },
+    userId: String,
+    who: String,
+    reason: { type: String, required: true },
+    at: { type: Date, required: true },
+    takenAt: Date,
+    endedAt: Date,
+    ended: { type: String, enum: ['back', 'moved', 'other_version', 'cannot', 'withdrawn', 'released'] },
+    endedBy: String,
+    droppedAt: Date,
+    why: String,
   },
   { _id: false },
 )
@@ -319,6 +394,7 @@ const checkSchema = new Schema<IRolloutCheck>(
     printer: checkResult,
     devices: { type: [new Schema({ id: { type: String, required: true }, bridge: checkResult, printer: checkResult }, { _id: false })], default: undefined },
     goneOn: Boolean,
+    notMade: Boolean,
   },
   { _id: false },
 )
@@ -328,8 +404,19 @@ const desktopRolloutSchema = new Schema<IDesktopRollout>(
     version: { type: String, required: true },
     state: { type: String, enum: ['open', 'stopped'], default: 'open' },
     stoppedAt: Date,
-    stoppedBy: { type: String, enum: ['failure', 'admin'] },
+    stoppedBy: { type: String, enum: ['failure', 'admin', 'back'] },
     stopReason: String,
+    stoppedTill: Schema.Types.ObjectId,
+    stoppedWho: String,
+    backAsks: { type: [backAskSchema], default: undefined },
+    backPresses: {
+      type: [new Schema<IRolloutPress>({ id: { type: String, required: true }, desktopId: { type: Schema.Types.ObjectId, required: true }, at: { type: Date, required: true } }, { _id: false })],
+      default: undefined,
+    },
+    backNotMade: {
+      type: [new Schema<IRolloutBackNotMade>({ desktopId: { type: Schema.Types.ObjectId, required: true }, turn: { type: String, required: true }, at: { type: Date, required: true }, reason: String, to: String, over: Date }, { _id: false })],
+      default: undefined,
+    },
     firstTillId: Schema.Types.ObjectId,
     turn: { type: turnSchema, default: null },
     yeses: { type: [yesSchema], default: [] },
@@ -343,7 +430,7 @@ const desktopRolloutSchema = new Schema<IDesktopRollout>(
     skipped: { type: [tillSchema], default: [] },
     silentRefused: { type: [silentSchema], default: [] },
     waiting: {
-      type: [new Schema({ desktopId: { type: Schema.Types.ObjectId, required: true }, since: { type: Date, required: true }, reason: String }, { _id: false })],
+      type: [new Schema({ desktopId: { type: Schema.Types.ObjectId, required: true }, since: { type: Date, required: true }, reason: String, back: Boolean }, { _id: false })],
       default: [],
     },
     verdicts: {

@@ -34,6 +34,39 @@ server restarts nothing. What the server cannot read it says it cannot read.
   ticket of its own, on LGR Desktop.
 - Off Windows nothing changed.
 
+## A way back that somebody asks, the hub's side (2026-12-26, FR-20.128, B57 step 3, #1288)
+
+**The requirement (FR-20.128, its third part):** a till goes back to the version before because a person at it, or an administrator on the
+Desktops page, asks for it, and so does a till whose printer failed its check after its turn was given back. It takes a turn as an
+install does, one till at a time and never one that sells, and its rollout stops in the shop with the words of who asked. Built in
+`till-turn-back.service.ts`; the wire is [the turn's protocol](../architecture/the-turn-protocol.md), "A way back that is asked".
+
+- The turn is given at `asked`, not at `failed` as after a failed check: a `no` ends it, so of three tills sent back together one that
+  begins to sell does not hold up the other two.
+- The administrator's ask lies on the rollout's record of the version it goes back from, in the write that stops it, and not on the
+  till's row: the ask and the stop can never come apart, and it stays on the server whose tills it is for.
+- The page offers it only where the shell says what it can go back to (`wayBackTo`), which no shell says yet: nothing changes in a
+  shop until the shell's side is out.
+- A till that ran an older version again without a word (its server did not answer, and a person sent it back alone) was heard as
+  nothing: it stayed among those that passed, and the next till took the version. So was `verdict: back` of a turn that an administrator
+  had ended meanwhile. Both stop the rollout now.
+- The hub cannot see a till go back alone from a version that never reached it, to a shell from before the turn.
+
+**After its review (the same day):**
+
+- "Go back" pressed during the till's own check, then *Not now*, left its turn at `failed` for ever: the check's pass was dropped, and
+  no other till took any version until an administrator ended the turn. Such a turn keeps that its check has not failed.
+- An ask could be neither withdrawn nor made again, and stopped a released rollout a week later. It can be withdrawn, and *Release
+  again* ends it, with a dialog that says so.
+- A way back whose installer never ran kept the till's printer refused until an administrator came: it says `back_not_made`, and sells.
+- One press stopped the rollout again each time it was given its turn. It stops it once; the page says at which till and when.
+- A turn to go back that ran out left the till's check unacknowledged for ever; a process that stopped between the report and what it
+  meant lost the stop; a report that came late, of a shell that numbers none, made one; a press given up waited on the page for ever.
+- After its second review: *Release again* between a way back not made and the check that passed left every other till with a printer
+  waiting; a verdict said while a yes was being made was acknowledged and lost; a till whose org had moved to another server heard
+  `busy` for ever; the page showed the shell's codes. A turn an administrator ended at `started`, its check passed later, still counts
+  for nobody, as ruled in #1476.
+
 ## The hub hears the check after an update (2026-12-26, FR-20.128, B57, #1288)
 
 **The requirement (FR-20.128):** after its update a till's shell checks its page, its device's link and its printer, and says

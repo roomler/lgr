@@ -15,10 +15,11 @@ import { HomeElsewhereError } from 'db/home/home'
 import { config, nodeRole } from 'config'
 import { logger } from '../../logger/logger.js'
 import { endDesktopFamilies } from '../identity/refresh-scope.js'
-import { isUpgrade, meetsMinimum, parseVersion } from './version.js'
+import { isUpgrade, meetsMinimum, olderVersion, parseVersion } from './version.js'
 import { marksOfAnotherVersion, seenNow, takeReport } from './till-sells.service.js'
 import { fingerprintWords } from './fingerprint-words.js'
 import { liveTurnOf, releaseSilentRefused } from './till-turn.service.js'
+import { dropBackAsks } from './till-turn-left.js'
 import {
   generateEnrollmentCode,
   generateEnrollmentKey,
@@ -681,6 +682,8 @@ export async function reportSelf(
     updateRecovery?: UpdateRecoveryInput
     /** #1287: since when a fetched version waits for a free moment; null when nothing waits. A shell before it says neither. */
     updateWait?: { version: string; since: string; busySecs?: number } | null
+    /** FR-20.128: the version it keeps to go back to; null, or not said by a shell from before it: none. */
+    wayBackTo?: string | null
   },
 ): Promise<{ recoveryReceived: boolean; older: boolean; lost?: true }> {
   // #1286: `heardAt` with `lastSeenAt` (`seenNow`), and, when a version that keeps none of the till's marks wrote the
@@ -689,6 +692,9 @@ export async function reportSelf(
   const unset: Record<string, ''> = { ...marksOfAnotherVersion(desktop) }
   const versionSet: Record<string, unknown> = {}
   if (input.appVersion) versionSet.appVersion = input.appVersion
+  // FR-20.128, row 88: in the one write that names the older version, so that a process that stops here loses nothing.
+  const leaves = desktop.lastPresence?.leftVersion ?? desktop.appVersion
+  if (olderVersion(input.appVersion, leaves)) versionSet['lastPresence.leftVersion'] = leaves
   if (input.hostname) versionSet.hostname = input.hostname
   if (input.os) versionSet.os = { platform: input.os.platform ?? '', version: input.os.version ?? '', arch: input.os.arch ?? '' }
   if (input.capabilities) versionSet.capabilities = input.capabilities
@@ -711,6 +717,11 @@ export async function reportSelf(
     // #1526: until when the till's last fiscal command keeps it in use, by the hub's clock (the till's may be hours off).
     set['lastPresence.updateWait'] = { version, since: new Date(since), ...(busySecs ? { busyUntil: new Date(Date.now() + busySecs * 1000) } : {}) }
   }
+
+  if (newer && input.wayBackTo && parseVersion(input.wayBackTo)) set['lastPresence.wayBackTo'] = input.wayBackTo
+  else if (newer) unset['lastPresence.wayBackTo'] = ''
+  // It runs that version after all: the older one was a report that came late.
+  if (newer && desktop.lastPresence?.leftVersion && input.appVersion && !olderVersion(input.appVersion, desktop.lastPresence.leftVersion)) unset['lastPresence.leftVersion'] = ''
 
   // lgr#999 — sent once by the desktop and kept until the hub says it has it. A report the version
   // it arrives with has already made moot is taken (so the desktop forgets it) and not shown.
@@ -764,6 +775,7 @@ export async function revokeDesktop(
     await endDesktopFamilies(String(desktop._id))
     // #1287 (B56 mend 3, F3): a till gone on without keeps its devices refused no more once it is gone.
     await releaseSilentRefused(orgId, String(desktop._id), undefined, true)
+    await dropBackAsks(orgId, desktop._id)
     return desktop
   }
 
@@ -774,6 +786,7 @@ export async function revokeDesktop(
   await desktop.save()
   // #1287 (B56 mend 3, F3): revoked, it will never speak again: its devices print again on the till they go to.
   await releaseSilentRefused(orgId, String(desktop._id), undefined, true)
+  await dropBackAsks(orgId, desktop._id)
   // The sign-ins redeemed on it and its till's PIN sessions stop refreshing. A refresh re-reads the
   // row anyway (`loadActiveDesktop`); ending them here makes it show at once, with its reason.
   await endDesktopFamilies(String(desktop._id))

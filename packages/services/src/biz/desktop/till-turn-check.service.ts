@@ -3,6 +3,7 @@ import { logger } from '../../logger/logger.js'
 import { parseVersion } from './version.js'
 import { sameVersion } from './till-turn-crash.service.js'
 import { stopFor } from './till-turn-crashes.js'
+import { checkGoesOn } from './till-turn-left.js'
 import { TRIES, dropDeviceProof, listed, passProof, recordOf, same, turnFree, waitersOf, writeIf, type Till } from './till-turn.service.js'
 
 /**
@@ -73,7 +74,10 @@ export async function takeUpdateCheck(orgId: string, till: Till, check: Said, no
     const r = await recordOf(orgId, version)
     const prior = r.checks?.find(c => same(c.desktopId, till._id))
     if (prior?.id === check.id) return done
-    const mine = r.turn && same(r.turn.desktopId, till._id) ? r.turn : null
+    // Step 3: a turn to go back that ran out is nobody's, and holds up no check.
+    const mine = r.turn && same(r.turn.desktopId, till._id) && !(r.turn.back && turnFree(r.turn, now)) ? r.turn : null
+    // It goes back under a turn that was asked, or is about to: whatever its check says is kept once that is over.
+    if (mine?.back && (check.turn !== mine.name || (mine.step === 'going_back' && check.outcome !== 'back'))) return { received: false, notify: [] }
     // Row 90: of an earlier turn of the till, of this version or another.
     if (mine && (mine.legacy ? !!check.turn && check.turn !== mine.name : check.turn !== mine.name)) return done
     if (!mine) {
@@ -85,13 +89,14 @@ export async function takeUpdateCheck(orgId: string, till: Till, check: Said, no
     const hold = mine?.legacy ? mine : null
     const own = mine && !mine.legacy ? mine : null
     if (own && ['asked', 'confirmed', 'installing'].includes(own.step)) return { received: false, notify: [] }
-    if (own && own.step !== 'started' && check.outcome !== 'back') return done
+    if (own && own.step !== 'started' && !checkGoesOn(own) && check.outcome !== 'back') return done
+    const unmade = !!check.turn && !!r.backNotMade?.some(x => same(x.desktopId, till._id) && x.turn === check.turn)
 
     // Rule 13: gone on without under this same turn, it holds the rollout, and the next till with a device, no more.
     const goneOn = !!prior?.goneOn && prior.turn === check.turn && (check.outcome === 'held' || check.outcome === 'printer_owed')
     const entry: IRolloutCheck = {
       ...kept, desktopId: till._id as IRolloutCheck['desktopId'], at: new Date(now),
-      ...(goneOn ? { goneOn: true } : {}),
+      ...(goneOn ? { goneOn: true } : {}), ...(unmade && check.outcome === 'back' ? { notMade: true } : {}),
     }
     const set: Record<string, unknown> = { checks: [...(r.checks ?? []).filter(c => !same(c.desktopId, till._id)), entry] }
     const push: Record<string, unknown> = {}
@@ -100,9 +105,11 @@ export async function takeUpdateCheck(orgId: string, till: Till, check: Said, no
     let tell = false
     if (check.outcome === 'proven') {
       // Its own turn passes by the word. A turn an admin ended is over (as for a word): only the check is kept.
-      const byThis = hold || (!own && (!check.turn || listed(r.passed, till._id) || prior?.outcome === 'printer_owed' || prior?.outcome === 'held'))
+      // Section 9: at `failed` by a press alone, the check that passed ends the turn by itself: nobody goes back from it.
+      const goesOn = checkGoesOn(own)
+      const byThis = hold || goesOn || (!own && (!check.turn || listed(r.passed, till._id) || prior?.outcome === 'printer_owed' || prior?.outcome === 'held' || (unmade && prior?.outcome !== 'back')))
       if (byThis) {
-        if (hold) set.turn = null
+        if (hold || goesOn) set.turn = null
         if (!listed(r.passed, till._id)) push.passed = { desktopId: till._id, ...(name ? { turn: name } : {}), at: new Date(now) }
         Object.assign(set, check.printer.result === 'passed'
           ? { printerAnswered: true, printerProof: { by: 'shell', desktopId: till._id, ...(name ? { turn: name } : {}), at: new Date(now) } }
@@ -121,6 +128,7 @@ export async function takeUpdateCheck(orgId: string, till: Till, check: Said, no
       if (check.outcome === 'back') {
         Object.assign(set, stopFor(r, failedCheck(check), now))
         if (!listed(r.failed, till._id)) push.failed = { desktopId: till._id, ...(name ? { turn: name } : {}), at: new Date(now), reason: failedCheck(check) }
+        if (checkGoesOn(own)) set['turn.back.inCheck'] = false
         if (hold) {
           set.turn = { ...hold, legacy: false, step: 'failed', refusing: false, failedAt: new Date(now), lastWordAt: new Date(now), ...(check.from ? { backTo: check.from } : {}) }
         }
