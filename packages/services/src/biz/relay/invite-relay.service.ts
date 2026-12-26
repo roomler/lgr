@@ -270,9 +270,11 @@ async function repeatOf(node: any, body: ProposeInviteBody, now = new Date()): P
     }).lean().exec()
     if (own) return sameAs(own) ? recorded(own, own.mailOutcome === 'sent' ? 'sent' : 'not_sent') : refuse(409, 'proposal_conflict', 'Another invitation was recorded under this id.')
   }
+  // ⚠ In this order: read before it, the row may be the spent one that a twin of this proposal replaces in between, and this
+  // one would be answered with an invitation that no longer stands.
+  if (await spentToReplace(body, now)) return null
   const row: any = await Invite.findOne({ proposalId: body.proposalId }).lean().exec()
   if (!row) return null
-  if (await spentToReplace(body, now)) return null
   if (!sameAs(row)) return refuse(409, 'proposal_conflict', 'Another invitation was recorded under this id.')
   if (body.offerId !== undefined && row.offerId != null) {
     if (row.existingMember === true) {
