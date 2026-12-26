@@ -122,3 +122,20 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   is gone takes the server's 302 by its URL. `/pos` stays a return root (`return-path.ts`). An org's old
   `OrgApp` row for `pos` is simply never read, whichever way it was set: `pos.*` alone decides who sees
   the till now.
+
+## The sale page takes the build served by itself (FR-20.129, #1293)
+
+`web/.../pos/take-build.ts` decides when, `use-take-build.ts` is its page; every other page keeps `stale.ts`'s built rule.
+
+- ⚠ **Something new the sale page holds goes into `inHand`** (`useTakeBuild` in `PosTerminalView`): what is not there is lost to a
+  reload nobody pressed. An open overlay and `hasUnsavedWork()` count already, a snackbar does not (the offer of the build is one).
+- ⚠ **Nothing is awaited between the last look and the reload**, and from it the page is covered (`takingBuild`): a line rung up
+  into a page that goes is lost.
+- ⚠ **One load for each build served, counted in the tab** (`lgr_builds_taken`), and only for a build that alone has answered for 2
+  minutes: during a deploy both pods answer. Never clear the list on arrival: two builds would then swap for ever.
+- ⚠ **A page that holds a port loads only on the hub's yes** (`POST …/fiscal/device/:id/page-reload`), and only when `resume` would open
+  the port again (`bridgeForReload.holds`): else the cashier stands at the picker after a load nobody asked for. A 404 is a no.
+- ⚠ **After a yes that is not used: `openAgain`, then the word**, said until it is acknowledged. The other way round a print the hub lets
+  through finds the page still shut. From the yes the page makes no new link: a registration ends the hub's refusal.
+- ⚠ **The hub's yes lives in the process that holds the device** (`device-turn.ts#givePageYes`), and `registerBridge` ends it
+  (`endPageYes`). A new way to hold a device ends it too. A question's name that is over is never answered yes again.

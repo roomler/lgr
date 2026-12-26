@@ -47,6 +47,8 @@ The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go throug
   vue-router runs a redirect before `router.beforeEach`, where a fresh load learns the grant (`whenAccessSettled`),
   so there every `canOpenPage` is false (`/orders/` sent a warehouse manager to the customer orders, "Not available").
 
+- **The sale page alone loads a new build by itself** (FR-20.129): [`fiscal/till-pages.md`](fiscal/till-pages.md).
+
 - **A move that fails has one rule, `stale.ts#installChunkRecovery`.** A deploy takes the files of every page
   a tab has not opened, and only a page load brings the new build, so it loads the page: for a chunk that did not
   arrive (any engine's wording, and Vite's `Unable to preload CSS`, the first failure a real deploy gives),

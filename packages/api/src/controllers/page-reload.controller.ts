@@ -1,10 +1,10 @@
 import { Elysia, t } from 'elysia'
-import { FiscalDevice } from 'db/models'
 import { givePageYes, takePageYesBack } from 'fiscal/device-turn'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { FiscalRoute, deviceFromParams, fiscalSelf } from 'fiscal/fiscal-route'
 import { receiptLeftOpen } from 'fiscal/receipt-left'
 import { isOurs, livePresence } from 'services/biz/fiscal-presence.service'
+import { getRepos } from 'services/context'
 import { AuthService } from '../auth/auth.service.js'
 
 /**
@@ -22,7 +22,7 @@ const name = t.String({ minLength: 8, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$'
 const NOT_FOUND = { message: 'Fiscal device not found' }
 
 const numberOf = async (orgId: string, id: string): Promise<string | null> => {
-  const device = await FiscalDevice.findOne({ _id: id, orgId }, { deviceNumber: 1 }).lean().exec()
+  const device = await getRepos().fiscalDevices.findOne({ id, orgId })
   return device ? String(device.deviceNumber) : null
 }
 

@@ -1793,3 +1793,25 @@ that is replaced takes its number with it: nobody could say afterwards which one
 - SUPTO version 13: `register.fiscal.memoryNumber`.
 - Tests: `unit/fiscal-memory-number.test.ts` (the driver, and who asks when) and `integration/fiscal-memory-number.flow.test.ts` (the
   receipts, and the commands the other makes are sent, which are master's).
+
+## The sale page takes the build served by itself, between sales (2026-12-26, FR-20.129, B62 step 1, #1293)
+
+A till can stay on the sale page for days, so the rule that loads a new build at the next move to another page never came to it: its
+page stayed one release behind, then two. Now that page loads the build served, a newer one or, after a way back, an older one.
+
+- **When**: right after a sale that left no warning, or after 2 minutes with an empty cart and no touch. Not with a sale in hand, its
+  answer lost, a dialog or a menu open, a form with edits, a request under way, or a command on its way to the page's printer.
+- **Which**: the other build has answered alone for 2 minutes, the server names it three times in a row, and the page it serves
+  carries it. The page asks `/api/health` every 30 seconds, since an idle till asks for nothing else. One load for each build in a tab;
+  after that the app offers it, as before.
+- **The last sale stays on screen** across the load.
+- **A page that holds a printer's port asks the hub** (`page-reload.controller.ts`, `till.sell`): yes only from the process that holds the
+  device, to the tab whose bridge holds it, with no receipt open, none waiting and no document on its way. From the yes the doors and the
+  device's turn refuse with `till_updating`, until a bridge registers the device, the page gives the yes back, or 2 minutes pass.
+  The page answers a command that comes after the yes with `page_reloading`.
+- **An API from before this** answers 404, which is a no: the page keeps its port and sells, and the app offers the load. A page that
+  holds no port asks nothing, so it takes the older build by itself.
+- A tab does not load within 30 seconds of another tab of the same browser: the one without the port could take it from the one that
+  prints.
+- Tests: `unit/take-build`, `unit/fiscal-bridge-reload`, `unit/page-yes`, `two-node/page-reload` (two real processes) and
+  `e2e/till-takes-build`. The lanes of step 2 are not built.
