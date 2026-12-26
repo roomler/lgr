@@ -14,8 +14,8 @@
   <!-- B56 (#1287): the notice of an install in its turn, with Not now. -->
   <v-dialog :model-value="!!notice" persistent max-width="440" data-notice="update">
     <v-card v-if="notice">
-      <v-card-title>{{ $t('shell.notice.title') }}</v-card-title>
-      <v-card-text>{{ $t('shell.notice.body', { version: notice.version, seconds: left }) }}</v-card-text>
+      <v-card-title>{{ $t(notice.back ? 'shell.notice.backTitle' : 'shell.notice.title') }}</v-card-title>
+      <v-card-text>{{ $t(notice.back ? 'shell.notice.backBody' : 'shell.notice.body', { version: notice.version, seconds: left }) }}</v-card-text>
       <v-card-actions>
         <v-spacer />
         <v-btn variant="flat" color="primary" data-action="not-now" @click="notNow">{{ $t('shell.notice.notNow') }}</v-btn>
@@ -73,7 +73,7 @@ onMounted(async () => {
   onUpdateNotice(showNotice, hideNotice)
   try {
     const up = await updateNotice()
-    if (up) showNotice({ version: up, seconds: 10 })
+    if (up) showNotice({ ...up, seconds: 10 })
   } catch {
     /* an older shell has no notice to show */
   }

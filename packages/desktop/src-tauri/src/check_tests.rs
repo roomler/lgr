@@ -638,7 +638,7 @@ fn the_glue_keeps_the_way_back_until_the_verdict() {
     assert!(taken.find("Outcome::Back =>").unwrap() > taken.find("settle_kept(").unwrap(), "only `proven` settles");
     let over = body(&install, "hand_over");
     assert!(over.find("keep_snapshot(").unwrap() < over.find("start_installer(").unwrap());
-    let back = &install[install.find("fn go_back(").unwrap()..install.find("fn hub_ended(").unwrap()];
+    let back = &install[install.find("    fn go(&self").unwrap()..install.find("    fn warn(&self").unwrap()];
     assert!(back.find("s.refused = from").unwrap() < back.find("spawn_installer(").unwrap(), "refused before its way back's installer");
     assert!(!back.contains("check::change("), "its trial stands until the version before is here: that installer may not take");
     // An installer that did not start leaves this process here, and its check goes on.
@@ -695,15 +695,19 @@ fn a_report_says_the_trial_until_its_verdict() {
 #[test]
 fn the_hubs_turn_for_a_way_back_is_asked_only_once_it_has_the_verdict() {
     let mut t = Till::after(Some(good()));
-    assert!(!t.c.asks_for_the_way_back("1.1.0", false), "an ask on trial passes the version it runs");
+    assert!(t.c.asks_for_the_way_back("1.1.0", false).is_none(), "an ask on trial passes the version it runs");
     t.run(&looks(page(), &[DeviceLook { registered: false, answered: false, ..device() }]), HOUR);
-    assert!(!t.c.asks_for_the_way_back("1.1.0", false), "the hub has not the verdict yet");
+    assert!(t.c.asks_for_the_way_back("1.1.0", false).is_none(), "the hub has not the verdict yet");
     let r = t.c.report.clone().unwrap();
     t.c.heard(&r, Some(&r.id));
-    assert!(t.c.asks_for_the_way_back("1.1.0", false));
-    assert!(!t.c.asks_for_the_way_back("1.1.0", true) && !t.c.asks_for_the_way_back("1.0.0", false));
+    assert_eq!(t.c.asks_for_the_way_back("1.1.0", false), Some(r.id.clone()), "by the id the hub has");
+    // `back_not_due`: said again, and nothing asked until the hub has it again.
+    let mut again = t.c.clone();
+    again.say_again();
+    assert_eq!((again.to_say(None), again.asks_for_the_way_back("1.1.0", false)), (Some(r.clone()), None));
+    assert!(t.c.asks_for_the_way_back("1.1.0", true).is_none() && t.c.asks_for_the_way_back("1.0.0", false).is_none());
     t.c.trial.as_mut().unwrap().outcome = Some(Outcome::Held);
-    assert!(!t.c.asks_for_the_way_back("1.1.0", false));
+    assert!(t.c.asks_for_the_way_back("1.1.0", false).is_none());
 }
 
 // ── The mend of B57's review ────────────────────────────────────────────────────────────────────
@@ -864,7 +868,7 @@ fn a_version_installed_again_after_a_way_back_is_checked_anew() {
     let again = |mut t: Till| {
         t.t += 24 * HOUR;
         t.restart(true);
-        assert!(!t.c.asks_for_the_way_back("1.1.0", false));
+        assert!(t.c.asks_for_the_way_back("1.1.0", false).is_none());
         t.run(&looks(page(), &[device()]), HOUR).map(|(o, _)| o)
     };
     let gone_back = || {

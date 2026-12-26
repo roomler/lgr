@@ -41,6 +41,10 @@ pub enum NavDecision {
 pub enum ShellAction {
     RetryNow,
     Diagnostics,
+    /// Row 88: "Go back to X". ⚠ It only opens the question on the shell's own page: the yes is given there.
+    GoBack,
+    /// The till's page is left because the shell asked it to (`TillWindow`): the one action any page may bring.
+    Close,
 }
 
 /// The scheme the bundled page uses to talk back.
@@ -207,6 +211,8 @@ pub fn decide_navigation(origin: &str, url: &Url) -> NavDecision {
         return match what.as_str() {
             "retry" => NavDecision::Shell(ShellAction::RetryNow),
             "diagnostics" => NavDecision::Shell(ShellAction::Diagnostics),
+            "go-back" => NavDecision::Shell(ShellAction::GoBack),
+            "close" => NavDecision::Shell(ShellAction::Close),
             _ => NavDecision::Block,
         };
     }
@@ -309,11 +315,16 @@ fn prepare_storage(app: &AppHandle, window: &tauri::WebviewWindow, server_url: &
 
 /// Where the bundled unreachable page lives inside the app bundle. For a master it names the server
 /// and, if the outage lasts, the paper book (FR-20.33).
-fn unreachable_url(wait_secs: u64, lang: &str, master: Option<&str>) -> WebviewUrl {
+/// `back`: the version the till can go back to, while the check of the one that runs is not made (row 88).
+fn unreachable_url(wait_secs: u64, lang: &str, master: Option<&str>, back: Option<&str>) -> WebviewUrl {
     let mut page = format!("unreachable.html?wait={wait_secs}&lang={lang}");
     if let Some(server) = master {
         let server: String = url::form_urlencoded::byte_serialize(server.as_bytes()).collect();
         page.push_str(&format!("&kind=master&server={server}"));
+    }
+    if let Some(back) = back {
+        let back: String = url::form_urlencoded::byte_serialize(back.as_bytes()).collect();
+        page.push_str(&format!("&back={back}"));
     }
     WebviewUrl::App(page.into())
 }
@@ -505,7 +516,7 @@ fn open_unreachable(app: &AppHandle, server_url: &str, start_path: Option<&str>)
             None => server_url.to_string(),
         };
         let nav_app = app.clone();
-        let window = WebviewWindowBuilder::new(app, WEB_LABEL, unreachable_url(1, &lang, master_name(server_url).as_deref()))
+        let window = WebviewWindowBuilder::new(app, WEB_LABEL, unreachable_url(1, &lang, master_name(server_url).as_deref(), crate::back_while_unchecked(app).as_deref()))
             .title("LGR")
             .inner_size(1280.0, 800.0)
             .min_inner_size(900.0, 600.0)
@@ -749,6 +760,15 @@ pub fn finish_desktop_oauth(app: &AppHandle, code: &str) {
 /// the window, including the cloud app, so the guard is what stops a remote page spamming
 /// diagnostics bundles. Retry is harmless either way; this keeps both honest.
 fn act_on_shell_request(app: &AppHandle, action: ShellAction) {
+    if action == ShellAction::Close {
+        // ⚠ Only while the shell asks for it, and not from inside the webview's own event.
+        if CLOSE_ASKED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            log(app, "lgr-web: left by its page, closing");
+            let app = app.clone();
+            std::thread::spawn(move || close(&app));
+        }
+        return;
+    }
     // ⚠ The bundled page is served over plain `http` on `tauri.localhost` on Windows (see
     // `decide_navigation`), so "not http(s)" alone called the shell's own page remote there and
     // refused its Retry and Diagnostics buttons.
@@ -770,6 +790,11 @@ fn act_on_shell_request(app: &AppHandle, action: ShellAction) {
             // bridge, not whichever of them happened to look first.
             app.state::<crate::AppState>().wake.ring();
         }
+        ShellAction::GoBack => {
+            log(app, "lgr-web: go-back-requested");
+            crate::ask_to_go_back(app);
+        }
+        ShellAction::Close => {}
         ShellAction::Diagnostics => {
             log(app, "lgr-web: diagnostics-requested");
             match crate::create_diagnostics_bundle(app.clone()) {
@@ -777,6 +802,59 @@ fn act_on_shell_request(app: &AppHandle, action: ShellAction) {
                 Err(e) => log(app, &format!("lgr-web: diagnostics-failed {e}")),
             }
         }
+    }
+}
+
+/// Load the page of the till's window again, where it shows the server's.
+pub fn reload(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(WEB_LABEL).filter(|_| PAGE_LOADED.load(std::sync::atomic::Ordering::SeqCst)) {
+        let _ = w.eval("window.location.reload()");
+    }
+}
+
+/// The till's page is asked to leave (`TillWindow::ask`), and has not answered.
+static CLOSE_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// When its script came back: at once where nothing was asked, else once the person answered.
+static CLOSE_ANSWERED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// ⚠ A navigation, never `destroy` or a close of the window: only a page that is left runs `beforeunload`, where the
+/// till asks about its cart and a form keeps its edits. It goes nowhere: `handle_navigation` takes it.
+const LEAVE: &str = "window.location.href = 'lgr-shell://close'";
+
+/// `lgr-web`, as a way back closes it (`back_desk::close_window`, which decides).
+pub struct TillWindow<'a>(pub &'a AppHandle);
+
+impl crate::back_desk::LgrWindow for TillWindow<'_> {
+    fn open(&self) -> bool {
+        self.0.get_webview_window(WEB_LABEL).is_some()
+    }
+    fn ask(&self) {
+        let answered = || CLOSE_ANSWERED.lock().unwrap_or_else(|p| p.into_inner());
+        *answered() = None;
+        CLOSE_ASKED.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.front();
+        if let Some(w) = self.0.get_webview_window(WEB_LABEL) {
+            let _ = w.eval_with_callback(LEAVE, move |_| *answered() = Some(std::time::Instant::now()));
+        }
+    }
+    fn front(&self) {
+        if let Some(w) = self.0.get_webview_window(WEB_LABEL) {
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+    }
+    fn stays(&self) -> bool {
+        // (a page that does leave says so within that second)
+        let back = CLOSE_ANSWERED.lock().unwrap_or_else(|p| p.into_inner()).is_some_and(|at| at.elapsed().as_secs() >= 1);
+        back && CLOSE_ASKED.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+    fn destroy(&self) {
+        close(self.0);
+    }
+    fn pause(&self) -> bool {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        !self.0.state::<crate::AppState>().stop.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -936,6 +1014,8 @@ mod tests {
         // symptom is an operator saying "nothing happens".
         assert_eq!(decide("lgr-shell://retry"), NavDecision::Shell(ShellAction::RetryNow));
         assert_eq!(decide("lgr-shell://diagnostics"), NavDecision::Shell(ShellAction::Diagnostics));
+        // Any page may bring this one; it does something only while the shell asked for it.
+        assert_eq!(decide(LEAVE.split('\'').nth(1).unwrap()), NavDecision::Shell(ShellAction::Close));
         // Case folding, because a webview may normalise the host.
         assert_eq!(decide("lgr-shell://RETRY"), NavDecision::Shell(ShellAction::RetryNow));
     }

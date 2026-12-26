@@ -267,6 +267,16 @@ fn registered_after(dir: &std::path::Path, recheck: Duration) -> Result<Stored, 
 
 /// `mint_token` on a deadline of the caller's: a machine shutting down has seconds, not twenty.
 pub fn mint_token_within(server_url: &str, timeout: Duration) -> Result<String, EnrollError> {
+    mint_saying(server_url, timeout, &mut false)
+}
+
+/// A gateway answered with no server behind it: as good as no answer (B57 step 3, section 9).
+fn no_server_behind(status: u16) -> bool {
+    matches!(status, 502..=504)
+}
+
+/// `gateway`: the refusal was a gateway's. ⚠ Beside the code, which the bridge reads as it always did.
+fn mint_saying(server_url: &str, timeout: Duration, gateway: &mut bool) -> Result<String, EnrollError> {
     let dir = keystore::secure_dir().map_err(|_| EnrollError("no_secure_storage".into()))?;
     let mut stored = registered(&dir)?;
     let secret = keystore::load_secret(&dir).ok_or_else(|| EnrollError("no_key".into()))?;
@@ -324,6 +334,7 @@ pub fn mint_token_within(server_url: &str, timeout: Duration) -> Result<String, 
                     continue;
                 }
             }
+            *gateway = no_server_behind(status.as_u16());
             return Err(EnrollError(if code.is_empty() { "token_failed".into() } else { code }));
         }
 
@@ -410,16 +421,17 @@ pub fn report_self_within(
     let recovery_received = answer.as_ref().is_some_and(SelfResponse::recovery_received);
     let turn = answer.as_ref().and_then(|r| r.turn.clone());
     let check = answer.as_ref().and_then(SelfResponse::check_received);
+    let back = answer.as_ref().and_then(SelfResponse::back_received);
     // A hub from before #328 sends no assignment, and the record is left as it is.
     let Some(assignment) = answer.and_then(|r| r.assignment) else {
-        return Ok(SelfReported { start_path: None, recovery_received, turn, check });
+        return Ok(SelfReported { start_path: None, recovery_received, turn, check, back });
     };
     let dir = keystore::secure_dir().map_err(|_| EnrollError("no_secure_storage".into()))?;
     // Written only when it changed (`keystore::update` compares), and on the record as it is now.
     let mut moved = None;
     keystore::update(&dir, |s| moved = refresh_assignment(s, assignment).1)
         .map_err(|_| EnrollError("cannot_store_record".into()))?;
-    Ok(SelfReported { start_path: moved, recovery_received, turn, check })
+    Ok(SelfReported { start_path: moved, recovery_received, turn, check, back })
 }
 
 /// The body of `PUT /self`.
@@ -457,7 +469,8 @@ fn self_body(
 /// B56 (#1287): a question of the turn, `POST /api/desktop/v1/turn`, within `timeout` for each of its
 /// two requests. `Ok(None)`: the route is not there, a hub from before the turn, which gives no turn.
 pub fn turn_question(server_url: &str, question: &crate::update::Question, timeout: Duration) -> Result<Option<crate::update::TurnAnswer>, EnrollError> {
-    let token = mint_token_within(server_url, timeout)?;
+    let mut gateway = false;
+    let token = mint_saying(server_url, timeout, &mut gateway).map_err(|e| if gateway { EnrollError("server_away".into()) } else { e })?;
     let url = format!("{}/api/desktop/v1/turn", server_url.trim_end_matches('/'));
     let res = crate::trust::desktop_headers(client_within(server_url, timeout)?.post(&url), server_url, &token)
         .json(question)
@@ -466,10 +479,19 @@ pub fn turn_question(server_url: &str, question: &crate::update::Question, timeo
         return Ok(None);
     }
     if !res.status().is_success() {
-        return Err(EnrollError("turn_failed".into()));
+        return Err(EnrollError(turn_refusal(res.status().as_u16()).into()));
     }
     let v: serde_json::Value = res.json().map_err(|_| EnrollError("bad_response".into()))?;
     crate::update::parse_turn_answer(&v).map(Some).ok_or_else(|| EnrollError("bad_response".into()))
+}
+
+/// Section 9: what an answer of the turn's route with no success says (`way_back::unanswered`).
+fn turn_refusal(status: u16) -> &'static str {
+    match status {
+        401 | 403 | 426 => "turn_refused",
+        s if no_server_behind(s) => "server_away",
+        _ => "turn_failed",
+    }
 }
 
 /// What `report_self` learned.
@@ -483,6 +505,8 @@ pub struct SelfReported {
     pub turn: Option<crate::update::WordAck>,
     /// B57 — the id of the update's check that the hub says it stored.
     pub check: Option<String>,
+    /// B57 step 3 — the id of the administrator's ask whose answer the hub has.
+    pub back: Option<String>,
 }
 
 /// lgr#999 — the crash loop of the running build, said by the start guard before the app starts,
@@ -500,11 +524,12 @@ pub fn report_recovery(
     report: &crate::update::RecoveryReport,
     seq: u64,
     trial: Option<&crate::check::UpdateTrial>,
+    way_back_to: Option<&str>,
     timeout: Duration,
 ) -> Result<bool, EnrollError> {
     let token = mint_token_within(server_url, timeout)?;
     let url = format!("{}/api/desktop/v1/self", server_url.trim_end_matches('/'));
-    let body = recovery_body(app_version, report, seq, trial);
+    let body = recovery_body(app_version, report, seq, trial, way_back_to);
     let res = crate::trust::desktop_headers(client_within(server_url, timeout)?.put(&url), server_url, &token)
         .json(&body)
         .send()?;
@@ -514,12 +539,13 @@ pub fn report_recovery(
     Ok(res.json::<SelfResponse>().is_ok_and(|r| r.recovery_received()))
 }
 
-fn recovery_body(app_version: &str, report: &crate::update::RecoveryReport, seq: u64, trial: Option<&crate::check::UpdateTrial>) -> serde_json::Value {
+fn recovery_body(app_version: &str, report: &crate::update::RecoveryReport, seq: u64, trial: Option<&crate::check::UpdateTrial>, way_back_to: Option<&str>) -> serde_json::Value {
     let mut body = serde_json::json!({
         "appVersion": app_version,
         "clientTime": chrono::Utc::now().to_rfc3339(),
         "updateRecovery": report,
         "seq": seq,
+        "wayBackTo": way_back_to,
     });
     if let Some(trial) = trial {
         body["updateTrial"] = serde_json::json!(trial);
@@ -543,9 +569,18 @@ struct SelfResponse {
     update_check: Option<String>,
     #[serde(default, rename = "updateCheckId")]
     update_check_id: Option<String>,
+    /// B57 step 3 — `"received"` once the hub has the `wayBackAsk` whose id `wayBackAskId` names.
+    #[serde(default, rename = "wayBackAsk")]
+    way_back_ask: Option<String>,
+    #[serde(default, rename = "wayBackAskId")]
+    way_back_ask_id: Option<String>,
 }
 
 impl SelfResponse {
+    fn back_received(&self) -> Option<String> {
+        self.way_back_ask_id.clone().filter(|_| self.way_back_ask.as_deref() == Some("received"))
+    }
+
     fn check_received(&self) -> Option<String> {
         self.update_check_id.clone().filter(|_| self.update_check.as_deref() == Some("received"))
     }
@@ -848,8 +883,7 @@ mod tests {
             window: Some(crate::update::WindowWord { open: true, since: "2026-12-20T10:00:00Z".into() }),
             turn: Some(crate::update::TurnWord::started("T1", "1.2.3")),
             update_wait: None,
-            check: None,
-            trial: None,
+            ..Default::default()
         };
         let body = self_body("1.2.3", &[], None, &extras);
         assert_eq!(body["seq"], 42);
@@ -865,9 +899,9 @@ mod tests {
         // B57: a crash loop's report says the trial too, and none where there is none.
         let report = crate::update::RecoveryReport::no_rollback_kept("1.2.3", "1.2.2", "x", 1);
         let trial = crate::check::UpdateTrial { version: "1.2.3".into(), since: "s".into(), turn: None };
-        let said = recovery_body("1.2.3", &report, 7, Some(&trial));
+        let said = recovery_body("1.2.3", &report, 7, Some(&trial), None);
         assert_eq!((&said["updateTrial"], said["seq"].as_u64()), (&serde_json::json!({ "version": "1.2.3", "since": "s" }), Some(7)));
-        assert!(recovery_body("1.2.3", &report, 7, None).get("updateTrial").is_none());
+        assert!(recovery_body("1.2.3", &report, 7, None, None).get("updateTrial").is_none());
         // B57: the check's acknowledgement is the id the hub stored, and only as "received".
         let id = |t: &str| serde_json::from_str::<SelfResponse>(t).unwrap().check_received();
         assert_eq!(id(r#"{"updateCheck":"received","updateCheckId":"c1"}"#).as_deref(), Some("c1"));

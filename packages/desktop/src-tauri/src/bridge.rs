@@ -449,6 +449,12 @@ impl BridgeState {
         runs
     }
 
+    /// A command begins, and is in flight from here.
+    #[cfg(test)]
+    pub fn hold_command(&self) {
+        assert!(self.begin_command());
+    }
+
     /// Whether new commands are refused because the till is updating.
     #[cfg(test)]
     pub fn held(&self) -> bool {

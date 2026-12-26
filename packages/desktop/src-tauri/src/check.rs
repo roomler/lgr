@@ -279,6 +279,9 @@ pub struct CheckState {
     pub report: Option<UpdateCheck>,
     /// Answered reports that carried it, without its acknowledgement.
     pub unheard: u32,
+    /// The last verdict the hub acknowledged: its id names the way back it starts (step 3).
+    #[serde(default)]
+    pub heard: Option<UpdateCheck>,
 }
 
 /// What this run of the shell has watched. ⚠ Never kept: a failure is watched without a break.
@@ -638,12 +641,22 @@ impl CheckState {
         Some(UpdateTrial { version: running.to_string(), since, turn })
     }
 
-    /// The hub has the verdict `back` of `running`, and the till keeps no turn (`has_turn`): the hub may
-    /// hold one for it at `failed` (row 71), which the first question tells.
-    /// ⚠ Never before the hub has it: an ask that says `runs` = the held version passes that version.
-    pub fn asks_for_the_way_back(&self, running: &str, has_turn: bool) -> bool {
+    /// The hub has the verdict `back` of `running`, and the till keeps no turn (`has_turn`): its id, which the
+    /// first question of its way back names (step 3; row 71: a hold the hub kept is answered by its name).
+    /// ⚠ Never before the hub has it: it orders none for a verdict it does not know.
+    pub fn asks_for_the_way_back(&self, running: &str, has_turn: bool) -> Option<String> {
         let back = |t: &Trial| same_version(&t.version, running) && t.outcome == Some(Outcome::Back);
-        !has_turn && self.report.is_none() && self.trial.as_ref().is_some_and(back)
+        if has_turn || self.report.is_some() || !self.trial.as_ref().is_some_and(back) {
+            return None;
+        }
+        self.heard.as_ref().filter(|c| c.outcome == Outcome::Back && same_version(&c.version, running)).map(|c| c.id.clone())
+    }
+
+    /// `back_not_due`: the hub does not know the verdict it acknowledged. Said again, then asked again.
+    pub fn say_again(&mut self) {
+        if self.report.is_none() {
+            self.report = self.heard.take();
+        }
     }
 
     /// The verdict the next report carries. ⚠ Not while its turn's `started` is unheard (`waits_for`):
@@ -660,7 +673,8 @@ impl CheckState {
         }
         if ack == Some(sent.id.as_str()) {
             self.unheard = 0;
-            return self.report.take();
+            self.heard = self.report.take();
+            return self.heard.clone();
         }
         self.unheard = self.unheard.saturating_add(1);
         None

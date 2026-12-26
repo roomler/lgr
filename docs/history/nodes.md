@@ -48,8 +48,8 @@ install does, one till at a time and never one that sells, and its rollout stops
   begins to sell does not hold up the other two.
 - The administrator's ask lies on the rollout's record of the version it goes back from, in the write that stops it, and not on the
   till's row: the ask and the stop can never come apart, and it stays on the server whose tills it is for.
-- The page offers it only where the shell says what it can go back to (`wayBackTo`), which no shell says yet: nothing changes in a
-  shop until the shell's side is out.
+- The page offers it only where the shell says what it can go back to (`wayBackTo`), as the shell's side does (below): a till with a
+  shell from before that is offered nothing.
 - A till that ran an older version again without a word (its server did not answer, and a person sent it back alone) was heard as
   nothing: it stayed among those that passed, and the next till took the version. So was `verdict: back` of a turn that an administrator
   had ended meanwhile. Both stop the rollout now.
@@ -74,7 +74,7 @@ install does, one till at a time and never one that sells, and its rollout stops
 
 **The requirement (FR-20.128):** after its update a till's shell checks its page, its device's link and its printer, and says
 what it found; the hub keeps it, shows it on the Desktops page with its reasons, and lets the next till go, or not, by it. This
-is the hub's side; no shell says it yet, and a till of today is served as before but for the third point.
+is the hub's side; a till whose shell is from before its own side of it (below) is served as before but for the third point.
 
 - `updateCheck` on the shell's report, acknowledged by its id once stored: `proven`, `back` (a check failed: the rollout stops),
   `printer_owed` (the turn passes on; a till with a device waits until a printer in the shop answers under the version) and `held` (the check could
@@ -4233,6 +4233,40 @@ arrives, or calls it off, and the version before serves on. Nothing asks for it 
   - No standby is started when the two releases do not know each other by `oldestSupervisor` and `oldestApi`.
 - Not built here: a run or a request that held every try of one window left out of the next (row 60), which needs what the helper
   writes down; the device of a bridge that registers in a drain left unprobed (row 9), after B57.
+
+## A till goes back because somebody asks, the shell's side (2026-12-26, FR-20.128, B57 step 3, #1288)
+
+Before it a shell went back by itself after a crash loop or a failed check whose turn it still held, and nobody could ask for it.
+
+**The requirement (FR-20.128, its shell's part):** a till that keeps the version before goes back to it when a person at it says
+so, when an administrator asks on the Desktops page, or when a check fails after its turn was given back. One till at a time, never
+one that sells; only a person whose server gives no order goes alone, after a second yes.
+
+- Every report says `wayBackTo`: the version kept, verified as it was kept and not refused, else `null`.
+- "Go back to X" on the shell's page says first what it costs (the version, the printer away for the install, a cart in hand), then
+  the turn's two questions with `back`, the notice of 10 seconds with *Not now*, the built wait, X's installer. What it waits for is
+  said on the page. The page for a server it cannot reach leads there while the new version's trial stands (row 88).
+- Alone: no answer in 10 seconds, a server from before this, a 500, a refused credential, or ten minutes in which it could not
+  tell; a second yes in words that are true for that reason, and the server asked once more first; X then says `verdict: back`,
+  `back_person`, of a turn it keeps.
+- *Call it off* holds until X's installer starts. On the till's own turn, whose check still runs, the turn is given back to its
+  check. A press that ended with its shell starts nothing.
+- What sells is said by its cause; on the cloud the page has a button that closes the LGR window.
+- `desktop:go-back` is kept before it is answered, taken once by its `id`, and answered until the hub has the answer (row 92).
+- A failed check with no turn (row 38, the cloud) asks for one with `by: check` once the hub has the verdict.
+- The per-user Windows build only. The per-machine build and Linux keep no installer the shell can run: no button there, and
+  `wayBackTo` is `null`. macOS keeps none either.
+- A yes whose installer did not start, or ended without X: kept on disk, the printer opens, and the hub hears `back_not_made`.
+  With a hub that does not know that word the turn stands until an administrator ends it, and the shell's page says so.
+- The first review found a press that was called off and went back all the same; since then the decisions are out of `main.rs`
+  (`back_desk.rs`), and one test walks from the press to X's first report with a fault at every step.
+- The second review ran the shell's decisions against the hub's own code. *Release again* during a till's check left its turn for ever:
+  the hub had it at `started` again, the shell took `stale` for its end, and nobody said the verdict; the next till waited. A verdict
+  that landed while the questions were out was overwritten by an older copy of the turn. A yes lost with its answer could leave the hub
+  refusing a till whose own word, `acted: false`, had changed nothing. The walk has those events in the middle now.
+- "Close the LGR window" destroyed it, with the cart or the form in it. It leaves its page as a browser does, which asks first (in the
+  till) or keeps the edits (in a form); where no answer comes in 5 seconds the button says what may be lost, and closes it at a second
+  press. The hub was then asked again with the window still said to be open, and answered a minute's wait more.
 
 ## A new version of the shell is on trial until its check (2026-12-26, FR-20.128, B57, #1288)
 

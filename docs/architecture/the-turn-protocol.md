@@ -265,7 +265,7 @@ person decides.
 | `why` | What it is |
 |---|---|
 | `receipt_open`, `sale_in_hand`, `storno_in_hand` | Known: a receipt open on its device, a sale, a storno. The shell names it as that. |
-| `cloud_window_open` | Its LGR window is open, on the cloud. The shell says "close the LGR window", with a button that does it. |
+| `cloud_window_open` | Its LGR window is open, on the cloud. The shell says "close the LGR window", with a button that does it, by way of that page's own question about what is not finished in it. |
 | `page_unheard` | Its page has said nothing since its window opened. The shell loads the page again, once; then it counts as the next row. |
 | `receipt_unknown`, `hub_started`, `shell_reconnected`, `key_rotated`, `home_frozen`, `home_thawed`, `unknown` | The hub cannot tell. Most pass by themselves within 90 seconds. |
 
@@ -286,6 +286,10 @@ turn, until it is acknowledged.
 - A turn given at `asked` ends, and the next till goes.
 - The till's OWN turn, asked to go back inside its check: it returns to `started` (`acted: true`), and its check goes on, on disk too.
 - The till's own turn whose check FAILED stays at `failed` (`acted: false`): nothing was called off.
+- `acted: false` may also mean that the hub stands at `going_back` by a yes the till never heard. So the shell then says
+  `back_not_made`, reason `called_off`, which ends that yes and does nothing at any other step.
+- `stale` at the second question of the till's OWN turn, asked by a press or an ask alone: that turn is at `started` again (*Release
+  again*, a withdrawal), or over (its check passed). The shell keeps it at `started` and says its verdict once it has one.
 
 A shell starts no way back that no open press, ask or failed check stands for: it looks right before the second question, after its
 answer, and after the notice. **A check that passes while the till's own turn is at `failed` by a press alone** counts as at `started`:
@@ -959,7 +963,7 @@ again (#1434 mend 3).
   till with a device waits `printer_unproven` until a printer answers on a till in `passed`, or a shell says
   `printerAnswered` (B57). The tills without a device go on.
 - **What B57 still adds to the printer's proof** (#1288): the shell's own `printerAnswered` and `updateCheck`, judged on every
-  device the till carries (no shell says them yet). The hub's own status read after every registration, through the
+  device the till carries (a shell from before FR-20.128 says neither). The hub's own status read after every registration, through the
   counted printer, is built for an Eltrade alone (FR-20.128): a Tremol, a Datecs and a Daisy get #1526's ask after an update and no
   other, until #1651, since a late answer of theirs is read as the next command's.
 - **The hub's marks on a command** (`fiscal:command`; `fiscal/hub-read.ts#hubMarks`): `probe: true` = no person asked for it, so its

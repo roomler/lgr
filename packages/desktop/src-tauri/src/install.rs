@@ -630,6 +630,7 @@ pub fn install(
         app,
         version,
         way_back: rollback_tail().is_some() && unkept.is_none(),
+        back_to: None,
         handover: std::cell::RefCell::new(Some((update, bytes, unkept))),
         log,
     };
@@ -718,6 +719,8 @@ impl crate::update::TurnHub for HubHere<'_> {
             update_wait: None,
             check: None,
             trial: crate::check::trial_word_in(&self.dir, self.version, crate::update::now_unix()),
+            way_back_to: crate::way_back::offered_in(&self.dir, self.version).ok(),
+            back_answer: crate::update::read_turn(&crate::update::turn_path(&self.dir)).back_answer_to_say(),
         };
         // The word's own 10 seconds after a credential minted as built (20 s, twice at most): 50 in all.
         let put = within.saturating_sub(std::time::Duration::from_secs(40)).max(std::time::Duration::from_secs(1));
@@ -735,20 +738,45 @@ pub struct TillHere<'a> {
     pub app: &'a tauri::AppHandle,
     pub version: &'a str,
     way_back: bool,
+    /// The version a way back goes to, for the notice.
+    back_to: Option<&'a str>,
     handover: std::cell::RefCell<Option<Handover>>,
     pub log: &'static str,
 }
 
 impl<'a> TillHere<'a> {
     /// The till for a way back (section 3): nothing to hand over but the kept installer.
-    pub fn for_way_back(app: &'a tauri::AppHandle, version: &'a str) -> Self {
-        Self { app, version, way_back: true, handover: std::cell::RefCell::new(None), log: "update" }
+    pub fn for_way_back(app: &'a tauri::AppHandle, version: &'a str, back_to: &'a str) -> Self {
+        Self { app, version, way_back: true, back_to: Some(back_to), handover: std::cell::RefCell::new(None), log: "update" }
     }
 
     /// Change the turn `turn` kept. `Err` when it is not kept, or the change is not on disk.
     fn change_held(&self, turn: &str, change: impl FnOnce(&mut crate::update::HeldTurn)) -> Result<(), String> {
         let dir = crate::paths::local_dir(self.app)?;
         crate::update::change_held_at(&crate::update::turn_path(&dir), turn, change).inspect_err(|e| self.warn(&format!("turn {turn}: {e}; nothing acts on it")))
+    }
+
+    /// Start the installer of `back_to` and exit for it.
+    fn go(&self, turn: Option<&str>, back_to: &str) -> Result<(), String> {
+        let (installer, _) = way_back_installer(self.app, back_to)?;
+        let dir = crate::paths::local_dir(self.app)?;
+        // B57: the version it goes back from is not installed here again until a newer one appears, as
+        // after a crash loop. Kept before the installer, which ends this process.
+        // ⚠ Its trial stands, with its verdict, until the version before has started: were it over here, an
+        // installer that did not take would let this one be proven, and the way back deleted.
+        let from = crate::update::TurnTill::runs(self);
+        crate::update::change_state(self.app, |s| s.refused = from);
+        crate::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
+        match spawn_installer(&dir, turn, &installer, &|m| self.warn(m)) {
+            Ok(run) => {
+                self.info(&format!("the installer of {back_to} runs (pid {}), {}: exiting for it", run.pid, turn.map_or("with no turn".into(), |t| format!("turn {t}"))));
+                std::process::exit(0);
+            }
+            Err(e) => {
+                crate::RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
+                Err(e)
+            }
+        }
     }
 
     fn warn(&self, msg: &str) {
@@ -779,8 +807,10 @@ impl crate::update::TurnTill for TillHere<'_> {
 
     fn notice(&self, version: &str) -> bool {
         use tauri::Emitter;
-        crate::update::NOTICE.show(version);
-        let _ = self.app.emit_to("main", "shell:update-notice", serde_json::json!({ "version": version, "seconds": crate::update::NOTICE_SECS }));
+        // A way back's says where it goes, whichever version its turn is of.
+        let version = self.back_to.unwrap_or(version);
+        crate::update::NOTICE.show(version, self.back_to.is_some());
+        let _ = self.app.emit_to("main", "shell:update-notice", serde_json::json!({ "version": version, "seconds": crate::update::NOTICE_SECS, "back": self.back_to.is_some() }));
         // Over the till's window: the shell's own, brought to the front.
         if let Some(w) = self.app.get_webview_window("main") {
             let _ = w.show();
@@ -858,10 +888,19 @@ impl crate::update::TurnTill for TillHere<'_> {
         !stop.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    fn back_waits(&self) -> bool {
+        crate::way_back::HERE.in_hand() || crate::update::change_turn(self.app, |t| t.back_waits())
+    }
+
+    fn person_waits(&self) -> bool {
+        crate::update::change_turn(self.app, |t| t.person_waits())
+    }
+
     fn can_go_back(&self, back_to: &str) -> bool {
         match way_back_installer(self.app, back_to) {
             Ok(_) => true,
             Err(e) => {
+                crate::way_back::found_invalid(back_to);
                 // Once, not at every tick that asks the second question again (ruling 2).
                 if CANNOT_GO_BACK.first(&format!("{back_to} {e}")) {
                     self.warn(&format!(
@@ -874,38 +913,22 @@ impl crate::update::TurnTill for TillHere<'_> {
         }
     }
 
-    fn going_back(&self, turn: &str) -> Result<(), String> {
+    fn going_back(&self, turn: &str, not_made: bool) -> Result<(), String> {
         let (now, uptime) = (crate::update::now_unix(), procs::uptime());
         self.change_held(turn, |h| {
             h.step = crate::update::HeldStep::GoingBack;
             h.since = now;
             h.uptime = uptime;
             h.way_back_after = None;
+            h.not_made_ok = not_made;
+            h.back_spawned = false;
         })?;
         self.info(&format!("the way back's yes for turn {turn}, kept"));
         Ok(())
     }
 
     fn go_back(&self, turn: &str, back_to: &str) -> Result<(), String> {
-        let (installer, _) = way_back_installer(self.app, back_to)?;
-        // B57: the version it goes back from is not installed here again until a newer one appears, as
-        // after a crash loop. Kept before the installer, which ends this process.
-        // ⚠ Its trial stands, with its verdict, until the version before has started: were it over here, an
-        // installer that did not take would let this one be proven, and the way back deleted.
-        let from = self.runs();
-        crate::update::change_state(self.app, |s| s.refused = from);
-        crate::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
-        let dir = crate::paths::local_dir(self.app)?;
-        match spawn_installer(&dir, Some(turn), &installer, &|m| self.warn(m)) {
-            Ok(run) => {
-                self.info(&format!("the installer of {back_to} runs (pid {}) for turn {turn}: exiting for it", run.pid));
-                std::process::exit(0);
-            }
-            Err(e) => {
-                crate::RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
-                Err(e)
-            }
-        }
+        self.go(Some(turn), back_to)
     }
 
     fn hub_ended(&self, turn: &str) {
@@ -919,14 +942,24 @@ impl crate::update::TurnTill for TillHere<'_> {
         let _ = self.change_held(turn, |h| h.way_back_after = Some(at));
     }
 
-    fn way_back_stuck(&self, turn: &str) {
+    fn not_made(&self, turn: &str, why: &str) -> Result<(), String> {
+        let path = crate::update::turn_path(&crate::paths::local_dir(self.app)?);
+        crate::way_back::not_made_at(&path, &self.app.state::<crate::AppState>().bridge, &crate::way_back::HERE, turn, why)
+            .inspect_err(|e| self.warn(&format!("turn {turn}: its way back was not made ({why}), and that is not kept ({e})")))?;
+        self.warn(&format!("turn {turn}: its way back was not made ({why}); the till carries fiscal commands again"));
+        Ok(())
+    }
+
+    fn way_back_stuck(&self, turn: &str, why: &str, not_made: bool) {
         // In this process first: the disk may be what failed.
-        *WAY_BACK_STUCK.lock().unwrap_or_else(|e| e.into_inner()) = Some(turn.to_string());
-        let _ = self.change_held(turn, |h| h.way_back_stuck = true);
+        crate::way_back::HERE.set_stuck(Some(crate::way_back::Stuck { turn: turn.into(), why: why.into(), not_made }));
+        if !not_made {
+            let _ = self.change_held(turn, |h| h.way_back_stuck = true);
+        }
     }
 
     fn is_stuck(&self, h: &crate::update::HeldTurn) -> bool {
-        h.way_back_stuck || WAY_BACK_STUCK.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(h.turn.as_str())
+        h.way_back_stuck || crate::way_back::HERE.is_stuck(&h.turn)
     }
 
     fn learn_due(&self, turn: &str) -> bool {
@@ -944,12 +977,64 @@ impl crate::update::TurnTill for TillHere<'_> {
     }
 }
 
+impl crate::way_back::BackTill for TillHere<'_> {
+    fn no_installer(&self, h: &crate::update::HeldTurn) -> bool {
+        no_installer_of(h)
+    }
+
+    fn stands(&self, b: &crate::way_back::AskedBack) -> bool {
+        crate::update::change_turn(self.app, |t| t.stands_here(&crate::way_back::HERE, &b.id))
+    }
+
+    fn starts(&self, b: &crate::way_back::AskedBack) -> bool {
+        crate::update::change_turn(self.app, |t| t.starts_here(&crate::way_back::HERE, &b.id))
+    }
+
+    fn go_in(&self, turn: &str, b: &crate::way_back::AskedBack, confirm_sent: bool) -> Result<bool, String> {
+        let path = crate::update::turn_path(&crate::paths::local_dir(self.app)?);
+        let uptime = procs::uptime();
+        let (own, saved) = crate::update::change_turn_at(&path, |t| {
+            let own = t.go_in(turn, b, confirm_sent);
+            t.held.iter_mut().for_each(|h| h.uptime = uptime);
+            own
+        });
+        crate::update::say_now();
+        saved.inspect_err(|e| self.warn(&format!("turn {turn} is not kept as it goes back ({e}); nothing acts on it")))?;
+        self.info(&format!("turn {turn} kept as it goes back to {}{}", b.to, if confirm_sent { ", its second question on its way" } else { "" }));
+        Ok(own)
+    }
+
+    fn second_refused(&self, turn: &str, stale: bool) {
+        crate::update::change_turn(self.app, |t| t.second_refused(turn, stale));
+        if stale {
+            self.info(&format!("turn {turn} is not one to go back in any more: the till sells on, and its check goes on where it was under way"));
+            crate::update::say_now();
+        }
+    }
+
+    fn heard(&self, said: &crate::update::TurnWord, ack: &crate::update::WordAck) {
+        crate::heard_word(self.app, said, ack);
+    }
+
+    fn release(&self) {
+        self.app.state::<crate::AppState>().bridge.release_hold();
+        self.info("the way back is off: the till carries fiscal commands again");
+    }
+
+    fn go_alone(&self, turn: Option<&str>, to: &str) -> Result<(), String> {
+        self.go(turn, to)
+    }
+}
+
+/// Section 6, on this machine: no installer of `h` runs or can still start. A told turn's by name: its version's,
+/// and at `failed` / `going_back` its way back's too (#1418 mend 1, ruling 5).
+pub fn no_installer_of(h: &crate::update::HeldTurn) -> bool {
+    let suffixes = crate::update::installer_suffixes(h, platform().and_then(artifact_tail));
+    crate::update::no_installer_runs(h, &procs::Here, procs::uninstaller().as_deref(), &suffixes)
+}
+
 /// The way back that cannot be made, logged once per version and reason (ruling 2).
 static CANNOT_GO_BACK: crate::update::Once = crate::update::Once::new();
-
-/// The turn whose way back had its yes and could not run, in this process (#1418 mend 2, ruling 1):
-/// its second question is never asked again, even when the disk refused `way_back_stuck`.
-static WAY_BACK_STUCK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// When the first question is next asked to learn a stuck turn's state (`update::learn_turn`).
 static LEARN_AT: std::sync::Mutex<Option<(String, i64)>> = std::sync::Mutex::new(None);
@@ -1011,21 +1096,27 @@ pub fn nsis_escape(arg: &str) -> String {
 /// not on disk, and then no installer is spawned (#1418 mend 1, ruling 1).
 pub fn keep_installer_path(path: &std::path::Path, turn: &str, file: &str) -> Result<(), String> {
     let (now, uptime) = (crate::update::now_unix(), procs::uptime());
-    let (found, saved) = crate::update::change_turn_at(path, |t| match t.held.as_mut().filter(|h| h.turn == turn) {
-        Some(h) => {
-            if !h.installer_paths.iter().any(|p| p == file) {
-                h.installer_paths.push(file.to_string());
+    let (kept, saved) = crate::update::change_turn_at(path, |t| {
+        let off = t.nobody_asks();
+        let h = t.held.as_mut().filter(|h| h.turn == turn).ok_or_else(|| format!("{}: turn {turn} is not kept", crate::update::TURN_NOT_KEPT))?;
+        if h.step == crate::update::HeldStep::GoingBack && !h.back_spawned {
+            // ⚠ In the one write after which it is called off no more: called off before it, nothing starts.
+            if off {
+                return Err(crate::way_back::CALLED_OFF.to_string());
             }
-            h.since = now;
-            h.uptime = uptime;
-            true
+            // ⚠ A way back's first: what the turn's install left says nothing of this one.
+            h.back_spawned = true;
+            h.installers.clear();
+            h.installer_paths.clear();
         }
-        None => false,
+        if !h.installer_paths.iter().any(|p| p == file) {
+            h.installer_paths.push(file.to_string());
+        }
+        h.since = now;
+        h.uptime = uptime;
+        Ok(())
     });
-    if !found {
-        return Err(format!("{}: turn {turn} is not kept", crate::update::TURN_NOT_KEPT));
-    }
-    saved
+    kept.and(saved)
 }
 
 /// Section 6: the shell starts every installer itself. The file it runs from is kept on the turn
@@ -1036,7 +1127,7 @@ pub fn keep_installer_path(path: &std::path::Path, turn: &str, file: &str) -> Re
 pub fn spawn_installer(dir: &std::path::Path, turn: Option<&str>, installer: &std::path::Path, warn: &dyn Fn(&str)) -> Result<crate::update::InstallerRun, String> {
     let path = turn_path_of(dir);
     if let Some(turn) = turn {
-        keep_installer_path(&path, turn, &installer.display().to_string()).map_err(|e| format!("installer_not_started: {e}"))?;
+        keep_installer_path(&path, turn, &installer.display().to_string()).map_err(|e| if e == crate::way_back::CALLED_OFF { e } else { format!("installer_not_started: {e}") })?;
     }
     let mut command = std::process::Command::new(installer);
     #[cfg(windows)]

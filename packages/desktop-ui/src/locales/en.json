@@ -243,7 +243,73 @@
     "notice": {
       "title": "LGR Desktop is about to update",
       "body": "LGR Desktop updates to {version} in {seconds} seconds. The till is back in about a minute.",
-      "notNow": "Not now"
+      "notNow": "Not now",
+      "backTitle": "LGR Desktop is about to go back",
+      "backBody": "LGR Desktop goes back to {version} in {seconds} seconds. The till is back in about a minute."
+    },
+    "goBack": {
+      "title": "The version before",
+      "button": "Go back to {to}",
+      "aloneButton": "Go back without the server",
+      "callOff": "Call it off",
+      "costTitle": "Go back to {to}?",
+      "cost": "LGR Desktop {from} is replaced by {to}. The LGR window closes and the fiscal printer is away for the seconds of the install. A cart that is not finished is lost: finish it or write it down first. {from} is not installed on this till again.",
+      "no": "No, stay",
+      "yes": "Go back to {to}",
+      "aloneTitle": "Go back to {to} without the server?",
+      "aloneCost": "So nobody has checked whether another till is updating now or whether a receipt is printing on this till's printer. A receipt that the office is printing here can be cut off and has to be voided and issued again. The server is asked once more first; if it answers, its answer counts. Go on only if no receipt is printing.",
+      "aloneYes": "No receipt is printing: go back",
+      "state": {
+        "offered": "{to} is still kept on this till. Go back to it if {from} does not work here.",
+        "asking": "Asking the server whether this till may go back to {to} now.",
+        "going": "This till is going back to {to}. New receipts are refused until it is done.",
+        "stuck": "The server agreed, but the installer of {to} did not start, and the server keeps this till's printer closed. An administrator has to end this till's turn on the Desktops page.",
+        "ordered": "An administrator asked this till to go back to {to}. It goes when the till is free.",
+        "stuckDisk": "The server agreed, but the disk of this computer is full, so the till could not go back and refuses new receipts. Free some space: the till then sells again by itself."
+      },
+      "waits": {
+        "turn_held": "Waiting to go back to {to}: another till is updating now. This till goes after it.",
+        "receipt_open": "Waiting to go back to {to}: a receipt is open on this till's printer. Finish it.",
+        "server_on_trial": "Waiting to go back to {to}: the shop's server was just updated and is still being checked.",
+        "command_runs": "Waiting to go back to {to}: the printer is still answering a command.",
+        "installer_runs": "Waiting to go back to {to}: another installer is still running on this computer.",
+        "sale_in_hand": "Waiting to go back to {to}: a sale is open on this till. Finish it or clear the cart.",
+        "storno_in_hand": "Waiting to go back to {to}: a storno is open on this till. Finish it or close it.",
+        "cloud_window_open": "Waiting to go back to {to}: the LGR window is open, and while it is, the server counts this till as selling. Close the LGR window.",
+        "page_unheard": "Waiting to go back to {to}: the server has not heard from the LGR window. The window was loaded again; the till asks again in a few seconds.",
+        "sells_unknown": "Waiting to go back to {to}: the server cannot tell right now whether this till is selling. It asks again by itself.",
+        "home_elsewhere": "Waiting to go back to {to}: the company's data is moving to another server, so no till is changed now.",
+        "turn_not_kept": "Waiting to go back to {to}: the disk of this computer is full. Free some space; the till sells meanwhile.",
+        "not_now": "\"Not now\" was pressed. The till asks again in ten minutes.",
+        "other": "Waiting to go back to {to}. The till sells meanwhile and asks again by itself."
+      },
+      "failed": {
+        "kept_installer_invalid": "The till did not go back: the kept installer is damaged. Install the version before from the server's download page.",
+        "back_below_min": "The till did not go back: the server no longer accepts the version before.",
+        "installer_not_started": "The till did not go back: the installer did not start. The till sells on {from}. You can try again.",
+        "installer_ended": "The till did not go back: the installer ended without putting the version before in place. The till sells on {from}. You can try again.",
+        "turn_not_kept": "The till did not go back: the disk of this computer is full. Free some space and try again.",
+        "no_rollback_kept": "The till did not go back: the version before is not kept on this till any more.",
+        "other": "The till did not go back: the installer did not start. The till sells on {from}."
+      },
+      "aloneState": {
+        "no_answer": "The server does not answer. This till keeps asking. You can also go back to {to} without the server.",
+        "cannot_order": "The server is of an older version and cannot order a way back. You can go back to {to} without it.",
+        "server_error": "The server answers with an error. This till keeps asking. You can also go back to {to} without the server.",
+        "credential_refused": "The server does not accept this till's registration, so it cannot order a way back. You can go back to {to} without it; an administrator has to look at the registration.",
+        "cannot_tell": "For ten minutes the server could not tell whether this till may go back now. It keeps asking. You can also go back to {to} without its answer."
+      },
+      "aloneWhy": {
+        "no_answer": "The server did not answer.",
+        "cannot_order": "The server is of an older version and does not know a way back.",
+        "server_error": "The server answered with an error.",
+        "credential_refused": "The server does not accept this till's registration.",
+        "cannot_tell": "The server answers, but it cannot tell whether this till may go back now."
+      },
+      "closeWindow": "Close the LGR window",
+      "closeAsking": "The LGR window is asked to close. If it asks a question, answer it there.",
+      "closeLoses": "The LGR window does not answer. If a question is open in it, answer that one. Closed from here, it loses what is not finished in it: a cart, a sale just begun, a form.",
+      "closeAnyway": "Close it all the same"
     }
   }
 }

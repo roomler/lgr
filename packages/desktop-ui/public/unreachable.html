@@ -72,6 +72,7 @@
     background: #f0a901; margin-right: 8px; vertical-align: middle;
     animation: pulse 1.6s ease-in-out infinite;
   }
+  .btn[hidden] { display: none; }
   @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
 </style>
 </head>
@@ -87,6 +88,8 @@
     <div class="row">
       <a class="btn btn-primary" href="lgr-shell://retry" data-i18n="retry">Retry now</a>
       <a class="btn" href="lgr-shell://diagnostics" data-i18n="diagnostics">Create diagnostics bundle</a>
+      <!-- Row 88: only while the check of a new version is not made. The question is the shell's own page's. -->
+      <a class="btn" id="go-back" hidden href="lgr-shell://go-back">Go back to {to}</a>
     </div>
   </div>
 
@@ -112,6 +115,7 @@
       next: 'Следващ опит след',
       retry: 'Опитай сега',
       diagnostics: 'Създай диагностичен пакет',
+      goBack: 'Върни към {to}',
       masterTitle: 'Сървърът на обекта {server} не отговаря — опитваме отново',
       paper: 'Ако това продължи, издавайте касови бележки от кочан, докато сървърът се върне: това е законният резервен ред, докато софтуерът не работи.'
     },
@@ -122,6 +126,7 @@
       next: 'Nächster Versuch in',
       retry: 'Jetzt erneut versuchen',
       diagnostics: 'Diagnosepaket erstellen',
+      goBack: 'Zurück zu {to}',
       masterTitle: 'Der Geschäftsserver {server} antwortet nicht — erneuter Versuch',
       paper: 'Wenn es andauert, stellen Sie Belege aus dem Quittungsblock aus, bis der Server zurück ist: Das ist der gesetzliche Ersatzweg, solange die Software nicht läuft.'
     },
@@ -132,6 +137,7 @@
       next: 'Следен обид за',
       retry: 'Обиди се сега',
       diagnostics: 'Создај дијагностички пакет',
+      goBack: 'Врати на {to}',
       masterTitle: 'Серверот на продавницата {server} не одговара — се обидуваме повторно',
       paper: 'Ако ова продолжи, издавајте сметки од блок, додека серверот не се врати: тоа е законскиот резервен начин додека софтверот не работи.'
     }
@@ -145,6 +151,14 @@
       var node = document.querySelector('[data-i18n="' + key + '"]');
       if (node) node.textContent = dict[key];
     });
+  }
+
+  // Row 88 — ⚠ textContent only, as below: the version arrives in the URL.
+  var back = params.get('back');
+  if (back) {
+    var button = document.getElementById('go-back');
+    button.textContent = ((dict && dict.goBack) || 'Go back to {to}').replace('{to}', back);
+    button.hidden = false;
   }
 
   // FR-20.33 — a desktop paired with a shop server names it, and after two minutes of outage
