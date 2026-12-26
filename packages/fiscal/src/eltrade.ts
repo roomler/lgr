@@ -452,6 +452,8 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   private diagnostics: EltradeDiagnostics | null = null
   /** It answers and said nothing to 5Ah: no document asks it again, 7.5 s each time, until another command fails too (#1650). */
   private ignoresDiagnostics = false
+  /** It said 5Ah once on this connection: a later silence is a lost answer, and the next document asks again (#1650). */
+  private saidDiagnostics = false
   /** The last document number it said. */
   private lastDocument = 0
   private taxRates: (number | null)[] | null = null
@@ -634,12 +636,13 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     // Calc '0': skip the firmware checksum (the device then answers FFFF for it) — nothing here
     // needs it, and computing it on every connect only keeps the device busy.
     const { data } = await this.request(ELTRADE_CMD.DIAGNOSTIC_INFO, '0', { check: false, timeoutMs: TIMEOUT_MS.print })
-      .catch((e: unknown) => { this.ignoresDiagnostics = saidNothing(e); throw e })
+      .catch((e: unknown) => { this.ignoresDiagnostics = !this.saidDiagnostics && saidNothing(e); throw e })
     const d = parseEltradeDiagnostics(data)
     if (!d.serialNumber && !d.fiscalMemoryNumber) {
       throw new EltradeError(`Eltrade ${cmdLabel(ELTRADE_CMD.DIAGNOSTIC_INFO)}: unexpected answer "${data}"`, 'protocol', ELTRADE_CMD.DIAGNOSTIC_INFO)
     }
     this.diagnostics = d
+    this.saidDiagnostics = true
     this.ignoresDiagnostics = false
     return d
   }

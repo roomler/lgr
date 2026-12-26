@@ -1783,7 +1783,8 @@ that is replaced takes its number with it: nobody could say afterwards which one
   exchange that failed. Where the connection outlived the swap and nothing was asked while the device was off: at the next read of
   its document count when that went back, else from the device's page or the clocks' cycle, within 6 hours.
 - **An Eltrade that ignores 5Ah** cost every sale 15 s before this (5Ah three times at the status, and three at the open), and 7.5 s
-  behind it with the first build. The driver now remembers it until another command fails too: 7.5 s once, measured over TCP with the
+  behind it with the first build. The driver now remembers it until another command fails too (never of a device that said 5Ah once on the connection: one lost
+  answer left every receipt after it without a number): 7.5 s once, measured over TCP with the
   simulator. A storno still asks, for it cannot go without the number. The page waits 5 s for it at most.
 - **A receipt with none**: every make but Eltrade; an Eltrade that does not say it; a slip in text; one a person printed by hand;
   everything before this release.

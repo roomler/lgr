@@ -79,7 +79,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   attempt and again with its outcome, or none. Never of the device's row, of another attempt or of one printed by hand. A
   print judged or settled later keeps what stood. The driver reads it with its first status and forgets it when an exchange
   fails or the document count goes back; `askMemoryNumber` asks anew, in a turn of its own, as the server connects the
-  device, with the clocks' cycle (start, then 6 h) and from the device's page. One that ignores 5Ah costs one sale 7.5 s, not each.
+  device, with the clocks' cycle (start, then 6 h) and from the device's page. One that ignores 5Ah costs one sale 7.5 s, not each;
+  one that said it once on the connection is asked again by the next document.
   ⚠ **A Tremol, a Datecs and a Daisy are asked nothing new, on no path** (until #1651, on real devices): their receipts have
   no number, and the page says LGR does not read it yet (`capabilities.ts`, `fiscalMemoryNumber`). A Tremol that ignored 60h
   held a sale for 30 s, and its late answer was read as the next command's: that driver checks neither NBL nor CMD, and the

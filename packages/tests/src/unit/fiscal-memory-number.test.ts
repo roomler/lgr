@@ -143,6 +143,16 @@ describe('an Eltrade that answers everything but 5Ah (#1650)', () => {
     expect((await w.p.getStatus()).fiscalMemoryNumber).toBe('44123456')
   })
 
+  it('one that said it once is not taken for one that cannot: after a lost answer the next document has it again', async () => {
+    const w = world()
+    expect((await w.p.getStatus()).fiscalMemoryNumber).toBe('44123456')
+    w.silent = PAGE
+    await refreshMemoryNumbers(() => false)
+    expect(w.p.fiscalMemoryNumber).toBeUndefined()
+    w.silent = ''
+    expect((await w.p.getStatus()).fiscalMemoryNumber).toBe('44123456')
+  })
+
   it('asked by the refresh first: the sale after does not wait for it again', async () => {
     const w = world()
     w.silent = PAGE
