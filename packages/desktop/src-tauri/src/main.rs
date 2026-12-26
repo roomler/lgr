@@ -621,9 +621,12 @@ fn back_offered(app: &AppHandle) -> Result<String, String> {
 }
 
 /// Row 88: the version "Go back to X" names on the page for a server it cannot reach: only while the check of
-/// the version that runs is not made.
+/// the version that runs is not made, a verdict *held* after 15 minutes included (its trial stands).
 pub(crate) fn back_while_unchecked(app: &AppHandle) -> Option<String> {
-    on_trial_undecided(app)?;
+    let running = app.package_info().version.to_string();
+    if !update::load_state(app).on_trial(&running) {
+        return None;
+    }
     back_offered(app).ok()
 }
 

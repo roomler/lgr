@@ -501,7 +501,7 @@ fn the_glue_of_a_way_back_that_is_asked() {
     let ask = body("admin_asks_back");
     assert!(ask.find("change_turn_at(").unwrap() < ask.find("say_now()").unwrap());
     // Row 88: that page offers it only while the check is not made, and never goes back by itself.
-    assert!(body("back_while_unchecked").contains("on_trial_undecided(app)?;"));
+    assert!(body("back_while_unchecked").contains("if !update::load_state(app).on_trial(&running) {\n        return None;"));
     assert!(!body("ask_to_go_back").contains("ask_back("));
     // No other version is taken while a way back is asked.
     let auto = body("start_auto_update");
