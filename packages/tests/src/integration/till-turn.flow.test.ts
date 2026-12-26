@@ -2592,7 +2592,7 @@ describe('#1434 mend 2: the way back asks its own second question; a person\'s w
     expect(await confirmOf(w, t, { serverOnTrial: async () => true })).toMatchObject({ answer: 'no', reason: 'server_on_trial' })
     expect((await rollout(w)).turn).toMatchObject({ step: 'failed', refusing: false })
     // The till free: yes, sealed, and its printing refused from that yes.
-    expect(await confirmOf(w, t)).toEqual({ answer: 'yes', turn: t, version: OFFER.version })
+    expect(await confirmOf(w, t)).toEqual({ answer: 'yes', turn: t, version: OFFER.version, notMade: true })
     const back = (await rollout(w)).turn
     expect(back).toMatchObject({ name: t, step: 'going_back', refusing: true, sealed: true })
     expect(await deviceRefusedBy(w.deviceId)).toBe(t)
@@ -2600,7 +2600,7 @@ describe('#1434 mend 2: the way back asks its own second question; a person\'s w
     expect((await tillTurnForGate()).installSince).toBe(new Date(back.wayBackAt).toISOString())
     // Asked again (its answer lost, or a late copy): yes again, never `stale`; nothing renewed but the gate's clock, which
     // moves forward only (#1434 mend 4, ruling 2).
-    expect(await confirmOf(w, t)).toEqual({ answer: 'yes', turn: t, version: OFFER.version })
+    expect(await confirmOf(w, t)).toEqual({ answer: 'yes', turn: t, version: OFFER.version, notMade: true })
     const again = (await rollout(w)).turn
     expect(again).toMatchObject({ step: 'going_back', refusing: true, sealed: true, confirmId: back.confirmId })
     expect(new Date(again.wayBackAt).getTime()).toBeGreaterThanOrEqual(new Date(back.wayBackAt).getTime())
@@ -2767,7 +2767,7 @@ describe('#1434 mend 3: an undo never touches a sealed turn; End keeps the refus
     // Sealed: asked again at once (busy 0), the way back's yes is said again, nothing renewed.
     const sealedTurn = (await rollout(w)).turn
     expect(sealedTurn).toMatchObject({ name: t, step: 'going_back', sealed: true, refusing: true })
-    expect(await confirmOf(w, t)).toEqual({ answer: 'yes', turn: t, version: OFFER.version })
+    expect(await confirmOf(w, t)).toEqual({ answer: 'yes', turn: t, version: OFFER.version, notMade: true })
     // The first confirm's undo lands after: it matches nothing, and the way back that runs stays refused.
     const saidAgain = (await rollout(w)).turn
     expect(await eventually(async () => landed(), 4_000)).toBe(true)
@@ -2813,7 +2813,7 @@ describe('#1434 mend 3: an undo never touches a sealed turn; End keeps the refus
       return exec()
     }, () => confirmOf(w, t))
     expect(hooked).toBe(1)
-    expect(result).toEqual({ answer: 'yes', turn: t, version: OFFER.version })
+    expect(result).toEqual({ answer: 'yes', turn: t, version: OFFER.version, notMade: true })
     expect((await rollout(w)).turn).toMatchObject({ name: t, step: 'going_back', sealed: true, refusing: true, confirmId: 'first-confirm' })
     expect(await deviceRefusedBy(w.deviceId)).toBe(t)
   })
@@ -2931,7 +2931,7 @@ describe('#1434 mend 4: an ended turn is not replaced by a new one; a way back\'
     await word(w, w.tillA, { step: 'started', turn: t, version: OFFER.version })
     expect(await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'failed', backTo: '0.2.0' })).toMatchObject({ acted: true })
     const t0 = Date.now()
-    const yesT = { answer: 'yes', turn: t, version: OFFER.version }
+    const yesT = { answer: 'yes', turn: t, version: OFFER.version, notMade: true }
     expect(await confirmOf(w, w.tillA, t, { now: t0 })).toEqual(yesT)
     const sealed = (await rollout(w)).turn
     expect(new Date(sealed.wayBackAt).getTime()).toBe(t0)
@@ -2962,7 +2962,7 @@ describe('#1434 mend 5: a way back\'s yes said again is a word of the turn for "
     await word(w, w.tillA, { step: 'started', turn: t, version: OFFER.version })
     expect(await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'failed', backTo: '0.2.0' })).toMatchObject({ acted: true })
     const t0 = Date.now()
-    const yesT = { answer: 'yes', turn: t, version: OFFER.version }
+    const yesT = { answer: 'yes', turn: t, version: OFFER.version, notMade: true }
     expect(await confirmOf(w, w.tillA, t, { now: t0 })).toEqual(yesT)
     // Its answer lost, asked again 14 minutes on: yes, and that is the till's latest word of its turn.
     const t14 = t0 + 14 * 60_000
