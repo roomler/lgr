@@ -2322,6 +2322,7 @@
         "statementBalance": "Statement balance",
         "statementDate": "Statement date",
         "status": "Status",
+        "statusAnsweredAt": "Answered a status on",
         "statusHistory": "Status history",
         "statutoryHours": "Statutory working hours",
         "stockSource": "Stock source",

@@ -192,7 +192,7 @@ describe('order-insensitive digests of the home parts (FR-20.80)', () => {
       }],
       ['fiscaldevices', {
         _id: id('e9'), orgId, name: 'Back office printer', firmwareVersion: '1.04', warehouseId: id('ea'), workstationId: id('eb'), isActive: false,
-        deactivatedAt: at(3), status: 'offline', createdAt: at(1), updatedAt: at(3),
+        deactivatedAt: at(3), status: 'offline', statusAnsweredAt: at(2), createdAt: at(1), updatedAt: at(3),
       }],
     ]
   }

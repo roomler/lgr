@@ -3,22 +3,20 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { config } from 'config'
 import { Desktop, FiscalDevice } from 'db/models'
-import { buildFrame } from 'fiscal/datecs'
 import { deviceTurn, documentOnItsWay } from 'fiscal/device-turn'
 import { getPrinter, onDesktopDeviceAnswered } from 'fiscal/fiscal-device.service'
-import { setLongSilenceForTests } from 'fiscal/hub-read'
+import { byTheHubItself, setLongSilenceForTests } from 'fiscal/hub-read'
 import { fiscalInFlight } from 'fiscal/in-flight'
-import { buildTremolFrame } from 'fiscal/tremol'
 import { workInFlight } from 'services/background/work-in-flight'
 import { tokenize } from 'services/biz/auth.service'
 import { signDesktopToken } from 'services/biz/desktop/desktop.service'
 import { pauseSchedulers, resumeSchedulers, stopSchedulers } from 'services/scheduler/registry'
 import { gracefulStop, resetGracefulStopForTests } from '../../../api/src/front/graceful-stop'
 import { fiscalDeviceController } from '../../../api/src/controllers/fiscal-device.controller'
-import { handleClose, handleMessage } from '../../../api/src/websocket/fiscal-bridge'
+import { handleMessage } from '../../../api/src/websocket/fiscal-bridge'
 import { mayAsk } from '../../../api/src/websocket/till-printer-ask'
 import { clearCollections, setupTestDB, teardownTestDB } from '../setup'
-import { EltradeSimulator } from '../helpers/eltrade-simulator'
+import { closeWires, wire, type Command, type Man } from '../helpers/bridge-wire'
 import { createTestFiscalDevice, createTestOrg, createTestPerson, createTestWarehouse } from '../helpers/factories'
 
 /**
@@ -27,15 +25,12 @@ import { createTestFiscalDevice, createTestOrg, createTestPerson, createTestWare
  */
 const signer = (new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret })) as any).decorator.jwt
 const STATUS: Record<string, number> = { eltrade: 0x4A, tremol: 0x20, datecs: 0x4A + 0x20, daisy: 0x4A + 0x20 }
-type Man = 'eltrade' | 'tremol' | 'datecs' | 'daisy'
-type Command = { cmd: number; probe?: boolean; protocol?: string; timeoutMs?: number }
 
-const open: any[] = []
 beforeAll(async () => { await setupTestDB() }, 60_000)
 afterAll(async () => { await teardownTestDB() }, 60_000)
 afterEach(async () => {
   setLongSilenceForTests(null)
-  for (const ws of open.splice(0)) await handleClose(ws)
+  await closeWires()
   await Bun.sleep(50)
   await clearCollections()
 }, 30_000)
@@ -43,38 +38,6 @@ afterEach(async () => {
 const until = async (is: () => unknown, ms = 10_000) => {
   for (const end = Date.now() + ms; !(await is()) && Date.now() < end;) await Bun.sleep(5)
   return !!(await is())
-}
-
-/** The other end of the wire. `answer`: what each command waits for, and whether it is answered at all. */
-function wire(manufacturer: Man, answer: (c: Command, n: number) => Promise<unknown> | unknown = () => true) {
-  const sim = new EltradeSimulator()
-  const commands: Command[] = []
-  const sent: any[] = []
-  let line: Promise<unknown> = Promise.resolve()
-  const ws: any = { raw: {}, close() {}, commands, sent }
-  const carry = async (m: any) => {
-    const frame = Buffer.from(m.frame, 'base64')
-    const c: Command = { cmd: frame[3], probe: m.probe, protocol: m.protocol, timeoutMs: m.timeoutMs }
-    commands.push(c)
-    try {
-      const said = await answer(c, commands.length)
-      if (said === false) throw new Error('the device did not answer within 30000 ms')
-      if (typeof said === 'string') throw new Error(said)
-      const back = manufacturer === 'eltrade' ? Buffer.from(await sim.exchange(frame))
-        : manufacturer === 'tremol' ? buildTremolFrame(1, frame[3], '1') : buildFrame(1, frame[3] - 0x20, '12,1,1,1')
-      await handleMessage(ws, { type: 'fiscal:response', commandId: m.commandId, frame: back.toString('base64') })
-    } catch (e: any) {
-      await handleMessage(ws, { type: 'fiscal:response:error', commandId: m.commandId, error: e.message })
-    }
-  }
-  ws.send = (text: string) => {
-    const m = JSON.parse(text)
-    sent.push(m)
-    if (m.type === 'fiscal:command') line = line.then(() => carry(m))
-  }
-  ws.info = () => sent.filter(m => m.type === 'fiscal:bridge:info')
-  open.push(ws)
-  return ws
 }
 
 async function shop(manufacturer: Man, over: { till?: boolean; known?: boolean } = {}) {
@@ -255,7 +218,7 @@ describe('never beside a document, in a drain, or at a stop', () => {
     try {
       pauseSchedulers()
       await s.register(ws)
-      const read = getPrinter(s.id).readDateTime!().catch(() => /* the double's clock is no date */ null)
+      const read = getPrinter(s.id).readDateTime!()
       await until(() => ws.commands.length)
       resumeSchedulers()
       await Bun.sleep(1_300)
@@ -360,6 +323,17 @@ describe('no document waits longer for it', () => {
     }
   })
 
+  it('what the hub does by itself meanwhile is a document like any other: it takes the answer, and its commands end it', async () => {
+    const s = await shop('tremol')
+    const ws = wire('tremol', async (_c, n) => { if (n === 1) await Bun.sleep(300) })
+    await s.register(ws)
+    await until(() => ws.commands.length)
+    const its = byTheHubItself(() => sale(s.id))
+    const next = sale(s.id)
+    await Promise.all([its, next])
+    expect(ws.commands.map((c: Command) => [c.cmd, c.probe])).toEqual([[0x20, true], [0x30, true], [0x20, undefined], [0x30, undefined]])
+  })
+
   it('a sale that comes after the read is over asks for itself, however soon', async () => {
     const s = await shop('tremol')
     const ws = wire('tremol')
@@ -375,7 +349,7 @@ describe('no document waits longer for it', () => {
     await s.register(ws)
     await until(() => ws.commands.length)
     await deviceTurn(s.id, async () => {
-      await getPrinter(s.id).readDateTime!().catch(() => /* the double's clock is no date */ null)
+      await getPrinter(s.id).readDateTime!()
       await getPrinter(s.id).getStatus()
     })
     expect(ws.commands.map((c: Command) => c.cmd).filter((c: number) => c === 0x20)).toHaveLength(2)

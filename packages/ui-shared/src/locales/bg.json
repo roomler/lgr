@@ -2322,6 +2322,7 @@
         "statementBalance": "Салдо по извлечение",
         "statementDate": "Дата на извлечение",
         "status": "Статус",
+        "statusAnsweredAt": "Отговори на статус на",
         "statusHistory": "История на статусите",
         "statutoryHours": "Законоустановено работно време",
         "stockSource": "Източник на наличност",

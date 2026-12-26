@@ -16,10 +16,25 @@ import type { FiscalDeviceStatus, IFiscalPrinter, StatusPart } from './types.js'
  *   and waits no longer than for its own. ⚠ A storno and a Z ask nothing first and do wait longer: such a device is asked
  *   only once it is known to answer (`device-reach.ts#answersStatus`).
  */
-const asking = new AsyncLocalStorage<true>()
+const asking = new AsyncLocalStorage<'read' | 'other'>()
 
-/** Whether the command sent now is the hub's own read, nobody's sale or press. */
-export const asksForTheHub = (): boolean => asking.getStore() === true
+/**
+ * Whether the command sent now is the hub's own, with no person behind it: then it carries `probe: true` (the contract's rules
+ * 8 and 10). ⚠ A till is sent back to the version before only for commands WITHOUT the mark that its printer left unanswered, so
+ * one the hub sends by itself and does not mark sends a till back for a printer that is switched off, and one that a
+ * person pressed and that is marked hides a printer that fails.
+ */
+export const asksForTheHub = (): boolean => asking.getStore() !== undefined
+
+/**
+ * Runs what the hub began by itself on a device: a timer's or a scheduler's (the clocks, the memory's number, a forgotten
+ * session's close, an owed Z once its device is back). Every new one goes through here or `readForHub`. ⚠ Never around
+ * what a person's request does, the owed Z that goes first in its turn among it.
+ */
+export const byTheHubItself = <T>(run: () => T): T => asking.run('other', run)
+
+/** Whether this is the read of `readForHub`, which neither takes an answer from itself nor forgets one. */
+const isTheRead = () => asking.getStore() === 'read'
 
 /** A document came between two commands of the hub's read, and goes first. Nothing is said of the device by it. */
 export class HubReadGaveWay extends Error {
@@ -68,7 +83,7 @@ export async function readForHub(deviceId: string, printer: IFiscalPrinter): Pro
   }
   const read: Read = { answer: undefined!, began: performance.now() }
   const over = () => { read.ended = performance.now() }
-  read.answer = asking.run(true, () => printer.statusInParts === true
+  read.answer = asking.run('read', () => printer.statusInParts === true
     ? printer.getStatus(part).finally(over).then(status => { if (gaveWay) throw new HubReadGaveWay(); return status })
     : turn(() => printer.getStatus().finally(over)))
   reads.set(printer, read)
@@ -87,7 +102,7 @@ export async function readForHub(deviceId: string, printer: IFiscalPrinter): Pro
  * once, so whatever a document reads after its first command is read anew.
  */
 export function statusOrWaitedFor(deviceId: string, printer: IFiscalPrinter, run: () => Promise<FiscalDeviceStatus>): Promise<FiscalDeviceStatus> {
-  const read = asksForTheHub() ? undefined : reads.get(printer)
+  const read = isTheRead() ? undefined : reads.get(printer)
   if (!read) return run()
   if (inDeviceTurn(deviceId)) {
     if (read.ended === undefined) return run()
@@ -104,5 +119,5 @@ export function statusOrWaitedFor(deviceId: string, printer: IFiscalPrinter, run
 
 /** Another command goes to the printer: what the hub read before it is no longer what the device says now. */
 export function forgetHubRead(printer: IFiscalPrinter): void {
-  if (!asksForTheHub()) reads.delete(printer)
+  if (!isTheRead()) reads.delete(printer)
 }

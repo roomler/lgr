@@ -57,7 +57,7 @@ function pc(asked: (ws: any, commandId: string) => void = () => {}) {
     raw: { id: Math.random() },
     send: (s: string) => {
       const m = JSON.parse(s)
-      if (m.type === 'fiscal:command' && !m.frame) { ws.asked++; asked(ws, m.commandId) } else (m.type === 'fiscal:command' ? ws.commands : ws.said).push(m)
+      if (m.type === 'fiscal:command' && !m.frame && m.probe) { ws.asked++; asked(ws, m.commandId) } else (m.type === 'fiscal:command' ? ws.commands : ws.said).push(m)
     },
     close: (_code?: number, why?: string) => { if (ws.closed) return; ws.closed = why ?? 'closed'; void handleClose(ws) },
     last: () => ws.said.at(-1),

@@ -42,7 +42,7 @@ function answers(ws: { send(text: string): unknown }, withinMs: number): Promise
   return new Promise<boolean>(resolve => {
     timer = setTimeout(resolve, withinMs, false)
     questions.set(commandId, () => resolve(true))
-    try { ws.send(JSON.stringify({ type: 'fiscal:command', commandId, frame: '' })) } catch { /* the socket is gone */ resolve(false) }
+    try { ws.send(JSON.stringify({ type: 'fiscal:command', commandId, frame: '', probe: true })) } catch { /* the socket is gone */ resolve(false) }
   }).finally(() => { clearTimeout(timer); questions.delete(commandId) })
 }
 
