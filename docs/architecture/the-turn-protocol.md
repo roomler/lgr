@@ -1,7 +1,8 @@
 # The turn's protocol: what a till's shell says to its hub, and what it does on each answer
 
 **Status:** built, the hub's side (FR-20 B56, #1287: #1416, #1427, #1434; the printer proven by the hub's read of the
-device, #1476; a crash loop stops the rollout, #1488; a stop holds the version back on the cloud too, #1501, and before anything failed, #1506). **This page is the protocol**: the one
+device, #1476; a crash loop stops the rollout, #1488; a stop holds the version back on the cloud too, #1501, and before anything failed, #1506;
+the check after an update, #1288, whose shell's side is not built yet). **This page is the protocol**: the one
 text the shell (`packages/desktop/src-tauri`, #1418) aligns to. The design it serves is
 [Updates without a gap](updates-without-a-gap.md), "When a till installs", "One till at a time" and "The check after an
 update" (its verdict *Back*), and its rows of "What can go wrong" (36, 37, 39, 41, 42, 67, 71, 78, 84, 88, 89, 90). A
@@ -11,7 +12,7 @@ naming what changed here.
 The hub's code: `packages/services/src/biz/desktop/till-turn.service.ts` (the first question, the words, the
 printer's proof by the device), `till-turn-stop.ts` (whether a rollout is stopped, as the cloud reads it),
 `till-turn-confirm.service.ts` (the second question, of an install and of a way back), `till-turn-page.service.ts` (the
-Desktops page's actions), `till-turn-crash.service.ts` (a reported crash loop), `packages/api/src/controllers/desktop-v1.controller.ts` (the shell's routes),
+Desktops page's actions), `till-turn-crash.service.ts` (a reported crash loop), `till-turn-check.service.ts` (the check after an update), `packages/api/src/controllers/desktop-v1.controller.ts` (the shell's routes),
 `desktop-rollout.controller.ts` (the page's routes), `packages/api/src/lib/till-turn.ts` (the refusal and the parts of a
 yes).
 
@@ -394,6 +395,54 @@ update-recovery report (`updateRecovery` on `PUT /api/desktop/v1/self`, lgr#999)
 
 No shell needs a change for it: 0.1.16 to 0.1.18 send all of this.
 
+### The check after an update (FR-20.128, #1288)
+
+What the shell found after its update, on the report (`PUT /api/desktop/v1/self`), beside the word:
+
+```
+updateCheck: {
+  id: string(<=64)          // drawn once for each saying of a verdict; a changed verdict has a new id
+  version: string(<=40)     // the version it is of
+  from?: string(<=40)       // the version before
+  turn?: string(<=64)       // the turn's name; absent when a shell from before the turn installed it (section 8)
+  at: string(<=40)          // the shell's time of the verdict
+  outcome: 'proven' | 'back' | 'printer_owed' | 'held'
+  checks: { page, bridge, printer: { result: 'passed' | 'failed' | 'not_made', reason?: string(<=40) } }
+  devices?: [{ id: string(<=64), bridge: <result+reason>, printer: <result+reason> }]   // at most 16
+}
+updateTrial: { version: string(<=40), since: string(<=40), turn?: string(<=64) } | null
+```
+
+- **The protocol only grows.** `verdict` keeps its three values: a hub in the field checks it by schema, and one it did
+  not know would refuse the whole report. A hub from before this drops both fields. This hub refuses no report for them: a
+  shape it cannot read is left unacknowledged, a `reason` it does not know is kept as text and cut at 40.
+- **The reasons**: `server_away`, `server_changed` (the page); `no_device`, `no_port`, `held_elsewhere`, `not_before`,
+  `port_gone` (the bridge); `silent_before` (the printer). What each means:
+  [the check after an update](updates-without-a-gap.md#the-check-after-an-update).
+- **`outcome: back` says that a check failed and the till is to go back** (its word is `verdict: failed`). That it HAS gone
+  back is still said by the word: `verdict: back`, or `started` under the version before.
+- **Acknowledged** by `updateCheck: "received"` with `updateCheckId: <id>` in the answer, only once it is stored. The shell
+  keeps it on disk and says it with every report until then. Not acknowledged: on an `older` report (row 93: a copy that
+  came late would take the place of a later check), while the turn it names has not said `started`, when the record
+  changed under every try, and on a server that is not the org's home. The same `id` said again is acknowledged and does
+  nothing: a rollout an admin released since stays released.
+- **Of an earlier turn** (row 90): a check that names another turn than the one the till holds, or names one while the till
+  holds a turn of another version, is acknowledged and acted on in nothing. So is a later one of a turn already `proven`.
+- **What each does**, in the one write that stores it (the record keeps each till's last check):
+
+| `outcome` | With its turn, at `started` | With no turn (section 8), or after its turn was given back by `printer_owed` or `held` |
+|---|---|---|
+| `proven` | Nothing more: `verdict: passed` ends the turn. | The till passes, a hold it still has ends, and the tills that wait are told. A printer that `passed` its check is the `shell` proof. |
+| `back` | The rollout stops (`check_page`, `check_bridge`, `check_printer`: the first that failed). `verdict: failed` moves the turn. | The rollout stops. A hold it still has becomes its turn at `failed`, `backTo` = `from`, told by `own_turn` without `legacy`, so the till goes back inside it by section 3. |
+| `printer_owed` | The turn ends, and the tills that wait are told. A till with a device then waits (`printer_unproven`) while no printer is proven under the version in the shop; one without a device goes on. The hub goes on asking that till's printer (#1526). | The same. |
+| `held` | The turn ends, and **the rollout holds**: no other till takes the version (`held`, section 9) until a later check of that till passes, or *Go on without it* (section 5). A yes given before it installs nothing: `held` at its second question, `ack: false` to its `installing`. | The same. |
+
+- **`updateTrial`** is said with every report from the first one under the version until the verdict is reached, then never
+  again; it has no acknowledgement. The hub reads it for one thing: a hold with no turn waits for the check instead of 5
+  minutes (section 8). One that names a turn, or another version than the report's, says nothing; `since` is the
+  till's clock, and the hub never counts by it.
+- **A hub from before this acknowledges no `updateCheck`**: the shell keeps it, and goes on.
+
 ## 5. Waiting, taking back, and silence
 
 - **Taken back:** a turn at `asked` or `confirmed` with no word for 2 minutes is free again for every till, only while
@@ -425,6 +474,8 @@ No shell needs a change for it: 0.1.16 to 0.1.18 send all of this.
   question are answered `turn_ended` naming that turn (#1434 mend 4; a word of a later turn no longer frees it, since
   no later turn is given). It lifts no `printer_unproven` (#1476 mend 2): a device's proof of the till it skipped
   counts for no other till, since that till is not in `passed` (section 4, "A printer answered under the version").
+  It is also the way on from a till whose check came to nothing (`held`, FR-20.128), which holds no turn: at once, no silence
+  asked for, and for every such till of the rollout together. That till keeps the version, and a later check of it still counts.
 - **End this till's turn** (the Desktops page, #1434 mend 2; an Administrator's only): for a till whose turn has had no
   word for 15 minutes, heard from or not. A way back's second question asked again and answered `yes` again at a
   sealed `going_back` counts as a word (#1434 mend 5): the 15 minutes run from the latest yes the till was told, and an
@@ -571,9 +622,13 @@ minutes); a turn's notice never replaces an admin's request still being delivere
 ## 8. A shell from before the turn, and the report
 
 - **Without `turn=1`** the manifest request gets the turn when it is free, and 204 while another till holds it. It is
-  held 20 minutes at most from its last request answered with the version. Once the till reports that version, the turn
-  ends: at that report, as passed, when the report carries `seq` (the new version is a shell of the turn); otherwise 5
-  minutes after it. A stopped rollout answers it 204 too.
+  held 20 minutes at most from its last request answered with the version. Once the till reports that version, the turn is at
+  `started`, and ends by that version's own check, an `updateCheck` that names no turn (section 4; FR-20.128). While the
+  till says that this check is under way (`updateTrial`, on any report under the version), it is held for it, 16 minutes at
+  most from the first report under the version, by the hub's clock; its ask that says it runs the version ends nothing meanwhile. Of a
+  till that never says so, it ends 5 minutes after that report. Both ends without a check are a pass. Until FR-20.128 a
+  report with `seq` ended it at once, so another till could take a version whose check then failed. A stopped rollout, and one that holds
+  (`held`), answers the manifest 204 too.
 - **On the cloud** (#1501) that manifest gives no turn and waits for none: it is answered with the version, or 204 while
   the version's rollout is stopped in the org, or while the org is not written there (`home_elsewhere`, section 2). That shell reads 204 as "no update offered" and asks again at its next
   check (every 4 hours, at its start, or an admin's *Update now*). When the record cannot be read within 3 seconds, or at
@@ -596,7 +651,8 @@ minutes); a turn's notice never replaces an admin's request still being delivere
 
 ## 9. The codes
 
-**Refusals of the first question** (`reason`): `not_offered`, `stopped`, `passed` (this till passed this version),
+**Refusals of the first question** (`reason`): `not_offered`, `stopped`, `held` (a till's check after its update came to nothing,
+and nobody has gone on without it: FR-20.128; the cloud says it as `stopped` outside a shell's start), `passed` (this till passed this version),
 `turn_held` (+`holder`: another till holds a turn, of this version or another), `first_till`, `below_min_first`,
 `way_back_needed`, `printer_unproven` (a till with a device, after another took the version, until a printer answered
 under it on a till that passed it: a device's proof counts only while its till is in `passed`, so one from a till
@@ -609,8 +665,8 @@ the cloud, `no_turn` (an answer of its own, not a refusal), and since #1501 `sto
 at the shell's start.
 
 **Refusals of the second question:** `turn_ended` (+`turn`, `version`; before anything of the named turn is read, #1434
-mend 4), `stale`, `taken_back`, `stopped`, `sells`, `server_on_trial`, `receipt_open`, `busy` (0 or 10),
-`home_elsewhere`. At a way back's (a turn at `failed`) neither `taken_back` nor `stopped`, and none
+mend 4), `stale`, `taken_back`, `stopped`, `held`, `sells`, `server_on_trial`, `receipt_open`, `busy` (0 or 10),
+`home_elsewhere`. At a way back's (a turn at `failed`) neither `taken_back`, `stopped` nor `held`, and none
 ends the turn.
 
 **`retryAfterSec`:** 60 for every refusal but `busy` (10, or 0 where the till's devices may stay refused until it asks:
@@ -662,7 +718,8 @@ again (#1434 mend 3).
 | Heard from (on the version it installs from) | 90 s | the hub |
 | "End this till's turn" offered: no word of the turn (a way back's `yes` said again is a word, #1434 mend 5) | 15 min | the hub (the Desktops page) |
 | A legacy hold from its last manifest | 20 min | the hub |
-| A legacy turn after its report without `seq` | 5 min | the hub |
+| A legacy turn after its first report of the version, no `updateTrial` said | 5 min | the hub |
+| The same, once `updateTrial` said that the check is under way (FR-20.128) | until the check, 16 min at most | the hub |
 | A device's answer looked at for the printer's proof, per till and device (#1476; a receipt is a dozen commands) | at most every 30 s | the hub |
 
 ## Known limits
@@ -728,8 +785,11 @@ again (#1434 mend 3).
   by *Go on without it* or its turn ended by *End this till's turn*, its device's proof counts for nobody, and the next
   till with a device waits `printer_unproven` until a printer answers on a till in `passed`, or a shell says
   `printerAnswered` (B57). The tills without a device go on.
-- **What B57 still adds to the printer's proof** (#1476): the shell's own `printerAnswered`, judged on every device
-  the till carries and recorded as `shell` in the place of a `device_status` proof; the hub's status read after every
-  registration, for every driver, through the counted printer (its plan step 2), so that the proof comes without a
-  sale; and the verdict "proven but for the printer", after which the turn passes on to tills without a device only
-  until the device's first answer under the version.
+- **What B57 still adds to the printer's proof** (#1288): the shell's own `printerAnswered` and `updateCheck`, judged on every
+  device the till carries (no shell says them yet), and the hub's status read after every registration, for every
+  driver, through the counted printer, so that the proof comes without a sale.
+- **A check that comes after its hold ran out** (FR-20.128; 5 minutes, or 16 while under way) finds the till passed, and
+  perhaps another till begun. It takes the till out of `passed`, and the rollout holds or stops; the other till finishes.
+- **A check that fails after `held` or `printer_owed` gave the turn back** stops the rollout, but the till holds no turn to go
+  back in: the way back's second question naming that turn is answered `stale`. The same till's `verdict: back` naming it is a
+  word of an earlier turn, so its hold on the rollout stays until a person goes on without it.
