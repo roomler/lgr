@@ -4170,3 +4170,40 @@ arrives, or calls it off, and the version before serves on. Nothing asks for it 
   - No standby is started when the two releases do not know each other by `oldestSupervisor` and `oldestApi`.
 - Not built here: a run or a request that held every try of one window left out of the next (row 60), which needs what the helper
   writes down; the device of a bridge that registers in a drain left unprobed (row 9), after B57.
+
+## A new version of the shell is on trial until its check (2026-12-26, FR-20.128, B57, #1288)
+
+The shell's side, first part. Before it, a version was proven once the shell's own page rendered, and its installer took the
+place of the one before: a version that starts and cannot serve the till's page or reach its printer had nothing to go back with.
+
+- Right before the installer the shell keeps what is true (`update-check.json`): the server's build, the app's page along the
+  window's path, the till's window, each device's link and its last answer. The new version holds itself to it (`check.rs`).
+- Three checks (page, bridge, printer) from `shell_ready`, and four verdicts: proven, back, proven but for the printer, held.
+- Until *proven* the version before stays the last good one with its installer. That also ended an older fault: an unproven
+  version whose successor waited for its turn was recorded as the version to go back to.
+- *Back*, in a turn, says `verdict: failed` and uses the way back built with the turn (the second question, the built wait, the
+  kept installer); the version it leaves is refused there until a newer one. With no turn kept
+  it asks, once the hub has the verdict, for the one the hub may have kept for it (row 71). With none the till stays, with the
+  installer of the version before, and a person is told on the shell's Overview and by `updateCheck`.
+- `updateCheck` goes on every report until the hub acknowledges its id, and `updateTrial` on every one before the verdict. No
+  version is asked for meanwhile: an ask that says what the till runs ends that version's hold as passed.
+- What a review found before the merge, and what holds now:
+  - A printer switched off after the evening report sent a good version back: one status read of the hub's own is three commands
+    unanswered. Only what a person asked counts now (the hub marks its own, `probe: true`), a press as one ask, three of them, within an
+    hour of the install. A read of the hub's own no longer keeps a till in use for 10 minutes; an automatic Z does (`prints: true`).
+  - The hub's own refusals of a bridge, an organization that moves among them, were read as the version's fault.
+  - A version that ran without its page was held up by its own check and lost the count of its starts at each try of a newer one, so it
+    neither went back nor took its fix.
+  - After a way back, the same version put in again was never checked: the old verdict stood.
+  - A till's window that could not be made passed the page's check. It fails it now, and one that a person closed is asked again.
+  - Settling the kept installers moved the signature first, and a power cut before the installer followed left no way back until the
+    next update. It is copied now, so the next start settles it.
+- What a second review found, and what holds now:
+  - A server whose database is away answers its health at once and a till's credential after 30 s, and 4 minutes of it sent a good
+    version back. Only a refusal the version itself can cause counts now; every other, and an answer that does not come in time, is asked again.
+  - So did a listed port that did not open for another reason than "access denied" (a hung adapter). No failure to open one counts now.
+  - A way back whose installer started and did not take let the version it left be proven, which deleted the way back while the hub still
+    said "going back". Its trial stands until the version before has started.
+  - The check ended for good when an install began, also one whose installer then did not start. It waits now.
+- Not built here: "Go back to X" for a person or an admin, a way back where the hub holds no turn, and the page for a server that cannot
+  be reached.

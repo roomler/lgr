@@ -716,6 +716,8 @@ impl crate::update::TurnHub for HubHere<'_> {
             window: crate::presence::window_word(),
             turn: Some(word.clone()),
             update_wait: None,
+            check: None,
+            trial: crate::check::trial_word_in(&self.dir, self.version, crate::update::now_unix()),
         };
         // The word's own 10 seconds after a credential minted as built (20 s, twice at most): 50 in all.
         let put = within.saturating_sub(std::time::Duration::from_secs(40)).max(std::time::Duration::from_secs(1));
@@ -886,6 +888,12 @@ impl crate::update::TurnTill for TillHere<'_> {
 
     fn go_back(&self, turn: &str, back_to: &str) -> Result<(), String> {
         let (installer, _) = way_back_installer(self.app, back_to)?;
+        // B57: the version it goes back from is not installed here again until a newer one appears, as
+        // after a crash loop. Kept before the installer, which ends this process.
+        // ⚠ Its trial stands, with its verdict, until the version before has started: were it over here, an
+        // installer that did not take would let this one be proven, and the way back deleted.
+        let from = self.runs();
+        crate::update::change_state(self.app, |s| s.refused = from);
         crate::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
         let dir = crate::paths::local_dir(self.app)?;
         match spawn_installer(&dir, Some(turn), &installer, &|m| self.warn(m)) {
@@ -1109,12 +1117,18 @@ fn hand_over(
     // is owed again.
     let before = unkept.as_ref().map(|r| crate::update::change_state(app, |s| s.report.replace(r.clone())));
 
+    // B57: what is true under this version, right before the installer: the next one is held to it.
+    crate::keep_snapshot(app, turn, version);
+    let running = app.package_info().version.to_string();
+    let was = crate::update::change_state(app, |s| s.handed_over(&running, version));
+
     // ⚠ Before the install: on Windows this process exits for it, and an ephemeral desktop
     // restarting into its update must not unregister on the way (`should_unregister`).
     crate::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
     let started = start_installer(app, turn, &update, &bytes, version, log);
     if let Err(e) = started {
         crate::RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
+        crate::update::change_state(app, |s| s.not_handed_over(was));
         if let (Some(ours), Some(before)) = (unkept, before) {
             crate::update::change_state(app, |s| {
                 if s.report.as_ref() == Some(&ours) {

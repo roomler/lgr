@@ -174,9 +174,11 @@ impl Kept {
         let name = self.file_name(Role::LastGood, &c.version);
         let installer = self.dir.join(&name);
         let signature = self.dir.join(format!("{name}.sig"));
-        // The signature first: a last-good installer is only ever found with one beside it.
-        if let Err(e) = std::fs::rename(&c.signature, &signature).and_then(|()| std::fs::rename(&c.installer, &installer)) {
-            return Settled::Failed(e.to_string());
+        // The signature first: a last-good installer is only ever found with one beside it. ⚠ Copied, never
+        // moved: the power cut between the two then leaves the candidate whole, and the next start settles it.
+        let copied = std::fs::read(&c.signature).map_err(|e| e.to_string()).and_then(|sig| write_whole(&signature, &sig));
+        if let Err(e) = copied.and_then(|()| std::fs::rename(&c.installer, &installer).map_err(|e| e.to_string())) {
+            return Settled::Failed(e);
         }
         for p in self.files_of(Role::LastGood) {
             if p != installer && p != signature {
@@ -490,6 +492,26 @@ mod tests {
         assert_eq!(std::fs::read(&k.installer).unwrap(), Y);
         assert_eq!(names(&dir), ["last-good_1.1.0_x64-setup.exe", "last-good_1.1.0_x64-setup.exe.sig"]);
         assert_eq!(kept.settle("1.1.0"), Settled::Nothing, "settled once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A power cut between settle's two files: the way back is whole at every moment, and the next start
+    /// settles it.
+    #[test]
+    fn a_settle_cut_off_leaves_the_way_back_whole_and_the_next_one_ends_it() {
+        let dir = scratch("cut");
+        let kept = Kept::new(dir.clone(), TAIL);
+        kept.store(Role::LastGood, "1.0.0", X, &sign(X, "1.0.0")).unwrap();
+        kept.store(Role::Candidate, "1.1.0", Y, &sign(Y, "1.1.0")).unwrap();
+        // The installer cannot take its name: a folder stands there, as if the power went before the rename.
+        let in_the_way = dir.join("last-good_1.1.0_x64-setup.exe");
+        std::fs::create_dir(&in_the_way).unwrap();
+        assert!(matches!(kept.settle("1.1.0"), Settled::Failed(_)));
+        assert_eq!(kept.find(Role::LastGood).map(|k| k.version).as_deref(), Some("1.0.0"));
+        assert_eq!(kept.find(Role::Candidate).map(|k| k.version).as_deref(), Some("1.1.0"));
+        std::fs::remove_dir(&in_the_way).unwrap();
+        assert_eq!(kept.settle("1.1.0"), Settled::Promoted("1.1.0".into()));
+        assert_eq!(names(&dir), ["last-good_1.1.0_x64-setup.exe", "last-good_1.1.0_x64-setup.exe.sig"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

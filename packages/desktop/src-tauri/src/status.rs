@@ -124,6 +124,20 @@ pub struct Update {
     /// #1526 — for how many seconds more the last fiscal command keeps the till "in use"
     /// (`BUSY_WINDOW_SECS`), so the page says until when a promised install waits. Additive.
     pub busy_secs: Option<i64>,
+    /// B57 — the verdict of this version's check, while a person has something to know of it: it failed,
+    /// it is held, or its printer has not answered. Additive.
+    pub check: Option<UpdateCheck>,
+}
+
+/// B57 — the running version's check after an update, for the Overview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheck {
+    pub outcome: crate::check::Outcome,
+    pub version: String,
+    pub from: String,
+    /// It goes back by itself; else a failed check waits for a person.
+    pub by_itself: bool,
 }
 
 /// Default = unassigned and unmanaged, i.e. **Open LGR** lands on the server's home page and

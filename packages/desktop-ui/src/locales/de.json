@@ -84,7 +84,13 @@
       "autoUpdateOff": "Automatische Updates sind deaktiviert. Updates werden nur installiert, wenn Sie auf Installieren klicken.",
       "updateWaitsForTurn": "Wartet, bis es an der Reihe ist: Eine andere Kasse des Geschäfts wird aktualisiert, oder diese Kasse wird benutzt. Das Update installiert sich von selbst, sobald es an der Reihe ist.",
       "updateFault": "Das Update wurde durch einen Fehler in LGR Desktop abgebrochen; Einzelheiten stehen im Protokoll der Kasse.",
-      "updateFaultShort": "ein Fehler in LGR Desktop"
+      "updateFaultShort": "ein Fehler in LGR Desktop",
+      "updateCheck": {
+        "back": "Version {version} funktioniert an dieser Kasse nicht so wie {from}. Die Kasse kehrt von selbst zu {from} zurück, sobald sie frei ist.",
+        "back_by_hand": "Version {version} funktioniert an dieser Kasse nicht so wie {from}. Rufen Sie Ihren Administrator an: {from} muss auf diesem Computer neu installiert werden.",
+        "printer_owed": "Version {version} funktioniert, aber der Drucker hat noch nicht geantwortet. Prüfen Sie, ob er eingeschaltet und angeschlossen ist.",
+        "held": "Version {version} konnte nach dem Update nicht vollständig geprüft werden. Die Kasse arbeitet damit weiter; informieren Sie Ihren Administrator."
+      }
     },
     "registration": {
       "label": "Registrierung",

@@ -356,25 +356,27 @@ Built to the page, section by section (`packages/desktop/src-tauri`): the state 
   automatic updates off too (`on_check` → `Origin::Button`); `turn` only wakes a promise that waits.
 - ⚠ **`seq` lives in `turn-state.json`**, taken before every report, the start guard's too: never reset it (row 93).
   The manifest is asked with `turn=1` (row 71).
-- ⚠ `shell_ready` keeps a candidate of a newer version fetched and waiting for its turn (fetch once and keep), and
+- ⚠ **B57 (`check.rs`): on trial until the check's verdict, never until `shell_ready`.** Only
+  `Proven` calls `mark_started`, `Kept::settle`, `TurnState::proven`. "On trial" is `UpdateState::on_trial`, never `attempting`.
+  `failed` is only for what worked under X (`Snapshot`): a new way to fail goes through `Watch::fails`. `updateCheck` waits for
+  its turn's `started`; to a hub that acknowledges none, never `passed` for `held`.
+  ⚠ A silent printer fails only by a person's asks (no `probe`), since one switched off is no fault.
+  ⚠ A hub's refusal is *not made* by default: only the shell's own faults fail (`bridge.rs#of_refusal`).
+  Only `handed_over` ends a running version's trial, never `begin_attempt`.
+- ⚠ `shell_ready` keeps a candidate of a newer version fetched and waiting for its turn, and
   settles the kept installers only otherwise (`main.rs`, before `rollback::Kept::settle`, which is not B56's file).
 - ⚠ **A command that blocks runs in `spawn_blocking`; never `block_on` on a tokio worker** (#1470): an `async fn`
-  command's body, and a plain `fn` marked `#[tauri::command(async)]`, run inside the task Tauri spawns on its runtime,
-  where `tauri::async_runtime::block_on` panics ("Cannot start a runtime from within a runtime"). `install_update`
-  runs its body through `main.rs#off_the_runtime`, as `open_lgr` and `enroll_desktop` do, and `install.rs` waits for
-  the updater plugin only through `install::wait_for`. A command that only needs the main thread free is still
-  `spawn_blocking`, never `(async)` alone (`main.rs#every_async_command_runs_its_body_off_the_runtime` pins it). A panic
-  in such a body is logged at ERROR with the command's name and answered `shell_fault: <command>`, which the Overview
-  says in words (`shell.overview.updateFault`), never the runtime's "task N panicked".
+  command's body, and a plain `fn` marked `#[tauri::command(async)]`, run on Tauri's runtime, where `block_on` panics.
+  Such a body goes through `main.rs#off_the_runtime` (`every_async_command_runs_its_body_off_the_runtime` pins it), and
+  `install.rs` waits for the updater plugin only through `install::wait_for`. A panic in it is logged at ERROR with
+  the command's name and answered `shell_fault: <command>`, said on the Overview.
 - ⚠ **`installing` is held by a guard** (`update.rs#Pending::while_installing`, `Installing`): cleared on every way
-  out of the install, a panic's unwinding included, or every later press answers `install_in_progress` until the
-  shell restarts.
+  out of the install, a panic's unwinding included, or every later press answers `install_in_progress`.
 - ⚠ **A panic inside the install is a failed attempt** (`update.rs#attempt_settled`, `INSTALL_PANICKED`): caught
   around `attempt` in `try_install` and answered `install_panicked: <message>`, through `Pending::failed` like any
   failure (counted, backed off, withdrawn after `MAX_REQUEST_FAILURES`) and with `handed_over` cleared, so the next
-  start counts no `install_did_not_take`. Not a final error.
+  start counts no `install_did_not_take`.
 - ⚠ **A panic in a tick of the update loop never ends it** (#1470, `main.rs#tick_loop`): each tick (the hub's
-  request, the way back, the promise, the check and its install) runs under `catch_unwind`, the panic is logged as an
-  error with the step it was at, and the next tick runs. Ended, the loop's thread took automatic updates, the kept
-  promises and the way back with it until the shell restarted.
+  request, the way back, the promise, the check and its install) runs under `catch_unwind`, the panic is logged with
+  its step, and the next tick runs.
 

@@ -7030,9 +7030,14 @@
           "silent_before": "it did not answer before the update either",
           "silent": "the till never said what its check found",
           "not_asked": "nothing was sent to it",
+          "unanswered": "it did not answer the server's own questions",
+          "window_closed": "the app's window was closed",
           "registration_failed": "the server did not accept the device's connection",
           "org_home_elsewhere": "another server serves the organization",
-          "device_taken_off": "the device was taken off this till"
+          "device_taken_off": "the device was taken off this till",
+          "desktop_check_unavailable": "the server could not check this till",
+          "token_failed": "the server did not let this till sign in",
+          "org_moved": "the organization moved to its own server"
         }
       },
       "printerAwaited": "The printer of {names} has not answered since its update, so the other tills with a printer wait. Check that it is switched on and connected; they go on once it answers.",

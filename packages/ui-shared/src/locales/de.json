@@ -7030,9 +7030,14 @@
           "silent_before": "es hat schon vor der Aktualisierung nicht geantwortet",
           "silent": "die Kasse hat nicht mitgeteilt, was ihre Prüfung ergab",
           "not_asked": "es wurde nichts dorthin gesendet",
+          "unanswered": "es hat auf die Anfragen des Servers nicht geantwortet",
+          "window_closed": "das Fenster der App war geschlossen",
           "registration_failed": "der Server hat die Verbindung des Geräts nicht angenommen",
           "org_home_elsewhere": "ein anderer Server bedient die Organisation",
-          "device_taken_off": "das Gerät wurde dieser Kasse weggenommen"
+          "device_taken_off": "das Gerät wurde dieser Kasse weggenommen",
+          "desktop_check_unavailable": "der Server konnte diese Kasse nicht prüfen",
+          "token_failed": "der Server hat diese Kasse nicht angemeldet",
+          "org_moved": "die Organisation ist auf einen eigenen Server umgezogen"
         }
       },
       "printerAwaited": "Der Drucker von {names} hat seit der Aktualisierung nicht geantwortet, deshalb warten die anderen Kassen mit Drucker. Prüfen Sie, ob er eingeschaltet und verbunden ist; sie fahren fort, sobald er antwortet.",
