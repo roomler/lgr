@@ -74,6 +74,8 @@ function toWire(d: any, leaving?: Map<string, string[]>, twoPcs?: Map<string, st
     updateRecovery: d.updateRecovery ?? undefined,
     // #1287: since when a fetched version waits for a free moment on it, as its shell last said.
     updateWait: d.lastPresence?.updateWait ?? undefined,
+    // FR-20.128: the version it can go back to, as its last report said; absent where it keeps none.
+    wayBackTo: d.lastPresence?.wayBackTo ?? undefined,
     presence: presenceOf(d, isDesktopOnline(String(d._id))),
     // ⚠ `publicKey` is deliberately NOT here. It is not a secret, but nothing in the UI needs it,
     // and a field nobody needs is one nobody has to think about later.
