@@ -134,7 +134,7 @@ describe('a master\'s status page (P3-8b)', () => {
       children: [{ name: 'mongod', state: 'running', failures: 0 }, { name: 'api', state: 'running', failures: 1 }],
       uplink: { interactive: 'connected', bulk: 'connected', pacing: { rateBytesPerSec: 65536, delayMs: 12 } },
       update: { state: 'deferred', running: '0.9.0', available: '0.9.1', reason: 'a till is open', blockedWindows: 2, alarm: false, supto: '1', suptoWaiting: null },
-      addressCheck: { on: true, reason: null, address: '10.0.0.5', conflict: { address: '10.0.0.5', otherMac: '52:54:00:ab:cd:ef', probableClone: true, current: true } },
+      addressCheck: { on: true, reason: null, address: '10.0.0.5', conflict: { address: '10.0.0.5', otherMac: '52:54:00:ab:cd:ef', probableClone: true, current: true }, byWindows: false },
       nightRestart: { since: '2026-10-22T07:00:00Z', waiting: 'waits: 2 POS session(s) open', blockedNights: 7, alarm: true, byWindows: false },
       disk: { freeBytes: 40 * 2 ** 30, totalBytes: 100 * 2 ** 30 },
       // A new server: its oplog has not wrapped. And a supervisor from before the routine says
@@ -202,6 +202,15 @@ describe('a master\'s status page (P3-8b)', () => {
     // A supervisor from before the routine says nothing of it.
     writeStatus(now, licences, { database: null })
     expect((await read()).database).toBeNull()
+  }, 60_000)
+
+  it('on Windows, that its address check is Windows\' own (FR-20.130)', async () => {
+    const { aId, licences } = await twoOrgs()
+    const now = new Date()
+    // As `arp_windows.rs` publishes it.
+    writeStatus(now, licences, { addressCheck: { on: true, by: 'windows', address: '192.0.2.10', interface: 'Ethernet', conflict: null } })
+    const s: any = await serverStatus(aId, now)
+    expect(s.supervisor.addressCheck).toEqual({ on: true, reason: null, address: '192.0.2.10', conflict: null, byWindows: true })
   }, 60_000)
 
   it('on Windows, that the machine waits to be restarted by Windows itself (FR-20.130)', async () => {

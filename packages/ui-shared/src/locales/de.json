@@ -6701,6 +6701,7 @@
     "updateWaitsRestart": "{version} ist installiert und wartet auf einen Neustart: Bis dahin läuft der Server mit {running}.",
     "address": "LAN-Adresse",
     "addressWatched": "{address}, überwacht, ob ein anderer Rechner sie belegt",
+    "addressByWindows": "{address}: Windows hat beim Start dieses Rechners und beim Festlegen der Adresse keinen anderen Rechner gefunden, der sie verwendet",
     "addressOff": "nicht überwacht: {reason}",
     "addressConflict": "{address} wird seit {since} auch von {mac} verwendet (zuletzt {last})",
     "addressClone": "Wahrscheinlich eine Kopie dieses Servers: {address} wird seit {since} auch von {mac} verwendet, der sich als dieser Server ausgibt (zuletzt {last}). Die Nummerierung wird nicht gesperrt: Finden Sie diesen Rechner.",

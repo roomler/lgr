@@ -10,6 +10,8 @@ export interface AddressCheck {
   reason?: string | null
   address?: string | null
   conflict?: { address?: string | null; otherMac?: string | null; firstSeen?: string | null; at?: string | null; probableClone?: boolean | null } | null
+  /** Windows' own check, which looks when the computer starts or the address is set (FR-20.130): said as that, never as a watch. */
+  byWindows?: boolean | null
 }
 
 export interface NightRestart {
@@ -31,7 +33,7 @@ export function addressLine(a: AddressCheck | null | undefined, t: Translate): s
   if (!a) return '—'
   const off = a.on ? '' : t('serverStatus.addressOff', { reason: a.reason ?? '' })
   const c = a.conflict
-  if (!c) return off || t('serverStatus.addressWatched', { address: a.address ?? '—' })
+  if (!c) return off || t(a.byWindows ? 'serverStatus.addressByWindows' : 'serverStatus.addressWatched', { address: a.address ?? '—' })
   const mac = c.otherMac && c.otherMac !== NO_MAC ? c.otherMac : t('serverStatus.anotherMachine')
   const what = { address: c.address ?? '—', mac, since: c.firstSeen ? formatDateTime(c.firstSeen) : '—', last: c.at ? formatDateTime(c.at) : '—' }
   const conflict = t(c.probableClone ? 'serverStatus.addressClone' : 'serverStatus.addressConflict', what)

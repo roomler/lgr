@@ -464,8 +464,10 @@ outside its active hours. The server restarts nothing there: it keeps the active
 `UPDATE_WINDOW`, and says when a restart waits.
 
 - **Who sets the hours:** the MSI, the first time it installs a version that does, and `lgr-server service install`. A newer MSI sets them
-  again when `UPDATE_WINDOW` was changed since and they are still the ones the server set. Hours an
-  administrator changed stay as they are, and so do those of a policy of the machine.
+  again when `UPDATE_WINDOW` was changed since and they are still the ones the server set. Hours
+  somebody changed on the machine stay as they are, and so do those of a policy of the machine.
+- **Who may change them:** anybody who signs in to the machine, in Windows' settings. With *Automatically* chosen
+  there Windows moves them by use, and the status says so.
 - Windows wants at least six whole hours a day to restart in. With a shorter window it may also restart in
   the hours right after it, and the status says which.
 - `lgr-server status` and the server's status page (Settings → Server status) say what waits, since when,
@@ -562,10 +564,15 @@ other.
 
 ### On Windows
 
-The server reads Windows' own detection of an address conflict, every 30 seconds: the state of its LAN
-address, the System log and the DHCP client's log. A conflict Windows records there is said in the same
-places as on Linux, with the other machine's MAC where Windows names it. When one of the three cannot be
-read, the status line reads `address  not watched:` with which one and why.
+Windows checks whether another machine already uses the server's address **when the computer starts, and when
+the address is set or leased**. The server reads what Windows found, every 30 seconds, and says it in the same
+places as on Linux: an address that was already in use then, since when, and the other machine's MAC where
+Windows names it (it does for a fixed address). Windows does not use an address it found taken, so the tills do
+not reach the server until one of the two machines has another address.
+
+With nothing found, the status page says just that: Windows found no other machine at the address when the
+computer started or the address was set. When Windows' answer cannot be read, the status line reads
+`address  not watched:` and says why.
 
 A copy of a Windows disk on another PC has a MAC of its own, so a router gives it an address of its own,
 and the clone check sees it there.

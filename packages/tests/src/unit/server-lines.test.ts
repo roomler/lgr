@@ -42,6 +42,22 @@ describe('a server\'s own status page (FR-20.130)', () => {
     }
   })
 
+  it('says on Windows what Windows looked for, and never that the address is watched', () => {
+    for (const locale of LANGUAGES) {
+      const t = wordsOf(locale)
+      const quiet = { on: true, reason: null, address: '192.0.2.10', conflict: null }
+      const windows = addressLine({ ...quiet, byWindows: true }, t)
+      expect(windows).toBe(t('serverStatus.addressByWindows', { address: '192.0.2.10' }))
+      expect(windows).toContain('Windows')
+      expect(windows).not.toContain(t('serverStatus.addressWatched', { address: '' }).trim())
+      expect(addressLine({ ...quiet, byWindows: false }, t)).toBe(t('serverStatus.addressWatched', { address: '192.0.2.10' }))
+      // Its address is not known for the moment.
+      expect(addressLine({ ...quiet, address: null, byWindows: true }, t)).toContain('—')
+      // A conflict it found is said in the same words as on Linux.
+      expect(addressLine({ ...quiet, conflict: old, byWindows: true }, t)).toBe(addressLine({ ...quiet, conflict: old }, t))
+    }
+  })
+
   it('names another machine in words when nothing says its MAC', () => {
     for (const locale of LANGUAGES) {
       const t = wordsOf(locale)

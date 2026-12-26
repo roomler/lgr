@@ -310,13 +310,28 @@ the server: `move-worker.service.ts#reseedHere`.
 - **The address watch reads Windows' own detection and sends nothing** (`arp_windows.rs`): the address
   table's Duplicate state and the conflict events of two logs (the TCP/IP driver's in the System log, the
   DHCP client's 1005 in `Microsoft-Windows-Dhcp-Client/Admin`), into the same record and status as on
-  Linux. ⚠ Never `SendARP` for our own address: it can only announce it, which the tills would follow.
+  Linux. ⚠ `SendARP` for our own address is no use: Windows answers it itself with its own MAC, or with error 1231
+  while the address is Duplicate, and sends nothing (no frame of it in the guest's capture).
+- ⚠ **It sees a conflict only when Windows takes the address: at a start, when one is set, when one is leased.** So the
+  status says `by: "windows"` and the page says what was looked for, never "watched". **Do not build on "Windows
+  defends its address".** Shown on a Windows 11 guest (build 26200, 2026-12-26), whose address, held and in use, another
+  machine took in seven ways, 12 s each, with every ARP frame of the network captured:
+  - a question for the address (RFC 5227's probe, 4 frames) was answered to the asker, and an announcement (4) to everybody;
+  - **ordinary traffic was answered by nothing**: a request sent from the address, a Linux machine that put the address on its
+    card and pinged, an unasked reply (to all, and to the guest alone), a request to the guest alone. The gateway then took the
+    other machine for the guest: it asked that MAC whether it still had the address, and got yes;
+  - meanwhile nothing in Windows said so: 63 looks found the address in use (`Preferred`), its neighbour table and every log
+    named nobody. An earlier run, 27 announcements at a fixed address held, showed the same.
+- ⚠ **A leased address that is taken comes and goes** (`Taken`): about every 13.5 s no address, then 169.254, then Duplicate for
+  some 3 s, once `Preferred` for a moment before Windows' check had ended. One conflict, and the server's address stays
+  what it was, until the card has an address in use at two looks running or none was Duplicate for 15 minutes. Its other machine's MAC is
+  told nowhere: seven declined leases wrote neither the DHCP client's 1005 nor the driver's 4199.
 - ⚠ **`on` means all three were read.** A table, a log or one event that cannot be read is `on: false` with
   its reason, never "no conflict". An event is recorded at ITS time, not at the look's: a start reads the
   log back to the boot, and an old conflict must not raise today's alarm. One dated ahead of the clock is
   recorded once (`ahead` in the record).
   - ⚠ The DHCP client writes an address as a NUMBER, its lowest octet first, and `EvtRender`'s XML keeps it:
-    a test's sample is a real event's form, never what a manifest's `win:IPv4` suggests.
+    a test's sample is a real event's form, never what a manifest's `win:IPv4` suggests. (1005 itself was not seen on the guest.)
   - An event that names 0.0.0.0 claims nothing and is skipped.
 - **Only the server's LAN address counts** (`Watch::lan_address`). ⚠ `if_addrs` lists no address Windows does
   not use, so while another machine holds the server's, `certs::lan_ip` gives another card's: the address known
@@ -330,13 +345,22 @@ the server: `move-worker.service.ts#reseedHere`.
 - **Only an elevated install writes the active hours**, never over a policy and never when it cannot tell
   whether there is one (one of its two hours alone is such a case): `service install`, and the MSI's `update
   install-bundle` (`package_sets`: a first install, no record, or a window that changed while the hours are
-  still the recorded ones). ⚠ A later MSI leaves an administrator's change alone. The update helper never does.
-- ⚠ **`UserChoiceActiveHoursStart/End` stand beside the hours**, and which Windows follows is not known: where
-  they differ, the status says that it is not certain, never that the window is kept.
+  still the recorded ones). ⚠ A later MSI leaves a change made since alone. The update helper never does.
+- ⚠ **Anybody signed in may change the hours**, without an administrator's rights: `Users` may set the values of
+  `UX\Settings`, and the service's own account may too. So the record beside the service, which only an administrator writes,
+  is what tells the server's hours from another's.
+- **`SmartActiveHoursState`** as Windows 11's Settings page writes it: 0 for *Manually* (what an install writes), 1 for
+  *Automatically*. It shows a 2 as *Manually*, and a Windows that holds no value as *Automatically*: so 1 or none is "Windows may
+  move them".
+- ⚠ **`UserChoiceActiveHoursStart/End` stand beside the hours.** The Settings page writes both, always the same, and shows the
+  hours beside them where they are missing. Which Windows follows where the two differ is not known: the status says then
+  that it is not certain, never that the window is kept, and an install does not write them.
 - ⚠ No text advises `service install` on a server that is set up: it sets the rights of the whole data
   directory again. The texts name the hours to set.
 - What it wrote is recorded in the registry beside the service, never in the data directory: the service
   account may change that one, and an elevated process does not write where it can lead it elsewhere.
-- ⚠ **Each fact of Windows stands behind one small function until a guest has shown it**: `conflict_query`,
+- ⚠ **Each fact of Windows stands behind one small function.** Shown on a guest: 4199's form, `is_duplicate`, `internet` while
+  the only address is Duplicate, both logs and the hours read by a service's own account, `RebootPending`, `SMART_OFF`. **Not yet:**
+  `RebootRequired` (it takes a real update), 1005, 4198, and which of the two settings of the hours wins. The functions: `conflict_query`,
   `claim_of_event`, `is_duplicate`, `internet`, `read`, `MARKERS`, `USER_HOURS`, `CHOICE_START`, `SMART_OFF`. In CI
   `windows-test` of `server-release.yml` alone runs the real calls, and only it writes to a registry.

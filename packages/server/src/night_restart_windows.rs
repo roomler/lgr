@@ -339,14 +339,15 @@ pub trait Registry {
 
 /// The keys that exist while a restart of the machine waits, with the name each is said by.
 ///
-/// ⚠ A convention every management tool reads, not a documented contract: probe P7 of #1103 shows the
-/// second on a guest. The first is Windows Update's, the second the servicing stack's. Never
+/// ⚠ A convention every management tool reads, not a documented contract. A Windows 11 guest made the second when a
+/// feature that needs a restart was turned on; the first takes a real update, and was not seen yet. The first is Windows Update's, the second the servicing stack's. Never
 /// `PendingFileRenameOperations`: installers leave entries there, and it would wait for ever.
 pub const MARKERS: [(&str, &str); 2] = [
     ("RebootRequired", r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired"),
     ("RebootPending", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending"),
 ];
-/// The active hours a person sets, or this installer (probe P8).
+/// The active hours a person sets, or this installer. ⚠ Any account of the machine may write them (`Users` may set
+/// values of this key), the Settings page without an administrator's rights, and the service's own account too.
 const USER_HOURS: &str = r"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings";
 /// The machine's policy, in force while `SetActiveHours` is 1.
 const POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
@@ -357,15 +358,18 @@ const DEVICE_POLICY: &str = r"SOFTWARE\Microsoft\PolicyManager\current\device\Up
 pub const RECORD: &str = r"SYSTEM\CurrentControlSet\Services\LGRServer\Parameters";
 const START: &str = "ActiveHoursStart";
 const END: &str = "ActiveHoursEnd";
-/// Hours beside those, which Windows 11's own update handler (`MusUpdateHandlers1.dll`) names too. ⚠ Which of
-/// the two Windows follows is probe P8's to show, so where they differ the status says that it is not certain.
+/// Hours beside those, which Windows 11's own update handler (`MusUpdateHandlers1.dll`) names too. The
+/// Settings page writes both, always the same, and shows the first where the second is missing. ⚠ Which of the two
+/// Windows follows where they differ was not shown, so the status says then that it is not certain, and the
+/// installer leaves these alone.
 const CHOICE_START: &str = "UserChoiceActiveHoursStart";
 const CHOICE_END: &str = "UserChoiceActiveHoursEnd";
 /// Whether Windows moves the active hours by use.
 const SMART: &str = "SmartActiveHoursState";
-/// ⚠ [`SMART`] off. Published accounts give 2, some 0, and by others 0 leaves it on: 2 is written, and
-/// anything else is read as on, so a doubt says "Windows may move them" (probe P8).
-const SMART_OFF: u32 = 2;
+/// [`SMART`] as Windows 11's Settings page writes it (build 26200): 0 for *Manually*, 1 for *Automatically*. It shows a 2
+/// as *Manually* too.
+const SMART_OFF: u32 = 0;
+const SMART_ON: u32 = 1;
 
 /// The restart markers: the names of those that exist, and why one could not be read.
 pub fn read_markers(registry: &dyn Registry) -> (Vec<String>, Option<String>) {
@@ -419,7 +423,8 @@ pub fn read_hours(registry: &dyn Registry) -> Result<Seen, String> {
         policy: read_policy(registry)?,
         user,
         choice: read_choice(registry, user)?,
-        smart: registry.number(USER_HOURS, SMART)? != Some(SMART_OFF),
+        // ⚠ A Windows that holds none is shown as *Automatically*: hours without it may be moved.
+        smart: registry.number(USER_HOURS, SMART)?.is_none_or(|n| n == SMART_ON),
         wrote: hours_at(registry, RECORD)?,
     })
 }
@@ -442,7 +447,7 @@ pub fn keep_hours(registry: &mut dyn Registry, settings: Settings) -> Result<Pla
 
 /// Whether a package's install sets the hours: a first one does, one on a machine whose server never recorded any
 /// (its version was from before this), and one after `UPDATE_WINDOW` was changed, while the hours are still the
-/// ones the server wrote. ⚠ Never where an administrator changed anything of them since: theirs stay, and the
+/// ones the server wrote. ⚠ Never where somebody changed anything of them since: theirs stay, and the
 /// status page says whose they are. What cannot be read is no reason to write.
 pub fn package_sets(registry: &dyn Registry, settings: Settings, first: bool) -> bool {
     if first {
@@ -1168,7 +1173,7 @@ mod tests {
         let mut hive = Hive::with(&[(USER_HOURS, START, 8), (USER_HOURS, END, 17), (USER_HOURS, SMART, 1)]);
         let plan = keep_hours(&mut hive, ON).unwrap();
         assert_eq!(plan, Plan::Write(Wanted { hours: span(6, 22), exposed: None }));
-        assert_eq!(hive.writes, ["user SmartActiveHoursState=2", "user ActiveHoursStart=6", "user ActiveHoursEnd=22", "record ActiveHoursStart=6", "record ActiveHoursEnd=22"]);
+        assert_eq!(hive.writes, ["user SmartActiveHoursState=0", "user ActiveHoursStart=6", "user ActiveHoursEnd=22", "record ActiveHoursStart=6", "record ActiveHoursEnd=22"]);
         // What it wrote reads back as the server's, and keeps the window.
         let seen = read_hours(&hive).unwrap();
         assert_eq!(held(&seen, ON.window), Some(Held { hours: span(6, 22), by: By::Server, keeps_window: true, other: None, moved: false }));
@@ -1204,7 +1209,7 @@ mod tests {
     }
 
     /// The MSI never runs `service install`: its own install sets the hours, a later one writes them anew when the window
-    /// changed since, and neither touches what an administrator changed.
+    /// changed since, and neither touches what somebody changed.
     #[test]
     fn a_package_sets_the_hours_and_follows_the_window() {
         const EARLY: Settings = Settings { enabled: true, window: (60, 7 * 60) };
@@ -1217,7 +1222,7 @@ mod tests {
         keep_hours(&mut hive, EARLY).unwrap();
         assert_eq!(read_hours(&hive).unwrap().user, Some(span(7, 1)));
         assert!(!package_sets(&hive, EARLY, false), "written anew");
-        // What an administrator changed since stays, whatever the window wants.
+        // What somebody changed since stays, whatever the window wants.
         for (case, value, n) in [("the hours", START, 9), ("Windows moves them", SMART, 1), ("a second setting", CHOICE_START, 9)] {
             let mut hive = Hive::default();
             keep_hours(&mut hive, ON).unwrap();
@@ -1265,9 +1270,11 @@ mod tests {
         assert!(hive.writes.is_empty());
     }
 
+    /// As Windows 11's own page writes and reads them: 0 for *Manually*, 1 for *Automatically*, a 2 shown as
+    /// *Manually*, and a Windows that holds none as *Automatically*.
     #[test]
     fn hours_windows_may_move_are_said_to_move() {
-        for (smart, moved) in [(None, true), (Some(0), true), (Some(1), true), (Some(2), false)] {
+        for (smart, moved) in [(None, true), (Some(0), false), (Some(1), true), (Some(2), false)] {
             let mut hive = Hive::with(&[(USER_HOURS, START, 6), (USER_HOURS, END, 22)]);
             if let Some(n) = smart {
                 hive.numbers.insert((USER_HOURS.into(), SMART.into()), n);
