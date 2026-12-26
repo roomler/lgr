@@ -18,8 +18,8 @@ install does, one till at a time and never one that sells, and its rollout stops
   begins to sell does not hold up the other two.
 - The administrator's ask lies on the rollout's record of the version it goes back from, in the write that stops it, and not on the
   till's row: the ask and the stop can never come apart, and it stays on the server whose tills it is for.
-- The page offers it only where the shell says what it can go back to (`wayBackTo`), which no shell says yet: nothing changes in a
-  shop until the shell's side is out.
+- The page offers it only where the shell says what it can go back to (`wayBackTo`), as the shell's side does (below): a till with a
+  shell from before that is offered nothing.
 - A till that ran an older version again without a word (its server did not answer, and a person sent it back alone) was heard as
   nothing: it stayed among those that passed, and the next till took the version. So was `verdict: back` of a turn that an administrator
   had ended meanwhile. Both stop the rollout now.
@@ -44,7 +44,7 @@ install does, one till at a time and never one that sells, and its rollout stops
 
 **The requirement (FR-20.128):** after its update a till's shell checks its page, its device's link and its printer, and says
 what it found; the hub keeps it, shows it on the Desktops page with its reasons, and lets the next till go, or not, by it. This
-is the hub's side; no shell says it yet, and a till of today is served as before but for the third point.
+is the hub's side; a till whose shell is from before its own side of it (below) is served as before but for the third point.
 
 - `updateCheck` on the shell's report, acknowledged by its id once stored: `proven`, `back` (a check failed: the rollout stops),
   `printer_owed` (the turn passes on; a till with a device waits until a printer in the shop answers under the version) and `held` (the check could
@@ -4230,6 +4230,13 @@ one that sells; only a person whose server gives no order goes alone, after a se
   With a hub that does not know that word the turn stands until an administrator ends it, and the shell's page says so.
 - The first review found a press that was called off and went back all the same; since then the decisions are out of `main.rs`
   (`back_desk.rs`), and one test walks from the press to X's first report with a fault at every step.
+- The second review ran the shell's decisions against the hub's own code. *Release again* during a till's check left its turn for ever:
+  the hub had it at `started` again, the shell took `stale` for its end, and nobody said the verdict; the next till waited. A verdict
+  that landed while the questions were out was overwritten by an older copy of the turn. A yes lost with its answer could leave the hub
+  refusing a till whose own word, `acted: false`, had changed nothing. The walk has those events in the middle now.
+- "Close the LGR window" destroyed it, with the cart or the form in it. It leaves its page as a browser does, which asks first (in the
+  till) or keeps the edits (in a form); where no answer comes in 5 seconds the button says what may be lost, and closes it at a second
+  press. The hub was then asked again with the window still said to be open, and answered a minute's wait more.
 
 ## A new version of the shell is on trial until its check (2026-12-26, FR-20.128, B57, #1288)
 

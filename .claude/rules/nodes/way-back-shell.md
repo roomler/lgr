@@ -20,6 +20,13 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. The turn itself: [`the-
   notice and before the installer, the last time in the write that keeps the installer's path (`keep_installer_path`).
 - ⚠ **A press on the till's own turn is `HeldTurn::pressed`.** With that press gone and no failed check the turn goes back to
   `started` with the word `give_back` (`TurnState::unasked`); a turn left at `failed` would go back by itself later.
+- ⚠ **The turn kept is changed where it lies, never written back from a copy** (`TurnState::go_in`): its check's verdict may land
+  between the questions. `stale` to a press alone puts it at `started`, not ended (`second_refused`): its verdict is still owed.
+- ⚠ **`acted: false` to a `give_back` (or a `started`) of a way back counts as a yes nobody heard** (`word_heard`): `back_not_made`
+  follows, which ends a sealed `going_back` and does nothing at any other step.
+- ⚠ **The LGR window is closed for a way back by a person's press alone, through its page** (`close_window`): a navigation runs the
+  page's `beforeunload`, `destroy` does not and loses a cart. `destroy` only at the second press, after `no_answer`.
+- ⚠ **The window's state is set before what waits for it is woken** (`window_is`), or the next question says that it is open.
 - ⚠ **A second question that went out is asked again, whoever still asks** (`asks_again`, over a restart too): its yes may
   stand on the hub, where `give_back` ends nothing. A yes nobody asks for any more is answered `back_not_made`, `called_off`.
 - ⚠ **`back_not_made`: on disk first, then the printer opens, then the word** (`not_made_at`). Waiting for the hub's
