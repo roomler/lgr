@@ -28,6 +28,24 @@ async function deployed(page: Page) {
   })
 }
 
+/** From here on every answer names `served.build`, and the page that a load brings is of it. */
+async function serving(page: Page, served: { build: string }) {
+  await page.route('**/api/**', async (route) => {
+    const response = await route.fetch().catch(() => null)
+    if (!response) return route.abort().catch(() => undefined)
+    await route.fulfill({ response, headers: { ...response.headers(), 'x-lgr-build': served.build } }).catch(() => undefined)
+  })
+  await page.route('**/invoicing/cash-sales/new', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, body: (await response.text()).replace(/(<meta name="lgr-build" content=")[^"]+/, `$1${served.build}`) })
+  })
+}
+const pageBuild = (page: Page) => page.evaluate(() => document.querySelector('meta[name="lgr-build"]')!.getAttribute('content')).catch(() => 'on its way')
+
+/** ⚠ The chip shows the device's number while the page still connects, and a clock moved on then ends the registration. */
+const connected = (page: Page, deviceNumber: string, timeout = 15_000) =>
+  expect(page.locator('[data-testid="shell-bridge-chip"][title="connected"]')).toContainText(deviceNumber, { timeout })
+
 const mark = (page: Page) => page.evaluate(() => { (window as any).__walk = 'one document' })
 const document = (page: Page) => page.evaluate(() => (window as any).__walk ?? 'replaced')
 const cartLine = (page: Page) => page.locator('[data-testid^="cart-line-"]')
@@ -84,6 +102,19 @@ test.describe('The sale page and the build served', () => {
     await page.waitForTimeout(3_000)
     expect(await document(page)).toBe('one document')
   })
+
+  test('two releases, and the way back to the first, which this tab took by itself before', async ({ page }) => {
+    test.setTimeout(120_000)
+    const served = { build: 'W' }
+    await serving(page, served)
+    await terminal(page)
+    expect(await pageBuild(page)).toBe('W')
+    for (const build of ['X', 'Y', 'X']) {
+      served.build = build
+      await expect.poll(async () => { await page.clock.fastForward(0.5 * MINUTES).catch(() => undefined); return pageBuild(page) }, { timeout: 30_000, intervals: [700] }).toBe(build)
+      await expect(page.getByTestId('register-card').first()).toBeVisible({ timeout: 15000 })
+    }
+  })
 })
 
 test.describe('The sale page that holds the printer', () => {
@@ -128,7 +159,7 @@ test.describe('The sale page that holds the printer', () => {
     await loginForApp(page, 'acme-corp', cashier.username, cashier.password)
     await page.goto('/invoicing/cash-sales/new')
     await page.getByRole('button', { name: /Connect Printer/i }).click()
-    await expect(page.getByTestId('shell-bridge-chip')).toContainText(deviceNumber, { timeout: 15000 })
+    await connected(page, deviceNumber)
     await deployed(page)
     await mark(page)
     const answers: string[] = []
@@ -141,12 +172,49 @@ test.describe('The sale page that holds the printer', () => {
 
     // Asked once and not given back; the port is open again with no picker, and the hub prints through it.
     await page.clock.fastForward(2_000)
-    await expect(page.getByTestId('shell-bridge-chip')).toContainText(deviceNumber, { timeout: 15000 })
+    await connected(page, deviceNumber)
     expect(answers).toEqual(['page-reload 200'])
     expect(await serialStats(page)).toMatchObject({ requested: 0, opened: 1, closed: 0 })
     const before = (await serialStats(page)).written
     await call(admin, 'GET', `/fiscal/device/${deviceId}/status`)
     expect((await serialStats(page)).written).toBeGreaterThan(before)
+  })
+
+  test('a load that finds the port not let go yet, and then the server away: the printer comes back with no press', async ({ page }) => {
+    test.setTimeout(90_000)
+    await page.clock.install()
+    await installFakeSerial(page)
+    // In the document after the next load: two opens refused, then two sockets.
+    await page.addInitScript(() => {
+      const left = sessionStorage.getItem('test_refuse') ? { opens: 2, sockets: 2 } : { opens: 0, sockets: 0 }
+      sessionStorage.removeItem('test_refuse')
+      ;(window as any).__left = left
+      const Real = WebSocket
+      ;(window as any).WebSocket = new Proxy(Real, {
+        construct: (target, [url, ...rest]) => new target(String(url).includes('fiscal-bridge') && left.sockets-- > 0 ? 'ws://127.0.0.1:1/refused' : url, ...rest),
+      })
+      const serial = (navigator as any).serial
+      const granted = serial.getPorts
+      serial.getPorts = async () => {
+        const [port] = await granted()
+        port.open = async function open(this: any, ...a: unknown[]) {
+          if (left.opens-- > 0) throw new DOMException('Failed to open serial port.', 'NetworkError')
+          return Object.getPrototypeOf(this).open.apply(this, a)
+        }
+        return [port]
+      }
+    })
+    await loginForApp(page, 'acme-corp', cashier.username, cashier.password)
+    await page.goto('/invoicing/cash-sales/new')
+    await page.getByRole('button', { name: /Connect Printer/i }).click()
+    await connected(page, deviceNumber)
+    await page.evaluate(() => sessionStorage.setItem('test_refuse', '1'))
+    await mark(page)
+    await page.reload()
+    expect(await document(page)).toBe('replaced')
+    await connected(page, deviceNumber, 30_000)
+    expect(await page.evaluate(() => [(window as any).__left.opens < 0, (window as any).__left.sockets < 0])).toEqual([true, true])
+    expect(await serialStats(page)).toMatchObject({ requested: 0, opened: 1, closed: 0 })
   })
 
   test('an API that does not know the question: it keeps its printer; one whose answer is lost: the yes is given back', async ({ page }) => {
@@ -156,7 +224,7 @@ test.describe('The sale page that holds the printer', () => {
     await loginForApp(page, 'acme-corp', cashier.username, cashier.password)
     await page.goto('/invoicing/cash-sales/new')
     await page.getByRole('button', { name: /Connect Printer/i }).click()
-    await expect(page.getByTestId('shell-bridge-chip')).toContainText(deviceNumber, { timeout: 15000 })
+    await connected(page, deviceNumber)
     await deployed(page)
     await mark(page)
     let asked = 0
@@ -181,7 +249,7 @@ test.describe('The sale page that holds the printer', () => {
     await page.clock.fastForward(3 * MINUTES)
     await expect.poll(() => backs, { timeout: 20_000 }).toEqual([{ ack: true, acted: true }])
     expect({ asked, page: await document(page) }).toEqual({ asked: 2, page: 'one document' })
-    await expect(page.getByTestId('shell-bridge-chip')).toContainText(deviceNumber)
+    await connected(page, deviceNumber)
     expect(await serialStats(page)).toMatchObject({ opened: 1, closed: 0 })
   })
 })

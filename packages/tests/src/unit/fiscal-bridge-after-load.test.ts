@@ -267,14 +267,17 @@ describe('a port the browser has not let go yet, after a load (FR-20.129)', () =
   it('a page whose tab did not have the port tries once: another tab has it, and would lose it at its next load', async () => {
     await load({ busy: true, crashed: true }) // no word of a page before it: a new tab, or one duplicated
     expect(await resume()).toBe(false)
+    expect(pauses).toEqual([]) // nor does it wait, or a load in that second would leave the word that it had the port
     await later()
     expect({ opens: port.opens, holds: await page.reload.holds(), ...now() }).toEqual({ opens: 1, holds: 'none', status: 'disconnected', code: 'port_in_use' })
   })
 
   it('the word is read once: a load later it says nothing', async () => {
     await load()
-    expect(await resume()).toBe(true)
-    await load({ busy: true, crashed: true })
+    answers = [AWAY] // so the entry stays as the page before left it
+    void resume()
+    await until(() => tries === 1)
+    await load({ busy: true, crashed: true }) // the tab duplicated just then
     expect(await resume()).toBe(false)
     expect(port.opens).toBe(1)
   })

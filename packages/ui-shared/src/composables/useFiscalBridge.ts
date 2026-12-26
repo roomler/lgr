@@ -247,9 +247,9 @@ function remembered(): string {
   try { return localStorage.getItem(REMEMBER_KEY) ?? '' } catch { return '' }
 }
 
-/** The page goes: the one after it in this tab is told that the port was here, unless another tab has connected since. */
+/** The page goes: the one after it in this tab is told which entry had the port. It reads whether another tab has connected since. */
 function sayPortWasHere(): void {
-  if (!entry || (!serialPort && !waitsForPort) || remembered() !== entry) return
+  if (!entry || (!serialPort && !waitsForPort)) return
   try { sessionStorage.setItem(LEFT_KEY, entry) } catch { /* the next page tries the port once */ }
 }
 
