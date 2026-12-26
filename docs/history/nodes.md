@@ -4171,6 +4171,27 @@ arrives, or calls it off, and the version before serves on. Nothing asks for it 
 - Not built here: a run or a request that held every try of one window left out of the next (row 60), which needs what the helper
   writes down; the device of a bridge that registers in a drain left unprobed (row 9), after B57.
 
+## A till goes back because somebody asks, the shell's side (2026-12-26, FR-20.128, B57 step 3, #1288)
+
+Before it a shell went back by itself after a crash loop or a failed check whose turn it still held, and nobody could ask for it.
+
+**The requirement (FR-20.128, its shell's part):** a till that keeps the version before goes back to it when a person at it says
+so, when an administrator asks on the Desktops page, or when a check fails after its turn was given back. One till at a time, never
+one that sells; only a person whose server gives no answer goes alone, after a second yes.
+
+- Every report says `wayBackTo`: the version kept, verified as it was kept and not refused, else `null`.
+- "Go back to X" on the shell's page says first what it costs (the version, the printer away for the install, a cart in hand), then
+  the turn's two questions with `back`, the notice of 10 seconds with *Not now*, the built wait, X's installer. What it waits for is
+  said on the page. The page for a server it cannot reach leads there while the new version's trial stands (row 88).
+- Alone: no answer in 10 seconds, or a server from before this; a second yes in other words; X then says `verdict: back`,
+  `back_person`, of a turn it keeps.
+- `desktop:go-back` is kept before it is answered, taken once by its `id`, and answered until the hub has the answer (row 92).
+- A failed check with no turn (row 38, the cloud) asks for one with `by: check` once the hub has the verdict.
+- The per-user Windows build only. The per-machine build and Linux keep no installer the shell can run: no button there, and
+  `wayBackTo` is `null`. macOS keeps none either.
+- Known: a yes of the hub whose installer then does not start leaves the till's printer refused by the hub until an administrator
+  ends its turn (the protocol's section 3, as built); the shell's page says so.
+
 ## A new version of the shell is on trial until its check (2026-12-26, FR-20.128, B57, #1288)
 
 The shell's side, first part. Before it, a version was proven once the shell's own page rendered, and its installer took the
