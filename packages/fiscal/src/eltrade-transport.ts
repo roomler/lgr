@@ -1,4 +1,4 @@
-import { TILL_SHUT_WORDS } from './device-turn.js'
+import { PAGE_SHUT_WORDS, TILL_SHUT_WORDS } from './device-turn.js'
 /** What an Eltrade command that got no answer over its transport means: whether it is asked again, and what is said. */
 
 const NOT_RESPONDING_HINT =
@@ -62,7 +62,7 @@ export function unanswered(problem: string): { kind: 'timeout' | 'protocol'; mes
   if (/timeout|no valid answer \(nothing/i.test(problem) || !problem) {
     return { kind: 'timeout', message: `no response from the device (timeout). ${NOT_RESPONDING_HINT}` }
   }
-  // #1540: refused by the till's shell, not garbled on the line.
-  if (problem.includes(TILL_SHUT_WORDS)) return { kind: 'protocol', message: problem }
+  // #1540, FR-20.129: refused by the till's shell or by the page, not garbled on the line.
+  if (problem.includes(TILL_SHUT_WORDS) || problem.includes(PAGE_SHUT_WORDS)) return { kind: 'protocol', message: problem }
   return { kind: 'protocol', message: `${problem}. ${isLineError(problem) ? LINE_HINT : GARBLED_HINT}` }
 }

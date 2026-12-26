@@ -1380,7 +1380,8 @@ others. Whoever manages such tills is told to install them in waves.
 it, Y is proven: the trial ends, and Y's installer replaces X's as the kept way back. The gate says
 nothing of the till's page, the bridge or the printer. Apart from that, the hub can ask a fiscal
 device for its status without printing (`packages/fiscal/src/device-reach.ts`), and for one driver
-it does so after every registration of a bridge (`packages/api/src/websocket/fiscal-bridge.ts`).
+it does so after every registration of a bridge (`packages/api/src/websocket/fiscal-bridge.ts`). Since B57 that
+read is counted, and it is still that one driver's alone, the Eltrade's (FR-20.128, `packages/api/src/websocket/till-printer-ask.ts`).
 
 **The design: the trial has two steps.**
 1. **It starts**, as built.
@@ -1401,7 +1402,8 @@ it does so after every registration of a bridge (`packages/api/src/websocket/fis
   worked under X minutes ago, and under Y it does not.
 - **The shell judges all three itself.** It still reads no frame: it sees that a command was
   carried and that its answer came (`packages/desktop/src-tauri/src/bridge.rs`). The hub's part is
-  to ask every device for its status after every registration, for every driver.
+  to ask the device for its status after every registration: an Eltrade, whose answers carry the number of their question. The other
+  makes wait for #1651: of the hub's own they get the ask after an update (#1526) alone.
 - **The verdicts.**
   - *Proven*: every check passed, or was not made for a reason that will not change (`no_device`,
     `no_port`). The trial ends, Y's installer becomes the way back, and the turn passes on.
@@ -1653,6 +1655,10 @@ only for a page that stayed open across the server's update, or across its way b
   hub's answer: a print that the hub lets through once its refusal has ended could reach the
   page's bridge before that answer reaches the page. After the reload the page opens
   the port again, as at any load (row 77).
+- **This part is built** (FR-20.129, #1293): `packages/web/src/modules/invoicing/pos/take-build.ts`, the hub's side in
+  `packages/api/src/controllers/page-reload.controller.ts` and `packages/fiscal/src/device-turn.ts` (`givePageYes`). It adds: one
+  load from one build to another in 12 hours, in a tab, and only for one that alone has answered for 2 minutes; and no load of a page whose port only
+  the browser's picker would open again. An API from before it answers 404, which is a no.
 - The sale page keeps no cart across a page load. Only a sale whose pay was pressed and has no
   final answer outlives its page, with its key and its basket: the master's part says so, in
   [a till's page across the hold](#a-tills-page-and-its-fiscal-device-across-the-hold).
@@ -2267,8 +2273,8 @@ seconds, or calls it off.
 
 Starts after "The ingress waits" and "An API that starts beside the one that runs", and after "The
 check after an update, and the way back it starts", which changes the bridge's file
-(`packages/api/src/websocket/fiscal-bridge.ts`) first, making the hub probe a device after every
-registration for every driver. This block then builds there the device left unprobed during the
+(`packages/api/src/websocket/fiscal-bridge.ts`) first, making the hub probe an Eltrade after every
+registration, counted. This block then builds there the device left unprobed during the
 drain (step 2), on which row 9's "the end cuts none" rests, with the drain's wait for the
 ingress's count (row 83). Both blocks are among those a first
 shop open at night waits for, and no shop takes a handover before both are built. Its lane: the
@@ -2385,7 +2391,7 @@ goes back on the first till and reaches no second one.
 | # | Step | Size |
 |---|---|---|
 | 1 | The snapshot before the installer. The three checks and their answers. The verdicts. The trial ends at the verdict, and X's installer is kept until then. A check that cannot be made for a reason that may change (`server_away`, `held_elsewhere`, `not_before`) is asked again every 15 seconds, and its window grows with it, up to 15 minutes from the install. A check of the page that cannot be made for `server_changed`, which never changes back, is kept the same way and ends with them. Past that the verdict is *held*: the till keeps Y and X's installer, gives the turn back, the rollout holds, and the Desktops page tells a person, with *Go on without it* and *Stop*. The first later check that passes ends the trial. | 1 |
-| 2 | The hub asks every device for its status after every registration, for every driver, through the counted printer (`getPrinter`, `packages/fiscal/src/fiscal-device.service.ts`), so that the drain counts the read (`packages/fiscal/src/in-flight.ts`), where today it goes around the count. `updateCheck` on the report route, acknowledged. The Desktops page shows it, and the verdict moves the rollout. The verdict of a Y that a shell from before "The turn" installed names no turn, and ends the turn the hub holds for that till, where a Y from before this block ends it after 5 minutes connected (row 71). **Built but for the status read** (FR-20.128, #1288): [the protocol, section 4](the-turn-protocol.md#4-the-holders-words). | 1 |
+| 2 | The hub asks an Eltrade for its status after every registration (the other makes once #1651 is done), through the counted printer (`getPrinter`, `packages/fiscal/src/fiscal-device.service.ts`), so that the drain counts the read (`packages/fiscal/src/in-flight.ts`), where it went around the count before. `updateCheck` on the report route, acknowledged. The Desktops page shows it, and the verdict moves the rollout. The verdict of a Y that a shell from before "The turn" installed names no turn, and ends the turn the hub holds for that till, where a Y from before this block ends it after 5 minutes connected (row 71). **Built** (FR-20.128, #1288): [the protocol, section 4](the-turn-protocol.md#4-the-holders-words). | 1 |
 | 3 | A failed verdict sends the per-user Windows build back when the till is free. "Go back to X" on the shell's page, and on its page for a server it cannot reach while the check is not made (row 88), and from the Desktops page with the admin capability and an audit entry, an ask the hub says again at each connection of the shell until the shell has acknowledged it. The ask names the version it goes back from: a shell that runs another acknowledges it and does nothing, and the hub stops saying it once the till reports another version (row 92). A way back that a person or an admin asks takes the turn as an install does: one till at a time, never a till that sells, and the next goes when the one before has given the turn back. A person whose server does not answer the turn's question within 10 seconds is told so, and may go back at that till alone after a yes. A way back after a failed check is made inside the turn the till already holds. Every way back on a shell that runs, after a failed check, a person's or an admin's, asks the hub's second question first and goes only on its yes, which ends the till's printing as an install's yes does (row 67), from then until the till says `started` again under X; a shell from before the turn says it by reporting its version. Every way back on a shell that runs then takes the built wait for a command in flight before X's installer, as an install's step 5 does, and is put off when one still runs; from the wait's true answer the shell refuses every new command for its devices and answers the hub that the till is updating, until the way back ends or is called off. | 1 |
 | 4 | The shop's server serves the files of the release before. **Built in #1471** (item 2 of the desktop 0.1.18 field run): global names the published releases before the offered one (`wayBack`, two), the supervisor keeps each one's Windows updater installer and signature (the one target whose crash loop re-runs a kept installer, `install.rs#rollback_tail`) before it switches `current.json`, waiting for them 3 minutes at most and keeping the rest right after, and the master serves them by version (`release-cache.ts#cachedFile`). | 0.5 |
 

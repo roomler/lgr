@@ -68,3 +68,23 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 - ⚠ **The device's part of the yes is synchronous with its look** (`giveYesPart`): no receipt open and no turn taken
   in the process that holds it, and from that step its turns refuse (`YES_PART_MS`) until the record keeps the yes,
   which every process reads in the turn, before the opener. Never put an `await` between the look and the part.
+
+## The hub's own status read after a registration (B57, #1288, FR-20.128)
+
+- ⚠ **An Eltrade only, until #1651** (`till-printer-ask.ts#askAfterRegistration`): its answers carry the number of their question. A
+  Tremol, a Datecs and a Daisy are asked nothing after a registration: a late answer of theirs is read as the next command's, and a Z
+  the printer refused was booked as printed. Of the hub's own they get only what they got before: the clocks, and #1526's ask after an update.
+- ⚠ **It goes through `readForHub`** (`fiscal/hub-read.ts`), from `till-printer-ask.ts` only: the counted printer, the device's
+  turn. A read sent another way is missing from the drain's count.
+- ⚠ **Every command the hub sends by itself carries `probe: true`, and none that a person's press sends does.** A till goes back to
+  the version before only for unanswered commands without it. What a timer or a scheduler begins on a device runs in
+  `byTheHubItself` (the clocks, the memory's number); the owed Z that goes first in a person's turn is the person's.
+- ⚠ **A document of the hub's own runs in `documentOfTheHub`** (the automatic close, an owed Z once its device is back): its commands
+  carry `prints: true` beside `probe: true`. Without it a till does not count them as its use, and may install within a Z.
+- ⚠ **Never beside a document**: it begins only with the turn free, no document on its way, no command out, no handover's pause
+  and no stop, and nothing is awaited between that look and the turn. The Eltrade's five commands take four turns, and the read
+  gives way between two. No command is cut short.
+- ⚠ **Nor under a yes**: not an update's (`yesPartHolds`, and the record's, `deviceRefusedBy`), not a page's reload's (`pageYesHolds`), and
+  a yes given between two of its turns ends it. A read refused with the page's words gave way, and is no silence.
+- ⚠ **Its answer is handed to nobody else.** A sale that waited behind it asks for itself: handed on, an answer was hours old, and a
+  silence failed a sale on a printer that was on again.

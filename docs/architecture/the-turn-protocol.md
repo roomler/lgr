@@ -789,7 +789,7 @@ again (#1434 mend 3).
 - **A till that asks lgrai.app while its org's home is its own server is not updated** until it is pointed there or paired
   with it (section 2, check 4; it closes #1507's second point: a stop on that server was not lgrai.app's to know).
 - **The printer's proof by the device needs a command after `started`** (#1476). The hub reads only what the device
-  answers through its counted printer; the Eltrade's identity read right after a bridge registers goes around it,
+  answers through its counted printer (its own read of an Eltrade after a bridge registers too, FR-20.128),
   and a till's new shell refuses every command until its `started` is acknowledged. So a device till that, after its
   `started`, prints nothing and is asked nothing (no sale, no status read from the Devices page, no time sync) keeps
   the next device till waiting `printer_unproven` until it does. And of the answers of one device on one till, one
@@ -803,8 +803,13 @@ again (#1434 mend 3).
   till with a device waits `printer_unproven` until a printer answers on a till in `passed`, or a shell says
   `printerAnswered` (B57). The tills without a device go on.
 - **What B57 still adds to the printer's proof** (#1288): the shell's own `printerAnswered` and `updateCheck`, judged on every
-  device the till carries (no shell says them yet), and the hub's status read after every registration, for every
-  driver, through the counted printer, so that the proof comes without a sale.
+  device the till carries (no shell says them yet). The hub's own status read after every registration, through the
+  counted printer, is built for an Eltrade alone (FR-20.128): a Tremol, a Datecs and a Daisy get #1526's ask after an update and no
+  other, until #1651, since a late answer of theirs is read as the next command's.
+- **The hub's marks on a command** (`fiscal:command`; `fiscal/hub-read.ts#hubMarks`): `probe: true` = no person asked for it, so its
+  silence never counts towards `back`; `prints: true` beside it = it belongs to a document (an automatic close with its Z, an owed Z
+  printed once the device is back), so it is the till's use as any document's command is. No mark = a person's press. A shell that
+  does not know them ignores them.
 - **A check that comes after its hold of 5 minutes ran out** (FR-20.128) finds the till passed, and
   perhaps another till begun. It takes the till out of `passed`, and the rollout holds or stops; the other till finishes.
 - **A check that fails after `held` or `printer_owed` gave the turn back** stops the rollout, but the till holds no turn to go

@@ -37,6 +37,7 @@
 import type {
   IFiscalPrinter,
   FiscalDeviceStatus,
+  StatusPart,
   FiscalReceiptResult,
   FiscalStornoResult,
   ZReportResult,
@@ -662,12 +663,13 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     return (await this.readDiagnostics()).fiscalMemoryNumber
   }
 
-  async getStatus(): Promise<FiscalDeviceStatus> {
+  readonly statusInParts = true
+  async getStatus(part: StatusPart = run => run()): Promise<FiscalDeviceStatus> {
     try {
-      const status = await this.readStatus()
-      const diag = await this.diagnosticsIfSaid()
-      const dateTime = await this.readDateTime().catch(() => undefined)
-      const last = await this.readLastDocumentNumber().catch(() => undefined)
+      const status = await part(() => this.readStatus())
+      const diag = await part(() => this.diagnosticsIfSaid()).catch(() => /* the read gave way */ null)
+      const dateTime = await part(() => this.readDateTime()).catch(() => undefined)
+      const last = await part(() => this.readLastDocumentNumber()).catch(() => undefined)
       const { errors, warnings } = describeEltradeStatus(status)
       return {
         connected: true,

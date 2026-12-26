@@ -1,7 +1,7 @@
 import { WebSocketFiscalPrinter } from 'fiscal/ws-fiscal-printer'
 import { WsTremolFiscalPrinter } from 'fiscal/ws-tremol-printer'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
-import type { IFiscalPrinter, FiscalExchangeOptions } from 'fiscal/types'
+import type { FiscalDeviceStatus, IFiscalPrinter, FiscalExchangeOptions } from 'fiscal/types'
 import { anyOnItsWay, deviceTurnTaken } from 'fiscal/device-turn'
 import { isDeviceConnected, registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { Desktop } from 'db/models'
@@ -174,7 +174,7 @@ export interface HubOfBridges {
   /** The routed bridge of a device (#1649). */
   of(deviceId: string): HeldBridge | undefined
   holds(h: HeldBridge): boolean
-  commandOut(h: HeldBridge): boolean
+  commandOut(h: Pick<HeldBridge, 'ws'>): boolean
   withdraw(h: HeldBridge, why: BridgeRefusal): Promise<void>
 }
 
@@ -360,14 +360,16 @@ export function writeDevice(deviceId: string, orgId: string, data: DeviceWrite):
 }
 
 /**
- * Read the device's identity and state once the bridge is up and tell the browser what it is
- * talking to. Everything here is advisory — a failure is reported, never thrown. `holds`: whether
- * the socket is still the device's registered bridge, which alone is told.
+ * Tell a page what its device said of itself in the hub's read after the registration, and keep its firmware version: what
+ * the port is, and whether it listens, before the first sale. Everything here is advisory: a failure is logged, never
+ * thrown. `holds`: whether the socket is still the device's registered bridge, which alone is told.
+ *
+ * ⚠ An Eltrade's only: the "serial number" of a Datecs is just the first field of its answer, and would read as another
+ * device on the port (`serialMismatch`).
  */
-export async function probeBridgeDevice(ws: any, device: any, printer: IFiscalPrinter, holds: () => boolean): Promise<void> {
+export async function tellBridgeDevice(ws: any, device: any, status: FiscalDeviceStatus, holds: () => boolean): Promise<void> {
   const deviceNumber = String(device.deviceNumber)
   try {
-    const status = await printer.getStatus()
     const serial = status.serialNumber?.toUpperCase()
     const info = {
       type: 'fiscal:bridge:info',
@@ -391,6 +393,6 @@ export async function probeBridgeDevice(ws: any, device: any, printer: IFiscalPr
     }
     logger.info({ deviceNumber, ...info.device, responding: status.connected }, 'Fiscal bridge device probed')
   } catch (e: any) {
-    logger.warn({ deviceNumber, error: e?.message }, 'Fiscal bridge device probe failed')
+    logger.warn({ deviceNumber, error: e?.message }, 'What the fiscal device said of itself could not be told to its page, or kept')
   }
 }

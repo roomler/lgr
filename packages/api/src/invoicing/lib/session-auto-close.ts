@@ -42,6 +42,7 @@ import { logger } from 'services/logger'
 import { leaveTheRest } from 'services/scheduler/run-signal'
 import { BULGARIAN_TIME_ZONE, knownTimeZone, localDayOf, localInstant } from 'services/biz/local-day'
 import { deviceTurnTaken } from 'fiscal/device-turn'
+import { documentOfTheHub } from 'fiscal/hub-read'
 import { createAuditEntry, systemActor } from 'services/biz/audit-log.service'
 import { DEVICE_AMBIGUOUS, autoCloseDevice, markLeftForItsDevice, unmarkLeftForItsDevice } from './auto-close-device.js'
 import { AUTO_CLOSE_ACTOR, autoClosable, awayTooRecently, closeIsDead, closeSession, deviceHeldNow, reopenDeadClose } from './session-close.js'
@@ -178,7 +179,7 @@ export async function autoCloseTick(now = new Date()): Promise<{ orgs: number; o
         // #1283: paused for a handover: no further close, and no Z of one, begins. Those left are closed after it.
         if (leaveTheRest()) return { orgs: orgs.length, outcomes }
         try {
-          const outcome = await autoCloseSession(orgId, session)
+          const outcome = await documentOfTheHub(() => autoCloseSession(orgId, session))
           outcomes.push(outcome)
           if (outcome.closed) logger.info({ orgId, sessionId: outcome.sessionId, fiscalStatus: outcome.fiscalStatus }, 'Till session closed by itself (FR-9.11)')
           else logger.info({ orgId, sessionId: outcome.sessionId, reason: outcome.reason }, 'Till session left open this pass: the next one tries again')

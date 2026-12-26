@@ -3226,14 +3226,10 @@ describe('#1476: the hub lifts `printer_unproven` from what the till\'s own devi
     try {
       await handleMessage(ws, { type: 'fiscal:bridge:register', deviceNumber: w.device.deviceNumber, token: w.tillA.token })
       expect(ws.has('fiscal:bridge:registered')).toBe(true)
-      // The Eltrade's identity read after the registration goes around the counted printer: it proves nothing (B57's step 2
-      // sends it through the count).
+      // The hub's own read after the registration (FR-20.128): through the counted printer, carried by A's bridge to its
+      // device and answered.
       await until(async () => ws.has('fiscal:bridge:info'), x => x)
-      await settle()
-      expect((await rollout(w)).printerAnswered).toBe(false)
-      // A status read through the counted printer, carried by A's bridge to its device and answered.
-      expect(await getPrinter(w.deviceId).getStatus()).toMatchObject({ connected: true })
-      expect(ws.sent.some((m: any) => m.type === 'fiscal:command')).toBe(true)
+      expect(ws.sent.filter((m: any) => m.type === 'fiscal:command').map((m: any) => m.probe)).toContain(true)
       const r = await until(() => rollout(w), x => x.printerAnswered)
       expect(r.printerProof).toMatchObject({ by: 'device_status', deviceId: w.deviceId })
       expect(String(r.printerProof.desktopId)).toBe(w.tillA.id)

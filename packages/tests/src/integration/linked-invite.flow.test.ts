@@ -737,6 +737,44 @@ describe('B40, the cloud: an invitation that names a membership its server holds
     expect((await invitesOf(s.orgId)).map(i => i.targetEmail)).toEqual(['lena@shop.test'])
   })
 
+  it('two proposals at once after it is spent, one of them whole after any one read of the other: both are answered with the new invitation', async () => {
+    const s = await aLinkedServer()
+    const role = await builtinRoleIdOf(s.oid, 'member')
+    let reads = 0
+    for (let after = 1; after === 1 || reads >= after - 1; after++) {
+      expect(after).toBeLessThan(20)
+      const held = heldMembership(s, role)
+      await sendPage(s, [held])
+      const id = String(held._id)
+      const body = proposal(s, { proposalId: id, targetEmail: `twin${after}@shop.test`, existingMember: true })
+      const spent = (await propose(s, body)).body.inviteId
+      await Invite.updateOne({ proposalId: id }, { $set: { status: 'revoked' } })
+      reads = 0
+      let other: any
+      const findOne = Invite.findOne
+      ;(Invite as any).findOne = function (this: any, ...args: any[]) {
+        const query = (findOne as any).apply(this, args)
+        const exec = query.exec.bind(query)
+        query.exec = async () => {
+          const row = await exec()
+          if (!other && ++reads === after) {
+            other = 'under way'
+            other = await propose(s, body)
+          }
+          return row
+        }
+        return query
+      }
+      let one: any
+      try { one = await propose(s, body) } finally { (Invite as any).findOne = findOne }
+      if (reads < after) break // it reads no more than that: every place was tried
+      const live = await Invite.find({ proposalId: id }).lean().exec() as any[]
+      expect({ after, live: live.length, new: String(live[0]?._id) !== spent, one: one.body?.inviteId, other: other.body?.inviteId })
+        .toEqual({ after, live: 1, new: true, one: String(live[0]._id), other: String(live[0]._id) })
+    }
+    expect(reads).toBeGreaterThan(2)
+  })
+
   it('takes a new proposal of the membership once its invitation is spent (join refused or ended, revoked, expired unused), never beside a live one', async () => {
     const s = await aLinkedServer()
     const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))

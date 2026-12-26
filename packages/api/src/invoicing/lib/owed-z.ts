@@ -31,6 +31,7 @@ import { registerOpeningFloat } from 'services/biz/cash-register/opening-float'
 import { beginByItself } from 'services/scheduler/registry'
 import { getPrinter, isDeviceConnected, onDeviceHeld } from 'fiscal/fiscal-device.service'
 import { deviceTurn, setTurnOpener, whileHeld } from 'fiscal/device-turn'
+import { documentOfTheHub } from 'fiscal/hub-read'
 import { fiscalOperation } from 'fiscal/in-flight'
 import { fiscalFailure, setNotTheDevices } from 'fiscal/errors'
 import { isDatabaseError } from '../../lib/server-error.js'
@@ -658,7 +659,7 @@ export function installOwedZ(): void {
     // #1283: never once the stop began, and after a handover's pause: what is owed stays on its record either way.
     const timer = setTimeout(() => beginByItself('owed-z', deviceId, async () => {
       if (!isDeviceConnected(deviceId)) return
-      await printOwedZ(deviceId)
+      await documentOfTheHub(() => printOwedZ(deviceId))
         .then(r => { if (r.error) logger.warn({ deviceId, error: r.error }, 'Owed Z-report did not print on reconnect') })
         .catch((e: unknown) => logger.warn({ deviceId, error: String(e) }, 'Owed Z-report: the look on reconnect failed'))
     }), RECONNECT_DELAY_MS)

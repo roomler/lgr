@@ -1793,3 +1793,68 @@ that is replaced takes its number with it: nobody could say afterwards which one
 - SUPTO version 13: `register.fiscal.memoryNumber`.
 - Tests: `unit/fiscal-memory-number.test.ts` (the driver, and who asks when) and `integration/fiscal-memory-number.flow.test.ts` (the
   receipts, and the commands the other makes are sent, which are master's).
+
+## An Eltrade is asked for its status after its bridge registers, counted (2026-12-26, B57, #1288, FR-20.128)
+
+The check after a till's update asks whether its printer answers, and the shell reads that from a command the hub sent. The hub
+asked an Eltrade already, around the counted printer, so a handover's drain did not see the read.
+
+- **The read** is `till-printer-ask.ts#askAfterRegistration`: a page's device once; a till's again while it is silent, inside the
+  shell's 3 minutes, after 3, 6, 12 s and so on, and after no less than the read held the device. What the page shows
+  of it stays (`tellBridgeDevice`). The ask after an update (#1526) stays beside it, for every make as before, and sends the same read.
+- **A Tremol, a Datecs and a Daisy are asked nothing by it.** The first build asked them too, once they had answered a status, and
+  handed its answer to a sale that had waited behind it. Its review measured, on a Tremol: a Z the printer refused was booked as printed, for the
+  answer of the read came after the 30 s its till gives it and was taken for the Z's; a sale that had waited 2 s behind a read silent for
+  30 failed though the printer was on again; and a status asked later was answered from the read. So the read is for the one make whose
+  answers carry the number of their question, until #1651, and its answer is handed to nobody. For a till with one of the others the check after an update waits for a command
+  that its printer answers: #1526's, or a person's first one.
+- **Never under a yes**: not an update's, given here or kept by the rollout's record, and not a page's reload's (FR-20.129).
+- **What it costs a document**, on the driver's double with the shell's budgets, pressed at the worst moment of the read, in seconds over
+  what the document takes alone:
+
+  | The device | Pressed | Before: sale, storno, Z | Now: sale, storno, Z |
+  |---|---|---|---|
+  | silent | in the first read | 7.5, 7.5, 7.5 | 7.5, 7.5, 7.5 |
+  | silent | in a later read of a till (3 minutes, five reads at most) | no such read | 7.5, 7.5, 7.5 |
+  | slow (1 s a command) | in the read | 6, 6, 2 | 3, 3, 2 |
+
+  A document on a silent device fails either way, after 15 s and not 7.5. Handing the read's answer on saved a sale, a storno and a Z nothing (the
+  read gives way to them after one part), and a person's status check 3 s on a slow device: it was taken out.
+- **The mark is on whatever the hub begins by itself**, for the shell counts towards a till's way back only what a person asked:
+  the reads above, the clocks' cycle with the memory's number, the automatic close with its Z, an owed Z printed as its device
+  comes back, and the empty frame that asks whether a till's other computer is there. The commands of a document among them (the
+  automatic close, the owed Z) say `prints: true` beside it, and are the till's use: no install begins within them. Not on the page's
+  status check, a sale, a storno, a report or a clock that a person sets.
+- Tests: `integration/status-after-registration.flow.test.ts`, `integration/hub-asks-marked.flow.test.ts`.
+
+## The sale page takes the build served by itself, between sales (2026-12-26, FR-20.129, B62 step 1, #1293)
+
+A till can stay on the sale page for days, so the rule that loads a new build at the next move to another page never came to it: its
+page stayed one release behind, then two. Now that page loads the build served, a newer one or, after a way back, an older one.
+
+- **When**: right after a sale that left no warning, or after 2 minutes with an empty cart and no touch. Not with a sale in hand, its
+  answer lost, a dialog or a menu open, a form with edits, a request under way, or a command on its way to the page's printer.
+- **Which**: the other build has answered alone for 2 minutes, the server names it three times in a row, and the page it serves
+  carries it. The page asks `/api/health` every 30 seconds, since an idle till asks for nothing else. One load from one build to
+  another in 12 hours, in a tab; after that the app offers it, as before. The first form counted the build alone, and for ever, so
+  a tab that had taken X and then Y stayed on Y after a way back to X. 30 minutes for each build was weighed and not taken: a
+  rollout that hangs, or two pods with two builds, can last for hours, and each till would load up to four times an hour, and a
+  cache that hands out the old page would bring a load each half hour for days. Now both make one load each way in 12 hours.
+- **After a load the printer comes back without a press.** `resume` tried once, at every load and long before this: one socket refused, a
+  registration without an answer, or a port the browser had not let go yet left the till without its printer until somebody pressed, and
+  this page now loads by itself. It is tried again by the pauses of a page that stays (1 s doubling to 30 s), on the port that is open. A
+  refusal with a reason (another till or page has the device, no right, the device gone) ends it, as #1649 left it.
+  The port itself is waited for only by the tab whose page before had it, and only until another tab connects; the status stays
+  `disconnected` meanwhile, so the button to connect is there. A port that another program holds is waited for too.
+  Not covered: a tab whose page before is a build without this (its first load), or that crashed, tries the port once, as before.
+- **The last sale stays on screen** across the load.
+- **A page that holds a printer's port asks the hub** (`page-reload.controller.ts`, `till.sell`): yes only from the process that holds the
+  device, to the tab whose bridge holds it, with no receipt open, none waiting and no document on its way. From the yes the doors and the
+  device's turn refuse with `till_updating`, until a bridge registers the device, the page gives the yes back, or 2 minutes pass.
+  The page answers a command that comes after the yes with `page_reloading`.
+- **An API from before this** answers 404, which is a no: the page keeps its port and sells, and the app offers the load. A page that
+  holds no port asks nothing, so it takes the older build by itself.
+- A tab does not load within 30 seconds of another tab of the same browser: the one without the port could take it from the one that
+  prints.
+- Tests: `unit/take-build`, `unit/fiscal-bridge-reload`, `unit/fiscal-bridge-after-load`, `unit/page-yes`, `two-node/page-reload` (two real processes) and
+  `e2e/till-takes-build`. The lanes of step 2 are not built.
