@@ -338,10 +338,12 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await expect(page.getByTestId('rollout-state')).toContainText('TILL-B')
     await expect(page.getByTestId('rollout-back-ask')).toContainText('slow page')
 
-    const menuOf = (name: string) => page.locator('tr', { hasText: name }).locator('button').last()
+    const menuOf = (name: string) => page.locator('tr', { hasText: name }).locator('button').first()
     await menuOf('TILL-B').click()
+    await expect(page.locator('.v-overlay--active').getByText('Update now')).toBeVisible()
     await expect(page.getByTestId('desktop-go-back')).toHaveCount(0)
     await page.keyboard.press('Escape')
+    await expect(page.locator('.v-overlay--active').getByText('Update now')).toHaveCount(0)
     await menuOf('TILL-A').click()
     await page.getByTestId('desktop-go-back').click()
     await expect(page.getByTestId('go-back-dialog')).toContainText('0.1.9')

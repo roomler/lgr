@@ -351,7 +351,7 @@ describe('an administrator\'s ask (row 92)', () => {
   it('the route: an Administrator only, with a reason, in the audit log', async () => {
     const w = await shop()
     const call = async (permissions: string[], body: unknown, role = 'admin') => {
-      const u: any = await createTestUser(w.orgId, { role, username: `u-${++n}`, email: `u${n}@test.bg` } as any)
+      const u: any = await createTestUser(w.orgId, { role, ...(role === 'admin' ? {} : { permissions }), username: `u-${++n}`, email: `u${n}@test.bg` } as any)
       const token = await signer.sign({ id: String(u._id), orgId: w.orgId, email: u.email, username: u.username, firstName: 'Maria', lastName: 'Petrova', role, operatorCode: '0001', permissions, ownRecordsModules: [] })
       const res = await app.handle(new Request(`http://localhost/api/org/${w.orgId}/desktops/rollout/tills/${w.a.id}/go-back`, {
         method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, cookie: `${config.jwt.cookieName}=${token}` }, body: JSON.stringify(body),
@@ -360,7 +360,8 @@ describe('an administrator\'s ask (row 92)', () => {
     }
     const admin = DEFAULT_ROLE_PERMISSIONS.admin
     expect((await call(admin, { version: V, reason: '  ' })).status).toBe(422)
-    expect((await call(['desktops.manage'], { version: V, reason: 'slow' }, 'manager')).status).toBe(403)
+    // One who manages the desktops but is no Administrator: the rest of the page, never this.
+    expect(await call(['admin.settings'], { version: V, reason: 'slow' }, 'manager')).toMatchObject({ status: 403, body: { message: expect.stringContaining('Administrator') } })
     expect(await DesktopRollout.countDocuments({ orgId: w.orgId })).toBe(0)
     expect(await call(admin, { version: V, reason: 'slow' })).toMatchObject({ status: 200, body: { ok: true, to: X, delivered: false } })
     expect(await call(admin, { version: V, reason: 'slow' })).toMatchObject({ status: 409, body: { code: 'already_asked' } })
