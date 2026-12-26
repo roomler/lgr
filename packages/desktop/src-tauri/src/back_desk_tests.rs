@@ -147,6 +147,8 @@ enum Fault {
     ServerGone,
     Restart,
     DiskFull,
+    /// X's installer proves itself no more.
+    Damaged,
 }
 
 struct World {
@@ -250,6 +252,7 @@ impl Run<'_> {
             Fault::CalledOff => w.off.set(call_off(self) && w.spawned.get() == 0),
             Fault::ServerGone => w.hub.borrow_mut().away = true,
             Fault::DiskFull => w.disk(true),
+            Fault::Damaged => w.valid.set(false),
             Fault::Restart => std::panic::resume_unwind(Box::new(Ends)),
         }
     }
@@ -525,6 +528,9 @@ fn walk(own: bool, fault: Fault, at: u32) -> Option<World> {
         Fault::None => assert_eq!(r.version, X, "{what}"),
         Fault::CalledOff if w.off.get() => {
             assert_eq!((r.version, w.spawned.get(), r.sells()), (Y, 0, true), "{what}: {:?}", held());
+            // Until its second question is out nothing is asked for it, and no yes has to be undone.
+            let hub = w.hub.borrow();
+            assert!(at > 2 || (hub.asked.iter().all(|q| q.step == "ask") && hub.words.iter().all(|x| x.step == WordStep::GiveBack)), "{what}: {:?}", hub.words);
         }
         Fault::CalledOff => assert_eq!(r.version, X, "{what}"),
         // Its press ended with its shell, but for a yes that was kept.
@@ -622,6 +628,8 @@ fn the_printer_opens_once_it_is_on_disk_and_before_the_hub_hears() {
     assert!(r.bridge.command_runs() && w.hub.borrow().refuses(), "its own refusal ends first");
     assert!(w.state().held.unwrap().not_made.is_some());
     assert_eq!(way_back::not_made_due(&w.state().held.unwrap(), Y, None, |_| true), None, "once");
+    // Said, and never kept as a word: the version before would read no state at all.
+    assert!(matches!(decide(&r), Next::Say(x) if x.step == WordStep::BackNotMade) && w.state().held.unwrap().word.is_none());
     r.report();
     assert!(r.sells());
 }
@@ -639,6 +647,11 @@ fn a_hub_that_does_not_know_the_word_is_not_sent_it() {
     r.round();
     assert_eq!((r.view().state, call_off(&r)), ("stuck", false));
     assert!(w.hub.borrow().words.iter().all(|x| x.step != WordStep::BackNotMade));
+    // Nor does its yes start anything once the press is called off.
+    let w = world(Fault::CalledOff, 5);
+    w.hub.borrow_mut().no_not_made = true;
+    let r = lives(&w, w.run(Y), |r| press(r, X).unwrap(), 5);
+    assert_eq!((w.off.get(), w.spawned.get(), r.version, r.view().state), (true, 0, Y, "stuck"));
 }
 
 fn admin(id: &str) -> AdminSays {
@@ -687,7 +700,8 @@ fn a_withdrawn_ask_goes_nowhere_and_says_so() {
         r.round();
         if own {
             // *Not now* puts it off, and its own turn is at `started` meanwhile.
-            assert_eq!((w.state().backs.len(), w.state().held.unwrap().step), (1, HeldStep::Started));
+            assert_eq!((w.notices.get(), w.state().backs.len(), w.state().held.unwrap().step), (1, 1, HeldStep::Started));
+            assert_eq!(w.hub.borrow().turn.as_ref().unwrap().at, At::Started);
         }
         admin_says(&r, &AdminSays::Withdrawn { id: "a1".into() });
         assert_eq!(answer(&r).as_deref(), Some("withdrawn"));
@@ -930,6 +944,11 @@ fn a_damaged_installer_asks_nothing_and_its_words_are_shown() {
     r.round();
     let v = r.view();
     assert_eq!((v.state, v.failed.as_deref(), w.hub.borrow().asked.len()), ("failed", Some(way_back::INVALID_INSTALLER), 0));
+    // Damaged while the notice is up: its second question is never asked, and the turn is given back.
+    let w = world(Fault::Damaged, 2);
+    let r = lives(&w, w.run(Y), |r| press(r, X).unwrap(), 4);
+    assert!(w.notices.get() == 1 && w.hub.borrow().asked.iter().all(|q| q.step == "ask"));
+    assert_eq!((r.sells(), r.view().state, w.hub.borrow().turn.clone()), (true, "failed", None));
     // Damaged once its question is out: that question is answered, and nothing starts.
     let w = world(Fault::ServerGone, 5);
     let r = w.run(Y);

@@ -427,6 +427,20 @@ fn an_administrators_ask_is_kept_taken_once_and_answered_until_heard() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Every ask would fail the same way, whoever's turn it was; called off, only that ask ends.
+#[test]
+fn a_way_back_not_made_ends_every_ask_and_a_call_off_only_its_own() {
+    let all = || vec![asked(BackBy::Person), AskedBack { id: "a".into(), ..asked(BackBy::Admin) }, AskedBack { id: "c".into(), ..asked(BackBy::Check) }];
+    let state = || TurnState { held: Some(HeldTurn::asked_back("T1", &asked(BackBy::Person), true, T0)), backs: all(), ..Default::default() };
+    let mut s = state();
+    assert!(!s.not_made("T9", "x") && s.not_made("T1", "installer_not_started: os error 5"));
+    assert_eq!((s.backs.len(), s.stay_on.as_deref(), s.back_failed.as_deref()), (0, Some(Y), Some("installer_not_started")));
+    assert_eq!(s.back_answer_to_say().unwrap().answer, BackTaken::Cannot);
+    let mut s = state();
+    assert!(s.not_made("T1", CALLED_OFF));
+    assert_eq!((s.backs, s.stay_on, s.back_failed), (all()[1..].to_vec(), None, None));
+}
+
 #[test]
 fn a_start_keeps_the_administrators_ask_ends_a_press_and_every_ask_of_another_version() {
     let all = vec![asked(BackBy::Person), AskedBack { id: "a".into(), ..asked(BackBy::Admin) }];

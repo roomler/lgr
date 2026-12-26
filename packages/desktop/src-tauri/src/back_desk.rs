@@ -204,8 +204,10 @@ fn asked(d: &dyn Desk) {
     let due = change(d, |t| {
         t.backs.retain(|b| !process.is_off(&b.id));
         t.unasked();
-        // A word owed goes first, but for a person's: with no server it is never heard.
-        let owed = t.held.as_ref().is_some_and(|h| !h.asks_again());
+        // A word owed goes first, but for a person's: with no server it is never heard. (Its own turn at `started`
+        // or `failed` with nothing to say is gone back in.)
+        let own = |h: &HeldTurn| !h.legacy && !h.hub_ended && h.word_now().is_none() && matches!(h.step, HeldStep::Started | HeldStep::Failed);
+        let owed = t.held.as_ref().is_some_and(|h| !h.asks_again() && !own(h));
         t.back_due(&running, now).filter(|b| !owed || b.by == BackBy::Person)
     });
     let Some(b) = due else { return };
