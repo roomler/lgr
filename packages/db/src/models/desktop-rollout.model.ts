@@ -52,6 +52,8 @@ export interface IRolloutTurn {
   legacy?: boolean
   /** A legacy turn ends here unless the till reports the version: its last manifest answered with it, plus 20 minutes. */
   legacyUntil?: Date
+  /** FR-20.128: its till said that its check under the version is under way (`updateTrial`): the hold waits for that check. */
+  checking?: boolean
   /** The version the till goes back to, after a verdict that failed (it keeps the turn until `started` under it). */
   backTo?: string
   /**
@@ -254,6 +256,7 @@ const turnSchema = new Schema<IRolloutTurn>(
     atStart: Boolean,
     legacy: Boolean,
     legacyUntil: Date,
+    checking: Boolean,
     backTo: String,
     wayBackAt: Date,
     failedAt: Date,

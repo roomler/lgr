@@ -1,6 +1,7 @@
 import { DesktopRollout, type IDesktopRollout, type IRolloutCheck, type IRolloutCheckResult } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { parseVersion } from './version.js'
+import { sameVersion } from './till-turn-crash.service.js'
 import { stopFor } from './till-turn-crashes.js'
 import { TRIES, dropDeviceProof, listed, passProof, recordOf, same, turnFree, waitersOf, writeIf, type Till } from './till-turn.service.js'
 
@@ -46,6 +47,16 @@ export function normalizeUpdateCheck(raw: unknown): Said | null {
   })
   const [turn, from, said] = [text(x.turn, 64), text(x.from, 40), text(x.at, 40)]
   return { id, version, outcome: x.outcome, page, bridge, printer, ...(turn ? { turn } : {}), ...(from ? { from } : {}), ...(said ? { said } : {}), ...(devices.length ? { devices } : {}) }
+}
+
+/**
+ * `updateTrial` on the report: whether the till says that its check of `runs`, the version it reports, is under way under
+ * no turn (row 71: a shell from before the turn installed it). Of a turn, of another version, null or a shape this hub
+ * cannot read: no. ⚠ Its `since` is the till's clock, and is never counted by.
+ */
+export function saysChecking(raw: unknown, runs: string | undefined): boolean {
+  const x = raw as { version?: unknown; turn?: unknown } | null | undefined
+  return !!x && sameVersion(x.version, runs) && !x.turn
 }
 
 /** The stop's reason: the first check that failed. */

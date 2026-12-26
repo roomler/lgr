@@ -155,9 +155,8 @@ export function turnFree(turn: IRolloutTurn | null | undefined, now: number): bo
   if (!turn) return true
   if (turn.legacy) {
     if (turn.step === 'asked') return now > ms(turn.legacyUntil)
-    // Reported the version with no count of its reports: it passes after 5 minutes. One that counts them ended the
-    // turn at that report (`noteReportedVersion`, mend 2, F4).
-    return turn.step === 'started' && now - ms(turn.startedAt) >= LEGACY_PASS_MS
+    // Reported the version: it passes after 5 minutes, or 16 where its till said that its check is under way (FR-20.128).
+    return turn.step === 'started' && now - ms(turn.startedAt) >= (turn.checking ? LEGACY_TRIAL_MS : LEGACY_PASS_MS)
   }
   if (turn.step === 'asked' || turn.step === 'confirmed') return now - ms(turn.lastWordAt) > TAKE_BACK_MS
   return false
@@ -460,6 +459,8 @@ const PAST_INSTALL: ReadonlySet<string> = new Set(['installing', 'started', 'fai
 async function ownTurn(r: IDesktopRollout | null | undefined, till: Till, runs: string | undefined, now: number): Promise<TurnAnswer | 'ended' | null> {
   const t = r?.turn
   if (!r || !t || !same(t.desktopId, till._id) || turnFree(t, now)) return null
+  // FR-20.128: its check is under way: that check ends the hold, never an ask, and no `give_back` is asked of its shell.
+  if (t.legacy && t.checking && runs === r.version) return null
   if (t.legacy && runs && runs === r.version) {
     // #1476 mend 3 (ruling 2): its device's proof, kept as read, counts from this pass. A proof changed meanwhile: this
     // pass is lost, and 'ended' is returned all the same. #1476 mend 4: inside `askTurn`'s loop the caller reads again;
@@ -956,13 +957,21 @@ export async function legacyManifestTurn(orgId: string, till: Till, offer: TurnO
  * turn is at `started`, and ends by the version's own check, which names no turn (`till-turn-check.service.ts`), or, where
  * that version makes none, as passed 5 minutes later (`turnFree`, row 71). ⚠ FR-20.128: a report that carries the shell's
  * count ended it at once before (mend 2, F4), so another till could take a version whose check then failed.
+ *
+ * `checking`: the same report says that this check is under way (`updateTrial`): the hold waits for it, `LEGACY_TRIAL_MS`
+ * from the first report at most. Kept once said: a report without it shortens nothing.
  */
-export async function noteReportedVersion(orgId: string, desktopId: string, version: string | undefined, now = Date.now()): Promise<void> {
+export async function noteReportedVersion(orgId: string, desktopId: string, version: string | undefined, now = Date.now(), checking = false): Promise<void> {
   if (!version) return
-  await DesktopRollout.updateOne(
-    { orgId, version, 'turn.desktopId': desktopId, 'turn.legacy': true, 'turn.step': 'asked' },
-    { $set: { 'turn.step': 'started', 'turn.startedAt': new Date(now) }, $inc: { rev: 1 } },
+  const its = { orgId, version, 'turn.desktopId': desktopId, 'turn.legacy': true }
+  const trial = checking ? { 'turn.checking': true } : {}
+  const first = await DesktopRollout.updateOne(
+    { ...its, 'turn.step': 'asked' },
+    { $set: { 'turn.step': 'started', 'turn.startedAt': new Date(now), ...trial }, $inc: { rev: 1 } },
   )
+  if (checking && !first.matchedCount) {
+    await DesktopRollout.updateOne({ ...its, 'turn.step': 'started', 'turn.checking': { $ne: true } }, { $set: trial, $inc: { rev: 1 } })
+  }
 }
 
 // ── The Desktops page: `till-turn-page.service.ts` (#1434 mend 2 split it off) ─────────────────────

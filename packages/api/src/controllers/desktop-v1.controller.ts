@@ -20,7 +20,7 @@ import {
 } from 'services/biz/desktop/till-turn.service'
 import { readStop } from 'services/biz/desktop/till-turn-stop'
 import { sameVersion, saysCrashLoop, takeCrashReport } from 'services/biz/desktop/till-turn-crash.service'
-import { normalizeUpdateCheck, takeUpdateCheck } from 'services/biz/desktop/till-turn-check.service'
+import { normalizeUpdateCheck, saysChecking, takeUpdateCheck } from 'services/biz/desktop/till-turn-check.service'
 import { healthyAnswer, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
 import { onDesktopDeviceAnswered } from 'fiscal/fiscal-device.service'
 import { CONFIRM_ANSWER_MS, TurnDeadlineError, confirmTurn, within } from 'services/biz/desktop/till-turn-confirm.service'
@@ -539,7 +539,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
   .put(
     '/self',
     async ({ body, desktop, headers, set, status }: any) => {
-      const { window, turn: word, updateCheck, ...report } = body
+      const { window, turn: word, updateCheck, updateTrial, ...report } = body
       const { recoveryReceived, older, lost } = await reportSelf(desktop, { ...report, ip: clientIp(headers) })
       if (lost) {
         // #1286: its row taken by other processes every time, so nothing was kept: never answered as an older report.
@@ -555,9 +555,10 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       const crashTaken = await takeCrashReport(String(desktop.orgId), desktop, crash, offerNow())
       await tellTills(String(desktop.orgId), crashTaken.notify)
       const crashedHere = saysCrashLoop(crash) && sameVersion(crash?.version, report.appVersion)
-      // #1287: the version it names, installed by a shell from before the turn that holds it (row 71).
+      // #1287: the version it names, installed by a shell from before the turn that holds it (row 71); FR-20.128: held
+      // while it says that its check is under way.
       if (!older && report.appVersion && !crashedHere) {
-        await noteReportedVersion(String(desktop.orgId), String(desktop._id), report.appVersion).catch((e: unknown) => {
+        await noteReportedVersion(String(desktop.orgId), String(desktop._id), report.appVersion, Date.now(), saysChecking(updateTrial, report.appVersion)).catch((e: unknown) => {
           if (!(e instanceof HomeElsewhereError)) throw e
         })
       }
@@ -610,6 +611,8 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         // FR-20.128: the check after an update, read by `normalizeUpdateCheck`. ⚠ Any shape: a word this hub does not know
         // must never refuse the report that carries it.
         updateCheck: t.Optional(t.Unknown()),
+        // FR-20.128: that check is under way, or null; any shape too (`saysChecking`).
+        updateTrial: t.Optional(t.Unknown()),
         // lgr#999 — loose on purpose: a value this hub does not understand is left unstored by
         // `normalizeUpdateRecovery` rather than refused here, which would refuse the whole report.
         updateRecovery: t.Optional(
