@@ -137,6 +137,11 @@ impl Running {
         format!("{}{BOOT_PATH}?to={to}#{}", self.origin(), self.secret)
     }
 
+    /// B57: the header the shell's own request along the window's path carries.
+    pub fn launch_cookie(&self) -> String {
+        format!("{LAUNCH_COOKIE}={}", self.secret)
+    }
+
     pub fn stop(&self) {
         let _ = self.stop.send(true);
     }

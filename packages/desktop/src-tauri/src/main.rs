@@ -17,6 +17,7 @@
 //! shell's own Vue pages call; the remote origin gets **none** of them (see `capabilities/`).
 
 mod bridge;
+mod check;
 mod diagnostics;
 mod discovery;
 mod enroll;
@@ -302,29 +303,52 @@ fn shell_ready(app: AppHandle, route: Option<String>) {
     // webview never loads, reaches `setup` perfectly well — treating that as a good start would
     // record a crash-looping version as the one to roll back TO.
     let running = app.package_info().version.to_string();
-    update::change_state(&app, |s| s.mark_started(&running));
-    // B56: the version reached its UI: the check of the turn that brought it (B57's is the printer's),
-    // and its verdict follows once `started` is acknowledged (the protocol's section 6).
-    update::change_turn(&app, |t| t.at_ui(&running));
-    update::say_now();
-    // #1526: from here on this version keeps its own window's word (`keep_window`).
+    //
+    // ⚠ B57: only the count of starts without the page ends here for a version on trial. Its trial goes
+    // on to the verdict of its check (`start_update_check`), and until then the version before stays
+    // `last_known_good` with its installer kept, or a failed check would have nothing to go back with.
+    // An unregistered desktop has no till, device or turn to check: proven here, as built.
+    let registered = stored_registered();
+    let trial = update::change_state(&app, |s| {
+        let trial = registered && s.on_trial(&running);
+        if trial {
+            s.reached_ui(&running);
+        } else {
+            s.mark_started(&running);
+        }
+        trial
+    });
+    if !trial {
+        // The turn of a version proven before its verdict was said (section 6).
+        update::change_turn(&app, |t| t.proven(&running, false));
+        update::say_now();
+    }
+    // #1526: from here on this version keeps its own window's word (`keep_window`). ⚠ After the state
+    // above: the check begins at it.
     UI_UP.store(true, std::sync::atomic::Ordering::SeqCst);
+    if !trial {
+        settle_kept(&app);
+    }
+}
 
-    // lgr#999 — and the installer it was installed from is the way back from now on.
+/// lgr#999: the version that runs is proven, and the installer it was installed from is the way back
+/// from now on, in the place of the version's before.
+fn settle_kept(app: &AppHandle) {
+    let running = app.package_info().version.to_string();
     // ⚠ B56: once a run. A version fetched and kept while this one runs is its candidate too, and a
     // page of the shell loaded again must not throw it away (fetch once and keep).
     static SETTLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if SETTLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    let (Some(tail), Ok(dir)) = (install::rollback_tail(), paths::local_dir(&app)) else { return };
+    let (Some(tail), Ok(dir)) = (install::rollback_tail(), paths::local_dir(app)) else { return };
     let logger = &app.state::<AppState>().logger;
     let kept = rollback::Kept::new(dir, tail);
     // ⚠ B56 (fetch once and keep): a newer version fetched and kept, which waits for its turn, is no
     // installer of this one. It stays the candidate; only an install of it, or a crash loop's refusal
     // of it, settles it.
     if let Some(c) = kept.find(rollback::Role::Candidate) {
-        if update::is_upgrade(&running, &c.version) && !update::load_state(&app).refuses(&c.version) {
+        if update::is_upgrade(&running, &c.version) && !update::load_state(app).refuses(&c.version) {
             logger.info(&format!("update: {} is kept, fetched and waiting for its turn", c.version));
             return;
         }
@@ -332,7 +356,7 @@ fn shell_ready(app: AppHandle, route: Option<String>) {
     match kept.settle(&running) {
         rollback::Settled::Nothing => {}
         rollback::Settled::Promoted(v) => {
-            logger.info(&format!("update: {v} reached the UI; its installer is kept as the way back from the next update"))
+            logger.info(&format!("update: {v} is proven; its installer is kept as the way back from the next update"))
         }
         rollback::Settled::Discarded(v) => logger.info(&format!("update: the kept installer of {v} is gone: {running} runs instead")),
         rollback::Settled::Failed(e) => logger.warn(&format!(
@@ -583,7 +607,220 @@ fn report_extras(app: &AppHandle) -> update::ReportExtras {
     let busy_secs = app.state::<AppState>().bridge.busy_secs_left();
     let mut extras = update::change_turn(app, |t| t.report(presence::window_word(), promised.as_deref()));
     extras.update_wait = extras.update_wait.map(|w| update::UpdateWait { busy_secs, ..w });
+    // B57: and the verdict of the check after an update, until the hub has it.
+    extras.check = check_to_say(app);
     extras
+}
+
+fn check_to_say(app: &AppHandle) -> Option<check::UpdateCheck> {
+    let waits_for = update::change_turn(app, |t| t.before_started());
+    check::change(app, |c| c.to_say(waits_for.as_deref())).0
+}
+
+/// B57: the answer to a report that carried the verdict `sent` (`ack`: the id the hub stored).
+fn heard_check(app: &AppHandle, sent: Option<&check::UpdateCheck>, ack: Option<&str>) {
+    let Some(sent) = sent else { return };
+    let logger = &app.state::<AppState>().logger;
+    if let Some(had) = check::change(app, |c| c.heard(sent, ack)).0 {
+        logger.info(&format!("update: the hub has the check of {}: {:?}", had.version, had.outcome));
+        // `printer_owed` and `held` have no word: the hub gave the turn back as it stored the verdict.
+        if update::change_turn(app, |t| t.check_heard(&had)) {
+            logger.info("update: its turn is over here; the till may ask for a turn again");
+            update::check_now(update::UpdateBy::Turn);
+        }
+        return;
+    }
+    // The contract's rule 5: a hub from before B57 takes `passed` with no word of the printer.
+    if let Some(turn) = check::change(app, |c| c.passes_on_old_hub()).0 {
+        let running = app.package_info().version.to_string();
+        let said = update::change_turn(app, |t| {
+            let due = t.held.as_ref().is_some_and(|h| h.turn == turn && !h.ui && !h.check_failed);
+            if due {
+                t.proven(&running, false);
+            }
+            due
+        });
+        if said {
+            logger.info(&format!("update: the hub knows no check of an update; turn {turn} passes with no word of the printer"));
+            update::say_now();
+        }
+    }
+}
+
+/// B57: what the server says to the shell itself, and along the till's window's path. `within` is each
+/// request's own deadline.
+fn look_at_page(app: &AppHandle, server_url: &str, whole: bool, within: std::time::Duration) -> check::PageLook {
+    let get = |c: &reqwest::blocking::Client, url: String, cookie: Option<&str>| {
+        let mut req = c.get(url);
+        if let Some(cookie) = cookie {
+            req = req.header("Cookie", cookie);
+        }
+        req.send().ok().filter(|r| r.status().is_success())
+    };
+    let build_of = |r: &reqwest::blocking::Response| r.headers().get("x-lgr-build").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let base = server_url.trim_end_matches('/');
+    let Ok(client) = trust::client_for(server_url, within) else { return check::PageLook::default() };
+    // ⚠ A success only: a master's ingress answers 502 for an API that is away.
+    let direct = get(&client, format!("{base}/api/health"), None);
+    let mut look = check::PageLook { direct: direct.is_some(), build: direct.as_ref().and_then(build_of), ..Default::default() };
+    if !whole {
+        return look;
+    }
+    look.window = web::page_loaded(app);
+    let (client, base, cookie) = match proxy_route(app, server_url, "/") {
+        Ok(None) => (client, base.to_string(), None),
+        Ok(Some((origin, _))) => {
+            let cookie = app.state::<AppState>().proxy.lock().ok().and_then(|p| p.as_ref().map(proxy::Running::launch_cookie));
+            let Ok(client) = reqwest::blocking::Client::builder().no_proxy().timeout(within).build() else { return look };
+            (client, origin, cookie)
+        }
+        Err(_) => return look,
+    };
+    let page = get(&client, format!("{base}/"), cookie.as_deref()).filter(|r| {
+        r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/html"))
+    });
+    look.build = look.build.or_else(|| page.as_ref().and_then(build_of));
+    look.through = page.is_some() && get(&client, format!("{base}/api/health"), cookie.as_deref()).is_some();
+    look
+}
+
+fn this_moment() -> check::Moment {
+    check::Moment { at: update::now_unix(), uptime: install::procs::uptime() }
+}
+
+/// B57: right before the installer of `to` starts, what is true under this version. ⚠ Bounded, and never
+/// in the way of the install: what it could not see, the check after it cannot make.
+pub(crate) fn keep_snapshot(app: &AppHandle, turn: Option<&str>, to: &str) {
+    let (said, heard) = std::sync::mpsc::channel();
+    let looker = app.clone();
+    std::thread::spawn(move || {
+        let server = settings::load(&looker).server_url;
+        let _ = said.send(look_at_page(&looker, &server, true, std::time::Duration::from_secs(3)));
+    });
+    let page = heard.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or_default();
+    let st = app.state::<AppState>();
+    let devices = st.bridge.looks(&bridge::visible_ports()).unwrap_or_default();
+    let snapshot = check::Snapshot {
+        from: app.package_info().version.to_string(),
+        to: to.to_string(),
+        turn: turn.map(str::to_string),
+        taken: this_moment(),
+        server_build: page.build,
+        page: page.through,
+        window: page.window == Some(true),
+        devices: devices
+            .into_iter()
+            .map(|(d, answered_secs_ago)| check::DeviceBefore { id: d.id, registered: d.registered, port_shown: d.port_shown, answered_secs_ago })
+            .collect(),
+    };
+    st.logger.info(&format!("update: before {to}: {snapshot:?}"));
+    if let (_, Err(e)) = check::change(app, |c| c.snapshot = Some(snapshot)) {
+        st.logger.warn(&format!("update: {e}; {to}'s checks cannot be held against this version"));
+    }
+}
+
+/// B57 (#1288): the check after an update, from the moment the running version reached its page, if it
+/// is on trial. It looks every 3 seconds in its window and every 15 after it, until the version is
+/// proven or a check failed; a verdict `held` or `printer_owed` is looked at for as long as it stands.
+fn start_update_check(app: &AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        use std::sync::atomic::Ordering::SeqCst;
+        let st = handle.state::<AppState>();
+        while !UI_UP.load(SeqCst) {
+            if st.stop.load(SeqCst) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let running = handle.package_info().version.to_string();
+        let state = update::load_state(&handle);
+        if !stored_registered() || !state.on_trial(&running) {
+            // Proven, or gone back to: no trial here. The verdict it may owe the hub stays.
+            let _ = check::change(&handle, |c| c.over());
+            return;
+        }
+        let from = state.last_known_good;
+        let turn = update::change_turn(&handle, |t| t.turn_of(&running));
+        let (trial, saved) = check::change(&handle, |c| c.begin(&running, &from, turn.as_deref(), this_moment()).clone());
+        if let Err(e) = saved {
+            st.logger.warn(&format!("update: {e}"));
+        }
+        st.logger.info(&format!(
+            "update: {running} is on trial until its check: {}",
+            if trial.before.is_some() { "held against what the version before kept" } else { "the version before kept nothing to hold it against" }
+        ));
+        // A verdict taken before this start, whose effect may have been cut off.
+        if let Some(o) = trial.outcome.filter(|o| matches!(o, check::Outcome::Proven | check::Outcome::Back)) {
+            verdict_taken(&handle, o, false);
+            return;
+        }
+        let clock = std::time::Instant::now();
+        let mut watch = check::Watch::default();
+        while !st.stop.load(SeqCst) && !RESTARTING.load(SeqCst) {
+            let devices = st.bridge.looks(&bridge::visible_ports()).map(|d| d.into_iter().map(|(l, _)| l).collect::<Vec<_>>());
+            let latched = check::change(&handle, |c| c.trial.as_ref().is_some_and(|t| t.page)).0;
+            let joined = devices.as_ref().is_some_and(|d| d.iter().all(|d| d.registered));
+            let page = if latched && joined {
+                check::PageLook { direct: true, ..Default::default() }
+            } else {
+                look_at_page(&handle, &settings::load(&handle).server_url, !latched, std::time::Duration::from_secs(5))
+            };
+            let looks = check::Looks { page, devices };
+            let turn = update::change_turn(&handle, |t| t.turn_of(&running));
+            let mono = clock.elapsed().as_secs() as i64;
+            let ((judged, new), _) = check::change(&handle, |c| {
+                let Some(t) = c.trial.as_mut() else { return (None, None) };
+                let judged = check::judge(t, &mut watch, &looks, this_moment(), mono);
+                let new = c.take(&judged, turn.as_deref(), check::new_id(), update::now_iso());
+                (Some(judged), new)
+            });
+            if let (Some(judged), Some(outcome)) = (judged, new) {
+                st.logger.info(&format!("update: the check of {running}: {outcome:?}: {judged:?}"));
+                let printer = !judged.devices.is_empty() && judged.devices.iter().all(|d| d.printer.result == check::Said::Passed);
+                verdict_taken(&handle, outcome, printer);
+                if matches!(outcome, check::Outcome::Proven | check::Outcome::Back) {
+                    return;
+                }
+            }
+            let every = if mono < check::WINDOW_SECS { 3 } else { 15 };
+            for _ in 0..every {
+                if st.stop.load(SeqCst) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+    });
+}
+
+/// What a verdict does here. ⚠ Said again after a restart that cut it off, so each step stands twice.
+fn verdict_taken(app: &AppHandle, outcome: check::Outcome, printer: bool) {
+    let running = app.package_info().version.to_string();
+    let logger = &app.state::<AppState>().logger;
+    match outcome {
+        check::Outcome::Proven => {
+            // The turn's verdict first: cut off here, the next start is on trial still and comes again.
+            update::change_turn(app, |t| t.proven(&running, printer));
+            update::change_state(app, |s| s.mark_started(&running));
+            let _ = check::change(app, |c| c.over());
+            settle_kept(app);
+        }
+        check::Outcome::Back => {
+            let back_to = update::load_state(app).last_known_good;
+            if update::change_turn(app, |t| t.check_failed(&running, &back_to)) {
+                logger.warn(&format!("update: a check of {running} failed; the till goes back to {back_to} when it is free, on the hub's yes"));
+            } else {
+                // No turn to go back under (step 3 of #1288 asks for one): X's installer stays, and a
+                // person is told, on the Desktops page by `updateCheck` and here.
+                logger.error(&format!("update: a check of {running} failed, and no turn is kept to go back to {back_to} under: a person has to act"));
+                show_main(app, Some("overview"));
+            }
+        }
+        // X's installer stays, and the hub gives the turn back as it stores the verdict.
+        check::Outcome::PrinterOwed | check::Outcome::Held => {}
+    }
+    update::say_now();
 }
 
 /// B56: the hub's answer to the word a report carried. A word is forgotten only when the hub
@@ -604,7 +841,7 @@ fn heard_word(app: &AppHandle, said: Option<&update::TurnWord>, answer: Option<&
             logger.info(&format!("presence: the hub has {:?} of turn {} again: already had, nothing more to do", word.step, word.turn));
             return;
         }
-        update::Heard::Started | update::Heard::Done => {}
+        update::Heard::Started | update::Heard::Failed | update::Heard::Done => {}
     }
     logger.info(&format!("presence: the hub has {:?} of turn {} (acted: {})", word.step, word.turn, ack.acted));
     if !refuses {
@@ -722,6 +959,7 @@ fn start_turn_reporter(app: &AppHandle) {
     std::thread::spawn(move || {
         let mut said: Option<std::time::Instant> = None;
         let mut told_busy: Option<i64> = None;
+        let mut check_said: Option<std::time::Instant> = None;
         while !stop.load(std::sync::atomic::Ordering::SeqCst) {
             let open = handle.get_webview_window(web::WEB_LABEL).is_some();
             let window_moved = presence::set_window(open);
@@ -743,14 +981,23 @@ fn start_turn_reporter(app: &AppHandle) {
             if due {
                 said = Some(std::time::Instant::now());
             }
-            if stored_registered() && (window_moved || word || busy_moved) {
+            // B57: the verdict of the check, at once and then until the hub has it.
+            let owed = check::change(&handle, |c| c.due(check_said.filter(|_| !now).map(|t| t.elapsed().as_secs()))).0;
+            let check_due = owed && check_to_say(&handle).is_some();
+            if stored_registered() && (window_moved || word || busy_moved || check_due) {
                 let url = settings::load(&handle).server_url;
                 let version = handle.package_info().version.to_string();
                 let extras = report_extras(&handle);
                 told_busy = busy;
                 let word = extras.turn.clone();
+                if extras.check.is_some() {
+                    check_said = Some(std::time::Instant::now());
+                }
                 match enroll::report_self_with(&url, &version, &bridge::visible_ports(), None, &extras) {
-                    Ok(reported) => heard_word(&handle, word.as_ref(), reported.turn.as_ref()),
+                    Ok(reported) => {
+                        heard_word(&handle, word.as_ref(), reported.turn.as_ref());
+                        heard_check(&handle, extras.check.as_ref(), reported.check.as_deref());
+                    }
                     Err(e) => handle.state::<AppState>().logger.warn(&format!("presence: the turn's report failed: {e}; it is sent again")),
                 }
             }
@@ -1504,11 +1751,20 @@ fn build_status(app: &AppHandle) -> status::Status {
             request: app.state::<AppState>().pending.request(),
             withdrawn: app.state::<AppState>().pending.withdrawn(),
             busy_secs: app.state::<AppState>().bridge.busy_secs_left(),
+            check: check_status(app),
         },
         assignment: reg_status.assignment,
         server_pin: status_pin(&s.server_url, None),
         org_moved: app.state::<AppState>().org_moved.lock().ok().and_then(|m| m.clone()),
     }
+}
+
+/// B57: the running version's check, while a person has something to know of it.
+fn check_status(app: &AppHandle) -> Option<status::UpdateCheck> {
+    let running = app.package_info().version.to_string();
+    let t = check::change(app, |c| c.trial.clone()).0.filter(|t| update::same_version(&t.version, &running))?;
+    let outcome = t.outcome.filter(|o| *o != check::Outcome::Proven)?;
+    Some(status::UpdateCheck { outcome, version: t.version, from: t.from })
 }
 
 /// Start the presence socket (FR-14.21), if this machine is registered.
@@ -1570,6 +1826,7 @@ fn start_presence(app: &AppHandle) {
                     match enroll::report_self_with(&url, &version, &ports, recovery.as_ref(), &extras) {
                         Ok(reported) => {
                             heard_word(&reporter, said.as_ref(), reported.turn.as_ref());
+                            heard_check(&reporter, extras.check.as_ref(), reported.check.as_deref());
                             match reported.start_path {
                                 None => logger.info("presence: self reported"),
                                 // #328: an admin's assignment since the last report. Open LGR lands
@@ -1844,6 +2101,7 @@ fn start_bridges(app: &AppHandle) {
                 .info(&format!("bridge: the device assignment answered after {failed} failed tries"));
         }
 
+        bridge_state.set_assigned(&devices);
         if devices.is_empty() {
             handle.state::<AppState>().logger.info("bridge: no fiscal device assigned");
             return;
@@ -2396,6 +2654,7 @@ fn main() {
             start_registered_services(&handle);
             start_auto_update(&handle);
             start_turn_reporter(&handle);
+            start_update_check(&handle);
 
             handle.state::<AppState>().logger.info("setup complete");
             Ok(())

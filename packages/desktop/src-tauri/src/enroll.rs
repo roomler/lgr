@@ -409,16 +409,17 @@ pub fn report_self_within(
     let answer = res.json::<SelfResponse>().ok();
     let recovery_received = answer.as_ref().is_some_and(SelfResponse::recovery_received);
     let turn = answer.as_ref().and_then(|r| r.turn.clone());
+    let check = answer.as_ref().and_then(SelfResponse::check_received);
     // A hub from before #328 sends no assignment, and the record is left as it is.
     let Some(assignment) = answer.and_then(|r| r.assignment) else {
-        return Ok(SelfReported { start_path: None, recovery_received, turn });
+        return Ok(SelfReported { start_path: None, recovery_received, turn, check });
     };
     let dir = keystore::secure_dir().map_err(|_| EnrollError("no_secure_storage".into()))?;
     // Written only when it changed (`keystore::update` compares), and on the record as it is now.
     let mut moved = None;
     keystore::update(&dir, |s| moved = refresh_assignment(s, assignment).1)
         .map_err(|_| EnrollError("cannot_store_record".into()))?;
-    Ok(SelfReported { start_path: moved, recovery_received, turn })
+    Ok(SelfReported { start_path: moved, recovery_received, turn, check })
 }
 
 /// The body of `PUT /self`.
@@ -480,6 +481,8 @@ pub struct SelfReported {
     pub recovery_received: bool,
     /// B56 — the hub's answer to the word of the turn the report carried.
     pub turn: Option<crate::update::WordAck>,
+    /// B57 — the id of the update's check that the hub says it stored.
+    pub check: Option<String>,
 }
 
 /// lgr#999 — the crash loop of the running build, said by the start guard before the app starts,
@@ -525,9 +528,18 @@ struct SelfResponse {
     /// B56 — the hub's answer to the word of the turn (`{ step, turn, ack, acted }`).
     #[serde(default)]
     turn: Option<crate::update::WordAck>,
+    /// B57 — `"received"` once the hub stored the `updateCheck` whose id `updateCheckId` names.
+    #[serde(default, rename = "updateCheck")]
+    update_check: Option<String>,
+    #[serde(default, rename = "updateCheckId")]
+    update_check_id: Option<String>,
 }
 
 impl SelfResponse {
+    fn check_received(&self) -> Option<String> {
+        self.update_check_id.clone().filter(|_| self.update_check.as_deref() == Some("received"))
+    }
+
     fn recovery_received(&self) -> bool {
         self.update_recovery.as_deref() == Some("received")
     }
@@ -826,6 +838,7 @@ mod tests {
             window: Some(crate::update::WindowWord { open: true, since: "2026-12-20T10:00:00Z".into() }),
             turn: Some(crate::update::TurnWord::started("T1", "1.2.3")),
             update_wait: None,
+            check: None,
         };
         let body = self_body("1.2.3", &[], None, &extras);
         assert_eq!(body["seq"], 42);
@@ -838,5 +851,11 @@ mod tests {
         assert!(crate::update::TurnWord::started("T1", "1.2.3").acknowledged_by(&ack));
         let older: SelfResponse = serde_json::from_str(r#"{"ok":true}"#).unwrap();
         assert!(older.turn.is_none(), "a hub from before the turn answers no word");
+        // B57: the check's acknowledgement is the id the hub stored, and only as "received".
+        let id = |t: &str| serde_json::from_str::<SelfResponse>(t).unwrap().check_received();
+        assert_eq!(id(r#"{"updateCheck":"received","updateCheckId":"c1"}"#).as_deref(), Some("c1"));
+        assert_eq!(id(r#"{"updateCheckId":"c1"}"#), None);
+        assert_eq!(id(r#"{"updateCheck":"refused","updateCheckId":"c1"}"#), None);
+        assert_eq!(older.check_received(), None);
     }
 }

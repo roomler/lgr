@@ -194,6 +194,45 @@ struct DeviceInner {
     link: DeviceLink,
     last_command: Option<Instant>,
     last_error: Option<String>,
+    /// B57: who has it instead of this till, if anyone; ended by a registration.
+    gap: Gap,
+    /// B57: when it last ANSWERED a command, and the commands in a row it has not answered since.
+    /// ⚠ That an answer came, never what it says: this module reads no frame.
+    last_answer: Option<Instant>,
+    silent: u32,
+}
+
+/// B57: why a device is not this till's to bridge, for the check after an update.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Gap {
+    #[default]
+    None,
+    /// Another holder has it at the hub.
+    Elsewhere,
+    /// Another program has its port, where the machine still lists it.
+    PortTaken,
+    /// The hub says that it is not this till's.
+    Unassigned,
+}
+
+impl Gap {
+    fn of_refusal(code: &str) -> Self {
+        match code {
+            "bridge_in_use" | "bridged_by_desktop" => Gap::Elsewhere,
+            "device_not_assigned" | "device_not_found" => Gap::Unassigned,
+            _ => Gap::None,
+        }
+    }
+
+    /// ⚠ `NoDevice` is Windows' "access denied" too (serialport's own mapping): with the port listed it
+    /// is another program's, and without it the port is gone (`check.rs` reads the list).
+    fn of_open(e: &serialport::Error) -> Self {
+        use std::io::ErrorKind::{PermissionDenied, ResourceBusy};
+        match e.kind() {
+            serialport::ErrorKind::NoDevice | serialport::ErrorKind::Io(PermissionDenied | ResourceBusy) => Gap::PortTaken,
+            _ => Gap::None,
+        }
+    }
 }
 
 /// Bridge state the rest of the shell reads (C08's Quit, C13's deferral, C09's card).
@@ -216,6 +255,8 @@ pub struct BridgeState {
     /// hub takes a yes back after 2 minutes, heard from or not. Read at each command, by the machine's
     /// uptime, so neither a clock step nor a stalled thread moves it. `None`: no such end.
     yes_until: Mutex<Option<i64>>,
+    /// B57: the hub has said which devices are this till's: their ids, and whether each has a port.
+    assigned: Mutex<Option<Vec<(String, bool)>>>,
     /// #1540: the turn this till gives back, said beside the ping until the hub acknowledged the word
     /// on a report: the link that carries receipts says that the printer is open.
     give_back: Mutex<Option<String>>,
@@ -443,7 +484,7 @@ impl BridgeState {
         if let Ok(mut devices) = self.devices.lock() {
             let link = if device.port.is_some() { DeviceLink::Opening } else { DeviceLink::NoPort };
             devices.retain(|d| d.device.id != device.id);
-            devices.push(DeviceInner { device, link, last_command: None, last_error: None });
+            devices.push(DeviceInner { device, link, last_command: None, last_error: None, gap: Gap::None, last_answer: None, silent: 0 });
         }
     }
 
@@ -451,6 +492,9 @@ impl BridgeState {
         if let Ok(mut devices) = self.devices.lock() {
             if let Some(d) = devices.iter_mut().find(|d| d.device.id == device_id) {
                 d.link = link;
+                if matches!(link, DeviceLink::Idle | DeviceLink::Printing) {
+                    d.gap = Gap::None;
+                }
                 // ⚠ An error is CLEARED on a healthy state rather than sticking for ever: a card
                 // that still shows yesterday's unplugged cable next to a working printer is how
                 // an operator learns to ignore it.
@@ -469,6 +513,57 @@ impl BridgeState {
                 d.last_command = Some(Instant::now());
             }
         }
+    }
+
+    fn set_gap(&self, device_id: &str, gap: Gap) {
+        if let Ok(mut devices) = self.devices.lock() {
+            if let Some(d) = devices.iter_mut().find(|d| d.device.id == device_id) {
+                d.gap = gap;
+            }
+        }
+    }
+
+    /// B57: a command was carried to the device: whether an answer came.
+    fn mark_carried(&self, device_id: &str, answered: bool) {
+        if let Ok(mut devices) = self.devices.lock() {
+            if let Some(d) = devices.iter_mut().find(|d| d.device.id == device_id) {
+                d.silent = if answered { 0 } else { d.silent.saturating_add(1) };
+                if answered {
+                    d.last_answer = Some(Instant::now());
+                }
+            }
+        }
+    }
+
+    /// The hub answered which devices are this till's.
+    pub fn set_assigned(&self, devices: &[AssignedDevice]) {
+        let list = devices.iter().map(|d| (d.id.clone(), d.port.is_some())).collect();
+        *self.assigned.lock().unwrap_or_else(|p| p.into_inner()) = Some(list);
+    }
+
+    /// B57: the till's devices as the check after an update sees them, against the ports the machine
+    /// lists now, each with the seconds since it last answered. `None` until the hub said which they are.
+    pub fn looks(&self, ports: &[String]) -> Option<Vec<(crate::check::DeviceLook, Option<i64>)>> {
+        let assigned = self.assigned.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
+        let devices = self.devices.lock().unwrap_or_else(|p| p.into_inner());
+        let look = |(id, port): (String, bool)| {
+            let d = devices.iter().find(|d| d.device.id == id);
+            let gap = d.map_or(Gap::None, |d| d.gap);
+            let port_shown = d.and_then(|d| d.device.port.as_ref()).is_some_and(|p| ports.iter().any(|q| q.eq_ignore_ascii_case(p)));
+            let last = d.and_then(|d| d.last_answer).map(|t| t.elapsed().as_secs() as i64);
+            let look = crate::check::DeviceLook {
+                port,
+                port_shown,
+                registered: d.is_some_and(|d| matches!(d.link, DeviceLink::Idle | DeviceLink::Printing)),
+                elsewhere: gap == Gap::Elsewhere || (gap == Gap::PortTaken && port_shown),
+                unassigned: gap == Gap::Unassigned,
+                answered: last.is_some(),
+                silent: d.map_or(0, |d| d.silent),
+                id,
+            };
+            (look, last)
+        };
+        Some(assigned.into_iter().map(look).collect())
     }
 
     /// Forget every device — the assignment changed, or the shell is shutting down.
@@ -836,6 +931,7 @@ fn connect_once(
             // the device is switched off. Both are worth retrying — the tab may be closed.
             let msg = format!("cannot open {port_name}: {e}");
             state.set_link(&device.id, DeviceLink::InUse, Some(msg.clone()));
+            state.set_gap(&device.id, Gap::of_open(&e));
             return Outcome::Unreachable(msg);
         }
     };
@@ -852,6 +948,7 @@ fn connect_once(
         Ok(socket) => socket,
         Err(e) => {
             state.set_link(&device.id, DeviceLink::Offline, Some("hub unreachable".into()));
+            state.set_gap(&device.id, Gap::None);
             return Outcome::Unreachable(format!("the hub could not be reached: {e}"));
         }
     };
@@ -940,6 +1037,7 @@ fn connect_once(
                     _ => DeviceLink::Error,
                 };
                 state.set_link(&device.id, link, Some(code.clone()));
+                state.set_gap(&device.id, Gap::of_refusal(&code));
                 socket.close();
                 return if fatal {
                     Outcome::Fatal(code)
@@ -951,6 +1049,7 @@ fn connect_once(
                 // An admin took the device, or this desktop was revoked. Either way the port is
                 // not ours any more — let go of it rather than holding it against the new owner.
                 state.set_link(&device.id, DeviceLink::InUse, Some("taken over".into()));
+                state.set_gap(&device.id, Gap::Elsewhere);
                 socket.close();
                 return Outcome::Fatal("evicted".into());
             }
@@ -1008,6 +1107,7 @@ fn relay(
     // ⚠ Recorded even on failure: C13 must not install an update over a till that is being used
     // but failing, and "the last command was 10 seconds ago" is true either way.
     state.mark_command_done(&device.id);
+    state.mark_carried(&device.id, result.is_ok());
 
     match result {
         Ok(bytes) => {
@@ -1188,6 +1288,38 @@ mod tests {
     }
 
     /// #1540: a built wait whose true answer comes only after the yes's own end holds nothing.
+    /// B57: what the check after an update sees of a device, and that no frame is read for it.
+    #[test]
+    fn a_device_is_seen_registered_answering_or_whose_it_is_instead() {
+        let s = BridgeState::default();
+        let port = vec!["COM4".to_string()];
+        assert!(s.looks(&port).is_none(), "the hub has not said which devices are this till's");
+        let d: AssignedDevice = serde_json::from_str(r#"{"id":"d1","deviceNumber":"N1","port":"com4"}"#).unwrap();
+        s.set_assigned(std::slice::from_ref(&d));
+        let look = |ports: &[String]| s.looks(ports).unwrap().remove(0).0;
+        assert!(look(&port).port && !look(&port).registered);
+        s.register_device(d);
+        s.set_link("d1", DeviceLink::Idle, None);
+        assert!(look(&port).registered && look(&port).port_shown && !look(&[]).port_shown);
+        s.mark_carried("d1", false);
+        s.mark_carried("d1", false);
+        assert_eq!((look(&port).answered, look(&port).silent), (false, 2));
+        s.mark_carried("d1", true);
+        assert_eq!((look(&port).answered, look(&port).silent), (true, 0));
+        // Refused: another's, or no more this till's, while it tries again; and its own once it registers.
+        for (code, elsewhere, unassigned) in [("bridge_in_use", true, false), ("bridged_by_desktop", true, false), ("device_not_assigned", false, true), ("token_failed", false, false)] {
+            s.set_link("d1", DeviceLink::Error, None);
+            s.set_gap("d1", Gap::of_refusal(code));
+            s.set_link("d1", DeviceLink::Opening, None);
+            assert_eq!((look(&port).elsewhere, look(&port).unassigned), (elsewhere, unassigned), "{code}");
+        }
+        // A port that another program has is listed; one that is gone is not.
+        s.set_gap("d1", Gap::of_open(&serialport::Error::new(serialport::ErrorKind::NoDevice, "")));
+        assert!(look(&port).elsewhere && !look(&[]).elsewhere);
+        s.set_link("d1", DeviceLink::Idle, None);
+        assert!(!look(&port).elsewhere);
+    }
+
     #[test]
     fn a_hold_that_begins_after_the_yes_ran_out_opens_at_the_next_command() {
         let s = BridgeState::default();

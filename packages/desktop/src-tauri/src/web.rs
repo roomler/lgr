@@ -406,6 +406,7 @@ pub fn open(app: &AppHandle, server_url: &str, start_path: Option<&str>) -> Resu
             }
             true
         })
+        .on_page_load(note_page_load)
         .build()
         .map_err(|e| e.to_string())?;
     prepare_storage(app, &window, server_url);
@@ -415,6 +416,23 @@ pub fn open(app: &AppHandle, server_url: &str, start_path: Option<&str>) -> Resu
 
     log(app, &format!("lgr-web: opened url={}", loggable(&target)));
     Ok(())
+}
+
+/// B57: whether the server's page in the till's window has finished loading. ⚠ Not the shell's own page
+/// for a server it cannot reach, nor `about:blank`.
+static PAGE_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn note_page_load(_w: tauri::WebviewWindow, load: tauri::webview::PageLoadPayload<'_>) {
+    let url = load.url();
+    let served = matches!(url.scheme(), "http" | "https") && !is_bundled_host(url);
+    let done = load.event() == tauri::webview::PageLoadEvent::Finished;
+    PAGE_LOADED.store(served && done, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// B57: the till's window for the check after an update: `None` while it is not open.
+pub fn page_loaded(app: &AppHandle) -> Option<bool> {
+    app.get_webview_window(WEB_LABEL)?;
+    Some(PAGE_LOADED.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 /// Ask the OS where to put a download, defaulting to the suggested file name.
@@ -474,6 +492,7 @@ fn open_unreachable(app: &AppHandle, server_url: &str, start_path: Option<&str>)
             .min_inner_size(900.0, 600.0)
             .center()
             .on_navigation(move |url| handle_navigation(&nav_app, &origin, url))
+            .on_page_load(note_page_load)
             .build()
             .map_err(|e| e.to_string())?;
         // On the bundled page, before any page of the server: clearing here is safe.

@@ -841,7 +841,10 @@ impl UpdateState {
         // ⚠ lgr#999: nor the running version while it is itself on trial. A build whose UI never
         // comes up still runs its update loop, and could otherwise install a newer one and name
         // ITSELF the version to go back to.
-        if parse_version(running).is_some() && !same_version(&self.attempting, running) {
+        //
+        // ⚠ B57: asked of `on_trial`, never of `attempting` alone: a newer version that waited for its
+        // turn took that name, and at its next try the unproven one would become the way back.
+        if parse_version(running).is_some() && !self.on_trial(running) {
             self.last_known_good = running.to_string();
         }
         self.attempting = candidate.to_string();
@@ -854,7 +857,8 @@ impl UpdateState {
         }
     }
 
-    /// Call when the UI reports ready (C08's `shell_ready`): the running version is good.
+    /// The running version is good: its UI reported ready (C08's `shell_ready`) and, on trial, its check
+    /// after the update proved it (B57).
     pub fn mark_started(&mut self, running: &str) {
         self.consecutive_failed_starts = 0;
         self.attempting = String::new();
@@ -867,6 +871,21 @@ impl UpdateState {
                 self.refused.clear();
             }
         }
+    }
+
+    /// B57: `running` is not proven here: handed to its installer by this shell, or newer than the last
+    /// good version (`on_start`'s own rule). Its trial ends at the check's verdict (`check.rs`).
+    pub fn on_trial(&self, running: &str) -> bool {
+        same_version(&self.attempting, running) || (!self.last_known_good.is_empty() && is_upgrade(&self.last_known_good, running))
+    }
+
+    /// B57: `running` reached its UI on trial. The count of starts without the page ends here; the trial
+    /// does not, so `last_known_good` stays the version before, and so does its kept installer.
+    pub fn reached_ui(&mut self, running: &str) {
+        self.consecutive_failed_starts = 0;
+        self.rollback_handed_over = false;
+        // An update of it that waits for its turn took the name (`begin_attempt`): on trial still.
+        self.attempting = running.to_string();
     }
 
     /// lgr#999 — is `offered` the build a crash loop rolled back from? Never offered or installed
@@ -1403,10 +1422,24 @@ impl TurnWord {
         Self { back_to: Some(running.to_string()), ..Self::of(WordStep::Started, turn, Some(running)) }
     }
 
-    /// The version reached its UI here. ⚠ `printerAnswered` is not said: the check after an update
-    /// (B57) says it, and until then the hub holds the next till with a device (`printer_unproven`).
-    pub fn passed(turn: &str, version: &str) -> Self {
-        Self { verdict: Some("passed".into()), ..Self::of(WordStep::Verdict, turn, Some(version)) }
+    /// The version passed its check here (B57). `printer_answered`: on every device the till carries;
+    /// not said otherwise, and the hub then holds the next till with a device (`printer_unproven`).
+    pub fn passed(turn: &str, version: &str, printer_answered: bool) -> Self {
+        Self {
+            verdict: Some("passed".into()),
+            printer_answered: printer_answered.then_some(true),
+            ..Self::of(WordStep::Verdict, turn, Some(version))
+        }
+    }
+
+    /// B57: a check of it failed here; the way back to `back_to` follows, on the hub's yes.
+    pub fn failed(turn: &str, version: &str, back_to: Option<&str>) -> Self {
+        Self {
+            verdict: Some("failed".into()),
+            reason: Some("check_failed".into()),
+            back_to: back_to.map(str::to_string),
+            ..Self::of(WordStep::Verdict, turn, Some(version))
+        }
     }
 
     /// The till went back by itself from `version` and runs `back_to` (lgr#999's crash-loop rollback).
@@ -1482,6 +1515,8 @@ pub struct ReportExtras {
     pub turn: Option<TurnWord>,
     /// `None` says that nothing waits (sent as `null`).
     pub update_wait: Option<UpdateWait>,
+    /// B57: the verdict of the check after an update, until the hub has it.
+    pub check: Option<crate::check::UpdateCheck>,
 }
 
 impl ReportExtras {
@@ -1495,6 +1530,9 @@ impl ReportExtras {
             body["turn"] = serde_json::json!(t);
         }
         body["updateWait"] = serde_json::json!(self.update_wait);
+        if let Some(c) = &self.check {
+            body["updateCheck"] = serde_json::json!(c);
+        }
     }
 }
 
@@ -1577,9 +1615,16 @@ pub struct HeldTurn {
     /// The files those installers run from, kept BEFORE each spawn: the window before its id is kept.
     #[serde(default)]
     pub installer_paths: Vec<String>,
-    /// The turn's version reached its UI here: its verdict is due once `started` is acknowledged.
+    /// The turn's version is proven here: its verdict is due once `started` is acknowledged. ⚠ By its
+    /// check (B57); at its UI only where it was no more on trial.
     #[serde(default)]
     pub ui: bool,
+    /// B57: its printer answered, on every device the till carries.
+    #[serde(default)]
+    pub printer_answered: bool,
+    /// B57: a check of it failed: its verdict is `failed`, and its way back follows.
+    #[serde(default)]
+    pub check_failed: bool,
     /// The word decided for it, said on every report until it is acknowledged.
     #[serde(default)]
     pub word: Option<TurnWord>,
@@ -1611,6 +1656,8 @@ impl HeldTurn {
             installers: Vec::new(),
             installer_paths: Vec::new(),
             ui: false,
+            printer_answered: false,
+            check_failed: false,
             word: None,
             word_since: None,
             way_back_after: None,
@@ -1681,10 +1728,12 @@ impl HeldTurn {
             HeldStep::Installing if same_version(refused, v) => Say(TurnWord::went_back(t, v, running, "rolled_back")),
             // Row 42: the turn's version never ran here.
             HeldStep::Unknown | HeldStep::Installing => Say(TurnWord::give_back(t)),
-            // Its check (B57's; here: the version reached its UI), then the verdict.
+            // Its check (B57), then the verdict.
             HeldStep::Started if mine => {
-                if self.ui {
-                    Say(TurnWord::passed(t, v))
+                if self.check_failed {
+                    Say(TurnWord::failed(t, v, self.back_to.as_deref()))
+                } else if self.ui {
+                    Say(TurnWord::passed(t, v, self.printer_answered))
                 } else {
                     Nothing
                 }
@@ -2294,6 +2343,8 @@ pub enum Heard {
     Already,
     /// `started` of the turn's version: kept at `started`, its verdict to follow.
     Started,
+    /// B57: `failed`: kept at `failed`, its way back to follow.
+    Failed,
     /// Its last word: the turn is no longer kept.
     Done,
 }
@@ -2353,6 +2404,12 @@ impl TurnState {
             h.word = None;
             h.word_since = None;
             Heard::Started
+        } else if said.verdict.as_deref() == Some("failed") && !h.hub_ended {
+            // B57: the turn stays the till's until its way back is made (the protocol's section 3).
+            h.step = HeldStep::Failed;
+            h.word = None;
+            h.word_since = None;
+            Heard::Failed
         } else {
             self.held = None;
             Heard::Done
@@ -2363,7 +2420,7 @@ impl TurnState {
     /// refuses the till's devices until it hears it, so a word is dropped only by its acknowledgement
     /// (`heard`), never by age. A PC off from Saturday to Monday says it at its first report.
     pub fn report(&mut self, window: Option<WindowWord>, promised: Option<&str>) -> ReportExtras {
-        ReportExtras { seq: self.next_seq(), window, turn: self.word_to_say().cloned(), update_wait: self.wait_now(promised) }
+        ReportExtras { seq: self.next_seq(), window, turn: self.word_to_say().cloned(), update_wait: self.wait_now(promised), check: None }
     }
 
     /// `held` in the place of the turn kept. #1540: at a yes, `bridge` is told when it opens its printer by
@@ -2387,13 +2444,45 @@ impl TurnState {
         }
     }
 
-    /// The running version reached its UI: the check of B56 (B57's is the printer's), the verdict due.
-    pub fn at_ui(&mut self, running: &str) {
-        if let Some(h) = self.held.as_mut() {
-            if same_version(running, &h.version) {
-                h.ui = true;
-            }
+    /// The running version is proven: the verdict `passed` of its turn is due. By its check (B57), or at
+    /// its UI where it was on trial no more; `printer` as `TurnWord::passed` says it.
+    pub fn proven(&mut self, running: &str, printer: bool) {
+        if let Some(h) = self.held.as_mut().filter(|h| same_version(running, &h.version)) {
+            h.ui = true;
+            h.printer_answered |= printer;
         }
+    }
+
+    /// B57: a check of the running version failed: the verdict `failed` of its turn is due, and then the
+    /// way back to `back_to`. False: no turn is kept to go back under.
+    pub fn check_failed(&mut self, running: &str, back_to: &str) -> bool {
+        let Some(h) = self.held.as_mut().filter(|h| same_version(running, &h.version) && !h.hub_ended && !h.legacy) else { return false };
+        h.check_failed = true;
+        h.back_to = Some(back_to.to_string());
+        true
+    }
+
+    /// The turn that brought `running`, while it is kept.
+    pub fn turn_of(&self, running: &str) -> Option<String> {
+        self.held.as_ref().filter(|h| same_version(running, &h.version)).map(|h| h.turn.clone())
+    }
+
+    /// The turn kept whose `started` the hub has not acknowledged: no verdict of it goes before that.
+    pub fn before_started(&self) -> Option<String> {
+        let early = |h: &&HeldTurn| matches!(h.step, HeldStep::Asked | HeldStep::Confirmed | HeldStep::Installing);
+        self.held.as_ref().filter(early).map(|h| h.turn.clone())
+    }
+
+    /// B57: the hub stored `check`, a verdict with no word of its own (`printer_owed`, `held`), and gave
+    /// its turn back in the same write: the turn is kept no longer. True: it was, and is over.
+    pub fn check_heard(&mut self, check: &crate::check::UpdateCheck) -> bool {
+        use crate::check::Outcome::{Held, PrinterOwed};
+        let over = matches!(check.outcome, Held | PrinterOwed)
+            && self.held.as_ref().is_some_and(|h| h.step == HeldStep::Started && h.word.is_none() && check.turn.as_deref() == Some(h.turn.as_str()));
+        if over {
+            self.held = None;
+        }
+        over
     }
 
     /// `version` waits for a free moment; since when stays the first moment it did.
@@ -4143,7 +4232,7 @@ mod turn_tests {
     #[test]
     fn started_then_the_verdict_are_said_until_acknowledged() {
         let mut s = TurnState { held: Some(held(HeldStep::Installing)), ..Default::default() };
-        s.at_ui("1.2.3");
+        s.proven("1.2.3", false);
         assert_eq!(s.decide("1.2.3", "", |_| true, T0), Next::Say(TurnWord::started("T1", "1.2.3")));
         let w = s.word_to_say().cloned().unwrap();
         // Not acknowledged, of another turn, of another step: said again.
@@ -4162,7 +4251,7 @@ mod turn_tests {
         let kept = s.clone();
         assert_eq!(s.heard(&w, &WordAck { step: WordStep::Started, turn: "T1".into(), ack: true, acted: true }), Heard::Already);
         assert_eq!(s, kept, "a second answer to `started` changes nothing");
-        assert_eq!(s.decide("1.2.3", "", |_| false, T0), Next::Say(TurnWord::passed("T1", "1.2.3")));
+        assert_eq!(s.decide("1.2.3", "", |_| false, T0), Next::Say(TurnWord::passed("T1", "1.2.3", false)));
         let started = w;
         let w = s.word_to_say().cloned().unwrap();
         // `started` answered while the verdict is said: already had; the verdict is still said.
@@ -4253,7 +4342,7 @@ mod turn_tests {
         assert_eq!(row(held(HeldStep::Installing), x, v, true), Say(TurnWord::went_back(t, v, x, "rolled_back")), "it ran, and went back by itself");
         // `started`: the check, then the verdict; another version: `back` once the way back's installer ended.
         assert_eq!(row(held(HeldStep::Started), v, "", true), Nothing, "before its check");
-        assert_eq!(row(HeldTurn { ui: true, ..held(HeldStep::Started) }, v, "", false), Say(TurnWord::passed(t, v)));
+        assert_eq!(row(HeldTurn { ui: true, ..held(HeldStep::Started) }, v, "", false), Say(TurnWord::passed(t, v, false)));
         assert_eq!(row(held(HeldStep::Started), x, v, false), Nothing);
         assert_eq!(row(held(HeldStep::Started), x, v, true), Say(TurnWord::went_back(t, v, x, "rolled_back")));
         // `failed`: its way back when the till is free; another version: `started` once known.
@@ -4782,7 +4871,7 @@ mod turn_tests {
             TurnWord::installing(t, v),
             TurnWord::started(t, v),
             TurnWord::started_back(t, x),
-            TurnWord::passed(t, v),
+            TurnWord::passed(t, v, false),
             TurnWord::went_back(t, v, x, "rolled_back"),
             TurnWord::give_back(t),
         ];
@@ -4843,7 +4932,7 @@ mod turn_tests {
     #[test]
     fn every_report_carries_its_number_the_window_the_word_and_the_wait() {
         let mut body = serde_json::json!({ "appVersion": "1.2.2" });
-        ReportExtras { seq: 7, window: None, turn: None, update_wait: None }.apply(&mut body);
+        ReportExtras { seq: 7, window: None, turn: None, update_wait: None, check: None }.apply(&mut body);
         assert_eq!((body["seq"].as_u64(), body["updateWait"].is_null()), (Some(7), true));
         assert!(body.get("turn").is_none() && body.get("window").is_none());
         let extras = ReportExtras {
@@ -4851,6 +4940,7 @@ mod turn_tests {
             window: Some(WindowWord { open: false, since: "2026-12-20T10:00:00Z".into() }),
             turn: Some(TurnWord::give_back("T1")),
             update_wait: Some(UpdateWait { version: "1.2.3".into(), since: "2026-12-19T10:00:00Z".into(), busy_secs: Some(420) }),
+            check: None,
         };
         extras.apply(&mut body);
         assert_eq!(body["window"], serde_json::json!({ "open": false, "since": "2026-12-20T10:00:00Z" }));
