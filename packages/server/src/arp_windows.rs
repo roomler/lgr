@@ -353,8 +353,14 @@ mod sys {
         SystemTime::now() - Duration::from_millis(unsafe { GetTickCount64() })
     }
 
-    /// (interface number, name, MAC when it has an Ethernet one) of every interface.
-    fn interfaces() -> Result<Vec<(u32, String, Option<[u8; 6]>)>, String> {
+    struct Interface {
+        index: u32,
+        name: String,
+        /// When it has an Ethernet one.
+        mac: Option<[u8; 6]>,
+    }
+
+    fn interfaces() -> Result<Vec<Interface>, String> {
         let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
         // SAFETY: the call allocates the table, freed below.
         let rc = unsafe { GetIfTable2(&mut table) };
@@ -371,7 +377,7 @@ mod sys {
                 .map(|r| {
                     let end = r.Alias.iter().position(|c| *c == 0).unwrap_or(r.Alias.len());
                     let mac = (r.PhysicalAddressLength == 6).then(|| [0, 1, 2, 3, 4, 5].map(|i| r.PhysicalAddress[i]));
-                    (r.InterfaceIndex, String::from_utf16_lossy(&r.Alias[..end]), mac)
+                    Interface { index: r.InterfaceIndex, name: String::from_utf16_lossy(&r.Alias[..end]), mac }
                 })
                 .collect();
             FreeMibTable(table.cast());
@@ -397,13 +403,13 @@ mod sys {
             };
             // A name is for the log and the status alone: without one the number is said.
             if let Ok(all) = interfaces() {
-                self.names = all.into_iter().map(|(index, name, _)| (index, name)).collect();
+                self.names = all.into_iter().map(|i| (i.index, i.name)).collect();
             }
             Ok(rows.into_iter().map(|(address, index, duplicate)| Row { address, interface: self.names.get(&index).cloned().unwrap_or_else(|| format!("interface {index}")), duplicate }).collect())
         }
 
         fn macs(&mut self) -> Result<Vec<[u8; 6]>, String> {
-            Ok(interfaces()?.into_iter().filter_map(|(_, _, mac)| mac).collect())
+            Ok(interfaces()?.into_iter().filter_map(|i| i.mac).collect())
         }
 
         fn events(&mut self) -> Result<Vec<String>, String> {
