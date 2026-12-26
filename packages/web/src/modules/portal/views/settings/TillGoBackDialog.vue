@@ -20,7 +20,7 @@
       <v-card-actions>
         <v-spacer />
         <v-btn @click="shown = false">{{ $t('common.cancel') }}</v-btn>
-        <v-btn color="error" :disabled="!reason.trim()" :loading="saving" data-testid="go-back-confirm" @click="send">
+        <v-btn v-if="isAdministrator" color="error" :disabled="!reason.trim()" :loading="saving" data-testid="go-back-confirm" @click="send">
           {{ $t('desktops.rollout.back.action', { version: till?.wayBackTo }) }}
         </v-btn>
       </v-card-actions>
@@ -29,10 +29,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
+import { grantOfViewer } from 'ui-shared/nav/page-registry'
+import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { useAppStore } from '../../store/app.store'
 import type { Desktop } from '../../store/desktop.store'
 
@@ -42,6 +44,8 @@ const { t, te } = useI18n()
 const { showSnackbar } = useSnackbar()
 const appStore = useAppStore()
 
+/** Every capability, read live: a role taken away while the dialog is open takes the button with it. */
+const isAdministrator = computed(() => grantOfViewer(sessionViewer()).all === true)
 const shown = ref(false)
 const saving = ref(false)
 const reason = ref('')
@@ -55,7 +59,7 @@ function open(item: Desktop) {
 }
 
 async function send() {
-  if (!till.value || !reason.value.trim()) return
+  if (!isAdministrator.value || !till.value || !reason.value.trim()) return
   saving.value = true
   try {
     await httpClient.post(`${appStore.orgUrl()}/desktops/rollout/tills/${encodeURIComponent(till.value.id)}/go-back`, { version: till.value.appVersion, reason: reason.value.trim() })
