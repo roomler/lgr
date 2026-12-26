@@ -87,9 +87,11 @@ export async function takeUpdateCheck(orgId: string, till: Till, check: Said, no
     if (own && ['asked', 'confirmed', 'installing'].includes(own.step)) return { received: false, notify: [] }
     if (own && own.step !== 'started' && check.outcome !== 'back') return done
 
+    // Rule 13: gone on without under this same turn, it holds the rollout, and the next till with a device, no more.
+    const goneOn = !!prior?.goneOn && prior.turn === check.turn && (check.outcome === 'held' || check.outcome === 'printer_owed')
     const entry: IRolloutCheck = {
       ...kept, desktopId: till._id as IRolloutCheck['desktopId'], at: new Date(now),
-      ...(check.outcome === 'held' && prior?.outcome === 'held' && prior.goneOn ? { goneOn: true } : {}),
+      ...(goneOn ? { goneOn: true } : {}),
     }
     const set: Record<string, unknown> = { checks: [...(r.checks ?? []).filter(c => !same(c.desktopId, till._id)), entry] }
     const push: Record<string, unknown> = {}
@@ -112,7 +114,7 @@ export async function takeUpdateCheck(orgId: string, till: Till, check: Said, no
       pull.passed = { desktopId: till._id }
       // ⚠ A till with a device took the version and proved no printer: the next one with a device waits (`deviceTillTookIt`).
       // A shell from before the turn said no `installing`, so nothing else says it.
-      if ((till.fiscalDeviceIds ?? []).length) {
+      if ((till.fiscalDeviceIds ?? []).length && !goneOn) {
         const others = (r.deviceTook ?? []).filter(b => !(same(b.desktopId, till._id) && b.turn === name))
         Object.assign(set, { deviceTillTook: true, deviceTook: [...others, { desktopId: till._id, turn: name ?? check.id, at: new Date(now), ran: true }] })
       }

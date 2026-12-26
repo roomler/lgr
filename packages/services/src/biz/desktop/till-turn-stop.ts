@@ -1,4 +1,4 @@
-import { DesktopRollout, type IDesktopRollout } from 'db/models'
+import { DesktopRollout, type IDesktopRollout, type IRolloutCheck, type IRolloutTurn } from 'db/models'
 import { homeOf, isHomeHere } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { within } from './till-turn-deadline.js'
@@ -12,10 +12,37 @@ import { within } from './till-turn-deadline.js'
 export const isStopped = (r: Pick<IDesktopRollout, 'state'> | null | undefined): boolean => r?.state === 'stopped'
 
 /**
+ * FR-20.128: a hold with no turn whose till said that its check is under way (`updateTrial`) waits for that check this
+ * long after its first report under the version: the shell's 15 minutes and a margin, by the hub's clock.
+ */
+export const LEGACY_TRIAL_MS = 16 * 60_000
+
+/**
+ * FR-20.128, rule 9: a check that was under way and never came, as the `held` it is: the version may have cut the till off
+ * from its server, and then it never says a verdict. Read so by everyone from the moment its time is over (no sweep), and
+ * kept in `checks` by the write that takes that hold off its record.
+ */
+export function silentCheck(t: IRolloutTurn | null | undefined, now: number): IRolloutCheck | null {
+  const until = t?.startedAt ? new Date(t.startedAt).getTime() + LEGACY_TRIAL_MS : Infinity
+  if (!t?.legacy || t.step !== 'started' || !t.checking || now < until) return null
+  const none = { result: 'not_made' as const, reason: 'silent' }
+  return { desktopId: t.desktopId, id: `silent-${t.name}`, at: new Date(until), outcome: 'held', page: none, bridge: none, printer: none }
+}
+
+/** Each till's last check, one that never came among them, in the place of an earlier one of that till. */
+export function checksOf(r: Pick<IDesktopRollout, 'checks' | 'turn'>, now: number): IRolloutCheck[] {
+  const silent = silentCheck(r.turn, now)
+  return silent ? [...(r.checks ?? []).filter(c => String(c.desktopId) !== String(silent.desktopId)), silent] : r.checks ?? []
+}
+
+/** Whether this check holds its rollout: it came to nothing, and no admin has gone on without its till. */
+export const holdsRollout = (c: Pick<IRolloutCheck, 'outcome' | 'goneOn'>): boolean => c.outcome === 'held' && !c.goneOn
+
+/**
  * FR-20.128 (B57): whether a till's check after its update came to nothing (`held`) and no admin has gone on without that
  * till: the rollout holds, no other till takes the version. Lifted by a later check of that till, or *Go on without it*.
  */
-export const isHeld = (r: Pick<IDesktopRollout, 'checks'> | null | undefined): boolean => !!r?.checks?.some(c => c.outcome === 'held' && !c.goneOn)
+export const isHeld = (r: Pick<IDesktopRollout, 'checks' | 'turn'> | null | undefined, now: number): boolean => !!r && checksOf(r, now).some(holdsRollout)
 
 /** The read is answered within this, so that the answer reaches a shell inside the 10 seconds it waits for its question. */
 export const STOP_READ_MS = 3_000
@@ -38,11 +65,11 @@ export async function readStop(orgId: string, version: string, withinMs = STOP_R
     }
     // Bounded on the server, and here too: a read may wait for a connection first.
     const r = await within(
-      DesktopRollout.findOne({ orgId, version }, { state: 1, checks: 1 }).maxTimeMS(withinMs).lean<Pick<IDesktopRollout, 'state' | 'checks'>>().exec(),
+      DesktopRollout.findOne({ orgId, version }, { state: 1, checks: 1, turn: 1 }).maxTimeMS(withinMs).lean<Pick<IDesktopRollout, 'state' | 'checks' | 'turn'>>().exec(),
       () => withinMs,
     )
     // FR-20.128: one that holds is said as stopped here: a shell on the cloud knows no other word for "not now".
-    return isStopped(r) || isHeld(r) ? 'stopped' : 'open'
+    return isStopped(r) || isHeld(r, Date.now()) ? 'stopped' : 'open'
   } catch (err) {
     logger.warn({ err, orgId, version }, 'The turn: whether the rollout is stopped could not be read; the till is told to ask again')
     return 'unread'

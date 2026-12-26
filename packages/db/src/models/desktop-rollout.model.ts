@@ -62,6 +62,8 @@ export interface IRolloutTurn {
    * question (the verdict `failed` is `failedAt`).
    */
   wayBackAt?: Date
+  /** FR-20.128: at `going_back`, the first report of another version by a shell that says no word of its turn (`till-turn-went-back.service.ts`). */
+  backSeenAt?: Date
   /** #1434 mend 2: when the verdict that failed was taken: at `failed` the gate and the silence run from here. */
   failedAt?: Date
   /**
@@ -182,7 +184,7 @@ export interface IRolloutCheck {
   bridge: IRolloutCheckResult
   printer: IRolloutCheckResult
   devices?: Array<{ id: string; bridge: IRolloutCheckResult; printer: IRolloutCheckResult }>
-  /** `held`, and an admin went on without this till: it holds the rollout no more. */
+  /** An admin went on without this till at its `held`: it holds the rollout, and the next till with a device, no more. */
   goneOn?: boolean
 }
 
@@ -259,6 +261,7 @@ const turnSchema = new Schema<IRolloutTurn>(
     checking: Boolean,
     backTo: String,
     wayBackAt: Date,
+    backSeenAt: Date,
     failedAt: Date,
     from: String,
     confirmId: String,

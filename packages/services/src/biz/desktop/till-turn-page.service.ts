@@ -6,6 +6,7 @@ import {
   type HeardRow, printerProven,
 } from './till-turn.service.js'
 import { sameVersion } from './till-turn-crash.service.js'
+import { checksOf, holdsRollout, silentCheck } from './till-turn-stop.js'
 import { compareVersions, parseVersion } from './version.js'
 
 /**
@@ -130,9 +131,9 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
       // #1540: a yes taken back and not heard of since refuses too.
       silentRefused: [...(r.silentRefused ?? []).map(s => String(s.desktopId)), ...(!t && r.turn && turnRefuses(r.turn, now) ? [String(r.turn.desktopId)] : [])],
       waiting: r.waiting.map(w => ({ desktopId: String(w.desktopId), since: iso(w.since)!, reason: w.reason })),
-      checks: (r.checks ?? []).map(c => ({
+      checks: checksOf(r, now).map(c => ({
         desktopId: String(c.desktopId), at: iso(c.at)!, outcome: c.outcome, page: c.page, bridge: c.bridge, printer: c.printer,
-        ...(c.devices?.length ? { devices: c.devices } : {}), holds: c.outcome === 'held' && !c.goneOn,
+        ...(c.devices?.length ? { devices: c.devices } : {}), holds: holdsRollout(c),
       })),
       printerAwaited: awaitedPrinters(r, withDevice.map(d => String(d._id)), now),
     }
@@ -256,12 +257,18 @@ export async function goOnFrom(r: IDesktopRollout, now = Date.now()): Promise<st
     if (!res.matchedCount) throw new RolloutError(409, 'turn_changed', 'The turn has moved on since this page read it. Look at the rollout again.')
     return waitersOf(r.orgId, t.desktopId)
   }
-  // FR-20.128: tills whose check came to nothing (`held`): the rollout goes on without them, as they were read.
-  const held = (r.checks ?? []).filter(c => c.outcome === 'held' && !c.goneOn)
+  // FR-20.128: tills whose check came to nothing (`held`), or never came: the rollout goes on without them, as they were
+  // read. Rule 13: they count no more for the next till with a device either (`deviceTillTookIt`).
+  const checks = checksOf(r, now)
+  const held = checks.filter(holdsRollout)
   if (held.length) {
     const went = await writeIf(
       r,
-      { checks: r.checks!.map(c => (held.includes(c) ? { ...c, goneOn: true } : c)) },
+      {
+        checks: checks.map(c => (held.includes(c) ? { ...c, goneOn: true } : c)),
+        ...(r.deviceTook ? { deviceTook: r.deviceTook.filter(b => !listed(held, b.desktopId)) } : {}),
+        ...(silentCheck(r.turn, now) ? { turn: null } : {}),
+      },
       { $push: { skipped: { $each: held.map(c => ({ desktopId: c.desktopId, at: new Date(now), ...(c.turn ? { turn: c.turn } : {}) })) } } },
     )
     if (!went) throw new RolloutError(409, 'turn_changed', 'The rollout has moved on since this page read it. Look at it again.')

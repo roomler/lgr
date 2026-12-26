@@ -20,6 +20,15 @@ is the hub's side; no shell says it yet, and a till of today is served as before
 - **A till updated from a shell from before the turn no longer passes at its first report**, but by its check, or 5 minutes
   later where its version makes none. The report proved only that the version starts: the next till could take a
   version whose check then failed. A till that says its check is under way (`updateTrial`) is waited for 16 minutes at most.
+- **A check that never comes holds the rollout** (mend 1): a till that said `updateTrial` and gave no verdict in its 16 minutes
+  counted as passed, though a version that cuts the till off from its server never says one. The page says `silent`, with *Go on
+  without it* and *Stop*.
+- **A way back to a shell from before the turn ends by its report** (mend 1). It says no word of its turn, so its devices stayed
+  refused, and the other tills at `turn_held`, until an admin ended the turn and released the devices. A shell that numbers
+  its reports gets 2 minutes first: it may be silent because its installer still runs.
+- ***Go on without it* lets the next till with a printer go too** (mend 1): in a shop where every till has one, the till gone on
+  without kept the others at `printer_unproven` for good, and no button changed it.
+- A till with several devices says its check of each by its name.
 - Left for the changes after it: the shell's own checks, the hub's status read after every registration, for every driver, and
   the way back asked by an admin or a person at the till.
 

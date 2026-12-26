@@ -259,7 +259,7 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       const wayBack = t.step === 'failed'
       if ((t.step !== 'asked' && !wayBack) || t.legacy) return no('stale', { turn: input.turn })
       held = { r, name: t.name, wayBack }
-      const holds = r.state !== 'stopped' && isHeld(r) // FR-20.128
+      const holds = r.state !== 'stopped' && isHeld(r, now) // FR-20.128
       if ((r.state === 'stopped' || holds) && !wayBack) {
         await ending(endTurn(r, t.name))
         return no(holds ? 'held' : 'stopped', { turn: input.turn })

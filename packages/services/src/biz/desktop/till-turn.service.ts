@@ -5,7 +5,9 @@ import { logger } from '../../logger/logger.js'
 import { isUpgrade, meetsMinimum } from './version'
 import type { TillSells, TillSellsReason } from './till-sells.service'
 import { keepCrash, sameEvent, stopFor } from './till-turn-crashes'
-import { isHeld, isStopped, readStop } from './till-turn-stop'
+import { LEGACY_TRIAL_MS, checksOf, isHeld, isStopped, readStop, silentCheck } from './till-turn-stop'
+
+export { LEGACY_TRIAL_MS }
 import { deviceTillTookIt, keepShut, shutByYes, tookAfter, tookAfterEnd, freeTakenBack, olderThanYes } from './till-turn-shut'
 
 /**
@@ -52,11 +54,6 @@ export const TAKE_BACK_MS = 120_000
 export const LEGACY_HOLD_MS = 20 * 60_000
 /** A shell from before the turn passes this long after it reported the version, when that version makes no check. */
 export const LEGACY_PASS_MS = 5 * 60_000
-/**
- * FR-20.128: a till that says its check under the version is under way (`updateTrial`) passes no sooner than this after
- * its first report under it: the shell's 15 minutes and a margin, by the hub's clock.
- */
-export const LEGACY_TRIAL_MS = 16 * 60_000
 /**
  * The Desktops page says a holder has gone silent after this (row 41), and only then may an admin go on without it:
  * 15 minutes from its install at `installing` or `going_back`, from its `started` at `started`. The gate waits as
@@ -155,7 +152,7 @@ export function turnFree(turn: IRolloutTurn | null | undefined, now: number): bo
   if (!turn) return true
   if (turn.legacy) {
     if (turn.step === 'asked') return now > ms(turn.legacyUntil)
-    // Reported the version: it passes after 5 minutes, or 16 where its till said that its check is under way (FR-20.128).
+    // Reported the version: it passes after 5 minutes. FR-20.128: one that said its check is under way has 16, and then holds (`silentCheck`).
     return turn.step === 'started' && now - ms(turn.startedAt) >= (turn.checking ? LEGACY_TRIAL_MS : LEGACY_PASS_MS)
   }
   if (turn.step === 'asked' || turn.step === 'confirmed') return now - ms(turn.lastWordAt) > TAKE_BACK_MS
@@ -331,7 +328,7 @@ async function turnsElsewhere(r: IDesktopRollout, now: number): Promise<{ held: 
 /** The free turns of other records cleared, each on its record as read: false when one changed meanwhile. */
 async function clearFree(rows: IDesktopRollout[], now: number): Promise<boolean> {
   for (const x of rows) {
-    if (!(await writeIf(x, { turn: null, ...proofOfFreed(x, now) }, leftBy(x.turn, now), { 'turn.name': x.turn?.name }))) return false
+    if (!(await writeIf(x, { turn: null, ...setOfFreed(x, now) }, leftBy(x.turn, now), { 'turn.name': x.turn?.name }))) return false
   }
   return true
 }
@@ -381,8 +378,8 @@ async function orderSays(r: IDesktopRollout, till: Till, offer: TurnOffer, now: 
   return null
 }
 
-/** A legacy turn run out after its till reported the version: a pass, written by the next that takes the turn. */
-export const freedPass = (t: IRolloutTurn | null | undefined, now: number): boolean => !!(t?.legacy && t.step === 'started' && turnFree(t, now))
+/** A legacy turn run out after its till reported the version: a pass, written by the next that takes the turn; never one whose check was awaited. */
+export const freedPass = (t: IRolloutTurn | null | undefined, now: number): boolean => !!(t?.legacy && t.step === 'started' && !t.checking && turnFree(t, now))
 export const passOfFreed = (t: IRolloutTurn | null | undefined, now: number): Record<string, unknown> =>
   t && freedPass(t, now) ? { $push: { passed: { desktopId: t.desktopId, turn: t.name, at: new Date(now) } } } : {}
 
@@ -404,9 +401,9 @@ export function passProof(r: Pick<IDesktopRollout, 'printerProof'>, desktopId: u
 /** What a write that takes a free turn off its record keeps of it: a legacy pass, or a sealed yes's refusal (#1540). */
 const leftBy = (t: IRolloutTurn | null | undefined, now: number) => ({ ...passOfFreed(t, now), ...keepShut(t, now) })
 
-/** A legacy turn run out written as passed (`passOfFreed`): its device's proof counts from that write. */
-const proofOfFreed = (r: Pick<IDesktopRollout, 'printerProof' | 'turn'>, now: number): Record<string, unknown> =>
-  r.turn && freedPass(r.turn, now) ? passProof(r, r.turn.desktopId).set : {}
+/** What the same write sets: of a pass (`passOfFreed`), its device's proof, which counts from it; of a check that never came, its hold. */
+const setOfFreed = (r: Pick<IDesktopRollout, 'printerProof' | 'turn' | 'checks'>, now: number): Record<string, unknown> =>
+  silentCheck(r.turn, now) ? { checks: checksOf(r, now) } : r.turn && freedPass(r.turn, now) ? passProof(r, r.turn.desktopId).set : {}
 
 /**
  * #1476 mend 2: whether a printer answered under the record's version, the one rule every reader reads it by. A
@@ -583,7 +580,7 @@ async function askedTurn(orgId: string, till: Till, input: AskInput, ctx: TurnCt
   for (let i = 0; i < TRIES; i++) {
     if (isStopped(r)) return no('stopped')
     if (listed(r.passed, till._id)) return no('passed')
-    if (isHeld(r)) {
+    if (isHeld(r, now)) {
       await keepWaiting(r, till._id, 'held', now)
       return no('held')
     }
@@ -638,7 +635,7 @@ async function askedTurn(orgId: string, till: Till, input: AskInput, ctx: TurnCt
       return no('sells', { why: sells?.why ?? [] })
     }
     const turn = turnOf(till, now, input.runs, input.atStart ? { atStart: true } : {})
-    if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn, ...proofOfFreed(r, now) }, { ...leftBy(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
+    if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn, ...setOfFreed(r, now) }, { ...leftBy(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
       await waitsNoMore(r.orgId, till._id)
       return { answer: 'yes', turn: String(turn.name), version: r.version }
     }
@@ -788,7 +785,7 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
         // at). Not acknowledged, so no installer starts (every shell of the turn, 0.1.18's `install_under`), and the turn
         // ends here: nothing stays refused, and its `give_back` is of an earlier turn. A *Stop* between the read and the
         // write moves `rev`, so it is read again. An install acknowledged before the stop is answered above, as ever.
-        if (isStopped(r) || isHeld(r)) {
+        if (isStopped(r) || isHeld(r, now)) {
           const told = await waitersOf(r.orgId, till._id)
           // #1540: its shell keeps the printer shut until it reads this answer: refused until its `give_back`.
           if (await writeIf(r, { turn: null }, keepShut(t, now), { 'turn.name': t.name, 'turn.step': t.step })) return answer(false, false, told)
@@ -921,7 +918,7 @@ export async function legacyManifestTurn(orgId: string, till: Till, offer: TurnO
   if (await endedTurnOf(orgId, till)) return 'withhold'
   let r = await recordOf(orgId, offer.version)
   for (let i = 0; i < TRIES; i++) {
-    if (isStopped(r) || isHeld(r)) return 'withhold'
+    if (isStopped(r) || isHeld(r, now)) return 'withhold'
     const t = r.turn
     if (t && !turnFree(t, now)) {
       if (same(t.desktopId, till._id) && t.legacy && t.step === 'asked') {
@@ -941,7 +938,7 @@ export async function legacyManifestTurn(orgId: string, till: Till, offer: TurnO
     }
     if (await orderSays(r, till, offer, now)) return 'withhold'
     const turn = turnOf(till, now, undefined, { legacy: true, legacyUntil: new Date(now + LEGACY_HOLD_MS) })
-    if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn, ...proofOfFreed(r, now) }, { ...leftBy(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
+    if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn, ...setOfFreed(r, now) }, { ...leftBy(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
       await waitsNoMore(r.orgId, till._id)
       // Its own yes, taken back by this very write.
       await freeTakenBack(orgId, till._id, undefined, now, TAKE_BACK_MS)

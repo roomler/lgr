@@ -7026,7 +7026,12 @@
           "held_elsewhere": "the fiscal device is connected from elsewhere",
           "not_before": "it was not connected before the update either",
           "port_gone": "the computer no longer shows the port",
-          "silent_before": "it did not answer before the update either"
+          "silent_before": "it did not answer before the update either",
+          "silent": "the till never said what its check found",
+          "not_asked": "nothing was sent to it",
+          "registration_failed": "the server did not accept the device's connection",
+          "org_home_elsewhere": "another server serves the organization",
+          "device_taken_off": "the device was taken off this till"
         }
       },
       "printerAwaited": "The printer of {names} has not answered since its update, so the other tills with a printer wait. Check that it is switched on and connected; they go on once it answers.",

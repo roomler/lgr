@@ -224,6 +224,33 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await expect(of(TILL_A)).toBeVisible()
   })
 
+  test('a till with several devices says its check of each by its name; a check that never came is said in words (FR-20.128)', async ({ page }) => {
+    await loginAsAdmin(page)
+    const passed = { result: 'passed' }
+    const silent = { result: 'not_made', reason: 'silent' }
+    const at = new Date().toISOString()
+    const [first, second] = ['d1d1d1d1d1d1d1d1d1d1d1d1', 'd2d2d2d2d2d2d2d2d2d2d2d2']
+    const many = { desktopId: TILL_A, at, outcome: 'printer_owed', holds: false, page: passed, bridge: passed, printer: { result: 'not_made', reason: 'silent_before' }, devices: [
+      { id: first, bridge: passed, printer: passed }, { id: second, bridge: passed, printer: { result: 'not_made', reason: 'silent_before' } },
+    ] }
+    const one = { desktopId: TILL_B, at, outcome: 'proven', holds: false, page: passed, bridge: passed, printer: passed, devices: [{ id: first, bridge: passed, printer: passed }] }
+    const never = { desktopId: TILL_C, at, outcome: 'held', holds: true, page: silent, bridge: silent, printer: silent }
+    await page.route(/\/fiscal\/device(\?.*)?$/, route => route.fulfill({ json: { fiscalDevices: [{ id: first, name: 'Counter', deviceNumber: 'ED1' }, { id: second, name: 'Kitchen', deviceNumber: 'ED2' }] } }))
+    await stub(page, { rollout: rollout({ turn: null, firstTillId: null, waiting: [], checks: [many, one, never] }) })
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    const devices = (till: string) => page.locator(`[data-testid="rollout-check"][data-till="${till}"] [data-testid="rollout-check-device"]`)
+    await expect(devices(TILL_A)).toHaveText([
+      /Counter \(ED1\): Link to the fiscal device: passed · Printer: passed/,
+      /Kitchen \(ED2\): Link to the fiscal device: passed · Printer: not checked \(it did not answer before the update either\)/,
+    ])
+    await expect(devices(TILL_B)).toHaveCount(0)
+    await expect(page.locator(`[data-testid="rollout-check"][data-till="${TILL_C}"]`)).toContainText('Page: not checked (the till never said what its check found)')
+    await expect(page.getByTestId('rollout-go-on')).toBeVisible()
+    await expect(page.getByTestId('rollout-stop')).toBeVisible()
+    await page.getByTestId('desktops-rollout').screenshot({ path: test.info().outputPath('devices-card.png') })
+  })
+
   test('a stop by a failed check says which one, in words (FR-20.128)', async ({ page }) => {
     await loginAsAdmin(page)
     const checks = [{ desktopId: TILL_A, at: new Date().toISOString(), outcome: 'back', holds: false, page: { result: 'passed' }, bridge: { result: 'failed' }, printer: { result: 'not_made' } }]

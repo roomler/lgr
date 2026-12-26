@@ -21,6 +21,7 @@ import {
 import { readStop } from 'services/biz/desktop/till-turn-stop'
 import { sameVersion, saysCrashLoop, takeCrashReport } from 'services/biz/desktop/till-turn-crash.service'
 import { normalizeUpdateCheck, saysChecking, takeUpdateCheck } from 'services/biz/desktop/till-turn-check.service'
+import { noteWentBack } from 'services/biz/desktop/till-turn-went-back.service'
 import { healthyAnswer, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
 import { onDesktopDeviceAnswered } from 'fiscal/fiscal-device.service'
 import { CONFIRM_ANSWER_MS, TurnDeadlineError, confirmTurn, within } from 'services/biz/desktop/till-turn-confirm.service'
@@ -564,6 +565,15 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       }
       // #1287: the holder's word of its turn, whatever the report's own order: it names its turn (row 90).
       const turnTaken = word ? await takeWord(desktop, word) : null
+      // FR-20.128: a way back to a shell that says no word of its turn ends by its report of the version it runs.
+      if (!word && !older && report.appVersion) {
+        const said = { runs: report.appVersion, seq: report.seq, clientTime: report.clientTime, before: desktop.lastPresence?.report }
+        const told = await noteWentBack(String(desktop.orgId), desktop, said).catch((e: unknown) => {
+          if (e instanceof HomeElsewhereError) return []
+          throw e
+        })
+        await tellTills(String(desktop.orgId), told)
+      }
       // FR-20.128: its check after the update, after the word of the same report (`started`, the verdict). ⚠ Not of an
       // older report (row 93): a copy that came late would take the place of a later check. The shell says it again.
       const check = older ? null : normalizeUpdateCheck(updateCheck)

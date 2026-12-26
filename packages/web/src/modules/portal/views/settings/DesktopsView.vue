@@ -98,6 +98,12 @@
             {{ tillName(c.desktopId) }}: {{ $t(`desktops.rollout.check.outcome.${c.outcome}`) }}
           </div>
           <div class="text-caption">{{ checkLine(c) }}</div>
+          <!-- The line above is of all its devices together: with more than one, each by its name. -->
+          <template v-if="(c.devices?.length ?? 0) > 1">
+            <div v-for="d in c.devices" :key="d.id" class="text-caption ps-4" data-testid="rollout-check-device" :data-device="d.id">
+              {{ deviceLabel(d.id) }}: {{ checkLine(d) }}
+            </div>
+          </template>
         </div>
         <div v-if="rollout.printerAwaited?.length" class="text-warning" data-testid="rollout-printer-awaited">
           {{ $t('desktops.rollout.printerAwaited', { names: rollout.printerAwaited.map(tillName).join(', ') }) }}
@@ -598,6 +604,7 @@ interface CheckResult { result: 'passed' | 'failed' | 'not_made'; reason?: strin
 interface TillCheck {
   desktopId: string; at: string; outcome: 'proven' | 'back' | 'printer_owed' | 'held'; holds: boolean
   page: CheckResult; bridge: CheckResult; printer: CheckResult
+  devices?: { id: string; bridge: CheckResult; printer: CheckResult }[]
 }
 interface Rollout {
   /** #1494: the record as this page read it, sent back by *Release again*. Null: no record yet (#1506). */
@@ -640,10 +647,12 @@ function waitsForFirst(r: Rollout): boolean {
 }
 /** FR-20.128: the tills whose check came to nothing, and that nobody went on without; a stop says more than they do. */
 const holding = (r: Rollout) => (r.state === 'stopped' ? [] : (r.checks ?? []).filter(c => c.holds))
-/** The three checks on one line, each with its reason; a reason this page does not know yet, as it came. */
-function checkLine(c: TillCheck): string {
-  return (['page', 'bridge', 'printer'] as const).map(k => {
-    const { result, reason } = c[k]
+/** The checks on one line (a device has no page's), each with its reason; a reason this page does not know yet, as it came. */
+function checkLine(c: Partial<Record<'page' | 'bridge' | 'printer', CheckResult>>): string {
+  return (['page', 'bridge', 'printer'] as const).flatMap(k => {
+    const said = c[k]
+    if (!said) return []
+    const { result, reason } = said
     const key = `desktops.rollout.check.reason.${reason}`
     const why = reason ? ` (${te(key) ? t(key) : reason})` : ''
     return `${t(`desktops.rollout.check.item.${k}`)}: ${t(`desktops.rollout.check.result.${result}`)}${why}`
@@ -659,6 +668,8 @@ async function loadRollout() {
     offered.value = data?.offered ?? null
     onCloud.value = data?.cloud === true
     rollouts.value = data?.rollouts ?? []
+    // The names of the devices a check tells apart; the page reads them otherwise only for its assign dialog.
+    if (!fiscalDevices.value.length && rollouts.value.some(r => r.checks?.some(c => (c.devices?.length ?? 0) > 1))) void loadFiscalDevices()
   } catch { /* the rows stand without it; the next refresh asks again */ }
 }
 function tillName(id: string) {
