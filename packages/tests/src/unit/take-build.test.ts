@@ -25,6 +25,7 @@ let world: {
   heard: () => 'heard' | 'refused' | 'unknown'
   spent: Set<string>
   storage: boolean
+  full: boolean
   alone: boolean
 }
 let taker: ReturnType<typeof createBuildTaker>
@@ -50,7 +51,7 @@ const env: TakeBuildEnv = {
   ask: async (name) => { log.push(`ask ${name}`); return world.answer() },
   giveBack: async (name) => { const h = world.heard(); log.push(`back ${name} ${h}`); return h },
   spent: build => !world.storage || world.spent.has(build),
-  spend: (build) => { if (world.storage) world.spent.add(build); return world.storage },
+  spend: (build) => { const kept = world.storage && !world.full; if (kept) world.spent.add(build); return kept },
   alone: () => world.alone,
   going: (is) => { log.push(is ? 'going' : 'staying') },
   reload: () => { log.push('reload') },
@@ -78,7 +79,7 @@ beforeEach(() => {
   names = 0
   world = {
     other: { build: 'next', since: clock }, served: () => 'next', page: 'next', inHand: false, loading: false,
-    holds: 'none', link: {}, carrying: false, answer: async () => 'yes', heard: () => 'heard', spent: new Set(), storage: true, alone: true,
+    holds: 'none', link: {}, carrying: false, answer: async () => 'yes', heard: () => 'heard', spent: new Set(), storage: true, full: false, alone: true,
   }
   taker = createBuildTaker(env)
 })
@@ -218,6 +219,10 @@ describe('one load for each build served, and none back and forth (FR-20.129)', 
   it('no storage to count in: none', async () => {
     settled()
     world.storage = false
+    await pass(2 * QUIET_MS)
+    expect(log).toEqual([])
+    world.storage = true
+    world.full = true // it reads, and keeps nothing
     await pass(2 * QUIET_MS)
     expect(log).toEqual([])
   })
