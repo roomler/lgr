@@ -1793,3 +1793,23 @@ that is replaced takes its number with it: nobody could say afterwards which one
 - SUPTO version 13: `register.fiscal.memoryNumber`.
 - Tests: `unit/fiscal-memory-number.test.ts` (the driver, and who asks when) and `integration/fiscal-memory-number.flow.test.ts` (the
   receipts, and the commands the other makes are sent, which are master's).
+
+## Every device is asked for its status after its bridge registers (2026-12-26, B57, #1288, FR-20.128)
+
+The check after a till's update asks whether its printer answers, and the shell reads that from a command the hub sent. The hub
+asked an Eltrade only, around the counted printer, so a handover's drain did not see the read; the other makes it asked nothing.
+
+- **The read** is `till-printer-ask.ts#askAfterRegistration`: a page's device once; a till's again while it is silent, inside the
+  shell's 3 minutes, after 3, 6, 12 s and so on, and never sooner than the read held the device. What an Eltrade's page shows
+  of it stays (`tellBridgeDevice`). The ask after an update (#1526) stays beside it, and sends the same read.
+- **What it costs a document**, measured on the drivers' doubles with the shell's budgets, pressed 50 ms after the registration,
+  before and after: an Eltrade silent 15 s and 15 s for a sale, a storno and a Z; slow (1 s a command) a sale 17 and 14 s, a storno 11
+  and 8 s, a Z 4 and 4 s. A Tremol or a Datecs that ignores the status, never known to answer: the same as before (a Z 0.3 s). One known to answer
+  and now silent: a sale 30 and 30 s, a storno and a Z 30 and 60 s, all of which fail either way; one that answers its status in
+  8 s: a sale 9 and 9 s, a Z 0.3 and 8 s, a storno 1.5 and 9 s.
+- **Why a device must be known first.** A Tremol or a Datecs holds its line for 30 s over a question it ignores, and no driver may
+  cut it short. Each sale asks the same status, so a device that sells is known by its first; one that never answered is
+  asked nothing, as before. Known limit: until then the check of an update learns of it by #1526's ask alone.
+- **A silence handed to a sale** can be the silence of a printer switched on a second ago: that sale is not printed, says that the
+  device did not answer, and prints at the next press. Before, it asked for itself and printed. Only after 15 s of silence, so never on an Eltrade.
+- Tests: `integration/status-after-registration.flow.test.ts`.

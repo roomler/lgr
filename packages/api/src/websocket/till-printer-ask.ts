@@ -141,17 +141,19 @@ export function askAfterRegistration(r: Registered): void {
     if (asked && since < rest) return again(rest - since)
     if (!asked && !mayAsk(r, false)) return
     const sent = performance.now()
+    let took: number | undefined
     try {
       const status = await readNow(deviceId)
       if (!status) return again(LOOK_AGAIN_MS)
+      took = performance.now() - sent
       asked++
       await r.onRead?.(status)
       if (status.connected) return
     } catch (e) {
+      took ??= performance.now() - sent
       asked++
       logger.debug({ err: e, deviceId }, 'A fiscal device could not be asked for its status after its bridge registered')
     }
-    const took = performance.now() - sent
     if (!till || !(took < HELD_NOBODY_MS || mayAsk(r, true))) return
     again(Math.max(rest, took))
     rest = Math.max(rest * 2, took)

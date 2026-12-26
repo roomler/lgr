@@ -715,7 +715,7 @@ again (#1434 mend 3).
 - **A till that asks lgrai.app while its org's home is its own server is not updated** until it is pointed there or paired
   with it (section 2, check 4; it closes #1507's second point: a stop on that server was not lgrai.app's to know).
 - **The printer's proof by the device needs a command after `started`** (#1476). The hub reads only what the device
-  answers through its counted printer; the Eltrade's identity read right after a bridge registers goes around it,
+  answers through its counted printer (its own read after a bridge registers too, FR-20.128),
   and a till's new shell refuses every command until its `started` is acknowledged. So a device till that, after its
   `started`, prints nothing and is asked nothing (no sale, no status read from the Devices page, no time sync) keeps
   the next device till waiting `printer_unproven` until it does. And of the answers of one device on one till, one

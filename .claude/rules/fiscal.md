@@ -68,3 +68,18 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 - ⚠ **The device's part of the yes is synchronous with its look** (`giveYesPart`): no receipt open and no turn taken
   in the process that holds it, and from that step its turns refuse (`YES_PART_MS`) until the record keeps the yes,
   which every process reads in the turn, before the opener. Never put an `await` between the look and the part.
+
+## The hub's own status read after a registration (B57, #1288, FR-20.128)
+
+- ⚠ **It goes through `readForHub`** (`fiscal/hub-read.ts`), from `till-printer-ask.ts` only: the counted printer, the device's
+  turn, `probe: true` on each command (a shell does not count it as the till's use). A read sent another way is missing from
+  the drain's count, and keeps the till "in use" for ten minutes.
+- ⚠ **Never beside a document**: it begins only with the turn free, no document on its way, no command out, no handover's pause
+  and no stop, and nothing is awaited between that look and the turn. An Eltrade's five commands take a turn each, and the read
+  gives way between two. No command is cut short: a shell reads a late answer as the next command's (#1651).
+- ⚠ **A Datecs, a Daisy or a Tremol is asked only once it has answered a status** (`FiscalDevice.statusAnsweredAt`,
+  `answersStatus`): one that ignores the question holds its line for 30 s, and a Z or a storno that it does print would wait
+  behind it. Another manufacturer removes the field. An Eltrade is asked always; one not known to answer, once.
+- ⚠ **A sale that waited behind the read takes its answer** (`statusOrWaitedFor`): once, only if it waited, within 2 s, before any
+  other command, and a silence only of 15 s or more. It is no proof of the printer and no reach (`isHandedOn`). A Z and a storno
+  read nothing first, so behind such a read of a known device they wait for it: up to 30 s if it went silent.

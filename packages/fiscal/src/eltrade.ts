@@ -667,7 +667,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   async getStatus(part: StatusPart = run => run()): Promise<FiscalDeviceStatus> {
     try {
       const status = await part(() => this.readStatus())
-      const diag = await part(() => this.diagnosticsIfSaid()).catch(() => null)
+      const diag = await part(() => this.diagnosticsIfSaid()).catch(() => /* the read gave way */ null)
       const dateTime = await part(() => this.readDateTime()).catch(() => undefined)
       const last = await part(() => this.readLastDocumentNumber()).catch(() => undefined)
       const { errors, warnings } = describeEltradeStatus(status)
