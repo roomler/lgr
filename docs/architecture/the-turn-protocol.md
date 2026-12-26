@@ -417,8 +417,8 @@ updateTrial: { version: string(<=40), since: string(<=40), turn?: string(<=64) }
 - **The protocol only grows.** `verdict` keeps its three values: a hub in the field checks it by schema, and one it did
   not know would refuse the whole report. A hub from before this drops both fields. This hub refuses no report for them: a
   shape it cannot read is left unacknowledged, a `reason` it does not know is kept as text and cut at 40.
-- **The reasons**: `server_away`, `server_changed` (the page); `no_device`, `no_port`, `held_elsewhere`, `not_before`,
-  `port_gone` (the bridge); `silent_before`, `not_asked` (the printer: no command reached it). What each means:
+- **The reasons**: `server_away`, `server_changed`, `window_closed` (the page); `no_device`, `no_port`, `held_elsewhere`, `not_before`,
+  `port_gone` (the bridge); `silent_before`, `not_asked` (no command reached it), `unanswered` (the printer). What each means:
   [the check after an update](updates-without-a-gap.md#the-check-after-an-update). The hub's own refusals of a bridge are
   not the version's fault, and say so: `registration_failed`, `org_home_elsewhere`, `device_taken_off`. `silent` is the
   hub's word, never the shell's: the check never came (below).

@@ -4187,5 +4187,16 @@ place of the one before: a version that starts and cannot serve the till's page 
   installer of the version before, and a person is told on the shell's Overview and by `updateCheck`.
 - `updateCheck` goes on every report until the hub acknowledges its id, and `updateTrial` on every one before the verdict. No
   version is asked for meanwhile: an ask that says what the till runs ends that version's hold as passed.
+- What a review found before the merge, and what holds now:
+  - A printer switched off after the evening report sent a good version back: one status read of the hub's own is three commands
+    unanswered. Only what a person asked counts now (the hub marks its own, `probe: true`), a press as one ask, three of them, within an
+    hour of the install. A read of the hub's own no longer keeps a till in use for 10 minutes; an automatic Z does (`prints: true`).
+  - The hub's own refusals of a bridge, an organization that moves among them, were read as the version's fault.
+  - A version that ran without its page was held up by its own check and lost the count of its starts at each try of a newer one, so it
+    neither went back nor took its fix.
+  - After a way back, the same version put in again was never checked: the old verdict stood.
+  - A till's window that could not be made passed the page's check. It fails it now, and one that a person closed is asked again.
+  - Settling the kept installers moved the signature first, and a power cut before the installer followed left no way back until the
+    next update. It is copied now, so the next start settles it.
 - Not built here: "Go back to X" for a person or an admin, a way back where the hub holds no turn, and the page for a server that cannot
   be reached.
