@@ -133,7 +133,11 @@ export function askAfterRegistration(r: Registered): void {
     const since = other && other.ended > began ? performance.now() - other.ended : Infinity
     if (asked && since < rest) return again(rest - since)
     // Nor under a yes that the rollout's record keeps: the till's shell refuses every command then. Not known: not asked.
-    if (await deviceRefusedBy(deviceId, Date.now(), REFUSAL_READ_MS).catch(() => 'unread')) return again(ASK_EVERY_MS)
+    const yes = await deviceRefusedBy(deviceId, Date.now(), REFUSAL_READ_MS).catch((e: unknown) => {
+      logger.debug({ err: e, deviceId }, 'Whether an update refuses a fiscal device could not be read: its status is asked later')
+      return 'unread'
+    })
+    if (yes) return again(ASK_EVERY_MS)
     // ⚠ Looked at anew, and nothing awaited between here and taking the device's turn. #1597: nor is a read begun in a handover's drain.
     if (over() || isStopping()) return
     if (busy()) return again(LOOK_AGAIN_MS)
