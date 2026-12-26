@@ -28,6 +28,8 @@ pub trait Desk {
     /// (`TURN_IN_HAND`) for as long as it runs.
     fn go(&self, version: &str, back_to: &str, f: &mut dyn FnMut(&dyn TurnHub, &dyn BackTill));
     fn turn_in_hand(&self) -> bool;
+    /// The LGR window's state, as every word and question says it. True: it changed.
+    fn set_window(&self, open: bool) -> bool;
     /// Load the till's page again.
     fn reload_page(&self);
     /// The way back changed: the shell's page looks again.
@@ -108,10 +110,53 @@ pub fn call_off(d: &dyn Desk) -> bool {
     off.is_some()
 }
 
-/// The LGR window is closed: what waited for that asks at once.
-pub fn window_closed(d: &dyn Desk) {
-    change(d, |t| t.backs.iter_mut().filter(|b| b.waits.as_deref() == Some(way_back::WINDOW_OPEN)).for_each(|b| b.after = None));
-    update::back_now();
+/// The LGR window, as a way back closes it.
+pub trait LgrWindow {
+    fn open(&self) -> bool;
+    /// Bring it to the front, and have its page left by the way a browser leaves one: a page with something
+    /// unfinished asks its own question first, and a form keeps its edits.
+    fn ask(&self);
+    fn front(&self);
+    /// The person answered that question: they stay.
+    fn stays(&self) -> bool;
+    /// With no question, whatever is in it.
+    fn destroy(&self);
+    /// A moment between two looks. False: the shell stops.
+    fn pause(&self) -> bool;
+}
+
+/// "Close the LGR window", pressed by a person: returns once it is closed or they stay. ⚠ `anyway`, "Close it all the
+/// same", loses what is unfinished in it: only where its page did not answer in time, which the page says before it.
+pub fn close_window(d: &dyn Desk, w: &dyn LgrWindow, anyway: bool) {
+    let process = d.process();
+    if process.window_asked().is_some() {
+        // (the first press waits for it still)
+        if anyway && process.window_says(d.now()) == Some("no_answer") {
+            d.note(true, "the LGR window did not answer, and a person closes it all the same");
+            w.destroy();
+        } else {
+            w.front();
+        }
+        return;
+    }
+    process.set_window_asked(Some(d.now()));
+    d.note(false, "the LGR window is asked to close, for a way back");
+    w.ask();
+    d.changed();
+    while w.open() && !w.stays() && w.pause() {}
+    process.set_window_asked(None);
+    d.changed();
+}
+
+/// The LGR window is open, or not, as just looked at. Closed: what waited for that asks at once. ⚠ Its state first: a
+/// question that still says "open" is answered as before. True: it changed.
+pub fn window_is(d: &dyn Desk, open: bool) -> bool {
+    let moved = d.set_window(open);
+    if moved && !open {
+        change(d, |t| t.backs.iter_mut().filter(|b| b.waits.as_deref() == Some(way_back::WINDOW_OPEN)).for_each(|b| b.after = None));
+        update::back_now();
+    }
+    moved
 }
 
 // ── The administrator's ask (row 92) ─────────────────────────────────────────────────────────────

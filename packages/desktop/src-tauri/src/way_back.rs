@@ -116,6 +116,9 @@ pub const NOT_NOW_SECS: u64 = crate::update::RETRY_AFTER_DEFER_SECS;
 /// Section 8: a person may go alone once the server could not tell for so long.
 pub const UNTOLD_SECS: i64 = 10 * 60;
 
+/// So long the page of the LGR window has for its own question before "Close it all the same" is offered.
+pub const PAGE_ANSWER_SECS: i64 = 5;
+
 /// Section 9: why a question got no answer, by the code of what failed.
 pub fn unanswered(e: &str) -> &'static str {
     match e {
@@ -789,6 +792,8 @@ pub struct Process {
     failed: std::sync::Mutex<Option<String>>,
     /// The ask the till's page was loaded again for.
     reloaded: std::sync::Mutex<Option<String>>,
+    /// Since when the LGR window is asked to close, until it is closed or its person stays: Unix seconds.
+    window_asked: std::sync::Mutex<Option<i64>>,
     /// A way back that is asked is in hand (its questions, its notice): no install asks for a turn beside it.
     in_hand: std::sync::atomic::AtomicBool,
 }
@@ -808,7 +813,7 @@ fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Process {
     pub const fn new() -> Self {
         use std::sync::Mutex;
-        Self { stuck: Mutex::new(None), off: Mutex::new(None), failed: Mutex::new(None), reloaded: Mutex::new(None), in_hand: std::sync::atomic::AtomicBool::new(false) }
+        Self { stuck: Mutex::new(None), off: Mutex::new(None), failed: Mutex::new(None), reloaded: Mutex::new(None), window_asked: Mutex::new(None), in_hand: std::sync::atomic::AtomicBool::new(false) }
     }
     pub fn stuck(&self) -> Option<Stuck> {
         lock(&self.stuck).clone()
@@ -834,6 +839,16 @@ impl Process {
     }
     pub fn set_failed(&self, why: Option<&str>) {
         *lock(&self.failed) = why.map(str::to_string);
+    }
+    pub fn window_asked(&self) -> Option<i64> {
+        *lock(&self.window_asked)
+    }
+    pub fn set_window_asked(&self, at: Option<i64>) {
+        *lock(&self.window_asked) = at;
+    }
+    /// `asking`, or `no_answer`: its page may be unable to ask, and closing it all the same is the person's to say.
+    pub fn window_says(&self, now: i64) -> Option<&'static str> {
+        self.window_asked().map(|at| if (0..PAGE_ANSWER_SECS).contains(&(now - at)) { "asking" } else { "no_answer" })
     }
     pub fn in_hand(&self) -> bool {
         self.in_hand.load(std::sync::atomic::Ordering::SeqCst)
@@ -928,6 +943,8 @@ pub struct BackView {
     pub may_call_off: bool,
     /// Why the last press came to nothing.
     pub failed: Option<String>,
+    /// The LGR window was asked to close (`Process::window_says`).
+    pub window: Option<&'static str>,
     /// The page for a server it cannot reach asked for the question.
     pub ask: bool,
 }
@@ -957,7 +974,7 @@ pub fn view(t: &TurnState, process: &Process, running: &str, offered: Option<Str
     };
     let to = person.or(admin).map(|b| b.to.clone()).or_else(|| held.and_then(|h| h.back_to.clone())).or(offered);
     let may_call_off = person.is_some() && !t.back_goes();
-    BackView { from: running.to_string(), to, state, reason, may_call_off, failed, ask }
+    BackView { from: running.to_string(), to, state, reason, may_call_off, failed, window: process.window_says(now), ask }
 }
 
 #[cfg(test)]

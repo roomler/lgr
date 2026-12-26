@@ -38,6 +38,15 @@ describe('the words of a way back on the shell’s page', () => {
     })
   }
 
+  it('the second press on the LGR window says what it loses, in every language', () => {
+    const says = ['en', 'bg', 'de', 'mk'].map(l => [words(l).closeAsking, words(l).closeLoses, words(l).closeAnyway])
+    expect(says.flat().filter(w => !w)).toEqual([])
+    expect(new Set(says.flat()).size).toBe(12)
+    const card = readFileSync(join(root, 'packages/desktop-ui/src/components/GoBackCard.vue'), 'utf8')
+    expect(card).toContain('goBackCloseWindow(unheard)')
+    expect(card.indexOf("'shell.goBack.closeLoses'")).toBeLessThan(card.indexOf("'shell.goBack.closeAnyway'"))
+  })
+
   it('what a person can end is one of the hub’s own reasons', () => {
     expect(codes('let known = [').filter(c => !(TILL_SELLS_REASONS as string[]).includes(c))).toEqual([])
   })

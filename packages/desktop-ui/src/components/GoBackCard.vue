@@ -6,6 +6,9 @@
     </v-card-item>
     <v-card-text class="pt-0">
       <div v-for="line in words" :key="line" data-text="go-back">{{ line }}</div>
+      <v-alert v-if="closesWindow && back.window" :type="unheard ? 'warning' : 'info'" variant="tonal" density="comfortable" class="mt-3" data-alert="go-back-window">
+        {{ $t(unheard ? 'shell.goBack.closeLoses' : 'shell.goBack.closeAsking') }}
+      </v-alert>
       <v-alert v-if="back.failed" type="warning" variant="tonal" density="comfortable" class="mt-3" data-alert="go-back-failed">
         {{ failedWords }}
       </v-alert>
@@ -17,8 +20,8 @@
       <v-btn v-if="back.state === 'alone'" size="small" variant="flat" color="warning" data-action="go-back-alone" @click="asking = 'alone'">
         {{ $t('shell.goBack.aloneButton') }}
       </v-btn>
-      <v-btn v-if="closesWindow" size="small" variant="flat" color="primary" data-action="go-back-close-window" @click="run(goBackCloseWindow)">
-        {{ $t('shell.goBack.closeWindow') }}
+      <v-btn v-if="closesWindow" size="small" variant="flat" :color="unheard ? 'warning' : 'primary'" data-action="go-back-close-window" @click="run(() => goBackCloseWindow(unheard))">
+        {{ $t(unheard ? 'shell.goBack.closeAnyway' : 'shell.goBack.closeWindow') }}
       </v-btn>
       <v-btn v-if="back.mayCallOff" size="small" variant="text" data-action="go-back-call-off" @click="run(goBackCallOff)">
         {{ $t('shell.goBack.callOff') }}
@@ -63,6 +66,8 @@ const names = computed(() => ({ from: back.value?.from ?? '', to: back.value?.to
 const mayPress = computed(() => ['offered', 'ordered'].includes(back.value?.state ?? '') || (back.value?.state === 'asking' && !back.value.mayCallOff))
 /** The cloud counts the till as selling while its window is open. */
 const closesWindow = computed(() => ['waits', 'ordered'].includes(back.value?.state ?? '') && back.value?.reason === 'cloud_window_open')
+/** Its page did not ask in time: closed from here it loses what is not finished in it, which is said before that press. */
+const unheard = computed(() => back.value?.window === 'no_answer')
 
 function known(group: string, code: string | null | undefined) {
   const key = `shell.goBack.${group}.${code}`

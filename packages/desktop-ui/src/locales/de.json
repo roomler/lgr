@@ -306,7 +306,10 @@
         "credential_refused": "Der Server nimmt die Registrierung dieser Kasse nicht an.",
         "cannot_tell": "Der Server antwortet, kann aber nicht sagen, ob diese Kasse jetzt zurückkehren darf."
       },
-      "closeWindow": "LGR-Fenster schließen"
+      "closeWindow": "LGR-Fenster schließen",
+      "closeAsking": "Das LGR-Fenster wird zum Schließen aufgefordert. Stellt es eine Frage, beantworten Sie sie dort.",
+      "closeLoses": "Das LGR-Fenster antwortet nicht. Steht darin eine Frage, beantworten Sie diese. Wird es von hier aus geschlossen, geht verloren, was darin nicht fertig ist: ein Warenkorb, ein gerade begonnener Verkauf, ein Formular.",
+      "closeAnyway": "Trotzdem schließen"
     }
   }
 }

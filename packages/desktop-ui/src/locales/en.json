@@ -306,7 +306,10 @@
         "credential_refused": "The server does not accept this till's registration.",
         "cannot_tell": "The server answers, but it cannot tell whether this till may go back now."
       },
-      "closeWindow": "Close the LGR window"
+      "closeWindow": "Close the LGR window",
+      "closeAsking": "The LGR window is asked to close. If it asks a question, answer it there.",
+      "closeLoses": "The LGR window does not answer. If a question is open in it, answer that one. Closed from here, it loses what is not finished in it: a cart, a sale just begun, a form.",
+      "closeAnyway": "Close it all the same"
     }
   }
 }

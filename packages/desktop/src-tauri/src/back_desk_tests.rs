@@ -75,6 +75,9 @@ impl Server {
             return away();
         }
         self.asked.push(q.clone());
+        if q.window.as_ref().is_some_and(|w| w.open) {
+            return no("sells", &[WINDOW_OPEN]);
+        }
         if !self.says.is_empty() {
             return self.says.remove(0);
         }
@@ -151,6 +154,18 @@ enum Installer {
     EndsWithoutX,
 }
 
+/// The LGR window. Its page asks before it is left where something is unfinished in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Page {
+    Closed,
+    Clean,
+    Unfinished,
+    /// It runs nothing: no question comes.
+    Hangs,
+    /// Its question was answered: it stays.
+    Stays,
+}
+
 /// What goes wrong at the walk's `at`th step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Fault {
@@ -194,6 +209,14 @@ struct World {
     off: Cell<bool>,
     /// The next answer of the hub is lost.
     lose: Cell<bool>,
+    /// The LGR window, and what the shell last said of it.
+    window: Cell<Page>,
+    said_open: Cell<Option<bool>>,
+    /// Seconds its page was waited for; at `answers` a person answers its question so.
+    waited: Cell<i64>,
+    answers: Cell<Option<(i64, Page)>>,
+    /// It was asked, brought to the front, destroyed.
+    window_log: RefCell<Vec<&'static str>>,
     /// Looked at while a question is on its way.
     in_question: RefCell<Vec<bool>>,
 }
@@ -231,6 +254,11 @@ fn world(fault: Fault, at: u32) -> World {
         fault_at: Cell::new(at),
         off: Cell::new(false),
         lose: Cell::new(false),
+        window: Cell::new(Page::Closed),
+        said_open: Cell::new(None),
+        waited: Cell::new(0),
+        answers: Cell::new(None),
+        window_log: Default::default(),
         in_question: Default::default(),
     }
 }
@@ -363,7 +391,7 @@ impl TurnTill for Run<'_> {
         self.version.into()
     }
     fn window(&self) -> Option<WindowWord> {
-        None
+        self.w.said_open.get().map(|open| WindowWord { open, since: String::new() })
     }
     fn way_back(&self) -> bool {
         true
@@ -522,6 +550,9 @@ impl Desk for Run<'_> {
     fn turn_in_hand(&self) -> bool {
         self.in_hand.get()
     }
+    fn set_window(&self, open: bool) -> bool {
+        self.w.said_open.replace(Some(open)) != Some(open)
+    }
     fn reload_page(&self) {
         self.w.reloads.set(self.w.reloads.get() + 1);
     }
@@ -530,6 +561,44 @@ impl Desk for Run<'_> {
         self.w.settled.set(self.w.settled.get() + 1);
     }
     fn note(&self, _: bool, _: &str) {}
+}
+
+impl LgrWindow for Run<'_> {
+    fn open(&self) -> bool {
+        self.w.window.get() != Page::Closed
+    }
+    fn ask(&self) {
+        self.w.window_log.borrow_mut().push("ask");
+        if self.w.window.get() == Page::Clean {
+            self.w.window.set(Page::Closed);
+        }
+    }
+    fn front(&self) {
+        self.w.window_log.borrow_mut().push("front");
+    }
+    fn stays(&self) -> bool {
+        self.w.window.get() == Page::Stays
+    }
+    fn destroy(&self) {
+        self.w.window_log.borrow_mut().push("destroy");
+        self.w.window.set(Page::Closed);
+    }
+    /// A second passes. What the page of the shell does meanwhile is looked at here.
+    fn pause(&self) -> bool {
+        let n = self.w.waited.get() + 1;
+        self.w.waited.set(n);
+        self.w.now.set(self.w.now.get() + 1);
+        if let Some((_, how)) = self.w.answers.get().filter(|(at, _)| *at == n) {
+            self.w.window.set(how);
+        }
+        // "Close it all the same", pressed at every moment: it counts only once the page did not answer.
+        let v = self.view().window;
+        assert_eq!(v, Some(if n >= way_back::PAGE_ANSWER_SECS { "no_answer" } else { "asking" }), "after {n}");
+        if self.w.window.get() == Page::Hangs {
+            close_window(self, self, true);
+        }
+        n < 60
+    }
 }
 
 /// `act` in this run, and in the next ones as each ends: the version that runs then, after `rounds` more.
@@ -1178,15 +1247,67 @@ fn what_sells_is_named_and_a_server_that_cannot_tell_leaves_it_to_the_person() {
     w.hub.borrow_mut().says = vec![no("home_elsewhere", &[]); minutes + 4];
     let r = lives(&w, w.run(Y), |r| press(r, X).unwrap(), minutes as u32 + 3);
     assert_eq!(lives(&w, r, |r| assert!(press_alone(r)), 2).version, X);
-    // The window closed: asked at once.
+}
+
+/// "Close the LGR window": what is not finished in it is lost only by a second press, told of it.
+#[test]
+fn the_lgr_window_closes_through_the_question_of_its_own_page() {
+    let press = |page: Page, answers: Option<(i64, Page)>| {
+        let w = world(Fault::None, 0);
+        w.window.set(page);
+        w.answers.set(answers);
+        let r = w.run(Y);
+        close_window(&r, &r, false);
+        assert_eq!(r.view().window, None, "{page:?}: over");
+        let log = w.window_log.borrow().clone();
+        (w.window.get(), log, w.waited.get())
+    };
+    assert_eq!(press(Page::Clean, None), (Page::Closed, vec!["ask"], 0));
+    // The person reads its question for as long as they like, and leaves, or stays.
+    assert_eq!(press(Page::Unfinished, Some((40, Page::Closed))), (Page::Closed, vec!["ask"], 40));
+    assert_eq!(press(Page::Unfinished, Some((3, Page::Stays))), (Page::Stays, vec!["ask"], 3));
+    // No question comes: destroyed by the second press, once the page had its time, and not before.
+    let (page, log, secs) = press(Page::Hangs, None);
+    assert_eq!((page, log.last(), secs), (Page::Closed, Some(&"destroy"), way_back::PAGE_ANSWER_SECS));
+    assert_eq!(log.iter().filter(|x| **x == "ask").count(), 1, "one question at a time");
+    // "All the same" with nothing asked before it asks.
     let w = world(Fault::None, 0);
-    w.hub.borrow_mut().says = vec![no("sells", &[WINDOW_OPEN])];
+    w.window.set(Page::Stays);
     let r = w.run(Y);
+    close_window(&r, &r, true);
+    assert_eq!(*w.window_log.borrow(), ["ask"]);
+}
+
+/// The hub is asked again at once when the window closes, whoever closed it, and is told that it is closed. ⚠ Said
+/// open still, the answer is the same `no`, and a minute more.
+#[test]
+fn a_window_that_closed_is_said_so_in_the_very_next_question() {
+    let w = world(Fault::None, 0);
+    w.window.set(Page::Clean);
+    let r = w.run(Y);
+    assert!(window_is(&r, true) && !window_is(&r, true));
     press(&r, X).unwrap();
     tick(&r, false);
-    assert!(change(&r, |t| t.back_due(Y, w.now.get())).is_none());
-    window_closed(&r);
+    assert_eq!(r.view().reason.as_deref(), Some(WINDOW_OPEN));
+    close_window(&r, &r, false);
+    assert!(change(&r, |t| t.back_due(Y, w.now.get())).is_none(), "not before its state is said");
+    assert!(window_is(&r, r.open()), "a report is due");
     assert!(change(&r, |t| t.back_due(Y, w.now.get())).is_some());
+    assert_eq!(lives(&w, r, |r| assert!(tick(r, false)), 1).version, X);
+    assert_eq!(w.hub.borrow().asked[1].window.as_ref().map(|x| x.open), Some(false));
+}
+
+#[test]
+fn an_administrators_ask_never_closes_the_window_by_itself() {
+    let w = world(Fault::None, 0);
+    w.window.set(Page::Clean);
+    w.hub.borrow_mut().admin_asks.push("a1".into());
+    let r = w.run(Y);
+    window_is(&r, true);
+    admin_says(&r, &admin("a1"));
+    let r = lives(&w, r, |r| r.round(), 30);
+    assert_eq!((r.version, r.view().state, r.view().reason.as_deref()), (Y, "ordered", Some(WINDOW_OPEN)));
+    assert!(w.window_log.borrow().is_empty() && w.window.get() == Page::Clean && w.reloads.get() == 0);
 }
 
 #[test]
@@ -1289,12 +1410,18 @@ fn the_app_only_calls() {
     once("back_desk::heard(&Here(&handle), &extras, &reported);", 1);
     once("back_desk::heard(&Here(&reporter), &extras, &reported);", 1);
     once("back_desk::answer_due(&Here(&handle), now,", 1);
+    once("let window_moved = back_desk::window_is(&Here(&handle), open);", 1);
+    once("set_window(", 2);
+    // The LGR window closes for a way back by a person's press alone, and only as `close_window` says.
+    once("back_desk::close_window(&Here(&app), &web::TillWindow(&app), anyway)", 1);
+    once("web::TillWindow", 1);
     once("back_desk::press(&Here(&app), &to)", 1);
     once("back_desk::press_alone(&Here(&app))", 1);
     once("back_desk::call_off(&Here(&app))", 1);
     once("if back_desk::waits(&Here(app)) {\n        return Err(\"way_back_asked\"", 1);
     once("if back_desk::waits(&Here(app)) {\n        return;\n    }\n    let running", 1);
     // Row 88: the page for a server it cannot reach offers it only while the check is not made, and only asks.
+    assert!(!main[..main.find("async fn go_back_close_window(").unwrap()].contains("web::close(app)"), "never destroyed beside it");
     let body = |name: &str| {
         let i = main.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
         main[i..i + main[i..].find("\n}\n").unwrap()].to_string()

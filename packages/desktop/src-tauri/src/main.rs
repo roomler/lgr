@@ -686,6 +686,9 @@ impl back_desk::Desk for Here<'_> {
     fn turn_in_hand(&self) -> bool {
         update::TURN_IN_HAND.load(std::sync::atomic::Ordering::SeqCst)
     }
+    fn set_window(&self, open: bool) -> bool {
+        presence::set_window(open)
+    }
     fn reload_page(&self) {
         web::reload(self.0);
     }
@@ -733,11 +736,16 @@ fn go_back_call_off(app: AppHandle) -> bool {
     back_desk::call_off(&Here(&app))
 }
 
-/// "Close the LGR window": the cloud counts a till as selling while it is open.
+/// "Close the LGR window": the cloud counts a till as selling while it is open. `anyway`: the second press. ⚠ It
+/// waits for the person's answer in that window, so never on the main thread.
 #[tauri::command]
-fn go_back_close_window(app: AppHandle) {
-    web::close(&app);
-    back_desk::window_closed(&Here(&app));
+async fn go_back_close_window(app: AppHandle, anyway: bool) -> Result<(), String> {
+    let log = app.clone();
+    let close = move || {
+        back_desk::close_window(&Here(&app), &web::TillWindow(&app), anyway);
+        Ok(())
+    };
+    off_the_runtime("go_back_close_window", close, move |m| log.state::<AppState>().logger.error(m)).await
 }
 
 /// B57: this start's page came up, so the running version's check is under way or done.
@@ -957,7 +965,7 @@ fn start_turn_reporter(app: &AppHandle) {
         let mut back_said: Option<std::time::Instant> = None;
         while !stop.load(std::sync::atomic::Ordering::SeqCst) {
             let open = handle.get_webview_window(web::WEB_LABEL).is_some();
-            let window_moved = presence::set_window(open);
+            let window_moved = back_desk::window_is(&Here(&handle), open);
             // ⚠ Not once the app is told to stop: a quit keeps "closed" itself.
             if !stop.load(std::sync::atomic::Ordering::SeqCst) {
                 keep_window(&handle, open);

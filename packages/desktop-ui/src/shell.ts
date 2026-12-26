@@ -363,6 +363,8 @@ export interface WayBackView {
   mayCallOff: boolean
   /** Why the last press came to nothing. */
   failed: string | null
+  /** The LGR window was asked to close: its page asks what it must, or did not answer in time. */
+  window: 'asking' | 'no_answer' | null
   /** The page for a server it cannot reach sent the person here to be asked. */
   ask: boolean
 }
@@ -385,9 +387,13 @@ export async function goBackCallOff(): Promise<boolean> {
   return invoke<boolean>('go_back_call_off')
 }
 
-/** The cloud counts the till as selling while its LGR window is open. */
-export async function goBackCloseWindow(): Promise<void> {
-  await invoke('go_back_close_window')
+/**
+ * The cloud counts the till as selling while its LGR window is open. That window's own page asks about what is not
+ * finished in it, and this settles once it is closed or the person stays. `anyway`: no question, and it is lost; taken
+ * only after `window` said `no_answer`.
+ */
+export async function goBackCloseWindow(anyway: boolean): Promise<void> {
+  await invoke('go_back_close_window', { anyway })
 }
 
 export function onWayBack(changed: () => void): void {
