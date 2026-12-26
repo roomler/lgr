@@ -255,6 +255,11 @@ fn failed(d: &dyn Desk) {
     if h.word_now().is_some() || h.hub_ended || !by_itself || h.way_back_after.is_some_and(|at| d.now() < at) {
         return;
     }
+    // ⚠ Its installer began: once it has ended, `not_made` says so. Never a second one, though it may have ended
+    // since `not_made` looked in this very tick.
+    if h.step == HeldStep::GoingBack && h.not_made_ok && h.back_spawned {
+        return;
+    }
     // A yes the disk did not take, of a hub that knows the word: `not_made` says it, once it is kept.
     if d.process().stuck().is_some_and(|s| s.turn == h.turn && s.not_made) {
         return;

@@ -161,6 +161,8 @@ struct World {
     installer: Cell<Installer>,
     /// The versions an installer started for.
     spawned: Cell<u32>,
+    /// So many more looks find an installer that runs.
+    runs: Cell<u32>,
     valid: Cell<bool>,
     not_now: Cell<bool>,
     notices: Cell<u32>,
@@ -197,6 +199,7 @@ fn world(fault: Fault, at: u32) -> World {
         check: Default::default(),
         installer: Cell::new(Installer::Takes),
         spawned: Cell::new(0),
+        runs: Cell::new(0),
         valid: Cell::new(true),
         not_now: Cell::new(false),
         notices: Cell::new(0),
@@ -402,6 +405,11 @@ impl TurnTill for Run<'_> {
 }
 
 impl Run<'_> {
+    fn none_runs(&self) -> bool {
+        let n = self.w.runs.get();
+        self.w.runs.set(n.saturating_sub(1));
+        n == 0
+    }
     fn start(&self, id: Option<&str>) -> Result<(), String> {
         self.step();
         assert!(!self.bridge.command_runs(), "new commands are refused before X starts");
@@ -418,7 +426,7 @@ impl Run<'_> {
 
 impl BackTill for Run<'_> {
     fn no_installer(&self, _: &HeldTurn) -> bool {
-        true
+        self.none_runs()
     }
     fn release(&self) {
         self.bridge.release_hold();
@@ -463,7 +471,7 @@ impl Desk for Run<'_> {
         change(&mut self.w.check.borrow_mut());
     }
     fn no_installer(&self, _: &HeldTurn) -> bool {
-        true
+        self.none_runs()
     }
     fn go(&self, _: &str, _: &str, f: &mut dyn FnMut(&dyn TurnHub, &dyn BackTill)) {
         self.in_hand.set(true);
@@ -744,6 +752,62 @@ fn a_verdict_not_acknowledged_beside_a_way_back_is_said_again_and_counts_for_not
         (n, owed)
     };
     assert_eq!((unheard(HeldStep::GoingBack), unheard(HeldStep::Started)), ((0, true), (9, true)));
+}
+
+/// `own_turn` at `going_back`, of a turn whose yes this till never heard: its second question again at once.
+#[test]
+fn a_yes_the_till_never_heard_is_asked_for_again_at_once() {
+    let steps = |w: &World| w.hub.borrow().asked.iter().map(|q| q.step).collect::<Vec<_>>();
+    for step in [HeldStep::Started, HeldStep::Failed, HeldStep::Asked] {
+        let unheard = |fault, at| {
+            let w = world(fault, at);
+            w.own_turn();
+            w.hub.borrow_mut().turn.as_mut().unwrap().at = At::GoingBack;
+            let b = AskedBack::new("p1", BackBy::Person, Y, X);
+            let mut held = w.state().held.unwrap();
+            held.step = step;
+            if step == HeldStep::Asked {
+                held = HeldTurn::asked_back("T1", &b, false, 0);
+            }
+            update::change_turn_at(&update::turn_path(&w.dir), |t| t.held = Some(held)).1.unwrap();
+            w
+        };
+        let asks = |r: &Run| {
+            change(r, |t| t.backs = vec![AskedBack::new("p1", BackBy::Person, Y, X)]);
+            tick(r, false);
+            r.report();
+        };
+        let w = unheard(Fault::None, 0);
+        let r = lives(&w, w.run(Y), asks, 1);
+        assert_eq!((r.version, steps(&w), w.notices.get(), w.spawned.get()), (X, vec!["ask", "confirm"], 0, 1), "{step:?}");
+        // Called off while that question is out: its yes is answered, and the hub refuses nothing.
+        let w = unheard(Fault::CalledOff, 1);
+        let r = lives(&w, w.run(Y), asks, 3);
+        assert_eq!((w.off.get(), w.spawned.get(), r.sells(), w.hub.borrow().turn.clone()), (true, 0, true, None), "{step:?}");
+        assert!(w.hub.borrow().words.iter().any(|x| x.step == WordStep::BackNotMade), "{step:?}");
+        // An installer that runs is waited for, never doubled.
+        let w = unheard(Fault::None, 0);
+        w.runs.set(9);
+        let r = lives(&w, w.run(Y), asks, 1);
+        assert_eq!((steps(&w), w.spawned.get(), r.view().reason.as_deref()), (vec!["ask"], 0, Some("installer_runs")), "{step:?}");
+    }
+}
+
+/// ⚠ An installer that ends between two looks of one tick: never a second one for the same yes.
+#[test]
+fn an_installer_that_ends_within_a_tick_is_not_started_again() {
+    let w = world(Fault::None, 0);
+    w.own_turn();
+    w.installer.set(Installer::EndsWithoutX);
+    let r = lives(&w, w.run(Y), |r| press(r, X).unwrap(), 2);
+    assert_eq!(w.spawned.get(), 1);
+    let asked = w.hub.borrow().asked.len();
+    w.runs.set(1);
+    tick(&r, false);
+    assert_eq!((w.runs.get(), w.spawned.get(), w.hub.borrow().asked.len()), (0, 1, asked));
+    // The next tick knows that it ended.
+    r.round();
+    assert_eq!((w.spawned.get(), r.sells(), r.view().failed.as_deref()), (1, true, Some(INSTALLER_ENDED)));
 }
 
 /// `stale`: the hub ended its turn (its check passed, *Release again*). The press that still stands asks anew.

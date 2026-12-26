@@ -40,6 +40,10 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. The turn itself: [`the-
 - ⚠ **A turn with `asked_back` brought no version here**: `turn_of`, `proven` and `check_failed` leave it out.
 - ⚠ **The administrator's ask is on disk before a report answers it**, and its `id` is taken once: the version is compared
   first (`other_version`), then the `id`. An acknowledgement ends only the very answer it was sent for. A withdrawal is answered too.
+- ⚠ **`own_turn` at `going_back` of a turn kept here at an earlier step is a yes nobody heard** (`yes_unheard`): the second
+  question again at once. Where the till had the yes itself, its own step goes on.
+- ⚠ **`back_not_made` rests on `no_installer_runs` alone once an installer began** (`back_spawned`, on disk before the spawn):
+  the hub refuses nothing after it. What cannot be read counts as running; never loosen that to open a printer sooner.
 - ⚠ **A withdrawal has a place of its own** (`TurnState::withdrawn`): it may come with a new ask, and each is answered by its id.
 - ⚠ **From a way back's yes until it is over the hub acknowledges no verdict but `back`**: `heard_check` counts no silence then.
 - ⚠ **A person's press ends with the shell it was made in** (`backs_at_start`); an administrator's ask and a check's do not.
