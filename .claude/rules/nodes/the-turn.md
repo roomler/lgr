@@ -155,15 +155,12 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   ends nothing, `seq` or not (FR-20.128): the hold ends by the version's own check, or as passed after `LEGACY_PASS_MS`,
   or `LEGACY_TRIAL_MS` once a report said `updateTrial` (`turn.checking`), both from the first report by the hub's clock,
   never by the till's `since`. Read it through `turnFree` alone.
-- ⚠ **The check after an update** (FR-20.128, `till-turn-check.service.ts`): `updateCheck` and `updateTrial` are `t.Unknown()` in
-  the route's schema, and a value nobody knows is never a reason to refuse the report. A check is acknowledged only once stored,
-  never off an `older` report, and one of another turn than the till's own is acknowledged and moves nothing.
-  `verdict` gets no new value: hubs in the field check it by schema and would refuse the whole report.
-- ⚠ **A rollout can hold without being stopped** (`till-turn-stop.ts#isHeld`): every way to take a version reads it beside
-  `isStopped` (the ask, the second question, `installing`, the legacy manifest, `readStop`). A new way reads both. Lifted
-  by that till's later check, or *Go on without it* (`goneOn`), never by an age.
-- ⚠ **A till at `printer_owed` is in no `passed` list**: `owesPrinter` lets the first till's order go on and keeps its printer
-  asked (`printerAsk`). Never put it in `passed`: its device's proof would count for the next till.
+- ⚠ **The check after an update** (FR-20.128, `till-turn-check.service.ts`): `updateCheck` and `updateTrial` stay `t.Unknown()`:
+  no value of them refuses a report. Acknowledged only once stored, never off an `older` report; one of another turn than the
+  till's own moves nothing. `verdict` gets no new value: hubs in the field would refuse the whole report.
+- ⚠ **A rollout can hold without being stopped** (`till-turn-stop.ts#isHeld`): a new way to take a version reads it beside
+  `isStopped`. Lifted by that till's later check or *Go on without it* (`goneOn`), never by an age.
+- ⚠ **A till at `printer_owed` is never put in `passed`** (`owesPrinter`): its device's proof would count for the next till.
 - ⚠ **Every word of the holder is matched by the turn's name, and its version** (`takeTurnWord`): a word of an
   earlier turn, or of a version the turn has left, is acknowledged and acted on in nothing (row 90), but a verdict,
   which is kept under the version it names. `installing` is acknowledged (`ack: true`) only to the holder of the turn
