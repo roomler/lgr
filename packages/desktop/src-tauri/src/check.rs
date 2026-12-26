@@ -58,6 +58,9 @@ pub mod reason {
     pub const REGISTRATION_FAILED: &str = "registration_failed";
     pub const ORG_HOME_ELSEWHERE: &str = "org_home_elsewhere";
     pub const DEVICE_TAKEN_OFF: &str = "device_taken_off";
+    pub const DESKTOP_CHECK_UNAVAILABLE: &str = "desktop_check_unavailable";
+    pub const TOKEN_FAILED: &str = "token_failed";
+    pub const ORG_MOVED: &str = "org_moved";
 }
 
 /// A moment: the wall clock (Unix seconds) and the machine's uptime.
@@ -150,7 +153,8 @@ pub struct DeviceLook {
     pub elsewhere: bool,
     /// The hub says that it is not this till's any more.
     pub unassigned: bool,
-    /// The hub refused its bridge for a reason of its own: the reason's word.
+    /// Its bridge cannot be made for a reason that is not the version's (the hub's own, or a port that does
+    /// not open): the reason's word.
     pub refused: Option<&'static str>,
     /// It answered a command under this version.
     pub answered: bool,
@@ -165,6 +169,8 @@ pub struct Looks {
     pub page: PageLook,
     /// `None`: the hub has not said which devices are this till's.
     pub devices: Option<Vec<DeviceLook>>,
+    /// Why the hub has not said it, where that is the hub's own fault.
+    pub unread: Option<&'static str>,
 }
 
 /// One check's answer, as the report says it.
@@ -377,7 +383,7 @@ pub fn judge(trial: &mut Trial, watch: &mut Watch, looks: &Looks, now: Moment, m
         // Not said yet: the devices X had, none of them registered.
         None => {
             let had = trial.before.iter().flat_map(|b| &b.devices);
-            had.map(|d| DeviceLook { id: d.id.clone(), port: true, port_shown: true, ..Default::default() }).collect()
+            had.map(|d| DeviceLook { id: d.id.clone(), port: true, port_shown: true, refused: looks.unread, ..Default::default() }).collect()
         }
     };
     for d in &listed {
@@ -388,7 +394,7 @@ pub fn judge(trial: &mut Trial, watch: &mut Watch, looks: &Looks, now: Moment, m
         each.push((d.id.clone(), bridge, printer));
     }
     let bridge = if looks.devices.is_none() && each.is_empty() {
-        watch.not_made("bridge", if away { reason::SERVER_AWAY } else { reason::NOT_BEFORE })
+        watch.not_made("bridge", if away { reason::SERVER_AWAY } else { looks.unread.unwrap_or(reason::NOT_BEFORE) })
     } else {
         together(each.iter().map(|e| e.1))
     };

@@ -810,7 +810,12 @@ fn start_update_check(app: &AppHandle) {
         }
         let clock = std::time::Instant::now();
         let mut watch = check::Watch::default();
-        while !st.stop.load(SeqCst) && !RESTARTING.load(SeqCst) {
+        // ⚠ RESTARTING is waited out, never the check's end: an installer that did not start leaves this process here.
+        while !st.stop.load(SeqCst) {
+            if RESTARTING.load(SeqCst) {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                continue;
+            }
             let devices = st.bridge.looks(&bridge::visible_ports()).map(|d| d.into_iter().map(|(l, _)| l).collect::<Vec<_>>());
             let latched = check::change(&handle, |c| c.trial.as_ref().is_some_and(|t| t.page)).0;
             let joined = devices.as_ref().is_some_and(|d| d.iter().all(|d| d.registered));
@@ -819,7 +824,7 @@ fn start_update_check(app: &AppHandle) {
             } else {
                 look_at_page(&handle, &settings::load(&handle).server_url, !latched, std::time::Duration::from_secs(5))
             };
-            let looks = check::Looks { page, devices };
+            let looks = check::Looks { page, devices, unread: st.bridge.unread() };
             let turn = update::change_turn(&handle, |t| t.turn_of(&running));
             let mono = clock.elapsed().as_secs() as i64;
             let ((judged, new), _) = check::change(&handle, |c| {
@@ -2136,6 +2141,7 @@ fn start_bridges(app: &AppHandle) {
         let mut failed = 0u32;
         let devices = match bridge::fetch_assignment_until(&server_url, &stop, &wake, |err, secs| {
             failed += 1;
+            bridge_state.assignment_unread(err);
             if err != said {
                 handle.state::<AppState>().logger.warn(&format!(
                     "bridge: could not read the device assignment: {err}; asking again in {secs} s, and until it answers"
@@ -2145,6 +2151,7 @@ fn start_bridges(app: &AppHandle) {
         }) {
             Ok(d) => d,
             Err(e) => {
+                bridge_state.assignment_unread(&e);
                 handle
                     .state::<AppState>()
                     .logger

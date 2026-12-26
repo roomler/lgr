@@ -234,13 +234,17 @@ enum Gap {
     Elsewhere,
     /// Another program has its port, where the machine still lists it.
     PortTaken,
+    /// Its port did not open for any other reason: a hung adapter, a cable half out.
+    PortFailed,
     /// The hub says that it is not this till's.
     Unassigned,
-    /// The hub refused it for a reason of its own (rule 11), as the check says it.
+    /// The hub refused it, or did not answer, for a reason of its own (rule 11), as the check says it.
     Refused(&'static str),
 }
 
 impl Gap {
+    /// ⚠ `None`, which the check watches as failing, is for what the version itself can cause: what it
+    /// signs, sends, reads or keeps. Every other code is the hub's, one it says only later among them.
     fn of_refusal(code: &str) -> Self {
         match code {
             "bridge_in_use" | "bridged_by_desktop" => Gap::Elsewhere,
@@ -248,7 +252,24 @@ impl Gap {
             "registration_failed" => Gap::Refused(reason::REGISTRATION_FAILED),
             "org_home_elsewhere" => Gap::Refused(reason::ORG_HOME_ELSEWHERE),
             "device_taken_off" => Gap::Refused(reason::DEVICE_TAKEN_OFF),
-            _ => Gap::None,
+            // ⚠ A hub whose database is away answers `/api/health` as ever, and these after 30 s, past
+            // the shell's own deadlines: then it is `server_timeout`.
+            "desktop_check_unavailable" => Gap::Refused(reason::DESKTOP_CHECK_UNAVAILABLE),
+            "token_failed" => Gap::Refused(reason::TOKEN_FAILED),
+            "server_timeout" => Gap::Refused(reason::SERVER_AWAY),
+            "org_moved" => Gap::Refused(reason::ORG_MOVED),
+            "unauthenticated" | "forbidden" | "org_mismatch" | "bad_assertion" | "assertion_replayed" | "bad_response" | "error" => Gap::None,
+            "server_unreachable" | "not_registered" | "no_secure_storage" | "no_key" | "bad_key" | "client_build_failed" => Gap::None,
+            _ => Gap::Refused(reason::REGISTRATION_FAILED),
+        }
+    }
+
+    /// The same of a failure to read the assignment, in `fetch_assignment`'s words.
+    fn of_unread(err: &str) -> Self {
+        match err.strip_prefix("assignment_refused_").map(|s| s.parse::<u16>()) {
+            Some(Ok(500..)) => Gap::Refused(reason::DESKTOP_CHECK_UNAVAILABLE),
+            Some(_) => Gap::None,
+            None => Gap::of_refusal(err),
         }
     }
 
@@ -258,7 +279,7 @@ impl Gap {
         use std::io::ErrorKind::{PermissionDenied, ResourceBusy};
         match e.kind() {
             serialport::ErrorKind::NoDevice | serialport::ErrorKind::Io(PermissionDenied | ResourceBusy) => Gap::PortTaken,
-            _ => Gap::None,
+            _ => Gap::PortFailed,
         }
     }
 }
@@ -285,6 +306,8 @@ pub struct BridgeState {
     yes_until: Mutex<Option<i64>>,
     /// B57: the hub has said which devices are this till's: their ids, and whether each has a port.
     assigned: Mutex<Option<Vec<(String, bool)>>>,
+    /// B57: why it has not said it, where that is the hub's own fault (`Gap::Refused`).
+    unread: Mutex<Option<&'static str>>,
     /// #1540: the turn this till gives back, said beside the ping until the hub acknowledged the word
     /// on a report: the link that carries receipts says that the printer is open.
     give_back: Mutex<Option<String>>,
@@ -554,6 +577,26 @@ impl BridgeState {
         }
     }
 
+    /// Its port opened: whatever keeps the bridge from registering now is not the port.
+    fn port_opened(&self, device_id: &str) {
+        if let Ok(mut devices) = self.devices.lock() {
+            if let Some(d) = devices.iter_mut().find(|d| d.device.id == device_id && matches!(d.gap, Gap::PortTaken | Gap::PortFailed)) {
+                d.gap = Gap::None;
+            }
+        }
+    }
+
+    /// The hub was asked which devices are this till's, and `err` came of it (`fetch_assignment`'s words).
+    pub fn assignment_unread(&self, err: &str) {
+        let why = if let Gap::Refused(why) = Gap::of_unread(err) { Some(why) } else { None };
+        *self.unread.lock().unwrap_or_else(|p| p.into_inner()) = why;
+    }
+
+    /// B57: why the hub has not said which devices are this till's, where that is its own fault.
+    pub fn unread(&self) -> Option<&'static str> {
+        *self.unread.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// The hub took the bridge. ⚠ B57: whether it marks what it asks by itself is learned anew, from its
     /// first mark: the server may have gone back to a release that marks nothing.
     fn registered(&self, device_id: &str) {
@@ -636,7 +679,14 @@ impl BridgeState {
                 registered: d.is_some_and(|d| matches!(d.link, DeviceLink::Idle | DeviceLink::Printing)),
                 elsewhere: gap == Gap::Elsewhere || (gap == Gap::PortTaken && port_shown),
                 unassigned: gap == Gap::Unassigned,
-                refused: if let Gap::Refused(why) = gap { Some(why) } else { None },
+                refused: match gap {
+                    Gap::Refused(why) => Some(why),
+                    // `elsewhere`, above.
+                    Gap::PortTaken if port_shown => None,
+                    // Its port did not open: nothing reached the printer.
+                    Gap::PortTaken | Gap::PortFailed => Some(reason::NOT_ASKED),
+                    _ => None,
+                },
                 answered: last.is_some(),
                 silent: d.map_or(0, |d| d.silent),
                 asks: d.map_or(0, |d| d.asks),
@@ -704,7 +754,7 @@ pub fn fetch_assignment(server_url: &str) -> Result<Vec<AssignedDevice>, String>
 
     let res = crate::trust::desktop_headers(client.get(&url), server_url, &token)
         .send()
-        .map_err(|_| "server_unreachable".to_string())?;
+        .map_err(|e| if e.is_timeout() { "server_timeout" } else { "server_unreachable" }.to_string())?;
     if !res.status().is_success() {
         return Err(format!("assignment_refused_{}", res.status().as_u16()));
     }
@@ -714,7 +764,7 @@ pub fn fetch_assignment(server_url: &str) -> Result<Vec<AssignedDevice>, String>
         #[serde(rename = "fiscalDevices")]
         fiscal_devices: Vec<AssignedDevice>,
     }
-    let body: Body = res.json().map_err(|e| e.to_string())?;
+    let body: Body = res.json().map_err(|e| if e.is_timeout() { "server_timeout" } else { "bad_response" }.to_string())?;
     Ok(body.fiscal_devices)
 }
 
@@ -1037,6 +1087,7 @@ fn connect_once(
             return Outcome::Unreachable(msg);
         }
     };
+    state.port_opened(&device.id);
 
     let Some(url) = ws_url(server_url) else {
         return Outcome::Fatal("invalid_server_url".into());
@@ -1398,7 +1449,7 @@ mod tests {
         s.mark_carried("d1", Mark::default(), t, t, true);
         assert_eq!((look(&port).answered, look(&port).silent), (true, 0));
         // Refused: another's, or no more this till's, while it tries again; and its own once it registers.
-        for (code, elsewhere, unassigned) in [("bridge_in_use", true, false), ("bridged_by_desktop", true, false), ("device_not_assigned", false, true), ("token_failed", false, false)] {
+        for (code, elsewhere, unassigned) in [("bridge_in_use", true, false), ("bridged_by_desktop", true, false), ("device_not_assigned", false, true), ("unauthenticated", false, false)] {
             s.refused("d1", code);
             s.set_link("d1", DeviceLink::Opening, None);
             assert_eq!((look(&port).elsewhere, look(&port).unassigned), (elsewhere, unassigned), "{code}");
@@ -1409,18 +1460,63 @@ mod tests {
         s.set_link("d1", DeviceLink::Idle, None);
         assert!(!look(&port).elsewhere);
         // The hub's own reasons (rule 11), each by its word, until it registers.
-        for code in ["registration_failed", "org_home_elsewhere", "device_taken_off"] {
+        for code in ["registration_failed", "org_home_elsewhere", "device_taken_off", "desktop_check_unavailable", "token_failed", "org_moved"] {
             s.refused("d1", code);
             s.set_link("d1", DeviceLink::Opening, None);
             assert_eq!((look(&port).refused, look(&port).elsewhere, look(&port).unassigned), (Some(code), false, false));
             s.registered("d1");
             assert_eq!(look(&port).refused, None);
         }
-        assert_eq!((s.report()[0].state, Gap::of_refusal("something_new")), ("idle", Gap::None));
-        // Said of the credential already: the same; any other failure of it changes nothing of whose it is.
+        assert_eq!(s.report()[0].state, "idle");
+        // Said of the credential already: the same; a failure of the shell's own changes nothing of whose it is.
         s.no_credential("d1", false, "org_home_elsewhere".into());
-        s.no_credential("d1", false, "token_failed".into());
+        s.no_credential("d1", false, "bad_response".into());
         assert_eq!((look(&port).refused, s.report()[0].state), (Some("org_home_elsewhere"), "offline"));
+        // The hub answers its health while its database is away, and no credential: 500 with no code, or nothing in 20 s.
+        s.no_credential("d1", false, "token_failed".into());
+        assert_eq!(look(&port).refused, Some("token_failed"));
+        s.no_credential("d1", false, "server_timeout".into());
+        assert_eq!(look(&port).refused, Some("server_away"));
+    }
+
+    /// Rule 11: a refusal is held against the version only where the version itself can cause it. Any
+    /// other code, one a newer hub says among them, is the hub's.
+    #[test]
+    fn only_a_refusal_the_version_can_cause_is_held_against_it() {
+        for own in ["unauthenticated", "forbidden", "org_mismatch", "bad_assertion", "assertion_replayed", "bad_response", "error", "server_unreachable", "not_registered", "no_secure_storage", "no_key", "bad_key", "client_build_failed"] {
+            assert_eq!(Gap::of_refusal(own), Gap::None, "{own}");
+        }
+        for hubs in ["desktop_revoked", "key_rotated", "desktop_outdated", "query_timeout", "something_new"] {
+            assert_eq!(Gap::of_refusal(hubs), Gap::Refused(reason::REGISTRATION_FAILED), "{hubs}");
+        }
+    }
+
+    /// A port that the computer lists and that does not open is never the version's fault, whatever Windows
+    /// says of it (121 and 31 come as `Io(Other)`).
+    #[test]
+    fn a_listed_port_that_does_not_open_is_not_made() {
+        use serialport::ErrorKind::{InvalidInput, Io, NoDevice, Unknown};
+        use std::io::ErrorKind::{NotFound, Other, PermissionDenied, ResourceBusy, TimedOut};
+        let s = BridgeState::default();
+        let d: AssignedDevice = serde_json::from_str(r#"{"id":"d1","deviceNumber":"N1","port":"COM4"}"#).unwrap();
+        s.set_assigned(std::slice::from_ref(&d));
+        s.register_device(d);
+        let seen = |ports: &[&str]| {
+            let l = s.looks(&ports.iter().map(|p| p.to_string()).collect::<Vec<_>>()).unwrap().remove(0).0;
+            (l.elsewhere, l.refused)
+        };
+        for (kind, taken) in [(NoDevice, true), (Io(PermissionDenied), true), (Io(ResourceBusy), true), (Io(Other), false), (Io(TimedOut), false), (Io(NotFound), false), (InvalidInput, false), (Unknown, false)] {
+            s.set_gap("d1", Gap::of_open(&serialport::Error::new(kind, "")));
+            assert_eq!(seen(&["COM4"]), if taken { (true, None) } else { (false, Some("not_asked")) }, "{kind:?}");
+            // Not listed (a link's name on Linux): nothing reached the printer, all the same.
+            assert_eq!(seen(&[]), (false, Some("not_asked")), "{kind:?}");
+        }
+        // It opened: what keeps the bridge from registering now is something else.
+        s.port_opened("d1");
+        assert_eq!(seen(&["COM4"]), (false, None));
+        s.refused("d1", "bridge_in_use");
+        s.port_opened("d1");
+        assert!(seen(&["COM4"]).0, "what the hub said stands");
     }
 
     /// The marks as the hub sends them, and nothing else read as one.

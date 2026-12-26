@@ -4198,5 +4198,12 @@ place of the one before: a version that starts and cannot serve the till's page 
   - A till's window that could not be made passed the page's check. It fails it now, and one that a person closed is asked again.
   - Settling the kept installers moved the signature first, and a power cut before the installer followed left no way back until the
     next update. It is copied now, so the next start settles it.
+- What a second review found, and what holds now:
+  - A server whose database is away answers its health at once and a till's credential after 30 s, and 4 minutes of it sent a good
+    version back. Only a refusal the version itself can cause counts now; every other, and an answer that does not come in time, is asked again.
+  - So did a listed port that did not open for another reason than "access denied" (a hung adapter). No failure to open one counts now.
+  - A way back whose installer started and did not take let the version it left be proven, which deleted the way back while the hub still
+    said "going back". Its trial stands until the version before has started.
+  - The check ended for good when an install began, also one whose installer then did not start. It waits now.
 - Not built here: "Go back to X" for a person or an admin, a way back where the hub holds no turn, and the page for a server that cannot
   be reached.

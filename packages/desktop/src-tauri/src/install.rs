@@ -890,10 +890,10 @@ impl crate::update::TurnTill for TillHere<'_> {
         let (installer, _) = way_back_installer(self.app, back_to)?;
         // B57: the version it goes back from is not installed here again until a newer one appears, as
         // after a crash loop. Kept before the installer, which ends this process.
-        // And its trial ends here: installed again by hand later, it is checked as a new one.
+        // ⚠ Its trial stands, with its verdict, until the version before has started: were it over here, an
+        // installer that did not take would let this one be proven, and the way back deleted.
         let from = self.runs();
         crate::update::change_state(self.app, |s| s.refused = from);
-        let trial = crate::check::change(self.app, |c| c.over()).0;
         crate::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
         let dir = crate::paths::local_dir(self.app)?;
         match spawn_installer(&dir, Some(turn), &installer, &|m| self.warn(m)) {
@@ -903,7 +903,6 @@ impl crate::update::TurnTill for TillHere<'_> {
             }
             Err(e) => {
                 crate::RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
-                let _ = crate::check::change(self.app, |c| c.trial = trial);
                 Err(e)
             }
         }

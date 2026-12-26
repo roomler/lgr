@@ -32,7 +32,7 @@ fn device() -> DeviceLook {
 }
 
 fn looks(page: PageLook, devices: &[DeviceLook]) -> Looks {
-    Looks { page, devices: Some(devices.to_vec()) }
+    Looks { page, devices: Some(devices.to_vec()), unread: None }
 }
 
 /// A till in its trial of 1.1.0, its page up 30 seconds after X's snapshot.
@@ -638,11 +638,13 @@ fn the_glue_keeps_the_way_back_until_the_verdict() {
     assert!(taken.find("Outcome::Back =>").unwrap() > taken.find("settle_kept(").unwrap(), "only `proven` settles");
     let over = body(&install, "hand_over");
     assert!(over.find("keep_snapshot(").unwrap() < over.find("start_installer(").unwrap());
-    let back = &install[install.find("fn go_back(").unwrap()..];
-    let spawn = back.find("spawn_installer(").unwrap();
-    assert!(back.find("s.refused = from").unwrap() < spawn, "refused before its way back's installer");
-    assert!(back.find("|c| c.over()").unwrap() < spawn, "and its trial over");
-    assert!(back[spawn..].find("|c| c.trial = trial").unwrap() < back[spawn..].find("fn hub_ended").unwrap(), "put back where it did not start");
+    let back = &install[install.find("fn go_back(").unwrap()..install.find("fn hub_ended(").unwrap()];
+    assert!(back.find("s.refused = from").unwrap() < back.find("spawn_installer(").unwrap(), "refused before its way back's installer");
+    assert!(!back.contains("check::change("), "its trial stands until the version before is here: that installer may not take");
+    // An installer that did not start leaves this process here, and its check goes on.
+    let check = body(&main, "start_update_check");
+    assert!(check.contains("while !st.stop.load(SeqCst) {\n            if RESTARTING.load(SeqCst) {\n                std::thread::sleep(std::time::Duration::from_secs(1));\n                continue;\n            }\n"));
+    assert_eq!(check.matches("RESTARTING.load(").count(), 1);
     // S3: the newer version's trial begins at its installer, and is taken back where that did not start.
     let start = over.find("start_installer(").unwrap();
     assert!(over.find("s.handed_over(").unwrap() < start && over.find("s.not_handed_over(was)").unwrap() > start);
@@ -872,7 +874,7 @@ fn a_version_installed_again_after_a_way_back_is_checked_anew() {
         t.c.heard(&r, Some(&r.id));
         t
     };
-    // The shell ended it at its way back.
+    // The version before started, and is not on trial (`start_update_check`).
     let mut t = gone_back();
     assert_eq!(t.c.over().and_then(|t| t.outcome), Some(Outcome::Back));
     assert_eq!(again(t), Some(Outcome::Proven));
@@ -890,6 +892,103 @@ fn a_version_installed_again_after_a_way_back_is_checked_anew() {
     t.c.report = None;
     assert_eq!(again(t), Some(Outcome::Proven));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// B57-RV7, finding 4: the way back's installer started and did not take. The version is never proven by
+/// what works now, so the installer of the version before stays, and the way back is asked for again.
+#[test]
+fn a_way_back_that_did_not_take_proves_nothing() {
+    let env = StartEnv { may_self_install: true, can_roll_back: true };
+    let mut u = UpdateState { last_known_good: "1.0.0".into(), ..Default::default() };
+    u.begin_attempt("1.0.0", "1.1.0");
+    assert_eq!(u.on_start("1.1.0", env, |_| Ok(()), T0), Guard::Trial(1));
+    u.reached_ui();
+    let mut t = Till::after(Some(good()));
+    let bad = looks(page(), &[DeviceLook { registered: false, answered: false, ..device() }]);
+    assert_eq!(t.run(&bad, HOUR).map(|(o, _)| o), Some(Outcome::Back));
+    let mut s = started();
+    assert!(s.check_failed("1.1.0", "1.0.0"));
+    s.held.as_mut().unwrap().step = HeldStep::GoingBack;
+    u.refused = "1.1.0".into();
+    // `go_back` ended the process for an installer that then changed nothing.
+    for _ in 0..3 {
+        assert!(!u.attempting.is_empty(), "no other version was proven here: the trial is not begun anew");
+        assert_eq!(u.on_start("1.1.0", env, |_| Ok(()), T0), Guard::Trial(1));
+        assert!(u.on_trial("1.1.0") && u.refuses("1.1.0"));
+        u.reached_ui();
+        t.restart(false);
+        assert_eq!(t.c.trial.as_ref().unwrap().outcome, Some(Outcome::Back), "said again at the start (`verdict_taken`)");
+        assert_eq!(t.run(&looks(page(), &[device()]), HOUR), None);
+        assert!(s.check_failed("1.1.0", "1.0.0"));
+        assert_eq!(s.held.as_ref().unwrap().next("1.1.0", "1.1.0", |_| true), crate::update::Next::WayBack);
+    }
+}
+
+/// B57-RV7, finding 1: the hub answers its health and its database is away, or it refuses for another
+/// reason of its own. The bridge is not up for 4 minutes, and a good version does not go back.
+#[test]
+fn what_the_hub_refuses_by_itself_sends_no_version_back() {
+    let refused = |code: &str| {
+        let s = Shop::updated(11 * 60);
+        s.bridge.set_assigned(&[]);
+        let d: crate::bridge::AssignedDevice = serde_json::from_str(r#"{"id":"d1","deviceNumber":"N1","port":"COM4"}"#).unwrap();
+        let mut s = Shop { bridge: crate::bridge::BridgeState::with_device(&d), ..s };
+        s.frame(&format!(r#"{{"type":"fiscal:bridge:error","code":"{code}"}}"#), 0, false);
+        let mut seen = s.look_for(240);
+        if seen.is_empty() {
+            s.frame(REGISTERED, 0, true);
+            s.sale(true);
+            seen.extend(s.look_for(60));
+        }
+        seen
+    };
+    for code in ["desktop_check_unavailable", "org_moved", "registration_failed", "org_home_elsewhere", "device_taken_off", "key_rotated", "a_code_of_a_newer_hub"] {
+        assert_eq!(refused(code), [Outcome::Proven], "{code}");
+    }
+    for code in ["unauthenticated", "org_mismatch", "error"] {
+        assert_eq!(refused(code), [Outcome::Back], "{code}");
+    }
+}
+
+/// And before the hub has said which devices are this till's: that question is refused too.
+#[test]
+fn an_assignment_the_hub_cannot_read_sends_no_version_back() {
+    let unread = |err: &str| {
+        let bridge = crate::bridge::BridgeState::default();
+        bridge.assignment_unread(err);
+        let l = Looks { page: page(), devices: bridge.looks(&[]).map(|_| vec![]), unread: bridge.unread() };
+        let mut t = Till::after(Some(good()));
+        let j = t.look(&l);
+        (j.checks.bridge.reason, t.run(&l, HOUR).map(|(o, _)| o))
+    };
+    let held = |why: &str| (Some(why.to_string()), Some(Outcome::Held));
+    assert_eq!(unread("assignment_refused_503"), held("desktop_check_unavailable"));
+    assert_eq!(unread("assignment_refused_500"), held("desktop_check_unavailable"));
+    assert_eq!(unread("token_failed"), held("token_failed"));
+    assert_eq!(unread("server_timeout"), held("server_away"));
+    for own in ["assignment_refused_401", "assignment_refused_404", "bad_response", "bad_assertion"] {
+        assert_eq!(unread(own), (None, Some(Outcome::Back)), "{own}");
+    }
+    // The last answer counts.
+    let bridge = crate::bridge::BridgeState::default();
+    bridge.assignment_unread("assignment_refused_503");
+    bridge.assignment_unread("bad_response");
+    assert_eq!(bridge.unread(), None);
+    let main = include_str!("main.rs").replace("\r\n", "\n");
+    assert_eq!(main.matches("bridge_state.assignment_unread(").count(), 2, "each try that failed, and one that no other follows");
+    assert!(main.contains("unread: st.bridge.unread()"));
+}
+
+/// B57-RV7, finding 2: a port that is listed and does not open (its adapter hangs) is the printer's.
+#[test]
+fn a_port_that_does_not_open_leaves_the_printer_owed() {
+    let closed = DeviceLook { registered: false, answered: false, refused: Some(reason::NOT_ASKED), ..device() };
+    let mut t = Till::after(Some(good()));
+    assert_eq!(t.run(&looks(page(), std::slice::from_ref(&closed)), 5 * HOUR), Some((Outcome::PrinterOwed, 180)));
+    let c = t.c.report.clone().unwrap().checks;
+    assert_eq!((said(&c.bridge), said(&c.printer)), ((Said::NotMade, Some("not_asked")), (Said::NotMade, Some("not_asked"))));
+    assert_eq!(t.run(&looks(page(), &[closed]), 5 * HOUR), None);
+    assert_eq!(t.run(&looks(page(), &[device()]), 60).map(|(o, _)| o), Some(Outcome::Proven));
 }
 
 /// `updateTrial` on the reports made without the app, from the files.
