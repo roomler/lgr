@@ -81,12 +81,15 @@ export async function deviceTillTookIt(r: IDesktopRollout): Promise<boolean> {
   if (!r.deviceTillTook) return false
   const began = r.deviceTook ?? []
   if (began.some(b => b.ran || b.turn === r.turn?.name)) return true
+  // FR-20.128, rule 13: one gone on without at its check counts no more, but by a later turn of its own.
+  const without = new Set((r.checks ?? []).filter(c => c.goneOn && !began.some(b => id(b.desktopId) === id(c.desktopId))).map(c => id(c.desktopId)))
   const said = new Set([...r.passed, ...r.failed, ...r.skipped, ...(r.verdicts ?? [])].map(x => id(x.desktopId)))
   const rows = await Desktop.find(
     { orgId: r.orgId, $or: [{ _id: { $in: [...said, ...began.map(b => id(b.desktopId))] } }, { status: 'active', appVersion: r.version }] },
     { status: 1, appVersion: 1, lastSeenAt: 1, fiscalDeviceIds: 1 },
   ).lean()
   return rows.some(d => {
+    if (without.has(id(d._id))) return false
     if (d.appVersion === r.version && (d.fiscalDeviceIds ?? []).length) return true
     const mine = began.filter(b => id(b.desktopId) === id(d._id))
     if (!mine.length) return said.has(id(d._id)) && (d.fiscalDeviceIds ?? []).length > 0

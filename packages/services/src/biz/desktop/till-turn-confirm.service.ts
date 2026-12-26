@@ -9,6 +9,7 @@ import {
   TRIES, YES_BUDGET_MS, busyNo, endTurn, endedTurnOf, no, same, turnFree, writeIf, type BusyPath, type Till, type TurnAnswer, type TurnCtx,
 } from './till-turn.service.js'
 import { keepShut } from './till-turn-shut'
+import { isHeld } from './till-turn-stop'
 
 export { TurnDeadlineError, within }
 
@@ -258,9 +259,10 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       const wayBack = t.step === 'failed'
       if ((t.step !== 'asked' && !wayBack) || t.legacy) return no('stale', { turn: input.turn })
       held = { r, name: t.name, wayBack }
-      if (r.state === 'stopped' && !wayBack) {
+      const holds = r.state !== 'stopped' && isHeld(r, now) // FR-20.128
+      if ((r.state === 'stopped' || holds) && !wayBack) {
         await ending(endTurn(r, t.name))
-        return no('stopped', { turn: input.turn })
+        return no(holds ? 'held' : 'stopped', { turn: input.turn })
       }
       // A sale or a storno begun in the notice's seconds is seen here (row 39).
       const sells = await bounded(ctx.sells(signal))

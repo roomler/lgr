@@ -151,9 +151,16 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   entries stay on the home it left, and the new home starts with none: a rollout stopped there is open on the new
   home, and a till refused there prints. A known limit, not a bug to work around with a replicated copy.
 - ⚠ **A shell from before the turn has begun nothing at `asked`**: the gate's `installSince` is null for its whole
-  hold (20 minutes from its last manifest), and its report of the version times it. A report of the version that
-  carries `seq` ENDS its turn, as passed (`noteReportedVersion`): a B56 shell never says the verdict with no turn
-  (B57's), so waiting for it would hold the shop for ever. B57 may move that end to its verdict.
+  hold (20 minutes from its last manifest), and its report of the version times it (`noteReportedVersion`). ⚠ That report
+  ends nothing, `seq` or not (FR-20.128): the hold ends by the version's own check, or as passed after `LEGACY_PASS_MS`.
+  Once a report said `updateTrial` (`turn.checking`) it never passes by time: after `LEGACY_TRIAL_MS` it HOLDS (`silentCheck`).
+- ⚠ **The check after an update** (FR-20.128, `till-turn-check.service.ts`): `updateCheck` and `updateTrial` stay `t.Unknown()`:
+  no value of them refuses a report. Acknowledged only once stored, never off an `older` report. `verdict` gets no new
+  value: hubs in the field would refuse the whole report.
+- ⚠ **A rollout can hold without being stopped** (`till-turn-stop.ts#isHeld`): a new way to take a version reads it beside
+  `isStopped`; read `checksOf`, never `checks`. Lifted by that till's check or *Go on without it* (`goneOn`), never by an age.
+- ⚠ **A wordless report ends a turn at `going_back` alone** (`till-turn-went-back.service.ts`), made after its yes; with `seq`, 2 minutes on.
+- ⚠ **A till at `printer_owed` is never put in `passed`** (`owesPrinter`): its device's proof would count for the next till.
 - ⚠ **Every word of the holder is matched by the turn's name, and its version** (`takeTurnWord`): a word of an
   earlier turn, or of a version the turn has left, is acknowledged and acted on in nothing (row 90), but a verdict,
   which is kept under the version it names. `installing` is acknowledged (`ack: true`) only to the holder of the turn

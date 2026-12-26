@@ -6981,7 +6981,11 @@
       "stopReason": {
         "crash_loop": "die Version stürzt bei jedem Start ab; die Kasse ist selbst zur vorherigen zurückgekehrt",
         "crash_loop_no_way_back": "die Version stürzt bei jedem Start ab, und die Kasse hat keinen Rückweg",
-        "rolled_back": "die Kasse ist zur vorherigen Version zurückgekehrt"
+        "rolled_back": "die Kasse ist zur vorherigen Version zurückgekehrt",
+        "check_page": "die Seite der Kasse kam mit ihr nicht durch",
+        "check_bridge": "die Verbindung zum Fiskalgerät kam mit ihr nicht zurück",
+        "check_printer": "der Drucker antwortete mit ihr nicht mehr",
+        "check": "die Prüfung nach der Aktualisierung ist fehlgeschlagen"
       },
       "stuck": "{name} hängt auf Version {version} fest: sie stürzt bei jedem Start ab, und die Kasse kann nicht selbst zur vorherigen zurückkehren.",
       "stuckAdvice": "Was zu tun ist: Installieren Sie auf diesem Rechner von Hand die Version, die vorher lief ({fallback}), oder eine neuere, in der der Fehler behoben ist. Sobald sie läuft, meldet die Kasse, wie ihr Update ausgegangen ist, und ihre Reihe endet, falls sie noch an der Reihe ist. Kommt jetzt niemand an die Kasse, kann ein Administrator ihre Reihe beenden, nachdem sie 15 Minuten nichts dazu gesagt hat. Geben Sie diese Version nur dann erneut frei, wenn die anderen Kassen sie übernehmen sollen.",
@@ -6995,6 +6999,41 @@
         "going_back": "kehrt zur vorherigen Version zurück: ihr Druck ist gesperrt"
       },
       "silent": "Seit 90 Sekunden auf der Version, von der aus sie installiert, nichts von ihr gehört, und 15 Minuten seit Beginn ihrer Installation oder ihres Rückwegs, oder seit dem Start der neuen Version. Sie schließt beim nächsten Start selbst ab oder kehrt zurück; ihr Drucken bleibt gesperrt, bis sie ein Wort sagt, das diese Reihe nennt.",
+      "holding": "Wartet",
+      "holds": "Die Prüfung von {names} nach der Aktualisierung konnte nicht abgeschlossen werden, deshalb übernimmt keine andere Kasse diese Version. Sobald die Prüfung besteht, geht es von selbst weiter. Sehen Sie sich diese Kasse an und wählen Sie dann „Ohne sie weitermachen“ oder „Anhalten“.",
+      "check": {
+        "outcome": {
+          "proven": "läuft mit dieser Version",
+          "back": "eine Prüfung ist fehlgeschlagen; sie kehrt zur vorherigen Version zurück",
+          "printer_owed": "läuft mit dieser Version, aber ihr Drucker hat noch nicht geantwortet",
+          "held": "ihre Prüfung konnte nicht abgeschlossen werden"
+        },
+        "item": {
+          "page": "Seite",
+          "bridge": "Verbindung zum Fiskalgerät",
+          "printer": "Drucker"
+        },
+        "result": {
+          "passed": "bestanden",
+          "failed": "fehlgeschlagen",
+          "not_made": "nicht geprüft"
+        },
+        "reason": {
+          "server_away": "der Server hat nicht geantwortet",
+          "server_changed": "der Server wurde inzwischen aktualisiert",
+          "no_device": "dieser Kasse ist kein Fiskalgerät zugewiesen",
+          "no_port": "für das Fiskalgerät ist kein Anschluss eingestellt",
+          "held_elsewhere": "das Fiskalgerät ist von anderswo verbunden",
+          "not_before": "es war schon vor der Aktualisierung nicht verbunden",
+          "port_gone": "der Computer zeigt den Anschluss nicht mehr",
+          "silent_before": "es hat schon vor der Aktualisierung nicht geantwortet",
+          "silent": "die Kasse hat nicht mitgeteilt, was ihre Prüfung ergab",
+          "not_asked": "es wurde nichts dorthin gesendet",
+          "registration_failed": "der Server hat die Verbindung des Geräts nicht angenommen",
+          "org_home_elsewhere": "ein anderer Server bedient die Organisation",
+          "device_taken_off": "das Gerät wurde dieser Kasse weggenommen"
+        }
+      },
       "printerAwaited": "Der Drucker von {names} hat seit der Aktualisierung nicht geantwortet, deshalb warten die anderen Kassen mit Drucker. Prüfen Sie, ob er eingeschaltet und verbunden ist; sie fahren fort, sobald er antwortet.",
       "silentRefused": "Drucken bleibt gesperrt auf {names}, bis jede meldet, wie ihre letzte Aktualisierung ausgegangen ist, oder bis ihre Geräte freigegeben werden",
       "releaseDevices": "Geräte von {name} freigeben",

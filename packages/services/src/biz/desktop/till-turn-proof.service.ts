@@ -40,7 +40,9 @@ export async function printerAsk(orgId: string, desktopId: string, deviceId: str
   const till = await Desktop.findOne({ _id: desktopId, orgId, status: 'active' }, { appVersion: 1, fiscalDeviceIds: 1 }).maxTimeMS(QUERY_TIME_LIMIT_MS).lean()
   if (!till?.appVersion || !(till.fiscalDeviceIds ?? []).some(id => String(id) === deviceId)) return 'not_updated'
   const r = await DesktopRollout.findOne({
-    orgId, version: till.appVersion, $or: [{ 'passed.desktopId': till._id }, { 'turn.desktopId': till._id, 'turn.step': 'started' }],
+    orgId, version: till.appVersion,
+    // FR-20.128: one proven but for its printer is asked too: its first answer is what its shell waits for.
+    $or: [{ 'passed.desktopId': till._id }, { 'turn.desktopId': till._id, 'turn.step': 'started' }, { checks: { $elemMatch: { desktopId: till._id, outcome: 'printer_owed' } } }],
   }).maxTimeMS(QUERY_TIME_LIMIT_MS).lean<IDesktopRollout>()
   if (!r) return 'not_updated'
   // Its own answer at `started` is kept already, and counts once it passes.

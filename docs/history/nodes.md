@@ -7,6 +7,31 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The hub hears the check after an update (2026-12-26, FR-20.128, B57, #1288)
+
+**The requirement (FR-20.128):** after its update a till's shell checks its page, its device's link and its printer, and says
+what it found; the hub keeps it, shows it on the Desktops page with its reasons, and lets the next till go, or not, by it. This
+is the hub's side; no shell says it yet, and a till of today is served as before but for the third point.
+
+- `updateCheck` on the shell's report, acknowledged by its id once stored: `proven`, `back` (a check failed: the rollout stops),
+  `printer_owed` (the turn passes on; a till with a device waits until a printer in the shop answers under the version) and `held` (the check could
+  not be made: no till takes the version until that check passes, or an admin chooses *Go on without it*).
+- The Desktops page says for each till what its check found and why, and which till holds the rollout, in the four languages.
+- **A till updated from a shell from before the turn no longer passes at its first report**, but by its check, or 5 minutes
+  later where its version makes none. The report proved only that the version starts: the next till could take a
+  version whose check then failed. A till that says its check is under way (`updateTrial`) is waited for 16 minutes at most.
+- **A check that never comes holds the rollout** (mend 1): a till that said `updateTrial` and gave no verdict in its 16 minutes
+  counted as passed, though a version that cuts the till off from its server never says one. The page says `silent`, with *Go on
+  without it* and *Stop*.
+- **A way back to a shell from before the turn ends by its report** (mend 1). It says no word of its turn, so its devices stayed
+  refused, and the other tills at `turn_held`, until an admin ended the turn and released the devices. A shell that numbers
+  its reports gets 2 minutes first: it may be silent because its installer still runs.
+- ***Go on without it* lets the next till with a printer go too** (mend 1): in a shop where every till has one, the till gone on
+  without kept the others at `printer_unproven` for good, and no button changed it.
+- A till with several devices says its check of each by its name.
+- Left for the changes after it: the shell's own checks, the hub's status read after every registration, for every driver, and
+  the way back asked by an admin or a person at the till.
+
 ## What the turn's review found: held devices, a move on its way, lgrai.app (2026-12-25, FR-20 B56, #1287)
 
 A reviewer in a fresh session looked for a path on which the turn's rules break, and showed each by a test.
