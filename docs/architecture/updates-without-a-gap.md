@@ -1655,7 +1655,7 @@ only for a page that stayed open across the server's update, or across its way b
   the port again, as at any load (row 77).
 - **This part is built** (FR-20.129, #1293): `packages/web/src/modules/invoicing/pos/take-build.ts`, the hub's side in
   `packages/api/src/controllers/page-reload.controller.ts` and `packages/fiscal/src/device-turn.ts` (`givePageYes`). It adds: one
-  load for each build served, and only for one that alone has answered for 2 minutes; and no load of a page whose port only
+  load from one build to another in 12 hours, in a tab, and only for one that alone has answered for 2 minutes; and no load of a page whose port only
   the browser's picker would open again. An API from before it answers 404, which is a no.
 - The sale page keeps no cart across a page load. Only a sale whose pay was pressed and has no
   final answer outlives its page, with its key and its basket: the master's part says so, in

@@ -1802,8 +1802,18 @@ page stayed one release behind, then two. Now that page loads the build served, 
 - **When**: right after a sale that left no warning, or after 2 minutes with an empty cart and no touch. Not with a sale in hand, its
   answer lost, a dialog or a menu open, a form with edits, a request under way, or a command on its way to the page's printer.
 - **Which**: the other build has answered alone for 2 minutes, the server names it three times in a row, and the page it serves
-  carries it. The page asks `/api/health` every 30 seconds, since an idle till asks for nothing else. One load for each build in a tab;
-  after that the app offers it, as before.
+  carries it. The page asks `/api/health` every 30 seconds, since an idle till asks for nothing else. One load from one build to
+  another in 12 hours, in a tab; after that the app offers it, as before. The first form counted the build alone, and for ever, so
+  a tab that had taken X and then Y stayed on Y after a way back to X. 30 minutes for each build was weighed and not taken: a
+  rollout that hangs, or two pods with two builds, can last for hours, and each till would load up to four times an hour, and a
+  cache that hands out the old page would bring a load each half hour for days. Now both make one load each way in 12 hours.
+- **After a load the printer comes back without a press.** `resume` tried once, at every load and long before this: one socket refused, a
+  registration without an answer, or a port the browser had not let go yet left the till without its printer until somebody pressed, and
+  this page now loads by itself. It is tried again by the pauses of a page that stays (1 s doubling to 30 s), on the port that is open. A
+  refusal with a reason (another till or page has the device, no right, the device gone) ends it, as #1649 left it.
+  The port itself is waited for only by the tab whose page before had it, and only until another tab connects; the status stays
+  `disconnected` meanwhile, so the button to connect is there. A port that another program holds is waited for too.
+  Not covered: a tab whose page before is a build without this (its first load), or that crashed, tries the port once, as before.
 - **The last sale stays on screen** across the load.
 - **A page that holds a printer's port asks the hub** (`page-reload.controller.ts`, `till.sell`): yes only from the process that holds the
   device, to the tab whose bridge holds it, with no receipt open, none waiting and no document on its way. From the yes the doors and the
@@ -1813,5 +1823,5 @@ page stayed one release behind, then two. Now that page loads the build served, 
   holds no port asks nothing, so it takes the older build by itself.
 - A tab does not load within 30 seconds of another tab of the same browser: the one without the port could take it from the one that
   prints.
-- Tests: `unit/take-build`, `unit/fiscal-bridge-reload`, `unit/page-yes`, `two-node/page-reload` (two real processes) and
+- Tests: `unit/take-build`, `unit/fiscal-bridge-reload`, `unit/fiscal-bridge-after-load`, `unit/page-yes`, `two-node/page-reload` (two real processes) and
   `e2e/till-takes-build`. The lanes of step 2 are not built.

@@ -99,6 +99,15 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `error`. `e2e/tests/till-printer-walk.spec.ts` walks the menu with one up, on a stand-in port
   (`helpers/fake-serial.ts`), and fails on a page load.
 
+- ⚠ **After a load the printer comes back without a press** (FR-20.129, `resume`): a server not reached, or that does not answer, is tried
+  again on the open port for as long as that lasts, and says `reconnecting`, never `error`. A refusal with a reason ends it, as #1649
+  left it; a new code of the hub that only means "again" goes into `TRY_AGAIN_CODES`.
+- ⚠ **Only the tab whose page before had the port waits for it** (`lgr_bridge_left`, written at `pagehide`, read once), and only until
+  another tab has connected (each connect writes a new `lgr_bridge_last`): any other tab that waited would take the port at the next
+  load of the one that prints. Whoever opens or closes the port awaits `opening` first: a port opens once.
+- ⚠ **A browser test waits for the chip's `[title="connected"]`**: it shows the device's number while still connecting, and a clock moved
+  on then ends the registration.
+
 - **`CashSaleFormView` serves `/cash-sales/:id/edit`, and `/cash-sales/draft` for a draft left on it.**
   It stood at `/cash-sales/new` until the terminal took that address, and a Pending-changes entry
   names that route: `tillRedirect` brings `?restore=` to `draft`, ahead of the till's permissions, since
@@ -131,8 +140,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   reload nobody pressed. An open overlay and `hasUnsavedWork()` count already, a snackbar does not (the offer of the build is one).
 - ⚠ **Nothing is awaited between the last look and the reload**, and from it the page is covered (`takingBuild`): a line rung up
   into a page that goes is lost.
-- ⚠ **One load for each build served, counted in the tab** (`lgr_builds_taken`), and only for a build that alone has answered for 2
-  minutes: during a deploy both pods answer. Never clear the list on arrival: two builds would then swap for ever.
+- ⚠ **One load from one build to another in 12 hours, counted in the tab** (`mayLoad`, `lgr_builds_taken`), and only for a build that
+  alone has answered for 2 minutes: during a deploy both pods answer. Not by the build alone: a tab open for days then refuses the way
+  back to one it took. Never clear the list on arrival: two builds would then swap for ever.
 - ⚠ **A page that holds a port loads only on the hub's yes** (`POST …/fiscal/device/:id/page-reload`), and only when `resume` would open
   the port again (`bridgeForReload.holds`): else the cashier stands at the picker after a load nobody asked for. A 404 is a no.
 - ⚠ **After a yes that is not used: `openAgain`, then the word**, said until it is acknowledged. The other way round a print the hub lets

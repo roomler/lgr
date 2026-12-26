@@ -196,7 +196,7 @@ interface RememberedBridge {
   baudRate: number
   usbVendorId?: number
   usbProductId?: number
-  /** When: so that each connect, of any tab, leaves another entry (`keptOpen`). */
+  /** When: so that each connect, of any tab, leaves another entry (`openAfterLoad`). */
   at?: number
 }
 const REMEMBER_KEY = 'lgr_bridge_last'
