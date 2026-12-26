@@ -122,6 +122,6 @@ export function releasedAsks(r: IDesktopRollout, now: number): { set: Record<str
       // Over for the page, and kept: the check of that turn, passed after this, still counts (`till-turn-check.service.ts`, `unmade`).
       ...(r.backNotMade?.some(x => !x.over) ? { backNotMade: r.backNotMade.map(x => (x.over ? x : { ...x, over: new Date(now) })) } : {}),
     },
-    unset: back ? (back.more.$unset as object) : {},
+    unset: back ? (back.more.$unset as Record<string, unknown>) : {},
   }
 }
