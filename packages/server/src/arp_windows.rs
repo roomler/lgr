@@ -64,8 +64,8 @@ pub trait Stack {
     fn rows(&mut self) -> Result<Vec<Row>, String>;
     /// Every MAC of this machine.
     fn macs(&mut self) -> Result<Vec<[u8; 6]>, String>;
-    /// The conflict events not given yet, as XML, oldest first: back to this boot at first. One may come
-    /// again.
+    /// The conflict events of this boot, as XML, oldest first: all at first, then the new ones. One may
+    /// come again.
     fn events(&mut self) -> Result<Vec<String>, String>;
     /// The LAN address the tills are told.
     fn here(&mut self) -> Option<Ipv4Addr>;
@@ -73,12 +73,12 @@ pub trait Stack {
     fn adverts(&mut self) -> Vec<Heard>;
 }
 
-/// The events Windows records an address conflict with, since `boot`.
+/// The events Windows records an address conflict with, since `since`.
 ///
 /// ⚠ From Microsoft's documentation, not yet seen on a guest (probes P1 and P2 of #1103): the TCP/IP
 /// driver's 4198 and 4199, and the DHCP client's 1005, a leased address that another machine uses.
-pub fn conflict_query(boot: SystemTime) -> String {
-    let since = rfc3339(boot);
+pub fn conflict_query(since: SystemTime) -> String {
+    let since = rfc3339(since);
     format!(
         "*[System[((Provider[@Name='Tcpip'] and (EventID=4198 or EventID=4199)) or \
          (Provider[@Name='Microsoft-Windows-Dhcp-Client'] and EventID=1005)) and TimeCreated[@SystemTime>='{since}']]]"
@@ -320,25 +320,24 @@ pub use sys::boot_time;
 #[cfg(windows)]
 mod sys {
     use super::*;
-    use std::time::Instant;
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, HANDLE, NO_ERROR};
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, NO_ERROR};
     use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, GetUnicastIpAddressTable, MIB_IF_TABLE2, MIB_UNICASTIPADDRESS_TABLE};
     use windows_sys::Win32::Networking::WinSock::{IpDadStateDuplicate, AF_INET, NL_DAD_STATE};
-    use windows_sys::Win32::System::EventLog::{EvtClose, EvtNext, EvtRender, EvtRenderEventXml, EvtSubscribe, EvtSubscribeStartAtOldestRecord, EVT_HANDLE};
+    use windows_sys::Win32::System::EventLog::{EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml, EVT_HANDLE};
     use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-    use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 
-    /// A subscription is opened again this often, back to this boot: one that the event log service left
-    /// behind (it was started again) says nothing, and must not pass for a quiet network for long.
-    const REOPEN: Duration = Duration::from_secs(600);
-    /// How long a new subscription is waited for: what the log already holds comes a moment after.
-    const FIRST_WAIT_MS: u32 = 2000;
-    /// The most events one look takes; the rest wait for the next.
+    /// Each read goes back this far before the last one that answered: an event may be written a moment
+    /// after its time, and one given twice is recorded once.
+    const OVERLAP: Duration = Duration::from_secs(600);
+    /// The most events one read takes, the newest. Only the newest is recorded.
     const MOST: usize = 512;
+    /// How long the log is waited for. Longer is an error, said.
+    const NEXT_WAIT_MS: u32 = 10_000;
 
     #[derive(Default)]
     pub struct Windows {
-        log: Option<Subscription>,
+        /// When the log was last read.
+        read: Option<SystemTime>,
         /// The interfaces' names by their numbers, as the last table of them said.
         names: HashMap<u32, String>,
     }
@@ -408,16 +407,13 @@ mod sys {
         }
 
         fn events(&mut self) -> Result<Vec<String>, String> {
-            if self.log.as_ref().is_none_or(|s| s.opened.elapsed() >= REOPEN) {
-                self.log = None;
-                self.log = Some(Subscription::open(&conflict_query(boot_time()))?);
-            }
-            let read = self.log.as_mut().map_or_else(|| Ok(vec![]), Subscription::read);
-            if read.is_err() {
-                // Opened anew by the next look, back to this boot: nothing is lost with it.
-                self.log = None;
-            }
-            read
+            let now = SystemTime::now();
+            // Never past now: after a clock set back, what is recorded now is looked for too.
+            let since = self.read.map_or_else(boot_time, |read| read.min(now) - OVERLAP);
+            let events = system_log(&conflict_query(since))?;
+            // Only a read that answered moves on: what an unread log holds is asked for again.
+            self.read = Some(now);
+            Ok(events)
         }
 
         fn here(&mut self) -> Option<Ipv4Addr> {
@@ -429,88 +425,47 @@ mod sys {
         }
     }
 
-    /// The System log's events of one query, the ones it holds and then the ones that come.
-    pub struct Subscription {
-        events: EVT_HANDLE,
-        signal: HANDLE,
-        opened: Instant,
-        waited: bool,
-    }
+    /// A handle of the event log, closed when it goes.
+    struct Handle(EVT_HANDLE);
 
-    // SAFETY: both handles are the process's, used by whichever thread holds this, one at a time.
-    unsafe impl Send for Subscription {}
-
-    impl Drop for Subscription {
+    impl Drop for Handle {
         fn drop(&mut self) {
-            // SAFETY: both are this subscription's own, and nothing uses them after it.
-            unsafe {
-                if self.events != 0 {
-                    EvtClose(self.events);
-                }
-                CloseHandle(self.signal);
-            }
+            // SAFETY: this one's own, open until here.
+            unsafe { EvtClose(self.0) };
         }
     }
 
-    impl Subscription {
-        /// ⚠ Whether the service's account may read the System log is probe P5's to show: where it may not,
-        /// this fails, and the status says so.
-        pub fn open(query: &str) -> Result<Self, String> {
-            let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-            let (channel, query) = (wide("System"), wide(query));
-            // SAFETY: no attributes and no name; a manual-reset event, set at first.
-            let signal = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-            if signal.is_null() {
-                return Err(unreadable("waited for"));
-            }
-            let mut opened = Self { events: 0, signal, opened: Instant::now(), waited: false };
-            // SAFETY: both strings are NUL-terminated and outlive the call; the signal lives as long as the
-            // subscription (`Drop` closes it after); no callback.
-            opened.events = unsafe { EvtSubscribe(0, signal, channel.as_ptr(), query.as_ptr(), 0, std::ptr::null(), None, EvtSubscribeStartAtOldestRecord) };
-            if opened.events == 0 {
-                return Err(unreadable("opened"));
-            }
-            Ok(opened)
+    /// The System log's events of `query` as XML, oldest first, the newest [`MOST`] of them. Asked anew each
+    /// time, never a subscription: a log that stopped answering is an error at once, where a
+    /// subscription left behind would only stay quiet.
+    ///
+    /// ⚠ Whether the service's account may read the System log is probe P5's to show: where it may not, this
+    /// fails, and the status says so.
+    fn system_log(query: &str) -> Result<Vec<String>, String> {
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let (channel, query) = (wide("System"), wide(query));
+        // SAFETY: both strings are NUL-terminated and outlive the call; 0 is this machine.
+        let found = unsafe { EvtQuery(0, channel.as_ptr(), query.as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
+        if found == 0 {
+            return Err(unreadable("asked"));
         }
-
-        /// What came since the last read, oldest first.
-        pub fn read(&mut self) -> Result<Vec<String>, String> {
-            if !self.waited {
-                self.waited = true;
-                // SAFETY: the subscription's own event.
-                unsafe { WaitForSingleObject(self.signal, FIRST_WAIT_MS) };
-            }
-            // SAFETY: as above. Reset BEFORE the read: what comes during it signals again.
-            unsafe { ResetEvent(self.signal) };
-            let mut out = vec![];
-            while out.len() < MOST {
-                let mut batch = [0 as EVT_HANDLE; 16];
-                let mut got = 0u32;
-                // SAFETY: the batch holds as many handles as it is said to; each one given is closed below.
-                let ok = unsafe { EvtNext(self.events, batch.len() as u32, batch.as_mut_ptr(), 1000, 0, &mut got) };
-                if ok == 0 {
-                    // SAFETY: reads this thread's last error.
-                    return match unsafe { GetLastError() } {
-                        ERROR_NO_MORE_ITEMS => Ok(out),
-                        _ => Err(unreadable("read")),
-                    };
+        let found = Handle(found);
+        let mut out = vec![];
+        while out.len() < MOST {
+            let (mut event, mut got) = (0 as EVT_HANDLE, 0u32);
+            // SAFETY: room for the one handle asked for, which `Handle` closes.
+            let ok = unsafe { EvtNext(found.0, 1, &mut event, NEXT_WAIT_MS, 0, &mut got) };
+            if ok == 0 {
+                // SAFETY: reads this thread's last error.
+                if unsafe { GetLastError() } == ERROR_NO_MORE_ITEMS {
+                    break;
                 }
-                let rendered: Vec<Result<String, String>> = batch
-                    .iter()
-                    .take(got as usize)
-                    .map(|event| {
-                        let xml = render(*event);
-                        // SAFETY: given to this read alone, and not used after.
-                        unsafe { EvtClose(*event) };
-                        xml
-                    })
-                    .collect();
-                for xml in rendered {
-                    out.push(xml?);
-                }
+                return Err(unreadable("read"));
             }
-            Ok(out)
+            out.push(render(&Handle(event))?);
         }
+        out.reverse();
+        Ok(out)
     }
 
     /// What could not be done with the System log, with this thread's last error.
@@ -520,12 +475,12 @@ mod sys {
     }
 
     /// An event as XML.
-    fn render(event: EVT_HANDLE) -> Result<String, String> {
+    fn render(event: &Handle) -> Result<String, String> {
         let mut buf = vec![0u16; 2048];
         loop {
             let (mut used, mut properties) = (0u32, 0u32);
             // SAFETY: the size is the buffer's own, in bytes; both counts are this call's.
-            let ok = unsafe { EvtRender(0, event, EvtRenderEventXml, (buf.len() * 2) as u32, buf.as_mut_ptr().cast(), &mut used, &mut properties) };
+            let ok = unsafe { EvtRender(0, event.0, EvtRenderEventXml, (buf.len() * 2) as u32, buf.as_mut_ptr().cast(), &mut used, &mut properties) };
             if ok != 0 {
                 let text = &buf[..(used as usize / 2).min(buf.len())];
                 return Ok(String::from_utf16_lossy(text).trim_end_matches('\0').to_string());
@@ -552,19 +507,39 @@ mod sys {
             w.macs().expect("the interfaces");
         }
 
-        /// A question no event answers: opened, read and empty, which is not "unread".
+        /// A question no event answers is read as empty, which is not "unread"; a wrong one is said.
         #[test]
         fn a_quiet_system_log_is_read_as_empty() {
-            let mut s = Subscription::open("*[System[Provider[@Name='lgr-no-such-provider'] and EventID=4199]]").expect("the System log");
-            assert_eq!(s.read(), Ok(vec![]));
-            assert_eq!(s.read(), Ok(vec![]), "and again");
+            assert_eq!(system_log("*[System[Provider[@Name='lgr-no-such-provider'] and EventID=4199]]"), Ok(vec![]));
+            assert!(system_log("*[System[").is_err());
         }
 
-        /// The query itself is one Windows takes, and a wrong one is said, never read as empty.
+        /// Windows takes the conflicts' own query, and gives an event in the form its reader takes apart. Any
+        /// event stands in for one: a machine that runs has some.
         #[test]
-        fn the_conflict_query_is_one_windows_takes() {
-            assert!(Subscription::open(&conflict_query(SystemTime::now())).is_ok());
-            assert!(Subscription::open("*[System[").is_err());
+        fn the_conflict_query_is_taken_and_an_event_reads() {
+            system_log(&conflict_query(SystemTime::now())).expect("the conflicts' query");
+            let events = system_log("*[System[EventID>0]]").expect("any event");
+            assert!(!events.is_empty() && events.len() <= MOST);
+            let times: Vec<_> = events
+                .iter()
+                .map(|xml| {
+                    assert!(attribute(xml, "Provider", "Name").is_some_and(|n| !n.is_empty()));
+                    time::OffsetDateTime::parse(attribute(xml, "TimeCreated", "SystemTime").unwrap(), &time::format_description::well_known::Rfc3339).unwrap()
+                })
+                .collect();
+            assert!(times.first() <= times.last(), "oldest first");
+        }
+
+        /// The watch's own reads, one after another, as each look makes them.
+        #[test]
+        fn the_log_is_read_look_after_look() {
+            let mut w = Windows::default();
+            assert_eq!(w.read, None);
+            w.events().expect("back to the boot");
+            let first = w.read.expect("read");
+            w.events().expect("again");
+            assert!(w.read.unwrap() >= first);
         }
     }
 }
