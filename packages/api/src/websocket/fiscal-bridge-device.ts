@@ -106,6 +106,15 @@ export function sayTakenOff(till: PrinterHolder | undefined, deviceId: string, d
   logger.warn({ ...till, deviceId, deviceNumber }, 'Fiscal bridge refused: its device was taken off this till. It tries again each minute, and that is not logged')
 }
 
+/** Close a socket without letting a dead one throw out of the caller. */
+export function closeSocket(ws: any, reason: string): void {
+  try {
+    ws.close(4401, reason)
+  } catch {
+    try { ws.close() } catch { /* already gone */ }
+  }
+}
+
 /**
  * A registration that failed on this server's side (a read that did not answer): no final refusal either. #1222: a
  * rejection after the socket was authenticated left it authenticated, routing nothing and never answered.

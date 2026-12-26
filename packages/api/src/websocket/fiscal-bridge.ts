@@ -44,7 +44,7 @@
  */
 
 import { FiscalDevice } from 'db/models'
-import { TAKEN_OFF, TRY_AGAIN, bridgeRoleRefusal, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, refusalFor, sayTakenOff, takeBack, takenOffMeanwhile, tellBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
+import { TAKEN_OFF, TRY_AGAIN, bridgeRoleRefusal, closeSocket, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, refusalFor, sayTakenOff, takeBack, takenOffMeanwhile, tellBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { answerPing, refusedInWords } from './till-give-back.js'
 import { TWO_PCS, anotherPcHas, heardFrom, setTwinHub } from './till-twin.js'
@@ -539,15 +539,6 @@ function auditTakeover(taker: UserPrincipal, device: any, fromLabel: string | nu
     },
     'Fiscal bridge taken over by an admin',
   )
-}
-
-/** Close a socket without letting a dead one throw out of the caller. */
-function closeSocket(ws: any, reason: string): void {
-  try {
-    ws.close(4401, reason)
-  } catch {
-    try { ws.close() } catch { /* already gone */ }
-  }
 }
 
 /** Refuse a registration, and close its socket. */
