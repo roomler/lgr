@@ -44,7 +44,7 @@
  */
 
 import { FiscalDevice } from 'db/models'
-import { TAKEN_OFF, TRY_AGAIN, bridgeRoleRefusal, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, refusalFor, sayTakenOff, takeBack, takenOffMeanwhile, tellBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
+import { TAKEN_OFF, TRY_AGAIN, bridgeRoleRefusal, closeSocket, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, refusalFor, sayTakenOff, takeBack, takenOffMeanwhile, tellBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { answerPing, refusedInWords } from './till-give-back.js'
 import { TWO_PCS, anotherPcHas, heardFrom, setTwinHub } from './till-twin.js'
@@ -214,9 +214,9 @@ function holderFor(principal: BridgePrincipal): FiscalHolder {
  *
  * `timer` is the unauthenticated-socket deadline; it is cleared the moment a register message
  * authenticates, and on close. `principal` is set only after a successful authentication, and is
- * what the eviction rules and the audit entry read.
+ * what the eviction rules and the audit entry read. `asked`: its credential is being checked.
  */
-const wsAuthMap = new WeakMap<any, { timer: ReturnType<typeof setTimeout> | null; principal: BridgePrincipal | null }>()
+const wsAuthMap = new WeakMap<any, { timer: ReturnType<typeof setTimeout> | null; principal: BridgePrincipal | null; asked?: boolean }>()
 
 /**
  * The identity of a connection. Elysia hands every event (open, message, close) a NEW
@@ -541,15 +541,6 @@ function auditTakeover(taker: UserPrincipal, device: any, fromLabel: string | nu
   )
 }
 
-/** Close a socket without letting a dead one throw out of the caller. */
-function closeSocket(ws: any, reason: string): void {
-  try {
-    ws.close(4401, reason)
-  } catch {
-    try { ws.close() } catch { /* already gone */ }
-  }
-}
-
 /** Refuse a registration, and close its socket. */
 function turnAway(ws: any, why: BridgeRefusal): void {
   refuse(ws, why.message, why.code)
@@ -638,6 +629,8 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   }
 
   // ── Authenticate BEFORE anything else ────────────────────────────────────────────────
+  const auth = wsAuthMap.get(socketKey(ws))
+  if (auth) auth.asked = true
   const principal = await authenticateBridge(ws, msg)
   if (!principal) return received() // authenticateBridge has already answered and closed
   const orgId = principal.orgId
@@ -887,7 +880,13 @@ async function recordClose(ws: any): Promise<void> {
 export function handleOpen(ws: any): void {
   logger.debug('Fiscal bridge WebSocket connected, waiting for registration...') // each minute from a till a device was taken off
   const timer = setTimeout(() => {
-    if (wsAuthMap.get(socketKey(ws))?.principal) return
+    const auth = wsAuthMap.get(socketKey(ws))
+    if (auth?.principal) return
+    // ⚠ The database has not answered yet: `unauthenticated` is final for a till's shell, which then has no printer until it starts anew.
+    if (auth?.asked) {
+      logger.warn('Fiscal bridge socket closed: its credential could not be checked in time; the bridge is told to try again')
+      return turnAway(ws, TRY_AGAIN)
+    }
     logger.warn('Fiscal bridge socket closed: never authenticated')
     refuse(ws, 'Registration timed out.', 'unauthenticated')
     closeSocket(ws, 'unauthenticated')
