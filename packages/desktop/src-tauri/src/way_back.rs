@@ -558,7 +558,7 @@ fn yes_unheard(hub: &dyn TurnHub, till: &dyn BackTill, b: &AskedBack, h: &HeldTu
     if !till.no_installer(&HeldTurn::own_turn(&h.turn, &b.from, HeldStep::GoingBack, false, Some(b.to.clone()), now_unix())) {
         return waits("installer_runs", 1);
     }
-    if till.keep_turn(to_go_back(Some(h).filter(|_| own), &h.turn, b, true)).is_err() {
+    if till.keep_turn(to_go_back(own.then_some(h), &h.turn, b, true)).is_err() {
         return waits(TURN_NOT_KEPT, NO_ANSWER_ASK_SECS);
     }
     second(hub, till, b, &h.turn, own)
