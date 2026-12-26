@@ -51,7 +51,7 @@ import { TWO_PCS, anotherPcHas, heardFrom, setTwinHub } from './till-twin.js'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
 import type { FiscalExchangeOptions } from 'fiscal/types'
 import { createAuditEntry } from 'services/biz/audit-log.service'
-import { askAfterRegistration, askPrinterAfterUpdate } from './till-printer-ask.js'
+import { askAfterRegistration } from './till-printer-ask.js'
 import { hubMarks } from 'fiscal/hub-read'
 import { requestVia } from '../front/front-guard.js'
 import { logger } from 'services/logger'
@@ -779,9 +779,7 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   logger.info({ deviceNumber, deviceId: String(device._id) }, 'Fiscal bridge registered via WebSocket')
 
   const stillHeld = () => sameSocket(bridgeConnections.get(key), ws)
-  askPrinterAfterUpdate(till, deviceIdStr, stillHeld) // #1526
-  // FR-20.128: an Eltrade only, whose answers carry the number of their question. ⚠ No other make until #1651 (`till-printer-ask.ts`).
-  if (manufacturer === 'eltrade') askAfterRegistration({ deviceId: deviceIdStr, till: !!till, held: stillHeld, commandOut: () => hub.commandOut({ ws }), onRead: s => tellBridgeDevice(ws, device, s, stillHeld) })
+  askAfterRegistration({ deviceId: deviceIdStr, manufacturer, till, held: stillHeld, commandOut: () => hub.commandOut({ ws }), onRead: s => tellBridgeDevice(ws, device, s, stillHeld) })
 }
 
 /** #1222: a registration that failed is answered with a code the bridge tries again on, and closed: never left authenticated and unanswered. */

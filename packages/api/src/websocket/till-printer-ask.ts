@@ -103,8 +103,9 @@ const LOOK_AGAIN_MS = 1_000
 
 export interface Registered {
   deviceId: string
-  /** Whether it is a till's bridge; else a browser's. */
-  till: boolean
+  manufacturer: string
+  /** The till whose bridge it is; a browser's is none. */
+  till: PrinterHolder | undefined
   /** Whether that bridge still holds the device here, and whether a command of anybody's is out on it. */
   held: () => boolean
   commandOut: () => boolean
@@ -112,10 +113,11 @@ export interface Registered {
   onRead: (status: FiscalDeviceStatus) => Promise<unknown>
 }
 
-/** Ask after an Eltrade's registration. Never throws, never awaited. */
+/** Ask after a registration: an updated till's device of any make ({@link askPrinterAfterUpdate}), and an Eltrade. Never throws, never awaited. */
 export function askAfterRegistration(r: Registered): void {
   const { deviceId } = r
-  if (!isDeviceConnected(deviceId)) return
+  askPrinterAfterUpdate(r.till, deviceId, r.held)
+  if (r.manufacturer !== 'eltrade' || !isDeviceConnected(deviceId)) return // ⚠ no other make until #1651
   // ⚠ This very driver: an admin who corrects the device's maker puts another one behind the same bridge (`rebindBridgePrinter`).
   const printer = getPrinter(deviceId)
   const over = () => !r.held() || !isDeviceConnected(deviceId) || getPrinter(deviceId) !== printer
