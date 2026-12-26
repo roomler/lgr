@@ -53,7 +53,7 @@ describe.skipIf(!enabled)('a sale page that holds the port asks before it reload
   const xReport = (pod: Pod = 'b') => api(pod, 'POST', `/fiscal/device/${deviceId}/x-report`)
 
   /** A browser tab's bridge on `pod`, relaying to the simulated device; the one before is closed first, as at a reload. */
-  async function openBridge(pod: Pod, page = PAGE): Promise<void> {
+  async function openBridge(pod: Pod, page = PAGE, o: { asks?: boolean } = {}): Promise<void> {
     await closeBridge()
     const ws = new WebSocket(`${pods[pod].url.replace('http', 'ws')}/ws/fiscal-bridge`)
     const registered = new Promise<void>((resolve, reject) => {
@@ -72,6 +72,8 @@ describe.skipIf(!enabled)('a sale page that holds the port asks before it reload
     ws.send(JSON.stringify({ type: 'fiscal:bridge:register', deviceNumber: sim.serial, orgId, token, instanceId: page }))
     await registered
     bridge = ws
+    // Without `asks: false` this asks for a yes and gives it back, which itself ends a yes that stood.
+    if (o.asks === false) return
     // The hub's own look at a device it has just routed takes the device's turn; past it a yes can be given.
     await until(async () => {
       const name = question()
@@ -147,11 +149,11 @@ describe.skipIf(!enabled)('a sale page that holds the port asks before it reload
       expect((await ask(name)).json.answer).toBe('yes')
       refused(await sell())
       const before = sim.receipts.length
-      await openBridge(pod)
+      await openBridge(pod, PAGE, { asks: false })
       expect((await sell('b')).status).toBe(200)
       expect(sim.receipts.length).toBe(before + 1)
       // Back on pod A, which gave the yes: the registration there ends what it still kept.
-      await openBridge('a')
+      await openBridge('a', PAGE, { asks: false })
       expect((await sell('b')).status).toBe(200)
     }, 60_000)
   }
@@ -168,6 +170,20 @@ describe.skipIf(!enabled)('a sale page that holds the port asks before it reload
     goOn()
     const done = await sale
     expect([done.status, done.json.receiptError ?? null, sim.receipts.length]).toEqual([200, null, before + 1])
+  }, 60_000)
+
+  it('a receipt left open on the device, its sale long answered: no, until it is finished', async () => {
+    sim.beforeCommand = (cmd) => { if (cmd === 0x38) sim.paper = false }
+    const sale = await sell('b')
+    sim.beforeCommand = null
+    sim.paper = true
+    expect(sale.json.transaction.fiscal.state).toBe('unknown')
+    await Bun.sleep(500)
+    expect((await ask(question())).json).toEqual({ answer: 'no', why: 'receipt_open' })
+    expect((await xReport()).status).toBe(200)
+    const name = question()
+    await until(async () => (await ask(name)).json.answer === 'yes', 'the yes once it is finished')
+    await giveBack(name)
   }, 60_000)
 
   it('a late copy: of a question given back, no yes; of the word, nothing ended in a later yes', async () => {
