@@ -4,8 +4,10 @@
  */
 import { describe, expect, it } from 'bun:test'
 import {
-  DeviceUpdatingError, PAGE_YES_MS, deviceTurn, documentOnItsWay, endPageYes, givePageYes, giveYesPart, pageYesHolds, takePageYesBack, takeYesPartBack, yesPartHolds,
+  DeviceUpdatingError, PAGE_YES_MS, deviceTurn, documentOnItsWay, endPageYes, givePageYes, giveYesPart, pageYesHolds, takePageYesBack, takeYesPartBack, yesPartHolds, PAGE_SHUT_WORDS,
 } from 'fiscal/device-turn'
+import { unanswered } from 'fiscal/eltrade-transport'
+import { refusedInWords } from '../../../api/src/websocket/till-give-back'
 import { captureRejection } from '../helpers/capture-rejection'
 
 let n = 0
@@ -69,5 +71,10 @@ describe('the yes to a page that reloads (FR-20.129)', () => {
     givePageYes(d, 'q2', false)
     takeYesPartBack(d, 'confirm')
     expect(pageYesHolds(d)).toBe('q2')
+  })
+
+  it('a command the page did not pass on names that cause, and gives no advice about the line', () => {
+    expect(refusedInWords('page_reloading')).toBe(PAGE_SHUT_WORDS)
+    expect(unanswered(refusedInWords('page_reloading')!)).toEqual({ kind: 'protocol', message: PAGE_SHUT_WORDS })
   })
 })

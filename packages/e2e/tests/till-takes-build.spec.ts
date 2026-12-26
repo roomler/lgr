@@ -84,8 +84,8 @@ test.describe('The sale page and the build served', () => {
 })
 
 test.describe('The sale page that holds the printer', () => {
-  const run = Date.now().toString(36)
-  const deviceNumber = `R${run}`.slice(-8).padStart(8, 'R').toUpperCase()
+  let run = ''
+  let deviceNumber = ''
   type Session = Awaited<ReturnType<typeof apiLogin>>
   let admin: Session
   let warehouseId = ''
@@ -99,7 +99,10 @@ test.describe('The sale page that holds the printer', () => {
 
   test.beforeEach(async () => {
     admin = await apiLogin()
-    const wh = (await call(admin, 'POST', '/warehouse/warehouse', { name: `Build ${run}`, code: `BD-${Date.now().toString(36)}`, type: 'store' })).json.warehouse
+    // A deleted device keeps its number, so each test has its own.
+    run = Date.now().toString(36)
+    deviceNumber = `R${run}`.slice(-8).padStart(8, 'R').toUpperCase()
+    const wh = (await call(admin, 'POST', '/warehouse/warehouse', { name: `Build ${run}`, code: `BD-${run}`, type: 'store' })).json.warehouse
     warehouseId = wh.id || wh._id
     const device = (await call(admin, 'POST', '/fiscal/device', { name: `Build ${run}`, deviceNumber, manufacturer: 'datecs', connectionType: 'browser', warehouseId })).json.fiscalDevice
     deviceId = device.id || device._id
@@ -141,5 +144,41 @@ test.describe('The sale page that holds the printer', () => {
     const before = (await serialStats(page)).written
     await call(admin, 'GET', `/fiscal/device/${deviceId}/status`)
     expect((await serialStats(page)).written).toBeGreaterThan(before)
+  })
+
+  test('an API that does not know the question: it keeps its printer; one whose answer is lost: the yes is given back', async ({ page }) => {
+    test.setTimeout(90_000)
+    await page.clock.install()
+    await installFakeSerial(page)
+    await loginForApp(page, 'acme-corp', cashier.username, cashier.password)
+    await page.goto('/invoicing/cash-sales/new')
+    await page.getByRole('button', { name: /Connect Printer/i }).click()
+    await expect(page.getByTestId('shell-bridge-chip')).toContainText(deviceNumber, { timeout: 15000 })
+    await deployed(page)
+    await mark(page)
+    let asked = 0
+    const backs: any[] = []
+    let unknownRoute = true
+    await page.route('**/page-reload', async (route) => {
+      asked++
+      if (unknownRoute) return route.fulfill({ status: 404, headers: { 'x-lgr-build': NEXT }, json: { message: 'NOT_FOUND' } })
+      await route.fetch() // the hub says yes, and the page never hears it
+      await route.abort('connectionreset')
+    })
+    page.on('response', async (r) => { if (r.url().endsWith('/page-reload-back')) backs.push(await r.json().catch(() => null)) })
+
+    await page.clock.fastForward(1 * MINUTES)
+    await expect(page.getByTestId('new-build')).toBeVisible()
+    await page.clock.fastForward(3 * MINUTES)
+    await expect.poll(() => asked, { timeout: 20_000 }).toBe(1)
+    await page.waitForTimeout(1_000)
+    expect(backs).toEqual([])
+
+    unknownRoute = false
+    await page.clock.fastForward(3 * MINUTES)
+    await expect.poll(() => backs, { timeout: 20_000 }).toEqual([{ ack: true, acted: true }])
+    expect({ asked, page: await document(page) }).toEqual({ asked: 2, page: 'one document' })
+    await expect(page.getByTestId('shell-bridge-chip')).toContainText(deviceNumber)
+    expect(await serialStats(page)).toMatchObject({ opened: 1, closed: 0 })
   })
 })
