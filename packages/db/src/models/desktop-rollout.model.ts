@@ -52,6 +52,8 @@ export interface IRolloutTurn {
   legacy?: boolean
   /** A legacy turn ends here unless the till reports the version: its last manifest answered with it, plus 20 minutes. */
   legacyUntil?: Date
+  /** FR-20.128: its till said that its check under the version is under way (`updateTrial`): the hold waits for that check. */
+  checking?: boolean
   /** The version the till goes back to, after a verdict that failed (it keeps the turn until `started` under it). */
   backTo?: string
   /**
@@ -60,6 +62,8 @@ export interface IRolloutTurn {
    * question (the verdict `failed` is `failedAt`).
    */
   wayBackAt?: Date
+  /** FR-20.128: at `going_back`, the first report of another version by a shell that says no word of its turn (`till-turn-went-back.service.ts`). */
+  backSeenAt?: Date
   /** #1434 mend 2: when the verdict that failed was taken: at `failed` the gate and the silence run from here. */
   failedAt?: Date
   /**
@@ -160,6 +164,30 @@ export interface IRolloutCrash {
   turn?: string
 }
 
+/** FR-20.128 (B57): one check's answer; `reason`: the design page's word, or one this hub does not know, kept as text. */
+export interface IRolloutCheckResult { result: 'passed' | 'failed' | 'not_made'; reason?: string }
+
+/** FR-20.128 (B57): the last check a till said after its update to this version (`updateCheck`, `till-turn-check.service.ts`). */
+export interface IRolloutCheck {
+  desktopId: Types.ObjectId
+  /** The shell's own id of this saying: the same one said again does nothing. */
+  id: string
+  /** The turn it names; absent where a shell from before the turn installed the version. */
+  turn?: string
+  from?: string
+  /** The shell's time of the verdict, as it said it. */
+  said?: string
+  /** By the hub's clock. */
+  at: Date
+  outcome: 'proven' | 'back' | 'printer_owed' | 'held'
+  page: IRolloutCheckResult
+  bridge: IRolloutCheckResult
+  printer: IRolloutCheckResult
+  devices?: Array<{ id: string; bridge: IRolloutCheckResult; printer: IRolloutCheckResult }>
+  /** An admin went on without this till at its `held`: it holds the rollout, and the next till with a device, no more. */
+  goneOn?: boolean
+}
+
 export interface IDesktopRollout extends Document {
   _id: Types.ObjectId
   orgId: Types.ObjectId
@@ -177,6 +205,8 @@ export interface IDesktopRollout extends Document {
   failed: IRolloutTill[]
   /** #1488: the crash loops of this version heard, the newest of each till (`till-turn-crashes.ts`); kept through *Release again*. */
   crashes: IRolloutCrash[]
+  /** FR-20.128: each till's last check after its update to this version, one a till. */
+  checks?: IRolloutCheck[]
   /** Tills an admin went on without (*Go on without it*): no longer waited for. */
   skipped: IRolloutTill[]
   /** Of those, the ones whose printing was refused: refused still, until each speaks again (row 41). */
@@ -228,8 +258,10 @@ const turnSchema = new Schema<IRolloutTurn>(
     atStart: Boolean,
     legacy: Boolean,
     legacyUntil: Date,
+    checking: Boolean,
     backTo: String,
     wayBackAt: Date,
+    backSeenAt: Date,
     failedAt: Date,
     from: String,
     confirmId: String,
@@ -272,6 +304,25 @@ const silentSchema = new Schema<IRolloutSilent>(
   { _id: false },
 )
 
+const checkResult = { type: new Schema<IRolloutCheckResult>({ result: { type: String, enum: ['passed', 'failed', 'not_made'], required: true }, reason: String }, { _id: false }), required: true }
+const checkSchema = new Schema<IRolloutCheck>(
+  {
+    desktopId: { type: Schema.Types.ObjectId, required: true },
+    id: { type: String, required: true },
+    turn: String,
+    from: String,
+    said: String,
+    at: { type: Date, required: true },
+    outcome: { type: String, enum: ['proven', 'back', 'printer_owed', 'held'], required: true },
+    page: checkResult,
+    bridge: checkResult,
+    printer: checkResult,
+    devices: { type: [new Schema({ id: { type: String, required: true }, bridge: checkResult, printer: checkResult }, { _id: false })], default: undefined },
+    goneOn: Boolean,
+  },
+  { _id: false },
+)
+
 const desktopRolloutSchema = new Schema<IDesktopRollout>(
   {
     version: { type: String, required: true },
@@ -288,6 +339,7 @@ const desktopRolloutSchema = new Schema<IDesktopRollout>(
       type: [new Schema<IRolloutCrash>({ desktopId: { type: Schema.Types.ObjectId, required: true }, at: Date, turn: String }, { _id: false })],
       default: [],
     },
+    checks: { type: [checkSchema], default: undefined },
     skipped: { type: [tillSchema], default: [] },
     silentRefused: { type: [silentSchema], default: [] },
     waiting: {

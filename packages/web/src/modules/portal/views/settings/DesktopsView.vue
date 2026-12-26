@@ -57,10 +57,10 @@
     >
       <v-card-title class="text-subtitle-1 d-flex align-center flex-wrap ga-2">
         {{ $t('desktops.rollout.title', { version: rollout.version }) }}
-        <v-chip size="small" variant="tonal" :color="rollout.state === 'stopped' ? 'error' : 'info'" data-testid="rollout-state">
+        <v-chip size="small" variant="tonal" :color="rollout.state === 'stopped' ? 'error' : holding(rollout).length ? 'warning' : 'info'" data-testid="rollout-state">
           {{ rollout.state === 'stopped'
             ? (rollout.stoppedBy === 'failure' ? $t('desktops.rollout.stoppedByFailure', { reason: stopReasonText(rollout.stopReason) }) : $t('desktops.rollout.stopped'))
-            : $t(rollout.behind !== undefined ? 'desktops.rollout.onOffer' : onCloud ? 'desktops.rollout.openCloud' : 'desktops.rollout.open') }}
+            : $t(holding(rollout).length ? 'desktops.rollout.holding' : rollout.behind !== undefined ? 'desktops.rollout.onOffer' : onCloud ? 'desktops.rollout.openCloud' : 'desktops.rollout.open') }}
         </v-chip>
       </v-card-title>
       <v-card-text>
@@ -86,6 +86,25 @@
         <div v-if="rollout.behind !== undefined" data-testid="rollout-behind">{{ $t('desktops.rollout.behind', { count: rollout.behind }) }}</div>
         <div v-if="rollout.failed.length">{{ $t('desktops.rollout.failed', { names: rollout.failed.map(f => tillName(f.desktopId)).join(', ') }) }}</div>
         <div v-if="rollout.waiting.length">{{ $t('desktops.rollout.waiting', { names: rollout.waiting.map(w => tillName(w.desktopId)).join(', ') }) }}</div>
+        <!--
+          FR-20.128: what each till's shell found after its update: the page, the link to its device, the printer. A till
+          whose check came to nothing holds the rollout until that check passes, or *Go on without it*, or *Stop*.
+        -->
+        <v-alert v-if="holding(rollout).length" type="warning" density="compact" variant="tonal" class="my-2" data-testid="rollout-holds">
+          {{ $t('desktops.rollout.holds', { names: holding(rollout).map(c => tillName(c.desktopId)).join(', ') }) }}
+        </v-alert>
+        <div v-for="c in rollout.checks ?? []" :key="c.desktopId" class="my-1" data-testid="rollout-check" :data-till="c.desktopId">
+          <div :class="{ 'text-error': c.outcome === 'back', 'text-warning': c.outcome === 'held' || c.outcome === 'printer_owed' }">
+            {{ tillName(c.desktopId) }}: {{ $t(`desktops.rollout.check.outcome.${c.outcome}`) }}
+          </div>
+          <div class="text-caption">{{ checkLine(c) }}</div>
+          <!-- The line above is of all its devices together: with more than one, each by its name. -->
+          <template v-if="(c.devices?.length ?? 0) > 1">
+            <div v-for="d in c.devices" :key="d.id" class="text-caption ps-4" data-testid="rollout-check-device" :data-device="d.id">
+              {{ deviceLabel(d.id) }}: {{ checkLine(d) }}
+            </div>
+          </template>
+        </div>
         <div v-if="rollout.printerAwaited?.length" class="text-warning" data-testid="rollout-printer-awaited">
           {{ $t('desktops.rollout.printerAwaited', { names: rollout.printerAwaited.map(tillName).join(', ') }) }}
         </div>
@@ -109,7 +128,7 @@
         </div>
       </v-card-text>
       <v-card-actions>
-        <v-btn v-if="rollout.turn?.silent || waitsForFirst(rollout)" v-cap="'desktops.manage'" variant="text" color="warning" data-testid="rollout-go-on" @click="rolloutAction(rollout, 'go-on')">
+        <v-btn v-if="rollout.turn?.silent || holding(rollout).length || waitsForFirst(rollout)" v-cap="'desktops.manage'" variant="text" color="warning" data-testid="rollout-go-on" @click="rolloutAction(rollout, 'go-on')">
           {{ $t('desktops.rollout.goOn') }}
         </v-btn>
         <!--
@@ -580,6 +599,13 @@ async function loadTillStates() {
 watch(items, () => { void loadTillStates(); void loadRollout() })
 
 // ── #1287: the shop's rollout, and how long a till has waited for a free moment ───────────────
+interface CheckResult { result: 'passed' | 'failed' | 'not_made'; reason?: string }
+/** FR-20.128: what a till's shell found after its update. `holds`: the rollout waits for it, or for a person. */
+interface TillCheck {
+  desktopId: string; at: string; outcome: 'proven' | 'back' | 'printer_owed' | 'held'; holds: boolean
+  page: CheckResult; bridge: CheckResult; printer: CheckResult
+  devices?: { id: string; bridge: CheckResult; printer: CheckResult }[]
+}
 interface Rollout {
   /** #1494: the record as this page read it, sent back by *Release again*. Null: no record yet (#1506). */
   rev: number | null
@@ -596,6 +622,8 @@ interface Rollout {
   silentRefused?: string[]
   /** #1488: tills that crash-loop on this version with no way back. */
   stuck?: Array<{ desktopId: string; name: string; fallback: string | null; reason: string | null }>
+  /** FR-20.128; absent from a server from before it. */
+  checks?: TillCheck[]
 }
 const offered = ref<string | null>(null)
 /** #1507: on the cloud each till installs by itself; on an org's own server they go one at a time. */
@@ -617,6 +645,19 @@ const shownRollouts = computed(() => {
 function waitsForFirst(r: Rollout): boolean {
   return !!r.firstTillId && !r.passed.includes(r.firstTillId) && !r.skipped.includes(r.firstTillId) && r.turn?.desktopId !== r.firstTillId
 }
+/** FR-20.128: the tills whose check came to nothing, and that nobody went on without; a stop says more than they do. */
+const holding = (r: Rollout) => (r.state === 'stopped' ? [] : (r.checks ?? []).filter(c => c.holds))
+/** The checks on one line (a device has no page's), each with its reason; a reason this page does not know yet, as it came. */
+function checkLine(c: Partial<Record<'page' | 'bridge' | 'printer', CheckResult>>): string {
+  return (['page', 'bridge', 'printer'] as const).flatMap(k => {
+    const said = c[k]
+    if (!said) return []
+    const { result, reason } = said
+    const key = `desktops.rollout.check.reason.${reason}`
+    const why = reason ? ` (${te(key) ? t(key) : reason})` : ''
+    return `${t(`desktops.rollout.check.item.${k}`)}: ${t(`desktops.rollout.check.result.${result}`)}${why}`
+  }).join(' · ')
+}
 /** Why a till's failure stopped it, in words where the page has them; a reason it does not know yet, as it came. */
 function stopReasonText(reason: string | null): string {
   return reason && te(`desktops.rollout.stopReason.${reason}`) ? t(`desktops.rollout.stopReason.${reason}`) : reason ?? '—'
@@ -627,6 +668,8 @@ async function loadRollout() {
     offered.value = data?.offered ?? null
     onCloud.value = data?.cloud === true
     rollouts.value = data?.rollouts ?? []
+    // The names of the devices a check tells apart; the page reads them otherwise only for its assign dialog.
+    if (!fiscalDevices.value.length && rollouts.value.some(r => r.checks?.some(c => (c.devices?.length ?? 0) > 1))) void loadFiscalDevices()
   } catch { /* the rows stand without it; the next refresh asks again */ }
 }
 function tillName(id: string) {
