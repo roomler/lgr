@@ -186,7 +186,7 @@ const notResumed = ref(false)
  * own words for "try again". A page load tries again on it, by itself, for as long as it lasts. ⚠ On no other refusal.
  */
 let unanswered = false
-const TRY_AGAIN_CODES = ['registration_failed', 'session_check_unavailable']
+const TRY_AGAIN_CODES = ['registration_failed', 'session_check_unavailable', 'role_check_unavailable', 'org_home_elsewhere']
 
 /** What a page load needs to bring the bridge back without the picker (FR-24.41). */
 interface RememberedBridge {
@@ -534,6 +534,8 @@ async function connectOnce(orgId: string, devNumber: string, warehouseId?: strin
       ws!.onerror = () => { clearTimeout(timeout); reject(new Error('WebSocket connection failed')) }
     })
 
+    // ⚠ A socket that opens after a newer one was made says nothing: `ws` is the newer one, and its commands would go nowhere.
+    if (ended()) throw new Error('This connection was ended meanwhile.')
     // Register as fiscal bridge.
     //
     // ⚠ The token goes in the first MESSAGE, never in the socket URL (FR-14.25): a URL ends up in

@@ -38,23 +38,30 @@ const said = (code?: string, own?: true) => ({ type: 'fiscal:bridge:error', mess
 /** The server is not reached; it takes the registration and never answers. */
 const AWAY = {}
 const SILENT = {}
+/** The server is reached late: the socket opens after a newer one was made. */
+const LATE = {}
 const OK = { type: 'fiscal:bridge:registered', manufacturer: 'datecs' }
 
 /** What the server answers each connection, in order; the last one again and again. */
 let answers: object[] = []
 let asked: string[] = []
 let tries = 0
+let sockets: Hub[] = []
 class Hub {
+  sent: any[] = []
   onopen: any; onmessage: any; onclose: any; onerror: any
   answer: object
   closed = false
   constructor() {
     tries++
+    sockets.push(this)
     this.answer = answers.length > 1 ? answers.shift()! : answers[0]!
-    queueMicrotask(() => { if (this.answer === AWAY) this.onerror?.(); else this.onopen?.() })
+    if (this.answer === LATE) realTimeout(() => this.onopen?.(), 60)
+    else queueMicrotask(() => { if (this.answer === AWAY) this.onerror?.(); else this.onopen?.() })
   }
   send(raw: string) {
     const m = JSON.parse(raw)
+    this.sent.push(m)
     if (m.type !== 'fiscal:bridge:register') return
     asked.push(m.deviceNumber)
     if (this.answer !== SILENT) queueMicrotask(() => { if (!this.closed) this.onmessage?.({ data: JSON.stringify(this.answer) }) })
@@ -121,7 +128,7 @@ async function load(how: { busy?: boolean; crashed?: boolean } = {}) {
   timers = []
   port = Object.assign(new Port(), { busy: !!how.busy })
   page = await newDocument()
-  ;[asked, pauses, tries] = [[], [], 0]
+  ;[asked, pauses, tries, sockets] = [[], [], 0, []]
 }
 const resume = () => page.bridge.resume('org') as Promise<boolean>
 const until = async (done: () => boolean) => { for (let i = 0; i < 1000 && !done(); i++) await Bun.sleep(2); expect(done()).toBe(true) }
@@ -169,7 +176,7 @@ describe('a server that is not reached, or does not answer, after a load (FR-20.
     expect(asked).toEqual(['DT1', 'DT1'])
   })
 
-  for (const code of ['registration_failed', 'session_check_unavailable']) {
+  for (const code of ['registration_failed', 'session_check_unavailable', 'role_check_unavailable', 'org_home_elsewhere']) {
     it(`a refusal that only says "try again" (${code}): again`, async () => {
       await load()
       answers = [said(code), OK]
@@ -216,6 +223,22 @@ describe('a server that is not reached, or does not answer, after a load (FR-20.
     }
   })
 
+  it('a press while its first socket is slow: that one, open at last, registers nothing on the newer, which goes on carrying commands', async () => {
+    answers = [LATE, OK]
+    await load()
+    const byItself = resume()
+    await until(() => tries === 1)
+    expect(await page.bridge.connect('org', 'DT1', 'wh')).toBe(true)
+    expect(await byItself).toBe(false)
+    await later()
+    expect(asked).toEqual(['DT1'])
+    expect(now().status).toBe('connected')
+    // A command is answered: the page says that it reloads, which needs no printer behind the port.
+    page.reload.shut()
+    sockets[1]!.onmessage({ data: JSON.stringify({ type: 'fiscal:command', commandId: 'c1', frame: '' }) })
+    expect(sockets[1]!.sent.at(-1)).toMatchObject({ commandId: 'c1', error: 'page_reloading' })
+    page.reload.openAgain()
+  })
   it('the port picked anew for another device: that one alone goes on', async () => {
     await load()
     answers = [SILENT]
