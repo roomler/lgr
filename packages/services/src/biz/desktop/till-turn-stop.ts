@@ -11,6 +11,12 @@ import { within } from './till-turn-deadline.js'
  */
 export const isStopped = (r: Pick<IDesktopRollout, 'state'> | null | undefined): boolean => r?.state === 'stopped'
 
+/**
+ * FR-20.128 (B57): whether a till's check after its update came to nothing (`held`) and no admin has gone on without that
+ * till: the rollout holds, no other till takes the version. Lifted by a later check of that till, or *Go on without it*.
+ */
+export const isHeld = (r: Pick<IDesktopRollout, 'checks'> | null | undefined): boolean => !!r?.checks?.some(c => c.outcome === 'held' && !c.goneOn)
+
 /** The read is answered within this, so that the answer reaches a shell inside the 10 seconds it waits for its question. */
 export const STOP_READ_MS = 3_000
 
@@ -32,10 +38,11 @@ export async function readStop(orgId: string, version: string, withinMs = STOP_R
     }
     // Bounded on the server, and here too: a read may wait for a connection first.
     const r = await within(
-      DesktopRollout.findOne({ orgId, version }, { state: 1 }).maxTimeMS(withinMs).lean<Pick<IDesktopRollout, 'state'>>().exec(),
+      DesktopRollout.findOne({ orgId, version }, { state: 1, checks: 1 }).maxTimeMS(withinMs).lean<Pick<IDesktopRollout, 'state' | 'checks'>>().exec(),
       () => withinMs,
     )
-    return isStopped(r) ? 'stopped' : 'open'
+    // FR-20.128: one that holds is said as stopped here: a shell on the cloud knows no other word for "not now".
+    return isStopped(r) || isHeld(r) ? 'stopped' : 'open'
   } catch (err) {
     logger.warn({ err, orgId, version }, 'The turn: whether the rollout is stopped could not be read; the till is told to ask again')
     return 'unread'
