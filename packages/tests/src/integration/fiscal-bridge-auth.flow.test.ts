@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup.js'
 import { createTestOrg, createTestPerson, createTestUser, createTestWarehouse, createTestFiscalDevice } from '../helpers/factories.js'
 import { tokenize } from 'services/biz/auth.service'
+import { mongoose } from 'db/connection'
 import { AuditLog, FiscalDevice, Identity, Org, Role, User } from 'db/models'
 import { forgetIdentity } from 'services/biz/identity/session.service'
 import { forgetMember, forgetRole } from 'services/biz/access/live'
@@ -156,6 +157,32 @@ describe('fiscal bridge — an unauthenticated caller registers nothing', () => 
     expect(ws.last('fiscal:bridge:error')?.code).toBe('unauthenticated')
     expect(ws.closed.length).toBe(1)
   }, AUTH_DEADLINE_MS + 5000)
+
+  it('tells one whose credential it could not check in that time to try again, never that it is not signed in', async () => {
+    const { org, device, token } = await seed({ permissions: ['pos.write'] })
+    const ws = fakeWs()
+    // The database answers nothing until the deadline is over.
+    const exec = mongoose.Query.prototype.exec
+    let answer!: () => void
+    const away = new Promise<void>(resolve => { answer = resolve })
+    mongoose.Query.prototype.exec = async function (this: any, ...args: any[]) { await away; return (exec as any).apply(this, args) } as any
+    try {
+      handleOpen(ws)
+      const registering = handleMessage(ws, registerMsg({ deviceNumber: device.deviceNumber, orgId: String(org._id), token }))
+      await Bun.sleep(AUTH_DEADLINE_MS + 250)
+      expect(ws.last('fiscal:bridge:error')?.code).toBe('registration_failed')
+      expect(ws.closed.length).toBe(1)
+      await handleClose(ws)
+      answer()
+      await registering
+    } finally {
+      mongoose.Query.prototype.exec = exec
+      answer()
+    }
+    // Its answer came after the socket was closed: it routes nothing.
+    expect(ws.has('fiscal:bridge:registered')).toBe(false)
+    expect(isDeviceConnected(String(device._id))).toBe(false)
+  }, AUTH_DEADLINE_MS + 10_000)
 
   it('does not close a socket that did authenticate, and clears its timer on close', async () => {
     const { org, device, token } = await seed({ permissions: ['pos.write'] })
