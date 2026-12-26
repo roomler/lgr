@@ -64,6 +64,11 @@ export class DeviceUpdatingError extends DeviceBusyError {
 export const TILL_SHUT_WORDS = 'LGR Desktop on the till that carries this fiscal device is updating and did not pass the command to the printer. Try again in a minute.'
 
 /**
+ * FR-20.129: the same of a sale page that is loading LGR's new version (`page_reloading`, `ui-shared/useFiscalBridge.ts`).
+ */
+export const PAGE_SHUT_WORDS = 'The sale page that carries this fiscal device is loading a new version of LGR and did not pass the command to the printer. Try again in a minute.'
+
+/**
  * #1434 (N6): the device's turn waits this long for the record's word on it (`refusal`, a read of the database), on the
  * server (`maxTimeMS`) and here. A read that fails or runs past it prints nothing (`DeviceRefusalUnreadError`): it fails
  * closed. Mend 1 (F7): 10 s, so a slow database delays a print rather than refusing it.
@@ -192,6 +197,68 @@ export function yesPartHolds(deviceId: string, now = performance.now()): boolean
   return parts.size > 0
 }
 
+/**
+ * FR-20.129 (row 77): how long the yes to a sale page's reload refuses the device's printing, when neither a bridge
+ * registers the device again nor the page gives the yes back.
+ */
+export const PAGE_YES_MS = 120_000
+/** How long a question that is over is remembered: a copy of it that arrives late is never answered yes (row 90). */
+const PAGE_NAME_KEPT_MS = 15 * 60_000
+/** The yes this process gave a page that holds the device's port, by device: its question's name, and when, by the monotonic clock. */
+const pageYes = new Map<string, { name: string; at: number }>()
+/** The questions that are over, by device and name, and when each ended. */
+const pageOver = new Map<string, number>()
+const overKey = (deviceId: string, name: string) => `${deviceId}:${name}`
+
+function pageOverNow(deviceId: string, name: string, now: number): void {
+  for (const [key, at] of pageOver) if (now - at >= PAGE_NAME_KEPT_MS) pageOver.delete(key)
+  pageOver.set(overKey(deviceId, name), now)
+}
+
+/** The name of the yes that refuses the device now because its page reloads, or null. One past its 2 minutes is over. */
+export function pageYesHolds(deviceId: string, now = performance.now()): string | null {
+  const yes = pageYes.get(deviceId)
+  if (!yes) return null
+  if (now - yes.at < PAGE_YES_MS) return yes.name
+  pageYes.delete(deviceId)
+  pageOverNow(deviceId, yes.name, now)
+  return null
+}
+
+/**
+ * FR-20.129: the yes to the page that holds the device's port and is about to reload: given in the same step in which
+ * no receipt is open on the device (`open`, as in `giveYesPart`), none waits for its turn and none is on its way. From
+ * it everything that would print is refused, at the doors and at the device's turn, until a bridge registers the device
+ * (`endPageYes`), the page gives it back, or 2 minutes pass.
+ *
+ * ⚠ In this process, as the turn and a document on its way are: what prints runs in the process that holds the device,
+ * and a process holds one only once its bridge has registered there, which ends what an earlier page was told.
+ * ⚠ A copy of the question whose yes stands is the same yes, its 2 minutes not begun again; a copy of one that is over is no yes.
+ */
+export function givePageYes(deviceId: string, name: string, open: boolean, now = performance.now()): boolean {
+  const stands = pageYesHolds(deviceId, now)
+  if (pageOver.has(overKey(deviceId, name))) return false
+  if (stands === name) return true
+  if (open || tails.has(deviceId) || anyOnItsWay(deviceId, now)) return false
+  if (stands) pageOverNow(deviceId, stands, now)
+  pageYes.set(deviceId, { name, at: now })
+  return true
+}
+
+/** The page does not reload after all. By the question's name: a word of another question ends nothing (row 90). Whether a yes ended. */
+export function takePageYesBack(deviceId: string, name: string, now = performance.now()): boolean {
+  const mine = pageYesHolds(deviceId, now) === name
+  if (mine) pageYes.delete(deviceId)
+  pageOverNow(deviceId, name, now)
+  return mine
+}
+
+/** A bridge has registered the device again: it prints. */
+export function endPageYes(deviceId: string, now = performance.now()): void {
+  const name = pageYesHolds(deviceId, now)
+  if (name) takePageYesBack(deviceId, name, now)
+}
+
 /** The driver methods that print a document, each a turn of its own when not already in one. */
 export const PRINTING_COMMANDS: ReadonlySet<string> = new Set([
   'moveServiceCash',
@@ -304,7 +371,8 @@ export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) =>
   const work = held ? (opened?: unknown) => whileHeld(held, () => run(opened)) : run
   if (inDeviceTurn(deviceId)) return work()
   // #1287: a part of a yes given here refuses before the turn is even queued, so a yes and a turn never cross.
-  if (!opts.printsNothing && yesPartHolds(deviceId)) throw new DeviceUpdatingError(deviceId)
+  // FR-20.129: so does the yes to a page that reloads.
+  if (!opts.printsNothing && (yesPartHolds(deviceId) || pageYesHolds(deviceId))) throw new DeviceUpdatingError(deviceId)
 
   const ahead = tails.get(deviceId) ?? Promise.resolve()
   let finish!: () => void

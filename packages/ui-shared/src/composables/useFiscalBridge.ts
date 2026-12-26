@@ -92,6 +92,10 @@ const isSupported = typeof navigator !== 'undefined' && 'serial' in navigator
 
 /** One command on the wire at a time — two interleaved frames on one serial line are garbage. */
 let relayQueue: Promise<void> = Promise.resolve()
+/** FR-20.129: the commands handed to this page and not ended: on the wire, or waiting for it. */
+let carrying = 0
+/** FR-20.129: the hub said yes to this page's reload: no new command goes to the printer, and no link is made anew. */
+let shut = false
 
 let serialPort: any = null
 /** What reads the port. ⚠ Nothing else takes a reader of it: the line keeps its own through a break (#1523). */
@@ -136,6 +140,11 @@ let stopped = false
 
 function scheduleReconnect(immediately: boolean): void {
   if (reconnectTimer || stopped || evicted || !serialPort || !line || !writer || !lastDeviceNumber) return
+  // FR-20.129: a bridge registered now would end the refusal the hub gave this page's reload. `openAgain` connects.
+  if (shut) {
+    status.value = 'reconnecting'
+    return
+  }
   const delay = immediately ? 0 : RECONNECT_DELAYS_MS[Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)]
   reconnectAttempt++
   status.value = 'reconnecting'
@@ -168,8 +177,16 @@ const OWN_STANDS_DELAYS_MS = [1_000, 2_000, 4_000]
 let ownStands = false
 /** Counted up by each connect and each disconnect: a pause that ends in another one's time goes no further. */
 let connects = 0
+/** Counted up as a port is let go or lost: what was under way on it is over. (One opened anew after a read timeout is the same port.) */
+let portsLeft = 0
 /** A page load gave up on that: nobody pressed anything, so nobody is told by the view (`useFiscalBridgeAlerts`). */
 const notResumed = ref(false)
+/**
+ * FR-20.129: the last connect failed with no reason said (the server was not reached, or it did not answer), or with one of its
+ * own words for "try again". A page load tries again on it, by itself, for as long as it lasts. ⚠ On no other refusal.
+ */
+let unanswered = false
+const TRY_AGAIN_CODES = ['registration_failed', 'session_check_unavailable', 'role_check_unavailable', 'org_home_elsewhere']
 
 /** What a page load needs to bring the bridge back without the picker (FR-24.41). */
 interface RememberedBridge {
@@ -179,22 +196,127 @@ interface RememberedBridge {
   baudRate: number
   usbVendorId?: number
   usbProductId?: number
+  /** When: so that each connect, of any tab, leaves another entry (`openAfterLoad`). */
+  at?: number
 }
 const REMEMBER_KEY = 'lgr_bridge_last'
+/** FR-20.129: written as a page that had the port goes (`pagehide`), and read once by the page after it in this tab: the entry it had. */
+const LEFT_KEY = 'lgr_bridge_left'
+/** The remembered entry this page connected by, or opened its port for. */
+let entry = ''
+/** A page load waits for the port that the page before it in this tab has not let go yet. */
+let waitsForPort = false
+/** A page load's open of the port, on its way: whoever opens or closes a port waits for its end, since a port opens once. */
+let opening: Promise<unknown> | null = null
 
 function remember(): void {
   try {
     const info = serialPort?.getInfo?.() ?? {}
     const r: RememberedBridge = {
-      orgId: lastOrgId, deviceNumber: lastDeviceNumber, warehouseId: lastWarehouseId, baudRate: selectedBaudRate.value,
+      orgId: lastOrgId, deviceNumber: lastDeviceNumber, warehouseId: lastWarehouseId, baudRate: selectedBaudRate.value, at: Date.now(),
       ...(info.usbVendorId !== undefined ? { usbVendorId: info.usbVendorId, usbProductId: info.usbProductId } : {}),
     }
-    localStorage.setItem(REMEMBER_KEY, JSON.stringify(r))
+    entry = JSON.stringify(r)
+    localStorage.setItem(REMEMBER_KEY, entry)
   } catch { /* no storage: the cashier connects by hand, as before */ }
 }
 
 function forget(): void {
   try { localStorage.removeItem(REMEMBER_KEY) } catch { /* nothing to forget */ }
+}
+
+/** The port a page load would open by itself, and what it was connected as: null when none is remembered, or two could be meant. */
+async function rememberedPort(currentOrgId: string): Promise<{ r: RememberedBridge; port: any } | null> {
+  let r: RememberedBridge
+  try {
+    const raw = localStorage.getItem(REMEMBER_KEY)
+    if (!raw) return null
+    r = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!r?.deviceNumber || !currentOrgId || r.orgId !== currentOrgId) return null
+  const ports: any[] = await (navigator as any).serial.getPorts().catch(() => [])
+  const candidates = r.usbVendorId !== undefined
+    ? ports.filter(p => { const i = p.getInfo?.() ?? {}; return i.usbVendorId === r.usbVendorId && i.usbProductId === r.usbProductId })
+    : ports.length === 1 ? ports : []
+  return candidates.length === 1 ? { r, port: candidates[0] } : null
+}
+
+function remembered(): string {
+  try { return localStorage.getItem(REMEMBER_KEY) ?? '' } catch { return '' }
+}
+
+/** The page goes: the one after it in this tab is told which entry had the port. It reads whether another tab has connected since. */
+function sayPortWasHere(): void {
+  if (!entry || (!serialPort && !waitsForPort)) return
+  try { sessionStorage.setItem(LEFT_KEY, entry) } catch { /* the next page tries the port once */ }
+}
+
+/** The entry of the page before this one in this tab, if that one had the port. Read once, so a tab duplicated later copies none. */
+function portWasHere(): string {
+  try {
+    const left = sessionStorage.getItem(LEFT_KEY) ?? ''
+    sessionStorage.removeItem(LEFT_KEY)
+    return left
+  } catch {
+    return ''
+  }
+}
+
+const pauseBefore = (attempt: number) => new Promise(r => setTimeout(r, RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)]))
+
+/** Open the port a page load found: `busy` where somebody has it. */
+async function openFound(port: any, baudRate: number): Promise<'open' | 'busy' | 'failed'> {
+  try {
+    selectedBaudRate.value = baudRate || selectedBaudRate.value
+    serialPort = port
+    await openPort()
+    serialPort.addEventListener('disconnect', handlePortDisconnect)
+    errorCode.value = ''
+    errorMessage.value = ''
+    return 'open'
+  } catch (e: any) {
+    serialPort = null
+    status.value = 'disconnected'
+    if (e?.name !== 'NetworkError') return 'failed'
+    errorCode.value = 'port_in_use'
+    errorMessage.value = PORT_IN_USE_MESSAGE
+    return 'busy'
+  }
+}
+
+/**
+ * The port after a page load, open, or null. Where the page before this one in this tab had it, the browser may not have let it go yet
+ * (FR-20.129): tried again until it has. ⚠ In no other case, and no longer once another tab has connected: a tab that waited for a
+ * port another one holds would take it at that one's next reload. Until it is open the status stays `disconnected`, so a person can press.
+ */
+async function openAfterLoad(currentOrgId: string): Promise<RememberedBridge | null> {
+  const its = connects
+  const left = portWasHere()
+  try {
+    for (let attempt = 0; ; attempt++) {
+      const found = await rememberedPort(currentOrgId)
+      if (its !== connects || serialPort) return null
+      if (found) {
+        entry = remembered()
+        const open = openFound(found.port, found.r.baudRate)
+        opening = open
+        const how = await open
+        opening = null
+        // Whoever came meanwhile waited for this open, and has the port now or has closed it.
+        if (its !== connects) return null
+        if (how === 'open') return found.r
+        if (how === 'failed') return null
+      } else if (!attempt) return null
+      if (!left || remembered() !== left) return null
+      waitsForPort = true
+      await pauseBefore(attempt)
+      if (its !== connects || remembered() !== left) return null
+    }
+  } finally {
+    waitsForPort = false
+  }
 }
 
 /**
@@ -204,40 +326,29 @@ function forget(): void {
  * granted. A port another tab holds stays a message (`port_in_use`), never status `error`.
  * ⚠ Unproven on every till: Chrome's spec does not say outright that `open()` needs no gesture;
  * the USB reconnect path above already relies on it.
+ *
+ * FR-20.129: a server that is not reached or does not answer is tried again on the open port for as long as that lasts, as by a page that
+ * stays: a load nobody asked for must not leave a till without its printer until a press. A refusal with a reason ends it (#1649).
  */
 async function resume(currentOrgId: string): Promise<boolean> {
   if (!isSupported || serialPort || status.value !== 'disconnected') return false
-  let r: RememberedBridge
-  try {
-    const raw = localStorage.getItem(REMEMBER_KEY)
-    if (!raw) return false
-    r = JSON.parse(raw)
-  } catch {
-    return false
-  }
-  if (!r?.deviceNumber || !currentOrgId || r.orgId !== currentOrgId) return false
-  const ports: any[] = await (navigator as any).serial.getPorts().catch(() => [])
-  const candidates = r.usbVendorId !== undefined
-    ? ports.filter(p => { const i = p.getInfo?.() ?? {}; return i.usbVendorId === r.usbVendorId && i.usbProductId === r.usbProductId })
-    : ports.length === 1 ? ports : []
-  if (candidates.length !== 1) return false
-  try {
-    selectedBaudRate.value = r.baudRate || selectedBaudRate.value
-    serialPort = candidates[0]
-    await openPort()
-    serialPort.addEventListener('disconnect', handlePortDisconnect)
-  } catch (e: any) {
-    serialPort = null
-    if (e?.name === 'NetworkError') {
-      errorCode.value = 'port_in_use'
-      errorMessage.value = PORT_IN_USE_MESSAGE
+  notResumed.value = false
+  const r = await openAfterLoad(currentOrgId)
+  if (!r) return false
+  const port = portsLeft
+  for (let attempt = 0; ; attempt++) {
+    const its = connects + 1
+    if (await connect(r.orgId, r.deviceNumber, r.warehouseId, { loaded: true })) return true
+    // A disconnect, a press or an unplugged printer ended it: what they left is theirs.
+    const mine = () => its === connects && port === portsLeft
+    if (!mine()) return false
+    if (!unanswered) {
+      notResumed.value = ownStands
+      return false
     }
-    status.value = 'disconnected'
-    return false
+    await pauseBefore(attempt)
+    if (!mine()) return false
   }
-  const ok = await connect(r.orgId, r.deviceNumber, r.warehouseId)
-  notResumed.value = !ok && ownStands
-  return ok
 }
 
 /** Open `serialPort` and take both its ends. */
@@ -252,6 +363,7 @@ async function openPort(): Promise<void> {
 
 /** Close `serialPort` with both its ends. */
 async function letPortGo(): Promise<void> {
+  portsLeft++
   try {
     serialPort.removeEventListener('disconnect', handlePortDisconnect)
     await line?.close()
@@ -333,6 +445,9 @@ async function requestPort(): Promise<boolean> {
     // CP210x, CH340, PL2303); a device on any other chip — an Eltrade A3, a Bluetooth SPP
     // link, a native COM port — was simply missing from the picker, with no hint why.
     const picked = await (navigator as any).serial.requestPort()
+    // FR-20.129: a page load that still tries by itself ends here.
+    connects++
+    if (opening) await opening
     // The red chip asks for the port again while this tab still has it open, and a port opens once.
     if (serialPort && line) await letPortGo()
     serialPort = picked
@@ -361,14 +476,17 @@ async function requestPort(): Promise<boolean> {
   }
 }
 
+/** `reconnecting`: the link of a page that stays dropped. `loaded`: a page load connects, and no server that answers is no error yet. */
+interface ConnectAs { reconnecting?: boolean; loaded?: boolean }
+
 /**
  * Connect to LGR's fiscal bridge WebSocket and start relaying commands.
  */
-async function connect(orgId: string, devNumber: string, warehouseId?: string, opts: { reconnecting?: boolean } = {}): Promise<boolean> {
+async function connect(orgId: string, devNumber: string, warehouseId?: string, opts: ConnectAs = {}): Promise<boolean> {
   const its = ++connects
   const port = serialPort
   for (const pause of opts.reconnecting ? [] : OWN_STANDS_DELAYS_MS) {
-    if (await connectOnce(orgId, devNumber, warehouseId, { again: true })) return true
+    if (await connectOnce(orgId, devNumber, warehouseId, { ...opts, again: true })) return true
     if (!ownStands) return false
     await new Promise(r => setTimeout(r, pause))
     if (its !== connects || serialPort !== port) return false
@@ -377,8 +495,9 @@ async function connect(orgId: string, devNumber: string, warehouseId?: string, o
 }
 
 /** `again`: tried again by itself where its own connection stands, so that is not said yet. */
-async function connectOnce(orgId: string, devNumber: string, warehouseId?: string, opts: { reconnecting?: boolean; again?: boolean } = {}): Promise<boolean> {
+async function connectOnce(orgId: string, devNumber: string, warehouseId?: string, opts: ConnectAs & { again?: boolean } = {}): Promise<boolean> {
   ownStands = false
+  unanswered = false
   if (!serialPort || !line || !writer) {
     errorMessage.value = 'Serial port not open. Call requestPort() first.'
     status.value = 'error'
@@ -393,15 +512,21 @@ async function connectOnce(orgId: string, devNumber: string, warehouseId?: strin
   lastOrgId = orgId
   lastDeviceNumber = devNumber
   lastWarehouseId = warehouseId || ''
-  status.value = opts.reconnecting ? 'reconnecting' : 'connecting'
+  const again = opts.reconnecting || (opts.loaded && status.value === 'reconnecting')
+  status.value = again ? 'reconnecting' : 'connecting'
 
+  const port = portsLeft
+  let socket: WebSocket | null = null
+  /** Its port was closed or picked anew meanwhile, or its link was closed: whatever comes of this attempt, the page's state is not its own. */
+  const ended = () => port !== portsLeft || (!!socket && ws !== socket)
   try {
     // A live token (2026-12): a till left open overnight holds one that ran out, and the socket reads it only once.
     const token = await freshToken()
     // A disconnect while the token was being refreshed wins: no socket for a port it closed meanwhile.
-    if (stopped || !serialPort) return false
+    if (stopped || !serialPort || ended()) return false
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     ws = new WebSocket(`${protocol}//${location.host}/ws/fiscal-bridge`)
+    socket = ws
 
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('WebSocket connection timeout')), 10000)
@@ -409,6 +534,8 @@ async function connectOnce(orgId: string, devNumber: string, warehouseId?: strin
       ws!.onerror = () => { clearTimeout(timeout); reject(new Error('WebSocket connection failed')) }
     })
 
+    // ⚠ A socket that opens after a newer one was made says nothing: `ws` is the newer one, and its commands would go nowhere.
+    if (ended()) throw new Error('This connection was ended meanwhile.')
     // Register as fiscal bridge.
     //
     // ⚠ The token goes in the first MESSAGE, never in the socket URL (FR-14.25): a URL ends up in
@@ -443,15 +570,24 @@ async function connectOnce(orgId: string, devNumber: string, warehouseId?: strin
       }
     })
 
+    if (ended()) throw new Error('This connection was ended meanwhile.')
+    const thisSocket = ws
     // Enter command relay loop
     ws.onmessage = (event) => {
       const msg = JSON.parse(event.data)
       if (msg.type === 'fiscal:command') {
+        // FR-20.129: this page reloads: answered, never dropped, or the server waits out the command's whole timeout.
+        if (shut) {
+          thisSocket.send(JSON.stringify({ type: 'fiscal:response:error', commandId: msg.commandId, error: 'page_reloading' }))
+          return
+        }
+        carrying++
         // Chained, not awaited in the handler: a handler per message runs concurrently, and
         // two commands must never share the serial line at once.
         relayQueue = relayQueue
           .then(() => relayCommand(msg.commandId, msg.frame, msg.protocol, msg.timeoutMs))
           .catch(() => { /* relayCommand reports its own failures; keep the queue alive */ })
+          .finally(() => { carrying-- })
       } else if (msg.type === 'fiscal:bridge:info') {
         deviceInfo.value = {
           deviceNumber: msg.deviceNumber,
@@ -472,7 +608,6 @@ async function connectOnce(orgId: string, devNumber: string, warehouseId?: strin
       }
     }
 
-    const thisSocket = ws
     ws.onclose = (event: CloseEvent) => {
       if (ws !== thisSocket) return // a newer socket replaced this one
       // Don't override 'error' status set by handlePortDisconnect, nor the eviction message —
@@ -501,6 +636,10 @@ async function connectOnce(orgId: string, devNumber: string, warehouseId?: strin
     remember()
     return true
   } catch (e: any) {
+    if (ended()) {
+      try { socket?.close() } catch { /* already gone */ }
+      return false
+    }
     if (ownStands && opts.again) {
       try { ws?.close() } catch { /* already gone */ }
       return false
@@ -517,8 +656,9 @@ async function connectOnce(orgId: string, devNumber: string, warehouseId?: strin
       // FR-24.40: a reconnect that met our own old row (bridge_in_use) keeps trying; scheduleReconnect decides.
       status.value = opts.reconnecting && code === 'bridge_in_use' ? 'reconnecting' : 'disconnected'
     } else {
-      // While reconnecting, an unreachable server is the restart we are waiting out, not a device error.
-      status.value = opts.reconnecting ? 'reconnecting' : 'error'
+      unanswered = !code || TRY_AGAIN_CODES.includes(code)
+      // While reconnecting, an unreachable server is the restart we are waiting out, not a device error. After a page load too.
+      status.value = opts.reconnecting || (opts.loaded && unanswered) ? 'reconnecting' : 'error'
     }
     return false
   }
@@ -731,6 +871,7 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
  * Cleans up state and notifies the user via reactive status.
  */
 function handlePortDisconnect() {
+  portsLeft++
   cancelReconnect()
   line?.detach()
   line = null
@@ -753,6 +894,7 @@ async function disconnect() {
   connects++
   cancelReconnect()
   forget()
+  if (opening) await opening
   if (serialPort) await letPortGo()
   try {
     if (ws) { ws.close(); ws = null }
@@ -763,6 +905,39 @@ async function disconnect() {
   deviceInfo.value = null
   errorMessage.value = ''
   errorCode.value = ''
+}
+
+/** FR-20.129: a page that did not reload carries commands again; a link that dropped meanwhile comes back at once. */
+function openAgain(): void {
+  shut = false
+  if (status.value === 'reconnecting') scheduleReconnect(true)
+}
+
+/**
+ * FR-20.129: what the sale page asks of its bridge before it reloads to take the build served
+ * (`web/src/modules/invoicing/pos/take-build.ts`).
+ */
+export const bridgeForReload = {
+  /**
+   * `none`: this page holds no port. `held`: it holds one, its bridge is up, and a page load opens that port again by
+   * itself. `unsure`: anything else (connecting, away, in error, waiting for the port after a load, a port only the picker would open
+   * again): no reload.
+   */
+  async holds(): Promise<'none' | 'held' | 'unsure'> {
+    if (waitsForPort) return 'unsure'
+    if (status.value === 'disconnected' && !serialPort) return 'none'
+    if (status.value !== 'connected' || !serialPort) return 'unsure'
+    const known = await rememberedPort(lastOrgId)
+    return known?.r.deviceNumber === lastDeviceNumber ? 'held' : 'unsure'
+  },
+  /** The link the bridge runs on now, or null: another one is another registration, which ends the hub's yes. */
+  link: (): unknown => (status.value === 'connected' ? ws : null),
+  carrying: (): boolean => carrying > 0,
+  deviceNumber: (): string => lastDeviceNumber,
+  /** This tab, as its bridge registered. */
+  page: tabInstanceId,
+  shut: (): void => { shut = true },
+  openAgain,
 }
 
 /**
@@ -789,8 +964,9 @@ export function useFiscalBridge() {
 }
 
 // FR-24.41: after a page load, the bridge this tab's org last used comes back by itself when its
-// port is unambiguous. Once, shortly after the page settles; a failure leaves the usual Connect.
+// port is unambiguous. Shortly after the page settles; what `resume` gives up on leaves the usual Connect.
 if (isSupported && typeof window !== 'undefined') {
+  window.addEventListener('pagehide', sayPortWasHere)
   setTimeout(() => {
     const orgId = getOrg()?.id
     if (orgId) void resume(orgId).catch(() => undefined)

@@ -1,4 +1,4 @@
-import { TILL_SHUT_WORDS } from 'fiscal/device-turn'
+import { PAGE_SHUT_WORDS, TILL_SHUT_WORDS } from 'fiscal/device-turn'
 import { logger } from 'services/logger'
 
 /**
@@ -16,8 +16,9 @@ export function onGiveBack(fn: Take): void {
   take = fn
 }
 
-/** What a till's shell refused a command with, in words where it is the till's update. */
-export const refusedInWords = (error: unknown): string | undefined => (error === 'till_updating' ? TILL_SHUT_WORDS : (error as string | undefined))
+/** What a till's shell or a page (FR-20.129) refused a command with, in words where it is the till's update or the page's reload. */
+export const refusedInWords = (error: unknown): string | undefined =>
+  (error === 'till_updating' ? TILL_SHUT_WORDS : error === 'page_reloading' ? PAGE_SHUT_WORDS : (error as string | undefined))
 
 /** The ping answered first, then the turn given back beside it, taken without holding the socket. */
 export function answerPing(ws: { send(s: string): unknown }, who: { kind: string; orgId?: string; desktopId?: string } | null | undefined, turn: unknown): void {

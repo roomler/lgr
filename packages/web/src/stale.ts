@@ -11,7 +11,9 @@ import { hasUnsavedWork } from 'ui-shared/session/switch-guards'
  *    every answer (`x-lgr-build`). A different one means a deploy happened;
  *  - the next navigation then loads the page, unless the tab holds work (`holdsWork`): the shell
  *    then offers the reload (`newBuild`, App.vue) and never forces it;
- *  - a move that FAILED has one rule, `installChunkRecovery`, the only one there is.
+ *  - a move that FAILED has one rule, `installChunkRecovery`, the only one there is;
+ *  - the sale page, which a till can stay on for days, takes the build served by itself between two sales (FR-20.129,
+ *    `modules/invoicing/pos/take-build.ts`), a newer or an older one. No other page does.
  *
  * ⚠ These are the one SPA's deliberate page loads (unit/navigation-seam.test.ts lists this file).
  */
@@ -23,6 +25,8 @@ function mine(): string {
     : ''
 }
 
+export { mine as pageBuild }
+
 /** A newer build is being served; the shell offers to load it. */
 export const newBuild = ref(false)
 
@@ -32,7 +36,20 @@ export const moveFailed = ref(false)
 /** The first navigation failed and no page load is coming, so nothing is on screen; App.vue says so. */
 export const deadStart = ref(false)
 
+/** FR-20.129: the build served that is not this page's, and since when no answer has named this page's own (`performance.now()`). */
+let other: { build: string; since: number } | null = null
+export const otherBuild = () => other
+
+/** FR-20.129: this page's requests on their way. */
+let asking = 0
+export const requestsUnderWay = () => asking
+
 function note(served: unknown) {
+  if (mine() && typeof served === 'string' && served) {
+    // In a deploy of two pods both builds answer for minutes: each answer of this page's own starts the count over.
+    if (served === mine()) other = null
+    else if (other?.build !== served) other = { build: served, since: performance.now() }
+  }
   if (mine() && typeof served === 'string' && served && served !== mine()) newBuild.value = true
 }
 
@@ -43,9 +60,10 @@ function holdsWork(): boolean {
 
 /** Read the server's build id off every API answer. */
 export function watchBuild(): void {
+  httpClient.interceptors.request.use((config) => { asking++; return config })
   httpClient.interceptors.response.use(
-    (res) => { note(res.headers?.['x-lgr-build']); return res },
-    (err) => { note(err?.response?.headers?.['x-lgr-build']); return Promise.reject(err) },
+    (res) => { asking--; note(res.headers?.['x-lgr-build']); return res },
+    (err) => { asking--; note(err?.response?.headers?.['x-lgr-build']); return Promise.reject(err) },
   )
 }
 
@@ -89,6 +107,23 @@ async function askServer(): Promise<{ up: boolean; build: string | null }> {
     return { up: res.ok, build: res.headers.get('x-lgr-build') }
   } catch {
     return { up: false, build: null }
+  }
+}
+
+/** FR-20.129: the build this server serves now, or null when it does not answer. */
+export async function servedNow(): Promise<string | null> {
+  const { up, build } = await askServer()
+  if (up) note(build)
+  return up ? build : null
+}
+
+/** FR-20.129: the build a load of this page would bring: what the page itself carries, whatever the answers around it say. */
+export async function pageServedNow(): Promise<string | null> {
+  try {
+    const res = await fetch(window.location.href, { cache: 'no-store', headers: { accept: 'text/html' }, signal: AbortSignal.timeout(HEALTH_MS) })
+    return res.ok ? /<meta name="lgr-build" content="([^"]+)"/.exec(await res.text())?.[1] ?? null : null
+  } catch {
+    return null
   }
 }
 
