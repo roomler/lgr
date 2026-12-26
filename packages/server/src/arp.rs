@@ -203,11 +203,14 @@ pub fn record(file: &Path, c: &Conflict, now: SystemTime) -> Result<serde_json::
     Ok(v)
 }
 
-/// What [`record`] writes for `c`, beside what `file` holds.
+/// What [`record`] writes for `c`, beside what `file` holds. A conflict without a MAC, which Windows' watch alone
+/// records, goes on only while the one before was not given up.
 pub fn entry(file: &Path, c: &Conflict, now: SystemTime) -> Result<serde_json::Value> {
     let at = time::OffsetDateTime::from(now).format(&time::format_description::well_known::Rfc3339)?;
     let (address, other) = (c.address.to_string(), mac_text(&c.other_mac));
-    let before = load(file).filter(|v| v["address"].as_str() == Some(address.as_str()) && v["otherMac"].as_str() == Some(other.as_str()));
+    let before = load(file)
+        .filter(|v| v["address"].as_str() == Some(address.as_str()) && v["otherMac"].as_str() == Some(other.as_str()))
+        .filter(|v| c.other_mac != crate::arp_windows::UNKNOWN_MAC || !crate::arp_windows::given_up(v, now));
     let first = before.as_ref().and_then(|v| v["firstSeen"].as_str().map(str::to_string)).unwrap_or_else(|| at.clone());
     let probable = c.probable_clone || before.as_ref().and_then(|v| v["probableClone"].as_bool()) == Some(true);
     Ok(serde_json::json!({ "at": at, "firstSeen": first, "address": address, "otherMac": other, "interface": c.interface, "probableClone": probable }))
@@ -228,8 +231,8 @@ pub(crate) fn set_status(v: serde_json::Value) {
     *STATUS.lock().unwrap_or_else(|p| p.into_inner()) = v;
 }
 
-/// What `lgr-server status` prints of the watch: that it is off, whatever it recorded before, and the last
-/// conflict. Nothing while it is on and has recorded none.
+/// What `lgr-server status` prints of the watch: that it is off, whatever it recorded before, the last
+/// conflict, and the part it does not look at. Nothing while it is on and has recorded none.
 pub fn status_line(check: &serde_json::Value) -> Option<String> {
     let off = (check["on"].as_bool() == Some(false)).then(|| format!("not watched: {}", check["reason"].as_str().unwrap_or("?")));
     let c = &check["conflict"];
@@ -240,7 +243,8 @@ pub fn status_line(check: &serde_json::Value) -> Option<String> {
         let clone = if c["probableClone"].as_bool() == Some(true) { "  PROBABLY A CLONE" } else { "" };
         format!("{} claimed by {other} since {} (last {}){clone}", said("address"), said("firstSeen"), said("at"))
     });
-    let said: Vec<String> = [off, conflict].into_iter().flatten().collect();
+    let part = check["notLookedAt"].as_str().map(|part| format!("not looked at: {part}"));
+    let said: Vec<String> = [off, conflict, part].into_iter().flatten().collect();
     (!said.is_empty()).then(|| format!("  address  {}", said.join("; ")))
 }
 
@@ -1175,6 +1179,7 @@ mod tests {
         assert_eq!(line(serde_json::json!({ "on": true, "conflict": named })).as_deref(), Some("  address  192.0.2.10 claimed by 02:00:00:ab:cd:ef since A (last B)  PROBABLY A CLONE"));
         let unnamed = conflict("00:00:00:00:00:00", false);
         assert_eq!(line(serde_json::json!({ "on": false, "reason": "shut", "conflict": unnamed })).as_deref(), Some("  address  not watched: shut; 192.0.2.10 claimed by another machine since A (last B)"));
+        assert_eq!(line(serde_json::json!({ "on": true, "conflict": null, "notLookedAt": "the log" })).as_deref(), Some("  address  not looked at: the log"));
     }
 
     const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];

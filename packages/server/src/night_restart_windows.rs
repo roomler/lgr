@@ -197,16 +197,16 @@ pub fn waiting(look: &Look) -> Option<String> {
         return Some("NIGHT_RESTART=off: Windows restarts the machine by its own active hours".to_string());
     }
     let window = window_text(look.settings.window);
-    let Some(held) = look.held else {
-        return Some(format!(
-            "{WAITS}; Windows shows no active hours, so it may restart outside the maintenance window, {window}"
-        ));
-    };
-    let hours = hours_text(held.hours);
     let want = wanted(look.settings.window);
     // ⚠ The hours to set, never a command: `service install` on a server that is set up sets the rights of its
     // whole data directory again.
     let set = format!("set Windows' active hours to {}", hours_text(want.hours));
+    let Some(held) = look.held else {
+        return Some(format!(
+            "{WAITS}; Windows shows no active hours, so it may restart outside the maintenance window, {window}: {set}"
+        ));
+    };
+    let hours = hours_text(held.hours);
     Some(if held.by == By::Policy && !held.keeps_window {
         format!(
             "{WAITS}; the machine's policy sets active hours {hours}, so it may restart outside the \
@@ -246,8 +246,10 @@ const WAITS: &str = "waits for Windows to restart the machine";
 
 /// The nights the maintenance window was open while a restart of the machine waited: the Windows
 /// counterpart of [`crate::night_restart::Blocked`]. A count and the last night only: bounded however
-/// long it goes on.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// long it goes on. Kept with the wait they are of ([`Waiting`]). ⚠ Only a night the server ran in is counted: a
+/// computer that is off all through the window counts none, and the page says since when a restart waits.
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct Waited {
     nights: usize,
     last: Option<String>,
@@ -500,6 +502,8 @@ pub struct Waiting {
     /// RFC 3339, UTC: first seen.
     pub since: String,
     pub libraries: Vec<String>,
+    /// The nights counted since then. It ends with the wait: a restart of the machine that was taken ends both.
+    pub waited: Waited,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -548,8 +552,9 @@ pub struct Nights {
 
 impl Nights {
     pub fn new(settings: Settings, file: PathBuf) -> Self {
-        let kept = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        Self { settings, file, kept, waited: Waited::default(), first: true, told: None }
+        let kept = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Kept>(&t).ok()).unwrap_or_default();
+        let waited = kept.waiting.as_ref().map(|w| w.waited.clone()).unwrap_or_default();
+        Self { settings, file, kept, waited, first: true, told: None }
     }
 
     /// One look at the registry, and the status after it.
@@ -574,12 +579,15 @@ impl Nights {
             } else {
                 let waiting = self.kept.waiting.get_or_insert_with(|| {
                     tracing::warn!(markers = ?markers, window = %window_text(self.settings.window), "a restart of this machine waits: Windows takes it, never the server");
-                    Waiting { since: rfc3339(moment.now), libraries: vec![] }
+                    Waiting { since: rfc3339(moment.now), ..Waiting::default() }
                 });
                 waiting.libraries = markers.clone();
             }
             if self.waited.note(&look) {
                 tracing::warn!("{}", alarm_text());
+            }
+            if let Some(waiting) = &mut self.kept.waiting {
+                waiting.waited = self.waited.clone();
             }
         }
         if self.kept != before {
@@ -613,7 +621,8 @@ impl Nights {
         said
     }
 
-    /// The machine started since a restart was seen waiting: that restart was taken, whoever took it.
+    /// The machine started since a restart was seen waiting: that restart was taken, whoever took it. ⚠ By the clock: one
+    /// put forward by more than the time from that start to the sighting, and a start of the server then, read as one.
     fn restarted_since(&mut self, moment: &Moment) {
         let Some(waiting) = &self.kept.waiting else { return };
         let since = time::OffsetDateTime::parse(&waiting.since, &time::format_description::well_known::Rfc3339);
@@ -624,6 +633,7 @@ impl Nights {
         let last = Restarted { night: night.map(|d| d.to_string()).unwrap_or_default(), at: rfc3339(moment.started), in_window: night.is_some(), libraries: waiting.libraries.clone() };
         tracing::info!(at = %last.at, in_window = last.in_window, "the machine restarted since a restart waited");
         self.kept = Kept { waiting: None, last: Some(last) };
+        self.waited = Waited::default();
     }
 }
 
@@ -970,7 +980,9 @@ mod tests {
         // (case, window, what the machine shows, the words with a marker and the night restart on)
         let cases = [
             ("no active hours", default, seen(None, None, true, Some((6, 22))),
-             "waits for Windows to restart the machine; Windows shows no active hours, so it may restart outside the maintenance window, 22:00-06:00"),
+             "waits for Windows to restart the machine; Windows shows no active hours, so it may restart outside the maintenance window, 22:00-06:00: set Windows' active hours to 06:00-22:00"),
+            ("no active hours, a short window", short, seen(None, None, true, None),
+             "waits for Windows to restart the machine; Windows shows no active hours, so it may restart outside the maintenance window, 23:00-04:59: set Windows' active hours to 05:00-23:00"),
             ("a policy that does not keep the window", default, seen(Some((8, 17)), Some((6, 22)), false, Some((6, 22))),
              "waits for Windows to restart the machine; the machine's policy sets active hours 08:00-17:00, so it may restart outside the maintenance window, 22:00-06:00"),
             ("a policy, smart adjustment on", default, seen(Some((8, 17)), Some((6, 22)), true, Some((6, 22))),
@@ -1313,6 +1325,45 @@ mod tests {
         hive.keys.clear();
         let gone = n.look(&hive, &moment(2, 720));
         assert_eq!((&gone["pending"], &gone["since"], &gone["last"]), (&false.into(), &serde_json::Value::Null, &serde_json::Value::Null), "gone without a restart of the machine");
+    }
+
+    /// The nights counted are kept beside since when it waits: an update of the server every few days, or a computer
+    /// switched off and on (Windows' Fast Startup goes on with the same start of it), begins no count anew.
+    #[test]
+    fn the_nights_outlive_a_start_of_the_server() {
+        let marked = Hive { keys: vec![SERVICING.into()], ..Hive::default() };
+        let dir = tempfile::tempdir().unwrap();
+        // 01:00 local, in the window; the machine runs since before the first of them.
+        let night = |n: &mut Nights, day: i64| n.look(&marked, &moment(24 * day, 600 + 24 * 60 * day));
+        for day in 0..10 {
+            // A new start of the server each night, and one more later in the same night.
+            for _ in 0..2 {
+                let said = night(&mut nights(&dir), day);
+                assert_eq!((said["blockedNights"].as_i64(), said["alarm"].as_bool()), (Some(day + 1), Some(day + 1 >= ALARM_NIGHTS as i64)), "night {day}");
+                assert_eq!(said["since"], "2027-01-14T23:00:00Z");
+            }
+        }
+        // The machine restarted: that wait is over, and its nights with it, though one waits again.
+        let said = nights(&dir).look(&marked, &moment(240, 10));
+        assert_eq!((&said["since"], &said["blockedNights"], &said["alarm"]), (&"2027-01-24T23:00:00Z".into(), &1.into(), &false.into()));
+        // Nothing waits any more: the next one begins at none.
+        let mut n = nights(&dir);
+        assert_eq!(n.look(&Hive::default(), &moment(241, 70))["blockedNights"], 0);
+        assert_eq!(night(&mut nights(&dir), 11)["blockedNights"], 1);
+    }
+
+    /// A record from before the nights were kept: since when stays, and the count begins as it did then.
+    #[test]
+    fn a_record_without_the_nights_reads_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut n = nights(&dir);
+        std::fs::create_dir_all(n.file.parent().unwrap()).unwrap();
+        std::fs::write(&n.file, r#"{ "waiting": { "since": "2027-01-10T00:00:00Z", "libraries": ["RebootPending"] }, "last": null }"#).unwrap();
+        n = nights(&dir);
+        let marked = Hive { keys: vec![SERVICING.into()], ..Hive::default() };
+        let said = n.look(&marked, &moment(12, 60 * 24 * 30));
+        assert_eq!((&said["since"], &said["blockedNights"], &said["last"]), (&"2027-01-10T00:00:00Z".into(), &0.into(), &serde_json::Value::Null));
+        assert_eq!(n.look(&marked, &moment(24, 60 * 24 * 31))["blockedNights"], 1);
     }
 
     /// A key that cannot be read is said, never "nothing waits", and nothing is counted or forgotten by it.

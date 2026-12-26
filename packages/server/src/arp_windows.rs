@@ -16,6 +16,7 @@
 //! - **Only the server's LAN address counts** ([`Watch::lan_address`]), as on Linux: what the tills are told.
 //! - ⚠ **What cannot be read is said, never taken for "no conflict"**: the watch is `on` only while the table
 //!   and both logs answer and every conflict event could be read, else the status says which could not and why.
+//!   A Windows without the DHCP client's log is `on` without it, and says so (`notLookedAt`).
 //!   What the others find is recorded all the same, and each look tries again.
 //! - ⚠ **A look may hang, and nothing waits for it** ([`watching`]): it has a thread of its own, never one of
 //!   the runtime's, which the supervisor's stop would wait for. One that is overdue is said.
@@ -131,8 +132,8 @@ pub trait Stack {
     /// Every MAC of this machine.
     fn macs(&mut self) -> Result<Vec<[u8; 6]>, String>;
     /// The conflict events of this boot in one log, as XML, oldest first: all at first, then the new ones. One
-    /// may come again.
-    fn events(&mut self, log: Log) -> Result<Vec<String>, String>;
+    /// may come again. `None` where this Windows has no such log.
+    fn events(&mut self, log: Log) -> Result<Option<Vec<String>>, String>;
     /// The LAN address the tills are told.
     fn here(&mut self) -> Option<Ipv4Addr>;
     /// The adverts of LGR servers heard now. It listens for a moment.
@@ -244,6 +245,12 @@ impl Taken {
     }
 }
 
+/// Whether the conflict `v` holds was given up before `at`: a sighting without a MAC is then another conflict, since
+/// nothing else tells the two apart.
+pub fn given_up(v: &serde_json::Value, at: SystemTime) -> bool {
+    due(v["at"].as_str().and_then(parsed), at, GIVEN_UP)
+}
+
 /// Whether `every` has passed since `last`. A clock set back never holds anything up.
 fn due(last: Option<SystemTime>, now: SystemTime, every: Duration) -> bool {
     last.is_none_or(|t| now.duration_since(t).map_or(true, |d| d >= every))
@@ -274,13 +281,15 @@ pub struct Watch<S> {
     ahead: BTreeSet<SystemTime>,
     /// What the log said last of what cannot be read, so each reason is logged once.
     told: Option<String>,
+    /// The part this Windows does not have, as the log said it last.
+    part: Option<String>,
 }
 
 impl<S: Stack> Watch<S> {
     pub fn new(stack: S, node: Option<String>, boot: Option<String>, file: PathBuf) -> Self {
         let shown = load(&file);
         let ahead = shown.iter().flat_map(|v| v["ahead"].as_array()).flatten().filter_map(|t| parsed(t.as_str()?)).collect();
-        Self { stack, node, boot, file, shown, last: None, named: HashMap::new(), warned: HashMap::new(), written: None, looked: None, unreadable: false, known: None, sure: false, taken: None, ahead, told: None }
+        Self { stack, node, boot, file, shown, last: None, named: HashMap::new(), warned: HashMap::new(), written: None, looked: None, unreadable: false, known: None, sure: false, taken: None, ahead, told: None, part: None }
     }
 
     /// One look at them all, and what the status says after it. Blocking.
@@ -289,7 +298,15 @@ impl<S: Stack> Watch<S> {
         let mut keep = |e: String| unread.push(e);
         let rows = self.stack.rows().map_err(&mut keep).unwrap_or_default();
         let ours = self.stack.macs().map_err(&mut keep).unwrap_or_default();
-        let events: Vec<String> = Log::ALL.into_iter().flat_map(|log| self.stack.events(log).map_err(&mut keep).unwrap_or_default()).collect();
+        let (mut events, mut part): (Vec<String>, Option<String>) = (vec![], None);
+        for log in Log::ALL {
+            match (self.stack.events(log), log) {
+                (Ok(Some(new)), _) => events.extend(new),
+                (Ok(None), Log::DhcpClient) => part = Some(format!("the {}, which this Windows does not have", log.name())),
+                (Ok(None), Log::System) => keep(format!("Windows' {} is missing", log.name())),
+                (Err(e), _) => keep(e),
+            }
+        }
         let told = self.stack.here();
         // An event may be of the address the last look knew: a lease given up for it is gone by now.
         let before = self.known;
@@ -323,12 +340,23 @@ impl<S: Stack> Watch<S> {
             }
             self.told = reason.clone();
         }
-        match reason {
+        if self.part != part {
+            match &part {
+                Some(part) => tracing::warn!("not looked at for another machine at this server's LAN address: {part}. Windows' address table and its System log are"),
+                None => tracing::info!("the DHCP client's log is looked at too"),
+            }
+            self.part = part.clone();
+        }
+        let mut said = match reason {
             Some(reason) => serde_json::json!({ "on": false, "by": BY, "reason": reason, "conflict": self.shown }),
             None => {
                 serde_json::json!({ "on": true, "by": BY, "address": here.map(|a| a.to_string()), "interface": here.map(interface).filter(|i| !i.is_empty()), "conflict": self.shown })
             }
+        };
+        if let Some(part) = part {
+            said["notLookedAt"] = part.into();
         }
+        said
     }
 
     /// The server's LAN address: `told`, what the tills are told ([`Stack::here`]).
@@ -414,7 +442,8 @@ impl<S: Stack> Watch<S> {
 
     /// `c`, seen `at`: warned of, and recorded. One that goes on (`standing`) is written once a minute.
     fn claimed(&mut self, c: Conflict, at: SystemTime, now: SystemTime, standing: bool) {
-        let same = self.last.as_ref().is_some_and(|l| l.address == c.address && l.other_mac == c.other_mac);
+        let same = self.last.as_ref().is_some_and(|l| l.address == c.address && l.other_mac == c.other_mac)
+            && (c.other_mac != UNKNOWN_MAC || !self.shown.as_ref().is_some_and(|v| given_up(v, at)));
         if self.warned.len() > 64 {
             self.warned.clear();
         }
@@ -536,7 +565,7 @@ pub use sys::boot_time;
 #[cfg(windows)]
 mod sys {
     use super::*;
-    use windows_sys::Win32::Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, NO_ERROR};
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_EVT_CHANNEL_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, NO_ERROR};
     use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetBestInterface, GetIfTable2, GetUnicastIpAddressTable, MIB_IF_TABLE2, MIB_UNICASTIPADDRESS_TABLE};
     use windows_sys::Win32::Networking::WinSock::{IpDadStateDuplicate, AF_INET, NL_DAD_STATE};
     use windows_sys::Win32::System::EventLog::{EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml, EVT_HANDLE};
@@ -639,13 +668,15 @@ mod sys {
             Ok(interfaces()?.into_iter().filter_map(|i| i.mac).collect())
         }
 
-        fn events(&mut self, log: Log) -> Result<Vec<String>, String> {
+        fn events(&mut self, log: Log) -> Result<Option<Vec<String>>, String> {
             let now = SystemTime::now();
             // Never past now: after a clock set back, what is recorded now is looked for too.
             let since = self.read.get(log.channel()).map_or_else(boot_time, |read| *read.min(&now) - OVERLAP);
             let events = read(log, &conflict_query(log, since))?;
             // Only a read that answered moves on: what an unread log holds is asked for again.
-            self.read.insert(log.channel(), now);
+            if events.is_some() {
+                self.read.insert(log.channel(), now);
+            }
             Ok(events)
         }
 
@@ -672,13 +703,22 @@ mod sys {
     /// never a subscription: a log that stopped answering is an error at once, where a subscription left behind
     /// would only stay quiet.
     ///
-    /// A service's own account read both on a guest. Where it may not, this fails, and the status says so.
-    fn read(log: Log, query: &str) -> Result<Vec<String>, String> {
+    /// A service's own account read both on a guest. Where it may not, this fails, and the status says so. `None` where
+    /// this Windows has no such log. ⚠ One that is switched off reads as empty.
+    fn read(log: Log, query: &str) -> Result<Option<Vec<String>>, String> {
+        read_channel(log.channel(), log, query)
+    }
+
+    fn read_channel(channel: &str, log: Log, query: &str) -> Result<Option<Vec<String>>, String> {
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        let (channel, query) = (wide(log.channel()), wide(query));
+        let (channel, query) = (wide(channel), wide(query));
         // SAFETY: both strings are NUL-terminated and outlive the call; 0 is this machine.
         let found = unsafe { EvtQuery(0, channel.as_ptr(), query.as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
         if found == 0 {
+            // SAFETY: reads this thread's last error.
+            if unsafe { GetLastError() } == ERROR_EVT_CHANNEL_NOT_FOUND {
+                return Ok(None);
+            }
             return Err(unreadable(log, "asked"));
         }
         let found = Handle(found);
@@ -697,7 +737,7 @@ mod sys {
             out.push(render(log, &Handle(event))?);
         }
         out.reverse();
-        Ok(out)
+        Ok(Some(out))
     }
 
     /// What could not be done with a log, with this thread's last error.
@@ -743,9 +783,15 @@ mod sys {
         #[test]
         fn a_quiet_log_is_read_as_empty() {
             for log in Log::ALL {
-                assert_eq!(read(log, "*[System[Provider[@Name='lgr-no-such-provider'] and EventID=4199]]"), Ok(vec![]));
+                assert_eq!(read(log, "*[System[Provider[@Name='lgr-no-such-provider'] and EventID=4199]]"), Ok(Some(vec![])));
                 assert!(read(log, "*[System[").unwrap_err().contains(log.name()));
             }
+        }
+
+        /// A log this Windows does not have is no log that cannot be read.
+        #[test]
+        fn a_log_that_is_not_there_is_told_from_one_that_cannot_be_read() {
+            assert_eq!(read_channel("LGR-No-Such-Channel/Admin", Log::DhcpClient, "*"), Ok(None));
         }
 
         /// Windows takes the conflicts' own query, and gives an event in the form its reader takes apart. Any
@@ -755,7 +801,7 @@ mod sys {
             for log in Log::ALL {
                 read(log, &conflict_query(log, SystemTime::now())).expect("the conflicts' query");
             }
-            let events = read(Log::System, "*[System[EventID>0]]").expect("any event");
+            let events = read(Log::System, "*[System[EventID>0]]").expect("any event").expect("the System log");
             assert!(!events.is_empty() && events.len() <= MOST);
             let times: Vec<_> = events
                 .iter()
@@ -797,6 +843,8 @@ mod tests {
         macs: Result<Vec<[u8; 6]>, String>,
         events: VecDeque<Result<Vec<String>, String>>,
         dhcp: VecDeque<Result<Vec<String>, String>>,
+        /// This Windows has no such log.
+        without: Option<Log>,
         /// When set, a look waits here for a word before it reads anything.
         gate: Option<std::sync::mpsc::Receiver<()>>,
         here: Option<Ipv4Addr>,
@@ -814,9 +862,12 @@ mod tests {
         fn macs(&mut self) -> Result<Vec<[u8; 6]>, String> {
             self.macs.clone()
         }
-        fn events(&mut self, log: Log) -> Result<Vec<String>, String> {
+        fn events(&mut self, log: Log) -> Result<Option<Vec<String>>, String> {
+            if self.without == Some(log) {
+                return Ok(None);
+            }
             let events = if log == Log::System { &mut self.events } else { &mut self.dhcp };
-            events.pop_front().unwrap_or_else(|| Ok(vec![]))
+            events.pop_front().unwrap_or_else(|| Ok(vec![])).map(Some)
         }
         fn here(&mut self) -> Option<Ipv4Addr> {
             self.here
@@ -832,7 +883,7 @@ mod tests {
     }
 
     fn fake(duplicate: bool, events: Vec<Result<Vec<String>, String>>) -> Fake {
-        Fake { rows: Ok(vec![row(duplicate)]), macs: Ok(vec![OURS]), events: events.into(), dhcp: VecDeque::new(), gate: None, here: Some(LAN), adverts: vec![], browsed: 0 }
+        Fake { rows: Ok(vec![row(duplicate)]), macs: Ok(vec![OURS]), events: events.into(), dhcp: VecDeque::new(), without: None, gate: None, here: Some(LAN), adverts: vec![], browsed: 0 }
     }
 
     /// Midnight UTC of 2027-01-15, and `secs` more.
@@ -1326,6 +1377,65 @@ mod tests {
         let mut w = watch(&dir, fake(true, vec![Err("the log is shut".into())]));
         let said = w.look(at(60));
         assert_eq!((said["on"].as_bool(), said["conflict"]["address"].as_str()), (Some(false), Some("192.0.2.10")));
+    }
+
+    /// A Windows without the DHCP client's own log: that part is said, the rest is looked at. Without a System log
+    /// nothing is certain.
+    #[test]
+    fn a_windows_without_the_dhcp_clients_log_says_that_part_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = watch(&dir, fake(false, vec![Ok(vec![]), Ok(vec![tcpip("2027-01-15T00:01:05Z", "192.0.2.10", "02-00-00-AB-CD-EF")])]));
+        w.stack.without = Some(Log::DhcpClient);
+        let part = "the DHCP client's log, which this Windows does not have";
+        assert_eq!(w.look(at(60)), serde_json::json!({ "on": true, "by": "windows", "address": "192.0.2.10", "interface": "Ethernet", "conflict": null, "notLookedAt": part }));
+        let said = w.look(at(90));
+        assert_eq!((said["on"].as_bool(), said["conflict"]["address"].as_str(), said["notLookedAt"].as_str()), (Some(true), Some("192.0.2.10"), Some(part)));
+        w.stack.rows = Err("the table is shut".into());
+        let said = w.look(at(120));
+        assert_eq!((said["on"].as_bool(), said["reason"].as_str(), said["notLookedAt"].as_str()), (Some(false), Some("the table is shut"), Some(part)));
+        w.stack.rows = Ok(vec![row(false)]);
+        w.stack.without = None;
+        assert!(w.look(at(150)).get("notLookedAt").is_none(), "it is there now");
+        w.stack.without = Some(Log::System);
+        let said = w.look(at(180));
+        assert_eq!((said["on"].as_bool(), said["reason"].as_str()), (Some(false), Some("Windows' System log is missing")));
+    }
+
+    /// Without a MAC only the time tells one conflict from the next: "since" goes on while the one before was not
+    /// given up, over a start of the server too. Where the MAC is known it is the same machine again, as on Linux.
+    #[test]
+    fn a_conflict_without_a_mac_begins_anew_once_the_one_before_was_given_up() {
+        for (case, minutes, restarted, first) in [
+            ("within the while", 14, false, "2027-01-15T00:00:00Z"),
+            ("within it, the server started again", 14, true, "2027-01-15T00:00:00Z"),
+            ("given up", 15, false, "2027-01-15T00:15:00Z"),
+            ("given up, the server started again", 15, true, "2027-01-15T00:15:00Z"),
+        ] {
+            for named in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let start = || {
+                    let mut w = watch(&dir, fake(true, vec![]));
+                    if named {
+                        w.named.insert(LAN, THEIRS);
+                    }
+                    w
+                };
+                let mut w = start();
+                w.stack.adverts = vec![copy_at(LAN, "another-start")];
+                assert_eq!(w.look(at(0))["conflict"]["probableClone"], true);
+                w.stack.adverts.clear();
+                w.stack.rows = Ok(vec![row(false)]);
+                w.look(at(30));
+                if restarted {
+                    w = start();
+                }
+                w.stack.rows = Ok(vec![row(true)]);
+                let said = w.look(at(minutes * 60));
+                let goes_on = named || minutes < 15;
+                assert_eq!(said["conflict"]["firstSeen"], if named { "2027-01-15T00:00:00Z" } else { first }, "{case}, named {named}");
+                assert_eq!(said["conflict"]["probableClone"], goes_on, "{case}, named {named}: what made it a copy goes with it");
+            }
+        }
     }
 
     #[test]
