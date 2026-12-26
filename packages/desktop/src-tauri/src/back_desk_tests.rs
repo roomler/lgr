@@ -42,6 +42,8 @@ struct Server {
     deaf: bool,
     /// From before section 7.
     no_not_made: bool,
+    /// A sale begins between its two questions.
+    sells: bool,
     /// What it answers instead, while there is any.
     says: Vec<Result<TurnAnswer, String>>,
     admin_asks: Vec<String>,
@@ -111,6 +113,9 @@ impl Server {
                 self.turn = None;
             }
             return self.says.remove(0);
+        }
+        if self.sells {
+            return no("sells", &["sale_in_hand"]);
         }
         match self.turn.as_mut().filter(|t| Some(&t.id) == q.turn.as_ref() && t.at != At::Started) {
             Some(t) => {
@@ -346,6 +351,10 @@ impl Run<'_> {
     }
     fn round(&self) {
         self.w.now.set(self.w.now.get() + 61);
+        // The reporter's look at the LGR window.
+        if self.w.said_open.get().is_some() {
+            window_is(self, self.open());
+        }
         tick(self, false);
         self.report();
         let mut hub = self.w.hub.borrow_mut();
@@ -757,6 +766,31 @@ fn whatever_the_hub_or_the_check_does_in_the_middle_the_next_till_goes() {
                 }
                 assert!(at >= if not_now { 3 } else { 6 }, "{by:?} {fault:?}: only {at} steps");
             }
+        }
+    }
+}
+
+/// The check's verdict lands at any moment between the first question and the answer to the second, which is a `no`, and
+/// the press is called off: the verdict stands, and is said or acted on. An older copy of the turn would undo it.
+#[test]
+fn a_verdict_that_lands_between_the_two_questions_is_not_undone() {
+    for fault in [Fault::Proven, Fault::CheckFails] {
+        for at in 0..6 {
+            let w = world(fault, at);
+            w.own_turn();
+            w.hub.borrow_mut().sells = true;
+            let r = w.run(Y);
+            press(&r, X).unwrap();
+            tick(&r, false);
+            assert!(w.steps.get() > at, "no step {at}");
+            let held = w.state().held.unwrap();
+            assert_eq!((held.ui, held.check_failed), (fault == Fault::Proven, fault == Fault::CheckFails), "at {at}");
+            assert!(call_off(&r));
+            w.hub.borrow_mut().sells = false;
+            w.now.set(w.now.get() + 3600);
+            let r = lives(&w, r, |r| r.report(), 5);
+            assert_eq!(r.version, if fault == Fault::Proven { Y } else { X }, "at {at}");
+            assert_eq!((w.state().held, w.hub.borrow().turn.clone()), (None, None), "{fault:?} at {at}: the next till goes");
         }
     }
 }
