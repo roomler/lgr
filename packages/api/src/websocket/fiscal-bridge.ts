@@ -16,7 +16,7 @@
  *     { type: 'fiscal:bridge:registered', deviceNumber, manufacturer }
  *     { type: 'fiscal:bridge:error', message, code?, own? }   (`own`: in use by this page's own other connection, #1649)
  *     { type: 'fiscal:bridge:evicted', message }     (an admin took the device over)
- *     { type: 'fiscal:command', commandId, frame: base64, protocol?: 'isl', timeoutMs? }
+ *     { type: 'fiscal:command', commandId, frame: base64, protocol?: 'isl', timeoutMs?, probe? }   (`probe`: the hub's own read, no use of the till)
  *     { type: 'fiscal:bridge:info', deviceNumber, device, responding }   (Eltrade, after registration)
  *
  * `protocol`/`timeoutMs` are optional: a relay that predates them ignores both and falls back
@@ -44,14 +44,15 @@
  */
 
 import { FiscalDevice } from 'db/models'
-import { TAKEN_OFF, TRY_AGAIN, bridgeRoleRefusal, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, probeBridgeDevice, refusalFor, sayTakenOff, takeBack, takenOffMeanwhile, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
+import { TAKEN_OFF, TRY_AGAIN, bridgeRoleRefusal, createBridgePrinter, goneWhileAway, letGo, letGoNotOurs, markLost, markOnline, offHome, refusalFor, sayTakenOff, takeBack, takenOffMeanwhile, tellBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { answerPing, refusedInWords } from './till-give-back.js'
 import { TWO_PCS, anotherPcHas, heardFrom, setTwinHub } from './till-twin.js'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
 import type { FiscalExchangeOptions } from 'fiscal/types'
 import { createAuditEntry } from 'services/biz/audit-log.service'
-import { askPrinterAfterUpdate } from './till-printer-ask.js'
+import { askAfterRegistration } from './till-printer-ask.js'
+import { asksForTheHub } from 'fiscal/hub-read'
 import { requestVia } from '../front/front-guard.js'
 import { logger } from 'services/logger'
 import { randomUUID } from 'crypto'
@@ -267,7 +268,7 @@ function createSendCommand(ws: any): (frame: Buffer, opts?: FiscalExchangeOption
           commandId,
           frame: frame.toString('base64'),
           ...(opts?.protocol ? { protocol: opts.protocol } : {}),
-          ...(opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+          ...(opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}), ...(asksForTheHub() ? { probe: true } : {}),
         }))
       } catch (e: any) {
         clearTimeout(timer)
@@ -775,9 +776,8 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   ws.send(JSON.stringify({ type: 'fiscal:bridge:registered', deviceNumber, manufacturer }))
   logger.info({ deviceNumber, deviceId: String(device._id) }, 'Fiscal bridge registered via WebSocket')
 
-  askPrinterAfterUpdate(printerHolderOf(principal), deviceIdStr, () => sameSocket(bridgeConnections.get(key), ws)) // #1526
-  // The Eltrade answers a harmless identity read: check now that the port is this device and listens, not on the first sale.
-  if (manufacturer === 'eltrade') void probeBridgeDevice(ws, device, printer, () => sameSocket(bridgeConnections.get(key), ws))
+  const stillHeld = () => sameSocket(bridgeConnections.get(key), ws)
+  askAfterRegistration({ deviceId: deviceIdStr, device, till, held: stillHeld, commandOut: () => hub.commandOut({ ws }), onRead: manufacturer === 'eltrade' ? s => tellBridgeDevice(ws, device, s, stillHeld) : undefined })
 }
 
 /** #1222: a registration that failed is answered with a code the bridge tries again on, and closed: never left authenticated and unanswered. */

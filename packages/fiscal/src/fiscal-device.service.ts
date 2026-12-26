@@ -14,6 +14,7 @@ import { outsideRequest } from 'db/home/request-context'
 import { PRINTING_COMMANDS, deviceTurn, outsideTurns } from './device-turn.js'
 import { watchReceipt } from './receipt-left.js'
 import { noteAnswered } from './device-reach.js'
+import { forgetHubRead, isHandedOn, statusOrWaitedFor } from './hub-read.js'
 import { FiscalNotConnectedError } from './errors.js'
 import { resolveFiscalTcpTarget, fiscalTcpPolicy, type FiscalTcpPolicy } from './tcp-target.js'
 import { logger } from 'services/logger'
@@ -184,11 +185,16 @@ export function getPrinter(deviceId: string): IFiscalPrinter {
     view = tracked(
       printer,
       (method, result) => {
+        if (isHandedOn(result)) return // FR-20.128: read before, by the hub, and noted then
         noteAnswered(deviceId, method, result)
         heardFromHolder(deviceId, printer, method, result)
       },
       // #1286: each command's outcome says whether a receipt may be left open on the device (`receipt-left.ts`).
-      (method, run) => watchReceipt(deviceId, method, PRINTING_COMMANDS.has(method) ? deviceTurn(deviceId, async () => run()) : run()),
+      (method, run) => {
+        if (method === 'getStatus') return statusOrWaitedFor(deviceId, view!, run as () => Promise<FiscalDeviceStatus>)
+        forgetHubRead(view!)
+        return watchReceipt(deviceId, method, PRINTING_COMMANDS.has(method) ? deviceTurn(deviceId, async () => run()) : run())
+      },
     )
     trackedPrinters.set(printer, view)
   }

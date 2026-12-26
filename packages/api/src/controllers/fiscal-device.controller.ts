@@ -12,7 +12,7 @@ import {
   isDeviceConnected,
   lastFiscalized,
 } from 'fiscal/fiscal-device.service'
-import { noteDeviceState } from 'fiscal/device-reach'
+import { forgetStatusAnswer, noteDeviceState } from 'fiscal/device-reach'
 import { fiscalCapabilities } from 'fiscal/capabilities'
 import { can } from 'services/biz/access/evaluate'
 import { onDevice, printDeviceReport, type DeviceReportRequest, type DeviceRow, type Status } from 'fiscal/device-command'
@@ -278,7 +278,11 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
       const closes = !!body.manufacturer && body.manufacturer !== existing.manufacturer && isDeviceConnected(id)
       // B51: a deactivation, a type off TCP or that close ends the server's hold: no start opens the device again.
       const endsHold = editEndsServerHold(existing, changes, closes)
-      const saved = await r.fiscalDevices.updateInOrg(id, orgId, changes as any, {}, endsHold ? { unset: ['serverHeldAt'] } : {})
+      // FR-20.128: what the device answered another maker's driver says nothing of this one's.
+      const newDriver = !!body.manufacturer && body.manufacturer !== existing.manufacturer
+      const unset = [...(endsHold ? ['serverHeldAt'] : []), ...(newDriver ? ['statusAnsweredAt'] : [])]
+      const saved = await r.fiscalDevices.updateInOrg(id, orgId, changes as any, {}, unset.length ? { unset } : {})
+      if (newDriver) forgetStatusAnswer(id)
 
       // A live connection still runs the driver of the OLD manufacturer — replace it.
       if (closes) {

@@ -183,7 +183,7 @@ async function listDevices(orgId: string) {
   return res.json() as Promise<any>
 }
 
-it('a Tremol and a Datecs are asked nothing as their bridge registers, nor when their driver is changed under it (#1650)', async () => {
+it('a Tremol and a Datecs not known to answer a status are asked nothing as their bridge registers, nor when their driver is changed under it (#1650, FR-20.128)', async () => {
   for (const [manufacturer, deviceNumber] of [['tremol', 'ZK123456'], ['datecs', 'DT123456']]) {
     const org = await createTestOrg()
     const warehouse = await createTestWarehouse(org._id)

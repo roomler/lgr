@@ -24,6 +24,8 @@ export interface IFiscalDevice extends TenantEntity {
   bridgeLostAt?: Date
   /** B51 (row 94): the server holds it over TCP, since a person's Connect opened it then (`db/models/fiscal-device.model.ts`). */
   serverHeldAt?: Date
+  /** FR-20.128: when it first answered a status (`fiscal/device-reach.ts#answersStatus`). */
+  statusAnsweredAt?: Date
   firmwareVersion?: string
   isActive: boolean
   deactivatedAt?: Date
