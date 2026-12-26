@@ -349,6 +349,10 @@ Built to the page, section by section (`packages/desktop/src-tauri`): the state 
   automatic updates off too (`on_check` → `Origin::Button`); `turn` only wakes a promise that waits.
 - ⚠ **`seq` lives in `turn-state.json`**, taken before every report, the start guard's too: never reset it (row 93).
   The manifest is asked with `turn=1` (row 71).
+- ⚠ **B57 (`check.rs`; why: `docs/history/nodes.md`): on trial until the check's verdict, never until `shell_ready`.** Only
+  `Proven` calls `mark_started`, `Kept::settle`, `TurnState::proven`. "On trial" is `UpdateState::on_trial`, never `attempting`.
+  `failed` is only for what worked under X (`Snapshot`): a new way to fail goes through `Watch::fails`. `updateCheck` waits for
+  its turn's `started`; to a hub that acknowledges none, never `passed` for `held`. `update-check.json` is its own file.
 - ⚠ `shell_ready` keeps a candidate of a newer version fetched and waiting for its turn (fetch once and keep), and
   settles the kept installers only otherwise (`main.rs`, before `rollback::Kept::settle`, which is not B56's file).
 - ⚠ **A command that blocks runs in `spawn_blocking`; never `block_on` on a tokio worker** (#1470): an `async fn`

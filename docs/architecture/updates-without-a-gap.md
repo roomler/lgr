@@ -1452,6 +1452,22 @@ it does so after every registration of a bridge (`packages/api/src/websocket/fis
   ([One till at a time](#one-till-at-a-time), row 90). The
   Desktops page shows each check and its reason
   for each till.
+- **Built, the shell's side** (FR-20.128, B57, `packages/desktop/src-tauri/src/check.rs`), with these
+  readings of the text above:
+  - A failure is watched without a break for the whole 3 minutes: a server that went away, or a machine
+    that slept, starts the watch again. Past 15 minutes from the install nothing fails any more but a
+    printer that is owed.
+  - **The three unanswered commands of a printer that is owed send the till back only where that device
+    answered in the hour before the installer**, and never after the machine started again. Row 38 has no
+    such condition, but the hub reads the device's status by itself (#1526, every 3 seconds): on a printer
+    that is off, with its port still there, three reads fail within seconds, and every such till would go
+    back.
+  - A printer that no command reached is *not made*, `not_asked`: its silence says nothing. The verdict is
+    then *proven but for the printer*.
+  - A snapshot that is missing (a shell from before), of another version, or more than 15 minutes old at
+    Y's first start gives `not_before` and `silent_before`.
+  - The server's build is the `x-lgr-build` of its answers, the web app's build: an update of the server
+    that leaves the web app as it was is not seen as `server_changed`.
 - **The trial ends at the verdict, not at `shell_ready`.** This changes a built rule: X's installer
   must outlive `shell_ready`, or a failed check has nothing to go back with. The count of starts
   without the shell's page still ends at `shell_ready`.

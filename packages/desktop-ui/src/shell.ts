@@ -95,6 +95,8 @@ export interface ShellStatus {
     withdrawn?: { version: string; reason: string; at: number } | null
     /** #1526 — for how many seconds more the last fiscal command keeps the till in use. */
     busySecs?: number | null
+    /** B57 — the verdict of the running version's check after an update; absent once it is proven. */
+    check?: { outcome: 'back' | 'printer_owed' | 'held'; version: string; from: string; byItself: boolean } | null
   }
   /** The desktop's assignment (C06/C07). `managed` means an admin set `startPath`. */
   assignment: { startPath: string | null; managed: boolean }
@@ -336,6 +338,11 @@ export function onUpdateNotice(up: (n: UpdateNotice) => void, down: () => void):
   if (!inShell) return
   void listen<UpdateNotice>('shell:update-notice', e => up(e.payload))
   void listen<boolean>('shell:update-notice-end', () => down())
+}
+
+/** B57: the check of the running version after its update came to a verdict (`status.update.check`). */
+export function onUpdateChecked(changed: () => void): void {
+  if (inShell) void listen('shell:update-check', () => changed())
 }
 
 /** B56: the version a notice is up for now, for a page that loads while it is. */
