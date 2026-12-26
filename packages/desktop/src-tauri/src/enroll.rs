@@ -267,6 +267,16 @@ fn registered_after(dir: &std::path::Path, recheck: Duration) -> Result<Stored, 
 
 /// `mint_token` on a deadline of the caller's: a machine shutting down has seconds, not twenty.
 pub fn mint_token_within(server_url: &str, timeout: Duration) -> Result<String, EnrollError> {
+    mint_saying(server_url, timeout, &mut false)
+}
+
+/// A gateway answered with no server behind it: as good as no answer (B57 step 3, section 9).
+fn no_server_behind(status: u16) -> bool {
+    matches!(status, 502..=504)
+}
+
+/// `gateway`: the refusal was a gateway's. ⚠ Beside the code, which the bridge reads as it always did.
+fn mint_saying(server_url: &str, timeout: Duration, gateway: &mut bool) -> Result<String, EnrollError> {
     let dir = keystore::secure_dir().map_err(|_| EnrollError("no_secure_storage".into()))?;
     let mut stored = registered(&dir)?;
     let secret = keystore::load_secret(&dir).ok_or_else(|| EnrollError("no_key".into()))?;
@@ -324,6 +334,7 @@ pub fn mint_token_within(server_url: &str, timeout: Duration) -> Result<String, 
                     continue;
                 }
             }
+            *gateway = no_server_behind(status.as_u16());
             return Err(EnrollError(if code.is_empty() { "token_failed".into() } else { code }));
         }
 
@@ -458,7 +469,8 @@ fn self_body(
 /// B56 (#1287): a question of the turn, `POST /api/desktop/v1/turn`, within `timeout` for each of its
 /// two requests. `Ok(None)`: the route is not there, a hub from before the turn, which gives no turn.
 pub fn turn_question(server_url: &str, question: &crate::update::Question, timeout: Duration) -> Result<Option<crate::update::TurnAnswer>, EnrollError> {
-    let token = mint_token_within(server_url, timeout)?;
+    let mut gateway = false;
+    let token = mint_saying(server_url, timeout, &mut gateway).map_err(|e| if gateway { EnrollError("server_away".into()) } else { e })?;
     let url = format!("{}/api/desktop/v1/turn", server_url.trim_end_matches('/'));
     let res = crate::trust::desktop_headers(client_within(server_url, timeout)?.post(&url), server_url, &token)
         .json(question)
@@ -467,10 +479,19 @@ pub fn turn_question(server_url: &str, question: &crate::update::Question, timeo
         return Ok(None);
     }
     if !res.status().is_success() {
-        return Err(EnrollError("turn_failed".into()));
+        return Err(EnrollError(turn_refusal(res.status().as_u16()).into()));
     }
     let v: serde_json::Value = res.json().map_err(|_| EnrollError("bad_response".into()))?;
     crate::update::parse_turn_answer(&v).map(Some).ok_or_else(|| EnrollError("bad_response".into()))
+}
+
+/// Section 9: what an answer of the turn's route with no success says (`way_back::unanswered`).
+fn turn_refusal(status: u16) -> &'static str {
+    match status {
+        401 | 403 | 426 => "turn_refused",
+        s if no_server_behind(s) => "server_away",
+        _ => "turn_failed",
+    }
 }
 
 /// What `report_self` learned.

@@ -792,6 +792,13 @@ fn act_on_shell_request(app: &AppHandle, action: ShellAction) {
     }
 }
 
+/// Load the page of the till's window again, where it shows the server's.
+pub fn reload(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(WEB_LABEL).filter(|_| PAGE_LOADED.load(std::sync::atomic::Ordering::SeqCst)) {
+        let _ = w.eval("window.location.reload()");
+    }
+}
+
 /// Close `lgr-web` if it exists. A hidden signed-in webview would show the previous shift's
 /// user (C10's trap), so it is destroyed rather than hidden.
 pub fn close(app: &AppHandle) {

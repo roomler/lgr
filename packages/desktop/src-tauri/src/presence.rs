@@ -204,8 +204,8 @@ pub enum Event {
     Revoked(String),
     /// FR-14.28 — an admin asked this desktop to update, or (B56) the turn came free: who, `by`.
     UpdateRequested(crate::update::UpdateBy),
-    /// FR-20.128, row 92: an administrator asks this till to go back from the version `from`.
-    GoBack { id: String, from: String },
+    /// FR-20.128, row 92: an administrator asks this till to go back, or withdraws that.
+    Admin(crate::back_desk::AdminSays),
     /// FR-20.82 — the org moved to its own server: the signed instruction, and the server's name.
     /// Only `repoint::verify` decides whether it is believed.
     Repoint { instruction: String, name: String },
@@ -487,7 +487,7 @@ fn connect_once(
                         update_requested(by);
                         on_event(Event::UpdateRequested(by))
                     }
-                    Some(Incoming::GoBack { id, from }) => on_event(Event::GoBack { id, from }),
+                    Some(Incoming::Admin(word)) => on_event(Event::Admin(word)),
                     // FR-20.82: the refusal (`org_moved`) and the close follow; the loop ends there.
                     Some(Incoming::Repoint { instruction, name }) => on_event(Event::Repoint { instruction, name }),
                     Some(Incoming::Moved { name }) => on_event(Event::Moved { name }),
@@ -516,7 +516,7 @@ pub enum Incoming {
     Revoked(String),
     /// `desktop:update`, and who sent it (#1416 mend 2): no `by` reads as `admin`.
     Update(crate::update::UpdateBy),
-    GoBack { id: String, from: String },
+    Admin(crate::back_desk::AdminSays),
     /// The server turned the credential down, with the code it gave (for the log).
     Refused(String),
     Repoint { instruction: String, name: String },
@@ -533,9 +533,14 @@ pub fn classify(text: &str) -> Option<Incoming> {
         )),
         "desktop:update" => Some(Incoming::Update(crate::update::UpdateBy::of_message(&v))),
         // ⚠ An id over the wire's 64 characters could never be acknowledged by its name.
-        "desktop:go-back" => {
+        "desktop:go-back" | "desktop:go-back-withdrawn" => {
             let text = |k: &str, max: usize| v.get(k).and_then(|x| x.as_str()).filter(|s| !s.is_empty() && s.len() <= max).map(str::to_string);
-            Some(Incoming::GoBack { id: text("id", 64)?, from: text("from", 40)? })
+            use crate::back_desk::AdminSays;
+            let id = text("id", 64)?;
+            Some(Incoming::Admin(match v.get("type").and_then(|t| t.as_str()) {
+                Some("desktop:go-back") => AdminSays::GoBack { id, from: text("from", 40)? },
+                _ => AdminSays::Withdrawn { id },
+            }))
         }
         "desktop:repoint" => Some(Incoming::Repoint {
             instruction: v.get("instruction")?.as_str()?.to_string(),
@@ -797,7 +802,9 @@ mod tests {
         assert_eq!(classify(r#"{"type":"desktop:update"}"#), Some(Incoming::Update(UpdateBy::Admin)));
         assert_eq!(classify(r#"{"type":"desktop:update","by":"admin"}"#), Some(Incoming::Update(UpdateBy::Admin)));
         assert_eq!(classify(r#"{"type":"desktop:update","by":"turn"}"#), Some(Incoming::Update(UpdateBy::Turn)));
-        assert_eq!(classify(r#"{"type":"desktop:go-back","id":"77aa","from":"1.4.0"}"#), Some(Incoming::GoBack { id: "77aa".into(), from: "1.4.0".into() }));
+        assert_eq!(classify(r#"{"type":"desktop:go-back","id":"77aa","from":"1.4.0"}"#), Some(Incoming::Admin(crate::back_desk::AdminSays::GoBack { id: "77aa".into(), from: "1.4.0".into() })));
+        assert_eq!(classify(r#"{"type":"desktop:go-back-withdrawn","id":"77aa"}"#), Some(Incoming::Admin(crate::back_desk::AdminSays::Withdrawn { id: "77aa".into() })));
+        assert_eq!(classify(r#"{"type":"desktop:go-back-withdrawn"}"#), None);
         assert_eq!(classify(r#"{"type":"desktop:go-back","from":"1.4.0"}"#), None);
         assert_eq!(
             classify(r#"{"type":"desktop:repoint","instruction":"a.b.c","node":"master-x","name":"Kasa"}"#),

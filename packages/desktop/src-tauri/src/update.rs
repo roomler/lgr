@@ -1398,6 +1398,9 @@ pub enum WordStep {
     Started,
     Verdict,
     GiveBack,
+    /// Section 7 of a way back: its yes was had, and no installer of it runs or will. ⚠ Never kept in
+    /// `HeldTurn::word`: the version before does not know it, and would read no state at all.
+    BackNotMade,
 }
 
 /// One word of the holder of a turn. ⚠ Every word names its turn, and every word but `give_back` the
@@ -1480,6 +1483,11 @@ impl TurnWord {
     /// It will not install now: it installed nothing (section 4).
     pub fn give_back(turn: &str) -> Self {
         Self::of(WordStep::GiveBack, turn, None)
+    }
+
+    /// The way back's yes was had, and it was not made: `why`, in at most 40 characters.
+    pub fn back_not_made(turn: &str, version: &str, why: &str) -> Self {
+        Self { reason: Some(why.chars().take(40).collect()), ..Self::of(WordStep::BackNotMade, turn, Some(version)) }
     }
 
     /// Whether `ack` acknowledges THIS word: its step and its turn, and `ack: true`.
@@ -1687,6 +1695,22 @@ pub struct HeldTurn {
     /// one of its own: the version before may not know it, and would read no state at all.
     #[serde(default)]
     pub alone: Option<HeldStep>,
+    /// The till's OWN turn, brought to `failed` by this press or ask and by no failed check: with it gone, the
+    /// turn goes back to `started` (`TurnState::unasked`).
+    #[serde(default)]
+    pub pressed: Option<crate::way_back::AskedBack>,
+    /// The hub's yes to go back said `notMade`: it knows the word `back_not_made`.
+    #[serde(default)]
+    pub not_made_ok: bool,
+    /// Why its way back was not made. ⚠ On disk before the printer opens: no installer starts for it again.
+    #[serde(default)]
+    pub not_made: Option<String>,
+    /// An installer of its way back was about to start (`install::keep_installer_path`).
+    #[serde(default)]
+    pub back_spawned: bool,
+    /// The hub ended the turn with the check's verdict while a press held it: given back, it is over.
+    #[serde(default)]
+    pub check_over: bool,
 }
 
 impl HeldTurn {
@@ -1713,6 +1737,11 @@ impl HeldTurn {
             asked_back: None,
             confirm_sent: false,
             alone: None,
+            pressed: None,
+            not_made_ok: false,
+            not_made: None,
+            back_spawned: false,
+            check_over: false,
         }
     }
 
@@ -1723,7 +1752,29 @@ impl HeldTurn {
 
     /// A way back's second question had no answer: that very question again.
     pub fn asks_again(&self) -> bool {
-        self.step == HeldStep::Asked && self.asked_back.is_some() && self.confirm_sent && !self.hub_ended && self.word.is_none()
+        let of_an_ask = (self.step == HeldStep::Asked && self.asked_back.is_some()) || (self.step == HeldStep::Failed && self.pressed.is_some());
+        of_an_ask && self.confirm_sent && !self.hub_ended && self.word.is_none() && self.not_made.is_none()
+    }
+
+    /// The press or the ask it goes back for.
+    pub fn back_ask(&self) -> Option<&crate::way_back::AskedBack> {
+        self.asked_back.as_ref().or(self.pressed.as_ref())
+    }
+
+    /// The word it says now: the one decided, or that its way back was not made.
+    pub fn word_now(&self) -> Option<TurnWord> {
+        let not_made = || self.not_made.as_ref().filter(|_| self.alone.is_none()).map(|why| TurnWord::back_not_made(&self.turn, &self.version, why));
+        self.word.clone().or_else(not_made)
+    }
+
+    /// Its word is only that a way back is off: said before anything new is asked.
+    pub fn owes_back_off(&self) -> Option<TurnWord> {
+        self.word_now().filter(|w| w.step == WordStep::BackNotMade || self.press_off())
+    }
+
+    /// Its own turn, given back by a press that was called off: at `started` again, its check going on.
+    fn press_off(&self) -> bool {
+        !self.legacy && self.step == HeldStep::Started && self.word.as_ref().is_some_and(|w| w.step == WordStep::GiveBack)
     }
 
     /// Row 88: as it goes back alone.
@@ -1760,7 +1811,8 @@ impl HeldTurn {
     /// start: the printer opens BEFORE the word is said, so a hub that heard it never sells on a till
     /// whose shell still waits for the answer. The hub refuses until it hears.
     pub fn refuses(&self) -> bool {
-        !self.legacy && self.word.is_none() && matches!(self.step, HeldStep::Confirmed | HeldStep::Installing | HeldStep::GoingBack | HeldStep::Unknown)
+        let off = self.not_made.is_some() && self.alone.is_none();
+        !off && !self.legacy && self.word.is_none() && matches!(self.step, HeldStep::Confirmed | HeldStep::Installing | HeldStep::GoingBack | HeldStep::Unknown)
     }
 
     /// Section 6's table: by the step and the version the shell runs, what it does now.
@@ -1780,6 +1832,9 @@ impl HeldTurn {
         // B57, row 88: alone. (Still `mine` with no installer left: it did not take, `TurnState::decide`.)
         if self.alone.is_some() {
             return if mine || !no_installer(self) { Nothing } else { Say(TurnWord::went_back(t, v, running, crate::way_back::BACK_PERSON)) };
+        }
+        if let Some(why) = self.not_made.as_ref().filter(|_| mine) {
+            return Say(TurnWord::back_not_made(t, v, why));
         }
         if self.asks_again() {
             // Another version runs: it went back by hand, maybe under a yes nobody heard.
@@ -1841,6 +1896,15 @@ pub enum Next {
     Nothing,
     /// The way back's second question, when the till is free (section 3).
     WayBack,
+}
+
+impl Next {
+    fn word(&self) -> Option<&TurnWord> {
+        match self {
+            Next::Say(w) => Some(w),
+            _ => None,
+        }
+    }
 }
 
 /// What section 6 looks at to KNOW that no installer of a turn runs or can still start. A trait so the
@@ -1925,8 +1989,10 @@ pub fn no_installer_runs(h: &HeldTurn, procs: &dyn Procs, uninstaller: Option<&s
 /// The hub's answer to a question of the turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnAnswer {
-    Yes { turn: String },
-    No { reason: String, retry_after_secs: u64 },
+    /// `not_made`: the hub knows the word `back_not_made` (`notMade`, on a yes to go back alone).
+    Yes { turn: String, not_made: bool },
+    /// `why`: what `sells` is made of (`TillSellsReason`).
+    No { reason: String, retry_after_secs: u64, why: Vec<String> },
     /// Section 2, check 1 and 2: its OWN turn, past its yes, or its own legacy hold.
     OwnTurn { turn: String, version: String, step: HeldStep, legacy: bool, back_to: Option<String> },
     /// Section 2, check 3, and section 3: a turn of its own the hub ended while it refused its printing.
@@ -1941,7 +2007,7 @@ pub fn parse_turn_answer(v: &serde_json::Value) -> Option<TurnAnswer> {
     // Section 9: 0 is a real answer (`busy` 0, `own_turn` 0); a week is not.
     let retry = |default: u64| v.get("retryAfterSec").and_then(|r| r.as_u64()).unwrap_or(default).min(3600);
     match v.get("answer")?.as_str()? {
-        "yes" => Some(TurnAnswer::Yes { turn: text("turn", 64)? }),
+        "yes" => Some(TurnAnswer::Yes { turn: text("turn", 64)?, not_made: v.get("notMade").and_then(|n| n.as_bool()).unwrap_or(false) }),
         "no" => {
             let reason: String = v.get("reason").and_then(|r| r.as_str()).unwrap_or("busy").chars().take(64).collect();
             Some(match reason.as_str() {
@@ -1957,7 +2023,11 @@ pub fn parse_turn_answer(v: &serde_json::Value) -> Option<TurnAnswer> {
                     version: text("version", 40)?,
                     retry_after_secs: retry(NO_ANSWER_ASK_SECS),
                 },
-                _ => TurnAnswer::No { reason, retry_after_secs: retry(ASK_AGAIN_SECS) },
+                _ => TurnAnswer::No {
+                    reason,
+                    retry_after_secs: retry(ASK_AGAIN_SECS),
+                    why: v.get("why").and_then(|w| w.as_array()).map(|w| w.iter().take(16).filter_map(|x| x.as_str()).map(|x| x.chars().take(40).collect()).collect()).unwrap_or_default(),
+                },
             })
         }
         "no_turn" => Some(TurnAnswer::NoTurn),
@@ -2074,17 +2144,22 @@ pub trait TurnTill {
     fn can_go_back(&self, back_to: &str) -> bool;
     /// Section 3: the way back's yes, `going_back` kept on disk before the way back starts. `Err` when
     /// it is not, and then the way back does not start.
-    fn going_back(&self, turn: &str) -> Result<(), String>;
+    /// `not_made`: the yes said that the hub knows the word `back_not_made`.
+    fn going_back(&self, turn: &str, not_made: bool) -> Result<(), String>;
+    /// Section 7 of a way back: no installer of `turn`'s way back runs or will, `why`. On disk FIRST, then the
+    /// till carries fiscal commands again. `Err`: not on disk, and nothing changed.
+    fn not_made(&self, turn: &str, why: &str) -> Result<(), String>;
     /// Start the way back's installer, as `install`. On Windows a success never returns.
     fn go_back(&self, turn: &str, back_to: &str) -> Result<(), String>;
     /// The hub ended the turn kept (section 6, "A kept turn the hub has ended").
     fn hub_ended(&self, turn: &str);
     /// A way back's second question refused: asked again when the till is next free, not before.
     fn way_back_later(&self, turn: &str, secs: u64);
-    /// The way back had its yes and could not run (#1418 mend 2, ruling 1): its second question is
+    /// The way back had its yes and could not run, `why` (#1418 mend 2, ruling 1): its second question is
     /// never asked again for `turn`. Kept on the turn (`way_back_stuck`) AND in this process, so a
     /// disk that refuses the write still stops it.
-    fn way_back_stuck(&self, turn: &str);
+    /// `not_made`: the hub knows that word, so it is said as soon as the disk takes it (`way_back::not_made_due`).
+    fn way_back_stuck(&self, turn: &str, why: &str, not_made: bool);
     /// Whether `h`'s way back is stuck so (on the turn, or in this process).
     fn is_stuck(&self, h: &HeldTurn) -> bool;
     /// Whether the first question may be asked now to learn `turn`'s state, at most once every
@@ -2160,7 +2235,7 @@ pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Resul
             return Ok(waits("no_answer", NO_ANSWER_ASK_SECS));
         }
         let turn = match answer {
-            Ok(TurnAnswer::Yes { turn }) => turn,
+            Ok(TurnAnswer::Yes { turn, .. }) => turn,
             other => {
                 // Answered, and not `busy` (which may have ended nothing): that yes is over on the hub.
                 if matches!(&other, Ok(TurnAnswer::No { reason, .. }) if reason != "busy") {
@@ -2187,7 +2262,7 @@ pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Resul
         }
         unanswered = true;
         match hub.confirm(&Question::confirm(version, &turn, till.window())) {
-            Ok(TurnAnswer::Yes { turn: named }) if named == turn => {
+            Ok(TurnAnswer::Yes { turn: named, .. }) if named == turn => {
                 // Section 3: the turn's name and version on disk now, before `installing`. ⚠ Fail
                 // closed (#1418 mend 1, ruling 1): a yes not on disk is a yes not heard. Nothing is
                 // said, and the first question is asked again (it ends that yes by its name) after the
@@ -2201,10 +2276,10 @@ pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Resul
                 return install_under(hub, till, &turn, version);
             }
             // Its seal may have landed: the first question, at once, ends that yes by its name.
-            Ok(TurnAnswer::No { ref reason, retry_after_secs: 0 }) if reason == "busy" => {}
+            Ok(TurnAnswer::No { ref reason, retry_after_secs: 0, .. }) if reason == "busy" => {}
             // Every other no ends the turn on the hub (`stale` ends nothing, and names no turn of
             // ours): never confirmed again, the first question after `retryAfterSec`.
-            Ok(TurnAnswer::No { reason, retry_after_secs }) => {
+            Ok(TurnAnswer::No { reason, retry_after_secs, .. }) => {
                 till.forget_asked();
                 return Ok(waits(&reason, retry_after_secs));
             }
@@ -2225,7 +2300,7 @@ fn not_given(till: &dyn TurnTill, answer: Result<TurnAnswer, String>) -> Result<
     match answer {
         Ok(TurnAnswer::Yes { .. }) => unreachable!("a yes is taken by the caller"),
         Ok(TurnAnswer::No { reason, .. }) if reason == RUNS_VERSION => Err(RUNS_VERSION.into()),
-        Ok(TurnAnswer::No { reason, retry_after_secs }) => Ok(waits(&reason, retry_after_secs)),
+        Ok(TurnAnswer::No { reason, retry_after_secs, .. }) => Ok(waits(&reason, retry_after_secs)),
         // Not kept: the next ask is answered the same, and keeps it then.
         Ok(TurnAnswer::OwnTurn { turn, version: of, step, legacy, back_to }) => {
             let _ = till.keep_turn(HeldTurn::own_turn(&turn, &of, step, legacy, back_to, now_unix()));
@@ -2294,6 +2369,8 @@ pub enum WayBack {
     Later,
     /// The yes, and the way back's installer did not start: the till stays refused until a person acts.
     Failed(String),
+    /// The yes, and no installer of it runs or will: kept so, the till sells, and the hub is told.
+    NotMade(String),
 }
 
 /// The way back's second question (section 3), for a turn kept at `failed` (after the notice) or at
@@ -2316,11 +2393,11 @@ pub fn take_way_back(hub: &dyn TurnHub, till: &dyn TurnTill, h: &HeldTurn, back_
         return WayBack::NotNow;
     }
     let mut first = true;
-    loop {
+    let not_made = loop {
         // ⚠ Nothing is refused for the question (#1540), as in `take_turn`; at `going_back` the kept turn
         // refuses on.
         match hub.confirm(&Question::confirm(&h.version, &h.turn, till.window())) {
-            Ok(TurnAnswer::Yes { turn }) if turn == h.turn => break,
+            Ok(TurnAnswer::Yes { turn, not_made }) if turn == h.turn => break not_made,
             Ok(TurnAnswer::TurnEnded { .. }) => {
                 till.hub_ended(&h.turn);
                 return WayBack::Ended;
@@ -2329,7 +2406,7 @@ pub fn take_way_back(hub: &dyn TurnHub, till: &dyn TurnTill, h: &HeldTurn, back_
                 till.hub_ended(&h.turn);
                 return WayBack::Ended;
             }
-            Ok(TurnAnswer::No { ref reason, retry_after_secs }) if !(reason == "busy" && retry_after_secs == 0) => {
+            Ok(TurnAnswer::No { ref reason, retry_after_secs, .. }) if !(reason == "busy" && retry_after_secs == 0) => {
                 // A `no` ends nothing: the turn stays at `failed`, its printing not refused.
                 till.way_back_later(&h.turn, retry_after_secs);
                 return WayBack::Later;
@@ -2343,36 +2420,56 @@ pub fn take_way_back(hub: &dyn TurnHub, till: &dyn TurnTill, h: &HeldTurn, back_
                 first = false;
             }
         }
-    }
-    go_back_under_yes(till, &h.turn, h.step == HeldStep::Failed, back_to)
+    };
+    go_back_under_yes(till, &h.turn, h.step == HeldStep::Failed, back_to, not_made, &|| None)
 }
 
-/// From the way back's yes to X's installer. `failed`: the turn was at `failed` when it was asked.
-pub fn go_back_under_yes<T: TurnTill + ?Sized>(till: &T, turn: &str, failed: bool, back_to: &str) -> WayBack {
+/// From the way back's yes to X's installer. `failed`: the turn was at `failed` when it was asked. `not_made`:
+/// the hub knows the word `back_not_made`. `off`: why it must not start after all, asked until it does.
+pub fn go_back_under_yes<T: TurnTill + ?Sized>(till: &T, turn: &str, failed: bool, back_to: &str, not_made: bool, off: &dyn Fn() -> Option<String>) -> WayBack {
+    // ⚠ Its yes is never given back. A hub that knows the word is told that nothing was made of it; for one
+    // that does not, the turn is stuck (#1418 mend 2, ruling 1): refused, until an administrator ends it.
+    let ends = |why: &str| -> bool {
+        if not_made && till.not_made(turn, why).is_ok() {
+            return true;
+        }
+        till.way_back_stuck(turn, why, not_made);
+        false
+    };
+    let called_off = |why: String| if ends(&why) { WayBack::NotMade(why) } else { WayBack::NotKept(why) };
     // The way back's yes: kept before it starts. From here the till refuses for it (section 4), and a
     // command in flight puts it off but never gives it back: the hub's yes lets no new document begin.
     // ⚠ Fail closed (mend 1, ruling 1): not on disk, no way back; the hub's refusal holds. Mend 2: a yes
     // that cannot act is never asked for again (stuck, ruling 1); at `failed` the notice waits too
     // (`way_back_after`, ruling 5), though the second question is not asked after it either.
-    if let Err(e) = till.going_back(turn) {
-        till.way_back_stuck(turn);
+    if let Err(e) = till.going_back(turn, not_made) {
+        till.way_back_stuck(turn, TURN_NOT_KEPT, not_made);
         if failed {
             till.way_back_later(turn, ASK_AGAIN_SECS);
         }
         return WayBack::NotKept(e);
     }
-    while !till.hold_when_idle() {
+    loop {
+        if let Some(why) = off() {
+            return called_off(why);
+        }
+        if till.hold_when_idle() {
+            break;
+        }
         if !till.pause(1) {
             // Stopping: nothing failed; the next start asks again at `going_back`.
             return WayBack::Later;
         }
     }
+    if let Some(why) = off() {
+        return called_off(why);
+    }
     match till.go_back(turn, back_to) {
         Ok(()) => WayBack::Gone,
-        Err(e) => {
-            till.way_back_stuck(turn);
-            WayBack::Failed(e)
-        }
+        Err(e) => match ends(&e) {
+            true => WayBack::NotMade(e),
+            false => WayBack::Failed(e),
+        },
     }
 }
 
@@ -2441,6 +2538,16 @@ pub struct TurnState {
     /// Row 92: the answer to the administrator's last ask, kept before it is said.
     #[serde(default)]
     pub back_answer: Option<crate::way_back::KeptAnswer>,
+    /// The version a failed check sends back no more by itself: its way back was not made, or the hub does not
+    /// know its verdict. A person decides.
+    #[serde(default)]
+    pub stay_on: Option<String>,
+    /// The failed check (its id) the hub answered `back_not_due` to once.
+    #[serde(default)]
+    pub not_due: Option<String>,
+    /// Why the last way back was not made, for the shell's page, until the next press.
+    #[serde(default)]
+    pub back_failed: Option<String>,
 }
 
 /// What an acknowledgement did to the turn kept.
@@ -2475,15 +2582,20 @@ impl TurnState {
     }
 
     /// The word every report carries now: the one decided for the turn kept.
-    pub fn word_to_say(&self) -> Option<&TurnWord> {
-        self.held.as_ref().and_then(|h| h.word.as_ref())
+    pub fn word_to_say(&self) -> Option<TurnWord> {
+        self.held.as_ref().and_then(HeldTurn::word_now)
     }
 
     /// Section 6, once a report is due: the word decided before, or the table's word now. A word,
     /// once decided, stays decided: what it rests on ("no installer runs or can still start") does not
     /// come undone.
     pub fn decide(&mut self, running: &str, refused: &str, no_installer: impl Fn(&HeldTurn) -> bool, now: i64) -> Next {
+        self.unasked();
         let Some(h) = self.held.as_mut() else { return Next::Nothing };
+        // Its press was called off, and another version runs now: it went back by hand, which is its word.
+        if h.press_off() && !same_version(running, &h.version) {
+            h.word = None;
+        }
         if let Some(w) = &h.word {
             return Next::Say(w.clone());
         }
@@ -2496,7 +2608,8 @@ impl TurnState {
             h.alone = None;
         }
         let next = h.next(running, refused, no_installer);
-        if let Next::Say(w) = &next {
+        // (`back_not_made` is said by `not_made`, never kept as a word)
+        if let Some(w) = next.word().filter(|w| w.step != WordStep::BackNotMade) {
             h.word = Some(w.clone());
             h.word_since = Some(now);
         }
@@ -2511,14 +2624,16 @@ impl TurnState {
             return Heard::Not;
         }
         // Acknowledged, but no longer the word kept: an answer to it was had before (#1471 item 3).
-        let Some(h) = self.held.as_mut().filter(|h| h.turn == said.turn && h.word.as_ref() == Some(said)) else {
+        let Some(h) = self.held.as_mut().filter(|h| h.turn == said.turn && h.word_now().as_ref() == Some(said)) else {
             return Heard::Already;
         };
         let goes_on = said.step == WordStep::Started
             && !h.hub_ended
             && matches!(h.step, HeldStep::Confirmed | HeldStep::Installing)
             && said.version.as_deref().is_some_and(|v| same_version(v, &h.version));
-        if goes_on {
+        // A press on the till's own turn, called off: the hub has it at `started` again, and its check goes on.
+        let press_off = h.press_off() && !h.hub_ended && !h.check_over;
+        if goes_on || press_off {
             h.step = HeldStep::Started;
             h.word = None;
             h.word_since = None;
@@ -2539,7 +2654,7 @@ impl TurnState {
     /// refuses the till's devices until it hears it, so a word is dropped only by its acknowledgement
     /// (`heard`), never by age. A PC off from Saturday to Monday says it at its first report.
     pub fn report(&mut self, window: Option<WindowWord>, promised: Option<&str>) -> ReportExtras {
-        ReportExtras { seq: self.next_seq(), window, turn: self.word_to_say().cloned(), update_wait: self.wait_now(promised), check: None, trial: None, way_back_to: None, back_answer: self.back_answer_to_say() }
+        ReportExtras { seq: self.next_seq(), window, turn: self.word_to_say(), update_wait: self.wait_now(promised), check: None, trial: None, way_back_to: None, back_answer: self.back_answer_to_say() }
     }
 
     /// `held` in the place of the turn kept. #1540: at a yes, `bridge` is told when it opens its printer by
@@ -2562,6 +2677,15 @@ impl TurnState {
             self.wait = None;
         }
         self.backs_at_start(running);
+        let gone = |v: &Option<String>| v.as_ref().is_some_and(|v| !same_version(v, running));
+        if gone(&self.stay_on) {
+            self.stay_on = None;
+        }
+        if let Some(h) = self.held.as_mut().filter(|h| !same_version(running, &h.version)) {
+            // Another version runs: what it says of the turn is that, never that Y did not go back.
+            h.not_made = None;
+            self.back_failed = None;
+        }
     }
 
     /// The running version is proven: the verdict `passed` of its turn is due. By its check (B57), or at
@@ -2601,6 +2725,9 @@ impl TurnState {
             && self.held.as_ref().is_some_and(|h| h.step == HeldStep::Started && h.word.is_none() && check.turn.as_deref() == Some(h.turn.as_str()));
         if over {
             self.held = None;
+        } else if let Some(h) = self.held.as_mut().filter(|h| matches!(check.outcome, Held | PrinterOwed) && check.turn.as_deref() == Some(h.turn.as_str())) {
+            // A press holds it: over once that press is.
+            h.check_over = h.pressed.is_some() || h.owes_back_off().is_some();
         }
         over
     }
@@ -2815,7 +2942,6 @@ pub fn take_check_now() -> Option<UpdateBy> {
     }
 }
 
-/// A word was kept just now: the turn's reporter says it at once, not at its next 15 seconds.
 /// B57 step 3: a person asked for a way back: the update loop's next tick is now.
 static BACK_NOW: AtomicBool = AtomicBool::new(false);
 
@@ -2827,6 +2953,7 @@ pub fn take_back_now() -> bool {
     BACK_NOW.swap(false, Ordering::SeqCst)
 }
 
+/// A word was kept just now: the turn's reporter says it at once, not at its next 15 seconds.
 static SAY_NOW: AtomicBool = AtomicBool::new(false);
 
 pub fn say_now() {
@@ -3792,11 +3919,11 @@ mod turn_tests {
     }
 
     fn yes() -> Result<TurnAnswer, String> {
-        Ok(TurnAnswer::Yes { turn: "T1".into() })
+        Ok(TurnAnswer::Yes { turn: "T1".into(), not_made: false })
     }
 
     fn no(reason: &str, retry: u64) -> Result<TurnAnswer, String> {
-        Ok(TurnAnswer::No { reason: reason.into(), retry_after_secs: retry })
+        Ok(TurnAnswer::No { reason: reason.into(), retry_after_secs: retry, why: vec![] })
     }
 
     impl Hub {
@@ -3963,7 +4090,10 @@ mod turn_tests {
         fn can_go_back(&self, _: &str) -> bool {
             self.way_back_valid
         }
-        fn going_back(&self, turn: &str) -> Result<(), String> {
+        fn not_made(&self, _: &str, _: &str) -> Result<(), String> {
+            unreachable!("this hub does not know the word")
+        }
+        fn going_back(&self, turn: &str, _: bool) -> Result<(), String> {
             if !self.saves_steps {
                 self.note(format!("not kept going_back {turn}"));
                 return Err(TURN_NOT_KEPT.into());
@@ -3995,7 +4125,7 @@ mod turn_tests {
                 }
             }
         }
-        fn way_back_stuck(&self, turn: &str) {
+        fn way_back_stuck(&self, turn: &str, _: &str, _: bool) {
             self.note(format!("stuck {turn}"));
             *self.stuck.borrow_mut() = Some(turn.to_string());
             if self.saves_steps {
@@ -4092,7 +4222,7 @@ mod turn_tests {
         let mut s = TurnState { held: Some(kept), ..Default::default() };
         assert_eq!(s.decide("1.2.2", "", |_| false, T0), Next::Nothing, "until it knows: nothing");
         assert_eq!(s.decide("1.2.2", "", |_| true, T0), Next::Say(TurnWord::give_back("T7")));
-        let said = s.word_to_say().cloned().unwrap();
+        let said = s.word_to_say().unwrap();
         assert_eq!(s.heard(&said, &WordAck { step: WordStep::GiveBack, turn: "T7".into(), ack: true, acted: false }), Heard::Done);
         assert!(s.held.is_none() && !s.refuses());
         assert_eq!(request_step(&r, T0 + 1, RUNNING, TillState::Idle, false, true, s.held.is_some()), RequestStep::Attempt);
@@ -4101,10 +4231,10 @@ mod turn_tests {
     #[test]
     fn the_hubs_answers_are_read_as_the_protocol_says() {
         let p = |s: &str| parse_turn_answer(&serde_json::from_str(s).unwrap());
-        assert_eq!(p(r#"{"answer":"yes","turn":"u-1","version":"1.2.3"}"#), Some(TurnAnswer::Yes { turn: "u-1".into() }));
-        assert_eq!(p(r#"{"answer":"no","reason":"first_till","retryAfterSec":60}"#), Some(TurnAnswer::No { reason: "first_till".into(), retry_after_secs: 60 }));
-        assert_eq!(p(r#"{"answer":"no","reason":"busy","retryAfterSec":0}"#), Some(TurnAnswer::No { reason: "busy".into(), retry_after_secs: 0 }), "0 is an answer");
-        assert_eq!(p(r#"{"answer":"no"}"#), Some(TurnAnswer::No { reason: "busy".into(), retry_after_secs: ASK_AGAIN_SECS }));
+        assert_eq!(p(r#"{"answer":"yes","turn":"u-1","version":"1.2.3"}"#), Some(TurnAnswer::Yes { turn: "u-1".into(), not_made: false }));
+        assert_eq!(p(r#"{"answer":"no","reason":"first_till","retryAfterSec":60}"#), Some(TurnAnswer::No { reason: "first_till".into(), retry_after_secs: 60, why: vec![] }));
+        assert_eq!(p(r#"{"answer":"no","reason":"busy","retryAfterSec":0}"#), Some(TurnAnswer::No { reason: "busy".into(), retry_after_secs: 0, why: vec![] }), "0 is an answer");
+        assert_eq!(p(r#"{"answer":"no"}"#), Some(TurnAnswer::No { reason: "busy".into(), retry_after_secs: ASK_AGAIN_SECS, why: vec![] }));
         assert_eq!(
             p(r#"{"answer":"no","reason":"own_turn","turn":"u-1","version":"1.2.3","step":"going_back","backTo":"1.2.2","retryAfterSec":0}"#),
             Some(TurnAnswer::OwnTurn { turn: "u-1".into(), version: "1.2.3".into(), step: HeldStep::GoingBack, legacy: false, back_to: Some("1.2.2".into()) })
@@ -4215,7 +4345,7 @@ mod turn_tests {
 
     #[test]
     fn a_second_question_with_no_answer_or_busy_0_asks_the_first_again_at_once() {
-        for lost in [Err("timeout".to_string()), Err("turn_failed".to_string()), no("busy", 0), Ok(TurnAnswer::Yes { turn: "T0".into() })] {
+        for lost in [Err("timeout".to_string()), Err("turn_failed".to_string()), no("busy", 0), Ok(TurnAnswer::Yes { turn: "T0".into(), not_made: false })] {
             // The first question again at once: this time a refusal.
             let t = till();
             let h = t.with_hub(scripted(vec![yes(), no("turn_held", 60)], vec![lost.clone()], Some(true)));
@@ -4235,7 +4365,7 @@ mod turn_tests {
         assert!(!t.did("held") && t.bridge.command_runs(), "nothing refused through the unanswered asks (#1540): {log:?}");
         // A yes again: the notice, the second question with a new name, never the old one.
         let t = till();
-        let h = scripted(vec![yes(), Ok(TurnAnswer::Yes { turn: "T2".into() })], vec![Err("x".into()), Ok(TurnAnswer::Yes { turn: "T2".into() })], Some(true));
+        let h = scripted(vec![yes(), Ok(TurnAnswer::Yes { turn: "T2".into(), not_made: false })], vec![Err("x".into()), Ok(TurnAnswer::Yes { turn: "T2".into(), not_made: false })], Some(true));
         assert_eq!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Installed));
         let names: Vec<_> = h.questions.borrow().iter().filter(|q| q.step == "confirm").map(|q| q.turn.clone().unwrap()).collect();
         assert_eq!(names, ["T1", "T2"]);
@@ -4361,7 +4491,7 @@ mod turn_tests {
         // Known: the word, and the printer opens before the hub can hear it (#1540).
         assert_eq!(s.decide("1.2.2", "", |_| true, T0), Next::Say(TurnWord::give_back("T1")));
         assert!(!s.refuses());
-        let w = s.word_to_say().cloned().unwrap();
+        let w = s.word_to_say().unwrap();
         assert_eq!(s.heard(&w, &WordAck { step: WordStep::GiveBack, turn: "T1".into(), ack: false, acted: false }), Heard::Not);
         assert!(!s.refuses() && s.word_to_say().is_some(), "not acknowledged: said again, the printer open");
         assert_eq!(s.heard(&w, &WordAck { step: WordStep::GiveBack, turn: "T1".into(), ack: true, acted: false }), Heard::Done);
@@ -4373,7 +4503,7 @@ mod turn_tests {
         let mut s = TurnState { held: Some(held(HeldStep::Installing)), ..Default::default() };
         s.proven("1.2.3", false);
         assert_eq!(s.decide("1.2.3", "", |_| true, T0), Next::Say(TurnWord::started("T1", "1.2.3")));
-        let w = s.word_to_say().cloned().unwrap();
+        let w = s.word_to_say().unwrap();
         // Not acknowledged, of another turn, of another step: said again.
         for ack in [
             WordAck { step: WordStep::Started, turn: "T1".into(), ack: false, acted: false },
@@ -4381,7 +4511,7 @@ mod turn_tests {
             WordAck { step: WordStep::GiveBack, turn: "T1".into(), ack: true, acted: true },
         ] {
             assert_eq!(s.heard(&w, &ack), Heard::Not);
-            assert_eq!(s.word_to_say(), Some(&w));
+            assert_eq!(s.word_to_say(), Some(w.clone()));
         }
         assert_eq!(s.heard(&w, &WordAck { step: WordStep::Started, turn: "T1".into(), ack: true, acted: true }), Heard::Started);
         assert!(!s.refuses(), "`started`: the refusal ends");
@@ -4392,10 +4522,10 @@ mod turn_tests {
         assert_eq!(s, kept, "a second answer to `started` changes nothing");
         assert_eq!(s.decide("1.2.3", "", |_| false, T0), Next::Say(TurnWord::passed("T1", "1.2.3", false)));
         let started = w;
-        let w = s.word_to_say().cloned().unwrap();
+        let w = s.word_to_say().unwrap();
         // `started` answered while the verdict is said: already had; the verdict is still said.
         assert_eq!(s.heard(&started, &WordAck { step: WordStep::Started, turn: "T1".into(), ack: true, acted: true }), Heard::Already);
-        assert_eq!(s.word_to_say(), Some(&w));
+        assert_eq!(s.word_to_say(), Some(w.clone()));
         assert_eq!(s.heard(&w, &WordAck { step: WordStep::Verdict, turn: "T1".into(), ack: true, acted: false }), Heard::Done);
         assert!(s.held.is_none());
         // The verdict answered a second time, the turn no longer kept: already had.
@@ -4525,7 +4655,7 @@ mod turn_tests {
         // Its `started` is its last word: acknowledged `acted: false`, the turn is dropped.
         let mut s = TurnState { held: Some(lost), ..Default::default() };
         let _ = s.decide(v, "", |_| true, T0);
-        let w = s.word_to_say().cloned().unwrap();
+        let w = s.word_to_say().unwrap();
         assert_eq!(s.heard(&w, &WordAck { step: WordStep::Started, turn: t.into(), ack: true, acted: false }), Heard::Done);
     }
 
@@ -5037,7 +5167,7 @@ mod turn_tests {
         let mut s = TurnState { held: Some(h), ..Default::default() };
         assert_eq!(s.decide("1.2.2", "1.2.3", |_| false, T0), Next::Nothing, "its installer may still run");
         assert_eq!(s.decide("1.2.2", "1.2.3", |_| true, T0), Next::Say(TurnWord::went_back("T1", "1.2.3", "1.2.2", "rolled_back")));
-        let w = s.word_to_say().cloned().unwrap();
+        let w = s.word_to_say().unwrap();
         assert_eq!(s.heard(&w, &WordAck { step: WordStep::Verdict, turn: "T1".into(), ack: true, acted: true }), Heard::Done, "`back` ends the turn");
         // It said `started` first: `back` from `started`, at the start of the version gone back to.
         let mut s = TurnState { held: Some(held(HeldStep::Started)), ..Default::default() };

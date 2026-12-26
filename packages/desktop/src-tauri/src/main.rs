@@ -16,6 +16,7 @@
 //! Open LGR (`lgr-web`) is FR-14.13 and lands in its own chunk. The commands below are what the
 //! shell's own Vue pages call; the remote origin gets **none** of them (see `capabilities/`).
 
+mod back_desk;
 mod bridge;
 mod check;
 mod diagnostics;
@@ -335,6 +336,10 @@ fn shell_ready(app: AppHandle, route: Option<String>) {
 /// lgr#999: the version that runs is proven, and the installer it was installed from is the way back
 /// from now on, in the place of the version's before.
 fn settle_kept(app: &AppHandle) {
+    // ⚠ X stays kept while a way back to it is asked (B57 step 3): settled at the tick that ends it.
+    if back_desk::waits(&Here(app)) {
+        return;
+    }
     let running = app.package_info().version.to_string();
     // ⚠ B56: once a run. A version fetched and kept while this one runs is its candidate too, and a
     // page of the shell loaded again must not throw it away (fetch once and keep).
@@ -611,7 +616,7 @@ fn report_extras(app: &AppHandle) -> update::ReportExtras {
     // B57: and the verdict of the check after an update, until the hub has it.
     extras.check = check_to_say(app);
     extras.trial = on_trial_undecided(app);
-    extras.way_back_to = back_offered(app).ok();
+    back_desk::on_report(&Here(app), &mut extras);
     extras
 }
 
@@ -640,146 +645,99 @@ pub(crate) fn ask_to_go_back(app: &AppHandle) {
     let _ = app.emit_to("main", "shell:way-back", ());
 }
 
-/// Why a person's last press came to nothing, for the page.
-static BACK_FAILED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The app, as a way back sees it (`back_desk.rs`, which decides).
+struct Here<'a>(&'a AppHandle);
 
-fn back_failed(why: Option<&str>) {
-    *BACK_FAILED.lock().unwrap_or_else(|p| p.into_inner()) = why.map(str::to_string);
+impl back_desk::Desk for Here<'_> {
+    fn path(&self) -> Result<std::path::PathBuf, String> {
+        paths::local_dir(self.0).map(|d| update::turn_path(&d))
+    }
+    fn process(&self) -> &way_back::Process {
+        &way_back::HERE
+    }
+    fn bridge(&self) -> &bridge::BridgeState {
+        &self.0.state::<AppState>().inner().bridge
+    }
+    fn running(&self) -> String {
+        self.0.package_info().version.to_string()
+    }
+    fn now(&self) -> i64 {
+        update::now_unix()
+    }
+    fn offered(&self) -> Result<String, String> {
+        back_offered(self.0)
+    }
+    fn versions(&self) -> (String, String) {
+        let s = update::load_state(self.0);
+        (s.last_known_good, s.refused)
+    }
+    fn check(&self, change: &mut dyn FnMut(&mut check::CheckState)) {
+        let _ = check::change(self.0, change);
+    }
+    fn no_installer(&self, h: &update::HeldTurn) -> bool {
+        install::no_installer_of(h)
+    }
+    fn go(&self, version: &str, back_to: &str, f: &mut dyn FnMut(&dyn update::TurnHub, &dyn way_back::BackTill)) {
+        let Ok(dir) = paths::local_dir(self.0) else { return };
+        let _in_hand = update::InHand::take();
+        let (server, running) = (settings::load(self.0).server_url, back_desk::Desk::running(self));
+        f(&install::HubHere { server_url: &server, version: &running, dir }, &install::TillHere::for_way_back(self.0, version, back_to));
+    }
+    fn turn_in_hand(&self) -> bool {
+        update::TURN_IN_HAND.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn reload_page(&self) {
+        web::reload(self.0);
+    }
+    fn changed(&self) {
+        let _ = self.0.emit_to("main", "shell:way-back", ());
+    }
+    fn settle_kept(&self) {
+        if page_is_up() && !update::load_state(self.0).on_trial(&back_desk::Desk::running(self)) {
+            settle_kept(self.0);
+        }
+    }
+    fn note(&self, bad: bool, msg: &str) {
+        let logger = &self.0.state::<AppState>().inner().logger;
+        if bad {
+            logger.warn(&format!("update: {msg}"));
+        } else {
+            logger.info(&format!("update: {msg}"));
+        }
+    }
+}
+
+/// The hub answered a word that a way back said itself.
+pub(crate) fn heard_word(app: &AppHandle, said: &update::TurnWord, ack: &update::WordAck) {
+    back_desk::heard_word(&Here(app), said, ack);
 }
 
 /// What the shell's page shows of a way back (FR-20.128).
 #[tauri::command]
 fn way_back(app: AppHandle) -> way_back::BackView {
-    let running = app.package_info().version.to_string();
-    let failed = BACK_FAILED.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    let ask = GO_BACK_ASKED.swap(false, std::sync::atomic::Ordering::SeqCst);
-    let offered = back_offered(&app).ok();
-    update::change_turn(&app, |t| way_back::view(t, &running, offered, failed, ask))
+    back_desk::page(&Here(&app), GO_BACK_ASKED.swap(false, std::sync::atomic::Ordering::SeqCst))
 }
 
-/// "Go back to X", after the yes to what it costs. ⚠ `to` is the version the person read.
 #[tauri::command]
 fn go_back(app: AppHandle, to: String) -> Result<(), String> {
-    let x = back_offered(&app)?;
-    if x != to {
-        return Err("no_rollback_kept".into());
-    }
-    let running = app.package_info().version.to_string();
-    back_failed(None);
-    update::change_turn(&app, |t| t.ask_back(way_back::AskedBack::new(&check::new_id(), way_back::BackBy::Person, &running, &x)));
-    app.state::<AppState>().logger.info(&format!("update: a person at the till asks to go back from {running} to {x}"));
-    update::back_now();
-    Ok(())
+    back_desk::press(&Here(&app), &to)
 }
 
-/// Row 88: the second yes, where the server gave no answer. False: it answered meanwhile, and rules.
 #[tauri::command]
 fn go_back_alone(app: AppHandle) -> bool {
-    let taken = update::change_turn(&app, |t| t.press_alone());
-    if taken {
-        app.state::<AppState>().logger.warn("update: a person at the till goes back alone: the server does not answer");
-        update::back_now();
-    }
-    taken
+    back_desk::press_alone(&Here(&app))
 }
 
 #[tauri::command]
 fn go_back_call_off(app: AppHandle) -> bool {
-    let off = update::change_turn(&app, |t| t.call_off());
-    if off {
-        app.state::<AppState>().logger.info("update: the way back is called off at the till");
-    }
-    off
+    back_desk::call_off(&Here(&app))
 }
 
-/// B57 step 3, row 92: the administrator's ask, on disk before any report answers it.
-fn admin_asks_back(app: &AppHandle, id: &str, from: &str) {
-    let running = app.package_info().version.to_string();
-    let offered = back_offered(app);
-    let logger = &app.state::<AppState>().logger;
-    let Ok(dir) = paths::local_dir(app) else { return };
-    let (said, saved) = update::change_turn_at(&update::turn_path(&dir), |t| {
-        t.admin_asks(id, from, &running, offered);
-        t.back_answer_to_say()
-    });
-    match saved {
-        Ok(()) => logger.info(&format!("update: an administrator asks to go back from {from}: {said:?}")),
-        // Not kept, not said: the hub says the ask again on the next socket.
-        Err(e) => logger.warn(&format!("update: an administrator's ask to go back is not kept ({e})")),
-    }
-    let _ = app.emit_to("main", "shell:way-back", ());
-    update::say_now();
-    update::back_now();
-}
-
-/// B57 step 3: the way back that is asked and due: a person's, an administrator's, or the one a failed check
-/// starts whose turn was given back (row 38) or never was (the cloud).
-fn asked_back_tick(app: &AppHandle) {
-    if update::TURN_IN_HAND.load(std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
-    let running = app.package_info().version.to_string();
-    let st = app.state::<AppState>();
-    let has_turn = update::change_turn(app, |t| t.held.is_some());
-    let checked = check::change(app, |c| c.asks_for_the_way_back(&running, has_turn)).0;
-    if let Some(id) = checked {
-        let to = back_offered(app);
-        update::change_turn(app, |t| {
-            if let (false, Ok(to)) = (t.backs.iter().any(|b| b.id == id), to) {
-                t.ask_back(way_back::AskedBack::new(&id, way_back::BackBy::Check, &running, &to));
-            }
-        });
-    }
-    let Some(b) = update::change_turn(app, |t| {
-        // A word owed goes first, but for a person's: with no server it is never heard.
-        let owed = t.held.as_ref().is_some_and(|h| !h.asks_again());
-        t.back_due(&running, update::now_unix()).filter(|b| !owed || b.by == way_back::BackBy::Person)
-    }) else { return };
-    // Nobody stands at the till: only once it is free, as after a failed check.
-    let person = b.by == way_back::BackBy::Person;
-    if !person && st.bridge.till_state() != update::TillState::Idle {
-        return;
-    }
-    if !b.alone && st.bridge.is_busy() {
-        update::change_turn(app, |t| t.back_answered(&b.id, "sells", update::now_unix() + 1));
-        return;
-    }
-    let Ok(dir) = paths::local_dir(app) else { return };
-    let _in_hand = update::InHand::take();
-    let _back = BackInHand::take();
-    let server = settings::load(app).server_url;
-    let hub = install::HubHere { server_url: &server, version: &running, dir };
-    let till = install::TillHere::for_way_back(app, &running, &b.to);
-    let out = way_back::take_asked_back(&hub, &till, &b);
-    if out == way_back::Asked::NotDue && b.by == way_back::BackBy::Check {
-        let _ = check::change(app, |c| c.say_again());
-    }
-    if let (true, way_back::Asked::Cannot(e) | way_back::Asked::Failed(e)) = (person, &out) {
-        back_failed(Some(e));
-    }
-    static SAID: update::Once = update::Once::new();
-    if SAID.first(&format!("{} {out:?}", b.id)) {
-        st.logger.info(&format!("update: the way back to {} asked by {:?}: {out:?}", b.to, b.by));
-    }
-    update::change_turn(app, |t| way_back::settle(t, &b, &out, update::now_unix()));
-    let _ = app.emit_to("main", "shell:way-back", ());
-    update::say_now();
-}
-
-/// `install::BACK_IN_HAND` while it lives, a panic's unwinding included.
-struct BackInHand;
-
-impl BackInHand {
-    fn take() -> Self {
-        install::BACK_IN_HAND.store(true, std::sync::atomic::Ordering::SeqCst);
-        Self
-    }
-}
-
-impl Drop for BackInHand {
-    fn drop(&mut self) {
-        install::BACK_IN_HAND.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
+/// "Close the LGR window": the cloud counts a till as selling while it is open.
+#[tauri::command]
+fn go_back_close_window(app: AppHandle) {
+    web::close(&app);
+    back_desk::window_closed(&Here(&app));
 }
 
 /// B57: this start's page came up, so the running version's check is under way or done.
@@ -799,46 +757,9 @@ pub(crate) fn on_trial_undecided(app: &AppHandle) -> Option<check::UpdateTrial> 
     check::change(app, |c| c.trial_word(&running, turn.as_deref(), started)).0
 }
 
-/// Row 92: the hub has the answer to the administrator's ask.
-fn heard_back(app: &AppHandle, sent: Option<&way_back::BackAnswer>, id: Option<&str>) {
-    if let (Some(sent), Some(id)) = (sent, id) {
-        update::change_turn(app, |t| t.back_answer_heard(sent, id));
-    }
-}
-
 fn check_to_say(app: &AppHandle) -> Option<check::UpdateCheck> {
     let waits_for = update::change_turn(app, |t| t.before_started());
     check::change(app, |c| c.to_say(waits_for.as_deref())).0
-}
-
-/// B57: the answer to a report that carried the verdict `sent` (`ack`: the id the hub stored).
-fn heard_check(app: &AppHandle, sent: Option<&check::UpdateCheck>, ack: Option<&str>) {
-    let Some(sent) = sent else { return };
-    let logger = &app.state::<AppState>().logger;
-    if let Some(had) = check::change(app, |c| c.heard(sent, ack)).0 {
-        logger.info(&format!("update: the hub has the check of {}: {:?}", had.version, had.outcome));
-        // `printer_owed` and `held` have no word: the hub gave the turn back as it stored the verdict.
-        if update::change_turn(app, |t| t.check_heard(&had)) {
-            logger.info("update: its turn is over here; the till may ask for a turn again");
-            update::check_now(update::UpdateBy::Turn);
-        }
-        return;
-    }
-    // The contract's rule 5: a hub from before B57 takes `passed` with no word of the printer.
-    if let Some(turn) = check::change(app, |c| c.passes_on_old_hub()).0 {
-        let running = app.package_info().version.to_string();
-        let said = update::change_turn(app, |t| {
-            let due = t.held.as_ref().is_some_and(|h| h.turn == turn && !h.ui && !h.check_failed);
-            if due {
-                t.proven(&running, false);
-            }
-            due
-        });
-        if said {
-            logger.info(&format!("update: the hub knows no check of an update; turn {turn} passes with no word of the printer"));
-            update::say_now();
-        }
-    }
 }
 
 /// B57: what the server says to the shell itself, and along the till's window's path. `within` is each
@@ -1023,139 +944,6 @@ fn verdict_taken(app: &AppHandle, outcome: check::Outcome, printer: bool) {
     update::say_now();
 }
 
-/// B56: the hub's answer to the word a report carried. A word is forgotten only when the hub
-/// acknowledges that very word; until then it is said again every 15 seconds. Its acknowledgement
-/// lifts the shell's own refusal (the protocol's section 4) and, once the turn's last word is had,
-/// lets the till ask for a turn again (section 6).
-fn heard_word(app: &AppHandle, said: Option<&update::TurnWord>, answer: Option<&update::WordAck>) {
-    let (Some(word), Some(ack)) = (said, answer) else { return };
-    let logger = &app.state::<AppState>().logger;
-    let (heard, refuses) = update::change_turn(app, |t| (t.heard(word, ack), t.refuses()));
-    match heard {
-        update::Heard::Not => {
-            logger.warn(&format!("presence: the hub did not acknowledge {:?} of turn {}; it is said again", word.step, word.turn));
-            return;
-        }
-        // #1471 item 3: both reports carried the word, and the first answer was had already.
-        update::Heard::Already => {
-            logger.info(&format!("presence: the hub has {:?} of turn {} again: already had, nothing more to do", word.step, word.turn));
-            return;
-        }
-        update::Heard::Started | update::Heard::Failed | update::Heard::Done => {}
-    }
-    logger.info(&format!("presence: the hub has {:?} of turn {} (acted: {})", word.step, word.turn, ack.acted));
-    if !refuses {
-        app.state::<AppState>().bridge.release_hold();
-    }
-    if heard == update::Heard::Done {
-        app.state::<AppState>().bridge.gives_back(None);
-        logger.info(&format!("update: turn {} is over here; the till may ask for a turn again", word.turn));
-        update::check_now(update::UpdateBy::Turn);
-    } else {
-        update::say_now();
-    }
-}
-
-/// #1540: the word decided for the turn kept, and its printer opened by it, in one step that ends before
-/// the turn's file is written: a slow disk never keeps the printer shut (`change_turn_at` saves after).
-fn decide_and_open(t: &mut update::TurnState, bridge: &bridge::BridgeState, running: &str, refused: &str, no_installer: impl Fn(&update::HeldTurn) -> bool, now: i64) -> update::Next {
-    let refused_before = t.refuses();
-    let next = t.decide(running, refused, no_installer, now);
-    // Row 88: a way back made alone did not take, and refuses no more (`TurnState::decide`).
-    if refused_before && !t.refuses() {
-        bridge.release_hold();
-    }
-    if let update::Next::Say(word) = &next {
-        bridge.word_decided((word.step == update::WordStep::GiveBack).then(|| word.turn.clone()), t.refuses());
-    }
-    next
-}
-
-/// B56 (the protocol's section 6): what the shell does now for the turn it keeps, by its step, the
-/// version it runs, and whether it KNOWS that no installer of the turn runs or can still start.
-fn decide_turn(app: &AppHandle) -> update::Next {
-    let running = app.package_info().version.to_string();
-    let refused = update::load_state(app).refused;
-    let uninstaller = install::procs::uninstaller();
-    let st = app.state::<AppState>();
-    update::change_turn(app, |t| {
-        decide_and_open(
-            t,
-            &st.bridge,
-            &running,
-            &refused,
-            |h| {
-                // A told turn's installers by name: its version's, and at `failed` / `going_back` its
-                // way back's too (#1418 mend 1, ruling 5).
-                let suffixes = update::installer_suffixes(h, install::platform().and_then(install::artifact_tail));
-                update::no_installer_runs(h, &install::procs::Here, uninstaller.as_deref(), &suffixes)
-            },
-            update::now_unix(),
-        )
-    })
-}
-
-/// B56 (the protocol's section 3): a turn kept at `failed`, or at `going_back` once no earlier
-/// installer of its way back runs, asks the way back's second question when the till is free.
-fn way_back_tick(app: &AppHandle) {
-    if update::TURN_IN_HAND.load(std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
-    // A person's press is asked first (`asked_back_tick`), and waits for no server.
-    let Some(h) = update::change_turn(app, |t| t.held.clone().filter(|_| !t.person_waits())) else { return };
-    if h.word.is_some() || h.hub_ended || !matches!(h.step, update::HeldStep::Failed | update::HeldStep::GoingBack) {
-        return;
-    }
-    if h.way_back_after.is_some_and(|at| update::now_unix() < at) {
-        return;
-    }
-    let st = app.state::<AppState>();
-    // Free: no sale or storno in hand, as the shell can see one (its devices' commands).
-    if st.bridge.till_state() != update::TillState::Idle || st.bridge.is_busy() {
-        return;
-    }
-    if decide_turn(app) != update::Next::WayBack {
-        return;
-    }
-    let back_to = h.back_to.clone().unwrap_or_else(|| update::load_state(app).last_known_good);
-    let Ok(dir) = paths::local_dir(app) else { return };
-    let _in_hand = update::InHand::take();
-    let server = settings::load(app).server_url;
-    let running = app.package_info().version.to_string();
-    let till = install::TillHere::for_way_back(app, &h.version, &back_to);
-    let hub = install::HubHere { server_url: &server, version: &running, dir };
-    let out = update::take_way_back(&hub, &till, &h, &back_to);
-    match out {
-        // Once (#1418 mend 2, ruling 1): its second question is never asked again for this turn.
-        update::WayBack::Failed(e) => {
-            if WAY_BACK_FAILED.first(&h.turn) {
-                st.logger.error(&format!(
-                    "update: the way back of turn {} to {back_to} did not start ({e}); the till stays refused until a person acts (End); the first question learns the turn's state every {}s",
-                    h.turn,
-                    update::LEARN_SECS
-                ));
-            }
-        }
-        // The first question, every `LEARN_SECS`, while the hub still holds the turn: said once.
-        update::WayBack::StillHeld => {
-            if WAY_BACK_HELD.first(&h.turn) {
-                st.logger.warn(&format!(
-                    "update: the way back of turn {} to {back_to} cannot run, and the hub still holds the turn; the till stays as it is until a person acts (End), learned every {}s",
-                    h.turn,
-                    update::LEARN_SECS
-                ));
-            }
-        }
-        update::WayBack::NotYet | update::WayBack::NotKnown => {}
-        other => st.logger.info(&format!("update: the way back of turn {} to {back_to}: {other:?}", h.turn)),
-    }
-}
-
-/// The way back that did not start, logged once per turn.
-static WAY_BACK_FAILED: update::Once = update::Once::new();
-/// The way back that cannot run while the hub still holds its turn, logged once per turn.
-static WAY_BACK_HELD: update::Once = update::Once::new();
-
 /// B56 (#1287): the turn's reporter. It watches the till's window and reports again when it opens or
 /// closes (row 40), and says a kept word (`started`, the verdict, the turn given back) at once and
 /// then every 15 seconds until the hub acknowledges it.
@@ -1184,7 +972,7 @@ fn start_turn_reporter(app: &AppHandle) {
             let in_hand = update::TURN_IN_HAND.load(std::sync::atomic::Ordering::SeqCst);
             let due = kept && !in_hand && (now || update::say_due(said.map(|t| t.elapsed().as_secs())));
             // Section 6: the word decided, or looked for again (nothing until it is known).
-            let word = due && matches!(decide_turn(&handle), update::Next::Say(_));
+            let word = due && matches!(back_desk::decide(&Here(&handle)), update::Next::Say(_));
             if due {
                 said = Some(std::time::Instant::now());
             }
@@ -1192,8 +980,7 @@ fn start_turn_reporter(app: &AppHandle) {
             let owed = check::change(&handle, |c| c.due(check_said.filter(|_| !now).map(|t| t.elapsed().as_secs()))).0;
             let check_due = owed && check_to_say(&handle).is_some();
             // Row 92: the answer to an administrator's ask, the same way.
-            let owes = update::change_turn(&handle, |t| t.back_answer_to_say().is_some());
-            let back_due = owes && (now || update::say_due(back_said.map(|t: std::time::Instant| t.elapsed().as_secs())));
+            let back_due = back_desk::answer_due(&Here(&handle), now, back_said.map(|t: std::time::Instant| t.elapsed().as_secs()));
             if back_due {
                 back_said = Some(std::time::Instant::now());
             }
@@ -1202,15 +989,12 @@ fn start_turn_reporter(app: &AppHandle) {
                 let version = handle.package_info().version.to_string();
                 let extras = report_extras(&handle);
                 told_busy = busy;
-                let word = extras.turn.clone();
                 if extras.check.is_some() {
                     check_said = Some(std::time::Instant::now());
                 }
                 match enroll::report_self_with(&url, &version, &bridge::visible_ports(), None, &extras) {
                     Ok(reported) => {
-                        heard_word(&handle, word.as_ref(), reported.turn.as_ref());
-                        heard_check(&handle, extras.check.as_ref(), reported.check.as_deref());
-                        heard_back(&handle, extras.back_answer.as_ref(), reported.back.as_deref());
+                        back_desk::heard(&Here(&handle), &extras, &reported);
                     }
                     Err(e) => handle.state::<AppState>().logger.warn(&format!("presence: the turn's report failed: {e}; it is sent again")),
                 }
@@ -1273,7 +1057,7 @@ async fn off_the_runtime<T: Send + 'static>(
 }
 
 fn install_update_blocking(app: &AppHandle, version: &str) -> Result<String, String> {
-    if update::change_turn(app, |t| t.back_waits()) {
+    if back_desk::waits(&Here(app)) {
         return Err("way_back_asked".into());
     }
     let running = app.package_info().version.to_string();
@@ -1352,14 +1136,11 @@ fn start_auto_update(app: &AppHandle) {
             let asked = update::take_check_now();
             if let Some(by) = asked {
                 handle.state::<AppState>().pending.ask_now(by);
-                update::change_turn(&handle, |t| t.wake_backs());
             }
             if stored_registered() {
                 step.set("the way back");
-                asked_back_tick(&handle);
-                way_back_tick(&handle);
                 // A till that is asked to go back takes no other version meanwhile.
-                if update::change_turn(&handle, |t| t.back_waits()) {
+                if !back_desk::tick(&Here(&handle), asked.is_some()) {
                     return;
                 }
                 step.set("the promise");
@@ -2051,12 +1832,9 @@ fn start_presence(app: &AppHandle) {
                     let logger = &reporter.state::<AppState>().logger;
                     // B56: the report's number, the window, the word of the turn and the wait.
                     let extras = report_extras(&reporter);
-                    let said = extras.turn.clone();
                     match enroll::report_self_with(&url, &version, &ports, recovery.as_ref(), &extras) {
                         Ok(reported) => {
-                            heard_word(&reporter, said.as_ref(), reported.turn.as_ref());
-                            heard_check(&reporter, extras.check.as_ref(), reported.check.as_deref());
-                            heard_back(&reporter, extras.back_answer.as_ref(), reported.back.as_deref());
+                            back_desk::heard(&Here(&reporter), &extras, &reported);
                             match reported.start_path {
                                 None => logger.info("presence: self reported"),
                                 // #328: an admin's assignment since the last report. Open LGR lands
@@ -2127,7 +1905,7 @@ fn start_presence(app: &AppHandle) {
                 handle.state::<AppState>().logger.info(&format!("presence: {what}"));
                 let _ = handle.emit_to("main", "shell:update-requested", ());
             }
-            presence::Event::GoBack { id, from } => admin_asks_back(&handle, &id, &from),
+            presence::Event::Admin(word) => back_desk::admin_says(&Here(&handle), &word),
             presence::Event::Disconnected(reason, why) => {
                 // ⚠ **Say it.** This arm used to emit to the UI and log NOTHING, so a till that
                 // could not reach its hub produced an empty log: the app ran, the Desktops page
@@ -2773,6 +2551,7 @@ fn main() {
             go_back,
             go_back_alone,
             go_back_call_off,
+            go_back_close_window,
             install_update,
             rotate_desktop_key,
             discover_servers,
@@ -3331,7 +3110,7 @@ mod tests {
             held.step = step;
             let (next, saved) = update::change_turn_at(&nowhere, |t| {
                 t.held = Some(held);
-                let next = decide_and_open(t, &bridge, runs, "", |_| no_installer, 1);
+                let next = back_desk::decide_and_open(t, &bridge, runs, "", |_| no_installer, 1);
                 assert_eq!(bridge.command_runs(), open, "{step:?} {runs}: before the save");
                 next
             });

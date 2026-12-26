@@ -889,7 +889,7 @@ impl crate::update::TurnTill for TillHere<'_> {
     }
 
     fn back_waits(&self) -> bool {
-        BACK_IN_HAND.load(std::sync::atomic::Ordering::SeqCst) || crate::update::change_turn(self.app, |t| t.back_waits())
+        crate::way_back::HERE.in_hand() || crate::update::change_turn(self.app, |t| t.back_waits())
     }
 
     fn person_waits(&self) -> bool {
@@ -913,13 +913,15 @@ impl crate::update::TurnTill for TillHere<'_> {
         }
     }
 
-    fn going_back(&self, turn: &str) -> Result<(), String> {
+    fn going_back(&self, turn: &str, not_made: bool) -> Result<(), String> {
         let (now, uptime) = (crate::update::now_unix(), procs::uptime());
         self.change_held(turn, |h| {
             h.step = crate::update::HeldStep::GoingBack;
             h.since = now;
             h.uptime = uptime;
             h.way_back_after = None;
+            h.not_made_ok = not_made;
+            h.back_spawned = false;
         })?;
         self.info(&format!("the way back's yes for turn {turn}, kept"));
         Ok(())
@@ -940,14 +942,24 @@ impl crate::update::TurnTill for TillHere<'_> {
         let _ = self.change_held(turn, |h| h.way_back_after = Some(at));
     }
 
-    fn way_back_stuck(&self, turn: &str) {
+    fn not_made(&self, turn: &str, why: &str) -> Result<(), String> {
+        let path = crate::update::turn_path(&crate::paths::local_dir(self.app)?);
+        crate::way_back::not_made_at(&path, &self.app.state::<crate::AppState>().bridge, &crate::way_back::HERE, turn, why)
+            .inspect_err(|e| self.warn(&format!("turn {turn}: its way back was not made ({why}), and that is not kept ({e})")))?;
+        self.warn(&format!("turn {turn}: its way back was not made ({why}); the till carries fiscal commands again"));
+        Ok(())
+    }
+
+    fn way_back_stuck(&self, turn: &str, why: &str, not_made: bool) {
         // In this process first: the disk may be what failed.
-        *WAY_BACK_STUCK.lock().unwrap_or_else(|e| e.into_inner()) = Some(turn.to_string());
-        let _ = self.change_held(turn, |h| h.way_back_stuck = true);
+        crate::way_back::HERE.set_stuck(Some(crate::way_back::Stuck { turn: turn.into(), why: why.into(), not_made }));
+        if !not_made {
+            let _ = self.change_held(turn, |h| h.way_back_stuck = true);
+        }
     }
 
     fn is_stuck(&self, h: &crate::update::HeldTurn) -> bool {
-        h.way_back_stuck || WAY_BACK_STUCK.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(h.turn.as_str())
+        h.way_back_stuck || crate::way_back::HERE.is_stuck(&h.turn)
     }
 
     fn learn_due(&self, turn: &str) -> bool {
@@ -967,8 +979,19 @@ impl crate::update::TurnTill for TillHere<'_> {
 
 impl crate::way_back::BackTill for TillHere<'_> {
     fn no_installer(&self, h: &crate::update::HeldTurn) -> bool {
-        let suffixes = crate::update::installer_suffixes(h, platform().and_then(artifact_tail));
-        crate::update::no_installer_runs(h, &procs::Here, procs::uninstaller().as_deref(), &suffixes)
+        no_installer_of(h)
+    }
+
+    fn stands(&self, b: &crate::way_back::AskedBack) -> bool {
+        crate::update::change_turn(self.app, |t| t.stands_here(&crate::way_back::HERE, &b.id))
+    }
+
+    fn starts(&self, b: &crate::way_back::AskedBack) -> bool {
+        crate::update::change_turn(self.app, |t| t.starts_here(&crate::way_back::HERE, &b.id))
+    }
+
+    fn heard(&self, said: &crate::update::TurnWord, ack: &crate::update::WordAck) {
+        crate::heard_word(self.app, said, ack);
     }
 
     fn release(&self) {
@@ -981,15 +1004,15 @@ impl crate::way_back::BackTill for TillHere<'_> {
     }
 }
 
-/// A way back that is asked is in hand (its questions, its notice): no install asks for a turn beside it.
-pub static BACK_IN_HAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Section 6, on this machine: no installer of `h` runs or can still start. A told turn's by name: its version's,
+/// and at `failed` / `going_back` its way back's too (#1418 mend 1, ruling 5).
+pub fn no_installer_of(h: &crate::update::HeldTurn) -> bool {
+    let suffixes = crate::update::installer_suffixes(h, platform().and_then(artifact_tail));
+    crate::update::no_installer_runs(h, &procs::Here, procs::uninstaller().as_deref(), &suffixes)
+}
 
 /// The way back that cannot be made, logged once per version and reason (ruling 2).
 static CANNOT_GO_BACK: crate::update::Once = crate::update::Once::new();
-
-/// The turn whose way back had its yes and could not run, in this process (#1418 mend 2, ruling 1):
-/// its second question is never asked again, even when the disk refused `way_back_stuck`.
-static WAY_BACK_STUCK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// When the first question is next asked to learn a stuck turn's state (`update::learn_turn`).
 static LEARN_AT: std::sync::Mutex<Option<(String, i64)>> = std::sync::Mutex::new(None);
@@ -1051,21 +1074,27 @@ pub fn nsis_escape(arg: &str) -> String {
 /// not on disk, and then no installer is spawned (#1418 mend 1, ruling 1).
 pub fn keep_installer_path(path: &std::path::Path, turn: &str, file: &str) -> Result<(), String> {
     let (now, uptime) = (crate::update::now_unix(), procs::uptime());
-    let (found, saved) = crate::update::change_turn_at(path, |t| match t.held.as_mut().filter(|h| h.turn == turn) {
-        Some(h) => {
-            if !h.installer_paths.iter().any(|p| p == file) {
-                h.installer_paths.push(file.to_string());
+    let (kept, saved) = crate::update::change_turn_at(path, |t| {
+        let off = t.nobody_asks();
+        let h = t.held.as_mut().filter(|h| h.turn == turn).ok_or_else(|| format!("{}: turn {turn} is not kept", crate::update::TURN_NOT_KEPT))?;
+        if h.step == crate::update::HeldStep::GoingBack && !h.back_spawned {
+            // ⚠ In the one write after which it is called off no more: called off before it, nothing starts.
+            if off {
+                return Err(crate::way_back::CALLED_OFF.to_string());
             }
-            h.since = now;
-            h.uptime = uptime;
-            true
+            // ⚠ A way back's first: what the turn's install left says nothing of this one.
+            h.back_spawned = true;
+            h.installers.clear();
+            h.installer_paths.clear();
         }
-        None => false,
+        if !h.installer_paths.iter().any(|p| p == file) {
+            h.installer_paths.push(file.to_string());
+        }
+        h.since = now;
+        h.uptime = uptime;
+        Ok(())
     });
-    if !found {
-        return Err(format!("{}: turn {turn} is not kept", crate::update::TURN_NOT_KEPT));
-    }
-    saved
+    kept.and(saved)
 }
 
 /// Section 6: the shell starts every installer itself. The file it runs from is kept on the turn
@@ -1076,7 +1105,7 @@ pub fn keep_installer_path(path: &std::path::Path, turn: &str, file: &str) -> Re
 pub fn spawn_installer(dir: &std::path::Path, turn: Option<&str>, installer: &std::path::Path, warn: &dyn Fn(&str)) -> Result<crate::update::InstallerRun, String> {
     let path = turn_path_of(dir);
     if let Some(turn) = turn {
-        keep_installer_path(&path, turn, &installer.display().to_string()).map_err(|e| format!("installer_not_started: {e}"))?;
+        keep_installer_path(&path, turn, &installer.display().to_string()).map_err(|e| if e == crate::way_back::CALLED_OFF { e } else { format!("installer_not_started: {e}") })?;
     }
     let mut command = std::process::Command::new(installer);
     #[cfg(windows)]

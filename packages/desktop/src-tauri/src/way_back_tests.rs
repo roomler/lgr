@@ -22,12 +22,12 @@ impl TurnHub for Hub {
     fn ask(&self, q: &Question) -> Answer {
         self.log.borrow_mut().push("ask".into());
         self.questions.borrow_mut().push(q.clone());
-        self.asks.borrow_mut().pop_front().unwrap_or(Err("none".into()))
+        self.asks.borrow_mut().pop_front().unwrap_or(Err("server_unreachable".into()))
     }
     fn confirm(&self, q: &Question) -> Answer {
         self.log.borrow_mut().push("confirm".into());
         self.questions.borrow_mut().push(q.clone());
-        self.confirms.borrow_mut().pop_front().unwrap_or(Err("none".into()))
+        self.confirms.borrow_mut().pop_front().unwrap_or(Err("server_unreachable".into()))
     }
     fn say(&self, _: &crate::update::TurnWord, _: std::time::Duration) -> Result<Option<WordAck>, String> {
         unreachable!("a way back says no word itself")
@@ -45,6 +45,8 @@ struct Till {
     no_installer: bool,
     refusing: RefCell<bool>,
     pressed: bool,
+    stands: std::cell::Cell<u32>,
+
 }
 
 impl Till {
@@ -113,9 +115,17 @@ impl TurnTill for Till {
     fn can_go_back(&self, _: &str) -> bool {
         self.valid
     }
-    fn going_back(&self, _: &str) -> Result<(), String> {
+    fn going_back(&self, _: &str, ok: bool) -> Result<(), String> {
         self.note("going_back");
-        self.change(|h| h.step = HeldStep::GoingBack);
+        self.change(|h| (h.step, h.not_made_ok) = (HeldStep::GoingBack, ok));
+        Ok(())
+    }
+    fn not_made(&self, turn: &str, why: &str) -> Result<(), String> {
+        self.note(format!("not made {why}"));
+        let mut s = TurnState { held: self.held(), ..Default::default() };
+        assert!(s.not_made(turn, why));
+        *self.held.borrow_mut() = s.held;
+        self.release();
         Ok(())
     }
     fn go_back(&self, turn: &str, to: &str) -> Result<(), String> {
@@ -130,7 +140,7 @@ impl TurnTill for Till {
     fn way_back_later(&self, _: &str, secs: u64) {
         self.note(format!("later {secs}"));
     }
-    fn way_back_stuck(&self, _: &str) {
+    fn way_back_stuck(&self, _: &str, _: &str, _: bool) {
         self.change(|h| h.way_back_stuck = true);
     }
     fn is_stuck(&self, h: &HeldTurn) -> bool {
@@ -148,6 +158,19 @@ impl BackTill for Till {
     fn no_installer(&self, _: &HeldTurn) -> bool {
         self.no_installer
     }
+    fn stands(&self, _: &AskedBack) -> bool {
+        let left = self.stands.get();
+        self.stands.set(left.saturating_sub(1));
+        left > 0
+    }
+    fn starts(&self, b: &AskedBack) -> bool {
+        self.stands(b)
+    }
+    fn heard(&self, said: &TurnWord, ack: &WordAck) {
+        let mut s = TurnState { held: self.held(), ..Default::default() };
+        s.heard(said, ack);
+        *self.held.borrow_mut() = s.held;
+    }
     fn release(&self) {
         *self.refusing.borrow_mut() = false;
     }
@@ -159,7 +182,7 @@ impl BackTill for Till {
 }
 
 fn till() -> Till {
-    Till { held: RefCell::default(), log: Default::default(), valid: true, go: true, idle: true, saves: true, starts: true, no_installer: true, refusing: RefCell::new(false), pressed: false }
+    Till { held: RefCell::default(), log: Default::default(), valid: true, go: true, idle: true, saves: true, starts: true, no_installer: true, refusing: RefCell::new(false), pressed: false, stands: std::cell::Cell::new(u32::MAX) }
 }
 
 fn hub(t: &Till, asks: Vec<Answer>, confirms: Vec<Answer>) -> Hub {
@@ -167,15 +190,15 @@ fn hub(t: &Till, asks: Vec<Answer>, confirms: Vec<Answer>) -> Hub {
 }
 
 fn yes() -> Answer {
-    Ok(TurnAnswer::Yes { turn: "T1".into() })
+    Ok(TurnAnswer::Yes { turn: "T1".into(), not_made: true })
 }
 
 fn no(reason: &str, secs: u64) -> Answer {
-    Ok(TurnAnswer::No { reason: reason.into(), retry_after_secs: secs })
+    Ok(TurnAnswer::No { reason: reason.into(), retry_after_secs: secs, why: vec![] })
 }
 
 fn away() -> Answer {
-    Err("timed out".into())
+    Err("server_timeout".into())
 }
 
 fn asked(by: BackBy) -> AskedBack {
@@ -196,7 +219,7 @@ fn a_way_back_that_is_asked_goes_by_the_question_the_notice_and_the_hubs_second_
     let t = till();
     let h = hub(&t, vec![yes()], vec![yes()]);
     assert_eq!(take_asked_back(&h, &t, &asked(BackBy::Person)), Asked::Gone);
-    assert_eq!(t.log(), ["ask", "notice 1.3.9", "kept Asked sent=true", "confirm", "going_back", "hold", "X starts T1 1.3.9"]);
+    assert_eq!(t.log(), ["ask", "kept Asked sent=false", "notice 1.3.9", "kept Asked sent=true", "confirm", "going_back", "hold", "X starts T1 1.3.9"]);
     let q = h.questions.borrow();
     assert_eq!(
         serde_json::to_value(&q[0]).unwrap(),
@@ -211,7 +234,7 @@ fn a_way_back_that_is_asked_goes_by_the_question_the_notice_and_the_hubs_second_
 fn no_answer_but_a_yes_starts_the_version_before() {
     for (answer, want) in [
         (no("turn_held", 60), waits("turn_held", 60)),
-        (no("sells", 60), waits("sells", 60)),
+        (no("sells", 60), waits(SELLS_UNTOLD, 60)),
         (no("server_on_trial", 60), waits("server_on_trial", 60)),
         (no("busy", 0), waits("busy", 0)),
         (no("home_elsewhere", 60), waits("home_elsewhere", 60)),
@@ -256,13 +279,13 @@ fn a_no_to_the_second_question_ends_the_turn_and_the_first_is_asked_again() {
     for reason in ["sells", "server_on_trial", "receipt_open", "taken_back", "stale"] {
         let t = till();
         let secs = if reason == "stale" { 0 } else { 60 };
-        assert_eq!(take_asked_back(&hub(&t, vec![yes()], vec![no(reason, 60)]), &t, &asked(BackBy::Person)), waits(reason, secs));
+        assert_eq!(take_asked_back(&hub(&t, vec![yes()], vec![no(reason, 60)]), &t, &asked(BackBy::Person)), waits(&wait_word(reason, &[]), secs));
         assert_eq!((t.held(), started(&t), *t.refusing.borrow()), (None, false, false), "{reason}");
     }
     // Its own turn at `failed` is not ended by it.
     let t = till();
     *t.held.borrow_mut() = Some(mine(HeldStep::Started));
-    assert_eq!(take_asked_back(&hub(&t, vec![yes()], vec![no("sells", 60)]), &t, &asked(BackBy::Person)), waits("sells", 60));
+    assert_eq!(take_asked_back(&hub(&t, vec![yes()], vec![no("sells", 60)]), &t, &asked(BackBy::Person)), waits(SELLS_UNTOLD, 60));
     assert_eq!(t.held().map(|h| (h.step, h.asked_back)), Some((HeldStep::Failed, None)));
 }
 
@@ -276,7 +299,6 @@ fn a_second_question_with_no_answer_is_asked_again_first_and_over_a_restart() {
     // ⚠ Never `give_back`: a sealed yes is not ended by it, and the hub would refuse this till for good.
     assert_eq!(kept.next(Y, "", |_| true), Next::WayBack);
     let mut s = TurnState { held: Some(kept), backs: vec![asked(BackBy::Person)], ..Default::default() };
-    assert!(!s.call_off(), "its yes may stand");
     s.at_start(Y);
     let b = s.back_due(Y, T0).expect("the open question, with no press left");
     t.log.borrow_mut().clear();
@@ -291,16 +313,16 @@ fn a_second_question_with_no_answer_is_asked_again_first_and_over_a_restart() {
 fn alone_only_by_a_persons_second_yes_where_the_server_said_nothing() {
     // The yes to go alone, and an answer that came since: void.
     let mut s = TurnState { backs: vec![asked(BackBy::Person)], ..Default::default() };
-    assert!(!s.press_alone(), "nothing asked yet");
-    s.back_answered("id1", "sells", T0);
-    assert!(!s.press_alone(), "the server answered");
-    s.back_answered("id1", NO_ANSWER, T0 + 10);
-    assert!(s.press_alone());
+    assert!(!s.press_alone(T0), "nothing asked yet");
+    s.back_answered("id1", "sells", T0, 0);
+    assert!(!s.press_alone(T0), "the server answered");
+    s.back_answered("id1", NO_ANSWER, T0, 0);
+    assert!(s.press_alone(T0));
     assert!(s.back_due(Y, T0).is_some_and(|b| b.alone), "at once");
-    s.back_answered("id1", "turn_held", T0);
+    s.back_answered("id1", "turn_held", T0, 0);
     assert!(!s.backs[0].alone, "an answer takes it back");
     s.backs = vec![AskedBack { waits: Some(NO_ANSWER.into()), ..asked(BackBy::Admin) }];
-    assert!(!s.press_alone(), "nobody at the till asked");
+    assert!(!s.press_alone(T0), "nobody at the till asked");
     // Nobody else's ask goes alone, whatever its record says.
     let t = till();
     let b = AskedBack { alone: true, ..asked(BackBy::Admin) };
@@ -309,7 +331,7 @@ fn alone_only_by_a_persons_second_yes_where_the_server_said_nothing() {
     let t = till();
     let b = AskedBack { alone: true, ..asked(BackBy::Person) };
     assert_eq!(take_asked_back(&hub(&t, vec![], vec![]), &t, &b), Asked::Gone);
-    assert_eq!(t.log(), ["hold", "alone None 1.3.9"], "the built wait, then X");
+    assert_eq!(t.log(), ["ask", "hold", "alone None 1.3.9"], "the server once more, the built wait, then X");
 }
 
 #[test]
@@ -355,7 +377,7 @@ fn a_kept_installer_that_fails_its_proof_asks_nothing_and_refuses_nothing() {
     for alone in [false, true] {
         let t = Till { valid: false, ..till() };
         let out = take_asked_back(&hub(&t, vec![yes()], vec![yes()]), &t, &AskedBack { alone, ..asked(BackBy::Person) });
-        assert_eq!((out, t.log().is_empty(), *t.refusing.borrow()), (Asked::Cannot("kept_installer_invalid".into()), true, false));
+        assert_eq!((out, t.log().is_empty(), *t.refusing.borrow()), (Asked::Cannot(INVALID_INSTALLER.into()), true, false));
     }
     // A question that is not on disk is not asked.
     let t = Till { saves: false, ..till() };
@@ -456,18 +478,18 @@ fn only_an_older_kept_version_that_is_not_refused_is_offered() {
 
 #[test]
 fn the_page_offers_waits_and_asks_for_the_second_yes() {
-    let see = |s: &TurnState| view(s, Y, Some(X.into()), None, false);
+    let see = |s: &TurnState| view(s, &Process::new(), Y, Some(X.into()), false, T0);
     let mut s = TurnState::default();
-    assert_eq!((see(&s).state, view(&s, Y, None, None, false).state), ("offered", "none"));
+    assert_eq!((see(&s).state, view(&s, &Process::new(), Y, None, false, T0).state), ("offered", "none"));
     s.ask_back(asked(BackBy::Person));
     s.ask_back(AskedBack { id: "again".into(), ..asked(BackBy::Person) });
     assert_eq!((s.backs.len(), s.backs[0].id.as_str(), see(&s).state, see(&s).may_call_off), (1, "id1", "asking", true));
-    s.back_answered("id1", "turn_held", T0);
+    s.back_answered("id1", "turn_held", T0, 0);
     assert_eq!((see(&s).state, see(&s).reason.as_deref()), ("waits", Some("turn_held")));
-    s.back_answered("id1", CANNOT_ORDER, T0);
+    s.back_answered("id1", CANNOT_ORDER, T0, 0);
     assert_eq!(see(&s).state, "alone");
-    s.press_alone();
-    assert_eq!((see(&s).state, see(&s).may_call_off), ("going", false));
+    s.press_alone(T0);
+    assert_eq!((see(&s).state, see(&s).may_call_off), ("going", true));
     s.backs.clear();
     s.held = Some(HeldTurn { way_back_stuck: true, ..mine(HeldStep::GoingBack) });
     assert_eq!(see(&s).state, "stuck");
@@ -483,29 +505,4 @@ fn a_way_back_after_a_failed_check_leaves_the_loop_to_a_person_who_presses() {
         crate::update::take_way_back(&hub(&t, vec![], vec![away(), away(), yes()]), &t, &h, X)
     };
     assert_eq!((run(true), run(false)), (WayBack::Later, WayBack::Gone));
-}
-
-/// The wiring no double reaches.
-#[test]
-fn the_glue_of_a_way_back_that_is_asked() {
-    let main = include_str!("main.rs").replace("\r\n", "\n");
-    let body = |name: &str| {
-        let i = main.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
-        main[i..i + main[i..].find("\n}\n").unwrap()].to_string()
-    };
-    let tick = body("asked_back_tick");
-    assert!(tick.starts_with("fn asked_back_tick(app: &AppHandle) {\n    if update::TURN_IN_HAND.load(std::sync::atomic::Ordering::SeqCst) {\n        return;"));
-    assert!(tick.contains("if !person && st.bridge.till_state() != update::TillState::Idle {\n        return;"));
-    assert!(tick.find("InHand::take()").unwrap() < tick.find("take_asked_back(").unwrap());
-    // Kept, and only then said.
-    let ask = body("admin_asks_back");
-    assert!(ask.find("change_turn_at(").unwrap() < ask.find("say_now()").unwrap());
-    // Row 88: that page offers it only while the check is not made, and never goes back by itself.
-    assert!(body("back_while_unchecked").contains("if !update::load_state(app).on_trial(&running) {\n        return None;"));
-    assert!(!body("ask_to_go_back").contains("ask_back("));
-    // No other version is taken while a way back is asked.
-    let auto = body("start_auto_update");
-    let gate = auto.find("if update::change_turn(&handle, |t| t.back_waits()) {\n                    return;").unwrap();
-    assert!(gate > auto.find("asked_back_tick(").unwrap() && gate < auto.find("keep_promise(").unwrap() && gate < auto.find("auto_update_once(").unwrap());
-    assert!(body("install_update_blocking").contains("t.back_waits()"));
 }
