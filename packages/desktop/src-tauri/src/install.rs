@@ -524,6 +524,12 @@ pub fn install(
         return Ok(crate::update::TurnOutcome::Waits { reason: "turn_kept".into(), retry_after_secs: crate::update::SAY_AGAIN_SECS });
     }
 
+    // B57: nor while the running version is on trial with no verdict: an ask that says what it runs passes
+    // that version's hold (row 71), before its check.
+    if crate::on_trial_undecided(app).is_some() {
+        return Ok(crate::update::TurnOutcome::Waits { reason: "check_not_done".into(), retry_after_secs: crate::update::ASK_AGAIN_SECS });
+    }
+
     let token = crate::enroll::mint_token(server_url).map_err(|e| e.to_string())?;
     // B56: `turn=1` says this shell asks for its turn before it installs. Without it the hub takes it
     // for a shell from before the turn, and this very request would take the turn for it (row 71).
@@ -717,6 +723,7 @@ impl crate::update::TurnHub for HubHere<'_> {
             turn: Some(word.clone()),
             update_wait: None,
             check: None,
+            trial: None,
         };
         // The word's own 10 seconds after a credential minted as built (20 s, twice at most): 50 in all.
         let put = within.saturating_sub(std::time::Duration::from_secs(40)).max(std::time::Duration::from_secs(1));

@@ -839,6 +839,7 @@ mod tests {
             turn: Some(crate::update::TurnWord::started("T1", "1.2.3")),
             update_wait: None,
             check: None,
+            trial: None,
         };
         let body = self_body("1.2.3", &[], None, &extras);
         assert_eq!(body["seq"], 42);

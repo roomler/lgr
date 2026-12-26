@@ -569,3 +569,48 @@ fn the_glue_keeps_the_way_back_until_the_verdict() {
     let back = &install[install.find("fn go_back(").unwrap()..];
     assert!(back.find("s.refused = from").unwrap() < back.find("spawn_installer(").unwrap(), "refused before its way back's installer");
 }
+
+/// The contract's rule 6: on every report from the first under Y until the verdict, then absent.
+#[test]
+fn a_report_says_the_trial_until_its_verdict() {
+    let say = |c: &CheckState| {
+        let extras = crate::update::ReportExtras { trial: c.trial_word("1.1.0", None, T0 + 25), ..Default::default() };
+        let mut body = serde_json::json!({});
+        extras.apply(&mut body);
+        body.get("updateTrial").cloned()
+    };
+    let word = |since: i64, turn: Option<&str>| {
+        let since = chrono::DateTime::from_timestamp(since, 0).unwrap().to_rfc3339();
+        let mut v = serde_json::json!({ "version": "1.1.0", "since": since });
+        if let Some(t) = turn {
+            v["turn"] = serde_json::json!(t);
+        }
+        Some(v)
+    };
+    // Before its page came up: by X's snapshot, or by this start where X kept none.
+    assert_eq!(say(&CheckState { snapshot: Some(good()), ..Default::default() }), word(T0, Some("T1")));
+    assert_eq!(say(&CheckState::default()), word(T0 + 25, None));
+    assert_eq!(say(&CheckState { snapshot: Some(Snapshot { to: "1.0.9".into(), ..good() }), ..Default::default() }), word(T0 + 25, None));
+    // In its trial, and never after the verdict, whichever it is.
+    assert_eq!(say(&Till::after(None).c), word(T0 + 30, None));
+    for o in [Outcome::Proven, Outcome::Back, Outcome::PrinterOwed, Outcome::Held] {
+        let mut t = Till::after(Some(good()));
+        assert_eq!(say(&t.c), word(T0, Some("T1")));
+        t.c.trial.as_mut().unwrap().outcome = Some(o);
+        assert_eq!(say(&t.c), None, "{o:?}");
+    }
+}
+
+#[test]
+fn the_hubs_turn_for_a_way_back_is_asked_only_once_it_has_the_verdict() {
+    let mut t = Till::after(Some(good()));
+    assert!(!t.c.asks_for_the_way_back("1.1.0", false), "an ask on trial passes the version it runs");
+    t.run(&looks(page(), &[DeviceLook { registered: false, answered: false, ..device() }]), HOUR);
+    assert!(!t.c.asks_for_the_way_back("1.1.0", false), "the hub has not the verdict yet");
+    let r = t.c.report.clone().unwrap();
+    t.c.heard(&r, Some(&r.id));
+    assert!(t.c.asks_for_the_way_back("1.1.0", false));
+    assert!(!t.c.asks_for_the_way_back("1.1.0", true) && !t.c.asks_for_the_way_back("1.0.0", false));
+    t.c.trial.as_mut().unwrap().outcome = Some(Outcome::Held);
+    assert!(!t.c.asks_for_the_way_back("1.1.0", false));
+}

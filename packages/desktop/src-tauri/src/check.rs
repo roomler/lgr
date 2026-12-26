@@ -200,6 +200,17 @@ pub struct UpdateCheck {
     pub devices: Vec<DeviceChecked>,
 }
 
+/// `updateTrial` on every report from the first one under a version on trial until its verdict: the hub
+/// keeps a hold with no turn until then. No acknowledgement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateTrial {
+    pub version: String,
+    /// The shell's time of the install.
+    pub since: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+}
+
 /// At most so many devices on the report (the contract's bound; one more would lose the whole report).
 const DEVICES_MAX: usize = 16;
 
@@ -561,6 +572,28 @@ impl CheckState {
         });
         self.unheard = 0;
         Some(to)
+    }
+
+    /// What a report says while `running` is on trial with no verdict: also before its page came up, when
+    /// no trial is begun yet (`started`: this start, for a version whose install nothing here dates).
+    pub fn trial_word(&self, running: &str, turn: Option<&str>, started: i64) -> Option<UpdateTrial> {
+        let trial = self.trial.as_ref().filter(|t| same_version(&t.version, running));
+        if trial.is_some_and(|t| t.outcome.is_some()) {
+            return None;
+        }
+        let left = trial.and_then(|t| t.before.as_ref()).or(self.snapshot.as_ref()).filter(|s| same_version(&s.to, running));
+        let since = left.map(|s| s.taken.at).or(trial.map(|t| t.began.at)).unwrap_or(started);
+        let turn = turn.map(str::to_string).or_else(|| trial.and_then(|t| t.turn.clone())).or_else(|| left.and_then(|s| s.turn.clone()));
+        let since = chrono::DateTime::from_timestamp(since, 0).unwrap_or_default().to_rfc3339();
+        Some(UpdateTrial { version: running.to_string(), since, turn })
+    }
+
+    /// The hub has the verdict `back` of `running`, and the till keeps no turn (`has_turn`): the hub may
+    /// hold one for it at `failed` (row 71), which the first question tells.
+    /// ⚠ Never before the hub has it: an ask that says `runs` = the held version passes that version.
+    pub fn asks_for_the_way_back(&self, running: &str, has_turn: bool) -> bool {
+        let back = |t: &Trial| same_version(&t.version, running) && t.outcome == Some(Outcome::Back);
+        !has_turn && self.report.is_none() && self.trial.as_ref().is_some_and(back)
     }
 
     /// The verdict the next report carries. ⚠ Not while its turn's `started` is unheard (`waits_for`):

@@ -1517,6 +1517,8 @@ pub struct ReportExtras {
     pub update_wait: Option<UpdateWait>,
     /// B57: the verdict of the check after an update, until the hub has it.
     pub check: Option<crate::check::UpdateCheck>,
+    /// B57: the version that runs is on trial, with no verdict yet.
+    pub trial: Option<crate::check::UpdateTrial>,
 }
 
 impl ReportExtras {
@@ -1532,6 +1534,9 @@ impl ReportExtras {
         body["updateWait"] = serde_json::json!(self.update_wait);
         if let Some(c) = &self.check {
             body["updateCheck"] = serde_json::json!(c);
+        }
+        if let Some(t) = &self.trial {
+            body["updateTrial"] = serde_json::json!(t);
         }
     }
 }
@@ -2271,6 +2276,22 @@ pub fn take_way_back(hub: &dyn TurnHub, till: &dyn TurnTill, h: &HeldTurn, back_
     }
 }
 
+/// B57, row 71: the hub has the verdict `back` of the version that runs, and the shell keeps no turn. The
+/// first question, asked as `learn_turn` asks it (never a yes): `own_turn` at `failed` is the hold the hub
+/// kept as a turn for the way back. True: it is kept, and the way back follows. `None`: no answer yet.
+pub fn learn_way_back(hub: &dyn TurnHub, till: &dyn TurnTill, back_to: &str) -> Option<bool> {
+    let runs = till.runs();
+    match hub.ask(&Question::ask(&runs, &runs, false, till.window())) {
+        Ok(TurnAnswer::OwnTurn { turn, version, step: step @ (HeldStep::Failed | HeldStep::GoingBack), legacy: false, back_to: to }) if same_version(&version, &runs) => {
+            let to = to.unwrap_or_else(|| back_to.to_string());
+            till.keep_turn(HeldTurn::own_turn(&turn, &version, step, false, Some(to), now_unix())).ok().map(|()| true)
+        }
+        Ok(TurnAnswer::No { reason, .. }) if reason == RUNS_VERSION || reason == "not_offered" => Some(false),
+        Ok(TurnAnswer::NoTurn) => Some(false),
+        _ => None,
+    }
+}
+
 /// How often the first question is asked to learn the state of a turn whose way back cannot run
 /// (#1418 mend 2, ruling 1). The ask moves neither the turn's `lastWordAt` nor anything else.
 pub const LEARN_SECS: u64 = 60;
@@ -2420,7 +2441,7 @@ impl TurnState {
     /// refuses the till's devices until it hears it, so a word is dropped only by its acknowledgement
     /// (`heard`), never by age. A PC off from Saturday to Monday says it at its first report.
     pub fn report(&mut self, window: Option<WindowWord>, promised: Option<&str>) -> ReportExtras {
-        ReportExtras { seq: self.next_seq(), window, turn: self.word_to_say().cloned(), update_wait: self.wait_now(promised), check: None }
+        ReportExtras { seq: self.next_seq(), window, turn: self.word_to_say().cloned(), update_wait: self.wait_now(promised), check: None, trial: None }
     }
 
     /// `held` in the place of the turn kept. #1540: at a yes, `bridge` is told when it opens its printer by
@@ -4585,6 +4606,36 @@ mod turn_tests {
         Ok(TurnAnswer::OwnTurn { turn: "T1".into(), version: "1.2.3".into(), step, legacy: false, back_to: Some("1.2.2".into()) })
     }
 
+    /// B57, row 71: a failed check with no turn kept learns the one the hub kept for its way back.
+    #[test]
+    fn the_hubs_own_hold_at_failed_is_kept_for_the_way_back_and_no_other_answer_is() {
+        let ask = |answer: Result<TurnAnswer, String>| {
+            let t = till();
+            *t.held.borrow_mut() = None;
+            let hub = t.with_hub(scripted(vec![answer], vec![], Some(true)));
+            let out = learn_way_back(&hub, &t, "1.2.0");
+            let q = hub.questions.borrow()[0].clone();
+            assert_eq!((q.version.as_str(), q.runs.as_deref(), hub.count("confirm")), ("1.2.2", Some("1.2.2"), 0), "never a yes");
+            (out, t.held())
+        };
+        let own = |version: &str, step, legacy, back_to: Option<&str>| {
+            Ok(TurnAnswer::OwnTurn { turn: "T1".into(), version: version.into(), step, legacy, back_to: back_to.map(str::to_string) })
+        };
+        for (to, want) in [(Some("1.2.1"), "1.2.1"), (None, "1.2.0")] {
+            let (out, held) = ask(own("1.2.2", HeldStep::Failed, false, to));
+            let h = held.expect("kept");
+            assert_eq!((out, h.step, h.back_to.as_deref()), (Some(true), HeldStep::Failed, Some(want)));
+            assert_eq!(h.next("1.2.2", "", |_| true), Next::WayBack);
+        }
+        // Not a hold for a way back: another version's, a legacy hold (its word gives it back), another step.
+        for other in [own("1.2.3", HeldStep::Failed, false, None), own("1.2.2", HeldStep::Failed, true, None), own("1.2.2", HeldStep::Started, false, None), Err("no answer".into())] {
+            assert_eq!(ask(other), (None, None));
+        }
+        for none in [no(RUNS_VERSION, 60), no("not_offered", 60), Ok(TurnAnswer::NoTurn)] {
+            assert_eq!(ask(none), (Some(false), None));
+        }
+    }
+
     /// #1418 mend 2, ruling 1: a way back that cannot be made (row 44) NEVER asks its second question:
     /// at `failed` (before any yes) no notice either, at `going_back` (after it) no repeat. The FIRST
     /// question, asked with the version it runs (never a yes), learns the turn's state, slowly.
@@ -4932,7 +4983,7 @@ mod turn_tests {
     #[test]
     fn every_report_carries_its_number_the_window_the_word_and_the_wait() {
         let mut body = serde_json::json!({ "appVersion": "1.2.2" });
-        ReportExtras { seq: 7, window: None, turn: None, update_wait: None, check: None }.apply(&mut body);
+        ReportExtras { seq: 7, window: None, turn: None, update_wait: None, check: None, trial: None }.apply(&mut body);
         assert_eq!((body["seq"].as_u64(), body["updateWait"].is_null()), (Some(7), true));
         assert!(body.get("turn").is_none() && body.get("window").is_none());
         let extras = ReportExtras {
@@ -4941,6 +4992,7 @@ mod turn_tests {
             turn: Some(TurnWord::give_back("T1")),
             update_wait: Some(UpdateWait { version: "1.2.3".into(), since: "2026-12-19T10:00:00Z".into(), busy_secs: Some(420) }),
             check: None,
+            trial: None,
         };
         extras.apply(&mut body);
         assert_eq!(body["window"], serde_json::json!({ "open": false, "since": "2026-12-20T10:00:00Z" }));

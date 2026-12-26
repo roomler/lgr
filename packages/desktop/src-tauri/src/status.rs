@@ -136,6 +136,8 @@ pub struct UpdateCheck {
     pub outcome: crate::check::Outcome,
     pub version: String,
     pub from: String,
+    /// It goes back by itself; else a failed check waits for a person.
+    pub by_itself: bool,
 }
 
 /// Default = unassigned and unmanaged, i.e. **Open LGR** lands on the server's home page and

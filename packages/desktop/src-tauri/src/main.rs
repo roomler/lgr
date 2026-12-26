@@ -609,7 +609,55 @@ fn report_extras(app: &AppHandle) -> update::ReportExtras {
     extras.update_wait = extras.update_wait.map(|w| update::UpdateWait { busy_secs, ..w });
     // B57: and the verdict of the check after an update, until the hub has it.
     extras.check = check_to_say(app);
+    extras.trial = on_trial_undecided(app);
     extras
+}
+
+/// B57: the running version, while it is on trial with no verdict.
+pub(crate) fn on_trial_undecided(app: &AppHandle) -> Option<check::UpdateTrial> {
+    static STARTED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    let started = *STARTED.get_or_init(update::now_unix);
+    let running = app.package_info().version.to_string();
+    if !stored_registered() || !update::load_state(app).on_trial(&running) {
+        return None;
+    }
+    let turn = update::change_turn(app, |t| t.turn_of(&running));
+    check::change(app, |c| c.trial_word(&running, turn.as_deref(), started)).0
+}
+
+/// B57, row 71: a failed check with no turn kept asks once a minute whether the hub kept one for it.
+fn way_back_turn_tick(app: &AppHandle) {
+    use std::sync::Mutex;
+    static NEXT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let running = app.package_info().version.to_string();
+    let has_turn = update::change_turn(app, |t| t.held.is_some());
+    if install::rollback_tail().is_none() || !check::change(app, |c| c.asks_for_the_way_back(&running, has_turn)).0 {
+        return;
+    }
+    let mut next = NEXT.lock().unwrap_or_else(|p| p.into_inner());
+    if next.is_some_and(|at| std::time::Instant::now() < at) {
+        return;
+    }
+    *next = Some(std::time::Instant::now() + std::time::Duration::from_secs(update::LEARN_SECS));
+    let Ok(dir) = paths::local_dir(app) else { return };
+    let _in_hand = update::InHand::take();
+    let server = settings::load(app).server_url;
+    let back_to = update::load_state(app).last_known_good;
+    let hub = install::HubHere { server_url: &server, version: &running, dir };
+    let logger = &app.state::<AppState>().logger;
+    match update::learn_way_back(&hub, &install::TillHere::for_way_back(app, &running), &back_to) {
+        Some(true) => {
+            logger.info(&format!("update: the hub kept a turn for the way back to {back_to}"));
+            let _ = app.emit_to("main", "shell:update-check", ());
+        }
+        Some(false) => {
+            static NONE: update::Once = update::Once::new();
+            if NONE.first(&running) {
+                logger.warn(&format!("update: the hub holds no turn for the way back to {back_to}: a person has to act"));
+            }
+        }
+        None => {}
+    }
 }
 
 fn check_to_say(app: &AppHandle) -> Option<check::UpdateCheck> {
@@ -820,6 +868,7 @@ fn verdict_taken(app: &AppHandle, outcome: check::Outcome, printer: bool) {
         // X's installer stays, and the hub gives the turn back as it stores the verdict.
         check::Outcome::PrinterOwed | check::Outcome::Held => {}
     }
+    let _ = app.emit_to("main", "shell:update-check", ());
     update::say_now();
 }
 
@@ -1138,6 +1187,7 @@ fn start_auto_update(app: &AppHandle) {
             }
             if stored_registered() {
                 step.set("the way back");
+                way_back_turn_tick(&handle);
                 way_back_tick(&handle);
                 step.set("the promise");
                 keep_promise(&handle, enabled, started.elapsed().as_secs());
@@ -1764,7 +1814,10 @@ fn check_status(app: &AppHandle) -> Option<status::UpdateCheck> {
     let running = app.package_info().version.to_string();
     let t = check::change(app, |c| c.trial.clone()).0.filter(|t| update::same_version(&t.version, &running))?;
     let outcome = t.outcome.filter(|o| *o != check::Outcome::Proven)?;
-    Some(status::UpdateCheck { outcome, version: t.version, from: t.from })
+    let goes = |h: &update::HeldTurn| h.check_failed || matches!(h.step, update::HeldStep::Failed | update::HeldStep::GoingBack);
+    let by_itself = install::rollback_tail().is_some()
+        && update::change_turn(app, |s| s.held.as_ref().is_some_and(|h| goes(h) && !h.hub_ended && !h.way_back_stuck));
+    Some(status::UpdateCheck { outcome, version: t.version, from: t.from, by_itself })
 }
 
 /// Start the presence socket (FR-14.21), if this machine is registered.

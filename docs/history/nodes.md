@@ -4157,8 +4157,10 @@ place of the one before: a version that starts and cannot serve the till's page 
 - Until *proven* the version before stays the last good one with its installer. That also ended an older fault: an unproven
   version whose successor waited for its turn was recorded as the version to go back to.
 - *Back*, in a turn, says `verdict: failed` and uses the way back built with the turn (the second question, the built wait, the
-  kept installer); the version it leaves is refused there until a newer one. With no turn the till stays, with the installer of
-  the version before, and a person is told on the shell's Overview and by `updateCheck`.
-- `updateCheck` goes on every report until the hub acknowledges its id.
-- Not built here: "Go back to X" for a person or an admin, a way back with no turn kept, and the page for a server that cannot
+  kept installer); the version it leaves is refused there until a newer one. With no turn kept
+  it asks, once the hub has the verdict, for the one the hub may have kept for it (row 71). With none the till stays, with the
+  installer of the version before, and a person is told on the shell's Overview and by `updateCheck`.
+- `updateCheck` goes on every report until the hub acknowledges its id, and `updateTrial` on every one before the verdict. No
+  version is asked for meanwhile: an ask that says what the till runs ends that version's hold as passed.
+- Not built here: "Go back to X" for a person or an admin, a way back where the hub holds no turn, and the page for a server that cannot
   be reached.
