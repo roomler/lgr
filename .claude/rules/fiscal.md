@@ -87,3 +87,5 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 - ⚠ **A sale that waited behind the read takes its answer** (`statusOrWaitedFor`): once, only if it waited, within 2 s, before any
   other command, and a silence only of 15 s or more. It is no proof of the printer and no reach (`isHandedOn`). A Z and a storno
   read nothing first, so behind such a read of a known device they wait for it: up to 30 s if it went silent.
+  A sale handed a silence stands, `failed` and never sent, as one whose own status goes unanswered.
+  ⚠ Its receipt is printed from the sale (*print the receipt*, #1553), never by ringing it up again.

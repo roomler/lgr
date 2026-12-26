@@ -20,10 +20,11 @@ const asking = new AsyncLocalStorage<'read' | 'other' | 'document'>()
 
 /**
  * What the command sent now says of who asked for it: nothing where a person did, `probe: true` where the hub sends it by itself
- * (the contract's rules 8 and 10), and `prints: true` beside it where it belongs to a document (rule 14): that one is the till's
- * use as any document's is, so no install and no way back begins within an automatic Z or right after it. ⚠ A till is sent back to the version before only for commands WITHOUT the mark that its printer left unanswered, so
- * one the hub sends by itself and does not mark sends a till back for a printer that is switched off, and one that a
- * person pressed and that is marked hides a printer that fails.
+ * (the contract's rules 8 and 10), and `prints: true` beside it where it belongs to a document (rule 14). That one is the till's
+ * use, like every document's, so no install and no way back begins within an automatic Z or right after it.
+ * ⚠ A till is sent back to the version before only for commands WITHOUT `probe` that its printer left unanswered, so one the hub
+ * sends by itself and does not mark sends a till back for a printer that is switched off, and one that a person pressed and that
+ * is marked hides a printer that fails.
  */
 export function hubMarks(): { probe?: true; prints?: true } {
   const its = asking.getStore()
