@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { config } from 'config'
@@ -13,6 +13,7 @@ import { pauseSchedulers, resumeSchedulers, stopSchedulers } from 'services/sche
 import { gracefulStop, resetGracefulStopForTests } from '../../../api/src/front/graceful-stop'
 import { fiscalDeviceController } from '../../../api/src/controllers/fiscal-device.controller'
 import { handleMessage } from '../../../api/src/websocket/fiscal-bridge'
+import { SHELL_CHECKS_MS } from '../../../api/src/websocket/till-printer-ask'
 import { clearCollections, setupTestDB, teardownTestDB } from '../setup'
 import { closeWires, wire, type Command, type Man } from '../helpers/bridge-wire'
 import { createTestFiscalDevice, createTestOrg, createTestPerson, createTestWarehouse } from '../helpers/factories'
@@ -160,6 +161,21 @@ describe('unanswered', () => {
     expect(await until(() => at.length >= 2, 20_000)).toBe(true)
     expect(at[1] - at[0]).toBeGreaterThan(8_900)
   }, 30_000)
+
+  it('a silent till is asked no more once the shell\'s 3 minutes are over', async () => {
+    const s = await shop('eltrade', { till: true })
+    const ws = wire('eltrade', () => false)
+    await s.register(ws)
+    expect(await until(() => ws.info().length === 1)).toBe(true)
+    const now = performance.now.bind(performance)
+    const later = spyOn(performance, 'now').mockImplementation(() => now() + SHELL_CHECKS_MS)
+    try {
+      await Bun.sleep(4_500)
+      expect(ws.commands).toHaveLength(TRIES)
+    } finally {
+      later.mockRestore()
+    }
+  }, 20_000)
 })
 
 describe('never beside a document, in a drain, or at a stop', () => {

@@ -51,7 +51,7 @@ const nextInLine = () => new Promise<void>(resolve => { setImmediate(resolve) })
  * answer is handed to nobody else: a document that waited behind it asks for itself.
  */
 export async function readForHub(deviceId: string, printer: IFiscalPrinter): Promise<FiscalDeviceStatus> {
-  const turn = <T>(run: () => Promise<T>) => deviceTurn(deviceId, run, { printsNothing: true, noOpener: true })
+  const turn = <T>(run: () => Promise<T>) => deviceTurn(deviceId, run, { printsNothing: true })
   let first = true
   let gaveWay = false
   const part: StatusPart = async run => {
