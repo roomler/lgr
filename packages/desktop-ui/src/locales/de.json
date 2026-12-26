@@ -257,30 +257,56 @@
       "no": "Nein, bleiben",
       "yes": "Zurück zu {to}",
       "aloneTitle": "Ohne den Server zurück zu {to}?",
-      "aloneCost": "Der Server hat nicht geantwortet. Daher wurde niemand gefragt, ob gerade eine andere Kasse aktualisiert wird oder ob auf dem Drucker dieser Kasse ein Beleg gedruckt wird. Ein Beleg, den das Büro hier druckt, kann abgeschnitten werden und muss storniert und neu ausgestellt werden. Fahren Sie nur fort, wenn kein Beleg gedruckt wird.",
+      "aloneCost": "Deshalb hat niemand geprüft, ob gerade eine andere Kasse aktualisiert wird oder ob auf dem Drucker dieser Kasse ein Bon gedruckt wird. Ein Bon, den das Büro hier druckt, kann abgeschnitten werden und muss storniert und neu ausgestellt werden. Der Server wird vorher noch einmal gefragt; antwortet er, gilt seine Antwort. Fahren Sie nur fort, wenn kein Bon gedruckt wird.",
       "aloneYes": "Es wird kein Beleg gedruckt: zurück",
       "state": {
         "offered": "{to} ist auf dieser Kasse noch vorhanden. Kehren Sie dazu zurück, wenn {from} hier nicht funktioniert.",
         "asking": "Der Server wird gefragt, ob diese Kasse jetzt zu {to} zurückkehren darf.",
-        "alone": "Der Server antwortet nicht oder kann keine Rückkehr anordnen. Diese Kasse fragt weiter. Sie können auch ohne den Server zu {to} zurückkehren.",
         "going": "Diese Kasse kehrt zu {to} zurück. Neue Belege werden bis dahin abgelehnt.",
         "stuck": "Der Server hat zugestimmt, aber das Installationsprogramm von {to} ist nicht gestartet, und der Server hält den Drucker dieser Kasse geschlossen. Ein Administrator muss den Zug dieser Kasse auf der Seite „Desktops“ beenden.",
-        "ordered": "Ein Administrator hat diese Kasse gebeten, zu {to} zurückzukehren. Das geschieht, sobald die Kasse frei ist."
+        "ordered": "Ein Administrator hat diese Kasse gebeten, zu {to} zurückzukehren. Das geschieht, sobald die Kasse frei ist.",
+        "stuckDisk": "Der Server hat zugestimmt, aber der Datenträger dieses Computers ist voll. Die Kasse konnte nicht zurückkehren und lehnt neue Bons ab. Geben Sie Speicherplatz frei: Danach verkauft die Kasse von selbst wieder."
       },
       "waits": {
         "turn_held": "Wartet auf die Rückkehr zu {to}: Gerade wird eine andere Kasse aktualisiert. Diese Kasse folgt danach.",
-        "sells": "Wartet auf die Rückkehr zu {to}: Auf dieser Kasse ist ein Verkauf oder ein Storno offen. Schließen Sie ihn ab.",
-        "receipt_open": "Wartet auf die Rückkehr zu {to}: Auf dem Drucker dieser Kasse ist ein Beleg offen.",
+        "receipt_open": "Wartet auf die Rückkehr zu {to}: Auf dem Drucker dieser Kasse ist ein Bon offen. Schließen Sie ihn ab.",
         "server_on_trial": "Wartet auf die Rückkehr zu {to}: Der Server des Geschäfts wurde gerade aktualisiert und wird noch geprüft.",
         "command_runs": "Wartet auf die Rückkehr zu {to}: Der Drucker beantwortet noch einen Befehl.",
         "installer_runs": "Wartet auf die Rückkehr zu {to}: Auf diesem Computer läuft noch ein anderes Installationsprogramm.",
+        "sale_in_hand": "Wartet auf die Rückkehr zu {to}: An dieser Kasse ist ein Verkauf offen. Schließen Sie ihn ab oder leeren Sie den Warenkorb.",
+        "storno_in_hand": "Wartet auf die Rückkehr zu {to}: An dieser Kasse ist ein Storno offen. Schließen Sie es ab oder brechen Sie es ab.",
+        "cloud_window_open": "Wartet auf die Rückkehr zu {to}: Das LGR-Fenster ist offen, und solange gilt diese Kasse für den Server als verkaufend. Schließen Sie das LGR-Fenster.",
+        "page_unheard": "Wartet auf die Rückkehr zu {to}: Der Server hat vom LGR-Fenster nichts gehört. Das Fenster wurde neu geladen; die Kasse fragt in wenigen Sekunden erneut.",
+        "sells_unknown": "Wartet auf die Rückkehr zu {to}: Der Server kann gerade nicht sagen, ob diese Kasse verkauft. Sie fragt von selbst erneut.",
+        "home_elsewhere": "Wartet auf die Rückkehr zu {to}: Die Daten der Firma ziehen auf einen anderen Server um, daher wird jetzt keine Kasse geändert.",
+        "turn_not_kept": "Wartet auf die Rückkehr zu {to}: Der Datenträger dieses Computers ist voll. Geben Sie Speicherplatz frei; die Kasse verkauft inzwischen weiter.",
+        "not_now": "„Nicht jetzt“ wurde gedrückt. Die Kasse fragt in zehn Minuten erneut.",
         "other": "Wartet auf die Rückkehr zu {to}. Die Kasse verkauft inzwischen weiter und fragt von selbst erneut."
       },
       "failed": {
         "kept_installer_invalid": "Die Kasse ist nicht zurückgekehrt: Das aufbewahrte Installationsprogramm ist beschädigt. Installieren Sie die vorherige Version von der Download-Seite des Servers.",
         "back_below_min": "Die Kasse ist nicht zurückgekehrt: Der Server akzeptiert die vorherige Version nicht mehr.",
+        "installer_not_started": "Die Kasse ist nicht zurückgekehrt: Das Installationsprogramm ist nicht gestartet. Die Kasse verkauft mit {from}. Sie können es erneut versuchen.",
+        "installer_ended": "Die Kasse ist nicht zurückgekehrt: Das Installationsprogramm endete, ohne die vorherige Version einzusetzen. Die Kasse verkauft mit {from}. Sie können es erneut versuchen.",
+        "turn_not_kept": "Die Kasse ist nicht zurückgekehrt: Der Datenträger dieses Computers ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.",
+        "no_rollback_kept": "Die Kasse ist nicht zurückgekehrt: Die vorherige Version ist auf dieser Kasse nicht mehr vorhanden.",
         "other": "Die Kasse ist nicht zurückgekehrt: Das Installationsprogramm ist nicht gestartet. Die Kasse verkauft mit {from} weiter."
-      }
+      },
+      "aloneState": {
+        "no_answer": "Der Server antwortet nicht. Die Kasse fragt weiter. Sie können auch ohne den Server zu {to} zurückkehren.",
+        "cannot_order": "Der Server hat eine ältere Version und kann keine Rückkehr erlauben. Sie können ohne ihn zu {to} zurückkehren.",
+        "server_error": "Der Server antwortet mit einem Fehler. Die Kasse fragt weiter. Sie können auch ohne den Server zu {to} zurückkehren.",
+        "credential_refused": "Der Server nimmt die Registrierung dieser Kasse nicht an und kann daher keine Rückkehr erlauben. Sie können ohne ihn zu {to} zurückkehren; ein Administrator muss die Registrierung prüfen.",
+        "cannot_tell": "Seit zehn Minuten kann der Server nicht sagen, ob diese Kasse jetzt zurückkehren darf. Die Kasse fragt weiter. Sie können auch ohne seine Antwort zu {to} zurückkehren."
+      },
+      "aloneWhy": {
+        "no_answer": "Der Server hat nicht geantwortet.",
+        "cannot_order": "Der Server hat eine ältere Version und kennt keine Rückkehr.",
+        "server_error": "Der Server hat mit einem Fehler geantwortet.",
+        "credential_refused": "Der Server nimmt die Registrierung dieser Kasse nicht an.",
+        "cannot_tell": "Der Server antwortet, kann aber nicht sagen, ob diese Kasse jetzt zurückkehren darf."
+      },
+      "closeWindow": "LGR-Fenster schließen"
     }
   }
 }

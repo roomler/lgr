@@ -1493,7 +1493,8 @@ read is counted, and it is still that one driver's alone, the Eltrade's (FR-20.1
     that leaves the web app as it was is not seen as `server_changed`.
   - **A way back that is asked** (step 3, `packages/desktop/src-tauri/src/way_back.rs`): a person's, an
     administrator's, and the one of a check that failed after its turn was given back (row 38). A
-    person's press ends when the shell does. "Go back to X" stands on the page for a server it cannot
+    person's press ends when the shell does; called off, it starts nothing, and a turn whose check still
+    runs goes on with it. A yes that could not be used is told to the hub (`back_not_made`), and the till sells. "Go back to X" stands on the page for a server it cannot
     reach for as long as Y's trial does, a verdict *held* included, and opens the shell's own page.
 - **The trial ends at the verdict, not at `shell_ready`.** This changes a built rule: X's installer
   must outlive `shell_ready`, or a failed check has nothing to go back with. The count of starts

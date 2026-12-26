@@ -357,8 +357,8 @@ export interface WayBackView {
   from: string
   /** The version kept to go back to; `null`, and nothing is offered. */
   to: string | null
-  state: 'none' | 'offered' | 'asking' | 'waits' | 'alone' | 'going' | 'stuck' | 'ordered'
-  /** What it waits for, in the hub's word. */
+  state: 'none' | 'offered' | 'asking' | 'waits' | 'alone' | 'going' | 'stuck' | 'ordered' | 'failed'
+  /** What it waits for, or why a person may go alone (`way_back.rs`). */
   reason: string | null
   mayCallOff: boolean
   /** Why the last press came to nothing. */
@@ -376,13 +376,18 @@ export async function goBack(to: string): Promise<void> {
   await invoke('go_back', { to })
 }
 
-/** The second yes, with no server to ask. `false`: it answered meanwhile. */
+/** The second yes, where the server gave no order: it is asked once more first. `false`: it answered meanwhile. */
 export async function goBackAlone(): Promise<boolean> {
   return invoke<boolean>('go_back_alone')
 }
 
 export async function goBackCallOff(): Promise<boolean> {
   return invoke<boolean>('go_back_call_off')
+}
+
+/** The cloud counts the till as selling while its LGR window is open. */
+export async function goBackCloseWindow(): Promise<void> {
+  await invoke('go_back_close_window')
 }
 
 export function onWayBack(changed: () => void): void {

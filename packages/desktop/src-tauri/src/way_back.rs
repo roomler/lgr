@@ -316,7 +316,9 @@ impl TurnState {
         b.after = Some(now + secs as i64);
         if own_wait(waits) {
             // ("alone" stands over the till's own waits)
-            b.waits = Some(waits.to_string()).filter(|_| !b.alone).or(b.waits.take());
+            if !b.alone {
+                b.waits = Some(waits.to_string());
+            }
             return;
         }
         if untold(waits) {
@@ -492,7 +494,7 @@ pub fn take_asked_back(hub: &dyn TurnHub, till: &dyn BackTill, b: &AskedBack) ->
     // Its own turn of Y, at `failed` on the hub: gone back in that one, where a `no` ends nothing. By the press
     // alone, unless its check failed: with the press gone it is at `started` again (`TurnState::unasked`).
     let own = held.filter(|h| h.turn == turn).map(|h| {
-        let pressed = Some(b.clone()).filter(|_| !h.check_failed).or(h.pressed.clone());
+        let pressed = if h.check_failed { h.pressed.clone() } else { Some(b.clone()) };
         HeldTurn { step: HeldStep::Failed, word: None, word_since: None, back_to: Some(b.to.clone()), pressed, confirm_sent: false, ..h }
     });
     let kept = |sent: bool| match &own {
