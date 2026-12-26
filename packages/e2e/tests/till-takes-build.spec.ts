@@ -59,6 +59,9 @@ test.describe('The sale page and the build served', () => {
     await page.getByTestId('register-card').first().click()
     await expect(cartLine(page).first()).toBeVisible()
     await mark(page)
+    // A load tried over the cart meets the browser's own question, which Playwright else answers "stay" unseen.
+    const tried: string[] = []
+    page.on('dialog', async (d) => { tried.push(d.type()); await d.dismiss() })
 
     // The page asks which build is served, and says so; it is there for minutes, and the cart is not touched.
     await page.clock.fastForward(1 * MINUTES)
@@ -66,7 +69,7 @@ test.describe('The sale page and the build served', () => {
     await page.clock.fastForward(3 * MINUTES)
     await page.clock.fastForward(3 * MINUTES)
     await page.waitForTimeout(3_000)
-    expect(await document(page)).toBe('one document')
+    expect({ tried, page: await document(page), taken: await page.evaluate(() => sessionStorage.getItem('lgr_builds_taken')) }).toEqual({ tried: [], page: 'one document', taken: null })
     await expect(cartLine(page).first()).toBeVisible()
 
     await page.getByTestId('complete-sale').click()
