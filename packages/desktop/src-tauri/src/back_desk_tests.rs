@@ -694,7 +694,7 @@ fn a_withdrawal_and_a_new_ask_are_both_answered() {
         let w = world(Fault::None, 0);
         let r = w.run(Y);
         admin_says(&r, &admin("a1"));
-        let mut said = vec![AdminSays::Withdrawn { id: "a1".into() }, admin("a2")];
+        let mut said = [AdminSays::Withdrawn { id: "a1".into() }, admin("a2")];
         if !withdrawn_first {
             said.reverse();
         }

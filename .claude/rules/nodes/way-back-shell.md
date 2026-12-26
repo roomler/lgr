@@ -40,6 +40,8 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. The turn itself: [`the-
 - ⚠ **A turn with `asked_back` brought no version here**: `turn_of`, `proven` and `check_failed` leave it out.
 - ⚠ **The administrator's ask is on disk before a report answers it**, and its `id` is taken once: the version is compared
   first (`other_version`), then the `id`. An acknowledgement ends only the very answer it was sent for. A withdrawal is answered too.
+- ⚠ **A withdrawal has a place of its own** (`TurnState::withdrawn`): it may come with a new ask, and each is answered by its id.
+- ⚠ **From a way back's yes until it is over the hub acknowledges no verdict but `back`**: `heard_check` counts no silence then.
 - ⚠ **A person's press ends with the shell it was made in** (`backs_at_start`); an administrator's ask and a check's do not.
 - ⚠ **What a full disk must not undo is in `Process`** (a call off, a yes that could not be kept, a page loaded again once).
 - ⚠ **No install begins while a way back is asked or in hand** (`back_desk::waits`): fetching the newer version replaces the
