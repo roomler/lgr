@@ -3441,13 +3441,15 @@ describe('#1476 mend 2: a device\'s proof counts only from a till that passed, h
     expect((await rollout(w)).printerProof).toMatchObject({ by: 'device_status' })
     await goOnFrom(await rollout(w), Date.now() + SILENT_AFTER_INSTALL_MS + 60_000)
     expect((await rollout(w)).turn ?? null).toBeNull()
-    // A's `back` names the turn the hub passed on: a word of an earlier turn, acted on in nothing.
+    // A's `back` names the turn the hub passed on: no turn is touched by it, but the rollout stops (FR-20.128, row 88).
     expect(await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'back', reason: 'rolled_back' })).toMatchObject({ ack: true, acted: false })
-    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven', retryAfterSec: ASK_AGAIN_SEC })
+    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'stopped' })
     // Hygiene: the proof of a till that holds no turn there and did not pass is taken back.
     const after = await rollout(w)
-    expect(after.printerAnswered).toBe(false)
+    expect(after).toMatchObject({ state: 'stopped', stopReason: 'rolled_back', printerAnswered: false })
     expect(after.printerProof ?? null).toBeNull()
+    await releaseAgain(w.orgId, OFFER.version)
+    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven', retryAfterSec: ASK_AGAIN_SEC })
 
     // With no word of A at all after it was skipped: its proof stays on the record and counts for nobody (the rule).
     const w2 = await world()
@@ -3470,6 +3472,7 @@ describe('#1476 mend 2: a device\'s proof counts only from a till that passed, h
     const t3 = await startA(w3)
     await goOnFrom(await rollout(w3), Date.now() + SILENT_AFTER_INSTALL_MS + 60_000)
     await word(w3, w3.tillA, { step: 'verdict', turn: t3, version: OFFER.version, verdict: 'back' })
+    await releaseAgain(w3.orgId, OFFER.version)
     expect(await askOf(w3, c3)).toMatchObject({ answer: 'no', reason: 'printer_unproven' })
   })
 

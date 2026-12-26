@@ -7051,7 +7051,32 @@
       "alreadyStopped": "It was stopped already, and that stop stands: see why below.",
       "refusal": {
         "rollout_changed": "Nothing was released: the rollout has changed since this page read it. Look at it again before you release it.",
-        "rollout_not_found": "This version is no longer the one on offer, and there is no rollout of it here. Look at the rollout again."
+        "rollout_not_found": "This version is no longer the one on offer, and there is no rollout of it here. Look at the rollout again.",
+        "till_moved": "This till runs another version now. Look at the list again.",
+        "no_way_back": "This till keeps no version to go back to. Install the version you want on it by hand.",
+        "back_below_min": "The version this till keeps is older than the oldest one the server accepts, so it could not sign in with it.",
+        "already_asked": "This till was asked to go back already. It goes when it is free."
+      },
+      "back": {
+        "stopped": {
+          "person": "Stopped: a person at the till {name} asked to go back from this version",
+          "admin": "Stopped: {who} asked the till {name} to go back from this version",
+          "check": "Stopped: the till {name} goes back, its check after the update failed",
+          "unsaid": "Stopped: the till {name} runs the version before again and did not say why"
+        },
+        "step": "about to go back to {to}",
+        "ask": {
+          "asked": "{name}: {who} asked it to go back on {time} ({reason}). The till has not answered yet: it is asked at each connection.",
+          "taken": "{name}: {who} asked it to go back on {time} ({reason}). The till knows: it goes back when it is free.",
+          "back": "{name}: {who} asked it to go back on {time} ({reason}). Done.",
+          "moved": "{name}: {who} asked it to go back on {time} ({reason}). Over: the till runs a newer version.",
+          "other_version": "{name}: {who} asked it to go back on {time} ({reason}). Over: the till runs another version.",
+          "cannot": "{name}: {who} asked it to go back on {time} ({reason}). It cannot: the version before is not kept on it, or cannot be used. Install that version on it by hand."
+        },
+        "someone": "an administrator",
+        "action": "Go back to {version}",
+        "title": "Send {name} back to the version before",
+        "warning": "The till goes from {from} back to {to} when it is free, one till at a time. It is away for a short while and prints nothing until it is back. No other till here takes {from} until you press Release again."
       },
       "first": "First till: {name}",
       "passed": "Passed: {count}",

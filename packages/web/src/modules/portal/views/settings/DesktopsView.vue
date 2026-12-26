@@ -59,14 +59,14 @@
         {{ $t('desktops.rollout.title', { version: rollout.version }) }}
         <v-chip size="small" variant="tonal" :color="rollout.state === 'stopped' ? 'error' : holding(rollout).length ? 'warning' : 'info'" data-testid="rollout-state">
           {{ rollout.state === 'stopped'
-            ? (rollout.stoppedBy === 'failure' ? $t('desktops.rollout.stoppedByFailure', { reason: stopReasonText(rollout.stopReason) }) : $t('desktops.rollout.stopped'))
+            ? (rollout.stoppedBy === 'back' ? backStopText(t, rollout, tillName) : rollout.stoppedBy === 'failure' ? $t('desktops.rollout.stoppedByFailure', { reason: stopReasonText(rollout.stopReason) }) : $t('desktops.rollout.stopped'))
             : $t(holding(rollout).length ? 'desktops.rollout.holding' : rollout.behind !== undefined ? 'desktops.rollout.onOffer' : onCloud ? 'desktops.rollout.openCloud' : 'desktops.rollout.open') }}
         </v-chip>
       </v-card-title>
       <v-card-text>
         <div v-if="rollout.turn" data-testid="rollout-holder">
           {{ $t('desktops.rollout.holder', { name: tillName(rollout.turn.desktopId) }) }}:
-          {{ $t(`desktops.rollout.step.${rollout.turn.step}`) }}
+          {{ rollout.turn.back && rollout.turn.step === 'asked' ? $t('desktops.rollout.back.step', { to: rollout.turn.back.to ?? '—' }) : $t(`desktops.rollout.step.${rollout.turn.step}`) }}
         </div>
         <v-alert v-if="rollout.turn?.silent" type="warning" density="compact" variant="tonal" class="my-2" data-testid="rollout-silent">
           {{ $t('desktops.rollout.silent') }}
@@ -80,6 +80,8 @@
           <div v-if="s.reason && te(`desktops.recovery.reason.${s.reason}`)">{{ $t(`desktops.recovery.reason.${s.reason}`) }}</div>
           <div>{{ $t('desktops.rollout.stuckAdvice', { fallback: s.fallback || '—' }) }}</div>
         </v-alert>
+        <!-- FR-20.128: a till an administrator sent back: asked, taken, ended. -->
+        <div v-for="a in rollout.backAsks ?? []" :key="a.desktopId" data-testid="rollout-back-ask" :data-state="a.state">{{ backAskText(t, a, tillName) }}</div>
         <div v-if="rollout.firstTillId" data-testid="rollout-first">{{ $t('desktops.rollout.first', { name: tillName(rollout.firstTillId) }) }}</div>
         <!-- #1507: on the cloud a till installs without a turn, so none is counted however many updated: a 0 says nothing there. -->
         <div v-if="rollout.behind === undefined && (!onCloud || rollout.passed.length)">{{ $t('desktops.rollout.passed', { count: rollout.passed.length }) }}</div>
@@ -301,6 +303,10 @@
               <template #prepend><v-icon size="small">mdi-update</v-icon></template>
               <v-list-item-title>{{ $t('desktops.rollout.makeFirst') }}</v-list-item-title>
             </v-list-item>
+            <v-list-item v-if="isAdministrator && item.wayBackTo" :disabled="item.status !== 'active'" data-testid="desktop-go-back" @click="goBackDialog?.open(item)">
+              <template #prepend><v-icon size="small">mdi-undo-variant</v-icon></template>
+              <v-list-item-title>{{ $t('desktops.rollout.back.action', { version: item.wayBackTo }) }}</v-list-item-title>
+            </v-list-item>
             <v-list-item :disabled="item.status !== 'active'" @click="openRotate(item)">
               <template #prepend><v-icon size="small">mdi-key-change</v-icon></template>
               <v-list-item-title>{{ $t('desktops.rotateKey') }}</v-list-item-title>
@@ -482,6 +488,8 @@
       </v-card>
     </v-dialog>
 
+    <TillGoBackDialog ref="goBackDialog" @done="loadRollout" />
+
     <v-dialog v-model="revokeOpen" max-width="520">
       <v-card>
         <v-card-title>{{ $t('desktops.revokeTitle', { name: revokeTarget?.name }) }}</v-card-title>
@@ -528,6 +536,9 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { grantOfViewer } from 'ui-shared/nav/page-registry'
 import { useAppStore } from '../../store/app.store'
+import TillGoBackDialog from './TillGoBackDialog.vue'
+import { backAskText, backStopText } from './rollout-back'
+import type { CheckResult, Rollout } from './rollout.types'
 import { useDesktopStore, type Desktop, type DesktopUpdateRecovery, type MintedCode } from '../../store/desktop.store'
 
 /**
@@ -599,32 +610,6 @@ async function loadTillStates() {
 watch(items, () => { void loadTillStates(); void loadRollout() })
 
 // ── #1287: the shop's rollout, and how long a till has waited for a free moment ───────────────
-interface CheckResult { result: 'passed' | 'failed' | 'not_made'; reason?: string }
-/** FR-20.128: what a till's shell found after its update. `holds`: the rollout waits for it, or for a person. */
-interface TillCheck {
-  desktopId: string; at: string; outcome: 'proven' | 'back' | 'printer_owed' | 'held'; holds: boolean
-  page: CheckResult; bridge: CheckResult; printer: CheckResult
-  devices?: { id: string; bridge: CheckResult; printer: CheckResult }[]
-}
-interface Rollout {
-  /** #1494: the record as this page read it, sent back by *Release again*. Null: no record yet (#1506). */
-  rev: number | null
-  /** #1506: only where the version offered has no record yet: how many active tills do not run it. */
-  behind?: number
-  version: string; state: 'open' | 'stopped'; stoppedBy: string | null; stopReason: string | null; firstTillId: string | null
-  turn: null | {
-    desktopId: string; step: string; since: string; installingAt: string | null; refusing: boolean; legacy: boolean; silent: boolean
-    /** #1434 mend 2: no word of the turn for 15 minutes: "End this till's turn", an Administrator's. */
-    endable?: boolean
-  }
-  passed: string[]; failed: Array<{ desktopId: string; reason: string | null }>; skipped: string[]; waiting: Array<{ desktopId: string; since: string; reason: string }>; printerAwaited?: string[]
-  /** Tills gone on without whose printing stays refused until each says a word naming that turn, or its devices are released. */
-  silentRefused?: string[]
-  /** #1488: tills that crash-loop on this version with no way back. */
-  stuck?: Array<{ desktopId: string; name: string; fallback: string | null; reason: string | null }>
-  /** FR-20.128; absent from a server from before it. */
-  checks?: TillCheck[]
-}
 const offered = ref<string | null>(null)
 /** #1507: on the cloud each till installs by itself; on an org's own server they go one at a time. */
 const onCloud = ref(false)
@@ -638,7 +623,7 @@ const rollouts = ref<Rollout[]>([])
 const shownRollouts = computed(() => {
   const main = rollouts.value.find(r => r.version === offered.value) ?? rollouts.value[0] ?? null
   const held = rollouts.value.find(r => r.turn) ?? null
-  const refusing = rollouts.value.filter(r => r.silentRefused?.length || r.stuck?.length)
+  const refusing = rollouts.value.filter(r => r.silentRefused?.length || r.stuck?.length || r.backAsks?.some(a => a.state !== 'ended'))
   return [held, main, ...refusing].filter((r, i, all): r is Rollout => !!r && all.indexOf(r) === i)
 })
 /** The first till named has neither passed nor been gone on without, and holds no turn: the others wait for it. */
@@ -706,6 +691,7 @@ async function releaseDevices(desktopId: string) {
 const isAdministrator = computed(() => grantOfViewer(sessionViewer()).all === true)
 const endTurnTarget = ref<{ desktopId: string; version: string } | null>(null)
 const endTurnReason = ref('')
+const goBackDialog = ref<InstanceType<typeof TillGoBackDialog> | null>(null)
 function openEndTurn(r: Rollout) {
   if (!r.turn) return
   endTurnTarget.value = { desktopId: r.turn.desktopId, version: r.version }
