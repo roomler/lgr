@@ -20,6 +20,8 @@ import {
 } from 'services/biz/desktop/till-turn.service'
 import { readStop } from 'services/biz/desktop/till-turn-stop'
 import { sameVersion, saysCrashLoop, takeCrashReport } from 'services/biz/desktop/till-turn-crash.service'
+import { normalizeUpdateCheck, saysChecking, takeUpdateCheck } from 'services/biz/desktop/till-turn-check.service'
+import { noteWentBack } from 'services/biz/desktop/till-turn-went-back.service'
 import { healthyAnswer, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
 import { onDesktopDeviceAnswered } from 'fiscal/fiscal-device.service'
 import { CONFIRM_ANSWER_MS, TurnDeadlineError, confirmTurn, within } from 'services/biz/desktop/till-turn-confirm.service'
@@ -228,6 +230,19 @@ async function takeWord(desktop: any, word: any): Promise<WordTaken> {
     return answer
   } catch (e) {
     if (e instanceof HomeElsewhereError) return { step: word.step, turn: word.turn, ack: false, acted: false }
+    throw e
+  }
+}
+
+/** FR-20.128: a till's check after its update, taken: true once it is stored. An org whose home is elsewhere takes none. */
+async function takeCheck(desktop: any, check: ReturnType<typeof normalizeUpdateCheck>): Promise<boolean> {
+  if (!check) return false
+  try {
+    const taken = await takeUpdateCheck(String(desktop.orgId), desktop, check)
+    await tellTills(String(desktop.orgId), taken.notify)
+    return taken.received
+  } catch (e) {
+    if (e instanceof HomeElsewhereError) return false
     throw e
   }
 }
@@ -525,7 +540,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
   .put(
     '/self',
     async ({ body, desktop, headers, set, status }: any) => {
-      const { window, turn: word, ...report } = body
+      const { window, turn: word, updateCheck, updateTrial, ...report } = body
       const { recoveryReceived, older, lost } = await reportSelf(desktop, { ...report, ip: clientIp(headers) })
       if (lost) {
         // #1286: its row taken by other processes every time, so nothing was kept: never answered as an older report.
@@ -541,17 +556,29 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       const crashTaken = await takeCrashReport(String(desktop.orgId), desktop, crash, offerNow())
       await tellTills(String(desktop.orgId), crashTaken.notify)
       const crashedHere = saysCrashLoop(crash) && sameVersion(crash?.version, report.appVersion)
-      // #1287: the version it names, installed by a shell from before the turn that holds it (row 71); a version of the
-      // turn (its report counted) ends that turn here, and the tills that wait are told (mend 2, F4).
+      // #1287: the version it names, installed by a shell from before the turn that holds it (row 71); FR-20.128: held
+      // while it says that its check is under way.
       if (!older && report.appVersion && !crashedHere) {
-        const told = await noteReportedVersion(String(desktop.orgId), String(desktop._id), report.appVersion, typeof report.seq === 'number').catch((e: unknown) => {
+        await noteReportedVersion(String(desktop.orgId), String(desktop._id), report.appVersion, Date.now(), saysChecking(updateTrial, report.appVersion)).catch((e: unknown) => {
           if (!(e instanceof HomeElsewhereError)) throw e
-          return []
         })
-        await tellTills(String(desktop.orgId), told)
       }
       // #1287: the holder's word of its turn, whatever the report's own order: it names its turn (row 90).
       const turnTaken = word ? await takeWord(desktop, word) : null
+      // FR-20.128: a way back to a shell that says no word of its turn ends by its report of the version it runs. Whether
+      // the report is late, it judges itself: this route's own escape takes a late one once the till was away for 30 s.
+      if (!word && report.appVersion) {
+        const said = { runs: report.appVersion, seq: report.seq, clientTime: report.clientTime, before: desktop.lastPresence?.report }
+        const told = await noteWentBack(String(desktop.orgId), desktop, said).catch((e: unknown) => {
+          if (e instanceof HomeElsewhereError) return []
+          throw e
+        })
+        await tellTills(String(desktop.orgId), told)
+      }
+      // FR-20.128: its check after the update, after the word of the same report (`started`, the verdict). ⚠ Not of an
+      // older report (row 93): a copy that came late would take the place of a later check. The shell says it again.
+      const check = older ? null : normalizeUpdateCheck(updateCheck)
+      const checkTaken = await takeCheck(desktop, check)
       return {
         ok: true,
         // Row 93: an older report, delayed on its way, is acknowledged and not acted on.
@@ -563,6 +590,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         },
         ...(recoveryReceived && crashTaken.taken ? { updateRecovery: 'received' } : {}),
         ...(turnTaken ? { turn: turnTaken } : {}),
+        ...(check && checkTaken ? { updateCheck: 'received', updateCheckId: check.id } : {}),
       }
     },
     {
@@ -591,6 +619,11 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         turn: t.Optional(turnWordBody),
         // #1287: since when a fetched version waits for a free moment (null: nothing waits).
         updateWait: t.Optional(t.Nullable(t.Object({ version: t.String({ maxLength: 40 }), since: t.String({ maxLength: 40 }), busySecs: t.Optional(t.Integer({ minimum: 0, maximum: 3600 })) }))),
+        // FR-20.128: the check after an update, read by `normalizeUpdateCheck`. ⚠ Any shape: a word this hub does not know
+        // must never refuse the report that carries it.
+        updateCheck: t.Optional(t.Unknown()),
+        // FR-20.128: that check is under way, or null; any shape too (`saysChecking`).
+        updateTrial: t.Optional(t.Unknown()),
         // lgr#999 — loose on purpose: a value this hub does not understand is left unstored by
         // `normalizeUpdateRecovery` rather than refused here, which would refuse the whole report.
         updateRecovery: t.Optional(

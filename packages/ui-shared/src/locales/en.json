@@ -6982,7 +6982,11 @@
       "stopReason": {
         "crash_loop": "the version keeps crashing at its start; the till went back by itself",
         "crash_loop_no_way_back": "the version keeps crashing at its start, and the till has no way back",
-        "rolled_back": "the till went back to the version before"
+        "rolled_back": "the till went back to the version before",
+        "check_page": "the till's page did not come through under it",
+        "check_bridge": "the link to the fiscal device did not come back under it",
+        "check_printer": "the printer stopped answering under it",
+        "check": "the check after the update failed"
       },
       "stuck": "{name} is stuck on version {version}: it keeps crashing at its start, and the till cannot go back by itself.",
       "stuckAdvice": "What to do: on that computer, install the version that worked before ({fallback}), or a newer one with the fix, by hand. Once it runs, it reports how its update ended, and its turn, if it still holds one, ends. If nobody can get to it now, an Administrator can end its turn once it has said nothing of it for 15 minutes. Release this version again only if you want the other tills to take it.",
@@ -6996,6 +7000,41 @@
         "going_back": "going back to the version before: its printing is refused"
       },
       "silent": "Not heard from on the version it installs from for 90 seconds, and 15 minutes since its install or its way back began, or since it started on the new version. It finishes, or goes back, by itself at its next start; its printing stays refused until it says a word naming that turn.",
+      "holding": "On hold",
+      "holds": "The check of {names} after its update could not be finished, so no other till takes this version. It goes on by itself once that check passes. Look at that till, then choose Go on without it, or Stop.",
+      "check": {
+        "outcome": {
+          "proven": "works on this version",
+          "back": "a check failed; it goes back to the version before",
+          "printer_owed": "works on this version, but its printer has not answered yet",
+          "held": "its check could not be finished"
+        },
+        "item": {
+          "page": "Page",
+          "bridge": "Link to the fiscal device",
+          "printer": "Printer"
+        },
+        "result": {
+          "passed": "passed",
+          "failed": "failed",
+          "not_made": "not checked"
+        },
+        "reason": {
+          "server_away": "the server did not answer",
+          "server_changed": "the server was updated meanwhile",
+          "no_device": "no fiscal device is assigned to this till",
+          "no_port": "the fiscal device has no port set",
+          "held_elsewhere": "the fiscal device is connected from elsewhere",
+          "not_before": "it was not connected before the update either",
+          "port_gone": "the computer no longer shows the port",
+          "silent_before": "it did not answer before the update either",
+          "silent": "the till never said what its check found",
+          "not_asked": "nothing was sent to it",
+          "registration_failed": "the server did not accept the device's connection",
+          "org_home_elsewhere": "another server serves the organization",
+          "device_taken_off": "the device was taken off this till"
+        }
+      },
       "printerAwaited": "The printer of {names} has not answered since its update, so the other tills with a printer wait. Check that it is switched on and connected; they go on once it answers.",
       "silentRefused": "Printing stays refused on {names} until each reports how its last update ended, or until its devices are released",
       "releaseDevices": "Release the devices of {name}",

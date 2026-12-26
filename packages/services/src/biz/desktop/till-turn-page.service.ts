@@ -1,11 +1,12 @@
-import { Desktop, DesktopRollout, type IDesktopRollout, type IRolloutTurn } from 'db/models'
+import { Desktop, DesktopRollout, type IDesktopRollout, type IRolloutCheck, type IRolloutTurn } from 'db/models'
 import { mongoose } from 'db/connection'
 import { isHomeHere } from 'db/home/home'
 import {
-  LEGACY_HOLD_MS, holderHeard, holderSilent, listed, recordOf, releaseSilentRefused, same, turnFree, turnRefuses, waitersOf, writeIf,
+  LEGACY_HOLD_MS, holderHeard, holderSilent, listed, owesPrinter, recordOf, releaseSilentRefused, same, turnFree, turnRefuses, waitersOf, writeIf,
   type HeardRow, printerProven,
 } from './till-turn.service.js'
 import { sameVersion } from './till-turn-crash.service.js'
+import { checksOf, holdsRollout, silentCheck } from './till-turn-stop.js'
 import { compareVersions, parseVersion } from './version.js'
 
 /**
@@ -67,6 +68,8 @@ export interface RolloutView {
   /** Tills gone on without whose printing stays refused until each speaks again (N3). */
   silentRefused: string[]
   waiting: Array<{ desktopId: string; since: string; reason: string }>
+  /** FR-20.128: each till's last check after its update. `holds`: it holds the rollout (*Go on without it*, *Stop*). */
+  checks: Array<Pick<IRolloutCheck, 'outcome' | 'page' | 'bridge' | 'printer' | 'devices'> & { desktopId: string; at: string; holds: boolean }>
   /** #1526: the updated tills whose printer has not answered yet, while a till waits for it (`printer_unproven`). */
   printerAwaited: string[]
 }
@@ -81,7 +84,7 @@ async function holderRow(orgId: unknown, desktopId: unknown): Promise<HeardRow> 
 /** #1526: which tills' printers the ones at `printer_unproven` wait for: updated, with a device, none proven yet. */
 function awaitedPrinters(r: IDesktopRollout, withDevice: string[], now: number): string[] {
   if (printerProven(r, now) || !r.waiting.some(w => w.reason === 'printer_unproven')) return []
-  return withDevice.filter(id => listed(r.passed, id) || (r.turn?.step === 'started' && same(r.turn.desktopId, id)))
+  return withDevice.filter(id => listed(r.passed, id) || owesPrinter(r, id) || (r.turn?.step === 'started' && same(r.turn.desktopId, id)))
 }
 
 /**
@@ -128,6 +131,10 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
       // #1540: a yes taken back and not heard of since refuses too.
       silentRefused: [...(r.silentRefused ?? []).map(s => String(s.desktopId)), ...(!t && r.turn && turnRefuses(r.turn, now) ? [String(r.turn.desktopId)] : [])],
       waiting: r.waiting.map(w => ({ desktopId: String(w.desktopId), since: iso(w.since)!, reason: w.reason })),
+      checks: checksOf(r, now).map(c => ({
+        desktopId: String(c.desktopId), at: iso(c.at)!, outcome: c.outcome, page: c.page, bridge: c.bridge, printer: c.printer,
+        ...(c.devices?.length ? { devices: c.devices } : {}), holds: holdsRollout(c),
+      })),
       printerAwaited: awaitedPrinters(r, withDevice.map(d => String(d._id)), now),
     }
   })
@@ -151,7 +158,7 @@ async function offeredCard(orgId: string, version: string): Promise<RolloutView 
   if (!behind) return null
   return {
     version, rev: null, behind, state: 'open', stoppedBy: null, stopReason: null, stoppedAt: null, firstTillId: null, turn: null,
-    passed: [], failed: [], skipped: [], stuck: [], silentRefused: [], waiting: [], printerAwaited: [],
+    passed: [], failed: [], skipped: [], stuck: [], silentRefused: [], waiting: [], checks: [], printerAwaited: [],
   }
 }
 
@@ -249,6 +256,23 @@ export async function goOnFrom(r: IDesktopRollout, now = Date.now()): Promise<st
     )
     if (!res.matchedCount) throw new RolloutError(409, 'turn_changed', 'The turn has moved on since this page read it. Look at the rollout again.')
     return waitersOf(r.orgId, t.desktopId)
+  }
+  // FR-20.128: tills whose check came to nothing (`held`), or never came: the rollout goes on without them, as they were
+  // read. Rule 13: they count no more for the next till with a device either (`deviceTillTookIt`).
+  const checks = checksOf(r, now)
+  const held = checks.filter(holdsRollout)
+  if (held.length) {
+    const went = await writeIf(
+      r,
+      {
+        checks: checks.map(c => (held.includes(c) ? { ...c, goneOn: true } : c)),
+        ...(r.deviceTook ? { deviceTook: r.deviceTook.filter(b => !listed(held, b.desktopId)) } : {}),
+        ...(silentCheck(r.turn, now) ? { turn: null } : {}),
+      },
+      { $push: { skipped: { $each: held.map(c => ({ desktopId: c.desktopId, at: new Date(now), ...(c.turn ? { turn: c.turn } : {}) })) } } },
+    )
+    if (!went) throw new RolloutError(409, 'turn_changed', 'The rollout has moved on since this page read it. Look at it again.')
+    return waitersOf(r.orgId)
   }
   const first = r.firstTillId
   if (first && !listed(r.passed, first) && !listed(r.skipped, first) && !(t && same(t.desktopId, first))) {
