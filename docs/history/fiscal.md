@@ -1794,6 +1794,39 @@ that is replaced takes its number with it: nobody could say afterwards which one
 - Tests: `unit/fiscal-memory-number.test.ts` (the driver, and who asks when) and `integration/fiscal-memory-number.flow.test.ts` (the
   receipts, and the commands the other makes are sent, which are master's).
 
+## An Eltrade is asked for its status after its bridge registers, counted (2026-12-26, B57, #1288, FR-20.128)
+
+The check after a till's update asks whether its printer answers, and the shell reads that from a command the hub sent. The hub
+asked an Eltrade already, around the counted printer, so a handover's drain did not see the read.
+
+- **The read** is `till-printer-ask.ts#askAfterRegistration`: a page's device once; a till's again while it is silent, inside the
+  shell's 3 minutes, after 3, 6, 12 s and so on, and after no less than the read held the device. What the page shows
+  of it stays (`tellBridgeDevice`). The ask after an update (#1526) stays beside it, for every make as before, and sends the same read.
+- **A Tremol, a Datecs and a Daisy are asked nothing by it.** The first build asked them too, once they had answered a status, and
+  handed its answer to a sale that had waited behind it. Its review measured, on a Tremol: a Z the printer refused was booked as printed, for the
+  answer of the read came after the 30 s its till gives it and was taken for the Z's; a sale that had waited 2 s behind a read silent for
+  30 failed though the printer was on again; and a status asked later was answered from the read. So the read is for the one make whose
+  answers carry the number of their question, until #1651, and its answer is handed to nobody. For a till with one of the others the check after an update waits for a command
+  that its printer answers: #1526's, or a person's first one.
+- **Never under a yes**: not an update's, given here or kept by the rollout's record, and not a page's reload's (FR-20.129).
+- **What it costs a document**, on the driver's double with the shell's budgets, pressed at the worst moment of the read, in seconds over
+  what the document takes alone:
+
+  | The device | Pressed | Before: sale, storno, Z | Now: sale, storno, Z |
+  |---|---|---|---|
+  | silent | in the first read | 7.5, 7.5, 7.5 | 7.5, 7.5, 7.5 |
+  | silent | in a later read of a till (3 minutes, five reads at most) | no such read | 7.5, 7.5, 7.5 |
+  | slow (1 s a command) | in the read | 6, 6, 2 | 3, 3, 2 |
+
+  A document on a silent device fails either way, after 15 s and not 7.5. Handing the read's answer on saved a sale, a storno and a Z nothing (the
+  read gives way to them after one part), and a person's status check 3 s on a slow device: it was taken out.
+- **The mark is on whatever the hub begins by itself**, for the shell counts towards a till's way back only what a person asked:
+  the reads above, the clocks' cycle with the memory's number, the automatic close with its Z, an owed Z printed as its device
+  comes back, and the empty frame that asks whether a till's other computer is there. The commands of a document among them (the
+  automatic close, the owed Z) say `prints: true` beside it, and are the till's use: no install begins within them. Not on the page's
+  status check, a sale, a storno, a report or a clock that a person sets.
+- Tests: `integration/status-after-registration.flow.test.ts`, `integration/hub-asks-marked.flow.test.ts`.
+
 ## The sale page takes the build served by itself, between sales (2026-12-26, FR-20.129, B62 step 1, #1293)
 
 A till can stay on the sale page for days, so the rule that loads a new build at the next move to another page never came to it: its

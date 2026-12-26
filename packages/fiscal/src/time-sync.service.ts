@@ -26,6 +26,7 @@ import { leaveTheRest } from 'services/scheduler/run-signal'
 import { mongoose } from 'db/connection'
 import { FiscalDevice } from 'db/models'
 import { getActiveDeviceIds, getPrinter, refreshMemoryNumbers } from './fiscal-device.service.js'
+import { byTheHubItself } from './hub-read.js'
 import { clockTrusted, formatStep, MAX_STEP_MS, verifyClock, type ClockCheck } from './clock.js'
 
 /** Check the server's clock and say how it stands. A check that reached nothing is *unknown*. */
@@ -118,6 +119,8 @@ export async function syncAllFiscalDevices(): Promise<DeviceSyncResult> {
  */
 export async function runTimeSyncCycle(): Promise<void> {
   await verifyServerTime()
-  await syncAllFiscalDevices()
-  await refreshMemoryNumbers(leaveTheRest) // #1650
+  await byTheHubItself(async () => {
+    await syncAllFiscalDevices()
+    await refreshMemoryNumbers(leaveTheRest) // #1650
+  })
 }

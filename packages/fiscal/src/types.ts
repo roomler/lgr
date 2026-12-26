@@ -101,6 +101,9 @@ export interface FiscalDeviceStatus {
   fiscalized?: boolean
 }
 
+/** Runs one part of a status that a driver reads in several commands: what the hub's own read does between two of them. */
+export type StatusPart = <T>(run: () => Promise<T>) => Promise<T>
+
 /** Result of closing a fiscal receipt */
 export interface FiscalReceiptResult {
   fiscalReceiptNumber: string
@@ -158,8 +161,11 @@ export interface IFiscalPrinter {
   /** Disconnect from the fiscal device */
   disconnect(): Promise<void>
 
-  /** Get the current status of the fiscal device */
-  getStatus(): Promise<FiscalDeviceStatus>
+  /** Get the current status of the fiscal device. `part`: taken by a driver whose status is `statusInParts`, and only by it. */
+  getStatus(part?: StatusPart): Promise<FiscalDeviceStatus>
+
+  /** FR-20.128: the status is several commands, and each goes through `part` when one is given (`hub-read.ts`). */
+  readonly statusInParts?: true
 
   /**
    * #1650: the fiscal memory's number as the device on this connection said it. Undefined until it has, once it stopped

@@ -29,7 +29,7 @@ is the hub's side; no shell says it yet, and a till of today is served as before
 - ***Go on without it* lets the next till with a printer go too** (mend 1): in a shop where every till has one, the till gone on
   without kept the others at `printer_unproven` for good, and no button changed it.
 - A till with several devices says its check of each by its name.
-- Left for the changes after it: the shell's own checks, the hub's status read after every registration, for every driver, and
+- Left for the changes after it: the shell's own checks, the hub's status read after every registration ([built](fiscal.md), for an Eltrade alone), and
   the way back asked by an admin or a person at the till.
 
 ## What the turn's review found: held devices, a move on its way, lgrai.app (2026-12-25, FR-20 B56, #1287)
