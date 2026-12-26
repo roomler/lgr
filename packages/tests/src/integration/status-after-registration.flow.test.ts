@@ -27,6 +27,8 @@ import { forgetDevices, tillApp, tillWorld } from '../helpers/till-world'
 const signer = (new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret })) as any).decorator.jwt
 /** An Eltrade's whole identity: its status, the read that primes the line, its diagnostics, its clock, its last number. */
 const IDENTITY = [0x4A, 0x4A, 0x5A, 0x3E, 0x71]
+/** The same on a line that is primed: by the driver's first exchange on the connection. */
+const PRIMED = IDENTITY.slice(1)
 /** How often the driver sends a frame that nobody answers. */
 const TRIES = 3
 
@@ -197,6 +199,17 @@ describe('never beside a document, in a drain, or at a stop', () => {
     expect(await until(() => ws.info().length === 1)).toBe(true)
   }, 20_000)
 
+  it('a document let through while the record is read, right before the read would begin, goes first', async () => {
+    const s = await shop('eltrade')
+    const ws = wire('eltrade')
+    await s.register(ws)
+    const over = documentOnItsWay(s.id)
+    await Bun.sleep(1_300)
+    expect(ws.commands).toEqual([])
+    over()
+    expect(await until(() => ws.info().length === 1)).toBe(true)
+  })
+
   it('a command outside any turn (the clock\'s) is waited for too', async () => {
     const s = await shop('eltrade')
     const clock = Promise.withResolvers<void>()
@@ -213,7 +226,7 @@ describe('never beside a document, in a drain, or at a stop', () => {
       clock.resolve()
       await read
       expect(await until(() => ws.info().length === 1)).toBe(true)
-      expect(ws.commands.map((c: Command) => c.probe)).toEqual([undefined, ...IDENTITY.map(() => true)])
+      expect(ws.commands.map((c: Command) => c.probe)).toEqual([undefined, undefined, ...PRIMED.map(() => true)])
     } finally {
       stopSchedulers()
     }
@@ -264,21 +277,27 @@ describe('nor under a yes that refuses the device', () => {
     expect(await until(() => ws.info().length === 1)).toBe(true)
   })
 
-  it('a yes given between two parts of the read: the read gives way, and the whole status is read after it', async () => {
-    const s = await shop('eltrade')
-    let given = false
-    const ws = wire('eltrade', (_c, n) => {
-      // The second command ends the first part. The next step in which the device is free is between the two.
-      if (n === 2) void (async () => { while (!(given = giveYesPart(s.id, 'yes', false))) await Promise.resolve() })()
+  /** Given and taken back, each kind of yes this process gives. A registration ends the page's. */
+  const YES = {
+    'an update\'s': [(id: string) => giveYesPart(id, 'yes', false), (id: string) => takeYesPartBack(id, 'yes')],
+  } as const
+  for (const [whose, [give, takeBack]] of Object.entries(YES)) {
+    it(`${whose} yes given between two parts of the read: the read gives way, and the whole status is read after it`, async () => {
+      const s = await shop('eltrade')
+      let given = false
+      const ws = wire('eltrade', (_c, n) => {
+        // The second command ends the first part: the next step in which the device is free is between the two.
+        if (n === 2) void (async () => { for (let i = 0; i < 100_000 && !(given = give(s.id)); i++) await Promise.resolve() })()
+      })
+      await s.register(ws)
+      expect(await until(() => given)).toBe(true)
+      await Bun.sleep(300)
+      expect([cmds(ws), ws.info()]).toEqual([[0x4A, 0x4A], []])
+      takeBack(s.id)
+      expect(await until(() => ws.info().length === 1)).toBe(true)
+      expect(cmds(ws).slice(2)).toEqual(PRIMED)
     })
-    await s.register(ws)
-    expect(await until(() => given)).toBe(true)
-    await Bun.sleep(300)
-    expect([cmds(ws), ws.info()]).toEqual([[0x4A, 0x4A], []])
-    takeYesPartBack(s.id, 'yes')
-    expect(await until(() => ws.info().length === 1)).toBe(true)
-    expect(cmds(ws).slice(2)).toEqual(IDENTITY)
-  })
+  }
 
   it('a yes that the rollout\'s record keeps, whichever process gave it', async () => {
     const s = await shop('eltrade', { till: true })
@@ -357,6 +376,6 @@ describe('no document waits longer for it, and each asks for itself', () => {
     await s.register(ws)
     expect(await until(() => ws.commands.length)).toBe(true)
     expect((await getPrinter(s.id).getStatus()).connected).toBe(true)
-    expect(pressed(ws)).toEqual(IDENTITY)
+    expect(pressed(ws)).toEqual(PRIMED)
   })
 })
