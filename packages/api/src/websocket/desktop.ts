@@ -10,6 +10,7 @@ import {
 } from 'services/biz/desktop/desktop.service'
 import { movedFor, type Moved } from 'services/biz/desktop/repoint.service'
 import { connectionSince, marksOfAnotherVersion, seenNow, takeWindowWord } from 'services/biz/desktop/till-sells.service'
+import { unheardBackAsks } from 'services/biz/desktop/till-turn-back.service'
 import { logger } from 'services/logger'
 import { goneWhileAway } from './fiscal-bridge-device.js'
 
@@ -30,6 +31,11 @@ import { goneWhileAway } from './fiscal-bridge-device.js'
  *                                                  which installs even where automatic updates are off;
  *                                                  `turn`, the turn is free: a till that waits for its
  *                                                  turn asks again. A shell before it reads only `type`
+ *     { type: 'desktop:go-back', id, from }        an administrator asks it to go back from the version
+ *                                                  `from` (FR-20.128): once on each socket until its report
+ *                                                  acknowledges it (`wayBackAsk`). It never says to what
+ *     { type: 'desktop:go-back-withdrawn', id }    an administrator took back an ask the shell had taken
+ *                                                  (FR-20.128): it drops it, and says so (`withdrawn`)
  *     { type: 'desktop:revoked', message }         stop the bridge, delete the key
  *     { type: 'desktop:tick', serverTime }         every 15 s, so a shell blocked on its read
  *                                                  sends the heartbeat that is due
@@ -113,6 +119,9 @@ interface SocketState {
   connId?: string
   /** The newest `updateRequestedAt` this socket has had, delivered or too old to deliver. */
   updateSeen?: number
+  /** FR-20.128: the ask to go back this socket was sent, and the withdrawals. */
+  backAsked?: string
+  backWithdrawn?: Set<string>
   /** Told its org moved: the row here is the mirror now, and nothing of it is written. */
   retired?: boolean
 }
@@ -165,6 +174,38 @@ function deliverPendingUpdate(ws: any, requestedAt: Date | string | undefined, b
   if (!st || !at || at <= (st.updateSeen ?? 0)) return
   st.updateSeen = at
   if (now - at <= UPDATE_REQUEST_TTL_MS) send(ws, { type: 'desktop:update', by: by ?? 'admin' })
+}
+
+/**
+ * FR-20.128 (row 92): the ask to go back that its shell has not acknowledged, once on this socket; before it, those it took
+ * that an administrator ended since (`desktop:go-back-withdrawn`), each once on this socket too. ⚠ What fails is logged,
+ * never thrown: the socket's own answer never waits for an ask that the next heartbeat brings.
+ */
+async function deliverBackAsk(ws: any): Promise<void> {
+  const st = state.get(socketKey(ws))
+  if (!st?.desktopId || !st.orgId || st.retired) return
+  try {
+    const { ask, withdrawn } = await unheardBackAsks(st.orgId, st.desktopId)
+    const told = (st.backWithdrawn ??= new Set())
+    for (const id of withdrawn) {
+      if (told.has(id)) continue
+      told.add(id)
+      send(ws, { type: 'desktop:go-back-withdrawn', id })
+    }
+    if (!ask || st.backAsked === ask.id) return
+    st.backAsked = ask.id
+    send(ws, { type: 'desktop:go-back', ...ask })
+  } catch (err) {
+    logger.warn({ err, desktopId: st.desktopId }, 'desktop socket: the ask to go back could not be read; the next heartbeat tries again')
+  }
+}
+
+/** An ask just made, or ended, said at once on the sockets this process holds; another process says it at the next heartbeat. */
+export async function requestDesktopBack(desktopId: string): Promise<boolean> {
+  const set = sockets.get(desktopId)
+  if (!set?.size) return false
+  await Promise.all([...set].map(deliverBackAsk))
+  return true
 }
 
 /** #1287 (B56 mend 2): who asked a till to check for an update (`desktop:update`'s `by`). */
@@ -272,6 +313,7 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
       send(ws, { type: 'desktop:authenticated', desktopId: id, serverTime: new Date().toISOString() })
       // A request made while it was reconnecting, on whichever pod.
       deliverPendingUpdate(ws, desktop.updateRequestedAt, desktop.updateRequestedBy)
+      await deliverBackAsk(ws)
       logger.info({ desktopId: id, orgId: String(desktop.orgId) }, 'Desktop socket authenticated')
     } catch (e: any) {
       // #1222: a row a move's import has not put back yet is no revocation (`goneWhileAway`): it tries again.
@@ -309,6 +351,7 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
     if (row && msg.window) await takeWindowWord(String(st.orgId), st.desktopId, msg.window)
     send(ws, { type: 'desktop:heartbeat:ack', serverTime: new Date().toISOString() })
     deliverPendingUpdate(ws, row?.updateRequestedAt, (row as { updateRequestedBy?: UpdateAskedBy } | null)?.updateRequestedBy)
+    if (row) await deliverBackAsk(ws)
     return
   }
 

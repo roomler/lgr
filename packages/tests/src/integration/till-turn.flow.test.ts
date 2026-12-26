@@ -24,7 +24,7 @@ import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
 import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import {
   TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, HEARD_MS, YES_BUDGET_MS, BUSY_AGAIN_SEC, ASK_AGAIN_SEC, askTurn, busyWait,
-  deviceRefusedBy, dropDeviceProof, endedTurnOf, legacyManifestTurn, markUpdateRequested, noteReportedVersion, printerProven, takeTurnWord,
+  deviceRefusedBy, dropDeviceProof, endedTurnOf, legacyManifestTurn, noteReportedVersion, printerProven, takeTurnWord,
   tillRefusedBy, turnFree, turnQuiet, type TurnCtx,
 } from 'services/biz/desktop/till-turn.service'
 import { tillTurnForGate } from 'services/biz/desktop/till-turn-gate.service'
@@ -32,6 +32,7 @@ import { refusalWaits } from 'services/biz/desktop/till-turn-shut'
 import { PROOF_EVERY_MS, healthyAnswer, printerAsk, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
 import { CRASH_LOOP, CRASH_LOOP_STUCK, takeCrashReport } from 'services/biz/desktop/till-turn-crash.service'
 import { CRASHES_KEPT } from 'services/biz/desktop/till-turn-crashes'
+import { markUpdateRequested } from 'services/biz/desktop/till-turn-tell.service'
 import { STOP_READ_MS, readStop } from 'services/biz/desktop/till-turn-stop'
 import {
   END_TURN_AFTER_MS, RolloutError, endTillTurn, goOnFrom, goOnWithout, releaseAgain as releaseAsRead, releaseTillDevices, rolloutsOf, stopRollout,
@@ -2591,7 +2592,7 @@ describe('#1434 mend 2: the way back asks its own second question; a person\'s w
     expect(await confirmOf(w, t, { serverOnTrial: async () => true })).toMatchObject({ answer: 'no', reason: 'server_on_trial' })
     expect((await rollout(w)).turn).toMatchObject({ step: 'failed', refusing: false })
     // The till free: yes, sealed, and its printing refused from that yes.
-    expect(await confirmOf(w, t)).toEqual({ answer: 'yes', turn: t, version: OFFER.version })
+    expect(await confirmOf(w, t)).toEqual({ answer: 'yes', turn: t, version: OFFER.version, notMade: true })
     const back = (await rollout(w)).turn
     expect(back).toMatchObject({ name: t, step: 'going_back', refusing: true, sealed: true })
     expect(await deviceRefusedBy(w.deviceId)).toBe(t)
@@ -2599,7 +2600,7 @@ describe('#1434 mend 2: the way back asks its own second question; a person\'s w
     expect((await tillTurnForGate()).installSince).toBe(new Date(back.wayBackAt).toISOString())
     // Asked again (its answer lost, or a late copy): yes again, never `stale`; nothing renewed but the gate's clock, which
     // moves forward only (#1434 mend 4, ruling 2).
-    expect(await confirmOf(w, t)).toEqual({ answer: 'yes', turn: t, version: OFFER.version })
+    expect(await confirmOf(w, t)).toEqual({ answer: 'yes', turn: t, version: OFFER.version, notMade: true })
     const again = (await rollout(w)).turn
     expect(again).toMatchObject({ step: 'going_back', refusing: true, sealed: true, confirmId: back.confirmId })
     expect(new Date(again.wayBackAt).getTime()).toBeGreaterThanOrEqual(new Date(back.wayBackAt).getTime())
@@ -2766,7 +2767,7 @@ describe('#1434 mend 3: an undo never touches a sealed turn; End keeps the refus
     // Sealed: asked again at once (busy 0), the way back's yes is said again, nothing renewed.
     const sealedTurn = (await rollout(w)).turn
     expect(sealedTurn).toMatchObject({ name: t, step: 'going_back', sealed: true, refusing: true })
-    expect(await confirmOf(w, t)).toEqual({ answer: 'yes', turn: t, version: OFFER.version })
+    expect(await confirmOf(w, t)).toEqual({ answer: 'yes', turn: t, version: OFFER.version, notMade: true })
     // The first confirm's undo lands after: it matches nothing, and the way back that runs stays refused.
     const saidAgain = (await rollout(w)).turn
     expect(await eventually(async () => landed(), 4_000)).toBe(true)
@@ -2812,7 +2813,7 @@ describe('#1434 mend 3: an undo never touches a sealed turn; End keeps the refus
       return exec()
     }, () => confirmOf(w, t))
     expect(hooked).toBe(1)
-    expect(result).toEqual({ answer: 'yes', turn: t, version: OFFER.version })
+    expect(result).toEqual({ answer: 'yes', turn: t, version: OFFER.version, notMade: true })
     expect((await rollout(w)).turn).toMatchObject({ name: t, step: 'going_back', sealed: true, refusing: true, confirmId: 'first-confirm' })
     expect(await deviceRefusedBy(w.deviceId)).toBe(t)
   })
@@ -2930,7 +2931,7 @@ describe('#1434 mend 4: an ended turn is not replaced by a new one; a way back\'
     await word(w, w.tillA, { step: 'started', turn: t, version: OFFER.version })
     expect(await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'failed', backTo: '0.2.0' })).toMatchObject({ acted: true })
     const t0 = Date.now()
-    const yesT = { answer: 'yes', turn: t, version: OFFER.version }
+    const yesT = { answer: 'yes', turn: t, version: OFFER.version, notMade: true }
     expect(await confirmOf(w, w.tillA, t, { now: t0 })).toEqual(yesT)
     const sealed = (await rollout(w)).turn
     expect(new Date(sealed.wayBackAt).getTime()).toBe(t0)
@@ -2961,7 +2962,7 @@ describe('#1434 mend 5: a way back\'s yes said again is a word of the turn for "
     await word(w, w.tillA, { step: 'started', turn: t, version: OFFER.version })
     expect(await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'failed', backTo: '0.2.0' })).toMatchObject({ acted: true })
     const t0 = Date.now()
-    const yesT = { answer: 'yes', turn: t, version: OFFER.version }
+    const yesT = { answer: 'yes', turn: t, version: OFFER.version, notMade: true }
     expect(await confirmOf(w, w.tillA, t, { now: t0 })).toEqual(yesT)
     // Its answer lost, asked again 14 minutes on: yes, and that is the till's latest word of its turn.
     const t14 = t0 + 14 * 60_000
@@ -3441,13 +3442,15 @@ describe('#1476 mend 2: a device\'s proof counts only from a till that passed, h
     expect((await rollout(w)).printerProof).toMatchObject({ by: 'device_status' })
     await goOnFrom(await rollout(w), Date.now() + SILENT_AFTER_INSTALL_MS + 60_000)
     expect((await rollout(w)).turn ?? null).toBeNull()
-    // A's `back` names the turn the hub passed on: a word of an earlier turn, acted on in nothing.
+    // A's `back` names the turn the hub passed on: no turn is touched by it, but the rollout stops (FR-20.128, row 88).
     expect(await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'back', reason: 'rolled_back' })).toMatchObject({ ack: true, acted: false })
-    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven', retryAfterSec: ASK_AGAIN_SEC })
+    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'stopped' })
     // Hygiene: the proof of a till that holds no turn there and did not pass is taken back.
     const after = await rollout(w)
-    expect(after.printerAnswered).toBe(false)
+    expect(after).toMatchObject({ state: 'stopped', stopReason: 'rolled_back', printerAnswered: false })
     expect(after.printerProof ?? null).toBeNull()
+    await releaseAgain(w.orgId, OFFER.version)
+    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven', retryAfterSec: ASK_AGAIN_SEC })
 
     // With no word of A at all after it was skipped: its proof stays on the record and counts for nobody (the rule).
     const w2 = await world()
@@ -3470,6 +3473,7 @@ describe('#1476 mend 2: a device\'s proof counts only from a till that passed, h
     const t3 = await startA(w3)
     await goOnFrom(await rollout(w3), Date.now() + SILENT_AFTER_INSTALL_MS + 60_000)
     await word(w3, w3.tillA, { step: 'verdict', turn: t3, version: OFFER.version, verdict: 'back' })
+    await releaseAgain(w3.orgId, OFFER.version)
     expect(await askOf(w3, c3)).toMatchObject({ answer: 'no', reason: 'printer_unproven' })
   })
 

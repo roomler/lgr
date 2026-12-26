@@ -7051,7 +7051,52 @@
       "alreadyStopped": "It was stopped already, and that stop stands: see why below.",
       "refusal": {
         "rollout_changed": "Nothing was released: the rollout has changed since this page read it. Look at it again before you release it.",
-        "rollout_not_found": "This version is no longer the one on offer, and there is no rollout of it here. Look at the rollout again."
+        "rollout_not_found": "This version is no longer the one on offer, and there is no rollout of it here. Look at the rollout again.",
+        "till_moved": "This till runs another version now. Look at the list again.",
+        "no_way_back": "This till keeps no version to go back to. Install the version you want on it by hand.",
+        "back_below_min": "The version this till keeps is older than the oldest one the server accepts, so it could not sign in with it.",
+        "already_asked": "This till was asked to go back already. It goes when it is free.",
+        "ask_over": "This till is not asked to go back any more. Look at the rollout again.",
+        "back_turn_given": "The till has its turn to go back already, so the ask can no longer be withdrawn."
+      },
+      "back": {
+        "stopped": {
+          "person": "Stopped: a person at the till {name} asked to go back from this version",
+          "admin": "Stopped: {who} asked the till {name} to go back from this version",
+          "check": "Stopped: the till {name} goes back, its check after the update failed",
+          "unsaid": "Stopped: the till {name} runs the version before again and did not say why"
+        },
+        "step": "about to go back to {to}",
+        "ask": {
+          "asked": "{name}: {who} asked it to go back on {time} ({reason}). The till has not answered yet: it is asked at each connection.",
+          "taken": "{name}: {who} asked it to go back on {time} ({reason}). The till knows: it goes back when it is free.",
+          "back": "{name}: {who} asked it to go back on {time} ({reason}). Done.",
+          "moved": "{name}: {who} asked it to go back on {time} ({reason}). Over: the till runs a newer version.",
+          "other_version": "{name}: {who} asked it to go back on {time} ({reason}). Over: the till runs another version.",
+          "cannot": "{name}: {who} asked it to go back on {time} ({reason}). It did not go back. {why}",
+          "withdrawn": "{name}: {who} asked it to go back on {time} ({reason}). Withdrawn by {by}.",
+          "released": "{name}: {who} asked it to go back on {time} ({reason}). Over: the version was released again."
+        },
+        "someone": "an administrator",
+        "action": "Go back to {version}",
+        "withdraw": "Withdraw",
+        "pressed": "{name}: a person at the till asked to go back, the last time on {time}. Presses in the last 24 hours: {times}.",
+        "notMade": "{name} was to go back to {to} on {time}, and did not. {why} The till still works on version {version}, and does not try again by itself.",
+        "notMadeNoVersion": "{name} was to go back to the version before on {time}, and did not. {why} The till still works on version {version}, and does not try again by itself.",
+        "why": {
+          "installer_ended": "The installer ran, but did not replace the version. Install the version before on the till by hand, or try again from the till.",
+          "installer_did_not_start": "The installer did not start. Install the version before on the till by hand, or try again from the till.",
+          "kept_installer_invalid": "The installer kept on the till is damaged. Install the version before on it by hand.",
+          "no_rollback_kept": "The till no longer keeps the version before. Install it on the till by hand.",
+          "back_below_min": "This server no longer accepts the version before.",
+          "turn_not_kept": "The till could not write to its disk. Look at its free space, then try again from the till.",
+          "called_off": "It was called off before it began.",
+          "other": "The till could not do it. Install the version before on it by hand, or try again from the till."
+        },
+        "releaseTitle": "Release version {version} again",
+        "releaseWarning": "These tills are still asked to go back: {names}. Release again ends that ask: they stay on version {version}, and the other tills may take it. A till that is going back at this moment still goes.",
+        "title": "Send {name} back to the version before",
+        "warning": "The till goes from {from} back to {to} when it is free, one till at a time. It is away for a short while and prints nothing until it is back. No other till here takes {from} until you press Release again."
       },
       "first": "First till: {name}",
       "passed": "Passed: {count}",

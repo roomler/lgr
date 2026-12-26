@@ -58,6 +58,8 @@ export interface Desktop {
   updateRecovery?: DesktopUpdateRecovery
   /** #1287: since when a fetched version waits for a free moment on it. */
   updateWait?: { version?: string; since?: string; busyUntil?: string }
+  /** FR-20.128: the version it keeps to go back to; absent where it keeps none. */
+  wayBackTo?: string
 }
 
 export interface MintedCode {
