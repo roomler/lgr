@@ -717,6 +717,15 @@ fn a_withdrawal_and_a_new_ask_are_both_answered() {
         admin_says(&r, &x);
     }
     assert_eq!((w.state().backs.len(), answer(&r).as_deref()), (0, Some("withdrawn")));
+    // Whatever is said of it from here on is never `taken`, and it ends.
+    for _ in 0..3 {
+        let mut report = ReportExtras::default();
+        on_report(&r, &mut report);
+        let Some(a) = report.back_answer.clone() else { break };
+        assert_eq!(a.answer, crate::way_back::BackTaken::Withdrawn);
+        heard(&r, &report, &SelfReported { back: Some(a.id), ..Default::default() });
+    }
+    assert_eq!(w.state().back_answer_to_say(), None);
 }
 
 /// Section 10: at `going_back` the hub acknowledges no verdict but `back`: it is no hub from before the check.
