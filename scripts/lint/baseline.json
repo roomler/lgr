@@ -310,7 +310,7 @@
     "lgr/catch-drops-error": 3
   },
   "packages/fiscal/src/eltrade.ts": {
-    "lgr/catch-drops-error": 6
+    "lgr/catch-drops-error": 5
   },
   "packages/migrations/src/cli.ts": {
     "lgr/catch-drops-error": 1

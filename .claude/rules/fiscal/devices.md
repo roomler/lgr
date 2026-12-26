@@ -74,6 +74,18 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   "90h fails with no ЕИК" does not hold there. A fiscal receipt through LGR itself is still unproven on hardware.
   Field guide: **`docs/guides/eltrade-fiscal-device.md`**
 
+- ⚠ **A fiscal receipt of an Eltrade keeps the number of the fiscal memory it is in** (#1650, `register.fiscal.memoryNumber`):
+  what the device on the line said in 5Ah (`eltrade-diagnostics.ts`, `fiscalMemoryNumber` on the driver), written with the
+  attempt and again with its outcome, or none. Never of the device's row, of another attempt or of one printed by hand. A
+  print judged or settled later keeps what stood. The driver reads it with its first status and forgets it when an exchange
+  fails or the document count goes back; `askMemoryNumber` asks anew, in a turn of its own, as the server connects the
+  device, with the clocks' cycle (start, then 6 h) and from the device's page. One that ignores 5Ah costs one sale 7.5 s, not each;
+  one that said it once on the connection is asked again by the next document.
+  ⚠ **A Tremol, a Datecs and a Daisy are asked nothing new, on no path** (until #1651, on real devices): their receipts have
+  no number, and the page says LGR does not read it yet (`capabilities.ts`, `fiscalMemoryNumber`). A Tremol that ignored 60h
+  held a sale for 30 s, and its late answer was read as the next command's: that driver checks neither NBL nor CMD, and the
+  till's shell never empties its port. A 5Ah through the Datecs `buildFrame` (+20h) goes out as 7Ah, which opens a service receipt.
+
 - ⚠ **A report never touches a receipt the driver is still printing** (2026-10-31): X, Z and the fiscal-memory
   reports read the status, deal with an open receipt and print in ONE turn of the command queue. A receipt THIS
   driver is printing (`receipt` / `textReceipt`) refuses the report (`busy` → HTTP 409 `receipt_open`): they used

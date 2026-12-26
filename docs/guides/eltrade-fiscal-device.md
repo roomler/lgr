@@ -219,7 +219,8 @@ not overriding it. The fiscalized A3 took it between a sale line and the subtota
 paper: where the line lands on the receipt. Deliberately handled both ways because the document is not
 specific:
 
-- the field layout of the diagnostic answer (serial / fiscal memory are found by shape);
+- the field layout of the diagnostic answer (the serial is found by its shape, and the fiscal memory's number is the field
+  right after it: anything there but 8 digits is no number, and the receipts are kept without one, #1650);
 - whether amounts come back with a decimal point or in cents (the A3 sends whole cents in 33h, 35h and
   45h, and a decimal point in 46h);
 - the width of a service-receipt line on 58 mm paper (the POS formats it to 28 characters);

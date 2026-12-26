@@ -105,8 +105,11 @@ async function refusedNow(read: TurnRefusal, deviceId: string): Promise<string |
  */
 export type TurnRefusal = (deviceId: string, maxTimeMS: number) => Promise<string | null>
 let refusal: TurnRefusal | null = null
-export function setTurnRefusal(fn: TurnRefusal | null): void {
+/** Answers the one that stood, for whoever puts it back. */
+export function setTurnRefusal(fn: TurnRefusal | null): TurnRefusal | null {
+  const was = refusal
   refusal = fn
+  return was
 }
 
 /**
@@ -270,6 +273,11 @@ export function lookingAnew<T>(stillOurs: (() => Promise<boolean>) | undefined, 
 /** Whether this async context holds the device's turn. (#869: only an operation that does not is an outermost one.) */
 export function inDeviceTurn(deviceId: string): boolean {
   return !!holding.getStore()?.has(deviceId)
+}
+
+/** #1650: work that a turn only sets going and does not wait for: it queues for one of its own, where this one may be over by then. */
+export function outsideTurns<T>(run: () => T): T {
+  return holding.exit(run)
 }
 
 /**

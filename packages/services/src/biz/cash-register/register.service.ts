@@ -58,7 +58,7 @@ import { deviceTotals } from './receipt-lines.js'
 import { movementLineValue } from '../line-rounding.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
 import { datedAsItPrints, isMoneyDocument, numberDayOf } from './dated-as-it-prints.js'
-import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, assertLeaseOurs, assertOurs, beginPrint, endFailed, keepDrawn, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, noFurther, notOverPrinted, printingLater, sameAttempt } from './unsent-sale.js'
+import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, assertLeaseOurs, assertOurs, beginPrint, endFailed, keepDrawn, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, noFurther, notOverPrinted, printingLater, sameAttempt, withMemory } from './unsent-sale.js'
 import { recordPrinted, recordUnproved } from './record-printed.js'
 import { takeBackReturned } from './storno-goods.js'
 import { giveWay, givingUp, putBackVoided, voidGivenUp } from './give-up.js'
@@ -359,16 +359,16 @@ async function printOnce(printer: RegisterPrinter, doc: any, print: () => Promis
   await registerOpeningFloat(printer, doc.register?.sessionId)
   // The counter goes on the record BEFORE this document touches the device: of two runs one writes it, and only that one prints.
   const counterBefore = await printer.lastReceiptNumber().catch(() => undefined)
-  const begun = await beginPrint(doc, counterBefore)
+  const begun = await beginPrint(doc, counterBefore, printer.memoryNumber?.())
   if (!begun) return assertOurs(doc, await Invoice.findById(doc._id).lean().exec())
   await datedAsItPrints(begun)
   let receiptNo: string
   try {
     receiptNo = await print()
   } catch (e: any) {
-    return afterFailedPrint(printer, begun, counterBefore, e)
+    return afterFailedPrint(printer, withMemory(begun, printer), counterBefore, e)
   }
-  return recordPrinted(begun, ...await numberLeft(printer, begun, counterBefore, receiptNo))
+  return recordPrinted(withMemory(begun, printer), ...await numberLeft(printer, begun, counterBefore, receiptNo))
 }
 
 /** What the device says now, as far as it can. */

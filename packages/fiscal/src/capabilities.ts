@@ -32,6 +32,7 @@ export const FISCAL_FEATURES = [
   'cashOnDelivery',
   'fiscalText',
   'serviceCash',
+  'fiscalMemoryNumber',
 ] as const
 export type FiscalFeature = typeof FISCAL_FEATURES[number]
 
@@ -52,6 +53,7 @@ export const FEATURE_METHODS: Record<Exclude<FiscalFeature, 'cashOnDelivery'>, r
   paymentNames: ['readPaymentNames', 'programPaymentName'],
   fiscalText: ['printFiscalText'],
   serviceCash: ['readServiceCash', 'moveServiceCash'],
+  fiscalMemoryNumber: ['readFiscalMemoryNumber'],
 }
 
 /**
@@ -99,7 +101,7 @@ const DRIVERS: Record<FiscalDriver, Omit<FiscalCapabilities, 'driver'>> = {
   // report or the КЛЕН. 66h takes operators 1–16; the reserve payment slot 'R' carries COD; 36h
   // prints free text inside a fiscal receipt; 46h is service cash.
   eltrade: driverCapabilities(
-    ['zReport', 'xReport', 'fmReportByDate', 'fmReportByNumber', 'programOperator', 'textReceipt', 'paymentNames', 'cashOnDelivery', 'fiscalText', 'serviceCash'],
+    ['zReport', 'xReport', 'fmReportByDate', 'fmReportByNumber', 'programOperator', 'textReceipt', 'paymentNames', 'cashOnDelivery', 'fiscalText', 'serviceCash', 'fiscalMemoryNumber'],
     ['operatorReport', 'electronicJournal', 'readOperator'],
     { maxOperators: 16, cashOnDeliverySlot: { code: 'R', name: CASH_ON_DELIVERY_NAME } },
   ),
@@ -176,6 +178,7 @@ const FEATURE_LABEL: Record<FiscalFeature, string> = {
   cashOnDelivery: 'a cash-on-delivery payment',
   fiscalText: 'free text inside a fiscal receipt',
   serviceCash: 'service cash in and out',
+  fiscalMemoryNumber: 'reading the number of its fiscal memory',
 }
 
 const brand = (manufacturer: string) => manufacturer ? manufacturer[0].toUpperCase() + manufacturer.slice(1) : 'This'

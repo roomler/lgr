@@ -157,6 +157,7 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
     deviceId: fiscal.deviceId,
     deviceNumber: fiscal.deviceNumber,
     lastReceiptNumber: async () => (p.getLastReceiptNumber ? p.getLastReceiptNumber() : undefined),
+    memoryNumber: () => p.fiscalMemoryNumber,
     receiptOpen: async () => p.isReceiptOpen?.(),
     clearLeftovers: async () => p.clearLeftovers?.(),
     async fiscalized() {

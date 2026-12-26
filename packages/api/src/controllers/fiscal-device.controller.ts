@@ -7,7 +7,7 @@ import { createAuditEntry } from 'services/biz/audit-log.service'
 import {
   connectDevice,
   disconnectDevice,
-  getDeviceStatus,
+  getDeviceStatusAnew,
   buildConnectionConfig,
   isDeviceConnected,
   lastFiscalized,
@@ -446,7 +446,7 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     const device = await r.fiscalDevices.findOne({ id, orgId } as any)
     if (!device) return httpStatus(404, { message: 'Fiscal device not found' })
 
-    const deviceStatus = await getDeviceStatus(id)
+    const deviceStatus = await getDeviceStatusAnew(id)
     // #1481: what the read found is the device's reach, kept outside the request (no write of this read), home-guarded
     // by its org, and skipped quietly off the org's home: a mirror answers the read all the same.
     await noteDeviceState(orgId, id, deviceStatus.connected)

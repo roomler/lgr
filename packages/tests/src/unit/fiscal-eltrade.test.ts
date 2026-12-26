@@ -6,13 +6,13 @@ import {
   decodeEltradeStatus,
   describeEltradeStatus,
   eltradeRejectionReasons,
-  parseEltradeDiagnostics,
   parseDeviceAmount,
   parsePaymentNameAnswer,
   parseServiceCashAnswer,
   ELTRADE_CMD,
   ELTRADE_PAYMENT_SLOTS,
 } from 'fiscal/eltrade'
+import { parseEltradeDiagnostics } from 'fiscal/eltrade-diagnostics'
 import { splitItemText } from 'fiscal/eltrade-text'
 import { PRINTING_COMMANDS } from 'fiscal/device-turn'
 import { DatecsFiscalPrinter } from 'fiscal/datecs'
