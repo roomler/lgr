@@ -19,7 +19,7 @@ server restarts nothing. What the server cannot read it says it cannot read.
 - **The night restart** (`night_restart_windows.rs`) says that a restart waits while Windows Update's or the servicing stack's key
   exists, since when, and whether the active hours Windows holds keep it in the window. Seven nights raise the alarm. A
   start that finds the machine restarted since records when, and whether that was in the window (`last`).
-- **`lgr-server service install` writes Windows' active hours** as the hours outside `UPDATE_WINDOW`, 18 at most, and turns off
+- **The MSI's first install and `lgr-server service install` write Windows' active hours** as the hours outside `UPDATE_WINDOW`, 18 at most, and turns off
   Windows' moving of them by use. Never over a policy; `NIGHT_RESTART=off` leaves them alone. On a server that runs already
   it no longer ends in an error.
 - The Server status page, the Servers page and the Nodes page say it in words of their own on Windows, in the four languages.

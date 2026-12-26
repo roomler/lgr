@@ -403,6 +403,13 @@ pub fn keep_hours(registry: &mut dyn Registry, settings: Settings) -> Result<Pla
     Ok(plan)
 }
 
+/// Whether a package's install sets the hours: a first one does, and one on a machine whose server never recorded any (its
+/// version was from before this). ⚠ Not every one: an administrator who changed them since keeps theirs, and the status
+/// page says whose they are. A record that cannot be read is no reason to write.
+pub fn package_sets(registry: &dyn Registry, first: bool) -> bool {
+    first || matches!(hours_at(registry, RECORD), Ok(None))
+}
+
 /// What `service install` says it did.
 pub fn plan_text(plan: &Plan, settings: Settings) -> String {
     let window = window_text(settings.window);
@@ -562,7 +569,7 @@ impl Nights {
 }
 
 #[cfg(windows)]
-pub use windows::{run, write_at_install};
+pub use windows::{run, write_at_install, write_by_a_package};
 
 #[cfg(windows)]
 mod windows {
@@ -643,6 +650,13 @@ mod windows {
         match keep_hours(&mut Under(HKEY_LOCAL_MACHINE), settings) {
             Ok(plan) => println!("{}.", plan_text(&plan, settings)),
             Err(e) => println!("Windows' active hours could not be set for the maintenance window, {}: {e}.", window_text(settings.window)),
+        }
+    }
+
+    /// The same by a package's install (the MSI's action, as the system): only where [`package_sets`] says so.
+    pub fn write_by_a_package(first: bool) {
+        if package_sets(&Under(HKEY_LOCAL_MACHINE), first) {
+            write_at_install();
         }
     }
 
@@ -1079,6 +1093,20 @@ mod tests {
         let seen = read_hours(&hive).unwrap();
         assert_eq!(held(&seen, ON.window), Some(Held { hours: span(6, 22), by: By::Server, keeps_window: true, moved: false }));
         assert_eq!(plan_text(&plan, ON), "Windows' active hours are now 06:00-22:00, so it restarts the machine in the maintenance window, 22:00-06:00");
+    }
+
+    /// The MSI never runs `service install`: its own install sets them, and a later one leaves an administrator's alone.
+    #[test]
+    fn a_package_sets_the_hours_once() {
+        let mut hive = Hive::default();
+        assert!(package_sets(&hive, true), "a first install");
+        assert!(package_sets(&hive, false), "an update of a server from before this");
+        keep_hours(&mut hive, ON).unwrap();
+        assert!(!package_sets(&hive, false), "set before");
+        hive.numbers.insert((USER_HOURS.to_string(), START.to_string()), 9);
+        assert!(!package_sets(&hive, false), "changed by an administrator since");
+        assert!(package_sets(&hive, true), "installed anew");
+        assert!(!package_sets(&Hive { shut: vec![RECORD], ..Hive::default() }, false), "a record that cannot be read");
     }
 
     /// Never over a policy, and never where it cannot be told whether there is one.

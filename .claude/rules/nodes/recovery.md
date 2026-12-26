@@ -317,9 +317,9 @@ the server: `move-worker.service.ts#reseedHere`.
   It says that a restart waits (two registry keys), and whose active hours Windows holds.
   - ⚠ A marker that cannot be read is `pending: true` with `unread`: the health frame and the page show
     only what is pending, so `false` there would be silence. It counts no night.
-- **Only `lgr-server service install` writes the active hours**, never over a policy and never when it
-  cannot tell whether there is one. The update helper does not. ⚠ The MSI does not run that command (it
-  runs `update install-bundle`), so on an MSI home an administrator runs it once.
+- **Only an elevated install writes the active hours**, never over a policy and never when it cannot tell
+  whether there is one: `service install`, and the MSI's `update install-bundle` once (`package_sets`: a first
+  install, or no record). ⚠ A later MSI leaves an administrator's change alone. The update helper never does.
 - What it wrote is recorded in the registry beside the service, never in the data directory: the service
   account may change that one, and an elevated process does not write where it can lead it elsewhere.
 - ⚠ **Each fact of Windows stands behind one small function until a guest has shown it**: `conflict_query`,

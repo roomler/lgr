@@ -704,6 +704,9 @@ trait World {
     fn stays_down(&self) -> bool;
     fn stop_for_switch(&self) -> Result<()>;
     fn point_service(&self, root: &Root, version: &str, data: &Path, first: bool) -> Result<()>;
+    /// FR-20.130: Windows' active hours for the maintenance window, by a package's install: a `first` one, or one
+    /// on a machine whose server never set them. It never fails the install. Off Windows nothing.
+    fn active_hours(&self, first: bool);
     fn point_helper(&self, root: &Root, version: &str) -> Result<()>;
     fn restart(&self) -> Result<()>;
     /// #1414 (F2): the helper started for what a person's command marked, and seen to take it up
@@ -758,6 +761,12 @@ impl World for Live {
     }
     fn point_service(&self, root: &Root, version: &str, data: &Path, first: bool) -> Result<()> {
         pointer::point_service(root, version, data, first)
+    }
+    fn active_hours(&self, first: bool) {
+        #[cfg(windows)]
+        crate::night_restart_windows::write_by_a_package(first);
+        #[cfg(not(windows))]
+        let _ = first;
     }
     fn point_helper(&self, root: &Root, version: &str) -> Result<()> {
         pointer::point_helper(root, version)
@@ -3322,7 +3331,11 @@ fn install_package(root: &Root, bundle: &Path, data: &Path, start: bool, undoabl
     for step in &steps {
         match *step {
             Step::Save => next.save(root)?,
-            Step::PointService { first } => world.point_service(root, &next.current, data, first)?,
+            Step::PointService { first } => {
+                world.point_service(root, &next.current, data, first)?;
+                // After the service: what is written is recorded beside it. The MSI runs this command and never `service install`.
+                world.active_hours(first);
+            }
             Step::PointHelper => world.point_helper(root, &next.last_known_good)?,
             Step::Start => {
                 let after = After { stopped: true, pointing: Some(Ok(())), restart_other: true, ..After::default() };
@@ -4986,6 +4999,8 @@ mod tests {
         /// long backup holds the automatic update.
         during_backup: Box<dyn Fn()>,
         asked: std::cell::RefCell<Vec<(String, bool)>>,
+        /// FR-20.130: each time a package's install set Windows' active hours, and whether as a first one.
+        hours: std::cell::RefCell<Vec<bool>>,
         state: std::cell::RefCell<Option<Vec<u8>>>,
         /// B47: the tills the API names, or None for an API that gives no answer.
         tills: Option<Vec<crate::updates::Till>>,
@@ -5041,6 +5056,7 @@ mod tests {
                 backup: Ok(()),
                 during_backup: Box::new(|| {}),
                 asked: Default::default(),
+                hours: Default::default(),
                 state: std::cell::RefCell::new(std::fs::read(root.state_file()).ok()),
                 tills: Some(vec![]),
                 fail_stop: false,
@@ -5128,6 +5144,9 @@ mod tests {
     }
 
     impl World for Recorded {
+        fn active_hours(&self, first: bool) {
+            self.hours.borrow_mut().push(first);
+        }
         fn service_version(&self, _root: &Root) -> Option<String> {
             self.pointed.borrow().clone().or_else(|| self.service.clone())
         }
@@ -5879,6 +5898,7 @@ mod tests {
         let s = UpdateState::load(&root).unwrap();
         assert_eq!((s.current.as_str(), s.last_known_good.as_str(), s.attempting.is_none()), ("1.0.0", "1.0.0", true));
         assert_eq!(s.way_back("1.0.0"), install::WayBack::Settled);
+        assert_eq!(*world.hours.borrow(), [true], "a first install sets Windows' active hours");
         // A master that updated from 1.0.0 to 1.1.0, its state lost: 1.1.0's package is refused.
         let updated = UpdateState { previous: "1.0.0".into(), ..runs("1.1.0") };
         let (dir, root) = installed(&[HOMES[0], HOMES[2]], &updated);
@@ -7422,6 +7442,7 @@ mod tests {
         assert_eq!(install_package(&root, &deb, Path::new("data"), false, false, &world).map_err(|e| format!("{e:#}")), Ok(0));
         let s = UpdateState::load(&root).unwrap();
         assert_eq!((s.current.as_str(), s.serving), ("1.3.0", None));
+        assert_eq!(*world.hours.borrow(), [false], "a later one says so, for a server from before the hours");
     }
 
     /// B47 mend 7 (N3): a state that cannot be read after a stop of the helper's own never keeps the
