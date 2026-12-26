@@ -80,7 +80,7 @@ describe('with a turn', () => {
     const w = await shop()
     const turn = await w.installed(w.a)
     expect(await w.said(w.a, check('proven', { turn }))).toEqual({ received: true, notify: [] })
-    expect((await w.record()).turn.step).toBe('started')
+    expect(await w.record()).toMatchObject({ passed: [], turn: { step: 'started' } })
     await w.word(w.a, { step: 'verdict', turn, verdict: 'passed', printerAnswered: true })
     expect(await w.ask(w.b)).toMatchObject({ answer: 'yes' })
     expect((await rolloutsOf(w.orgId))[0].checks).toMatchObject([{ desktopId: w.a.id, outcome: 'proven', printer: ok, holds: false }])
@@ -186,6 +186,76 @@ describe('with a turn', () => {
   })
 })
 
+describe('what a check must not move, or must take with it', () => {
+  it('row 90: naming its turn of this version while it holds one of another, it moves nothing', async () => {
+    const w = await shop()
+    const turn = await w.installed(w.a)
+    await w.said(w.a, check('printer_owed', { turn }))
+    await DesktopRollout.create({ orgId: w.orgId, version: '1.2.4', turn: { name: 'later', desktopId: w.a.id, since: new Date(), step: 'installing', lastWordAt: new Date(), deviceIds: [] } } as any)
+    const before = await w.record()
+    for (const outcome of ['held', 'back', 'proven']) expect(await w.said(w.a, check(outcome, { turn }))).toEqual({ received: true, notify: [] })
+    expect(await w.record()).toEqual(before)
+  })
+
+  it('a version proven is proven: a late `held` or `back` of that turn holds and stops nothing', async () => {
+    const w = await shop()
+    const turn = await w.installed(w.a)
+    await w.said(w.a, check('proven', { turn }))
+    await w.word(w.a, { step: 'verdict', turn, verdict: 'passed', printerAnswered: true })
+    const before = await w.record()
+    for (const outcome of ['held', 'back']) expect(await w.said(w.a, check(outcome, { turn }))).toEqual({ received: true, notify: [] })
+    expect(await w.record()).toEqual(before)
+    expect(await w.ask(w.b)).toMatchObject({ answer: 'yes' })
+  })
+
+  it('at `failed` the till keeps its turn to go back in, whatever else a check says', async () => {
+    const w = await shop()
+    const turn = await w.installed(w.a)
+    await w.word(w.a, { step: 'verdict', turn, verdict: 'failed' })
+    for (const outcome of ['held', 'printer_owed']) await w.said(w.a, check(outcome, { turn }))
+    expect(await w.record()).toMatchObject({ state: 'stopped', turn: { name: turn, step: 'failed' } })
+  })
+
+  it('of a till that passed by its time: `held` and `back` take it out of the passed, and its device\'s proof with it', async () => {
+    for (const outcome of ['held', 'back']) {
+      const w = await shop()
+      await w.legacy(w.a)
+      await DesktopRollout.updateOne({ orgId: w.orgId }, { $set: {
+        'turn.startedAt': new Date(Date.now() - LEGACY_PASS_MS), printerProof: { by: 'device_status', desktopId: w.a.id, deviceId: w.a.deviceId, at: new Date() },
+      } })
+      // Run out: the next till takes the turn, and the first is written as passed, its device's proof counted.
+      const got = await w.ask(w.b)
+      expect(got).toMatchObject({ answer: 'yes' })
+      expect(await w.record()).toMatchObject({ printerAnswered: true, passed: [{}], turn: { name: got.turn } })
+      await w.said(w.a, check(outcome))
+      const r = await w.record()
+      // The other till's turn is its own.
+      expect(r).toMatchObject({ printerAnswered: false, passed: [], turn: { name: got.turn } })
+      expect(r.printerProof).toBeUndefined()
+      await clearCollections()
+    }
+  })
+
+  it('gone on without, a till that says `held` again holds nothing', async () => {
+    const w = await shop()
+    const turn = await w.installed(w.a)
+    await w.said(w.a, check('held', { turn }))
+    await goOnWithout(w.orgId, V)
+    await w.said(w.a, check('held', { turn }))
+    expect((await rolloutsOf(w.orgId))[0].checks).toMatchObject([{ outcome: 'held', holds: false }])
+    expect(await w.ask(w.c)).toMatchObject({ answer: 'yes' })
+  })
+
+  it('the first till named, at `printer_owed`: the others need not wait for it', async () => {
+    const w = await shop()
+    const turn = await w.installed(w.a)
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $set: { firstTillId: w.a.id } })
+    expect(await w.ask(w.c)).toMatchObject({ reason: 'turn_held' })
+    await w.said(w.a, check('printer_owed', { turn }))
+    expect(await w.ask(w.c)).toMatchObject({ answer: 'yes' })
+  })
+})
+
 describe('without a turn: a shell from before the turn installed the version (row 71)', () => {
   it('its report ends no turn: the check does, as passed', async () => {
     const w = await shop()
@@ -193,7 +263,9 @@ describe('without a turn: a shell from before the turn installed the version (ro
     expect((await w.record()).turn).toMatchObject({ legacy: true, step: 'started' })
     expect(await w.ask(w.c)).toMatchObject({ reason: 'turn_held' })
     expect((await w.said(w.a, check('proven'))).notify).toEqual([w.c.id])
-    expect(await w.record()).toMatchObject({ turn: null, printerAnswered: true, printerProof: { by: 'shell' } })
+    const r = await w.record()
+    expect(r).toMatchObject({ turn: null, printerAnswered: true, printerProof: { by: 'shell' } })
+    expect(r.passed.map((p: any) => String(p.desktopId))).toEqual([w.a.id])
     expect(await w.ask(w.b)).toMatchObject({ answer: 'yes' })
   })
 
