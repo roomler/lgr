@@ -127,7 +127,7 @@ export function askAfterRegistration(r: Registered): void {
   askPrinterAfterUpdate(till, deviceId, held)
   const began = performance.now()
   let asked = 0
-  let rest = ASK_EVERY_MS
+  let rest = 0
   const again = (ms: number) => { setTimeout(() => { void look() }, ms).unref() }
   const look = async (): Promise<void> => {
     // The process stops: it waits for what is in flight, so nothing new is begun.
@@ -155,8 +155,8 @@ export function askAfterRegistration(r: Registered): void {
       logger.debug({ err: e, deviceId }, 'A fiscal device could not be asked for its status after its bridge registered')
     }
     if (!till || !(took < HELD_NOBODY_MS || mayAsk(r, true))) return
-    again(Math.max(rest, took))
-    rest = Math.max(rest * 2, took)
+    rest = Math.max(rest * 2, took, ASK_EVERY_MS)
+    again(rest)
   }
   void look()
 }

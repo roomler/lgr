@@ -1800,7 +1800,7 @@ The check after a till's update asks whether its printer answers, and the shell 
 asked an Eltrade only, around the counted printer, so a handover's drain did not see the read; the other makes it asked nothing.
 
 - **The read** is `till-printer-ask.ts#askAfterRegistration`: a page's device once; a till's again while it is silent, inside the
-  shell's 3 minutes, after 3, 6, 12 s and so on, and never sooner than the read held the device. What an Eltrade's page shows
+  shell's 3 minutes, after 3, 6, 12 s and so on, and after no less than the read held the device. What an Eltrade's page shows
   of it stays (`tellBridgeDevice`). The ask after an update (#1526) stays beside it, and sends the same read.
 - **What it costs a document**, measured on the drivers' doubles with the shell's budgets, pressed 50 ms after the registration,
   before and after: an Eltrade silent 15 s and 15 s for a sale, a storno and a Z; slow (1 s a command) a sale 17 and 14 s, a storno 11

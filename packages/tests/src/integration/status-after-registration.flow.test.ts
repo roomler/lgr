@@ -215,8 +215,8 @@ describe('unanswered', () => {
     expect(await until(() => at.length === 3, 20_000)).toBe(true)
     await Bun.sleep(1_000)
     expect([a.commands.length, b.commands.length]).toEqual([1, 3])
-    expect(at[1] - at[0]).toBeGreaterThan(2_900)
-    expect(at[2] - at[1]).toBeGreaterThan(5_900)
+    const rests = [at[1] - at[0], at[2] - at[1]].map(ms => Math.round(ms / 1_000))
+    expect([[3, 6], [3, 7], [4, 6], [4, 7]]).toContainEqual(rests)
   }, 30_000)
 
   it('the rest is never shorter than the time the read held the device', async () => {
@@ -259,7 +259,8 @@ describe('never beside a document, in a drain, or at a stop', () => {
       await until(() => ws.commands.length)
       resumeSchedulers()
       await Bun.sleep(1_300)
-      expect(ws.commands.map((c: Command) => c.probe)).toEqual([undefined])
+      // Not even sent: it would be in line behind the clock's.
+      expect(ws.sent.filter((m: any) => m.type === 'fiscal:command').map((m: any) => m.probe)).toEqual([undefined])
       clock.resolve()
       await read
       expect(await until(() => ws.commands.length === 2)).toBe(true)
@@ -314,6 +315,8 @@ describe('no document waits longer for it', () => {
     expect(order.slice(0, 4)).toEqual([[0x4A, true], [0x4A, true], [0x4A, undefined], [0x45, undefined]])
     expect(ws.info()).toEqual([])
     expect(await until(() => ws.info().length)).toBe(true)
+    // It gave way and did not wait in line behind the Z: the whole status is read anew.
+    expect(order[4]).toEqual([0x4A, true])
     expect(ws.info()[0]).toMatchObject({ responding: true, device: { serialNumber: 'ED123456', fiscalMemoryNumber: '44123456' } })
   })
 
