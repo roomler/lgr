@@ -1196,8 +1196,9 @@ fn relay(
     let begun = Instant::now();
     let result = exchange(serial, &frame, isl, timeout_ms);
 
-    state.inflight.fetch_sub(1, Ordering::SeqCst);
+    // ⚠ Marked before it is no more in flight: between the two the till would read as free, in a Z too.
     state.mark_carried(&device.id, mark, begun, Instant::now(), result.is_ok());
+    state.inflight.fetch_sub(1, Ordering::SeqCst);
 
     match result {
         Ok(bytes) => {
