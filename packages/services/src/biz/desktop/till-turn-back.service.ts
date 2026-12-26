@@ -61,7 +61,9 @@ async function askedBack(orgId: string, till: Till, input: BackAskInput, ctx: Tu
   const { version, back } = input
   if (!sameVersion(input.runs, version) || !parseVersion(back.to)) return no('stale')
   // Its row names another version: its first report under this one is on its way, or it does not run it. No record is made of it.
-  if (till.appVersion && !sameVersion(till.appVersion, version)) return busyNo('before_read')
+  if (till.appVersion && !sameVersion(till.appVersion, version)) {
+    return due(await DesktopRollout.findOne({ orgId, version }).lean<IDesktopRollout>(), till, back) ? busyNo('before_read') : no('back_not_due')
+  }
   const mineAt = await DesktopRollout.findOne({ orgId, 'turn.desktopId': till._id }).lean<IDesktopRollout>()
   // Its own turn of this version, in its check or after a check that failed: it goes back inside it (below).
   const inside = (r: IDesktopRollout | null) => !!r?.turn && !r.turn.legacy && r.version === version && ['started', 'failed'].includes(r.turn.step) && same(r.turn.desktopId, till._id)

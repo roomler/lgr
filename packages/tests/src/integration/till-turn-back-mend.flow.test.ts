@@ -141,7 +141,8 @@ describe('an ask withdrawn, made again, and ended by *Release again* (finding 2)
     expect(await w.withdraw(w.a, id)).toMatchObject({ status: 409, body: { code: 'ask_over' } })
     const entry = () => AuditLog.findOne({ orgId: w.orgId, 'changes.newValue': 'withdrawn' }).lean()
     for (let i = 0; i < 50 && !(await entry()); i++) await Bun.sleep(100)
-    expect(await entry()).toMatchObject({ entityId: w.a.id, changes: [{ field: 'goBack', oldValue: V, newValue: 'withdrawn' }] })
+    expect(String((await entry())?.entityId)).toBe(w.a.id)
+    expect(await entry()).toMatchObject({ changes: [{ field: 'goBack', oldValue: V, newValue: 'withdrawn' }] })
   })
 
   it('*Release again* ends every open ask, its shell is told, and a turn it was given and has not gone in', async () => {
