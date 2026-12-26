@@ -71,6 +71,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 
 ## The hub's own status read after a registration (B57, #1288, FR-20.128)
 
+- ⚠ **An Eltrade only, until #1651** (`till-printer-ask.ts#askAfterRegistration`): its answers carry the number of their question. A
+  Tremol, a Datecs and a Daisy are asked nothing after a registration: a late answer of theirs is read as the next command's, and a Z
+  the printer refused was booked as printed. Of the hub's own they get only what they got before: the clocks, and #1526's ask after an update.
 - ⚠ **It goes through `readForHub`** (`fiscal/hub-read.ts`), from `till-printer-ask.ts` only: the counted printer, the device's
   turn. A read sent another way is missing from the drain's count.
 - ⚠ **Every command the hub sends by itself carries `probe: true`, and none that a person's press sends does.** A till goes back to
@@ -79,13 +82,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 - ⚠ **A document of the hub's own runs in `documentOfTheHub`** (the automatic close, an owed Z once its device is back): its commands
   carry `prints: true` beside `probe: true`. Without it a till does not count them as its use, and may install within a Z.
 - ⚠ **Never beside a document**: it begins only with the turn free, no document on its way, no command out, no handover's pause
-  and no stop, and nothing is awaited between that look and the turn. An Eltrade's five commands take a turn each, and the read
-  gives way between two. No command is cut short: a shell reads a late answer as the next command's (#1651).
-- ⚠ **A Datecs, a Daisy or a Tremol is asked only once it has answered a status** (`FiscalDevice.statusAnsweredAt`,
-  `answersStatus`): one that ignores the question holds its line for 30 s, and a Z or a storno that it does print would wait
-  behind it. Another manufacturer removes the field. An Eltrade is asked always; one not known to answer, once.
-- ⚠ **A sale that waited behind the read takes its answer** (`statusOrWaitedFor`): once, only if it waited, within 2 s, before any
-  other command, and a silence only of 15 s or more. It is no proof of the printer and no reach (`isHandedOn`). A Z and a storno
-  read nothing first, so behind such a read of a known device they wait for it: up to 30 s if it went silent.
-  A sale handed a silence stands, `failed` and never sent, as one whose own status goes unanswered.
-  ⚠ Its receipt is printed from the sale (*print the receipt*, #1553), never by ringing it up again.
+  and no stop, and nothing is awaited between that look and the turn. The Eltrade's five commands take four turns, and the read
+  gives way between two. No command is cut short.
+- ⚠ **Nor under a yes**: not an update's (`yesPartHolds`, and the record's, `deviceRefusedBy`), not a page's reload's (`pageYesHolds`), and
+  a yes given between two of its turns ends it. A read refused with the page's words gave way, and is no silence.
+- ⚠ **Its answer is handed to nobody else.** A sale that waited behind it asks for itself: handed on, an answer was hours old, and a
+  silence failed a sale on a printer that was on again.

@@ -63,7 +63,6 @@ const lastWritten = new Map<string, number>()
 export function setReachWriterForTests(w: Writer | null): void {
   write = w ?? writeToDb
   lastWritten.clear()
-  answered.clear()
   orgOfDevice.clear()
 }
 
@@ -95,41 +94,11 @@ export function noteDeviceState(orgId: string, deviceId: string, connected: bool
     .then(() => undefined, reachNotKept('fiscal: could not record the device\'s state', { orgId, deviceId }))
 }
 
-/** The devices that answered a status here. The device's row keeps it across processes (`statusAnsweredAt`). */
-const answered = new Set<string>()
-
-/**
- * FR-20.128 (B57): whether the device has ever answered a status, by its row as the caller read it, or here since. ⚠ What the
- * hub's own read after a registration asks first of a Datecs, a Daisy and a Tremol: one that ignores the question holds its
- * line for 30 s, and a storno or a Z pressed then, which it prints, would wait them out. Each sale asks it, the Devices page
- * too, so a device that works is known by its first.
- */
-export function answersStatus(deviceId: string, row: { statusAnsweredAt?: Date | null }): boolean {
-  return !!row.statusAnsweredAt || answered.has(deviceId)
-}
-
-/** The device has another driver now: what it answered the one before says nothing of this one. */
-export function forgetStatusAnswer(deviceId: string): void {
-  answered.delete(deviceId)
-}
-
-/** The first status the device answers is kept on its row, once: outside the request that asked, as `noteAnswered`'s write is. */
-function noteStatusAnswered(deviceId: string, at: Date): void {
-  if (answered.has(deviceId)) return
-  answered.add(deviceId)
-  if (write !== writeToDb) return // a test's own writer
-  outsideRequest(async () => {
-    const orgId = await orgOf(deviceId)
-    if (orgId) await FiscalDevice.updateOne({ _id: deviceId, orgId, statusAnsweredAt: { $exists: false } }, { $set: { statusAnsweredAt: at } }).exec()
-  }).catch(reachNotKept('fiscal: could not record that the device answers a status', { deviceId }))
-}
-
 /** The device answered `method` with `result` (`tracked`'s callback). */
 export function noteAnswered(deviceId: string, method: string, result: unknown, now = Date.now()): void {
   if (NOT_THE_DEVICE.has(method)) return
   // A status read that came back "not connected" is the device NOT answering.
   if (method === 'getStatus' && (result as { connected?: boolean } | undefined)?.connected === false) return
-  if (method === 'getStatus') noteStatusAnswered(deviceId, new Date(now))
   if (now - (lastWritten.get(deviceId) ?? 0) < WRITE_EVERY_MS) return
   lastWritten.set(deviceId, now)
   // #1481: the answer arrives in the async context of the request that sent the command, a read as often as not

@@ -1794,30 +1794,25 @@ that is replaced takes its number with it: nobody could say afterwards which one
 - Tests: `unit/fiscal-memory-number.test.ts` (the driver, and who asks when) and `integration/fiscal-memory-number.flow.test.ts` (the
   receipts, and the commands the other makes are sent, which are master's).
 
-## Every device is asked for its status after its bridge registers (2026-12-26, B57, #1288, FR-20.128)
+## An Eltrade is asked for its status after its bridge registers, counted (2026-12-26, B57, #1288, FR-20.128)
 
 The check after a till's update asks whether its printer answers, and the shell reads that from a command the hub sent. The hub
-asked an Eltrade only, around the counted printer, so a handover's drain did not see the read; the other makes it asked nothing.
+asked an Eltrade already, around the counted printer, so a handover's drain did not see the read.
 
 - **The read** is `till-printer-ask.ts#askAfterRegistration`: a page's device once; a till's again while it is silent, inside the
-  shell's 3 minutes, after 3, 6, 12 s and so on, and after no less than the read held the device. What an Eltrade's page shows
-  of it stays (`tellBridgeDevice`). The ask after an update (#1526) stays beside it, and sends the same read.
-- **What it costs a document**, measured on the drivers' doubles with the shell's budgets, pressed 50 ms after the registration,
-  before and after: an Eltrade silent 15 s and 15 s for a sale, a storno and a Z; slow (1 s a command) a sale 17 and 14 s, a storno 11
-  and 8 s, a Z 4 and 4 s. A Tremol or a Datecs that ignores the status, never known to answer: the same as before (a Z 0.3 s). One known to answer
-  and now silent: a sale 30 and 30 s, a storno and a Z 30 and 60 s, all of which fail either way; one that answers its status in
-  8 s: a sale 9 and 9 s, a Z 0.3 and 8 s, a storno 1.5 and 9 s.
-- **Why a device must be known first.** A Tremol or a Datecs holds its line for 30 s over a question it ignores, and no driver may
-  cut it short. Each sale asks the same status, so a device that sells is known by its first; one that never answered is
-  asked nothing, as before. Known limit: until then the check of an update learns of it by #1526's ask alone.
-- **A silence handed to a sale** can be the silence of a printer switched on a second ago: that sale stands with no receipt.
-  Before, it asked for itself and printed. Only after 15 s of silence, so never on an Eltrade. It writes exactly what a sale whose own
-  status goes unanswered writes (`register.service.ts#decideSaleMode`): the sale with its number and its УНП, `failed`, never sent, its money and its
-  stock booked, the device marked in error. ⚠ Its receipt is printed from the sale (*print the receipt*, #1553), never by ringing it up again.
-  Tests: `integration/sale-behind-a-silent-read.flow.test.ts`.
+  shell's 3 minutes, after 3, 6, 12 s and so on, and after no less than the read held the device. What the page shows
+  of it stays (`tellBridgeDevice`). The ask after an update (#1526) stays beside it, for every make as before, and sends the same read.
+- **A Tremol, a Datecs and a Daisy are asked nothing by it.** The first build asked them too, once they had answered a status, and
+  handed its answer to a sale that had waited behind it. Its review measured, on a Tremol: a Z the printer refused was booked as printed, for the
+  answer of the read came after the 30 s its till gives it and was taken for the Z's; a sale that had waited 2 s behind a read silent for
+  30 failed though the printer was on again; and a status asked later was answered from the read. So the read is for the one make whose
+  answers carry the number of their question, until #1651, and its answer is handed to nobody. For a till with one of the others the check after an update waits for a command
+  that its printer answers: #1526's, or a person's first one.
+- **Never under a yes**: not an update's, given here or kept by the rollout's record, and not a page's reload's (FR-20.129).
+@@TABLE@@
 - **The mark is on whatever the hub begins by itself**, for the shell counts towards a till's way back only what a person asked:
   the reads above, the clocks' cycle with the memory's number, the automatic close with its Z, an owed Z printed as its device
   comes back, and the empty frame that asks whether a till's other computer is there. The commands of a document among them (the
-  automatic close, the owed Z) say `prints: true` beside it, and are the till's use: no install begins within them. Not on the page's status check, a sale, a storno, a report or a
-  clock that a person sets.
+  automatic close, the owed Z) say `prints: true` beside it, and are the till's use: no install begins within them. Not on the page's
+  status check, a sale, a storno, a report or a clock that a person sets.
 - Tests: `integration/status-after-registration.flow.test.ts`, `integration/hub-asks-marked.flow.test.ts`.

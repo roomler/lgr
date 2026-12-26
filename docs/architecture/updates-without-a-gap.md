@@ -1380,8 +1380,8 @@ others. Whoever manages such tills is told to install them in waves.
 it, Y is proven: the trial ends, and Y's installer replaces X's as the kept way back. The gate says
 nothing of the till's page, the bridge or the printer. Apart from that, the hub can ask a fiscal
 device for its status without printing (`packages/fiscal/src/device-reach.ts`), and for one driver
-it does so after every registration of a bridge (`packages/api/src/websocket/fiscal-bridge.ts`). Since B57 it does so for
-every driver, once the device is known to answer (FR-20.128, `packages/api/src/websocket/till-printer-ask.ts`).
+it does so after every registration of a bridge (`packages/api/src/websocket/fiscal-bridge.ts`). Since B57 that
+read is counted, and it is still that one driver's alone, the Eltrade's (FR-20.128, `packages/api/src/websocket/till-printer-ask.ts`).
 
 **The design: the trial has two steps.**
 1. **It starts**, as built.

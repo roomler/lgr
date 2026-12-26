@@ -46,11 +46,6 @@ export interface IFiscalDevice extends Document {
    * the printer is reached from, so a move of the organisation never carries it.
    */
   serverHeldAt?: Date
-  /**
-   * FR-20.128: when the device first answered a status, by the driver of its manufacturer (another one removes it). Without
-   * it the hub does not ask a Datecs, a Daisy or a Tremol as its bridge registers (`fiscal/device-reach.ts#answersStatus`).
-   */
-  statusAnsweredAt?: Date
   /** #450: the clock the scheduled sync would not set, left for a person (`config/fiscal-clock`). Cleared once set. */
   clockHeld?: { deviceTime: Date; serverTime: Date; stepMs: number; at: Date }
   firmwareVersion?: string
@@ -102,7 +97,6 @@ const fiscalDeviceSchema = new Schema<IFiscalDevice>(
     lastCommunicationAt: Date,
     bridgeLostAt: Date,
     serverHeldAt: Date,
-    statusAnsweredAt: Date,
     clockHeld: {
       type: new Schema({ deviceTime: Date, serverTime: Date, stepMs: Number, at: Date }, { _id: false }),
       default: undefined,
@@ -122,10 +116,10 @@ replicate(fiscalDeviceSchema, {
   class: 'S',
   // The configuration is the home's; whether the device answers is true only where it is plugged in, and so is what
   // its clock read (#450: read by the node that holds it), when its bridge last went away (#869), and that its server
-  // holds it over TCP (B51, row 94), and that it answered a status there (FR-20.128): a move never carries it.
+  // holds it over TCP (B51, row 94): a move never carries it.
   home: ['deviceNumber', 'name', 'manufacturer', 'connectionType', 'connectionParams', 'warehouseId', 'workstationId', 'firmwareVersion', 'isActive', 'deactivatedAt', 'createdAt', 'updatedAt'],
   global: [],
-  node: ['status', 'lastCommunicationAt', 'bridgeLostAt', 'serverHeldAt', 'statusAnsweredAt', 'clockHeld'],
+  node: ['status', 'lastCommunicationAt', 'bridgeLostAt', 'serverHeldAt', 'clockHeld'],
 })
 
 export const FiscalDevice = model<IFiscalDevice>('FiscalDevice', fiscalDeviceSchema)

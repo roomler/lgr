@@ -1,11 +1,11 @@
-import { answersStatus } from 'fiscal/device-reach'
-import { anyOnItsWay, deviceTurnTaken } from 'fiscal/device-turn'
+import { REFUSAL_READ_MS, anyOnItsWay, deviceTurnTaken, yesPartHolds } from 'fiscal/device-turn'
 import { getPrinter, isDeviceConnected, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { HubReadGaveWay, readForHub } from 'fiscal/hub-read'
 import { fiscalInFlight } from 'fiscal/in-flight'
 import type { FiscalDeviceStatus } from 'fiscal/types'
 import { countWork } from 'services/background/work-in-flight'
 import { printerAsk } from 'services/biz/desktop/till-turn-proof.service'
+import { deviceRefusedBy } from 'services/biz/desktop/till-turn.service'
 import { logger } from 'services/logger'
 import { schedulersPaused } from 'services/scheduler/registry'
 import { isStopping } from '../front/graceful-stop.js'
@@ -45,13 +45,13 @@ export async function askPrinterOnce(orgId: string, desktopId: string, deviceId:
   return await readNow(deviceId) ? 'asked' : 'later'
 }
 
-/** Whether nothing prints on the device here, waits to, or is about to (a document its door let through). */
-const free = (deviceId: string) => isDeviceConnected(deviceId) && !deviceTurnTaken(deviceId) && !anyOnItsWay(deviceId)
+/** Whether nothing prints on the device here, waits to, or is about to (a document its door let through), and no yes given here refuses it. */
+const free = (deviceId: string) => isDeviceConnected(deviceId) && !deviceTurnTaken(deviceId) && !anyOnItsWay(deviceId) && !yesPartHolds(deviceId)
 
 /** When each device was last read by the hub here, and whether it answered: a till's two askers do not ask side by side. */
 const lastRead = new Map<string, { ended: number; answered: boolean }>()
 
-/** The one read of both askers: the device's status, in its turn, counted (`readForHub`). Null when it gave way to a document. */
+/** The one read of both askers: the device's status, in its turn, counted (`readForHub`). Null when it gave way. */
 async function readNow(deviceId: string): Promise<FiscalDeviceStatus | null> {
   try {
     const status = await countWork('timer', 'printer-ask', () => readForHub(deviceId, getPrinter(deviceId)))
@@ -85,8 +85,12 @@ export function askPrinterAfterUpdate(holder: PrinterHolder | undefined, deviceI
 }
 
 /**
- * FR-20.128 (B57): every device is asked for its status after every registration of its bridge, by whoever holds it: what the
- * check of an update reads in the till's shell (its command was carried and answered), and what an Eltrade's page shows.
+ * FR-20.128 (B57): an Eltrade is asked for its status after every registration of its bridge, by whoever holds it: what the check
+ * of an update reads in the till's shell (its command was carried and answered), and what the device's page shows.
+ *
+ * ⚠ **An Eltrade only** (the contract's rule 15): its answers carry the number of their question. A Tremol, a Datecs and a Daisy
+ * are asked nothing by this until #1651: a late answer of theirs is read as the next command's, and a Z the printer refused was
+ * booked as printed that way. They hold their line for 30 s over a question they ignore, too.
  *
  * One answered read ends it. Unanswered, a browser's is over; a till's is asked again inside the {@link SHELL_CHECKS_MS} its
  * shell checks in, a printer that starts slowly among them, and each rest is twice the one before and never shorter than
@@ -95,68 +99,54 @@ export function askPrinterAfterUpdate(holder: PrinterHolder | undefined, deviceI
 export const SHELL_CHECKS_MS = 3 * 60_000
 /** How soon a device that was busy, or a hub that was paused, is looked at again. */
 const LOOK_AGAIN_MS = 1_000
-/** An unanswered read as short as this held nobody up: the port was shut, or the till refused it (it updates). */
-const HELD_NOBODY_MS = 2_000
 
 export interface Registered {
   deviceId: string
-  /** The device's row, as the registration read it. */
-  device: { manufacturer?: string; statusAnsweredAt?: Date | null }
-  /** The till whose bridge it is; a browser's is none. */
-  till: PrinterHolder | undefined
+  /** Whether it is a till's bridge; else a browser's. */
+  till: boolean
   /** Whether that bridge still holds the device here, and whether a command of anybody's is out on it. */
   held: () => boolean
   commandOut: () => boolean
-  /** Told of each read, answered or not. */
-  onRead?: (status: FiscalDeviceStatus) => Promise<unknown>
+  /** Told of each read, answered or not. Never throws. */
+  onRead: (status: FiscalDeviceStatus) => Promise<unknown>
 }
 
-/**
- * Whether the device is asked at all, and asked again. ⚠ A device not known to answer is worse off for every question it
- * ignores: a Datecs, a Daisy or a Tremol holds its line for 30 s then, and a storno or a Z it does print waits behind it. So
- * those are asked only once they have answered a status (a sale's own, the Devices page's), and an Eltrade not known to
- * answer once, as it always was. (After an update {@link askPrinterAfterUpdate} asks whatever is known, as before.)
- */
-export function mayAsk(r: Pick<Registered, 'deviceId' | 'device'>, again: boolean): boolean {
-  return answersStatus(r.deviceId, r.device) || (!again && r.device.manufacturer === 'eltrade')
-}
-
-/** Ask after a registration, and once more after an update ({@link askPrinterAfterUpdate}). Never throws, never awaited. */
+/** Ask after an Eltrade's registration. Never throws, never awaited. */
 export function askAfterRegistration(r: Registered): void {
-  const { deviceId, till, held } = r
-  askPrinterAfterUpdate(till, deviceId, held)
+  const { deviceId } = r
+  if (!isDeviceConnected(deviceId)) return
+  // ⚠ This very driver: an admin who corrects the device's maker puts another one behind the same bridge (`rebindBridgePrinter`).
+  const printer = getPrinter(deviceId)
+  const over = () => !r.held() || !isDeviceConnected(deviceId) || getPrinter(deviceId) !== printer
   const began = performance.now()
-  let asked = 0
+  let asked = false
   let rest = 0
   const again = (ms: number) => { setTimeout(() => { void look() }, ms).unref() }
+  const busy = () => schedulersPaused() || !free(deviceId) || r.commandOut()
   const look = async (): Promise<void> => {
     // The process stops: it waits for what is in flight, so nothing new is begun.
-    if (!held() || isStopping()) return
+    if (over() || isStopping()) return
     if (asked && performance.now() - began > SHELL_CHECKS_MS) return
     const other = lastRead.get(deviceId)
     if (asked && other?.answered && other.ended > began) return // by the asker after an update
-    // ⚠ Nothing is awaited between this look and taking the device's turn. #1597: nor is a read begun in a handover's drain.
-    if (schedulersPaused() || !free(deviceId) || r.commandOut()) return again(LOOK_AGAIN_MS)
+    if (busy()) return again(LOOK_AGAIN_MS)
     const since = other && other.ended > began ? performance.now() - other.ended : Infinity
     if (asked && since < rest) return again(rest - since)
-    if (!asked && !mayAsk(r, false)) return
+    // Nor under a yes that the rollout's record keeps: the till's shell refuses every command then. Not known: not asked.
+    if (await deviceRefusedBy(deviceId, Date.now(), REFUSAL_READ_MS).catch(() => 'unread')) return again(ASK_EVERY_MS)
+    // ⚠ Looked at anew, and nothing awaited between here and taking the device's turn. #1597: nor is a read begun in a handover's drain.
+    if (over() || isStopping()) return
+    if (busy()) return again(LOOK_AGAIN_MS)
     const sent = performance.now()
-    let took: number | undefined
-    try {
-      const status = await readNow(deviceId)
-      if (!status) return again(LOOK_AGAIN_MS)
-      took = performance.now() - sent
-      asked++
-      await r.onRead?.(status)
-      if (status.connected) return
-    } catch (e) {
-      took ??= performance.now() - sent
-      asked++
+    const status = await readNow(deviceId).catch((e: unknown) => {
       logger.debug({ err: e, deviceId }, 'A fiscal device could not be asked for its status after its bridge registered')
-    }
-    if (!till || !(took < HELD_NOBODY_MS || mayAsk(r, true))) return
-    rest = Math.max(rest * 2, took, ASK_EVERY_MS)
-    again(rest)
+      return undefined
+    })
+    if (status === null) return again(LOOK_AGAIN_MS)
+    asked = true
+    rest = Math.max(rest * 2, performance.now() - sent, ASK_EVERY_MS)
+    if (status) await r.onRead(status)
+    if (r.till && !status?.connected) again(rest)
   }
   void look()
 }

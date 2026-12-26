@@ -80,7 +80,7 @@ for (const manufacturer of ['eltrade', 'tremol', 'datecs', 'daisy'] as Man[]) {
       const { ws, quiet } = await bridged(manufacturer, owes)
       expect(await until(() => ws.commands.some((c: Command) => c.cmd === Z[manufacturer]), RECONNECT_DELAY_MS + 8_000)).toBe(true)
       const sent = await quiet()
-      // The read after the registration first, which only an Eltrade not known to answer is asked, and which is no document's.
+      // The read after the registration first, which only an Eltrade is asked, and which is no document's.
       const read = manufacturer === 'eltrade' ? 5 : 0
       expect([marks(sent.slice(0, read)), marks(sent.slice(read))]).toEqual([read ? ['probe'] : [], ['probe prints']])
     }, 30_000)

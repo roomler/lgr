@@ -24,7 +24,7 @@
  * pages of the mirror, read again from the next API; the tasks of the database's rows, which a process that died leaves
  * as `processing`; the start-up tasks, which each start makes again; and what
  * a socket's message or close sets going (`fiscal-bridge.ts#setupFiscalBridgeWS`, `desktop.ts#desktopSocketHandlers`), but
- * for the status a bridge's device is asked after it registered (FR-20.128): a `timer` above, and a `fiscal` command.
+ * for the status an Eltrade is asked after its bridge registered (FR-20.128): a `timer` above, and a `fiscal` command.
  *
  * ⚠ One answer that nothing is at work is not enough: a request whose client has gone may wait in this API's socket,
  * unread. The drain asks until two answers in a row, 100 ms apart, say so, with the ingress's own count at zero for both.
