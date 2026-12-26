@@ -323,5 +323,5 @@ the server: `move-worker.service.ts#reseedHere`.
 - What it wrote is recorded in the registry beside the service, never in the data directory: the service
   account may change that one, and an elevated process does not write where it can lead it elsewhere.
 - ⚠ **Each fact of Windows stands behind one small function until a guest has shown it**: `conflict_query`,
-  `claim_of_event`, `is_duplicate`, `system_log`, `MARKERS`, `USER_HOURS`, `SMART_OFF`. No CI of a pull
-  request compiles them: run `cargo test` on Windows.
+  `claim_of_event`, `is_duplicate`, `system_log`, `MARKERS`, `USER_HOURS`, `SMART_OFF`. In CI
+  `windows-test` of `server-release.yml` alone runs the real calls, and only it writes to a registry.

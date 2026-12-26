@@ -1194,6 +1194,8 @@ mod tests {
             ("at 03:58 local", (3, 2), "2027-01-14", true),
             ("at 12:50 local", (12, 10), "", false),
             ("at 22:30 local, looked at 30 minutes later", (22, 30), "2027-01-15", true),
+            ("at 05:50 local, looked at once the window closed", (6, 70), "2027-01-14", true),
+            ("at 21:50 local, looked at once the window opened", (22, 70), "", false),
         ];
         for (case, (hours, up), night, in_window) in cases {
             let dir = tempfile::tempdir().unwrap();

@@ -714,7 +714,9 @@ mod tests {
         let said = w.look(at(150));
         assert_eq!((said["conflict"]["at"].as_str(), said["conflict"]["firstSeen"].as_str()), (Some("2027-01-15T00:02:30Z"), Some("2027-01-15T00:01:30Z")), "renewed");
         w.stack.rows = Ok(vec![row(false)]);
-        assert_eq!(w.look(at(900))["conflict"]["at"], "2027-01-15T00:02:30Z", "over: no longer renewed");
+        // The log gives its old event once more, as each read goes back a little.
+        w.stack.events.push_back(Ok(vec![tcpip("2027-01-15T00:00:05Z", "192.0.2.10", "02-00-00-AB-CD-EF")]));
+        assert_eq!(w.look(at(900))["conflict"]["at"], "2027-01-15T00:02:30Z", "over: no longer renewed, and not set back");
     }
 
     #[test]
