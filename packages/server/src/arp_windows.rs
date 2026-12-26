@@ -336,8 +336,6 @@ impl<S: Stack> Watch<S> {
     /// is the one held by another machine, on the card that reaches the internet if Windows says which, unless
     /// that card has an address in use. One that comes and goes is still held ([`Taken`]).
     fn lan_address(&mut self, rows: &[Row], told: Option<Ipv4Addr>, now: SystemTime) -> Option<Ipv4Addr> {
-        // A card's own 169.254 is the sign that it has none.
-        let told = told.filter(|a| !a.is_link_local());
         if self.taken.as_mut().is_some_and(|t| !t.holds(rows, now)) {
             (self.taken, self.known) = (None, None);
         }
@@ -1122,7 +1120,7 @@ mod tests {
         word.send(()).unwrap();
         assert_eq!(next()["on"], true, "a look that answers");
         let overdue = next();
-        assert_eq!(overdue["on"], false, "{overdue}");
+        assert_eq!((&overdue["on"], &overdue["by"]), (&false.into(), &"windows".into()), "{overdue}");
         let reason = overdue["reason"].as_str().unwrap();
         let since = reason.rsplit(' ').next().unwrap();
         assert!(time::OffsetDateTime::parse(since, &time::format_description::well_known::Rfc3339).is_ok(), "{reason}");
