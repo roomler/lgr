@@ -187,7 +187,8 @@ describe('a way back that could not be made (section 7)', () => {
     await Desktop.updateOne({ _id: other.a.id }, { $set: { appVersion: X } })
     const yes = await other.ask(other.a)
     expect(yes.notMade).toBeUndefined()
-    expect(await other.confirm(other.a, yes.turn)).toMatchObject({ answer: 'yes' })
+    const second = await other.confirm(other.a, yes.turn)
+    expect([second.answer, second.notMade]).toEqual(['yes', undefined])
     expect((await other.record()).turn.step).toBe('confirmed')
   })
 
