@@ -1773,7 +1773,7 @@ impl HeldTurn {
     }
 
     /// Its own turn, given back by a press that was called off: at `started` again, its check going on.
-    fn press_off(&self) -> bool {
+    pub fn press_off(&self) -> bool {
         !self.legacy && self.step == HeldStep::Started && self.word.as_ref().is_some_and(|w| w.step == WordStep::GiveBack)
     }
 

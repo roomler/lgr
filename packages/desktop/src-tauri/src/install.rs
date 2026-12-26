@@ -990,6 +990,28 @@ impl crate::way_back::BackTill for TillHere<'_> {
         crate::update::change_turn(self.app, |t| t.starts_here(&crate::way_back::HERE, &b.id))
     }
 
+    fn go_in(&self, turn: &str, b: &crate::way_back::AskedBack, confirm_sent: bool) -> Result<bool, String> {
+        let path = crate::update::turn_path(&crate::paths::local_dir(self.app)?);
+        let uptime = procs::uptime();
+        let (own, saved) = crate::update::change_turn_at(&path, |t| {
+            let own = t.go_in(turn, b, confirm_sent);
+            t.held.iter_mut().for_each(|h| h.uptime = uptime);
+            own
+        });
+        crate::update::say_now();
+        saved.inspect_err(|e| self.warn(&format!("turn {turn} is not kept as it goes back ({e}); nothing acts on it")))?;
+        self.info(&format!("turn {turn} kept as it goes back to {}{}", b.to, if confirm_sent { ", its second question on its way" } else { "" }));
+        Ok(own)
+    }
+
+    fn second_refused(&self, turn: &str, stale: bool) {
+        crate::update::change_turn(self.app, |t| t.second_refused(turn, stale));
+        if stale {
+            self.info(&format!("turn {turn} is not one to go back in any more: the till sells on, and its check goes on where it was under way"));
+            crate::update::say_now();
+        }
+    }
+
     fn heard(&self, said: &crate::update::TurnWord, ack: &crate::update::WordAck) {
         crate::heard_word(self.app, said, ack);
     }

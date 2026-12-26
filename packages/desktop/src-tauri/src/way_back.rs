@@ -6,7 +6,7 @@
 //! server cannot give one, a person's second yes (`alone`, row 88). And never for an ask that is open no more
 //! (`BackTill::stands`): looked at again after each answer, after the notice, and right before the installer.
 
-use crate::update::{now_unix, same_version, HeldStep, HeldTurn, Question, TurnAnswer, TurnHub, TurnState, TurnTill, TurnWord, WordAck, NO_ANSWER_ASK_SECS, SAY_AGAIN_SECS, TURN_NOT_KEPT};
+use crate::update::{now_unix, same_version, Heard, HeldStep, HeldTurn, Question, TurnAnswer, TurnHub, TurnState, TurnTill, TurnWord, WordAck, WordStep, NO_ANSWER_ASK_SECS, SAY_AGAIN_SECS, TURN_NOT_KEPT};
 
 /// Who asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -261,6 +261,62 @@ impl TurnState {
         h.word_since = Some(now_unix());
     }
 
+    /// The turn kept as it goes back for `b`, made of what is kept NOW: a verdict of its check may have landed since
+    /// the question went out, and no older copy may undo it. True: the till's own turn, where a `no` ends nothing.
+    pub fn go_in(&mut self, turn: &str, b: &AskedBack, confirm_sent: bool) -> bool {
+        let own = self.held.take().filter(|h| h.turn == turn && h.step != HeldStep::Asked);
+        let is_own = own.is_some();
+        self.held = Some(match own {
+            None => HeldTurn::asked_back(turn, b, confirm_sent, now_unix()),
+            // At `failed`: by the press alone, unless its check failed: with the press gone it is at `started` again
+            // (`unasked`). ⚠ Given again by the hub, so ended no more: a lost yes to it is asked for again.
+            Some(h) => {
+                let pressed = if h.check_failed { h.pressed.clone() } else { Some(b.clone()) };
+                HeldTurn { step: HeldStep::Failed, word: None, word_since: None, back_to: Some(b.to.clone()), pressed, confirm_sent, hub_ended: false, not_made: None, ..h }
+            }
+        });
+        is_own
+    }
+
+    /// A `no` to the second question of the till's own turn `turn`. `stale`: that turn is at `failed` there no more.
+    /// ⚠ By a press alone it is at `started` again (*Release again*), or over: its check goes on, and its verdict is
+    /// said. Nobody else would say it, and the next till would wait for it.
+    pub fn second_refused(&mut self, turn: &str, stale: bool) {
+        let Some(h) = self.held.as_mut().filter(|h| h.turn == turn) else { return };
+        h.confirm_sent = false;
+        if stale && h.pressed.is_some() && !h.check_failed && !h.check_over {
+            h.step = HeldStep::Started;
+            h.pressed = None;
+            h.way_back_after = None;
+        } else if stale {
+            h.hub_ended = true;
+        }
+    }
+
+    /// `TurnState::heard`, of a till that runs `running`. ⚠ A word that gives a way back's turn back, or says that it
+    /// goes on, and changed nothing there (`acted: false`): the hub may stand at a sealed `going_back`, whose yes nobody
+    /// heard, and refuse this till. So that way back is said not to be made, which ends that yes and nothing else.
+    pub fn word_heard(&mut self, said: &TurnWord, ack: &WordAck, running: &str) -> Heard {
+        let nothing_done = |h: &&mut HeldTurn| !ack.acted && said.acknowledged_by(ack) && h.word_now().as_ref() == Some(said) && same_version(running, &h.version);
+        if let Some(h) = self.held.as_mut().filter(nothing_done) {
+            match said.step {
+                WordStep::GiveBack if (h.press_off() && !h.check_over) || h.asked_back.is_some() => {}
+                WordStep::Started if h.pressed.is_some() => {}
+                // No yes stood there: the check of the till's own turn goes on.
+                WordStep::BackNotMade if h.step == HeldStep::Started && !h.hub_ended && !h.check_over => {
+                    h.not_made = None;
+                    return Heard::Started;
+                }
+                _ => return self.heard(said, ack),
+            }
+            h.not_made = Some(CALLED_OFF.to_string());
+            h.word = None;
+            h.word_since = None;
+            return Heard::Started;
+        }
+        self.heard(said, ack)
+    }
+
     /// Section 7: the way back of `turn` was not made and will not be, `why`. The ask or the check it was for
     /// does not try again by itself: it would fail the same way. False: that turn is not kept.
     pub fn not_made(&mut self, turn: &str, why: &str) -> bool {
@@ -450,6 +506,10 @@ pub trait BackTill: TurnTill {
     fn stands(&self, b: &AskedBack) -> bool;
     /// The same, right before X's installer starts alone: from here it cannot be called off.
     fn starts(&self, b: &AskedBack) -> bool;
+    /// `TurnState::go_in`, on disk or an error.
+    fn go_in(&self, turn: &str, b: &AskedBack, confirm_sent: bool) -> Result<bool, String>;
+    /// `TurnState::second_refused`.
+    fn second_refused(&self, turn: &str, stale: bool);
     /// The hub answered a word said here.
     fn heard(&self, said: &TurnWord, ack: &WordAck);
 }
@@ -507,20 +567,14 @@ pub fn take_asked_back(hub: &dyn TurnHub, till: &dyn BackTill, b: &AskedBack) ->
         Ok(TurnAnswer::TurnEnded { turn, version, retry_after_secs }) => return ended(till, held.as_ref(), &turn, &version, retry_after_secs),
         Err(e) => return nobody(till, b, unanswered(&e)),
     };
-    // Its own turn of Y, at `failed` on the hub: gone back in that one, where a `no` ends nothing. By the press
-    // alone, unless its check failed: with the press gone it is at `started` again (`TurnState::unasked`).
-    let own = held.filter(|h| h.turn == turn && h.step != HeldStep::Asked);
-    let kept = |sent: bool| to_go_back(own.as_ref(), &turn, b, sent);
     // ⚠ On disk before the notice: its word, if nobody asks any more, is `give_back`.
-    if till.keep_turn(kept(false)).is_err() {
-        return waits(TURN_NOT_KEPT, NO_ANSWER_ASK_SECS);
-    }
+    let Ok(own) = till.go_in(&turn, b, false) else { return waits(TURN_NOT_KEPT, NO_ANSWER_ASK_SECS) };
     if !till.stands(b) {
         return Asked::Off;
     }
     if !till.notice(&b.to) {
         // (after a failed check it is asked again by itself: not before this)
-        if own.is_some() {
+        if own {
             till.way_back_later(&turn, NOT_NOW_SECS);
         }
         return Asked::NotNow;
@@ -533,17 +587,8 @@ pub fn take_asked_back(hub: &dyn TurnHub, till: &dyn BackTill, b: &AskedBack) ->
         return Asked::Cannot(INVALID_INSTALLER.into());
     }
     // ⚠ On disk before the question, or a yes lost with a restart leaves the hub refusing this till.
-    if till.keep_turn(kept(true)).is_err() {
-        return waits(TURN_NOT_KEPT, NO_ANSWER_ASK_SECS);
-    }
-    second(hub, till, b, &turn, own.is_some())
-}
-
-/// The turn kept as it goes back for `b`: the till's own at `failed`, or the one the first question gave.
-fn to_go_back(own: Option<&HeldTurn>, turn: &str, b: &AskedBack, confirm_sent: bool) -> HeldTurn {
-    let Some(h) = own else { return HeldTurn::asked_back(turn, b, confirm_sent, now_unix()) };
-    let pressed = if h.check_failed { h.pressed.clone() } else { Some(b.clone()) };
-    HeldTurn { step: HeldStep::Failed, word: None, word_since: None, back_to: Some(b.to.clone()), pressed, confirm_sent, ..h.clone() }
+    let Ok(own) = till.go_in(&turn, b, true) else { return waits(TURN_NOT_KEPT, NO_ANSWER_ASK_SECS) };
+    second(hub, till, b, &turn, own)
 }
 
 /// The hub has the turn kept, `h`, at `going_back`, and this till never heard that yes: its second question
@@ -551,16 +596,14 @@ fn to_go_back(own: Option<&HeldTurn>, turn: &str, b: &AskedBack, confirm_sent: b
 /// ⚠ Not where the till had the yes itself: that one goes on by its own step, and its installer may run.
 fn yes_unheard(hub: &dyn TurnHub, till: &dyn BackTill, b: &AskedBack, h: &HeldTurn) -> Asked {
     let own = matches!(h.step, HeldStep::Started | HeldStep::Failed);
-    if h.legacy || h.hub_ended || !(own || (h.step == HeldStep::Asked && h.asked_back.is_some())) {
+    if h.legacy || !(own || (h.step == HeldStep::Asked && h.asked_back.is_some())) {
         return waits("own_turn", SAY_AGAIN_SECS);
     }
     // ⚠ Looked for by name too, as for a turn the hub told: no second installer beside one.
     if !till.no_installer(&HeldTurn::own_turn(&h.turn, &b.from, HeldStep::GoingBack, false, Some(b.to.clone()), now_unix())) {
         return waits("installer_runs", 1);
     }
-    if till.keep_turn(to_go_back(own.then_some(h), &h.turn, b, true)).is_err() {
-        return waits(TURN_NOT_KEPT, NO_ANSWER_ASK_SECS);
-    }
+    let Ok(own) = till.go_in(&h.turn, b, true) else { return waits(TURN_NOT_KEPT, NO_ANSWER_ASK_SECS) };
     second(hub, till, b, &h.turn, own)
 }
 
@@ -607,16 +650,11 @@ fn second(hub: &dyn TurnHub, till: &dyn BackTill, b: &AskedBack, turn: &str, own
                 again = false;
             }
             Ok(TurnAnswer::No { reason, retry_after_secs, why }) => {
-                match (own, reason.as_str()) {
-                    (true, "stale") => till.hub_ended(turn),
-                    // Its own turn stays at `failed`, its question answered.
-                    (true, _) => {
-                        if let Some(h) = till.held().filter(|h| h.turn == turn) {
-                            let _ = till.keep_turn(HeldTurn { confirm_sent: false, ..h });
-                        }
-                    }
+                match own {
+                    // Its own turn stays at `failed`, its question answered, or goes on with its check.
+                    true => till.second_refused(turn, reason == "stale"),
                     // It ended the turn: from the first question again.
-                    (false, _) => till.forget_asked(),
+                    false => till.forget_asked(),
                 }
                 return refused(till, b, &wait_word(&reason, &why), if reason == "stale" { 0 } else { retry_after_secs });
             }

@@ -163,6 +163,17 @@ impl BackTill for Till {
         self.stands.set(left.saturating_sub(1));
         left > 0
     }
+    fn go_in(&self, turn: &str, b: &AskedBack, confirm_sent: bool) -> Result<bool, String> {
+        let mut s = TurnState { held: self.held(), ..Default::default() };
+        let own = s.go_in(turn, b, confirm_sent);
+        self.keep_turn(s.held.unwrap()).map(|()| own)
+    }
+    fn second_refused(&self, turn: &str, stale: bool) {
+        self.note(if stale { "stale" } else { "refused" });
+        let mut s = TurnState { held: self.held(), ..Default::default() };
+        s.second_refused(turn, stale);
+        *self.held.borrow_mut() = s.held;
+    }
     fn starts(&self, b: &AskedBack) -> bool {
         self.stands(b)
     }

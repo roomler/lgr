@@ -345,7 +345,8 @@ pub fn heard(d: &dyn Desk, said: &ReportExtras, answer: &crate::enroll::SelfRepo
 /// lifts the shell's own refusal (the protocol's section 4) and, once the turn's last word is had,
 /// lets the till ask for a turn again (section 6).
 pub fn heard_word(d: &dyn Desk, word: &update::TurnWord, ack: &update::WordAck) {
-    let (heard, refuses) = change(d, |t| (t.heard(word, ack), t.refuses()));
+    let running = d.running();
+    let (heard, refuses) = change(d, |t| (t.word_heard(word, ack, &running), t.refuses()));
     match heard {
         update::Heard::Not => {
             d.note(true, &format!("the hub did not acknowledge {:?} of turn {}; it is said again", word.step, word.turn));

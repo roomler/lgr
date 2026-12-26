@@ -22,12 +22,13 @@ enum At {
     GoingBack,
 }
 
-/// The till's turn there. `press`: at `failed` by a press alone.
+/// The till's turn there. `press`: at `failed` by a press alone. `ask`: whose way back it is (`back.id`).
 #[derive(Debug, Clone, PartialEq)]
 struct Turn {
     id: String,
     at: At,
     press: bool,
+    ask: String,
 }
 
 #[derive(Default)]
@@ -56,6 +57,16 @@ fn no(reason: &str, why: &[&str]) -> Result<TurnAnswer, String> {
 }
 
 impl Server {
+    /// *Release again*: every open ask of an administrator ends, and the turn it was given with it, or that goes on
+    /// with its check (`till-turn-left.ts#releasedAsks`).
+    fn release(&mut self) {
+        let asks = std::mem::take(&mut self.admin_asks);
+        self.turn = self.turn.take().and_then(|t| match t.at {
+            At::Asked if asks.contains(&t.ask) => None,
+            At::Failed if asks.contains(&t.ask) && t.press => Some(Turn { at: At::Started, press: false, ..t }),
+            _ => Some(t),
+        });
+    }
     fn refuses(&self) -> bool {
         self.turn.as_ref().is_some_and(|t| t.at == At::GoingBack)
     }
@@ -76,11 +87,12 @@ impl Server {
             Some(t) if t.at != At::Asked => {
                 t.press |= t.at == At::Started;
                 t.at = At::Failed;
+                t.ask = back.id.clone();
             }
             _ => {
                 self.given += 1;
                 self.waited = 0;
-                self.turn = Some(Turn { id: format!("B{}", self.given), at: At::Asked, press: false });
+                self.turn = Some(Turn { id: format!("B{}", self.given), at: At::Asked, press: false, ask: back.id.clone() });
             }
         }
         Ok(TurnAnswer::Yes { turn: self.turn.as_ref().unwrap().id.clone(), not_made: false })
@@ -151,6 +163,13 @@ enum Fault {
     Damaged,
     /// The hub ends its turn.
     TurnEnds,
+    /// *Release again* on the Desktops page.
+    Released,
+    /// The check of Y comes to its verdict.
+    Proven,
+    CheckFails,
+    /// The hub hears the question or the word, and its answer is lost.
+    AnswerLost,
 }
 
 struct World {
@@ -173,6 +192,8 @@ struct World {
     fault_at: Cell<u32>,
     /// The call off was taken before any installer began.
     off: Cell<bool>,
+    /// The next answer of the hub is lost.
+    lose: Cell<bool>,
     /// Looked at while a question is on its way.
     in_question: RefCell<Vec<bool>>,
 }
@@ -209,6 +230,7 @@ fn world(fault: Fault, at: u32) -> World {
         steps: Cell::new(0),
         fault_at: Cell::new(at),
         off: Cell::new(false),
+        lose: Cell::new(false),
         in_question: Default::default(),
     }
 }
@@ -238,7 +260,7 @@ impl World {
         update::read_turn(&update::turn_path(&self.dir))
     }
     fn own_turn(&self) {
-        self.hub.borrow_mut().turn = Some(Turn { id: "T1".into(), at: At::Started, press: false });
+        self.hub.borrow_mut().turn = Some(Turn { id: "T1".into(), at: At::Started, press: false, ask: String::new() });
         let held = HeldTurn { step: HeldStep::Started, installers: vec![update::InstallerRun { pid: 7, start: "old".into() }], ..HeldTurn::confirmed("T1", Y, 0) };
         update::change_turn_at(&update::turn_path(&self.dir), |t| t.held = Some(held)).1.unwrap();
     }
@@ -258,13 +280,23 @@ impl Run<'_> {
             Fault::ServerGone => w.hub.borrow_mut().away = true,
             Fault::DiskFull => w.disk(true),
             Fault::TurnEnds => w.hub.borrow_mut().turn = None,
+            Fault::Released => w.hub.borrow_mut().release(),
+            Fault::Proven => change(self, |t| t.proven(Y, true)),
+            Fault::CheckFails => {
+                change(self, |t| t.check_failed(Y, X));
+                // (it hears the check on a report of its own)
+                if let Some(t) = w.hub.borrow_mut().turn.as_mut() {
+                    t.press = false;
+                }
+            }
+            Fault::AnswerLost => w.lose.set(true),
             Fault::Damaged => w.valid.set(false),
             Fault::Restart => std::panic::resume_unwind(Box::new(Ends)),
         }
     }
     /// A server gone while its answer was on its way.
     fn lost<T>(&self, a: Result<T, String>) -> Result<T, String> {
-        if self.w.hub.borrow().away { Err("server_timeout".into()) } else { a }
+        if self.w.lose.take() || self.w.hub.borrow().away { Err("server_timeout".into()) } else { a }
     }
     fn path(&self) -> std::path::PathBuf {
         update::turn_path(&self.w.dir)
@@ -438,6 +470,14 @@ impl BackTill for Run<'_> {
     fn stands(&self, b: &AskedBack) -> bool {
         change(self, |t| t.stands_here(&self.process, &b.id))
     }
+    fn go_in(&self, id: &str, b: &AskedBack, confirm_sent: bool) -> Result<bool, String> {
+        self.step();
+        let (own, saved) = turn(self, |t| t.go_in(id, b, confirm_sent));
+        saved.map(|()| own)
+    }
+    fn second_refused(&self, id: &str, stale: bool) {
+        change(self, |t| t.second_refused(id, stale));
+    }
     fn starts(&self, b: &AskedBack) -> bool {
         change(self, |t| t.starts_here(&self.process, &b.id))
     }
@@ -590,6 +630,105 @@ fn from_a_press_to_the_first_report_of_x_whatever_fails_at_whatever_step() {
             assert!(fault == Fault::None || at > 7, "{fault:?}: only {at} steps");
         }
     }
+}
+
+/// What the hub or the check does in the middle: `by` asks at a till in its check (`own`) or past it. Whatever comes of
+/// it, one installer at most, and at the end nothing of the turn is left on either side: the next till goes.
+fn middle(by: BackBy, own: bool, not_now: bool, fault: Fault, at: u32) -> bool {
+    let w = world(fault, at);
+    if own {
+        w.own_turn();
+    }
+    w.not_now.set(not_now);
+    w.hub.borrow_mut().admin_asks.push("a1".into());
+    let what = format!("{by:?} own={own} not_now={not_now} {fault:?} at {at}");
+    let asks = |r: &Run| if by == BackBy::Person { press(r, X).unwrap() } else { admin_says(r, &admin("a1")) };
+    let mut r = lives(&w, w.run(Y), asks, 12);
+    if w.steps.get() <= at {
+        return false;
+    }
+    assert!(w.spawned.get() <= 1, "{what}");
+    let left = || format!("{what}: {:?} {:?}", w.state().held, w.hub.borrow().turn);
+    match fault {
+        Fault::CheckFails if own => {
+            // Put off by *Not now*, and by nothing else.
+            w.not_now.set(false);
+            w.now.set(w.now.get() + 3600);
+            r = lives(&w, r, |r| r.round(), 4);
+            assert_eq!(r.version, X, "{}", left());
+        }
+        Fault::Proven => {}
+        // Still in its check, on both sides: its verdict is said, and the turn is over.
+        _ if r.version == Y && own => {
+            assert!(r.sells(), "{}", left());
+            assert_eq!(w.state().held.map(|h| h.step), w.hub.borrow().turn.as_ref().map(|_| HeldStep::Started), "{}", left());
+            r = lives(&w, r, |r| change(r, |t| t.proven(Y, true)), 4);
+        }
+        _ => {}
+    }
+    assert!(r.version == X || r.sells(), "{}", left());
+    assert_eq!((w.state().held, w.hub.borrow().turn.clone()), (None, None), "{what}: the next till goes");
+    true
+}
+
+#[test]
+fn whatever_the_hub_or_the_check_does_in_the_middle_the_next_till_goes() {
+    for fault in [Fault::Released, Fault::Proven, Fault::CheckFails, Fault::AnswerLost] {
+        for (by, not_now) in [(BackBy::Person, false), (BackBy::Person, true), (BackBy::Admin, false)] {
+            for own in [false, true] {
+                if !own && matches!(fault, Fault::Proven | Fault::CheckFails) {
+                    continue;
+                }
+                let mut at = 0;
+                while middle(by, own, not_now, fault, at) {
+                    at += 1;
+                }
+                assert!(at >= if not_now { 3 } else { 6 }, "{by:?} {fault:?}: only {at} steps");
+            }
+        }
+    }
+}
+
+/// `acted: false` at a sealed `going_back`: the till says that its turn is given back, or ended, and the hub refuses it
+/// for a yes that nobody heard. Said not to be made, that yes ends; at any other step the word does nothing.
+#[test]
+fn a_word_that_did_nothing_may_be_of_a_yes_nobody_heard() {
+    let b = || AskedBack::new("p1", BackBy::Person, Y, X);
+    let off = HeldTurn { step: HeldStep::Started, word: Some(TurnWord::give_back("T1")), ..HeldTurn::confirmed("T1", Y, 0) };
+    let ended = HeldTurn { step: HeldStep::Failed, pressed: Some(b()), hub_ended: true, ..HeldTurn::confirmed("T1", Y, 0) };
+    for held in [off.clone(), HeldTurn::asked_back("T1", &b(), false, 0), ended.clone()] {
+        let w = world(Fault::None, 0);
+        w.own_turn();
+        w.hub.borrow_mut().turn.as_mut().unwrap().at = At::GoingBack;
+        update::change_turn_at(&update::turn_path(&w.dir), |t| t.held = Some(held.clone())).1.unwrap();
+        let r = w.run(Y);
+        (0..3).for_each(|_| r.round());
+        assert_eq!((r.sells(), w.hub.borrow().turn.clone(), w.state().held), (true, None, None), "{held:?}");
+        assert_eq!(w.hub.borrow().words.last().unwrap(), &TurnWord::back_not_made("T1", Y, way_back::CALLED_OFF));
+    }
+    // Its answer was lost, no more: the check goes on, on both sides.
+    let w = world(Fault::None, 0);
+    w.own_turn();
+    update::change_turn_at(&update::turn_path(&w.dir), |t| t.held = Some(off)).1.unwrap();
+    let r = lives(&w, w.run(Y), |r| r.round(), 4);
+    let held = w.state().held.unwrap();
+    assert_eq!((held.step, held.word_now(), held.not_made, w.hub.borrow().words.len()), (HeldStep::Started, None, None, 2));
+    lives(&w, r, |r| change(r, |t| t.proven(Y, true)), 3);
+    assert_eq!((w.hub.borrow().turn.clone(), w.state().held), (None, None));
+    // Under another version the word is not said of a version that runs no more.
+    let w = world(Fault::None, 0);
+    update::change_turn_at(&update::turn_path(&w.dir), |t| t.held = Some(HeldTurn::asked_back("T1", &b(), false, 0))).1.unwrap();
+    let r = lives(&w, w.run(X), |r| r.report(), 2);
+    assert_eq!((r.version, w.state().held, w.hub.borrow().words.len()), (X, None, 1));
+    // The hub gives a turn again that it had ended: it is ended here no more, and its lost yes is asked for again.
+    let w = world(Fault::AnswerLost, 5);
+    w.own_turn();
+    update::change_turn_at(&update::turn_path(&w.dir), |t| t.held = Some(HeldTurn { step: HeldStep::Started, pressed: None, ..ended })).1.unwrap();
+    let r = lives(&w, w.run(Y), |r| press(r, X).unwrap(), 2);
+    assert!(w.steps.get() > 5 && w.hub.borrow().refuses(), "its yes stands: {:?}", w.hub.borrow().turn);
+    let held = w.state().held.unwrap();
+    assert!(!held.hub_ended && held.asks_again(), "{held:?}");
+    assert_eq!(lives(&w, r, |r| r.round(), 3).version, X);
 }
 
 #[test]
