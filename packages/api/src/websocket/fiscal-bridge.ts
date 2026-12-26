@@ -16,7 +16,7 @@
  *     { type: 'fiscal:bridge:registered', deviceNumber, manufacturer }
  *     { type: 'fiscal:bridge:error', message, code?, own? }   (`own`: in use by this page's own other connection, #1649)
  *     { type: 'fiscal:bridge:evicted', message }     (an admin took the device over)
- *     { type: 'fiscal:command', commandId, frame: base64, protocol?: 'isl', timeoutMs?, probe? }   (`probe`: the hub's own read, no use of the till)
+ *     { type: 'fiscal:command', commandId, frame: base64, protocol?: 'isl', timeoutMs?, probe?, prints? }   (`probe`: no person asked for it; `prints`: of a document: `hubMarks`)
  *     { type: 'fiscal:bridge:info', deviceNumber, device, responding }   (Eltrade, after registration)
  *
  * `protocol`/`timeoutMs` are optional: a relay that predates them ignores both and falls back
@@ -52,7 +52,7 @@ import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-h
 import type { FiscalExchangeOptions } from 'fiscal/types'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { askAfterRegistration } from './till-printer-ask.js'
-import { asksForTheHub } from 'fiscal/hub-read'
+import { hubMarks } from 'fiscal/hub-read'
 import { requestVia } from '../front/front-guard.js'
 import { logger } from 'services/logger'
 import { randomUUID } from 'crypto'
@@ -268,7 +268,7 @@ function createSendCommand(ws: any): (frame: Buffer, opts?: FiscalExchangeOption
           commandId,
           frame: frame.toString('base64'),
           ...(opts?.protocol ? { protocol: opts.protocol } : {}),
-          ...(opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}), ...(asksForTheHub() ? { probe: true } : {}),
+          ...(opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}), ...hubMarks(),
         }))
       } catch (e: any) {
         clearTimeout(timer)

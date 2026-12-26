@@ -1810,10 +1810,14 @@ asked an Eltrade only, around the counted printer, so a handover's drain did not
 - **Why a device must be known first.** A Tremol or a Datecs holds its line for 30 s over a question it ignores, and no driver may
   cut it short. Each sale asks the same status, so a device that sells is known by its first; one that never answered is
   asked nothing, as before. Known limit: until then the check of an update learns of it by #1526's ask alone.
-- **A silence handed to a sale** can be the silence of a printer switched on a second ago: that sale is not printed, says that the
-  device did not answer, and prints at the next press. Before, it asked for itself and printed. Only after 15 s of silence, so never on an Eltrade.
+- **A silence handed to a sale** can be the silence of a printer switched on a second ago: that sale stands with no receipt.
+  Before, it asked for itself and printed. Only after 15 s of silence, so never on an Eltrade. It writes exactly what a sale whose own
+  status goes unanswered writes (`register.service.ts#decideSaleMode`): the sale with its number and its УНП, `failed`, never sent, its money and its
+  stock booked, the device marked in error. ⚠ Its receipt is printed from the sale (*print the receipt*, #1553), never by ringing it up again.
+  Tests: `integration/sale-behind-a-silent-read.flow.test.ts`.
 - **The mark is on whatever the hub begins by itself**, for the shell counts towards a till's way back only what a person asked:
   the reads above, the clocks' cycle with the memory's number, the automatic close with its Z, an owed Z printed as its device
-  comes back, and the empty frame that asks whether a till's other computer is there. Not on the page's status check, a sale, a storno, a report or a
+  comes back, and the empty frame that asks whether a till's other computer is there. The commands of a document among them (the
+  automatic close, the owed Z) say `prints: true` beside it, and are the till's use: no install begins within them. Not on the page's status check, a sale, a storno, a report or a
   clock that a person sets.
 - Tests: `integration/status-after-registration.flow.test.ts`, `integration/hub-asks-marked.flow.test.ts`.

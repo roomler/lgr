@@ -92,7 +92,7 @@ describe('after every registration', () => {
         await Bun.sleep(100)
         // The Eltrade's whole identity, as before, and one command of the others: nothing that prints, no 60h.
         const reads = manufacturer === 'eltrade' ? [0x4A, 0x4A, 0x5A, 0x3E, 0x71] : [STATUS[manufacturer]]
-        expect(ws.commands.map((c: Command) => [c.cmd, c.probe])).toEqual(reads.map(c => [c, true]))
+        expect(ws.commands.map((c: Command) => [c.cmd, c.probe, c.prints])).toEqual(reads.map(c => [c, true, undefined]))
         expect(ws.info().map((m: any) => [m.responding, m.device.serialNumber, m.device.serialMismatch])).toEqual(manufacturer === 'eltrade' ? [[true, 'ED123456', false]] : [])
         // The same page or till again: a new connection, and a new question.
         const next = wire(manufacturer)

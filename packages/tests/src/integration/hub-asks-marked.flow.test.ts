@@ -18,7 +18,7 @@ import { forgetDevices, tillApp, tillWorld, type TillWorld } from '../helpers/ti
 /**
  * FR-20.128 (B57), the contract's rule 10: a till is sent back to the version before for commands WITHOUT `probe: true` that
  * its printer left unanswered. So each command that the hub sends by itself carries the mark, whatever it is, and none that a
- * person's press sends does, for every driver.
+ * person's press sends does, for every driver. Rule 14: one of a document carries `prints: true` beside it, and is the till's use.
  */
 const Z: Record<Man, number> = { eltrade: 0x45, tremol: 0x7C, datecs: 0x45 + 0x20, daisy: 0x45 + 0x20 }
 const CLOCK: Record<Man, number[]> = { eltrade: [0x3E, 0x3D], tremol: [0x68, 0x48], datecs: [0x5E, 0x5D], daisy: [0x5E, 0x5D] }
@@ -59,12 +59,12 @@ async function bridged(manufacturer: Man, before?: (w: TillWorld) => Promise<unk
 const owes = (w: TillWorld) => POSSession.updateOne({ _id: w.sessionId }, {
   $set: { status: 'closed', closedAt: new Date(), fiscalStatus: 'owed', zOwed: { state: 'owed', deviceId: w.deviceId, deviceNumber: 'ED123456', since: new Date() } },
 }).exec()
-const unmarked = (commands: Command[]) => commands.filter(c => c.probe !== true).map(c => c.cmd)
-const marked = (commands: Command[]) => commands.filter(c => 'probe' in c && c.probe !== undefined).map(c => c.cmd)
+/** The marks that these commands carry, each kind once: `probe`, `probe prints`, or none (rule 14). */
+const marks = (commands: Command[]) => [...new Set(commands.map(c => [c.probe && 'probe', c.prints && 'prints'].filter(Boolean).join(' ') || 'none'))]
 
 for (const manufacturer of ['eltrade', 'tremol', 'datecs', 'daisy'] as Man[]) {
   describe(manufacturer, () => {
-    it('the clocks\' cycle, and the memory\'s number with it: each command is marked', async () => {
+    it('the clocks\' cycle, and the memory\'s number with it: each command is a bare probe', async () => {
       const { ws, quiet } = await bridged(manufacturer)
       ws.sim.clock = new Date(Date.now() - 60_000) // off, and near enough to be set
       await quiet()
@@ -73,16 +73,19 @@ for (const manufacturer of ['eltrade', 'tremol', 'datecs', 'daisy'] as Man[]) {
       const sent = await quiet()
       expect(sent.map(c => c.cmd)).toEqual(expect.arrayContaining(CLOCK[manufacturer]))
       if (manufacturer === 'eltrade') expect(sent.length).toBeGreaterThan(2)
-      expect(unmarked(sent)).toEqual([])
+      expect(marks(sent)).toEqual(['probe'])
     }, 30_000)
 
-    it('an owed Z that prints as the device is back: each command is marked', async () => {
+    it('an owed Z that prints as the device is back: each command says that it prints', async () => {
       const { ws, quiet } = await bridged(manufacturer, owes)
       expect(await until(() => ws.commands.some((c: Command) => c.cmd === Z[manufacturer]), RECONNECT_DELAY_MS + 8_000)).toBe(true)
-      expect(unmarked(await quiet())).toEqual([])
+      const sent = await quiet()
+      // The read after the registration first, which only an Eltrade not known to answer is asked, and which is no document's.
+      const read = manufacturer === 'eltrade' ? 5 : 0
+      expect([marks(sent.slice(0, read)), marks(sent.slice(read))]).toEqual([read ? ['probe'] : [], ['probe prints']])
     }, 30_000)
 
-    it('a forgotten session closed at night, its Z with it: each command is marked', async () => {
+    it('a forgotten session closed at night, its Z with it: each command says that it prints', async () => {
       const { w, quiet } = await bridged(manufacturer)
       await Org.updateOne({ _id: w.org._id }, { $set: { 'settings.cashRegister.autoClose': { enabled: true, time: '21:00' }, 'settings.timezone': 'Europe/Sofia' } }).exec()
       await POSSession.updateOne({ _id: w.sessionId }, { $set: { openedAt: new Date('2026-12-10T08:00:00Z') } }).exec()
@@ -90,7 +93,7 @@ for (const manufacturer of ['eltrade', 'tremol', 'datecs', 'daisy'] as Man[]) {
       await autoCloseTick(new Date('2026-12-10T19:30:00Z'))
       const sent = await quiet()
       expect(sent.map(c => c.cmd)).toContain(Z[manufacturer])
-      expect(unmarked(sent)).toEqual([])
+      expect(marks(sent)).toEqual(['probe prints'])
     }, AUTO_CLOSE_TURN_WAIT_MS + 30_000)
 
     it('what a person presses carries no mark: a sale, a storno, the reports, the clock, the page\'s own check', async () => {
@@ -101,7 +104,7 @@ for (const manufacturer of ['eltrade', 'tremol', 'datecs', 'daisy'] as Man[]) {
         await run()
         const sent = await quiet()
         said[name] = sent.length
-        expect({ name, marked: marked(sent) }).toEqual({ name, marked: [] })
+        expect({ name, marks: marks(sent) }).toEqual({ name, marks: sent.length ? ['none'] : [] })
       }
       await press('status', () => w.call('GET', `${device}/status`))
       await press('sale', () => w.sell(1))
@@ -120,7 +123,7 @@ for (const manufacturer of ['eltrade', 'tremol', 'datecs', 'daisy'] as Man[]) {
       await deviceTurn(w.deviceId, async () => {}).catch(() => null)
       const sent = await quiet()
       expect(sent.map(c => c.cmd)).toContain(Z[manufacturer])
-      expect(marked(sent)).toEqual([])
+      expect(marks(sent)).toEqual(['none'])
     }, 30_000)
   })
 }

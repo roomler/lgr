@@ -5,7 +5,7 @@ import type { FiscalDeviceStatus, IFiscalPrinter, StatusPart } from './types.js'
 /**
  * FR-20.128 (B57): a status the hub reads for itself, after a bridge registered (`api/websocket/till-printer-ask.ts`), and what
  * keeps it from costing a document time. It goes through the counted printer (`getPrinter`) in the device's turn, and each of
- * its commands carries `probe: true` to the till (`asksForTheHub`, the contract's rule 8).
+ * its commands carries `probe: true` to the till (`hubMarks`, the contract's rule 8).
  *
  * ⚠ A command of it is never cut short: a till's shell reads a late answer as the next command's (#1651). So a document that
  * comes meanwhile waits for the command that is out, and for no more than that one:
@@ -16,22 +16,29 @@ import type { FiscalDeviceStatus, IFiscalPrinter, StatusPart } from './types.js'
  *   and waits no longer than for its own. ⚠ A storno and a Z ask nothing first and do wait longer: such a device is asked
  *   only once it is known to answer (`device-reach.ts#answersStatus`).
  */
-const asking = new AsyncLocalStorage<'read' | 'other'>()
+const asking = new AsyncLocalStorage<'read' | 'other' | 'document'>()
 
 /**
- * Whether the command sent now is the hub's own, with no person behind it: then it carries `probe: true` (the contract's rules
- * 8 and 10). ⚠ A till is sent back to the version before only for commands WITHOUT the mark that its printer left unanswered, so
+ * What the command sent now says of who asked for it: nothing where a person did, `probe: true` where the hub sends it by itself
+ * (the contract's rules 8 and 10), and `prints: true` beside it where it belongs to a document (rule 14): that one is the till's
+ * use as any document's is, so no install and no way back begins within an automatic Z or right after it. ⚠ A till is sent back to the version before only for commands WITHOUT the mark that its printer left unanswered, so
  * one the hub sends by itself and does not mark sends a till back for a printer that is switched off, and one that a
  * person pressed and that is marked hides a printer that fails.
  */
-export const asksForTheHub = (): boolean => asking.getStore() !== undefined
+export function hubMarks(): { probe?: true; prints?: true } {
+  const its = asking.getStore()
+  return its === undefined ? {} : its === 'document' ? { probe: true, prints: true } : { probe: true }
+}
 
 /**
- * Runs what the hub began by itself on a device: a timer's or a scheduler's (the clocks, the memory's number, a forgotten
- * session's close, an owed Z once its device is back). Every new one goes through here or `readForHub`. ⚠ Never around
+ * Runs what the hub began by itself on a device: a timer's or a scheduler's, and that is no document (the clocks, the
+ * memory's number). A document of its own goes through `documentOfTheHub`, its read of a status through `readForHub`. ⚠ Never around
  * what a person's request does, the owed Z that goes first in its turn among it.
  */
 export const byTheHubItself = <T>(run: () => T): T => asking.run('other', run)
+
+/** A document no person asked for: a forgotten session's close with its Z, an owed Z once its device is back. */
+export const documentOfTheHub = <T>(run: () => T): T => asking.run('document', run)
 
 /** Whether this is the read of `readForHub`, which neither takes an answer from itself nor forgets one. */
 const isTheRead = () => asking.getStore() === 'read'

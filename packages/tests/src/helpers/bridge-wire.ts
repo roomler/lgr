@@ -6,7 +6,7 @@ import { EltradeSimulator } from './eltrade-simulator'
 
 export type Man = 'eltrade' | 'tremol' | 'datecs' | 'daisy'
 /** A command as the till got it: `cmd` is the frame's own byte (a Datecs's and a Daisy's is 0x20 over the command). */
-export type Command = { cmd: number; probe?: boolean; protocol?: string; timeoutMs?: number }
+export type Command = { cmd: number; probe?: boolean; prints?: boolean; protocol?: string; timeoutMs?: number }
 
 const open: any[] = []
 export async function closeWires(): Promise<void> {
@@ -24,7 +24,7 @@ export function wire(manufacturer: Man, answer: (c: Command, n: number) => Promi
   const ws: any = { raw: {}, close() {}, commands, sent, sim }
   const carry = async (m: any) => {
     const frame = Buffer.from(m.frame, 'base64')
-    const c: Command = { cmd: frame[3], probe: m.probe, protocol: m.protocol, timeoutMs: m.timeoutMs }
+    const c: Command = { cmd: frame[3], probe: m.probe, prints: m.prints, protocol: m.protocol, timeoutMs: m.timeoutMs }
     commands.push(c)
     try {
       const said = await answer(c, commands.length)

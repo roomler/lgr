@@ -75,8 +75,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   turn. A read sent another way is missing from the drain's count.
 - ⚠ **Every command the hub sends by itself carries `probe: true`, and none that a person's press sends does.** A till goes back to
   the version before only for unanswered commands without it. What a timer or a scheduler begins on a device runs in
-  `byTheHubItself` (the clocks, the memory's number, the automatic close, an owed Z once its device is back); the owed Z that goes
-  first in a person's turn is the person's. ⚠ A mark therefore does not mean "prints nothing".
+  `byTheHubItself` (the clocks, the memory's number); the owed Z that goes first in a person's turn is the person's.
+- ⚠ **A document of the hub's own runs in `documentOfTheHub`** (the automatic close, an owed Z once its device is back): its commands
+  carry `prints: true` beside `probe: true`. Without it a till does not count them as its use, and may install within a Z.
 - ⚠ **Never beside a document**: it begins only with the turn free, no document on its way, no command out, no handover's pause
   and no stop, and nothing is awaited between that look and the turn. An Eltrade's five commands take a turn each, and the read
   gives way between two. No command is cut short: a shell reads a late answer as the next command's (#1651).
