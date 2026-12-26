@@ -1,4 +1,4 @@
-import { httpClient } from 'ui-shared/composables/useHttpClient'
+import { httpClient, quietly } from 'ui-shared/composables/useHttpClient'
 import type { ClockHeld } from 'config/fiscal-clock'
 import { orgPath, type ListPage } from './org-path'
 
@@ -70,8 +70,8 @@ export interface FiscalDeviceListParams {
   size?: number
 }
 
-export async function listFiscalDevices(params: FiscalDeviceListParams): Promise<ListPage & { fiscalDevices: FiscalDeviceRow[] }> {
-  const { data } = await httpClient.get(orgPath(BASE), { params })
+export async function listFiscalDevices(params: FiscalDeviceListParams, signal?: AbortSignal): Promise<ListPage & { fiscalDevices: FiscalDeviceRow[] }> {
+  const { data } = await httpClient.get(orgPath(BASE), { params, signal })
   return data
 }
 
@@ -212,5 +212,20 @@ export async function readPaymentNames(id: string): Promise<{ paymentNames: Paym
 /** ⚠ Admin only: the name prints on every receipt paid through the slot. */
 export async function namePaymentSlot(id: string, body: PaymentName): Promise<{ paymentName: PaymentName }> {
   const { data } = await httpClient.post(orgPath(`${BASE}/${id}/payment-names`), body)
+  return data
+}
+
+/**
+ * FR-20.129: this page holds the device's port and is about to reload (`api/src/controllers/page-reload.controller.ts`).
+ * `name`: the question's own. `page`: this tab, as its bridge registered. From a yes the hub prints nothing on the device.
+ */
+export async function askPageReload(id: string, body: { name: string; page: string }, signal: AbortSignal): Promise<{ answer: 'yes' | 'no'; name?: string }> {
+  const { data } = await httpClient.post(orgPath(`${BASE}/${id}/page-reload`), body, quietly({ signal }))
+  return data
+}
+
+/** FR-20.129: the page did not reload: the yes to the question of this name is over. */
+export async function givePageReloadBack(id: string, name: string, signal: AbortSignal): Promise<{ ack: boolean }> {
+  const { data } = await httpClient.post(orgPath(`${BASE}/${id}/page-reload-back`), { name }, quietly({ signal }))
   return data
 }

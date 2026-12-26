@@ -515,7 +515,7 @@ jobs:
       # port taken). A new file here is a new worker: raise the number with it.
       - name: Two nodes
         if: steps.same.outputs.skip != 'true'
-        run: bun test packages/tests/src/two-node --parallel=4 --env-file=.env.test --timeout 300000
+        run: bun test packages/tests/src/two-node --parallel=5 --env-file=.env.test --timeout 300000
         env:
           LGR_TWO_NODE: '1'
           LGR_SERVER_PACKAGE: dist/lgr-server

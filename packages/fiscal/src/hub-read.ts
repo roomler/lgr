@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { deviceTurn, deviceTurnTaken, yesPartHolds } from './device-turn.js'
+import { deviceTurn, deviceTurnTaken, pageYesHolds, yesPartHolds } from './device-turn.js'
 import type { FiscalDeviceStatus, IFiscalPrinter, StatusPart } from './types.js'
 
 /**
@@ -31,7 +31,7 @@ export const byTheHubItself = <T>(run: () => T): T => asking.run('probe', run)
 /** A document no person asked for: a forgotten session's close with its Z, an owed Z once its device is back. */
 export const documentOfTheHub = <T>(run: () => T): T => asking.run('document', run)
 
-/** A document came between two commands of the hub's read, or a yes to an update, and goes first. Nothing is said of the device by it. */
+/** A document came between two commands of the hub's read, or a yes to an update or a page's reload, and goes first. Nothing is said of the device by it. */
 export class HubReadGaveWay extends Error {
   constructor() {
     super('The fiscal device is wanted for something else: the status is read later')
@@ -57,7 +57,7 @@ export async function readForHub(deviceId: string, printer: IFiscalPrinter): Pro
   const part: StatusPart = async run => {
     if (!first) {
       await nextInLine()
-      gaveWay ||= deviceTurnTaken(deviceId) || yesPartHolds(deviceId)
+      gaveWay ||= deviceTurnTaken(deviceId) || yesPartHolds(deviceId) || !!pageYesHolds(deviceId)
       if (gaveWay) throw new HubReadGaveWay()
     }
     first = false

@@ -3,7 +3,7 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { config } from 'config'
 import { Desktop, DesktopRollout, FiscalDevice, POSSession } from 'db/models'
-import { deviceTurn, deviceTurnTaken, documentOnItsWay, giveYesPart, takeYesPartBack } from 'fiscal/device-turn'
+import { deviceTurn, deviceTurnTaken, documentOnItsWay, givePageYes, giveYesPart, takePageYesBack, takeYesPartBack } from 'fiscal/device-turn'
 import { getPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { fiscalInFlight } from 'fiscal/in-flight'
 import { workInFlight } from 'services/background/work-in-flight'
@@ -280,6 +280,7 @@ describe('nor under a yes that refuses the device', () => {
   /** Given and taken back, each kind of yes this process gives. A registration ends the page's. */
   const YES = {
     'an update\'s': [(id: string) => giveYesPart(id, 'yes', false), (id: string) => takeYesPartBack(id, 'yes')],
+    'a page\'s reload\'s': [(id: string) => givePageYes(id, 'yes', false), (id: string) => takePageYesBack(id, 'yes')],
   } as const
   for (const [whose, [give, takeBack]] of Object.entries(YES)) {
     it(`${whose} yes given between two parts of the read: the read gives way, and the whole status is read after it`, async () => {
@@ -309,6 +310,36 @@ describe('nor under a yes that refuses the device', () => {
     expect(ws.commands).toEqual([])
     await DesktopRollout.updateOne({ orgId: s.orgId }, { $set: { yeses: [] } }).exec()
     expect(await until(() => ws.info().length === 1)).toBe(true)
+  })
+
+  it('the yes to a page\'s reload (FR-20.129), given while the read waits to begin: nothing until the page stays, and then the read', async () => {
+    const s = await shop('eltrade')
+    let shut = false
+    const ws = wire('eltrade', () => (shut ? 'page_reloading' : true))
+    const over = documentOnItsWay(s.id)
+    await s.register(ws)
+    over()
+    expect(givePageYes(s.id, 'question', false)).toBe(true)
+    shut = true
+    await Bun.sleep(2_500)
+    expect(ws.commands).toEqual([])
+    takePageYesBack(s.id, 'question')
+    shut = false
+    expect(await until(() => ws.info().length === 1)).toBe(true)
+    expect(ws.info()[0].responding).toBe(true)
+  })
+
+  it('a page that shuts with the read\'s first command out gave way: it is told no silence, and is asked again once it stays', async () => {
+    const s = await shop('eltrade')
+    let shut = true
+    const ws = wire('eltrade', () => (shut ? 'page_reloading' : true))
+    await s.register(ws)
+    expect(await until(() => ws.commands.length && fiscalInFlight() === 0)).toBe(true)
+    await Bun.sleep(100)
+    expect(ws.info()).toEqual([])
+    shut = false
+    expect(await until(() => ws.info().length === 1)).toBe(true)
+    expect(ws.info()[0].responding).toBe(true)
   })
 })
 

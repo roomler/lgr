@@ -1655,6 +1655,10 @@ only for a page that stayed open across the server's update, or across its way b
   hub's answer: a print that the hub lets through once its refusal has ended could reach the
   page's bridge before that answer reaches the page. After the reload the page opens
   the port again, as at any load (row 77).
+- **This part is built** (FR-20.129, #1293): `packages/web/src/modules/invoicing/pos/take-build.ts`, the hub's side in
+  `packages/api/src/controllers/page-reload.controller.ts` and `packages/fiscal/src/device-turn.ts` (`givePageYes`). It adds: one
+  load from one build to another in 12 hours, in a tab, and only for one that alone has answered for 2 minutes; and no load of a page whose port only
+  the browser's picker would open again. An API from before it answers 404, which is a no.
 - The sale page keeps no cart across a page load. Only a sale whose pay was pressed and has no
   final answer outlives its page, with its key and its basket: the master's part says so, in
   [a till's page across the hold](#a-tills-page-and-its-fiscal-device-across-the-hold).

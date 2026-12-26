@@ -84,6 +84,7 @@ import {
 } from 'services/biz/fiscal-presence.service'
 import { moment, type Moment } from 'services/biz/hot-path-key'
 import { podAddr } from '../tunnel/pod.js'
+import { endPageYes } from 'fiscal/device-turn'
 
 const COMMAND_TIMEOUT_MS = 60000 // 60s — device may be physically printing (step-by-step mode)
 /** Headroom over a driver-supplied budget, so the browser's own timeout always fires first. */
@@ -763,6 +764,7 @@ async function registerBridge(ws: any, msg: any): Promise<void> {
   const printer = createBridgePrinter(manufacturer, sendCommand, deviceIdStr)
   // #1476: a till's bridge names its till, so that what its device answers counts for that till's turn.
   registerPrinter(deviceIdStr, printer, printerHolderOf(principal))
+  endPageYes(deviceIdStr) // FR-20.129: the page that reloaded is back, or another one holds the port now
   logger.info({ deviceId: deviceIdStr, manufacturer, printerType: printer.constructor.name }, 'Printer instance created')
 
   // #1222: the routing is set, so the bridge is answered whatever its device's status write does (`markOnline`). A home

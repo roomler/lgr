@@ -1,4 +1,4 @@
-import { REFUSAL_READ_MS, anyOnItsWay, deviceTurnTaken, yesPartHolds } from 'fiscal/device-turn'
+import { PAGE_SHUT_WORDS, REFUSAL_READ_MS, anyOnItsWay, deviceTurnTaken, pageYesHolds, yesPartHolds } from 'fiscal/device-turn'
 import { getPrinter, isDeviceConnected, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { HubReadGaveWay, readForHub } from 'fiscal/hub-read'
 import { fiscalInFlight } from 'fiscal/in-flight'
@@ -46,7 +46,7 @@ export async function askPrinterOnce(orgId: string, desktopId: string, deviceId:
 }
 
 /** Whether nothing prints on the device here, waits to, or is about to (a document its door let through), and no yes given here refuses it. */
-const free = (deviceId: string) => isDeviceConnected(deviceId) && !deviceTurnTaken(deviceId) && !anyOnItsWay(deviceId) && !yesPartHolds(deviceId)
+const free = (deviceId: string) => isDeviceConnected(deviceId) && !deviceTurnTaken(deviceId) && !anyOnItsWay(deviceId) && !yesPartHolds(deviceId) && !pageYesHolds(deviceId)
 
 /** When each device was last read by the hub here, and whether it answered: a till's two askers do not ask side by side. */
 const lastRead = new Map<string, { ended: number; answered: boolean }>()
@@ -55,6 +55,7 @@ const lastRead = new Map<string, { ended: number; answered: boolean }>()
 async function readNow(deviceId: string): Promise<FiscalDeviceStatus | null> {
   try {
     const status = await countWork('timer', 'printer-ask', () => readForHub(deviceId, getPrinter(deviceId)))
+    if (status.errors?.some(e => e.includes(PAGE_SHUT_WORDS))) return null // FR-20.129: the page loads anew: no silence of the device
     lastRead.set(deviceId, { ended: performance.now(), answered: status.connected })
     return status
   } catch (e) {
