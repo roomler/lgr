@@ -310,7 +310,8 @@ impl TurnHub for Ear<'_, '_> {
     }
     fn confirm(&self, q: &Question) -> Result<TurnAnswer, String> {
         self.0.step();
-        assert!(self.0.w.state().held.is_some(), "kept before its second question");
+        let kept = self.0.w.state().held;
+        assert!(kept.is_some_and(|h| h.confirm_sent || h.check_failed || h.step == HeldStep::GoingBack), "kept as sent before its second question");
         let a = self.0.w.hub.borrow_mut().confirm(q);
         self.0.step();
         self.0.lost(a)
