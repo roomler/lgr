@@ -53,6 +53,11 @@ export const LEGACY_HOLD_MS = 20 * 60_000
 /** A shell from before the turn passes this long after it reported the version, when that version makes no check. */
 export const LEGACY_PASS_MS = 5 * 60_000
 /**
+ * FR-20.128: a till that says its check under the version is under way (`updateTrial`) passes no sooner than this after
+ * its first report under it: the shell's 15 minutes and a margin, by the hub's clock.
+ */
+export const LEGACY_TRIAL_MS = 16 * 60_000
+/**
  * The Desktops page says a holder has gone silent after this (row 41), and only then may an admin go on without it:
  * 15 minutes from its install at `installing` or `going_back`, from its `started` at `started`. The gate waits as
  * long from an install.

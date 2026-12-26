@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { Desktop, DesktopRollout } from 'db/models'
 import { signDesktopToken } from 'services/biz/desktop/desktop.service'
-import { LEGACY_HOLD_MS, LEGACY_PASS_MS, askTurn, legacyManifestTurn, takeTurnWord, turnFree, type TurnCtx } from 'services/biz/desktop/till-turn.service'
+import { LEGACY_HOLD_MS, LEGACY_PASS_MS, LEGACY_TRIAL_MS, askTurn, legacyManifestTurn, takeTurnWord, turnFree, type TurnCtx } from 'services/biz/desktop/till-turn.service'
 import { normalizeUpdateCheck, takeUpdateCheck } from 'services/biz/desktop/till-turn-check.service'
 import { goOnWithout, releaseAgain, rolloutsOf } from 'services/biz/desktop/till-turn-page.service'
 import { confirmTurn } from 'services/biz/desktop/till-turn-confirm.service'
@@ -232,6 +232,74 @@ describe('without a turn: a shell from before the turn installed the version (ro
     const own = await askTurn(w.orgId, await w.row(w.a), { version: V, runs: V }, w.ctx)
     expect(own).toMatchObject({ reason: 'own_turn', turn: r.turn.name, step: 'failed', backTo: '1.2.2' })
     expect(own).not.toHaveProperty('legacy')
+  })
+})
+
+/** Rule 6 (`updateTrial`): the till says that its check is under way, so its hold waits for the check, not for 5 minutes. */
+describe('without a turn, while the check is under way (`updateTrial`)', () => {
+  const MIN = 60_000
+  const trial = (over: Record<string, unknown> = {}) => ({ version: V, since: '2001-01-01T00:00:00Z', ...over })
+  /** The till's first report under the version, `ago` ago by the hub's clock. */
+  async function onTrial(ago: number, updateTrial: unknown = trial(), first = true) {
+    const w = await shop()
+    expect(await legacyManifestTurn(w.orgId, await w.row(w.a), w.ctx.offer!, '1.2.2')).toBe('serve')
+    let seq = 0
+    const says = (body: any = {}) => w.report(w.a, { appVersion: V, seq: ++seq, ...body })
+    expect((await says(first ? { updateTrial } : {})).status).toBe(200)
+    const began = async (ms: number) => DesktopRollout.updateOne({ orgId: w.orgId }, { $set: { 'turn.startedAt': new Date(Date.now() - ms) } })
+    await began(ago)
+    const manifest = async () => legacyManifestTurn(w.orgId, await w.row(w.c), w.ctx.offer!, '1.2.2')
+    return { ...w, says, began, manifest }
+  }
+
+  it('checking for 14 minutes, no second till begins, by either way in; the check then ends the hold', async () => {
+    const w = await onTrial(14 * MIN)
+    expect((await w.says({ updateTrial: trial() })).status).toBe(200)
+    expect(await w.ask(w.c)).toMatchObject({ answer: 'no', reason: 'turn_held', holder: w.a.id })
+    expect(await w.manifest()).toBe('withhold')
+    expect((await rolloutsOf(w.orgId))[0]).toMatchObject({ passed: [], turn: { desktopId: w.a.id, step: 'started' } })
+    expect((await w.says({ updateCheck: check('proven') })).body).toMatchObject({ updateCheck: 'received' })
+    expect(await w.ask(w.c)).toMatchObject({ answer: 'yes' })
+  })
+
+  it('one that never says its verdict ends 16 minutes after its first report, by the hub\'s clock, however often it says it', async () => {
+    const w = await onTrial(16 * MIN - 5_000)
+    expect(await w.ask(w.c)).toMatchObject({ reason: 'turn_held' })
+    await w.began(16 * MIN)
+    await w.says({ updateTrial: trial({ since: new Date().toISOString() }) })
+    expect(await w.ask(w.c)).toMatchObject({ answer: 'yes' })
+    expect((await w.record()).passed.map((p: any) => String(p.desktopId))).toEqual([w.a.id])
+    expect(LEGACY_TRIAL_MS).toBe(16 * MIN)
+  })
+
+  it('said first on a later report, it holds from then on, still counted from the first', async () => {
+    const w = await onTrial(4 * MIN, undefined, false)
+    await w.says({ updateTrial: trial() })
+    await w.began(14 * MIN)
+    expect(await w.ask(w.c)).toMatchObject({ reason: 'turn_held' })
+    await w.began(16 * MIN)
+    expect(await w.ask(w.c)).toMatchObject({ answer: 'yes' })
+  })
+
+  it('its own ask, which says that it runs the version, does not pass it meanwhile', async () => {
+    const w = await onTrial(MIN)
+    expect(await askTurn(w.orgId, await w.row(w.a), { version: V, runs: V }, w.ctx)).toMatchObject({ answer: 'no', reason: 'runs_version' })
+    expect(await w.record()).toMatchObject({ passed: [], turn: { step: 'started' } })
+  })
+
+  it('null, another version\'s, one of a turn, or a shape this hub cannot read: 5 minutes as before, and no report refused', async () => {
+    for (const other of [null, 'x', 7, {}, { version: 5 }, trial({ version: '9.9.9' }), trial({ turn: 'another' })]) {
+      const w = await onTrial(5 * MIN, other)
+      expect(await w.ask(w.c)).toMatchObject({ answer: 'yes' })
+      await clearCollections()
+    }
+  })
+
+  it('an older report that comes late says nothing of it', async () => {
+    const w = await onTrial(4 * MIN, undefined, false)
+    expect((await w.says({ seq: 0, updateTrial: trial() })).body).toMatchObject({ older: true })
+    await w.began(5 * MIN)
+    expect(await w.ask(w.c)).toMatchObject({ answer: 'yes' })
   })
 })
 
