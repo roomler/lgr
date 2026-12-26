@@ -5,7 +5,7 @@
  */
 import { beforeEach, describe, expect, it } from 'bun:test'
 import {
-  CARRY_MS, HUB_YES_MS, LOAD_MS, QUIET_MS, SETTLED_MS, YES_GOOD_MS, createBuildTaker, type TakeBuildEnv,
+  CARRY_MS, COUNTS_MS, HUB_YES_MS, LOAD_MS, QUIET_MS, SETTLED_MS, YES_GOOD_MS, createBuildTaker, mayLoad, withLoad, type Load, type TakeBuildEnv,
 } from '../../../web/src/modules/invoicing/pos/take-build'
 
 let clock = 0
@@ -23,7 +23,8 @@ let world: {
   carrying: boolean
   answer: () => Promise<'yes' | 'no' | 'unknown'>
   heard: () => 'heard' | 'refused' | 'unknown'
-  spent: Set<string>
+  mine: string
+  made: Load[]
   storage: boolean
   full: boolean
   alone: boolean
@@ -50,8 +51,8 @@ const env: TakeBuildEnv = {
   name: () => `question-${++names}`,
   ask: async (name) => { log.push(`ask ${name}`); return world.answer() },
   giveBack: async (name) => { const h = world.heard(); log.push(`back ${name} ${h}`); return h },
-  spent: build => !world.storage || world.spent.has(build),
-  spend: (build) => { const kept = world.storage && !world.full; if (kept) world.spent.add(build); return kept },
+  spent: build => !world.storage || !mayLoad(world.made, world.mine, build, clock + wallAhead),
+  spend: (build) => { const kept = world.storage && !world.full; if (kept) world.made = withLoad(world.made, world.mine, build, clock + wallAhead); return kept },
   alone: () => world.alone,
   going: (is) => { log.push(is ? 'going' : 'staying') },
   reload: () => { log.push('reload') },
@@ -79,7 +80,7 @@ beforeEach(() => {
   names = 0
   world = {
     other: { build: 'next', since: clock }, served: () => 'next', page: 'next', inHand: false, loading: false,
-    holds: 'none', link: {}, carrying: false, answer: async () => 'yes', heard: () => 'heard', spent: new Set(), storage: true, full: false, alone: true,
+    holds: 'none', link: {}, carrying: false, answer: async () => 'yes', heard: () => 'heard', mine: 'mine', made: [], storage: true, full: false, alone: true,
   }
   taker = createBuildTaker(env)
 })
@@ -155,6 +156,29 @@ describe('the sale page takes the build served between two sales (FR-20.129)', (
     expect(log).toEqual([])
   })
 
+  it('a touch while the page looks at the server puts it off, though it left nothing in hand', async () => {
+    settled()
+    let look: (v: string) => void = () => {}
+    taker = createBuildTaker({ ...env, pageServedNow: () => new Promise(r => { look = r }) })
+    await pass(QUIET_MS)
+    taker.touched()
+    look('next')
+    await pass(30_000)
+    expect(log).toEqual([])
+  })
+
+  it('a cart begun after a sale ends "right after a sale": once it is emptied the 2 minutes begin', async () => {
+    settled()
+    world.inHand = true
+    taker.saleDone()
+    await pass(10_000)
+    world.inHand = false
+    await pass(QUIET_MS - 1_000)
+    expect(log).toEqual([])
+    await pass(2_000)
+    expect(reloads()).toBe(1)
+  })
+
   it('while something is loading it waits 5 s for it, and then for the next quiet moment', async () => {
     settled()
     world.loading = true
@@ -172,6 +196,61 @@ describe('the sale page takes the build served between two sales (FR-20.129)', (
     taker.leave()
     await pass(2 * QUIET_MS)
     expect(log).toEqual([])
+  })
+})
+
+/** A build is served, and the page a load brings is of it, unless a cache still hands out another. */
+async function serve(build: string, brings = build) {
+  world.other = build === world.mine ? null : { build, since: clock }
+  world.served = () => build
+  world.page = build
+  const before = reloads()
+  taker = createBuildTaker(env)
+  await pass(SETTLED_MS + QUIET_MS)
+  const loaded = reloads() - before
+  if (loaded) { world.mine = brings; sleepers = [] }
+  return loaded
+}
+
+describe('the way back, and no loop (FR-20.129)', () => {
+  it('two releases, and the way back to the first, which this tab took by itself before: taken', async () => {
+    const seen: string[] = []
+    for (const build of ['X', 'Y', 'X', 'X', 'Z', 'mine']) { await serve(build); seen.push(world.mine) }
+    expect(seen).toEqual(['X', 'Y', 'X', 'X', 'Z', 'mine'])
+    expect(reloads()).toBe(5)
+  })
+
+  it('a rollout that hangs, or two pods with two builds, each alone for minutes, for 11 hours: once each way', async () => {
+    const end = clock + 11 * 60 * 60_000
+    for (let i = 0; clock < end; i++) await serve(i % 2 ? 'mine' : 'next')
+    expect({ loads: reloads(), page: world.mine }).toEqual({ loads: 2, page: 'mine' })
+  })
+
+  it('a cache that hands out the old page at each load: one load in 12 hours, and the next build has its own', async () => {
+    await serve('next', 'mine')
+    taker = createBuildTaker(env)
+    await pass(11 * 60 * 60_000, 30_000)
+    expect(reloads()).toBe(1)
+    expect(await serve('the-one-after')).toBe(1)
+  })
+
+  it('the same two builds released and taken back again the next day: taken again', async () => {
+    await serve('X')
+    await serve('mine')
+    expect(await serve('X')).toBe(0)
+    wallAhead += COUNTS_MS
+    expect(await serve('X')).toBe(1)
+    expect(await serve('mine')).toBe(1)
+  })
+
+  it('a clock set back by days does not hold a build off for days', () => {
+    const made = withLoad([], 'mine', 'X', 100 * COUNTS_MS)
+    expect({ now: mayLoad(made, 'mine', 'X', 100 * COUNTS_MS), before: mayLoad(made, 'mine', 'X', COUNTS_MS) }).toEqual({ now: false, before: true })
+  })
+
+  it('what no longer counts is not kept', () => {
+    const made = withLoad(withLoad([], 'mine', 'X', 0), 'X', 'Y', COUNTS_MS)
+    expect(made).toEqual([{ from: 'X', to: 'Y', at: COUNTS_MS }])
   })
 })
 
@@ -199,7 +278,7 @@ describe('one load for each build served, and none back and forth (FR-20.129)', 
     settled()
     world.page = 'mine'
     await pass(QUIET_MS + 1_000)
-    expect({ log, spent: [...world.spent] }).toEqual({ log: [], spent: [] })
+    expect({ log, made: world.made }).toEqual({ log: [], made: [] })
   })
 
   it('one that hands it out only at the load: that build is not loaded for again', async () => {
@@ -236,6 +315,14 @@ describe('one load for each build served, and none back and forth (FR-20.129)', 
     world.alone = true
     await pass(QUIET_MS + 1_000)
     expect(reloads()).toBe(1)
+  })
+
+  it('another tab that began to load while the hub was asked: this one does not, and gives the yes back', async () => {
+    settled()
+    world.holds = 'held'
+    world.answer = async () => { world.alone = false; return 'yes' }
+    await pass(QUIET_MS)
+    expect({ log, made: world.made }).toEqual({ log: ['ask question-1', 'shut', 'open', 'back question-1 heard'], made: [] })
   })
 
   it('a load that does not come is called off, and the page goes on with its printer', async () => {
@@ -281,6 +368,12 @@ describe('a page that holds a printer\'s port asks the hub first (FR-20.129)', (
   it('a command on its way before the question puts it off', async () => {
     world.carrying = true
     await pass(QUIET_MS + 10_000)
+    expect(log).toEqual([])
+  })
+
+  it('one that comes while the page looks at its port: the hub is not asked', async () => {
+    taker = createBuildTaker({ ...env, bridge: { ...env.bridge, holds: async () => { world.carrying = true; return 'held' } } })
+    await pass(QUIET_MS)
     expect(log).toEqual([])
   })
 

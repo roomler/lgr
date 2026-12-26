@@ -2,17 +2,17 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { bridgeForReload } from 'ui-shared/composables/useFiscalBridge'
 import { newIdempotencyKey } from 'ui-shared/composables/idempotency'
 import { hasUnsavedWork } from 'ui-shared/session/switch-guards'
-import { otherBuild, pageServedNow, reloadNow, requestsUnderWay, servedNow } from '../../../stale'
+import { otherBuild, pageBuild, pageServedNow, reloadNow, requestsUnderWay, servedNow } from '../../../stale'
 import { askPageReload, givePageReloadBack, listFiscalDevices } from '../api/fiscal-devices'
-import { ANSWER_MS, createBuildTaker, type TakeBuildEnv } from './take-build'
+import { ANSWER_MS, createBuildTaker, mayLoad, withLoad, type Load, type TakeBuildEnv } from './take-build'
 
-/** The builds this tab has loaded by itself for, one load each. Kept across the load, and gone with the tab. */
+/** The loads this tab has made by itself (`Load`). Kept across the load, and gone with the tab. */
 const TAKEN_KEY = 'lgr_builds_taken'
 /** The tab that last loaded by itself, and when: shared by the tabs of this browser. */
 const LOADING_KEY = 'lgr_build_load'
 const OTHER_TAB_MS = 30_000
 
-const taken = (): string[] => JSON.parse(sessionStorage.getItem(TAKEN_KEY) || '[]')
+const taken = (): Load[] => JSON.parse(sessionStorage.getItem(TAKEN_KEY) || '[]')
 
 /** An open dialog, menu or picker, the shell's own among them. The shell's offer of the new build is a snackbar, always open. */
 const overlayOpen = () => !!document.querySelector('.v-overlay--active:not(.v-snackbar):not(.v-tooltip)')
@@ -69,13 +69,13 @@ export function useTakeBuild(page: { inHand: () => boolean; leaving: () => void 
       'refused', 'unknown',
     ),
     spent(build) {
-      try { return taken().includes(build) } catch { return true }
+      try { return !mayLoad(taken(), pageBuild(), build, Date.now()) } catch { return true }
     },
     spend(build) {
       try {
-        sessionStorage.setItem(TAKEN_KEY, JSON.stringify([...taken(), build]))
+        sessionStorage.setItem(TAKEN_KEY, JSON.stringify(withLoad(taken(), pageBuild(), build, Date.now())))
         localStorage.setItem(LOADING_KEY, JSON.stringify({ tab: bridgeForReload.page(), at: Date.now() }))
-        return taken().includes(build)
+        return !mayLoad(taken(), pageBuild(), build, Date.now())
       } catch {
         return false // nowhere to count it, so no way to know this is the first
       }

@@ -25,6 +25,8 @@ function mine(): string {
     : ''
 }
 
+export { mine as pageBuild }
+
 /** A newer build is being served; the shell offers to load it. */
 export const newBuild = ref(false)
 

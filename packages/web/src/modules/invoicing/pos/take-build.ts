@@ -7,8 +7,9 @@
  *   anything loading, a command on its way to this page's printer, or a touch since the attempt began.
  * - **Which build**: one that alone has answered for 2 minutes, that this server names three times in a row, and that the
  *   page it serves carries. While a deploy has two pods answering, nothing is loaded.
- * - **Once for each build served**, in this tab: a cache that still hands out the old page never makes a loop. The shell
- *   still offers the load (`newBuild`), and a person may press it as often as they like.
+ * - **One load from one build to another in 12 hours**, in this tab (`mayLoad`): the way back to a build this tab took before is taken,
+ *   while a cache that still hands out the old page, or two builds served in turn, never make a loop. The shell still offers the load
+ *   (`newBuild`), and a person may press it as often as they like.
  * - **A page that holds a printer's port asks the hub** (rows 77, 78, 90): from its yes nothing prints on the device until a
  *   bridge registers it again, for 2 minutes at most. From the yes this page carries no new command. When it does not
  *   reload after all it carries commands again FIRST, then gives the yes back, and says so until the hub has heard it.
@@ -34,6 +35,24 @@ export const SAY_AGAIN_LATER_MS = 30_000
 /** The hub's refusal is over by itself after this (`fiscal/device-turn.ts#PAGE_YES_MS`). */
 export const HUB_YES_MS = 120_000
 
+/**
+ * How long a load by itself from one build to another counts. A rollout that hangs, or two pods with two builds, can last for hours:
+ * a till then loads once each way and stays, and takes the build served the next day by itself.
+ */
+export const COUNTS_MS = 12 * 60 * 60_000
+/** A load this tab made by itself: from the build it had, for the one served, by the wall's clock. */
+export interface Load { from: string; to: string; at: number }
+
+const counts = (load: Load, wall: number) => Math.abs(wall - load.at) < COUNTS_MS
+/**
+ * ⚠ The build alone does not say it: a tab that is open for days took it once, and would refuse the way back to it. The two together
+ * do: whatever is served, `n` builds make `n × (n - 1)` loads in 12 hours at most, and a page that did not change makes one.
+ */
+export const mayLoad = (made: Load[], from: string, to: string, wall: number): boolean =>
+  !made.some(l => l.from === from && l.to === to && counts(l, wall))
+export const withLoad = (made: Load[], from: string, to: string, wall: number): Load[] =>
+  [...made.filter(l => counts(l, wall) && !(l.from === from && l.to === to)), { from, to, at: wall }]
+
 export interface TakeBuildEnv {
   /** A steady clock, and the wall's. */
   now(): number
@@ -58,6 +77,7 @@ export interface TakeBuildEnv {
   ask(name: string): Promise<'yes' | 'no' | 'unknown'>
   /** `refused`: an answer that is no acknowledgement and will not become one (no such route, no right). */
   giveBack(name: string): Promise<'heard' | 'refused' | 'unknown'>
+  /** This tab has loaded for it from the build it has, not long ago (`mayLoad`). */
   spent(build: string): boolean
   /** False when it cannot be written down: then nothing is loaded. */
   spend(build: string): boolean
