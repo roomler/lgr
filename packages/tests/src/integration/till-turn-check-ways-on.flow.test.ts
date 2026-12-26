@@ -66,6 +66,7 @@ describe('the way back ends by the report of a shell that says no word of its tu
   async function goingBack(seq: number | undefined = 40) {
     const w = await shop()
     await w.legacy(w.a)
+    expect(await reasonOf(w.ask(w.c))).toBe('turn_held')
     await w.report(w.a, { appVersion: V, seq: 30, clientTime: at(0), updateCheck: check('back') })
     const own: any = await askTurn(w.orgId, await w.row(w.a), { version: V, runs: V }, w.ctx)
     expect(own).toMatchObject({ reason: 'own_turn', step: 'failed' })
@@ -75,15 +76,21 @@ describe('the way back ends by the report of a shell that says no word of its tu
   }
   const began = Date.now()
   const at = (ms: number) => new Date(began + ms).toISOString()
+  /** The yes said 11 minutes ago, and any report seen since then 10. */
+  const aged = async (w: Shop, yes = 11) => {
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $set: { 'turn.wayBackAt': new Date(Date.now() - yes * MIN) } })
+    await DesktopRollout.updateOne({ orgId: w.orgId, 'turn.backSeenAt': { $exists: true } }, { $set: { 'turn.backSeenAt': new Date(Date.now() - 10 * MIN) } })
+  }
   const over = async (w: Shop) => ({ turn: (await w.record()).turn?.step ?? null, refused: !!(await deviceRefusedBy(w.a.deviceId)) })
   const STILL = { turn: 'going_back', refused: true }
   const OVER = { turn: null, refused: false }
 
   it('a shell from before the turn: its first report opens its printer, its manifest is served, the others go', async () => {
     const w = await goingBack()
-    await askTurn(w.orgId, await w.row(w.c), { version: V, wayBack: true, runs: X }, w.ctx)
     await w.report(w.a, { appVersion: X, clientTime: at(MIN) })
     expect(await over(w)).toEqual(OVER)
+    // The tills that wait are told at once.
+    expect((await w.row(w.c)).updateRequestedBy).toBe('turn')
     expect(await w.record()).toMatchObject({ state: 'stopped' })
     const fix = { ...w.ctx, offer: { version: Z, minVersion: null } }
     expect(await legacyManifestTurn(w.orgId, await w.row(w.a), fix.offer, X)).toBe('serve')
@@ -104,8 +111,13 @@ describe('the way back ends by the report of a shell that says no word of its tu
       await Desktop.updateOne({ _id: w.a.id, orgId: w.orgId }, { $set: { 'lastPresence.report.takenAt': new Date(Date.now() - MIN), 'lastPresence.connectedAt': new Date() } })
       const { body } = await w.report(w.a, { appVersion: X, ...late })
       expect(body).not.toHaveProperty('older')
-      await DesktopRollout.updateOne({ orgId: w.orgId, 'turn.backSeenAt': { $exists: true } }, { $set: { 'turn.wayBackAt': new Date(Date.now() - 11 * MIN), 'turn.backSeenAt': new Date(Date.now() - 10 * MIN) } })
       expect({ late, ...(await over(w)) }).toEqual({ late, ...STILL })
+      if (late.seq) {
+        // Nor is it the first report since that yes, from which the 2 minutes run.
+        await aged(w)
+        await w.report(w.a, { appVersion: X, seq: 41 })
+        expect({ late, ...(await over(w)) }).toEqual({ late, ...STILL })
+      }
       await clearCollections()
     }
   })
@@ -113,6 +125,11 @@ describe('the way back ends by the report of a shell that says no word of its tu
   it('a report of the version it goes back from ends nothing', async () => {
     const w = await goingBack()
     await w.report(w.a, { appVersion: V, clientTime: at(MIN) })
+    expect(await over(w)).toEqual(STILL)
+    // Nor does it start the 2 minutes.
+    await w.report(w.a, { appVersion: V, seq: 41, clientTime: at(2 * MIN) })
+    await aged(w)
+    await w.report(w.a, { appVersion: X, seq: 42 })
     expect(await over(w)).toEqual(STILL)
   })
 
@@ -126,6 +143,14 @@ describe('the way back ends by the report of a shell that says no word of its tu
     expect(await over(w)).toEqual(OVER)
   })
 
+  it('the 2 minutes run from its first report after the LATEST yes: its way back asked again starts them again', async () => {
+    const w = await goingBack()
+    await w.report(w.a, { appVersion: X, seq: 41 })
+    await aged(w, 1)
+    await w.report(w.a, { appVersion: X, seq: 42 })
+    expect(await over(w)).toEqual(STILL)
+  })
+
   it('its own word ends it at once, as before', async () => {
     const w = await goingBack()
     const { body } = await w.report(w.a, { appVersion: X, seq: 41, turn: { step: 'started', turn: w.turn, version: X } })
@@ -135,9 +160,9 @@ describe('the way back ends by the report of a shell that says no word of its tu
 
   it('at `failed`, `installing` and `started`, and at a yes not sealed, such a report ends nothing', async () => {
     const w = await goingBack()
-    for (const set of [{ 'turn.step': 'failed', 'turn.refusing': false }, { 'turn.step': 'installing' }, { 'turn.step': 'started' }, { 'turn.step': 'going_back', 'turn.sealed': false }]) {
+    for (const [i, set] of [{ 'turn.step': 'failed', 'turn.refusing': false }, { 'turn.step': 'installing' }, { 'turn.step': 'started' }, { 'turn.step': 'going_back', 'turn.sealed': false }].entries()) {
       await DesktopRollout.updateOne({ orgId: w.orgId }, { $set: set })
-      await w.report(w.a, { appVersion: X, clientTime: at(MIN) })
+      expect((await w.report(w.a, { appVersion: X, clientTime: at((i + 1) * MIN) })).body).not.toHaveProperty('older')
       expect((await w.record()).turn).toMatchObject({ name: w.turn, step: set['turn.step'] })
     }
   })
@@ -179,6 +204,17 @@ describe('Go on without a till whose check came to nothing (rule 13)', () => {
     const again = await w.installed(w.a)
     await w.said(w.a, check('held', { turn: again }))
     expect(await reasonOf(w.ask(w.b))).toBe('held')
+  })
+
+  it('gone on without once, it counts again as soon as a later turn of its own began to install, whatever became of that turn', async () => {
+    const w = await shop()
+    const turn = await w.installed(w.a)
+    await w.said(w.a, check('held', { turn }))
+    await goOnWithout(w.orgId, V)
+    await Desktop.updateOne({ _id: w.a.id, orgId: w.orgId }, { $set: { appVersion: X } })
+    await w.installed(w.a, 'installing')
+    await endTillTurn(w.orgId, w.a.id, Date.now() + 16 * MIN)
+    expect(await reasonOf(w.ask(w.b))).toBe('printer_unproven')
   })
 
   it('the first till named, gone on without: the others wait for it no more', async () => {

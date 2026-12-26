@@ -565,8 +565,9 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       }
       // #1287: the holder's word of its turn, whatever the report's own order: it names its turn (row 90).
       const turnTaken = word ? await takeWord(desktop, word) : null
-      // FR-20.128: a way back to a shell that says no word of its turn ends by its report of the version it runs.
-      if (!word && !older && report.appVersion) {
+      // FR-20.128: a way back to a shell that says no word of its turn ends by its report of the version it runs. Whether
+      // the report is late, it judges itself: this route's own escape takes a late one once the till was away for 30 s.
+      if (!word && report.appVersion) {
         const said = { runs: report.appVersion, seq: report.seq, clientTime: report.clientTime, before: desktop.lastPresence?.report }
         const told = await noteWentBack(String(desktop.orgId), desktop, said).catch((e: unknown) => {
           if (e instanceof HomeElsewhereError) return []
