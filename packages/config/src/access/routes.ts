@@ -279,6 +279,7 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   ['POST desktops/rollout/tills/:desktopId/release-devices', self(ADMIN_OR_SETTINGS)],
   // #1434 mend 2: "End this till's turn", for a till whose turn has had no word for 15 minutes: it may still be installing.
   ['POST desktops/rollout/tills/:desktopId/end-turn', self('the Administrator role only (every capability): the till may still be installing; audited with the reason')],
+  ['POST desktops/rollout/tills/:desktopId/go-back', self('the Administrator role only (every capability): it sends a till to the version before and stops the rollout; audited with the reason')],
   ['POST accounting/journal/:id/post', any('journal.post')],
   ['POST accounting/journal/:id/void', any('journal.post')],
   // FR-25 R2: LGR produces the files and records who filed them.

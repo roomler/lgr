@@ -21,6 +21,7 @@ import {
 import { readStop } from 'services/biz/desktop/till-turn-stop'
 import { sameVersion, saysCrashLoop, takeCrashReport } from 'services/biz/desktop/till-turn-crash.service'
 import { normalizeUpdateCheck, saysChecking, takeUpdateCheck } from 'services/biz/desktop/till-turn-check.service'
+import { askBackTurn, normalizeBackAskHeard, noteLeft, takeBackAskHeard } from 'services/biz/desktop/till-turn-back.service'
 import { noteWentBack } from 'services/biz/desktop/till-turn-went-back.service'
 import { healthyAnswer, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
 import { onDesktopDeviceAnswered } from 'fiscal/fiscal-device.service'
@@ -241,6 +242,23 @@ async function takeCheck(desktop: any, check: ReturnType<typeof normalizeUpdateC
     const taken = await takeUpdateCheck(String(desktop.orgId), desktop, check)
     await tellTills(String(desktop.orgId), taken.notify)
     return taken.received
+  } catch (e) {
+    if (e instanceof HomeElsewhereError) return false
+    throw e
+  }
+}
+
+/** FR-20.128, step 3: what a report says of an administrator's ask, and of a version it left. False: not kept here, said again. */
+async function takeAsked(desktop: any, heard: ReturnType<typeof normalizeBackAskHeard>, report: any, about: { word: boolean; crashed: boolean }): Promise<boolean> {
+  const orgId = String(desktop.orgId)
+  try {
+    if (heard) await takeBackAskHeard(orgId, desktop, heard)
+    if (report?.appVersion) {
+      const before = desktop.lastPresence?.report
+      const late = report.seq < before?.seq && Date.parse(report.clientTime) < new Date(before?.clientTime).getTime()
+      await tellTills(orgId, await noteLeft(orgId, desktop, { runs: report.appVersion, was: desktop.appVersion, late, ...about }, offerNow()))
+    }
+    return true
   } catch (e) {
     if (e instanceof HomeElsewhereError) return false
     throw e
@@ -540,7 +558,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
   .put(
     '/self',
     async ({ body, desktop, headers, set, status }: any) => {
-      const { window, turn: word, updateCheck, updateTrial, ...report } = body
+      const { window, turn: word, updateCheck, updateTrial, wayBackAsk, ...report } = body
       const { recoveryReceived, older, lost } = await reportSelf(desktop, { ...report, ip: clientIp(headers) })
       if (lost) {
         // #1286: its row taken by other processes every time, so nothing was kept: never answered as an older report.
@@ -579,6 +597,9 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       // older report (row 93): a copy that came late would take the place of a later check. The shell says it again.
       const check = older ? null : normalizeUpdateCheck(updateCheck)
       const checkTaken = await takeCheck(desktop, check)
+      // Step 3: its answer to an administrator's ask, then what a report of another version says of the one it left.
+      const heard = normalizeBackAskHeard(wayBackAsk)
+      const heardTaken = await takeAsked(desktop, heard, older ? null : report, { word: !!word, crashed: saysCrashLoop(crash) && sameVersion(crash?.version, desktop.appVersion) })
       return {
         ok: true,
         // Row 93: an older report, delayed on its way, is acknowledged and not acted on.
@@ -590,6 +611,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         },
         ...(recoveryReceived && crashTaken.taken ? { updateRecovery: 'received' } : {}),
         ...(turnTaken ? { turn: turnTaken } : {}),
+        ...(heard && heardTaken ? { wayBackAsk: 'received', wayBackAskId: heard.id } : {}),
         ...(check && checkTaken ? { updateCheck: 'received', updateCheckId: check.id } : {}),
       }
     },
@@ -624,6 +646,9 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         updateCheck: t.Optional(t.Unknown()),
         // FR-20.128: that check is under way, or null; any shape too (`saysChecking`).
         updateTrial: t.Optional(t.Unknown()),
+        // FR-20.128: the version kept to go back to, or null; and the shell's answer to an administrator's ask, any shape.
+        wayBackTo: t.Optional(t.Nullable(t.String({ maxLength: 40 }))),
+        wayBackAsk: t.Optional(t.Unknown()),
         // lgr#999 — loose on purpose: a value this hub does not understand is left unstored by
         // `normalizeUpdateRecovery` rather than refused here, which would refuse the whole report.
         updateRecovery: t.Optional(
@@ -670,7 +695,10 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       try {
         const answer = body.step === 'confirm'
           ? await confirmTurn(orgId, desktop, { turn: body.turn ?? '', version: body.version, seq: body.seq }, { ...ctx, parts: yesParts, arrived })
-          : await askTurn(orgId, desktop, { version: body.version, wayBack: body.wayBack, atStart: body.atStart, startInstall: body.startInstall, runs: body.runs, seq: body.seq }, ctx)
+          : body.back
+            // FR-20.128: never answered as an install's ask is (`runs_version`, `not_offered`, `no_turn`): a shell reads those as a hub from before this.
+            ? await askBackTurn(orgId, desktop, { version: body.version, runs: body.runs, seq: body.seq, back: body.back }, ctx)
+            : await askTurn(orgId, desktop, { version: body.version, wayBack: body.wayBack, atStart: body.atStart, startInstall: body.startInstall, runs: body.runs, seq: body.seq }, ctx)
         return { ...answer, serverTime: new Date().toISOString() }
       } catch (e) {
         // Only the org's home gives a turn: a server it has moved away from, or frozen for a move, gives none.
@@ -691,6 +719,8 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         // #1540: the question's number, of the reports' own counter.
         seq: t.Optional(t.Integer({ minimum: 0 })),
         window: t.Optional(windowBody),
+        // FR-20.128: a turn to go BACK in, from `version`, which it runs.
+        back: t.Optional(t.Object({ id: t.String({ minLength: 1, maxLength: 64 }), by: t.Union([t.Literal('person'), t.Literal('admin'), t.Literal('check')]), to: t.String({ minLength: 1, maxLength: 40 }) })),
       }),
     },
   )

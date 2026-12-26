@@ -126,6 +126,14 @@ export async function backToFailed(r: IDesktopRollout, name: string, part?: stri
 }
 
 /**
+ * FR-20.128 (B57, step 3): what a second question that gives no yes undoes of a turn to go back that was ASKED (`turn.back`,
+ * at `asked`): the turn ends, so that the next till goes, and this one asks again from the first question. On the same terms
+ * as `backToFailed`: a sealed yes is never touched.
+ */
+const endBackTurn = (r: IDesktopRollout, name: string, part?: string): Promise<boolean> =>
+  endTurn(r, name, part ? { $or: [{ 'turn.step': 'asked' }, { 'turn.step': 'going_back', 'turn.confirmId': part, 'turn.sealed': false }] } : { 'turn.step': 'asked' })
+
+/**
  * The second question: the yes that refuses the till's printing from now on, or no, and the turn ends.
  *
  * Mend 3 (F1): the yes is valid only if the record kept it while every device's part was still alive. The time is
@@ -206,10 +214,10 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
   let began: number | null = null
   // The turn this confirm last read at `asked`, and its parts' name once it has one: what a deadline or a failure ends,
   // a read after a compare-and-set that lost included (#1427 mend 1).
-  let held: { r: IDesktopRollout; name: string; part?: string; wayBack?: boolean } | null = null
+  let held: { r: IDesktopRollout; name: string; part?: string; wayBack?: boolean; asked?: boolean } | null = null
   /** What a `no` once the turn was read undoes: an install's turn ended; a way back's back to `failed` (mend 2). */
-  const undo = (h: { r: IDesktopRollout; name: string; part?: string; wayBack?: boolean }) =>
-    h.wayBack ? backToFailed(h.r, h.name, h.part) : endTurn(h.r, h.name, ours(h.part))
+  const undo = (h: { r: IDesktopRollout; name: string; part?: string; wayBack?: boolean; asked?: boolean }) =>
+    h.asked && h.wayBack ? endBackTurn(h.r, h.name, h.part) : h.wayBack ? backToFailed(h.r, h.name, h.part) : endTurn(h.r, h.name, ours(h.part))
   try {
     // #1434 mend 4 (ruling 1): an ended turn is not replaced by a new one, nor by a way back's yes, until its word.
     const ended = await bounded(endedTurnOf(orgId, till, cut(answerLeft)))
@@ -250,15 +258,19 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
           if (moved.matchedCount) return { answer: 'yes', turn: t.name, version: r.version }
           continue
         }
-        if (await bounded(backToFailed(r, t.name, t.confirmId))) {
+        // One that was asked ends (`turn.failedAt` is unset: no verdict and no check brought it).
+        if (await bounded(t.back && !t.failedAt ? endBackTurn(r, t.name, t.confirmId) : backToFailed(r, t.name, t.confirmId))) {
           if (t.confirmId && t.deviceIds?.length) fire(ctx.parts.takeBack(orgId, t.deviceIds.map(String), t.confirmId), 'giving the parts of a yes back')
           return busy('kept_yes_met')
         }
         continue
       }
-      const wayBack = t.step === 'failed'
+      // FR-20.128: a turn to go back that was asked is given at `asked`, and a no ends it, as an install's.
+      const asked = t.step === 'asked' && !!t.back
+      const wayBack = t.step === 'failed' || asked
+      const stays = wayBack && !asked
       if ((t.step !== 'asked' && !wayBack) || t.legacy) return no('stale', { turn: input.turn })
-      held = { r, name: t.name, wayBack }
+      held = { r, name: t.name, wayBack, asked }
       const holds = r.state !== 'stopped' && isHeld(r, now) // FR-20.128
       if ((r.state === 'stopped' || holds) && !wayBack) {
         await ending(endTurn(r, t.name))
@@ -267,11 +279,11 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       // A sale or a storno begun in the notice's seconds is seen here (row 39).
       const sells = await bounded(ctx.sells(signal))
       if (!sells || sells.sells) {
-        if (!wayBack) await ending(endTurn(r, t.name))
+        if (!stays) await ending(endTurn(r, t.name))
         return no('sells', { why: sells?.why ?? [], turn: input.turn })
       }
       if ((await bounded(ctx.serverOnTrial())) !== false) {
-        if (!wayBack) await ending(endTurn(r, t.name))
+        if (!stays) await ending(endTurn(r, t.name))
         return no('server_on_trial', { turn: input.turn })
       }
       // This confirm's own name for its parts: never given back by another confirm (`device-turn.ts#giveYesPart`).

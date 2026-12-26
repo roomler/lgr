@@ -87,6 +87,33 @@ export interface IRolloutTurn {
    * ends by itself at `until` (a part's life), with the turn, or when the write that keeps the yes takes it out.
    */
   parts?: IRolloutPart[]
+  /** FR-20.128: a turn to go BACK in, that somebody asked (`till-turn-back.service.ts`); `backTo` says to what. */
+  back?: IRolloutBack
+}
+
+/** FR-20.128 (B57, step 3): who asked a way back: a person at the till, an administrator (`backAsks`), or the till's own failed check. */
+export type BackBy = 'person' | 'admin' | 'check'
+/** `id`: the shell's own of a person's press, the administrator's ask's, or the check's. */
+export interface IRolloutBack { id: string; by: BackBy }
+
+/**
+ * FR-20.128 (B57, step 3): an administrator's ask to send a till back from this version, kept and said to its shell until it
+ * is acknowledged (`takenAt`), and over once the till reports another version (row 92).
+ */
+export interface IRolloutBackAsk {
+  id: string
+  desktopId: Types.ObjectId
+  userId?: string
+  /** The administrator's name, as the page shows it. */
+  who?: string
+  reason: string
+  at: Date
+  takenAt?: Date
+  endedAt?: Date
+  /** `back`: it reports an older version; `moved`: a newer one; `other_version`, `cannot`: the shell's own answer. */
+  ended?: 'back' | 'moved' | 'other_version' | 'cannot'
+  /** `cannot`: why, in the shell's word. */
+  why?: string
 }
 
 /** #1425: one confirm's part of a yes, kept in the record while it asks the processes for theirs. */
@@ -194,9 +221,16 @@ export interface IDesktopRollout extends Document {
   version: string
   state: 'open' | 'stopped'
   stoppedAt?: Date
-  /** `failure`: a till's verdict, or its report that the version crash-loops (#1488); `admin`: *Stop*. */
-  stoppedBy?: 'failure' | 'admin'
+  /** `failure`: a till's verdict, or its report that the version crash-loops (#1488); `admin`: *Stop*; `back`: a way back asked (FR-20.128). */
+  stoppedBy?: 'failure' | 'admin' | 'back'
   stopReason?: string
+  /** `back`: the till that goes back, and the administrator who asked it. */
+  stoppedTill?: Types.ObjectId
+  stoppedWho?: string
+  /** FR-20.128: the administrators' asks to go back from this version, the newest of each till. */
+  backAsks?: IRolloutBackAsk[]
+  /** FR-20.128: the ids of the presses at the tills heard, so that one press stops the rollout once. */
+  backHeard?: string[]
   /** The admin's first till: the others wait until it has passed, or *Go on without it*. */
   firstTillId?: Types.ObjectId
   turn?: IRolloutTurn | null
@@ -271,6 +305,23 @@ const turnSchema = new Schema<IRolloutTurn>(
       type: [new Schema<IRolloutPart>({ name: { type: String, required: true }, deviceIds: { type: [String], default: [] }, until: { type: Date, required: true } }, { _id: false })],
       default: undefined,
     },
+    back: { type: new Schema<IRolloutBack>({ id: { type: String, required: true }, by: { type: String, enum: ['person', 'admin', 'check'], required: true } }, { _id: false }), default: undefined },
+  },
+  { _id: false },
+)
+
+const backAskSchema = new Schema<IRolloutBackAsk>(
+  {
+    id: { type: String, required: true },
+    desktopId: { type: Schema.Types.ObjectId, required: true },
+    userId: String,
+    who: String,
+    reason: { type: String, required: true },
+    at: { type: Date, required: true },
+    takenAt: Date,
+    endedAt: Date,
+    ended: { type: String, enum: ['back', 'moved', 'other_version', 'cannot'] },
+    why: String,
   },
   { _id: false },
 )
@@ -328,8 +379,12 @@ const desktopRolloutSchema = new Schema<IDesktopRollout>(
     version: { type: String, required: true },
     state: { type: String, enum: ['open', 'stopped'], default: 'open' },
     stoppedAt: Date,
-    stoppedBy: { type: String, enum: ['failure', 'admin'] },
+    stoppedBy: { type: String, enum: ['failure', 'admin', 'back'] },
     stopReason: String,
+    stoppedTill: Schema.Types.ObjectId,
+    stoppedWho: String,
+    backAsks: { type: [backAskSchema], default: undefined },
+    backHeard: { type: [String], default: undefined },
     firstTillId: Schema.Types.ObjectId,
     turn: { type: turnSchema, default: null },
     yeses: { type: [yesSchema], default: [] },

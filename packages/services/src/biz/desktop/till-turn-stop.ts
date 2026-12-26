@@ -44,6 +44,10 @@ export const holdsRollout = (c: Pick<IRolloutCheck, 'outcome' | 'goneOn'>): bool
  */
 export const isHeld = (r: Pick<IDesktopRollout, 'checks' | 'turn'> | null | undefined, now: number): boolean => !!r && checksOf(r, now).some(holdsRollout)
 
+/** FR-20.128: a till goes back from this version, or is about to: no till takes it, released or not. */
+const goesBack = (r: Pick<IDesktopRollout, 'turn'> | null | undefined, now: number): boolean =>
+  !!r?.turn?.back && (r.turn.step !== 'asked' || now - new Date(r.turn.lastWordAt).getTime() <= 120_000)
+
 /** The read is answered within this, so that the answer reaches a shell inside the 10 seconds it waits for its question. */
 export const STOP_READ_MS = 3_000
 
@@ -69,7 +73,7 @@ export async function readStop(orgId: string, version: string, withinMs = STOP_R
       () => withinMs,
     )
     // FR-20.128: one that holds is said as stopped here: a shell on the cloud knows no other word for "not now".
-    return isStopped(r) || isHeld(r, Date.now()) ? 'stopped' : 'open'
+    return isStopped(r) || isHeld(r, Date.now()) || goesBack(r, Date.now()) ? 'stopped' : 'open'
   } catch (err) {
     logger.warn({ err, orgId, version }, 'The turn: whether the rollout is stopped could not be read; the till is told to ask again')
     return 'unread'

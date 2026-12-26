@@ -74,6 +74,8 @@ export async function takeUpdateCheck(orgId: string, till: Till, check: Said, no
     const prior = r.checks?.find(c => same(c.desktopId, till._id))
     if (prior?.id === check.id) return done
     const mine = r.turn && same(r.turn.desktopId, till._id) ? r.turn : null
+    // Step 3: it goes back under a turn that was asked, or is about to: whatever its check says is kept once that is over.
+    if (mine?.back && check.turn !== mine.name) return { received: false, notify: [] }
     // Row 90: of an earlier turn of the till, of this version or another.
     if (mine && (mine.legacy ? !!check.turn && check.turn !== mine.name : check.turn !== mine.name)) return done
     if (!mine) {

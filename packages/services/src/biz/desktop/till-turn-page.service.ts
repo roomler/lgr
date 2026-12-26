@@ -49,9 +49,16 @@ export interface RolloutView {
   stoppedBy: string | null
   stopReason: string | null
   stoppedAt: string | null
+  /** FR-20.128, `stoppedBy: 'back'`: the till that goes back, and the administrator who asked it. */
+  stoppedTill?: string | null
+  stoppedWho?: string | null
+  /** FR-20.128: the administrators' asks to go back from this version. */
+  backAsks?: Array<{ desktopId: string; who: string | null; reason: string; at: string; state: 'asked' | 'taken' | 'ended'; ended: string | null; why: string | null }>
   firstTillId: string | null
   turn: null | {
     desktopId: string; step: string; since: string; installingAt: string | null; refusing: boolean; legacy: boolean
+    /** FR-20.128: a turn to go back that was asked: by whom, and to which version. */
+    back?: { by: string; to: string | null }
     /** Silent (row 41, `holderSilent`): *Go on without it* and *Stop*. */
     silent: boolean
     /** #1434 mend 2: no word of the turn for 15 minutes (`turnEndable`): "End this till's turn", an Administrator's. */
@@ -98,7 +105,7 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
   const crashing = await Desktop.find({ orgId, status: 'active', 'updateRecovery.kind': 'crash_loop' }, { name: 1, updateRecovery: 1 }).lean()
   const holding = await DesktopRollout.find({
     orgId,
-    $or: [{ 'turn.name': { $exists: true } }, { 'silentRefused.0': { $exists: true } }, { version: { $in: [...crashing.map(d => d.updateRecovery!.version), ...(offered ? [offered] : [])] } }],
+    $or: [{ 'turn.name': { $exists: true } }, { 'silentRefused.0': { $exists: true } }, { backAsks: { $elemMatch: { endedAt: null } } }, { version: { $in: [...crashing.map(d => d.updateRecovery!.version), ...(offered ? [offered] : [])] } }],
   }).lean<IDesktopRollout[]>()
   const rows = [...newest, ...holding.filter(h => !newest.some(n => same(n._id, h._id)))]
   const heard = new Map<string, HeardRow>()
@@ -114,12 +121,19 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
       stoppedBy: r.stoppedBy ?? null,
       stopReason: r.stopReason ?? null,
       stoppedAt: iso(r.stoppedAt),
+      stoppedTill: r.stoppedTill ? String(r.stoppedTill) : null,
+      stoppedWho: r.stoppedWho ?? null,
+      backAsks: (r.backAsks ?? []).map(a => ({
+        desktopId: String(a.desktopId), who: a.who ?? null, reason: a.reason, at: iso(a.at)!, state: a.endedAt ? 'ended' as const : a.takenAt ? 'taken' as const : 'asked' as const,
+        ended: a.ended ?? null, why: a.why ?? null,
+      })),
       firstTillId: r.firstTillId ? String(r.firstTillId) : null,
       turn: t
         ? {
             desktopId: String(t.desktopId), step: t.step, since: iso(t.since)!, installingAt: iso(t.installingAt), refusing: turnRefuses(t, now), legacy: !!t.legacy,
             silent: holderSilent(t, now, holderHeard(t, r.version, heard.get(String(r._id)), now)),
             endable: turnEndable(t, now),
+            ...(t.back ? { back: { by: t.back.by, to: t.backTo ?? null } } : {}),
           }
         : null,
       passed: r.passed.map(p => String(p.desktopId)),
@@ -224,7 +238,7 @@ export async function releaseAgain(orgId: string, version: string, seen: number 
   const released = r.rev === seen && await writeIf(
     r,
     { state: 'open', failed: [], ...(unproven ? { printerAnswered: false } : {}) },
-    { $unset: { stoppedAt: '', stoppedBy: '', stopReason: '', ...(unproven ? { printerProof: '' } : {}) } },
+    { $unset: { stoppedAt: '', stoppedBy: '', stopReason: '', stoppedTill: '', stoppedWho: '', ...(unproven ? { printerProof: '' } : {}) } },
   )
   if (!released) throw new RolloutError(409, 'rollout_changed', 'Nothing was released: the rollout has changed since this page read it. Look at it again.')
   return waitersOf(orgId)
