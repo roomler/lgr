@@ -36,6 +36,7 @@ import { STOP_READ_MS, readStop } from 'services/biz/desktop/till-turn-stop'
 import {
   END_TURN_AFTER_MS, RolloutError, endTillTurn, goOnFrom, goOnWithout, releaseAgain as releaseAsRead, releaseTillDevices, rolloutsOf, stopRollout,
 } from 'services/biz/desktop/till-turn-page.service'
+import { takeUpdateCheck } from 'services/biz/desktop/till-turn-check.service'
 import { CONFIRM_ANSWER_MS, RECORD_PART_MS, boundedStepFailed, confirmTurn, type ConfirmCtx, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
 import { POD_ID } from 'services/biz/fiscal-presence.service'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
@@ -101,6 +102,8 @@ afterEach(async () => {
 }, 30_000)
 
 const OFFER = { version: '1.2.3', minVersion: null }
+/** FR-20.128: a check that proves the version, with no word of a printer (`no_port`). */
+const PROVEN = { id: 'c-1', version: '1.2.3', outcome: 'proven', page: { result: 'passed' }, bridge: { result: 'not_made', reason: 'no_port' }, printer: { result: 'not_made' } } as const
 
 /** 2 × 10.00 net at 20 % → 24.00 to pay. */
 function saleBody(productId: string) {
@@ -1411,20 +1414,20 @@ describe('mend 2: a shell from before the turn (F3, F4)', () => {
     expect((await tillTurnForGate(t0 + LEGACY_HOLD_MS + 1000)).held).toBe(false)
     // Reported the version (no count): timed from that report.
     const t1 = t0 + 10 * 60_000
-    expect(await noteReportedVersion(w.orgId, w.tillA.id, OFFER.version, false, t1)).toEqual([])
+    await noteReportedVersion(w.orgId, w.tillA.id, OFFER.version, t1)
     expect(await tillTurnForGate(t1 + 60_000)).toEqual({ held: true, installSince: new Date(t1).toISOString(), installSecsAgo: 60 })
   })
 
-  it('its new version counts its reports: the turn ends at its first report of the version, passed, and the next till goes', async () => {
+  it('its report of the version ends no turn (FR-20.128): held 5 minutes for the version\'s own check, then passed, and the next till goes', async () => {
     const w = await world()
     const t0 = Date.now()
     expect(await legacyManifestTurn(w.orgId, await w.row(w.tillA.id), OFFER, '0.2.0', t0)).toBe('serve')
-    expect(await legacyManifestTurn(w.orgId, await w.row(w.tillB.id), OFFER, '0.2.0', t0)).toBe('withhold')
-    expect(await noteReportedVersion(w.orgId, w.tillA.id, OFFER.version, true, t0 + 60_000)).toEqual([w.tillB.id])
-    const r = await rollout(w)
-    expect(r.turn).toBeNull()
-    expect(r.passed.map((p: any) => String(p.desktopId))).toEqual([w.tillA.id])
-    expect(await legacyManifestTurn(w.orgId, await w.row(w.tillB.id), OFFER, '0.2.0', t0 + 61_000)).toBe('serve')
+    await noteReportedVersion(w.orgId, w.tillA.id, OFFER.version, t0 + 60_000)
+    expect((await rollout(w)).turn).toMatchObject({ legacy: true, step: 'started' })
+    const next = async (at: number) => legacyManifestTurn(w.orgId, await w.row(w.tillB.id), OFFER, '0.2.0', at)
+    expect(await next(t0 + 60_000 + LEGACY_PASS_MS - 1)).toBe('withhold')
+    expect(await next(t0 + 60_000 + LEGACY_PASS_MS)).toBe('serve')
+    expect((await rollout(w)).passed.map((p: any) => String(p.desktopId))).toEqual([w.tillA.id])
   })
 })
 
@@ -3691,7 +3694,7 @@ describe('#1476 mend 3: a waiting till is told when the proof lands; the stored 
     expect(r).toMatchObject({ printerAnswered: true, turn: null })
     expect(r.passed.map((p: any) => String(p.desktopId))).toContain(d.id)
 
-    // A counted report of the version that ends a legacy hold at `asked` (`noteReportedVersion`), its proof kept by hand.
+    // The version's own check that ends a legacy hold (`takeUpdateCheck`, FR-20.128), its device's proof kept by hand.
     const w2 = await world()
     await passA(w2)
     const d2 = await deviceTillOnVersion(w2, 'TILL-D')
@@ -3701,7 +3704,7 @@ describe('#1476 mend 3: a waiting till is told when the proof lands; the stored 
         printerAnswered: false, printerProof: { by: 'device_status', desktopId: d2.id, deviceId: d2.deviceId, at: new Date() },
       },
     })
-    await noteReportedVersion(w2.orgId, d2.id, OFFER.version, true)
+    await takeUpdateCheck(w2.orgId, await w2.row(d2.id), PROVEN)
     const r2 = await rollout(w2)
     expect(r2).toMatchObject({ printerAnswered: true, turn: null })
     expect(r2.passed.map((p: any) => String(p.desktopId))).toContain(d2.id)
@@ -3719,7 +3722,7 @@ const legacyAskedWithProof = (w: World, d: { id: string; deviceId: string }) => 
   $inc: { rev: 1 },
 })
 
-/** The write that ends a legacy hold as passed (`ownTurn`, `noteReportedVersion`): the turn cleared, the pass pushed. */
+/** The write that ends a legacy hold as passed (`ownTurn`, `takeUpdateCheck`): the turn cleared, the pass pushed. */
 const legacyPassWrite = (args: any[]) => args[1]?.$set?.turn === null && !!args[1]?.$push?.passed
 
 /** D's device proof dropped between that write's read and the write itself (a `back` of D's, *Release again*). */
@@ -3777,22 +3780,14 @@ describe('#1476 mend 4: a pass says only its own till\'s proof, and only the pro
     expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven' })
   })
 
-  it('P3, `noteReportedVersion`: D\'s proof dropped between the report\'s read and the pass\'s write: no pass that says a proof gone; its next report passes it, the flag false', async () => {
+  it('P3, `takeUpdateCheck`: D\'s proof dropped between the check\'s read and the pass\'s write: read again, and passed with the flag false', async () => {
     const w = await world()
     const c = await deviceTillC(w)
     await passA(w)
     const d = await deviceTillOnVersion(w, 'TILL-D')
     await legacyAskedWithProof(w, d)
-    const { result, hooked } = await hookingUpdate(legacyPassWrite, dropFirst(w, d), () => noteReportedVersion(w.orgId, d.id, OFFER.version, true))
-    expect(hooked).toBe(1)
-    expect(result).toEqual([])
-    const lost = await rollout(w)
-    expect(lost.passed.map((p: any) => String(p.desktopId))).not.toContain(d.id)
-    expect(lost.printerAnswered).toBe(false)
-    expect(lost.printerProof ?? null).toBeNull()
-    expect(lost.turn).toMatchObject({ legacy: true, step: 'asked' })
-    // Its next report passes it, and says no printer.
-    await noteReportedVersion(w.orgId, d.id, OFFER.version, true)
+    const { result } = await hookingUpdate(legacyPassWrite, dropFirst(w, d), async () => takeUpdateCheck(w.orgId, await w.row(d.id), PROVEN))
+    expect(result).toMatchObject({ received: true })
     const r = await rollout(w)
     expect(r.passed.map((p: any) => String(p.desktopId))).toContain(d.id)
     expect(r).toMatchObject({ printerAnswered: false, turn: null })
