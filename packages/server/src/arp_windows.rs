@@ -826,6 +826,7 @@ mod tests {
             // A number is an address where the DHCP client's `Address` holds it, and nowhere else.
             ("a number in the driver's", tcpip("2027-01-15T00:00:05Z", LAN_NUMBER, "02-00-00-AB-CD-EF")),
             ("no address in the DHCP client's", dhcp("2027-01-15T00:00:05Z", "")),
+            ("no address, and a length", dhcp("2027-01-15T00:00:05Z", LAN_NUMBER).replace(&format!("<Data Name='Address'>{LAN_NUMBER}</Data>"), "")),
             ("no time", tcpip("", "192.0.2.10", "02-00-00-AB-CD-EF")),
             ("nothing", String::new()),
         ] {
@@ -944,29 +945,35 @@ mod tests {
     #[test]
     fn the_servers_address_is_known_while_another_machine_holds_it() {
         const VIRTUAL: Ipv4Addr = Ipv4Addr::new(192, 168, 56, 1);
-        // (case, looks before the conflict, whether Windows still says which card reaches the internet)
-        for (case, before, internet) in [("from the start", 0, true), ("while it runs", 1, true), ("while it runs, with no way out", 1, false)] {
+        // (case, looks before the conflict, whether the internet is then reached by its card, and by the other one)
+        let cases = [("from the start", 0, true, false), ("while it runs", 1, true, false), ("while it runs, with no way out", 1, false, false), ("while it runs, the other card the way out", 1, false, true)];
+        for (case, before, internet, other) in cases {
             let dir = tempfile::tempdir().unwrap();
             let mut w = watch(&dir, fake(false, vec![]));
             w.stack.rows = Ok(vec![other_card(VIRTUAL, false), row(false)]);
             for i in 0..before {
                 assert!(w.look(at(30 * i))["conflict"].is_null(), "{case}");
             }
-            w.stack.rows = Ok(vec![other_card(VIRTUAL, false), Row { internet, ..row(true) }]);
+            w.stack.rows = Ok(vec![Row { internet: other, ..other_card(VIRTUAL, false) }, Row { internet, ..row(true) }]);
             w.stack.here = Some(VIRTUAL);
             for secs in [60, 90] {
                 let said = w.look(at(secs));
                 assert_eq!((said["address"].as_str(), said["conflict"]["address"].as_str()), (Some("192.0.2.10"), Some("192.0.2.10")), "{case}");
             }
         }
-        // A lease given up for a conflict is gone from the table by the next look: its event is this server's still.
-        let dir = tempfile::tempdir().unwrap();
-        let mut w = watch(&dir, fake(false, vec![]));
-        w.look(at(0));
-        w.stack.rows = Ok(vec![other_card(VIRTUAL, false)]);
-        w.stack.here = Some(VIRTUAL);
-        w.stack.dhcp = vec![Ok(vec![dhcp("2027-01-15T00:00:35Z", LAN_NUMBER)])].into();
-        assert_eq!(w.look(at(60))["conflict"]["address"], "192.0.2.10");
+        // A lease given up for a conflict is gone from the table by the next look: its event is this server's still,
+        // whichever card reaches the internet then. So it is at a start, while no card does.
+        for (case, before, internet) in [("no way out", 1, false), ("the other card the way out", 1, true), ("a start with no way out", 0, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut w = watch(&dir, fake(false, vec![]));
+            for _ in 0..before {
+                w.look(at(0));
+            }
+            w.stack.rows = Ok(vec![Row { internet, ..other_card(VIRTUAL, false) }]);
+            w.stack.here = Some(VIRTUAL);
+            w.stack.dhcp = vec![Ok(vec![dhcp("2027-01-15T00:00:35Z", LAN_NUMBER)])].into();
+            assert_eq!(w.look(at(60))["conflict"]["address"], "192.0.2.10", "{case}");
+        }
         // One given up at the boot, for the address the server has now: over.
         let dir = tempfile::tempdir().unwrap();
         let mut stack = fake(false, vec![]);

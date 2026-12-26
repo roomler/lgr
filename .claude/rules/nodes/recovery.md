@@ -308,20 +308,35 @@ the server: `move-worker.service.ts#reseedHere`.
 ## What a Windows server says of its address and of a waiting restart (2026-12-26, FR-20.130, B34, #1103)
 
 - **The address watch reads Windows' own detection and sends nothing** (`arp_windows.rs`): the address
-  table's Duplicate state and the System log's conflict events, into the same record and status as on
+  table's Duplicate state and the conflict events of two logs (the TCP/IP driver's in the System log, the
+  DHCP client's 1005 in `Microsoft-Windows-Dhcp-Client/Admin`), into the same record and status as on
   Linux. ⚠ Never `SendARP` for our own address: it can only announce it, which the tills would follow.
-- ⚠ **`on` means both were read.** A table, a log or one event that cannot be read is `on: false` with
+- ⚠ **`on` means all three were read.** A table, a log or one event that cannot be read is `on: false` with
   its reason, never "no conflict". An event is recorded at ITS time, not at the look's: a start reads the
-  log back to the boot, and an old conflict must not raise today's alarm.
+  log back to the boot, and an old conflict must not raise today's alarm. One dated ahead of the clock is
+  recorded once (`ahead` in the record).
+  - ⚠ The DHCP client writes an address as a NUMBER, its lowest octet first, and `EvtRender`'s XML keeps it:
+    a test's sample is a real event's form, never what a manifest's `win:IPv4` suggests.
+  - An event that names 0.0.0.0 claims nothing and is skipped.
+- **Only the server's LAN address counts** (`Watch::lan_address`). ⚠ `if_addrs` lists no address Windows does
+  not use, so while another machine holds the server's, `certs::lan_ip` gives another card's: the address known
+  before stays, and at a start it is the one held on the card that reaches the internet.
+- ⚠ **A look has a thread of its own, never `spawn_blocking`** (`watching`): dropping the runtime waits for
+  every blocking task, so a call of Windows that hangs would hold the service's stop.
 - **The server restarts nothing on Windows** (`night_restart_windows.rs`), neither itself nor the machine.
   It says that a restart waits (two registry keys), and whose active hours Windows holds.
   - ⚠ A marker that cannot be read is `pending: true` with `unread`: the health frame and the page show
     only what is pending, so `false` there would be silence. It counts no night.
 - **Only an elevated install writes the active hours**, never over a policy and never when it cannot tell
-  whether there is one: `service install`, and the MSI's `update install-bundle` once (`package_sets`: a first
-  install, or no record). ⚠ A later MSI leaves an administrator's change alone. The update helper never does.
+  whether there is one (one of its two hours alone is such a case): `service install`, and the MSI's `update
+  install-bundle` (`package_sets`: a first install, no record, or a window that changed while the hours are
+  still the recorded ones). ⚠ A later MSI leaves an administrator's change alone. The update helper never does.
+- ⚠ **`UserChoiceActiveHoursStart/End` stand beside the hours**, and which Windows follows is not known: where
+  they differ, the status says that it is not certain, never that the window is kept.
+- ⚠ No text advises `service install` on a server that is set up: it sets the rights of the whole data
+  directory again. The texts name the hours to set.
 - What it wrote is recorded in the registry beside the service, never in the data directory: the service
   account may change that one, and an elevated process does not write where it can lead it elsewhere.
 - ⚠ **Each fact of Windows stands behind one small function until a guest has shown it**: `conflict_query`,
-  `claim_of_event`, `is_duplicate`, `system_log`, `MARKERS`, `USER_HOURS`, `SMART_OFF`. In CI
+  `claim_of_event`, `is_duplicate`, `internet`, `read`, `MARKERS`, `USER_HOURS`, `CHOICE_START`, `SMART_OFF`. In CI
   `windows-test` of `server-release.yml` alone runs the real calls, and only it writes to a registry.
