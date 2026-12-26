@@ -262,7 +262,9 @@ Linux.
   shell's local folder (`last-good_<X>…`), beside `update-state.json`. X was normally kept when it
   was itself installed. Where it was installed by hand, both are fetched by version from the hub
   (`/api/desktop/download/<X>/<file>`) and verified before they are kept. Y's verified bytes are
-  kept as `candidate_<Y>…` and become the last good installer once Y reaches `shell_ready`.
+  kept as `candidate_<Y>…` and become the last good installer once Y is proven: at the verdict of its
+  check after the update (B57, `check.rs`), not at `shell_ready`, which ends only the count of starts.
+  On a desktop that is not registered, still at `shell_ready`.
 - ⚠ If X's installer cannot be kept, the update still installs, and the hub is told that no
   rollback was kept: never worse than before #999.
 - A start is counted at the top of `main()`, before anything else, while the running build is the

@@ -84,7 +84,13 @@
       "autoUpdateOff": "Automatic updates are off. Updates install only when you press Install.",
       "updateWaitsForTurn": "Waiting for its turn to install: another till of the shop is updating, or this till is in use. It installs by itself when its turn comes.",
       "updateFault": "The update stopped on a fault inside LGR Desktop; the till's log has the details.",
-      "updateFaultShort": "a fault inside LGR Desktop"
+      "updateFaultShort": "a fault inside LGR Desktop",
+      "updateCheck": {
+        "back": "Version {version} does not work on this till as {from} did. It goes back to {from} by itself when the till is free.",
+        "back_by_hand": "Version {version} does not work on this till as {from} did. Call your administrator: {from} has to be installed again on this computer.",
+        "printer_owed": "Version {version} works, but the printer has not answered yet. Check that it is switched on and connected.",
+        "held": "Version {version} could not be checked fully after the update. The till goes on with it; tell your administrator."
+      }
     },
     "registration": {
       "label": "Registration",

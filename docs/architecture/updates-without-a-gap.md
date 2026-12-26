@@ -1392,9 +1392,9 @@ read is counted, and it is still that one driver's alone, the Eltrade's (FR-20.1
 
 | Check | Passed | Not made, and why | Failed |
 |---|---|---|---|
-| The till's page is served | The shell's own request along the window's path (through the loopback proxy, for a shop's server) gets the app's page and the API's health. Where the till's window is open, its page has finished loading. | `server_away`: the server does not answer the shell's direct call either. `server_changed`: the server's build is not the one in the snapshot. | The server answers the direct call, and the page does not come through for the whole window. |
+| The till's page is served | The shell's own request along the window's path (through the loopback proxy, for a shop's server) gets the app's page and the API's health. Where the till's window is open, its page has finished loading. | `server_away`: the server does not answer the shell's direct call either. `server_changed`: the server's build is not the one in the snapshot. `window_closed`: the till's window was open under X and is not now, since a person closed it or none was opened yet. | The server answers the direct call, and for the whole window the page does not come through, or the till's window, open under X, does not finish loading or cannot be made. |
 | The bridge is registered | Every device that was registered under X is registered again. | `no_device`: none is assigned to this till. `no_port`: the device has no port. `held_elsewhere`: another holder has it. `not_before`: it was not registered under X either. `port_gone`: the machine no longer shows the port. | The port is there, the hub answers, and the bridge does not register for the whole window. |
-| The printer answers | The hub's status read after the registration is carried and answered. | The bridge check was not made. `silent_before`: the device was silent under X too. | The device answered under X in the last hour, its port is open, and it is silent under Y for the whole window. |
+| The printer answers | The hub's status read after the registration is carried and answered. | The bridge check was not made. `silent_before`: the device was silent under X too. `not_asked`: no command reached it. `unanswered`: it leaves what reached it unanswered, and that is not held against Y (row 38). | The device answered under X in the hour before the install, its port is open, and within an hour of the install a person asks it three times and it answers none, watched for the whole window. |
 
 - **The snapshot** is what tells a check that cannot be made from one that failed. Right before the
   installer starts, the shell writes down what was true under X: the server's build, whether the
@@ -1418,8 +1418,9 @@ read is counted, and it is still that one driver's alone, the Eltrade's (FR-20.1
     meanwhile.
   - *Proven but for the printer*: the printer's check was not made because the printer is off or
     unplugged. The till keeps X's installer. The turn passes on to tills without a fiscal device
-    only. The first command the printer answers under Y ends the trial. If instead its first three
-    commands fail with the port open, the till goes back.
+    only. The first command the printer answers under Y ends the trial. If instead a person asks it
+    three times within an hour of the install and it answers none, with the port open, the verdict becomes *back*
+    (row 38).
   - *Held*: a check that cannot be made for a reason that may change (`server_away`,
     `held_elsewhere`, `not_before`) is asked again every 15 seconds, and the check's window grows
     with it, up to 15 minutes from the install. A check of the page that cannot be made for
@@ -1454,6 +1455,42 @@ read is counted, and it is still that one driver's alone, the Eltrade's (FR-20.1
   ([One till at a time](#one-till-at-a-time), row 90). The
   Desktops page shows each check and its reason
   for each till.
+- **Built, the shell's side** (FR-20.128, B57, `packages/desktop/src-tauri/src/check.rs`), with these
+  readings of the text above:
+  - A failure is watched without a break for the whole 3 minutes: a server that went away, or a machine
+    that slept, starts the watch again. Past 15 minutes from the install nothing fails any more but a
+    printer that is owed, and past an hour not that either.
+  - **What a silent printer may do** (row 38): only what a person asked counts. The hub reads the device's
+    status by itself after every registration, and marks each command that no person asked for with
+    `probe: true`. One such read of a printer that is off leaves three commands unanswered, so a shop whose
+    printer is switched off after the evening report would have gone back in the night, on a good version. The
+    commands of one press, less than 30 seconds apart, are one ask. On a hub that has marked nothing since the
+    bridge registered, no command is known to be a person's, and the printer never sends the till back.
+  - The hour of row 38 runs across a start of the machine by the wall clock, and a clock set back proves nothing.
+    A port that is no longer listed since the bridge registered is `port_gone`, whatever was asked.
+  - A command marked `probe: true` is waited for while it is in flight, and is no use of the till: the next
+    install does not wait 10 minutes for it. One that also says `prints: true` (an automatic Z) is.
+  - A printer that no command reached is *not made*, `not_asked`, and one that leaves the hub's own asks
+    unanswered is *not made*, `unanswered`: the verdict is then *proven but for the printer*.
+  - **The hub's own refusals of a bridge** (`registration_failed`, `org_home_elsewhere`, `device_taken_off`,
+    `desktop_check_unavailable`, `token_failed`, `org_moved`) are *not made* by those words, and asked again: they say
+    nothing of Y. So is every other refusal that Y cannot cause itself, as `registration_failed`, and an answer that
+    does not come in time, as `server_away`: a server whose database is away still answers its health at once. The
+    same holds of the till's question which devices are its own. Only what the shell itself signs, sends, reads or
+    keeps counts against Y (`bridge.rs#of_refusal`).
+  - **A port that does not open** is never held against Y: `held_elsewhere` where another program has it, and
+    `not_asked` for any other failure, since nothing reached the printer.
+  - **A version that never reaches its page** makes no check, and holds nothing up: a newer version is tried as
+    on any till, and until its installer starts the count of the running version's starts goes on, so its third
+    start goes back. A turn of its own that it still holds ends there too, or by an admin's *End*.
+  - **A way back ends the trial** once X runs again, not before its installer starts: an installer that did not take
+    leaves Y with its verdict *back* and with X's installer, and the way back is asked for again. The same version put
+    in again later is checked as a new one, also where a person put X back by hand: the start guard finds that another
+    version was proven there since.
+  - A snapshot that is missing (a shell from before), of another version, or more than 15 minutes old at
+    Y's first start gives `not_before` and `silent_before`.
+  - The server's build is the `x-lgr-build` of its answers, the web app's build: an update of the server
+    that leaves the web app as it was is not seen as `server_changed`.
 - **The trial ends at the verdict, not at `shell_ready`.** This changes a built rule: X's installer
   must outlive `shell_ready`, or a failed check has nothing to go back with. The count of starts
   without the shell's page still ends at `shell_ready`.
@@ -1741,7 +1778,7 @@ the service stopped, the pointers moved, the service started, from disk and with
 | 35 | Y does not start on a till: it ends before the shell's page. | The start guard, at the third start in a row. | That till is dark for three starts. The Desktops page says "Rolled back from Y to X". No other till takes Y. | By itself, by its build's way back. |
 | 36 | Y starts, and the till's page does not come through it. | The check, "the till's page is served". | The till shows that the server cannot be reached, while the others sell, but one whose sales print on its device (row 67). After the window, the notice. | By itself: the till is free. It goes on the hub's yes to its second question, whose refusal holds the till's printing from then until it says `started` under X (row 67). The rollout stops. |
 | 37 | Y starts, and the bridge does not register or the printer is silent. | The check, against the snapshot. | The till's page shows the printer as not connected. After the window, the notice. | By itself, when the till is free, on the hub's yes to its second question, whose refusal holds the till's printing from then until it says `started` under X (row 67). The rollout stops. |
-| 38 | The printer is off, so its check cannot be made. | The check: *not made*, `silent_before` or `port_gone`. | The Desktops page says "proven but for the printer". The other tills with a printer wait. | Nothing to go back from yet. The first answered command ends the trial, and three failed ones send the till back. |
+| 38 | The printer is off, so its check cannot be made. | The check: *not made*, `silent_before` or `port_gone`. | The Desktops page says "proven but for the printer". The other tills with a printer wait. | Nothing to go back from yet. The first answered command, whoever asked, ends the trial. A person's asks make the verdict *back*: three in a row unanswered (the commands of one press are one ask), within an hour of the install, with the port open, on a device that answered in the hour before it. What the hub asks by itself never does. The till does not go back by itself then: its turn ended at "proven but for the printer", so the rollout stops, the till stays on Y with X's installer, and a person must act. The turn for that way back is step 3 of the block "The check after an update, and the way back it starts" (#1288). After that hour it stays as it is until the printer answers, or a person sends the till back. |
 | 39 | A sale or a storno begins in the seconds before the install. | The second question after the notice, then the hub, which from its yes refuses everything that would print on the till's devices (row 67), and the shell's wait for a command in flight. At the shell's start no bridge is open until the install is made or put off, so nothing can print on its devices, and no second question is asked. A yes the shell did not hear is never trusted: its next first question ends it and asks about the till afresh, "does it sell" included, so a sale begun since is seen (#1427). | The notice for 10 seconds, with *Not now*. | Nothing was installed. |
 | 40 | The page's word "a sale is in hand" does not reach the hub: a frozen page, or a page from before this design; or the hub has lost it, back from an absence longer than the word's 90 seconds, a person's restart or a power cut at the server alone, with no word kept and no receipt open; or the till's own link was away longer than those 90 seconds while the hub was up. | The drivers' count of open receipts, the shell's command in flight, the notice. A till whose page has sent no word since its window opened counts as selling for as long as that window is open; a page of this design says its word at its load, with nothing in hand, so only a page from before it is held so. From the hub's first answer after its start, the API listening and not the process's start, since it runs its migrations before it listens (`packages/api/src/unified.ts`), every till whose window is open counts as selling until its page's first word since then, for 90 seconds at most, and from a shell's reconnect the same holds for that till ([When a till installs](#when-a-till-installs)). Whether a till's window is open, and since when, is what its shell says in its report and its heartbeat; a shell that does not say is from before "The turn", and its window counts as open for as long as it is connected. A till registered to the cloud, whose page's word can name no till, counts as selling whenever its window is open, and takes its turn only at its shell's start, before its window opens. | For a hub, or a till's link, back from an absence, nothing: a page with a cart says so as soon as it reaches the hub, and within 30 seconds, and its till gets no turn meanwhile. For a frozen page, at worst the lines of one cart on one till, as today. A till whose page is from before this design gets no turn, and the Desktops page lists it as waiting for a reload of its page. | The sale's request is served once or not at all. A page of this design finds its unanswered sale again after the install, since the kept sale outlives the window (row 28), and the next press sends the kept key. Behind a shop's server the shell keeps it; in a desktop app registered to the cloud only the page's own storage does (decision 22), and such a till installs only before its window opens, with no cart in it. A till whose page is from before this design takes its turn once its page has reloaded, or its window is closed. |
 | 41 | The till with the turn is switched off during its install. | The hub: no word after `installing`. A till whose new build cannot reach its server is silent the same way: row 88. | After 15 minutes the Desktops page says so, with *Go on without it* and *Stop*. The others sell on X, but one whose sales print on its device (row 67). | The till finishes, or goes back, at its next start, and says so under the turn's name it kept across the restart; a shell that lost that name is told it at its next ask: `own_turn` while the turn is still its own, `turn_ended` once *Go on without it* or *End this till's turn* has ended it ([The turn's protocol](the-turn-protocol.md) section 6). Its devices, refused when its turn was ended, stay refused, and it gets no new turn, until its word naming that turn, or until an admin releases its devices after a look at the till (#1434 mend 4). A till heard from whose turn has had no word for 15 minutes (its shell cannot tell whether its installer still runs) is ended by an Administrator's *End this till's turn*, after a look at the till: its dialog says the till may still be installing, and the audit log keeps who and why (#1434 mend 2). |

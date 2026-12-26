@@ -170,6 +170,16 @@
           <p v-else-if="updateWithdrawn" class="text-body-2 text-medium-emphasis mt-2 mb-0" data-field="update-withdrawn">
             {{ $t('shell.overview.updateWithdrawn', { version: updateWithdrawn.version, reason: withdrawnReason }) }}
           </p>
+          <v-alert
+            v-if="updateCheck"
+            :type="updateCheck.outcome === 'back' ? 'error' : 'warning'"
+            variant="tonal"
+            density="compact"
+            class="mt-2"
+            data-field="update-check"
+          >
+            {{ updateCheckWords }}
+          </v-alert>
           <p v-if="updateError" class="text-body-2 text-error mt-2 mb-0">{{ updateError }}</p>
           <p v-if="settings" class="text-caption text-medium-emphasis mt-2 mb-0" data-field="auto-update-state">
             {{ settings.autoUpdate ? $t('shell.overview.autoUpdateOn') : $t('shell.overview.autoUpdateOff') }}
@@ -203,7 +213,7 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import ShellFrame from '../components/ShellFrame.vue'
 import ShellBanners from '../components/ShellBanners.vue'
 import { useShellState } from '../composables/useShellState'
-import { openLgr, checkForUpdates, installUpdate, type UpdateCheck } from '../shell'
+import { openLgr, checkForUpdates, installUpdate, onUpdateChecked, type UpdateCheck } from '../shell'
 
 const { status, settings, inShell, load } = useShellState()
 const { t, te, locale } = useI18n()
@@ -225,6 +235,15 @@ const busyUntil = computed(() => {
   return secs ? formatDateTime(new Date(Date.now() + secs * 1000), { lang: locale.value }) : null
 })
 const updateWithdrawn = computed(() => status.value?.update.withdrawn ?? null)
+/** B57: the running version's check after its update, while a person has something to know of it. */
+const updateCheck = computed(() => status.value?.update.check ?? null)
+/** ⚠ "It goes back by itself" only where it does: otherwise a person has to act. */
+const updateCheckWords = computed(() => {
+  const c = updateCheck.value
+  if (!c) return ''
+  const key = c.outcome === 'back' && !c.byItself ? 'back_by_hand' : c.outcome
+  return t(`shell.overview.updateCheck.${key}`, { version: c.version, from: c.from })
+})
 
 /**
  * ⚠ `te()` before `t()`, as for device states: a newer shell may withdraw for a reason this build
@@ -381,4 +400,5 @@ async function onInstall() {
 }
 
 onMounted(load)
+onUpdateChecked(() => { void load() })
 </script>
