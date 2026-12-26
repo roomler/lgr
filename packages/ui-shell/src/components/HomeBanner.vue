@@ -18,8 +18,7 @@
 import { formatDateTime } from 'ui-shared/format'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { httpClient, setRefusalTranslator, UNEXPECTED_ERROR_CODE } from 'ui-shared/composables/useHttpClient'
-import { STOCK_REFUSAL_CODES } from 'ui-shared/composables/stock-refusals'
+import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { onHomeChanged } from 'ui-shared/composables/useHomeChanged'
 import { homeWaitText, type HomeWait } from './home-wait'
 
@@ -32,12 +31,12 @@ import { homeWaitText, type HomeWait } from './home-wait'
  * - anywhere, while a move freezes the org;
  * - after a promotion (FR-20.81): on lgrai.app, while legal numbering waits for the lost site's last
  *   numbers; on the master it replaced, that the server writes nothing more of the org.
- * Nothing else shows for an org written here. And a write the server refuses for that reason is said in
- * words (`setRefusalTranslator`), not as the server's English.
+ * Nothing else shows for an org written here. A write the server refuses for that reason is said in words by
+ * `ui-shared/composables/refusal-words.ts`.
  */
 
 const props = defineProps<{ orgId?: string | null }>()
-const { t, te, locale } = useI18n()
+const { t } = useI18n()
 
 interface HomeStatus {
   home: 'here' | 'master' | 'global'
@@ -77,33 +76,10 @@ watch(() => props.orgId, id => {
   if (id) timer = setInterval(() => void load(id), 120_000)
 }, { immediate: true })
 
-const REFUSALS: Record<string, string> = {
-  org_home_elsewhere: 'home.writeRefused',
-  series_frozen: 'home.seriesFrozen',
-  // FR-29.23, FR-29.26: "try again", never a sign-out.
-  session_check_unavailable: 'common.sessionCheckUnavailable',
-  query_timeout: 'common.queryTimeout',
-}
-/**
- * The shell's words for a coded refusal (FR-31.9): the home's, the stock refusals' (`warehouse.refusals.*`, with what
- * the refusal names), and the last fallback for an answer that says nothing a person can read. Any other code keeps
- * the server's sentence.
- */
-const stopTranslating = setRefusalTranslator((code, data) => {
-  if (REFUSALS[code]) return t(REFUSALS[code])
-  if (code === UNEXPECTED_ERROR_CODE) return t('common.unexpectedError')
-  if ((STOCK_REFUSAL_CODES as readonly string[]).includes(code)) return t(`warehouse.refusals.${code}`, data ?? {})
-  // B37: an EU VAT check that could not run, in the words of its reason. This is the message a clerk meets first:
-  // a 5xx is said here, and the form's own sentence queues behind it (the same words are said once).
-  const why = code === 'lookup_unavailable' && typeof data?.reason === 'string' ? `invoicing.vatLookupUnavailable.${data.reason}` : ''
-  if (why && te(why)) return t(why)
-  return null
-})
 // A page that moved the org, or reopened its numbering, says so: look again now.
 const stopListening = onHomeChanged(() => void load(props.orgId))
 onUnmounted(() => {
   if (timer) clearInterval(timer)
-  stopTranslating()
   stopListening()
 })
 

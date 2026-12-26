@@ -148,7 +148,8 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 - `markSaved()` no longer means "stop guarding". It means "what is on the screen now is saved": the clean state is taken again and the guard stays on (D-1).
 - A form that leaves right after its save is clean at that moment and is not asked. A form that stays open is guarded for the next edit.
 - **The clean state is taken when a load resolves**: the first load, and a reload after a save. The timer goes. A form without a load (a new record) is clean when it mounts.
-- An edit made before the load resolves is kept as an edit. The loaded values do not overwrite it silently: this is a requirement, with a test, because it is what the timer got wrong in the other direction.
+- An edit made before the load resolves is kept as an edit. The loaded values do not overwrite it silently: this is a requirement, with a test, because it is what the timer got wrong in the other direction. Since #1260 such an edit can be made only during a reload after a save, when the person has the real figures in front of them.
+- **A form takes no input until it holds its record** (#1260, 2026-12-15). A figure typed while the record loaded ended as another: the loaded value replaced the text under the cursor, `DecimalField` padded it („0.12" → „0.1200"), and the keys still to come were taken as more decimals, so `0.12345678` was stored as 0.12003457. Until an edit form holds its record (its first load; on a journal entry or a movement, which open the one a link names in the same page, also the load of that one), `EntityFormShell` shows a thin progress line at the top of the form, its fields take no typing, click or pick, and its actions are shown disabled. A load that fails says so instead (FR-31.6). A new record never waits, nor does a reload after a save. And `DecimalField` never pads the figure in a field that has the focus: it shows it plain, and pads it once the field is left.
 - All fourteen forms are read once against the new rule, and the eight that stay open get a test each.
 
 ### 2.3 The latest question wins
@@ -243,7 +244,8 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 **FR-31.2 — The clean state is taken when the load resolves (MUST).**
 - No timer decides what counts as an edit.
 - A form whose load takes five seconds, left untouched, is left without a question.
-- An edit made while the load is still running is kept and counts as an edit.
+- An edit made while the load is still running is kept and counts as an edit. Since #1260 that is a reload after a save: until an edit form holds its record (its first load, or on a journal entry or a movement another record's on the same page) it takes no input, shows a progress line and runs none of its actions.
+- A figure in a number field that has the focus is never padded under the cursor (#1260).
 - The two e2e specs that wait out the half second lose that wait and still pass.
 
 **FR-31.3 — The composables that guard work have unit tests (MUST).** `usePendingChanges`, the pending-changes store, `useDialogPendingChanges`, `useGridNavigation`, `useContactSearch`, `useSearchDebounce` and `latestOnly`. The cases of FR-31.1, .2 and .4 are among them.
@@ -322,8 +324,20 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 **FR-31.22 — Jump to a document by its number (SHOULD).**
 - Typing a document's number in the top bar and pressing Enter opens it, from any screen.
 - A number that matches several documents lists them. A number that matches none says so.
+- Any part of a number finds it (owner, 2026-12-13). An exact number wins: when one exists, only the exact matches are
+  listed (a document's number, or the draft number an issued one had). Otherwise every number that contains the text
+  matches, in any case, the text taken as characters (a `.` is a dot). The numbers that begin with it come first, then
+  the rest; inside each, newest first (the document's date), then the higher number. A draft number is found only whole.
+- At most 10 rows are listed (owner, 2026-12-13). When more match, the first 10 are listed with a message that there are
+  too many and that typing more of the number narrows the search, in en, bg, de and mk.
+- The field searches as the person types (owner, 2026-12-13): from 2 characters, 250 ms after the last key, an older
+  answer dropped. The matches list under the field: ↑/↓ choose a row, Enter or a click opens it, Esc closes the panel.
+- A single match found while typing is not opened by itself (owner, 2026-12-13): it shows as the one row. Enter with
+  one match opens it, also when pressed before the pause ends (the field asks at once, then opens the one match).
 - A document the caller may not read is not found.
-- The lookup reads through the numbers' indexes: an `explain` test shows no collection scan.
+- The lookup reads through the numbers' indexes: an `explain` test shows no collection scan. The contains query names
+  the org (and the invoice's side) and the pattern on the indexed number: the database reads the index's keys, fetching
+  only the documents that match.
 
 ### Across this FR
 
@@ -424,7 +438,7 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 | D-2 | What becomes of the eight Export controls? | Stock levels, Movements and Valuation link to their report. The other five are not shown until an export of that list exists |
 | D-3 | How is a date written? | `dd.MM.yyyy` in Bulgarian, German and Macedonian, without the „г." that Bulgarian formatting adds; `dd/MM/yyyy` in English |
 | D-4 | How is money written? | Each language's own convention, the same on every screen: in Bulgarian, German and Macedonian the amount and then the currency, in English the currency first |
-| D-5 | How many decimals does a unit price show? | Two, and more only when the stored price has more, up to five. **Superseded 2026-12-07 by the owner: four, always** ("All prices should always be displayed at 4 decimals on every screen"); `priceDecimals` is gone and `formatPrice` shows `PRICE_DECIMALS` |
+| D-5 | How many decimals does a unit price show? | Two, and more only when the stored price has more, up to five. **Superseded 2026-12-07 by the owner: four, always** ("All prices should always be displayed at 4 decimals on every screen"); `priceDecimals` is gone and `formatPrice` shows `PRICE_DECIMALS`. **Again 2026-12-15 (#1254): a price keeps eight and shows four at least** ("lets go with 8 decimal places"): `PRICE_DECIMALS` = 8, `PRICE_MIN_DECIMALS` = 4, and a line's quantity keeps eight (`QTY_DECIMALS`) |
 | D-6 | The room budgets at 1366x768 | Five line rows on a new invoice, nine articles on Products, eleven rows on Sales invoices. The owner sees a screenshot of each first |
 | D-7 | The shortcut of the number field | Ctrl+K, after checking it against the keys of the document line table |
 | D-8 | Date fields | The browser's own date field stays. It follows the operating system's format, not the app's language (§10) |
@@ -526,8 +540,8 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
     `12,5` is pasted as `12.5`: a number field dropped the comma, so „2,5" became 25), and `minDecimals`: at least that
     many at rest, more only when the figure has them. It stays a `type="number"` field, so the grids' e2e tests, which
     find their fields by that, pass unmodified.
-  - In the document line table the quantity (3 decimals, `config/price-precision#QTY_DECIMALS`), the typed price
-    (4, at least 2) and the discount (2); in the movement form the quantity and the unit cost; in the count form the
+  - In the document line table the quantity (3 decimals, `config/price-precision#QTY_DECIMALS`; 8 since #1254), the
+    typed price (4, at least 2; 8, at least 4 since #1254) and the discount (2); in the movement form the quantity and the unit cost; in the count form the
     counted quantity; in the till's cart the quantity. A loaded figure is shown to the field's decimals and never written
     back unless typed (`e2e/fields-and-dialogs.spec.ts` saves a 1.23456 / 0.04723 line untouched).
   - `ui-shared/composables/confirm.ts#askConfirm({ text, confirm, danger })` returns the answer;
@@ -604,3 +618,38 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
   - *Decision:* the families are the page's capability, not the route's read rule. The movements route also answers a
     seller (`sales-docs.view`, for a contact's movements), but the movement page does not open for one: the lookup finds
     what the caller can open, never more.
+- **#1260** (FR-31.2, 2026-12-15): a form takes no input until it holds its record.
+  - The cause: a figure typed into a form before its record had loaded ended as another. `markLoaded` applies the
+    loaded values, waits a tick and writes back what the person changed; meanwhile `DecimalField` padded the text of
+    the field the person was typing in („0.12" → „0.1200"), and the keys still to come were taken as more decimals:
+    `0.12345678` typed into an article's price was stored as 0.12003457.
+  - `ui-shared/composables/usePendingChanges.ts#recordLoadPending`: true from setup on an edit form, and again when the
+    view moves from one stored record onto another, only on a view that sets `reloadsOnIdChange`: JournalEntryFormView
+    and MovementFormView, which load the record a link names in place (until it has loaded, a Save would write the one
+    shown into it). Only those two: no `<router-view>` is keyed, so every other view stays across such a move and never
+    loads the other record, and would stay locked for good (a restore from the Pending Changes panel moves an
+    article's form onto another article that way). Never on a move from no record, or a new one's, to
+    an id: that is a create's own save moving onto its edit route. It ends with `markLoaded`, `markClean`, the returned
+    `snapshot` (the orders take their clean state there), `markSaved` and a restore, and only when they succeed: an
+    `apply` that throws leaves it, and the form shows its load error. A reload after a save never sets it. It is
+    provided under `RECORD_LOAD_PENDING` (`composables/record-load.ts`).
+  - `EntityFormShell`, while it is true and the load has not failed: a 2 px progress line at the top of the paper
+    (`form-record-load`), a fieldset around the paper's two slots that is `disabled` and `inert` (always drawn, styled
+    to nothing; both bound as `|| undefined`, since `inert="false"` is still inert), and the actions in their places,
+    disabled (Ctrl+S and Ctrl+Enter skip them). `inert` because a disabled fieldset disables the inputs but not the
+    field around them: Vuetify's select and autocomplete open their menu on a press on it (`onMousedownControl`),
+    which the e2e proved by taking `inert` away. `FormActionBar`: a split button's second half is disabled with it.
+  - `DecimalField` never pads a focused field: a figure its parent hands in while it has the focus is shown plain, and
+    padded once it is left (`components/decimal-field-text.ts#decimalFieldText`).
+  - The forms whose first load could not end: Account, BankAccount and JournalEntry awaited the chart before reading
+    the record, and a refused chart left the load unstarted (now `Promise.allSettled`); `EmployeeFormView`, which draws
+    no shell, does the same by hand (progress line, fieldset, Save disabled while it loads) and says a failed read with
+    Back and Retry instead of an empty form.
+  - Tests: `unit/pending-changes-guard.test.ts` (+9: an edit form waits from setup and the shell is told; a new record
+    never waits; a reload after a save does not, and an edit made before it is kept; a restore, `snapshot()` and
+    `markClean()` end it; a failed `apply` leaves it; on a view that loads another record in place that record waits
+    again, and on any other view a move onto another record never waits; a create moving onto its edit route does
+    not), `unit/decimal-field-text.test.ts` (4). e2e `typing-during-load.spec.ts` (3): a bill held
+    on its warehouses, an article held on its read, a movement opened from the one it reverts; each proves the line,
+    the fieldset's two attributes, the disabled actions, that nothing typed lands and no menu opens, and afterwards
+    that the fieldset carries neither attribute and a price typed is the price kept.

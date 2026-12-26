@@ -52,7 +52,7 @@ describe('where the output actions go', () => {
 describe('whose label a narrow bar gives up first', () => {
   it('the action used least first; print keeps its word the longest', () => {
     const order = Object.entries(COLLAPSE).sort((a, b) => a[1] - b[1]).map(([name]) => name)
-    expect(order).toEqual(['import', 'followUp', 'debitNote', 'creditNote', 'stockReceipt', 'email', 'print'])
+    expect(order).toEqual(['import', 'followUp', 'debitNote', 'creditNote', 'stockReceipt', 'deliveries', 'email', 'print'])
     expect(new Set(Object.values(COLLAPSE)).size).toBe(Object.keys(COLLAPSE).length)
   })
 
@@ -119,7 +119,7 @@ describe('one list feeds both bars', () => {
     const template = templateOf(form)
     expect(template).toContain(':actions="barActions"')
     expect(template).toMatch(/<EntityFormShell[\s\S]*?\n {4}bottom-actions\n/)
-    expect(form).toContain('withOutputActions(formActions.value, [emailAction.value, printAction.value, stockReceiptAction.value])')
+    expect(form).toContain('withOutputActions(formActions.value, [emailAction.value, printAction.value, deliveriesAction.value, stockReceiptAction.value])')
   })
 
   it('and writes no button of its own for what the bars offer', () => {
@@ -175,9 +175,22 @@ describe('„Издай и печатай" asks how to print before it issues', 
     const confirm = between('async function onPrintDialogConfirm', 'const printAction')
     expect(confirm).toContain('await issueFromForm(o)')
     const issue = between('async function issueFromForm(print: PrintChoice | null)', 'function openNote')
-    expect(issue).toContain('if (print) await onExportSingle(print)')
+    expect(issue).toContain('if (print) printed = await onExportSingle(print)')
     // Not the last settings: those are for the one-click „Печат".
     expect(issue).not.toContain('lastPrint')
+  })
+
+  it('#1264: issued, it returns to the list only once the print was handed over, and only with nothing left to answer', () => {
+    const issue = between('async function issueFromForm(print: PrintChoice | null)', 'function openNote')
+    const printedAt = issue.indexOf('if (print) printed = await onExportSingle(print)')
+    const leaveAt = issue.indexOf('if (read && printed && !waitsOnForm()) await leaveToList()')
+    expect(printedAt).toBeGreaterThan(-1)
+    expect(leaveAt).toBeGreaterThan(printedAt)
+    // A receipt that failed or is in doubt, or one still due, keeps the person on the document (FR-23).
+    expect(composable).toContain('const waitsOnForm = () => !!receiptError.value || deliveryReceiptDue.value || !!receiptInDoubt.value')
+    // The print says whether it reached the browser: a failed one keeps the form.
+    const print = read('web/src/modules/invoicing/composables/document-form/parts/print.ts')
+    expect(print).toContain('async function onExportSingle(o: PrintChoice): Promise<boolean>')
   })
 
   it('plain „Печат" stays one click with the last settings, and „Издай" issues without a dialog', () => {
@@ -293,11 +306,25 @@ describe('the Print dialog of a document keeps its columns folded', () => {
     for (const d of prints) expect({ file: d.file, grid: d.tag.includes(':line-choice="lineChoice"') }).toEqual({ file: d.file, grid: true })
   })
 
-  it('a list\'s export dialog shows its columns as it always did', () => {
+  it('a list\'s export dialog shows its columns unfolded; the document lists group them as the Print dialog does', () => {
     const lists = dialogs.filter((d) => !isPrint(d.tag))
     expect(lists.length).toBeGreaterThanOrEqual(5)
     for (const d of lists) expect({ file: d.file, folded: d.tag.includes('collapsible-columns') }).toEqual({ file: d.file, folded: false })
-    for (const d of lists) expect({ file: d.file, grid: d.tag.includes('line-choice') }).toEqual({ file: d.file, grid: false })
+    // Owner, 2026-12-17 (#1348): the invoices, proformas, offers and bills lists choose their columns as a document's
+    // Print dialog does (the document's fields, the contact's, the line grid's), the others as they always did.
+    // Owner, 2026-12-18 (#1357): the cash sales too (the Sales and Bills lists hold the credit and debit notes).
+    const grouped = lists.filter((d) => /\n?\s*list-export\b/.test(d.tag)).map((d) => d.file).sort()
+    expect(grouped).toEqual([
+      'web/src/modules/invoicing/views/CashSalesView.vue',
+      'web/src/modules/invoicing/views/OffersView.vue',
+      'web/src/modules/invoicing/views/ProformaInvoicesView.vue',
+      'web/src/modules/invoicing/views/PurchaseInvoicesView.vue',
+      'web/src/modules/invoicing/views/SalesInvoicesView.vue',
+    ])
+    for (const d of lists) {
+      const grid = d.tag.includes(':line-choice="exportLineChoice"')
+      expect({ file: d.file, grid }).toEqual({ file: d.file, grid: grouped.includes(d.file) })
+    }
   })
 
   it('folded on every open, with the count of chosen columns in its header', () => {
@@ -318,8 +345,12 @@ describe('the Print dialog of a document keeps its columns folded', () => {
   it('beside the grid\'s columns it shows the document fields the Excel file prints above its lines, as before', () => {
     const dialog = read('ui-shared/src/components/ExportDialog.vue')
     const template = templateOf(dialog)
-    // Their own section, above the grid's list: the catalog's fields of the mode that are not the line table's.
-    expect(dialog).toContain('const headerColumns = computed(() => (gridColumns.value ? availableColumns.value.filter(c => !c.line) : []))')
+    // Their own section, above the grid's list: the catalog's fields of the mode that are not the line table's. A list's
+    // export (#1348) shows its sections in both modes, the contact's fields as a section of their own; with „Original /
+    // ZIP" ticked it is the Print dialog again (#1438, `listView` false).
+    expect(dialog).toContain('const listView = computed(() => !!props.listExport && !zipped.value)')
+    expect(dialog).toContain('const sectioned = computed(() => gridColumns.value || (listView.value && !aggregated.value))')
+    expect(dialog).toContain('availableColumns.value.filter(c => !c.line && !(listView.value && c.contact))')
     const section = template.indexOf('v-for="col in headerColumns"')
     expect(section).toBeGreaterThan(-1)
     expect(section).toBeLessThan(template.indexOf('<LineColumnList'))
@@ -333,7 +364,8 @@ describe('the Print dialog of a document keeps its columns folded', () => {
     // Select all, Clear and Reset reach both sections.
     expect(dialog).toContain('if (gridColumns.value) props.lineChoice!.selectAll()')
     expect(dialog).toContain('if (gridColumns.value) props.lineChoice!.selectNone()')
-    expect(dialog).toMatch(/function resetColumns\(\) \{\n\s+props\.lineChoice!\.resetDefaults\(\)\n\s+resetSelection\(\)/)
+    // Reset is the defaults, never the remembered choice the dialog opened with (#1438).
+    expect(dialog).toMatch(/function resetColumns\(\) \{\n\s+props\.lineChoice!\.resetDefaults\(\)\n\s+selectedColumns\.value = defaultColumns\(\)/)
   })
 
   it('the document fields are the detailed mode\'s header keys, and a print without a saved choice ticks its defaults', () => {

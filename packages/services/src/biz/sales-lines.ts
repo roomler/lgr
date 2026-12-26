@@ -1,6 +1,7 @@
 import { mongoose } from 'db/connection'
 import { Invoice, InternalOrder, Product } from 'db/models'
 import { chargeablePrice, linePricePinned } from 'config/order-line-price'
+import { PRICE_DECIMALS } from 'config/price-precision'
 import { can, type AccessCaller } from './access/evaluate'
 import { listPriceOptions, resolvePrice } from './pricing.service'
 import { NOT_PAYMENT_RECEIPT } from './sale-counting'
@@ -24,7 +25,8 @@ import { NOT_PAYMENT_RECEIPT } from './sale-counting'
  *     credit note's lines from its invoice): a price somebody gave this client, not one the person made up;
  *   - on an invoice line converted from a customer order, that order line's price.
  * A typed line (no article) is held the same way with nothing offered: 0, or a price it already carries or was
- * already charged at.
+ * already charged at. Since #1485 the 0 is refused on every sales document anyway (`config/zero-lines`), and an org may
+ * allow no typed line at all (`settings.invoicing.allowTypedLines: false`), asked before this rule.
  *
  * ⚠ The price options are read WITHOUT the role's price-level filter (FR-27.11): `resolvePrice` hands the form a level
  * the role does not see when the client's tags pick it (D-13), and a save of it is no typed price.
@@ -32,8 +34,11 @@ import { NOT_PAYMENT_RECEIPT } from './sale-counting'
 
 const { isValidObjectId } = mongoose
 
-/** Half the last decimal a price keeps (`PRICE_DECIMALS` = 4): a figure rounded on the way is the same price. */
-const PRICE_TOLERANCE = 0.00005
+/**
+ * Half the last decimal a price keeps (`PRICE_DECIMALS`, eight since #1254): a figure rounded on the way is the same
+ * price. Six tenths of it, not five, so a half rounded away from zero is still inside after the double's own error.
+ */
+const PRICE_TOLERANCE = 0.6 / 10 ** PRICE_DECIMALS
 
 /** How many of the client's earlier documents a save reads for the prices they were charged. */
 const HISTORY_DOCUMENTS = 2000

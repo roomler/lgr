@@ -45,6 +45,22 @@
     @update:model-value="emit('update:modelValue', $event)"
   />
 
+  <!-- FR-34.20 / .21: the Products list's and the Contacts list's filters, with a multi-selection each -->
+  <ReportProductFilterField
+    v-else-if="def.type === 'productFilter'"
+    :label="$t(def.labelKey)"
+    :no-warehouse="!!siblingTypes?.includes('warehouse')"
+    :model-value="modelValue"
+    @update:model-value="emit('update:modelValue', $event)"
+  />
+  <ReportContactFilterField
+    v-else-if="def.type === 'contactFilter'"
+    :def="def"
+    :model-value="modelValue"
+    :siblings="siblings"
+    @update:model-value="emit('update:modelValue', $event)"
+  />
+
   <!-- entity lookups: server-side searched autocomplete -->
   <v-autocomplete
     v-else-if="lookup"
@@ -76,10 +92,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DateField from 'ui-shared/components/DateField.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
+// FR-30.23: the Products list's engine and dialog come with a report that takes them, not with every report.
+const ReportProductFilterField = defineAsyncComponent(() => import('./ReportProductFilterField.vue'))
+const ReportContactFilterField = defineAsyncComponent(() => import('./ReportContactFilterField.vue'))
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useAppStore } from '../store/app.store'
 import type { ParamDef } from '../types/report'
@@ -98,6 +117,8 @@ const props = defineProps<{
   modelValue: any
   /** Current values of the sibling params — drives `contactSideFrom`. */
   siblings?: Record<string, any>
+  /** The types of the report's params: a report with a warehouse of its own takes no second one in its product filter. */
+  siblingTypes?: string[]
 }>()
 
 const emit = defineEmits<{ 'update:modelValue': [value: any] }>()

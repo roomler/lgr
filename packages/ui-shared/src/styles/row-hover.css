@@ -1,0 +1,31 @@
+/*
+ * A hovered row of a grid is marked in orange (owner, 2026-12-15, #1265: "increase the contrast of hover over grid
+ * rows with orange color (or other with more contrast for particular case)").
+ *
+ * Vuetify marks a hovered row of a `hover` table with black at 4 % (white at 4 % on the dark theme): on a list it was
+ * hardly seen. Every hovered row now takes the theme's `row-hover` (orange) as a tint over its cells, at the theme's
+ * `row-hover-opacity`, and a strip of it at its start, so the eye follows the row across a wide list. The text on it
+ * keeps its contrast: about 13:1 on the light theme and 7:1 on the dark one.
+ *
+ * Which grids hover: every data table (`hover: true`, the defaults in `plugins/vuetify.ts`: the lists, the reports,
+ * the pickers, the count), and the line grids that turn it on (a document's lines, a movement's lines, the order
+ * trees). A row that is already amber or orange says so with `row-warm` (a flagged line of an order tree, the line a
+ * count found) and hovers in the primary colour instead: orange over amber does not stand out.
+ *
+ * The tint is Vuetify's own `::after` over each cell (`pointer-events: none`), so a click still reaches the cell.
+ * ⚠ `.v-table--hover` twice: Vuetify's rule has the same selector and its CSS comes with each view's chunk, AFTER this
+ * file; without the extra class the 4 % grey won wherever a view loaded later than the shell.
+ */
+.v-table.v-table--hover.v-table--hover > .v-table__wrapper > table > tbody > tr:hover > td::after {
+  background: rgba(var(--v-theme-row-hover), var(--v-row-hover-opacity));
+}
+.v-table.v-table--hover.v-table--hover > .v-table__wrapper > table > tbody > tr:hover > td:first-child::after {
+  box-shadow: inset 3px 0 0 rgb(var(--v-theme-row-hover));
+}
+
+.v-table.v-table--hover.v-table--hover > .v-table__wrapper > table > tbody > tr.row-warm:hover > td::after {
+  background: rgba(var(--v-theme-primary), var(--v-row-hover-opacity));
+}
+.v-table.v-table--hover.v-table--hover > .v-table__wrapper > table > tbody > tr.row-warm:hover > td:first-child::after {
+  box-shadow: inset 3px 0 0 rgb(var(--v-theme-primary));
+}

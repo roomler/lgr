@@ -123,7 +123,7 @@
            side panel open — the row could not be read without scrolling sideways.
            `line-grid` (ui-shared/styles/line-grid.css): every field of a row is underlined on one line, with the
            linked article's chip hanging under it. -->
-      <v-table density="compact" class="line-table line-grid">
+      <v-table density="compact" class="line-table line-grid" hover>
       <thead>
         <tr>
           <th class="line-no">{{ $t('invoicing.lineNoShort') }}</th>
@@ -161,6 +161,8 @@
                 @details="openProductPicker(idx, $event)"
               />
               <ProductDetailsButton @click="openProductPicker(idx)" />
+              <!-- Owner, 2026-12-14: a new article from the line, in the Products page's form; what was typed is its name. -->
+              <NewProductButton :org-url="orgUrl()" :name="line.productId ? '' : line.description" @created="onNewProduct(idx, $event)" />
             </div>
             <!-- FR-31.8: a refused issue says on the line what it is about (the stock it lacks), beside the alert at the top. -->
             <div v-if="lineRefusalOf(line)" class="text-caption text-error" role="alert" data-testid="line-refusal">
@@ -236,6 +238,7 @@
                 v-else
                 v-model="line.unitPrice"
                 :decimals="PRICE_DECIMALS"
+                :min-decimals="PRICE_MIN_DECIMALS"
                 density="compact"
                 hide-details
                 variant="underlined"
@@ -257,7 +260,7 @@
           </td>
           <td v-else-if="col.key === 'lineSubtotal'" :class="lineCellAlign(col)" style="white-space: nowrap;">
             <PriceExplainButton v-if="!isColActive('lineTotal') && line.priceExplanation?.length" :steps="line.priceExplanation" :currency="form.currency" />
-            <span>{{ fmtCurrency(computeLineSubtotal(line)) }}</span>
+            <span>{{ fmtAmount(computeLineSubtotal(line)) }}</span>
           </td>
           <td v-else-if="col.key === 'taxRate'" :class="lineCellAlign(col)">
             <TaxRateCombobox v-model="line.taxRate" :rates="vatRates" :default-rate="defaultVatRate" :org-url="appStore.orgUrl()" />
@@ -267,7 +270,7 @@
           </td>
           <td v-else-if="col.key === 'lineTotal'" :class="lineCellAlign(col)" style="white-space: nowrap;">
             <PriceExplainButton v-if="line.priceExplanation?.length" :steps="line.priceExplanation" :currency="form.currency" />
-            <span>{{ fmtCurrency(computeLineTotal(line)) }}</span>
+            <span>{{ fmtAmount(computeLineTotal(line)) }}</span>
           </td>
           <!-- A product column (a bill with „With product update" on): what the line writes to its article. -->
           <td v-else-if="col.gr" :class="lineCellAlign(col)">
@@ -291,11 +294,12 @@
     </div>
 
     <!-- FR-22.30: the article the line's search did not find, created without leaving the document. -->
-    <QuickProductDialog
+    <NewProductDialog
+      v-if="quickOpen"
       v-model="quickOpen"
       :org-url="orgUrl()"
       :initial-name="quickName"
-      @created="onQuickProductCreated"
+      @created="onNewProduct(quickLine, $event)"
     />
   </div>
 </template>
@@ -303,7 +307,7 @@
 <script setup lang="ts">
 import { rowKey } from 'ui-shared/composables/row-key'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
-import { PRICE_DECIMALS, QTY_DECIMALS } from 'ui-shared/composables/price-precision'
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, QTY_DECIMALS } from 'ui-shared/composables/price-precision'
 import ProductLineDescription from '../ProductLineDescription.vue'
 import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import PriceCombobox from 'ui-shared/components/PriceCombobox.vue'
@@ -318,7 +322,9 @@ import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
 import LineCodeField from 'ui-shared/components/LineCodeField.vue'
 import { lineCellAlign, type LineGridColumn } from 'ui-shared/composables/useInvoiceLineColumns'
 import { isProductCodeKey } from 'ui-shared/composables/line-product-codes'
-import QuickProductDialog from 'ui-shared/components/QuickProductDialog.vue'
+import NewProductButton from 'ui-shared/components/product-form/NewProductButton.vue'
+// The product form comes with its dialog, when it opens (as the column picker above).
+const NewProductDialog = defineAsyncComponent(() => import('ui-shared/components/product-form/NewProductDialog.vue'))
 import { computed, ref, defineAsyncComponent } from 'vue'
 import type { DocumentFormApi } from '../../composables/document-form/useDocumentForm'
 import { useGridNavigation } from 'ui-shared/composables/useGridNavigation'
@@ -340,7 +346,8 @@ const {
   defaultVatRate,
   appStore,
   orgUrl,
-  fmtCurrency,
+  // A line's amounts as the document shows them: a credit note's with a minus (#1340).
+  fmtAmount,
   fmtPrice,
   computeLineTotal,
   computeLineSubtotal,
@@ -417,24 +424,24 @@ function unitLocked(line: any): boolean {
   return config.direction === 'outgoing' && !!line?.productId
 }
 
-// ── FR-22.30: „+ Нов продукт „…"" on a line ──
+// ── FR-22.30: „+ Нов продукт „…"" on a line, and the New Product button beside its search ──
 const quickOpen = ref(false)
 const quickName = ref('')
-let quickLine = -1
+const quickLine = ref(-1)
 
 function openQuickProduct(idx: number, name: string) {
-  quickLine = idx
+  quickLine.value = idx
   quickName.value = name
   quickOpen.value = true
 }
 
 /** The new article (or the catalog's own, when it had it) goes on the line it was asked from: the route's answer. */
-async function onQuickProductCreated(product: any) {
-  const line = form.lines[quickLine]
+async function onNewProduct(idx: number, product: any) {
+  const line = form.lines[idx]
   if (!line || !product) return
   line.productId = product._id
   line.description = product.name
-  await onProductSelected(quickLine, product)
+  await onProductSelected(idx, product)
 }
 </script>
 

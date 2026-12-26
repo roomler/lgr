@@ -7,19 +7,61 @@ import { createAuditEntry } from 'services/biz/audit-log.service'
 import {
   connectDevice,
   disconnectDevice,
-  getDeviceStatus,
+  getDeviceStatusAnew,
   buildConnectionConfig,
   isDeviceConnected,
   lastFiscalized,
 } from 'fiscal/fiscal-device.service'
+import { noteDeviceState } from 'fiscal/device-reach'
 import { fiscalCapabilities } from 'fiscal/capabilities'
 import { can } from 'services/biz/access/evaluate'
 import { onDevice, printDeviceReport, type DeviceReportRequest, type DeviceRow, type Status } from 'fiscal/device-command'
 import { FiscalTargetError, fiscalTcpPolicy, resolveFiscalTcpTarget } from 'fiscal/tcp-target'
 import { nodeRole } from 'config'
 import { rebindBridgePrinter } from '../websocket/fiscal-bridge.js'
-import { holdServerDevice, releaseServerDevice } from '../websocket/fiscal-server-holds.js'
+import { forgetServerHeld, holdServerDevice, releaseServerDevice } from '../websocket/fiscal-server-holds.js'
+
+/**
+ * B51 (row 94): what of an edit ends the server's hold of a device over TCP (`FiscalDevice.serverHeldAt`), so that no
+ * start opens it again: a deactivation, a type that is no longer TCP, or another manufacturer while the server has it
+ * open (the edit closes it). The device as it will be after the save.
+ */
+function editEndsServerHold(existing: any, body: { isActive?: boolean; connectionType?: string; manufacturer?: string }, closes: boolean): boolean {
+  return body.isActive === false || (body.connectionType ?? existing.connectionType) !== 'tcp' || closes
+}
+/**
+ * #1448: how long a person's Connect, Disconnect or deactivation waits for the device's turn, behind a document printing
+ * on it: past it, 409 `device_busy`, nothing done.
+ */
+const OPEN_CLOSE_TURN_WAIT_MS = 30_000
+let openCloseTurnWaitMs = OPEN_CLOSE_TURN_WAIT_MS
+
+/** Tests only: a shorter wait for the turn, so the 409 `device_busy` path is proven in less than 30 s. Null puts it back. */
+export function setOpenCloseTurnWait(ms: number | null): void {
+  openCloseTurnWaitMs = ms ?? OPEN_CLOSE_TURN_WAIT_MS
+}
+
+/**
+ * #1448: what opens or closes the server's connection to a device, and its writes, in the device's turn (`printsNothing`):
+ * a person's Connect, Disconnect and deactivation, and the reopen of a device the server held over TCP
+ * (`fiscal-server-holds.ts#reopenServerHeld`). None lands between another's open and its write, and none inside a
+ * document printing on it. Null when the turn did not come in time: the caller answers 409.
+ */
+async function inOpenCloseTurn<T>(deviceId: string, run: () => Promise<T>): Promise<{ done: T } | null> {
+  try {
+    return { done: await deviceTurn(deviceId, run, { printsNothing: true, waitMs: openCloseTurnWaitMs }) }
+  } catch (e) {
+    if (e instanceof DeviceBusyError) return null
+    throw e
+  }
+}
+const BUSY = { message: 'A document is printing on this fiscal device. Nothing was changed: try again once it has finished.', code: 'device_busy' }
 import { holderOf, livePresenceByDevice } from 'services/biz/fiscal-presence.service'
+import { DeviceBusyError, deviceTurn } from 'fiscal/device-turn'
+import { fiscalOperation } from 'fiscal/in-flight'
+import type { ZReportResult } from 'fiscal/types'
+import { settleAsOpener } from '../invoicing/lib/owed-z.js'
+import { lgrsZOf, lgrsZOn } from '../invoicing/lib/close-not-recorded.js'
 
 /** A report from the device page, audited on the device (POS Sessions audits on the session). */
 function deviceReport(status: Status, orgId: string, userId: string, device: DeviceRow, report: DeviceReportRequest) {
@@ -75,19 +117,37 @@ function sanitizeDevice(device: any, runsDevices: boolean) {
   return safe
 }
 
+/** A session a Z on this device would close the fiscal day under, as the page names it. */
+interface SessionUnderZ { id: string; number: string; cashier: string }
+
 /**
  * The sessions a Z on this device would close the fiscal day under: every one of its warehouse that is not closed. A
  * warehouse's sessions print on its devices. A close's own Z is not this route, and comes with its session's figures.
+ * ⚠ #1349 (eleventh review): a session that carries LGR's Z on this device (an earlier close's, which printed and could
+ * not be recorded) has its fiscal day closed already: it is listed apart (`closedByLgrsZ`, with that Z's number), to be
+ * closed without a fiscal report, and never described as needing this Z. Listed with the others, a manager who
+ * confirmed printed another Z over it. Whether the device's own day takes a Z is a separate question, and unchanged; the
+ * page still asks before it (`closed_by_lgrs_z`, twelfth review), saying the Z closes the device's NEXT fiscal day.
  */
-async function sessionsUnderZ(orgId: string, device: any): Promise<{ id: string; number: string; cashier: string }[]> {
-  if (!device.warehouseId) return []
-  const open: any[] = await POSSession.find({ orgId, warehouseId: device.warehouseId, status: { $ne: 'closed' } }, { sessionNumber: 1, cashierId: 1 }).sort({ openedAt: 1 }).lean().exec()
+async function sessionsUnderZ(orgId: string, device: any): Promise<{ sessions: SessionUnderZ[]; closedByLgrsZ: Array<SessionUnderZ & { zReportNumber?: string }> }> {
+  if (!device.warehouseId) return { sessions: [], closedByLgrsZ: [] }
+  const open: any[] = await POSSession.find(
+    { orgId, warehouseId: device.warehouseId, status: { $ne: 'closed' } },
+    { sessionNumber: 1, cashierId: 1, zReportNumber: 1, zReport: 1, fiscalClosedAt: 1, fiscalDeviceId: 1 },
+  ).sort({ openedAt: 1 }).lean().exec()
   const people: any[] = open.length ? await User.find({ _id: { $in: open.map(s => s.cashierId) } }, { firstName: 1, lastName: 1 }).lean().exec() : []
   const nameOf = (id: unknown) => {
     const person = people.find(p => String(p._id) === String(id))
     return person ? `${person.firstName ?? ''} ${person.lastName ?? ''}`.trim() : ''
   }
-  return open.map(s => ({ id: String(s._id), number: s.sessionNumber, cashier: nameOf(s.cashierId) }))
+  const deviceId = String(device.id ?? device._id)
+  // LGR's Z on this device: one the session says printed on another device closed that device's day, not this one's.
+  const lgrsHere = (s: any) => lgrsZOn(s, deviceId)
+  const named = (s: any): SessionUnderZ => ({ id: String(s._id), number: s.sessionNumber, cashier: nameOf(s.cashierId) })
+  return {
+    sessions: open.filter(s => !lgrsHere(s)).map(named),
+    closedByLgrsZ: open.filter(lgrsHere).map(s => ({ ...named(s), ...lgrsZOf(s) })),
+  }
 }
 
 // ── Fiscal Devices ──
@@ -213,19 +273,40 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     )
     if (targetError) return status(400, targetError)
 
-    const updated = await r.fiscalDevices.updateInOrg(id, orgId, changes as any)
+    const edit = async () => {
+      // A live connection still runs the driver of the OLD manufacturer: the edit closes it, below.
+      const closes = !!body.manufacturer && body.manufacturer !== existing.manufacturer && isDeviceConnected(id)
+      // B51: a deactivation, a type off TCP or that close ends the server's hold: no start opens the device again.
+      const endsHold = editEndsServerHold(existing, changes, closes)
+      const saved = await r.fiscalDevices.updateInOrg(id, orgId, changes as any, {}, endsHold ? { unset: ['serverHeldAt'] } : {})
 
-    // A live connection still runs the driver of the OLD manufacturer — replace it.
-    if (body.manufacturer && body.manufacturer !== existing.manufacturer && isDeviceConnected(id)) {
-      // ⚠ `desktop` rebinds exactly like `browser`: both are bridges holding a port on the far
-      // end of a socket, and the driver lives here either way. Only the transport differs, and
-      // `rebindBridgePrinter` does not care which — it looks the socket up by (org, number).
-      if (existing.connectionType === 'browser' || existing.connectionType === 'desktop') {
-        // ⚠ `orgId` is part of the bridge's key now (two orgs may use the same device number).
-        if (!rebindBridgePrinter(id, orgId, existing.deviceNumber, body.manufacturer)) await disconnectDevice(id)
-      } else {
-        await disconnectDevice(id)
+      // A live connection still runs the driver of the OLD manufacturer — replace it.
+      if (closes) {
+        // ⚠ `desktop` rebinds exactly like `browser`: both are bridges holding a port on the far
+        // end of a socket, and the driver lives here either way. Only the transport differs, and
+        // `rebindBridgePrinter` does not care which — it looks the socket up by (org, number).
+        if (existing.connectionType === 'browser' || existing.connectionType === 'desktop') {
+          // ⚠ `orgId` is part of the bridge's key now (two orgs may use the same device number).
+          if (!rebindBridgePrinter(id, orgId, existing.deviceNumber, body.manufacturer!)) await disconnectDevice(id)
+        } else {
+          await disconnectDevice(id)
+          // Closed: its presence row goes with it, as at a Disconnect.
+          await releaseServerDevice(orgId, String(existing.deviceNumber))
+        }
       }
+      return saved
+    }
+    // #1448: an edit that may end the server's hold or close the device (a deactivation, a type off TCP, another
+    // manufacturer) does it in the device's turn, as a Disconnect does.
+    const mayEndHold = body.isActive === false || (body.connectionType !== undefined && body.connectionType !== 'tcp') ||
+      (!!body.manufacturer && body.manufacturer !== existing.manufacturer)
+    let updated: Awaited<ReturnType<typeof edit>>
+    if (mayEndHold) {
+      const turn = await inOpenCloseTurn(id, edit)
+      if (!turn) return status(409, BUSY)
+      updated = turn.done
+    } else {
+      updated = await edit()
     }
 
     createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'fiscal', entityType: 'fiscal_device', entityId: id, entityName: existing.name })
@@ -267,9 +348,14 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     const existing = await r.fiscalDevices.findOne({ id, orgId } as any)
     if (!existing) return status(404, { message: 'Fiscal device not found' })
 
-    await r.fiscalDevices.updateInOrg(id, orgId, { isActive: false, deactivatedAt: new Date() } as any)
-    await disconnectDevice(id)
-    await releaseServerDevice(orgId, String(existing.deviceNumber))
+    // B51: deactivated, it is no longer the server's to open again at a start. #1448: in the device's turn, so no open
+    // (the reopen's, a Connect's) lands between this write and the close.
+    const turn = await inOpenCloseTurn(id, async () => {
+      await r.fiscalDevices.updateInOrg(id, orgId, { isActive: false, deactivatedAt: new Date() } as any, {}, { unset: ['serverHeldAt'] })
+      await disconnectDevice(id)
+      await releaseServerDevice(orgId, String(existing.deviceNumber))
+    })
+    if (!turn) return status(409, BUSY)
 
     createAuditEntry({ orgId, userId: user.id, action: 'deactivate', module: 'fiscal', entityType: 'fiscal_device', entityId: id, entityName: existing.name })
 
@@ -302,21 +388,37 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     }
 
     // FR-24.45: the device is the server's while it holds the presence row; not when another holds it.
-    const heldBy = await holdServerDevice({ orgId, deviceNumber: String(device.deviceNumber), deviceId: id, label: device.name || 'the server' })
-    if (heldBy) return status(409, { message: `This device is already connected by ${heldBy}.`, code: 'bridge_in_use' })
-    try {
-      const config = buildConnectionConfig(device.connectionType, device.connectionParams || {})
-      await connectDevice(id, device.manufacturer, config)
-      await r.fiscalDevices.updateInOrg(id, orgId, { status: 'online', lastCommunicationAt: new Date() } as any)
-      return { message: 'Connected', status: 'online' }
-    } catch (e: any) {
-      // A refused address is the device's configuration, not a broken printer: nothing was
-      // opened, and the device is NOT marked `error`, which would stop every sale on it.
-      await releaseServerDevice(orgId, String(device.deviceNumber))
-      if (e instanceof FiscalTargetError) return status(422, { message: e.message, code: e.code })
-      await r.fiscalDevices.updateInOrg(id, orgId, { status: 'error' } as any)
-      return status(500, { message: `Connection failed: ${e.message}` })
-    }
+    // B51 (row 94): a Connect that fails ends the server's hold, so no start opens the device again; one over TCP that
+    // opens it marks it (`serverHeldAt`), so the API that serves after a stop opens it again by itself.
+    // #1448: the hold, the open and the writes in the device's turn, as the reopen's and a Disconnect's.
+    const endHold = { unset: ['serverHeldAt'] }
+    const turn = await inOpenCloseTurn(id, async () => {
+      const heldBy = await holdServerDevice({ orgId, deviceNumber: String(device.deviceNumber), deviceId: id, label: device.name || 'the server' })
+      if (heldBy) {
+        // #1448 mend 1: a holder of kind `server` is another process's API, the one before this one, which lets the device
+        // go only at the end of its stop; this API's reopen waits for it (`reopenServerHeld`) and opens the device from
+        // its mark. So the mark stays: removed, the reopen would find it `gone` and nothing would open the printer.
+        if (heldBy.kind !== 'server') await forgetServerHeld(id, orgId)
+        return status(409, { message: `This device is already connected by ${heldBy.label}.`, code: 'bridge_in_use' })
+      }
+      try {
+        const config = buildConnectionConfig(device.connectionType, device.connectionParams || {})
+        await connectDevice(id, device.manufacturer, config)
+        await r.fiscalDevices.updateInOrg(id, orgId, { status: 'online', lastCommunicationAt: new Date(), ...(device.connectionType === 'tcp' ? { serverHeldAt: new Date() } : {}) } as any)
+        return { message: 'Connected', status: 'online' }
+      } catch (e: any) {
+        // A refused address is the device's configuration, not a broken printer: nothing was
+        // opened, and the device is NOT marked `error`, which would stop every sale on it.
+        await releaseServerDevice(orgId, String(device.deviceNumber))
+        if (e instanceof FiscalTargetError) {
+          await forgetServerHeld(id, orgId)
+          return status(422, { message: e.message, code: e.code })
+        }
+        await r.fiscalDevices.updateInOrg(id, orgId, { status: 'error' } as any, {}, endHold)
+        return status(500, { message: `Connection failed: ${e.message}` })
+      }
+    })
+    return turn ? turn.done : status(409, BUSY)
   }, { isSignIn: true, fiscalDevice: deviceFromParams })
   .post('/:id/disconnect', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -326,9 +428,14 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     const device = await r.fiscalDevices.findOne({ id, orgId } as any)
     if (!device) return status(404, { message: 'Fiscal device not found' })
 
-    await disconnectDevice(id)
-    await releaseServerDevice(orgId, String(device.deviceNumber))
-    await r.fiscalDevices.updateInOrg(id, orgId, { status: 'offline' } as any)
+    // #1448: in the device's turn, so the reopen's open and its `online` never land between this close and this write.
+    const turn = await inOpenCloseTurn(id, async () => {
+      await disconnectDevice(id)
+      await releaseServerDevice(orgId, String(device.deviceNumber))
+      // B51: let go by a person, it is no longer the server's to open again at a start.
+      await r.fiscalDevices.updateInOrg(id, orgId, { status: 'offline' } as any, {}, { unset: ['serverHeldAt'] })
+    })
+    if (!turn) return status(409, BUSY)
 
     return { message: 'Disconnected', status: 'offline' }
   }, { isSignIn: true, fiscalDevice: deviceFromParams })
@@ -339,12 +446,10 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     const device = await r.fiscalDevices.findOne({ id, orgId } as any)
     if (!device) return httpStatus(404, { message: 'Fiscal device not found' })
 
-    const deviceStatus = await getDeviceStatus(id)
-    if (deviceStatus.connected) {
-      await r.fiscalDevices.updateInOrg(id, orgId, { status: 'online', lastCommunicationAt: new Date() } as any)
-    } else {
-      await r.fiscalDevices.updateInOrg(id, orgId, { status: 'offline' } as any)
-    }
+    const deviceStatus = await getDeviceStatusAnew(id)
+    // #1481: what the read found is the device's reach, kept outside the request (no write of this read), home-guarded
+    // by its org, and skipped quietly off the org's home: a mirror answers the read all the same.
+    await noteDeviceState(orgId, id, deviceStatus.connected)
 
     return { deviceStatus }
   }, { isSignIn: true, fiscalDevice: deviceFromParams })
@@ -352,6 +457,7 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
    * The device page's Z. ⚠ It closes the device's day whoever is selling on it: with a session open, that session's close
    * then read 0.00 from the device against what LGR counted. So it asks first, with 409 `sessions_open` naming them, and
    * goes through when asked again with `confirmed: true`. A session's close is not this route, and is not asked.
+   * #1349 (twelfth review): with only sessions whose day LGR's Z closed, it asks too, as 409 `closed_by_lgrs_z`.
    */
   .post('/:id/z-report', async ({ params: { orgId, id }, user, status, body }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -362,21 +468,43 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     if (!device) return status(404, { message: 'Fiscal device not found' })
 
     return onDevice(status, device, 'Z-Report', { feature: 'zReport' }, async (printer) => {
-      if ((body as any)?.confirmed !== true) {
-        const sessions = await sessionsUnderZ(orgId, device)
-        if (sessions.length) {
-          return status(409, {
-            code: 'sessions_open',
-            sessions,
-            message: `Sessions ${sessions.map(s => s.number).join(', ')} are open on this device's warehouse. A Z-report closes the device's day under them, and their close then reads 0.00 from the device. Close them first, or send it again with confirmed.`,
-          })
-        }
+      // #1349 (eleventh review): the sessions whose day LGR's Z closed are named apart, never as sessions this Z closes.
+      // ⚠ They still ask for a confirmation (twelfth review, reversing part of the eleventh's ruling), in words of their
+      // own: their day is closed, and this Z closes the device's NEXT fiscal day (an empty one, or the sales rung after
+      // LGR's Z). Printed unasked, a manager who meant to "close" such a session printed a Z of a day nobody looked at.
+      const { sessions, closedByLgrsZ } = await sessionsUnderZ(orgId, device)
+      const apart = closedByLgrsZ.length ? { closedByLgrsZ } : {}
+      const next = closedByLgrsZ.map(s => `Session ${s.number} was closed by LGR's Z-report${s.zReportNumber ? ` No. ${s.zReportNumber}` : ''}`).join('; ')
+      const nextDay = next ? ` ${next}; this Z-report closes the device's NEXT fiscal day (empty, or the sales rung after it), and each of them is closed without a fiscal report.` : ''
+      const confirmed = (body as any)?.confirmed === true
+      if (!confirmed && sessions.length) {
+        return status(409, {
+          code: 'sessions_open',
+          sessions,
+          ...apart,
+          message: `Sessions ${sessions.map(s => s.number).join(', ')} are open on this device's warehouse. A Z-report closes the device's day under them, and their close then reads 0.00 from the device. Close them first, or send it again with confirmed.${nextDay}`,
+        })
       }
-      const result = await printer.printDailyZReport()
+      if (!confirmed && closedByLgrsZ.length) {
+        return status(409, { code: 'closed_by_lgrs_z', sessions: [], closedByLgrsZ, message: `${nextDay.trim()} Send it again with confirmed to print it.` })
+      }
+      // FR-9.12 (#1349, third review): a device that owes a session's Z prints that one, once: the page's Z IS the owed Z,
+      // and settles it. Its own after it printed a second, empty one. In one turn, so nothing prints between the look and
+      // the Z, and the owed Z is no turn's opener here. Run as one (`settleAsOpener`, eighteenth review): what it throws but
+      // the device's refusal is the server's (a 500 by its ref, the device untouched); this Z's own driver errors stay the device's.
+      const done = await fiscalOperation(() => deviceTurn(id, async () => {
+        const owed = await settleAsOpener(id, { userId: String(user.id), operatorCode: user.operatorCode })
+        return owed ? { owed } : { result: await printer.printDailyZReport() }
+      }, { noOpener: true }))
+      if ('owed' in done && done.owed) {
+        // The trail is the sessions' (`z_report`, or `z_report_found` for an attempt found to have printed).
+        return { ...(done.owed.z ? { zReport: done.owed.z } : {}), owedZ: { sessions: done.owed.sessions, found: !done.owed.z }, ...apart }
+      }
+      const result = (done as { result: ZReportResult }).result
 
       createAuditEntry({ orgId, userId: user.id, action: 'z_report', module: 'fiscal', entityType: 'fiscal_device', entityId: id, entityName: `Z-Report #${result.reportNumber}` })
 
-      return { zReport: result }
+      return { zReport: result, ...apart }
     })
   }, { isSignIn: true, fiscalDevice: deviceFromParams, body: t.Optional(t.Object({ confirmed: t.Optional(t.Boolean()) })) })
   /**

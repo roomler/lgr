@@ -4,14 +4,16 @@
  */
 import { computed } from 'vue'
 import { formatPrice } from 'ui-shared/format'
-import { computeTotals, lineAmounts, round2 } from '../document-payload'
+import { lineFigures } from 'config/line-amounts'
+import { shownAmount } from 'config/money-sign'
+import { computeTotals, round2 } from '../document-payload'
 import type { FormState, Line } from './state'
 
 export function useFormTotals(s: FormState) {
-  const { config, form, baseCurrency, localeCode, formatCurrency } = s
+  const { config, form, roundsLines, baseCurrency, localeCode, formatCurrency } = s
 
   // ── totals + formatting ──
-  const totals = computed(() => computeTotals(form.lines, config))
+  const totals = computed(() => computeTotals(form.lines, config, roundsLines.value))
   const subtotal = computed(() => totals.value.subtotal)
   const discountTotal = computed(() => totals.value.discountTotal)
   const taxTotal = computed(() => totals.value.taxTotal)
@@ -20,26 +22,36 @@ export function useFormTotals(s: FormState) {
   /** What VAT is charged on: the subtotal less the line discounts, from the same rounded parts as the total. */
   const taxBase = computed(() => round2(totals.value.subtotal) - round2(totals.value.discountTotal))
 
+  /** The line's gross for the lineTotal column, to the cent: the figure every print of the document shows for it. */
   function computeLineTotal(l: Line): number {
-    return lineAmounts(l, config.line.hasDiscount).total
+    return lineFigures(l, config.line.hasDiscount, roundsLines.value).gross
   }
   /**
    * The line's net amount for the lineSubtotal column: qty × unit price LESS the line discount,
    * before tax. It showed qty × unit price, so a discounted line displayed its pre-discount
-   * amount as the line's value — what users asked to have fixed.
+   * amount as the line's value — what users asked to have fixed. To the cent, by the rule every print of the
+   * document reads (`config/line-amounts#lineFigures`, owner, 2026-12-12), so the page and the PDF say the same.
    */
   function computeLineSubtotal(l: Line): number {
-    return lineAmounts(l, config.line.hasDiscount).taxable
+    return lineFigures(l, config.line.hasDiscount, roundsLines.value).net
   }
   function fmtCurrency(amount: number): string {
     return formatCurrency(amount, form.currency || baseCurrency.value, localeCode.value)
+  }
+  /**
+   * One of the document's amounts as it is shown (owner, 2026-12-17, #1340): a credit note's with a minus, on the sales
+   * side and the purchase side alike (`config/money-sign`). Display only: the lines keep the positive quantities and
+   * prices the person types, and the totals the payload and „Словом" are built from stay as they are.
+   */
+  function fmtAmount(amount: number): string {
+    return fmtCurrency(shownAmount(config.apiType, amount))
   }
   /** A unit price (a line's, the cost a line was received at): four decimals, where an amount has two (FR-31 D-5). */
   function fmtPrice(price: number): string {
     return formatPrice(price, form.currency || baseCurrency.value, { lang: localeCode.value })
   }
 
-  return { totals, subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtPrice }
+  return { totals, subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtAmount, fmtPrice }
 }
 
 export type FormTotals = ReturnType<typeof useFormTotals>

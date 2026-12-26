@@ -18,9 +18,11 @@
  * - **Never overwritten, never deleted**: a document lgrai.app already has (changed on both sides), a
  *   deletion, a sale naming what lgrai.app does not hold, and every kind not listed here are left for a
  *   person, each with its reason.
- * - ⚠ **A legal number lgrai.app gave to another document** is not imported here: that collision is
- *   resolved by a credit note and a re-issue, never by an edit (FR-20.51). A draft's number is no legal
- *   number: a draft whose number is taken gets the next one, and keeps the site's in `importedFrom`.
+ * - ⚠ **A legal number lgrai.app gave to another document** is imported beside it, never renumbered:
+ *   both exist on paper, so both are in the books. The imported one is flagged `numberClash` with the
+ *   other, and the later of the two is annulled by a credit note and re-issued
+ *   (`number-clash.service.ts`), never edited here (FR-20.51). A draft's number is no legal number: a
+ *   draft whose number is taken gets the next one, and keeps the site's in `importedFrom`.
  * - **Numbering continues above** every number imported (`ensureSequenceAtLeast`), the УНП included.
  * - **Resumable**: one row per document (`fenced_import_items`), written when it is done, and every
  *   booking checks what it would create first: a crash, a restart or another pod repeats nothing.
@@ -45,6 +47,7 @@ import { withMovementNumber } from '../movement-number.js'
 import { continuousSuffixOf, draftSequenceKeyFor, getNextDraftInvoiceNumber, sequenceKeyFor } from '../invoice-numbering.service.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { ensureSequenceAtLeast, isContinuousSeries } from '../sequence.service.js'
+import { numberYear } from '../org-day.js'
 import { confirmMovement } from '../warehouse.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { idKey } from '../replication/pages.js'
@@ -180,13 +183,13 @@ function seriesPart(number: unknown): { year: number; n: number } | null {
 export async function continueSeries(orgId: string, doc: Doc): Promise<void> {
   let part = seriesPart(doc.invoiceNumber)
   const key = doc.status === 'draft' ? draftSequenceKeyFor(doc.type, doc.direction) : sequenceKeyFor(doc.type, doc.direction)
-  // A continuous series' number carries no year (`INV-3000004106`). It is recorded on this year's
-  // row: any row keeps the series above it (`getNextContinuousNumber`). Read by the series' own
-  // prefixes, and only where the org numbers so: a trailing run of digits alone is no number of a
-  // series (a till day's `CSR-<date>` would send the cash sales to the millions).
+  // A continuous series' number carries no year (`INV-3000004106`). It is recorded on its issue date's year's
+  // row, in the org's zone, as the allocation writes its mirror (#1402): any row keeps the series above it
+  // (`getNextContinuousNumber`). Read by the series' own prefixes, and only where the org numbers so: a trailing run
+  // of digits alone is no number of a series (a till day's `CSR-<date>` would send the cash sales to the millions).
   if (!part && key && doc.status !== 'draft' && await isContinuousSeries(orgId, key)) {
     const n = await continuousSuffixOf(orgId, key, doc.invoiceNumber)
-    if (n !== null) part = { year: new Date().getFullYear(), n }
+    if (n !== null) part = { year: await numberYear(orgId, doc.issueDate), n }
   }
   if (part && key) await ensureSequenceAtLeast(orgId, key, part.year, part.n)
   // The УНП: `<device>-<operator>-<number>`, counted per device.
@@ -327,7 +330,7 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
         kept = { ...kept, numberClash: { withId: clash._id, withNumber: number, source: ctx.source.kind, at: ctx.at } }
         clashed = String(clash._id)
       } else {
-        const next = await getNextDraftInvoiceNumber(ctx.orgId, doc.direction, doc.type)
+        const next = await getNextDraftInvoiceNumber(ctx.orgId, doc.direction, doc.type, doc.issueDate)
         if (!next) return skipped('number_taken', `no draft series for ${doc.type}`, number)
         kept = { ...asKept(doc, ctx, number), invoiceNumber: next }
       }
@@ -406,7 +409,7 @@ export async function importMovement(ctx: Ctx, doc: Doc, listed: ReadonlySet<str
       await withMovementNumber(ctx.orgId, (movementNumber) => {
         kept.movementNumber = movementNumber
         return insert()
-      })
+      }, { day: kept.date })
     } else {
       await insert()
     }

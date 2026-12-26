@@ -1471,3 +1471,124 @@ Published 2026-12-08 15:56 UTC from draft 473555600 (its `target_commitish` was 
 - Desktop CI on the tag (run 48099809281) passed on its first attempt: the three builds, and the Windows smoke with 14 cases passed. CI on the tag (run 48099809322) passed too.
 - Offered to the fleet by lgr-deploy `d266632` (`DESKTOP_RELEASE_VERSION` 0.1.17), by lgr-deploy's *Promote a desktop release* workflow: a dry run first (run 48100078316), then the offer (run 48102150418). ArgoCD is Synced and Healthy, and both new pods read it.
 - Through `/api/desktop/download/0.1.17`, the page answers 200, and the MSI, the Windows installer and its `.sig` come back with the release's own sha256 digests. The updater manifest the hub builds for a Windows till names that installer, and its signature is that `.sig`.
+
+#### desktop-v0.1.18 (2026-12-21), against a lab master (LGR Server test build of `21dcb5d3`)
+
+**What changed:** the shell takes its turn to install (FR-20 B56, #1287, #1418).
+
+- **A till asks its hub for the turn before it installs, and installs only on its yes** ([the turn's protocol](../architecture/the-turn-protocol.md)). The first question takes the turn; the till shows its notice, then asks the second question, and from its yes it refuses every new fiscal command until the turn ends. It says `installing`, then `started` once the new version reaches its UI, then its verdict.
+- **The shell launches every installer itself, and keeps its process id and start time** in `turn-state.json`, beside `update-state.json`, before the installer runs.
+- **A version is fetched once and kept** as the candidate while it waits for its turn. A page of the shell loaded again does not throw it away; only its install, or a crash loop's refusal of it, settles it (`main.rs#shell_ready`).
+- **An admin's *Update all* is acted on** by a 0.1.18 till with automatic updates off ("update requested by an admin: checking now"). A 0.1.17 till logs the request and does nothing more: its window has no listener for it.
+
+`packages/desktop` changes only in #1418 since 0.1.17: `update.rs`, `install.rs`, `main.rs`, `bridge.rs`, `enroll.rs`, `presence.rs` and `Cargo.toml`. `packages/desktop-ui` changes the window's update notice and its words in the four languages.
+
+**What it proves that 0.1.17 could not.** The baseline is 0.1.17 on the same hub (part 1 of the turn below): a till from before the turn can only be held by the manifest the hub withholds (the legacy hold), and the hub cannot refuse its sales while it installs. The red runs of this entry are a forced failure (a throwaway build that crash-loops) and sales that the hub's door refused while a till held its turn.
+
+**Lanes:** one gate of four parts, all run against the signed draft's own bytes (draft 490891932, run 50757234919, from `21dcb5d3`), staged on the build host and checked against GitHub's digests. Harness `a556bc6c` (lgr-deploy). N-1 is 0.1.17's per-user installer, named to the cells by its staged and verified folder: a release of the now private repository is not fetched without a token, and the first desk cell stopped on that before it ran anything. The table, 214 rows (147 PASS, 6 FAIL, 61 NA), and its expected failures are attached to the draft, each signed with the field-run key.
+1. **#999's lane `desk-rollback-win11`: RED, 3 PASS and 5 FAIL**, on two runs of the gate and a third kept for inspection (runs `g0118r-20261221-092743`, `g0118r-20261221-094401`, `g0118r-probe-20261221-125013`).
+   - `install`, `enroll` and `good-update` passed: the till went from 0.1.17 to 0.1.18 by its Install button.
+   - `keep` failed: on 0.1.18, one press of Install for the throwaway 0.1.999 answered `install_in_progress` within half a second of the check, every time. `update-state.json` then reads `attempting: 0.1.999`, so an attempt did begin. In the kept run, 9 minutes later, no installer had started, 0.1.18 still ran, and its log had no line after the refusal. `crash-loop`, `rollback`, `reported` and `refused` were not asked.
+   - The likely cause, read from the code and not seen as a panic message: B56 made `install_update` a `#[tauri::command(async)]`, which runs the command's body on Tauri's async runtime. On its way to the installer the body calls `tauri::async_runtime::block_on` (`install.rs`, the updater's check and download), and tokio refuses a `block_on` inside its own runtime. The first call would then end before the shell answers, with the `installing` flag left set, and the window's IPC would send the same command again, to be answered `install_in_progress`. An install the update loop makes runs on its own thread, so *Update all* and automatic updates install (as in the turn below). Only the Overview's Install button fails, and from then on that till answers `install_in_progress` to every install until the shell restarts.
+2. **The desk cells, cell for cell as on 0.1.17:** code 12/0/7, key 11/0/8, msi/admin 13/0/6, ubuntu 3/0/16. `clock-skew` passed on the three Windows cells with the guest 180 min out.
+3. **The corporate cells, on the golden `win11-corp-lgr-20261208`** (proven again as the standard user before the cells ran):
+   - **msi/user: 14 PASS, 0 FAIL, 5 NA** (run `g0118corp-msi-20261221-104354`). `proxy-tls` passed: the proxy read the shell's enrollment, token, update check and presence socket inside the TLS it intercepted.
+   - **nsis/user: refused, and legibly** (run `g0118corp-nsis-20261221-105719`): AppLocker refused the standard user's per-user installer, with event 8004, and `install` FAILED as expected (lgr-deploy#148), the other 18 checks NA.
+4. **The four shops** (each till on this draft from its per-machine MSI, each master on server-v0.1.14): `shop-ubuntu` 23/23, `shop-win11` 23/23, `shop-ubuntu-nomcast` 22 PASS with its `rediscover` NA, and `shop-win10` 23/23.
+
+**The turn on real tills** (run sheet: [desktop-v0.1.18-turn-run-sheet.md](FR-14-field-runs/desktop-v0.1.18-turn-run-sheet.md), written before the run).
+- **The hub was not production.** It was a lab master (`shop-ubuntu-linked` at Full, `--only setup --keep`) on a test build of LGR Server from `21dcb5d3`, linked to a throwaway global (global-eph, run `lk-1221082350`) that offered each desktop version (`offer-desktop`). The master was given an update window of `00:00-23:59` so its gate could be read at any hour.
+- **Two Windows 11 tills of the shop's org, whose hub is the master.** Till A (desktop `…1d3c`) has no device. Till B (desktop `…0eb8`) carries the shop's Eltrade (the simulator behind its COM1). Both started on 0.1.17's per-user installer with automatic updates off.
+- **The versions:** N is the draft's own per-user installer. The throwaway builds, never merged, were dispatched `draft=true`, signed with the release key, from `21dcb5d3` plus one commit that panics before the UI while a marker file sits in the app's data folder: `0.1.999` (draft 490898417, run 50758186816) and `0.1.1000` (draft 490945691, run 50765753171). Tauri's MSI takes no text in a version, so the builds carry none.
+- **Evidence:** the master's `desktoprollouts` documents every 5 s, its gate and the API's `tillTurn` every 2 s, each till's `turn-state.json` and `update-state.json` every 250 ms with its processes, each till's `lgr-desktop.log`, and the API's log.
+- **Where the run left the sheet.**
+  - It ran in three rounds: 0.1.17 to 0.1.18, then 0.1.999, then 0.1.1000.
+  - The second throwaway build (0.1.1000) was added because the crash of 0.1.999 stopped that version's rollout in the shop. Till A, which had already passed 0.1.999, was put back on 0.1.18 by hand so that two tills could ask for one version at once.
+  - The sale in hand was said through the till window's own route (`/api/till-word`), which the sale page uses.
+  - The sales at the door were rung from Till A's window, because Till B's own window closes when its installer runs.
+
+1. **(f) A legacy till updates as before (section 8): PASS.** Global offered 0.1.18 and the master kept it. *Update all* at 08:33:10 reached both 0.1.17 tills, which did nothing with it (see above), so automatic updates were turned on at 08:34:48.
+   - Till B deferred by 0.1.17's own rule (a fiscal command in the last 10 minutes). Till A's manifest request took the legacy hold at 08:36:35 (`legacy: true`, `legacyUntil` 20 minutes on, `from: 0.1.17`). A installed 0.1.18 and reached its UI at 08:36:40, and its report ended the hold as passed at 08:36:40.841.
+   - Till B took the next legacy hold at 08:38:38, installed, and was passed at 08:38:51.129. Both tills ran 0.1.18, one after the other.
+   - The master served two manifests with 0.1.18 and no 204 (`desktop-served`), so the 204 to a second till during a hold was not exercised: B was held back by its own rule, not the hub's.
+2. **(a) Two tills never install at once: PASS** (third round, 0.1.1000).
+   - At 09:21:16 the hub gave Till B the turn. A second *Update all* made Till A ask at 09:21:19 while B held it, and A was answered `turn_held`.
+   - B said `confirmed`, then `installing`, then `started` of 0.1.1000 at 09:21:29, and was passed at 09:21:30.646. The hub then told A the turn was free ("a till that waits for it asks again", 09:21:30.533), and A took it, installed, and was passed at 09:21:46.636.
+   - In none of the three rounds did two tills hold a turn or run an installer at the same time.
+   - Earlier the same round, A had been answered `way_back_needed`, because the first till of a version must keep a way back and A kept none (it had been put back on 0.1.18 by hand for this round).
+3. **(d) The installer the shell launches: PASS** (Till A, 0.1.18 to 0.1.999, first round).
+   - `turn-state.json` held the turn at `installing` at 08:50:56.042 and named the candidate installer at 08:50:56.570. At 08:50:57.364 it kept `installers: [{pid 7928, start …}]`, and that process was `candidate_0.1.999_x64-setup.exe`; the log says "installer started (pid 7928), exiting for it" at 08:50:57.182.
+   - A came back on 0.1.999 at 08:50:58.959, the hub acknowledged `started` at 08:50:59.483, and the file said `step: started, ui: true` at 08:50:59.708.
+   - The verdict was acknowledged at 08:51:00.544 and the hub passed A at 08:51:00.586. On Till B (second round) the file also held `confirmed` before `installing`, with the installer's pid 7616, and the hub's turn was `sealed`.
+4. **(c) The server's update gate stays held while a till installs: PASS.**
+   - The gate was open at 08:40:24. From Till A's yes at 08:50:46 it said "a till is updating in its turn", and `tillTurn` was `held: true`, with `installSince` 08:50:55.994 once A said `installing`.
+   - It opened again at 08:51:02, once A's turn had ended.
+   - In the later rounds a POS session was open, and the gate named it first ("1 POS session(s) open"), as its order says, while `tillTurn` still said `held: true`.
+5. **(b) A till that sells is not given the turn, and a till given the yes refuses new sales: PASS.**
+   - In the second round, Till B's window said a sale in hand (`POST /api/till-word`, every 30 s). Its ask at 08:57:59 was answered `sells`, the rollout kept it waiting (`waiting: …0eb8: sells`), and no turn was kept for it.
+   - Once the window said idle (08:58:17), its next ask at 08:59:00 got the turn. The shell logged "the second question is asked: no new fiscal command begins until its answer", then "the till is updating: new fiscal commands are refused".
+   - In the third round, Till A's window rang one sale after another in a session on Till B's store, whose device B carries:
+     - 9 printed on B's device until B's second question;
+     - from B's yes (the hub's confirm at 09:21:26.340) to B's exit, 4 were refused `409 till_updating` in 5 to 13 ms, and they wrote nothing (the numbers run on from CS-2026-00013 to CS-2026-00014);
+     - the next one, asked as B's installer ran, waited for B's bridge (#869, 1673 ms) and printed once B had said `started` of 0.1.1000.
+   - When Till A then held its own turn, the sales from its own window were refused `409 till_updating` until it exited.
+   - A note for the coordinator, from the second round: a sale asked from another till's window while B's turn was held, but after B's device had gone offline, was saved without a receipt (CS-2026-00004). The door refuses by the device a sale would print on, and with no device connected there was none. The test org allows a sale with no connected printer; an org that requires one refuses it as `fiscal_device_not_connected`.
+6. **(e) A forced failure and the way back: PASS for the crash loop; `failed` and the way back's second question NOT RUN.**
+   - Till B installed 0.1.999 with the marker in place (second round). Its turn held through three starts, the harness's own task starting it each time. The start guard then logged "0.1.999 crash-looped (3 starts in a row without the UI); going back to 0.1.18 with its kept installer" (09:00:54.535). The way back's installer was pid 10544 (`/S /UPDATE /R`), and `turn-state.json` kept it beside the first.
+   - B was back on 0.1.18 at 09:00:56.9, said `verdict: back`, and the hub ended the turn at 09:00:57.077 (`failed: rolled_back`).
+   - The rollout of 0.1.999 STOPPED in the shop (`stoppedBy: failure`, `stopReason: rolled_back`), and Till A, asking for 0.1.999 afterwards, was answered `stopped`. B refuses 0.1.999 from then on (`refused: 0.1.999`, "refused_after_crash_loop").
+   - NOT RUN: the verdict `failed`, and so the way back's own second question, are said only by the check after an update, which is B57's: a 0.1.18 shell says `passed` at its UI and `back` after a way back by itself. The admin's *End this till's turn* was not run either: it needs a way back that cannot run, and none was made.
+
+What the run found, for the next releases:
+- **The Overview's Install button does not install on 0.1.18** (the rollback lane, above). *Update all* and automatic updates do. Until it is mended, a till whose Install was pressed takes no update until its shell restarts.
+- **`printer_unproven` holds every later device till.** The rollouts of 0.1.999 and 0.1.1000 both end with `deviceTillTook: true` and `printerAnswered: false`: a 0.1.18 shell never answers for its printer (B57's check does). In a shop with more than one till carrying a device, the first device till installs a version and the hub keeps the others waiting `printer_unproven` until B57. This run had one device till, so it did not hold anyone.
+- **A master serves no installer of a version older than the one it offers.** On 0.1.17 and 0.1.18 alike, a till that fetches its way back by version was answered 404 (`not_served`) by the master and installed without one ("no rollback kept"). The master kept only what global had offered it since it was installed. A 0.1.18 till that installed by its turn keeps the version it runs as its way back, so this binds only a till that kept none (here, A put back by hand).
+- **One word of each turn is logged as both heard and not heard.** In each of the four turns, the till logged "the hub has Started (or Verdict) of turn … (acted: true)" and, within 0.1 s, "the hub did not acknowledge Started (or Verdict) of turn …; it is said again". Two reports seem to carry the same word. The hub's rows hold one record of each, and no turn was the worse for it.
+
+**Third run (2026-12-21), on a new draft from `32a0e519`** (run sheet: [desktop-v0.1.18-turn-run-sheet-3.md](FR-14-field-runs/desktop-v0.1.18-turn-run-sheet-3.md), written before the run).
+
+- **Why it ran again.** The Overview's Install button of the second run (#1470) is mended by #1472 (master `32a0e519`): the command's body runs off the async runtime, `installing` is cleared on every way out, a panic inside an install is a failed attempt with its backoff, and the update loop catches a panic per tick. The install path changed, so 0.1.18 was built again: draft 491380338, run 50826146900, MSI sha256 `ad0f963e…`, per-user installer `60b78e0a…`. The second run's draft is deleted.
+- **The throwaway builds**, never merged, were built again on the new commit: `32a0e519` plus the same crash commit (branch `vmtest/desktop-0.1.999-d18c`, `48f7a2d7`), dispatched `draft=true`, `platforms=windows`, signed with the release key: `0.1.999` (draft 491380705, run 50826664035) and `0.1.1000` (draft 491385968, run 50826965404).
+
+**Lanes, again in full, against the new draft's own bytes:** the same gate (`run-gate0118b.sh`, harness `a556bc6c`) under a new label (`g18c`), so every cell ran again. The cells took the lab lock in turn with a server gate (0.1.17) that ran on the same lab. The table, 214 rows (152 PASS, 1 FAIL, 61 NA), and its expected failures (only `win11-corp/nsis/user@zeus#install`, roomler/lgr-deploy#148) are attached to draft 491380338, each signed with the field-run key. The gate ended `DESKTOP_V0118_RELEASABLE` at 21:30:20.
+1. **#999's lane `desk-rollback-win11`: GREEN, 8 of 8** (run `g18cr-20261221-150245`). `install`, `enroll` and `good-update` passed (0.1.17 to 0.1.18 by its Install button). Then **`keep` passed**: one press of the Overview's Install for 0.1.999 kept 0.1.18's installer first, byte for byte the draft's (`60b78e0a…`), and ran 0.1.999's.
+   - `crash-loop`: three starts without the UI.
+   - `rollback`: 0.1.18 back 2 s after the handover, not elevated.
+   - `reported`: global-eph's row holds `updateRecovery {kind: rolled_back, version: 0.1.999, fallback: 0.1.18, failedStarts: 3}`.
+   - `refused`: 0.1.18's check does not offer 0.1.999 again.
+   - The Install button of #1470 works on these bytes.
+2. **The desk cells, cell for cell as on 0.1.17:** code 12/0/7, key 11/0/8, msi/admin 13/0/6, ubuntu 3/0/16. `clock-skew` passed on the three Windows cells.
+3. **The corporate cells**, on the golden `win11-corp-lgr-20261208`, proven again (`g18cc-golden-20261221-183653`):
+   - **msi/user: 14 PASS, 0 FAIL, 5 NA**, with `proxy-tls` PASS.
+   - **nsis/user:** refused by AppLocker as expected (`install` FAIL, lgr-deploy#148; 18 NA).
+4. **The four shops** (each till on this draft, each master on server-v0.1.14): `shop-ubuntu` 23/23, `shop-win11` 23/23, `shop-ubuntu-nomcast` 22 PASS with its `rediscover` NA, and `shop-win10` 23/23.
+
+**The turn, short.** Only (d) and (e) ran again: their install path is the one that changed. (a), (b), (c) and (f) stand from the second run. The hub's code did not change, and the till's side of those steps runs through the update loop and the bridge, not through the Install button.
+- **The hub, again not production:** the same lab master (`shop-ubuntu-linked` at Full, `--only setup --keep`, the test build of LGR Server from `21dcb5d3`), linked to a new global-eph run (`lk-1221154156`, lab run `turn18-c-20261221-153720`). Till A (`…777e`) has no device. Till B (`…659e`) carries the shop's Eltrade.
+- **Both tills reached N by the legacy path first** (watched, not judged again). A held the legacy turn and was passed at 15:54:46. B deferred by 0.1.17's own rule (the till in use), took the next legacy turn at 15:56:48, and was passed at 15:57:10. Each 0.1.18 then kept its own installer as its way back (`last-good_0.1.18`, the draft's bytes).
+
+1. **(d) The installer the shell launches: PASS** (Till A, 0.1.18 to 0.1.999, its own automatic update on, Till B's off).
+   - The hub gave A the turn at 16:04:08. A logged the second question at 16:04:15.820, then "turn … of 0.1.999 kept at Confirmed" (.878), and the acknowledged `installing` (.932).
+   - `turn-state.json` held the turn at `installing` at 16:04:16.001, then named `candidate_0.1.999_x64-setup.exe` among its installer paths at 16:04:17.546. At 16:04:18.631 it kept `installers: [{pid 9668, start …}]`, and the guest's process 9668 was `candidate_0.1.999_x64-setup.exe`. The log says "installer started (pid 9668), exiting for it" at 16:04:18.475.
+   - A came back on 0.1.999 and said `started` at 16:04:30.079, and the hub acknowledged it at 16:04:30.092. The file said `ui: true` at 16:04:30.910, then `verdict: passed`, which the hub acknowledged at 16:04:31.188. The hub passed A at 16:04:31.182.
+   - The server's gate said "a till is updating in its turn" from 16:04:06.9, with `tillTurn.installSince` 16:04:15.934. It opened again at 16:04:33.4.
+2. **(e) A forced failure, and the way back: PASS** (Till B, 0.1.999, the marker in place).
+   - The hub gave B the turn at 16:07:41. It was sealed and `installing` by 16:07:52, with the installer's pid 9800 kept at 16:07:50.833.
+   - 0.1.999 started three times without its UI: once from its installer, and twice by the harness's task. At 16:08:08.260 the start guard logged "0.1.999 crash-looped (3 starts in a row without the UI); going back to 0.1.18 with its kept installer". `turn-state.json` kept the way back's installer beside the first (`last-good_0.1.18_x64-setup.exe`, pid 2492, `/S /UPDATE /R`) at 16:08:09.185.
+   - B was back on 0.1.18 at 16:08:10.290. Its verdict `back` was acknowledged, and the hub ended the turn at 16:08:10.884 (`failed: rolled_back`).
+   - The rollout of 0.1.999 STOPPED in the shop at the same moment (`stoppedBy: failure`, `stopReason: rolled_back`), and B refuses 0.1.999 (`update-state.json`: `refused: 0.1.999`).
+3. **(e) The admin's *End this till's turn*, when a way back cannot run: PASS** (not made in the second run).
+   - Global offered 0.1.1000. Till A took it first and was passed at 16:34:06.
+   - Till B's kept installer of 0.1.18 was then made invalid: its first 64 KiB zeroed, its size and `.sig` kept, and its sha256 `60b78e0a…` (N's) before. The marker stayed in place.
+   - On *Update all* at 16:34:38, B's shell found no way back: "no rollback kept for 0.1.1000: not_served (HTTP 404 …/0.1.18/…)". It installed anyway, as the first till of that version had gone before it. The hub gave it the turn at 16:34:43, and it was `installing` by 16:34:50.175, with `refusing: true` for B's device.
+   - After its third start without the UI (16:35:06.082), the start guard said "crash-looped … and is not rolled back: no_rollback_kept; the hub is told". The hub stored `updateRecovery: {kind: crash_loop, reason: no_rollback_kept, failedStarts: 3}`. The turn stayed B's at `installing`, and the gate stayed held.
+   - *End this till's turn* asked at 16:35:26 was refused `409 turn_not_quiet` ("said a word of its turn less than 15 minutes ago").
+   - Asked again at 16:50:10, 15 minutes after B's last word, it was taken (200). The turn passed on (`turn: null`), and B's device STAYED refused (`silentRefused: [{… deviceIds: [B's Eltrade]}]`). The gate opened at once.
+   - The marker was then removed, and B was started once more (16:50:34). It reached its UI on 0.1.1000, and its bridge registered the Eltrade with the hub. Its `started` and verdict naming the ended turn were answered `acted: false`, and `silentRefused` was empty by 16:51:00. A sale on B's device after that was NOT RUN: B's window was not signed in to the master after its restarts, and the harness's sign-in needs the shop file whose credentials are removed after pairing.
+- NOT RUN again, for the reason of the second run: the verdict `failed`, and the way back's own second question.
+
+What the third run found, for the next releases:
+- **A version that crash-loops on a till with no way back does not stop its rollout.** 0.1.1000's rollout stays `open` after B's `crash_loop` report (`no_rollback_kept`), and only the admin's end freed the turn. 0.1.999's rollout stopped because B went back. Here no other till was left to take 0.1.1000. In a larger shop, the next till would be given the turn for a version that has just crash-looped on its neighbour.
+- **A master offers a new desktop version only after its supervisor fetches it: at its start, and every 6 hours after** (`desktop_releases::EVERY`). The lab restarted the master's service to have 0.1.1000 served (16:17:38). In the field, a version global offers reaches a master's tills up to 6 hours later.
+- **No till is given the turn for about 5 minutes after the master's service restarts** (`server_on_trial`): the till logs "waits for its turn (server_on_trial); asked again in 60 s". A's first ask after the restart of 15:57:38 got the turn at 16:04:08. This is the turn's rule while the server is on trial, seen here because the lab restarted it.
+- **The word logged as both heard and not heard (second run) shows again** on 0.1.18's new bytes: "the hub has Started of turn … (acted: true)" and, 1 ms later, "the hub did not acknowledge Started of turn …; it is said again" (A, 16:04:30.092/.093; B, 16:08:10.872 for its verdict; B, 16:50:35.079/.080 for its `started`). The hub's rows hold one record of each.

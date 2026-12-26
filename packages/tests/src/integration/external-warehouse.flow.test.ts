@@ -602,17 +602,7 @@ describe('no other movement names one', () => {
     expect([await w.stock(), await w.levelsAtSite()]).toEqual([10, 0])
   }, 60_000)
 
-  it('opening stock is not loaded into one', async () => {
-    const w = await world()
-    const form = new FormData()
-    form.append('file', new File([new Uint8Array([1, 2, 3])], 'storeAvailability.xlsx'))
-    form.append('warehouseId', w.ids.site)
-    const res = await app.handle(new Request(`http://localhost/api/org/${w.orgId}/warehouse/opening-stock`, {
-      method: 'POST', headers: { authorization: `Bearer ${w.admin.token}` }, body: form,
-    }))
-    expect([res.status, (await res.json() as any).code]).toEqual([422, 'external_warehouse'])
-    expect(await w.levelsAtSite()).toBe(0)
-  }, 60_000)
+  // The opening-stock import refused one here too, until its page and its route went (FR-34.52).
 })
 
 describe('the engine books nothing on one, whatever reaches it', () => {
@@ -723,11 +713,11 @@ describe('the engine books nothing on one, whatever reaches it', () => {
     expect([res2.executed, res2.reversals?.length, res2.warnings]).toEqual([true, 1, []])
     expect([await w.stock(), await w.levelsAtSite()]).toEqual([10, 0])
 
-    // Each mirror names only our warehouse, so the rule holds for it too.
+    // Each mirror is the transfer turned round (#1602) and names only our warehouse, so the rule holds for it too.
     const mirrors = await StockMovement.find({ orgId: w.orgId, notes: /docdelete:/ }).lean().exec() as any[]
     expect(mirrors.map(m => [m.type, m.status, String(m.toWarehouseId ?? ''), String(m.fromWarehouseId ?? '')]).sort()).toEqual([
-      ['adjustment', 'completed', '', w.ids.main],
-      ['receipt', 'completed', w.ids.main, ''],
+      ['transfer', 'completed', '', w.ids.main],
+      ['transfer', 'completed', w.ids.main, ''],
     ])
   }, 60_000)
 })
@@ -826,12 +816,15 @@ describe('the printed document', () => {
     expect((await w.call('GET', `/warehouse/movement/${id}/export`, undefined, payroll.token)).status).toBe(403)
     expect((await w.call('GET', `/warehouse/movement/${id}/export`, undefined, null)).status).toBe(401)
 
-    // No movement of this org by that id: 404, whether the id is nobody's, somebody else's or no id.
+    // No movement of this org by that id: 404, whether the id is nobody's or somebody else's; no id at all is the
+    // route table's own 404 (#1474, `services/biz/route-ids.ts`), before the handler.
     const elsewhere = await world()
     const foreign = await elsewhere.rawDraft('receipt', { toWarehouseId: elsewhere.ids.main })
-    for (const missing of [String(oid()), foreign, 'not-an-id']) {
+    for (const missing of [String(oid()), foreign]) {
       const none = await w.call('GET', `/warehouse/movement/${missing}/export`)
       expect([missing, none.status, none.json?.message]).toEqual([missing, 404, 'Stock movement not found'])
     }
+    const noId = await w.call('GET', '/warehouse/movement/not-an-id/export')
+    expect([noId.status, noId.json?.code]).toEqual([404, 'no_such_record'])
   }, 180_000)
 })

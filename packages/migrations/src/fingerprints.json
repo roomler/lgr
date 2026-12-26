@@ -29,5 +29,14 @@
   "0026-movement-party-follows-document": "62d1bcdde2a598f9a2913c961d9d33824c10de33e702a5c6487e844852a9ad1c",
   "0027-receipt-party-follows-document": "4c85d76061e8fe8c06d2a8dc268f74259641d972a1b669f92fae07a978f5461e",
   "0028-product-search-without-category": "35debdf1ea817487c5816bdf6621fd90b31eacb33ad316747898e39400807718",
-  "0029-movement-price-snapshot": "d818601827d06e5e9234d157950ebb067687165e7955d3d7e20ba558a3691bcf"
+  "0029-movement-price-snapshot": "d818601827d06e5e9234d157950ebb067687165e7955d3d7e20ba558a3691bcf",
+  "0030-stock-level-crumbs": "9b7ee4254d6c5761887cad9aa1031dd5cced97f057cec6ff0618f86c40f624e5",
+  "0031-report-capabilities": "86d2ace5a7cf8681de092748c52460f88cf7880697e3e8d818cbafc12af80f4e",
+  "0032-issue-date-is-a-day": "1b8d100e63048fef4aee1602cd60bc6a60a4cb7bf41d37cfc9a56a62b9b82071",
+  "0033-bulgarian-orgs-keep-sofia-time": "f54c242d7d57ed3d2654b2b0699d5910b99c8f61dd1534e8a7645e8689f90ace",
+  "0034-deliveries-from-companion-numbers": "b1bd72974ccd5e2b58ccb2992e86981920294bf4f041e6791c78a16da94eff50",
+  "0035-movement-reversal-names-its-original": "9ab2feea64e1d7e1779a737e1d9da59625ab89362ca0d82a167f69f609853a7c",
+  "0036-regal-sales-lines-need-an-article": "b9bcdf2c31e59102167e18e90415645a3c74f6cefe06fa92a6fd9e6ec6de42a1",
+  "0037-regal-shops-round-lines": "7b73a69d7c9f2ae8186072bc47295f25bac736310788ae72474b3b47558e681f",
+  "0038-contact-tax-number": "10057c29761ca7caf2675d0bf3486fde2a4384b997314c686e9131aa6da11fd9"
 }

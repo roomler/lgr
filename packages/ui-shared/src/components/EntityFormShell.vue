@@ -92,6 +92,8 @@
               </EmptyState>
             </v-card>
             <v-card v-else class="form-paper" rounded="lg" elevation="0">
+              <!-- #1260: the form does not hold its record yet. -->
+              <v-progress-linear v-if="recordLoading" indeterminate absolute location="top" color="primary" height="2" data-testid="form-record-load" />
               <!-- FR-31.8: a refused save, issue, delete or confirm is said here, and stays until it is closed or the
                    next action succeeds; a toast went after five seconds. -->
               <v-alert
@@ -106,26 +108,33 @@
               >
                 {{ refusal }}
               </v-alert>
-              <div v-if="$slots['document-header']" class="form-paper-header">
-                <slot name="document-header" />
-              </div>
-              <v-card-text class="pa-4">
-                <slot />
-                <!-- The same actions again at the foot of a long form (`bottom-actions`), so nobody scrolls
-                     back up for them. It is the list the bar under the title draws, in the same order: an
-                     action is offered in both places or in neither. -->
-                <template v-if="bottomActions && visibleActions.length">
-                  <v-divider class="my-4" />
-                  <FormActionBar
-                    class="form-bottom-actions pb-2"
-                    :actions="visibleActions"
-                    test-id-suffix="-bottom"
-                    :shortcut-labels="shortcutLabels"
-                    :aria-shortcuts="ariaShortcuts"
-                    data-testid="form-bottom-actions"
-                  />
-                </template>
-              </v-card-text>
+              <!-- #1260: until the form holds its record, no field of it takes typing, a pick or a click. A disabled
+                   fieldset disables every input, select, text area and button in it, Vuetify's included; `inert` also
+                   stops what opens on the field around them (a select's menu). Both are presence attributes, so they
+                   are bound as `|| undefined`: no value of either is ever written out. Always drawn, so the form is
+                   never mounted again when the load ends; nothing of it shows. -->
+              <fieldset class="form-record-load" role="presentation" :disabled="recordLoading || undefined" :inert="recordLoading || undefined">
+                <div v-if="$slots['document-header']" class="form-paper-header">
+                  <slot name="document-header" />
+                </div>
+                <v-card-text class="pa-4">
+                  <slot />
+                  <!-- The same actions again at the foot of a long form (`bottom-actions`), so nobody scrolls
+                       back up for them. It is the list the bar under the title draws, in the same order: an
+                       action is offered in both places or in neither. -->
+                  <template v-if="bottomActions && visibleActions.length">
+                    <v-divider class="my-4" />
+                    <FormActionBar
+                      class="form-bottom-actions pb-2"
+                      :actions="visibleActions"
+                      test-id-suffix="-bottom"
+                      :shortcut-labels="shortcutLabels"
+                      :aria-shortcuts="ariaShortcuts"
+                      data-testid="form-bottom-actions"
+                    />
+                  </template>
+                </v-card-text>
+              </fieldset>
             </v-card>
           </div>
         </div>
@@ -169,7 +178,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { inModule } from '../nav/open-page'
 import { useI18n } from 'vue-i18n'
@@ -177,6 +186,7 @@ import SmartButton from './SmartButton.vue'
 import FormActionBar from './FormActionBar.vue'
 import EmptyState from './EmptyState.vue'
 import type { LoadFailure } from '../composables/load-failure'
+import { RECORD_LOAD_PENDING } from '../composables/record-load'
 import { focusFirstField, isMacPlatform, useFormShortcuts } from '../composables/form-shortcuts'
 import { capShows, type CapValue } from '../access/v-cap'
 
@@ -300,10 +310,21 @@ function toggleSidebar() {
   try { localStorage.setItem(SIDEBAR_PREF_KEY, String(sidebarCollapsed.value)) } catch { /* Storage refused (private browsing): the sidebar opens as it always does. */ }
 }
 
-// A record that did not load offers nothing to do with it: no Save, Issue, Delete or Print, and no shortcut.
-const visibleActions = computed(() =>
-  props.loadError ? [] : (props.actions || []).filter(a => a.show !== false && capShows(a.cap))
-)
+/**
+ * #1260: the form does not hold its record yet (`usePendingChanges#recordLoadPending`, provided by the form): its first
+ * load, or the load of another record the view moved onto, has not ended. A form without the guard, or with a new
+ * record, is never waiting; one that could not be read says so instead.
+ */
+const recordLoad = inject(RECORD_LOAD_PENDING, null)
+const recordLoading = computed(() => !!recordLoad?.value && !props.loadError)
+
+// A record that did not load offers nothing to do with it: no Save, Issue, Delete or Print, and no shortcut. One
+// still loading shows them disabled, in their places (Ctrl+S and Ctrl+Enter skip a disabled action).
+const visibleActions = computed(() => {
+  if (props.loadError) return []
+  const shown = (props.actions || []).filter(a => a.show !== false && capShows(a.cap))
+  return recordLoading.value ? shown.map(a => ({ ...a, disabled: true, disabledHint: undefined })) : shown
+})
 
 // ── FR-22.52: keyboard ──
 const saveAction = computed(() =>
@@ -424,6 +445,15 @@ function goBack() {
   background: rgb(var(--v-theme-surface)) !important;
   border: 1px solid rgba(var(--v-border-color), 0.18);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+/* #1260: the fieldset that takes the form's input away while its record loads draws nothing of its own (a browser
+   gives a fieldset a groove border, margins, padding and a min-content width). */
+.form-record-load {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
 }
 
 /* Optional document-preview banner at the top of the paper (e.g. invoice header) */

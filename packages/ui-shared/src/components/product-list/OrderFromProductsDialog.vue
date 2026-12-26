@@ -153,6 +153,7 @@
                       <DecimalField
                         :model-value="row.price"
                         :decimals="PRICE_DECIMALS"
+                        :min-decimals="PRICE_MIN_DECIMALS"
                         density="compact"
                         variant="outlined"
                         hide-details
@@ -244,13 +245,13 @@
 </template>
 
 <script setup lang="ts">
-import { formatNumber } from '../../format/format'
+import { formatQuantity } from '../../format/format'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from '../../composables/useHttpClient'
 import { contactTitle, useContactSearch } from '../../composables/useContactSearch'
 import { inactiveContactItemProps } from '../../composables/inactive-contact'
-import { PRICE_DECIMALS } from '../../composables/price-precision'
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS } from '../../composables/price-precision'
 import DecimalField from '../DecimalField.vue'
 
 /**
@@ -319,7 +320,7 @@ const priorityOptions = computed(() => (['low', 'normal', 'high', 'urgent'] as c
 const clientSearch = useContactSearch({ orgUrl: () => props.orgUrl, type: () => 'customer', selected: () => [clientId.value] })
 const supplierSearch = useContactSearch({ orgUrl: () => props.orgUrl, type: () => 'supplier', selected: () => rows.value.map((r) => r.supplierId), size: 50 })
 
-const fmt = (n: number) => formatNumber(n || 0, { lang: props.locale, maxDecimals: 3 })
+const fmt = (n: number) => formatQuantity(n || 0, { lang: props.locale })
 const validQuantity = (q: string) => Number.isFinite(Number(q)) && Number(q) > 0 && String(q).trim() !== ''
 
 /**

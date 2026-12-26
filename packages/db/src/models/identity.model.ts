@@ -4,12 +4,17 @@ import { replicate } from '../replication/declare.js'
 /**
  * Who set an identity's password, which decides who may change it and whether it may reach a second
  * organisation:
- *   - `self`   the person did: registration, a self-service change, a reset by email;
+ *   - `self`   the person did: a self-service change, a reset by email, an activation link (and the
+ *     first admin of a server, registered through its setup console);
+ *   - `registration` (#1411) whoever registered at the address did, before anything proved the address
+ *     is theirs: the activation link, a reset or a provider that proves the address replaces it. An
+ *     administrator's switch-on ends it (`auth.service.ts#adminActivated`), and while it stands an
+ *     invitation pinned to the address is neither listed nor accepted (`account.service.ts#pinnedRefused`);
  *   - `admin`  an org admin did, so that admin knows it;
  *   - `legacy` the identity migration carried it over from a per-org `User`, and nobody can say who
  *     chose it. Treated like `admin` wherever that matters.
  */
-export type PasswordSetBy = 'self' | 'admin' | 'legacy'
+export type PasswordSetBy = 'self' | 'registration' | 'admin' | 'legacy'
 
 export interface IIdentityProvider {
   provider: string
@@ -74,7 +79,7 @@ const identitySchema = new Schema<IIdentity>(
     emailVerified: { type: Boolean, required: true, default: false },
     emailVerifiedAt: { type: Date },
     password: { type: String, select: false },
-    passwordSetBy: { type: String, enum: ['self', 'admin', 'legacy'] },
+    passwordSetBy: { type: String, enum: ['self', 'registration', 'admin', 'legacy'] },
     passwordSetByOrgId: { type: Schema.Types.ObjectId, ref: 'Org' },
     passwordChangedAt: { type: Date },
     tokenVersion: { type: Number, required: true, default: 0 },

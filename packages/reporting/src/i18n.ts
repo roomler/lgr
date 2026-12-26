@@ -46,6 +46,7 @@ export interface ExportI18n {
     dueDate: string
     contactName: string
     contactTaxId: string
+    contactVatNumber: string
     status: string
     currency: string
     subtotal: string
@@ -96,6 +97,8 @@ export interface ExportI18n {
     rows: string
     notes: string
   }
+  /** A document's own texts on its sheet (#1253), each before its text. The print note, „Словом" and the notes carry none, as on the PDF. */
+  text: { reason: string; terms: string }
   footer: {
     totalLabel: string
     totalsLabel: string
@@ -133,7 +136,8 @@ const en: ExportI18n = {
     issueDate: 'Issue Date',
     dueDate: 'Due Date',
     contactName: 'Contact',
-    contactTaxId: 'Tax ID',
+    contactTaxId: 'EIK',
+    contactVatNumber: 'VAT number',
     status: 'Status',
     currency: 'Currency',
     subtotal: 'Subtotal',
@@ -184,6 +188,7 @@ const en: ExportI18n = {
     rows: 'Documents',
     notes: 'Notes',
   },
+  text: { reason: 'Reason', terms: 'Terms' },
   footer: {
     totalLabel: 'Total:',
     totalsLabel: 'Totals:',
@@ -222,6 +227,7 @@ const bg: ExportI18n = {
     dueDate: 'Падеж',
     contactName: 'Контрагент',
     contactTaxId: 'ЕИК / БУЛСТАТ',
+    contactVatNumber: 'ДДС номер',
     status: 'Статус',
     currency: 'Валута',
     subtotal: 'Междинна сума',
@@ -273,6 +279,7 @@ const bg: ExportI18n = {
     rows: 'Документи',
     notes: 'Забележки',
   },
+  text: { reason: 'Основание', terms: 'Условия' },
   footer: {
     totalLabel: 'Общо:',
     totalsLabel: 'Общи стойности:',
@@ -310,7 +317,8 @@ const de: ExportI18n = {
     issueDate: 'Ausstellungsdatum',
     dueDate: 'Fälligkeit',
     contactName: 'Kontakt',
-    contactTaxId: 'USt-IdNr.',
+    contactTaxId: 'Steuernummer',
+    contactVatNumber: 'USt-IdNr.',
     status: 'Status',
     currency: 'Währung',
     subtotal: 'Zwischensumme',
@@ -361,6 +369,7 @@ const de: ExportI18n = {
     rows: 'Dokumente',
     notes: 'Anmerkungen',
   },
+  text: { reason: 'Grund', terms: 'Bedingungen' },
   footer: {
     totalLabel: 'Gesamt:',
     totalsLabel: 'Summen:',
@@ -399,6 +408,7 @@ const mk: ExportI18n = {
     dueDate: 'Рок',
     contactName: 'Контакт',
     contactTaxId: 'ЕДБ',
+    contactVatNumber: 'ДДВ број',
     status: 'Статус',
     currency: 'Валута',
     subtotal: 'Меѓузбир',
@@ -450,6 +460,7 @@ const mk: ExportI18n = {
     rows: 'Документи',
     notes: 'Забелешки',
   },
+  text: { reason: 'Основ', terms: 'Услови' },
   footer: {
     totalLabel: 'Вкупно:',
     totalsLabel: 'Вкупни суми:',

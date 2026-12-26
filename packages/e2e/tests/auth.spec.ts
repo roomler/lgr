@@ -103,12 +103,28 @@ test.describe('Authentication', () => {
 // new one) is the only way to finish it. None of these change any data.
 test.describe('Account activation (S-06)', () => {
   test('a bad link says so, offers a new one, and leaves no code in the address bar', async ({ page }) => {
-    await page.goto('/auth/activate#userId=000000000000000000000000&code=zzzzzzz')
+    // #1411 (mend 2): a membership's code is 256 bits, 43 characters of base64url, as every link mails it.
+    await page.goto(`/auth/activate#userId=000000000000000000000000&code=${'z'.repeat(43)}`)
+
+    // #1411: the link's reader chooses the password first; the code rides in the fragment, cleared at once.
+    await expect(page.getByRole('button', { name: /activate and sign in/i })).toBeVisible({ timeout: 10000 })
+    expect(new URL(page.url()).hash).toBe('')
+    await page.getByLabel(/^new password$/i).fill('a password of the e2e')
+    await page.getByLabel(/repeat the new password/i).fill('a password of the e2e')
+    await page.getByRole('button', { name: /activate and sign in/i }).click()
 
     await expect(page.getByText(/invalid or has expired/i)).toBeVisible({ timeout: 10000 })
-    // The code rides in the fragment and the page clears it before posting it.
-    expect(new URL(page.url()).hash).toBe('')
     await expect(page.getByRole('button', { name: /send a new link/i })).toBeVisible()
+  })
+
+  test('#1411 (mend 3): a link mailed before #1411 (a 7-character code) says at once that it is invalid, and offers a new one', async ({ page }) => {
+    await page.goto('/auth/activate#userId=000000000000000000000000&code=Ab3_x9Q')
+
+    await expect(page.getByText(/invalid or has expired/i)).toBeVisible({ timeout: 10000 })
+    await expect(page.getByRole('button', { name: /send a new link/i })).toBeVisible()
+    // No password is asked of a link no server takes, and the code left the address bar.
+    await expect(page.getByRole('button', { name: /activate and sign in/i })).toHaveCount(0)
+    expect(new URL(page.url()).hash).toBe('')
   })
 
   test('asking for a new link gives the same answer for any address', async ({ page }) => {

@@ -53,10 +53,12 @@ import { booksImportController, booksLedgerController } from './accounting/contr
 // Invoicing controllers
 import { contactController } from './invoicing/controllers/contact.controller.js'
 import { invoiceController } from './invoicing/controllers/invoice.controller.js'
+import { foreignReceiptController } from './invoicing/controllers/foreign-receipt.controller.js'
 import { numberClashController } from './invoicing/controllers/number-clash.controller.js'
 import { orderController } from './invoicing/controllers/order.controller.js'
 import { internalOrderController } from './invoicing/controllers/internal-order.controller.js'
 import { reservationController } from './invoicing/controllers/reservation.controller.js'
+import { deliveryController, invoiceDeliveriesController } from './invoicing/controllers/delivery.controller.js'
 import { productSupplyController } from './invoicing/controllers/product-supply.controller.js'
 import { billImportController } from './invoicing/controllers/bill-import.controller.js'
 import { receiptBillController } from './invoicing/controllers/receipt-bill.controller.js'
@@ -80,7 +82,6 @@ import { productSupplierController, productSupplierRecordController } from './wa
 import { warehouseController } from './warehouse/controllers/warehouse.controller.js'
 import { movementController } from './warehouse/controllers/movement.controller.js'
 import { movementEmailController } from './warehouse/controllers/movement-email.controller.js'
-import { openingStockController } from './warehouse/controllers/opening-stock.controller.js'
 import { stockLevelController } from './warehouse/controllers/stock-level.controller.js'
 import { inventoryCountController } from './warehouse/controllers/inventory-count.controller.js'
 import { priceListController } from './warehouse/controllers/price-list.controller.js'
@@ -109,6 +110,12 @@ import { filesController } from './files/controllers/file.controller.js'
 import { fiscalDeviceController, workstationController } from './controllers/fiscal-device.controller.js'
 import { suptoExportController } from './controllers/supto-export.controller.js'
 import { desktopController } from './controllers/desktop.controller.js'
+import { desktopTillsController } from './controllers/desktop-tills.controller.js'
+import { desktopRolloutController } from './controllers/desktop-rollout.controller.js'
+import { tillWindowWordController, tillWordController } from './invoicing/controllers/till-word.controller.js'
+import { fiscalHopController } from './lib/till-receipts.js'
+import { tillTwinHopController } from './websocket/till-twin.js'
+import { turnHopController } from './lib/till-turn.js'
 import { desktopV1Controller } from './controllers/desktop-v1.controller.js'
 import { desktopDownloadController } from './controllers/desktop-download.controller.js'
 import { nodeController } from './controllers/node.controller.js'
@@ -261,11 +268,15 @@ export function createApiApp() {
 
         // Invoicing
         .use(contactController)
-        .use(invoiceController)
+        // #1248: and the receipt another system printed for an imported invoice, for a refund's storno to cite. One
+        // `.use` for both: the chain is as long as the type checker follows.
+        .use(new Elysia().use(invoiceController).use(foreignReceiptController))
         .use(numberClashController)
         .use(orderController)
         .use(internalOrderController)
-        .use(reservationController)
+        // FR-35: deliveries (DEL + PPP) and their certificates (CERT), in the reservations' `.use`: the chain is as long as
+        // the type checker follows (TS2589).
+        .use(new Elysia().use(reservationController).use(deliveryController).use(invoiceDeliveriesController))
         .use(productSupplyController)
         .use(billImportController)
         // FR-22.31/32 (#168): the supplier's bill for goods a receipt already booked.
@@ -293,7 +304,6 @@ export function createApiApp() {
         .use(movementController)
         // The list's ticked movements by e-mail, each as its printed sheet.
         .use(movementEmailController)
-        .use(openingStockController)
         .use(stockLevelController)
         .use(inventoryCountController)
         .use(priceListController)
@@ -332,7 +342,10 @@ export function createApiApp() {
         .use(suptoExportController)
     // LGR Desktop (FR-14): the admin side under /org/:orgId/desktops, and the desktop's own
     // routes under /desktop/v1 behind their own deny-by-default DesktopAuth plugin.
-    .use(desktopController)
+    // #1286: whether each till sells: a page's word (a person's, and a till window's own), the Desktops page's read,
+    // and the question a pod asks of the pod that holds a device (a fiscal hop only). In one `.use` with the
+    // desktops' own: the chain is as long as the type checker follows.
+    .use(new Elysia().use(desktopController).use(tillWordController).use(tillWindowWordController).use(desktopTillsController).use(desktopRolloutController).use(fiscalHopController).use(turnHopController).use(tillTwinHopController))
     .use(desktopV1Controller)
     // The installers, streamed from the private repo's releases (public: see public-routes.ts).
     .use(desktopDownloadController)

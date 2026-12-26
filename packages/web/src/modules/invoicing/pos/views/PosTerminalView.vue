@@ -62,6 +62,15 @@
         </div>
       </div>
 
+      <!-- #1553: what a reload lost: a sale of this session nothing was sent of. It holds nothing under it. With the
+           basket still here its own button prints it, so it is not said twice. -->
+      <template v-if="!answerLost">
+        <UnsentSales :sales="unsent" :org-url="orgUrl()" text="cashRegister.receipt.unsentAtTill" @done="lookUnsent" />
+        <v-alert v-for="s in unsentRunning" :key="s.id" type="info" variant="tonal" density="compact" class="mb-3" data-testid="unsent-running">
+          {{ $t('cashRegister.receipt.unsentRunning', { total: fmt(s.total), time: timeInZone(s.at) }) }}
+        </v-alert>
+      </template>
+
       <!-- FR-21.29: the catalog, the cart and the totals are the one RegisterTerminal the back
            office sells through too; the till hands in its last sale and its payment. -->
       <RegisterTerminal
@@ -74,12 +83,20 @@
         :lines="cart"
         :totals="totals"
         :line-gross="lineGross"
+        :show-discount="showDiscount"
+        :discount-field="discountOn"
         :filters="{ type: true, tags: true }"
         @add="addToCart"
         @quantity="(idx: number, q: number) => { if (!basketFrozen) cart[idx].quantity = q }"
         @remove="(idx: number) => { if (!basketFrozen) cart.splice(idx, 1) }"
         @price="onLinePriceSelected"
+        @discount="(idx: number, d: number) => { if (!basketFrozen) cart[idx].discount = d }"
       >
+        <!-- The line columns, as an invoice's and the cash-sale form's: one choice per person. Its Discount turns the
+             lines' discount on and off (owner, 2026-12-13). -->
+        <template #cart-title>
+          <v-btn variant="outlined" size="small" icon="mdi-cog" :title="$t('invoicing.linePicker.title')" :aria-label="$t('invoicing.linePicker.title')" data-testid="line-columns-button" @click="columnPickerOpen = true" />
+        </template>
         <template #cart-top>
               <!-- FR-22.54: the sale just made stays on screen until the next article goes into
                    the cart: its number, what was paid, and what printed — or that nothing did. -->
@@ -122,16 +139,27 @@
               />
               <v-select v-model="paymentMethod" :label="$t('pos.paymentMethod')" :items="paymentMethods" item-title="title" item-value="value" hide-details class="mb-4" :disabled="basketFrozen" />
               <v-alert v-if="answerLost" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="sale-unknown">
-                {{ $t('pos.saleOutcomeUnknown') }}
+                {{ $t(receiptWaits || 'pos.saleOutcomeUnknown') }}
               </v-alert>
               <v-alert v-if="saleBlocked" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="printer-required">
                 {{ warehouseHasDevice === false ? $t('pos.printerRequired.notConfigured') : $t('pos.printerRequired.notConnected') }}
               </v-alert>
-              <v-btn color="success" size="large" block :disabled="cart.length === 0 || saleBlocked" :loading="loading" data-testid="complete-sale" @click="completeSale">
+              <v-btn color="success" size="large" block :disabled="cart.length === 0 || (saleBlocked && !answerLost)" :loading="loading" data-testid="complete-sale" @click="completeSale">
                 {{ $t('pos.completeSale') }}
               </v-btn>
         </template>
       </RegisterTerminal>
+      <LineColumnPickerDialog
+        v-if="columnPickerOpen"
+        v-model="columnPickerOpen"
+        :entries="lineColumnEntries"
+        @toggle="toggleCol"
+        @reorder="reorderCol"
+        @move="moveCol"
+        @select-all="selectAllCols"
+        @select-none="selectNoCols"
+        @reset-defaults="resetColDefaults"
+      />
     </template>
 
     <!-- Open Session Dialog -->
@@ -178,10 +206,10 @@
     <!-- The menu, ★, „+ Нов" and Back are a click from here, and the cart lives in this view. -->
     <v-dialog :model-value="leaveAsked" max-width="440" persistent data-testid="leave-cart-dialog">
       <v-card>
-        <v-card-title>{{ leaveWords.title }}</v-card-title>
+        <v-card-title class="text-wrap">{{ leaveWords.title }}</v-card-title>
         <v-card-text>{{ leaveWords.body }}</v-card-text>
-        <v-card-actions>
-          <v-spacer />
+        <!-- Wraps on a phone, where the two do not fit side by side. -->
+        <v-card-actions class="flex-wrap justify-end">
           <v-btn v-if="!selling" data-testid="leave-cart-go" @click="answerLeave(true)">{{ $t('pos.leaveCart.leave') }}</v-btn>
           <v-btn color="primary" variant="flat" data-testid="leave-cart-stay" @click="answerLeave(false)">{{ $t('pos.leaveCart.stay') }}</v-btn>
         </v-card-actions>
@@ -202,14 +230,17 @@
 </template>
 
 <script setup lang="ts">
-import { formatDate, formatMoney } from 'ui-shared/format'
-import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { formatDate, formatMoney, timeInZone } from 'ui-shared/format'
+import { ref, computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
-import { computePosTotals, tillLineAmounts, tillTotals } from 'config/pos-totals'
+import { computePosTotals, tillTotals } from 'config/pos-totals'
+import { lineRoundingOf } from 'config/line-rounding'
+import { useInvoiceLineColumns } from 'ui-shared/composables/useInvoiceLineColumns'
+import { tillSaleBody, type TillCartLine } from '../till-sale'
 import { useAppStore } from '../../store/app.store'
-import { listPosSessions, openPosSession, ringUpSale, type PosSaleAnswer, type PosSaleBody } from '../../api/pos'
-import { listFiscalDevices, recordFiscalDeviceStatus } from '../../api/fiscal-devices'
+import { listPosSessions, openPosSession, ringUpSale, type PosSaleAnswer, type PosSaleBody, type UnsentSale } from '../../api/pos'
+import { listFiscalDevices } from '../../api/fiscal-devices'
 import { listWarehouses } from '../../api/warehouses'
 import { createIdempotentAction, isOutcomeUnknown } from 'ui-shared/composables/idempotency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -222,10 +253,15 @@ import { useAccess } from 'ui-shared/access/useAccess'
 import RegisterTerminal from 'ui-shared/components/cash-register/RegisterTerminal.vue'
 import { fetchPriceOptions, priceOptionLabel, type PriceOption } from 'ui-shared/composables/usePriceOptions'
 import CloseSessionDialog from '../components/CloseSessionDialog.vue'
-import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
+import UnsentSales from '../components/UnsentSales.vue'
+import { receiptRefusalKey, receiptRefusalMessage, saleReceiptMessage } from 'ui-shared/cash-register/receipt-refusal'
+import { saleHoldOfPage } from 'ui-shared/cash-register/till-word'
+import { useTillWordHold } from 'ui-shared/cash-register/use-till-word-hold'
 
-/** `priceName`: the named price chosen for the line (#145), shown beside it; unset = selling price. */
-interface CartItem { productId: string; name: string; quantity: number; unitPrice: number; taxRate: number; priceName?: string }
+// FR-30.23: the drag library comes with the picker, when it opens, and not with the screen.
+const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
+
+type CartItem = TillCartLine
 /** FR-22.54: the sale just completed, as the cart area shows it until the next article goes in. */
 interface LastSale { number: string; total: number; change: number; paidBy: string; receipt: string; warnings: string[]; tone: 'success' | 'warning' }
 interface CatalogProduct { productId: string; productName: string; unitPrice: number; taxRate: number; stockAvailable: number | null; type?: string; category?: string }
@@ -243,6 +279,8 @@ const loading = ref(false)
 const selling = ref(false)
 /** The answer to a sale never came (`isOutcomeUnknown`): the sale may exist. Only a real answer ends this. */
 const answerLost = ref(false)
+/** #1553: the server did answer: the sale is recorded and its receipt is still to be sent, which the same press does. What it says, by its key. */
+const receiptWaits = ref('')
 /**
  * A sale's basket holds still until its answer is in. A retry is the same sale only with the same
  * body (`createIdempotentAction`): any other body is a new key, and so a second sale. That is what
@@ -267,23 +305,12 @@ const canSkipFiscal = computed(() => access.can('till.manage-sessions'))
 const warehouses = ref<Warehouse[]>([])
 const sessionWarehouseId = ref('')
 const sessions = ref<Session[]>([])
-watch(() => fiscalBridge.status.value, async (val) => {
-  if (val === 'error' && fiscalBridge.errorMessage.value) {
-    showError(fiscalBridge.errorMessage.value)
-    // Update device status in DB
-    try {
-      const dev = (await listFiscalDevices({ isActive: 'true' })).fiscalDevices.find((d) => d.connectionType === 'browser')
-      if (dev) await recordFiscalDeviceStatus(dev._id, 'error')
-    } catch { /* The device's status is a courtesy for the device list; the till already says it lost the printer. */ }
-  }
-  if (val === 'connected' && fiscalBridge.deviceNumber.value) {
-    showSuccess(t('pos.printerConnected'))
-    // Update device status in DB
-    try {
-      const dev = (await listFiscalDevices({ isActive: 'true' })).fiscalDevices.find((d) => d.connectionType === 'browser')
-      if (dev) await recordFiscalDeviceStatus(dev._id, 'online')
-    } catch { /* The device's status is a courtesy for the device list; the till already says it has the printer. */ }
-  }
+// ⚠ Only said here, never written on the device's row (#1598): the server records it by itself. A bridge that registers is
+// `online`, one that goes is `offline`, and a print that fails is `error`. This page wrote it on the organisation's first
+// device, whichever this till had, and a cashier's write was refused at every load.
+watch(() => fiscalBridge.status.value, (val) => {
+  if (val === 'error' && fiscalBridge.errorMessage.value) showError(fiscalBridge.errorMessage.value)
+  if (val === 'connected' && fiscalBridge.deviceNumber.value) showSuccess(t('pos.printerConnected'))
 })
 // #145: mobile and voucher are no longer offered at the till; the server still accepts them, so
 // transactions recorded with them before stay readable and reportable. Cash on delivery tenders
@@ -302,12 +329,24 @@ const activeSession = computed<Session | null>(() => sessions.value.find(s => s.
 // The server validates with this same function and the receipt prints its numbers. Rounding
 // VAT per line here once asked for 21.48 while the receipt said 21.47 with 0.01 change. The VAT
 // and net are what the sale will store, its device's (#554).
-const totals = computed(() => tillTotals(cart.value))
-const subtotal = computed(() => totals.value.subtotal)
-const taxAmount = computed(() => totals.value.taxTotal)
-const total = computed(() => totals.value.total)
-/** A line's gross, as the device prints it (FR-21.30). */
-const lineGross = (l: { quantity: number; unitPrice: number; taxRate?: number }) => computePosTotals([l]).total
+const roundsLines = computed(() => lineRoundingOf(appStore.currentOrg)) // #1537
+const totals = computed(() => tillTotals(cart.value, roundsLines.value))
+/** A line's gross, as the device prints it (FR-21.30), its discount off. */
+const lineGross = (l: { quantity: number; unitPrice: number; taxRate?: number; discount?: number }) => computePosTotals([l], roundsLines.value).total
+
+// ── A line discount, as on an invoice (owner, 2026-12-13) ─────────────────────────────────
+//
+// The cash sale's line columns (`useInvoiceLineColumns('cash_sale')`): one choice per person and org, the cash-sale
+// form's and its print's too. Its Discount column (off by default) puts a discount field on each line; „Discount
+// Total" shows while it is on or a line has a discount, the invoice's test. Whoever sells here gives one: no right
+// of its own, as on an invoice.
+const columnPickerOpen = ref(false)
+const {
+  selected: selectedCols, entries: lineColumnEntries, toggle: toggleCol, move: moveCol, reorder: reorderCol,
+  selectAll: selectAllCols, selectNone: selectNoCols, resetDefaults: resetColDefaults,
+} = useInvoiceLineColumns('cash_sale', { userId: jwtUserId, orgId: () => appStore.currentOrg?.id })
+const discountOn = computed(() => selectedCols.value.includes('discount'))
+const showDiscount = computed(() => discountOn.value || totals.value.discountTotal > 0)
 
 function addToCart(p: CatalogProduct) {
   if (basketFrozen.value) return
@@ -425,6 +464,8 @@ async function refreshConnectedElsewhere() {
  * no device. The device is this tab's, or held by another tab or the till's desktop, which the
  * server prints through — a text receipt needs it as much as a fiscal one. The server refuses the
  * sale regardless; this says so before the cart is filled.
+ * ⚠ Not the press that asks again for a sale whose answer is awaited (`answerLost`, #1646): it sells nothing new, and it is the
+ * only one that ends the waiting of a sale whose printer does not come back, with the basket and the session's close locked till then.
  */
 const printerRequired = computed(() => (appStore.currentOrg as any)?.settings?.cashRegister?.requireConnectedDevice !== false)
 const saleBlocked = computed(() => printerRequired.value && fiscalBridge.status.value !== 'connected' && !connectedElsewhere.value)
@@ -502,8 +543,29 @@ async function cancelDeviceChoice() {
 async function fetchSessions() {
   try {
     const cashierId = appStore.user?.id || jwtUserId()
-    sessions.value = (await listPosSessions({ size: 10, sortBy: 'openedAt', sortOrder: 'desc', ...(cashierId ? { cashierId } : {}) })).sessions
+    const found = await listPosSessions({ size: 10, sortBy: 'openedAt', sortOrder: 'desc', unsent: 'true', ...(cashierId ? { cashierId } : {}) })
+    sessions.value = found.sessions
+    takeUnsent(found.unsentSales)
   } catch { sessions.value = [] }
+}
+
+// #1553: the sales of the open session nothing was sent of to the printer. They come with the sessions, so the page asks
+// nothing more. A sale younger than its lease may still be running: only then does the page look again, until it is known.
+const unsent = ref<UnsentSale[]>([])
+const unsentRunning = computed(() => (selling.value ? [] : unsent.value.filter(s => s.running)))
+let unsentTimer: ReturnType<typeof setTimeout> | undefined
+/** The page is gone: an answer that lands after it sets no timer. */
+let left = false
+function takeUnsent(found: UnsentSale[] | undefined) {
+  unsent.value = found ?? []
+  clearTimeout(unsentTimer)
+  if (!left && unsent.value.some(s => s.running)) unsentTimer = setTimeout(lookUnsent, 10_000)
+}
+async function lookUnsent() {
+  const cashierId = appStore.user?.id || jwtUserId()
+  try {
+    takeUnsent((await listPosSessions({ status: 'open', size: 10, unsent: 'true', ...(cashierId ? { cashierId } : {}) })).unsentSales)
+  } catch { takeUnsent(unsent.value) }
 }
 
 async function fetchWarehouses() {
@@ -539,7 +601,9 @@ async function doOpenSession() {
     // #454: an earlier session still being closed, or one whose close died and is open again: said in the
     // org's language, and a reopened one is loaded so the terminal shows it.
     showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
-    if (e?.response?.data?.code === 'close_interrupted') {
+    // #1349 (ninth review): one that carries LGR's Z is told `z_not_recorded`, and is loaded the same way.
+    // #1349 (nineteenth review): one whose close died before its Z was sent is open again (`session_put_back`): the same.
+    if (['close_interrupted', 'z_not_recorded', 'session_put_back'].includes(e?.response?.data?.code)) {
       openSessionDialog.value = false
       await fetchSessions()
     }
@@ -579,16 +643,8 @@ async function completeSale() {
   loading.value = true
   selling.value = true
   try {
-    const lines = cart.value.map(c => ({
-      productId: c.productId, name: c.name, quantity: c.quantity, unitPrice: c.unitPrice,
-      discount: 0, taxRate: c.taxRate,
-      ...tillLineAmounts(c),
-    }))
-    const body: PosSaleBody = {
-      type: 'sale', lines,
-      subtotal: subtotal.value, discountTotal: 0, taxTotal: taxAmount.value, total: total.value,
-      payments: [{ method: paymentMethod.value, amount: total.value }], changeDue: 0,
-    }
+    // Each line's terms, its discount among them, and the totals on screen (`till-sale.ts`).
+    const body: PosSaleBody = tillSaleBody(cart.value, paymentMethod.value, roundsLines.value)
     let data: PosSaleAnswer
     try {
       data = await ringUpSale(activeSession.value._id, body, saleAttempt.headers(body))
@@ -599,6 +655,9 @@ async function completeSale() {
       // The answer never came: the sale may have happened. Pressing Complete again sends the
       // same key and gets that sale back, rather than ringing the basket up a second time.
       answerLost.value = isOutcomeUnknown(e)
+      // ⚠ Only what says that the sale is recorded: a lost answer says nothing of it, whatever code came in its place (#1566).
+      const said = e?.response?.data
+      receiptWaits.value = (said?.reason === 'receipt_not_sent' && receiptRefusalKey(said)) || ''
       if (answerLost.value) throw Object.assign(e, { outcomeUnknown: true })
       throw e
     }
@@ -615,11 +674,12 @@ async function completeSale() {
     // The sale is recorded either way; a receipt that did not print, or stock that did not
     // move, must not look like success.
     const warnings = [
-      data.receiptError && t('pos.receiptNotPrinted', { reason: data.receiptError }),
+      data.receiptError && saleReceiptMessage(t, { state: data.transaction.fiscal?.state, isFiscal: data.transaction.isFiscal }, data.receiptError),
       data.stockError && t('pos.stockNotMoved', { reason: data.stockError }),
     ].filter(Boolean) as string[]
     const txn = data.transaction
     const receipt = receiptOutcome(txn, data.receiptError)
+    if (data.receiptError) void lookUnsent()
     lastSale.value = {
       number: txn.transactionNumber || '',
       total: txn.total ?? body.total,
@@ -633,6 +693,8 @@ async function completeSale() {
     if (warnings.length) showSnackbar(warnings.join(' · '), 'warning', 15000)
     else showSuccess(t('pos.saleCompleted'))
   } catch (e: any) {
+    // The notice over the button says it (`sale-unknown`) and goes with the answer. An error toast would stay after it.
+    if (e?.outcomeUnknown) return
     const refused = e?.response?.data
     // FR-20.49 — Прил. 29 т. 8: in the till's own language, saying what to check.
     if (refused?.code === 'fiscal_device_unreached') showError(t('pos.fiscalDeviceUnreached', { device: refused.deviceName || '' }))
@@ -644,7 +706,7 @@ async function completeSale() {
       showError(t(refused.deviceConfigured ? 'pos.printerRequired.notConnected' : 'pos.printerRequired.notConfigured'))
       refreshConnectedElsewhere()
     }
-    else showError(e?.outcomeUnknown ? t('pos.saleOutcomeUnknown') : receiptRefusalMessage(t, e, t('common.operationFailed')))
+    else showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
   }
   finally {
     loading.value = false
@@ -663,6 +725,8 @@ let settleLeave: ((leave: boolean) => void) | null = null
 /** What the question says. „Not sold yet" is true of a cart only until its sale is sent. */
 const leaveWords = computed(() => {
   if (selling.value) return { title: t('pos.leaveCart.printingTitle'), body: t('pos.leaveCart.printingBody') }
+  // #1553: the server said so: it is recorded. Whoever leaves loses the button that prints it, so this says where else.
+  if (answerLost.value && receiptWaits.value) return { title: t('pos.leaveCart.unsentTitle'), body: t('pos.leaveCart.unsentBody', { journal: t('nav.crSales') }) }
   if (answerLost.value) return { title: t('pos.leaveCart.unknownTitle'), body: t('pos.leaveCart.unknownBody', { journal: t('nav.crSales') }) }
   return { title: t('pos.leaveCart.title'), body: t('pos.leaveCart.body', { n: cart.value.length }) }
 })
@@ -716,6 +780,14 @@ function askBeforeUnload(e: BeforeUnloadEvent) {
 let unregisterSwitchGuard: (() => void) | null = null
 let unregisterUnsaved: (() => void) | null = null
 
+/**
+ * #1286: the hub knows whether this till sells. The app says at its load that the page holds nothing (`main.ts`),
+ * and this page holds its till while a cart has lines, a payment is under way or its answer was lost
+ * (`ui-shared/cash-register/till-word.ts#saleHoldOfPage`): an update installed over it would close the window and lose
+ * the lines. Its cart goes with the view, and so does its hold; the word itself goes on for the page's load.
+ */
+useTillWordHold(() => saleHoldOfPage({ cart: cart.value, selling: selling.value, answerLost: answerLost.value, activeSession: activeSession.value }))
+
 onMounted(async () => {
   // A sale in progress would be lost (or, mid-completion, half-done) if the org menu reloaded
   // this tab into another org.
@@ -734,5 +806,7 @@ onUnmounted(() => {
   window.removeEventListener('beforeunload', askBeforeUnload)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   clearInterval(connectedElsewhereTimer)
+  left = true
+  clearTimeout(unsentTimer)
 })
 </script>

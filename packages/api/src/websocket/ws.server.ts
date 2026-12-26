@@ -152,12 +152,15 @@ export function setupWebSocket(app: Elysia) {
   taskStore.on('task:update', (event) => {
     const task = taskStore.get(event.taskId)
     if (!task) return
-    broadcast(task.userId, { type: 'task:update', data: event })
+    // #1536: never the result. The job keeps it whole; its own route says it as the reader may read it (`job-answer.ts`).
+    const { result: _result, ...said } = event
+    broadcast(task.userId, { type: 'task:update', data: said })
   })
 
   return app.ws('/ws/tasks', {
     open(ws) { handleTasksOpen(ws) },
-    message(ws, message: any) { void handleTasksMessage(ws, message) },
+    // ⚠ Caught: a rejection let go here ends the API process, every socket with it (#1222).
+    message(ws, message: any) { handleTasksMessage(ws, message).catch((err: unknown) => logger.error({ err }, 'tasks socket: a message failed')) },
     close(ws) { handleTasksClose(ws) },
   })
 }

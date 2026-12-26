@@ -50,6 +50,18 @@
         <v-col cols="12" sm="6" md="2">
           <DateField v-model="dateTo" :label="$t('invoicing.dateTo')" />
         </v-col>
+        <!-- FR-35: by how far its deliveries went, or the documents R6 requires delivered that are not yet. -->
+        <v-col cols="12" sm="6" md="2">
+          <v-select
+            v-model="deliveryFilter"
+            :items="deliveryOptions"
+            :label="$t('orders.deliveries.filter')"
+            density="compact"
+            hide-details
+            clearable
+            data-testid="sales-delivery-filter"
+          />
+        </v-col>
         <v-col cols="12" sm="6" md="3">
           <TagInput v-model="tagFilter" type="invoice" :org-url="appStore.orgUrl()" :label="$t('common.filterByTags')" />
         </v-col>
@@ -90,7 +102,7 @@
          invoice a note corrects, the quote an invoice came from (a proforma names the proforma, one made straight from an
          offer the offer), and the declaration of conformity and the handover protocol by their numbers. -->
     <template #item.relatedDocument="{ item }">
-      <RelatedDocsCell :item="item" @print="printCompanion(item, $event)" />
+      <RelatedDocsCell :item="item" @print="printCompanion(item, $event)" @deliveries="openDeliveries(item)" />
     </template>
     <template #item.contactName="{ item }">
       <!-- FR-22.23: a long name is cut short on the row, whole on hover. -->
@@ -101,9 +113,12 @@
     <template #item.dueDate="{ item }">{{ formatDate(item.dueDate) }}</template>
     <template #item.status="{ item }">
       <StatusChip :status="item.status" :history="item.statusHistory" :color-fn="statusColor" />
+      <!-- #1620: voided, and its deliveries still stand. -->
+      <VoidUnfinishedMark v-if="isVoidUnfinished(item)" :busy="finishing === item._id" @finish="finishVoid(item)" />
     </template>
-    <template #item.taxTotal="{ item }">{{ fmtCurrency(item.taxTotal, item.currency) }}</template>
-    <template #item.total="{ item }">{{ fmtCurrency(item.total, item.currency) }}</template>
+    <template #item.subtotal="{ item }">{{ fmtAmount(item, item.subtotal) }}</template>
+    <template #item.taxTotal="{ item }">{{ fmtAmount(item, item.taxTotal) }}</template>
+    <template #item.total="{ item }">{{ fmtAmount(item, item.total) }}</template>
     <template #item.actions="{ item }">
       <!-- FR-22.23/.24: every action of the row in one menu, offered exactly when the API takes it. -->
       <RowActionsMenu :actions="rowActions(item)" />
@@ -126,7 +141,7 @@
               >
                 {{ inv.number }}
               </router-link>
-              <span class="text-body-2 font-weight-medium">{{ fmtCurrency(inv.total, inv.currency) }}</span>
+              <span class="text-body-2 font-weight-medium">{{ fmtAmount(inv, inv.total) }}</span>
             </div>
             <span class="text-body-2 text-medium-emphasis">{{ inv.contactName }}</span>
             <div class="d-flex align-center ga-1 mt-1">
@@ -140,7 +155,7 @@
     </template>
 
     <!-- Dialogs -->
-    <ExportDialog v-model="showExportDialog" :loading="exportLoading" doc-type="invoice" default-format="pdf" @confirm="onExport" />
+    <ExportDialog v-model="showExportDialog" :loading="exportLoading || !!zipProgress" doc-type="invoice" list-export zip-option :progress="zipProgress" :default-mode="exportMode" :remembered-columns="exportRemembered" :zip-initial="exportZipInitial" :line-choice="exportLineChoice" default-format="pdf" @confirm="onExport" />
 
     <DocImportDialog
       v-model="showImportDialog"
@@ -151,6 +166,14 @@
     />
 
     <RecordPaymentDialog v-model="paymentDialog" :document="paymentDoc" @recorded="refresh" />
+
+    <!-- FR-35: a row's deliveries and certificates, from its badge. -->
+    <DocumentDeliveriesDialog
+      v-model="deliveriesDialog"
+      :invoice-id="deliveriesDoc?._id ?? null"
+      :document-number="deliveriesDoc?.number"
+      @changed="onDeliveriesChanged"
+    />
 
     <v-dialog v-model="deleteDialog" max-width="400">
       <v-card>
@@ -168,11 +191,15 @@
     <v-dialog v-model="voidDialog" max-width="440">
       <v-card data-testid="void-dialog">
         <v-card-title>{{ $t('invoicing.void') }}</v-card-title>
-        <v-card-text>{{ $t('invoicing.voidConfirm', { number: voidTarget?.number || '' }) }}</v-card-text>
+        <v-card-text>
+          {{ $t('invoicing.voidConfirm', { number: voidTarget?.number || '' }) }}
+          <!-- FR-35: voided, but its deliveries were not all reversed: the server's words, and a void again finishes it. -->
+          <v-alert v-if="voidUnfinished" type="warning" variant="tonal" density="compact" class="mt-3" data-testid="void-unfinished">{{ voidUnfinished }}</v-alert>
+        </v-card-text>
         <v-card-actions>
           <v-spacer />
           <v-btn @click="voidDialog = false">{{ $t('common.cancel') }}</v-btn>
-          <v-btn color="error" :loading="loading" @click="doVoid">{{ $t('invoicing.void') }}</v-btn>
+          <v-btn color="error" :loading="loading" data-testid="void-confirm" @click="doVoid">{{ voidUnfinished ? $t('orders.deliveries.voidRetry') : $t('invoicing.void') }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -183,7 +210,9 @@
       :proposals="transferProposals"
       :all-resolvable="transferAllResolvable"
       :confirming="transferConfirming"
+      :negative-allowed="transferNegativeAllowed"
       @confirm="confirmTransfers"
+      @issue-without="issueWithoutTransfers"
     />
 
     <IssuePaymentConfirmDialog :ask="paymentConfirm" @answer="answerPayment" />
@@ -228,6 +257,7 @@ import DispatchOverlapDialog from '../components/DispatchOverlapDialog.vue'
 import EntityLink from 'ui-shared/components/EntityLink'
 import ViewSwitcher from 'ui-shared/components/ViewSwitcher.vue'
 import KanbanBoard from 'ui-shared/components/KanbanBoard.vue'
+import { shownAmount } from 'config/money-sign'
 import StatusChip from 'ui-shared/components/StatusChip'
 import ExportDialog from 'ui-shared/components/ExportDialog'
 import DocImportDialog from 'ui-shared/components/DocImportDialog.vue'
@@ -241,6 +271,9 @@ import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import type { StatCardDef } from 'ui-shared/components/StatCard.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
+import { listExportDocType, useListExportLines } from '../composables/list-export-lines'
+import { useListZipExport } from '../composables/list-export-zip'
+import { useListExportMemory } from '../composables/list-export-memory'
 import { useRowEmail } from '../composables/useRowEmail'
 import { useDocEmailAccess } from '../composables/doc-email-access'
 import { useDocumentIssue } from '../composables/useDocumentIssue'
@@ -250,6 +283,11 @@ import * as can from '../composables/document-row-actions'
 import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
 import RecordPaymentDialog from '../components/RecordPaymentDialog.vue'
 import DocEmailBar from '../components/DocEmailBar.vue'
+import DocumentDeliveriesDialog from '../components/deliveries/DocumentDeliveriesDialog.vue'
+import VoidUnfinishedMark from '../components/deliveries/VoidUnfinishedMark.vue'
+import { useVoidFinish } from '../composables/void-finish'
+import { voidUnfinished as isUnfinishedVoid } from 'config/deliveries'
+import type { DeliveryState, DocumentDeliveryStatus } from '../api/deliveries'
 
 interface Invoice {
   _id: string
@@ -270,6 +308,10 @@ interface Invoice {
   /** The companion documents' numbers, given at their first print. */
   certificateNumber?: string
   ppProtocolNumber?: string
+  /** FR-35, the server's: how far its deliveries went, and its active deliveries and certificates. */
+  deliveryStatus?: DocumentDeliveryStatus
+  deliveryCount?: number
+  certificateCount?: number
 }
 
 const { t } = useI18n()
@@ -310,6 +352,14 @@ const statusFilter = ref<string[]>([...STATUSES])
 const dateFrom = ref('')
 const dateTo = ref('')
 const tagFilter = ref<string[]>([])
+/** FR-35: one delivery status, or `required` (R6: required and not fully delivered, `deliveryRequired=open`). */
+type DeliveryFilter = DocumentDeliveryStatus | 'required'
+const DELIVERY_FILTERS: readonly DeliveryFilter[] = ['required', 'none', 'partial', 'full']
+const deliveryFilter = ref<DeliveryFilter | null>(null)
+const deliveryOptions = computed(() => DELIVERY_FILTERS.map((value) => ({
+  value,
+  title: value === 'required' ? t('orders.deliveries.filterRequiredOpen') : t(`orders.deliveries.docStatus.${value}`),
+})))
 // FR-01: merged sales grid — invoice + credit note + debit note, filterable by type.
 const SALES_TYPES = ['invoice', 'credit_note', 'debit_note'] as const
 const TYPE_COLORS: Record<string, string> = { invoice: 'primary', credit_note: 'warning', debit_note: 'error' }
@@ -333,7 +383,7 @@ const activeTypes = computed(() =>
 )
 
 const hasActiveFilters = computed(() =>
-  !!debouncedSearch.value || productFilterActive.value || !!contactFilter.value || !allStatusesSelected.value || !allTypesSelected.value || !!dateFrom.value || !!dateTo.value || tagFilter.value.length > 0,
+  !!debouncedSearch.value || productFilterActive.value || !!contactFilter.value || !allStatusesSelected.value || !allTypesSelected.value || !!dateFrom.value || !!dateTo.value || tagFilter.value.length > 0 || !!deliveryFilter.value,
 )
 
 const filters = computed(() => {
@@ -343,6 +393,8 @@ const filters = computed(() => {
   if (dateFrom.value) f.startDate = dateFrom.value
   if (dateTo.value) f.endDate = dateTo.value
   if (tagFilter.value.length) f.tags = tagFilter.value.join(',')
+  if (deliveryFilter.value === 'required') f.deliveryRequired = 'open'
+  else if (deliveryFilter.value) f.deliveryStatus = deliveryFilter.value
   return withContactFilter(withProductSearch(f))
 })
 
@@ -358,6 +410,7 @@ useListQueryState([
   { key: 'from', ref: dateFrom, codec: 'date' },
   { key: 'to', ref: dateTo, codec: 'date' },
   { key: 'tags', ref: tagFilter, codec: 'csv' },
+  { key: 'delivery', ref: deliveryFilter, sanitize: (v: unknown) => ((DELIVERY_FILTERS as readonly unknown[]).includes(v) ? v : undefined) },
   { key: 'view', ref: viewMode, default: 'list' },
 ])
 
@@ -482,6 +535,8 @@ const headers = computed(() => sortableHeaders('invoices', [
   { title: t('invoicing.dueDate'), key: 'dueDate', sortable: true },
   // FR-22.23: every amount is printed with its currency, so this column is offered on the cog.
   { title: t('common.currency'), key: 'currency', defaultHidden: true },
+  // #1357 (owner, 2026-12-18): the net amount, offered on the cog, hidden by default.
+  { title: t('invoicing.subtotal'), key: 'subtotal', align: 'end' as const, sortable: true, defaultHidden: true },
   { title: t('invoicing.tax'), key: 'taxTotal', align: 'end' as const, sortable: true },
   { title: t('common.total'), key: 'total', align: 'end' as const },
   { title: t('common.status'), key: 'status' },
@@ -517,6 +572,11 @@ function fmtCurrency(amount: number, currency?: string) {
   return formatCurrency(amount, currency || baseCurrency.value, localeCode.value)
 }
 
+/** One of a row's amounts in its currency, as the document shows it: a credit note's with a minus (#1340, `config/money-sign`). */
+function fmtAmount(row: { type?: string; currency?: string }, amount: number) {
+  return fmtCurrency(shownAmount(row.type, amount), row.currency)
+}
+
 function statusColor(s: string) {
   const map: Record<string, string> = {
     draft: 'grey',
@@ -537,10 +597,12 @@ const {
     shortfalls: transferShortfalls,
     proposals: transferProposals,
     allResolvable: transferAllResolvable,
+    negativeAllowed: transferNegativeAllowed,
     confirming: transferConfirming,
   },
   issue,
   confirmTransfers,
+  issueWithoutTransfers,
   paymentConfirm,
   answerPayment,
   dispatchOverlap,
@@ -558,14 +620,23 @@ function openPaymentDialog(item: Invoice) {
   paymentDialog.value = true
 }
 
-async function voidInvoice(item: Invoice) {
+/** True once done; false when refused, and the dialog stays open on a void to finish (`voidUnfinished`). */
+async function voidInvoice(item: Invoice): Promise<boolean> {
   loading.value = true
   try {
     await voidDocument(item._id)
     showSuccess(t(VOIDED_KEY[item.type] || VOIDED_KEY.invoice))
     await refresh()
+    return true
   } catch (e: any) {
+    // FR-35: 409 `deliveries_not_reversed`: the document is voided, its deliveries' storno failed; voiding again finishes it.
+    if (e?.response?.status === 409 && e.response.data?.code === 'deliveries_not_reversed') {
+      voidUnfinished.value = receiptRefusalMessage(t, e, t('common.operationFailed'))
+      void refresh()
+      return false
+    }
     showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
+    return true
   } finally {
     loading.value = false
   }
@@ -573,14 +644,20 @@ async function voidInvoice(item: Invoice) {
 
 const voidDialog = ref(false)
 const voidTarget = ref<Invoice | null>(null)
+const voidUnfinished = ref('')
 function confirmVoid(item: Invoice) {
   voidTarget.value = item
+  voidUnfinished.value = ''
   voidDialog.value = true
 }
 async function doVoid() {
-  if (voidTarget.value) await voidInvoice(voidTarget.value)
+  if (voidTarget.value && !(await voidInvoice(voidTarget.value))) return
   voidDialog.value = false
 }
+
+/** #1620: the void to finish from the row, once the dialog that said so is closed (or was never this person's). */
+const isVoidUnfinished = (item: Invoice) => isUnfinishedVoid({ ...item, direction: 'outgoing' })
+const { finishing, finish: finishVoid } = useVoidFinish(() => refresh())
 
 // ── FR-22.50 (D-8): what the list's Create makes ──
 const NEW_DOC: Record<string, { key: string; icon: string }> = {
@@ -620,6 +697,20 @@ function rowActions(item: Invoice): RowAction[] {
   ]
 }
 
+// ── FR-35: a row's deliveries, from its badge ──
+const deliveriesDialog = ref(false)
+const deliveriesDoc = ref<Invoice | null>(null)
+function openDeliveries(item: Invoice) {
+  deliveriesDoc.value = item
+  deliveriesDialog.value = true
+}
+/** A delivery or a certificate was made or reversed: the row's badge says so at once, and the list reads again on close. */
+function onDeliveriesChanged(state: DeliveryState) {
+  const row = items.value.find((r: Invoice) => r._id === deliveriesDoc.value?._id)
+  if (row) Object.assign(row, state)
+}
+watch(deliveriesDialog, (open) => { if (!open && deliveryFilter.value) void fetchItems() })
+
 function confirmDelete(item: Invoice) {
   selectedId.value = item._id
   deleteDialog.value = true
@@ -646,22 +737,31 @@ function onImported(results: any[]) {
   fetchItems()
 }
 const { loading: exportLoading, exportList } = useInvoicingExport(() => appStore.orgUrl())
+// #1348: the Export chooses its line columns as a document's Print dialog does: the line grid's own choice.
+const { lineChoice: exportLineChoice, exportColumns } = useListExportLines('invoice', {
+  types: ['credit_note', 'debit_note'],
+  pick: () => listExportDocType(allTypesSelected.value ? [] : typeFilter.value, 'invoice'),
+})
 
-async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[] }) {
+// #1431: „Original / ZIP", each document as its Print makes it, in one ZIP.
+const { progress: zipProgress, exportZip } = useListZipExport()
+// #1438: the Export opens on this user's last choice of columns (the list's per mode, the ZIP's the last print's).
+const { mode: exportMode, columns: exportRemembered, zipInitial: exportZipInitial, remember: rememberExport } = useListExportMemory('invoices')
+
+async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[]; zip?: boolean }) {
+  const filters = {
+    direction: 'outgoing',
+    types: activeTypes.value,
+    status: allStatusesSelected.value ? undefined : statusFilter.value.join(','),
+    startDate: dateFrom.value || undefined,
+    endDate: dateTo.value || undefined,
+    tags: tagFilter.value.length ? tagFilter.value.join(',') : undefined,
+  }
+  const sort = { sortBy: pagination.value.sortBy, sortOrder: pagination.value.sortOrder, locale: appStore.locale }
+  rememberExport(opts)
   try {
-    await exportList('invoice', opts.format, opts.mode, {
-      direction: 'outgoing',
-      types: activeTypes.value,
-      status: allStatusesSelected.value ? undefined : statusFilter.value.join(','),
-      startDate: dateFrom.value || undefined,
-      endDate: dateTo.value || undefined,
-      tags: tagFilter.value.length ? tagFilter.value.join(',') : undefined,
-    }, {
-      sortBy: pagination.value.sortBy,
-      sortOrder: pagination.value.sortOrder,
-      columns: opts.columns,
-      locale: appStore.locale,
-    })
+    if (opts.zip) await exportZip('invoice', opts.format, filters, { ...sort, mode: opts.mode, columns: opts.columns ?? [] })
+    else await exportList('invoice', opts.format, opts.mode, filters, { ...sort, ...exportColumns(opts) })
     showExportDialog.value = false
     showSuccess(t('export.success'))
   } catch (e: any) {

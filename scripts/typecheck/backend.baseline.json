@@ -1,6 +1,6 @@
 {
   "packages/api/src/api.ts": {
-    "TS2589": 22
+    "TS2589": 21
   },
   "packages/api/src/front/control-socket.ts": {
     "TS2345": 1

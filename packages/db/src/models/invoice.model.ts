@@ -1,6 +1,7 @@
 import { Schema, model, type Document, type Types } from 'mongoose'
 import { tenantPlugin } from '../plugins/tenant.plugin.js'
 import { invoiceNumberPartsPlugin } from '../plugins/invoice-number-parts.js'
+import { DRAFT_STATUS, DRAFTS_INDEX } from 'config/list-sorts'
 import { replicate } from '../replication/declare.js'
 
 export interface IPriceStep {
@@ -37,6 +38,13 @@ export interface IInvoiceLine {
   taxRate: number
   taxAmount: number
   lineTotal: number
+  /**
+   * #1321: what one unit cost on the day it was sold, as the system the document came from states it (a history
+   * import: PlusMinus's average cost). A cost figure: the schema keeps it out of every read (`select: false`), and
+   * only a commit of a document of the past, by a role that sees costs, writes it. The contact ledger's profit
+   * reads it before the product's purchase price.
+   */
+  unitCost?: number
   accountId?: Types.ObjectId
   /** The books' analytic for the line (FR-25 §3.9). Filled when purchases post (R4). */
   analyticId?: Types.ObjectId
@@ -46,6 +54,11 @@ export interface IInvoiceLine {
   orderRef?: IInvoiceLineOrderRef
   /** Original OCR-extracted description (before product matching) — feeds alias learning. */
   sourceText?: string
+  /**
+   * #1580: on an imported bill, the document prints neither a price nor a value for the line. Its `unitPrice` of 0 is then
+   * no cost: the goods come in at what the article costs (`invoicing.service#receiptCostOf`). A price put on the line ends it.
+   */
+  priceUnstated?: boolean
   /**
    * On an invoice for a cash sale: the `_id` of the cash-sale line this line invoices, or its place (`#1`) on a sale
    * copied raw from an old POS row, whose lines have none (`lineKey`).
@@ -110,7 +123,7 @@ export interface IInvoicePayment {
 
 /**
  * FR-21 (D-3) — the cash-register block, on `cash_sale`, `cash_storno`, `payment_receipt` and
- * `payment_storno` (FR-23) documents only: what a POS transaction carries and an invoice does not. A till sale copied from `postransactions` keeps
+ * `payment_storno` (FR-23) documents, and on an imported invoice its `foreignReceipt` alone (#1248): what a POS transaction carries and an invoice does not. A till sale copied from `postransactions` keeps
  * every field it had here, so the readers that still speak POS rows read it back unchanged
  * (`services/biz/cash-register/mapping.ts`).
  */
@@ -138,9 +151,17 @@ export interface IInvoiceRegister {
     mode?: 'fiscal' | 'text'
     attemptedAt?: Date
     counterBefore?: number
+    /**
+     * #1650: the number of the device's fiscal memory, as the device said it when this receipt printed: a storno names it, and
+     * nobody can read it once the device is gone. On a fiscal print LGR began, printed or not. Absent: the device did not say, or is
+     * no Eltrade (#1651).
+     */
+    memoryNumber?: string
     receiptNo?: string
     printedAt?: Date
     error?: string
+    /** #1617: a receipt of it that came out although it stands with another number, or as not printed. `said`: whoever looked found none, or reversed it on the device. */
+    alsoPrinted?: { at: Date; receiptNumber?: string; said?: { answer: 'none' | 'reversed'; by: Types.ObjectId; at: Date } }
   }
   changeDue?: number
   sessionTotalsApplied?: boolean
@@ -150,8 +171,12 @@ export interface IInvoiceRegister {
   movementId?: Types.ObjectId
   /** On a `payment_receipt` (FR-23): the invoice or debit note it took money for. */
   paidInvoiceId?: Types.ObjectId
-  /** What the person who settled a receipt in doubt said, and who it was. */
-  settled?: { printed: boolean; by: Types.ObjectId; at: Date; receiptNumber?: string; confirmedOver?: string }
+  /** What the person who settled a receipt in doubt said, and who it was. `byHand` (#1583): they printed it on the device. `alsoPrinted` (#1608): and LGR's came out too; `said` (#1617): whoever looked found none, or reversed it on the device. `mayHavePrinted`: it may have. */
+  settled?: { printed: boolean; byHand?: boolean; by: Types.ObjectId; at: Date; receiptNumber?: string; confirmedOver?: string; alsoPrinted?: { at: Date; receiptNumber?: string; said?: { answer: 'none' | 'reversed'; by: Types.ObjectId; at: Date } }; mayHavePrinted?: { at: Date; receiptNumber?: string } }
+  /** #1632: numbers of receipts said to be reversed on the device, whose place beside this document another one took (`said-reversed.ts`): never its own number. */
+  reversedReceipts?: string[]
+  /** #1632: numbers of receipts beside this document that the device itself gave LGR: a person takes back none of them. */
+  provedReceipts?: string[]
   /** The transfers a sale asked for, as its request named them. Confirmed, they are `pendingTransferIds`. */
   transfersToConfirm?: Types.ObjectId[]
   paidInvoiceNumber?: string
@@ -166,6 +191,13 @@ export interface IInvoiceRegister {
    * that it fits, and given back by a storno that did not print (`refund-budget.ts`).
    */
   refundClaims?: Array<{ stornoId: Types.ObjectId; rate: number; cents: number }>
+  /**
+   * #1248: on an imported `invoice` paid at the counter in full, the fiscal receipt the system it came from printed for
+   * it, as a person brought it off the slip (`cash-register/foreign-receipt.ts`). The invoice then stands as that receipt
+   * for a storno to cite, its budget in `refundClaims` here. The device is the УНП's first part. Corrected until a storno
+   * cites it. Readers that key on this block read their own fields of it, never whether it is there.
+   */
+  foreignReceipt?: { unp: string; receiptNumber: string; printedAt: Date; deviceId?: Types.ObjectId; broughtBy?: Types.ObjectId; broughtAt?: Date }
   /**
    * On a `cash_sale`: how much of each line its stornos took, in thousandths of a unit and in cents (R3, #363), each
    * claim with its own age. Written in the update that writes its `refundClaims`, and given back the same way
@@ -254,6 +286,12 @@ export interface IInvoice extends Document {
   vatKind?: string
   /** The register's document type, `01`, `03`, `09` … (§7.1). */
   vatDocTypeCode?: string
+  /**
+   * #1537: each line's net is rounded to the cent before the lines are summed (`config/line-rounding`). Set by the
+   * server as the document is made, and kept: absent on every document from before, on an imported one, and where the
+   * org does not round.
+   */
+  roundsLines?: boolean
   subtotal: number
   discountTotal: number
   taxTotal: number
@@ -336,6 +374,12 @@ export interface IInvoice extends Document {
   emailedTo?: string[]
   lastEmailedAt?: Date
   terms?: string
+  /**
+   * A credit or debit note's „Основание", what its form shows as Reason (`notesFieldModel: 'reason'`), both directions.
+   * An outgoing note's form writes „Словом" into it, as an invoice's writes it into `notes`. Until #1253 the model
+   * had no such field, so what was typed there was dropped on save.
+   */
+  reason?: string
   footer?: string
   billingAddress: IInvoiceAddress
   shippingAddress?: IInvoiceAddress
@@ -404,9 +448,20 @@ export interface IInvoice extends Document {
    * later copy of the declaration and the protocol.
    */
   companionNote?: string
+  /**
+   * FR-35 (server-owned, kept by every delivery write and storno, `services/biz/deliveries`): how much of the document
+   * its active deliveries handed over, and how many active deliveries and certificates it has (the list's badge).
+   * Unset reads as `none` / 0: a document no delivery ever touched. The POST/PUT bodies do not declare them.
+   */
+  deliveryStatus?: 'none' | 'partial' | 'full'
+  deliveryCount?: number
+  certificateCount?: number
   /** Append-only log of every number this document has carried, in allocation order. */
   numberHistory?: Array<{ number: string; allocatedAt: Date; status: string }>
-  /** FR-21: the cash-register block, on `cash_sale`, `cash_storno`, `payment_receipt` and `payment_storno` only. */
+  /**
+   * FR-21: the cash-register block, on `cash_sale`, `cash_storno`, `payment_receipt` and `payment_storno`; and on an
+   * imported invoice, only `foreignReceipt` and the `refundClaims` on it (#1248).
+   */
   register?: IInvoiceRegister
   createdBy: Types.ObjectId
   createdAt: Date
@@ -425,6 +480,14 @@ const addressSchema = new Schema(
   },
   { _id: false },
 )
+
+/** #1608: LGR's own receipt beside what a person said of a sale. Absent until there is one. */
+const secondReceiptSchema = new Schema({ at: Date, receiptNumber: String }, { _id: false })
+/** #1617: and what a person who looked said became of it. */
+const cameOutSchema = new Schema({
+  at: Date, receiptNumber: String,
+  said: { type: new Schema({ answer: { type: String, enum: ['none', 'reversed'] }, by: { type: Schema.Types.ObjectId, ref: 'User' }, at: Date }, { _id: false }) },
+}, { _id: false })
 
 const invoiceSchema = new Schema<IInvoice>(
   {
@@ -473,6 +536,7 @@ const invoiceSchema = new Schema<IInvoice>(
         taxRate: { type: Number, required: true },
         taxAmount: { type: Number, required: true },
         lineTotal: { type: Number, required: true },
+        unitCost: { type: Number, select: false },
         accountId: { type: Schema.Types.ObjectId, ref: 'Account' },
         analyticId: { type: Schema.Types.ObjectId, ref: 'AccountingAnalytic' },
         warehouseId: { type: Schema.Types.ObjectId, ref: 'Warehouse' },
@@ -500,9 +564,11 @@ const invoiceSchema = new Schema<IInvoice>(
           required: false,
         },
         sourceText: String,
+        priceUnstated: Boolean,
         cashSaleLineId: Schema.Types.Mixed,
       },
     ],
+    roundsLines: Boolean,
     subtotal: { type: Number, default: 0 },
     discountTotal: { type: Number, default: 0 },
     taxTotal: { type: Number, default: 0 },
@@ -571,6 +637,7 @@ const invoiceSchema = new Schema<IInvoice>(
     emailedTo: [String],
     lastEmailedAt: Date,
     terms: String,
+    reason: String,
     footer: String,
     billingAddress: { type: addressSchema, required: true },
     shippingAddress: { type: addressSchema, required: false },
@@ -652,6 +719,10 @@ const invoiceSchema = new Schema<IInvoice>(
     draftNumber: String,
     certificateNumber: String,
     ppProtocolNumber: String,
+    // FR-35: no default, so a document no delivery touched reads as unset (`none`, 0), and R7 tells it apart.
+    deliveryStatus: { type: String, enum: ['none', 'partial', 'full'] },
+    deliveryCount: Number,
+    certificateCount: Number,
     // Capped like printNote — the companion form reserves one block for it.
     companionNote: { type: String, maxlength: 300 },
     numberHistory: [
@@ -681,14 +752,19 @@ const invoiceSchema = new Schema<IInvoice>(
             mode: { type: String, enum: ['fiscal', 'text'] },
             attemptedAt: Date,
             counterBefore: Number,
+            memoryNumber: String,
             receiptNo: String,
             printedAt: Date,
             error: String,
             /** FR-23: nothing can prove whether it printed: no money booked, until a person settles it. */
             inDoubt: Boolean,
+            /** #1617: a receipt of it that came out although it stands with another number, or as not printed, and what a person who looked said of it. */
+            alsoPrinted: cameOutSchema,
           },
           /** What the person who settled a document in doubt said, and who it was. A sale's number comes off its slip. */
-          settled: { printed: Boolean, by: { type: Schema.Types.ObjectId, ref: 'User' }, at: Date, receiptNumber: String, confirmedOver: String },
+          settled: { printed: Boolean, byHand: Boolean, by: { type: Schema.Types.ObjectId, ref: 'User' }, at: Date, receiptNumber: String, confirmedOver: String, alsoPrinted: cameOutSchema, mayHavePrinted: secondReceiptSchema },
+          reversedReceipts: { type: [String], default: undefined },
+          provedReceipts: { type: [String], default: undefined },
           /** The transfers a sale asked for, as its request named them. Confirmed, they are `pendingTransferIds`. */
           transfersToConfirm: [{ type: Schema.Types.ObjectId, ref: 'StockMovement' }],
           changeDue: Number,
@@ -708,6 +784,21 @@ const invoiceSchema = new Schema<IInvoice>(
           stornoClaims: {
             type: [{ _id: false, stornoId: { type: Schema.Types.ObjectId, ref: 'Invoice', required: true }, lineId: { type: String, required: true }, milli: { type: Number, required: true }, cents: Number, at: { type: Date, required: true }, written: Boolean }],
             default: undefined,
+          },
+          /** #1248: the receipt another system printed for an imported invoice, brought off its slip (`foreign-receipt.ts`). */
+          foreignReceipt: {
+            type: new Schema(
+              {
+                unp: { type: String, required: true },
+                receiptNumber: { type: String, required: true },
+                printedAt: { type: Date, required: true },
+                deviceId: { type: Schema.Types.ObjectId, ref: 'FiscalDevice' },
+                broughtBy: { type: Schema.Types.ObjectId, ref: 'User' },
+                broughtAt: Date,
+              },
+              { _id: false },
+            ),
+            required: false,
           },
           storno: {
             originalId: { type: Schema.Types.ObjectId, ref: 'Invoice' },
@@ -773,12 +864,21 @@ invoiceSchema.index(
   { orgId: 1, 'cashSaleRef.cashSaleId': 1 },
   { partialFilterExpression: { 'cashSaleRef.cashSaleId': { $exists: true } } },
 )
+// #1391: what a document made, which a change of its party walks (`document/party-change.ts#madeFrom`): its notes and
+// stornos, the proformas and invoices of a quote. Partial: only the few documents that carry the link. autoIndex builds
+// them at the start, as it built FR-30's; until it has, the walk reads the org's documents, the same rows.
+invoiceSchema.index({ orgId: 1, relatedInvoiceId: 1 }, { partialFilterExpression: { relatedInvoiceId: { $exists: true } } })
+invoiceSchema.index({ orgId: 1, offerId: 1 }, { partialFilterExpression: { offerId: { $exists: true } } })
+invoiceSchema.index({ orgId: 1, proformaId: 1 }, { partialFilterExpression: { proformaId: { $exists: true } } })
 // FR-30.4: no text index. Nothing ran a `$text` query, and every write kept one up; migration 0016 drops it.
 // FR-30.1: the documents lists' default sort, the newest first, inside a direction (Sales invoices, Bills).
 invoiceSchema.index({ orgId: 1, direction: 1, createdAt: -1 })
 // FR-30.2: their № column inside a direction. The unique key `{ orgId, invoiceNumber, … }` orders the numbers too, but
 // across both directions: the Sales list sorted by number read every bill (`BILL-…` sorts before `INV-…`) first.
 invoiceSchema.index({ orgId: 1, direction: 1, invoiceNumber: 1 })
+// #1296: a direction's drafts by their number, the first part of a page under the number (`config/list-sorts#DRAFTS_FIRST`;
+// the rest is read off the index above). Partial, the drafts only: as small as they are few.
+invoiceSchema.index({ orgId: 1, direction: 1, status: 1, invoiceNumber: 1 }, { name: DRAFTS_INDEX, partialFilterExpression: { status: DRAFT_STATUS } })
 // FR-30.3: the cash sales an invoice was issued for, per customer (`sale-counting#cashSalesInvoicedAway`, read by
 // the contact ledger). Partial: only the invoices issued for a cash sale carry the field.
 invoiceSchema.index(

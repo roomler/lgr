@@ -73,6 +73,8 @@ Status*.
   second line on 2026-12-06 (§8). A device that refuses the text prints the receipt without it, and one that
   refuses the second line gets the name cut to the first. On the walk: sell something priced in fractions of a
   cent, and hold the name, the amount and the line under it against the sale on the screen.
+- **A storno prints on the device that printed the sale**, also with another one connected in the shop. With that device
+  not connected, not in LGR, deactivated or set to another warehouse, LGR reverses nothing and names the device.
 - **A partial storno** (FR-23 R3, "Part of it" in the storno dialog) prints only the lines that came back, citing
   the sale's УНП and number, and takes one payment type for the whole of it, the first the refund names. ⚠ Not run
   on a physical device yet. On the walk: storno one line of a sale with two, then the rest, and hold both slips
@@ -217,7 +219,8 @@ not overriding it. The fiscalized A3 took it between a sale line and the subtota
 paper: where the line lands on the receipt. Deliberately handled both ways because the document is not
 specific:
 
-- the field layout of the diagnostic answer (serial / fiscal memory are found by shape);
+- the field layout of the diagnostic answer (the serial is found by its shape, and the fiscal memory's number is the field
+  right after it: anything there but 8 digits is no number, and the receipts are kept without one, #1650);
 - whether amounts come back with a decimal point or in cents (the A3 sends whole cents in 33h, 35h and
   45h, and a decimal point in 46h);
 - the width of a service-receipt line on 58 mm paper (the POS formats it to 28 characters);

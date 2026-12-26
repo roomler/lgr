@@ -161,10 +161,10 @@ async function makeWorld(): Promise<World> {
   const s = String(store._id)
 
   // What the stores held before the books came. The seed wrote a supplier's one number into all three fields.
-  const holder = await older(h, { type: 'supplier', companyName: 'Доставчик Първи', taxId: NINES, taxNumber: NINES, vatNumber: NINES })
+  const holder = await older(h, { type: 'supplier', companyName: 'Доставчик Първи', taxNumber: NINES, vatNumber: NINES })
   const named = await older(h, { type: 'supplier', companyName: 'Доставчик Трети' })
   const numbered = await older(h, { type: 'both', companyName: 'Клиент Втори ООД', vatNumber: 'RO 000 12345' })
-  const storeHolder = await older(s, { type: 'supplier', companyName: 'Доставчик Първи', taxId: NINES, taxNumber: NINES, vatNumber: NINES })
+  const storeHolder = await older(s, { type: 'supplier', companyName: 'Доставчик Първи', taxNumber: NINES, vatNumber: NINES })
 
   for (const orgId of [h, s]) {
     await importChart(orgId, { ...execute, accounts: CHART }, by)
@@ -181,7 +181,7 @@ async function makeWorld(): Promise<World> {
 
   // Since then, in the app: one contact renamed, another's number retyped.
   await Contact.updateOne({ _id: (await contactOf(h, RENAMED))._id }, { $set: { companyName: 'Клиент Трети и синове' } })
-  await Contact.updateOne({ _id: (await contactOf(h, RETYPED))._id }, { $set: { taxId: '000000012', taxNumber: '000000012' } })
+  await Contact.updateOne({ _id: (await contactOf(h, RETYPED))._id }, { $set: { taxNumber: '000000012' } })
 
   return { home: h, homeSlug: home.slug, store: s, by, holder, customerHolder, named, numbered, storeHolder }
 }
@@ -247,7 +247,7 @@ describe('the dry run', () => {
         analyticId: await id(BOOKED), fromId: String(w.holder._id), action: 'create', toId: expect.any(String),
         // The contact the journal import makes for a partner its entries name, from what the analytic keeps of the file.
         contact: expect.objectContaining({
-          type: 'supplier', companyName: 'Доставчик Втори', taxId: NINES, taxNumber: NINES, vatNumber: NINES,
+          type: 'supplier', companyName: 'Доставчик Втори', taxNumber: NINES, vatNumber: NINES,
           addresses: [{ type: 'billing', street: 'ул. Първа 1', city: 'Измир', country: 'BG', isDefault: true }],
         }),
         // An operation is a debit line and a credit line: a supplier is on the credits, 1 and 3.
@@ -288,7 +288,7 @@ describe('the run', () => {
 
     // Made as the journal import makes one, lowered mirrors included.
     const made = await contactOf(w.home, BOOKED)
-    expect(made).toMatchObject({ type: 'supplier', companyName: 'Доставчик Втори', companyNameLower: 'доставчик втори', taxId: NINES, vatNumber: NINES, isActive: true })
+    expect(made).toMatchObject({ type: 'supplier', companyName: 'Доставчик Втори', companyNameLower: 'доставчик втори', taxNumber: NINES, vatNumber: NINES, isActive: true })
     expect(made.addresses).toMatchObject([{ street: 'ул. Първа 1', city: 'Измир' }])
     expect(await analyticsOn(w.home, made._id)).toEqual([BOOKED, BOOKED])
 
@@ -302,7 +302,7 @@ describe('the run', () => {
 
     // Left alone: a contact someone renamed, and one whose number someone retyped.
     expect((await contactOf(w.home, RENAMED)).companyName).toBe('Клиент Трети и синове')
-    expect((await contactOf(w.home, RETYPED)).taxId).toBe('000000012')
+    expect((await contactOf(w.home, RETYPED)).taxNumber).toBe('000000012')
 
     expect(await Promise.all([ledgerOf(w.home), ledgerOf(w.store)])).toEqual(before)
     const audit: any[] = await AuditLog.find({ orgId: w.home, via: SCRIPT }).lean()

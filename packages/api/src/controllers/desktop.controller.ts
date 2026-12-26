@@ -15,7 +15,8 @@ import {
 } from 'services/biz/desktop/desktop.service'
 import { START_PATH_PATTERN } from 'services/biz/desktop/desktop-crypto'
 import { isDesktopOnline, notifyDesktopRevoked, requestDesktopUpdate } from '../websocket/desktop.js'
-import { stopDesktopBridges } from '../websocket/fiscal-bridge.js'
+import { letGoUnassigned, stopDesktopBridges } from '../websocket/fiscal-bridge.js'
+import { devicesBeingLetGo, devicesTwoPcsWant } from 'services/biz/desktop/till-bridges.service'
 
 /**
  * The admin side of desktop registration — what the Desktops page (FR-14.23) talks to.
@@ -43,7 +44,7 @@ function fail(status: any, e: unknown) {
 }
 
 /** What the list and detail endpoints return. Presence is computed, never stored. */
-function toWire(d: any) {
+function toWire(d: any, leaving?: Map<string, string[]>, twoPcs?: Map<string, string[]>) {
   return {
     id: String(d._id),
     name: d.name,
@@ -57,6 +58,10 @@ function toWire(d: any) {
     appVersion: d.appVersion,
     capabilities: d.capabilities,
     fiscalDeviceIds: (d.fiscalDeviceIds ?? []).map(String),
+    // #1287: taken off this till, and still held by it: let go once nothing prints there, within seconds.
+    leavingDeviceIds: leaving?.get(String(d._id)) ?? [],
+    // #1649: held by one PC while another, connected as this same till, asks for them.
+    twoPcsDeviceIds: twoPcs?.get(String(d._id)) ?? [],
     startPath: d.startPath,
     lastSeenAt: d.lastSeenAt,
     clockSkewMs: d.lastPresence?.clockSkewMs,
@@ -67,6 +72,8 @@ function toWire(d: any) {
     // lgr#999 — a crash-looping update rolled back, a crash loop to reinstall, an update without its
     // way back: what the desktop reported once, until a later version makes it moot.
     updateRecovery: d.updateRecovery ?? undefined,
+    // #1287: since when a fetched version waits for a free moment on it, as its shell last said.
+    updateWait: d.lastPresence?.updateWait ?? undefined,
     presence: presenceOf(d, isDesktopOnline(String(d._id))),
     // ⚠ `publicKey` is deliberately NOT here. It is not a secret, but nothing in the UI needs it,
     // and a field nobody needs is one nobody has to think about later.
@@ -94,7 +101,8 @@ export const desktopController = new Elysia({ prefix: '/org/:orgId/desktops' })
 
       const result = await paginateQuery(Desktop as any, filter, query, { sortBy: 'lastSeenAt', size: 25 })
       // The store destructures a named key — never `{ data }` (CLAUDE.md's store contract).
-      return { desktops: result.items.map(toWire), total: result.total, page: result.page, pageSize: result.size }
+      const [leaving, twoPcs] = await Promise.all([devicesBeingLetGo(orgId, result.items), devicesTwoPcsWant(orgId, result.items)])
+      return { desktops: result.items.map((d: any) => toWire(d, leaving, twoPcs)), total: result.total, page: result.page, pageSize: result.size }
     },
     { isSignIn: true },
   )
@@ -106,7 +114,7 @@ export const desktopController = new Elysia({ prefix: '/org/:orgId/desktops' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
       const d = await Desktop.findOne({ _id: id, orgId }).lean()
       if (!d) return status(404, { message: 'Desktop not found' })
-      return { desktop: toWire(d) }
+      return { desktop: toWire(d, await devicesBeingLetGo(orgId, [d]), await devicesTwoPcsWant(orgId, [d])) }
     },
     { isSignIn: true },
   )
@@ -138,7 +146,9 @@ export const desktopController = new Elysia({ prefix: '/org/:orgId/desktops' })
                 }] : []),
           ],
         })
-        return { desktop: toWire(d) }
+        // #1287: a device taken off it is let go by its bridge, in that device's turn; what still prints is not waited for.
+        if (body.fiscalDeviceIds !== undefined) await letGoUnassigned(id)
+        return { desktop: toWire(d, await devicesBeingLetGo(orgId, [d])) }
       } catch (e) {
         return fail(status, e)
       }
@@ -231,7 +241,7 @@ export const desktopController = new Elysia({ prefix: '/org/:orgId/desktops' })
       // #565: on the row first, so a socket on another pod has it at its next heartbeat. It is
       // delivered there too when the row says a socket is held and heartbeating.
       const requestedAt = new Date()
-      await Desktop.updateOne({ _id: (d as any)._id }, { $set: { updateRequestedAt: requestedAt } })
+      await Desktop.updateOne({ _id: (d as any)._id }, { $set: { updateRequestedAt: requestedAt, updateRequestedBy: 'admin' } })
       const delivered = requestDesktopUpdate(String((d as any)._id), requestedAt) || presenceOf(d as any, false) === 'online'
       createAuditEntry({
         orgId, userId: user.id, operatorCode: user.operatorCode,
@@ -253,7 +263,7 @@ export const desktopController = new Elysia({ prefix: '/org/:orgId/desktops' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
       const rows = await Desktop.find({ orgId, status: 'active' }).select('_id name lastSeenAt lastPresence').lean()
       const requestedAt = new Date()
-      await Desktop.updateMany({ _id: { $in: rows.map((r: any) => r._id) } }, { $set: { updateRequestedAt: requestedAt } })
+      await Desktop.updateMany({ _id: { $in: rows.map((r: any) => r._id) } }, { $set: { updateRequestedAt: requestedAt, updateRequestedBy: 'admin' } })
       let delivered = 0
       for (const r of rows as any[]) {
         if (requestDesktopUpdate(String(r._id), requestedAt) || presenceOf(r, false) === 'online') delivered++

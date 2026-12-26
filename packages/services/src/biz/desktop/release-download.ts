@@ -17,7 +17,8 @@
  * those, never taken from the API's answer.
  */
 import { config } from 'config'
-import { GithubReleaseError, openReleaseAsset, releaseByTag } from '../github-release.js'
+import { GithubReleaseError, openReleaseAsset, publishedReleaseTags, releaseByTag } from '../github-release.js'
+import { compareVersions, parseVersion } from './version.js'
 
 export const DESKTOP_DOWNLOAD_VERSION_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/
 
@@ -79,6 +80,8 @@ interface Deps {
   repo: string
   token: string
   now: () => number
+  /** The deadline of a file's storage hop (`openReleaseAsset`); tests shorten it. */
+  assetTimeoutMs: number
 }
 
 function deps(over: Partial<Deps> = {}): Deps {
@@ -87,6 +90,7 @@ function deps(over: Partial<Deps> = {}): Deps {
     repo: over.repo ?? config.desktop.releaseRepo,
     token: over.token ?? config.desktop.releaseGithubToken,
     now: over.now ?? Date.now,
+    assetTimeoutMs: over.assetTimeoutMs ?? 15_000,
   }
 }
 
@@ -102,6 +106,7 @@ const cache = new Map<string, { at: number; assets: DesktopReleaseAsset[] | null
 export function resetDesktopReleaseCache(): void {
   cache.clear()
   sigCache.clear()
+  versionsCache = null
 }
 
 const AGENT = 'lgr-desktop-download'
@@ -156,6 +161,7 @@ export async function openDesktopAsset(
   version: string,
   name: string,
   over: Partial<Deps> = {},
+  until: 'headers' | 'body' = 'headers',
 ): Promise<{ asset: DesktopReleaseAsset; body: ReadableStream<Uint8Array> | null; length?: string }> {
   const d = deps(over)
   if (!classifyDesktopAsset(name)) throw new DesktopDownloadError(404, 'not_found', 'No such file.')
@@ -163,7 +169,7 @@ export async function openDesktopAsset(
   const asset = assets?.find(a => a.name === name)
   if (!asset) throw new DesktopDownloadError(404, 'not_found', 'No such file in this release.')
 
-  const res = await openReleaseAsset(d, `desktop-v${version}`, asset, AGENT).catch(e => { throw asDownloadError(e) })
+  const res = await openReleaseAsset(d, `desktop-v${version}`, asset, AGENT, { until, timeoutMs: d.assetTimeoutMs }).catch(e => { throw asDownloadError(e) })
   return { asset, body: res.body, length: res.headers.get('content-length') ?? undefined }
 }
 
@@ -225,8 +231,15 @@ export async function updaterManifest(
   let signature = sigCache.get(key)
   if (!signature) {
     if (sigAsset.size > SIG_MAX_BYTES) return null
-    const { body } = await openDesktopAsset(version, sigAsset.name, over)
-    const text = (body ? await new Response(body).text() : '').trim()
+    // #1471, mend 1: the read of the body has its deadline too (`body`): a storage host that sends the head and stalls
+    // would hold this answer, and the master's request for it, past the supervisor's own limit.
+    const { body } = await openDesktopAsset(version, sigAsset.name, over, 'body')
+    let text: string
+    try {
+      text = (body ? await new Response(body).text() : '').trim()
+    } catch {
+      throw new DesktopDownloadError(502, 'upstream', 'The signature of the release could not be read in time.')
+    }
     if (!text || text.length > SIG_MAX_BYTES || !SIG_RE.test(text)) return null
     signature = text
     sigCache.set(key, signature)
@@ -244,4 +257,113 @@ export async function updaterManifest(
 export function desktopDownloadPageUrl(version: string): string {
   if (!desktopDownloadsConfigured() || !DESKTOP_DOWNLOAD_VERSION_RE.test(version)) return ''
   return `${config.email.appUrl.replace(/\/$/, '')}/api/desktop/download/${version}`
+}
+
+/**
+ * #1471 (item 2): how many published releases before the offered one a master keeps as the ways back of its tills. A
+ * till keeps the installer of the version it runs before it installs another (`keep_the_way_back`), and fetches it by
+ * version from its hub when it has none kept: the version before the offered one, or the one before that for a till
+ * that skipped a release.
+ */
+export const DESKTOP_WAY_BACK_KEPT = 2
+
+/**
+ * #1471, mend 1: the targets a way back is named for. Only where a till's crash loop re-runs a kept installer: Windows'
+ * per-user NSIS installer (`packages/desktop/src-tauri/src/install.rs#rollback_tail`, `None` elsewhere, and every way
+ * back of the shell, `keep_the_way_back` and "Go back" alike, is gated on it). A macOS till never fetches one, so a
+ * master does not keep one. The supervisor mirrors this list (`desktop_releases.rs#WAY_BACK_TARGETS`).
+ */
+export const DESKTOP_WAY_BACK_TARGETS: readonly string[] = ['windows-x86_64']
+
+/**
+ * #1471, mend 1: how long global spends on the ways back of one answer. With cold caches they were up to ~15 GitHub
+ * calls one after another, and are 9 for the Windows target alone (up to three pages of the list of releases, then per
+ * release its lookup and its signature's two hops), each bounded at 10-15 s on its own: a probe at 2 s a call took 30 s, which is the whole limit of the supervisor's request
+ * (`packages/server/src/https.rs#TIMEOUT`), and the release itself was then never kept. Past this, `wayBack` is left
+ * out of the answer, so the master keeps the ways back it holds; the calls finished by then stay cached for the next.
+ */
+export const DESKTOP_WAY_BACK_BUDGET_MS = 8_000
+
+let versionsCache: { at: number; versions: string[] } | null = null
+
+/**
+ * The published, non-prerelease `desktop-v<version>` releases older than `version`, newest first, at most `count`.
+ * The list of releases is cached for ten minutes, as a release is; an error is not cached.
+ */
+export async function desktopVersionsBefore(version: string, count = DESKTOP_WAY_BACK_KEPT, over: Partial<Deps> = {}): Promise<string[]> {
+  const d = deps(over)
+  const offered = parseVersion(version)
+  if (!d.repo || !offered || count <= 0) return []
+  if (!versionsCache || d.now() - versionsCache.at >= CACHE_TTL_MS) {
+    const tags = await publishedReleaseTags(d, AGENT).catch(e => { throw asDownloadError(e) })
+    const versions = tags
+      .filter(t => !t.prerelease)
+      .map(t => /^desktop-v(\d{1,4}\.\d{1,4}\.\d{1,4})$/.exec(t.tag)?.[1])
+      .filter((v): v is string => !!v)
+    versionsCache = { at: d.now(), versions }
+  }
+  return [...new Set(versionsCache.versions)]
+    .filter(v => compareVersions(parseVersion(v)!, offered) < 0)
+    .sort((a, b) => compareVersions(parseVersion(b)!, parseVersion(a)!))
+    .slice(0, count)
+}
+
+/** A release a master keeps as a way back: the updater installer of each way-back target, and its `.sig`. */
+export interface DesktopWayBack {
+  version: string
+  files: Array<{ name: string; size: number }>
+  updater: Record<string, { file: string; signature: string }>
+}
+
+/**
+ * #1471 (item 2): the ways back a master keeps beside the offered release, so that a till fetching the installer of the
+ * version it runs by version (`/api/desktop/download/<version>/<file>`) is served by its hub, as it is by lgrai.app,
+ * which serves any published release from GitHub. Only the files a till goes back with: per way-back target
+ * (`DESKTOP_WAY_BACK_TARGETS`) its installer and that installer's minisign signature, the bytes of the release
+ * unchanged. A release with no such installer is no way back, and is left out. Within `budgetMs` or not at all: past
+ * it, this throws, and the caller leaves `wayBack` out of the answer.
+ */
+export async function desktopWayBacks(version: string, over: Partial<Deps> = {}, budgetMs = DESKTOP_WAY_BACK_BUDGET_MS): Promise<DesktopWayBack[]> {
+  // Every call made for them carries the budget's signal, so a call in flight when it runs out is cut, not left behind.
+  const budget = new AbortController()
+  const own = over.fetch ?? fetch
+  const within: Partial<Deps> = {
+    ...over,
+    fetch: ((input: string | URL | Request, init: RequestInit = {}) =>
+      own(input, { ...init, signal: init.signal ? AbortSignal.any([init.signal, budget.signal]) : budget.signal })) as typeof fetch,
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const e = new DesktopDownloadError(502, 'upstream', `The ways back were not listed within ${budgetMs / 1000} s.`)
+      budget.abort(e)
+      reject(e)
+    }, budgetMs)
+  })
+  try {
+    return await Promise.race([listWayBacks(version, within), late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function listWayBacks(version: string, over: Partial<Deps>): Promise<DesktopWayBack[]> {
+  const out: DesktopWayBack[] = []
+  for (const v of await desktopVersionsBefore(version, DESKTOP_WAY_BACK_KEPT, over)) {
+    const assets = (await findDesktopRelease(v, over)) ?? []
+    const files: DesktopWayBack['files'] = []
+    const updater: DesktopWayBack['updater'] = {}
+    for (const platform of DESKTOP_WAY_BACK_TARGETS) {
+      const m = await updaterManifest(v, platform, over)
+      if (!m) continue
+      const file = decodeURIComponent(m.url.slice(m.url.lastIndexOf('/') + 1))
+      const installer = assets.find(a => a.name === file)
+      const sig = assets.find(a => a.name === `${file}.sig`)
+      if (!installer || !sig) continue
+      files.push({ name: installer.name, size: installer.size }, { name: sig.name, size: sig.size })
+      updater[platform] = { file, signature: m.signature }
+    }
+    if (files.length) out.push({ version: v, files, updater })
+  }
+  return out
 }

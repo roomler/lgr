@@ -1,6 +1,8 @@
 import { POSSession } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { createAuditEntry } from '../audit-log.service.js'
+import { watchDevice } from '../fiscal-presence.service.js'
+import { leaseClock } from '../hot-path-key.js'
 import type { RegisterPrinter } from './printer.js'
 
 /**
@@ -39,6 +41,14 @@ export type FloatPrinter = Pick<RegisterPrinter, 'deviceNumber' | 'readServiceCa
 
 const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100
 
+/**
+ * #1617: how long after the read of `ServIn` the amount may still go out. A process that stood still longer sends nothing: the
+ * amount stays owed, and another may have registered it. Unless the attempt it wrote still stands and nobody else has had the
+ * device since that read: then what it read is still so. ⚠ Shorter than what lets another process take the device
+ * (`DEAD_MS`), for this holds no lease; too short only leaves it to the next turn.
+ */
+const SEND_WITHIN_MS = 15_000
+
 /** The device said it did not run the command, or the driver never sent it. */
 const neverRan = (e: any) => e?.kind === 'rejected' || e?.kind === 'input'
 
@@ -66,19 +76,25 @@ async function settled(session: any, deviceNumber: string): Promise<void> {
 
 /**
  * Register what `sessionId` still owes, in this turn on the device. Nothing owed, nothing sent.
- * `closing`: from the close itself, in the Z's turn. Otherwise only an open session's: a document that
+ * `closing`: from the close itself, in the Z's turn; `owedZ`: from a Z a closed session owes, in its turn. Otherwise only an open session's: a document that
  * outlives its session's claim prints after the Z, on the next day.
  */
-export async function registerOpeningFloat(printer: FloatPrinter, sessionId: unknown, opts: { closing?: boolean } = {}): Promise<void> {
+export async function registerOpeningFloat(printer: FloatPrinter, sessionId: unknown, opts: { closing?: boolean; owedZ?: boolean } = {}): Promise<void> {
   if (!sessionId || !printer.readServiceCash || !printer.moveServiceCash) return
   let session: any
   try {
-    session = await POSSession.findOne({ _id: sessionId, 'deviceFloat.state': 'pending', status: opts.closing ? 'closing_control' : 'open' }).lean().exec()
+    // `owedZ` (FR-9.12): a session closed by itself with its Z owed, whose Z now runs. Its float goes first, as a
+    // close's does: the Z is the last document that can show it.
+    const where = opts.owedZ ? { status: 'closed', fiscalStatus: 'owed' } : { status: opts.closing ? 'closing_control' : 'open' }
+    session = await POSSession.findOne({ _id: sessionId, 'deviceFloat.state': 'pending', ...where }).lean().exec()
     if (!session) return
 
     const { deviceNumber } = printer
     const float = session.deviceFloat
     const amount = round2(session.openingBalance)
+    const device = watchDevice({ orgId: String(session.orgId), deviceNumber })
+    const clock = leaseClock(async () => !!await POSSession.exists({ _id: session._id, 'deviceFloat.state': 'pending', 'deviceFloat.deviceNumber': deviceNumber, 'deviceFloat.serviceInBefore': serviceIn }).exec()
+      && await device.alone(), SEND_WITHIN_MS)
     const { serviceIn } = await printer.readServiceCash()
     const sentHere = float.deviceNumber === deviceNumber && typeof float.serviceInBefore === 'number'
     if (sentHere && serviceIn >= round2(float.serviceInBefore + amount)) {
@@ -86,10 +102,15 @@ export async function registerOpeningFloat(printer: FloatPrinter, sessionId: unk
       return await settled(session, deviceNumber)
     }
 
-    await POSSession.updateOne({ _id: session._id }, { $set: { 'deviceFloat.deviceNumber': deviceNumber, 'deviceFloat.serviceInBefore': serviceIn } }).exec()
+    // ⚠ Only over the attempt it read: another's record is what proves that one's slip (#1617).
+    const begun = await POSSession.updateOne(
+      { _id: session._id, 'deviceFloat.state': 'pending', 'deviceFloat.deviceNumber': float.deviceNumber ?? null, 'deviceFloat.serviceInBefore': float.serviceInBefore ?? null },
+      { $set: { 'deviceFloat.deviceNumber': deviceNumber, 'deviceFloat.serviceInBefore': serviceIn } },
+    ).exec()
+    if (!begun.matchedCount) return
     let accepted: boolean
     try {
-      ({ accepted } = await printer.moveServiceCash(amount))
+      ({ accepted } = await printer.moveServiceCash(amount, clock))
     } catch (e: any) {
       if (!neverRan(e)) throw e
       logger.warn({ sessionId: String(session._id), deviceNumber, error: e?.message }, 'Opening float not taken by the device: it stays owed')

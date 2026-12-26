@@ -58,8 +58,14 @@ key of their own, so `outgoingOnly` (FR-26.6) still decides what a session sees.
   through the form are gross already, and stay. Only `lineTotal` is written, each write guarded by the
   values it read; a second run changes nothing. It logs per org: documents and lines converted, lines
   already gross, without VAT, matching neither.
-- **The print** (`invoice.pdf.ts`): „Стойност" prints `lineTotal − taxAmount`, the net the totals box
-  adds up to the tax base, on every invoice.
+- **The print** reads neither since 2026-12-12 (owner): a line's „Стойност" and „Общо" are the figures its
+  page shows, from the line's own terms (`config/line-amounts#documentLineFigures`; the reporting rule).
+
+## A line of the past is costed by its own cost (2026-12-16, #1321)
+
+The profit reads a sales line's `unitCost` before the product's purchase price: a document a history import brought
+carries what its goods cost on the day, and today's purchase price says nothing of January. A line without one
+(every document LGR issued itself) is costed as before.
 
 ## The contact ledger shows the stock movements (2026-11-12)
 
@@ -111,3 +117,22 @@ A movement is in the ledger one of two ways, never both (`services/biz/contact-l
   `seller-roles.flow`, `access-price-levels.flow`, `reports-p2.flow`,
   `e2e/tests/contact-ledger-movements.spec.ts` (the page, and the dialog of a new invoice, bill and
   proforma).
+
+## A list's last day is whole, and a document's issue date is a day (2026-12-18, #1355)
+
+Owner: in regal-sf the sales list filtered 15.12–15.12 did not show INV-2000130766, issued 15.12; 15.12–16.12 did.
+It was converted from a proforma, and `convertQuote` stamped `issueDate` with the moment (13:47 UTC), past the bound
+the list read `to` as: `new Date('2026-12-15')`, the day's first instant. "To date should always have 23:59:59.999."
+
+- ⚠ **A `to` date bounds the whole day: `local-day.ts#endOfDate`** (a calendar date runs to its 23:59:59.999 UTC,
+  a timestamp bounds where it says). Every list read through it: the documents list, its totals strip and exports,
+  the product ledger's sales, the journal, the stock movements. A till document's list keeps `localDayWindow`, the org's
+  day. Never `$lte: new Date(endDate)` in a new filter.
+- ⚠ **A document the server makes keeps its `issueDate` as a day** (`org-day.ts#orgToday`: the org's calendar day as
+  00:00 UTC, as the forms send it), never `new Date()`: a quote's conversion, an invoice from a reservation, a number
+  clash's drafts, a supplier order from products or from an internal order. Migration `0032-issue-date-is-a-day`
+  brought the stamped ones to their day in the org's zone (3 in regal-pz and regal-sf, their test copies, acme-corp's
+  seeded ones at Sofia midnight); the till's documents (`cash_sale`, `cash_storno`, `payment_receipt`,
+  `payment_storno`) keep the moment of sale.
+- Tests: `unit/local-day.test.ts`, `integration/proforma-convert-numbering.flow.test.ts`,
+  `integration/issue-date-is-a-day.migration.test.ts`.

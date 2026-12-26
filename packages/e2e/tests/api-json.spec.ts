@@ -386,25 +386,5 @@ test.describe('UI Data Loading', () => {
       }
     }
   })
-
-  test('Stock Levels page has search field', async ({ page }) => {
-    const loginRes = await fetch(`${PORTAL_API}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orgSlug: 'acme-corp', username: 'admin', password: 'test123' }),
-    })
-    const loginData = await loginRes.json()
-
-    await page.addInitScript(({ token, org }) => {
-      localStorage.setItem('lgr_token', token)
-      if (org) localStorage.setItem('lgr_org', JSON.stringify(org))
-    }, { token: loginData.token, org: loginData.org })
-
-    await page.goto(`${WAREHOUSE_API}/inventory/stock-levels`, { waitUntil: 'networkidle' })
-    await expect(page.locator('.v-data-table')).toBeVisible({ timeout: 10000 })
-
-    // Search field should be present (use getByRole to avoid matching "Clear Search" icon)
-    const searchField = page.getByRole('textbox', { name: /search/i })
-    await expect(searchField).toBeVisible()
-  })
+  // The Stock levels page and its search went with FR-34.50: its report is under the Reports app.
 })

@@ -1,5 +1,6 @@
 import type { IOrg } from 'db/models'
 import { markdownToPdf, buildHeader, mdText } from './base.pdf.js'
+import { money } from './line-format.js'
 
 export interface ProfitLossData {
   revenue: { name: string; amount: number }[]
@@ -25,7 +26,7 @@ function sumItems(items: { name: string; amount: number }[]): number {
 function renderSection(items: { name: string; amount: number }[], indent = ''): string {
   let md = ''
   for (const item of items) {
-    md += `| ${indent}${mdText(item.name)} | ${item.amount.toFixed(2)} |\n`
+    md += `| ${indent}${mdText(item.name)} | ${money(item.amount)} |\n`
   }
   return md
 }
@@ -52,44 +53,44 @@ export async function generateProfitLossStatementPDF(
   // Revenue
   md += `| **Revenue** | |\n`
   md += renderSection(data.revenue, '  ')
-  md += `| **Total Revenue** | **${totalRevenue.toFixed(2)}** |\n`
+  md += `| **Total Revenue** | **${money(totalRevenue)}** |\n`
   md += `| | |\n`
 
   // COGS
   md += `| **Cost of Goods Sold** | |\n`
   md += renderSection(data.costOfGoodsSold, '  ')
-  md += `| **Total COGS** | **${totalCOGS.toFixed(2)}** |\n`
+  md += `| **Total COGS** | **${money(totalCOGS)}** |\n`
   md += `| | |\n`
 
   // Gross Profit
-  md += `| **Gross Profit** | **${grossProfit.toFixed(2)}** |\n`
+  md += `| **Gross Profit** | **${money(grossProfit)}** |\n`
   md += `| | |\n`
 
   // Operating Expenses
   md += `| **Operating Expenses** | |\n`
   md += renderSection(data.operatingExpenses, '  ')
-  md += `| **Total Operating Expenses** | **${totalOpEx.toFixed(2)}** |\n`
+  md += `| **Total Operating Expenses** | **${money(totalOpEx)}** |\n`
   md += `| | |\n`
 
   // Operating Income
-  md += `| **Operating Income** | **${operatingIncome.toFixed(2)}** |\n`
+  md += `| **Operating Income** | **${money(operatingIncome)}** |\n`
   md += `| | |\n`
 
   // Other Income / Expenses
   if (data.otherIncome.length > 0) {
     md += `| **Other Income** | |\n`
     md += renderSection(data.otherIncome, '  ')
-    md += `| **Total Other Income** | **${totalOtherIncome.toFixed(2)}** |\n`
+    md += `| **Total Other Income** | **${money(totalOtherIncome)}** |\n`
   }
 
   if (data.otherExpenses.length > 0) {
     md += `| **Other Expenses** | |\n`
     md += renderSection(data.otherExpenses, '  ')
-    md += `| **Total Other Expenses** | **${totalOtherExpenses.toFixed(2)}** |\n`
+    md += `| **Total Other Expenses** | **${money(totalOtherExpenses)}** |\n`
   }
 
   md += `| | |\n`
-  md += `| **Net Income** | **${netIncome.toFixed(2)}** |\n`
+  md += `| **Net Income** | **${money(netIncome)}** |\n`
 
   return markdownToPdf(md)
 }
@@ -123,22 +124,22 @@ export async function generateBalanceSheetPDF(
 
   md += `| **Current Assets** | |\n`
   md += renderSection(data.currentAssets, '  ')
-  md += `| **Total Current Assets** | **${totalCurrentAssets.toFixed(2)}** |\n`
+  md += `| **Total Current Assets** | **${money(totalCurrentAssets)}** |\n`
   md += `| | |\n`
 
   md += `| **Fixed Assets** | |\n`
   md += renderSection(data.fixedAssets, '  ')
-  md += `| **Total Fixed Assets** | **${totalFixedAssets.toFixed(2)}** |\n`
+  md += `| **Total Fixed Assets** | **${money(totalFixedAssets)}** |\n`
   md += `| | |\n`
 
   if (data.otherAssets.length > 0) {
     md += `| **Other Assets** | |\n`
     md += renderSection(data.otherAssets, '  ')
-    md += `| **Total Other Assets** | **${totalOtherAssets.toFixed(2)}** |\n`
+    md += `| **Total Other Assets** | **${money(totalOtherAssets)}** |\n`
     md += `| | |\n`
   }
 
-  md += `| **TOTAL ASSETS** | **${totalAssets.toFixed(2)}** |\n`
+  md += `| **TOTAL ASSETS** | **${money(totalAssets)}** |\n`
   md += `| | |\n`
 
   // Liabilities
@@ -147,26 +148,26 @@ export async function generateBalanceSheetPDF(
 
   md += `| **Current Liabilities** | |\n`
   md += renderSection(data.currentLiabilities, '  ')
-  md += `| **Total Current Liabilities** | **${totalCurrentLiabilities.toFixed(2)}** |\n`
+  md += `| **Total Current Liabilities** | **${money(totalCurrentLiabilities)}** |\n`
   md += `| | |\n`
 
   if (data.longTermLiabilities.length > 0) {
     md += `| **Long-Term Liabilities** | |\n`
     md += renderSection(data.longTermLiabilities, '  ')
-    md += `| **Total Long-Term Liabilities** | **${totalLongTermLiabilities.toFixed(2)}** |\n`
+    md += `| **Total Long-Term Liabilities** | **${money(totalLongTermLiabilities)}** |\n`
     md += `| | |\n`
   }
 
-  md += `| **TOTAL LIABILITIES** | **${totalLiabilities.toFixed(2)}** |\n`
+  md += `| **TOTAL LIABILITIES** | **${money(totalLiabilities)}** |\n`
   md += `| | |\n`
 
   // Equity
   md += `| **EQUITY** | |\n`
   md += renderSection(data.equity, '  ')
-  md += `| **TOTAL EQUITY** | **${totalEquity.toFixed(2)}** |\n`
+  md += `| **TOTAL EQUITY** | **${money(totalEquity)}** |\n`
   md += `| | |\n`
 
-  md += `| **TOTAL LIABILITIES & EQUITY** | **${totalLiabilitiesAndEquity.toFixed(2)}** |\n`
+  md += `| **TOTAL LIABILITIES & EQUITY** | **${money(totalLiabilitiesAndEquity)}** |\n`
 
   return markdownToPdf(md)
 }

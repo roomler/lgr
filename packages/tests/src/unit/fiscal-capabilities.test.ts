@@ -68,6 +68,14 @@ describe('fiscal capabilities — in step with the driver classes', () => {
     }
   })
 
+  it('the number of its fiscal memory: read from an Eltrade, and from no other make yet (#1650, #1651)', () => {
+    for (const c of ['browser', 'desktop', 'tcp']) expect(fiscalCapabilities('eltrade', c).features.fiscalMemoryNumber).toBe(true)
+    // Their protocols have it (60h, 5Ah). LGR sends neither: the page says that it is LGR that does not read it.
+    for (const m of ['datecs', 'daisy', 'tremol']) for (const c of ['browser', 'desktop', 'tcp']) {
+      expect([m, c, fiscalCapabilities(m, c).missing.fiscalMemoryNumber]).toEqual([m, c, 'driver'])
+    }
+  })
+
   it('every manufacturer × connection names the class its factory builds (or none, where the server refuses)', () => {
     const send = async () => Buffer.alloc(0)
     for (const m of MANUFACTURERS) {

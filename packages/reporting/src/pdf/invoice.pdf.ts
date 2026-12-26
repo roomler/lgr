@@ -1,13 +1,16 @@
 import type { IInvoice, IOrg, IContact } from 'db/models'
-import { placeOfIssueOf, representativeOf } from 'config/party-identity'
+import { placeOfIssueOf } from 'config/party-identity'
 import { markdownToPdf, escHtml as esc, fmtDate, currencyMark, flattenHtml } from './base.pdf.js'
-import { invoiceDocI18n, invoiceDocTitle, AMOUNT_IN_WORDS_RE } from '../invoice-doc.i18n.js'
+import { invoiceDocI18n, invoiceDocTitle, printsOriginalAndCopy } from '../invoice-doc.i18n.js'
+import { documentTexts } from '../document-texts.js'
 import { unitLabel } from '../unit.i18n.js'
-import { productCredit } from '../product-credit.js'
 import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_EDGE_PADDING_X, GRID_FIT_CLASS, GRID_GUTTER_PX, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
-import { lineNet, money, price, trimQty } from './line-format.js'
+import { formFootTemplate } from './page-foot.js'
+import { documentLineFigures } from 'config/line-amounts'
+import { shownAmount } from 'config/money-sign'
+import { money, price, trimQty } from './line-format.js'
 import { PRINT_LINE_CSS, bandableKeys, printLineTableHtml, type PrintLinePlan, type PrintLineSpec } from './print-line-table.js'
 import { fitPrintLinePlan } from './print-line-fit.js'
 
@@ -25,7 +28,7 @@ type LineColKey = 'lineNo' | 'description' | 'unit' | 'quantity' | 'unitPrice' |
 interface LineCol {
   key: LineColKey
   align: 'left' | 'center' | 'right'
-  cell: (line: any, i: number, locale?: string) => string
+  cell: (line: any, i: number, locale: string | undefined, doc: any) => string
 }
 
 const LINE_COLS: LineCol[] = [
@@ -37,11 +40,11 @@ const LINE_COLS: LineCol[] = [
   { key: 'unitPrice', align: 'right', cell: (l) => price(l.unitPrice) },
   { key: 'discount', align: 'right', cell: (l) => (Number(l.discount) ? money(l.discount) : '') },
   { key: 'taxRate', align: 'right', cell: (l) => (l.taxRate == null ? '' : `${l.taxRate}%`) },
-  // „Стойност" is the line's NET value: quantity × the (net) unit price, less the discount, the figures the
-  // totals box adds up to the tax base. A stored `lineTotal` is GROSS on every document (#598, imported ones
-  // since migration 0023), so the column prints `lineTotal − taxAmount`: an imported invoice prints the line
-  // value its paper shows, and an LGR-made one stops printing its VAT inside it.
-  { key: 'lineTotal', align: 'right', cell: (l) => money(lineNet(l)) },
+  // „Стойност" is the line's NET value: quantity × the (net) unit price, less the discount where the document's form
+  // takes one, to the cent: the figure the document's page shows for the line (owner, 2026-12-12). Never the stored
+  // gross `lineTotal` less the stored VAT, each rounded on its own: that sat a cent off the page's figure. A credit
+  // note's with its minus, as its page shows it (#1340); the quantity and the price stay as typed.
+  { key: 'lineTotal', align: 'right', cell: (l, _i, _locale, doc) => money(shownAmount(doc?.type, documentLineFigures(l, doc).net)) },
 ]
 
 /** The description is the one column that wraps; every other one is fitted to its contents. */
@@ -64,44 +67,10 @@ function pickAddress(entity: any, fallback?: any) {
   }
 }
 
-/**
- * Split the notes into the amount-in-words line ("Словом : …") and everything else. The
- * printed form shows the words beside the totals and any remaining note underneath, and the
- * ", Данъчна основа X.XX €" tail is dropped because the totals block already states it.
- *
- * The tail is cut structurally — at the first comma after the label — rather than by matching
- * its wording: the line is written in whatever language the user's UI was in when the document
- * was saved, which need not be the language it is printed in, and the two vocabularies differ
- * anyway ("Tax base" when written vs "Taxable amount" on the form). Spelled amounts carry no
- * comma of their own in any supported language, so the first one always opens the tail.
- *
- * ⚠ A line with NO comma is PlusMinus's, imported verbatim before 2026-10-13: "Словом :
- * деветнадесет евро и 76 цента Данъчна основа 16.47 €". For that one only, the tail is found by
- * its label followed by a figure, or it prints beside the totals that already state it.
- */
-const TAX_BASE_TAIL = /\s+(Данъчна основа|Даночна основа|Tax base|Taxable amount|Steuerbasis)\s*:?\s*-?\d/i
-
-function splitNotes(notes: string | undefined): { words: string; rest: string } {
-  if (!notes) return { words: '', rest: '' }
-  const lines = String(notes).split('\n')
-  const idx = lines.findIndex(l => AMOUNT_IN_WORDS_RE.test(l))
-  if (idx === -1) return { words: '', rest: notes.trim() }
-  let words = lines[idx].trim()
-  const tail = words.indexOf(',')
-  // Only a tail that states a figure is the tax-base cross-check; anything else is prose.
-  if (tail !== -1 && /\d/.test(words.slice(tail))) words = words.slice(0, tail).trimEnd()
-  else {
-    const m = TAX_BASE_TAIL.exec(words)
-    if (m) words = words.slice(0, m.index).trimEnd()
-  }
-  const rest = lines.filter((_, i) => i !== idx).join('\n').trim()
-  return { words, rest }
-}
-
 const CSS = `
   ${LOGO_CSS}
   body { font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif; font-size: 9pt;
-    color: #000; max-width: none; padding: 0 0 14mm 0; margin: 0; }
+    color: #000; max-width: none; padding: 0; margin: 0; }
   table { border-collapse: collapse; border: 0; display: table; width: 100%; margin: 0; }
   table tr, table tbody tr, table tbody tr:nth-child(2n) { background: transparent; border: 0; }
   table td, table th { border: 0; }
@@ -174,29 +143,37 @@ const CSS = `
   table.signatures td { width: 50%; padding: 2px 0 0 0; vertical-align: top; }
   table.signatures td.sig-line { padding: 12px 0 0 0; }
   p.stamp-note { margin: 18px 0 0 0; font-size: 8pt; }
-  .page-foot { position: fixed; left: 0; right: 0; bottom: 0; border-top: 1px solid #000;
-    padding-top: 3px; font-size: 7.5pt; display: flex; justify-content: space-between; gap: 8px; }
-  .page-foot .credit { white-space: nowrap; }
   /* A draft (FR-22.18): across every page, light enough to read the document through. */
   .draft-watermark { position: fixed; top: 38%; left: 0; right: 0; text-align: center;
     font-size: 88pt; font-weight: 700; letter-spacing: 0.08em; color: rgba(0, 0, 0, 0.09);
     transform: rotate(-28deg); z-index: 0; pointer-events: none; }
 `
 
+/**
+ * A document's terms under its notes, and a note's reason in the number block (#1253). Appended only when one of them
+ * prints, so a document without either prints byte for byte as before. Both are free text: typed line breaks are kept,
+ * and a word too long for the line breaks rather than widen it (nothing on the title's line may be wider than the page:
+ * Chrome would print the page shrunk, `logo.ts`). The number block's other values stay whole.
+ */
+const DOC_TEXT_CSS = `
+  div.title-row table.meta td.v.doc-text, table.meta td.v.doc-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  p.doc-terms { margin: 6px 0 0 0; font-size: 8pt; white-space: pre-wrap; overflow-wrap: anywhere; }
+`
+
 export interface InvoicePdfOptions {
   locale?: string
   /**
    * Print marker under the title. When set, exactly one copy is rendered with that marker;
-   * when omitted, sales invoices render the ОРИГИНАЛ + КОПИЕ pair and every other document
-   * type renders a single ОРИГИНАЛ.
+   * when omitted, an outgoing invoice, credit note or debit note renders the ОРИГИНАЛ and an
+   * unmarked copy (`printsOriginalAndCopy`), and every other document type a single ОРИГИНАЛ.
    */
   copyMark?: 'original' | 'copy'
   /** Page-foot issuer line. */
   footerText?: string
   /**
-   * Free text for this print run, shown under the number/date block. Supplied per print
-   * rather than stored on the document, so an empty value simply prints nothing — the
-   * header closes up as if the field did not exist.
+   * The print note, shown under the number/date block: this print's own, which replaces the document's
+   * `printNote` (an empty one prints nothing, and the header closes up as if the field did not exist).
+   * Unset, the document's stored `printNote` prints (#1253).
    */
   headerNote?: string
   /**
@@ -209,7 +186,7 @@ export interface InvoicePdfOptions {
 }
 
 /** Longest header note the form will print; beyond this it would crowd the parties band. */
-export const HEADER_NOTE_MAX = 300
+export { HEADER_NOTE_MAX } from '../document-texts.js'
 
 /**
  * The invoicing document as the Bulgarian statutory invoice form: logo and centred title with
@@ -227,13 +204,15 @@ export function buildInvoiceHtml(
   contact: IContact,
   columns?: string[],
   options?: InvoicePdfOptions,
-): { html: string; css: string } {
+): { html: string; css: string; foot: string } {
   const locale = options?.locale
   const i18n = invoiceDocI18n(locale)
   const L = i18n.label
   const H = i18n.header
   const inv = invoice as any
   const cur = currencyMark(inv.currency)
+  // Its print note, reason, notes and terms, each only when it holds text (#1253), and „Словом" (`document-texts.ts`).
+  const texts = documentTexts(inv, options?.headerNote)
 
   /**
    * FR-22.18: a document printed before it is issued. Its DRF- number goes when it is issued, so
@@ -277,6 +256,11 @@ export function buildInvoiceHtml(
     inv.relatedInvoiceRef?.number
       ? `<tr><td class="k">${esc(L.forInvoice)}:</td><td class="v">${esc(inv.relatedInvoiceRef.number)} / ${fmtDate(inv.relatedInvoiceRef.issueDate)}</td></tr>`
       : '',
+    // …and why (#1253): its own reason, typed in its form's Reason box, as a storno's is printed below. Free text, so
+    // it wraps (`DOC_TEXT_CSS`).
+    texts.reason
+      ? `<tr><td class="k">${esc(L.reason)}:</td><td class="v doc-text">${esc(texts.reason)}</td></tr>`
+      : '',
     // A storno names the cash sale it reverses, the same way, and why (`stornoRef`, filled by the
     // export from FR-21's `register.storno`).
     (inv.type === 'cash_storno' || inv.type === 'payment_storno') && inv.stornoRef?.number
@@ -299,8 +283,7 @@ export function buildInvoiceHtml(
   ].join('')
 
   // Whitespace-only text is no text: it must not open an empty block under the meta rows.
-  const note = String(options?.headerNote ?? '').trim().slice(0, HEADER_NOTE_MAX)
-  const noteBlock = note ? `<div class="head-note">${esc(note)}</div>` : ''
+  const noteBlock = texts.printNote ? `<div class="head-note">${esc(texts.printNote)}</div>` : ''
 
   const logo = (org as any)?.logo
   const title = `<h1 class="doc-title">${esc(invoiceDocTitle(inv.type, inv.direction, locale))}</h1>`
@@ -330,15 +313,13 @@ export function buildInvoiceHtml(
     street: orgAddr.street,
     taxId: (org as any)?.taxNumber || '',
     vatId: (org as any)?.vatNumber || '',
-    representative: representativeOf(org),
   }
   const contactParty = {
     name: contactName(contact),
     city: contactAddr.city,
     street: contactAddr.street,
-    taxId: (contact as any)?.taxId || '',
+    taxId: (contact as any)?.taxNumber || '',
     vatId: (contact as any)?.vatNumber || '',
-    representative: representativeOf(contact),
   }
   const [recipient, supplier] = inv.direction === 'incoming'
     ? [orgParty, contactParty]
@@ -362,10 +343,8 @@ export function buildInvoiceHtml(
       ${partyRow(L.address, recipient.street, supplier.street)}
       ${partyRow(L.taxId, recipient.taxId, supplier.taxId)}
       ${partyRow(L.vatId, recipient.vatId, supplier.vatId)}
-      ${recipient.representative || supplier.representative ? partyRow(L.representative, recipient.representative, supplier.representative) : ''}
     </table>`
-  // FR-25a: the МОЛ closes each party's block, where a Bulgarian invoice prints it. A document whose parties name none
-  // prints no such row, so it reads byte for byte as before (`unit/print-party-identity.test.ts`).
+  // No party's МОЛ, whoever names one: no document prints it (owner, 2026-12-12; FR-25a had it close each block).
 
   // ── Line table ──
   const wanted = new Set(columns?.length ? columns : DEFAULT_COLS)
@@ -380,7 +359,7 @@ export function buildInvoiceHtml(
   }).join('')
 
   const bodyRows = (inv.lines || []).map((line: any, i: number) => {
-    const cells = cols.map(c => `<td class="a-${c.align} ${sizing(c)}">${esc(c.cell(line, i, locale))}</td>`).join('')
+    const cells = cols.map(c => `<td class="a-${c.align} ${sizing(c)}">${esc(c.cell(line, i, locale, inv))}</td>`).join('')
     return `<tr>${cells}</tr>`
   }).join('')
 
@@ -390,13 +369,16 @@ export function buildInvoiceHtml(
       <tbody>${bodyRows}</tbody>
     </table>`
 
-  // ── Totals beside the amount in words ──
-  const { words, rest } = splitNotes(inv.notes)
+  // ── Totals beside the amount in words; the notes under them, and the terms under the notes (#1253) ──
+  const { words, notes: rest, terms } = texts
   // Named as on screen ("Tax Total (20%)"), and only when one rate covers the whole document.
   const vatRateLabel = (() => {
     const rates = [...new Set((inv.lines || []).map((l: any) => Number(l.taxRate || 0)))]
     return rates.length === 1 ? `${L.taxTotal} (${rates[0]}%)` : L.taxTotal
   })()
+  // A credit note's totals with their minus, as its page shows them (#1340, `config/money-sign`). „Словом" beside them
+  // stays the words its form wrote: the amount, under the note's own title.
+  const shown = (n: unknown) => money(shownAmount(inv.type, Number(n) || 0))
   const totals = `
     <table class="totals">
       <tr>
@@ -405,16 +387,17 @@ export function buildInvoiceHtml(
           <div class="totals-box">
             <table class="tbox">
               <tr>
-                <td class="tk">${esc(L.subtotal)}</td><td class="tv">${money(inv.subtotal)} ${esc(cur)}</td>
+                <td class="tk">${esc(L.subtotal)}</td><td class="tv">${shown(inv.subtotal)} ${esc(cur)}</td>
               </tr>
-              <tr><td class="tk">${esc(vatRateLabel)}</td><td class="tv">${money(inv.taxTotal)} ${esc(cur)}</td></tr>
-              <tr class="grand"><td class="tk">${esc(L.total)}</td><td class="tv">${money(inv.total)} ${esc(cur)}</td></tr>
+              <tr><td class="tk">${esc(vatRateLabel)}</td><td class="tv">${shown(inv.taxTotal)} ${esc(cur)}</td></tr>
+              <tr class="grand"><td class="tk">${esc(L.total)}</td><td class="tv">${shown(inv.total)} ${esc(cur)}</td></tr>
             </table>
           </div>
         </td>
       </tr>
     </table>
-    ${rest ? `<p class="note-rest">${esc(rest)}</p>` : ''}`
+    ${rest ? `<p class="note-rest">${esc(rest)}</p>` : ''}
+    ${terms ? `<p class="doc-terms">${esc(L.terms)}: ${esc(terms)}</p>` : ''}`
 
   // ── Tax event / place / payment ──
   const payMethod = (i18n.paymentMethod as Record<string, string>)[inv.paymentMethod || ''] || ''
@@ -458,7 +441,7 @@ export function buildInvoiceHtml(
 ${topBar(mark)}
 ${noteBlock}
 ${parties}
-${options?.lineColumns ? printLineTableHtml(inv.lines || [], options.lineColumns, locale, options.linePlan) : table}
+${options?.lineColumns ? printLineTableHtml(inv.lines || [], { ...options.lineColumns, document: inv }, locale, options.linePlan) : table}
 ${totals}
 ${metaRow}
 ${banks}
@@ -467,15 +450,16 @@ ${signatures}
 <p class="stamp-note">${esc(i18n.notice.stamp)}</p>
 `
 
-  // A sales invoice is handed out in two copies — the ОРИГИНАЛ for the customer and an
-  // unmarked one for the issuer — so the PDF carries both, the second starting on a fresh
-  // page. Callers that ask for a specific marker (a reprint of one copy) get that single copy.
-  const isSalesInvoice = (inv.type || 'invoice') === 'invoice' && inv.direction !== 'incoming'
+  // An invoice, a credit note and a debit note are handed out in two copies — the ОРИГИНАЛ for the
+  // customer and an unmarked one for the issuer — so the PDF carries both, the second starting on a
+  // fresh page (`printsOriginalAndCopy`, #1251: the notes too). Callers that ask for a specific marker
+  // (a reprint of one copy) get that single copy.
+  const inTwoCopies = printsOriginalAndCopy(inv)
   const body = isDraft
     ? copy(i18n.copyMark.draft)
     : options?.copyMark
       ? copy(options.copyMark === 'copy' ? i18n.copyMark.copy : i18n.copyMark.original)
-      : isSalesInvoice
+      : inTwoCopies
         ? `${copy(i18n.copyMark.original)}\n<div class="copy-break"></div>\n${copy(null)}`
         : copy(i18n.copyMark.original)
 
@@ -485,12 +469,14 @@ ${signatures}
   const html = `
 ${watermark}
 ${body}
-<div class="page-foot"><span>${esc(options?.footerText || '')}</span><span class="credit">${esc(productCredit(locale))}</span></div>
 `
 
   return {
     html: flattenHtml(html),
-    css: `${CSS}\n  .a-left { text-align: left; }\n  .a-center { text-align: center; }\n  .a-right { text-align: right; }\n${options?.lineColumns ? PRINT_LINE_CSS : ''}`,
+    // The page foot prints in the bottom margin, on every page (`page-foot.ts`).
+    foot: formFootTemplate(options?.footerText || '', locale),
+    css: `${CSS}\n  .a-left { text-align: left; }\n  .a-center { text-align: center; }\n  .a-right { text-align: right; }\n${options?.lineColumns ? PRINT_LINE_CSS : ''}`
+      + (texts.reason || texts.terms ? DOC_TEXT_CSS : ''),
   }
 }
 
@@ -513,12 +499,11 @@ export async function generateInvoicePDF(
     ? await fitPrintLinePlan((plan) => buildInvoiceHtml(invoice, org, contact, columns, { ...options, linePlan: plan }),
       bandableKeys(options.lineColumns, options.locale))
     : undefined
-  const { html, css } = buildInvoiceHtml(invoice, org, contact, columns, linePlan ? { ...options, linePlan } : options)
+  const { html, css, foot } = buildInvoiceHtml(invoice, org, contact, columns, linePlan ? { ...options, linePlan } : options)
   return markdownToPdf(html, {
     css,
     margin: INVOICE_MARGIN,
-    // The form paints its own `.page-foot` (issuer line + software credit).
-    defaultFooter: false,
+    footerHtml: foot,
     landscape: linePlan?.landscape,
   })
 }

@@ -5,6 +5,10 @@ import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { buildSearchFilter } from 'services/biz/search.utils'
 import { becomesExternal, externalScope, externalWarehouseRefusal, flagsAfterSave, holdsStockRefusal, inUseRefusal } from 'config/external-warehouse'
 import { articlesHeldAt, liveUsesOf } from 'services/biz/external-warehouses'
+import { WAREHOUSE_COLORS } from 'config/warehouse-colors'
+
+/** The org menu's colour of the warehouse (owner, 2026-12-13): a palette key, or empty for none. Anything else is 422. */
+const colorField = t.Optional(t.Union([t.Literal(''), ...WAREHOUSE_COLORS.map(c => t.Literal(c))]))
 
 export const warehouseController = new Elysia({ prefix: '/org/:orgId/warehouse/warehouse' })
   .use(AppAuthService)
@@ -48,7 +52,9 @@ export const warehouseController = new Elysia({ prefix: '/org/:orgId/warehouse/w
       const misfit = externalWarehouseRefusal(body)
       if (misfit) return status(422, misfit)
 
-      const warehouse = await r.warehouses.create({ ...body, orgId } as any)
+      // An empty colour is "none": not stored.
+      const { color, ...fields } = body
+      const warehouse = await r.warehouses.create({ ...fields, ...(color ? { color } : {}), orgId } as any)
 
       createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'warehouse', entityType: 'warehouse', entityId: warehouse.id, entityName: (warehouse as any).name })
 
@@ -89,6 +95,7 @@ export const warehouseController = new Elysia({ prefix: '/org/:orgId/warehouse/w
         isExternal: t.Optional(t.Boolean()),
         isActive: t.Optional(t.Boolean()),
         tags: t.Optional(t.Array(t.String())),
+        color: colorField,
       }),
     },
   )
@@ -123,7 +130,8 @@ export const warehouseController = new Elysia({ prefix: '/org/:orgId/warehouse/w
         if (inUse) return status(422, inUse)
       }
 
-      const warehouse = await r.warehouses.updateInOrg(id, orgId, body as any)
+      // An empty colour clears it.
+      const warehouse = await r.warehouses.updateInOrg(id, orgId, body as any, {}, { unset: body.color === '' ? ['color'] : [] })
 
       createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'warehouse', entityType: 'warehouse', entityId: id, entityName: (warehouse as any).name, changes: diffChanges(existing as any, warehouse as any) })
 
@@ -164,6 +172,7 @@ export const warehouseController = new Elysia({ prefix: '/org/:orgId/warehouse/w
         isDefault: t.Optional(t.Boolean()),
         isExternal: t.Optional(t.Boolean()),
         isActive: t.Optional(t.Boolean()),
+        color: colorField,
       }),
     },
   )

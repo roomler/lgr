@@ -2,7 +2,7 @@ import { describe, it, expect } from 'bun:test'
 import { Glob } from 'bun'
 import { mongoose } from 'db/connection'
 import 'db/models'
-import { ALWAYS_SERVER_OWNED, SERVER_OWNED, ServerOwnedFieldError, clientCreate, clientUpdate, type OwnedModel } from 'services/biz/server-owned'
+import { ALWAYS_SERVER_OWNED, DECLARED_SERVER_OWNED, SERVER_OWNED, ServerOwnedFieldError, clientCreate, clientUpdate, type OwnedModel } from 'services/biz/server-owned'
 
 /**
  * A body may restate a field the server sets, never choose it (`services/biz/server-owned.ts`).
@@ -236,5 +236,19 @@ describe('no controller stores a body as the document unguarded', () => {
     }
     expect(unguarded).toEqual([])
     expect([...named].sort()).toEqual(Object.keys(SERVER_OWNED).sort())
+  })
+
+  it('a model whose controller declares its bodies names none of its server-owned fields in a body (#1459)', async () => {
+    const texts = new Map((await controllers()).map(c => [c.file, c.text]))
+    const named: string[] = []
+    for (const [name, { controller, fields }] of Object.entries(DECLARED_SERVER_OWNED)) {
+      const model = mongoose.models[name]
+      for (const f of fields) if (!model?.schema.path(f)) named.push(`${name}.${f}: no such path`)
+      const text = texts.get(controller)
+      if (!text) { named.push(`${controller}: no such controller`); continue }
+      if (/additionalProperties:\s*true/.test(text)) named.push(`${controller}: keeps undeclared fields`)
+      for (const f of fields) if (new RegExp(`\\b${f}: t\\.`).test(text)) named.push(`${controller}: a body declares ${f}`)
+    }
+    expect(named).toEqual([])
   })
 })

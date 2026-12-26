@@ -110,6 +110,70 @@ pub fn total_ram() -> Option<u64> {
     }
 }
 
+/// B52: how much memory a new process can take now, in bytes. `None`: it cannot be said, as under a memory limit of
+/// this process's own (a unit's `MemoryMax=`, or `MemoryHigh=`, past which the kernel slows it down until it takes
+/// back what it can), which the machine's free memory does not tell.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn free_ram() -> Option<u64> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status: MEMORYSTATUSEX = std::mem::zeroed();
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // With no page file left to back it, free memory cannot be taken either.
+        (GlobalMemoryStatusEx(&mut status) != 0).then_some(status.ullAvailPhys.min(status.ullAvailPageFile))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let cgroups = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+        let limit = cgroup_least(&cgroups, Path::new("/sys/fs/cgroup"), &["memory.max", "memory.high"]);
+        if limit.is_some_and(|limit| machine_ram().is_none_or(|machine| limit < machine)) {
+            return None;
+        }
+        kb_line(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemAvailable:")
+    }
+    #[cfg(target_os = "macos")]
+    None
+}
+
+/// B52: how much memory the process `pid` uses, in bytes, what the system swapped out of it included.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn used_by(pid: u32) -> Option<u64> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut m: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let read = K32GetProcessMemoryInfo(process, &mut m, size) != 0;
+        CloseHandle(process);
+        // The working set is trimmed when memory is short; what it committed is not.
+        read.then_some(m.WorkingSetSize.max(m.PagefileUsage) as u64)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        Some(kb_line(&status, "VmRSS:")? + kb_line(&status, "VmSwap:").unwrap_or(0))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// A line of `/proc` in kB (`MemAvailable:  123 kB`), in bytes.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn kb_line(text: &str, name: &str) -> Option<u64> {
+    let kb: u64 = text.lines().find(|l| l.starts_with(name))?.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
 /// What the kernel says the machine has (`MemTotal`), whatever this process may use of it.
 #[cfg(target_os = "linux")]
 fn machine_ram() -> Option<u64> {
@@ -133,20 +197,26 @@ pub fn cgroup_memory_limit() -> Option<u64> {
 /// `memory.limit_in_bytes`. Inside a container its own cgroup is the top of what it sees.
 #[cfg(any(target_os = "linux", test))]
 fn cgroup_limit(proc_self_cgroup: &str, root: &Path) -> Option<u64> {
+    cgroup_least(proc_self_cgroup, root, &["memory.max"])
+}
+
+/// [`cgroup_limit`], with the files read under cgroup v2.
+#[cfg(any(target_os = "linux", test))]
+fn cgroup_least(proc_self_cgroup: &str, root: &Path, v2: &[&str]) -> Option<u64> {
     let mut least: Option<u64> = None;
     for line in proc_self_cgroup.lines() {
         let mut fields = line.splitn(3, ':');
         let (Some(_), Some(controllers), Some(path)) = (fields.next(), fields.next(), fields.next()) else { continue };
-        let (top, file) = if controllers.is_empty() {
-            (root.to_path_buf(), "memory.max")
+        let (top, files) = if controllers.is_empty() {
+            (root.to_path_buf(), v2)
         } else if controllers.split(',').any(|c| c == "memory") {
-            (root.join("memory"), "memory.limit_in_bytes")
+            (root.join("memory"), &["memory.limit_in_bytes"][..])
         } else {
             continue;
         };
         let mut dir = top.join(path.trim_start_matches('/'));
         while dir.starts_with(&top) {
-            if let Some(limit) = limit_in(&dir.join(file)) {
+            for limit in files.iter().filter_map(|file| limit_in(&dir.join(file))) {
                 least = Some(least.map_or(limit, |l| l.min(limit)));
             }
             if dir == top || !dir.pop() {
@@ -472,6 +542,11 @@ mod tests {
         // A parent's limit binds: the least on the way up.
         let n = tree(&[("system.slice/memory.max", "3221225472\n"), ("system.slice/lgr-server.service/memory.max", "6442450944\n")]);
         assert_eq!(cgroup_limit("0::/system.slice/lgr-server.service\n", n.path()), Some(3 * GB));
+        // B52: `MemoryHigh=` is a limit for a second API, and none for what the machine's size is read for, as before.
+        let high = tree(&[("system.slice/lgr-server.service/memory.max", "max\n"), ("system.slice/lgr-server.service/memory.high", "2147483648\n")]);
+        let at = "0::/system.slice/lgr-server.service\n";
+        assert_eq!(cgroup_least(at, high.path(), &["memory.max", "memory.high"]), Some(2 * GB));
+        assert_eq!(cgroup_limit(at, high.path()), None);
         // cgroup v1: the memory controller's line, its "unlimited" sentinel, other controllers ignored.
         let v1 = tree(&[("memory/memory.limit_in_bytes", "4294967296\n")]);
         assert_eq!(cgroup_limit("12:cpu,cpuacct:/docker/abc\n4:memory:/docker/abc\n", v1.path()), Some(4 * GB));

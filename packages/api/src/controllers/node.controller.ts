@@ -4,11 +4,12 @@ import { nodeRole } from 'config'
 import { NodeEnrollmentCode, NodeEnrollmentKey, NodeEnrollmentKeyUse, Org, ServerNode } from 'db/models'
 import { homeOf } from 'db/home/home'
 import { AuthService } from '../auth/auth.service.js'
-import { createAuditEntry } from 'services/biz/audit-log.service'
+import { createAuditEntry, recordAuditEntry } from 'services/biz/audit-log.service'
 import { paginateQuery } from 'services/utils/pagination'
 import { notifyNodeRevoked, rewelcomeNode } from '../websocket/uplink.js'
 import { mirrorFilesStatus } from 'services/biz/replication/mirror-blobs'
-import { mirrorReconcileStatus } from 'services/biz/replication/reconcile'
+import { type AskRefusal, askReconcile, mirrorReconcileStatus, reconcileAskStatus } from 'services/biz/replication/reconcile'
+import { mirrorSweepStatus } from 'services/biz/replication/mirror-sweep'
 import { alarmsOfNodes } from 'services/biz/node/node-alarms'
 import { mirrorDeadLetterStatus } from 'services/biz/replication/dead-letters'
 import {
@@ -45,6 +46,28 @@ function fail(status: any, e: unknown) {
 }
 
 const NOT_FOUND = { message: 'Not found' }
+
+/** The Servers page's "Files on lgrai.app" card: the copy of an org whose home is one of its servers. */
+async function mirrorOf(orgId: string) {
+  const home = await homeOf(orgId)
+  return {
+    home: home.home, ...(await mirrorFilesStatus(orgId)), reconcile: await mirrorReconcileStatus(orgId), deadLetters: await mirrorDeadLetterStatus(orgId),
+    ask: await reconcileAskStatus(orgId), sweep: await mirrorSweepStatus(orgId),
+  }
+}
+
+/** Why a reconcile cannot be asked for, in words (B32). */
+const ASK_REFUSED: Record<AskRefusal, string> = {
+  not_mirrored: 'The organization lives on lgrai.app: there is no copy to reconcile.',
+  moving: 'The organization is being moved. Reconcile its copy once the move has ended.',
+  not_registered: 'The organization\'s server is not registered for it.',
+  clone_alarm: 'Two machines answer as this server: decide which one is real first.',
+  not_full: 'The server is not linked at Full: lgrai.app keeps no copy of its data.',
+  no_copy: 'The server has not sent lgrai.app a copy of this organization yet.',
+  went_back: 'lgrai.app refuses what the server sends, or the server\'s database went back: reconciling cannot repair that.',
+  reconciling: 'The copy is being reconciled already.',
+  asked: 'A reconcile is asked for already; the server has not started it yet.',
+}
 
 /** FR-20.59: what global relays for THIS org on the node, and whether its admin set it or it follows the link level. */
 function relaysFor(n: any, orgId: string) {
@@ -97,8 +120,7 @@ export const nodeController = new Elysia({ prefix: '/org/:orgId/nodes' })
     async ({ params: { orgId }, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
-      const home = await homeOf(orgId)
-      return { mirror: { home: home.home, ...(await mirrorFilesStatus(orgId)), reconcile: await mirrorReconcileStatus(orgId), deadLetters: await mirrorDeadLetterStatus(orgId) } }
+      return { mirror: await mirrorOf(orgId) }
     },
     { isSignIn: true },
   )
@@ -132,10 +154,30 @@ export const nodeController = new Elysia({ prefix: '/org/:orgId/nodes' })
           rewelcomeNode(home.home)
         }
       }
-      const home = await homeOf(orgId)
-      return { mirror: { home: home.home, ...(await mirrorFilesStatus(orgId)), reconcile: await mirrorReconcileStatus(orgId), deadLetters: await mirrorDeadLetterStatus(orgId) } }
+      return { mirror: await mirrorOf(orgId) }
     },
     { isSignIn: true, body: t.Object({ files: t.Boolean() }) },
+  )
+
+  /**
+   * B32: the org's administrator has lgrai.app's copy made equal to its server again (`reconcile.ts`). Asked for
+   * here, started by the server within a minute. ⚠ Through the home gate (`GLOBAL_STATE_WRITES`): it writes
+   * global's own record of the copy, for an org whose home is that server.
+   */
+  .post(
+    '/mirror/reconcile',
+    async ({ params: { orgId }, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
+      const r = await askReconcile(orgId, { id: user.id })
+      if (!r.ok) return status(409, { code: r.reason, message: ASK_REFUSED[r.reason] })
+      await recordAuditEntry(
+        { orgId, userId: user.id, operatorCode: user.operatorCode, action: 'copy_reconcile', module: 'admin', entityType: 'org', entityId: orgId, entityName: 'mirror', changes: [{ field: 'reconcile', oldValue: null, newValue: r.id }] },
+        { keepOnGlobal: true },
+      )
+      return { mirror: await mirrorOf(orgId) }
+    },
+    { isSignIn: true },
   )
 
   .get(

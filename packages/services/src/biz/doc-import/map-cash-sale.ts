@@ -19,13 +19,15 @@
  *
  * Ported from `scripts/import-cash-register-sales.ts`.
  */
+import { Org } from 'db/models'
+import { exchangeRateFor } from '../cash-register/mapping.js'
 import { normalizeUomBg } from '../uom.utils.js'
 import { matchProductsExact } from './matching.js'
 import { round2, round4, type SalesAnalysisRow } from './xlsx.js'
 import type { LineDiagnostic, MappedInvoice, MappedInvoiceLine } from './types.js'
 
-/** The legacy books keep cash-register takings in EUR at the fixed BGN peg. */
-export const EXCHANGE_RATE_BGN = 1.95583
+/** The export's takings are in euro. */
+const CURRENCY = 'EUR'
 const VAT_RATE = 20
 
 export interface MapCashSaleOptions {
@@ -96,6 +98,8 @@ export async function mapCashSaleExport(
   const taxTotal = round2((subtotal * VAT_RATE) / 100)
   const total = round2(subtotal + taxTotal)
 
+  const org = await Org.findById(orgId, { 'settings.baseCurrency': 1 }).lean()
+
   const mapped: MappedInvoice = {
     type: 'cash_sale',
     direction: 'outgoing',
@@ -104,8 +108,9 @@ export async function mapCashSaleExport(
     reference: cashSaleReference(opts.date),
     issueDate: opts.date,
     dueDate: opts.date,
-    currency: 'EUR',
-    exchangeRate: EXCHANGE_RATE_BGN,
+    currency: CURRENCY,
+    // 1 in an org whose books are in euro (#1587): the rate is one unit of the document's currency in the org's.
+    exchangeRate: exchangeRateFor(CURRENCY, org?.settings?.baseCurrency) ?? 1,
     paymentMethod: 'cash',
     notes: `Дневни продажби каса — ${opts.date}`,
     preparedBy: opts.preparedBy,

@@ -76,7 +76,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **A lost answer** (`answerLost`, `isOutcomeUnknown`): the sale may exist. The question says so and
   sends them to CR Sales first. It never says "not sold yet". ⚠ The idempotency key dies with the view, so
   someone who leaves and rings the same basket again books a second sale (reproduced): that is what the
-  question is for.
+  question is for. ⚠ The screen says it, never a toast (`saysLost` on the sale's and the close's call, #1496): an
+  error toast stays until closed, so it covered the menu, said "Try again" and outlived the sale it doubted.
 
 - ⚠ **The basket holds still from the moment it is sent until a real answer.** A retry is the same sale
   only with the same body, and any other body is a new key: that is what keeps „Complete Sale will not ring

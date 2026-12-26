@@ -197,7 +197,7 @@ test.describe('Who cannot use a till page', () => {
     const refused = refusalsOf(page)
 
     await page.goto('/invoicing/orders')
-    await expect(page).toHaveURL(/\/invoicing\/orders$/)
+    await expect(page).toHaveURL(/\/orders\/supplier-orders$/)
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible({ timeout: 15000 })
     expect(await menuTexts(page, /Orders/)).toEqual([expect.stringContaining('Supplier Orders')])
     await page.goto('/invoicing/contacts')

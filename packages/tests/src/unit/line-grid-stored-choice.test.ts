@@ -93,9 +93,15 @@ describe('lineGridVisibleKeys: the grid\'s shown columns, read from storage', ()
     expect(lineGridVisibleKeys('purchase_credit_note', USER, ORG)).toEqual(LINE_DEFAULTS)
   })
 
-  it('a column a document type does not carry is never sent for it (the discount on a cash sale)', () => {
-    store('cash_sale', { shown: ['discount', 'tariffCode'] })
-    expect(lineGridVisibleKeys('cash_sale', USER, ORG)).toEqual(['description', 'tariffCode', 'qty', 'unit', 'unitPrice', 'lineSubtotal'])
+  // A bill: the one document whose lines carry no discount since a cash sale's do (owner, 2026-12-13).
+  it('a column a document type does not carry is never sent for it (the discount on a bill)', () => {
+    store('purchase_invoice', { shown: ['discount', 'tariffCode'] })
+    expect(lineGridVisibleKeys('purchase_invoice', USER, ORG)).toEqual(['description', 'tariffCode', 'qty', 'unit', 'unitPrice', 'lineSubtotal'])
+  })
+
+  it('a cash sale carries the discount column since 2026-12-13, when the person shows it', () => {
+    store('cash_sale', { shown: ['discount'] })
+    expect(lineGridVisibleKeys('cash_sale', USER, ORG)).toContain('discount')
   })
 
   it('no user or org yet: the keys the grid falls back to', () => {

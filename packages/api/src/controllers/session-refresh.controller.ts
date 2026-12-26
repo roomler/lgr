@@ -1,5 +1,6 @@
 import { Elysia } from 'elysia'
 import { sessionFor } from 'services/biz/auth.service'
+import { liveRoleOf } from 'services/biz/access/live'
 import { identityClaims } from 'services/biz/identity/session.service'
 import { rotateRefreshToken, TOKEN_ENDED, type RefreshRefusal } from 'services/biz/identity/refresh-token.service'
 import { logger } from 'services/logger'
@@ -59,6 +60,9 @@ export const sessionRefreshController = new Elysia({ prefix: '/auth' })
     }
     const bearer = await refreshBearerOf(jwt, headers.authorization)
     if (!bearer) return refuse('bearer')
+    // #1628: the session this ends in names the role, so a role that cannot be read answers 503 BEFORE the token is
+    // traded. After it, the browser would offer the old token a minute later, past the grace, and be signed out.
+    if (bearer.kind === 'org') await liveRoleOf({ id: bearer.userId, orgId: bearer.orgId })
     const result = await rotateRefreshToken(presented, bearer, {
       ip: clientIp(headers),
       userAgent: headers['user-agent'],

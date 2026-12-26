@@ -1,5 +1,6 @@
 import { Schema, model, type Document, type Types } from 'mongoose'
 import { tenantPlugin } from '../plugins/tenant.plugin.js'
+import { DRAFT_STATUS, DRAFTS_INDEX } from 'config/list-sorts'
 import { replicate } from '../replication/declare.js'
 
 /**
@@ -188,6 +189,9 @@ const orderSchema = new Schema<IOrder>(
 orderSchema.plugin(tenantPlugin)
 orderSchema.index({ orgId: 1, orderNumber: 1 }, { unique: true })
 orderSchema.index({ orgId: 1, status: 1 })
+// #1296: the drafts by their number, the first part of a page under the number (`config/list-sorts#DRAFTS_FIRST`; the
+// rest is read off the number's unique index). Partial, the drafts only.
+orderSchema.index({ orgId: 1, status: 1, orderNumber: 1 }, { name: DRAFTS_INDEX, partialFilterExpression: { status: DRAFT_STATUS } })
 // FR-31.22: the top bar's jump to a document finds an issued one by the draft number it had (`document-lookup.service`).
 // Partial: only an issued document keeps one, and the lookup states the condition so the index serves it.
 orderSchema.index({ orgId: 1, draftNumber: 1 }, { partialFilterExpression: { draftNumber: { $exists: true } } })

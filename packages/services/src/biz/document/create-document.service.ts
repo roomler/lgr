@@ -1,8 +1,11 @@
 import { Invoice } from 'db/models'
 import { personName } from 'config/document-signers'
+import { articlesAsStored, lineRuleRefusal } from './line-rules.js'
 import { getRepos } from '../../context.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { documentAmounts } from '../document-amounts.js'
+import { newDocumentRounds } from '../line-rounding.js'
+import { originOf } from '../cash-register/register.service.js'
 import { IdempotencyError, LEASE_MS, assertSameRequest, clientKeyIs, isDuplicateKey, takeLease, waitForCompletion } from '../hot-path-key.js'
 import { getNextDraftInvoiceNumber, getNextInvoiceNumber } from '../invoice-numbering.service.js'
 import { createInvoiceWithProductUpdates } from '../invoice-with-update.service.js'
@@ -154,6 +157,7 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
 
   // Sanitize empty string IDs to undefined
   if (!body.contactId) body.contactId = undefined
+  articlesAsStored(body.lines)
 
   // #171: only `POST /:id/to-invoice` makes an invoice for a cash sale — the link carries
   // the rules that keep the sale from counting twice, so a plain create never sets it.
@@ -198,11 +202,17 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
   body.lines = await withArticleUnits(orgId, body.direction, body.lines, undefined, { relatedInvoiceId: body.relatedInvoiceId })
 
   // Compute defaults for fields the form may not provide
-  const { lines, taxTotal, totalBase } = documentAmounts(body)
+  const isCashSale = body.type === 'cash_sale'
+  // #1537: a document that rounds its lines says so, and its amounts are the server's. A cash sale's are the till's
+  // (`cash-register-sale.ts`), which settles its rule beside its total.
+  delete body.roundsLines
+  const amounts = !isCashSale && originOf(body) !== 'import' && await newDocumentRounds(orgId, body)
+    ? Object.assign(body, documentAmounts(body, true), { roundsLines: true })
+    : documentAmounts(body)
+  const { lines, taxTotal, totalBase } = amounts
   const exchangeRate = body.exchangeRate || 1
   const dueDate = body.dueDate || body.issueDate
 
-  const isCashSale = body.type === 'cash_sale'
   const initialStatus = isCashSale ? 'paid' : 'draft'
   // Import-time stock controls (cash sales only) — behavioral flags, not doc fields.
   const skipStockMovement = body.skipStockMovement === true
@@ -219,6 +229,14 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
    * re-sent with the same body (`ui-shared/composables/idempotency#isOutcomeUnknown`).
    */
   const discardRequested = () => discardPendingTransfers(orgId, pendingTransferIds, { createdBy: user.id })
+  // #1485: a line at quantity 0 or unit price 0, or without an article where the org allows none, is refused on a
+  // document we issue (`./line-rules`), but for a note's lines as its invoice has them. A definitive answer, so the
+  // transfers drawn up for it go (#454).
+  const lineRule = await lineRuleRefusal(orgId, { type: body.type, direction: body.direction, relatedInvoiceId: body.relatedInvoiceId }, body.lines)
+  if (lineRule) {
+    await discardRequested()
+    return refuse(422, lineRule)
+  }
   // #724 (FR-27 `sales-docs.manual-price`): a line price this session's role may not type is refused, before
   // anything is written or numbered. A definitive answer, so the transfers drawn up for it go (#454).
   const typed = await typedPriceRefusal(orgId, user, { direction: body.direction, contactId: body.contactId, relatedInvoiceId: body.relatedInvoiceId, lines: body.lines })
@@ -262,9 +280,10 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
   let lastErr: any
   let updatedProductIds: string[] = []
   for (let attempt = 0; attempt < 3; attempt++) {
-    const draftNum = await getNextDraftInvoiceNumber(orgId, body.direction, body.type)
+    // The number's year is the issue date's (#1402).
+    const draftNum = await getNextDraftInvoiceNumber(orgId, body.direction, body.type, body.issueDate)
     // Every type but a cash sale (above) is created a draft, under a draft number.
-    invoiceNumber = draftNum || (await getNextInvoiceNumber(orgId, body.direction, body.type))
+    invoiceNumber = draftNum || (await getNextInvoiceNumber(orgId, body.direction, body.type, { day: body.issueDate }))
     try {
       const docFields: any = {
         ...body,

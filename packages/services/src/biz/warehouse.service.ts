@@ -3,6 +3,7 @@ import { DuplicateError } from 'dal'
 import type { IStockMovement } from 'dal/entities'
 import type { CostingMethod } from 'config'
 import type { MovementLinePrice } from 'config/movement-prices'
+import { LEVEL_DECIMALS, roundLevel } from 'config/price-precision'
 import type { ClientSession } from 'mongoose'
 import { StockLevel, StockMovement } from 'db/models'
 import { getRepos } from '../context.js'
@@ -25,6 +26,13 @@ export interface ConfirmMovementOptions {
    * its own: a second one would hold the same goods twice (#276).
    */
   layersRestored?: Set<string>
+  /**
+   * What leaves takes its line's own cost out of the level's value, as a reversal's goods do (`moveLevel`): a new
+   * version of an imported document takes back goods it no longer names (#1602, `files/doc-reconcile.service`).
+   */
+  atOwnCost?: boolean
+  /** An import's: each line keeps what the level it goes into held (`levelBefore`), which its removal gives back (#1602). */
+  keepsLevel?: boolean
   /**
    * The caller's transaction (FR-29.3): the booking joins it and starts none of its own. Its claim, its
    * levels, its layers and its status are then the caller's to commit or abort, and so is
@@ -254,7 +262,7 @@ export async function bookLines(movement: IStockMovement, r: RepositoryRegistry,
   const costing = await costingOfArticles(orgId, movement.lines.map(l => l.productId), r, { session, prices })
   // A reversal (owner, 2026-12-07, `movement-revert.service`) takes the goods back at what they moved at, and what it
   // takes out of a level takes that value with it: the average goes back to what it was (`moveLevel`).
-  const restoring = !!movement.reversalOf
+  const restoring = !!movement.reversalOf || opts?.atOwnCost === true
   const booking = (productId: unknown): BookingContext => ({ session, ...costing.get(String(productId)), ...(restoring ? { restoreAverage: true } : {}) })
 
   for (const line of movement.lines) {
@@ -284,8 +292,10 @@ export async function bookLines(movement: IStockMovement, r: RepositoryRegistry,
     if (costHere && !(incomingCost > 0)) incomingCost = costHere.get(String(productId)) ?? incomingCost
 
     // Add stock to destination warehouse
+    let levelBefore: { quantity: number; avgCost: number } | undefined
     if (toWarehouseId) {
-      await adjustStock(orgId, productId, toWarehouseId, line.quantity, incomingCost, r, booking(productId))
+      const found = opts?.keepsLevel || line.documentCost ? (l: { quantity: number; avgCost: number }) => { levelBefore = l } : undefined
+      await adjustStock(orgId, productId, toWarehouseId, line.quantity, incomingCost, r, { ...booking(productId), ...(found ? { found } : {}) })
 
       // For layer-based methods, create cost layers on incoming stock
       const method = costing.get(String(productId))?.method ?? 'wac'
@@ -310,6 +320,7 @@ export async function bookLines(movement: IStockMovement, r: RepositoryRegistry,
       costAllocations: consumptionResult?.allocations,
       resolvedUnitCost: consumptionResult?.weightedUnitCost ?? incomingCost,
       costingMethod: consumptionResult?.costingMethod,
+      levelBefore,
     })
   }
   return { lines: updatedLines, fromExternal, toExternal, prices }
@@ -319,19 +330,29 @@ export async function bookLines(movement: IStockMovement, r: RepositoryRegistry,
  * What each of these articles costs in a warehouse, for goods that arrive saying nothing of their own:
  * today's average of its level there, so their arrival moves no average, then what the article is
  * bought at (as a return no dispatch prices, `invoicing.service#costNoDispatchSays`). An article with
- * neither is not in the answer. Also what an edit by a role that sees no costs prices a line it adds at
- * (`movement-edit.service`).
+ * neither is not in the answer. Of several warehouses the first that has an average says it. Also what a line costs that
+ * a role that sees no costs saves (`doc-import/form-costs`).
  */
-export async function costsAt(orgId: string, warehouseId: string, productIds: unknown[], r: RepositoryRegistry, session?: ClientSession): Promise<Map<string, number>> {
+export async function costsAt(orgId: string, warehouseId: string | readonly string[], productIds: unknown[], r: RepositoryRegistry, session?: ClientSession): Promise<Map<string, number>> {
   const ids = [...new Set(productIds.map(String))]
   // In order, not at once: both run in the booking's transaction (see `costingOfArticles`).
-  const levels = await r.stockLevels.findMany({ orgId, warehouseId, productId: { $in: ids } } as any, undefined, { select: ['productId', 'avgCost'], session })
+  const places = typeof warehouseId === 'string' ? [warehouseId] : warehouseId
+  const levels = await r.stockLevels.findMany({ orgId, warehouseId: { $in: places }, productId: { $in: ids } } as any, undefined, { select: ['productId', 'avgCost', 'warehouseId'], session })
   const products = await r.products.findMany({ orgId, id: { $in: ids } } as any, undefined, { select: ['purchasePrice'], session })
   const cost = new Map<string, number>()
   for (const p of products as any[]) if (Number(p.purchasePrice) > 0) cost.set(String(p.id), Number(p.purchasePrice))
-  for (const l of levels as any[]) if (Number(l.avgCost) > 0) cost.set(String(l.productId), Number(l.avgCost))
+  for (const place of [...places].reverse()) {
+    for (const l of levels as any[]) if (String(l.warehouseId) === String(place) && Number(l.avgCost) > 0) cost.set(String(l.productId), Number(l.avgCost))
+  }
   return cost
 }
+
+/**
+ * `expr` to {@link LEVEL_DECIMALS} places, worked out by the database, and never -0, which a screen prints as "-0"
+ * (`$add` 0 makes it 0). #1245: unrounded, a level gathered crumbs (1040.74 − 1000 is 40.74000000000001, and −40.74
+ * more left 7.1e-15 where the shop meant 0).
+ */
+const roundedLevel = (expr: unknown) => ({ $add: [{ $round: [expr, LEVEL_DECIMALS] }, 0] })
 
 /**
  * Move a level by `quantity` and return it as it was, or null when the product has no level there.
@@ -341,7 +362,7 @@ export async function costsAt(orgId: string, warehouseId: string, productIds: un
  * read 7, both write 8, and both movements still say `completed`.
  */
 function moveLevel(orgId: string, productId: string, warehouseId: string, quantity: number, unitCost: number, session?: ClientSession, restoreAverage = false) {
-  const newQuantity = { $add: ['$quantity', quantity] }
+  const newQuantity = roundedLevel({ $add: ['$quantity', quantity] })
   // A reversal's goods leave at what they came in at: what stays is worth what it was less that, which is the average
   // the level had before they came. With nothing left, or no value left (sold since below it), the average stays.
   const remaining = { $subtract: [{ $multiply: ['$quantity', '$avgCost'] }, Math.abs(quantity) * unitCost] }
@@ -359,9 +380,9 @@ function moveLevel(orgId: string, productId: string, warehouseId: string, quanti
       : '$avgCost'
   return StockLevel.findOneAndUpdate(
     { orgId, productId, warehouseId } as any,
-    [{ $set: { quantity: newQuantity, availableQuantity: { $subtract: [newQuantity, { $ifNull: ['$reservedQuantity', 0] }] }, avgCost } }],
+    [{ $set: { quantity: newQuantity, availableQuantity: roundedLevel({ $subtract: [newQuantity, { $ifNull: ['$reservedQuantity', 0] }] }), avgCost } }],
     { new: false, ...(session ? { session } : {}) },
-  ).lean().exec() as Promise<{ avgCost: number } | null>
+  ).lean().exec() as Promise<{ quantity: number; avgCost: number } | null>
 }
 
 /**
@@ -372,6 +393,8 @@ export interface BookingContext extends Partial<ArticleCosting> {
   session?: ClientSession
   /** A reversal's booking: what leaves takes its own cost out of the level's value (`moveLevel`). WAC only. */
   restoreAverage?: boolean
+  /** Told what the level held before this booking; nothing where there was none. */
+  found?: (level: { quantity: number; avgCost: number }) => void
 }
 
 /**
@@ -398,11 +421,12 @@ export async function adjustStock(
         orgId,
         productId,
         warehouseId,
-        quantity,
+        quantity: roundLevel(quantity),
         reservedQuantity: 0,
-        availableQuantity: quantity,
+        availableQuantity: roundLevel(quantity),
         avgCost: unitCost,
       } as any, { session })
+      ctx.found?.({ quantity: 0, avgCost: 0 })
       return undefined
     } catch (err) {
       // Another movement made the row after this one looked: this one lands on that row. Not inside a
@@ -412,6 +436,8 @@ export async function adjustStock(
       if (!stockLevel) throw err
     }
   }
+
+  ctx.found?.({ quantity: stockLevel.quantity, avgCost: stockLevel.avgCost })
 
   // For outgoing stock, consume cost layers if using layer-based method
   if (quantity < 0) {

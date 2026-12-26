@@ -126,5 +126,14 @@ export function useContactSearch(opts: ContactSearchOptions) {
     if (!contacts.value.some(x => x._id === c._id)) contacts.value = [c, ...contacts.value]
   }
 
-  return { contacts, loading, search, onSearch, ensureSelected, add }
+  /** A contact edited inline (`ContactDialog`): its new data in place of the old, so the field shows it at once. */
+  function update(contact: any): void {
+    if (!contact) return
+    const c = normalise(contact)
+    contacts.value = contacts.value.some(x => x._id === c._id)
+      ? contacts.value.map(x => (x._id === c._id ? c : x))
+      : [c, ...contacts.value]
+  }
+
+  return { contacts, loading, search, onSearch, ensureSelected, add, update }
 }

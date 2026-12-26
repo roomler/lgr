@@ -149,7 +149,6 @@ graph TB
 | `erp.service` | ERP | Start/complete production, POS sessions and transactions |
 | `currency.service` | Accounting | Exchange rate lookups, amount conversion |
 | `file.service` | Core | Upload/delete files with org-scoped storage |
-| `ai-recognition.service` | Core | Document recognition via Anthropic Claude |
 | `cloud-storage.service` | Core | Google Drive, Dropbox, OneDrive adapters |
 
 ## Frontend Layers

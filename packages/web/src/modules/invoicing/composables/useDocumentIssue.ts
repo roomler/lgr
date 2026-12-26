@@ -4,6 +4,8 @@ import { checkIssueStock, createIssueTransfers, prepareDocumentIssue, sendDocume
 import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
+import { contactRequiredKey, missingParty } from 'config/document-party'
+import { isLineRefusal } from 'config/zero-lines'
 import {
   confirmsPaymentOnIssue,
   dispatchOverlapOf,
@@ -32,6 +34,8 @@ export function useStockTransfer() {
   const shortfalls = ref<any[]>([])
   const proposals = ref<any[]>([])
   const allResolvable = ref(false)
+  /** #1240: the org allows negative stock: the dialog lets the document be issued without the transfer. */
+  const negativeAllowed = ref(false)
   const confirming = ref(false)
 
   /** Open the dialog on an availability answer that came back short. */
@@ -39,6 +43,7 @@ export function useStockTransfer() {
     shortfalls.value = check.shortfalls
     proposals.value = check.proposals
     allResolvable.value = check.allResolvable
+    negativeAllowed.value = !!check.negativeAllowed
     open.value = true
   }
 
@@ -55,7 +60,7 @@ export function useStockTransfer() {
     return createIssueTransfers(confirmed)
   }
 
-  return { open, shortfalls, proposals, allResolvable, confirming, show, check, createTransfers }
+  return { open, shortfalls, proposals, allResolvable, negativeAllowed, confirming, show, check, createTransfers }
 }
 
 /**
@@ -100,6 +105,12 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
   const lastReceiptTakesPayment = ref(false)
   /** FR-31.8: the articles the last refusal is about, so the form can mark their lines. Cleared by the next attempt. */
   const lastShortages = ref<LineShortage[]>([])
+  /**
+   * #1247: what the last refusal was, by its code and reason, for the way out the form offers, and the invoice it names
+   * (#1248: a receipt brought off the slip is that invoice's), and the lines it names (#1485). Cleared by the next
+   * attempt.
+   */
+  const lastRefusal = ref<{ code?: string; reason?: string; invoice?: { id?: string; number?: string }; lines?: unknown[]; message?: string } | null>(null)
 
   type Then = (invoice: any) => Promise<void> | void
   /** The document waiting on the transfer dialog, and what its caller does once it is issued. */
@@ -153,8 +164,11 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
     if (lastError.value) withdraw(lastError.value)
     lastError.value = ''
     lastShortages.value = []
+    lastRefusal.value = null
     const notice = issuedReceiptNotice(invoice)
-    lastReceiptError.value = notice ? t(notice.key, { reason: invoice.receiptError, amount: (Number(invoice.refunded) || 0).toFixed(2) }) : ''
+    // FR-9.12: a Z the device owes, met in the receipt's turn, is said by its code in the org's language.
+    const reason = invoice?.receiptCode === 'z_owed' ? receiptRefusalMessage(t, { response: { data: invoice.receiptRefusal } }, invoice.receiptError) : invoice?.receiptError
+    lastReceiptError.value = notice ? t(notice.key, { reason, amount: (Number(invoice.refunded) || 0).toFixed(2) }) : ''
     lastReceiptTakesPayment.value = !!notice?.takesPayment
     if (lastReceiptError.value) showError(lastReceiptError.value)
     await opts.onIssued?.(invoice, type)
@@ -164,6 +178,8 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
   function failed(e: any): IssueOutcome {
     lastError.value = receiptRefusalMessage(t, e, t('common.operationFailed'))
     lastShortages.value = shortagesOfRefusal(e)
+    const data = e?.response?.data
+    lastRefusal.value = data?.code ? { code: data.code, reason: data.reason, ...(data.invoice?.id ? { invoice: data.invoice } : {}), ...(Array.isArray(data.lines) ? { lines: data.lines, message: data.message } : {}) } : null
     showError(lastError.value)
     return 'failed'
   }
@@ -176,9 +192,17 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
     const loading = opts.loading
     if (loading) loading.value = true
     lastShortages.value = []
+    lastRefusal.value = null
     try {
       const { invoice, check, overlap } = await prepareDocumentIssue(doc._id, flags)
       const type = doc.type || invoice.type
+      // #1263: a document without its party is not issued (`/send` refuses it too): said before anything is asked.
+      const party = missingParty(invoice)
+      if (party) {
+        lastError.value = t(contactRequiredKey(party))
+        showError(lastError.value)
+        return 'failed'
+      }
       // FR-22.61b, before anything else is asked: its answer decides whether this invoice takes any stock at all.
       if (overlap) return ask(overlap, { _id: doc._id, type }, then)
       // Owner, 2026-11-12: an outgoing invoice is issued only once the person confirms the method it carries.
@@ -240,15 +264,26 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
   }
 
   /** The transfer dialog confirmed: create the transfers, then issue with them (backend confirms them first). */
-  async function confirmTransfers(confirmed: any[]): Promise<IssueOutcome> {
+  function confirmTransfers(confirmed: any[]): Promise<IssueOutcome> {
+    return issuePending(async () => ({ pendingTransferIds: await transfer.createTransfers(confirmed) }))
+  }
+
+  /**
+   * #1240: the org allows negative stock, and the person issues the document without the transfer the dialog offered:
+   * what the warehouse does not hold goes below zero.
+   */
+  function issueWithoutTransfers(): Promise<IssueOutcome> {
+    return issuePending(async () => ({}))
+  }
+
+  /** Issue the document waiting on the transfer dialog, with what the dialog decided (`decided`: the transfers, or none). */
+  async function issuePending(decided: () => Promise<{ pendingTransferIds?: string[] }>): Promise<IssueOutcome> {
     if (!pending) return 'failed'
     const { id, type, then, acknowledgeOverlap } = pending
     transfer.confirming.value = true
     try {
-      // Create transfer movements
-      const transferIds = await transfer.createTransfers(confirmed)
-      // Send invoice with pending transfer IDs (backend confirms transfers first)
-      const sendBody = { pendingTransferIds: transferIds, ...(acknowledgeOverlap ? { acknowledgeOverlap: true } : {}) }
+      // The transfers, when confirmed, are created first: the backend confirms them before it dispatches.
+      const sendBody = { ...(await decided()), ...(acknowledgeOverlap ? { acknowledgeOverlap: true } : {}) }
       const issued = await issueAttempt.run({ id, ...sendBody }, headers => sendDocumentIssue(id, sendBody, headers))
       if (!issued?.receiptError) showSuccess(t(ISSUED_KEY[type] || ISSUED_KEY.invoice))
       pending = null
@@ -264,6 +299,12 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
         transfer.open.value = false
         return ask(overlap, { _id: id, type }, then)
       }
+      // #1485: no transfer answers a refusal of the lines (the server discarded the ones drawn up): the dialog goes,
+      // and the lines it covered are what the person corrects.
+      if (isLineRefusal(e?.response?.data)) {
+        pending = null
+        transfer.open.value = false
+      }
       return failed(e)
     } finally {
       transfer.confirming.value = false
@@ -271,7 +312,7 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
   }
 
   return {
-    transfer, issue, confirmTransfers, lastError, lastShortages, lastReceiptError, lastReceiptTakesPayment, paymentConfirm, answerPayment,
+    transfer, issue, confirmTransfers, issueWithoutTransfers, lastError, lastShortages, lastRefusal, lastReceiptError, lastReceiptTakesPayment, paymentConfirm, answerPayment,
     dispatchOverlap, issueDespiteOverlap, overlapLinked,
   }
 }

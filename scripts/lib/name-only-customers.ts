@@ -40,8 +40,8 @@ const clean = (v: unknown) => String(v ?? '').trim()
 const unpadded = (n: string) => n.replace(/^0+/, '')
 
 /** A contact holds a company number when any of its three number fields holds a digit. */
-export const holdsNumber = (c: { taxId?: unknown; taxNumber?: unknown; vatNumber?: unknown }) =>
-  [c.taxId, c.taxNumber, c.vatNumber].some(v => /\d/.test(String(v ?? '')))
+export const holdsNumber = (c: { taxNumber?: unknown; vatNumber?: unknown }) =>
+  [c.taxNumber, c.vatNumber].some(v => /\d/.test(String(v ?? '')))
 
 /**
  * What refers to a document and ties it to the contact it names: a till's document, a payment order, a reservation, a
@@ -101,14 +101,14 @@ export async function planNameOnlyCustomers(orgId: string): Promise<TwinPlan> {
   // The twins, and the documents of each that may move.
   const named = await Invoice.distinct('contactId', { orgId: org, direction: 'outgoing', type: { $in: DOC_TYPES } }).exec()
   const contacts: any[] = await Contact.find({ orgId: org, _id: { $in: named }, type: CUSTOMER })
-    .select('companyName taxId taxNumber vatNumber').sort({ _id: 1 }).lean().exec()
+    .select('companyName taxNumber vatNumber').sort({ _id: 1 }).lean().exec()
   for (const a of contacts.filter(c => !holdsNumber(c) && clean(c.companyName))) {
     counts.nameOnly++
     const name = clean(a.companyName)
     const carriers: any[] = await Contact.find({
       orgId: org, _id: { $ne: a._id }, type: CUSTOMER, isActive: { $ne: false },
       $or: [{ companyNameLower: name.toLocaleLowerCase('bg') }, { aliasesLower: normalizeName(name) }],
-    }).select('taxId taxNumber vatNumber').lean().exec()
+    }).select('taxNumber vatNumber').lean().exec()
     const numbered = carriers.filter(holdsNumber)
     if (!numbered.length) { counts.none++; continue }
     if (numbered.length > 1) { counts.several++; continue }

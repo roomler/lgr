@@ -14,6 +14,7 @@ import {
   CONTINUOUS_PAD, getNextNumber, getNextContinuousNumber, getCurrentNumber, highestCounter, isContinuousSeries,
   ensureSequenceAtLeast, getDisplayPrefix, isLegalSeries, seriesFrozenSince, SeriesFrozenError, type SequenceOptions,
 } from './sequence.service.js'
+import { numberYear } from './org-day.js'
 import {
   INVOICING_SEQUENCE_KEYS,
   LEGACY_DISPLAY_ALIASES,
@@ -55,6 +56,30 @@ export async function issuableRefusal(orgId: string, direction: string, type?: s
   if (!isLegalSeries(sequenceKeyFor(type || 'invoice', direction))) return null
   const since = await seriesFrozenSince(orgId)
   return since ? new SeriesFrozenError(String(orgId), since) : null
+}
+
+/**
+ * #1321: what a document of the past carries before its number when a history import brings it: the series'
+ * display prefix and `H` (`CSRH-2026-00001`, `BILLH-3000015104`). No series reads such a head as its own
+ * (`seriesHeadPattern` wants the prefix, then a dash or the end), so a history number never moves a live counter,
+ * and the live counter never hands out a history number.
+ */
+export const HISTORY_MARK = 'H'
+
+export async function historyPrefix(orgId: string, type: string, direction: string): Promise<string> {
+  return `${(await resolveDocPrefix(orgId, type, direction, 'issued')) || prefixFor(type, direction)}${HISTORY_MARK}`
+}
+
+/**
+ * The next number of a history series by the documents it holds: `<prefix>H-<year>-<n>`, one above the highest
+ * stored under that head. No counter row: the import runs one document at a time, and an insert that meets the
+ * number taken is retried by its caller.
+ */
+export async function nextHistoryNumber(orgId: string, type: string, direction: string, year: number): Promise<string> {
+  const numberHead = `${await historyPrefix(orgId, type, direction)}-${year}`
+  const oid = new mongoose.Types.ObjectId(String(orgId))
+  const top = await storedMax(oid, [numberHead])
+  return `${numberHead}-${String(top + 1).padStart(5, '0')}`
 }
 
 /** DEFAULT display prefix for a type. Prefer `resolveDocPrefix()` — it honours org overrides. */
@@ -231,10 +256,19 @@ export async function resolveDisplayPrefix(orgId: string, typePrefix: string, co
   return typePrefix
 }
 
-export async function getNextInvoiceNumber(orgId: string, direction: string, type?: string, opts?: SequenceOptions): Promise<string> {
+/**
+ * How a number is drawn: inside a transaction (`session`, FR-29.11), and for the document's issue date (`day`): the
+ * number's year is that day's in the org's zone, never the clock's (`org-day.ts#numberYear`, #1402). With no `day`
+ * it is the year of now in the org's zone.
+ */
+export interface NumberOptions extends SequenceOptions {
+  day?: unknown
+}
+
+export async function getNextInvoiceNumber(orgId: string, direction: string, type?: string, opts?: NumberOptions): Promise<string> {
   const t = type || 'invoice'
   const key = sequenceKeyFor(t, direction)
-  const year = new Date().getFullYear()
+  const year = await numberYear(orgId, opts?.day)
 
   // A continuous series: no year, ten digits, on above every number of the series in any form
   // (the yearly ones issued before the switch, and the ones an import brought with it).
@@ -263,10 +297,10 @@ export async function getNextInvoiceNumber(orgId: string, direction: string, typ
  * The number the next issued document of a series would get, without drawing it: what a form shows
  * before the document is issued. The same reading as `getNextInvoiceNumber`, so the two agree.
  */
-export async function peekNextInvoiceNumber(orgId: string, direction: string, type?: string): Promise<{ next: string; counter: number; prefix: string }> {
+export async function peekNextInvoiceNumber(orgId: string, direction: string, type?: string, day?: unknown): Promise<{ next: string; counter: number; prefix: string }> {
   const t = type || 'invoice'
   const key = sequenceKeyFor(t, direction)
-  const year = new Date().getFullYear()
+  const year = await numberYear(orgId, day)
   const display = await resolveDisplayPrefix(orgId, prefixFor(t, direction), key)
   if (await isContinuousSeries(orgId, key)) {
     const counter = await highestCounter(orgId, key)
@@ -284,13 +318,13 @@ export async function peekNextInvoiceNumber(orgId: string, direction: string, ty
  * (no SALES_DOC sharing on the draft side). Cash sales never use this — they're
  * issued immediately, which the registry records by marking DRAFT_CS `unused`.
  */
-export async function getNextDraftInvoiceNumber(orgId: string, direction: string, type?: string): Promise<string | null> {
+export async function getNextDraftInvoiceNumber(orgId: string, direction: string, type?: string, day?: unknown): Promise<string | null> {
   const t = type || 'invoice'
   const draftKey = draftSequenceKeyFor(t, direction)
   if (!draftKey) return null
   const display = await resolveDocPrefix(orgId, t, direction, 'draft')
   if (!display) return null
-  const year = new Date().getFullYear()
+  const year = await numberYear(orgId, day)
   const numberFromService = await getNextNumber(orgId, draftKey, 5, year)
   const seqPart = numberFromService.split('-').pop()!
   return `${display}-${year}-${seqPart}`

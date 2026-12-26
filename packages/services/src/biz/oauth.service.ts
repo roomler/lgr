@@ -26,13 +26,14 @@ import {
   discardIdentity,
   emailInUse,
   linkProviderToIdentity,
-  normalizeEmail,
+  normalizeEmail, provenByProvider,
   resolveOAuthJoin,
   type OAuthJoin,
 } from './identity/identity.service.js'
 import { logger } from '../logger/logger.js'
-import { giveStartingRole, startingRoleOf } from './access/role.service.js'
+import { startingRoleFields, startingRoleOf } from './access/role.service.js'
 import { inviteDao } from '../dao/invite.dao.js'
+import { assertPersonAdmits } from './identity/person-admits.js'
 import { fetchWithTimeout } from './outbound-fetch.js'
 
 /** FR-20.53: an OAuth provider gets 15 s; a sign-in must not hang on one. */
@@ -432,6 +433,7 @@ export async function getOrCreateUser(
     )
     throw new Error(refuseSignIn)
   }
+  if (user) await assertPersonAdmits(user, info, refuseSignIn, 'link_not_the_persons') // #1411 (mend 2): as its person would
 
   // 2. Otherwise the member with this email — but ONLY if the provider verified the address, and the
   //    account is live. Emails are stored verbatim (the schema sets no `lowercase` and the
@@ -454,6 +456,7 @@ export async function getOrCreateUser(
         )
         throw new Error(refuseSignIn)
       }
+      await assertPersonAdmits(byEmail, info, refuseSignIn, 'address_not_the_persons') // #1411 (mend 2)
       user = byEmail
     }
   }
@@ -492,6 +495,7 @@ export async function getOrCreateUser(
         'This invitation is tied to a specific email address that your sign-in provider has not verified. Complete your sign-up with a password instead.',
       )
     }
+    if (invite.existingMember === true) throw new IdentityError('invite_invalid') // B40 mend 6: only with its mailed code
   }
 
   // Multi-org (Phase 1B): who is joining, decided before the invite is consumed so a refusal costs
@@ -511,23 +515,20 @@ export async function getOrCreateUser(
   }
 
   if (user) {
-    // Link OAuth provider if not already linked
+    // The person's own link, once the provider vouched for the very address they hold (how a link the migration copied
+    // unverified becomes trusted). #1411 (mend 2): first, as a first proof ends the memberships' links set before it.
+    if (user.identityId && info.emailVerified) {
+      const person = await Identity.findById(user.identityId, { email: 1 }).lean().exec()
+      if (person && person.email === normalizeEmail(info.email)) await linkProviderToIdentity(user.identityId, info)
+    }
+    user = (await User.findById(user._id).exec()) ?? user // read after it; then this proof's own link, which stays
     const already = (user.oauthProviders || []).some(
       (p) => p.provider === info.provider && p.providerId === info.providerId,
     )
     if (!already) {
       user.oauthProviders = user.oauthProviders || []
-      user.oauthProviders.push({
-        provider: info.provider,
-        providerId: info.providerId,
-      })
+      user.oauthProviders.push({ provider: info.provider, providerId: info.providerId })
       await user.save()
-    }
-    // The person's own link too, once the provider vouched for the very address they hold. That is
-    // also how a link the migration copied unverified becomes trusted (Phase 2 signs in by it).
-    if (user.identityId && info.emailVerified) {
-      const person = await Identity.findById(user.identityId, { email: 1 }).lean().exec()
-      if (person && person.email === normalizeEmail(info.email)) await linkProviderToIdentity(user.identityId, info)
     }
   } else {
     // Create new user
@@ -538,6 +539,8 @@ export async function getOrCreateUser(
 
     // FR-20.5: never a membership in an org whose home is elsewhere — refused before the invite is used.
     if (!(await isHomeHere(org._id))) throw new Error('This organization is managed on its own server. Join it there.')
+    // FR-27.3: the invite's role (as `account.service#joinOrgByInvite`), read before the invite is used (#1628).
+    const start = await startingRoleOf(org._id, { roleId: invite?.assignRoleId })
 
     // ⚠ Consume the invite BEFORE creating the user. `incrementUseCount` is the atomic check
     // that the last remaining use is ours; creating first and claiming after would let two
@@ -578,7 +581,7 @@ export async function getOrCreateUser(
     try {
       // What `register()` gives an invited user, and what this path skipped (S-23): the fiscal
       // operator code a POS receipt is printed under. FR-27 P3-5 (#529): no legacy role or permissions; the role
-      // below opens the role history (Н-18).
+      // opens the role history (Н-18).
       const operatorCode = await allocateOperatorCode(String(org._id))
       user = await User.create({
         email: memberEmail,
@@ -593,6 +596,7 @@ export async function getOrCreateUser(
         oauthProviders: [
           { provider: info.provider, providerId: info.providerId },
         ],
+        ...startingRoleFields(start, invite?.inviterId),
       })
     } catch (err) {
       if (createdIdentity) await discardIdentity(identityId)
@@ -600,9 +604,6 @@ export async function getOrCreateUser(
       throw err
     }
     isNew = true
-    // FR-27.3, as an invite accepted with a password (`account.service#joinOrgByInvite`): the invite's role, else (an
-    // invitation from before P3-5) the built-in role of its legacy key. Since P3-2 the role decides.
-    await giveStartingRole(org._id, user._id, await startingRoleOf(org._id, { roleId: invite?.assignRoleId }), invite?.inviterId)
     logger.info({ orgId: org._id, userId: user._id, provider: info.provider }, 'OAuth user created')
   }
 
@@ -750,12 +751,11 @@ export async function signInWithOAuth(info: OAuthUserInfo, opts: { prefer?: stri
   if (!identity) {
     throw new OAuthSignInError('no_account', 'There is no LGR account for this sign-in. Ask your organization for an invitation.')
   }
+  // B40 mend 6: a provider's first proof ends what was set before it; the session is on the person read again.
+  await provenByProvider(identity._id, info)
+  identity = (await Identity.findById(identity._id).exec()) ?? identity
   if (!identity.isActive) {
     throw new OAuthSignInError('not_activated', 'Account not activated. Check your email for the activation link.')
-  }
-  // The provider has just proven the person holds their own address.
-  if (info.emailVerified && address === identity.email && !identity.emailVerified) {
-    await Identity.updateOne({ _id: identity._id }, { $set: { emailVerified: true, emailVerifiedAt: new Date() } }).exec()
   }
 
   const memberships = await membershipsOf(identity._id)

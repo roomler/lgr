@@ -5,19 +5,24 @@ import { publicUser, userDao, USER_PUBLIC_PROJECTION } from 'services/dao/user.d
 import { User } from 'db/models'
 import { paginateQuery } from 'services/utils/pagination'
 import { createAuditEntry } from 'services/biz/audit-log.service'
-import { RoleRefusal, assertAssignable, assertNotLastAdministrator, assignRole, giveStartingRole, namedRoleId, startingRoleOf } from 'services/biz/access/role.service'
+import { RoleRefusal, assertAssignable, assertNotLastAdministrator, assignRole, auditRoleGiven, namedRoleId, startingRoleFields, startingRoleOf, type StartingRole } from 'services/biz/access/role.service'
 
 import { allocateOperatorCode } from 'services/biz/sequence.service'
 import {
   IdentityError,
-  adminActivated,
   applyAdminIdentityEdit,
   createIdentity,
   discardIdentity,
   emailInUse,
   normalizeEmail,
+  peopleSharedElsewhere,
+  peopleWithProvenAddress,
 } from 'services/biz/identity/identity.service'
 import { endSessionsOf, forgetMembership } from 'services/biz/identity/session.service'
+import { addExistingMember, personAddressOf, requestPasswordReset } from 'services/biz/identity/account.service'
+import { adminResetRetryAfterSeconds, recordAdminReset } from 'services/biz/login-throttle.service'
+import { adminActivated } from 'services/biz/auth.service'
+import { isEmailAddress } from 'services/biz/invite-email.service'
 import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
 
 /** An identity refusal as the HTTP answer: its status, and a code the UI can act on. */
@@ -58,12 +63,16 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
     // Multi-org (rule 2): who also works in another org. Their password, email and name are theirs
     // alone, and the admin screen disables those fields for them (never which other org it is);
     // on the admin's own row, only the email.
+    // B40 (mend 5): a join of another organisation recorded for them counts too (`peopleSharedElsewhere`).
     const people = result.items.map((u: any) => u.identityId).filter(Boolean)
-    const elsewhere = people.length
-      ? await User.distinct('identityId', { identityId: { $in: people }, orgId: { $ne: orgId }, isActive: true }).exec()
-      : []
-    const shared = new Set(elsewhere.map(String))
-    const users = result.items.map((u: any) => ({ ...u, multiOrg: !!u.identityId && shared.has(String(u.identityId)) }))
+    const [shared, proven] = await Promise.all([peopleSharedElsewhere(people, orgId), peopleWithProvenAddress(people)])
+    // #1411 (mend 5): `addressProven`: the person confirmed their address, so their password and address are theirs, and
+    // the form offers "Send a reset link" instead (`adminCredentialsRefusal`).
+    const users = result.items.map((u: any) => ({
+      ...u,
+      multiOrg: !!u.identityId && shared.has(String(u.identityId)),
+      addressProven: !!u.identityId && proven.has(String(u.identityId)),
+    }))
     // FR-20.42 (B29): on a linked server a newcomer is invited and accepts on lgrai.app; the page offers that instead
     // of the user form. Absent on the cloud and on a server that is not linked.
     return { ...result, users, items: users, ...(isLinkedMaster() ? { viaCloud: true } : {}) }
@@ -91,10 +100,13 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
       // FR-27.3: a role named here (`roleId`, or `roleKey`: the built-in role of that key) must be one the admin may
       // give, before anything is created.
       const { roleId: _roleId, roleKey: _roleKey, role: _legacyKey, ...fields } = body
-      let roleId: string | undefined
+      // #1628: and it is read here, named or not: the membership is written with it, and nothing after asks for a role.
+      let start: StartingRole | null
+      let named: StartingRole['role'] | undefined
       try {
-        roleId = await namedRoleId(orgId, body)
-        if (roleId) await assertAssignable(user as any, orgId, roleId)
+        const roleId = await namedRoleId(orgId, body)
+        if (roleId) named = await assertAssignable(user as any, orgId, roleId)
+        start = named ? { role: named, chosen: true } : await startingRoleOf(orgId, {})
       } catch (e) {
         if (e instanceof RoleRefusal) return status(e.status, e.body)
         throw e
@@ -136,7 +148,8 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
           operatorCode,
           orgId: orgId as unknown as import('mongoose').Types.ObjectId,
           isActive: true,
-          // FR-27 P3-5 (#529): no legacy role, sets or permissions. The role below opens the role history.
+          // FR-27 P3-5 (#529): no legacy role, sets or permissions. The role opens the role history.
+          ...startingRoleFields(start, user.id),
         })
       } catch (err) {
         await discardIdentity(identity._id)
@@ -144,8 +157,7 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
       }
 
       createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'admin', entityType: 'user', entityId: String(created._id), entityName: `${body.firstName} ${body.lastName}` })
-      if (roleId) await assignRole(user as any, orgId, String(created._id), roleId)
-      else await giveStartingRole(orgId, created._id, await startingRoleOf(orgId, {}), user.id)
+      if (named) auditRoleGiven(user as any, orgId, created, named)
 
       // Never echo the hash back — the same rule as the list (FR-11.3) and the `/:userId` routes.
       return { user: publicUser(created.toJSON() as Record<string, any>) }
@@ -166,6 +178,50 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
         // FR-27.3: the person's role, by id or by its built-in template key; one of the two.
         roleId: t.Optional(t.String()),
         roleKey: roleKeyField,
+      }),
+    },
+  )
+  /**
+   * Owner, 2026-12-13: add a person who already has an LGR account, without an invitation
+   * (`account.service#addExistingMember`): whoever may invite, a role within their reach, and only someone they already
+   * work with; any other address gets one answer (`invite_instead`), and the page offers the invitation. The answer is
+   * the member as the list shows one.
+   */
+  .post(
+    '/add-existing',
+    async ({ params: { orgId }, body, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!can(user, 'invites.manage')) return status(403, { message: 'Admin only' })
+      // FR-20.42 (B29): a linked server's people are lgrai.app's: one reaches it by an invitation accepted there, as its
+      // Add user says. Answered before a person is read.
+      if (isLinkedMaster()) {
+        const r = refused(new IdentityError('invite_only'))!
+        return status(r.status, { ...r.body, manageOn: linkedServer() })
+      }
+      const email = body.email.trim()
+      if (!isEmailAddress(email)) return status(422, { code: 'invalid_email', message: 'Enter the email address of the person to add.' })
+      try {
+        const added = await addExistingMember(user, orgId, { email, roleId: body.roleId })
+        // #1411 (mend 5, N2): a person whose address nothing proved is not added; they were mailed an invitation, which
+        // proves it at its acceptance. Its code is in no answer: it goes only by mail to the address.
+        if ('invited' in added) {
+          return { invited: true, inviteId: String(added.invite._id), ...(added.email ? { email: added.email } : {}), message: 'We sent them an invitation to confirm their email.' }
+        }
+        const { member, reactivated } = added
+        // `multiOrg`: they work in another org of the actor's, which is what let them be added.
+        return { user: { ...publicUser(member.toJSON() as Record<string, any>), multiOrg: true }, reactivated }
+      } catch (e) {
+        if (e instanceof RoleRefusal) return status(e.status, e.body)
+        const r = refused(e)
+        if (r) return status(r.status, r.body)
+        throw e
+      }
+    },
+    {
+      isSignIn: true,
+      body: t.Object({
+        email: t.String({ minLength: 1, maxLength: 320 }),
+        roleId: t.Optional(t.String({ minLength: 1, maxLength: 64 })),
       }),
     },
   )
@@ -253,6 +309,7 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
 
       const updated = await userDao.updateInOrg(userId, orgId, updateData)
       if (!updated) return status(404, { message: 'User not found' })
+      // #1411 (mend 2): the person goes live without a password their registrant chose; they choose theirs by the link.
       if (body.isActive === true && existing.isActive === false) await adminActivated(existing, orgId)
       // They may do nothing here any more: the sessions they hold end. A change of role is live (FR-27.5).
       if (switchedOff) await endSessionsOf(existing.identityId)
@@ -283,6 +340,40 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
       }),
     },
   )
+  /**
+   * #1411 (mend 5, finding G): "Send a reset link". A person whose address is proven sets their own password, and an
+   * administrator's `PUT` of it is refused (`credentials_are_theirs`); this mails them the reset link instead, to the
+   * address they hold, which only its reader can use. Any member's person may be sent one (a reset link changes nothing
+   * until it comes back), so it asks `users.edit` and nothing of the person. Limited in keys of its own
+   * (`adminResetRetryAfterSeconds`), so the person's own "Forgot password" keeps its allowance: per org and address,
+   * under a per-address ceiling (#1426).
+   */
+  .post('/:userId/reset-link', async ({ params: { orgId, userId }, user, status }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    if (!can(user, 'users.edit')) return status(403, { message: 'Admin only' })
+    // FR-20.42: on a linked server a person's password is lgrai.app's, and so is its reset.
+    if (isLinkedMaster()) {
+      const r = refused(new IdentityError('edit_on_lgrai'))!
+      return status(r.status, { ...r.body, manageOn: linkedServer() })
+    }
+    const existing = await userDao.findInOrg(userId, orgId)
+    if (!existing) return status(404, { message: 'User not found' })
+    const address = await personAddressOf(existing.identityId)
+    if (!address) return status(422, { code: 'no_person', message: 'This membership has no account to send a link to yet.' })
+    // A throttle that cannot be read fails OPEN, as the sign-in's does.
+    // #1426: per org and address, under a per-address ceiling: another org's administrator never spends this one's.
+    const retryAfter = await adminResetRetryAfterSeconds(orgId, address).catch(e => {
+      console.warn('Reset throttle read failed:', e)
+      return 0
+    })
+    if (retryAfter > 0) {
+      return status(429, { message: 'Several links went to this person recently. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
+    }
+    await recordAdminReset(orgId, address).catch(e => console.warn('Reset throttle write failed:', e))
+    await requestPasswordReset(address)
+    createAuditEntry({ orgId, userId: user.id, action: 'email', module: 'admin', entityType: 'user', entityId: userId, entityName: `${existing.firstName} ${existing.lastName}` })
+    return { message: 'We sent them a link to choose a new password.' }
+  }, { isSignIn: true })
   // Soft-delete: deactivate instead of hard delete (Appendix 29 compliance)
   .delete('/:userId', async ({ params: { orgId, userId }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })

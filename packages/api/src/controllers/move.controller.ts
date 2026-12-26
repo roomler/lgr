@@ -55,6 +55,8 @@ function toWire(m: any) {
     startedAt: m.startedAt,
     endedAt: m.endedAt ?? null,
     error: m.error ?? null,
+    // #1387: why the server refused the copy, by code, which the Servers page says in the reader's language.
+    errorCode: m.errorCode ?? null,
     copy: m.bundle ? { documents: m.bundle.documents, bytes: m.bundle.bytes, files: m.files?.count ?? 0 } : null,
     // A move back: what it waits for now, and what putting the files back found.
     waiting: m.waiting ? { on: m.waiting.on, since: m.waiting.since, detail: m.waiting.detail ?? null } : null,

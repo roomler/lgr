@@ -11,7 +11,9 @@
  * quantity when rolling up and against the row when not.
  */
 
+import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockLevel } from 'db/models'
+import { productFilterParam, stockedProductCondition } from '../report-filters.js'
 import {
   rowCapFor,
   type ReportColumn,
@@ -23,24 +25,9 @@ function oid(v: unknown) {
   return new StockLevel.base.Types.ObjectId(String(v))
 }
 
-/** Category filter includes descendants — same rule as the warehouse-operations report. */
-async function categoryWithDescendants(orgId: string, categoryId: string): Promise<any[]> {
-  const { ProductCategory } = await import('db/models')
-  const ids = [oid(categoryId)]
-  let frontier = [oid(categoryId)]
-  for (let depth = 0; depth < 10 && frontier.length; depth++) {
-    const children: any[] = await ProductCategory.find(
-      { orgId: oid(orgId), parentId: { $in: frontier } },
-      { _id: 1 },
-    ).lean().exec()
-    frontier = children.map(c => c._id)
-    ids.push(...frontier)
-  }
-  return ids
-}
 
 const COLUMNS: ReportColumn[] = [
-  { key: 'sku',           labelKey: 'reports.columns.sku' },
+  { key: 'sku',           labelKey: 'reports.columns.sku', nowrap: true },
   { key: 'name',          labelKey: 'reports.columns.product' },
   { key: 'category',      labelKey: 'reports.columns.category' },
   { key: 'warehouseName', labelKey: 'reports.columns.warehouse' },
@@ -62,17 +49,11 @@ export async function runStockLevels(ctx: ReportHandlerContext): Promise<ReportR
 
   const match: Record<string, any> = { orgId: oid(ctx.orgId) }
   if (ctx.params.warehouseId) match.warehouseId = oid(ctx.params.warehouseId)
-  // FR-30.14: an article or a category narrows the levels themselves, before anything is joined: a category is resolved
-  // to its articles' ids first. They were matched on the joined article, after every level had been joined.
-  if (ctx.params.productId) match.productId = oid(ctx.params.productId)
-  if (ctx.params.categoryId) {
-    const { Product } = await import('db/models')
-    const categories = await categoryWithDescendants(ctx.orgId, String(ctx.params.categoryId))
-    const articles: any[] = await Product.find({ orgId: oid(ctx.orgId), categoryId: { $in: categories } }, { _id: 1 }).lean().exec()
-    match.productId = ctx.params.productId
-      ? (articles.some((a) => String(a._id) === String(ctx.params.productId)) ? oid(ctx.params.productId) : { $in: [] })
-      : { $in: articles.map((a) => a._id) }
-  }
+  // FR-30.14: the articles narrow the levels themselves, before anything is joined. FR-34.42: they are the Products
+  // list's filters and the ones chosen (an old link's article or product group among them, FR-34.43), resolved to ids.
+  // Deleted products are left out here too, before the cap and the totals.
+  const products = await stockedProductCondition(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
+  if (products) match.productId = products
 
   const pipeline: any[] = [{ $match: match }]
 
@@ -166,14 +147,14 @@ export async function runStockLevels(ctx: ReportHandlerContext): Promise<ReportR
         // made-up one, and the row count next to it is the honest signal.
         warehouseName: rollUp ? '' : { $ifNull: ['$warehouse.name', ''] },
         warehouseCount: { $ifNull: ['$warehouseCount', 1] },
-        quantity: { $round: ['$quantity', 3] },
-        reserved: { $round: [{ $ifNull: ['$reserved', 0] }, 3] },
-        available: { $round: [{ $ifNull: ['$available', 0] }, 3] },
+        quantity: { $round: ['$quantity', QTY_DECIMALS] },
+        reserved: { $round: [{ $ifNull: ['$reserved', 0] }, QTY_DECIMALS] },
+        available: { $round: [{ $ifNull: ['$available', 0] }, QTY_DECIMALS] },
         minStockLevel: { $ifNull: ['$product.minStockLevel', 0] },
         shortfall: {
           $cond: [
             { $gt: [{ $ifNull: ['$product.minStockLevel', 0] }, 0] },
-            { $round: [{ $max: [0, { $subtract: ['$product.minStockLevel', '$quantity'] }] }, 3] },
+            { $round: [{ $max: [0, { $subtract: ['$product.minStockLevel', '$quantity'] }] }, QTY_DECIMALS] },
             0,
           ],
         },
@@ -181,7 +162,7 @@ export async function runStockLevels(ctx: ReportHandlerContext): Promise<ReportR
           $cond: [
             { $eq: ['$quantity', 0] },
             { $ifNull: ['$avgCostRow', 0] },
-            { $round: [{ $divide: ['$totalValue', '$quantity'] }, 4] },
+            { $round: [{ $divide: ['$totalValue', '$quantity'] }, PRICE_DECIMALS] },
           ],
         },
         totalValue: { $round: ['$totalValue', 2] },
@@ -197,10 +178,10 @@ export async function runStockLevels(ctx: ReportHandlerContext): Promise<ReportR
     columns: COLUMNS,
     rows,
     totals: {
-      quantity: +rows.reduce((s, r) => s + (r.quantity || 0), 0).toFixed(3),
-      reserved: +rows.reduce((s, r) => s + (r.reserved || 0), 0).toFixed(3),
-      available: +rows.reduce((s, r) => s + (r.available || 0), 0).toFixed(3),
-      shortfall: +rows.reduce((s, r) => s + (r.shortfall || 0), 0).toFixed(3),
+      quantity: roundTo(rows.reduce((s, r) => s + (r.quantity || 0), 0), QTY_DECIMALS),
+      reserved: roundTo(rows.reduce((s, r) => s + (r.reserved || 0), 0), QTY_DECIMALS),
+      available: roundTo(rows.reduce((s, r) => s + (r.available || 0), 0), QTY_DECIMALS),
+      shortfall: roundTo(rows.reduce((s, r) => s + (r.shortfall || 0), 0), QTY_DECIMALS),
       totalValue: +rows.reduce((s, r) => s + (r.totalValue || 0), 0).toFixed(2),
     },
     meta: { truncated, cap, rowCount: rows.length, belowMin, groupedByProduct: rollUp },

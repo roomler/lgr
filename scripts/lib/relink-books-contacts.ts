@@ -214,7 +214,7 @@ export async function planRelink(orgId: string): Promise<RelinkPlan> {
   const analytics: any[] = await AccountingAnalytic.find({ orgId: org, contactId: { $ne: null } }, { contactId: 1, kind: 1 }).lean().exec()
   const contacts: any[] = await Contact.find(
     { orgId: org },
-    { type: 1, taxId: 1, taxNumber: 1, vatNumber: 1, companyName: 1, firstName: 1, lastName: 1, isActive: 1, createdAt: 1 },
+    { type: 1, taxNumber: 1, vatNumber: 1, companyName: 1, firstName: 1, lastName: 1, isActive: 1, createdAt: 1 },
   ).lean().exec()
   const byId = new Map(contacts.map(c => [String(c._id), c]))
   const isMade = (c: any) => !!c && madeAt(c) >= since.getTime()
@@ -240,7 +240,7 @@ export async function planRelink(orgId: string): Promise<RelinkPlan> {
       unpaired.push(c)
       continue
     }
-    const keepId = index.findByNumber({ type: c.type, taxId: c.taxId, taxNumber: c.taxNumber, vatNumber: c.vatNumber })
+    const keepId = index.findByNumber({ type: c.type, taxNumber: c.taxNumber, vatNumber: c.vatNumber })
     if (!keepId) {
       counts.noOlder++
       if (numbers.some(n => (madeHolding.get(n) ?? 0) > 1)) counts.madeTwice++

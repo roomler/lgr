@@ -79,13 +79,14 @@ describe('#573 — a cash sale stores the line amounts its door computes', () =>
       const res = await ring(lines.map(garble))
       expect(res.status, name).toBe(200)
       const doc = await stored(String(res.json.transaction.id ?? res.json.transaction._id))
-      // Each line's VAT, and its gross: net + VAT, rounded (FR-21.5).
-      expect(amountsOf(doc), name).toEqual([[0.84, 5.06], [0.5, 6.06]])
-      // The lines do not print exactly: each article at its rate's share of 11.13, shared out as 5.06 and 6.06 weigh.
-      expect(salesOf(w), name).toEqual([['Б', 5.06], ['Г', 6.07]])
-      expect(doc, name).toMatchObject({ total: 11.13, taxTotal: 1.34, subtotal: 9.79 })
+      // Each line's VAT, and its gross: net + VAT (FR-21.5), at full precision (#1368).
+      expect(amountsOf(doc), name).toEqual([[0.84466, 5.06796], [0.499995, 6.055495]])
+      // The lines print exactly: 5.07 and 6.06, each rate's money. Rounded one by one they said 5.06, and the device
+      // was given 5.06 and 6.07.
+      expect(salesOf(w), name).toEqual([['Б', 5.07], ['Г', 6.06]])
+      expect(doc, name).toMatchObject({ total: 11.13, taxTotal: 1.35, subtotal: 9.78 })
       // The till's answer, read back as the POS row the sale stands for, carries them too.
-      expect(res.json.transaction.lines.map((l: any) => [l.taxAmount, l.lineTotal]), name).toEqual([[0.84, 4.22], [0.5, 5.56]])
+      expect(res.json.transaction.lines.map((l: any) => [l.taxAmount, l.lineTotal]), name).toEqual([[0.84466, 4.2233], [0.499995, 5.5555]])
     }
   }, 120_000)
 
@@ -100,9 +101,9 @@ describe('#573 — a cash sale stores the line amounts its door computes', () =>
     // What the cash-sale form sends, and the totals it shows.
     const lines = buildPayloadLines(form, DOCUMENT_CONFIGS.cash_sale)
     const totals = computeTotals(form, DOCUMENT_CONFIGS.cash_sale)
-    expect(totals).toMatchObject({ total: 11.42, taxTotal: 1.4, subtotal: 10.02 })
+    expect(totals).toMatchObject({ total: 11.42, taxTotal: 1.39, subtotal: 10.03 })
     const right = lines.map(l => [l.taxAmount, l.lineTotal])
-    expect(right).toEqual([[0.84, 5.07], [0.05, 0.3], [0.5, 6.06]])
+    expect(right).toEqual([[0.84466, 5.06796], [0.04936, 0.29616], [0.499995, 6.055495]])
 
     for (const [name, garble] of [['as the form sends them', (l: any) => l] as const, ...Object.entries(GARBLES)]) {
       const res = await w.cashierBackOfficeSale(1, { lines: lines.map(garble), subtotal: totals.subtotal, taxTotal: totals.taxTotal, total: totals.total })
@@ -110,9 +111,12 @@ describe('#573 — a cash sale stores the line amounts its door computes', () =>
       const doc = await stored(res.json.invoice.id)
       expect(doc.register.fiscal.state, name).toBe('printed')
       expect(amountsOf(doc), name).toEqual(right)
-      // 11.42 shared out as 5.37 and 6.06 weigh: each article under its own name, and the cent off the pipe.
-      expect(salesOf(w), name).toEqual([['Б', 5.07], ['Б', 0.3], ['Г', 6.05]])
-      expect(doc, name).toMatchObject({ total: 11.42, taxTotal: 1.4, subtotal: 10.02 })
+      // 11.42 is 5.36 at 20 % and 6.06 at 9 %, as the lines at full precision weigh (#1368); the device would make
+      // 5.37 of the first rate, so the cent comes off the washers, the line furthest above what its terms are worth
+      // (0.29616): each article under its own name. Rounded one by one the lines weighed 5.37 and 6.05, and the
+      // cent came off the pipe, worth 6.0555.
+      expect(salesOf(w), name).toEqual([['Б', 5.07], ['Б', 0.29], ['Г', 6.06]])
+      expect(doc, name).toMatchObject({ total: 11.42, taxTotal: 1.39, subtotal: 10.03 })
     }
   }, 120_000)
 
@@ -124,7 +128,7 @@ describe('#573 — a cash sale stores the line amounts its door computes', () =>
     }))
     const lines = buildPayloadLines(form, DOCUMENT_CONFIGS.cash_sale)
     const totals = computeTotals(form, DOCUMENT_CONFIGS.cash_sale)
-    const right = [[0.84, 5.07], [0.5, 6.06]]
+    const right = [[0.84466, 5.06796], [0.499995, 6.055495]]
     expect(lines.map(l => [l.taxAmount, l.lineTotal])).toEqual(right)
 
     // The clerk has no session: the sale stays the back office's, and stays editable.

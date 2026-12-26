@@ -36,7 +36,7 @@ export type ListRowsId = 'invoices' | 'products' | 'contacts' | 'stockLevels' | 
  * (FR-30.11; it rode in every row until 2026-12-08). No screen reads them.
  */
 const PRODUCT_MIRRORS = ['nameLower', 'skuLower', 'barcodeLower', 'descriptionLower', 'categoryLower', 'codeLower', 'tariffCodeLower', 'searchLower']
-const CONTACT_MIRRORS = ['companyNameLower', 'firstNameLower', 'lastNameLower', 'emailLower', 'taxIdLower', 'vatNumberLower', 'aliasesLower', 'representativeLower']
+const CONTACT_MIRRORS = ['companyNameLower', 'firstNameLower', 'lastNameLower', 'emailLower', 'vatNumberLower', 'aliasesLower', 'representativeLower']
 
 const excluding = (fields: readonly string[]): Record<string, 0> => Object.fromEntries(fields.map((f) => [f, 0 as const]))
 
@@ -59,7 +59,7 @@ export const LIST_ROW_EXCLUDES: Record<ListRowsId, Record<string, 0>> = {
   // The list counts a movement's lines and, filtered to one article, sums its quantity: the rest of a line stays.
   movements: excluding([
     'lines.unitCost', 'lines.totalCost', 'lines.batchNumber', 'lines.expiryDate', 'lines.serialNumbers', 'lines.costAllocations',
-    'lines.resolvedUnitCost', 'lines.costingMethod', 'lines.productUpdate', 'lines.priceTiers',
+    'lines.resolvedUnitCost', 'lines.costingMethod', 'lines.levelBefore', 'lines.productUpdate', 'lines.priceTiers',
   ]),
 }
 

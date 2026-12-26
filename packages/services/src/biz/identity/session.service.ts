@@ -1,6 +1,9 @@
-import { Identity, Org, Role, User, type IIdentity, type IUser } from 'db/models'
+import { Identity, Org, Role, User, Warehouse, type IIdentity, type IUser } from 'db/models'
 import { isHomeHere } from 'db/home/home'
 import { roleDisplay } from 'config/access'
+import { isWarehouseColor, type OrgWarehouse } from 'config/warehouse-colors'
+import { readingRoles } from '../access/live'
+import { ageOf, momentNow, type Moment } from '../../utils/moment'
 import { normalizeEmail } from './email.js'
 
 /**
@@ -88,11 +91,18 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
 
 export interface Membership {
   user: IUser
-  org: { id: string; name: string; slug: string; environment?: 'prod' | 'dev' }
+  /** `warehouse`: the org's own warehouse (`orgWarehouses`), never for a membership kept on its server. */
+  org: { id: string; name: string; slug: string; environment?: 'prod' | 'dev'; warehouse?: OrgWarehouse }
   /** FR-27 P3-5: the person's role there, for display (`roleDisplay`). */
   role?: string
   /** B29: the membership is kept on its server (`keptOnServer`): listed, never landed in, never switched into. */
   keptOnServer?: true
+  /**
+   * #1447: the person is an Administrator there (their role is `all`, as `administratorFilter` reads it). A link that
+   * names an org for its admins (the grace mail's pay link) moves the tab into it only then. Read from the role, never
+   * from its display name.
+   */
+  administrator?: true
 }
 
 /**
@@ -103,10 +113,23 @@ export async function keptOnServer(member: Pick<IUser, 'roleId' | 'orgId'>): Pro
   return !member.roleId && !(await isHomeHere(member.orgId))
 }
 
+/**
+ * #1447: the memberships whose role is the Administrator (`all`), by user id. The role counts only in the membership's
+ * own org (#1455), as `administratorFilter` reads it (`Role {orgId, all}`): a `roleId` naming another org's
+ * Administrator role (a copy, a restore, a hand-made row) makes nobody an Administrator here.
+ */
+export async function administratorMembers(users: readonly Pick<IUser, '_id' | 'roleId' | 'orgId'>[]): Promise<Set<string>> {
+  const ids = users.map(u => u.roleId).filter(Boolean)
+  if (!ids.length) return new Set()
+  const roles = await readingRoles(Role.find({ _id: { $in: ids }, all: true }, { _id: 1, orgId: 1 }).lean().exec())
+  const all = new Set(roles.map(r => `${String(r._id)}:${String(r.orgId)}`))
+  return new Set(users.filter(u => u.roleId && all.has(`${String(u.roleId)}:${String(u.orgId)}`)).map(u => String(u._id)))
+}
+
 /** The display of each membership's role (`roleDisplay`), by user id; empty without one (FR-27 P3-9: no legacy key). */
 export async function roleDisplaysOf(users: readonly Pick<IUser, '_id' | 'roleId'>[]): Promise<Map<string, string>> {
   const ids = users.map(u => u.roleId).filter(Boolean)
-  const roles = ids.length ? await Role.find({ _id: { $in: ids } }, { name: 1, isBuiltin: 1, templateKey: 1 }).lean().exec() : []
+  const roles = ids.length ? await readingRoles(Role.find({ _id: { $in: ids } }, { name: 1, isBuiltin: 1, templateKey: 1 }).lean().exec()) : []
   const byId = new Map(roles.map(r => [String(r._id), roleDisplay(r)]))
   return new Map(users.map(u => [String(u._id), (u.roleId && byId.get(String(u.roleId))) || '']))
 }
@@ -117,23 +140,60 @@ export async function roleDisplayOfMember(userId: unknown): Promise<string> {
   return member ? ((await roleDisplaysOf([member])).get(String(member._id)) ?? '') : ''
 }
 
+/**
+ * Each org's own warehouse, by org id (owner, 2026-12-13): what the org menu names a shop by, so two orgs of one company
+ * (one name) are told apart. The org's default warehouse that is active and not external; of several, the oldest. An
+ * org with none is absent. One query for all the orgs asked.
+ */
+export async function orgWarehouses(orgIds: readonly unknown[]): Promise<Map<string, OrgWarehouse>> {
+  const found = new Map<string, OrgWarehouse>()
+  if (!orgIds.length) return found
+  const rows = await Warehouse.find(
+    { orgId: { $in: orgIds }, isDefault: true, isActive: true, isExternal: { $ne: true } },
+    { orgId: 1, name: 1, color: 1 },
+  ).sort({ createdAt: 1, _id: 1 }).lean().exec()
+  for (const w of rows) {
+    const key = String(w.orgId)
+    if (found.has(key)) continue
+    found.set(key, { name: w.name, ...(isWarehouseColor(w.color) ? { color: w.color } : {}) })
+  }
+  return found
+}
+
+/** One org's own warehouse (`orgWarehouses`), or undefined. */
+export async function orgWarehouseOf(orgId: unknown): Promise<OrgWarehouse | undefined> {
+  return orgId ? (await orgWarehouses([orgId])).get(String(orgId)) : undefined
+}
+
 /** The person's active memberships, with their orgs, in a stable order (org name). */
 export async function membershipsOf(identityId: unknown): Promise<Membership[]> {
   const users = await User.find({ identityId, isActive: true }).exec()
   const orgs = await Org.find({ _id: { $in: users.map(u => u.orgId) } }, { name: 1, slug: 1, 'settings.environment': 1 }).lean().exec()
   const byId = new Map(orgs.map(o => [String(o._id), o]))
   const roles = await roleDisplaysOf(users)
+  const admins = await administratorMembers(users)
   const kept = new Set<string>()
   for (const u of users) if (await keptOnServer(u)) kept.add(String(u._id))
+  // B29: a membership its server keeps is listed and never entered here: no warehouse of that org is read.
+  const warehouses = await orgWarehouses(users.filter(u => !kept.has(String(u._id))).map(u => u.orgId))
   return users
     .filter(u => byId.has(String(u.orgId)))
     .map(user => {
       const o = byId.get(String(user.orgId))!
+      const isKept = kept.has(String(user._id))
+      const warehouse = isKept ? undefined : warehouses.get(String(o._id))
       return {
         user,
         role: roles.get(String(user._id)) ?? '',
-        org: { id: String(o._id), name: o.name, slug: o.slug, ...(o.settings?.environment ? { environment: o.settings.environment } : {}) },
-        ...(kept.has(String(user._id)) ? { keptOnServer: true as const } : {}),
+        org: {
+          id: String(o._id),
+          name: o.name,
+          slug: o.slug,
+          ...(o.settings?.environment ? { environment: o.settings.environment } : {}),
+          ...(warehouse ? { warehouse } : {}),
+        },
+        ...(isKept ? { keptOnServer: true as const } : {}),
+        ...(admins.has(String(user._id)) ? { administrator: true as const } : {}),
       }
     })
     .sort((a, b) => a.org.name.localeCompare(b.org.name))
@@ -189,11 +249,12 @@ export function asIdentityClaims(payload: unknown): IdentityClaims | null {
  * Cached per process for a minute, because the auth derive runs on every request. A change made
  * in this process is seen at once (`forgetIdentity`); another pod sees it within a minute. A token
  * without `iid` (a membership the migration has not linked, or one issued before Phase 2) is not
- * checked here: it expires on its own within the session TTL.
+ * checked here: it expires on its own within the session TTL. #1628: a minute whatever the clock is set to
+ * (`utils/moment.ts`).
  */
 const REVOCATION_TTL_MS = 60_000
 const MAX_CACHED = 10_000
-const live = new Map<string, { at: number; isActive: boolean; tokenVersion: number }>()
+const live = new Map<string, { at: Moment; isActive: boolean; tokenVersion: number }>()
 
 /**
  * FR-29.23: the lookup a session's check needs could not be made (the database did not answer). Not an answer: the
@@ -216,7 +277,7 @@ export class SessionCheckUnavailableError extends Error {
  */
 export async function identityStillValid(iid: string, tv: unknown): Promise<boolean> {
   let entry = live.get(iid)
-  if (!entry || Date.now() - entry.at > REVOCATION_TTL_MS) {
+  if (!entry || ageOf(entry.at) > REVOCATION_TTL_MS) {
     let doc: { isActive?: boolean; tokenVersion?: number } | null
     try {
       doc = await Identity.findById(iid, { isActive: 1, tokenVersion: 1 }).lean().exec()
@@ -226,7 +287,7 @@ export async function identityStillValid(iid: string, tv: unknown): Promise<bool
       else throw new SessionCheckUnavailableError(e)
     }
     if (live.size >= MAX_CACHED) live.clear()
-    entry = { at: Date.now(), isActive: !!doc?.isActive, tokenVersion: doc ? (doc.tokenVersion ?? 0) : -1 }
+    entry = { at: momentNow(), isActive: !!doc?.isActive, tokenVersion: doc ? (doc.tokenVersion ?? 0) : -1 }
     live.set(iid, entry)
   }
   return entry.isActive && entry.tokenVersion === (typeof tv === 'number' ? tv : 0)
@@ -265,11 +326,11 @@ export async function endSessionsOf(identityId: unknown): Promise<boolean> {
  * "Active" is cached a minute per process, like the person's state. "Switched off" is never cached, so a member
  * switched on again is not kept out by a stale answer.
  */
-const activeMembers = new Map<string, number>()
+const activeMembers = new Map<string, Moment>()
 
 export async function membershipSwitchedOff(userId: string): Promise<boolean> {
   const seen = activeMembers.get(userId)
-  if (seen !== undefined && Date.now() - seen <= REVOCATION_TTL_MS) return false
+  if (seen !== undefined && ageOf(seen) <= REVOCATION_TTL_MS) return false
   // No database to ask (a unit test, a server still starting): a read would wait out the driver's buffer.
   if (User.db.readyState !== 1) return false
   const doc: any = await User.findById(userId, { isActive: 1 }).lean().exec().catch(() => undefined)
@@ -280,7 +341,7 @@ export async function membershipSwitchedOff(userId: string): Promise<boolean> {
   // Only what was read as active is remembered: a missing row or a failed read is asked again next time.
   if (doc) {
     if (activeMembers.size >= MAX_CACHED) activeMembers.clear()
-    activeMembers.set(userId, Date.now())
+    activeMembers.set(userId, momentNow())
   }
   return false
 }

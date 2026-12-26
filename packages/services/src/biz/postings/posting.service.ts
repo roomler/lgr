@@ -10,11 +10,14 @@
  *    per posting whatever happens. After `POSTING_MAX_ATTEMPTS` failures a job is `failed`, and stays visible until an
  *    accountant asks for it again (`retryPosting`).
  */
+import { sidesOf } from '../journal-balance.js'
 import type { ClientSession } from 'mongoose'
 import { randomBytes } from 'node:crypto'
-import { PostingJob, type IPostingJob } from 'db/models'
+import { JournalEntry, PostingJob, type IPostingJob } from 'db/models'
 import { homeScope } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
+import { localDayOf } from '../local-day.js'
+import { orgTimeZone } from '../org-day.js'
 import { postingKeyOf, postingSettingsOf, postsEvent, type OwedPosting } from './posting-rules.js'
 import { postInvoiceJournal, postMovementValuation, postPaymentJournal, postPosSessionJournal } from './post-entries.js'
 
@@ -207,13 +210,78 @@ export async function openPostings(orgId: string, opts: { limit?: number } = {})
   }
 }
 
-/** Health: the postings owed and failed across the orgs homed here (counts only). */
-export async function postingHealth(): Promise<{ owed: number; failed: number; orgsWithFailed: number }> {
+/**
+ * An automatic posting that waits as a draft (#1459, `auto-journal.service.ts`): its period closed (`period_closed`), it
+ * reverses an entry held itself (`original_held`), or its sides differ (`unbalanced`, #1535), until a person corrects its
+ * lines: then it is `ready`, and listed until a person posts it. Nothing posts a held entry by itself.
+ */
+export interface HeldEntry {
+  id: string
+  entryNumber: string
+  date: Date
+  /** The entry's day in the org's zone, as every report reads it (#1452): what the banner shows. */
+  day: string
+  description: string
+  code: 'period_closed' | 'original_held' | 'unbalanced' | 'ready'
+  /** In our words, in English. The banner says it in the person's language, from `code` and the figures below. */
+  reason: string
+  /** `unbalanced`: what the two sides come to, in the entry's currency, or in the base one where only that differs (`base`). */
+  sums?: { debit: number; credit: number; currency: string; base: boolean }
+  /** The number of the entry it reverses. */
+  reverses?: string
+  heldAt: Date
+}
+
+/** Held: a draft with `heldBack`. */
+const HELD = { status: 'draft', 'heldBack.code': { $exists: true } } as const
+
+/**
+ * An org's automatic postings held as drafts, and how many, in the order they are posted: by their day, so a reversal
+ * comes after the entry it reverses.
+ */
+export async function heldEntries(orgId: string, opts: { limit?: number } = {}): Promise<{ held: number; byReason: Record<HeldEntry['code'], number>; entries: HeldEntry[] }> {
+  const held = { orgId, ...HELD }
+  const of = (code: HeldEntry['code']) => JournalEntry.countDocuments({ ...held, 'heldBack.code': code }).exec()
+  const [rows, period_closed, original_held, unbalanced, ready, zone] = await Promise.all([
+    JournalEntry.find(held, { entryNumber: 1, date: 1, description: 1, heldBack: 1, reverses: 1, lines: 1 }).sort({ date: 1, _id: 1 }).limit(opts.limit ?? 100).lean().exec(),
+    of('period_closed'),
+    of('original_held'),
+    of('unbalanced'),
+    of('ready'),
+    orgTimeZone(orgId),
+  ])
+  const reversed = rows.flatMap(e => e.reverses ?? e.heldBack!.originalId ?? [])
+  const originals = reversed.length ? await JournalEntry.find({ orgId, _id: { $in: reversed } }, { entryNumber: 1 }).lean().exec() : []
+  const numbers = new Map(originals.map(e => [String(e._id), e.entryNumber]))
+  return {
+    held: period_closed + original_held + unbalanced + ready,
+    byReason: { period_closed, original_held, unbalanced, ready },
+    entries: rows.map(e => ({
+      id: String(e._id),
+      entryNumber: e.entryNumber,
+      date: e.date,
+      day: localDayOf(e.date, zone),
+      description: e.description,
+      code: e.heldBack!.code,
+      reason: e.heldBack!.reason,
+      ...(e.heldBack!.code === 'unbalanced' ? { sums: sidesOf(e.lines) } : {}),
+      reverses: numbers.get(String(e.reverses ?? e.heldBack!.originalId)),
+      heldAt: e.heldBack!.at,
+    })),
+  }
+}
+
+/**
+ * Health: the postings owed and failed across the orgs homed here, and the automatic postings held as drafts (#1459:
+ * their job is done, so neither count above has them), counts only.
+ */
+export async function postingHealth(): Promise<{ owed: number; failed: number; orgsWithFailed: number; held: number }> {
   const scope = await homeScope()
-  const [owed, failed, orgs] = await Promise.all([
+  const [owed, failed, orgs, held] = await Promise.all([
     PostingJob.countDocuments({ state: 'queued', ...scope }).exec(),
     PostingJob.countDocuments({ state: 'failed', ...scope }).exec(),
     PostingJob.distinct('orgId', { state: 'failed', ...scope }).exec(),
+    JournalEntry.countDocuments({ ...HELD, ...scope }).exec(),
   ])
-  return { owed, failed, orgsWithFailed: orgs.length }
+  return { owed, failed, orgsWithFailed: orgs.length, held }
 }

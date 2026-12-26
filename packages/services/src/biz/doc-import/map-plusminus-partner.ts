@@ -20,7 +20,7 @@
  *    and widened to `both` when it plays the other role too. Nothing that a person typed in LGR is overwritten.
  *
  * ⚠ `ЕГН` (a person's civil number, in 100+ entries of each shop) is never read. A sole trader's `БУЛСТАТ` can BE their
- * ЕГН and the seeded contacts already carry it as `taxId`; this module neither widens that nor copies the `ЕГН` field.
+ * ЕГН and the seeded contacts already carry it as `taxNumber`; this module neither widens that nor copies the `ЕГН` field.
  */
 import { cleanContactAliases, MAX_CONTACT_ALIASES, MAX_CONTACT_ALIAS_LENGTH } from 'config/contact-aliases'
 import { hasRepresentative } from 'config/contact-representative'
@@ -83,7 +83,7 @@ export function idsOf(...values: unknown[]): string[] {
 /** What LGR would store for a partner, from its PlusMinus properties. */
 export interface PartnerFields {
   name: string
-  /** The ЕИК, digits only; what `taxId` and `taxNumber` hold (the form's „Tax Number (EIK)" reads the second). */
+  /** The ЕИК, digits only; what `taxNumber` holds (the form's „Tax Number (EIK)"). */
   eik?: string
   vat?: string
   phone?: string
@@ -177,7 +177,6 @@ export interface LgrContact {
   companyName?: string
   aliases?: string[]
   isActive?: boolean
-  taxId?: string
   taxNumber?: string
   vatNumber?: string
   phone?: string
@@ -190,7 +189,6 @@ export interface LgrContact {
 export interface ContactBody {
   type?: 'customer' | 'supplier' | 'both'
   companyName?: string
-  taxId?: string
   taxNumber?: string
   vatNumber?: string
   phone?: string
@@ -262,7 +260,7 @@ class ContactIndex {
   add(c: LgrContact): Entry {
     const e: Entry = {
       c,
-      ids: new Set(idsOf(c.taxId, c.taxNumber, c.vatNumber)),
+      ids: new Set(idsOf(c.taxNumber, c.vatNumber)),
       own: normalizeName(c.companyName),
       fold: foldName(c.companyName),
       aliasNames: new Set((c.aliases ?? []).map(normalizeName)),
@@ -435,7 +433,7 @@ export function planPartnerContacts(input: PlanInput): ContactPlan {
     const body: ContactBody = {
       type: typeFor(roles.length ? roles : ['customer']),
       companyName: name,
-      ...(fields.eik ? { taxId: fields.eik, taxNumber: fields.eik } : {}),
+      ...(fields.eik ? { taxNumber: fields.eik } : {}),
       ...(fields.vat ? { vatNumber: fields.vat } : {}),
       ...(fields.phone ? { phone: fields.phone } : {}),
       ...(fields.address ? { addresses: [{ type: 'billing', street: fields.address.street, ...(fields.address.city ? { city: fields.address.city } : {}), country: 'BG', isDefault: true }] } : {}),
@@ -448,7 +446,7 @@ export function planPartnerContacts(input: PlanInput): ContactPlan {
     items.push(item)
     counts.create++
     // A later partner with the same number is this contact under another name, not a second contact.
-    const virtual: LgrContact = { id: `new:${counts.create}`, type: body.type!, companyName: name, taxId: body.taxId, taxNumber: body.taxNumber, vatNumber: body.vatNumber, isActive: true }
+    const virtual: LgrContact = { id: `new:${counts.create}`, type: body.type!, companyName: name, taxNumber: body.taxNumber, vatNumber: body.vatNumber, isActive: true }
     created.set(virtual.id, { item, entry: index.add(virtual) })
   }
 
@@ -461,7 +459,6 @@ export function planPartnerContacts(input: PlanInput): ContactPlan {
 
 function applyBody(c: LgrContact, b: ContactBody) {
   if (b.type) c.type = b.type
-  if (b.taxId) c.taxId = b.taxId
   if (b.taxNumber) c.taxNumber = b.taxNumber
   if (b.vatNumber) c.vatNumber = b.vatNumber
   if (b.phone) c.phone = b.phone
@@ -492,7 +489,6 @@ export function fillsFor(c: LgrContact, name: string, by: MatchedBy, roles: read
   const body: ContactBody = {}
   const changes: string[] = []
   const blank = (v: unknown) => !tidy(v)
-  if (f.eik && blank(c.taxId)) { body.taxId = f.eik; changes.push('fill taxId') }
   if (f.eik && blank(c.taxNumber)) { body.taxNumber = f.eik; changes.push('fill taxNumber') }
   if (f.vat && blank(c.vatNumber)) { body.vatNumber = f.vat; changes.push('fill vatNumber') }
   if (f.phone && blank(c.phone)) { body.phone = f.phone; changes.push('fill phone') }

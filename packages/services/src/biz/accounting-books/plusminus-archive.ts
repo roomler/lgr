@@ -510,6 +510,10 @@ export const currencyOfYear = (year: number): LedgerCurrency => (`${year}-01-01`
  * A year's journal in `ParsedJournal`'s shape, ready for the import: the whole year when it is over, else up to `asOf` (YYYY-MM-DD,
  * the archive's day). The import replaces every month of `period`, so it never reaches past what the archive holds.
  *
+ * ⚠ The accountant books ahead: a month's depreciation and payroll carry its last day, entered days before it. Such a document
+ * moves the end to its own day. The archive is the whole database, so it holds those days too, and an end at `asOf` had the server
+ * refuse the month (`document_outside_month`).
+ *
  * With `hold`, a year with a held day says so twice: in `held`, and in a filter line (`heldFilter`) that an importer from before
  * held days refuses, where it would send the day's month whole and delete what LGR holds of the day. A year with none is the
  * same journal as without `hold`, to the byte.
@@ -517,7 +521,8 @@ export const currencyOfYear = (year: number): LedgerCurrency => (`${year}-01-01`
 export function journalOfYear(b: ArchiveBooks, year: number, asOf: string, options: JournalOptions = {}): ParsedJournal {
   const from = `${year}0101`, to = `${year}1231`
   const j = journalFromRecords(b.records.filter(r => r.date >= from && r.date <= to), options)
-  const end = asOf < `${year}-12-31` ? asOf : `${year}-12-31`
+  const booked = j.documents.reduce((last, d) => (d.date > last ? d.date : last), asOf)
+  const end = booked < `${year}-12-31` ? booked : `${year}-12-31`
   return {
     eik: b.eik,
     period: { from: `${year}-01-01`, to: end },

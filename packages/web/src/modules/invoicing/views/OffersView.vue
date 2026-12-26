@@ -64,6 +64,7 @@
     <template #item.status="{ item }">
       <StatusChip :status="item.status" :history="item.statusHistory" :color-fn="statusColor" />
     </template>
+    <template #item.subtotal="{ item }">{{ fmtCurrency(item.subtotal, item.currency) }}</template>
     <template #item.total="{ item }">{{ fmtCurrency(item.total, item.currency) }}</template>
     <!-- What the offer became: a proforma or an invoice, each opened in its own form. -->
     <template #item.convertedInvoiceNumber="{ item }">
@@ -110,7 +111,7 @@
     </template>
 
     <!-- Dialogs -->
-    <ExportDialog v-model="showExportDialog" :loading="exportLoading" doc-type="offer" @confirm="onExport" />
+    <ExportDialog v-model="showExportDialog" :loading="exportLoading || !!zipProgress" doc-type="offer" list-export zip-option :progress="zipProgress" :default-mode="exportMode" :remembered-columns="exportRemembered" :zip-initial="exportZipInitial" :line-choice="exportLineChoice" @confirm="onExport" />
 
     <v-dialog v-model="deleteDialog" max-width="400">
       <v-card>
@@ -179,6 +180,9 @@ import ProductCategoryFilterField from 'ui-shared/components/ProductCategoryFilt
 import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
+import { useListExportLines } from '../composables/list-export-lines'
+import { useListZipExport } from '../composables/list-export-zip'
+import { useListExportMemory } from '../composables/list-export-memory'
 import { useRowEmail } from '../composables/useRowEmail'
 import { useDocEmailAccess } from '../composables/doc-email-access'
 import { useDocumentIssue } from '../composables/useDocumentIssue'
@@ -278,6 +282,8 @@ const headers = computed(() => [
   { title: t('invoicing.validUntil'), key: 'dueDate', sortable: true },
   // FR-22.23: every amount is printed with its currency, so this column is offered on the cog.
   { title: t('common.currency'), key: 'currency', defaultHidden: true },
+  // #1357 (owner, 2026-12-18): the net amount, offered on the cog, hidden by default.
+  { title: t('invoicing.subtotal'), key: 'subtotal', align: 'end' as const, sortable: true, defaultHidden: true },
   { title: t('common.total'), key: 'total', align: 'end' as const },
   { title: t('common.status'), key: 'status' },
   { title: t('invoicing.convertedInto'), key: 'convertedInvoiceNumber' },
@@ -377,18 +383,24 @@ async function doDelete() {
 }
 const showExportDialog = ref(false)
 const { loading: exportLoading, exportList } = useInvoicingExport(() => appStore.orgUrl())
+// #1348: the Export chooses its line columns as a document's Print dialog does: the line grid's own choice.
+const { lineChoice: exportLineChoice, exportColumns } = useListExportLines('offer')
 
-async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[] }) {
+// #1431: „Original / ZIP", each document as its Print makes it, in one ZIP.
+const { progress: zipProgress, exportZip } = useListZipExport()
+// #1438: the Export opens on this user's last choice of columns (the list's per mode, the ZIP's the last print's).
+const { mode: exportMode, columns: exportRemembered, zipInitial: exportZipInitial, remember: rememberExport } = useListExportMemory('offers')
+
+async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[]; zip?: boolean }) {
+  const filters = {
+    status: allStatusesSelected.value ? undefined : statusFilter.value.join(','),
+    tags: tagFilter.value.length ? tagFilter.value.join(',') : undefined,
+  }
+  const sort = { sortBy: pagination.value.sortBy, sortOrder: pagination.value.sortOrder, locale: appStore.locale }
+  rememberExport(opts)
   try {
-    await exportList('offer', opts.format, opts.mode, {
-      status: allStatusesSelected.value ? undefined : statusFilter.value.join(','),
-      tags: tagFilter.value.length ? tagFilter.value.join(',') : undefined,
-    }, {
-      sortBy: pagination.value.sortBy,
-      sortOrder: pagination.value.sortOrder,
-      columns: opts.columns,
-      locale: appStore.locale,
-    })
+    if (opts.zip) await exportZip('offer', opts.format, filters, { ...sort, mode: opts.mode, columns: opts.columns ?? [] })
+    else await exportList('offer', opts.format, opts.mode, filters, { ...sort, ...exportColumns(opts) })
     showExportDialog.value = false
     showSuccess(t('export.success'))
   } catch (e: any) {

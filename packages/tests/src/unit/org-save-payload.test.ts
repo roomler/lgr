@@ -22,7 +22,8 @@ function form(over: Partial<OrgSaveForm> = {}): OrgSaveForm {
     baseCurrency: 'EUR', defaultLocale: 'en',
     vatEnabled: true, vatRates: vatRowsOf(ROWS, 20),
     defaultCostingMethod: 'wac', allowNegativeStock: false,
-    cashRegister: {}, requireConnectedDevice: true,
+    cashRegister: {}, requireConnectedDevice: true, autoCloseEnabled: false, autoCloseTime: '21:00',
+    deliveryRequiredPaymentMethods: ['bank_transfer'],
     digestEnabled: false, digestHour: 7, digestLocale: '', digestRecipients: [], digestSections: {},
     ...over,
   }
@@ -101,5 +102,40 @@ describe('the body of the save', () => {
     expect(orgSavePayload(form({ representative: '  Ivan Petrov ', placeOfIssue: '   ', activityCode: ' 47.52' }))).toMatchObject({
       representative: 'Ivan Petrov', placeOfIssue: '', activityCode: '47.52',
     })
+  })
+
+  it('sends the payment methods that require delivery whole, and none as an empty list (FR-35 R6)', () => {
+    expect(orgSavePayload(form({ deliveryRequiredPaymentMethods: ['bank_transfer', 'card'] })).settings.invoicing).toEqual({ deliveryRequiredPaymentMethods: ['bank_transfer', 'card'] })
+    expect(orgSavePayload(form({ deliveryRequiredPaymentMethods: [] })).settings.invoicing).toEqual({ deliveryRequiredPaymentMethods: [] })
+  })
+
+  it('writes no list for an org that never set one and left the default (#816: a save changes only what was changed)', () => {
+    expect(orgSavePayload(form({ deliveryRequiredPaymentMethods: ['bank_transfer'] })).settings.invoicing).toBeUndefined()
+    expect(orgSavePayload(form({ deliveryRequiredPaymentMethods: ['bank_transfer'], deliveryRequiredPaymentMethodsStored: ['bank_transfer'] })).settings.invoicing)
+      .toEqual({ deliveryRequiredPaymentMethods: ['bank_transfer'] })
+  })
+
+  it('sends the typed-line switch once it was stored or turned off, beside the delivery methods (#1485)', () => {
+    // A form built before #1485, and the default left as it is on an org that never set it: nothing.
+    expect(orgSavePayload(form()).settings.invoicing).toBeUndefined()
+    expect(orgSavePayload(form({ allowTypedLines: true, allowTypedLinesStored: null })).settings.invoicing).toBeUndefined()
+    // Turned off, or stored either way: sent.
+    expect(orgSavePayload(form({ allowTypedLines: false, allowTypedLinesStored: null })).settings.invoicing).toEqual({ allowTypedLines: false })
+    expect(orgSavePayload(form({ allowTypedLines: true, allowTypedLinesStored: false })).settings.invoicing).toEqual({ allowTypedLines: true })
+    expect(orgSavePayload(form({ allowTypedLines: false, allowTypedLinesStored: false, deliveryRequiredPaymentMethods: ['card'] })).settings.invoicing)
+      .toEqual({ deliveryRequiredPaymentMethods: ['card'], allowTypedLines: false })
+  })
+
+  it('sends the line-rounding switch once it was stored or turned on (#1537)', () => {
+    expect(orgSavePayload(form({ roundLines: false, roundLinesStored: null })).settings.invoicing).toBeUndefined()
+    expect(orgSavePayload(form({ roundLines: true, roundLinesStored: null })).settings.invoicing).toEqual({ roundLines: true })
+    expect(orgSavePayload(form({ roundLines: false, roundLinesStored: true })).settings.invoicing).toEqual({ roundLines: false })
+  })
+
+  it('sends the automatic close\'s time only when it is one (FR-9.11): a cleared field never fails the whole save', () => {
+    expect(orgSavePayload(form({ autoCloseEnabled: true, autoCloseTime: '22:15' })).settings.cashRegister.autoClose).toEqual({ enabled: true, time: '22:15' })
+    for (const cleared of ['', '7:5', '24:00', undefined as unknown as string]) {
+      expect(orgSavePayload(form({ autoCloseEnabled: false, autoCloseTime: cleared })).settings.cashRegister.autoClose).toEqual({ enabled: false })
+    }
   })
 })

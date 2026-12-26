@@ -12,6 +12,7 @@ import type { ContractEvent } from './files/contract-events.js'
 import { emitEmpl, type EmplRow } from './files/empl2021.js'
 import { emitNra, type NraFile } from './files/nra62007.js'
 import { birthDateOfEgn } from './person-id.js'
+import { refuseNationalIdAsEmployeeNumber } from '../employee-number.js'
 import { openFiled, openRunItem, runTotals, sealFiled, sealRunItem, type BgRunItem, type SealedRunItem } from './run.service.js'
 
 /**
@@ -47,6 +48,8 @@ async function employeesByPerson(orgId: unknown, vault: OrgVault, personIds: rea
   return new Map(found.map(employee => [hmacOf.get(employee.nationalIdHmac)!, employee]))
 }
 
+const employeeNumberOf = (n: number) => `E-${String(n).padStart(4, '0')}`
+
 async function nextEmployeeNumber(orgId: unknown): Promise<number> {
   const numbers: any[] = await Employee.find({ orgId, employeeNumber: /^E-\d+$/ }, { employeeNumber: 1 }).lean().exec()
   return numbers.reduce((max, e) => Math.max(max, Number(e.employeeNumber.slice(2))), 0) + 1
@@ -57,6 +60,10 @@ export async function importEmployees(orgId: unknown, people: readonly ImportPer
   const known = await employeesByPerson(orgId, vault, people.map(p => p.personId))
   const report = { people: people.length, create: 0, update: 0, unchanged: 0 }
   let number = await nextEmployeeNumber(orgId)
+  // FR-25 §3.11 (#1387): every number this import would give is checked before anything is written; one is kept in
+  // clear in each payroll entry, so it is never an ЕГН (`E-` and ten digits can be one).
+  const fresh = people.filter(p => !known.has(p.personId)).length
+  for (let i = 0; i < fresh; i++) refuseNationalIdAsEmployeeNumber(employeeNumberOf(number + i))
 
   for (const person of people) {
     const status = person.active ? 'active' : 'terminated'
@@ -82,7 +89,7 @@ export async function importEmployees(orgId: unknown, people: readonly ImportPer
     await Employee.create({
       _id: id,
       orgId,
-      employeeNumber: `E-${String(number++).padStart(4, '0')}`,
+      employeeNumber: employeeNumberOf(number++),
       ...names,
       department: NO_VALUE,
       position: NO_VALUE,

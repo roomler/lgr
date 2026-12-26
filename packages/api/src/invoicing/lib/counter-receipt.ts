@@ -36,6 +36,7 @@ export interface PreparedReceipt {
   whole: boolean
   /** Its receipts so far, which the next one's split per rate is what is left of. */
   receipts: any[]
+  baseCurrency: string | undefined
 }
 
 const NOT_PRINTABLE = (message: string) => new RegisterRefusal(422, { code: 'receipt_not_printable', message })
@@ -105,7 +106,7 @@ export async function prepareReceipt(orgId: string, user: RegisterUser, doc: any
   await assertPrinterConnected(orgId, String(session.warehouseId), context)
   await assertOperatorFor(user, context.printer)
   assertTillTender([tender], tender.amount, context.printer)
-  await assertSaleMayOpen(orgId, session.warehouseId)
+  await assertSaleMayOpen(orgId, session.warehouseId, context.printer)
 
   const currency = session.currency || settings.baseCurrency
   if (doc.currency && currency && doc.currency !== currency) {
@@ -122,7 +123,7 @@ export async function prepareReceipt(orgId: string, user: RegisterUser, doc: any
       ?? (atIssue ? null : await documentNowRefuses(orgId, doc, tender.amount))
       ?? NOT_PRINTABLE('This document\'s money cannot be split per VAT rate: a rate with a negative total does not print.')
   }
-  return { context, tender, whole, receipts }
+  return { context, tender, whole, receipts, baseCurrency: settings.baseCurrency }
 }
 
 /** The receipt a document issued in cash, by card or on delivery takes: all it still owes. */
@@ -140,15 +141,16 @@ export async function printReceipt(orgId: string, prepared: PreparedReceipt, doc
   const { context: c, tender, whole, receipts } = prepared
   const body = receiptBody({ doc, amount: tender.amount, whole, printsText: !!c.printer?.printsFiscalText, receipts, nameMax: c.printer?.lineNameMax })
   if (!body) throw NOT_PRINTABLE('This document\'s money cannot be split per VAT rate.')
-  const document = paymentReceiptDocument({ invoice: doc, body, tender, session: c.session!, user: c.user, printer: c.printer! })
+  const document = paymentReceiptDocument({ invoice: doc, body, tender, session: c.session!, user: c.user, printer: c.printer!, baseCurrency: prepared.baseCurrency })
   const outcome = await insertRegisterDocument(orgId, document, keyed)
-  if ('existing' in outcome) return settleKeyedDocument(outcome.existing, keyed!.hash, async () => c, (ctx, id) => runReceiptSteps(ctx, id))
-  return runReceiptSteps(c, String(outcome.inserted._id))
+  // On the device that one prints on, which need not be this one's (#1640).
+  if ('existing' in outcome) return settleKeyedReceipt(orgId, c.user, outcome.existing, keyed!.hash)
+  return runReceiptSteps(c, String(outcome.inserted._id), { leased: outcome.inserted })
 }
 
 /** The receipt a keyed request already made: replay it, finish it, or wait for it. */
 export function settleKeyedReceipt(orgId: string, user: RegisterUser, receipt: any, hash: string): Promise<any> {
-  return settleKeyedDocument(receipt, hash, () => documentContext(orgId, user, receipt), (c, id) => runReceiptSteps(c, id))
+  return settleKeyedDocument(receipt, hash, () => documentContext(orgId, user, receipt), (c, id, leased) => runReceiptSteps(c, id, { leased }))
 }
 
 /** The receipt holding this key, if a request with it already made one; or the first storno of a refund. */

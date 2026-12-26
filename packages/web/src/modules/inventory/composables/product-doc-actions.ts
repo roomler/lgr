@@ -57,7 +57,7 @@ interface Rule {
 const RULES: readonly Rule[] = [
   { key: 'receive', pageId: '/inventory/movements/new', labelKey: 'warehouse.productActions.receive', stock: true, sells: false, receipt: true, pageLabelKey: 'nav.newDocPage.goodsReceipt' },
   { key: 'sell', pageId: '/invoicing/invoices/new', labelKey: 'warehouse.productActions.sell', stock: false, sells: true },
-  { key: 'reserve', pageId: '/invoicing/reservations/new', labelKey: 'warehouse.productActions.reserve', stock: true, sells: true },
+  { key: 'reserve', pageId: '/orders/reservations/new', labelKey: 'warehouse.productActions.reserve', stock: true, sells: true },
 ]
 
 /** Why a deactivated article is neither sold nor reserved from here. */

@@ -217,7 +217,7 @@ export interface FieldtestContact {
   _id: string
   type: 'customer' | 'supplier' | 'both'
   companyName: string
-  taxId: string
+  taxNumber: string
   vatNumber: string
   email: string
   city: string
@@ -237,7 +237,7 @@ export function contacts(seed: number, count: number): FieldtestContact[] {
       _id: r.objectId(),
       type: roll < 0.75 ? 'customer' : roll < 0.95 ? 'supplier' : 'both',
       companyName,
-      taxId: eik,
+      taxNumber: eik,
       vatNumber: `BG${eik}`,
       email: `contact-${i + 1}@fieldtest.invalid`,
       city: r.pick(CITIES),

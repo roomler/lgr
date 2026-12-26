@@ -21,6 +21,7 @@ import { mongoose } from 'db/connection'
 import { DesktopEnrollmentCode, DesktopEnrollmentKey, DesktopEnrollmentKeyUse, LocalCredential, NodeState, Org, OrgHome, ReplOrg } from 'db/models'
 import { forgetHome, homeOf, thisNode, type OrgHomeInfo } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
+import { callCut } from '../../scheduler/run-signal.js'
 import { readNodeToken } from '../relay/outbox-worker.js'
 import type { OldCopyRemovalReport, OrgHomeAnswer } from './old-copy.service.js'
 import { discardMoveImport, orgHasData } from './move-bundle.js'
@@ -275,6 +276,8 @@ async function askHome(orgId: string, now: Date, fetchImpl: typeof fetch): Promi
     const res = await caller(token, fetchImpl)(`/api/node/v1/org-home?orgId=${orgId}`, {}, ASK_MS)
     return { asked: true, status: res.status, body: res.status === 200 ? await res.json() : null }
   } catch (err) {
+    // #1283: cut for a handover is no answer of lgrai.app's: undecided, the request stays for the next tick.
+    if (callCut()) throw err
     logger.warn({ orgId, err: String(err) }, 'Old copy: lgrai.app could not be asked where the organisation lives')
     return { asked: true, status: null, body: null }
   }

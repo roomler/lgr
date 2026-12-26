@@ -36,7 +36,8 @@ interface IContact extends Document {
   phone?: string
   mobile?: string
   website?: string
-  taxId?: string
+  taxNumber?: string      // the ЕИК
+  vatNumber?: string
   registrationNumber?: string
   addresses: IContactAddress[]
   bankDetails: IContactBankDetail[]
@@ -72,14 +73,15 @@ interface IContact extends Document {
 | phone | String | TEXT | No | - | |
 | mobile | String | TEXT | No | - | |
 | website | String | TEXT | No | - | |
-| taxId / tax_id | String | TEXT | No | - | |
+| taxNumber / tax_number | String | TEXT | No | - | the ЕИК |
+| vatNumber / vat_number | String | TEXT | No | - | |
 | registrationNumber / registration_number | String | TEXT | No | - | |
 | currency | String | TEXT | No | - | |
 | paymentTermsDays / payment_terms_days | Number | INTEGER | Yes | 30 | |
 | creditLimit / credit_limit | Number | REAL | No | - | |
 | discount | Number | REAL | No | - | |
 | notes | String | TEXT | No | - | |
-| representative | String | - | No | absent | FR-25a. The МОЛ: the person legally responsible for the company, printed on a Bulgarian invoice. The importers (books, partner directory, `seed-contacts`) write it here; before FR-25a they wrote a notes line `МОЛ: <name>`, which still counts as one when an import fills blanks (`config/contact-representative`), and which `scripts/backfill-contact-representative.ts` moves (the contact form offers "move to the field" for one such line among other notes). At most 200 characters, stored trimmed (`config/party-identity`). Printed in the contact's block on the invoice and companion forms when set. Mirrored lowered in `representativeLower` for the contact search (no index; `scripts/backfill-contact-representative-lower.ts` writes it for a МОЛ stored before the mirror) |
+| representative | String | - | No | absent | FR-25a. The МОЛ: the person legally responsible for the company. The importers (books, partner directory, `seed-contacts`) write it here; before FR-25a they wrote a notes line `МОЛ: <name>`, which still counts as one when an import fills blanks (`config/contact-representative`), and which `scripts/backfill-contact-representative.ts` moves (the contact form offers "move to the field" for one such line among other notes). At most 200 characters, stored trimmed (`config/party-identity`). Shown on the contact's block of the document forms; no document prints it (owner, 2026-12-12). Mirrored lowered in `representativeLower` for the contact search (no index; `scripts/backfill-contact-representative-lower.ts` writes it for a МОЛ stored before the mirror) |
 | tags | [String] | TEXT (JSON) | No | `[]` | JSON array in SQLite |
 | aliases | [String] | - | No | absent | "Also known as": other names the company is written under on documents. Stored cleaned (`config/contact-aliases`), at most 50, each up to 200 characters. Mirrored lowered in `aliasesLower` for the contact search. An import that looks a contact up by name takes one of these for this contact when nobody is named so |
 | accountReceivableId / account_receivable_id | ObjectId | TEXT | No | - | Ref: Account |
@@ -187,4 +189,5 @@ later is counted the day it is added (as `other` until it gets a name).
 - `{ orgId: 1, type: 1 }`
 - `{ orgId: 1, email: 1 }`
 - `{ orgId: 1, companyName: 1 }`
-- `{ orgId: 1, taxId: 1 }`
+- `{ orgId: 1, taxNumber: 1 }`
+- `{ orgId: 1, vatNumber: 1 }`

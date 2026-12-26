@@ -2,6 +2,7 @@ import { Elysia, t } from 'elysia'
 import { mongoose } from 'db/connection'
 import { AbsenceEntry, Employee, EmploymentContract, LeaveBalance } from 'db/models'
 import { AppAuthService } from '../auth/app-auth.service.js'
+import { payrollStaysOnLgrai } from '../stays-on-lgrai.js'
 import { createAuditEntry, recordAuditEntry } from 'services/biz/audit-log.service'
 import { can } from 'services/biz/access/evaluate'
 import { ABSENCE_CODES, openAbsenceDetail, sealAbsenceDetail } from 'services/biz/payroll/bg/absence'
@@ -52,6 +53,8 @@ const ContractFields = {
 
 export const contractController = new Elysia({ prefix: '/org/:orgId/payroll/contract' })
   .use(AppAuthService)
+  // FR-25 §3.11 (#1387): on a store's server every write here is refused, before anything else.
+  .use(payrollStaysOnLgrai())
   .get('/', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const filter: Record<string, unknown> = { orgId }
@@ -133,6 +136,8 @@ export const contractController = new Elysia({ prefix: '/org/:orgId/payroll/cont
 
 export const absenceController = new Elysia({ prefix: '/org/:orgId/payroll/absence' })
   .use(AppAuthService)
+  // FR-25 §3.11 (#1387): on a store's server every write here is refused, before anything else.
+  .use(payrollStaysOnLgrai())
   .get('/', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const filter: Record<string, unknown> = { orgId }
@@ -202,6 +207,8 @@ export const absenceController = new Elysia({ prefix: '/org/:orgId/payroll/absen
 
 export const leaveBalanceController = new Elysia({ prefix: '/org/:orgId/payroll/leave-balance' })
   .use(AppAuthService)
+  // FR-25 §3.11 (#1387): on a store's server every write here is refused, before anything else.
+  .use(payrollStaysOnLgrai())
   .get('/', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const filter: Record<string, unknown> = { orgId }

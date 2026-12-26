@@ -7,6 +7,90 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The hub hears the check after an update (2026-12-26, FR-20.128, B57, #1288)
+
+**The requirement (FR-20.128):** after its update a till's shell checks its page, its device's link and its printer, and says
+what it found; the hub keeps it, shows it on the Desktops page with its reasons, and lets the next till go, or not, by it. This
+is the hub's side; no shell says it yet, and a till of today is served as before but for the third point.
+
+- `updateCheck` on the shell's report, acknowledged by its id once stored: `proven`, `back` (a check failed: the rollout stops),
+  `printer_owed` (the turn passes on; a till with a device waits until a printer in the shop answers under the version) and `held` (the check could
+  not be made: no till takes the version until that check passes, or an admin chooses *Go on without it*).
+- The Desktops page says for each till what its check found and why, and which till holds the rollout, in the four languages.
+- **A till updated from a shell from before the turn no longer passes at its first report**, but by its check, or 5 minutes
+  later where its version makes none. The report proved only that the version starts: the next till could take a
+  version whose check then failed. A till that says its check is under way (`updateTrial`) is waited for 16 minutes at most.
+- **A check that never comes holds the rollout** (mend 1): a till that said `updateTrial` and gave no verdict in its 16 minutes
+  counted as passed, though a version that cuts the till off from its server never says one. The page says `silent`, with *Go on
+  without it* and *Stop*.
+- **A way back to a shell from before the turn ends by its report** (mend 1). It says no word of its turn, so its devices stayed
+  refused, and the other tills at `turn_held`, until an admin ended the turn and released the devices. A shell that numbers
+  its reports gets 2 minutes first: it may be silent because its installer still runs.
+- ***Go on without it* lets the next till with a printer go too** (mend 1): in a shop where every till has one, the till gone on
+  without kept the others at `printer_unproven` for good, and no button changed it.
+- A till with several devices says its check of each by its name.
+- Left for the changes after it: the shell's own checks, the hub's status read after every registration, for every driver, and
+  the way back asked by an admin or a person at the till.
+
+## What the turn's review found: held devices, a move on its way, lgrai.app (2026-12-25, FR-20 B56, #1287)
+
+A reviewer in a fresh session looked for a path on which the turn's rules break, and showed each by a test.
+
+- **A device taken off a till stayed on its bridge**, and the hub's yes asked only about the devices the till is assigned. So a
+  till could install in the middle of a receipt on a printer just given to another, and a sale after the yes still printed
+  through it. The yes, and "does this till sell", now count what the till's bridges hold (`till-bridges.service.ts`), and the
+  bridge is let go, at once or as soon as the receipt or the command on it has ended (`fiscal-bridge-device.ts#letGoNotOurs`,
+  the rule of a moved organisation, #1222). The admin is answered at once; the Desktops page says that the device is still
+  connected there. The next till's shell is told it is in use, and tries again until it gets it. A shell reads which devices
+  it carries at its start, as before: one that was just given a device opens it after its next start, and the Desktops page
+  says so where devices are assigned.
+- **A device taken off a till and given back** (the second review): the bridge was let go with `device_not_assigned`, on which
+  every shell (0.1.17, 0.1.18) gives the device up until LGR Desktop is started again, so the till had no printer. It is told
+  `device_taken_off` now, which no shell knows and each tries again: after 2 to 32 s, then once a minute. Until its shell is
+  started again such a till costs the hub some 1 440 tries a day, each 5 reads and one write of a used credential, and one line in the log.
+  Mended in the hub alone. A till's revocation is final as before.
+- **A sale while the bridge is on its way out** was told that the device is "connected to another server process". It reads
+  that the printer is being taken off this till or its connection is changing (`fiscal_device_changing`), in the four languages.
+- **An organisation freezing for a move vanished from the gate** of the server's own update, with its open sessions and its
+  till in its turn, though its tills sell and install there until the move is done. The gate's reads go by `hubScope` now, which
+  asks for both states in one query.
+- **lgrai.app told a till to install by itself while its organisation lived on its own server**, so a till there and a till on
+  the server could install at once, and a version stopped on the server was still handed out (#1507's second point). It is
+  told `home_elsewhere` now, which every shell of the turn takes as "not now", and an older shell gets nothing to install.
+- **The night's restart for libraries asks for a till in its turn** as the update's gate does (`night_restart.rs#decide`).
+- Ruled known limits, in the design page's rows 71 and 84: a new version put on by a shell from before the turn that dies
+  before its window comes up, and a server clock that steps forward in the minutes of an install; and an install that lasts
+  longer than a whole move of its organisation.
+- No desktop release and no migration is needed. Tests: `integration/till-turn-bridges.flow`; `night_restart.rs`'s own.
+
+## No till's update yes between a document's door and its print (#1545)
+
+The door looked at the turn, then the document was written, then the print took the device's turn and looked again. A yes
+given between the two refused the print: a sale 200, paid, with no receipt; an invoice issued and unpaid. The door marks
+the device as having a document on its way (`fiscal/device-turn.ts#documentOnItsWay`) until the request's end, and the
+second question is answered `receipt_open` meanwhile. `till-turn-gap.flow.test.ts` asks it in that gap on each of the
+eight paths that owe a receipt. A browser's till sends its printer the same commands and gets the same answers.
+
+## The till's printer and the hub's sale never disagree (#1540), a turn that installed nothing asks for no proof (#1541)
+
+Found by the two-till field run `b56j` (2026-12-22, server 0.1.17). A till had its yes, installed nothing, and its
+`give_back` was lost. The hub took the turn back after 2 minutes and sold; the shell kept its printer shut until that word
+was answered. The sale was booked with no receipt, and the page blamed the line's speed. Now a sealed yes refuses the
+till's devices until the till is heard (`till-turn-shut.ts`), the shell opens its printer before it says its word, and by
+itself 105 seconds after the yes, and `give_back` goes on the bridge's ping too, the link the receipts take. The same run
+left every till with a device at `printer_unproven`: `deviceTillTook` stayed set by an install that never ran. The record
+now keeps who began (`deviceTook`), and a turn given back takes itself off.
+
+A fresh review of it found three more. The shell refused every new command while its second question was asked, so a receipt
+begun in the notice lost the rest of its commands: it refuses nothing then now, the hub's yes does. A yes the shell never
+heard, then a restart with automatic updates off, left the till refused for good: the turn is on disk at `asked` before the
+question goes. A late copy of the first question freed a yes that was heard: the questions are numbered. And past the 2
+minutes the cashier reads what to do, in the four languages, instead of "try again in a minute" for ever.
+
+A second one found two more yeses nobody keeps: a word decided on Saturday was dropped by its age on Monday, before it was
+said once (no age ends a word now), and a first question answered `not_offered` left its own turn at `asked`, which a late
+second question then sealed. A till stuck at `installing` reads what to do past the 2 minutes too.
+
 ## The server package (FR-20.25/FR-20.26, plan step P0b-9)
 
 What a master runs: `bun run build && bun run build:server && bun run check:package` →
@@ -205,6 +289,14 @@ yet" (exit 2) until P1-9 / P1-8.
 - **Backoff** (`backoff.rs`, roomler's numbers): 2 s doubling to 60 s, reset after 30 s up. Exit
   **7** (configuration) and **8** (refused on purpose) are never retried, by it or by systemd
   (`RestartPreventExitStatus=7 8`); a clean `0` is a failure like any other.
+- ⚠ **The API's port is its own, and is looked at before each start** (#1642, `supervisor.rs#take_a_free_port`): the handover tests
+  went red once (#1639, two supervisors on one runner), a sale answered 403 `front_required`. Both had picked one port, and Elysia opens
+  a port to be shared unless it is told `reusePort: false`: both APIs started, and each got a part of the requests (40 split 22 to 18). The
+  same on Windows. Now an API that finds its port taken exits 1, and its keeper looks before each start: a port that another program
+  has is left for a free one, said to who serves and to the ingresses' way, or the ladder would try the same one for ever.
+  port-RV14 found that Windows says "permission denied" of a port held on every address, which the look took for free; that a look that
+  listens lets a waiting request in; and that the program on the port before can have read the secret, so a moved API has another. An exclusive
+  port is free again at once after an API is killed with requests under way (60 of 60, both systems).
 - **The API's environment is built, never inherited** (`config.rs`): OS basics, then `HOST`/`PORT`
   /`UPLOAD_DIR` defaults, then `<data>/config/api.env`, then the API's own keys
   (`<data>/keys/api-secrets.env`, made on first boot, never rotated here), then what nobody
@@ -850,6 +942,17 @@ A master journals its own writes and sends them to lgrai.app's mirror of the org
   at Full: FR-20.54's Control sends no business data, and global enforces it) and its home at the
   page's epoch, and every row is a replicated collection of that org with stored file
   paths under it. Then ONE transaction of raw driver writes, the watermark and chain last.
+  - ⚠ A refusal is recorded on the org's mirror (its refused count, `lastRefusal`, an alarm) only for a
+    sender registered and active for that org; any other sender's is counted on its own registry row
+    (`nodes.pagesRefused`, the count and the last one, shown on the Nodes page), and the log line names
+    both (#1262). Recorded on the org's mirror, one page from another org's node overwrote the went-back
+    reason that the re-seed and the server's own lock read, twenty pushed out every alarm, and an org id
+    that does not exist got a row of its own. Such a sender is refused before its page joins the org's
+    queue and before the page's hash is computed, and its file chunk before it joins the file's queue,
+    or it could make the org's own pages and files wait behind its own; each is checked again in its turn,
+    so a node taken off the org or revoked while its page or chunk waits writes nothing. On the mirror a went-back reason stays the last refusal until a page of the org applies, whatever
+    refusal of another reason comes after it (a forged page of the org's own node would hide it), and
+    `org_missing` makes no row for the org it says is missing (its sender's row counts it).
   - ⚠ A split document is written with ONE `$replaceWith` pipeline (`mirrorPipeline`): the page's
     home parts plus the mirror's own parts as they are on the server. A `$set` of the home's fields
     would keep a field the home removed (`User.deactivatedAt` after a reactivation), and a
@@ -1889,3 +1992,2181 @@ row's path is the master's to choose.
 - Not yet: the server's import of these sales into its own books.
 - Tests: `move-back.flow` (36), among them the route's refusals and pages, the end at once and the
   wait it keeps, what a reconcile keeps, and one read of the stores for a page that deletes four.
+
+## A store's server refuses personal data at the move's borders (2026-12-19, FR-20.79, FR-25 §3.11, #1387 S1)
+
+- A move's preflight gains `personal_data_stays`: an org of any mode holding a `PersonalDataKey` row or any document
+  of the models that seal a person's data (`personal-data/sealed-paths.ts`) stays on lgrai.app, as a books org does.
+- ⚠ **A move's first import into the server refuses a copy that carries personal data, whatever lgrai.app's
+  preflight said** (`move-bundle.ts#PersonalDataStaysError`, code `personal_data_stays`). It stops on the first such
+  document, so what it wrote before goes as any failed import's does (`removeHalfImport`).
+- The second round (the review): the border is one list, `PERSONAL_DATA_MODELS` (the key row, §3.11's models,
+  `LeaveBalance` and `Timesheet` among them), read by the preflight, the first import and a restore on a master. The
+  preflight's detail says what in words. The server reports `code: 'personal_data_stays'` with the failure
+  (`move-worker.service.ts#failureCode`, a take-over's too); lgrai.app's node route takes an optional `code`, keeps the
+  ones it words on the move (`OrgMove.errorCode`, `MOVE_FAILURE_CODES`), the move's view carries it, and the Servers
+  page says it in four languages.
+- ⚠ **A re-seed and its rollback never refuse**: only `importCopy` asks for the refusal
+  (`ImportOptions.refusePersonalData`, off by default). A re-seed puts back what the server held; refused, it would
+  have left the org frozen, half replaced.
+- Tests: `integration/personal-data-on-master.flow.test.ts` (the end-to-end refused move: nothing of the org left on
+  the server in any collection the copy carried, lgrai.app aborted and unfrozen, the code kept and read back),
+  `integration/reseed.flow.test.ts` (a re-seed and an aborted one of an org whose copy holds an employee).
+
+## Settled: the way back stays open for days (2026-12-19, FR-20.123, B46)
+
+A confirmed version used to be final at once: within seconds the supervisor released the contract steps and the
+compatibility routine raised the database, so a fault seen in the next morning's trade met a version that could not
+be left. The owner ruled seven days (2026-12-15). `UpdateState.confirmation` now says since when the known good
+version is confirmed, the dates it ran on and whether it is settled; the helper counts a date when the supervisor
+wakes it and the API of that version serves, and settles it on the seventh, or on `lgr-server update settle`. While
+the way back is open the contract steps stay held, the compatibility version is not raised, a unique index that
+waits is not built, and no newer version is switched to; the status's `update.wayBack` and its `reason` say until
+when, and ride in the health frame. Every new unique index is declared as one of three
+(`packages/db/src/indexes/unique-indexes.ts`), against the 106 the models declared before.
+
+The review closed every edge the same way, failing closed while the way back is open: every start of the API is
+held then, whatever version starts; `install::plan` lets no other version in over a damaged current home, and a
+first install is settled only where the state names no known good version; a `state.json` missing beside a version
+on disk holds as an unreadable one does, until `lgr-server update settle` writes a settled record for the version
+that serves; a migration that builds a unique index is a contract step or declared
+(`unit/migration-unique-indexes.test.ts`, with 0010 and 0025 as the settled baseline); and a unique index's id keys
+on the options that change what is unique (`partialFilterExpression`, `collation`, `sparse`).
+
+The second review found that `update settle` on a missing state could settle a version no watch had confirmed, even
+while its watch ran. It now refuses, writing nothing, while another update holds the update lock or a run of the
+helper holds its own mark (`update/helper-run.lock`, held from the run's start to its end, its watch outside the
+update lock included; the command waits 30 s for either to end), and on a missing state until the version that
+serves has run clean by the watch's own test (`helper.rs#ran_clean`: its supervisor and its API each the watch's
+clean seconds) and the service's pointer can be read and names it. What it writes is marked `unproven`, which the
+status says. Every settle records and logs who asked, as `settledBy: "person:<OS user>"` (the uid and its name or
+sudo's user on Linux, the account on Windows). The normal settle also refuses while the API that serves is not the
+state's `current`. A first install cut after its rename and before its save is installed again by the same package
+(its version found whole is excluded from the disk check as a new one is), while a master that updated keeps
+`previous` on disk and still reads `StateMissing`. `uniqueIndexId` reads `sparse: false` as absent. The loop's look
+is one function (`updates.rs#held_look`), so its hold and its choice of a missing state's way back are tested.
+
+The coordinator granted B46 these lines outside its paths, each for the reason named:
+- `packages/server/src/config.rs` and `packages/server/src/stop_limit.rs`: one `..Default::default()` in each one's
+  `UpdateState` test literal, which lists every field;
+- `packages/server/src/main.rs`: the `UpdateAction::Settle` variant and its dispatch beside `Commit`
+  (`lgr-server update settle`);
+- `.github/workflows/server-release.yml`: `update settle` right after `confirmed $v2`, in the Windows MSI step
+  (`& $exe update settle`, with its `Fail` guard) and in the Linux .deb step
+  (`sudo $root/installer/lgr-server update settle || fail ...`), because the lane installs a newer version next,
+  which B46 refuses until the way back is settled;
+- `packages/tests/src/integration/reference-feed.flow.test.ts` (the census): `unique-indexes.ts` counted once in
+  the catalogue list, since its baseline names the DIN catalogue's model, a name and no row;
+- `plan/fr-20/owners.toml`: B46's own new files on its list (`unique-indexes.ts` and the three tests);
+- `packages/tests/src/unit/migration-unique-indexes.test.ts`: the ratchet over `packages/migrations/src/migrations`,
+  with its baseline list, no released migration touched;
+- `docs/architecture/updates-without-a-gap.md`: one sentence in row 66, the exception of a settle from a missing
+  state;
+- `.claude/rules/nodes/lan-ca.md`: the section on the LAN CA's rotation, moved whole out of `nodes/supervisor.md`
+  to keep that part under 40 000 characters, with its row in `nodes.md`. The held-out question of
+  `docs/tools/docs-find-heldout.tsv` that names it still names `nodes/supervisor.md`.
+
+## A request waits for the API (2026-12-19, FR-20.124, B49)
+
+- Every way into a master reaches the API through one `ingress::Way` per round (`Upstream::way`): `forward` for the
+  shop's network and the console, and the tunnel's `http_stream` and `ws_stream`, which dialled the API's port
+  themselves. A request enters the way's count before its first connect (`Way::enter`), and its budget runs from
+  there. It goes on at once when no hold is on and the port takes it (`Held::now`), its body streamed as before.
+  Otherwise it is held: on the LAN and the console its body is read whole into memory (`Held::read_whole`, at most
+  `HOLD_BODY_MAX`, 256 KiB), then it waits (`Held::wait`), unsent, the port tried again every 100 ms, each connect
+  bounded by `CONNECT_BOUND` (250 ms), up to `HOLD_BUDGET` (10 s). At the end of the budget, at once over `HOLD_CAP`
+  (256, every ingress counted together, the tunnel at most `HOLD_CAP_TUNNEL`, 192) or over the body's bound,
+  `not_sent`: 503, `Retry-After: 5`, `no-store`, through the tunnel as `tun-head` 503 and the words as its body. A
+  WebSocket upgrade waits as a request does; the tunnel keeps what global sends before the upgrade and sends it after
+  `tun-ws-open`.
+- A request the API's port took keeps today's 502 (`api_down` through the tunnel): its outcome is unknown (the design's
+  rows 34 and 51).
+- `Way::hold`, `release` and `send_to` (another port and front secret) are for the handover (B52), which calls them;
+  until then a restart of the API alone is held by the refusal of its port. `stamp` takes the secret of the place the
+  request goes to, read after the hold.
+- ⚠ **Every connect to the API's port is bounded (`ingress::CONNECT_BOUND`, 250 ms: longer is a refusal), and a
+  request is counted against the cap before its first connect (`Way::enter`)**: on Windows a refused connect to
+  loopback takes about 2 s, and a request counted only after it let a full cap answer 2 s late.
+- ⚠ **The way is found by the API's first port and secret** (`ingress::ways`), never kept in `Upstream`: `main.rs`
+  builds one `Upstream` for the LAN and the console and another for the tunnel, so only a shared key gives them one
+  hold and one cap. Read where a request goes from `way().place()`, never from `Upstream.port` or `.secret`.
+- ⚠ **A held request's body is read whole on the LAN and the console (`Held::read_whole`, at most 256 KiB, within the
+  budget), or a client that goes is not seen**: hyper (1.12) watches a connection for its client's close only once it
+  has reached the end of the request's body, and it reads a body only as it is taken (one piece in its body channel
+  after a first read of 8 KB; a chunked body's last chunk and an `Expect: 100-continue` body not at all). Left unread,
+  a held sale of about 12 KB whose page closed could go to the API after the hold (measured before the fix: 6 of a
+  declared 100 000 bytes sent, and 300 000 of 400 000, each went on cut short). Read whole, the close ends the
+  connection (`half_close(false)`) and the request waiting in it. A body over 256 KiB is answered 503 at once, one
+  that does not end within the budget 503 at its end, neither sent. `Expect: 100-continue` is let continue during the
+  hold, so the client is seen as any other. A request that is not held (the API there, no hold on) streams its body
+  as before.
+  While it is collected a held body takes about twice its size in memory: about 2 × 256 KiB at most, per request.
+- **A known limit of B49, closed by #1404 (the section "The ingress watches a held request's client"): a client that
+  sent anything after a held request's body was not watched: its close was seen only when the request was sent.**
+  hyper (1.12, `conn.rs` `mid_message_detect_eof`) looks for the close only while its read buffer is empty, and a
+  pipelined request or a stray CRLF stays in it, so the held request went to the API at the release. Left so in B49:
+  no LGR client pipelines (browsers do not, the desktop's proxy is a hyper client), and the sale's `Idempotency-Key`
+  backs the rest. `ingress.rs#pipelined_client_close_is_not_seen_known_limit` pinned it.
+- ⚠ **The log line the node lane reads is `ingress::DROPPED_WORDS`, at info**: "a held request was dropped, never
+  sent: its client went". `ingress.rs#the_log_says_at_info_that_a_held_request_was_dropped_never_sent` pins both;
+  change neither without the lane. ⚠ It is logged for more than a client gone: for a chunked body that is malformed,
+  and for every request still held when a round ends (`Connections::close` ends their connections). The lane reads
+  it only from a window that excludes a round's end.
+- Through the tunnel the body waits unread (global sends no more than the stream's window), global's `tun-cancel`
+  aborts the stream's task, and a `tun-ws-close` read while an upgrade is held (`tunnel.rs#gone`) ends it. A held
+  WebSocket answered 503 reaches the browser as a close with code 1011: lgrai.app answered its upgrade 101 already.
+- Tests: `cargo test ingress:: tunnel::` (the hold's 17 in `ingress.rs`, 7 in `tunnel.rs`, each with its mutation in
+  the pull request).
+
+## The way back at the server (2026-12-20, FR-20.126, B47)
+
+A person in trouble goes back to the version before with one command at the server, `lgr-server update back`, after
+the confirmation and while the way back is open, by a restart as built, and loses nothing written. It says before the
+yes from which version to which, since when it is confirmed, that nothing is restored and nothing written is lost,
+and that a till's open page meets the older API until it reloads (row 82). It waits up to 60 seconds for fiscal work
+and background tasks and is called off saying which; with no answer from the API in 5 seconds it says so, and goes on
+after a second yes. The way back is marked in the update state before it is made (the version left, the version gone
+back to, who and why, the ask it answers), the version left on the failed list and still the known good one, whose
+helper watches the version gone back to. When that version fails the watch's numbers the helper returns to the
+version left, once, takes it off the failed list and says loudly that the way back failed; the first start after the
+return applies the version left's steps again. A run ended inside that watch leaves the mark, and the supervisor wakes
+the helper while a mark stands, so the next run takes it up (row 21). The state counts its ways back and keeps the
+names of the asks it took (row 91), for the shop's page and the cloud (B48).
+
+A release's signed `HOME.json` carries five lines (its API knows standby, the oldest supervisor its API runs under,
+the oldest API its supervisor starts, the oldest version that reads what it writes, the oldest desktop app it needs),
+the last two from `packages/server/release.json`. A person's way back to a version older than the fourth is refused,
+confirmed or not, and the update says before it installs that it cannot be gone back from. The gate holds an update
+while a till registered to the server and not revoked runs below the fifth (the API's `desktopApps`), counting each
+window toward the alarm with the till named, and `update apply` refuses naming the till, or switches with no API to
+ask. A Replace from the backup taken before an update is refused while anything in it is newer.
+
+The mend round of #1410, after a fresh review: a person's way back is watched by the update's full numbers through the
+whole ten-minute crash window, not two clean minutes, so a version before that crashes at minute 6 is still returned
+from while the version left is on disk. A return whose own watch never ends (a restart of the machine inside it, the
+helper ended, a failure after its save) no longer applies its steps again at every start: the supervisor records the
+first start whose API served with them applied (`state/steps-again.json`). The supervisor wakes the helper whatever
+the update settings, and also for a return saved and not made. The restore counts from the time the backup began
+(`startedAt` in the manifest), knows a backup before an update by its manifest's `reason`, counts the audit trail but
+the restore's own entries (round 2 also counted an import's items by `at`, a model no bundle has, which round 3
+dropped). An unreadable `HOME.json` refuses rather than reading as a
+release that says nothing, and the API's `misread` leaves out the steps of the version that runs. Promoting a release
+whose `oldestDesktop` is set waits, by a written gate, until every master runs B47 or later.
+
+The second fresh review (mend 3): the return to the version left could be cut for good. Its restart, refused while
+systemd's bus was away (#1062) or lost, left the version that had failed running, with the pointer already moved, so
+every later run found nothing to do, and `steps_again` was cleared all the same. A return is now judged by its own
+watch: every run takes up a return not yet judged, restarts the service for it when another version answers or none
+runs (five times at most, a minute doubled between them, the count saved first) and judges it failed after that;
+only its confirmation ends `steps_again`. When the return fails too, `update status` and the API's status say both
+failed and that a person must act, and the supervisor no longer wakes the helper for it. The wake is spawned before
+the database's bootstrap, which a mongod that never comes up kept it behind. The restore counts a transaction's
+lifetime (60 s) before `startedAt`, since a document is stamped before its transaction commits. The gate's own read of
+the fifth line closes, as busy, on an unreadable `HOME.json`. The written gate became two checks: lgr-deploy's promote
+script reads the line from the signed bundles and refuses it while `NODE_MIN_MASTER_VERSION` is below 0.1.16
+(roomler/lgr-deploy#217), and global offers such a release only to a master whose `lgr-server/<version>` is 0.1.16 or
+later, since an outdated master stays connected for updates and still asks for the offer.
+
+The third fresh review (mend 4): a return could be judged failed without ever being started. `reconcile` moves the
+pointer and restarts only a service that runs, but the run passed "moved" on as "restarted": a return saved, cut
+before its pointer, and found with nothing running was pointed, never started, judged failed with no restart, and
+nothing woke the helper again. A run now passes on only a restart it made, and starts the version returned to at once
+when nothing runs. The cap of five restarts counted restarts refused or lost, and after about half an hour said "no
+version serves" while the version gone back to served: a refused or lost restart now never judges a return, it is
+tried again sixteen minutes apart at most with no end, the status saying what runs (`Returned.seen`), and with nothing
+running and the restart refused the run itself waits and tries again. Only the version left's own start failing its
+watch judges it failed. The return's record and its alarm never ended: now they end (`Returned.ended`, kept as
+history) when a later version is confirmed, or when after a failed verdict the version left serves again, a person
+having restarted it. `update settle` and `update back` are refused while a return is not judged. Global reads a
+master's `lgr-server/0.1.17-rc.1` by its base version; it had refused it.
+
+The fourth fresh review (mend 5): a return saved, its helper ended before the stop, and the version gone back to's
+supervisor still running made the next run's `reconcile` stop it, point the service and have its restart refused;
+the `?` then ended the run with nothing running and no supervisor to wake another (the review's probe). After a stop
+nothing ends a run now: the pointer is tried twice, the restart starts what it names, and a refused restart goes to
+the return's or the way back's watch, which starts the service and waits to try again; `update back` whose start is
+refused says that the service is stopped and how to start it, starts the helper all the same, and the helper starts
+the service before it watches. Mend 4's end of the alarm read "the version returned to serves" as a person's restart,
+while the supervisor judged runs on with its API restarted forever: an API that never served woke the helper every
+minute, and a crash loop ended the alarm in a window it served. The verdict now records that supervisor's run (its
+process and start), and only a later start, watched by the full numbers, ends the record. The run that waits with
+nothing running ends with the helper's unit on Linux; the status now says until when, and that the service's next
+start takes it up after. A person's stop during a watch is still judged a failure: stated, not built.
+
+The fifth fresh review (mend 6) found "after the stop" handled path by path, each a little differently: a pointing
+that kept failing restarted the service every minute on the same version, `back_watch`'s lost restart refused on
+Windows ended the run with nothing running, a failed update's way back or a switch whose restart was refused left
+nothing running or the failed version serving, `update back` said THE SERVICE IS STOPPED on Linux where a refused
+restart stops nothing, and a day was counted while a return said a person must act. One step now follows every stop
+or restart of the helper's own, `ensure_serving`: it starts what the pointer names when nothing runs, restarts
+another version only when the pointer names the state's, counts a refused start and a failed pointing on the state
+(said by `update status`, retried at doubled waits to 16 minutes, never an error that ends the run) and judges a
+service down only when it stays down. The restore's count of what is newer than a backup taken before an update
+counts notifications by when they were made and read, and refuses a section whose model says not when it wrote.
+
+The sixth fresh review (mend 7) found that every stop the helper made went through `ensure_serving`, and that the
+person's own command still stopped the service itself: on Windows `update back` waited up to half an hour for the
+stop, silently, and a console closed, a Ctrl-C or a dropped session in that wait left the service stopped with no
+helper and no supervisor to start it, until a reboot. The coordinator ruled that the command never stops the service:
+`update back` asks and waits as before, writes the mark, starts the helper and then only follows it, read only,
+saying each step and that the window may be closed; the helper makes the way back by the path that already took up a
+mark, and the version left's supervisor wakes it while the mark stands. `update apply` does the same while the
+service runs. A restart that `systemctl` accepted and then lost, after the helper's own way back, left the failed
+version serving while the wake started a helper every minute that did nothing: such a restart is now owed and made
+again at doubled waits, and the wake waits for it. A pointing fault outlived its cause after a package or `update
+apply` pointed the service, holding an attempt's watch for up to 16 minutes and making the status say the server ran
+another version: it now ends once the service names the state's version, and the firewall rule that failed after a
+pointing is said and retried as what it is. A state that cannot be read or saved never keeps a start from being made.
+The server's version went to 0.1.17 in this pull request, and the fifth line is trusted from 0.1.17 on (global's
+`offeredTo` and lgr-deploy's promote check): master had said 0.1.16 since #1073, before B47.
+
+Before the 0.1.17 cut (#1414), the seventh review's follow-ups. The field runs 0.1.14, so every way back from 0.1.17
+goes to a version whose supervisor never wakes the helper: a helper killed inside that watch, while 0.1.14's API
+crash-looped under a supervisor that kept running, left the return unmade until the service restarted, and the words
+before the yes promised a return "by itself". The helper now keeps itself alive while the state marks what a run must
+take up: at each turn it turns on its own service manager's restart after an abnormal end (a systemd drop-in with
+`Restart=on-failure` a minute later, from systemd 244 where a oneshot may have it; the SCM's failure actions), and
+turns it off once nothing is marked. A restart was chosen over a timer or a scheduled task because both service
+managers have it, it starts the same program the helper's pointer names, it needs no unit of its own, and it never
+undoes a person's stop; the words before the yes now say, for a version before 0.1.17, that only the helper's run makes
+the return and that a person's stop of it leaves it unmade. A start of the helper asked while a run was ending started
+nothing, and `update back` and `update apply` said the helper made the switch: the command now checks that a run holds
+its mark or took the mark up, starts it once more if not, and otherwise says that nothing makes it yet and what will,
+ending in 3. The supervisor wakes the helper for `update apply`'s switch while the service still names the version
+before, never once the switch is made. `update install-bundle --start` no longer stops the service itself: while it
+runs the switch is handed to the helper, and with nothing running it is started through `ensure_serving`.
+
+A fresh review of that change (#1414's follow-up) found two gaps, mended before the cut. The three checks of whether a
+start was taken up (`update back`, `update apply`, `install-bundle --start`) never ran under a test, because the
+tests' machine ignored them; it now runs a scripted helper run and answers by each command's own check, and a test per
+command proves the check reads what the run did. On Windows a person's `Stop-Service` of the helper, followed by an
+error later in its run (a lock wait that ran out, a save that failed), ended the service with an error, and the failure
+actions the helper had set restarted it a minute later; the service now reports success whenever a stop was asked.
+`update apply` also lets its update lock go before it starts the helper, as `update back` does, so the helper's run
+takes the switch up at once instead of waiting for the command. Two limits are written down rather than fixed: a run
+that fails at once is restarted a minute apart while the mark stands, and a reinstall of the same version with
+`--start` restarts nothing, on purpose.
+
+## The people a linked server made before invitations get their person (2026-12-20, FR-20.42, A.6.8, B40)
+
+Before B29 a linked server made people itself ("Add user"). Such a person lived only on the server; the cloud's copy
+of their membership named no person (the mirror dropped the link, with a `membership_unsanctioned` alarm), and the
+ways to change a password answered `edit_on_lgrai` for someone the cloud had no account of.
+- The Users page of a linked server has a row action, "Invite to lgrai.app" (`UsersView.vue#inviteMember`), which sends
+  `POST /org/:orgId/invite { memberId }` (`invite.controller.ts`, `invite-proposal.service.ts#proposeForMember`): an
+  `invite` item under the membership's id, flagged `existingMember`, at the member's own address.
+- The cloud (`invite-relay.service.ts#memberIdRefusal`) lifts `member_id_taken` only for such a proposal and a copy of
+  that org that names no person; one that names a person is `already_member`. The proposal names the membership's
+  person (`memberIid`), and one the cloud knows is `member_person_known`, whatever the copy says: the copy can name no
+  person while the server's membership names a known one (made for a known person outside a join), and accepting would
+  have given that person's membership to whoever held the address invited.
+- The route holds the inviter to the member's role (`assertAssignable`), as a plain invitation: a membership with no
+  person keeps its own address, which `users.edit` changes whatever role the member holds.
+- The server's round adopts the join (`member-join-take.service.ts#adopt`) only as it was invited
+  (`member-join-verdict.ts#adoptionRefusal`): the membership's person is local (no credential the cloud delivered, no
+  join taken for them), at the address the item invited, which is the join's, and holds no other membership here.
+  Otherwise `member_changed`, or `member_shared` for a person with another membership, which no inviter of that
+  organisation saw. An item whose membership is gone is `member_changed`, never taken. The cloud's person is written
+  as a take writes one, the one membership points at it, and the local person and their local credentials go when it
+  was their last. A duplicate key in the transaction is a refusal (`already_member`, `address_held`), never a failure
+  every round repeats. The audit entry names the local person replaced and the cloud's person (`identityId`). The
+  acknowledgement links the cloud's copy in place (`apply.ts#linkHeld`), and a page that brings the link first gives
+  the copy the person's address and names (`apply.ts#membership`).
+- A verifier found the first version gave a known person's membership, and every membership of the local person in
+  other orgs, to whoever accepted; the mend round (same PR) added the checks above.
+- Mend round 3 (a second fresh review): an inviter could take a local member's membership with an account of their own
+  at the member's address ("Add user" in an org of theirs on lgrai.app makes an active account with no proven mailbox,
+  and the inviter saw the invitation's link). Now the cloud accepts such an invitation only from a person whose address
+  is proven (`emailVerified`, `address_unproven`), route 3 carries `addressProven`, the server adopts only on it (an
+  older cloud's silence adopts nothing), and the link is never shown to the inviter on either side. A refused, expired
+  or withdrawn member invitation can be sent again: the server frees its spent item, and the cloud lets the new
+  proposal take the id from its spent row (`replacedProposalId`), never from a live one. Also: a replayed join gives
+  back no role an administrator took (`present`), and the mirror's person write on a newly linked copy is counted among
+  the raw write sites (`apply.ts`, 6).
+- Mend round 4 (the coordinator's ruling, after a third review rebuilt the takeover a third way: the code in the cloud's
+  own invitation list, and a reset link that proved an address the person no longer had): a stored `emailVerified`
+  plus a secret code is the wrong anchor for an act that deletes a person. **Possession of the invited mailbox is
+  proven at the moment of acceptance**: accepting a member's invitation mails a fresh one-time code to the invitation's
+  address (`member-confirmation.service.ts`; 8 characters, 15 minutes, used once, 5 tries, at most 3 mailed in 15
+  minutes, bound to the invitation, the person and the address, void when any of them changes), the join is recorded
+  only when it comes back (`POST /invite/:code/confirm`, `account.service.ts#confirmJoinByInvite`), and only such a join
+  carries `addressProven: true` (`join.addressProvenAt`). The acceptance's `address_unproven` check is gone. Defence in
+  depth: no cloud list, person's list or backup bundle carries a member invitation's code; a person's address change
+  ends their open reset, activation and confirmation tokens and their memberships' activation links
+  (`address-tokens.ts`), and a reset or an activation verifies only the address it was mailed to (`email` on the
+  token); the server frees a refused item only once the cloud took the refusal (`join.ackedAt`), and a member's join
+  refused here stays refused; a re-invitation is checked before the spent item is freed; and the cloud refuses a
+  member's proposal without `memberIid` when the server's pages named a person (`MirrorState.unlinkedMembers`,
+  `member_person_untold`).
+- Mend round 5 (a fourth review): the admin of another organisation still held the account's credentials while a
+  member's join waited (Ana's "Add user" at Lena's address in her own org; Lena reset the password, confirmed the
+  code; until the adoption Ana's org was Lena's only membership, so Ana could set the password and later sign in as
+  Lena). Now a recorded join of any state but `refused` counts as a membership elsewhere
+  (`identity.service.ts#JOIN_STATES_HELD`), so the admin edit refuses `identity_shared` from the record on and the
+  users list marks the person; the record and the admin's edit each write the person in a transaction, so one of
+  two at once gives way; and a person whose password an admin set confirms only after setting their own. A member's
+  invitation is refused at accept and confirm once the org lives on lgrai.app, and both home flips end the open ones
+  (`member-join.service.ts#endMemberInvitations`). A raw duplicate key at a cloud acceptance is `already_member`. The
+  code is an HMAC under a key of the server's secret, neither mail is in the mail log, and the mail limit is one
+  conditional update of the invitation, which also names the one code that is tried (`confirmationSeq`). The copy
+  is linked only for a join with the proof (`apply.ts#linkHeld`). Left, by design: the invited address is the
+  server's, never proven to be the member's (whoever reads it takes the membership), and a person-activation link
+  mailed before mend 4 answers "bad link".
+- Mend round 6 (a fifth review: a credential set BEFORE the confirmation survived it: Ana's "Add user" at Lena's
+  address, Ana made its password her own, Lena signed in with Google, which linked the provider and kept Ana's password
+  and sessions, then accepted and confirmed). The coordinator's ruling: **the confirmation is reset-grade**. The form
+  asks the code and a new password, and the record of the join, in one transaction, makes that password the account's
+  only credential: provider links removed, `tokenVersion` moved, refresh families revoked, on-prem credentials
+  tombstoned, open reset, activation and confirmation tokens ended, legacy copies set; the confirming browser gets a
+  fresh session. **And, for every account on lgrai.app, a provider's first proof of an address ends what was set
+  before it** (`provenByProvider`, from `signInWithOAuth`, `linkProviderToIdentity` and so the OAuth invite and org
+  paths): the password goes, sessions and refresh families end, on-prem credentials and unconfirmed links go, then
+  `emailVerified`. How a normal sign-in changes: only an account whose address was never verified (an administrator's
+  "Add user", a registration not yet activated, a migrated person) loses a password set before its first provider
+  sign-in; a person who verified their address by mail keeps their password when they add Google. Also: a `joined`
+  join holds the person shared only while the cloud's copy of the membership is active, an `ended` one only inside the
+  join window or while that copy names no person; a test orders the race the admin edit's re-check decides; a page
+  links a member's copy only with the proof; `register()` and the OAuth invite path refuse a member's invitation.
+- Tests: `linked-invite.flow.test.ts`, the B40 describes, among them the journey across a cloud and a server in one
+  test (`twoSides`: each side's database waits in memory while the other acts).
+
+## B40's limits taken up: a person of several organisations, a renewal under a revoke, the code used with its record (2026-12-21, #1412)
+
+- **A local person with memberships of several organisations on one server** (each org's invitation was refused
+  `member_shared` before) is adopted in all of them at once (`member-join-take.service.ts#decideTogether`): the round
+  takes every such join whose verdict would adopt but for the person's other memberships, groups them by the local
+  person, and adopts only when EVERY membership the person holds on the server has its own invitation's join in that
+  round, all accepted by the same person of lgrai.app; then one transaction (`adopt`, now over a group) moves them all
+  and the local person goes with their credentials. Until then each join waits `member_others`, recorded on its item and
+  decided again in every round (the cloud lists an accepted join until it is taken or its 30 days end); joins of
+  different people are all refused `member_shared`, so its words changed (four languages, both on the server's
+  invitation list and on the newcomer's page). Fail-closed as before: no organisation's membership moves alone, and no
+  inviter's consent stands for another's. A withdrawn invitation refuses its own join (`withdrawn`); the others wait on
+  until that organisation invites the member again and the invitation is accepted. A membership made meanwhile ends
+  the transaction (`the member's memberships changed meanwhile`), and the next round decides again.
+- The server's invitation list says what such a join waits for (`invite-items.service.ts#waitsForOf`): the other
+  organisations still to accept, by name only where the viewer is an active member (FR-27: a person sees only the
+  orgs they belong to, `/auth/orgs`), the rest as a count. An administrator of one tenant learns no other tenant's
+  name from a member they share, only that the member's other memberships must agree, without which the wait cannot be
+  understood.
+- **A member's invitation the cloud may still hold is renewable** (`invite-proposal.service.ts#renewMemberItem`):
+  withdrawn while its revoke is owed or was never answered, or never answered itself. Old and new share the id (the
+  membership's) and a revoke names that id, so order keeps them apart: the item keeps the new invitation (`renewal`),
+  the revoke goes first (one never answered is asked again, its 45 days counted from `revoke.armedAt`), and only once
+  the cloud says nothing live is left does the new invitation take the item's place (`renewSpent`, in `outboxTick`
+  after the revokes, and at once in the request when lgrai.app answers). The owed revoke can never follow the new
+  proposal, so it never cancels it. The route answers 202 `revoke_first` meanwhile; the list marks the withdrawn row
+  (`renewal`); withdrawing again drops the renewal.
+- **The confirmation code is used with its record** (`member-join.service.ts#spendProof`): `redeemMemberConfirmation`
+  checks it (tries, expiry, bounds) and no longer uses it; `acceptNodeInvite` uses it inside its transaction, after the
+  claim and before the reset ends every open code, and the address's proof (`confirmAddressByInvite`) inside
+  `provenByMail`'s. A credential changed at that moment aborts the record and leaves the code open for the next try.
+  A confirmation that lost the claim to another is refused `confirmation_spent`, never handed a session.
+- Release order: either. The adoption together and the renewal are the server's (a server release): the new wait
+  (`member_others`) is never sent, no join refusal is new, and the renewal only puts message 2 before message 1, which
+  every cloud since B40 mend 3 takes (a revoked row is spent). The code used with its record is the cloud's alone
+  (deploy on merge), as are the newcomer page's new words for `member_shared`.
+- Tests: `linked-invite.flow.test.ts`, the describes "B40 follow-ups (#1412)" and the changed B40 ones (the shared
+  person now waits; a refusal that stays refused is now `member_changed`; the credential race keeps its code);
+  `unit/invite-admin-view.test.ts` (the waits, the names and counts, the renewal's lines).
+- **Mend 1 (review 1).** (F1) A revoke answered `already_accepted` confirms no withdrawal: the person accepted the old
+  invitation and the cloud lists that join until this server refuses it. A withdrawn member's item is spent only when
+  the revoke was CONFIRMED (`revoked`, or `unknown_proposal`: `invite-proposal.service.ts#revokeConfirmed`), or when its
+  join was refused and the cloud took the refusal; until then a re-invitation, plain or a renewal, is kept and waits
+  (202 `accepted_first`, the list's `renewalReason`), and the old join, listed later, is refused `withdrawn`, never
+  adopted. Before, the renewal went at once, the cloud answered it as a repeat of its accepted row, and the next round
+  adopted the old acceptance. (F2) A recorded wait older than the cloud's `JOIN_WAIT_MS` counts as ended
+  (`waitEnded`): the item is spent and renewable, the list shows it `ended` with no `waitsFor`, and the cloud settles
+  such a join before it judges the row spent (`invite-relay.service.ts#spentToReplace`). (N2) `waitsFor.others` counts
+  the other ACTIVE memberships the viewer is no member of, accepted or not: a constant of that set, which never tells
+  another tenant's acceptance; only the viewer's own organisations still to accept are named. An inactive membership
+  still holds the wait (fail closed, `decideTogether` counts every membership) and is flagged (`waitsFor.inactive`,
+  shown without a number: `waitsForOtherMemberships`); only with nothing left does the list say so (`waitsForNone`). (N3) A join's outcome is recorded only on the item as the round read it
+  (`member-join-take.service.ts#asRead`); one replaced meanwhile keeps none. (N4) The adoption's "withdrawn meanwhile"
+  guard is tested alone and in a group. (N5) Joins of different lgrai.app accounts are refused with a code of their
+  own, `member_accounts_differ`; `member_shared` keeps B40's words for the records it made. (N1) The 100-per-call
+  page is a known limit in the rule, and so is N6: a renewal shares its `proposalId` with the invitation it replaces,
+  so a revoke that timed out here but reaches the cloud after the renewal's proposal could cancel it (narrow: a renewal
+  goes only after a revoke answered `revoked`); the fix, a per-invitation id on the wire, is roomler/lgr#1464. Release order: the cloud first (deploy on merge), as it must know
+  `member_accounts_differ` before a server sends it (`ackProblem` refuses the whole acknowledgement otherwise).
+- **Mend 2 (review 2).** (F1) A withdrawn item whose revoke was answered `already_accepted` and whose join this server
+  never recorded (a server down, or a page of 100 older joins) was never freed: the cloud ended that join after its 30
+  days (`not_taken`), no round ever listed it, and every re-invitation answered 202 `accepted_first` for ever. It is
+  spent once that answer is `JOIN_GONE_MS` old (`JOIN_WAIT_MS` and a day, `invite-proposal.service.ts#acceptanceGone`):
+  the acceptance came before the revoke, so by then the cloud has ended or refuses that join. The same holds for a
+  join refused here whose acknowledgement was lost (`join.ackedAt` never set; the cloud acknowledges only joins it
+  still lists): spent once the refusal is `JOIN_GONE_MS` old (`spentItem`'s refused branch). (N3) `waitEnded` counts
+  with the same day, so a master's clock moved forward never ends a wait the cloud still lists. (N2) `joined` lands only
+  on an item made at or before the join's acceptance, with 5 minutes for a master's clock ahead of the cloud's
+  (`member-join-take.service.ts#recordJoined`, `JOIN_CLOCK_SKEW_MS`; the take's and the adoption's transaction): a renewal keeps the membership's id, and a listing read before the old item went (a second
+  API process) adopted the old acceptance onto it. (4) `renewSpentItems` takes the oldest renewals first. (N4) A known
+  limit in the rule: `waitsFor.inactive` and a changing `others` tell an administrator, as one bit and never a name,
+  that something changed for the person in an organisation they are not in. (N1) The release order is a hard
+  requirement (below).
+- **For the release notes (owed; the coordinator posts them).** #1412 (mend 1, review 2's N1): the cloud MUST run
+  #1412 before any server does. A server of #1412 refuses a join `member_accounts_differ`, a code an older cloud does
+  not know, and such a cloud refuses the server's WHOLE acknowledgement (422 `invalid_ack`): no join of that server is
+  acknowledged until the cloud is updated. The cloud deploys on merge, long before a server release, so the order holds
+  by itself; a server must never be released from a build whose cloud is not live yet.
+- Since #1407 (B40 mend 6), on lgrai.app, an account
+  whose address was never verified (an administrator's "Add user", a registration not yet activated, a migrated
+  person) loses at its FIRST provider sign-in (Google) the password set before it, its sessions and refresh tokens,
+  and the credentials it held on a linked server (`identity.service.ts#provenByProvider`). Such a person signs in with
+  the provider from then on, and sets a password by "Forgot password"; on a linked server they set their local password
+  or PIN again once it is reset. A person who verified their address by mail keeps everything when they add Google.
+
+## A revoke names the invitation it withdraws (2026-12-21, FR-20.42, B40, #1464)
+
+- #1412's N6: every invitation of one membership is proposed under the membership's id (B40), so a revoke of the old
+  one that timed out on the server but reached the cloud after the renewal's proposal found the renewal by that id and
+  revoked it. Now each message 1 carries the invitation's own id, `offerId`, minted by the server
+  (`invite-proposal.service.ts#messageOf`, a fresh ObjectId for each message, a renewal's too), and the revoke names
+  the item's `payload.offerId` (`outbox-revoke.ts#invitationOf`, from `outbox-worker.ts#revokeOne` and
+  `invite-items.service.ts#revokeRecorded`), never the waiting renewal's. Not `inviteId`: route 1 already answers the
+  cloud row's `_id` under that name. Not the cloud's row id: the revoke must name an invitation whose answer never
+  reached the server (`failed` unanswered is renewed too).
+- The cloud stores it (`Invite.offerId`, class `G` with its model; a replaced row keeps it) and goes by it:
+  `invite-relay.service.ts#revokeInvite` revokes only the named row (the conditional update names it too), answers an
+  older row of the membership `revoked` (it was replaced only once spent), answers `unknown_proposal` for one it never
+  held when nothing of the membership is live, and refuses one it never held while a live row holds the id, 409
+  `invite_not_current` (words in four languages; the server's worker retries it as any refusal). Route 1 (`repeatOf`)
+  answers a proposal by its invitation: the row holding its `offerId` under the membership, current or replaced, so a
+  late retry of an old proposal never records it again; another invitation beside a live member's row is
+  `already_invited`, beside a plain row `proposal_conflict`.
+- A message without `offerId` (a server on 0.1.17 or older, or an item such a server queued) is handled exactly as
+  before, and keeps the narrow limit; no migration (absent = legacy). An older cloud drops the field (Elysia keeps only
+  what a body schema declares), so the server half has no version gate. The mirror's sanctioning, route 3, route 4 and
+  the membership checks are unchanged: `proposalId` stays the membership's id. The design, with every wire site:
+  `docs/architecture/nodes.md`, "One invitation of a membership, named on the wire".
+- Release order: the cloud first (deploy on merge), the server half with the next server release. The other order
+  refuses nothing but costs the fix for what it records: an older cloud drops `offerId` and records rows without it,
+  which the cloud of #1464 then treats as legacy (mend 1, below), with the old limit, until they are spent.
+- Mend 1, after a fresh review. **F1: a row with no `offerId` is legacy on both sides.** A server of #1464 on a cloud
+  without it (the order broken, or a cloud image rolled back) left such a row, and the cloud of #1464 then refused a
+  revoke naming it `invite_not_current` until the 45-day give-up (a plain row for good: it is never a spent member's)
+  and a retry of its message 1 `proposal_conflict` or `already_invited`. Now `revokeInvite` and `repeatOf` match such a
+  row by `proposalId` alone, as before, whatever the message names; the row is never given the named `offerId` (it may
+  be a renewal the older cloud recorded, whose revoke would then be refused). **F2: a renewal names the invitation it
+  renews, and heals a stray.** After B29's race (the revoke of X1 answered `unknown_proposal`, then the late X1
+  recorded live as R1) the renewal X2 was refused `already_invited` and a revoke of X2 `invite_not_current`: R1 stayed
+  live and the server had nothing to withdraw (master answered X2 as a repeat of R1). Now a member's message 1 after
+  another carries `replacesOfferId` (`messageOf`; read in `renewMemberItem` from the item, in `memberItemFree` from the
+  spent item it deletes, and for a refused item from what it renewed), and route 1 revokes and replaces the
+  membership's current, untaken, live row holding that `offerId` (`strayToReplace`), never another's, an older one, an
+  accepted one or a row with none. **F3:** a test holds the older-row check to its `offerId`. The `invite_not_current`
+  words no longer say "of this member" (a plain invitation can be refused so too); no index (every new lookup names
+  `orgId` or `proposalId`). What stays: a renewal whose own message never reached the cloud, withdrawn while a stray
+  is live, is refused `invite_not_current` until that stray expires.
+- Tests: `linked-invite.flow.test.ts`, the describes "#1464, the cloud", "#1464, the server" and "#1464, across a cloud
+  and a server" (the lost revoke replayed after the re-invitation leaves it live; mend 1: the lost proposal replayed
+  after its revoke, healed by the next invitation); the item's message 1 in `linked-master-invite-outbox.flow.test.ts`.
+- **For the release notes (owed; the coordinator posts them).** #1464: a server release from this build names each
+  invitation it proposes, and a late withdrawal of an older invitation of a member can no longer cancel the member's
+  new one; and when an invitation reached lgrai.app only after it was withdrawn, inviting the member again now
+  withdraws it there. Invitations queued before the update keep the old behaviour until they are spent.
+
+## A withdrawn renewal revokes the stray it renews (2026-12-21, FR-20.42, B40, #1484)
+
+- #1464 left two cases in which lgrai.app holds a member's invitation X1 live (B29's stray: its revoke answered
+  `unknown_proposal`, then the late proposal recorded) while the server holds the renewal X2 that replaced it: X2's own
+  message 1 never reached the cloud (mend 1's limit), or, after a cloud rollback, the older cloud answered X2 as a
+  repeat of X1 (mend 2's limit, #1483 review 2). Withdrawing X2, the server's revoke named X2 alone and was refused
+  `invite_not_current` until X1 expired, and X1 stayed acceptable meanwhile (a join by it refused `withdrawn` on the
+  server).
+- Now message 2 carries X2's `replacesOfferId` beside its `offerId` (`outbox-revoke.ts#invitationOf`, from the item's
+  payload; both or neither), from the worker's revoke and the route's alike. The cloud (`revokeInvite`), when it never
+  held X2, revokes the membership's current row if it is a member's, of the org, holds X1 and is untaken
+  (`strayNamed`, the guards of route 1's F2, now shared; one update conditional on `strayStill`), and answers
+  `revoked`. A miss is answered from the rows as they then stand, the named X2 first (its message 1 may have replaced
+  X1 meanwhile). A used row, another membership's, another org's, a plain invitation or an older one is answered as
+  before. No `inviteId` on route 2: the first case has no answer to take it from, and in the second the only row the
+  older cloud can answer X2 with is X1's, which `replacesOfferId` already names (design: `docs/architecture/nodes.md`,
+  "One invitation of a membership, named on the wire").
+- Mend 1 (review of #1486). **F1: a renewal never sent passes on what it renews.** X1 a live stray, X2 made while the
+  server could not send (its token expired) and withdrawn: no attempt, so no revoke owed, and the next invitation X3
+  named X2, which the cloud never saw, so X1 was lost to every later revoke. Now an item withdrawn with no `revoke` and
+  no `attempts` passes on its own `replacesOfferId`, as a refused one does (`invite-proposal.service.ts#renewedOf`);
+  `attempts` is written before the message leaves (`outbox-worker.ts#claim`), so none means never sent. **F2: the named
+  row is tried again whether or not a stray was found.** X2's message 1 landing between the first look for X2 and the
+  look for the stray left no stray to find, and the retry sat inside that branch: the revoke was refused
+  `invite_not_current` or answered `unknown_proposal` with X2 live. Now `revokeInvite` tries X2 once more in both cases.
+- What stays: X2's message 1 arriving after that revoke is recorded live, B29's own case, healed by the next
+  invitation (F2); a revoke landing between route 1's update of the stray and its insert is that case too. A server
+  before #1484 names no `replacesOfferId` and keeps both limits; a cloud before #1484 drops it (inert). No migration,
+  no version gate.
+- Tests: `linked-invite.flow.test.ts`, five "#1484" tests in "#1464, the cloud" (the stray revoked; the rollback's
+  repeat; the names that change nothing; a race with an acceptance, one wins; X2's message 1 landing mid-revoke), one
+  in "#1464, the server" (the worker's revoke names both), and "#1484, across a cloud and a server" (both cases end to
+  end). Mend 1: X2 landing at either read (two, "#1464, the cloud"); the attempt recorded before the post, and what each
+  withdrawn item passes on (two, "#1464, the server"); X3 after a never-sent X2, lost, delivered and answered by an older
+  cloud, two never-sent in a row, and one with no predecessor (five, "#1484, across a cloud and a server").
+- **For the release notes (owed; the coordinator posts them).** #1484: with a server release from this build,
+  withdrawing a member's renewed invitation also withdraws, on lgrai.app, an earlier one that reached it only after it
+  was withdrawn, so nobody can still accept that one; and after a rollback of lgrai.app such a withdrawal is no longer
+  refused. The cloud half deploys on merge.
+
+## A revoke beside a spent legacy invitation tries the named one once more (2026-12-22, FR-20.42, B40, #1490)
+
+- Left over from #1484's mend 1, found by reading. In `revokeInvite`'s legacy branch (the membership's current row has
+  no `offerId`) the row, spent, could give the id up to the renewal X2, whose message 1 landed between the read of the
+  current row and the legacy row's own update or read. The revoke that named X2 then answered `unknown_proposal` with X2
+  live, and the server took that as confirmed. Nobody joined by it (B29's state: a join of X2 is refused `withdrawn`).
+- Now a miss there tries the NAMED row once more, as F2 does beside a stray: X2 is revoked (`already_accepted` once
+  used). Another invitation that landed is left live and the answer is `unknown_proposal`, as before; a revoke that names
+  none is untouched. Cloud only: it deploys on merge, no wire change, no migration.
+- Tests: five "#1490" in `linked-invite.flow.test.ts`, "#1464, the cloud": the landing forced at each of the two looks,
+  for X2 and for another invitation, and X2 accepted meanwhile.
+
+## The turn (2026-12-20, B56, #1287), the hub's side
+
+The tills of a shop install one at a time, and never on a till that sells. The hub keeps a rollout's record for each
+org and version (`DesktopRollout`, class N, written only on the org's home, left out of bundles): who holds the turn
+and since when, its step, the yes that refuses the holder's printing, and which tills passed, failed, were gone on
+without and wait. A shell asks for the turn (`POST /api/desktop/v1/turn`, `ask`) once its version is fetched and its
+till is free, and asks again after the notice (`confirm`); its words in the turn (`installing`, `started`, the
+verdict, the turn given back) go on its report (`PUT /api/desktop/v1/self`, `turn`). The protocol, for the shell's
+builder, is in the pull request's section "The turn's protocol (for the shell)".
+
+- The yes at the first question needs: no other till holds the turn, the rollout is not stopped, the order lets the
+  till go (the admin's first till; a till below the manifest's minimum before the others, and still alone), the first
+  till has its way back kept, a till with a device waits for a printer that answered under the version once a till
+  with a device took it, the server is not on its own trial (`server-status.ts#serverOnTrial`, the supervisor's
+  `apiWatch.underWatch`, B44; unknown is on trial), and the till does not sell (`tillSells`, B55).
+- The yes at the second question asks each device's process for its part, given in the same step in which that
+  device's turn shows no receipt open (`fiscal-hop/turn-yes`), then the record keeps it and the refusal begins.
+- ⚠ From that yes until `started`, or until the turn comes back, nothing prints on the till's devices: at the device's
+  turn, and sooner at the doors of a sale, a storno, a counter receipt and a counter refund, before anything is written,
+  by the device and by the till's token (`till_updating`, 409).
+- ⚠ A turn is taken back after 2 minutes without a word, only while `installing` is not acknowledged; `installing` is
+  acknowledged only to the holder. A word of an earlier turn or of a version the turn has left is acknowledged and acted
+  on in nothing; a verdict of one is kept under its version (row 90).
+- A shell from before the turn is ordered by the manifest route: given the turn by its request, 204 while another till
+  holds it, held 20 minutes at most from its last request answered with the version, passed 5 minutes after it reports
+  it (row 71). On the cloud a till gets its turn only when its shell asks at its start; a shell that cannot install
+  then is answered `no_turn`, and installs as built (row 40).
+- The gate of the server's own update reads the API's `tillTurn` (`unified.ts`): it waits while a till holds the turn,
+  15 minutes at most from that till's install, and stays shut when the API cannot say (`updates.rs`, row 84). A yes
+  with no turn (B59's, B62's, kept in `yeses`) counts as a till that holds the turn.
+- The Desktops page shows the rollout of the version offered (`GET /org/:orgId/desktops/rollout`): the holder and its
+  step, the first till, who passed, failed and waits; *Go on without it*, *Stop*, *Release again*, and "Make it the
+  first till" in a row's menu. A till whose shell says a version has waited a day for a free moment is marked, and after
+  three days listed beside the crash loops with the advice to restart its shell at a quiet moment.
+
+Left for later blocks: the shell's side (B56 step 2, its own pull request), the check after an update and the verdict
+it sends (B57), an install at the shell's start (B58), a per-machine till's yes (B59), a page that holds a port (B62).
+
+Mend 2 (review 1's findings, the coordinator's ruling: one turn per org, held where every process reads it, and every
+action guarded on the server):
+
+- **One turn per org, whatever its version.** The record stays per org and version, but at most one record of an org
+  keeps a turn: the unique `one_turn_per_org` (partial on `turn.name`), and every way to take a turn refuses while
+  another record keeps one not free, and clears a free one first. Before, a version that changed mid-rollout opened a
+  second turn beside a till still installing. The Desktops page shows the record that keeps the turn whatever its
+  version, in a card of its own.
+- ***Go on without it* is refused (409) unless the holder is silent**: at `installing` or `going_back` 15 minutes from
+  its install, at `started` 15 minutes from it; or the first till waits. Its write is conditioned on the turn's name
+  and step. Only the turn passes on: a holder whose printing was refused stays refused (`silentRefused`) until it
+  speaks again (`started`, its turn given back, or a verdict naming that turn).
+- **A shell from before the turn**: its turn at `asked` has begun nothing, so the gate stays shut for its hold (20
+  minutes at most), and is timed from its report of the version. A version that counts its reports (`seq`) ends that
+  turn at its first report, as passed: a B56 shell never says the verdict with no turn, which is B57's.
+- `installing` is written only while the turn is not taken back, by a clock read for the write. The reads that find
+  the process holding a device for the yes have the hop's 3 s deadline (`maxTimeMS`).
+- The protocol's section of the pull request now says what the code did: `sells`, `server_on_trial` and
+  `receipt_open` at the second question end the turn, and the till asks again.
+- The shell builder's questions (#1418), as the coordinator ruled: a verdict `back` from `installing` (a crash loop's
+  way back that never reached `started`) or from `started` is kept, stops the rollout and ends the turn; `passed`
+  without `printerAnswered` ends the turn; `desktop:update` says who asked (`by: admin | turn`, kept on the row as
+  `updateRequestedBy`), so an admin's *Update now* installs where automatic updates are off; a refused bridge command
+  answers `fiscal:response:error` with the text `till_updating`, which the hub takes as the command's error (it reads
+  no code there); `updateWait` on every report, and a kept word given up by the shell after a day, are accepted.
+
+Mend 3 (review 2's findings, the coordinator's rulings: fix the class, not the instance):
+
+- **The yes is kept while every part of it is alive, or it is no yes.** A device's part lives 15 s by itself, and the
+  confirm gathered the parts device by device (3 s reads and a 3 s hop each, with no bound on the whole) and then wrote
+  the record with no deadline, so a part could run out before the record kept the yes and a sale enter between. Now
+  the confirm notes the time before the first part, runs inside one budget of 7 s (`YES_BUDGET_MS`, inside the shell's 10 s wait for its answer), bounds each read,
+  hop and the write by what is left of it, and ends a yes whose write came back late on its own confirm's name
+  (`busy`, the till asks again from the first question). The yes is said only once a second write has sealed it, so a
+  confirm repeated or racing answers yes only for a sealed turn. Each confirm's part is its own, by name, several per
+  device: one confirm never gives back another's.
+- ***Go on without it* waits while the holder is heard from**: a holder seen within 90 seconds (its report, heartbeat
+  or socket) on the version it installs from is not silent, whatever the time since its install. A till heard under
+  the new version without saying `started` (row 88) stays silent, and may be gone on without.
+- **A till gone on without prints again once it works**: any word of a later turn of that till acted on frees it too
+  (its `installing` acknowledged, its `started`), as do revoking it and moving a device off it (that device), and the
+  Desktops page has "release its devices" for a till that will not speak again (an admin's, audited, refused when no
+  rollout keeps one). The page shows every rollout that keeps a till refused, whatever its version.
+- **A way back counts as an install**: at `going_back` the gate's 15 minutes and the silence run from the verdict that
+  failed, not from the install.
+- **A device held until just now by another process** (its row stale by less than twice the presence's window, 40 s)
+  gets no part in the asking process: the yes is `busy`. A read or hop past its deadline is `busy` too; `receipt_open`
+  only when the process that holds the device said no.
+- Known limit: the record is class N, so after an org moves home its stopped rollouts and the tills kept refused stay
+  on the home it left.
+
+The follow-ups of the third review (#1425, the coordinator's rulings), before the shell's side ships in a desktop
+release:
+
+- **The confirm answers inside the shell's wait.** The yes's budget bounded the parts and the write, but the read
+  before them, "does it sell" (a 3 s hop per device held elsewhere), the parts' own reads and the parts given back
+  were not, and a compare-and-set that lost started the budget again: a shell that gave up at 10 s after the hub
+  sealed was refused for up to 2 minutes and told `turn_held` by itself. Now one deadline (`CONFIRM_ANSWER_MS`, 8 s
+  from the request's arrival, the window's word inside it) bounds every step, in the process (`within`) and on the
+  server (`maxTimeMS`); past it the answer is `busy` at once, and the turn's end and the parts given back run on
+  without it. The second question moved into `till-turn-confirm.service.ts`, the turn's service having passed 1 000
+  lines.
+- **A till's own turn on a re-ask.** A shell that timed out asks again from the first question: its own turn at
+  `confirmed`, sealed or not, of any version (and its own of another version at `asked`), is ended by name, its parts
+  given back, and a turn is given afresh through every check (mend 1 below; the first cut answered the same yes).
+- **`started` only from a sealed yes**, as `installing`.
+- **A device held by no process** is refused by the record while the confirm asks for the parts: the confirm keeps
+  its part in `turn.parts` before it asks any process, and every door and device turn reads it. A bridge that comes
+  back on another process in those seconds either wrote its presence row before the confirm looked (and that process
+  is asked for its part) or reads the part before it prints.
+- **No turn for the version the till runs** (`runs_version`), by the ask's own `runs` (mend 1).
+- **No device is moved onto a till in its turn** (409 `till_updating`, in our own words); the move looks again after
+  its write, and the confirm reads the till's devices again after its keeping write, so one of the two refuses.
+- A part's life in its own process runs on the monotonic clock.
+- Tests: `till-turn.flow` +12 (51 in all), the two the review asked for among them (a second confirm forced between
+  the first's keeping write and its seal; a later turn given back at `asked` frees a till gone on without).
+
+Mend 1 of #1427 (the fresh review blocked; the coordinator's rulings):
+
+- **A yes the shell did not hear is never trusted.** The first cut answered a re-ask of a sealed own turn the same yes,
+  and its confirm yes again, with no "does it sell": a till whose yes was lost and which then took a sale installed
+  over the sale in hand. Now the re-ask ends the till's own `confirmed` turn, sealed or not, of any version, and gives
+  a turn afresh through every check; a confirm that meets a kept yes ends it (`busy`). This also ends `turn_held` with
+  itself as the holder across versions.
+- **`busy` names its path** (`busyWait`): asked again at once (`retryAfterSec: 0`) only where the till's devices may
+  stay refused until it asks (a deadline once the turn was read, a late keep, a kept yes met), else after 10 s (a
+  device held elsewhere, a device moved, the yes ended meanwhile, out of tries, a deadline before the read), so a
+  shell never loops its notice. A `busy` ends the turn wherever the confirm read it: on its name
+  at `asked`, or on its own yes sealed or not, so a seal that lands after the deadline no longer leaves the turn
+  sealed and refusing while the shell is told `busy`; a lost compare-and-set followed by a late read no longer leaves
+  it at `asked`. A deadline before the record was read, or an end that does not land, is left to the till's next ask.
+- **`runs`** in the ask: `runs_version` only when it equals the version asked (the row's `appVersion` lags the shell
+  after a way back, and made the refusal permanent); `from` is taken from it too.
+- **The token's check inside the deadline**: the guard notes the arrival before it, and bounds the row's read on the
+  turn's route (`maxTimeMS`, `within`; 503 `busy` past it).
+- Tests: `till-turn.flow` +8 (59 in all): the review's R1, R4 and R7 as tests, red before the fix; a lost
+  compare-and-set then a late read; the token's check bounded; the wait per `busy` path, out of tries, a deadline
+  before the read.
+
+The second follow-ups of #1427's fresh review (#1434, the coordinator's rulings), before the shell's side (#1418)
+aligns to the protocol:
+
+- **A till's own turn answered by its name.** At `installing` and after, the ask answered `turn_held` with the asker
+  as the holder, for the same version too: a shell whose install aborted and which lost the turn's name was refused
+  for good (its printing refused, *Go on without it* `holder_not_silent` while it was heard on its old version,
+  *Release its devices* `nothing_refused`). Now its ask, of any version and before `runs_version`, is answered
+  `own_turn` with the turn's name, version and step, `retryAfterSec: 0`, and the shell ends it by its word
+  (`give_back`, `verdict: back`, `started`, its verdict). An own legacy hold ends at an ask that says `runs` (passed
+  when it runs that version); without `runs` it is answered `own_turn` with `legacy: true`, and its `give_back` now ends
+  it.
+- **The presence row read for a device registered here.** `holderElsewhere` and `receiptOpenOn` trusted a local
+  registration without reading the row: one left behind after another process took the bridge over gave the yes's
+  part, and counted the receipts, in a process that no longer held the device. Now the live row decides.
+- **The turn's protocol in one page**, `docs/architecture/the-turn-protocol.md`: every question, answer, code, word and
+  wait, and what a shell does on each. The design page's rows 39, 41 and 78 and its block step 2 agree with it (row 78
+  still had the shell give the turn back after a second question it got no answer to).
+- N1: a failed bounded step in the confirm (`MaxTimeMSExpired`, a network or server-selection error) is `busy`, no
+  longer a 500. N2: `device_moved` and `out_of_tries` whose end of the turn may not have landed wait 0. N5: a device
+  move refused after its write undoes all of it (the name, the start page, the devices moved off), not only the devices
+  moved on. N6: the device turn's read of the record is bounded (`REFUSAL_READ_MS`, 3 s, `maxTimeMS` too), and a read
+  that fails or runs past it prints nothing, in our own words (`DeviceRefusalUnreadError`, a `device_busy`).
+- Tests: `till-turn.flow` +8: review 2's V4 as tests (red before the fix), the legacy hold, the row of another
+  process, N1, N2, N5 and N6.
+
+Its fresh review blocked on the protocol page: the shell is built to it. Mend 1, as the coordinator ruled:
+
+- **F1, F2: the shell's word at its start, one rule.** The hub ends a turn on `give_back` or `verdict: back` at once,
+  so a shell that said either while its installer could still run would let a second till install. The page's
+  section 6 is now ONE rule for a kept turn name and an `own_turn` alike (step × the version it runs, row 42's case a
+  `give_back`), and the shell says `give_back` or `verdict: back` for a turn at `installing` only once it knows that no
+  installer of that turn runs or can still start (a lock the installer takes, or its process seen to end, by platform);
+  until then it says nothing, and the hub keeps refusing (a test holds that).
+- **F3:** an own legacy hold ends only at an ask whose `runs` is its version; any other ask is `own_turn` + `legacy`
+  (it ended at any ask with `runs` before, and the gate opened while that install could still run).
+- **F4:** the device move's undo restores the name and the start page only while they hold what the request wrote, and
+  puts a device back only while no other till carries it. **F5:** a primary stepping down, a write concern not met, a
+  client not connected answer `busy` in the confirm; the page says that any other HTTP answer to either question is no
+  answer. **F6:** a way back refuses the till's printing, as an install does (the verdict `failed` sets `refusing`).
+  **F7:** `REFUSAL_READ_MS` 10 s. **F8:** a test reads the record's `maxTimeMS`.
+- **The page:** the ask's checks in the hub's order (`no_turn` first on the cloud; the till's own unheard yes now ended
+  BEFORE the checks of the version, so `not_offered`, `runs_version`, `stopped` or `passed` no longer leave its printing
+  refused for 2 minutes); every `ack: false`; `installing` said once per turn, and said again answered `ack: true,
+  acted: false` with `installingAt` kept; `own_turn` carries `backTo`; the design page's line on a page that holds a
+  port no longer says a shell gives back an unheard yes.
+- Tests: `till-turn.flow` +9 (76 in all): PE, PG and PD of the review, P3, P7, F4, F5, F6, F8.
+
+Its second review blocked on the page again (the hub held). Mend 2, as the coordinator ruled:
+
+- **The way back asks the second question, as the design says** (ruling 1). Mend 1's F6 refused the till's printing
+  from the verdict `failed`, with no look at whether the till sold: a sale in hand at that verdict was cut, and a
+  second question then asked for the way back was answered `stale`. Now the verdict keeps the turn at a step of its
+  own, `failed` (`failedAt`), refusing nothing, the gate held. When the till is free its shell asks the second question
+  naming the turn; the hub makes an install's checks but the rollout's stop, and its sealed yes keeps `going_back`
+  (`wayBackAt`) and refuses from then. A `no` there ends nothing (`backToFailed`); a sealed `going_back` asked again is
+  yes again, nothing renewed (no `stale` there); `started` under the version before, or `verdict: back`, ends the turn
+  from `failed` too.
+- **A person's way out** (ruling 2): "End this till's turn" on the Desktops page, an Administrator's only, with a
+  dialog that says the till may still be installing and a reason kept in the audit log, once the turn has had no word
+  for 15 minutes (`till-turn-page.service.ts#endTillTurn`, `POST …/rollout/tills/:desktopId/end-turn`). The page says
+  how a shell knows its installer has ended: it spawns the installer itself and keeps its process id and start time
+  right after the spawn; between the kept acknowledgement and the kept id, a boot since, or no process from the
+  installer's path nor one it started.
+- Ruling 3: `verdict: back` from `started` only once no installer of a way back runs. Ruling 4: `own_turn` first, on
+  the cloud too, before `no_turn` (a shell's ask at its next report got `no_turn` and would install as built). Ruling
+  5: the page says the shell runs as a single instance, restores its own refusal at start from a kept step, that a way
+  back a person or an admin asks for is not built, and the known limits.
+- The Desktops page's part of `till-turn.service.ts` became `till-turn-page.service.ts` (the file neared 1 000
+  lines); the rule file's "The turn" became the part `.claude/rules/nodes/the-turn.md` (40 000 characters).
+- Tests: `till-turn.flow` +5 (81 in all): Q1 of review 2 as a test (red before the fix), a receipt open and an unsealed
+  way back's yes, the words at `failed`, "End this till's turn" (refused to a seller and a manager, refused before 15
+  minutes, audited, the next till's yes), `own_turn` first on the cloud.
+
+Its third review blocked on a race (F1) and the page. Mend 3, as the coordinator ruled:
+
+- **An undo never touches a sealed turn** (ruling 1). A way back's confirm whose seal landed but answered past its
+  deadline (`busy` 0) left its undo running; the till, asking again at once, was answered `yes` (the seal stood) and
+  went back, and then the late undo put the turn back at `failed`: the way back ran with nothing refused. Every undo of
+  the confirm (`ours` for an install, `backToFailed` for a way back, the catch's and a met unsealed yes's alike) now
+  matches only a yes of that confirm NOT sealed: a seal that landed stays, an install's until the till's ask ends it, a
+  way back's answered `yes` again. This reverses #1427 mend 1's "sealed or not" for the undo; the ask still ends an
+  unheard `confirmed`, sealed or not.
+- **End this till's turn keeps a refused till's devices refused** (`silentRefused`, as *Go on without it*; ruling 2):
+  the admin releases them with "Release the devices of …" after a look at the till. Dialog text in four languages.
+- A device move onto a till at `failed` is taken (`liveTurnOf`; ruling 4): nothing is refused there and the way back's
+  question reads the devices again. `started` said again at `started` is `acted: false` (ruling 5).
+- The page: the `installing` row with the turn's version running says `started` only once no installer runs; the
+  `going_back` row asks the second question again before it goes back; "A kept turn the hub has ended" (on `stale`, or
+  `own_turn` no more: drop it, lift the shell's refusal only once no installer runs); no new sale from the second
+  question to its answer; what the shell looks for before the installer's id is kept (its path and the app's
+  uninstaller path, a re-launched copy elsewhere not found); the known limit of a till that sells at `failed`.
+- Tests: `till-turn.flow` +5 (86 in all): review 3's Z1 and its install twin (red before the fix), a seal landing
+  between a second confirm's read and its undo, a move at `failed`, `started` said again; End's test proves the
+  refusal kept and released, and 404 for another org's till. #1425's late-seal test now holds the seal kept.
+
+Its fourth review blocked: after End, the shell's next ask got a NEW turn, whose `installing` (through mend 3's
+`heardInLaterTurn`) freed the refusal End had kept, while the ended turn's installer might still run. Mend 4, as the
+coordinator ruled:
+
+- **An ended turn is not replaced by a new one** (ruling 1, `till-turn.service.ts#endedTurnOf`). An ask, a second
+  question or a legacy manifest from a till with its own `silentRefused` entry (its turn ended by End or *Go on
+  without it* while it refused) is answered `turn_ended` naming that turn and its version (10 s), never a turn, on the
+  cloud never `no_turn`, until a word naming THAT turn (`acted: false`) or the admin's release frees it.
+  `heardInLaterTurn` is gone: a word of a later turn frees nothing. The page's section 6: the shell keeps the ended
+  turn and its installer's identity, asks no turn while it holds one, and says that turn's word once no installer of
+  it runs; sections 2, 3, 4, 5 and 9 say the same.
+- **A way back's sealed yes said again moves `wayBackAt` forward** (ruling 2, `$max`): the gate's 15 minutes and the
+  holder's silence run from the latest `yes` the till was told; the refusal is untouched.
+- The rule file says that "an undo never touches a sealed turn" is the confirm's own undo; `kept_yes_met` still ends an
+  install's sealed `confirmed` (ruling 3).
+- Tests: `till-turn.flow` +5 (91 in all): review 4's Y2b as a test (red before the fix), `started` and the admin's
+  release free it, a later turn's word frees nothing, the gate's clock moved by the repeat; mend 3's two tests of a
+  later turn rewritten to `turn_ended`.
+
+Its fifth review blocked: a way back's yes said again moved the gate's clock but not `lastWordAt`, so *End this till's
+turn* counted its 15 minutes from the first yes, and an Administrator could end a way back the till had been told to
+run a minute before. Mend 5:
+
+- **The repeated yes is a word of the turn** (F1, `till-turn-confirm.service.ts#confirmTurn`): at a sealed `going_back`
+  it moves `lastWordAt` with `wayBackAt` (`$max`), so End (`till-turn-page.service.ts#turnEndable`) counts from the
+  latest yes, and an End that read the turn before it gets `turn_changed` (its write matches the `lastWordAt` it read).
+- **The words** (F2): End's dialog (`desktops.rollout.endTurnWarning`) and the list of tills kept refused
+  (`rollout.silentRefused`) say the till gets no new turn until it reports how that install ended; `rollout.silent`
+  no longer says "heard from again"; en, bg, de, mk. The design page's row 41 names `turn_ended` and the kept refusal.
+- **The page** (F3, F4): section 6, a shell that lost its disk state and learns the turn from `turn_ended` says
+  `started` (it runs that version) or `give_back` (another), only once it knows no installer runs; section 5 and the
+  waits table count the repeated yes as a word; section 8 and the known limits: a till with a kept ended-turn refusal
+  is withheld on a legacy manifest (204), and since a shell from before the turn cannot name it, only the admin's
+  release frees its devices.
+- origin/master merged: `fiscal/device-turn.ts` keeps the bounded read (N6) inside #1448's `!opts.printsNothing` guard.
+- Tests: `till-turn.flow` +1 (92 in all): review 5's W1 (End at 15 min 5 s from the seal, 65 s after the repeated yes:
+  `turn_not_quiet`, the gate held; at 29 min 10 s: ended, the devices still refused); red with `lastWordAt` not moved.
+
+## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
+
+B49's known limit is closed: a held request whose client went is dropped during the hold, never sent, even when the
+client sent bytes after its body (a pipelined request, a stray CRLF, RFC 9112 §2.2) or reset the connection.
+
+- Every connection the LAN and the console accept (`ingress::serve`, `serve_tls`, under the TLS too) gets a
+  `ClientWatch` on its socket's OS handle, which `serve_connection` puts in each request's extensions. `forward` holds
+  a `Watching` from the moment a request is held (before its body is read whole) until the API's port took it, and
+  never longer: not on the way to the API, not a WebSocket's pipe. `ClientWatch::gone` ends when the peer has sent its
+  FIN or reset while a request is held; `serve_connection` then drops the hyper connection, and the request in it with
+  it: never sent, its place in the hold given back, `DROPPED_WORDS` logged by `Held`'s drop, and nothing pipelined
+  behind it read or sent.
+- ⚠ **A held request's client is watched below hyper (`ingress::ClientWatch`, #1404)**: hyper (1.12,
+  `mid_message_detect_eof`) looks for the close only while its read buffer is empty, and a pipelined request or a
+  stray CRLF stays in it. The socket is asked, never read, so no byte hyper has not read is taken:
+  - Linux: a duplicate of the socket (`F_DUPFD_CLOEXEC`) on tokio's reactor (`AsyncFd`, its own epoll item,
+    edge-triggered) wakes the watch at each event: data, the FIN, a reset. At each wake `poll(2)` is asked with no wait
+    for `POLLRDHUP` (the FIN, even behind unread data), `POLLHUP` or `POLLERR` (a reset). Made when a hold begins,
+    dropped (off the reactor, closed) when it ends.
+  - Windows: `WSAPoll` with no wait every 50 ms, for `POLLHUP` (the FIN, behind unread data too) and `POLLERR` (a
+    reset). Not on the reactor: AFD's poll under mio is level-triggered for data, so a watcher there would wake without
+    end on bytes hyper left unread, and mio has no way to register a socket's duplicate beside it. 256 held requests
+    looked at 20 times a second for 10 seconds is nothing.
+  - Measured with a probe in the test of 48 KiB behind the sale: the FIN was seen with 41 132 bytes still unread in
+    the socket, on both (Linux `POLLRDHUP`, Windows `POLLHUP`); a reset gave `POLLRDHUP | POLLHUP | POLLERR` on Linux
+    and `POLLHUP | POLLERR` on Windows. A `peek` would have seen the data and never the FIN behind it.
+  - Off Linux and Windows (no target of the server's) the client is not watched: hyper's own look is all.
+  - A client that half-closes (`shutdown(SHUT_WR)`) while its request is held and still reads is taken for gone and
+    gets nothing back, as hyper's own `half_close(false)` does when it sees the EOF itself; no LGR client half-closes
+    (said in #1421).
+- What the tunnel holds is not touched: global's `tun-cancel` and `tun-ws-close` end it, as in B49.
+- The backstop stays: a sale, a cash-sale invoice and an order re-sent with their `Idempotency-Key` get the first
+  answer (`pos-idempotency.flow.test.ts` "a retry after success returns the first response and does nothing new",
+  `invoice-idempotency.flow.test.ts` "a retry returns the same document; a different body with the key is 422",
+  `create-request-id.flow.test.ts` "the same id twice makes one document, and the second answer is the first
+  document", for a supplier order and a customer order).
+- Tests: `cargo test ingress::` (36). `pipelined_client_close_is_not_seen_known_limit` is now
+  `a_held_request_with_another_pipelined_behind_it_whose_client_goes_is_never_sent`, beside the stray CRLF, the reset,
+  48 KiB unread behind the FIN, the same over TLS, a client that sends more during the hold and stays (forwarded, both
+  answered), and `the_client_s_socket_is_watched_only_while_a_request_of_it_is_held`.
+
+## The #1404 watch's follow-ups (2026-12-20, FR-20.124, #1421)
+
+- Said: a client that half-closes while its request is held is taken for gone (the B49 ⚠ of
+  `.claude/rules/nodes/supervisor.md`, and the #1404 section above).
+- Pinned where `forward` ends the watch:
+  `a_client_that_half_closes_once_its_held_request_has_gone_on_still_reads_its_answer`. A client pipelines a GET
+  behind a held sale; the hold ends and the stand-in API takes the sale and waits; the client half-closes and still
+  reads the sale's 200. hyper does not see that half-close (the GET is in its read buffer), and the watch has stopped
+  looking. Red when `forward` keeps its `Watching` past the API's port (`drop(watching)` →
+  `std::mem::forget(watching)`), which all 36 tests of #1404 let pass.
+- Headroom for the watch's descriptor: the systemd unit (`service::systemd_unit`, and
+  `packaging/linux/lgr-server.service`, which must say the same) sets `LimitNOFILE=65536`
+  (`service::UNIT_OPEN_FILES`). Each held request keeps a duplicate of its client's socket on Linux, about 256 more at
+  a full LAN hold, against the soft default of 1024. `service.rs#the_unit_leaves_room_for_a_full_hold_s_descriptors`
+  pins it. A unit reaches a master only with its package (B44's trap), so the drop-in the update helper writes at each
+  of its starts (`service::stop_limit_dropin`, `/etc/systemd/system/lgr-server.service.d/stop-limit.conf`, B44's
+  `TimeoutStopSec`) carries `LimitNOFILE` too, from the same constant, for a master updated by a bundle. Every
+  drop-in written before says otherwise, so the helper writes it again once and runs `daemon-reload`
+  (`service::keep_stop_limit`, which reloads after each write; at the service's start `stop_limit::run` wakes the
+  helper for it, as for B44 W6). systemd applies the limit when it next starts the service (an update's switch, a
+  restart, a reboot), never to the one that runs. `service.rs#the_drop_in_carries_the_units_limit_of_open_descriptors`
+  pins it: the drop-in says what the unit says, and one from before #1421 is written again and reloaded.
+- The flake of B49: `a_request_waits_for_an_api_that_is_away_and_reaches_it_once_it_is_back` and
+  `a_request_held_to_the_end_of_its_budget_is_a_503_with_retry_after_and_never_sent` failed 2 runs in 25 of
+  `cargo test ingress::` on Linux, and `a_hold_holds_every_request…` with them. Their API that is away was a port
+  found free and let go (`free_port`), which a test running beside them was given for its stand-in API: it answered
+  requests that were to be held, or held the port when the API came back. `away_api()` binds a socket and keeps it,
+  not listening, so a connect is refused and no other test gets the port; `listen` on it is the API back. The
+  tunnel's tests of the hold had the same `free_port` (`a_stream_waits_for_an_api_that_is_away_and_reaches_it_once_it_is_back`
+  and `held_to_the_end_of_its_budget_a_stream_is_a_503_with_retry_after_and_never_sent` failed together in a whole
+  `cargo test` on Linux): they take `tunnel.rs`'s own `away_api()`.
+- The same race, the other way, in two tests of the console that close their port and then look at it again
+  (`a_console_stopped_with_its_round_lets_go_of_its_port`, 2 runs in 50 once the first was fixed, and
+  `the_console_opens_with_its_token_only_and_keeps_its_session_to_itself`): a test beside them was given the port
+  within the 100 ms they wait. `listener_off_the_ephemeral_ports()` listens below the ports the OS hands out (Linux
+  32768-60999, Windows and macOS 49152-65535), so no port 0 and no connect gets it once it is closed.
+- With all of it: `cargo test ingress::` (37) passed 50 runs in 50 on Linux (WSL Ubuntu 24.04).
+
+## An API that stands by (2026-12-20, FR-20.125, B51 steps 1 and 2, #1282)
+
+A master's update with no gap starts the next version's API beside the one that serves, on the same database, and hands
+over to it only once it has proven itself (`docs/architecture/updates-without-a-gap.md`, the handover's steps 3 to 5).
+B51 builds the API's half; the supervisor's side is B52. Steps 1 and 2, built here:
+
+**The three kinds of migration step** (`packages/migrations/src/registry.ts`). Every step is on one list: `CONTRACT`
+(as built, #980: held until the version is settled), `BESIDE` (new: marked as safe beside the version before, run by a
+standby and once more as it begins to serve) or `AT_A_RESTART` (new: every other; never run in a handover: one that
+waits makes the update a restart at the quiet gate, row 7). Every step built before B51 is on `CONTRACT` or
+`AT_A_RESTART`; `BESIDE` is empty. The runner's standby run (`runner.ts#RunOptions.standby`) runs only the marked steps:
+one not applied over its whole collection, one applied again over only what was written since its last run began
+(`MigrationContext.since`, the record's `ranFrom` less `WRITE_LAG_MS`, 60 s), and says what waits
+(`RunResult.waiting`: the first step not marked, and every step after it). The second run, as the API begins to serve,
+is the same run once more (`migrations/start.ts#runMarkedAgain`; its call on the control socket's serve is step 3).
+Timed over 100 000 documents: the first run examined all of them in about 2 s, the second the 1 000 the version before
+wrote since, in about 50 ms (`integration/migrations-standby.flow.test.ts`, which counts the documents the database
+examined with its profiler: a second run that rescanned took 0.2 s there and examined 100 500).
+
+**The standby** (`packages/api/src/front/standby.ts`, `unified.ts`). The supervisor's word is `LGR_API_MODE=standby`;
+no word is the start as before, and a word this API does not know stands by too (said at error level). A standby
+connects with `connectDB({ readOnly: true })` (no index, no collection), runs only the marked steps, checks no legal
+series, starts no start-up task and no scheduler (so takes no lease and opens no fiscal device: the time sync is one of
+them), and answers on its port only the supervisor's proof (`GET`/`HEAD` of `/`, `/index.html`, `/api/health`,
+`/api/ready`, `/ui/*`), every other request and every socket's upgrade 503 `standby`, before routing. Its control socket
+gives `status`, `fiscal`, `setup` and `stop`, and not `backup`, `replication` or `migrations/release` (404). Its status
+carries `standby`: the word, since when, the version (`LGR_SERVER_VERSION`) and its check of itself, made again when
+older than 10 s: the database answers, every model reads a document through its schema (5 s each), and no migration
+step waits that is not marked. `integration/standby-start.flow.test.ts` starts a real master as a standby on a database
+the version before left, and watches that database's change stream from before the start to after the stop: no write,
+no collection, no index; no scheduler in the status; the proof answered and everything else refused.
+
+What a standby writes, and why the version before can live with each:
+- with no marked step to run (every release so far), nothing at all: its run reads `_migrations` and takes no lock;
+- with one: a lock of the marked steps' own (`_migrations.__beside_lock__`, since the review of steps 1 and 2: as first
+  built it took the migrations' lock, `__lock__`, and said that the version that serves takes that one only to release
+  the contract steps it held, which was false: its runner takes it at EVERY start of its API, a respawn included, and
+  would have waited behind a standby's run, not serving); and the record of each marked step, under an
+  id the version before does not know, which its runner never reads (`migrationStatus` lists it as unknown) and its
+  status lists only if this version later fails its confirmation (`misread-steps.ts`);
+- the marked steps' own writes, which add and never change what the version before reads (the rule of `BESIDE`).
+
+Its rules:
+- ⚠ **Every migration step is on ONE of the three lists of `registry.ts`**: `CONTRACT`, `BESIDE` or `AT_A_RESTART`,
+  put there when it is written. `unit/migration-kinds.test.ts` fails a step on none, on two, or a list naming a step
+  that is not released. When in doubt, `AT_A_RESTART`: it costs a restart at the quiet gate, never a misread.
+- ⚠ **A step marked `BESIDE` adds and never changes** what the version before reads, and its run again is bounded by
+  `ctx.since`: it finds its documents by an index that holds the time field, never by a scan of the collection, and its
+  own writes do not move that field (a raw driver write stamps no `updatedAt`). A step whose documents have no such
+  index is not marked. `unit/migration-kinds.test.ts` fails a marked step whose file never reads `since`.
+- ⚠ **A standby writes nothing at its start but what a marked step needs**: a new write at the start (a start-up
+  task, a check that may lock, a scheduler, an index build) goes behind `standby` in `unified.ts`, or the serve's word
+  (B51 step 3). `integration/standby-start.flow.test.ts` fails any write, collection or index a standby makes.
+- ⚠ **A standby's run never re-records or accepts a checksum** (`runner.ts#checkSums`): the version that serves reads
+  those records too. A changed one stops it as it stops any run.
+- ⚠ **A standby's control socket has no handler that writes**: `backup`, `replication` and `migrations` are given only
+  to an API that serves (`unified.ts#serving`). The handlers are read at each ask: the serve adds them to the same
+  object.
+
+## An API told to serve (2026-12-20, FR-20.125, B51 steps 3 and 4, #1282)
+
+**What the review of steps 1 and 2 found, and its rulings.**
+- *The lock.* A standby's run took the migrations' lock, which the version that serves takes at every start: a respawn
+  of that API would have waited behind it. It takes a lock of its own now (`runner.ts#BESIDE_LOCK_ID`,
+  `_migrations.__beside_lock__`), and a normal run of this version that runs a marked step takes that one too, after its
+  own. A version that does not know it lists it in `--status` as a step it does not know while a run holds it, and
+  after a run that was killed until its 10 minutes lapse (as first written: "only while a run holds it", corrected by
+  #1435's mend 1; cosmetic, nothing reads it).
+- *The finish mark.* A marked step applied long ago by a normal start ran again in every later standby, from its old
+  `appliedAt`; and one a standby ran, whose handover was called off, was never filled by the restart that then switched
+  to its version (the version before had written in the old shape meanwhile). A marked step is finished now only when
+  an API carrying it begins to serve: after its word (`start.ts#finishMarkedSteps`, `runner.ts#finishMarked`), or at a
+  normal run, whose API serves next. A record with `finishedAt` is never run again (but by #980's `failedVersions`); a
+  record with `ranFrom` and no mark is taken again from `ranFrom` by ANY later run, normal or standby
+  (`runner.ts#unfinished`); a record with neither is a normal run's, finished. And a standby with a step waiting that is
+  not marked runs nothing at all, not the marked steps before it: the restart's run applies them all. A version from
+  before B51 reads a record by its id, its checksum and `appVersion` alone, and never reads `ranFrom` or `finishedAt`.
+- *The margin.* `WRITE_LAG_MS` (60 s) holds only when every write path of the version before stamps the field the step
+  reads by, and no write outside a transaction outlasts it. `MigrationContext.sinceFilter(field)` adds the cheap guard:
+  the field from `since`, or an `_id` built from `since` on, which catches an insert that stamped no time field.
+- *The test of `since`.* `unit/migration-kinds.test.ts` matched the word anywhere; it matches `ctx.since`,
+  `ctx.sinceFilter`, or either destructured from the context, with comments left out.
+- *`LGR_API_MODE=serve`* is the start as before; any other word this API does not know still stands by.
+
+**Step 3, "serve" on the control socket** (`front/standby.ts#serve`, `POST /serve`, `unified.ts`). In order: the
+marked steps once more (`runMarkedAgain`; a step that still waits and is not marked refuses the serve, 500, and the API
+stays a standby, having written nothing), each device the server held over TCP marked as lost (step 4; first built
+before the marked steps, moved after their check by mend 1), the legal series' checks a normal start makes before it
+serves, the indexes (`connection.ts#buildFromNowOn`, then `indexes/verify.ts#buildDeclaredIndexes`: a
+standby's connection built none, and Mongoose builds a model's indexes once, at its `init()`, so turning the
+connection's options back on afterwards builds nothing), the control socket's writers, and the word: its port answers
+everything and takes the bridges. Only after the word, on the next turn of the loop: the finish mark of the marked
+steps, the start-up tasks and the schedulers (their leases are taken by their first ticks; the API before gave them
+back at its stop, and one an ended API kept lapses, row 81), and the devices. The answer says what the word found
+started and opened (`atWord`: nothing). B46's leftover is done: `verifyIndexes({ settled: true })` runs once the
+supervisor's release has run what the start held (`start.ts#StartOptions.afterRelease`), and once at a release that
+found nothing held. `integration/standby-start.flow.test.ts` tells a real master that stands by to serve: it says that
+it serves in about 3 s, with no scheduler started and no device open at its word; the printer it held is lost when it is
+told and opened after; another home's printer is not touched; told with a step that waits, it stays a standby.
+
+**Step 4, the devices the server holds over TCP** (`websocket/fiscal-server-holds.ts`, `controllers/fiscal-device.controller.ts`,
+row 94). `FiscalDevice.serverHeldAt`, a field of the node (`meta.generated.ts`), so a move never carries it: written by a
+Connect that opens a device over TCP; removed by a Disconnect, a Connect that fails (the printer off, an address
+refused, another holder), another holder that takes it (`heartbeatServerHolds`), a deactivation by its route or an
+edit, an edit off TCP, and an edit to another manufacturer while it is open (which now also frees its presence row).
+The stop lets the device go and keeps the mark. On a master, the API told to serve marks each such device as lost once
+no step waits (`markServerHeldLost`, `bridgeLostAt`), and `startTasksAndSchedulers` opens them (`reopenServerHeld`), so
+after the word at a serve, and at a plain start: each with the Connect route's checks and one more (it is active, which
+that route does not refuse), of the orgs whose home is here,
+once no live presence row of another process holds it (20 s at most); one held still at the end is another's, its mark
+removed; one that does not open keeps its mark and is not marked `error`. `integration/fiscal-server-held.flow.test.ts`.
+
+Its rules:
+- ⚠ **A marked step is finished only when an API carrying it begins to serve** (`finishedAt`, written after the word,
+  `start.ts#finishMarkedSteps`, or by a normal run, whose API serves next). Any run takes a record with `ranFrom` and no
+  `finishedAt` again from `ranFrom`, and none runs one with it. Never write the mark before the word: an API ended
+  before it must leave the steps for the restart to fill what the version before wrote meanwhile.
+- ⚠ **A standby's run takes the marked steps' own lock** (`__beside_lock__`), never the migrations' lock, which the
+  version that serves takes at every start of its API. The lock is in `_migrations` while a run holds it, and after a
+  run that was killed until its 10 minutes lapse: a version from before B51 lists it in `--status` meanwhile as a step
+  it does not know (cosmetic: nothing reads it).
+- ⚠ **A step is marked `BESIDE` only if every write path of the version before stamps the time field it reads by**
+  with the time of the write, and no write of it outside a transaction lasts longer than `WRITE_LAG_MS` from its stamp
+  to its commit. Its author checks each writer of the collection in the version before (a raw driver write stamps
+  nothing; a `bulkWrite` stamps every document at its start), and reads by `ctx.sinceFilter(field)`, which catches an
+  insert that stamped nothing by its `_id` only when that is an `ObjectId` built at the write (a string `_id` carries no
+  time). An update that stamps nothing is caught by neither, and so is a write that carries an older stamp (a document
+  replayed or replicated with the `updatedAt` or `_id` of where it was first written): such a collection is not marked.
+- ⚠ **A standby's check fails on a declared index its serve would have to build**: one missing from a collection that
+  holds documents, which no marked step built (`db/indexes/verify.ts#missingDeclaredIndexes`, the check's
+  `indexes.missing`). The serve's `buildDeclaredIndexes` is bounded only by that check: over a shop's documents one
+  build takes seconds to minutes, and the serve has 30 s (row 10). A new version's plain index on such a collection is
+  built by a marked step, or that version is switched to by a restart (row 7).
+- ⚠ **Nothing that writes, holds or opens runs before the serve's word, but what the serve itself needs**: no scheduler
+  (no lease), no device opened, no bridge. A new part of the start that does goes after the word (`afterWord` in
+  `unified.ts`), and the answer's `atWord` must stay `{ schedulers: 0, devicesOpen: 0 }`. A serve that is refused writes
+  nothing of its own: the devices are marked lost (`markLost`) only after the marked steps' run found none waiting.
+- ⚠ **A device the server held over TCP is opened again only from its mark** (`serverHeldAt`), and every path that ends
+  the server's hold removes it: a start opens again only what a stop let go. A device that does not open keeps its mark
+  and is never marked `error`. The open may come 20 s after the list was read: each device is read again once held
+  (marked, active, over TCP, its org's home here, `reopenServerHeld`), and one changed meanwhile is let go (`gone`).
+  The reopen checks more than the Connect route, which does not refuse an inactive device.
+
+**The review of steps 3 and 4, and mend 1** (#1435). The review blocked the change on its first finding; each ruling and
+what was done:
+- *The reopen opened what had changed while it waited.* It read the marked devices once and opened each up to 20 s
+  later, so a device deactivated, disconnected, edited off TCP, or of an org that moved, during the wait was opened all
+  the same and written `online`. Once it holds a device it reads it again (`_id`, its org, marked, active, TCP, the home
+  scope) and opens it with its address as it is now; one gone is let go and said `gone`
+  (`websocket/fiscal-server-holds.ts#reopenServerHeld`). `integration/fiscal-server-held.flow.test.ts` deactivates one,
+  moves one off TCP and moves the other org while the reopen waits: none opened, none `online`, the fourth opened.
+- *The indexes at the serve had no bound.* `buildDeclaredIndexes` builds in the serve's 30 s every declared index the
+  standby's connection did not, and one over 600 000 documents takes seconds to minutes (the review's probe D). The
+  standby's check of itself now lists each declared index missing from a collection that holds documents
+  (`db/indexes/verify.ts#missingDeclaredIndexes`, read after its run of the marked steps, so an index one of them built is
+  there) and fails on any, so that version is switched to by a restart (row 7). `integration/standby-start.flow.test.ts`:
+  an org the version before kept without `slug_1` fails the check, read only; the database the version before left with
+  its indexes passes.
+- *A refused serve wrote.* `markLost` ran before the marked steps' check, so a serve refused for a step that waits had
+  marked the devices lost. It runs after that check now; the test of the refusal holds a marked printer of a home org,
+  and the change stream sees no write.
+- *The since-rule* says that the field is stamped with the time of the write, that `sinceFilter`'s `_id` half catches
+  only an `ObjectId` (the review's probe C: a string `_id` inserted with no time field is missed), and that a write
+  carrying an older stamp (replayed, replicated) is caught by neither.
+- *Tests that each guard is there.* `markServerHeldLost` with an inactive and a serial device marked; the reopen's
+  default wait, 20 s, timed against a row that lapses at 17 s and one that stays live; a Connect that opens a serial
+  device (its open stood in for) writes no mark.
+- The rule text said the Connect route checks that a device is active; it does not, the reopen does.
+- The section of these rules moved whole from `.claude/rules/nodes.md`, at the size limit, into its part
+  `.claude/rules/nodes/standby.md`, with the known limits: a standby's run killed mid-step leaves `__beside_lock__` until
+  its 10 minutes lapse, and a normal run of that version waits for it holding the migrations' lock, so a respawn of the
+  API that serves waits behind both; and a device another server process still holds after the 20 s (`kind: 'server'`,
+  the API before not yet let go) is read as another's, its mark removed, and nobody opens it again until a person's
+  Connect.
+
+**The follow-ups of review 3** (#1448, 2026-12-21). Review 3 of #1435 probed three windows; each is closed:
+- *A Disconnect or a deactivation while the reopen's open was in flight.* The route's close found no connection yet (a
+  printer is registered only once its open ends), let the hold go and removed the mark; the open then ended and wrote
+  `online` all the same (`b51-rv3-race`: open, `online`, deactivated). Now the reopen reads the device again, opens it
+  and writes `online` in the device's turn (`deviceTurn`, with the new `printsNothing`: queued with the prints, refused
+  by no till's update, no opener), and so do a person's Connect, Disconnect and deactivation (DELETE, and an edit that
+  deactivates, moves off TCP or changes the manufacturer). And the `online` write is one `updateInOrg` whose filter is
+  "still marked, active, over TCP, of a home org": when another process changed it, what was opened is closed and let go
+  (`gone`). `integration/fiscal-server-held.flow.test.ts`: the open delayed 800 ms and the route at 300 ms, for a
+  Disconnect and for DELETE (closed, not `online`, no mark, no row, no socket left open on the printer); the same with the
+  route's own write delayed 1 s, the window only the turn closes; a raw write by "another process" of each of the four
+  conditions during the open (`gone`, closed).
+- *The index check compared keys only.* `vatregisterentries` and `possessions` declare one key twice (plain and
+  unique-partial), so with `vat_row_frozen_unique` dropped the check listed nothing and the serve built a unique index
+  over the VAT register inside its 30 s. A declared index is now there only by its name, its key and each option that
+  changes what it enforces (`db/indexes/verify.ts#declaredIndexThere`), in the standby's check and in the verification;
+  and the serve reads the check again itself (`indexCheck`) before `markLost`, refusing on any, since the supervisor's
+  status may be 10 s old and the supervisor is not built yet. A refused serve writes nothing (it wrote `bridgeLostAt`
+  when it was refused in its later parts). `integration/declared-indexes.flow.test.ts`: a database every model's
+  declarations built lists nothing; the frozen-rows index dropped, rebuilt without `unique`, without its filter or with
+  another, under another name, its name over another key, a TTL index with another expiry and a sparse one built dense
+  are each listed. `integration/standby-start.flow.test.ts`: a real standby told to serve over an org without `slug_1`
+  refuses (`took`: `migrate`, `indexCheck`), and its change stream sees no write.
+- *A predecessor holding a device past the 20 s lost its mark.* The API before heartbeats its rows until its stop lets
+  them go, after its wait for a fiscal operation (up to 1710 s), so the reopen read its row as another's and removed the
+  mark. A holder of kind `server` is now waited for up to `SERVER_HOLDER_WAIT_MS` (1765 s) and the device opened once its
+  row goes; past that it keeps its mark. A person's holder after 20 s is theirs, as before.
+- *Operator visibility.* The verification's report carries `refuseHandover`, the declared indexes missing over
+  documents, in the control socket's `/status` (`indexes`) and `GET /api/admin/nodes/health`: a unique index that cannot
+  build sends every handover down the restart route, and both now say which. The verification itself matches as the
+  check does, so such an index is in its `failures` too.
+- The re-read test now changes each condition alone by a raw write (the mark, `isActive`, `connectionType`), adds a
+  Disconnect and an address change during the wait, and counts the printer's connections, so dropping any of them from
+  the read again fails it.
+- `docs/agents/code-graph.md` written again: its nodes row lacked `nodes/standby.md`.
+
+**Mend 1 of #1448** (2026-12-21, review 1 of #1450). The review blocked on the index check by name; four rulings more:
+- *An index is there under any name.* `declaredIndexThere` asks whether ANY index has the declared key, every option in
+  `ENFORCING` and a declared collation. MongoDB refuses the same key and options under another name (error 85,
+  `IndexOptionsConflict`) and builds nothing, so the name compared made the check list an index that enforces what is
+  declared and that no build would make: the serve refused for nothing, and again at each update (probe
+  `rv1-samekey-othername`, Org's `slug` rebuilt as `renamed_slug`).
+- *What is not there is said apart* (`declaredIndexGaps`): `wouldBuild`, its name free, the only case `createIndex`
+  builds, is what the standby's check and the serve refuse on (`missingDeclaredIndexes` returns it); a `conflict`, its
+  name held by an index of another key or other options, refuses nothing, since `createIndex` fails at once and builds
+  nothing (probe `rv1-samename`: the presence TTL at 3600 s, the frozen-rows index built plain, both refused under
+  their names). A conflict stays in the verification's `failures` ("needs an operator: drop it", with the index that
+  holds the name) and in its `conflicts`; the report's `refuseHandover` is now `wouldBuild`. Both in `/status` and
+  `GET /api/admin/nodes/health`.
+- *A Connect refused by the API before keeps the mark.* A holder of kind `server` answers 409 and the mark stays: the
+  Connect had removed it, so the reopen waiting for that API found the device `gone` once it let go, and nothing opened
+  the printer. A person's holder still removes it.
+- *The 409 `device_busy` path, tested*: a Connect, a Disconnect, DELETE and each edit that takes the turn (deactivate,
+  off TCP, another manufacturer) behind a print wait, answer 409 and change nothing (the mark, `isActive`, the status,
+  the type, the manufacturer, the connection, the presence row), and are done once the print ends; an edit of the name
+  takes no turn. The route's 30 s are shortened in the test (`setOpenCloseTurnWait`).
+- *A rule for the supervisor's block*: it asks the API before to stop within 20 s of this API's word, the one `DEAD_MS`
+  that `SERVER_HOLDER_WAIT_MS` counts for it (`nodes/standby.md`).
+- Tests: `integration/declared-indexes.flow.test.ts` (the two probes made real, each case of a conflict, the serve's
+  build changing nothing); `integration/standby-start.flow.test.ts`, a real standby with an operator's plain `slug_1`
+  passes its check and serves, the index left as it was; `integration/fiscal-server-held.flow.test.ts`, the Connect
+  during the wait for the API before, and the 409 path.
+
+**Mend 2 of #1448** (2026-12-21, review 2 of #1450). The review blocked on one case mend 1 left `wouldBuild`:
+- *An index that differs only in its expiry is a conflict.* With the declared name free, an index under another name of
+  the same key, `unique`, `sparse`, partial filter and collation, but another `expireAfterSeconds` (or one on one side
+  only), is refused by MongoDB 7.0 as "an equivalent index already exists with a different name and options" (error
+  85), which builds nothing (probe `rv2-options`). It was `wouldBuild`, so a presence TTL rebuilt by hand under another
+  name refused every handover for an index no build makes. `declaredIndexGap` now answers a `conflict` (`by: 'expiry'`,
+  `taken` that index) before `wouldBuild`; the verification's failure says "another index has its key and options but
+  another expiry". Every other option that differs makes MongoDB build a second index: still `wouldBuild`.
+- *What production would see.* Production's index list (171 collections, 759 indexes, mongod 7.0.30, read-only at
+  04:03Z) loaded into an in-memory 7.0 with one document a collection, then a global start's verification: this branch
+  and master both report no failure, no conflict and nothing to build, and the start built no index; a standby's
+  check of this branch lists nothing either. A control run (one index left out, the presence TTL loaded under another
+  name at 3600 s) showed both, and master's verification missed the second.
+- *The wait at the routes, said in `fiscal/devices.md`*: a Connect, Disconnect or deactivation behind a print waits
+  30 s, then 409; a Z or fiscal-memory report holds the turn up to `REPORT_MAX_MS` (≈ 990 s), so the 409 may come again
+  and again, and its words say a document is printing and to try again once it has finished.
+- Tests: `integration/declared-indexes.flow.test.ts`, each option difference against what MongoDB itself does (four
+  conflicts it refuses with 85, ten second indexes it builds), and the presence TTL under another name: no serve
+  refused, a conflict, the build changing nothing.
+
+## The grace mail (2026-12-20, FR-20.55, B38, #1107)
+
+FR-20.55 asks, beside the banner, for a daily mail to the admins in the 30 days of grace. lgrai.app sends it, never a
+server: it signs a linked server's licence and holds the admins' addresses, so the mail goes while the server is
+offline too. A server that never linked (a licence file from the start) has its banner only; one linked once and
+air-gapped since keeps its `ServerNode`, and is mailed.
+- `services/biz/licence/grace-mail.service.ts#graceMailTick`, the scheduler `licence-grace-mail` (every pod, every
+  `LICENCE_GRACE_MAIL_INTERVAL_MS`, 30 minutes; 0 off, as `.env.test`; on global only). It takes every org whose
+  HOME is a `ServerNode` (`org_homes.home`, a node of any status: mend 1), and mails its active Administrators
+  (`administratorFilter`) in the org's language (`en`, `bg`, `de`, `mk`; any other reads English): the last paid
+  day, the days of grace left, the date new till sales and sales documents stop and what keeps working, and a button
+  to the org's billing (`/settings/billing?orgId=<id>` since #1447).
+- **The days are the banner's** (`grace-mail.ts#graceMailDue` runs `licenceStatus`): from the paid-through instant to
+  the day before `restrictedFrom`, on the org's clock (`zoneOrBulgarian`), from 09:00. So a pilot paid through
+  1 March (UTC) is mailed 2 March to 1 April in Sofia, 31 mails, the last saying it is the last day.
+- **The date:** the later of what global last signed for the org (`LicenceGrace.paidThrough`, written by
+  `issueLicences` each time it signs) and what the org is entitled to now. Global signs nothing once the org stops
+  being entitled (a subscription past due or cancelled, a pilot revoked), and the server keeps the licence it holds:
+  the row is how global still knows the date. Entitled later (paid again while the server is offline): no mail.
+- ⚠ **The org's `LicenceGrace` row (`_id` = the org's id) is the day's lock**: one conditional write claims the
+  org-local day (`mailedDay` not that day, and no claim of that day younger than 30 minutes), so two processes, or one
+  after a restart, never mail a day twice. A claim a dead process left is taken over after 30 minutes; a day every
+  send of which the provider refused is given back for the next tick; a day with no admin or no mail key is settled
+  without mail (`lastMail.reason`).
+- ⚠ **The grace mail writes none of the org's data**: the org's home is a server. No `EmailLog` row (`log: false`); the
+  row's `lastMail` is the trace. `LicenceGrace` is class `N`, which keeps it out of a move's bundle (its
+  `orgPath: '_id'` would otherwise name the org's row); a backup bundle takes only models with an `orgId` path.
+- **Mend 1 (2026-12-21, the first review).** Whose: the orgs whose HOME is a server (`org_homes.home` is a
+  `ServerNode._id`, any status), not every org on a node's `orgIds`: an org moved back to global, or never moved, was
+  mailed, and a server that only listed the org was named. A send with no answer (a network error, the 60-second
+  timeout) settles the day `unclear` instead of giving it back (the mail may have gone); only an HTTP refusal gives
+  it back (`SendEmailResult.httpStatus`, new), and an error after a send never does. The claim's `at` is read at the
+  claim, not the tick's start. The mail names the last paid day in the org's zone (`lastPaidDay`), never "paid
+  through" the first day of grace. Known limits: the admins at Control (#1445), an org with no zone read as Sofia
+  against the server machine's zone, and the paid-through date as recorded at signing.
+- **Follow-ups (2026-12-21, #1447, review 2).** *An overtaken send was sent twice*: the claim's time was stamped once,
+  and the loop never checked it still held the claim, so a sender stalled 30 minutes in one send (3 admins) was taken
+  over, and the takeover sent to all three again (6 mails). Now the claim names its owner (`claim.by`), and before each
+  send one write matched by it refreshes `claim.at` and records the address (`claim.sent`); a lost claim stops the
+  loop, and a takeover keeps `claim.sent` and skips those addresses (`lastMail` lists them `earlierClaim`). The record
+  comes before the send: a process killed between them costs that one admin the day's mail, never a duplicate. *The pay
+  link names the org*: `?orgId=`, which the web app's router follows before any page (`follow-org-link.ts`): an
+  Administrator of the org (`/auth/orgs` now says `administrator` per org, from the role's `all`) is moved into it,
+  anyone else stays and the billing page says the link was for another org. Not `?org=`, the old dev handoff's, which
+  a return path drops. *Docs*: a linked-then-air-gapped server is still mailed; `LicenceGrace` is kept out of bundles
+  by class `N`; known limit (4), paid again while the server stays offline. Tests: the probe's case (a send stalled
+  31 minutes, three admins: three mails), a sender killed mid-list (the takeover mails only the rest), a slow live
+  sender not taken over, a refused day given back whole, the link naming the org; `unit/org-link.test.ts`; the org
+  list's `administrator` (`identity-session.flow.test.ts`).
+- **The admins at Control (2026-12-21, #1445, ruling 2 of B38's first review).** Global's `User`, `Role` and `Org` rows
+  of an org homed on a server are as old as the move below link level Full, the default, so the mail could reach a
+  person no longer an Administrator, miss a new one, and speak the org's old language on its old clock. Now the
+  server's API says, in its status, for each org homed on it (not fenced): the identity ids of its active
+  Administrators (the role's `all`, an active membership, an identity linked), sorted, at most 50, and the org's name,
+  language and time zone (`master-health.ts#orgAdminsOf`). The supervisor rebuilds that field by field into the
+  `health` frame as `orgAdmins` (`uplink.rs#org_admins_of`), sent in a session's first frame, then when it changes and
+  once an hour (`OrgAdminsSent`). Global keeps it on the org's `LicenceGrace` row as `fromHome` (`nodeId`, `at`,
+  `identityIds`, `name`, `locale`, `timezone`) for an org on the node's list and homed on it, ids of existing
+  identities only (`grace-admins.ts#recordHomeFacts`, from the uplink's `health` handler). The mail reads the home's
+  `linkLevel`: Full, the `User` rows as before; otherwise the server's list through `Identity` (active ones); no list, or
+  one naming nobody, the billing contact (the Stripe customer's email, 10 s; `billingContactEmail`), its last line
+  saying so (`whyBilling`). `lastMail.source` and `listAt` say which; the zone, language and name are the server's when
+  it sent them. A list older than 7 days still counts and is flagged on the licences page (`graceMailViews`, a column
+  "Grace mail"): the server sends it hourly while linked, so a week means a week unlinked, and the flag leaves three of
+  the grace's four weeks to ask the org. Both directions of the release: a cloud before it ignores `orgAdmins` (its
+  `sanitizeHealth` keeps known fields), and a server before it sends none, so the billing contact. The server's half
+  rides the next server release; the cloud's goes first. Tests: `licence-grace-mail.flow` (Control with a list, with
+  none, with one naming nobody, no billing contact and a failed lookup, Full unchanged, the server's language and zone,
+  a list from a former home, a stale list on the licences page), `node-uplink.flow` (what is kept and what is not, a
+  frame without the list, the older cloud), `master-health.flow` (ids only, the cap), `uplink.rs` (the frame's
+  entries, the hourly gate, a session's first frame).
+- **Mend 1 of #1456 (2026-12-21, a fresh review held).** (1) A server could name any identity id and global kept it
+  if the identity existed, so lgrai.app would mail a stranger in the org's name. Now `recordHomeFacts` keeps an id only
+  when global sanctions that person as the org's by the mirror's own rule (`apply.ts#membership`, FR-20.63), moved into
+  `replication/sanctioned.ts` and read by both: global's `User {orgId, identityId}`, or a join it recorded in a
+  sanctioning state (`sanctioningJoin`, B29; B40's proof of the mailbox). Anyone else is dropped and logged as a count;
+  a list that keeps nobody goes to the billing contact. The rule part says why the server's org name is still taken
+  (its readers are the org's own people), beside B29's "no word of its own". (2) Tests for an org homed on the node but
+  not on its `orgIds` (dropped) and a revoked node (keeps nothing). (3) `masterHealth` catches `orgAdminsOf` alone: the
+  frame keeps the backup, fencing and outbox figures and leaves the list out. (4) The licences page translates the last
+  mail's status (4 languages) and says no "no admins from its server yet" of a Full org (`GraceMailView.full`). Tests:
+  `licence-grace-mail.flow` (a stranger and another org's people dropped and never mailed, a B29-joined and a moved
+  admin kept, a refused join not; a list keeping nobody to the billing contact), `node-uplink.flow` (the unlisted org,
+  the revoked node), `master-health.flow` (it fails alone). Mutations: the sanction filter, the `listed` filter and the
+  `.catch` each removed turn their test red.
+- **Follow-ups of #1453 (2026-12-21, #1455).** (1) *The banner after paying*: a server learns a renewed licence only
+  over its link (the uplink's `welcome` and `entitlements` frames, re-checked every 10 minutes) or from a licence file;
+  there is no other licence fetch. Linked, it receives the new licence within minutes of the payment, so the state
+  "paid, licence waiting" exists only while it is offline, which is exactly when global cannot tell it. So no new
+  state: the banner's words cover both (`licence.grace`: renewed on lgrai.app AND received by this server, over its
+  link or as a file; "Renewed already? Link this server"), `licence.restricted` and the till's 402 say the same, and
+  the grace mail tells the reader who pays that the server must be online and linked (`receive`, 4 languages). Known
+  limit (4) reworded. (2) `follow-org-link.ts` takes its browser as a parameter (`OrgLinkDeps`), and
+  `unit/follow-org-link.test.ts` walks every path: signed out, already there, each refusal, busy, a failed read or
+  switch, the switch. (3) *An overtaken last send counted as sent*: the final settle and the give-back were written
+  matched by the claim but never checked they matched, so a sender taken over during its LAST send logged "sent" and
+  counted 1 while the row said `unclear`. Both now check `matchedCount`: not matched, the process logs that it was
+  taken over and counts nothing. (4) `administratorMembers` (the org list's `administrator`) reads a role only in the
+  membership's own org (`Role {_id, orgId, all}`), as `administratorFilter` does: a `roleId` naming another org's
+  Administrator role made the person an Administrator there. (5) The billing page says why the link's org was not
+  entered, one warning per reason (`settings.orgLinkRefused.*`, 4 languages). Tests: `licence-grace-mail.flow` (the
+  last send overtaken, ok and refused), `identity-session.flow` (another org's Administrator role), `licence.flow`
+  (the 402's words), `unit/licence-grace-mail` (the mail's line, the banner's words in 4 languages),
+  `unit/follow-org-link`. Mutations: each match check removed, the role's org ignored, the mail's line, the banner's
+  old words and the 402's old words each turn their test red.
+
+## The turn, the shell's side (2026-12-20, FR-20 B56, #1287)
+
+The shell asks the hub for its turn (#1416's route) before it installs, so a shop's tills install one at a time and
+never on a till that sells.
+- Fetch once and keep: the manifest asked with `turn=1`; the bytes kept as the candidate and, at a later attempt,
+  verified again rather than downloaded (`install.rs#kept_fetch`).
+- The first question, the notice over the till's window (10 seconds, *Not now*, the shell's own window brought
+  forward, `desktop-ui` `App.vue`), the second question; the installer only on the acknowledgement of `installing`
+  within 50 seconds (`update.rs#take_turn`).
+- No install after a yes: the till carries commands again and keeps `give_back`; any `no` at the second question
+  ends the turn (#1416 review 1, F5).
+- The built wait as a look that holds (`bridge.rs#hold_when_idle`, `begin_command`): new commands answered
+  `till_updating` until the install ends or is called off.
+- `turn-state.json`: the report counter `seq` (every report, the start guard's too), the kept words (`started` at the
+  new version's start, `verdict passed` at its UI, `back` and `started` of the version a crash loop went back to,
+  `give_back`), said at once and every 15 seconds until acknowledged (`main.rs#start_turn_reporter`), and since when
+  a version waits (`updateWait`).
+- The window of `lgr-web`, open and since when, on the heartbeat, every report and both questions, and a report when
+  it opens or closes; `desktop:update` starts the check now.
+- Tests: `update::turn_tests` on doubles of the hub and the till, the bridge's hold, the heartbeat's window, the report's
+  body; eight mutations, each caught.
+
+**Align with #1416's mend 2** (the hub's protocol changed; the coordinator's rulings on the shell's questions):
+- A no at confirm ends the turn, and `turn_held` (any version) waits as `UpdateAction::Wait`: already so, unchanged.
+  A shell of the turn asks the manifest with `turn=1`, so the 204 of a turn held is never its answer.
+- After *Go on without it*: `handing_over` is written before `installing` is said, so a shell that dies after its
+  acknowledgement says `give_back` at its next start and its devices are freed; a kept word is forgotten on its
+  acknowledgement, `acted: false` too (no deadlock).
+- A crash loop's way back says `verdict: back` and then `started` with `backTo` (ruling 2), also when the new version
+  crash-looped before it said `started` (`at_start` reads the start guard's `refused`), and at the start, not at the
+  UI, when it had said it.
+- `desktop:update`'s `by` (ruling 6): `admin` (or none) installs with automatic updates off too, as a press of
+  Install; `turn` only wakes a promise that waits.
+- `passed` without `printerAnswered`, a legacy turn ended at its first counted report, and `till_updating` as text: no
+  change in the shell.
+- Tests: four more `turn_tests` and the socket's `by`; mutations for the go-on (`acted` read, the handover after the
+  word), the way back (`give_back` instead of `back`, the order swapped, no `backTo`, at the UI only) and `by` (admin
+  follows the switch, no `by` read as `turn`, the promise not made the person's, a turn's notice over an admin's
+  request, a turn's notice that checks), each caught.
+- Left: `rollback.rs#Kept::settle` still discards, at the next start, a version fetched in a run (`rollback.rs` is
+  B57's, B59's, B60's and B61's).
+
+**Aligned to the protocol page at `1b0fdc81c`** (#1434's five mends, `docs/architecture/the-turn-protocol.md`, the
+one text the shell is built to; align round 2):
+- The shell keeps a TURN, not a queue of words (`HeldTurn` in `turn-state.json`): its name, version and step
+  (`confirmed` before `installing`, `installing` once acknowledged and before the installer, `started`, `failed`,
+  `going_back`), the installers it started, and whether the hub ended it. Section 6's table (`HeldTurn::next`) gives
+  its word, for a kept turn at the start and for one the hub tells (`own_turn`, `turn_ended`) alike, and no turn is
+  asked while one is kept.
+- The ask says `runs`; `own_turn` and `turn_ended` are kept as told; `runs_version` withdraws the promise.
+- From the second question to its answer no new fiscal command begins (`BridgeState::hold_now`). No answer, `busy` 0
+  or any other HTTP answer asks the first question again at once (an install's) or the second again (a way back's),
+  refusing until an answer.
+- `installing` once per turn, never after a restart or for a told turn; a turn not installed after its yes stays at
+  `confirmed` and says `give_back`. The shell's own refusal is restored at its start from a kept `confirmed`,
+  `installing` or `going_back`, and lifted only on its word's acknowledgement.
+- The shell starts every installer itself (Windows: the verified candidate, `/P /UPDATE /R`, then exits, in place of
+  the plugin's launcher, which gives no process id; macOS: this process, which the plugin replaces in place), and keeps
+  the installer's file before the spawn and its process id and start time after it, the crash loop's way back too. A
+  word that ends a turn waits until the shell KNOWS no installer of it runs (`no_installer_runs`, `install::procs`:
+  the process by id and start time and the ones it started; before an id, a boot since, or no process from the
+  installer's file nor `uninstall.exe`).
+- The way back after `failed` asks its own second question when the till is free (`take_way_back`), keeps
+  `going_back` before it goes, and never goes back under a turn the hub ended.
+- A crash loop's way back says only `verdict: back` (the page no longer has `started` after it). `by`, `seq`, the
+  window and `till_updating` as built in round 1.
+- The question's wait is the page's 10 s; a first question with no answer is asked again after 10 s.
+- `shell_ready` keeps a newer candidate waiting for its turn instead of settling it (`main.rs`, B57's note), so fetch
+  once holds across starts.
+- Tests: `turn_tests` rewritten by section (32), `bridge` `hold_now`; mutations: `installing` said twice, a new turn
+  asked while an ended one is held, the word (and so the refusal's end) decided before the installer is known ended,
+  no refusal during the second question, each caught.
+
+**Mend 1 after review** (#1418, the coordinator's eight rulings):
+- Fail closed on the disk (ruling 1): `change_turn_at` says whether the state is on disk (written to a temporary file,
+  `sync_all`, renamed, read back equal); `keep_turn`, `acknowledged` and `going_back` return a result, and no
+  installer starts unless its step (and, before a spawn, its file) is on disk: a `confirmed` not kept is a yes not
+  heard (the first question again after 10 s, still refusing), an `installing` not kept starts nothing and leaves the
+  kept `confirmed` refusing. A `confirmed` with an installer's file or process kept on it is read as `installing`: its
+  word waits for the look.
+- A way back that cannot be made (row 44, ruling 2) still asks its second question, only to learn the turn's state:
+  `turn_ended` or `stale` end the turn here (its word once no installer runs, then dropped), a yes keeps `going_back`,
+  installs nothing and asks again at the next tick, so the admin's End and Release reach the shell. *Not now* on its
+  notice sets `way_back_after`; "cannot be made" is logged once.
+- After a yes in one go, a 404 to the first question is no answer (ruling 3), never "no turn".
+- The boot rule (rulings 4, 6): the boot time is kept at each stamp of the turn (its step kept, an installer's file
+  kept before a spawn, the start guard's too) and a boot since is a later boot past 60 s; it holds for a told turn and
+  on every OS, and decides when a kept process cannot be read. A child of a kept installer counts only when created
+  after it, and before a process that now holds its id.
+- A told turn at `failed` / `going_back` also looks for its way back's installer, `last-good_<X>…` (ruling 5).
+- The installer is given `/P /UPDATE /R /ARGS <the shell's arguments>`, escaped as the plugin did, and the candidate
+  file is held open sharing reads only from its proof to its spawn (ruling 7).
+- Tests: `turn_tests` +7 (the disk, a kept installer under `confirmed`, the way back that cannot be made, the 404,
+  the told boot, the kept boot, the way back's installer) and `install::tests` +3 (the child's window, the arguments,
+  the pinned file on Windows); mutations for rulings 1 (three), 2 (two), 3, 4, 5 and 6, each caught.
+
+**Mend 2 after review** (2026-12-21, #1418, review 2 held it; the coordinator's five rulings):
+- A way back that cannot run never asks its second question (ruling 1). Mend 1's repeat sent a yes every tick, and
+  each yes moved the hub's `lastWordAt`, from which End counts its 15 minutes: End was refused (`turn_not_quiet`) for
+  good, so neither End nor Release could free the till. Now a kept installer that cannot be made skips the notice and
+  the second question at `failed` and `going_back`, and a yes that then did not start (`Failed`) or was not kept
+  (`NotKept`) marks the turn stuck (`way_back_stuck`, on disk and in the process). Such a turn asks the FIRST question
+  every 60 s (`learn_turn`) with the version it runs, which can never be a yes and moves nothing: `own_turn` = still
+  held, nothing said; `turn_ended`, `runs_version` or `not_offered` = ended here through `hub_ended`. The `Failed`
+  error is logged once. This replaces mend 1's ruling 2.
+- A boot is proven by the uptime (ruling 2): each stamp keeps `uptime` (`GetTickCount64`, `/proc/uptime`, macOS
+  `CLOCK_MONOTONIC`), and a boot since is an uptime now below it. Mend 1's boot time was `now − uptime`, which a
+  step of the wall clock moved; no wall-clock rule is kept beside it.
+- A turn of step `unknown` (or `failed`/`going_back` told without `backTo`) looks for any `last-good_*` and
+  `candidate_*` installer by name (ruling 3, `procs::name_matches`).
+- The macOS install fails closed: `keep_installer` returns a result and stamps the turn (its uptime), and the
+  in-process install does not start when it is not on disk; on Windows an installer's id not kept after its spawn is
+  logged once (ruling 4).
+- `NotKept` at `failed` sets `way_back_after` (ruling 5).
+- Tests: `turn_tests` +4, -2 (the way back that cannot run learns from the first question; a yes that cannot act is
+  never asked again; End reached against a double that keeps `lastWordAt` by the hub's rule; the clock step) and
+  `install::tests` +3 (any kept installer's name, the uptime's reading, `keep_installer`'s stamp and result);
+  mutations for rulings 1 (two), 2, 3 and 5, each caught.
+
+## A PIN set at a server goes up (2026-12-21, FR-20.40, B39, #1108)
+
+FR-20.40 lets a person set their till PIN where they stand: on their lgrai.app account, or at the linked server signed
+in with their password (P1-5). Until B39 a PIN set at the server stayed there (credentials travelled only down, as
+`source: 'lgrai'`), so a replacement server never received it, and its owner could not sign in there at a till with
+the link cut until they set one on lgrai.app. The open point of the ticket was taken at its recommendation: sent up as
+a verifier sealed the way the ones sent down are, kept as one set on the account page, and a PIN set before B39 sent
+up once.
+- **lgrai.app's seal key.** An X25519 key derived from its identity key by HKDF (`cloudSealKey`), so every pod holds the
+  same one and a new identity key makes a new one. `GET /node/v1/credential-seal` answers it in a statement of type
+  `lgr-cloud-seal+jws` signed by the identity key for the asking server (`aud`); the server verifies it with the
+  identity keys built into its package (`acceptedIdpKeys`), as it verifies a "Sign in with LGR" assertion, and asks no
+  clock of it (a server's may be wrong; an old statement names only a key lgrai.app held).
+- **The round** (`credentialUpPass`, on the identity feed's tick, before the credential feed so the feed brings the PIN
+  back at once): every PIN set at the server whose `upAt` is not its `setAt`, for each org of the person whose home
+  is the server, and every removal, sealed to that key with `upAad` (the server, the person, the org, the kind, the
+  version, the time), one `POST /node/v1/credentials` of at most 400 items, one result per item.
+- **lgrai.app** (`receiveCredentials`) writes the person's `OnpremCredential` as `setOnpremCredential` does, under
+  the checks of the rule file, and refuses a clone-alarmed server whole (409 `clone_alarm`). The feed then seals it to
+  each server of the org.
+- ⚠ **A PIN set at a linked server goes UP sealed, never as the PIN or a verifier in the clear** (criterion 23):
+  `onprem-credentials.service.ts#credentialUpPass`, run by the identity feed's tick before the credential feed, seals
+  each to lgrai.app's seal key (`cloudSealKey`, derived from its identity key) and binds it to the server and every
+  clear field of its item (`upAad`, apart from the feed's `credentialAad`). The server takes that key only from a
+  statement an identity key built into its package signed for it (`CLOUD_SEAL_TYPE`, `cloudSealOf`): a
+  TLS-inspecting proxy that answers with a key of its own gets `bad_seal`, and nothing goes up.
+- ⚠ **Only a PIN goes up.** A local password on a linked server is lgrai.app's to set, and only its feed writes one:
+  no route at the server sets one, the round sends none, and lgrai.app refuses one sent up (`password_from_cloud`).
+- lgrai.app keeps it as its account page keeps one (`OnpremCredential`, one per org of the person on the server: the
+  person's credential, node state, never the org's data), only from the org's HOME server (`org_not_on_node`), for an
+  active person with an active membership (`person_unknown`, `not_a_member`), at the person's current
+  `tokenVersion` (`stale`), and only an argon2id verifier within bounds (`not_a_verifier`). Newest wins against
+  what it holds, a removal included; a date ahead of lgrai.app's clock counts as now. The credential feed then
+  delivers it to every server of the org, so a replacement server receives it.
+- ⚠ **The cloud's half is rolled before a server release carries the server's half.** A cloud without
+  `GET /node/v1/credential-seal` and `POST /node/v1/credentials` answers 404: the server says so (`cloud_too_old`,
+  logged once, and on the person's PIN card through `GET /auth/local/pin`'s `cloud`), and the PIN works on the server
+  meanwhile. Neither route answers 404 of its own.
+- A PIN set at the server goes up until lgrai.app answers for it (`LocalCredential.upAt` is its `setAt`; a PIN set
+  before B39 has none, so it goes up once). One that did not open there goes again next round; one refused for good
+  keeps `upRefused`, and a dead one (its person's version moved) is set aside unsent. The feed's delivery of the same
+  PIN back (same `setAt`, version and verifier) makes it `source: 'lgrai'` and keeps its failure streak
+  (`applyCredentialChanges`). A PIN removed at the server goes up as a removal (`sealed: null`, kept in `NodeState`
+  `credential-up` until answered), or the daily full pass would deliver it back.
+- Known limit: a PIN lgrai.app refuses for good (a person it does not know, a membership it does not hold) stays on
+  its server until set again, and the card says `refused`.
+- Tests: `onprem-credentials.flow.test.ts`, describe "B39": the PIN up sealed (no hash shape and no PIN on the wire,
+  opened only by lgrai.app's key and only as sent), sent once and back as lgrai.app's with its streak kept; the link cut,
+  a cloud without the route (`cloud_too_old` on the card) and the link back; a replacement server that receives it and
+  signs in with the link cut, and the old server refused once it is no longer home; a local password neither sent nor
+  taken, and no route at the server that sets one; what lgrai.app refuses (unsealed, sealed for another server or to the
+  server's own key, stale, not a verifier, a clone alarm) and a removal that goes up; a forged seal statement.
+  `local-signin.flow.test.ts`: an unlinked server says `not_linked`.
+
+### Mend 1 (2026-12-21): a removed PIN never comes back
+
+The first review blocked on a removed PIN coming back. Its probe showed two ways: the answer to a PIN sent up was lost
+(lgrai.app took it, the server set no `upAt`), so `removePin` queued no removal and the next feed pass delivered the PIN
+again; and the PIN's own item sent again after its removal was taken, because a removal's `removedAt` equalled the PIN's
+`setAt` and a tie went to the set. The coordinator's rulings:
+- **A removed PIN never comes back.** `removePin` queues a removal ALWAYS while linked (one lgrai.app never held costs it
+  nothing, `kept_newer`); lgrai.app refuses a PIN item at or before a removal (`removed`, and `removedAt: { $lt: at }` in
+  the upsert's filter); and while a removal waits to go up, `applyCredentialChanges` skips a delivered PIN of that person
+  set at or before it, so the daily full pass cannot restore it.
+- **One PIN for two orgs** is delivered once per org: the second item reset the failure streak and flipped `forOrgId`
+  on every full pass. A held `lgrai` PIN with the same verifier is now held whatever `forOrgId` says.
+- **Clock skew.** lgrai.app kept a PIN from a server whose clock ran ahead at its own now, and the server kept its own
+  `setAt`, so the PIN delivered back was not the one held. Each result now carries the `at` kept, and the server adopts
+  it before `upAt`; a `setAt` more than 5 minutes ahead is refused (`future_set_at`, `clock_ahead` on the card), where it
+  was clamped.
+- One answer, `not_a_member`, for an unknown person and a non-member; `cloud_newer` on the card when lgrai.app holds a
+  newer PIN; the up round's comment says it runs before the credential feed's pass; no rate limit on
+  `POST /node/v1/credentials`, as on the other node routes, said in the rule.
+- Tests: `onprem-credentials.flow.test.ts`, "ruling 1a" to "ruling 6", and the one answer in the refusals test.
+  Mutations, each caught: the removal queued only for a PIN known held (1a), the tie to the set (1b), the skip removed
+  (1c), the streak reset (2), the clamp in place of the refusal (3).
+
+### Mend 2 (2026-12-21): one PIN per server; the clocks both ways; the newest act wins
+
+The second review blocked on a PIN removed on lgrai.app for one org that came back through another org's row on the
+same server (P5), and found a server two minutes behind losing its newer PIN (P4) and a removal on lgrai.app that the
+server ignored (P3). The coordinator's rulings:
+- **One PIN per person per server** (P5). `removeOnpremCredential` removes the person's row of every org that shares
+  a server with the org (`orgsSharingAServerWith`, what that server's feed delivers), so the daily full pass has no
+  other row to bring it back through. A row of an org on no such server stays.
+- **Clock skew both ways** (P4). The up request carries the server's `now` as it leaves; lgrai.app measures the offset,
+  refuses a round beyond 5 minutes either way (409 `clock_skew`, `skew`; the card says `clock_ahead` or
+  `clock_behind`, and the PINs go up by themselves once the clock is right), and shifts each item's `setAt` by it,
+  never past its own now. The server adopts an `at` within 5 minutes of its `setAt`, either way. A removal now goes up
+  with the time it was made (`UpRemoval.at`), so it is compared by the same shifted clock: the PIN's own `setAt`, from
+  the server's clock or lgrai.app's as it happened to be, could not be shifted reliably.
+- **The newest act wins** (P3). On `removed` the server deletes its PIN (only as read), ends its PIN families, and the
+  card says `removed_on_lgrai` ("set a new one here or there", en, bg, de, mk; a new `SAID_FOR` entry).
+- **`removePin` is atomic**: the PIN deleted and its removal queued in one transaction.
+- **The removal queue keeps one entry per person**, the newest PIN's, in one pipeline update, and no `$slice` cap.
+- **The feed reads the queue again** before it creates a PIN when none is held; a removal waiting to go up covers a
+  delivered PIN up to the removed PIN's `setAt`, or the removal's time plus 5 minutes (`queuedRemovalsUntil`).
+- **A code mailed for one org is refused for another org of the person**: a test, which fails with the org dropped from
+  `forKey`.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 2, ruling 1" to "ruling 6" in "B39", "ruling 7" in "#1444". The
+  review's probes P3 and P5 are real tests (rulings 3 and 1); P4's clock is the server's own `now` (`upBy`). Mutations,
+  each caught (27 pass / 1 fail, the ruling's own test): only the org's own row removed (1), no shift by the offset (2),
+  no `clock_skew` refusal (2), `removed` leaving the PIN (3), the capped push (5), no re-read (6), `forKey` without the
+  org (7).
+
+### Mend 3 (2026-12-21): one register per person per server, proven over every order
+
+Three fresh reviews each blocked on a new ORDER of events in which a removed PIN worked at a till again (P1-P2, P3-P5,
+P6 and P9), and each mend patched the order found. The cause: lgrai.app keeps a PIN per ORG row, a server one per
+PERSON. The coordinator's rulings:
+- **One register per person per server** (P6: a PIN set here, removed on lgrai.app for the one org that had a row, was
+  taken through the other org, which had none). `personPinState` reads the person's rows of every org an ACTIVE server
+  of the org holds; a PIN from a server is taken only when newer than the newest live PIN and the newest removal of all
+  of them, a removal from a server or on the account page applies to all of them, and an act on the account page is the
+  register's newest (`max(now, newest + 1 ms)`). `orgsSharingAServerWith` counts active nodes only.
+- **A removal names the PIN it removes** (P9: a slow request kept the PIN 10 s later than the removal made while it was
+  on the way). The removal item carries `pinSetAt` and `pinClock`; lgrai.app removes every live row at or before the
+  later of the removal's shifted time and the PIN's (shifted, plus the 20 s deadline, when on the server's clock), and
+  every row that is that PIN (`OnpremCredential.srcSetAt`, the server's own `setAt` of a PIN it took), so a clock set
+  right in between changes nothing. The tombstone names it, and the PIN sent again or late is refused. The server: a
+  `removed` answer wins over an org that took it.
+- **A held-back item is not lost** (P7: a PIN set on lgrai.app a minute after a removal here waited for the daily full
+  pass). A feed pass that held an item back forgets its cursor as it ends, and so does a round answered `kept_newer`.
+- **Transit bias** (P8): the measured offset includes the one-way delay, at most the 20 s deadline; a known limit in the
+  rule part, not an NTP.
+- **The feed's window is closed by its write's filter, not a second read**: a PIN removed at a linked server stays a
+  tombstone (`LocalCredential.removedAt`, `holdUntil`) until its removal is answered, written with the queue entry in
+  one transaction and removed with it in one (`settleRemovals`); the feed's write matches only the row as read, so a
+  removal between its read and its write is not undone. `queuedRemovalsUntil` and its re-read are gone.
+- **Found by the order test, fixed**: a PIN set here and answered `kept_newer`, then the newer one removed on lgrai.app,
+  stayed at the till (a tombstone now takes away a PIN that yields); and a PIN set here, not yet judged, is no longer
+  replaced by one delivered within 5 min 20 s of it on another clock (the round decides first).
+- Tests: `pin-register-orders.flow.test.ts` plays every order of a set and a removal at each place, the up round (its
+  answer lost or not) and a feed pass, for one person in two orgs on one server, at 0 and plus or minus 2 minutes of
+  server clock with a 10 s transit, then asserts that the newest act wins at the till and on lgrai.app (480 orders by
+  default, 4 320 with `LGR_PIN_ORDERS=all`). `onprem-credentials.flow.test.ts`, "mend 3": the register (P6), active
+  nodes only, the named removal (P9, and with the clock set right in between), the held-back PIN on the next pass (P7),
+  `removePin`'s transaction, the feed's write filter.
+
+### Mend 4 (2026-12-21): the register is the person's, with no topology
+
+The fourth review blocked outside the order test's model: with one server every order held, but P11 put one org on two
+active servers (S1 {A, B}, S2 {B, C}), and a removal on the account page for A left C's row, which S2's feed delivered
+back. Mend 3's register was "the org and the orgs sharing an active server with it", a topology. The coordinator's
+rulings:
+- **The register is the PERSON's** (P11): every server-relevant row of the person and kind, the row of every org a
+  server node holds (any status) or whose home is a server node (any state), plus the org of the act
+  (`onprem-pin-register.ts#personPinState`). An account-page removal removes every live row of it (`removeFromRegister`),
+  an account-page set writes its org's row newer than it, and `receiveOne` / `removeOne` judge against it.
+  `orgsSharingAServerWith` is gone. A row of an org no server holds stays outside.
+- **Found by the order test, fixed**: with the register person-wide, a PIN set at S1 was answered `kept_newer` for a
+  newer PIN of C, an org of S2 only; S1 never receives C's row, so its PIN stayed with no row on lgrai.app, and a later
+  removal could not reach it (9 of 240 two-server orders). `kept_newer` now counts only a newer PIN of an org the
+  sending server holds: it promises that the feed brings that PIN.
+- **An up answer never touches a tombstone** (P10): the `taken` / `held` write, the `removed` delete and the dead mark
+  ask `removedAt: { $exists: false }`. A PIN removed while its request was on the way had its tombstone's `setAt`
+  rewritten to lgrai.app's `at`, so `settleRemovals` (which matches the queued `setAt`) never removed it, and it held
+  back every newer PIN.
+- **A removal is dated no later than lgrai.app's now plus 5 minutes** (P12): `removeOne` clamps its bound there and
+  refuses a `pinSetAt` past it, `future_set_at`. A removal naming a PIN a year ahead had dated the register's newest act,
+  and every later set on the account page, a year ahead.
+- **A move's preflight counts a tombstone as no credential** (`move.service.ts#credentialsMissing`).
+- **The register moved to its own module**, `onprem-pin-register.ts`; the service file is 915 lines.
+- **The order test** (ruling 4) checks invariant (b) after EVERY event: a place a removal (the newest act) has reached
+  never has a working credential again, and the removal's own place has none from the act on. One gap of each run is
+  15 s, going round the positions, so the removal's bound and the tombstone's hold are reached; the judge allows either
+  outcome only within the documented limit (a server's act less than the transit plus the 20 s deadline before
+  lgrai.app's newest act). Two more worlds: two servers sharing an org (S1 {A, B}, S2 {B, C}, their clocks off opposite
+  ways, each server's local state swapped in and out of the one database), and the password kind.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 4": the register with no topology (an org a revoked server holds,
+  one homed on a server no node lists, one on no server), P11, a person on two servers that share none, P10, P12 (with
+  the account page's set and removal after it), `kept_newer` for another org of the server, one time for every row of a
+  PIN; `move.flow.test.ts`, the tombstone in the preflight. The order test: one server 480 orders, two servers 240 (every second order), the password kind 96, none broke an
+  invariant by default (110 s); with `LGR_PIN_ORDERS=all`, every order (but those that begin with a sync event) with every clock, lost and not: 2 880, 2 880 and 576 runs, none broke one (2 092 s). Review 4's eleven mutations: the order test now catches four
+  (the register read from the org's own row, the register's removals ignored, no `removed` refusal, no tombstone
+  hold-back: 25 one-server orders, which only the after-every-event check sees); the other seven are each caught by
+  `onprem-credentials.flow` (two of them, the account removal dated at now and `kept_newer` dropped, and a third, the
+  first-kept time dropped, by tests added for them). Mend 4's own: each caught, the `delivered` restriction by the order
+  test alone (9 two-server orders).
+
+### Mend 5 (2026-12-21): a removal takes every row of the person; clamped, never refused; `kept_newer` by the feed's predicate
+
+The fifth review blocked on three probes outside the order test's model. The coordinator's rulings:
+- **A removal takes EVERY live row of the person and kind** (P13b): `removeFromRegister` (no org filter) and `removeOne`
+  (`every`), an org no server holds today included. Mend 4 left such a row "outside"; the person removed their PIN, the
+  org came back to a server (a move, a server registered for it again), and its feed delivered the removed PIN to the
+  till. Judging a PIN sent up still reads the register's rows; a set on the account page is dated after the person's
+  newest act of any row.
+- **A removal dated ahead is clamped, never refused** (P14): its bound stops at lgrai.app's now plus 5 minutes and it
+  removes every live row up to there. Mend 4 refused it whole (`future_set_at`); the server then settled its tombstone,
+  and lgrai.app's older PIN, the one the removed PIN had replaced at that till, came back there. Nothing is dated past
+  the clamp (P12 holds). A SET dated ahead is unchanged: refused, `clock_ahead`, it works at its server only.
+- **`kept_newer` counts only a row the feed delivers LIVE** (P15): ONE predicate, `feedDeliversLive`
+  (`onprem-pin-register.ts`), which the feed seals by too: the sending server holds the org, the person is active with
+  an active membership of it, and `tvAtSet` is their `tokenVersion`. Counted for a row the feed delivers dead (a
+  membership ended), the server's PIN yielded to nothing and was lost.
+- **Tests of `kept_newer`'s scope, both ways** (ruling 4): a targeted test in `pin-register-orders.flow.test.ts`
+  (another org of the same server: `kept_newer`; another server's org, or an ended membership: taken), and in
+  `onprem-credentials.flow` a removal answered `kept_newer` whose round forgets the feed's cursor, and one answered
+  `removed` when the newer PIN is at an old version.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 5": P13b, a removal from a server taking an org on no server, P14,
+  P15, a removal answered `kept_newer` (and its cursor forgotten), one answered `removed` against a newer PIN at an old
+  version; the mend 2 and mend 4 tests of an org on no server, and P12, now expect it removed and clamped. 47 pass.
+  `pin-register-orders`: the three worlds as before (480, 240 and 96 orders, none broke an invariant) and the scope
+  test; with `LGR_PIN_ORDERS=all`, 2 880, 2 880 and 576 runs, none broke one (2 229 s). Review 5's mutations, each red: `delivered` always true (MA: two-server orders 9, the scope test, P15), the
+  PIN's org only (MB) and never (MC) (the scope test, the mend 4 flow test), a removal never `kept_newer` (MD: the
+  removal test). Mend 5's own, each red in `onprem-credentials.flow`: the account removal `$in` the register's orgs,
+  `removeOne` reading the register's rows only, the `future_set_at` refusal back, no clamp, the membership left out of
+  the predicate (also the scope test), the version left out.
+- Note: a removal clamped at lgrai.app's now plus 5 minutes dates the person's next act after it, so for up to those
+  5 minutes a PIN set at a server yields to a set on the account page made after the removal (the fourth review's P12
+  probe now answers `kept_newer` for its server PIN, where mend 4 answered `taken`).
+
+### Mend 6 (2026-12-21): a server removes only for a person tied to it; one Remove per kind; a removal wins over every row
+
+The sixth review blocked on a cross-tenant removal (rv6): mend 5's removal takes every live row of the person in every
+org, and `receiveOne` sent a removal to `removeOne` before any check of the person, so any server removed a stranger's
+PIN everywhere by naming them. The coordinator's rulings:
+- **A server removes only for a person tied to it** (ruling 1): a membership, in ANY state, of an org the server holds
+  (`User.exists` in `receiveOne`, before `removeOne`), else `not_a_member`, the answer an unknown person gets. An ended
+  membership counts, so a person whose membership just ended still removes at the till, on every server.
+- **The account card** (ruling 2): one Remove per kind, below the orgs, not one per org; its text says before ("removing
+  one takes it off every server of every organization above, and off lgrai.app") and after ("Every server of every
+  organization drops it within a minute") that it acts on every server, in en, bg, de and mk. A Remove beside one org
+  read as that org's alone.
+- **"A removal wins" reads `every`** (ruling 3): the register's `removed` is the newest `removedAt` of every row of the
+  person, as the removal itself takes every row; a removal on the account page whose rows were all of orgs no server
+  holds left a PIN sent up from before it taken.
+- **The upsert's duplicate key answers as the judging does** (ruling 4): it answered `kept_newer` whatever landed. Now a
+  removal at or after the PIN is `removed`, a newer row is `kept_newer` only by `feedDeliversLive`, a row the feed
+  delivers dead (set at an older version, newer in time) is replaced as read (`taken`; before, the PIN yielded to
+  nothing), and anything else is `raced`, which the server sends again next round. Known limit: the person and their
+  memberships are read once per item, a window of milliseconds.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 6": rv6 as a flow (a stranger's removal and an unknown person's,
+  both `not_a_member`, every other org's row live, no tombstone in the server's org), an ex-member's removal at the
+  till taking every row, a removal on the account page over orgs on no server beating an older PIN sent up (through
+  `DELETE /auth/onprem`), a write landing during the judging (a removal: `removed`; a live PIN: `kept_newer`), and a
+  dead newer row replaced (`taken`). 52 pass. Each red under its mutation, restored from a byte copy: the tie check
+  dropped (rv6), the tie check on active memberships only (the ex-member), `removed` over the rows (ruling 3), the
+  duplicate key answering `kept_newer` (both ruling 4 tests), without `feedDeliversLive` (the dead row), without the
+  removal (the landing removal). The probes P1-P15 and rv6 print the fixed outcomes; `pin-register-orders` 480, 240
+  and 96 orders, none broke an invariant; with `LGR_PIN_ORDERS=all`, 2 880, 2 880 and 576 runs, none broke one (1 326 s).
+
+### Mend 7 (2026-12-21): the tie is the org the removal names; the `raced` path tested; the server's PIN card says where a removal goes
+
+The seventh review held, with three items to close before the merge. The coordinator's rulings:
+- **The tie is a membership of the org the removal NAMES** (ruling 1, the review's G1): mend 6 tied a person to a server
+  by a membership of any org in `node.orgIds`. An org still listed but no longer homed there (moved back to lgrai.app,
+  to another server, a move in flight) tied a person who was never a member of an org the server is home of, and that
+  server removed their PIN in every org. Now `receiveOne` asks `User.exists({ identityId, orgId: it.org })`, any state,
+  for the org already checked as on the server and homed there; an honest server names only such orgs (`orgsHereOf`).
+  An ex-member still removes at the till.
+- **The `raced` path is tested** (ruling 2): a write lands between the re-read of the org's row and its replace; the
+  answer is `raced`, the server leaves its PIN unmarked, and the next round takes it.
+- **The server's till PIN card** (ruling 3): its Remove says "Remove my PIN from every server", and after it "removed
+  here; removed from lgrai.app and every other server too, once this server reaches lgrai.app", in en, bg, de and mk.
+  The account card's "every server of every organization above" lost its "above": a removal takes rows of orgs not
+  listed there too.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 7": G1 as a flow (Q a member of E on S2, C on no server, and Y, which
+  this server lists but is not home of: a removal naming the server's org is `not_a_member`, every row stays, no
+  tombstone in the server's org; one naming Y is `org_not_on_node`), and the `raced` path (a stub lands the write before
+  the replace). 54 pass. Each red under its mutation, restored from a byte copy: the tie back on `node.orgIds` (G1:
+  `removed`), the replace matching `_id` only (`taken`), the server not resending `raced` (the PIN marked
+  `upRefused: raced`). The probes rv6 F1 and rv7 G1, G1b and G2 print `not_a_member` with every row live;
+  `pin-register-orders` 480, 240 and 96 orders, none broke an invariant.
+
+## The Install button installs again (2026-12-21, FR-20 B56, #1470)
+
+Found by desktop 0.1.18's field run (lane `desk-rollback-win11`, #1469): a press of Install on the Overview answered
+`install_in_progress` within half a second, `update-state.json` read `attempting`, no installer started, and every
+later press answered the same until the shell restarted. *Update all* and automatic updates installed: they run on the
+update loop's own thread. B56 (#1418) had made `install_update` `#[tauri::command(async)]` so that the notice's 10
+seconds and *Not now* leave the main thread free; Tauri runs such a plain `fn` inside a task on its runtime, and the
+`block_on` on the way to the installer (the manifest's check, the download) panicked there, leaving the flag set.
+
+- ⚠ **A command that blocks runs in `spawn_blocking`; never `block_on` on a tokio worker** (#1470): an `async fn`
+  command's body, and a plain `fn` marked `#[tauri::command(async)]`, run inside the task Tauri spawns on its runtime,
+  where `tauri::async_runtime::block_on` panics ("Cannot start a runtime from within a runtime"). `install_update`
+  runs its body through `main.rs#off_the_runtime`, as `open_lgr` and `enroll_desktop` do, and `install.rs` waits for
+  the updater plugin only through `install::wait_for`. A command that only needs the main thread free is still
+  `spawn_blocking`, never `(async)` alone (`main.rs#every_async_command_runs_its_body_off_the_runtime` pins it). A panic
+  in such a body is logged at ERROR with the command's name and answered `shell_fault: <command>`, which the Overview
+  says in words (`shell.overview.updateFault`), never the runtime's "task N panicked".
+- ⚠ **`installing` is held by a guard** (`update.rs#Pending::while_installing`, `Installing`): cleared on every way
+  out of the install, a panic's unwinding included, or every later press answers `install_in_progress` until the
+  shell restarts.
+- ⚠ **A panic inside the install is a failed attempt** (`update.rs#attempt_settled`, `INSTALL_PANICKED`): caught
+  around `attempt` in `try_install` and answered `install_panicked: <message>`, through `Pending::failed` like any
+  failure (counted, backed off, withdrawn after `MAX_REQUEST_FAILURES`) and with `handed_over` cleared, so the next
+  start counts no `install_did_not_take`. Not a final error.
+- ⚠ **A panic in a tick of the update loop never ends it** (#1470, `main.rs#tick_loop`): each tick (the hub's
+  request, the way back, the promise, the check and its install) runs under `catch_unwind`, the panic is logged as an
+  error with the step it was at, and the next tick runs. Ended, the loop's thread took automatic updates, the kept
+  promises and the way back with it until the shell restarted.
+- Every other command checked: `open_lgr`, `print_lgr`, `discover_servers`, `probe_server` and `enroll_desktop`
+  already ran their bodies in `spawn_blocking`; the sync commands run on the main thread, where nothing of theirs
+  calls `block_on`. The only `block_on`s are `install::wait_for`'s; every path into `try_install` (the button, the
+  update loop's promise and its own check) now reaches it off the runtime's workers.
+- Tests: `main.rs` `the_install_buttons_body_may_block_on_the_updater` (the body, run as Tauri runs an async command,
+  waits as `install::install` does; red with the body in the task itself) and
+  `a_panic_in_the_install_buttons_body_is_an_error`; `update.rs` `a_panic_in_the_install_leaves_installing_clear`
+  (red with the flag cleared after the install instead of by the guard);
+  `a_panic_in_a_tick_of_the_update_loop_is_said_and_the_next_tick_runs` (red with the tick outside `catch_unwind`:
+  the loop's thread ended; its `wait` counted, so a `continue` past the wait after a panic is caught).
+- After review (the review put the 0.1.18 shape back and the suite stayed green): `install_update` is pinned to
+  `off_the_runtime` by a source test (no `tauri::test` mock app: the commands take the concrete `AppHandle` and the
+  shell's state); a panic inside the install is a failed attempt of the promise
+  (`update.rs` `a_panic_in_the_install_is_a_failure_of_the_promise`: the promise waits, not attempts, next); a panic in
+  a command's body is logged at ERROR and said in words on the Overview
+  (`a_panic_in_the_install_buttons_body_is_said_and_answered_in_words`, `desktop-ui` `OverviewView.vue#errorWords`).
+- Mutations: each fix reverted alone, each caught (the body called in the async task, no `spawn_blocking`, no
+  guard, no `catch_unwind` in the loop or a `continue` past its wait, no `catch_unwind` around `attempt`, a panic
+  that skips `Pending::failed`, the panic not logged, the raw panic text answered).
+
+## The desktop 0.1.18 field run's other findings (2026-12-21, #1471)
+
+The field run of desktop 0.1.18 (the turn on real tills, `FR-14-lgr-desktop-app-server-mode.md`, its 0.1.18 entry) left
+five findings beside the Install button (#1470).
+
+- **The way back from a master (item 2; B57 step 4).** A master served only the release it offered, so a till that
+  fetched the installer of the version it runs by version (`keep_the_way_back`) was answered 404 (`not_served`) and
+  installed with no way back. Global's `/api/node/v1/desktop-release` now names `wayBack`: the published releases
+  before the offered one (`DESKTOP_WAY_BACK_KEPT` = 2, from GitHub's list of releases, no draft, no prerelease, cached
+  ten minutes), and of each the updater installer and `.sig` of every target (`release-download.ts#desktopWayBacks`).
+  The supervisor keeps each in its own version's directory, with its own `release.json`, BEFORE it switches
+  `current.json`, which names them (`wayBack`); a way back that cannot be fetched is logged, does not hold the switch,
+  and stays named when it was kept whole before; `wayBack` left out (global could not ask GitHub) keeps those kept
+  (`desktop_releases.rs#keep_way_back`). The API serves a file of any version `current.json` names (`version`,
+  `previous`, `wayBack`) at its recorded size (`release-cache.ts#cachedFile`); `previous`, kept on disk "for a till
+  still downloading it", was never served before either. lgrai.app serves any published release by version from
+  GitHub (`openDesktopAsset`), so it never had this gap; a draft has no way back on either. The till's side is
+  unchanged: it fetches the same address.
+- **A sale with no receipt while its till held its turn (item 5).** The door refuses by the device a sale prints on
+  and by the window's till token (`assertTillNotUpdating`). With the holder's device offline (its bridge closed by its
+  installer), a sale from another till's window prints on no device: a real org refuses it before anything is written
+  (`fiscal_device_not_connected`, the printer gate), and only an org that sells with no connected printer (the test
+  org of the run) saves it without a receipt. Held by `till-turn.flow.test.ts` "#1471 (item 5)".
+- **`printer_unproven` across device tills (item 1).** As the protocol says, and left to B57: written into its plan
+  entry (`updates-without-a-gap.md`, "The check after an update, and the way back it starts"). Until B57, a release
+  offered to a shop with two device tills or more stalls after the first.
+- Tests: `desktop-release-master.flow.test.ts` +4 (the master serves the release before and each way back, bytes
+  unchanged, and nothing `current.json` does not name; a kept file at another size; global names the ways back;
+  global leaves them out when GitHub cannot list), `cargo test desktop_releases` +2 (kept whole and named, kept across
+  a failed look and a `wayBack` left out, the release before gains its way back's files; a way back named badly holds
+  nothing up), `till-turn.flow.test.ts` +1. Mutations: `cachedFile` serving only the current version, or every version
+  on disk; the prerelease filter dropped; an empty `wayBack` on an error; a failed look dropping a kept way back;
+  `wayBack` left out dropping them; the printer gate skipped. Each caught.
+- **Mend 1 (a fresh review held; the coordinator's six rulings).** Global's ways back have a budget,
+  `DESKTOP_WAY_BACK_BUDGET_MS` = 8 s: with cold caches they are GitHub calls one after another, a probe at 2 s a call
+  took 30 s, which is the supervisor's whole request limit (`https.rs#TIMEOUT`), and the release itself then went
+  unkept. Every call made for them carries the budget's signal; past it `wayBack` is left out, as for a GitHub error.
+  The signature's body after the storage redirect has its deadline too (`openReleaseAsset`'s `until: 'body'`), where it
+  had one only for the head. The supervisor's switch waits for the ways back `WAY_BACK_BEFORE_SWITCH` = 3 min at most
+  (one stalled download held it up to 15 minutes a file); what is not kept by then is fetched after the switch and
+  `current.json` is written again once it is whole, a way back kept before staying named throughout. Only the
+  `windows-x86_64` way back is listed and kept: `install.rs#rollback_tail` is Windows-only, and every way back of the
+  shell is gated on it. The supervisor caps the list at `WAY_BACK_KEPT` = 2 itself, and `cachedFile` stats the file
+  inside its `try` (a file pruned mid-check answers 404, not 500). Tests: `cargo test desktop_releases` +3 (the order:
+  the way back fetched while `current.json` still offers the old version; a stalled way back after the switch, named
+  once whole; two at most, Windows only), `desktop-release-master.flow.test.ts` +2 (the budget, a call in flight cut;
+  a stalled signature body). Mutations, each caught: `current.json` written before the ways back; no budget before the
+  switch; no rewrite after it; a deferred kept way back unnamed meanwhile; no cap; darwin kept; global without its
+  budget; the budget not cutting the call in flight; the signature read bounded to the head; every updater target
+  listed.
+- **A word logged as acknowledged and not (item 3; the shell).** Not a double state: a misleading line. Two reports
+  carry the turn's word, the reporter's own (`main.rs`, the turn's report) and the self report made when the presence
+  socket authenticates; both were answered `ack: true`, the first moved the turn on (`started` → kept at `started`,
+  its word cleared; a verdict → the turn dropped), and the second, matched against a word the turn no longer said,
+  came out `Heard::Not` and was logged "did not acknowledge … it is said again", though nothing was said again.
+  `TurnState::heard` now answers `Heard::Already` for an answer that acknowledges the word while the turn kept says
+  another word, is another turn, or is no longer kept; `Heard::Not` stays for an answer that does not acknowledge it.
+  `heard_word` logs `Already` at info ("already had") and returns: no warning, no release of the hold, no
+  `check_now`. Test: `started_then_the_verdict_are_said_until_acknowledged` (a second answer to `started` after
+  `Started`, `started` answered while the verdict is said, and the verdict answered after `Done`, each `Already`, the
+  state unchanged). Mutation: `Already` back to `Not` in `heard`, caught.
+- **Update all with automatic updates off (item 4).** 0.1.18 acts on it, as the run's own log shows (`auto-update:
+  off`, then `update requested by an admin: checking now` and the install): the hub's `desktop:update` carries `by:
+  "admin"`, `on_check` answers `Origin::Button` for it whatever the switch, and the promise it makes is the person's,
+  which the switch does not withdraw. Held by `desktop_update_by_admin_installs_with_automatic_updates_off_and_by_turn_follows_them`
+  and `the_hubs_update_message_starts_the_check_now`; the 0.1.17 behaviour was its own, older code. No change.
+- The shell's comments on a master's ways back (`rollback.rs`, `not_kept::NOT_SERVED`, `fallback_installer_url`) now
+  say what a master serves since item 2.
+
+## The hub proves the printer from what the till's device answers (2026-12-21, FR-20 B56, #1476)
+
+Found by desktop 0.1.18's field run (#1471, item 1; the analysis #1473 wrote into B57's plan entry): the hub gave the
+turn to a second till with a fiscal device only once a printer answered under the version (`printer_unproven`), and
+only a verdict `passed` with `printerAnswered: true` said so, which only B57's check says. 0.1.18 says `passed` at its
+UI and nothing of its printer, and *Go on without it* does not lift the hold. So in a shop with two device tills or
+more, every desktop release stopped after its first device till, 0.1.18 included. The coordinator's ruling: the hub
+lifts the hold itself from what it already reads of the till's device, and the shell's `printerAnswered` stays the
+stronger proof. The protocol page says it (section 4, "A printer answered under the version"; section 9; the waits;
+the known limits).
+
+- **The signal chosen: a command the till's device answers through its counted printer** (`getPrinter`'s view, the
+  answer the two-hour rule already trusts), in the process that holds that till's bridge, after the till's own word
+  that it runs the version. It is from that till (the bridge registered with its desktop token, kept on the printer),
+  after the version (evaluated when it comes, against the till's `started` or its place in `passed`, and its row's
+  `appVersion`), and says the device answers (fulfilled; a status read connected with no stopping condition). The
+  candidates it beat: the bridge's registration (`fiscal:bridge:registered`, `markOnline`) says a socket opened a port,
+  not that a device answers; the presence row's heartbeat (`fiscal_presence`, 5 s) is the socket's, alive over a dead
+  printer; the device row's `status` and `lastCommunicationAt` name no till and are written by the registration as well
+  as by an answer, so neither tells an answer from a registration; the Eltrade's identity read after a registration
+  (`probeBridgeDevice`) answers for one driver only, goes around the counted printer, and lands while the new shell
+  still refuses every command (before its `started` is acknowledged).
+- ⚠ **A printer answered under a version is proven two ways** (#1476, `printerProof.by`): the shell's verdict `passed`
+  with `printerAnswered: true` (`shell`, B57's check; the stronger, written in the place of the other) or a command the
+  till's own device ANSWERED, healthy, through that till's own bridge (`device_status`,
+  `till-turn.service.ts#provePrinterByDevice`). The device's proof counts only for a device assigned to that till
+  (`fiscalDeviceIds`), on the record of the version its row runs (`appVersion`), once the till said it runs it (its
+  turn at `started`, or it is in `passed`), and while no printer is proven there yet. No answer is kept to be read
+  later, so one from before the version, while it installs or through another till's bridge proves nothing. Never set
+  `printerAnswered` from the bridge's registration, its presence row or the device row's `status` /
+  `lastCommunicationAt` (a registration writes both without the device answering), and never write a `device_status`
+  proof over a `shell` one.
+- ⚠ **A till's bridge names its till on its printer** (#1476, `fiscal-device.service.ts#registerPrinter`'s `holder`,
+  kept by the printer object, so a bridge routed again keeps it): a desktop's bridge only
+  (`fiscal-bridge.ts#printerHolderOf`, at its registration and at `rebindBridgePrinter`), never a browser's or a device
+  this process opened over TCP. The counted view (`getPrinter`) tells `onDesktopDeviceAnswered` of every command such a
+  printer's device answered, beside `noteAnswered`; the listener (`desktop-v1.controller.ts#installPrinterProof`) keeps
+  the healthy ones (`healthyAnswer`: a status read `connected` with no `errors`, or any other command carried out),
+  proves off the answer's path (never awaited by it, at most once every `PROOF_EVERY_MS` per till and device) and tells
+  the tills that waited `printer_unproven`. A new way to register a till's printer passes its holder, or what its device
+  answers proves nothing.
+- The record keeps which proof (`DesktopRollout.printerProof`: `by`, the till, the device or the turn, the time); a
+  record from before has none. Nothing else changed: a silent or unhealthy device keeps the next device till waiting
+  with the words it had (`printer_unproven`, 60), *Go on without it* is as it was, a till without a device never waits
+  for a printer, and the shell says nothing new.
+- Known limits (the protocol page's): the proof needs a command after the till's `started` (a sale, a status read, the
+  time sync); the Eltrade's read after a registration goes around the count until B57's step 2 sends it through; a
+  till that asks while the proof is written asks again after its 60 seconds.
+- Tests (`integration/till-turn.flow`, `#1476`): a device till updated and its device healthy through its own bridge
+  (the counted printer, end to end) proves it, the till that waited is told and gets its turn; out of paper, a read
+  `connected: false`, a timeout prove nothing, and the same device healthy then does; an answer before the version or
+  while the till installs proves nothing then or later, an answer within 30 s of the last look is not looked at, and a
+  till gone back proves nothing; another till's bridge, a device not the bridge's till's (a till that passed itself),
+  another org prove nothing; a till without a device gets its turn; the shell's `printerAnswered` proves it and is never
+  written over, and takes the place of a device's proof; a bridge registered with the till's desktop token names its
+  till, and the Eltrade's read after the registration proves nothing.
+- Mutations, each alone, each caught: no `started`/`passed` condition; no own-device check; any version's record; any
+  status healthy; a device's proof over the shell's; the shell's verdict naming no proof; the bridge naming no till;
+  the counted view telling no listener; no throttle; the waiting tills not told; no proof at `started`; the proof
+  naming no waiter; waiters of any reason told.
+- **Mend 1** (a fresh review blocked; the coordinator's rulings):
+  - **A proof from a till that went back is dropped** (ruling 1, the review's RVP1 and RVP2). A `device_status` proof
+    written at `started` outlived its till's `verdict: back` / `failed` and *Release again*, so the next device till got
+    `yes` on a failed till's answer. `takeTurnWord` now drops a `device_status` proof from that till, unless it is in
+    `passed`, after a `back`, a `failed`, or a `started` under the version gone back to (`dropDeviceProof`, its own
+    write after the word's, moving `rev`), and `releaseAgain` drops every `device_status` proof whose till is not in
+    `passed` first. The shell's proof is never touched.
+  - **The Devices page's status read proves too** (ruling 2, RVP5): `getDeviceStatus` read the printer outside the
+    counted view, so an admin's status press never lifted the hold the protocol page said it lifts. It now reads
+    through `getPrinter`, with the same rule (`healthyAnswer`) and the same till's own bridge.
+  - **The proof is no request's** (ruling 3, RVP4): the listener ran it in the async context of the request whose
+    command the device answered, so `GET …/payment-names` recorded a `DesktopRollout.findOneAndUpdate` in
+    `readOnlyWrites` and warned. It runs in `outsideRequest` now (`db/home/request-context.ts`, new: there was no
+    detached-task helper), still with its own `.catch`.
+  - The throttle stamped before the eligibility check stays, as documented (ruling 4).
+  - Tests (`integration/till-turn.flow`, `#1476 mend 1`, 5, each red before the mend): RVP1 (`back` → the proof gone,
+    and after *Release again* C waits `printer_unproven`; the control without A's answer); RVP2 (`failed` drops it, a
+    proof left at `failed` goes with `started` under the version gone back to); *Release again* drops a left device
+    proof of a till not in `passed`, keeps one of a till that passed (through another till's `back` too) and the
+    shell's, and a till in `passed` that goes back keeps its proof; RVP5 (the status read, by the service and by the
+    route, proves; out of paper does not); RVP4 (`GET …/payment-names` proves, and records no `DesktopRollout` write).
+  - Mutations, each alone from a byte copy and restored, each caught: no drop after the word; `back`, `failed`, and
+    `started` gone back each not dropping; the drop naming no till; the drop ignoring `passed`; the drop taking the
+    shell's proof; *Release again* dropping nothing; *Release again* dropping a passed till's proof; the status read
+    around the counted view; the proof run inside the request; `outsideRequest` keeping the request's context.
+- **Mend 2** (a fresh review 2 blocked; the coordinator's ruling: hold by construction, not by one more drop):
+  - **The hole:** mend 1's drops cover only the words taken on a turn the till still holds. *Go on without it* at
+    `started`, then the till's `back` on its old turn, or *End this till's turn* at `started`, then its `started` under
+    the version before, both meet `takeTurnWord`'s earlier-turn return: no drop, and the next device till got `yes` on
+    the answer of a till that never passed.
+  - **A proof counts only from a till that passed, read so at every reader** (`till-turn.service.ts#printerProven`): a
+    `device_status` proof counts only while its till is in the version's `passed`, or holds a legacy turn at `started`
+    run out (a pass the next write keeps, `passOfFreed`). The shell's proof, and `printerAnswered` with no proof (a
+    record from before), count as before. The readers: `askTurn`'s `printer_unproven`, and `provePrinterByDevice`'s
+    "already proven", where a proof that counts for nobody now gives way to a till in `passed` (written over only as
+    read). The legacy manifest (`legacyManifestTurn`) and the Desktops page (`rolloutsOf`) read no printer state.
+  - **The earlier-turn path drops too, as hygiene:** a `back`, a `failed`, or a `started` under another version of an
+    earlier turn drops the till's `device_status` proof where it holds no turn and is not in `passed`.
+  - The proof's queries pass `maxTimeMS(QUERY_TIME_LIMIT_MS)` themselves: `outsideRequest` lost the request's 20 s
+    limit (mend 1).
+  - Tests (`integration/till-turn.flow`, `#1476 mend 2`, 5): review 2's (a) and (b), each red on `8b1ccd6af` (C got
+    `yes`), with their controls, and (a) with no word of A at all and with `failed`; a proof written by hand for a till
+    not in `passed` holds C; one of a till that passed and the shell's carry C; a run-out legacy turn at `started`
+    counts and is kept as passed; a proof that counts for nobody gives way to a till in `passed`, and C is told.
+  - Mutations, each alone from a byte copy and restored, each caught: the helper ignoring `passed`; `askTurn` reading
+    `printerAnswered` raw; `provePrinterByDevice` reading it raw; the helper ignoring the run-out legacy pass; the
+    earlier-turn drop removed (caught by the stored record's assertions only: C still waits, the read-time rule holds).
+- **Mend 3** (fresh review 3 held: the safety rule stands; the coordinator's three small rulings):
+  - **A waiting till is told when the proof lands** (`till-turn.service.ts#keepWaiting`): a till already waiting keeps
+    its LATEST answer, its reason and its time. Before, C that first asked during A's install stayed `turn_held` after
+    it was told `printer_unproven`, and the proof (which tells only `printer_unproven` waiters) never told it: it waited
+    its 60 s. The page lists the waiting tills by name only; the API's `waiting[].reason` now says the latest reason.
+  - **The stored record never says more than counts** (`passProof`): a pre-#1476 API reads `printerAnswered` raw (a
+    pod of a rolling deploy, prod runs 2, or an image rolled back) and would have given C `yes` on a proof that counts
+    for nobody. A `device_status` proof sets `printerAnswered: true` only when it counts at its write (its till in
+    `passed`, or a legacy turn run out whose pass the same compare-and-set writes), else stores the proof with the flag
+    false; every write that puts that till in `passed` sets it in the same write (the verdict `passed`, `passOfFreed`'s
+    three writers, `ownTurn`'s legacy pass, `noteReportedVersion`). The proof's write is now a compare-and-set on `rev`
+    and moves it. `printerProven` decides a `device_status` proof by its till alone, never by the flag. The drops clear
+    both, as before.
+  - `till-turn.service.ts` passed 1 000 lines (FR-32.26): the proof by the device (`provePrinterByDevice`,
+    `healthyAnswer`, `PROOF_EVERY_MS`) moved, unchanged but for the above, to `till-turn-proof.service.ts`.
+  - A comment named the status route `GET …/fiscal-devices/:id/status`: it is `GET …/fiscal/device/:id/status`.
+  - `origin/master` merged first (#1482: the device's reach kept outside the request, its own `outsideRequest`, the
+    same function): no conflict.
+  - Tests (`integration/till-turn.flow`, `#1476 mend 3`, 5), each red on `0b684acea`: review 3's RV3-P1 (A yes, its
+    install, C `turn_held`, A started and passed, C `printer_unproven`, A's device answers: C is told); a proof at
+    `started` keeps the flag false and that till's `passed` sets it; a skipped or ended till's proof never sets it; a
+    run-out legacy turn's proof writes its pass and the flag, and one not run out is said by the ask that finds it run
+    out; `ownTurn`'s and `noteReportedVersion`'s legacy passes say it. Four assertions of mends 0 to 2 that read the
+    flag `true` at `started` now read `false`.
+  - Mutations, each alone from a byte copy and restored, each caught: `keepWaiting` keeping the first answer; the proof
+    always saying the flag (8 tests); the verdict `passed` not saying it; `proofOfFreed` saying nothing; `ownTurn`'s and
+    `noteReportedVersion`'s passes not saying it; the proof not writing a run-out legacy pass; `printerProven` reading
+    the flag for a device proof (2); a drop leaving the flag (2).
+
+## Server 0.1.17 released (2026-12-22)
+
+`server-v0.1.17` on `8cf8207d9` (B39, #1451), published 2026-12-22 00:58Z as a prerelease, the first server release
+since 0.1.14 and since the repository moved to the roomler organization. **Not on offer**: `SERVER_RELEASE_VERSION` is
+unchanged, and offering it is a separate decision (lgr-deploy's `promote-server.yml`).
+
+- **The gate** (2026-12-21 14:20Z to 2026-12-22 00:55Z, on the signed files of rehearsal run 50817084361): no lane red.
+
+  | Lanes | From | Result |
+  |---|---|---|
+  | update, rollback, restarts on Ubuntu and Windows 11 | 0.1.12 | 6 of 6 green |
+  | the same six | 0.1.14 | 6 of 6 green |
+  | Ubuntu, Windows 11, Windows 10, compose, k3s, Ubuntu and Windows at 4 GB | 0.1.14 | 7 of 7 green |
+  | refused machines: no AVX and 2 GB, on Ubuntu and Windows | 0.1.14 | 4 of 4 green |
+  | shops with tills on desktop 0.1.17: Ubuntu, Windows 11, a LAN without multicast, Windows 10 | - | 4 of 4 green |
+
+- **The jump over the migrations:** one start took 0016 to 0035 (21 steps) from 0.1.12 and 0025 to 0035 (11) from 0.1.14.
+  The contract steps were held for the confirmation, 6 and 1 of them, and ran after it.
+- **Not run, each for a platform reason:** on Windows the ARP watch, the cloned disk, the night restart and the update
+  that waits (#1062); the night restart in a container; finding a moved master on a LAN without multicast. The harness
+  does not list the steps that are not held, so the jump is proved by the start being confirmed.
+- **The release** adopted the rehearsal ("Nothing is rebuilt"): its 24 files equal the ones the lanes ran byte for byte,
+  the 7 `.asc` verify with roomler's key alone, and the build provenance verifies on the 4 packages. SUPTO 7.
+- **The container image is public since 2026-12-22.** `ghcr.io/roomler/lgr-server` was new in the organization
+  and started private, so `image-publish` was red at its last step, "The image can be pulled without a login", after the
+  push. The owner had it made public, the job was run again and is green, and 0.1.17 answers without a login with the
+  released archive's image. The setting belongs to the package, so the next versions are public too.
+- **Not in it:** what merged after `8cf8207d9`: the supervisor's ways back for tills (#1471, #1473) and the server
+  half of the invitations' names (#1464, #1484). They wait for the next server release.
+
+## A reported crash loop stops the rollout (2026-12-22, FR-14, FR-20, #1488)
+
+Found by desktop 0.1.18's third field run (#1487, turn step (e)): a version that crash-looped on a till with no way back
+left its rollout open and its turn held; after *End this till's turn* the next till would have taken it.
+
+- **The cause was the hub's.** The shell sent all of it (`updateRecovery: { kind: 'crash_loop', version, reason, at }`,
+  `enroll.rs#report_recovery`, since 0.1.16), and `reportSelf` kept it on the desktop's row for the page and told the
+  rollout nothing: a rollout stopped only on a word of the turn, which a version that dies at its start never says.
+- **Two more ways the same gap showed.** A shell from before the turn (0.1.17) that went back by itself says `rolled_back`
+  and no `verdict: back`; and one that installed a version that crash-loops was written as PASSED by the crash report itself
+  (`noteReportedVersion`: a report of the version ends a legacy hold as passed).
+- **Now** `till-turn-crash.service.ts#takeCrashReport` stops the offered version's rollout on either kind
+  (`crash_loop_no_way_back`, `crash_loop`), once for each crash loop (`DesktopRollout.crashes`). The turn and the refusal
+  stay the till's until its word or an admin's. No desktop release is needed.
+- **The page** names the till stuck on the version, why it had no way back, and what to do (`stuck` on the rollout's view).
+- A crash loop acknowledged before this release stopped nothing, and is not said again: its till shows on the page (its
+  row keeps the report), and an admin stops that rollout by hand.
+- Tests: `integration/till-turn.flow`, `#1488`; `e2e/desktops-rollout.spec.ts`.
+- **Mend 1** (a fresh review): a `rolled_back` report was matched to any undated `back` of its till, however old, so a
+  crash loop after *Release again* could be swallowed and the next till told yes. Now (`till-turn-crashes.ts`) a `back`
+  and a report, of either kind, are one event only while the stop they made stands; on an open rollout only the same `at`
+  is known, and the rest stops. A stop that stands keeps who, when and why under the holder's `back` and `failed` too; a
+  report with no usable `at` counts once per release (all of a till's were one event); the 10 newest of each till are
+  kept; the page has words for the shell's own reason, `rolled_back`. A till that recovers on the same version stays
+  "stuck" on the page: a known limit in the protocol.
+
+## A stopped rollout holds the version back on the cloud too (2026-12-22, FR-14, FR-20, #1501)
+
+Decided by the owner on 2026-12-22. On lgrai.app a stop, by an admin, a verdict or a crash loop (#1488), showed on the
+Desktops page and held nothing back: an ask not at the shell's start was answered `no_turn` before the record was read
+(0.1.18 never asks at its start), and a shell from before the turn was served the manifest whatever.
+
+- **Now** both read the org's record of the version first (`till-turn-stop.ts#readStop`): `stopped` to the ask, 204 to the
+  manifest, the answers an org's own server gives. With no stop a cloud till installs as before, and no record is made.
+- **No desktop release is needed**: 0.1.18 waits on any `no` and asks again (`update.rs#not_given`); 0.1.17 and older read
+  204 as `no_update_offered`.
+- **The trap**: 0.1.18's `learn_turn` asks with the version it runs, and ends a turn that is gone on `no_turn` but not on
+  `stopped`. That ask stays `no_turn`.
+- **A read that fails or takes over 3 seconds** gives `busy` (10) or 503: never the version, and the till sells.
+- **The Desktops page** no longer says that a till waits for a free moment, nor advises a restart, when the version it
+  waits for is stopped.
+- Tests: `integration/till-turn.flow`, `#1501`; `e2e/desktops-rollout.spec.ts`.
+
+## Stop before anything failed, and a word on the rollout as it was read (2026-12-22, FR-20, #1506, #1494)
+
+Asked by the owner on 2026-12-22. On lgrai.app the Desktops page had a card, and so a *Stop*, only once a record of the
+rollout existed, and a cloud till that installs makes none: a version could not be held back beforehand.
+
+- **The card of the version offered** (`till-turn-page.service.ts#rolloutPage`, `offeredCard`): on the cloud, with no record
+  and an active till that does not run the version yet. A read: *Stop* makes the record (`stopRollout`, through `recordOf`,
+  so a crash report or a first till at the same moment make one record between them). None where every active till runs
+  the version, none on an org's own server, and none where this server is not the org's home.
+- **An admin's *Stop* leaves a stop that stands** (`state: 'open'` in its filter; answered `stopped: false`, not audited).
+- ***Release again* carries the `rev` the page read** and is one compare-and-set: 409 `rollout_changed` on another, 409
+  `rollout_page_outdated` with none. The drop of a device's proof that counts for nobody is in that same write.
+- **An `at` more than a day before the record was made is no moment** (`till-turn-crash.service.ts#occurredOf`).
+- No desktop release and no migration is needed.
+- Tests: `integration/rollout-stop-button.flow`; `e2e/desktops-rollout.spec.ts`.
+
+## A yes given before a stop installs nothing after it (2026-12-22, FR-20, #1507)
+
+From the reviews of #1505 and #1515.
+
+- **`installing` reads the rollout's state** (`till-turn.service.ts#takeTurnWord`), on the cloud and on an org's own server:
+  stopped after the yes, it is answered `ack: false` and the turn ends in the same write. Every shell of the turn installs
+  only on `ack: true` (`update.rs#install_under`), so no desktop release is needed. An install acknowledged before the
+  stop goes on.
+- **The Desktops page reads `cloud`** with the rollouts (`rolloutPage`): an open rollout there says "Each till installs it
+  by itself", not that they go one at a time.
+- A stop on an org's own server does not bind lgrai.app: named in the protocol's "Known limits", not built.
+- Tests: `integration/till-turn.flow`, `integration/rollout-stop-button.flow`, `e2e/desktops-rollout.spec.ts`.
+
+## After its update a till shows the app again, and its printer is asked (2026-12-22, FR-14, FR-20, #1526)
+
+Four things of B56's two-till field run. **The app:** the shell's restart opened its window only by `openLgrOnLaunch`,
+which says nothing of an update, so a till stood on the Overview until someone pressed *Open LGR*. The shell now keeps
+whether the window is open with the version that says so (`window-state.json`, `reopen.rs`), and a start under another
+version opens it again (on the "unreachable" page with its retries while the server does not answer). **The printer:**
+#1476 lifted `printer_unproven` from a status the hub reads, but the hub read none: the Eltrade's identity read goes
+around the counted printer, and other drivers are asked nothing. The hub now asks (`till-printer-ask.ts`), and the
+Desktops page names the till whose printer is waited for. **The ten minutes** are FR-14.28's `BUSY_WINDOW_SECS`, kept by
+the design ("What stays as built"); both pages say until when. **The log:** the "not acknowledged" after "the hub has
+Started" was the 0.1.18 source of the staged build, mended by #1471 since; "it installs anyway", said before the hub was
+asked, now says that the hub decides.
+
+## The supervisor starts a standby (2026-12-23, B52 step 1, #1283)
+
+`packages/server/src/standby.rs` starts another version's API from its own directory (`config.rs#Paths::of_version`)
+beside the one that serves, behind a front of its own (`front.rs#beside`), and proves it: its status, then its health
+page and the web app's first page on loopback. Nothing calls it yet, and the status's `standby` is null.
+
+- Its limits: 180 s to be proven, the time its marked steps run aside; those steps to the end of the update window, or
+  180 s in a way back a person asked; 60 s to be asked for once proven.
+- Before it, one and a half times what the API that runs uses must be free (`preflight.rs#free_ram`, `used_by`). Under
+  a memory limit of the service's own the free memory cannot be said, so there is no standby.
+- The API's part: a standby opens its control socket before it connects, and says its `phase`: `starting`, `steps` or
+  `ready`. As built by B51 it said nothing while its marked steps ran.
+
+Its review's mends (the same day), before anything calls it:
+
+- A good version was blamed when its `HOME.json` could not be read: the API repeats the version it is told, which is then
+  the supervisor's own. Refused now before a process is started, as an attempt; a version that knows no standby too, as
+  one that is switched to by a restart.
+- `steps` was said around the whole run of the migrations, the wait for the lock with it, so the three minutes had no
+  hold on it. The runner says which marked step runs.
+- Each ask for it began the look in progress anew, so one asked for often enough was never proven.
+- A taken standby stays watched until its taker adopts its process (`Taken::adopt`): dropped before, it is ended, its
+  socket file removed and its end said, and only then can another be started.
+- `POST /serve` refuses within seconds when the database does not answer; before, the driver waited 30 s, all it has.
+- `MemoryHigh=` counts as a limit of the service's own, for a second API only: the size of the database's cache is read
+  as before. On macOS neither figure is read, so there is no standby, and the status says so.
+
+## The requests on their way to the API are counted (2026-12-23, B52, #1283)
+
+The design's row 83: a request that found no hold just before one began reaches the API after the drain's ask found it
+with nothing in flight. `ingress.rs#Way::on_the_way` counts each request at the three dials of the API's port
+(`forward`, the tunnel's `http_stream` and `ws_stream`) from before its look at the hold until its answer begins. The
+dial gives an `OnTheWay` beside the stream; dropped, the request is out of the count, however it ended. A held request
+is not in it, and a try of the port is, for as long as it lasts. Each is kept with since when, for row 60.
+
+- The count of the hold's cap (`Way::held`, B49) is another: a request leaves it as the API's port takes the connection,
+  before anything is sent.
+- Nothing reads it yet but the status (`onTheWay`: how many, and how long the longest is) and the tests.
+- A request whose client goes leaves the count at once, though the API may run it still, or not have read it yet. Bun's
+  `pendingRequests` forgets it too, so the drain needs a count the API keeps of its own handlers.
+- In the tunnel the credit for a body's piece is sent by an arm of its own (`http_stream`, `owed`): awaited in place, a
+  full queue kept an answered request in the count, and its answer unread.
+
+## The graceful stop waits for its handlers (2026-12-23, B52, #1283)
+
+The stop waited for Bun's `pendingRequests`, which forgets a request as its client's connection closes, though the
+handler runs on. So a stop (a deploy's pod, a master's restart) while a sale ran whose page had been closed, or whose
+connection was cut after 30 s with no answer, ended the process in the middle of it: the invoice booked and counted in
+the session, its stock never taken (`integration/stop-waits-for-handlers.flow.test.ts`, on a real API).
+
+- The API counts its own handlers (`front/handlers-in-flight.ts`, Elysia's `wrap` as the first thing of the app): up at
+  the entry, before any hook, down as the handler settles, however it does. The promise is handed on as it is.
+- `graceful-stop.ts#waitForWork` waits while either count is up, within the bounds it had. `pendingRequests` stays,
+  since it holds a stream still being read, whose handler has settled. An open WebSocket is waited for by neither.
+- A handler that never settles, its client gone, now holds a stop to `LGR_STOP_WAIT_MS`, as one with its client there
+  always did, and past 1710 s from its start it is no longer counted.
+
+## The API says what is still at work (2026-12-23, B52, #1283)
+
+`GET /work` on the control socket (`front/at-work.ts`): `{ idle, count, work: [{ what, name, ms }] }`, the longest
+running first, from memory in one go. For the drain of a handover, which asks it every 100 ms.
+
+- It names the request handlers (method and path, no id, query or token), answers still being sent (Bun's count, with no
+  time), fiscal work, background tasks, scheduled jobs in mid-run, the held contract steps that run on after their
+  release answered, and the control socket's own `/backup`, `/replication/resend` and `/serve`, their asker gone too.
+- Two were in no count: the journal entry made after a booking's answer (`events/event-bus.ts`), and a task's last write
+  (`task.service.ts`), without which its row stays `processing` and is failed as interrupted though its work was done.
+- Not in it, since they never end or are made again: open WebSockets, the capture, a mirror's pages, the start-up tasks.
+  A task's row that a dead process left is not read.
+- On a quiet master with its schedulers on, 8 of 870 asks named something, and two empty answers in a row came within
+  0.5 s of any moment.
+- The graceful stop is as it was: it waits for requests and fiscal work, not for tasks (#1584).
+
+## The schedulers pause for a handover (2026-12-23, B52, #1283)
+
+`POST /drain` on a master's control socket: no scheduled run begins, nor what a timer of the API begins by itself (an owed
+Z, the ask of a till's printer). `POST /drain/end` ends it. Global answers 404: nothing pauses there.
+
+- It holds 15 s from the last ask and 60 s at most, then ends by itself: by its timer, or by the next look of anybody.
+  `GET /work` says `paused`.
+- A run that was due in it is made once after it, with the moment it was due, which a job that asks for its hour or its
+  day reads (the digest, the backup, the two checks of the night). A stop leaves it to the next process.
+- The network calls of a run at work end (`scheduler/run-signal.ts`), its writes and its devices do not, and the run is
+  made again. Without a word of their own, five jobs would have written the cut down: a night's backup done with no copy
+  off the server, a mail waiting out its backoff, a person's request refused, the joins backing off, a move failed for
+  good. The first four ask `callCut`; a move's calls are never cut, and hold a drain.
+- A call is cut between the head of its answer and the body too. Each reader that swallows a body's error asks `callCut`
+  after it: a 200 with no body had ended an invitation as refused, and a mail's 409 as failed, for good.
+- A run that lost no call goes on after the pause with calls that go through; one that lost a call begins no other.
+- A night's backup made again replaces what its first try left on Google Drive, which keeps two files of one name side by
+  side (`pruneDriveGenerations`): after any failure, on global too. An archive's earlier artifacts stay.
+- A run of several items (backups, closes of till sessions, mails, devices' clocks) begins no further one in the pause.
+- An audit entry written after its answer is counted, by the drain and by every stop, global's pods too (#1584).
+
+## The supervisor follows the API that serves (2026-12-23, B52 step 3, #1283)
+
+After a handover the API is another version's than the supervisor's, with a port, a socket and a secret of its own. What
+asks, watches or shows "the API" read those of the round's first one, in part from copies made at the start. Now one owner
+says which API serves (`serving.rs#Serving`), read at each use, and `Supervisor::switch_to` changes it. The API's keeper
+makes the change as it takes the new process and its spec in place of the old: a switch that fails, since the server
+stops, leaves who serves as it was. Nothing calls it yet, and with one API every answer is the one its start gave.
+
+- The mirror kept the first API's socket and secret, so it would have stopped at a handover with no word.
+- The release of the contract steps judged the supervisor's version, once, and never again (the design's row 87). It is
+  judged at every turn by the version of the API that is asked; a start that held nothing is asked nothing, as before.
+- The start of an API handed over to again, after it dies, is as any API's, its contract steps held until its own version
+  is settled, whatever the state says of the version before.
+- The API's watch begins anew at the switch, and so do the supervisor's own looks, which end for good once an API is clean.
+- The version the update loop, its wake of the helper, the gate's need of a desktop app, the day the helper counts and
+  `update settle` go by is that of the API that serves, and so is what the status page, `lgr-server status` and
+  lgrai.app show. The status has it as `apiVersion`, beside `homeVersion`, the supervisor's.
+- A reload in place (setup) starts the version handed over to; it would have started the version before's API. Its contract
+  steps are held by the switch's own rule (`migration_hold.rs#hold_until_settled`): the attempt's mark alone would have
+  run them once it was gone, or said that the version failed.
+- Between the switch and the pointer's move the state still names the version before. The status does not call that one
+  installed and waiting for a restart.
+- An API that did not take the release of its contract steps was logged every five seconds, with the line that its version
+  is settled. Each is said once.
+- The night's restart in place is not made while another version's API serves than the supervisor's: it would start the
+  supervisor's own again (row 86). The restart that follows ends that wait.
+- A second standby takes the socket name the API that serves does not hold, whichever front its asker names.
+
+## The supervisor hands over (2026-12-24, FR-20.127, B52, #1283)
+
+`Supervisor::hand_over` (`handover.rs`) changes the API that serves for the one that stands by, while the ingresses hold what
+arrives, or calls it off, and the version before serves on. Nothing asks for it yet: the helper will (B53), and no release before
+2026-12-24 says that its API knows how to stand by, so with today's versions nothing changes.
+
+- In order: the refusals (no attempt marked at that version, a move of an organization in work, no proven standby); the pause of
+  the schedulers; the hold; the drain, 5 s; the stop of the API before; `POST /serve`, 30 s; the switch; the end of the hold.
+- The API before is asked to stop only if nothing is at work in it (`POST /stop?onlyIfIdle=1`), judged and begun in one turn of its
+  loop: a print that a bridge began after the drain's last look is answered with a 409 that names it, and then nothing is stopped
+  and the handover is called off. An API that does not know the word stops as at any stop. Its grace is 5 s, until fiscal work is
+  seen in it: from then on it is that of any stop of it, up to the long one while it prints, and its ordinary one after the print
+  for what it still writes. An answer that does not come or does not say may hide a print, and gives its ordinary grace once, 40 s
+  from the stop's start to its end, the wait after the signal with it: until 2026-12-24 it counted as a print at each look, so an
+  API that hung held the shop for the whole fiscal grace, 1725 s, and on Linux twice. The new API, once told to serve, is ended the
+  same way: it may serve and print though it never said so.
+- The API's keeper has a new order, stop and wait (`Ctl::Halt`). What it answers with is a value: let go, it starts the API before
+  again by its own spec. The value goes with the new API's process and is let go when that is gone, so a panic, a stop of the
+  server and a call-off all end the same way: some API serves, and never two.
+- The drain ends on two empty answers 100 ms apart, each on a connection of its own, the ingresses' count at zero around both and
+  the schedulers still paused. An API that exits by itself in the hold is followed by the new one (row 81).
+- `GET /moves` is new on a master's control socket: the moves in work by their own record, which `GET /work` cannot tell from the
+  job's look for one every ten seconds. No standby is started and no API stopped beside one; one that cannot be read is no "none".
+- Whose fault it is: a restart's to mend while its marked steps still run, else the attempt's. One that exits or says nothing once
+  told to serve is named by its `kind`, `exit` or `silent`, which the helper counts; one that says why it cannot serve has none,
+  nor has one that had exited before the word.
+- The drain watches the API that stands by too: one that dies in it ends the hold at once.
+- It runs in a task of the supervisor's: an asker that goes cuts nothing, and a stop of the server ends it first, but for a switch
+  that has begun, which goes to its end. After a panic who serves decides what is said, never that the task was lost. While it
+  runs `lgr-server restart api` is refused, and so is a second standby.
+- The status says it as `handover`: the step, why it was called off and its kind, what was still at work, how long the hold was.
+- The service's pointer and the attempt's mark are the helper's. Until the pointer moves, a start of the service is the version
+  before's, with the attempt still marked.
+- **Proven on two real APIs** (`packages/tests/src/two-real`, in CI and on Windows by hand): `lgr-server run`, its own mongod and
+  the built package under two version numbers, asked for the handover by a build that no release compiles (`two_real.rs`). A page
+  asked every 50 ms, a customer saved every 200 ms and sales one after another are all answered; each receipt prints once; an owed
+  Z prints once, on the new API; what mongod's own log says of each write, by the process that sent it, shows none of the new
+  API's before the last of the one before. Then its first ordinary start, its hard end, the service started again with the mark on,
+  a word that it serves 26 s after it was told, one that does not come, and three call-offs. Both versions are one package, so it
+  shows nothing of a marked step or of a new index.
+- An API that is ended hard kept the leases of its jobs, as at any crash: the shop sold again in seconds, but the mail, the mirror
+  and a move's step waited up to a minute, the retention sweep up to 18 hours. Since the next change the next API takes them over at
+  once, when its supervisor read the end of the one before: each process of the API has a name, its leases and its database
+  connections carry it. A write of it that is still at work has 1 s to land, then it is ended, and a transaction it left open is
+  ended with it; when that is not shown in 2 s the leases lapse as before.
+- And they lapse still when that API ended by itself within 10 min of its start. A review showed why: with a job that ended its own API
+  1 s after it began, each next API took the job's lease over and ended the same way, and in 150 s the shop answered 17 of 349 looks.
+  Left with its lease, the job waits and the shop sells.
+- The same change: a sale right after an API was ended hard in a handover was sent to that API's port, by its presence row, and came
+  back with a 501. On a master such a row is one of a process that is gone, and the sale waits for the bridge.
+- **Before the helper may ask for a handover** (the change after #1613):
+  - After a power cut, or the supervisor's own end, the leases are taken over too. The supervisor keeps the names in a file, an API
+    that runs once it has run 10 min, and reads it after its own `mongod` has answered: its port was free, so the one before had
+    ended, and every connection to it. Proven by killing all three processes at once under the real supervisor.
+  - An API that was ended while it printed an owed Z could write "it did not print" after the next one had begun its own try, and
+    clear that one's record. Each such write names its try now, by its time and an id of its own. A try that finds a newer one on
+    record, or nothing owed any more, prints nothing: a manager's "printed by hand" while the returning device was being read gave an
+    empty Z before, and its number to the session. A try whose answer was lost is judged again just before the next one goes out.
+  - A standby's waiting used up the till's 2 minutes to come back, so the automatic close could owe a Z right after a handover.
+    They count from the word to serve.
+  - A printer on the shop's network waited 20 s for the presence row of an API that had been ended hard. When that process is gone,
+    its row is taken away at once.
+  - No standby is started when the two releases do not know each other by `oldestSupervisor` and `oldestApi`.
+- Not built here: a run or a request that held every try of one window left out of the next (row 60), which needs what the helper
+  writes down; the device of a bridge that registers in a drain left unprobed (row 9), after B57.

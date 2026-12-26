@@ -1,3 +1,4 @@
+import { hasActiveDeliveries, stornoAfterVoid } from 'services/biz/deliveries/delivery.service'
 import { FiscalRoute, deviceFromAuthorSession, deviceFromCounter, deviceFromDeadReceipt } from 'fiscal/fiscal-route'
 import { can, grantOf } from 'services/biz/access/evaluate'
 import { DOC_KINDS, kindOfDocument, partitionFilter, readableDirection, readsKind, writesKind } from 'config/access'
@@ -16,6 +17,8 @@ import { eventBus } from 'services/events/event-bus'
 import { inTransaction } from 'services/biz/transaction'
 import { enqueuePosting } from 'services/biz/postings/posting.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
+import { numberYear } from 'services/biz/org-day'
+import { isDateOnly } from 'services/biz/local-day'
 import { getInvoiceSummary } from 'services/biz/invoice-summary.service'
 import { sequenceDefFor, resolveSequencePrefix, type SequenceGroup } from 'services/biz/sequence-registry'
 import { Invoice } from 'db/models'
@@ -46,9 +49,9 @@ import { personNameOf } from 'services/biz/creator-name'
 import { answered, type Status } from 'services/biz/document/refused'
 import { ISSUE_IN_PROGRESS, draftTaken, rawOf, whoHolds } from 'services/biz/document/document-claims'
 import {
-  auditOverlapAcknowledged, orderLinkRefusal, receiptOverlapRefusal, round2, statusEntry, stockFailureAnswer,
+  auditOverlapAcknowledged, orderLinkRefusal, partyRefusal, receiptOverlapRefusal, round2, statusEntry, stockFailureAnswer,
 } from 'services/biz/document/document-checks'
-import { listFilter, listRows, synthesizeStatusHistory, withLineArticles } from 'services/biz/document/document-list'
+import { findListPage, listFilter, listRows, synthesizeStatusHistory, withLineArticles } from 'services/biz/document/document-list'
 import { createDocument } from 'services/biz/document/create-document.service'
 import { updateDocument } from 'services/biz/document/update-document.service'
 import { sendDocument } from 'services/biz/document/send-document.service'
@@ -108,19 +111,6 @@ const orderRefBody = t.Object({
   internalOrderLineId: t.Optional(t.String()),
 })
 
-/**
- * The field to sort documents on, given the key of the grid column the user clicked. The grids'
- * № column is `number`, which the list adds to each row only after the query: Mongo sorted on a
- * field no document has, so the rows stayed as found in both directions (FR-22.10). The stored
- * field is `invoiceNumber`. The list exports take the grid's sort too, so they map it the same way.
- * With none named, the number, as the lists open (owner, 2026-12-08; the order is the caller's, desc
- * when it names none).
- */
-export function invoiceSortField(sortBy: unknown): string {
-  if (sortBy === 'number') return 'invoiceNumber'
-  return typeof sortBy === 'string' && sortBy ? sortBy : 'invoiceNumber'
-}
-
 /** Companion documents printed alongside a sales document, each with its own counter. */
 export type CompanionDocKind = 'certificate' | 'ppprotocol'
 
@@ -138,12 +128,13 @@ export function companionNumberField(kind: CompanionDocKind): string {
 /**
  * Allocate the next Декларация за съответствие / Приемо-предавателен протокол number.
  * These counters are independent of the invoice series — the companion document carries its
- * own running number, as it does in the legacy system.
+ * own running number, as it does in the legacy system. It is dated as its invoice (`date: invoice.issueDate`), so
+ * its number is of that date's year (#1402): `day`; the org's day's when none is given.
  */
-export async function getNextCompanionNumber(orgId: string, kind: CompanionDocKind): Promise<string> {
+export async function getNextCompanionNumber(orgId: string, kind: CompanionDocKind, day?: unknown): Promise<string> {
   const { group } = COMPANION_SEQUENCE[kind]
   const key = sequenceDefFor(group, 'issued')!.prefix
-  const year = new Date().getFullYear()
+  const year = await numberYear(orgId, day)
   const numberFromService = await getNextNumber(orgId, key, 5, year)
   const seqPart = numberFromService.split('-').pop()!
   const display = await resolveSequencePrefix(orgId, group, 'issued')
@@ -276,7 +267,6 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
   })
   .get('/', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
-    const r = getRepos()
 
     // The list's query, within the kinds the role reads (`services/biz/document/document-list`).
     const filter = await listFilter(orgId, query, user)
@@ -286,8 +276,9 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     // FR-30.2: a sort the list declares (`config/list-sorts`: the № column is `invoiceNumber`), else the highest number first.
     const sort = chooseListSort('invoices', query.sortBy, query.sortOrder)
 
-    // FR-30.7: `fields=list` (the grids) answers rows, without the lines; without it, the whole document as before.
-    const result = await r.invoices.findAll(filter, { page, size, sort: { [sort.field]: sort.order } }, { select: listProjection('invoices', query.fields) })
+    // FR-30.7: `fields=list` (the grids) answers rows, without the lines; without it, the whole document as before. A
+    // contact's name is sorted by an aggregation, and ties fall to the id (owner, 2026-12-12: across every page).
+    const result = await findListPage(filter, sort, page, size, listProjection('invoices', query.fields))
 
     const invoices = await listRows(orgId, result.items)
     const { items: _raw, ...pagination } = result
@@ -301,10 +292,13 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     const t = (query.type as string) || 'invoice'
     const direction = (query.direction as string) || 'outgoing'
     const wantDraft = (query.status as string) === 'draft' && t !== 'cash_sale'
+    // #1402: the year of the issue date the form holds (`issueDate=YYYY-MM-DD`), as the allocation will take it; of the
+    // org's day without one.
+    const day = isDateOnly(query.issueDate) ? query.issueDate : undefined
     // An issued number: the same reading as the allocation, a continuous series included.
-    if (!wantDraft) return peekNextInvoiceNumber(orgId, direction, t)
+    if (!wantDraft) return peekNextInvoiceNumber(orgId, direction, t, day)
 
-    const year = new Date().getFullYear()
+    const year = await numberYear(orgId, day)
     const key = draftSequenceKeyFor(t, direction) || sequenceKeyFor(t, direction)
     const prefix = draftPrefixFor(t, direction) || prefixFor(t, direction)
     const counter = await getCurrentNumber(orgId, key, year)
@@ -407,6 +401,8 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
           // ORDO-linked bills keep their reservation/receipt references.
           orderRef: t.Optional(orderRefBody),
           sourceText: t.Optional(t.String()),
+          // #1580: round-tripped on an imported bill whose document prints no price for the line.
+          priceUnstated: t.Optional(t.Boolean()),
         })),
         subtotal: t.Number(),
         discountTotal: t.Optional(t.Number()),
@@ -436,6 +432,8 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
         companionNote: t.Optional(t.String()),
         tags: t.Optional(t.Array(t.String())),
         terms: t.Optional(t.String()),
+        // A credit or debit note's „Основание" (its form's Reason). Undeclared until #1253, so Elysia dropped it.
+        reason: t.Optional(t.String()),
         billingAddress: t.Optional(t.Object({
           street: t.Optional(t.String()),
           city: t.Optional(t.String()),
@@ -537,6 +535,8 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
           // ORDO-linked bills keep their reservation/receipt references.
           orderRef: t.Optional(orderRefBody),
           sourceText: t.Optional(t.String()),
+          // #1580: round-tripped on an imported bill whose document prints no price for the line.
+          priceUnstated: t.Optional(t.Boolean()),
           // #171: round-tripped on an invoice for a cash sale; stripped on any other document.
           cashSaleLineId: t.Optional(t.String()),
         }))),
@@ -563,6 +563,7 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
         companionNote: t.Optional(t.String()),
         tags: t.Optional(t.Array(t.String())),
         terms: t.Optional(t.String()),
+        reason: t.Optional(t.String()),
         // Purchase bills only: inline product-master updates applied atomically with the edit.
         productUpdates: t.Optional(t.Array(AnObject)),
       }),
@@ -651,6 +652,10 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     if (unbookable) return status(422, { ...unbookable })
     const overlap = await receiptsOverlapping(orgId, invoice)
     if (overlap && !body?.acknowledgeOverlap) return status(409, receiptOverlapRefusal(invoice, overlap))
+    // #1263: no bill is received without its supplier, as `/send` issues nothing without its party: after the
+    // question, whose link writes the supplier a bill lacks (FR-22.31a), so „receive anyway" ends here.
+    const noParty = partyRefusal(invoice)
+    if (noParty) return status(422, noParty)
 
     const draftNumber = (invoice as any).invoiceNumber
     /**
@@ -846,6 +851,11 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     const invoice = await r.invoices.findOne({ id, orgId } as any)
     if (!invoice) return status(404, { message: 'Invoice not found' })
     if (isImmutableRegisterDocument(invoice as any)) return status(409, { ...REGISTER_DOCUMENT_IMMUTABLE })
+    // FR-35 (R5): a void whose storno of the deliveries did not complete (below) is finished by voiding it again.
+    if (invoice.status === 'voided' && await hasActiveDeliveries(orgId, id)) {
+      const left = await stornoAfterVoid(orgId, id, invoice.invoiceNumber, user.id)
+      return left ? status(409, left) : { invoice: await r.invoices.findByIdInOrg(id, orgId) }
+    }
     // FR-23 §2.7: the receipt stands, so the document it paid does.
     await finishInterruptedDocuments(orgId, user, id)
     const frozen = await freezeRefusal(orgId, id) ?? await freezeUnderNotes(orgId, invoice)
@@ -892,8 +902,12 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     await releaseReceiptLinks(orgId, invoice, user.id)
     // FR-22.61: so does a voided invoice made from stock notes. Its notes can be invoiced again.
     await releaseDispatchLinks(orgId, invoice, user.id)
+    // FR-35 (R5): its deliveries and certificates are storno'd with it, after it (the void has no transaction); a failure
+    // leaves it voided, is said (409), and voiding it again finishes the storno (above). See `stornoAfterVoid`.
+    const notReversed = await stornoAfterVoid(orgId, id, invoice.invoiceNumber, user.id)
 
     createAuditEntry({ orgId, userId: user.id, action: 'void', module: 'invoicing', entityType: 'invoice', entityId: id, entityName: (invoice as any)?.invoiceNumber })
+    if (notReversed) return status(409, notReversed)
 
     return { invoice: updated }
   }, { isSignIn: true, fiscalDevice: deviceFromDeadReceipt })

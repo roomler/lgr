@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import { mongoose } from 'db/connection'
-import { BOOKS_LEDGER, Invoice, StockMovement, JournalEntry } from 'db/models'
+import { BOOKS_LEDGER, Invoice, StockMovement, JournalEntry, Org } from 'db/models'
 import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
@@ -8,7 +8,8 @@ import { getNextInvoiceNumber, getNextDraftInvoiceNumber, issuableRefusal } from
 import { LEASE_MS, assertSameRequest, clientKeyIs, isDuplicateKey, takeLease, waitForCompletion } from './hot-path-key.js'
 import { CASH_SALE_REF_ID } from './sale-counting.js'
 import { reverseInvoiceStockMovement } from './invoicing.service.js'
-import { retireAutomaticPayments } from './cash-settlement.service.js'
+import { RETIRED, retireAutomaticPayments, writeWithUndo } from './cash-settlement.service.js'
+import { voidDraftOrRefuse } from './accounting.service.js'
 import { freezeRefusal } from './cash-register/payment-receipt.service.js'
 import { releaseOrphanClaims } from './cash-register/register.service.js'
 import { leftByMethod, lineKey, returnedByLine } from './cash-register/storno-lines.js'
@@ -16,7 +17,12 @@ import { heldOn, notBeingVoided } from './invoice-payment.js'
 import { loadNewParty } from './inactive-contact.js'
 import { invoiceTotalsOf } from './document-amounts.js'
 import { localDayEnd, localDayOf, localDayStart } from './local-day.js'
+import { orgToday } from './org-day.js'
 import { upsertAmountInWords } from 'config/amount-in-words'
+import { roundMoney } from 'config/pos-totals'
+import { cashSaleLineAmounts } from 'config/line-amounts'
+import { documentRoundsLines } from 'config/line-rounding'
+import { documentRate } from 'config/document-rate'
 
 const { Types } = mongoose
 
@@ -88,10 +94,8 @@ function num(v: unknown): number {
   const n = Number(v)
   return Number.isFinite(n) ? n : 0
 }
-/** The `+(x).toFixed(2)` rounding the document forms use (`document-payload.ts`). */
-function round2(v: number): number {
-  return +num(v).toFixed(2)
-}
+/** Money to the cent, half away from zero, as the document forms round it (`config/pos-totals#roundMoney`). */
+const round2 = (v: number): number => roundMoney(num(v))
 function idOf(v: any): string {
   return v === undefined || v === null ? '' : String(v._id ?? v)
 }
@@ -123,15 +127,12 @@ export interface SourceLine {
  * The amounts are recomputed the way a sales invoice computes them (`document-payload.ts`,
  * discount-aware) instead of being copied: an imported till day stores `lineTotal` NET (FR-21
  * B-5), while every invoice line is gross. `orderRef` is never carried over — an invoice for a
- * cash sale must not consume a reservation, whose goods would then count as dispatched twice.
+ * cash sale must not consume a reservation, whose goods would then count as dispatched twice. `rounds`: the sale's rule (#1537).
  */
-export function invoiceLineFrom(src: SourceLine, quantity: number): Record<string, any> {
+export function invoiceLineFrom(src: SourceLine, quantity: number, rounds = false): Record<string, any> {
   const unitPrice = num(src.unitPrice)
   const discount = num(src.discount)
   const taxRate = num(src.taxRate)
-  const net = quantity * unitPrice
-  const taxable = net - net * (discount / 100)
-  const taxAmount = taxable * (taxRate / 100)
   return {
     productId: src.productId || undefined,
     description: src.description || '',
@@ -140,8 +141,7 @@ export function invoiceLineFrom(src: SourceLine, quantity: number): Record<strin
     unitPrice,
     discount,
     taxRate,
-    taxAmount: round2(taxAmount),
-    lineTotal: round2(taxable + taxAmount),
+    ...cashSaleLineAmounts({ quantity, unitPrice, discount, taxRate }, rounds), // #1368: a line keeps its precision, and only a display rounds it.
     warehouseId: src.warehouseId || undefined,
     priceExplanation: Array.isArray(src.priceExplanation) && src.priceExplanation.length ? src.priceExplanation : undefined,
     sourceText: src.sourceText || undefined,
@@ -326,7 +326,7 @@ function soldByLine(cs: any): Map<string, number> {
 export interface CashSaleInvoicingState {
   cashSale: {
     id: string; number: string; issueDate: Date; status: string; contactId: string | null
-    currency: string; total: number; paymentMethod: string
+    currency: string; total: number; paymentMethod: string; roundsLines: boolean
   }
   /** Invoiced whole only — the sale names a customer. */
   wholeOnly: boolean
@@ -373,7 +373,7 @@ function stateOf(cs: any, invoices: any[]): Pick<CashSaleInvoicingState, 'lines'
   const allInvoiced = invoiceable.length > 0 && invoiceable.every((l: any) => l.remaining <= EPS)
   const state = allInvoiced ? 'full' : anyInvoiced ? 'partial' : 'none'
   const rest = invoiceable.filter((l: any) => l.remaining > EPS).map((l: any) => ({ ...l, quantity: l.remaining }))
-  return { lines, state, remainingTotals: invoiceTotalsOf(rest) }
+  return { lines, state, remainingTotals: invoiceTotalsOf(rest, documentRoundsLines(cs)) }
 }
 
 /** Why a cash sale cannot take an invoice (null = it can). */
@@ -405,7 +405,7 @@ export async function getCashSaleInvoicing(orgId: string, cashSaleId: string): P
     cashSale: {
       id: idOf(cs._id), number: cs.invoiceNumber, issueDate: cs.issueDate, status: cs.status,
       contactId: cs.contactId ? idOf(cs.contactId) : null, currency: cs.currency || 'EUR', total: num(cs.total),
-      paymentMethod: cs.paymentMethod || (cs.payments?.[0]?.method ?? 'cash'),
+      paymentMethod: cs.paymentMethod || (cs.payments?.[0]?.method ?? 'cash'), roundsLines: documentRoundsLines(cs),
     },
     wholeOnly,
     lines,
@@ -494,7 +494,7 @@ export interface InvoiceForCashSaleInput {
 interface Actor { id: string; firstName?: string; lastName?: string }
 
 /** The billing address an invoice copies from a contact, the way the invoice form picks it. */
-function billingAddressOf(contact: any): Record<string, string> {
+export function billingAddressOf(contact: any): Record<string, string> {
   const list: any[] = contact?.addresses || []
   const a = list.find(x => x.type === 'billing' && x.isDefault) || list.find(x => x.type === 'billing') || list.find(x => x.isDefault) || list[0]
   if (!a) return { street: '-', city: '-', postalCode: '-', country: '-' }
@@ -578,15 +578,15 @@ function requestedQuantities(
  * Build the invoice document (without its number) for `wanted` of cash sale `cs`.
  * Whole: the cash sale's own totals, to the cent — they are the receipt's figures.
  */
-function buildInvoiceDoc(orgId: string, cs: any, contact: any, actor: Actor, wanted: Map<string, number>, input: InvoiceForCashSaleInput, movementIds: unknown[]) {
+function buildInvoiceDoc(orgId: string, cs: any, contact: any, actor: Actor, wanted: Map<string, number>, input: InvoiceForCashSaleInput, movementIds: unknown[], today: Date, baseCurrency: string | undefined) {
   const srcById = linesByKey(cs)
-  const lines = [...wanted.entries()].map(([lineId, q]) => invoiceLineFrom(srcById.get(lineId) as SourceLine, q))
+  const lines = [...wanted.entries()].map(([lineId, q]) => invoiceLineFrom(srcById.get(lineId) as SourceLine, q, documentRoundsLines(cs)))
   const whole = (cs.lines || []).every((l: any, i: number) => num(l.quantity) <= 0 || Math.abs((wanted.get(lineKey(l, i)) || 0) - num(l.quantity)) <= EPS)
   const totals = whole
     ? { subtotal: round2(cs.subtotal), discountTotal: round2(cs.discountTotal), taxTotal: round2(cs.taxTotal), total: round2(cs.total) }
-    : invoiceTotalsOf(lines)
-  const issueDate = input.issueDate ? new Date(input.issueDate) : new Date(isoDay(new Date()))
-  const exchangeRate = num(cs.exchangeRate) || 1
+    : invoiceTotalsOf(lines, documentRoundsLines(cs))
+  const issueDate = input.issueDate ? new Date(input.issueDate) : today // none given: the org's day (#1402)
+  const exchangeRate = documentRate(cs, baseCurrency) // #1587: never the lev's rate of an imported till day in euro
   return {
     orgId,
     type: 'invoice',
@@ -597,7 +597,7 @@ function buildInvoiceDoc(orgId: string, cs: any, contact: any, actor: Actor, wan
     taxEventDate: cs.issueDate,
     currency: cs.currency || 'EUR',
     exchangeRate,
-    lines,
+    lines, ...(documentRoundsLines(cs) ? { roundsLines: true } : {}),
     ...totals,
     totalBase: round2(totals.total * exchangeRate),
     amountPaid: 0,
@@ -623,12 +623,12 @@ function buildInvoiceDoc(orgId: string, cs: any, contact: any, actor: Actor, wan
   }
 }
 
-/** Number a conversion's placeholder: the issued SALES_DOC number, or a draft one. Null after 3 tries. */
-async function numberIt(orgId: string, id: string, issue: boolean, fields: (n: string) => Record<string, any>): Promise<any | null> {
+/** Number a conversion's placeholder: the issued SALES_DOC number, or a draft one, of its issue date's year (#1402). Null after 3 tries. */
+async function numberIt(orgId: string, id: string, issue: boolean, day: unknown, fields: (n: string) => Record<string, any>): Promise<any | null> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const number = issue
-      ? await getNextInvoiceNumber(orgId, 'outgoing', 'invoice')
-      : (await getNextDraftInvoiceNumber(orgId, 'outgoing', 'invoice')) || (await getNextInvoiceNumber(orgId, 'outgoing', 'invoice'))
+      ? await getNextInvoiceNumber(orgId, 'outgoing', 'invoice', { day })
+      : (await getNextDraftInvoiceNumber(orgId, 'outgoing', 'invoice', day)) || (await getNextInvoiceNumber(orgId, 'outgoing', 'invoice', { day }))
     try {
       const done = await Invoice.findOneAndUpdate(
         { _id: id, orgId, invoiceNumber: { $regex: `^${PENDING_NUMBER}` } } as any,
@@ -713,7 +713,8 @@ export async function createInvoiceForCashSale(
     const others = await liveInvoicesOf(orgId, cashSaleId)
     const wanted = requestedQuantities(cs, stateOf(cs, others), others.length > 0, input)
     const movementIds = (await StockMovement.find({ orgId, invoiceId: cs._id } as any, { _id: 1 }).lean().exec()).map((m: any) => m._id)
-    const doc = buildInvoiceDoc(orgId, cs, contact, actor, wanted, input, movementIds)
+    const org = await Org.findById(orgId, { 'settings.baseCurrency': 1 }).lean().exec()
+    const doc = buildInvoiceDoc(orgId, cs, contact, actor, wanted, input, movementIds, await orgToday(orgId), org?.settings?.baseCurrency)
 
     // Claim first, under a placeholder that is no legal number, then check the claim, then number.
     const placeholder = `${PENDING_NUMBER}${key || randomUUID()}`
@@ -764,7 +765,7 @@ export async function createInvoiceForCashSale(
 
   const issuing = issue ? await issueFieldsFor(orgId, own) : null
   const now = new Date()
-  const numbered = await numberIt(orgId, idOf(own._id), issue, (number) => ({
+  const numbered = await numberIt(orgId, idOf(own._id), issue, own.issueDate, (number) => ({
     invoiceNumber: number,
     numberHistory: [{ number, allocatedAt: now, status: issue ? 'paid' : 'draft' }],
     completedAt: now,
@@ -862,11 +863,11 @@ export async function checkInvoiceForCashSaleEdit(orgId: string, existing: any, 
   }
   const input: InvoiceForCashSaleInput = { contactId: '', lines: [...wanted].map(([lineId, quantity]) => ({ lineId, quantity })) }
   requestedQuantities(cs, state, others.length > 0, input)
-  const lines = [...wanted.entries()].map(([lineId, q]) => invoiceLineFrom(srcById.get(lineId) as SourceLine, q))
+  const lines = [...wanted.entries()].map(([lineId, q]) => invoiceLineFrom(srcById.get(lineId) as SourceLine, q, documentRoundsLines(cs)))
   const whole = (cs.lines || []).every((l: any, i: number) => num(l.quantity) <= 0 || Math.abs((wanted.get(lineKey(l, i)) || 0) - num(l.quantity)) <= EPS)
   const totals = whole
     ? { subtotal: round2(cs.subtotal), discountTotal: round2(cs.discountTotal), taxTotal: round2(cs.taxTotal), total: round2(cs.total) }
-    : invoiceTotalsOf(lines)
+    : invoiceTotalsOf(lines, documentRoundsLines(cs))
   delete body.lines
   return { lines, ...totals, totalBase: round2(totals.total * (num(existing.exchangeRate) || 1)), amountDue: totals.total }
 }
@@ -1057,15 +1058,15 @@ function handPaymentRefusal(inv: any): { statusCode: number; code: string; messa
 }
 
 /**
- * The invoice's OWN journal entries in `status` — what its issue posted (`invoice.posted`). A
- * payment's entry carries the same `sourceId`, so the entries its payments name are left out: the
- * automatic ones go with their payments (`retireAutomaticPayments`), and a payment entered by hand
- * refuses the attach before any of this. A shadow posting (FR-25 R3) names the invoice too, and is none of them.
+ * The invoice's OWN journal entries in `status` (`standing`: not voided), what its issue posted. Not its payments' (same
+ * `sourceId`; the automatic ones go with them, `retireAutomaticPayments`, and one entered by hand refuses the attach
+ * first), nor a withdrawn payment's and its `retired:<id>` reversal (#1465), nor a shadow posting (FR-25 R3).
  */
-async function ownEntriesOf(orgId: string, inv: any, status: 'posted' | 'draft'): Promise<string[]> {
+async function ownEntriesOf(orgId: string, inv: any, status: 'posted' | 'draft' | 'standing', session?: import('mongoose').ClientSession): Promise<string[]> {
   const ofPayments = new Set((inv.payments || []).map((p: any) => idOf(p.journalEntryId)).filter(Boolean))
-  const rows: any[] = await JournalEntry.find({ orgId, sourceId: inv._id, status, ...BOOKS_LEDGER } as any, { _id: 1 }).lean().exec()
-  return rows.map(e => idOf(e._id)).filter(id => !ofPayments.has(id))
+  const rows: any[] = await JournalEntry.find({ orgId, sourceId: inv._id, ...BOOKS_LEDGER } as any, { _id: 1, status: 1, postingKey: 1 }).session(session ?? null).lean().exec()
+  for (const e of rows) if (String(e.postingKey ?? '').startsWith(RETIRED)) ofPayments.add(idOf(e._id)).add(e.postingKey.slice(RETIRED.length))
+  return rows.filter(e => e.status === status || (status === 'standing' && e.status !== 'voided')).map(e => idOf(e._id)).filter(id => !ofPayments.has(id))
 }
 
 /**
@@ -1335,30 +1336,28 @@ export async function attachInvoiceToCashSale(orgId: string, actor: Actor, invoi
   const payments = mirroredPayments(cs, num(claimedDoc.total), paidOn)
   const csMovements = (await StockMovement.find({ orgId, invoiceId: cs._id } as any, { _id: 1 }).lean().exec()).map((x: any) => x._id)
   const replaced = (claimedDoc.payments || []).filter((p: any) => AUTO_PAYMENT_ORIGINS.has(p.origin))
-  const done = await Invoice.findOneAndUpdate(
+  // #1467: one transaction with the undo of what it no longer has: its on-issue payments' entries, its issue's draft (a
+  // draft posted meanwhile refuses it all). Failed, it stays claimed, its lease let go, and says so: the attach resumes.
+  const left = `${inv.invoiceNumber} is not attached yet (attach it again to finish), and its payments were left as they were`
+  const done = await writeWithUndo({ orgId, number: inv.invoiceNumber, left }, session => Invoice.findOneAndUpdate(
     { _id: inv._id, orgId, [CASH_SALE_REF_ID]: cs._id } as any,
     {
       $set: {
-        stockSource: stockSourceFor(cs, csMovements),
-        taxEventDate: cs.issueDate,
-        payments,
-        paymentMethod: mainMethod(payments),
-        amountPaid: round2(num(claimedDoc.total)),
-        amountDue: 0,
-        status: 'paid',
-        paidAt: paidOn,
+        stockSource: stockSourceFor(cs, csMovements), taxEventDate: cs.issueDate, payments, paymentMethod: mainMethod(payments),
+        amountPaid: round2(num(claimedDoc.total)), amountDue: 0, status: 'paid', paidAt: paidOn,
       },
       $unset: { leaseUntil: 1, voidingUntil: 1 },
       $push: { statusHistory: { status: 'paid', fromStatus: claimedDoc.status, changedAt: now, changedBy: actor.id, reason: `attached to cash sale ${cs.invoiceNumber}` } },
     },
-    { new: true },
-  ).lean().exec()
+    { new: true, session },
+  ).lean().exec(), async session => {
+    await retireAutomaticPayments(replaced, session)
+    for (const id of await ownEntriesOf(orgId, inv, 'standing', session)) await voidDraftOrRefuse(orgId, id, session, r)
+  }).catch(async (e: unknown) => {
+    await Invoice.updateOne({ _id: inv._id, orgId }, { $unset: { leaseUntil: 1, voidingUntil: 1 } }).exec()
+    throw e
+  })
   if (!done) throw new CashSaleInvoiceError(409, 'invoice_changed', `${inv.invoiceNumber} changed meanwhile — open it again`)
-  // The on-issue payments it had were the same money: their journal entries go with them.
-  await retireAutomaticPayments(replaced)
-  // And it posts nothing of its own now (R0): a draft entry its issue made goes too. A posted one
-  // was refused above; the link stays on the invoice, to a voided entry, as the trail.
-  for (const id of await ownEntriesOf(orgId, inv, 'draft')) await r.journalEntries.update(id, { status: 'voided' } as any)
 
   createAuditEntry({
     orgId, userId: actor.id, action: 'update', module: 'invoicing', entityType: 'invoice',

@@ -1,8 +1,11 @@
 import { Identity, Org, type IIdentity, type IUser } from 'db/models'
 import { sessionFor, stampLastLogin, type SessionUser } from 'services/biz/auth.service'
-import { membershipsOf, type Membership } from 'services/biz/identity/session.service'
+import { identityClaims, membershipsOf, orgWarehouseOf, type Membership } from 'services/biz/identity/session.service'
+import type { OrgWarehouse } from 'config/warehouse-colors'
 import { accessAnswerFor } from 'services/biz/access/live'
 import { recordAuditEntry } from 'services/biz/audit-log.service'
+import { logger } from 'services/logger'
+import { zoneOrBulgarian } from 'services/biz/local-day'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
 import type { RefreshScope } from 'services/biz/identity/refresh-scope'
 import { setRefreshCookie, setSessionCookie, SESSION_TTL_SECONDS } from './session-cookie.js'
@@ -21,25 +24,49 @@ export function orgList(memberships: Membership[], currentOrgId?: string) {
     slug: m.org.slug,
     // The PROD / DEV badge the menu shows beside the name; absent for an org that has none.
     ...(m.org.environment ? { environment: m.org.environment } : {}),
+    // Owner, 2026-12-13: the org's own warehouse (`orgWarehouses`), the row's badge; absent for an org that has none.
+    ...(m.org.warehouse ? { warehouse: m.org.warehouse } : {}),
     role: m.role ?? '',
     current: m.org.id === currentOrgId,
     // B29: kept on its server, where the person signs in; absent for every other membership.
     ...(m.keptOnServer ? { keptOnServer: true } : {}),
+    // #1447: an Administrator there (the role is `all`); absent otherwise. What a link naming the org decides by.
+    ...(m.administrator ? { administrator: true } : {}),
   }))
 }
 
 /**
- * The org as a sign-in answers it: what the top bar needs (name, slug, and the PROD / DEV badge)
- * until `/auth/me` brings the whole record. One place, so every way into an org says it alike.
+ * The org as a sign-in answers it: what the top bar needs (name, slug, the PROD / DEV badge, and the org's own
+ * warehouse, `orgWarehouses`) until `/auth/me` brings the whole record. One place, so every way into an org says it
+ * alike. The caller reads the warehouse: from the membership list it answers anyway, or `orgWarehouseOf`.
+ *
+ * #1402: and the zone the server counts the org's day in (`settings.timezone`, Bulgarian time when it names none this
+ * runtime knows: `org-day.ts#orgTimeZone`), where `/auth/me` puts it. A form's default date is that day
+ * (`useOrgDay`), and a page entered by a sign-in changes route without asking `/auth/me`: without it the form counted
+ * in Bulgarian time while the server counted in the org's. A zone is no secret, and nothing here is written back.
  */
-export function orgBrief(org: { _id?: unknown; id?: unknown; name?: string | null; slug?: string | null; settings?: { environment?: string | null } | null }) {
+export function orgBrief(
+  org: { _id?: unknown; id?: unknown; name?: string | null; slug?: string | null; settings?: { environment?: string | null; timezone?: string | null } | null },
+  warehouse?: OrgWarehouse,
+) {
   const environment = org.settings?.environment
   return {
     id: String(org._id ?? org.id),
     name: org.name ?? '',
     slug: org.slug ?? '',
     ...(environment === 'prod' || environment === 'dev' ? { environment } : {}),
+    ...(warehouse ? { warehouse } : {}),
+    settings: { timezone: zoneOrBulgarian(org.settings?.timezone) },
   }
+}
+
+/**
+ * The org's own warehouse for `orgBrief`: as the membership list the answer carries holds it (`membershipsOf`, no
+ * second query), or read when the list does not hold the org (a membership no person is linked to).
+ */
+export async function warehouseFor(memberships: readonly Membership[], orgId: unknown): Promise<OrgWarehouse | undefined> {
+  const here = memberships.find(m => m.org.id === String(orgId))
+  return here ? here.org.warehouse : orgWarehouseOf(orgId)
 }
 
 export function personSummary(identity: Pick<IIdentity, '_id' | 'email' | 'firstName' | 'lastName'>) {
@@ -59,7 +86,7 @@ export const NOT_A_PERSON = {
 }
 
 /** The signed-in person behind a request: an org session's, or an identity-only token's. */
-export const callerOf = (user: unknown, person: unknown) => (user ?? person) as { iid?: string; exp?: number } | null
+export const callerOf = (user: unknown, person: unknown) => (user ?? person) as { iid?: string; exp?: number; tv?: unknown } | null
 
 export type SignInMethod = 'password' | 'switch' | 'oauth' | 'join' | 'new_org' | 'pin' | 'lgr'
 
@@ -129,7 +156,7 @@ export async function enterOrg(
   exp: number | undefined,
   method: SignInMethod,
 ) {
-  const org = await Org.findById(member.orgId, { name: 1, slug: 1, 'settings.environment': 1 }).lean().exec()
+  const org = await Org.findById(member.orgId, { name: 1, slug: 1, 'settings.environment': 1, 'settings.timezone': 1 }).lean().exec()
   const claims = await sessionFor(member, identity)
   const now = Math.floor(Date.now() / 1000)
   const until = exp ?? now + SESSION_TTL_SECONDS
@@ -141,13 +168,37 @@ export async function enterOrg(
   await Identity.updateOne({ _id: identity._id }, { $set: { lastOrgId: member.orgId } }).exec()
   await auditSignIn(claims, method)
 
+  const memberships = await membershipsOf(identity._id)
   return {
     user: claims,
     token,
-    org: orgBrief({ ...(org ?? {}), _id: member.orgId }),
-    orgs: orgList(await membershipsOf(identity._id), claims.orgId),
+    org: orgBrief({ ...(org ?? {}), _id: member.orgId }, await warehouseFor(memberships, member.orgId)),
+    orgs: orgList(memberships, claims.orgId),
     needsOrgChoice: false,
     // FR-27 P3-5 (#529): the token carries no grant; the SPA decides where it lands on this.
     access: await accessAnswerFor(claims),
+  }
+}
+
+/**
+ * #1628: into the org the person has just JOINED or FOUNDED. That is done by now, and asked again it is refused
+ * (`already_member`, `slug_taken`), so what fails here is never "try again": the person is signed in as themselves, as
+ * after a sign-in that names no org (`needsOrgChoice`), and picks the org from their list, which has it.
+ */
+export async function enterJoined(
+  ctx: Parameters<typeof enterOrg>[0],
+  member: IUser,
+  identity: Pick<IIdentity, '_id' | 'tokenVersion' | 'email'>,
+  exp: number | undefined,
+  method: 'join' | 'new_org',
+) {
+  try {
+    return await enterOrg(ctx, member, identity, exp, method)
+  } catch (err) {
+    logger.warn({ err, orgId: String(member.orgId), userId: String(member._id), method }, 'Joined, but the org could not be entered: the person picks it')
+    const person = identityClaims(identity)
+    const token = await ctx.jwt.sign({ ...person, exp: exp ?? Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS })
+    await grantRefreshToken(ctx.cookie, person, ctx.headers).catch((e: unknown) => logger.warn({ err: e }, 'No refresh token after a join'))
+    return { token, needsOrgChoice: true }
   }
 }

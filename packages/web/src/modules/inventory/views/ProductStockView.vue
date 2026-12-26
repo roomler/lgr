@@ -59,7 +59,7 @@
                 <tbody>
                   <tr v-for="row in supply.incoming" :key="row.orderId + row.warehouseId + row.ordered">
                     <td class="text-no-wrap">
-                      <a :href="appHref('invoicing', `/invoicing/orders/${row.orderId}/edit`)">{{ row.orderNumber }}</a>
+                      <a :href="appHref('orders', `/orders/supplier-orders/${row.orderId}/edit`)">{{ row.orderNumber }}</a>
                       <v-chip v-if="row.planned" size="x-small" variant="tonal" class="ml-1">{{ $t('warehouse.supply.planned') }}</v-chip>
                     </td>
                     <td>{{ row.supplierName }}</td>
@@ -96,18 +96,18 @@
                 <tbody>
                   <tr v-for="r in supply.reservations" :key="r.id">
                     <td class="text-no-wrap">
-                      <a :href="appHref('invoicing', `/invoicing/reservations/${r.id}`)">{{ r.number }}</a>
+                      <a :href="appHref('orders', `/orders/reservations/${r.id}`)">{{ r.number }}</a>
                     </td>
                     <td>{{ r.contactName }}</td>
                     <td>
                       <template v-if="r.source === 'order'">
-                        <a :href="appHref('invoicing', `/invoicing/orders/${r.orderId}/edit`)">{{ r.orderNumber || '…' }}</a>
+                        <a :href="appHref('orders', `/orders/supplier-orders/${r.orderId}/edit`)">{{ r.orderNumber || '…' }}</a>
                       </template>
                       <span v-else>{{ $t('warehouse.supply.fromStock') }}</span>
                       <div class="text-caption text-medium-emphasis">{{ r.warehouseName }}</div>
                     </td>
                     <td>
-                      <a v-if="r.internalOrderId" :href="appHref('invoicing', `/invoicing/internal-orders/${r.internalOrderId}/edit`)">{{ r.internalOrderNumber }}</a>
+                      <a v-if="r.internalOrderId" :href="appHref('orders', `/orders/customer-orders/${r.internalOrderId}/edit`)">{{ r.internalOrderNumber }}</a>
                       <span v-else class="text-medium-emphasis">—</span>
                     </td>
                     <td class="text-end">{{ r.quantity }}</td>
@@ -334,6 +334,7 @@
 
 <script setup lang="ts">
 import { formatDate, formatPrice, intlLocale } from 'ui-shared/format'
+import { roundLevel } from 'ui-shared/composables/price-precision'
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -409,11 +410,13 @@ const stockRows = computed(() => {
     const id = String(l.warehouseId?._id || l.warehouseId || '')
     const s = byWh.get(id)
     byWh.delete(id)
+    // #1245: a figure to six places, never a floating-point crumb such as 7.1e-15.
     return {
       ...l,
-      reserved: s ? s.reserved : Number(l.reservedQuantity) || 0,
-      available: s ? s.available : (l.availableQuantity ?? l.quantity),
-      incoming: s?.incoming || 0,
+      quantity: roundLevel(l.quantity),
+      reserved: roundLevel(s ? s.reserved : Number(l.reservedQuantity) || 0),
+      available: roundLevel(s ? s.available : (l.availableQuantity ?? l.quantity)),
+      incoming: roundLevel(s?.incoming || 0),
       reservedIncoming: s?.reservedIncoming || 0,
       planned: s?.planned || 0,
       expectedDate: s?.expectedDate || null,

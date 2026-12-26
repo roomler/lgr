@@ -47,6 +47,11 @@ const ALLOWED: Allowed[] = [
     kind: 'Identity.create',
     why: 'The identity migration gives a person to the memberships that were made before people existed; on a linked master it makes none and counts them.',
   },
+  {
+    file: 'scripts/tenant-node-client.ts',
+    kind: 'Identity.create',
+    why: 'The field check of FR-20 criterion 38 (#1262), only in a throwaway test cloud: the person who accepts org b\'s node invitation, so that b has a join to refuse node a.',
+  },
 ]
 
 type Kind =

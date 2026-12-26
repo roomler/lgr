@@ -66,7 +66,10 @@ describe('the defaults', () => {
   it('a column only some documents carry is listed only on them', () => {
     expect(useInvoiceLineColumns('invoice', USER).availableColumns.value.map((c) => c.key)).toContain('discount')
     expect(useInvoiceLineColumns('purchase_invoice', USER).availableColumns.value.map((c) => c.key)).not.toContain('discount')
-    expect(useInvoiceLineColumns('cash_sale', USER).availableColumns.value.map((c) => c.key)).not.toContain('discount')
+    // Owner, 2026-12-13: a cash sale takes a discount, its column off until turned on, as on an invoice.
+    const cashSale = useInvoiceLineColumns('cash_sale', USER)
+    expect(cashSale.availableColumns.value.map((c) => c.key)).toContain('discount')
+    expect(cashSale.selected.value).not.toContain('discount')
   })
 
   it('a supplier bill lists its product columns only while it updates its products, after the line columns', () => {

@@ -41,6 +41,10 @@ export interface IFiscalPresence extends Document {
   connId: string
   connectedAt: Date
   heartbeatAt: Date
+  /** #1641: since when it is this connection's, by the database's clock. Absent from a row an older version wrote. */
+  takenAt?: Date
+  /** #1649: when another PC, connected as this same till, last asked for the device, by the database's clock. */
+  twinAt?: Date
   evict?: { reason: string; at: Date }
 }
 
@@ -59,6 +63,8 @@ const presenceSchema = new Schema<IFiscalPresence>(
     connId: { type: String, required: true },
     connectedAt: { type: Date, required: true },
     heartbeatAt: { type: Date, required: true },
+    takenAt: { type: Date },
+    twinAt: { type: Date },
     evict: { reason: String, at: Date },
   },
   { collection: 'fiscal_presence' },
@@ -66,7 +72,7 @@ const presenceSchema = new Schema<IFiscalPresence>(
 
 presenceSchema.index({ orgId: 1, deviceNumber: 1 }, { unique: true })
 presenceSchema.index({ desktopId: 1 }, { sparse: true })
-/** A floor, not the liveness rule (20 s, checked by date): a row a crashed pod left goes in 5 minutes. */
+/** A floor, not the liveness rule (20 s, asked by `beatWithin`): a row a crashed pod left goes in 5 minutes. ⚠ By the database's clock, so `heartbeatAt` is written by that clock alone (#1630). */
 presenceSchema.index({ heartbeatAt: 1 }, { expireAfterSeconds: 300 })
 
 replicate(presenceSchema, { class: 'N' })

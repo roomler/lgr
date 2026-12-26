@@ -13,6 +13,10 @@
     @update:options="list.onUpdateOptions"
   >
     <template #actions>
+      <!-- #1224: Bulk Pricing's job, on the list's result (every page) or the ticked articles, for the role it was for. -->
+      <v-btn v-cap="['bulk-pricing.create', 'bulk-pricing.edit']" variant="outlined" prepend-icon="mdi-percent-outline" data-testid="products-update-prices" @click="pricesDialog = true">{{ $t('productPrices.button') }}</v-btn>
+      <!-- The Export's Excel file back (#1225): what the person ticks of what it carries, for the articles it names by SKU. -->
+      <v-btn v-cap="'products.edit'" variant="outlined" prepend-icon="mdi-upload" data-testid="products-import" @click="importDialog = true">{{ $t('common.import') }}</v-btn>
       <!-- The catalogue's export (owner, 2026-12-10): the ticked articles, the filter on every page, or all of them. -->
       <v-btn v-if="exports" variant="outlined" prepend-icon="mdi-download" data-testid="products-export" @click="exportDialog = true">{{ $t('common.export') }}</v-btn>
       <responsive-btn v-if="writes" color="primary" icon="mdi-plus" :to="{ name: 'inventory.products.new', params: { tab: 'edit' } }">{{ $t('common.create') }}</responsive-btn>
@@ -123,6 +127,9 @@
       :title="$t('nav.products')"
     />
 
+    <UpdatePricesDialog v-if="pricesDialog" v-model="pricesDialog" :list="list" :selection="selection" @done="onPricesUpdated" />
+    <ProductImportDialog v-if="importDialog" v-model="importDialog" :send="importProductsFile" @applied="list.fetchItems()" />
+
     <v-dialog v-model="deleteDialog" max-width="400">
       <v-card>
         <v-card-title>{{ $t('common.confirm') }}</v-card-title>
@@ -138,14 +145,14 @@
 </template>
 
 <script setup lang="ts">
-import { intlLocale } from 'ui-shared/format'
+import { formatNumber, intlLocale } from 'ui-shared/format'
 import { computed, ref, onMounted, toRef, defineAsyncComponent } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { exportsCatalog, writesInventory } from 'ui-shared/nav/page-registry'
 import { useAppStore } from '../store/app.store'
-import { deleteProduct } from '../api/products'
+import { deleteProduct, importProductsFile } from '../api/products'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useProductList } from 'ui-shared/composables/product-list/useProductList'
 import { useProductSelection } from 'ui-shared/composables/product-list/useProductSelection'
@@ -160,8 +167,13 @@ import ResponsiveBtn from 'ui-shared/components/ResponsiveBtn'
 import EntityLink from 'ui-shared/components/EntityLink'
 import RowActionsMenu, { type RowAction } from 'ui-shared/components/RowActionsMenu.vue'
 import { useProductDocActions } from '../composables/useProductDocActions'
+import { doneText } from '../composables/product-price-update'
+import type { UpdatePricesResult } from '../api/pricing'
 // With its column list (and the drag library it brings) only when Export is pressed.
 const ProductExportDialog = defineAsyncComponent(() => import('ui-shared/components/product-list/ProductExportDialog.vue'))
+const UpdatePricesDialog = defineAsyncComponent(() => import('../components/UpdatePricesDialog.vue'))
+// The import's dialog (#1225), with the four catalogues it reads a file's headings in, only when Import is pressed.
+const ProductImportDialog = defineAsyncComponent(() => import('ui-shared/components/product-list/ProductImportDialog.vue'))
 
 const { t } = useI18n()
 const router = useRouter()
@@ -199,7 +211,7 @@ function onOrderCreated(result: { kind: 'supplier' | 'customer'; order: { _id: s
   selection.clear()
   if (result.skipped.length) showSnackbar(t('productOrders.dialog.skipped', { n: result.skipped.length }), 'warning')
   // FR-22.35: the new draft opens; its number does not live only in a snackbar.
-  void router.push(result.kind === 'supplier' ? '/invoicing/orders/' + result.order._id + '/edit' : '/invoicing/internal-orders/' + result.order._id + '/edit')
+  void router.push(result.kind === 'supplier' ? '/orders/supplier-orders/' + result.order._id + '/edit' : '/orders/customer-orders/' + result.order._id + '/edit')
 }
 
 // FR-22.46 (#4.1): stock before unit, and what is reserved and on order right after the stock.
@@ -217,6 +229,15 @@ const writes = writesInventory(sessionViewer())
 // `products.export` (`page-registry#exportsCatalog`), from what is ticked, the filter or every active article.
 const exports = computed(() => exportsCatalog(sessionViewer()))
 const exportDialog = ref(false)
+// The import (#1225): for `products.edit`, the route's own rule; the list is read again once it has written.
+const importDialog = ref(false)
+
+// #1224: Update Prices. A run changes figures the list shows: it is read again, and the snackbar says what changed.
+const pricesDialog = ref(false)
+function onPricesUpdated(result: UpdatePricesResult) {
+  void list.fetchItems()
+  showSuccess(doneText(result, (key, params) => (params ? t(key, params) : t(key)), (n) => formatNumber(n, { lang: listLocale(), maxDecimals: 0 })))
+}
 
 function stockTab(item: ProductRow) { return { name: 'inventory.products.stock', params: { id: item._id, tab: 'stock' } } }
 
@@ -247,10 +268,10 @@ function rowActions(item: ProductRow): RowAction[] {
 function confirmDelete(item: ProductRow) { selectedId.value = item._id; deleteDialog.value = true }
 async function doDelete() {
   try {
-    await deleteProduct(selectedId.value)
+    const { deleted } = await deleteProduct(selectedId.value)
     await list.fetchItems()
     deleteDialog.value = false
-    showSuccess(t('common.deletedSuccessfully'))
+    showSuccess(t(deleted ? 'common.deletedSuccessfully' : 'warehouse.productDeactivated'))
   } catch (e: any) {
     showError(e?.response?.data?.message || t('common.operationFailed'))
   }

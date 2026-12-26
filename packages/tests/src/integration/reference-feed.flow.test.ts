@@ -143,6 +143,9 @@ describe('who reads a system exchange rate or the DIN catalogue (the census)', (
       'packages/db/src/models/payroll-parameter.model.ts': 1, // a comment
       'packages/db/src/replication/declare.ts': 1, // a comment
       'packages/db/src/replication/meta.generated.ts': 2, // its replication class
+      // Classifies the collection as data a role-holder's restore writes (FR-13.26 P2); reads no rate, and every row
+      // such a restore writes is the org's own (`boundsRefusal`), never a system rate.
+      'packages/services/src/biz/backup/restore-bounds.ts': 1,
       [CURRENCY]: 4, // the conversion
       'packages/services/src/biz/replication/capture.ts': 1, // a comment
       'packages/services/src/biz/server-owned.ts': 1, // the fields a client may not set
@@ -150,6 +153,7 @@ describe('who reads a system exchange rate or the DIN catalogue (the census)', (
     expect(census(serverSide(all), CATALOGUE_NAMED)).toEqual({
       'packages/db/src/models/din-catalog.model.ts': 3, // the model
       'packages/db/src/models/index.ts': 1, // the models' list
+      'packages/db/src/indexes/unique-indexes.ts': 1, // the list of unique indexes before B46 (FR-20.123): a name, no row
       'packages/db/src/plugins/tenant.plugin.ts': 1, // a comment
       'packages/db/src/replication/meta.generated.ts': 2, // its replication class
       'packages/migrations/src/migrations/0022-drop-unused-indexes-fr30-5.ts': 1, // drops two of its indexes, no row

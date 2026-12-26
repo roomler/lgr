@@ -44,6 +44,11 @@ const NO_SERVER: CustomerLineServerFigures = { onUnsentOrder: 0, invoiced: 0, de
 export interface CustomerOrderOptions {
   /** The order is closed (completed, cancelled, delivered): nothing on it can change. */
   readonly: boolean
+  /**
+   * The order's lines may not be removed: its full save is refused (past `confirmed`, #1397), though its reservations
+   * may still change. Left out: `readonly`.
+   */
+  linesLocked?: boolean
   /** Reservations can be made: the order is confirmed (or partly delivered). */
   canReserve: boolean
   /** The day the customer asked for, `YYYY-MM-DD`: a reservation whose supplier order is expected after it is late. */
@@ -138,7 +143,7 @@ export function buildCustomerOrderTree(
     const rolled = mergeFlags(own, ...children.map((c) => c.rolledFlags))
     const actions: TreeAction[] = []
     if (reserve) actions.push(reserve)
-    if (!readonly) actions.push({ type: 'remove' })
+    if (!readonly && !opts.linesLocked) actions.push({ type: 'remove' })
 
     if (!isBlankLine(line)) {
       totals.lines++

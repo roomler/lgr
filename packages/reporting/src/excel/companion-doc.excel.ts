@@ -4,7 +4,7 @@ import {
 } from './base.excel.js'
 import { companionDocI18n } from '../companion-doc.i18n.js'
 import { unitLabel } from '../unit.i18n.js'
-import { companionRepresentatives, type CompanionDocData } from '../pdf/companion-doc.pdf.js'
+import type { CompanionDocData } from '../pdf/companion-doc.pdf.js'
 
 function fmtDate(d: Date | string): string {
   const date = d instanceof Date ? d : new Date(d)
@@ -110,9 +110,7 @@ export async function generateCompanionDocXLSX(data: CompanionDocData): Promise<
   partyRow(L.city, data.recipient.city, data.supplier.city)
   partyRow(L.address, data.recipient.address, data.supplier.address)
   partyRow(L.taxId, data.recipient.taxId, data.supplier.taxId)
-  // FR-25a: the МОЛ row, as on the page: only when a party names one.
-  const representatives = companionRepresentatives(data)
-  if (representatives) partyRow(L.representative, ...representatives)
+  // No party's МОЛ, as on the page (owner, 2026-12-12).
   addRow().commit()
 
   // ── Line table ──
@@ -130,7 +128,7 @@ export async function generateCompanionDocXLSX(data: CompanionDocData): Promise<
   const types: (CellType | undefined)[] = ['int', 'text', 'text', 'quantity', 'text']
   data.lines.forEach((l, i) => {
     const r = addRow([i + 1, l.name, unitLabel(l.unit, data.locale), Number(l.quantity || 0), l.note || ''])
-    styleDataCells(r, types, i % 2 === 1)
+    styleDataCells(r, types, i % 2 === 1, { above: i > 0, below: i < data.lines.length - 1 })
     r.commit()
   })
 
@@ -195,7 +193,7 @@ export async function generateCompanionDocXLSX(data: CompanionDocData): Promise<
     sig.getCell(SUPPLIER_COL + 1).border = { top: { style: 'thin', color: { argb: 'FF808080' } } }
     sig.commit()
   } else {
-    const r = addRow([`${L.receivedBy}:`, '', '', `${L.preparedBy}:`, data.preparedBy || ''])
+    const r = addRow([`${L.receivedBy}:`, data.receivedBy || '', '', `${L.preparedBy}:`, data.preparedBy || ''])
     r.getCell(1).font = { bold: true }
     r.getCell(SUPPLIER_COL).font = { bold: true }
     r.commit()

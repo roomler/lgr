@@ -492,6 +492,8 @@ prints: „One list of actions for a document's two bars" below.
   form's own create keeps it (`onCreated` → `adopt`) — it goes on issuing or printing what it made.
   ⚠ `usePendingChanges`' leave guard now FOLLOWS the route record: `onBeforeRouteLeave` binds to
   the record of the moment, and after new → edit in the same form it never ran again.
+  Reversed on 2026-12-15 (#1264): a save that finishes returns to the list, „A document is issued only with its
+  party; the save actions return to the list" at the end of this page.
   - ⚠ **Saving never switches the guard off** (FR-31.1, 2026-11-16). `markSaved()` takes the clean state again and
     keeps guarding: it used to raise a flag nothing lowered, and on the eight forms that stay open after a save
     (movement, count, price list, warehouse, category, POS device, timesheet, payroll run) an edit made afterwards
@@ -980,7 +982,637 @@ made (`createdAt`), or a movement's day (`date`) on the API and the moment it wa
 - The number is text. A draft's `DRF-…` and a series' older prefixes (the notes' `CRN-`/`DBN-` from before they joined
   the `INV` series, the till's `TXN-`) sort where their letters fall: on Bills the drafts lead (`DRF-BILL` sorts after
   `BILL`), on the other lists they follow the issued numbers. A continuous ten-digit series beside a yearly one sorts by
-  its digits. Accepted.
+  its digits. Accepted. Superseded for the drafts on 2026-12-15: they come first on every list (#1296, below).
 - **Unchanged, on purpose**: the cash-register journal (`journal.service`, by date) and the ledgers (contact, product)
   are chronological by definition. The POS transactions and inventory counts were not part of the ask.
 - Tests: `unit/list-sorts`, `integration/list-plans.flow`, `invoice-list-sort.flow`, `order-list-sort.flow`.
+
+## Allow Negative Stock lets an invoice be issued below zero (2026-12-15, #1240)
+
+The org's „Allow Negative Stock" (`settings.inventory.allowNegativeStock`, on the Organization page) was stored and
+shown, and no code read it: a shop that had ticked it still could not issue an invoice for more than its warehouse
+held. The web's check before the issue held it at the transfer dialog, whose Confirm stays off until every shortfall is
+covered, and the server's `/send` refused it („Insufficient stock"). regal-sf's staff met it on their first morning on
+LGR, with articles already below zero from the stock they brought over.
+
+- **The server reads it**: `orgAllowsNegativeStock` (`invoicing.service`), in `createInvoiceStockMovement` (an issue's
+  dispatch) and `reverseInvoiceStockMovement` (a received bill's void, which takes its goods back out). The imports'
+  `allowNegative` is as it was.
+- **The stock check answers it** as `negativeAllowed` (`checkCrossWarehouseAvailability`). `prepareIssue` holds the issue
+  only where a transfer is on offer (`holdsIssue`: another warehouse holds some); with nothing to transfer it goes
+  straight on. The transfer dialog then says what goes below zero, offers „Издай без прехвърляне" beside the transfers,
+  and its Confirm takes any transfer, not only a full cover (`StockTransferDialog` `negativeAllowed`, wired in the form
+  and the sales list). The cash-sale forms show the dialog as before.
+- **The till's switch is its own** (`settings.cashRegister.allowNegativeStock`, unset = allowed, FR-21.16): neither reads
+  the other.
+- Tests: `integration/document-form-flow.flow.test.ts` („an org that allows negative stock issues past it", four cases:
+  nothing to transfer, a transfer offered and declined, the switch off, a received bill's void).
+- On prod (2026-12-15): a demo-org invoice for 3 of an article at 0 was issued through the web's own issue modules and
+  voided; the first shop issue below zero followed a minute after the deploy.
+
+## A credit note takes its invoice's payment method, and a refused refund names its case (2026-12-15, #1247)
+
+A regal-pz credit note on the imported INV-3000102125 (by bank transfer, nothing paid yet) would not issue. The draft
+was started with „+ Нов" and its invoice picked after, a path that copied the lines only, so the note kept the form's
+default method, cash. Its issue then tried to give back in cash money nobody had taken at the counter. The refusal
+named every cause at once, „внесена от друга система" among them, and read as "an imported invoice takes no credit
+note". The import was never the cause; the money was.
+
+- **The note takes its invoice's payment method** when its invoice is picked (`parts/party.ts`,
+  `relatedInvoiceAutofill`), as one opened from the invoice does (`noteFromInvoice`).
+- **The refusal says which case it is** (`services/biz/cash-register/no-citation.ts`). With no receipt in LGR,
+  `whyNoCitation` reads what the invoice says of its money. The 409 `no_receipt_to_storno` carries a `reason` and
+  `invoice: { id, number }`:
+  - `unpaid`: nothing paid on the invoice, so the note lowers what is owed;
+  - `bank`: paid, never in cash or by card;
+  - `imported`: paid at the counter in the system it came from;
+  - `none`: paid at the counter before FR-23;
+  - `no_invoice`: no invoice in LGR.
+
+  Each reason has its own words in the four languages (`receipt-refusal.ts`, `NO_RECEIPT_KEYS`).
+- **One press issues it by bank transfer.** On such a refusal the form's „Не е издаден" alert offers „Издай по банков
+  път" (`issue-by-bank`), which sets the method, saves and issues.
+- What prints and what is refused did not change. A cash refund on an imported invoice paid in cash is #1248: a storno
+  citing the receipt PlusMinus printed.
+- Tests: `integration/cash-invoice-refunds.flow.test.ts` covers the production case, an imported invoice paid by bank,
+  and a note with no invoice in LGR; the bank, pre-FR and imported cases assert their reason. `unit/receipt-lines.test.ts`
+  checks the keys in all four languages.
+- On prod (2026-12-15, `v20261215-0aadd47117bd`): the door, asked read-only in `deploy/lgr-ops` of the staff's draft
+  DRF-INV-2026-01969, answers `unpaid` and names INV-3000102125; of the newest imported cash invoice, `imported`. The
+  bundle carries `issue-by-bank` and the four languages' words.
+
+## A voided document's form names it „Анулирана", not „Чернова" (2026-12-15, #1270)
+
+Found on prod while proving #1265: the demo org's INV-2026-00098 is `voided` (the list says „Анулирана"), and its form
+said „Чернова", in the banner beside its number and on the status line. `parts/status.ts#statusDef` fell back to the
+first step for a status on no step, as `overdue` did until 2026-12-10.
+
+- `configs.ts#statusLine` (pure, beside the pipelines): the step whose `match` holds the status, or else the status
+  named as itself (`invoicing.status.<status>`, the list's word) with no step current. `parts/status.ts` reads it.
+  The shell already marks no step when `current` is on none (`indexOf` is -1).
+- Voided, cancelled, and converted where the type has no such step, on every document form. The order forms
+  (`order-form/shared.ts#orderStatusDef`) already named their status as itself.
+- Save stays offered on a voided document, as on every status (`update-document.service.ts`: deliberate).
+- Tests: `unit/document-status-steps.test.ts` walks every status of the model on every form (only a draft reads
+  as the draft, and what the line names has a word in all four languages).
+
+## A document is issued only with its party; the save actions return to the list (2026-12-15, #1263, #1264)
+
+The owner, the same day. A draft that carried no customer or supplier (made through the API, an import, a
+conversion) was issued from its form: an untouched draft skips the form's checks (`saveIfNeeded`), and the server
+issued it. „Издай и печатай" opened its Print dialog before anything was asked. And after „Запази", „Издай",
+„Издай и печатай" or a bill's „Запази и получи" the person went back to the list by hand: FR-22.16 had kept the form
+open since 2026-10-26. FR-22.16 is reversed on his word.
+
+- **The party first** (#1263). `config/document-party` holds the rule (`missingParty`: a cash sale and an invoice made
+  for one are exempt) and the code `contact_required`. The form asks before anything happens
+  (`parts/saving.ts#partyChosen`, first in `onIssueAndPrint`, `issueFromForm` and `onSaveAndReceive`): no Print
+  dialog, no save, no request. It says why on the refusal line (FR-31.8), marks and focuses the picker
+  (`ContactAutocompleteWithCreate#markRequired`), drops what it said once a party is chosen, and titles the three
+  buttons „Изберете клиент" / „Изберете доставчик" while none is. `useDocumentIssue#issue` asks too, for a list
+  row's issue.
+- **The server refuses it wherever a person issues or receives**: `/send` (`document-checks#partyRefusal`) and a
+  bill's `/receive`, with `422 { code: 'contact_required', party }`, before the counter, the claim and the number,
+  so a refused draft is the draft it was. It asks after the overlap questions: they issue nothing, and their link
+  writes the party a document lacks (FR-22.31a, FR-22.61), so the list's Receive of a bill with no supplier still
+  asks who; „receive anyway" or „issue anyway" is what is refused. The first cut asked before them and broke that
+  question. The shell's refusal translator says it by its code in the four languages; the two lookups that already
+  answered that code (`/invoiceable-dispatches`, `/billable-receipts`) name their party too, so it says the right
+  one. A draft is still saved without one, through the API; the form's own Save has always asked for the party
+  (`partyRequired`). An import's conversion is not asked (`convertDraftInvoice`: the bill import's and the
+  document import's convert, and the import's commit): it records a document issued elsewhere, under its own
+  number. Whether it should be is open for the owner (#1272).
+- **A save that finishes returns to the document's list** (#1264): `parts/saving.ts#leaveToList`, to
+  `config.listRouteName`, never `router.back()`. `persist(…, { leave: true })` for Save; the issue's `then` for
+  „Издай" and „Запази и издай"; „Издай и печатай" once its print came (`onExportSingle` now answers whether it
+  printed); „Запази и получи" after the receipt, and the receipt overlap's „receive anyway". The form stays while the
+  person is still needed (`useDocumentForm#waitsOnForm`): a refusal, the transfer dialog, the payment-method
+  question, a question still open, the link of an overlap, a fiscal receipt that failed or is in doubt, a delivery
+  receipt still due. Print, the conversions, credit and debit notes, payment, attach and import are unchanged.
+- **The order forms** (`useOrderFormBase#backToList`): Save, „Изпрати поръчката" and „Потвърди" return to their
+  list. Send now saves what was typed first, as Confirm did: leaving with the edits unsaved would have asked.
+- Tests: `integration/issue-needs-party.flow` (13: `/send` refused for the eight type and direction pairs, `/receive`
+  for the three bills, a draft saved without one, the issue with one), `integration/receipt-bill.flow` and
+  `integration/dispatch-invoice.flow` (one each: the question first, „anyway" refused),
+  `integration/cash-invoice-receipts.flow` (the imported draft a person issues names its customer now),
+  `unit/document-party` (7),
+  `unit/document-form-actions` (the print before the leave), `e2e/issue-party-back-to-list.spec` (7), and the
+  specs that expected the form to stay: `document-form-actions`, `order-forms`, `order-tree`, `orders-reservations`,
+  `reservations-page`, `invoicing`, `invoicing-crud`, `invoicing-product-autocomplete`, `seller-manual-price`,
+  `offer`, `stock-note-to-invoice`, `receipt-to-bill`, `line-product-codes`, `receipt-product-update`,
+  `movement-discharge-price`, `external-warehouse`, `translated-page`, `unsaved-after-save` (the smoke's „edit,
+  save, edit again, leave" is the warehouse form's now: `unit/e2e-smoke`). The walks: P6 15 → 16 clicks and
+  P7-chain 19 → 23 (the order or the proforma opened again from its list), P7-new ends on the list. P7-chain is
+  one over FR-22's 22: the client orders list puts the highest number first (owner, 2026-12-08), so a new draft
+  (DRF-ORDI-…) stands after every numbered order, and the walk finds it by its customer's name.
+
+## Drafts first on every list under the number (2026-12-15, #1296)
+
+The owner, the same day: "yes, drafts first on every list". Since #1264 „Запази" returns to the document's list, and a
+new draft (`DRF-…`) sorted there after every issued number (the 12-08 note above, "Accepted"), often on a later page:
+the P7 walk found its client order by the customer's name. Under the number, the grid's default or the № column, in
+either order, a list now puts its drafts first, then the rest, each part by the number in the order asked. A sort on
+another column places no draft.
+
+- **The lists** (`config/list-sorts#DRAFTS_FIRST`, `putsDraftsFirst`): `GET /invoices` (Sales, Bills, Proforma, Offers,
+  the register's documents in Reports) and its list exports (`/invoicing/export/list`, `/kind/:kind`: the file follows
+  the list), the stock movements, ORDO, ORDI and the payment orders. Reservations (`active`, `fulfilled`, `cancelled`)
+  and cash orders (no status) have no draft: unchanged.
+- **A page in two parts** (`services/biz/drafts-first`): the drafts `{ …filter, status: 'draft' }` and the rest
+  `{ …filter, status: { $ne: 'draft' } }`. A status filter is split where the draft is; one without it reads one part,
+  as before. The drafts' count places the page's window (`draftsFirstWindow`: before, across or after the last draft),
+  the total stays the filter's own count, and the reads run side by side. `dal#findRange` reads a part's rows from a
+  skip with no count.
+- **Each part off its own index**: the drafts off a partial index, `drafts_by_number` on each collection (`{ orgId,
+  [direction,] status, <number> }`, `partialFilterExpression: { status: 'draft' }`: an equality, since a partial index
+  takes no `$ne`), the rest off the number's index as before. `status` is in its key so that the index check and the
+  plans tell it from the number's. A list of one type (Proforma, Offers, the register) reads its drafts through
+  `{ orgId, status }`, sorted in memory like its rest. No migration: autoIndex builds the indexes at the start, as it
+  built FR-30's; until it has, the drafts part is read off another index, the same rows.
+- **Why two parts.** A computed key (`$addFields` and a `$sort` in a pipeline) sorts every row of the filter in memory,
+  which FR-30 took out. A stored key (a `draftRank` field and its index) is written on every change of status, needs a
+  migration, and two indexes: the drafts first under the number descending is the mixed order `{ draftRank: 1,
+  number: -1 }`. Two reads of at most a page each keep the index-only pages, in either order.
+- **The walks** (FR-22): P7-chain 23 → 22 clicks, 9 → 8 typed: the saved client order is the first row of its list,
+  no search by its customer, FR-22's target of 22 again. P6 stays at 16. What a walk issued, confirmed or sent now
+  stands after the drafts the night's earlier specs left, so P5-credit, P6 and P7-chain keep five drafts on the lists
+  they go back to (`helpers/ux-budget#fewDraftsAhead`, uncounted), and open a number by its whole text: a draft's
+  `DRF-ORDI-2026-00003` holds `ORDI-2026-00003`, and stands first.
+- Tests: `unit/list-sorts`, `unit/drafts-first`, `integration/list-plans.flow` (each part's plan, the pages around the
+  last draft), `invoice-list-sort.flow`, `order-list-sort.flow`; e2e `issue-party-back-to-list.spec.ts` (a new draft
+  invoice's and client order's „Save" returns to a list whose first row is that draft).
+
+## The months before an org came to LGR, brought without touching the present (2026-12-16, #1321)
+
+The owner wanted profitability for any period of 2026, and the stores' documents were in LGR only from their first
+day here. A history import brings the months before: sales invoices and credit notes (their own numbers), the till
+days (a history series, `CSRH-`/`CSH-<year>-n`, so January never takes a number after December's sales), and the
+purchases, each PlusMinus goods receipt as a received bill `BILLH-<receipt number>`. Nothing moves stock, a live
+counter or a price. A sales line keeps PlusMinus's average cost on the day as `unitCost`, which the contact ledger's
+profit reads before today's purchase price; it is a cost figure, written only with `history` by a role that sees
+costs and never read back. Scripts: `import-sales-invoices-api.ts` and `import-cash-register-sales-api.ts` with
+`--history --before <day>`, and the new `import-receipt-bills-api.ts`.
+
+## A note keeps the price its invoice charged, whichever way the invoice is picked (2026-12-17, #1339)
+
+The owner: a credit or debit note referencing an invoice or bill "loads the line items and their default prices, not
+the one that was set during issue". Reproduced on prod's demo org (nothing saved): INV-2026-00017 sold an article at
+1.00 whose selling price is now 20.00. Opened from the invoice („Кредитно известие"), and on „+ Нов" with the customer
+picked before the invoice, the note said 1.00. With the invoice picked FIRST and the customer after, it said 20.00:
+the pick of the invoice copied its lines but not its customer, and the pick of the customer (`onContactChange`,
+`reResolveOnChange: true` on all four note forms) re-priced every line through the pricing chain. The notes on prod
+were all imported or opened from the invoice, so none was saved wrong (checked 2026-12-17, the 40 newest).
+
+- **The invoice picked in the form fills the note as the button does** (`parts/party.ts`, `noteFromInvoice`): its
+  customer, currency and rate, payment method and lines, the customer set without `onContactChange`.
+- ⚠ **A note's line copied from its invoice keeps the price the invoice charged** (#1339): `chargedPrice` on the line
+  (`linesFromRelatedInvoice`, a copied note's lines, a saved note's lines). `reResolveLinePrices` (a pick of the
+  customer) skips it and „Automatic" for all lines puts it back on that price; only another article on the line
+  (`onProductSelected` drops it) or a price the user chooses replaces it. The invoice picked first and the customer
+  after re-priced every copied line at today's selling price (demo: sold at 1.00, the note said 20.00). A new bulk
+  re-pricing of the lines must skip `chargedPrice` too. Never sent: `buildPayloadLines` names its fields.
+- Tests: `unit/note-keeps-charged-price.test.ts` runs `parts/pricing.ts` and `parts/party.ts` on a fake adapter
+  (invoice first then customer, „Automatic", the payload without the field); it fails on the code before the fix.
+
+## A credit note shows its minus wherever it is shown (2026-12-17, #1340)
+
+Owner: "financially looking, credit note on an inv is cash outflow, so it should have a sign minus. Similarly debit note
+on an inv should have plus sign. Credit note on a bill should also be with minus and debit note with plus sign." Asked
+where: everywhere a note is shown, the printed PDF and the Excel exports included.
+
+- **One rule, `config/money-sign`** (`NEGATIVE_MONEY_TYPES`, `moneySign`, `shownAmount`, `signedAmount`): it moved from
+  `services/biz/money-sign.ts` (#447), which re-exports it, so the web app and the prints read the same table every sum
+  reads. A debit note is shown as an invoice is, with no sign: a „+" on it alone, beside invoices that carry none, would
+  have made the one column read two ways.
+- **Where the minus is put on**: the Sales and Purchases lists (Tax and Total, and the kanban cards), the Reports tab's
+  documents (it signed only a till storno), an order's documents card, the note's form (its line amounts and every
+  figure of its totals card, the paid and the due too), its PDF (the legacy „Стойност" column, the grid's NET and
+  GROSS columns, the totals box) and its sheet (the fields, the line amounts, the totals). The quantity and the unit
+  price stay as typed: the form takes positive figures, and the print shows what the page shows.
+- ⚠ **Storage does not change, and a figure is signed once.** A note is stored positive; the form's payload, its totals
+  and the „Словом" it writes are built from the positive figures, as before (`buildPayload` is untouched). The sign is
+  put on only where an amount is SHOWN (`shownAmount`). The readers that sign for a sum already (the list export's rows,
+  `toExportRows`; the contact ledger's lines; the contact's open-balance rows; the reports) are never signed again: the
+  single-document sheet is handed the document as stored (`signStornos: false`) and signs it itself, and
+  `PrintLineSpec.document` must be the document's own lines.
+- **„Словом" is unchanged**: the words the form wrote, the amount under the note's own title. They are stored text
+  (the note's reason), written by `upsertAmountInWords` from the positive total; a „минус" there would differ between
+  notes saved before and after, and the title already says what the amount is.
+- A till storno prints through the same PDF and sheet, and `moneySign` has always counted it negative: its print now
+  shows the minus too. Its own screens (the cash sales list, the till) are untouched.
+- Tests: `unit/note-signs` (the rule; the PDF, the grid's columns and the sheet of a credit and a debit note, both
+  directions; the payload; the screens), and `unit/print-party-identity`'s credit note, re-taken: its ten figures carry
+  the minus, and with it taken out it hashes as before.
+
+## A list's last day is whole, and a document's issue date is a day (2026-12-18, #1355)
+
+Owner: in regal-sf the sales list filtered 15.12–15.12 did not show INV-2000130766, issued 15.12; 15.12–16.12 did.
+It was converted from a proforma, and `convertQuote` stamped `issueDate` with the moment (13:47 UTC), past the bound
+the list read `to` as: `new Date('2026-12-15')`, the day's first instant. "To date should always have 23:59:59.999."
+
+- ⚠ **A `to` date bounds the whole day: `local-day.ts#endOfDate`** (a calendar date runs to its 23:59:59.999 UTC,
+  a timestamp bounds where it says). Every list read through it: the documents list, its totals strip and exports,
+  the product ledger's sales, the journal, the stock movements. A till document's list keeps `localDayWindow`, the org's
+  day. Never `$lte: new Date(endDate)` in a new filter.
+- ⚠ **A document the server makes keeps its `issueDate` as a day** (`org-day.ts#orgToday`: the org's calendar day as
+  00:00 UTC, as the forms send it), never `new Date()`: a quote's conversion, an invoice from a reservation, a number
+  clash's drafts, a supplier order from products or from an internal order. Migration `0032-issue-date-is-a-day`
+  brought the stamped ones to their day in the org's zone (3 in regal-pz and regal-sf, their test copies, acme-corp's
+  seeded ones at Sofia midnight); the till's documents (`cash_sale`, `cash_storno`, `payment_receipt`,
+  `payment_storno`) keep the moment of sale.
+- Tests: `unit/local-day.test.ts`, `integration/proforma-convert-numbering.flow.test.ts`,
+  `integration/issue-date-is-a-day.migration.test.ts`.
+
+## An issued document's stock follows an edit of its lines (2026-12-18, #1365)
+
+regal-pz's INV-3000102361 was issued with 100 × „ОЧИЛА - PW 20 - СВЕТЛИ" and its line edited to 1 two minutes later: the
+invoice said 1, its dispatch SM-2026-03535 kept taking 100. A document is editable in every status, and the edit never
+reached its stock; a void then gave back the document's lines (1), not what had left (100). Since the two stores went
+live on LGR, 12 documents had it (10 in regal-pz, 2 in regal-sf: a quantity typed wrong and corrected, an article
+swapped, a line added). The owner: the invoice is right, so their movements were booked again to what the documents say
+(`scripts/follow-document-stock.ts`). The PlusMinus import's older mismatches stay: that stock was trued up to
+PlusMinus each day.
+
+- ⚠ **An edit of an issued document's lines re-books the movements it booked itself** (`document/document-stock.ts`,
+  from `updateDocument`), in place under their own numbers: `editBookedMovement` with `forDocument`, which lifts the
+  holder refusal and the posted one (its valuation entry stays as posted, as the document's own entry does after an
+  edit). A warehouse the document names no more gets its movement reverted (`revertMovement`, `forDocument`), one it
+  names for the first time gets a movement booked. A dispatch or a return is compared by its quantities per article, a
+  receipt by its costs too: a price changed on an invoice books nothing again.
+- ⚠ **Only a document whose own movements are its booking and nothing else** follows: every movement with its id of
+  the type its issue books (`stockKindOf`), booked, no reversal, no import's marker, one per warehouse. A draft, a voided
+  document, one that moves no stock (`movesNoStock`: a quote, an invoice made from notes or for a till sale), the
+  PlusMinus import's documents and one that booked nothing are edited alone, as before.
+- ⚠ **What could refuse is refused before the document is written** (`documentStockRefusal`, 422): lines the booking
+  would refuse, and, where the org allows no negative stock, goods a warehouse does not hold (`edit_short_stock`). A
+  failure after the write is logged (`document-stock:`), and the next save of the lines puts it right. A document
+  edited before this is followed by `scripts/follow-document-stock.ts` (dry run first).
+- Tests: `integration/document-edit-stock.flow.test.ts`.
+
+## A line keeps its full precision; only a display rounds it (2026-12-18, #1368)
+
+Owner, on regal-sf's CS-2026-00140: "on line item level total=€24.61 and on aggregated sum of all line items shows:
+Total: €24.62 .. correct is €24.62 and on line item level it should keep the full precision, and do the rounding on the
+display level. this rule is for line items and their sum on all documents". The sale's one line is 1 × 20.513 at 20 %,
+worth 24.6156. The till stored its VAT to the cent (4.10) and its gross as the net plus that, rounded again: 24.61. The
+cash register's page printed the stored figure under the sale's total, 24.62.
+
+- ⚠ **A line's `taxAmount` and `lineTotal` are stored at full precision, never to the cent.** Every place LGR computes
+  them passes them through `config/pos-totals#fullPrecision` (fifteen significant digits, so no binary noise), never
+  `round2` or `toFixed`: the till (`tillLineAmounts`, `fromPosTransaction`), the cash sale (`cashSaleLineAmounts`), the
+  forms (`document-payload.ts#savedLineAmounts`), the server's fill-in (`withLineAmounts`), a cash sale's invoice
+  (`invoiceLineFrom`), a receipt's bill, an order's invoice (`reservation-convert`) and a storno part's VAT. A sum of
+  lines is summed at full precision and rounded once, where it becomes a figure: a document's totals, a rate's money
+  (`roundMoney`, `toCents`). An imported line keeps the figure its file gave.
+- ⚠ **A page shows a line from its terms (`config/line-amounts#documentLineAmounts`, `documentLineFigures`) and rounds it
+  only as it shows it.** A document stored before keeps its rounded `lineTotal`, and a page that reads that figure
+  shows its cent: the till rounded the VAT first, so 1 × 20.513 at 20 % stored 24.61 under a total of 24.62 (regal-sf
+  CS-2026-00140). Never `+(x).toFixed(2)` for money, which rounds 24.615 down: `roundMoney` rounds half away from
+  zero, as the formatter (`ui-shared/format`, Intl on the decimal value) does.
+- **What moves.** A till sale's stored VAT is its device's out of the gross per rate (#554), and the gross per rate is
+  now its lines summed at full precision: lines rounded one by one could move a cent between two rates (4.2233 at 20 %
+  and 5.5555 at 9 %: 5.06 + 6.07, VAT 1.34), and now share as each rate's own rounding does (5.07 + 6.06, VAT 1.35). A
+  receipt prints the same lines; where a line's own figure is wanted (`lineShares`), it is its full value to the cent.
+  The cash-sale line's 1622.02 against 1622.03 (`fiscal/cash-register.md`) no longer arises: both are 1622.025.
+- **Header rounding** (`computeTotals`, `invoiceTotalsOf`, the cash-sale invoice) is `roundMoney`, where it was
+  `+(x).toFixed(2)`: the same figures except on a binary half (24.615 now 24.62).
+- **Nothing stored is rewritten.** A document's page and every print read a line from its terms already (owner,
+  2026-12-12); the cash register's page now does too (`journal.service#getJournalDocument`), so CS-2026-00140 shows
+  24.62 on its line. A sum of stored `lineTotal` across documents still reads an old line's cent.
+- Tests: `unit/line-amounts` (the sale, the noise, `roundMoney`), `unit/receipt-lines` (the share rule on a sale stored
+  either way, three thousand random carts each), `unit/pos-totals`, `unit/document-payload`, `unit/document-amounts`,
+  `unit/cash-sale-invoice`.
+
+## A document's contact changes after its receipt printed, and what it made follows (2026-12-19, #1391, server)
+
+regal-pz's INV-3000102352 could not move to another contact: its form re-priced every line for the new one, the total
+moved, and the printed receipt froze it (409 `fiscally_paid`). The owner: the contact changes on every document in
+every status, a printed receipt or storno included, a till sale and a booked hand-made movement too, and everything the
+document made follows. The slip names no contact, so nothing printed, no total and no SUPTO figure moves. This is the
+server half; the forms (an issued document keeps its lines on a contact change) and the orders are their own changes.
+
+- **`changeDocumentParty`** (`document/party-change.ts`): the document's `contactId` by a compare-and-set on the old
+  one, then, breadth first and each document once, everything made from it in every status: a quote's proforma or
+  invoice (`convertedInvoiceId`, `offerId`, `proformaId`), an invoice's or note's credit and debit notes and a sale's
+  till stornos (`relatedInvoiceId`), a cash sale's invoices (`cashSaleRef.cashSaleId`; `cashSaleRef.contactId` kept in
+  step), each with its movements and register receipts (`carryDocumentParty`). Never upward. A document already naming
+  the party is not written and is still walked, so a half-done carry is finished. Each write is audited, correlated by
+  the document that started it; what it made takes the root's billing address with the party. `updateDocument` calls
+  it after its own save when the party moved (instead of `carryDocumentParty` alone).
+- **Till sales**: a register-immutable sale (a till sale, a joined back-office sale, a stornoed one) takes
+  `PUT /invoices/:id` with `{ contactId }` (and `billingAddress` beside it) and nothing else; any other field is still
+  409 `register_document_immutable`, and a `cash_storno`, a payment receipt or a payment storno never moves by itself.
+- **Booked hand-made movements**: `PUT /warehouse/movement/:id` with `{ contactId }` (an id or `null`, and `revision`) on a completed
+  movement moves its party with the movements work, past a booked edit's refusals, since it books nothing
+  (`movement-party-change.ts`); one a document holds is 409 `movement_party_follows_document`, naming it.
+- **The review's round** (PR #1395): a cash sale's invoice follows the sale only if it named the sale's OLD customer
+  (owner's ruling: one made out to another buyer keeps it, only `cashSaleRef.contactId` moves); a document whose
+  compare-and-set lost is no longer walked with the root's party (`follow` says whether it now names it);
+  `updateDocument` passes `rootSaved` and `previousContactId`, so a concurrent PUT that moved the root on is never
+  reverted; a till sale's `billingAddress: {}` is no address, and a new one with the same contact is written on the
+  sale alone; an invoice's number-clash re-issue is walked too; a movement a Files import or a production order holds
+  is refused in words that say its partner is fixed by it. The walk's links got their indexes (`{ orgId,
+  relatedInvoiceId }`, `offerId`, `proformaId`, partial), built by autoIndex at the start, no migration. The words
+  that a later save repairs a half-done walk were wrong (a save with the same contact walks nothing): corrected.
+- Tests: `integration/document-party-change.flow.test.ts` (13), `integration/receipt-party.flow.test.ts` (a credit note
+  now follows its invoice).
+
+## Which year a number carries, and the org's day (2026-12-19, #1402)
+
+CI failed `proforma-convert-numbering.flow.test.ts` at 22:05 UTC (00:05 in Sofia): the test read Sofia's day, and the
+factory's org kept Berlin time, whose day had not turned. The product's convert was right (`orgToday`). Looking at
+every issue path found the year of every yearly series taken from the server's clock (UTC: from 00:00 to 02:00 Sofia
+time on 1 January it named the year before) and the forms' default date taken from the UTC day. A first version took
+the series' year from now in the org's zone; the review (RV1) asked for the year of the document's own date, the
+journal counter collision (F5), the CastError (F7) and tests seen red (F8). The second review (RV2) found the
+migration skipping the orgs it was for (any settings save counted as setting the zone), a till receipt retried the next
+morning dated the night before, an issued document's date editable into another year, the previews asking without the
+form's date, and `/auth/me`, the digest and the backups reading a zone other than the numbers'. Production had 59 documents made in the app
+from 00:00 to 02:00 local time and dated the day before (2 orgs, 6 nights, none on a month's first day): each date was
+shown on the form and accepted, and an issued document is not re-dated, so none was changed.
+
+- ⚠ **Which year a number carries: the year of its document's issue date, in the org's zone**
+  (`org-day.ts#numberYear(orgId, day)`), never `new Date().getFullYear()`. A calendar date (00:00 UTC, `YYYY-MM-DD`)
+  is its own year with no Org read; a moment is its day's in the org's zone. Only where no issue date exists when the
+  number is drawn (a reservation, a draft order made from a stock list, the till session's registry number, the
+  sequences page, a promotion's legal series) does it fall back to now in the org's zone (`orgYear`). So a form opened
+  at 23:50 on 31 December and issued at 00:10 with its date left at the 31st takes a 2026 number, and a back-dated
+  document takes its own date's year. Every drawer passes the date: the documents and their drafts and preview
+  (`invoice-numbering.service.ts`, `peek-next?issueDate=`), an import's draft and convert (`doc-import/persist.ts`),
+  the companion documents (the invoice's date), orders, internal orders and their previews, cash and payment orders
+  (their `date`), stock movements (`movement-number.ts`, the movement's `date`), counts (`count-number.ts`), journal
+  entries (`journal-number.ts`, the entry's `date`), a move's `continueSeries`. A continuous series is one series
+  across the years: only its mirror row takes the issue date's year. A new form's number preview asks with the date it
+  holds (`peekNextDocumentNumber`, `peekNextOrderNumber`, `peekNextInternalOrderNumber` send `issueDate`), and asks
+  again when that date moves to another year.
+- ⚠ **A numbered document's date stays in its number's year** (`number-year-lock.ts#dateLeavesNumberYear`). An edit
+  that moves an issued document's issue date (`update-document.service.ts`), or a cash or payment order's date (their
+  PUT), into another year is refused: 422 `date_leaves_number_year`, "This document's number belongs to 2026: its date
+  must stay in 2026. Issue a new document for 2027." A change within the year is taken, and a draft (no number of its
+  series yet) moves to any year. Only a number that names its year (`<prefix>-<YYYY>-<n>`, fewer than ten digits) is
+  held: a continuous number (ten digits, behind any prefix) names none and moves freely. Only an edit that MOVES the
+  date's year is refused: a save that keeps the year the date holds passes (the form sends the date on every save),
+  also for a document whose date and number disagreed before the rule. A proforma, an offer and an incoming document
+  are not held (no tax document of ours; an incoming one's date is its supplier's). Every other numbered series is
+  held by the same helper, code and sentence (#1406): a sent supplier order and a confirmed customer order (their full
+  PUT; a draft order holds a draft number only, and its `ORDO`/`ORDI` number is drawn for the date it holds when it
+  is issued), a journal entry made by hand (the journal PUT: a draft holds its `JE` number from the moment it is made,
+  so it is held; a posted entry is not edited at all), a stock movement, draft or booked (its PUT, before the booked
+  edit: a movement holds its `SM` number from the moment it is made), and an inventory count in progress (its PUT; a
+  completed count is not edited). ⚠ A new path that edits a numbered document's date calls it too. On production on
+  2026-12-20 no document of these series had a number year other than its date's in Sofia (0 of 9 supplier orders, 8
+  customer orders, 55 409 journal entries, 13 946 movements, 123 counts), so the lock traps none.
+- ⚠ **The till: a receipt is dated as it prints, in its number's year.** A sale is numbered for its own `issueDate`
+  (the moment it was rung). A payment's receipt or storno that is to print is numbered for the moment its number is
+  drawn (`numberPending`, kept as the number's `allocatedAt`), and `datedAsItPrints` stamps the print's moment, unless
+  that moment's year in the org's zone is not the number's: then the number's moment (`printDateOf`). A receipt keyed
+  last night and retried this morning is dated this morning; one numbered at 23:59:59 on 31 December and printed at
+  00:00:03, or retried on 1 January, keeps 31 December, as its 2026 number does. One whose turn never came (it never
+  prints) is numbered for the moment it was written, which it keeps (`numberUnprinted`). The device's own time
+  (`fiscal.printedAt`) is untouched.
+- ⚠ **A journal entry's number comes from the `JE` counter, by hand too** (`nextJournalEntryNumber`): the journal
+  controller's own `max + 1` scan of the year's entries is gone. The two collided (RV1 F5): a posting drew the
+  counter and a hand entry the scan, and the unique index refused one. The first draw of a year raises the counter
+  above the highest entry already there (`ensureSequenceAtLeast`).
+- ⚠ **The browser knows the org's zone.** The sign-in answer's org (`session-answer.ts#orgBrief`) carries
+  `settings.timezone` (no secret; the server owns it), `/auth/me` the same value (`local-day.ts#zoneOrBulgarian`: a
+  zone this runtime knows, else Bulgarian time, never the raw stored one), and `ui-shared/composables/useOrgDay.ts`
+  reads it, falling back to Bulgarian time as the server does (`orgTimeZone`). The settings route refuses a zone this
+  runtime does not know (422 `unknown_time_zone`). The digest and the backups (their routes and runners) and the
+  settings page fall back to Bulgarian time too, never UTC (`zoneOrBulgarian`, `ui-shared` `orgZone`). A form's default date is
+  `useOrgDay().today()`, never `new Date().toISOString()` (the UTC day): the document form (issue date, due date,
+  validity), the order forms, the payment and cash sale dialogs, and the accounting and inventory forms (journal
+  entries, exchange rates, statements, reconciliation, group costs, counts, movements). A stored org with no zone
+  (one saved before this release) is asked of `/auth/me` before the app mounts (`orgZoneKnown`, 4 s at most).
+- ⚠ **An org with no zone of its own keeps Bulgarian time.** The model's default and a new org's settings are
+  `Europe/Sofia` (they were `Europe/Berlin`). Migration `0033-bulgarian-orgs-keep-sofia-time` moves a Berlin org that is
+  Bulgarian (country BG, or none and a Bulgarian EIK, a `BG` VAT number or a Bulgarian address) to Sofia, unless a
+  person set its zone (an audit row of a person whose changes name `timezone` or `settings.timezone`; a save of the
+  settings page is none: the page never sends the zone, `org-save-payload.ts`, and its row names no field), and records
+  each move in the audit log so it can be undone. On production it moves none (no Berlin org names a country, a VAT or an EIK).
+- An id that is not an ObjectId reads Bulgarian time (`orgTimeZone`), never a CastError (RV1 F7). The Org read per
+  number is one indexed `_id` read with a projection, and none for a calendar issue date: no cache.
+- Tests: `integration/issue-day-in-org-zone.flow.test.ts` (a fake clock around midnight in Sofia, the server in UTC:
+  the forms' days, 23:50 to 00:10, a back-dated document, a continuous series, every series for a Sofia and a Berlin
+  org, the journal counter, the till's receipt dates and a turn that never came, the edit refused across a year, the
+  default zone), `integration/number-year-lock-every-series.flow.test.ts` (#1406: each other series refused across a
+  year, taken within it and on an untouched save of a mismatched one; a draft order moves), `unit/org-day-forms.test.ts` (the sign-in answer's zone, the real `useOrgDay` and form defaults at
+  00:30 on 1 January, a stale stored org, the previews' `issueDate`), `integration/org-zone-answers.flow.test.ts`
+  (`/auth/me`'s zone, the settings route's 422, no UTC fallback),
+  `integration/proforma-convert-numbering.flow.test.ts`, `integration/bulgarian-orgs-keep-sofia-time.migration.test.ts`.
+
+## Deliveries in the web app: the list, the badge, the form and the Print dialog (2026-12-21, FR-35, #1437)
+
+The owner asked on 2026-12-20 for the paperwork of a sales document handed over in several goes: a delivery (DEL) with
+its handover protocol (PPP) each time, and certificates (CERT) over one or more of them. The server's contract is
+`docs/fr/FR-35-deliveries.md` §4 and its traps `.claude/rules/invoicing/prints.md` („Deliveries"); this is what the
+screens make of it.
+
+- **Orders & Deliveries → Deliveries** (`orders/views/DeliveriesView.vue`, `DeliveryDetailView.vue`): the list
+  (document, customer, status, dates, search; DEL, PPP, document, customer, date, CERT, status), newest first; a
+  delivery's page (its lines, its document, its PPP and CERT, print, storno) with its document's whole panel under it;
+  a new delivery in a dialog on the list (a document picked first; `/orders/deliveries/new?for=<id>` opens it). The page
+  is read on `sales-docs.view` (`config/access/pages.ts`), so a Seller, who reads no order, has the app for its
+  Deliveries (the owner: fine). `GET /invoicing/deliveries` counts its pages from 1: the shared grid says so with
+  `usePaginatedTable({ firstPage: 1 })`.
+- **One panel for a document's deliveries** (`invoicing/components/deliveries/DocumentDeliveriesPanel.vue`): its
+  deliveries (DEL, PPP, date, received by, CERT, status) and certificates, each printed by its own route and named by
+  `x-document-number` (`api/deliveries.ts#printDelivery`, `#printCertificate`), a storno of each (the confirm names the
+  certificate a delivery's storno reverses with it, R5 as built), a new delivery while anything remains (all that
+  remains by default, `DeliveryCreateDialog`), and a certificate over chosen active deliveries no certificate covers.
+  The sales list's badge, the form's Deliveries button and a delivery's page all show it.
+- **The sales list** (invoices, credit and debit notes: one grid): in „Свързани документи" a badge counts an in-scope
+  row's active deliveries and certificates and opens the panel; warning-coloured, with its reason in the title, while
+  the payment method requires delivery (R6, the org's methods from the tab's org) and it is not fully delivered. A
+  filter „Доставка": a status, or „required and not fully delivered" (`deliveryRequired=open`). The row's own CERT/PPP
+  links stay for a document out of scope only.
+- **The document form**: „Доставки (n)" beside Print on an issued invoice or note (`DocumentForm#deliveriesAction`,
+  collapse rank `deliveries`). Its Print dialog draws, in place of the two boxes (`ExportDialog`'s `#companions` slot,
+  `PrintDeliveryOption.vue`), a new delivery with its PPP and optionally a CERT over it, printed after the document in
+  the dialog's format, and the existing PPPs and CERTs to print again. On a document this print issues the lines are
+  saved again first (their ids change), so its delivery takes all that remains when it is made; on an issued one its
+  lines and quantities may be changed. A proforma, an offer and a cash sale keep their boxes.
+- **Settings → Organization**: the payment methods requiring delivery (multi-select over
+  `config/deliveries#PAYMENT_METHOD_KEYS`, sent whole; empty is none). The tab's org takes the saved list at once.
+- The sequences page names the `delivery` group.
+- **The server's review round** (merged the same day): a save refused 409 `document_changed` (a delivery changed the
+  document while it was edited) says so in the server's words and offers „Презареди документа" (`documentChanged`,
+  `DocumentForm`); a void answered 409 `deliveries_not_reversed` keeps its dialog open with the server's words and
+  „Анулирай отново" (the void went through, voiding again finishes the reversal); a new delivery's date is bounded as
+  the server bounds it, 1 January of last year to the org's today. `GET /invoices/:id/deliveries` of a document out of
+  scope is 404 since: every caller asks it of an in-scope document only. A save of Settings → Organization writes the
+  methods only once the org holds a list or the person left the default (#816).
+- Tests: `e2e/tests/deliveries.spec.ts` (§6: a partial delivery from the Print dialog, the rest and a CERT over both
+  from the form's button, the list's badge and dialog, a storno that takes the CERT); `companion-documents.spec.ts`
+  (a proforma's boxes as before; an invoice's old print 409 `companion_by_delivery`, the list's badge);
+  `unit/org-save-payload`, `access-apps`, `seller-roles`, `module-manifests`, `document-form-actions`.
+
+## A void whose deliveries still stand is finished from the list and the page (2026-12-24, #1620)
+
+- A void whose storno of the deliveries failed ends 409 `deliveries_not_reversed`, and a second void finishes it. Only
+  the list's dialog offered that second void: once closed, the row was a voided one, which has no Void, and the
+  deliveries stood until somebody reversed them one by one.
+- **The list** says it under the status („Доставките са в сила") with „Сторнирай" beside it, and **the document's page** in
+  a warning with „Сторнирай доставките". One press, no question: the void itself was confirmed. The press is
+  `POST /invoices/:id/void`, so it needs the void's own right, and a role that only reads sees the words alone.
+- What tells such a document is on the row already (`status`, `deliveryCount`, `certificateCount`):
+  `config/deliveries#voidUnfinished`. A finished one offers nothing, and what was reversed before keeps its reason.
+- Tests: `integration/deliveries.flow.test.ts`, `e2e/tests/deliveries.spec.ts`.
+
+## A document we issue takes no line at 0 (2026-12-21, #1485)
+
+Owner, 2026-12-21: a line with quantity 0 or unit price 0 is refused on sales invoices, offers, proformas, cash sales,
+credit and debit notes; a completely blank row is an error too, said on its row, and blocks the save until it is fixed
+or deleted; a supplier's documents keep working as before.
+
+- ⚠ **A line with quantity 0 or unit price 0 is refused** on a sales invoice, an offer, a proforma, a cash sale and a
+  credit or debit note we issue: `422 { code: 'line_zero_value', lines: [{ line, problem }], message }`, each line by
+  its number from 1. One rule, `config/zero-lines#lineRefusal`, asked through `document/line-rules#lineRuleRefusal`
+  by `createDocument`, `updateDocument` (when the body sends lines), `sendDocument`, `convertQuote` and
+  `doc-import/persist#convertDraftInvoice` (`POST /doc-import/convert` issues any draft id) for a draft the import did
+  not write (`isImportedDocument`: its first status `ocr_import`). A line below zero stays (an advance or a discount
+  taken off). Not asked: an incoming document, an invoice for a cash sale (`cashSaleRef`: the sale's lines), the till,
+  the importers' own writes and their drafts, an org copy. A new path that writes lines of these types asks it too.
+- ⚠ **The form no longer drops a blank row** of such a document: a row with no article and no description is a fault on
+  its row, as a line at 0 is (`document-form/line-checks.ts`), and nothing is sent until it is filled in or deleted.
+  Only the last row while nothing is on it, the row for the next article, is left out. A bill still drops its blank
+  rows. A last row with a quantity or a price typed and no name is no entry row: it is marked too.
+- ⚠ **A line without an article is the org's to allow** (owner, 2026-12-21): `Org.settings.invoicing.allowTypedLines`,
+  Settings → Organization, „Sales documents". **Unset reads as allowed** (`config/zero-lines#typedLinesAllowedOf`; most
+  orgs never set it, so never read it as a plain boolean). `false` refuses, on the same documents and paths as the
+  zero rule, every line with no `productId`, or one that is no article of the org (a made-up, another org's or a
+  malformed id; a deactivated article is one): `422 { code: 'line_without_article', lines: [{ line, problem: 'no_article' }] }`,
+  for every role, the Administrator too, before the price is asked; the form marks such a row `no_article`. Where it
+  is allowed, a typed line's figure is still `sales-docs.manual-price`'s (`typedPriceRefusal`), and never 0. Off on
+  regal-pz, regal-sf, test-regal-pz and test-regal-sf (migration `0036`). The test-org copy job does not carry
+  settings over: a copy keeps its own.
+- ⚠ **The invoice routes take an older `lines[].product` beside `productId`, and the model stores `productId` only.**
+  `createDocument` and `updateDocument` put a `product` that is an id into an empty `productId` first
+  (`line-rules#articlesAsStored`), so the line is stored with its article and moves its stock; the rule reads
+  `productId` alone (`lineArticleId`). Counted as an article and then dropped, it let a typed line past the switch.
+- ⚠ **One answer lists every fault of every line** (a line with two is named twice). Its code is `line_without_article`
+  when any line has no article, else `line_zero_value`: read `lines[].problem`, never the code, to say what is wrong.
+- ⚠ **A correction may carry its invoice's own lines as they were** (owner, 2026-12-21): a credit or debit note's
+  (`relatedInvoiceId`), and those of a number clash's re-issue (`stockSource.detectedBy: 'number_clash'`, whose marker
+  names the invoice; no client writes it): `correctedInvoiceOf`. A line is the invoice's own by the same article (or
+  both without one) and the same description, not by its quantity or price (`isOriginalLine`). It needs no article, and
+  may be at 0 only where the invoice's line was: a price or quantity set to 0 on the note is refused, as is an added line.
+  Only an issued invoice lends its lines: a draft, voided or cancelled one lends none (`document-checks#isCorrectable`,
+  what `validateRelatedInvoiceRef` asks too).
+- ⚠ **What a stored document holds is not rewritten.** A draft made from stock notes or an order with a line the price
+  engine found no price for, a quote or a document saved before the rule, keeps its line, and is refused only when it
+  is saved with its lines, issued or converted. `scripts/import-cash-register-sales*.ts` post `POST /invoices`: a day
+  with an aggregated row at 0 is refused whole. `scripts/import-cash-register-sales-api.ts` posts a row it matched to no
+  article with no `productId`: where the switch is off, a day with one unmatched row is refused whole.
+- **The form** (`parts/line-checks.ts`): the rows are marked from the first save, issue or conversion asked for, and
+  then as the person edits; the top of the form names the rows and goes with the last one. A row's words are
+  `invoicing.lineRefusal.{empty,emptyArticle,noArticle,zeroQuantity,zeroPrice}` in the four catalogs; the cash sale's
+  terminal says them under its cart line. A delivery (FR-35) carries no price, and already refused a quantity of 0
+  (`invalid_quantity`). The top message is said again only when the rows it names change: said at every edit, it put
+  the message line back up at every keystroke after the person closed it. A note's form reads the invoice it corrects
+  only when a row would be marked without it. A refusal the server gives of its own (an article that is not the org's,
+  the switch turned off since the page was opened) is marked on the rows it names (`refusedByServer`), on a save, an
+  issue and a conversion, until the row changes; the server counts the lines it was sent, so blank rows are passed over.
+  An issue that went through the transfer dialog or the stock-note question is shown the same way
+  (`parts/issue.ts#dialogAnswers`): the draft is read again and its rows marked, and the transfer dialog closes, since no
+  transfer answers it. A stored quantity of 0 is loaded as 0 (`load.ts#mapLoadedLine`); it was shown as 1.
+- **A related invoice that is no id** (`relatedInvoiceId: 'x'`) answers `422 Related invoice not found`; it was a 500. A
+  save asks after the related invoice before the lines, so a note of an invoice voided since is told that.
+- **The correction exemption** (owner, 2026-12-21: "A credit or debit note for an issued invoice may carry that
+  invoice's own lines as they were (a typed line, a 0-price line), so a legally needed correction is never blocked.
+  Lines added to the note that the invoice did not have still follow both rules."). The number clash's two drafts
+  (`number-clash.service#prepareClashCorrection`) copy an issued invoice's lines, so its credit note passes as any note
+  and its re-issue by the same rule.
+- **The typed-line switch** (owner, 2026-12-21: "Line item without article should be a per org config, and for pz and
+  sf off (not allowed any more). For orgs where it is allowed, they should have a role with manual-price permission."):
+  no default in the model, the route's body takes `settings.invoicing.allowTypedLines`, the page sends it once stored or
+  turned off (`org-save-payload.ts`, #816). Migration `0036-regal-sales-lines-need-an-article` writes `false` by its
+  dotted path on the four orgs where it is unset, on this node's orgs only, with an audit row each. The product field
+  of a line is the article search itself, so it is not hidden: what is typed and not picked is refused on its row.
+- Tests: `integration/zero-lines.flow` (each type, a bill, a line below zero, a save, an issue, a conversion, a
+  delivery, an invoice for a cash sale with a line at 0 drafted, saved and issued, the transfers of a refused cash
+  sale cancelled, a proforma's conversion, `/doc-import/convert` of a hand-made and of an imported draft, the switch
+  off on create, save, issue, conversion and the import's issue, made-up articles, one answer for both faults, a credit
+  and a debit note with the invoice's own lines, a number clash's two drafts issued, the older `product`,
+  a voided invoice, another customer's, a `stockSource` a client sends), `unit/document-form-refused-lines` (the whole form:
+  a refusal marked straight and through each dialog), `integration/sales-line-rules.flow` (the switch
+  unset, on and off, per role), `integration/regal-sales-lines-need-an-article.migration`, `unit/zero-lines` (the rule
+  and the form's rows), `unit/org-save-payload`, `unit/document-form-parts`.
+
+## A company is looked up in eik.bg or the Commercial Register (2026-12-22, #1497)
+
+- eik.bg changed its page, and a loose fallback of the address pattern matched its menu: `//eik.bg/aop" >Обществени
+  поръчки` became a client's street and city. The seat is now read only from its own row
+  (`company-lookup-bg.ts#parseEikBgPage`); a layout it does not know gives no address, and a page that is not the
+  number's (a limit, a sign-in) is "could not answer", never a company.
+- **The second source**: `https://portal.registryagency.bg/CR/api/Deeds/<EIK>`, the JSON the register's own page
+  reads. Field `CR_F_3_L` is the legal form (added to the name as its short form), `CR_F_5_L` the seat. ⚠ It answers a
+  number it does not hold with a 200 and an empty body, and refuses with a 429 after about five calls in a row. It holds
+  traders only: a school or a municipality is not in it.
+- **The choice** (`config/company-lookup-sources`, `CompanyLookupSourceSelect`) stands beside the tax and VAT numbers on
+  the contact page and in the contact dialog; the last choice is kept per person and org. The register is the default (owner,
+  2026-12-22), on the form and for a client that sends no `?source=`; a number it does not have is a 404 with the
+  reason `not_in_registry`, which sends the person to eik.bg. A source that could not answer is a 503 with the
+  reason `eik_bg_unavailable` or `registry_unavailable`, and the form names the other one. An EU number ignores it.
+- The tests answer for both sources (`integration/company-lookup.flow`): before, every run called eik.bg live.
+
+## One company is one contact (2026-12-22, #1502)
+
+- Owner: a new contact whose EIK or VAT number is already on file is prevented, and a dialog says which contact holds it.
+  `POST /invoicing/contact` answers 409 `contact_exists` with that contact; no screen or script gets past it.
+- **The same number** (`biz/contact-duplicate.service.ts#companyNumbers`): any spelling, with or without BG, in either
+  field (three until #1588). Not the same: a placeholder (999999999), a branch (13 digits) and its company, a foreign number whose
+  digits equal an EIK. A deactivated contact counts, and the dialog says it is deactivated.
+- **The dialog** (`ContactExistsDialog`) opens the contact in a new tab; from a document it can be taken at once.
+- **A document import** has no dialog: where it would create one, it takes the contact on file, and a supplier that now
+  buys becomes "both", with an audit entry (`doc-import/matching.ts#matchContact`).
+- **An edit** (#1508) is refused the same way when it gives the contact a number it did not have and another contact holds.
+  A save that changes no number is never asked, so the pairs already on file stay, and stay editable (55 numbers in regal-pz, 3 in regal-sf that day).
+
+## Each line to the cent before the sum, per org (2026-12-22, #1537)
+
+- Owner: "rounding per line item needs to be config per org, default=on for pz and sf": quantity × price to two decimals,
+  the net the sum of the rounded lines, the VAT computed on it and rounded. Three lines of 1 × 1.2143 at 20 % were 4.37
+  and are 4.36 (3.63 and 0.73).
+- **The switch** is in Settings → Organization („Закръглявай всеки ред до два знака"). Migration 0037 turns it on for
+  regal-pz, regal-sf and their test copies; every other org starts with it off.
+- **It covers** (owner's choice) invoices, offers, proformas and notes; cash sales and the till; bills and their notes;
+  stock notes. Not an order's estimate. An imported document keeps its paper's figures.
+- **No stored document moved**: each carries its own rule (`Invoice.roundsLines`), so an older draft edited later still
+  adds up as before, and a full credit of an older invoice equals it.
+- The arithmetic is one function (`config/pos-totals#lineNet`), which the forms, the till, the server and the prints read.
+
+## A contact's company number is one field, Tax Number (2026-12-23, #1588)
+
+- A contact had two: `taxId` ("Tax ID") and `taxNumber` ("Tax Number (EIK)"). The importers filled both, the form's look-up
+  only the second, and the invoice print, the exports, the VAT sales register, the books pairing and the search read only
+  the first. So a client made with the look-up showed its EIK in the form and none on its documents.
+- Owner: one field, Tax Number. Every reader and writer uses `taxNumber`, and the Tax ID box is gone from the contact page
+  and the contact dialog. The list and the pickers find a contact by it.
+- **The data**: migration 0038 fills `taxNumber` from `taxId` where it is empty and settles the few that differ (the
+  digits of one number written two ways; of two numbers, the one the VAT number names), with an audit entry each. `taxId`
+  stays in the data, read by nothing, so that the release before still prints the EIK after a rollback; a contract step of
+  a later release removes it, with `taxIdLower` and the index (#1591).
+- **A restore** of an older backup brings the number back as `taxNumber` (`config/contact-tax-number`): the model's cast
+  would have dropped it.
+- Kept under their old names, as they are not a contact's field: an employee's `taxId` (payroll), a books file's partner
+  row (`AnalyticItem.taxId`, which importers post), a print's party row, and the export column key `contactTaxId`, which
+  people's saved column choices name.
+
+## An imported invoice converted from a stock note gives the note back (2026-12-24, #1621)
+
+- An import that finds the stock note a PlusMinus invoice was converted from writes the note's marker on the invoice
+  (`stockSource.marker: 'sklrazp:<n>'`) and the invoice's id on the note's movements (`invoiceId`). The void called
+  `releaseDispatchLinks`, which knew only the marker of an invoice made in LGR (`dispatch:`), so the id stayed: the note
+  read as booked by a voided invoice for ever, and the same invoice imported again sent its goods out a second time.
+- Now both kinds are given back by that one function, at a void, at the delete of a draft and at a Files rollback. No
+  goods move at the void, nor with the note's next invoice, imported or made from it.
+- ⚠ **Two kinds of invoice claim a stock note** (#1621): one made from it here (`dispatch:`) and an imported one
+  PlusMinus converted from it (`sklrazp:`, `sklisk:`, `doc-import/conversion.ts#linkStockSource`). What gives a claim
+  back or asks whether it still stands reads `claimedNoteIds` / `claimLeftByVoid`, never `isDispatchLinked`, which says
+  only how the invoice's form and edit behave. ⚠ A note that was reverted converts into no invoice: the import's search
+  leaves it out, or the goods would never leave.
+- A note left behind by an earlier void is free wherever it is asked for, and its next touch takes the claim off.
+- The importer books such a note as a `transfer` out of the warehouse, and an invoice made from a movement's page takes a
+  `dispatch` alone: from an imported note the next invoice is the imported one.
+- Tests: `integration/doc-conversion.flow.test.ts`.

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, spyOn } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -12,9 +12,10 @@ import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 import { mongoose } from 'db/connection'
-import { MirrorBlob, OrgHome } from 'db/models'
+import { AuditLog, GlobalAuditEntry, MirrorBlob, MirrorState, OrgHome, OrgMove, ServerNode } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
-import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
+import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, revokeNodeForOrg } from 'services/biz/node/node.service'
+import { askReconcile } from 'services/biz/replication/reconcile'
 import { forgetLink } from 'services/biz/replication/engine'
 import { BLOB_CHUNK, BLOB_MAGIC, decodeBlobChunk, encodeBlobChunk } from 'services/biz/replication/blob-frame'
 import { blobFor, forgetFoundBlobs, readBlobAsk } from 'services/biz/replication/blob-source'
@@ -176,6 +177,43 @@ async function want(ws: ReturnType<typeof fakeWs>, orgId: string) {
   return [...ws.sent].reverse().find(m => (m.t === 'blob-want' || m.t === 'blob-refused') && m.orgId === orgId)
 }
 
+/**
+ * Holds the next read of where `orgId`'s file `sha256` stands until `release`: a chunk of it makes that read in the file's
+ * queue, once its sender is checked, so the chunk holds the queue meanwhile. `restore` takes the hold away.
+ */
+function holdFileRead(orgId: string, sha256: string) {
+  let release!: () => void
+  const held = new Promise<void>(r => { release = r })
+  let reached!: () => void
+  const inQueue = new Promise<void>(r => { reached = r })
+  const findOne: any = MirrorBlob.findOne.bind(MirrorBlob)
+  let holding = true
+  const spy = spyOn(MirrorBlob, 'findOne').mockImplementation(((f: any, ...rest: any[]) => {
+    const query = findOne(f, ...rest)
+    if (!holding || f?.orgId !== orgId || f?.sha256 !== sha256) return query
+    holding = false
+    return { lean: async () => { reached(); await held; return query.lean() } }
+  }) as any)
+  return { release, inQueue, restore: () => spy.mockRestore() }
+}
+
+/** `p`, or a failure that names what did not come within `ms`: a test that waits on it never hangs (a timeout costs the file its database). */
+const within = <T,>(p: Promise<T>, ms: number, what: string): Promise<T> =>
+  Promise.race([p, Bun.sleep(ms).then((): never => { throw new Error(`${what} did not come within ${ms} ms`) })])
+
+/** Resolves once the next read of `nodeId`'s registry row has come back: a chunk's sender is read before the file's queue. */
+function nextSenderRead(nodeId: string) {
+  let read!: () => void
+  const done = new Promise<void>(r => { read = r })
+  const findOne: any = ServerNode.findOne.bind(ServerNode)
+  const spy = spyOn(ServerNode, 'findOne').mockImplementation(((f: any, ...rest: any[]) => {
+    const query = findOne(f, ...rest)
+    if (f?._id !== nodeId) return query
+    return { lean: async () => { const row = await query.lean(); read(); return row } }
+  }) as any)
+  return { read: done.finally(() => spy.mockRestore()), restore: () => spy.mockRestore() }
+}
+
 async function http(bearer: string, method: string, path: string, body?: unknown) {
   return app.handle(new Request(`http://localhost/api${path}`, {
     method,
@@ -263,6 +301,81 @@ describe("global's mirror takes an org's files by content (FR-20.69)", () => {
     expect(await MirrorBlob.countDocuments({ sha256: sha(shared) })).toBe(2)
     await handleUplinkClose(wsA)
     await handleUplinkClose(wsB)
+  }, 60_000)
+
+  it('a chunk from a node not registered for the org waits in no queue of that org\'s files: it is refused while a chunk of the org\'s own master is being written (#1262)', async () => {
+    const a = await linkedMaster()
+    const b = await linkedMaster()
+    const content = randomBytes(5000)
+    await docRow(b.oid, content)
+    const wsA = await socket(a.token)
+    const wsB = await socket(b.token)
+    expect((await want(wsB, b.orgId)).want.map((x: any) => x.sha256)).toEqual([sha(content)])
+    // b's own chunk holds the file's queue.
+    const hold = holdFileRead(b.orgId, sha(content))
+    try {
+      const own = handleUplinkMessage(wsB, frames(b.orgId, content)[0])
+      await within(hold.inQueue, 10_000, 'b\'s own chunk in the file\'s queue')
+      // Node a's chunk naming b's file, sent meanwhile: answered at once, not after it.
+      const stranger = handleUplinkMessage(wsA, encodeBlobChunk({ orgId: b.orgId, sha256: sha(content), offset: 0, size: content.length, bytes: randomBytes(content.length) }))
+      const first = await Promise.race([stranger.then(() => wsA.last('blob-refused')), Bun.sleep(3000).then(() => 'it waited behind b\'s own chunk')])
+      hold.release()
+      await Promise.all([stranger, own])
+      expect(first).toEqual({ t: 'blob-refused', orgId: b.orgId, sha256: sha(content), reason: 'not_registered', detail: 'the node is not registered for this org' })
+    } finally {
+      hold.release()
+      hold.restore()
+    }
+    // b's own chunk is written as if nothing had come.
+    expect(wsB.last('blob-ack')).toEqual({ t: 'blob-ack', orgId: b.orgId, sha256: sha(content), offset: content.length, state: 'ok' })
+    expect(Buffer.compare(readFileSync(blobPath(b.orgId, sha(content))), content)).toBe(0)
+    expect(await MirrorBlob.findOne({ orgId: b.orgId, sha256: sha(content) }).lean()).toMatchObject({ state: 'ok', nodeId: b.stub.nodeId })
+    await handleUplinkClose(wsA)
+    await handleUplinkClose(wsB)
+  }, 60_000)
+
+  it('a chunk that waits in the file\'s queue while its node is taken off the org, or revoked, is refused in its turn: nothing of it is written (#1262)', async () => {
+    for (const { name, outcome } of [{ name: 'taken off the org', outcome: 'removed' }, { name: 'revoked', outcome: 'revoked' }]) {
+      const b = await linkedMaster()
+      // Taken off one of its two orgs, the node stays active for the other; taken off its only one, it is revoked.
+      if (outcome === 'removed') await ServerNode.updateOne({ _id: b.stub.nodeId }, { $addToSet: { orgIds: (await createTestOrg({ slug: `mirror-files-${++n}` } as any))._id } })
+      const big = randomBytes(BLOB_CHUNK + 1000)
+      await docRow(b.oid, big)
+      const ws = await socket(b.token)
+      expect({ name, want: (await want(ws, b.orgId)).want.map((x: any) => x.sha256) }).toEqual({ name, want: [sha(big)] })
+      const [f0, f1] = frames(b.orgId, big)
+      // The file's first chunk holds its queue; the second passes the check before the queue, and waits there behind it.
+      const hold = holdFileRead(b.orgId, sha(big))
+      let checked: ReturnType<typeof nextSenderRead> | undefined
+      let answered = false
+      try {
+        const first = handleUplinkMessage(ws, f0)
+        await within(hold.inQueue, 10_000, 'the first chunk in the file\'s queue')
+        checked = nextSenderRead(b.stub.nodeId)
+        const second = handleUplinkMessage(ws, f1).then(() => { answered = true })
+        await within(checked.read, 10_000, 'a read of the second chunk\'s sender before the file\'s queue')
+        const taken = await revokeNodeForOrg(b.orgId, b.stub.nodeId, String(oid()))
+        expect({ name, outcome: taken.outcome }).toEqual({ name, outcome })
+        await Bun.sleep(100)
+        expect({ name, answered }).toEqual({ name, answered: false })
+        hold.release()
+        await Promise.all([first, second])
+      } finally {
+        hold.release()
+        hold.restore()
+        checked?.restore()
+      }
+      // The first chunk had passed its check before the change: it is written. The second is refused when its turn comes.
+      const said = ws.sent.filter(m => m.t === 'blob-ack' || m.t === 'blob-refused')
+      expect({ name, said }).toEqual({ name, said: [
+        { t: 'blob-ack', orgId: b.orgId, sha256: sha(big), offset: BLOB_CHUNK, state: 'partial' },
+        { t: 'blob-refused', orgId: b.orgId, sha256: sha(big), reason: 'not_registered', detail: 'the node is not registered for this org' },
+      ] })
+      // Nothing of it is written: the file stands where the first chunk left it.
+      expect({ name, row: await MirrorBlob.findOne({ orgId: b.orgId, sha256: sha(big) }).lean() }).toMatchObject({ name, row: { state: 'partial', offset: BLOB_CHUNK } })
+      expect({ name, whole: existsSync(blobPath(b.orgId, sha(big))) }).toEqual({ name, whole: false })
+      await handleUplinkClose(ws)
+    }
   }, 60_000)
 
   it("metadata only is the org admin's choice: the master is welcomed again, and global then asks for nothing and takes nothing", async () => {
@@ -538,4 +651,85 @@ describe("the master's side: a chunk read by content, in its own org (FR-20.69)"
       rmSync(dir, { recursive: true, force: true })
     }
   }, 60_000)
+})
+
+describe('an administrator asks for a reconcile of the copy (B32)', () => {
+  it('asked for once, kept in the cloud\'s audit trail, and refused in words while something stands in the way', async () => {
+    const m = await linkedMaster()
+    const path = `/org/${m.orgId}/nodes/mirror/reconcile`
+    const call = async (bearer: string, method: string, p: string) => { const r = await http(bearer, method, p); return { status: r.status, body: await r.json() as any } }
+    const post = async () => { const r = await call(m.bearer, 'POST', path); return [r.status, r.body?.code] }
+    // Nothing to reconcile before the server has sent its copy.
+    expect(await post()).toEqual([409, 'no_copy'])
+    await MirrorState.collection.insertOne({ orgId: m.oid, nodeId: m.stub.nodeId, journalEpoch: 1, watermark: 3, chainHash: 'c'.repeat(64), refused: 0, alarms: [] } as any)
+    expect((await call(m.memberBearer, 'POST', path)).status).toBe(403)
+
+    const set = (u: Record<string, unknown>) => MirrorState.collection.updateOne({ orgId: m.oid }, u)
+    const move = await OrgMove.collection.insertOne({ orgId: m.oid, kind: 'to_global', state: 'freezing' } as any)
+    expect(await post()).toEqual([409, 'moving'])
+    await OrgMove.collection.deleteOne({ _id: move.insertedId })
+    await set({ $set: { reconcile: { journalEpoch: 1, since: new Date(), deleted: 0, kept: [] } } })
+    expect(await post()).toEqual([409, 'reconciling'])
+    await set({ $unset: { reconcile: '' }, $set: { refused: 2 } })
+    expect(await post()).toEqual([409, 'went_back'])
+    await set({ $set: { refused: 0 } })
+    await ServerNode.updateOne({ _id: m.stub.nodeId }, { $set: { linkLevel: 'control' } })
+    expect(await post()).toEqual([409, 'not_full'])
+    await ServerNode.updateOne({ _id: m.stub.nodeId }, { $set: { linkLevel: 'full' } })
+    await ServerNode.collection.updateOne({ _id: m.stub.nodeId } as any, { $set: { cloneAlarm: { at: new Date() } } })
+    expect(await post()).toEqual([409, 'clone_alarm'])
+    await ServerNode.collection.updateOne({ _id: m.stub.nodeId } as any, { $unset: { cloneAlarm: '' }, $set: { orgState: [{ orgId: m.oid, at: new Date(), wentBack: { at: new Date(), reason: 'mirror_ahead' } }] } })
+    expect(await post()).toEqual([409, 'went_back'])
+    await ServerNode.collection.updateOne({ _id: m.stub.nodeId } as any, { $unset: { orgState: '' } })
+    expect(await GlobalAuditEntry.countDocuments({ orgId: m.oid, action: 'copy_reconcile' })).toBe(0)
+
+    const ok = await call(m.bearer, 'POST', path)
+    expect(ok.status).toBe(200)
+    expect(ok.body.mirror.ask).toMatchObject({ can: false, why: 'asked', lapsed: false })
+    expect(await post()).toEqual([409, 'asked'])
+    expect(await GlobalAuditEntry.countDocuments({ orgId: m.oid, action: 'copy_reconcile' })).toBe(1)
+    expect(await AuditLog.countDocuments({ orgId: m.oid, action: 'copy_reconcile' })).toBe(0)
+
+    // The server finds it, starts it, and it is shown running.
+    const api = async (method: string, p: string, body?: unknown, token = m.token) => {
+      const r = await app.handle(new Request(`http://localhost/api/node/v1${p}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) }))
+      return { status: r.status, body: await r.json() as any }
+    }
+    // Another organization's server is told nothing of it, and cannot start it.
+    const other = await linkedMaster()
+    const { asks } = (await api('GET', '/reconcile/asked')).body
+    expect((await api('GET', '/reconcile/asked', undefined, other.token)).body.asks).toEqual([])
+    expect((await api('POST', '/reconcile/start', { orgId: m.orgId, ask: asks[0].id, journalEpoch: 1 }, other.token)).status).toBe(404)
+    expect(asks.map((a: any) => a.orgId)).toEqual([m.orgId])
+    expect((await api('POST', '/reconcile/start', { orgId: m.orgId, ask: 'another', journalEpoch: 1 })).status).toBe(409)
+    // At another epoch the server lost the record of its changes: that reconcile is on its way.
+    expect(await api('POST', '/reconcile/start', { orgId: m.orgId, ask: asks[0].id, journalEpoch: 2 })).toMatchObject({ status: 409, body: { code: 'reconciling' } })
+    expect((await api('POST', '/reconcile/start', { orgId: m.orgId, ask: asks[0].id, journalEpoch: 1 })).status).toBe(200)
+    expect((await call(m.bearer, 'GET', `/org/${m.orgId}/nodes/mirror`)).body.mirror.reconcile).toMatchObject({ byHand: true, doneAt: null })
+    // The end of another ask ends nothing.
+    expect((await api('POST', '/reconcile/done', { orgId: m.orgId, ask: 'another', journalEpoch: 1, head: 3, asked: 9 })).body).toMatchObject({ done: false, stale: true })
+    expect((await call(m.bearer, 'GET', `/org/${m.orgId}/nodes/mirror`)).body.mirror.reconcile.doneAt).toBeNull()
+    expect((await api('POST', '/reconcile/done', { orgId: m.orgId, ask: asks[0].id, journalEpoch: 1, head: 3, asked: 9 })).body.done).toBe(true)
+    expect((await call(m.bearer, 'GET', `/org/${m.orgId}/nodes/mirror`)).body.mirror.ask).toMatchObject({ can: true, why: null, askedAt: null })
+  })
+
+  it('of two asks at once, one is taken', async () => {
+    const m = await linkedMaster()
+    await MirrorState.collection.insertOne({ orgId: m.oid, nodeId: m.stub.nodeId, journalEpoch: 1, watermark: 3, chainHash: 'c'.repeat(64), refused: 0, alarms: [] } as any)
+    // Both have read that nothing stands in the way before either writes.
+    const raw = mongoose.connection.db!.collection('mirror_state')
+    const proto = Object.getPrototypeOf(raw)
+    const real = proto.updateOne
+    let waiting: Array<() => void> = []
+    const spy = spyOn(proto, 'updateOne').mockImplementation(async function (this: any, f: any, u: any, o: any) {
+      if (u?.$set?.reconcileAsked) await new Promise<void>(r => { waiting.push(r); if (waiting.length === 2) waiting.forEach(w => w()) })
+      return real.call(this, f, u, o)
+    } as any)
+    try {
+      const r = await Promise.all([1, 2].map(() => askReconcile(m.orgId, { id: String(new mongoose.Types.ObjectId()) })))
+      expect(r.map(x => (x.ok ? 'ok' : x.reason)).sort()).toEqual(['asked', 'ok'])
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })

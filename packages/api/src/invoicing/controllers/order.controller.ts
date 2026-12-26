@@ -2,12 +2,17 @@ import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { grantOf } from 'services/biz/access/evaluate'
 import { seesCosts } from 'config/access'
+import { putsDraftsFirst } from 'config/list-sorts'
+import { leanReader, readListPage } from 'services/biz/drafts-first'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { buildSearchFilter } from 'services/biz/search.utils'
 import { productIdsForList } from 'services/biz/product-list-filter'
 import { listContactId } from 'services/biz/list-contact-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
+import { numberYear } from 'services/biz/org-day'
+import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
+import { isDateOnly } from 'services/biz/local-day'
 import {
   syncOrderDerivedState,
   syncReservedQuantities,
@@ -38,6 +43,32 @@ import { buildOrderSheetCtx, nameMaps, withoutExpectedPrices } from '../lib/orde
 import { lineColumnsAsked } from '../lib/print-line-columns.js'
 import { ORDER_SHEET_LINE_COLUMN_KEYS } from 'config/print-line-columns'
 import { conversionAnswer } from '../lib/reservation-convert.js'
+import { answered, Refused } from 'services/biz/document/refused'
+import {
+  carrySupplierGroupParty, changeSupplierGroupParty, documentsRefusal, sharedSupplierRefusal, supplierGroupBills,
+} from 'services/biz/order-party-change'
+
+/**
+ * #1391: the groups whose supplier this save changes (same `_id`, another supplier), each with the bills that follow it,
+ * read before the save so a bill the person may not change refuses the save before anything is written. A group moved
+ * to the supplier of another group as the save leaves them (a swap passes) is refused, 422. An id in capitals is the
+ * same id.
+ */
+async function supplierMoves(orgId: string, existing: any, groups: ReadonlyArray<{ _id?: string; supplierId?: string }> | undefined) {
+  const stored = new Map<string, any>((existing.supplierGroups ?? []).map((g: any) => [String(g._id), g]))
+  const moves: Array<{ groupId: string; supplierId: string; bills: any[] }> = []
+  for (const g of groups ?? []) {
+    const groupId = String(g?._id ?? '').toLowerCase()
+    const was = groupId ? stored.get(groupId) : undefined
+    const supplierId = String(g?.supplierId ?? '').toLowerCase()
+    if (!was || !supplierId || String(was.supplierId ?? '') === supplierId) continue
+    const shared = await sharedSupplierRefusal(orgId, groups ?? [], groupId, supplierId)
+    if (shared) return shared
+    const bills = await supplierGroupBills(orgId, existing, groupId, [String(was.supplierId ?? ''), supplierId])
+    moves.push({ groupId, supplierId, bills })
+  }
+  return moves
+}
 
 // ── numbering ─────────────────────────────────────────────────────────────────
 // External orders get their own counters: issued ORDO-YYYY-NNNNN (key ORDER), drafts
@@ -192,6 +223,8 @@ const listFilterBody = t.Object({
   category: t.Optional(t.String()),
   type: t.Optional(t.String()),
   tags: t.Optional(t.Union([t.String(), t.Array(t.String())])),
+  // #1224: a schema is a whitelist; a filter key it does not name is dropped, and the preview would match more.
+  priceTags: t.Optional(t.Union([t.String(), t.Array(t.String())])),
   isActive: t.Optional(t.String()),
   warehouseId: t.Optional(t.String()),
   supplierId: t.Optional(t.String()),
@@ -267,10 +300,8 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
     const sortBy = query.sortBy === 'number' ? 'orderNumber' : (query.sortBy as string) || 'orderNumber'
     const sortOrder = (query.sortOrder as string) === 'asc' ? 1 : -1
 
-    const [items, total] = await Promise.all([
-      Order.find(filter as any).sort({ [sortBy]: sortOrder }).skip(page * size).limit(size || 10).lean().exec(),
-      Order.countDocuments(filter as any).exec(),
-    ])
+    // #1296 (owner, 2026-12-15): under the number, in either order, the drafts first (`config/list-sorts#DRAFTS_FIRST`).
+    const { items, total } = await readListPage(filter, page * size, size || 10, leanReader(Order, { [sortBy]: sortOrder }), putsDraftsFirst('orders', sortBy))
 
     // Supplier names for the list chips
     const supplierIds = new Set<string>()
@@ -325,7 +356,8 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
     const wantDraft = (query.status as string | undefined) !== 'issued'
     const variant = wantDraft ? 'draft' : 'issued'
     const key = sequenceDefFor('order', variant)!.prefix
-    const year = new Date().getFullYear()
+    // #1402: the year of the issue date the form holds (`issueDate=YYYY-MM-DD`); of the org's day without one.
+    const year = await numberYear(orgId, isDateOnly(query.issueDate) ? query.issueDate : undefined)
     const counter = await getCurrentNumber(orgId, key, year)
     const display = await resolveSequencePrefix(orgId, 'order', variant)
     return { next: `${display}-${year}-${String(counter + 1).padStart(5, '0')}`, counter, prefix: display }
@@ -359,7 +391,7 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       if (hasReservationChanges(body.reservationChanges as ReservationChanges)) {
         const names = await warehouseNames(orgId)
         for (let attempt = 0; attempt < 3; attempt++) {
-          const orderNumber = await getNextOrderNumber(orgId, true)
+          const orderNumber = await getNextOrderNumber(orgId, true, body.issueDate)
           try {
             const saved = await saveOrderWithReservations({
               orgId, userId: user.id, orderNumber,
@@ -393,7 +425,7 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       let order: any
       let lastErr: any
       for (let attempt = 0; attempt < 3; attempt++) {
-        const orderNumber = await getNextOrderNumber(orgId, true)
+        const orderNumber = await getNextOrderNumber(orgId, true, body.issueDate)
         try {
           order = await Order.create({
             orgId,
@@ -491,6 +523,12 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       if (['completed', 'cancelled'].includes(existing.status)) {
         return status(400, { message: `Cannot edit a ${existing.status} order` })
       }
+      // #1406: a sent order's issue date stays in its number's year (`number-year-lock.ts`). A draft holds no number of
+      // its series yet: its `ORDO` number is drawn for the date it holds when it is sent.
+      if (existing.status !== 'draft') {
+        const leaves = await dateLeavesNumberYear(orgId, existing.orderNumber, existing.issueDate, body.issueDate)
+        if (leaves) return status(422, leaves)
+      }
 
       const invalid = validateSupplierGroups(body.supplierGroups as any[])
       if (invalid) return status(422, { message: invalid })
@@ -498,6 +536,13 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       // FR-28.20: what this save introduces is one of THIS organization's, and active when new. What the order already
       // held is left alone: an article deactivated since must not lock the order out of its own notes and dates.
       try { await checkOrderReferences(orgId, supplierOrderRefs(body.supplierGroups as any[], existing)) } catch (e) { return fromProductsRefusal(status, e) }
+      const moves = await supplierMoves(orgId, existing, body.supplierGroups)
+      if (moves instanceof Refused) return answered(status, moves)
+      const cannot = documentsRefusal(user, moves.flatMap((m) => m.bills.filter((b: any) => String(b.contactId ?? '') !== m.supplierId)))
+      if (cannot) return answered(status, cannot)
+      const carrySuppliers = async () => {
+        for (const m of moves) await carrySupplierGroupParty(orgId, existing, m.supplierId, user.id, m.bills)
+      }
 
       // #203: the form's reservation changes and the order, in one transaction. The rules are
       // checked on the result, so lowering an allocation together with its reservations is one save.
@@ -521,6 +566,7 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
         } catch (e: any) {
           return reservationRefusal(status, e)
         }
+        await carrySuppliers()
         const synced = await syncOrderDerivedState(orgId, id, user.id)
         await syncReservedQuantities(orgId, beforeKeys)
         await upsertTags(orgId, 'order', body.tags)
@@ -570,6 +616,7 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       existing.tags = body.tags || []
       existing.supplierGroups = sanitizeGroups(body.supplierGroups as any[])
       await existing.save()
+      await carrySuppliers()
 
       // Re-derive received/invoiced counters + holds; also refresh pairs the edit removed.
       const synced = await syncOrderDerivedState(orgId, id, user.id)
@@ -581,6 +628,17 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       return { order: synced || existing }
     },
     { isSignIn: true, body: orderBody },
+  )
+  // #1391 (owner, 2026-12-19): one supplier group's supplier, alone, in EVERY status (a completed or cancelled order
+  // too), and that group's bills follow with their movements, receipts and notes. The other groups stay as they are;
+  // a closed order still refuses the full PUT above.
+  .put(
+    '/:id/groups/:groupId/supplier',
+    async ({ params: { orgId, id, groupId }, body, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      return answered(status, await changeSupplierGroupParty(orgId, id, groupId, body.supplierId, user))
+    },
+    { isSignIn: true, body: t.Object({ supplierId: t.String() }) },
   )
   .delete('/:id', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -604,7 +662,7 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
     if (order.status !== 'draft') return status(400, { message: 'Order is not in draft status' })
 
     const draftNumber = order.orderNumber
-    const issuedNumber = await getNextOrderNumber(orgId, false)
+    const issuedNumber = await getNextOrderNumber(orgId, false, order.issueDate)
     order.draftNumber = draftNumber
     order.orderNumber = issuedNumber
     order.numberHistory = [...(order.numberHistory || []), { number: issuedNumber, allocatedAt: new Date(), status: 'sent' }]

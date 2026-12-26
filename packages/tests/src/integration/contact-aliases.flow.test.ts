@@ -310,16 +310,16 @@ describe('matchContact — a contact holding no company number gives way to one 
     // Each name-only contact is made first: the older of two of the same name, as the import left them.
     c = {
       nameOnly: await customer('ДВОЙНИК ТЕСТ ЕООД'),
-      numbered: await customer('ДВОЙНИК ТЕСТ ЕООД', { taxId: '999000191', taxNumber: '999000191' }),
+      numbered: await customer('ДВОЙНИК ТЕСТ ЕООД', { taxNumber: '999000191' }),
       aliasNameOnly: await customer('ПРЕКОР ТЕСТ ЕООД'),
       aliasNumbered: await customer('ПРЕКОР-1 ТЕСТ ЕООД', { aliases: ['Прекор Тест ЕООД'], vatNumber: 'BG999000282' }),
       splitNameOnly: await customer('РАЗДВОЕН ТЕСТ ООД'),
-      splitA: await customer('РАЗДВОЕН А ООД', { aliases: ['Раздвоен Тест ООД'], taxId: '999000373' }),
-      splitB: await customer('РАЗДВОЕН Б ООД', { aliases: ['Раздвоен Тест ООД'], taxId: '999000464' }),
+      splitA: await customer('РАЗДВОЕН А ООД', { aliases: ['Раздвоен Тест ООД'], taxNumber: '999000373' }),
+      splitB: await customer('РАЗДВОЕН Б ООД', { aliases: ['Раздвоен Тест ООД'], taxNumber: '999000464' }),
       first: await customer('СТАР ТЕСТ ЕООД'),
       second: await customer('СТАР ТЕСТ ЕООД'),
       inUse: await customer('ИЗКЛЮЧЕН ТЕСТ ЕООД'),
-      switchedOff: await customer('ИЗКЛЮЧЕН ТЕСТ ЕООД', { taxId: '999000646', isActive: false }),
+      switchedOff: await customer('ИЗКЛЮЧЕН ТЕСТ ЕООД', { taxNumber: '999000646', isActive: false }),
     }
   })
 

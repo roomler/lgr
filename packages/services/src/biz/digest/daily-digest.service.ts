@@ -9,16 +9,18 @@
  * heuristic to a bad query must still deliver yesterday's turnover — the alternative is the
  * accountant getting nothing at all on the morning something breaks.
  *
- * Day windows use the shipped `dayStart`/`dayEnd` convention from the reports
- * (`warehouse-operations.report.ts`). `issueDate`-based sections are calendar-exact;
- * `createdAt`/`timestamp`-based ones accept the ≤3 h server-vs-Sofia skew, the same
- * trade-off FR-08 recorded rather than pretending to solve.
+ * A day's window is the org's day in its zone (`dayStart`/`dayEnd`, as the reports bound a period:
+ * `reports/report-zone.ts`, #1452): a moment (`createdAt`, a till's sale, a movement's booking) falls on the day the
+ * shop's clock showed, and a calendar date (00:00 UTC of its day) on its own day. Until #1452 the window was the
+ * server's (UTC) day, and the sections that read a moment took the 2-3 h skew against Sofia.
  */
 
+import { QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { personalDataStatus } from '../personal-data/personal-data.service.js'
 import { nodeRole } from 'config'
 import {
   Invoice,
+  Product,
   StockLevel,
   StockMovement,
   Sequence,
@@ -35,6 +37,7 @@ import {
 import { lastSelfAnswer } from '../home/series-lock.service.js'
 import { ALARM_AT } from '../node/node-alarms.js'
 import { queryAuditLogs } from '../audit-log.service.js'
+import { localDayEnd, localDayStart, zoneOrBulgarian } from '../local-day.js'
 import {
   readArchiveTriggers, readBackupStatus, readOrgBackupRun, readOrgRestores,
 } from '../backup/backup-status.service.js'
@@ -44,6 +47,9 @@ import { CLAIMED_SALE_LINES, CLAIMED_SALE_UNIT_PRICE, EFFECTIVE_DATE, LINE_DOCUM
 import { INVOICING_SEQUENCE_KEYS, closedSeriesOf, resolveDefPrefix } from '../sequence-registry.js'
 import { NOT_INVOICE_FOR_CASH_SALE, NOT_PAYMENT_RECEIPT, NOT_UNPROVED_STORNO, printsHere } from '../sale-counting.js'
 import { UNPROVED_STORNO_STATES } from '../cash-register/counting.js'
+import { printedByHand, saleInDoubt } from '../cash-register/in-doubt.js'
+import { isPendingNumber } from '../cash-register/pending-number.js'
+import { atWork, withoutReceipt } from '../cash-register/print-later.js'
 import {
   DIGEST_CAPS,
   DIGEST_OPT_IN_SECTIONS,
@@ -58,6 +64,7 @@ import {
   type DigestMaterialBlock,
   type DigestMaterials,
   type DigestOps,
+  type DigestReceipts,
   type DigestSectionKey,
   type DigestSequenceLine,
   type DigestServer,
@@ -70,10 +77,12 @@ import {
 function oid(v: unknown) {
   return new Invoice.base.Types.ObjectId(String(v))
 }
-function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
-function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
+/** The first and the last instant of the org's day `d` (`YYYY-MM-DD`) in its zone. */
+function dayStart(d: string, zone: string) { return localDayStart(d, zone) }
+function dayEnd(d: string, zone: string) { return localDayEnd(d, zone) }
 const round2 = (n: number) => +(n || 0).toFixed(2)
-const round3 = (n: number) => +(n || 0).toFixed(3)
+/** A quantity, to the decimals one keeps (`QTY_DECIMALS`). */
+const roundQty = (n: number) => roundTo(n || 0, QTY_DECIMALS)
 
 /** Statuses that mean "this document exists as a document". Drafts are not yet documents. */
 const ISSUED_STATUSES = { $nin: ['draft', 'cancelled'] }
@@ -98,9 +107,9 @@ export { orgLocalParts, previousLocalDate, digestHourReached } from './digest-ti
 
 // ── FR-11.7 — KPIs ──────────────────────────────────────────────────────────
 
-async function buildKpis(orgId: string, date: string): Promise<DigestKpis> {
-  const from = dayStart(date)
-  const to = dayEnd(date)
+async function buildKpis(orgId: string, date: string, zone: string): Promise<DigestKpis> {
+  const from = dayStart(date, zone)
+  const to = dayEnd(date, zone)
   const org = oid(orgId)
 
   const docs: any[] = await Invoice.find(
@@ -199,13 +208,16 @@ async function buildSequenceLine(
   orgId: string,
   counterKey: string,
   numbers: string[],
+  date: string,
   opts: { closed?: boolean } = {},
 ): Promise<DigestSequenceLine> {
   const def = INVOICING_SEQUENCE_KEYS.find(k => k.prefix === counterKey)!
   // Never hardcode a prefix — the org may have overridden the display (year-0 sentinel).
   const prefix = await resolveDefPrefix(orgId, def)
 
-  const year = new Date().getFullYear()
+  // The counter of the reported day's year (`YYYY-MM-DD`), never the clock's: on 1 January the digest of 31 December
+  // reads the old year's series (#1402).
+  const year = Number(date.slice(0, 4))
   const counter: any = await Sequence.findOne({ orgId, prefix: counterKey, year }).lean().exec()
 
   const line: DigestSequenceLine = {
@@ -250,9 +262,9 @@ async function buildSequenceLine(
 
 // ── FR-11.7a — the document register ────────────────────────────────────────
 
-async function buildDocuments(orgId: string, date: string): Promise<DigestDocuments> {
-  const from = dayStart(date)
-  const to = dayEnd(date)
+async function buildDocuments(orgId: string, date: string, zone: string): Promise<DigestDocuments> {
+  const from = dayStart(date, zone)
+  const to = dayEnd(date, zone)
   const org = oid(orgId)
 
   const rows: any[] = await Invoice.aggregate([
@@ -321,9 +333,9 @@ async function buildDocuments(orgId: string, date: string): Promise<DigestDocume
     if (def) closed.set(def.prefix, [...(closed.get(def.prefix) || []), r.number])
   }
   const [salesSeq, cashSeq, ...closedSeqs] = await Promise.all([
-    buildSequenceLine(orgId, 'SALES_DOC', sales.map(r => r.number)),
-    buildSequenceLine(orgId, 'CASH_SALE', [...cash, ...receipts].filter(r => !closedSeriesOf(r.number)).map(r => r.number)),
-    ...[...closed].map(([key, numbers]) => buildSequenceLine(orgId, key, numbers, { closed: true })),
+    buildSequenceLine(orgId, 'SALES_DOC', sales.map(r => r.number), date),
+    buildSequenceLine(orgId, 'CASH_SALE', [...cash, ...receipts].filter(r => !closedSeriesOf(r.number)).map(r => r.number), date),
+    ...[...closed].map(([key, numbers]) => buildSequenceLine(orgId, key, numbers, date, { closed: true })),
   ])
 
   return {
@@ -342,9 +354,9 @@ async function buildDocuments(orgId: string, date: string): Promise<DigestDocume
  * third block anyway. The effective-date rule is kept (invoice-linked movements window on
  * the invoice's issueDate), because that is what makes the numbers reconcile with FR-07.
  */
-async function buildMaterials(orgId: string, date: string): Promise<DigestMaterials> {
-  const from = dayStart(date)
-  const to = dayEnd(date)
+async function buildMaterials(orgId: string, date: string, zone: string): Promise<DigestMaterials> {
+  const from = dayStart(date, zone)
+  const to = dayEnd(date, zone)
   const org = oid(orgId)
 
   const rows: any[] = await StockMovement.aggregate([
@@ -419,7 +431,7 @@ async function buildMaterials(orgId: string, date: string): Promise<DigestMateri
         sku: { $ifNull: ['$product.sku', ''] },
         name: { $ifNull: ['$product.name', ''] },
         unit: { $ifNull: ['$product.unit', ''] },
-        quantity: { $round: ['$quantity', 3] },
+        quantity: { $round: ['$quantity', QTY_DECIMALS] },
         value: { $round: ['$value', 2] },
       },
     },
@@ -448,8 +460,12 @@ async function buildMaterials(orgId: string, date: string): Promise<DigestMateri
 async function buildStock(orgId: string): Promise<DigestStock> {
   // `$match` FIRST, join names after — the ~25 ms class, not the 1.6 s materialisation.
   // StockLevel.quantity genuinely can go negative (no floor in warehouse.service).
+  // #1559: a deleted product is only deactivated and keeps its levels. They are left out before the cap and the count,
+  // so none of them takes a row from a product that is still sold.
+  const deleted = await Product.find({ orgId: oid(orgId), isActive: false }, { _id: 1 }).lean<{ _id: unknown }[]>().exec()
+  const atOrBelowZero = { orgId: oid(orgId), quantity: { $lte: 0 }, productId: { $nin: deleted.map(p => p._id) } }
   const rows: any[] = await StockLevel.aggregate([
-    { $match: { orgId: oid(orgId), quantity: { $lte: 0 } } },
+    { $match: atOrBelowZero },
     { $sort: { quantity: 1 } },
     { $limit: DIGEST_CAPS.stock + 1 },
     {
@@ -473,12 +489,12 @@ async function buildStock(orgId: string): Promise<DigestStock> {
         sku: { $ifNull: ['$product.sku', ''] },
         name: { $ifNull: ['$product.name', ''] },
         warehouseName: { $ifNull: ['$warehouse.name', ''] },
-        quantity: { $round: ['$quantity', 3] },
+        quantity: { $round: ['$quantity', QTY_DECIMALS] },
       },
     },
   ]).exec()
 
-  const total = await StockLevel.countDocuments({ orgId: oid(orgId), quantity: { $lte: 0 } }).exec()
+  const total = await StockLevel.countDocuments(atOrBelowZero).exec()
   return {
     rows: rows.slice(0, DIGEST_CAPS.stock),
     more: Math.max(0, total - DIGEST_CAPS.stock),
@@ -488,13 +504,13 @@ async function buildStock(orgId: string): Promise<DigestStock> {
 
 // ── FR-11.9 — corrections and write-offs ────────────────────────────────────
 
-async function buildCorrections(orgId: string, date: string): Promise<DigestCorrections> {
+async function buildCorrections(orgId: string, date: string, zone: string): Promise<DigestCorrections> {
   const movements: any[] = await StockMovement.find(
     {
       orgId: oid(orgId),
       type: 'adjustment',
       status: { $in: LIVE_MOVEMENT_STATUSES },
-      date: { $gte: dayStart(date), $lte: dayEnd(date) },
+      date: { $gte: dayStart(date, zone), $lte: dayEnd(date, zone) },
     },
     { movementNumber: 1, notes: 1, lines: 1, fromWarehouseId: 1 },
   ).sort({ movementNumber: 1 }).lean().exec()
@@ -521,7 +537,7 @@ async function buildCorrections(orgId: string, date: string): Promise<DigestCorr
       movementNumber: m.movementNumber,
       kind,
       lineCount: (m.lines || []).length,
-      quantity: round3(quantity),
+      quantity: roundQty(quantity),
       value: round2(value),
     }
   })
@@ -533,9 +549,39 @@ async function buildCorrections(orgId: string, date: string): Promise<DigestCorr
   }
 }
 
+// ── #1553 — sales with no receipt ────────────────────────────────────────────
+
+/**
+ * The day's sales whose receipt did not print, and apart from them those nothing can prove. A sale that was to print
+ * nothing (`none`: a shop without a printer, an imported day) is neither, nor one reversed whole. #1583: those printed by
+ * hand on the device stand apart from both.
+ */
+async function buildReceipts(orgId: string, date: string, zone: string): Promise<DigestReceipts> {
+  const docs: any[] = await Invoice.find(
+    {
+      orgId: oid(orgId), type: 'cash_sale', status: 'paid', 'register.legacy': { $exists: false }, 'register.stornoState': { $ne: 'full' },
+      // #1583: and a printed one a person settled, of which `printedByHand` picks those printed by hand.
+      $or: [{ 'register.fiscal.state': { $in: ['pending', 'failed', 'unknown'] } }, { 'register.fiscal.state': 'printed', 'register.settled.printed': true }],
+      issueDate: { $gte: dayStart(date, zone), $lte: dayEnd(date, zone) },
+    },
+    { type: 1, status: 1, invoiceNumber: 1, total: 1, tags: 1, reference: 1, register: 1, leaseUntil: 1, createdAt: 1, completedAt: 1 },
+  ).sort({ issueDate: 1, _id: 1 }).lean().exec()
+  const row = (d: any) => ({ id: String(d._id), number: isPendingNumber(d.invoiceNumber) ? '' : d.invoiceNumber, total: round2(d.total) })
+  const none = docs.filter(d => d.register.fiscal.state === 'failed' || (withoutReceipt(d) && !atWork(d)))
+  const inDoubt = docs.filter(d => !none.includes(d) && saleInDoubt(d))
+  const byHand = docs.filter(printedByHand)
+  const cap = DIGEST_CAPS.receipts
+  return {
+    rows: none.slice(0, cap).map(row), more: Math.max(0, none.length - cap),
+    inDoubt: inDoubt.slice(0, cap).map(row), inDoubtMore: Math.max(0, inDoubt.length - cap),
+    byHand: byHand.slice(0, cap).map(row), byHandMore: Math.max(0, byHand.length - cap),
+    count: none.length + inDoubt.length + byHand.length,
+  }
+}
+
 // ── FR-11.10 — sales with no stock document ─────────────────────────────────
 
-async function buildUndocumented(orgId: string, date: string): Promise<DigestUndocumented> {
+async function buildUndocumented(orgId: string, date: string, zone: string): Promise<DigestUndocumented> {
   const rows: any[] = await Invoice.aggregate([
     {
       $match: {
@@ -543,7 +589,7 @@ async function buildUndocumented(orgId: string, date: string): Promise<DigestUnd
         direction: 'outgoing',
         type: { $in: ['invoice', 'cash_sale'] },
         status: ISSUED_STATUSES,
-        issueDate: { $gte: dayStart(date), $lte: dayEnd(date) },
+        issueDate: { $gte: dayStart(date, zone), $lte: dayEnd(date, zone) },
         // An invoice for a cash sale moves nothing on purpose: its cash sale did (#171).
         ...NOT_INVOICE_FOR_CASH_SALE,
         // A document whose lines move nothing is legitimately movement-free.
@@ -584,7 +630,7 @@ async function buildUndocumented(orgId: string, date: string): Promise<DigestUnd
 
 // ── FR-11.11 — duplicate suspects ───────────────────────────────────────────
 
-async function buildDuplicates(orgId: string, date: string): Promise<DigestDuplicates> {
+async function buildDuplicates(orgId: string, date: string, zone: string): Promise<DigestDuplicates> {
   const rows: any[] = await Invoice.aggregate([
     {
       $match: {
@@ -592,7 +638,7 @@ async function buildDuplicates(orgId: string, date: string): Promise<DigestDupli
         direction: 'outgoing',
         type: { $in: ['invoice', 'cash_sale'] },
         status: ISSUED_STATUSES,
-        issueDate: { $gte: dayStart(date), $lte: dayEnd(date) },
+        issueDate: { $gte: dayStart(date, zone), $lte: dayEnd(date, zone) },
         // An invoice for a cash sale repeats that sale's lines by design — it is no duplicate (#171).
         ...NOT_INVOICE_FOR_CASH_SALE,
       },
@@ -637,13 +683,13 @@ async function buildDuplicates(orgId: string, date: string): Promise<DigestDupli
 
 // ── FR-11.12 — edited after issue ───────────────────────────────────────────
 
-async function buildEdited(orgId: string, date: string): Promise<DigestEdited> {
+async function buildEdited(orgId: string, date: string, zone: string): Promise<DigestEdited> {
   // Explicit size: the default is 25 and would silently truncate a busy day.
   const { auditLogs, total } = await queryAuditLogs(orgId, {
     modules: ['invoicing'],
     actions: ['update', 'void', 'delete'],
-    dateFrom: dayStart(date).toISOString(),
-    dateTo: dayEnd(date).toISOString(),
+    dateFrom: dayStart(date, zone).toISOString(),
+    dateTo: dayEnd(date, zone).toISOString(),
     size: 200,
   } as any)
 
@@ -664,9 +710,9 @@ async function buildEdited(orgId: string, date: string): Promise<DigestEdited> {
 
 // ── FR-11.13 — imports and emails ───────────────────────────────────────────
 
-async function buildOps(orgId: string, date: string): Promise<DigestOps> {
-  const from = dayStart(date)
-  const to = dayEnd(date)
+async function buildOps(orgId: string, date: string, zone: string): Promise<DigestOps> {
+  const from = dayStart(date, zone)
+  const to = dayEnd(date, zone)
 
   const [tasks, failedEmails, failedEmailCount] = await Promise.all([
     BackgroundTask.find(
@@ -872,28 +918,30 @@ export async function buildDailyDigest(
   const on = (k: DigestSectionKey) =>
     DIGEST_OPT_IN_SECTIONS.includes(k) ? sections[k] === true : sections[k] !== false
 
+  // #1402: never UTC. #1452: the day's window is in it too.
+  const zone = zoneOrBulgarian(settings.timezone)
   const data: DailyDigestData = {
     orgId,
     orgName: org?.name || '',
     date: localDate,
     locale: opts.locale || cfg.locale || settings.locale || 'en',
-    timezone: settings.timezone || 'UTC',
+    timezone: zone,
     generatedAt: new Date().toISOString(),
     allClear: false,
   }
 
   // Fan out like the dashboard: independent, each degrading on its own.
-  const [kpis, documents, materials, stock, corrections, undocumented, duplicates, edited, ops, backups, server] =
+  const [kpis, documents, materials, stock, corrections, undocumented, duplicates, edited, ops, backups, server, receipts] =
     await Promise.all([
-      on('kpis') ? section('kpis', () => buildKpis(orgId, localDate)) : undefined,
-      on('documents') ? section('documents', () => buildDocuments(orgId, localDate)) : undefined,
-      on('materials') ? section('materials', () => buildMaterials(orgId, localDate)) : undefined,
+      on('kpis') ? section('kpis', () => buildKpis(orgId, localDate, zone)) : undefined,
+      on('documents') ? section('documents', () => buildDocuments(orgId, localDate, zone)) : undefined,
+      on('materials') ? section('materials', () => buildMaterials(orgId, localDate, zone)) : undefined,
       on('stock') ? section('stock', () => buildStock(orgId)) : undefined,
-      on('corrections') ? section('corrections', () => buildCorrections(orgId, localDate)) : undefined,
-      on('undocumentedSales') ? section('undocumentedSales', () => buildUndocumented(orgId, localDate)) : undefined,
-      on('duplicates') ? section('duplicates', () => buildDuplicates(orgId, localDate)) : undefined,
-      on('editedAfterIssue') ? section('editedAfterIssue', () => buildEdited(orgId, localDate)) : undefined,
-      on('ops') ? section('ops', () => buildOps(orgId, localDate)) : undefined,
+      on('corrections') ? section('corrections', () => buildCorrections(orgId, localDate, zone)) : undefined,
+      on('undocumentedSales') ? section('undocumentedSales', () => buildUndocumented(orgId, localDate, zone)) : undefined,
+      on('duplicates') ? section('duplicates', () => buildDuplicates(orgId, localDate, zone)) : undefined,
+      on('editedAfterIssue') ? section('editedAfterIssue', () => buildEdited(orgId, localDate, zone)) : undefined,
+      on('ops') ? section('ops', () => buildOps(orgId, localDate, zone)) : undefined,
       // Layer 1 is deployment-wide — the same figures for every org that enables it. Layer 2
       // is this org's own bundle, and is attached here so one section answers both "are the
       // cluster's backups running?" and "did MY backup run?".
@@ -905,7 +953,7 @@ export async function buildDailyDigest(
           // visible to the people who did not perform it. The digest is where they already
           // look, and this is the only place in the product where that act surfaces without
           // someone going to find it.
-          const restores = await readOrgRestores(orgId, dayStart(localDate), dayEnd(localDate))
+          const restores = await readOrgRestores(orgId, dayStart(localDate, zone), dayEnd(localDate, zone))
           // FR-13.47 — the volumes at which FR-13.40's "rows are never archived" has to be
           // reopened. Never before year 10 at the measured rate, which is precisely why it
           // needs watching by something other than a person's memory.
@@ -921,6 +969,7 @@ export async function buildDailyDigest(
       // FR-20.100 — only on the org's own server: lgrai.app builds no digest for an org it does not
       // write, and an org it writes has no server to report.
       on('server') && nodeRole() === 'master' ? section('server', () => buildServerSection(orgId)) : undefined,
+      on('receipts') ? section('receipts', () => buildReceipts(orgId, localDate, zone)) : undefined,
     ])
 
   data.kpis = kpis
@@ -934,6 +983,7 @@ export async function buildDailyDigest(
   data.ops = ops
   data.backups = backups
   data.server = server
+  data.receipts = receipts
 
   data.allClear = DIGEST_SECTION_KEYS.every(k => {
     const v = (data as any)[k]

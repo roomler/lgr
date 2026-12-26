@@ -147,7 +147,8 @@ describe('FR-27 P3-5: a person carries none of the legacy model', () => {
     expect(raw.assignRoleId).toBeTruthy()
     expect('assignRole' in raw).toBe(false)
 
-    const who = await Identity.create({ email: 'joiner@nolegacy.test', password: await Bun.password.hash('secure123'), passwordSetBy: 'self', firstName: 'Jo', lastName: 'Iner', isActive: true })
+    // A proven address: #1411 (mend 3) mails a code to one nothing proved before it takes a pinned invitation.
+    const who = await Identity.create({ email: 'joiner@nolegacy.test', password: await Bun.password.hash('secure123'), passwordSetBy: 'self', emailVerified: true, firstName: 'Jo', lastName: 'Iner', isActive: true })
     const { member } = await joinOrgByInvite(who._id, raw.code)
     const joined: any = await User.findById(member._id).lean().exec()
     expect(String(joined.roleId)).toBe(String(raw.assignRoleId))

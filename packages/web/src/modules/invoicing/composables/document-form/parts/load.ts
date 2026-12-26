@@ -6,9 +6,10 @@
  * ⚠ `mountForm` registers the form's `onMounted`, and `useDocumentForm` calls it LAST, where the hook always was:
  * after `usePendingChanges`'s own (`state.ts`), so the clean state is taken when the load resolves (FR-31 A1).
  */
-import { onMounted } from 'vue'
+import { onMounted, watch } from 'vue'
 import { getDocument, peekNextDocumentNumber } from '../../../api/documents'
 import { takeHandedDocument } from '../document-preread'
+import { recordStateOf } from '../contact-change'
 import { emptyBillingAddress, type FormState, type Line } from './state'
 import type { FormLines } from './lines'
 import type { FormProductUpdate } from './product-update'
@@ -19,7 +20,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     config, t, route, showSuccess, feedback, baseCurrency, defaultVatRate, isEdit, warehouses,
     invoiceStatus, invoiceNumber, invoiceData, peekedNumber, docTaxRate, userDefaultWarehouseId, loadUserDefaultWarehouse,
     form, emptyLine, rememberedPaymentMethod, markLoaded, tryRestore, grColumnsVisible, printNote, companionNote,
-    companionNumbers, noteLoaded,
+    companionNumbers, deliveryState, noteLoaded,
   } = s
   const { filledFormLines, syncDocLevelFromLines, onDocWarehouseChange, seedPlaceOfDeal } = lines
   const { seedUnseededLines, fetchGRCategories } = gr
@@ -69,6 +70,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
         orderRef: l.orderRef || undefined,
         // Original OCR wording — persisted, and what supplier alias learning trains on.
         sourceText: l.sourceText || undefined,
+        priceUnstated: l.priceUnstated || undefined,
         resolvedPrice: Number(l.unitPrice) || undefined,
         productUpdate: {},
         priceTiers: [],
@@ -83,19 +85,25 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     showSuccess(t('docImport.applied'))
   }
 
+  /** The next number for the issue date the form holds: its year's series, as the issue will draw it (#1402). */
   async function fetchPeekedNumber() {
     try {
-      peekedNumber.value = (await peekNextDocumentNumber(config.peekParams)).next
+      peekedNumber.value = (await peekNextDocumentNumber({ ...config.peekParams, ...(form.issueDate ? { issueDate: form.issueDate } : {}) })).next
     } catch {
       /* keep empty */
     }
   }
+  // A new document dated into another year shows that year's next number.
+  watch(() => (isEdit.value ? '' : String(form.issueDate || '').slice(0, 4)), (year, before) => {
+    if (year && before && year !== before) void fetchPeekedNumber()
+  })
 
   function mapLoadedLine(l: any): Line {
     return {
       productId: l.productId || undefined,
       description: l.description || '',
-      quantity: l.quantity || 1,
+      // A stored 0 is shown as the 0 it is (#1485): shown as 1, the row the server refuses for it looked right.
+      quantity: l.quantity ?? 1,
       unit: l.unit || 'pcs',
       unitPrice: l.unitPrice || 0,
       discount: l.discount || 0,
@@ -107,6 +115,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       priceExplanation: l.priceExplanation || undefined,
       orderRef: l.orderRef || undefined,
       sourceText: l.sourceText || undefined,
+      priceUnstated: l.priceUnstated || undefined,
       cashSaleLineId: l.cashSaleLineId || undefined,
       resolvedPrice: l.unitPrice || undefined,
       productUpdate: {},
@@ -117,6 +126,36 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       // Marks the line as loaded from a persisted document — the price combobox must
       // not overwrite its historical price with the currently-resolved one.
       loaded: true,
+      // #1339: a saved note's line credits or charges what its invoice did; no bulk re-pricing replaces it.
+      ...(config.relatedInvoiceAutofill && l.productId ? { chargedPrice: l.unitPrice || 0 } : {}),
+    }
+  }
+
+  /** The document's own state, beside the form's fields: its status, its number, and the read itself. */
+  function takeRecordState(inv: any) {
+    const state = recordStateOf(inv)
+    invoiceStatus.value = state.status
+    invoiceNumber.value = state.number
+    invoiceData.value = inv
+  }
+
+  /**
+   * #1391: a restore from Pending Changes (`?restore=`) on a stored document brings back the person's fields and
+   * reads no document, so the form kept its default 'draft': a contact change on a restored issued document re-priced
+   * its lines and the server refused it (`409 fiscally_paid`). The document's state is read first, while the form
+   * still takes no typing (`recordLoadPending`), and the restored fields are then left as they are. True when it was
+   * read; otherwise the form says why, as a load does, and nothing is restored (the entry stays in the panel).
+   */
+  async function readRecordState(): Promise<boolean> {
+    feedback.loadStarted()
+    try {
+      const id = String(route.params.id)
+      const data = takeHandedDocument<Awaited<ReturnType<typeof getDocument>>>(id) ?? (await getDocument(id))
+      takeRecordState(data.invoice)
+      return true
+    } catch (e) {
+      feedback.loadFailed(e)
+      return false
     }
   }
 
@@ -136,9 +175,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       // seeded lines. An edit made while it loaded stays an edit. After a save that stays on the document (FR-22.16)
       // this is the clean state again.
       await markLoaded(async () => {
-        invoiceStatus.value = inv.status || 'draft'
-        invoiceNumber.value = inv.invoiceNumber || ''
-        invoiceData.value = inv
+        takeRecordState(inv)
         // The read names the contact (`{ _id, companyName… }`), or gives the stored id when it is gone.
         form.contactId = typeof inv.contactId === 'object' ? inv.contactId._id : inv.contactId ?? ''
         // The supplier's own invoice number is stored in `reference` (the model has no `supplierInvoiceNumber`).
@@ -156,6 +193,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
         printNote.value = inv.printNote || ''
         companionNote.value = inv.companionNote || ''
         companionNumbers.value = { certificate: inv.certificateNumber || '', ppprotocol: inv.ppProtocolNumber || '' }
+        deliveryState.value = { deliveryStatus: inv.deliveryStatus || 'none', deliveryCount: inv.deliveryCount || 0, certificateCount: inv.certificateCount || 0 }
         form.terms = inv.terms || ''
         form.footer = inv.footer || ''
         form.reason = inv.reason || ''
@@ -198,6 +236,8 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       if (grColumnsVisible.value) tasks.push(fetchGRCategories())
       await Promise.all(tasks)
       userDefaultWarehouseId.value = loadUserDefaultWarehouse()
+      // #1391: a stored document restored from the panel reads its state first (`readRecordState`).
+      if (isEdit.value && route.query.restore && !(await readRecordState())) return
       if (tryRestore()) {
         syncDocLevelFromLines()
         void seedUnseededLines()

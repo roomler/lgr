@@ -93,8 +93,9 @@
     <template #item.status="{ item }">
       <StatusChip :status="item.status" :history="item.statusHistory" :color-fn="statusColor" />
     </template>
-    <template #item.taxTotal="{ item }">{{ fmtCurrency(item.taxTotal, item.currency) }}</template>
-    <template #item.total="{ item }">{{ fmtCurrency(item.total, item.currency) }}</template>
+    <template #item.subtotal="{ item }">{{ fmtAmount(item, item.subtotal) }}</template>
+    <template #item.taxTotal="{ item }">{{ fmtAmount(item, item.taxTotal) }}</template>
+    <template #item.total="{ item }">{{ fmtAmount(item, item.total) }}</template>
     <template #item.actions="{ item }">
       <!-- FR-22.23/.24: every action of the row in one menu, offered exactly when the API takes it. -->
       <RowActionsMenu :actions="rowActions(item)" />
@@ -117,7 +118,7 @@
               >
                 {{ inv.number }}
               </router-link>
-              <span class="text-body-2 font-weight-medium">{{ fmtCurrency(inv.total, inv.currency) }}</span>
+              <span class="text-body-2 font-weight-medium">{{ fmtAmount(inv, inv.total) }}</span>
             </div>
             <span class="text-body-2 text-medium-emphasis">{{ inv.contactName }}</span>
             <div class="d-flex align-center ga-1 mt-1">
@@ -131,7 +132,7 @@
     </template>
 
     <!-- Dialogs -->
-    <ExportDialog v-model="showExportDialog" :loading="exportLoading" doc-type="bill" default-format="pdf" @confirm="onExport" />
+    <ExportDialog v-model="showExportDialog" :loading="exportLoading || !!zipProgress" doc-type="bill" list-export zip-option :progress="zipProgress" :default-mode="exportMode" :remembered-columns="exportRemembered" :zip-initial="exportZipInitial" :line-choice="exportLineChoice" default-format="pdf" @confirm="onExport" />
 
     <DocImportDialog
       v-model="showImportDialog"
@@ -207,6 +208,7 @@ import DateField from 'ui-shared/components/DateField.vue'
 import EntityLink from 'ui-shared/components/EntityLink'
 import ViewSwitcher from 'ui-shared/components/ViewSwitcher.vue'
 import KanbanBoard from 'ui-shared/components/KanbanBoard.vue'
+import { shownAmount } from 'config/money-sign'
 import StatusChip from 'ui-shared/components/StatusChip'
 import ExportDialog from 'ui-shared/components/ExportDialog'
 import DocImportDialog from 'ui-shared/components/DocImportDialog.vue'
@@ -218,6 +220,9 @@ import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import type { StatCardDef } from 'ui-shared/components/StatCard.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
+import { listExportDocType, useListExportLines } from '../composables/list-export-lines'
+import { useListZipExport } from '../composables/list-export-zip'
+import { useListExportMemory } from '../composables/list-export-memory'
 import RecordPaymentDialog from '../components/RecordPaymentDialog.vue'
 import ReceiptOverlapDialog from '../components/ReceiptOverlapDialog.vue'
 import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
@@ -439,6 +444,8 @@ const headers = computed(() => sortableHeaders('invoices', [
   { title: t('invoicing.dueDate'), key: 'dueDate', sortable: true },
   // FR-22.23: every amount is printed with its currency, so this column is offered on the cog.
   { title: t('common.currency'), key: 'currency', defaultHidden: true },
+  // #1357 (owner, 2026-12-18): the net amount, offered on the cog, hidden by default.
+  { title: t('invoicing.subtotal'), key: 'subtotal', align: 'end' as const, sortable: true, defaultHidden: true },
   { title: t('invoicing.tax'), key: 'taxTotal', align: 'end' as const, sortable: true },
   { title: t('common.total'), key: 'total', align: 'end' as const },
   { title: t('common.status'), key: 'status' },
@@ -465,6 +472,11 @@ const kanbanItems = computed(() => {
 
 function fmtCurrency(amount: number, currency?: string) {
   return formatCurrency(amount, currency || baseCurrency.value, localeCode.value)
+}
+
+/** One of a row's amounts in its currency, as the document shows it: a credit note's with a minus (#1340, `config/money-sign`). */
+function fmtAmount(row: { type?: string; currency?: string }, amount: number) {
+  return fmtCurrency(shownAmount(row.type, amount), row.currency)
 }
 
 function statusColor(s: string) {
@@ -599,21 +611,30 @@ function onImported(results: any[]) {
   fetchItems()
 }
 const { loading: exportLoading, exportList } = useInvoicingExport(() => appStore.orgUrl())
+// #1348: the Export chooses its line columns as a document's Print dialog does: the line grid's own choice.
+const { lineChoice: exportLineChoice, exportColumns } = useListExportLines('purchase_invoice', {
+  types: ['purchase_credit_note', 'purchase_debit_note'],
+  pick: () => listExportDocType(allTypesSelected.value ? [] : typeFilter.value, 'purchase_invoice'),
+})
 
-async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[] }) {
+// #1431: „Original / ZIP", each document as its Print makes it, in one ZIP.
+const { progress: zipProgress, exportZip } = useListZipExport()
+// #1438: the Export opens on this user's last choice of columns (the list's per mode, the ZIP's the last print's).
+const { mode: exportMode, columns: exportRemembered, zipInitial: exportZipInitial, remember: rememberExport } = useListExportMemory('bills')
+
+async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[]; zip?: boolean }) {
+  const filters = {
+    types: activeTypes.value,
+    status: allStatusesSelected.value ? undefined : statusFilter.value.join(','),
+    startDate: dateFrom.value || undefined,
+    endDate: dateTo.value || undefined,
+    tags: tagFilter.value.length ? tagFilter.value.join(',') : undefined,
+  }
+  const sort = { sortBy: pagination.value.sortBy, sortOrder: pagination.value.sortOrder, locale: appStore.locale }
+  rememberExport(opts)
   try {
-    await exportList('bill', opts.format, opts.mode, {
-      types: activeTypes.value,
-      status: allStatusesSelected.value ? undefined : statusFilter.value.join(','),
-      startDate: dateFrom.value || undefined,
-      endDate: dateTo.value || undefined,
-      tags: tagFilter.value.length ? tagFilter.value.join(',') : undefined,
-    }, {
-      sortBy: pagination.value.sortBy,
-      sortOrder: pagination.value.sortOrder,
-      columns: opts.columns,
-      locale: appStore.locale,
-    })
+    if (opts.zip) await exportZip('bill', opts.format, filters, { ...sort, mode: opts.mode, columns: opts.columns ?? [] })
+    else await exportList('bill', opts.format, opts.mode, filters, { ...sort, ...exportColumns(opts) })
     showExportDialog.value = false
     showSuccess(t('export.success'))
   } catch (e: any) {

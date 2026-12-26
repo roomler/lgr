@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import type { Elysia } from 'elysia'
 import type { Types } from 'mongoose'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestAccount, createTestContact, createTestInvoice, createTestPOSTransaction, createTestStockMovement } from '../helpers/factories'
+import { orgYearNow, orgTodayNow, createTestAccount, createTestContact, createTestInvoice, createTestPOSTransaction, createTestStockMovement } from '../helpers/factories'
 import { tillApp, tillWorld, forgetDevices, type TillWorld } from '../helpers/till-world'
 import { tillRow } from '../helpers/till-row'
 import { migrateTill } from '../helpers/migrate-till'
@@ -13,6 +13,7 @@ import { createMovementValuationEntry } from 'services/biz/auto-journal.service'
 import { reportById } from 'services/biz/report-registry'
 import { validateParams } from 'services/biz/report-registry.types'
 import { getRepos } from 'services/context'
+import { orgTimeZone } from 'services/biz/org-day'
 
 /**
  * FR-21.18 — a storno is its own `cash_storno` document (D-2, §3.5).
@@ -40,7 +41,7 @@ afterEach(async () => {
   await clearCollections()
 }, 30_000)
 
-const year = new Date().getFullYear()
+const year = orgYearNow()
 
 describe('a storno of a till sale', () => {
   it('is a cash_storno document; the sale stays paid, stornoed; one storno receipt; the drawer gives the money back', async () => {
@@ -151,8 +152,9 @@ describe('a storno of a till sale', () => {
       await w.storno(saleId),
       await w.call('POST', `/cash-register/documents/${saleId}/storno`, { reason: 'operator_error', sessionId: w.sessionId }),
     ]) {
-      expect(res.status).toBe(503)
-      expect(res.json.code).toBe('fiscal_device_unavailable')
+      // #1640: its own device, by name: another one connected would be no answer either.
+      expect(res.status).toBe(409)
+      expect(res.json).toMatchObject({ code: 'storno_device_away', why: 'away' })
     }
 
     const original: any = await Invoice.findById(saleId).lean()
@@ -289,9 +291,8 @@ describe('a till storno\'s return: its price as its value, its cost apart (#467)
     const keep = await w.sell(2)
     expect(keep.status).toBe(200)
 
-    // The report reads its days on the process's clock (`dayStart`), so the day is today's there, not UTC's.
-    const now = new Date()
-    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    // The report's days are the org's, in its zone (#1452): today is the org's, never the process's or UTC's.
+    const day = orgTodayNow(await orgTimeZone(w.orgId))
     const entry = reportById('warehouse-operations')!
     const result = await entry.handler!({ orgId: w.orgId, params: validateParams(entry, { operation: 'sales', period: { preset: 'custom', from: day, to: day } }), output: 'table' } as any)
 

@@ -57,7 +57,8 @@ test.describe('Invoicing Product Autocomplete', () => {
     // A price shows four decimals (owner, 2026-12-07).
     await expect(row.getByTestId('price-combobox')).toContainText('10.0000', { timeout: 5000 })
 
-    await lineUnitPrice(row).click()
+    // A click on the price's figure (which lies over the field's empty input, so it can be selected and copied).
+    await row.getByTestId('price-value').click()
     await lineUnitPrice(row).press('Tab')
 
     await lineQuantity(row).fill('5')
@@ -105,10 +106,14 @@ test.describe('Invoicing Product Autocomplete', () => {
     await page.waitForLoadState('networkidle')
     await expect(row.getByTestId('price-combobox')).toContainText('123.4500')
 
+    // Saved, the form returns to the invoices (#1264): the draft is the one the save made.
+    const created = page.waitForResponse((r) => r.request().method() === 'POST' && /\/invoices$/.test(new URL(r.url()).pathname))
     await page.getByRole('button', { name: /^save$/i }).first().click()
-    await expect(page).toHaveURL(/\/invoicing\/invoices\/[^/]+\/edit/, { timeout: 15000 })
-    const id = new URL(page.url()).pathname.split('/').at(-2)
-    const { invoice } = await apiGet(await apiLogin(), `/invoices/${id}`)
+    const answer = await created
+    expect(answer.status()).toBeLessThan(300)
+    await page.waitForURL(/\/invoicing\/invoices(\?|$)/, { timeout: 15000 })
+    const saved = (await answer.json()).invoice
+    const { invoice } = await apiGet(await apiLogin(), `/invoices/${saved.id || saved._id}`)
     expect(invoice.lines[0].unitPrice).toBe(123.45)
   })
 

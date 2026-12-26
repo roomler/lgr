@@ -89,7 +89,7 @@ const FILE = Buffer.from('a document the server wrote, which lgrai.app holds by 
  * after it, and a document whose file is in the content store. The server is registered at Full,
  * connected, healthy, with a seal key, and says its database went back.
  */
-async function mirrored(opts: { wentBack?: boolean } = {}) {
+async function mirrored(opts: { wentBack?: boolean; employee?: unknown } = {}) {
   ;(config.node as any).role = 'global'
   const org = await createTestOrg({ slug: `reseed-${++n}` } as any)
   const orgId = org._id as any
@@ -113,6 +113,8 @@ async function mirrored(opts: { wentBack?: boolean } = {}) {
   await db().collection('mirror_blobs').insertOne({ orgId, sha256: sha(FILE), state: 'ok', size: FILE.length })
   const sequenceId = oid()
   await db().collection('sequences').insertOne({ _id: sequenceId, orgId, prefix: 'SALES_DOC', year, lastNumber: 12 })
+  // #1387: an employee the org holds on its server, as an org homed there before the refusals might.
+  if (opts.employee) await db().collection('employees').insertOne({ _id: opts.employee, orgId, employeeNumber: 'E-1', firstName: 'Iva', lastName: 'Shop', status: 'active' })
 
   const stub = makeNodeStub()
   const { code } = await mintNodeEnrollmentCode(String(orgId), String(anaId))
@@ -278,8 +280,9 @@ describe("the server's side (FR-20.71)", () => {
    * invoice issued after the mirror's last page, and none of what was made since), its legal
    * numbering locked, and the went-back record.
    */
-  async function onTheServer(opts: { record?: boolean } = {}) {
-    const s = await mirrored()
+  async function onTheServer(opts: { record?: boolean; employee?: boolean } = {}) {
+    const employee = opts.employee ? oid() : undefined
+    const s = await mirrored({ employee })
     const built = await copying(s)
     const [view] = await movesForNode(s.nodeId)
     const paths = await copyFor(s.nodeId, String(built._id))
@@ -316,6 +319,7 @@ describe("the server's side (FR-20.71)", () => {
     await db().collection('invoices').insertOne({ _id: oid(), orgId: s.orgId, type: 'invoice', direction: 'outgoing', status: 'draft', invoiceNumber: `DRF-INV-${year}-00003`, total: 5 })
     // The same counter row, as the backup had it.
     await db().collection('sequences').insertOne({ _id: s.sequenceId, orgId: s.orgId, prefix: 'SALES_DOC', year, lastNumber: 9 })
+    if (employee) await db().collection('employees').insertOne({ _id: employee, orgId: s.orgId, employeeNumber: 'E-1', firstName: 'Iva', lastName: 'Shop, as the backup had her', status: 'active' })
     await ReplOrg.collection.insertOne({
       orgId: s.orgId, enabled: true, seq: 40, seededAt: new Date(), seededEpoch: 1,
       pages: [{ toSeq: 38, hash: 'd'.repeat(64), at: new Date() }],
@@ -338,8 +342,37 @@ describe("the server's side (FR-20.71)", () => {
     const tick = (ms = 0) => moveWorkerTick(new Date((clock += ms)), fetchImpl)
     const reported = (path: string) => lgrai.calls.filter(c => c.path.endsWith(path))
     const phase = async () => ((await NodeState.findById(`move:${String(built._id)}`).lean()) as any)?.value
-    return { ...s, moveId: String(built._id), digests, lgrai, tick, reported, phase, gone, issued }
+    return { ...s, moveId: String(built._id), digests, lgrai, tick, reported, phase, gone, issued, employee }
   }
+
+  // #1387: the refusal of personal data belongs to a move's first import into a master, never to a re-seed or its
+  // rollback, which put back what the server already held: one there would leave the org frozen, half replaced.
+  it('a re-seed of an org whose copy holds an employee completes, and the org is unfrozen', async () => {
+    const m = await onTheServer({ employee: true })
+    expect(await m.tick()).toBe(1)
+    expect(await m.tick(2 * HOME_CACHE_MS + 1_000)).toBe(1)
+    expect((await m.phase()).phase).toBe('reported')
+    expect(m.reported('/copied')).toHaveLength(1)
+    expect(((await db().collection('employees').findOne({ _id: m.employee })) as any)?.lastName).toBe('Shop')
+    m.lgrai.moves[0].state = 'done'
+    expect(await m.tick()).toBe(1)
+    forgetAllHomes()
+    expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, state: 'active' })
+  }, 60_000)
+
+  it('an aborted re-seed of an org whose copy holds an employee puts it back, and the org is unfrozen', async () => {
+    const m = await onTheServer({ employee: true })
+    m.lgrai.answer = { ok: false, mismatch: ['contacts'] }
+    await m.tick()
+    await m.tick(2 * HOME_CACHE_MS + 1_000)
+    expect((await m.phase()).phase).toBe('mismatch')
+    m.lgrai.moves[0].state = 'aborted'
+    expect(await m.tick()).toBe(1)
+    forgetAllHomes()
+    expect(await OrgHome.findOne({ orgId: m.orgId }).lean()).toMatchObject({ home: m.nodeId, state: 'active' })
+    expect((await m.phase()).phase).toBe('unfrozen')
+    expect(((await db().collection('employees').findOne({ _id: m.employee })) as any)?.lastName).toBe('Shop, as the backup had her')
+  }, 60_000)
 
   it('freezes the org, keeps what it holds, takes lgrai.app\'s copy, and is unfrozen with a new chain when lgrai.app flips', async () => {
     const m = await onTheServer()

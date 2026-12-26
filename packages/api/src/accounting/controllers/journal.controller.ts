@@ -1,10 +1,16 @@
+import { balanceProblem, baseTotals, differenceOf, settleRounding } from 'services/biz/journal-balance'
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
-import { ensureFiscalPeriod, JournalEntryRefusedError, postJournalEntry, voidJournalEntry } from 'services/biz/accounting.service'
+import {
+  closedPeriodReason, deleteDraftEntry, ensureFiscalPeriod, EntryUnbalancedError, JournalEntryRefusedError, OriginalHeldError, PeriodClosedError, postJournalEntry,
+  ReversalBeforeOriginalError, ReversalFollowsOriginalError, ReversalStandsError, reversedIdOf, settlingLineIn, voidJournalEntry,
+} from 'services/biz/accounting.service'
+import { nextJournalEntryNumber } from 'services/biz/journal-number'
+import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { listJournalEntries, withHeaderReferences } from 'services/biz/journal-header.service'
-import { openPostings, retryPosting } from 'services/biz/postings/posting.service'
+import { heldEntries, openPostings, retryPosting } from 'services/biz/postings/posting.service'
 import { Invoice, POSSession, StockMovement } from 'db/models'
 import {
   BOOKS_SOURCE_MODULE, JOURNAL_HEADER_FIELDS, headerProblems, headerUpdateOf, isAsBooked, mergedHeader,
@@ -35,6 +41,22 @@ function storedLine<L extends LineInput>(line: L) {
     baseCredit: line.baseCredit ?? Math.round(line.credit * exchangeRate * 100) / 100,
   }
 }
+
+/**
+ * #1535: a body's lines as they are stored, with the totals they add up to, or why they are refused. The totals are read
+ * from the lines, never from the body: totals that agreed over lines that did not let an entry through unbalanced. What
+ * converting line by line leaves in the base currency goes onto the largest line that is not the counterparty's or the VAT's.
+ * The totals are in the base currency, as every other entry's: the journal's list shows them so.
+ */
+async function storedLines<L extends LineInput>(orgId: string, lines: L[]) {
+  const converted = lines.map(storedLine)
+  const stored = settleRounding(converted, { onto: differenceOf(converted).base ? await settlingLineIn(orgId, converted) : undefined })
+  const problem = balanceProblem(stored)
+  if (problem) return { problem }
+  return { lines: stored, ...baseTotals(stored) }
+}
+
+const unbalanced = (problem: string) => ({ code: 'entry_unbalanced', message: `Total debit must equal total credit. ${problem}` })
 
 // ── FR-25a §3.6: the document header ──────────────────────────────────────────────────────────────
 
@@ -125,15 +147,19 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
   }, { isSignIn: true })
   /**
    * FR-29.17 (D-5): the journal entries this organization's documents still owe, queued or failed after every retry,
-   * with the document each is for. The banner and the list on the journal entries page.
+   * with the document each is for. The banner and the list on the journal entries page. #1459: and the automatic
+   * postings held as drafts (`held`, `heldFor` by reason, `heldEntries`), each with why.
    */
   .get('/postings', async ({ params: { orgId }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
-    const open = await openPostings(orgId)
+    const [open, held] = await Promise.all([openPostings(orgId), heldEntries(orgId)])
     const docs = await postingDocuments(orgId, open.postings)
     return {
       owed: open.owed,
       failed: open.failed,
+      held: held.held,
+      heldFor: held.byReason,
+      heldEntries: held.entries,
       postings: open.postings.map(p => ({
         ...p,
         document: p.invoiceId
@@ -167,39 +193,20 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
       const problems = headerProblems(mergedHeader({}, headerUpdate))
       if (problems.length) return status(422, headerRefusal(problems))
 
-      // Compute totalDebit and totalCredit from lines if not provided
-      const totalDebit = body.totalDebit ?? body.lines.reduce((sum, l) => sum + (l.debit || 0), 0)
-      const totalCredit = body.totalCredit ?? body.lines.reduce((sum, l) => sum + (l.credit || 0), 0)
+      const read = await storedLines(orgId, body.lines)
+      if (read.problem !== undefined) return status(400, unbalanced(read.problem))
+      const { lines, totalDebit, totalCredit } = read
 
-      if (Math.abs(totalDebit - totalCredit) > 0.01) {
-        return status(400, { message: 'Total debit must equal total credit' })
-      }
+      // The fiscal period of its day in the org's zone — creates FY + periods if needed. #1459: a draft may be made in a
+      // closed period: it moves nothing and no report reads it, and the accountant prepares a correction before
+      // reopening. Posting it is what a closed period refuses (`postJournalEntry`).
+      // ⚠ #1465: always its day's, as `PUT` moves it: a body no longer names it. A period named so was stored while the
+      // close check read the day, and the list, filtering by the stored one, showed the entry in another month.
+      const fiscalPeriodId = await ensureFiscalPeriod(orgId, new Date(body.date))
 
-      const lines = body.lines.map(storedLine)
-
-      // Auto-resolve fiscal period from date — creates FY + periods if needed
-      let fiscalPeriodId = body.fiscalPeriodId
-      if (!fiscalPeriodId) {
-        const entryDate = new Date(body.date)
-        fiscalPeriodId = await ensureFiscalPeriod(orgId, entryDate)
-      }
-
-      // Auto-generate entry number if not provided
-      let entryNumber = body.entryNumber
-      if (!entryNumber) {
-        const year = new Date().getFullYear()
-        const prefix = `JE-${year}-`
-        const existing = await r.journalEntries.findMany(
-          { orgId, entryNumber: { $regex: `^${prefix}` } } as any,
-          { entryNumber: -1 },
-        )
-        if (existing.length === 0) {
-          entryNumber = `${prefix}00001`
-        } else {
-          const currentNum = parseInt(existing[0].entryNumber.replace(prefix, ''), 10)
-          entryNumber = `${prefix}${String(currentNum + 1).padStart(5, '0')}`
-        }
-      }
+      // None given: the org's next from the `JE` counter the postings draw from too, of the entry date's year in
+      // the org's zone (#1402). The latest of the clock's year + 1 it took before collided with them.
+      const entryNumber = body.entryNumber || await nextJournalEntryNumber(orgId, body.date)
 
       const entry = await r.journalEntries.create({
         ...body,
@@ -223,7 +230,6 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
       body: t.Object({
         entryNumber: t.Optional(t.String()),
         date: t.String(),
-        fiscalPeriodId: t.Optional(t.String()),
         description: t.String({ minLength: 1 }),
         reference: t.Optional(t.String()),
         type: t.Optional(t.Union([
@@ -286,6 +292,27 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
       // FR-25a: what the books import wrote is as booked, for everyone and whatever the body holds.
       if (isAsBooked(existing)) return status(422, AS_BOOKED)
       if ((existing as any).status !== 'draft') return status(400, { message: 'Can only edit draft entries' })
+      // #1406: its date stays in its number's year (`number-year-lock.ts`). A draft entry holds its `JE` number from the
+      // moment it is made and keeps it when posted, so a draft is held; a posted entry is not edited at all (above).
+      const leaves = await dateLeavesNumberYear(orgId, existing.entryNumber, (existing as { date?: unknown }).date, fullBody.date)
+      if (leaves) return status(422, leaves)
+      // #1467 mend: a reversal's lines are its original's, swapped (`createReversalEntry`): edited, it would undo what
+      // the original never booked. Its date may move (the post checks it is on or after its original's day).
+      // The web form sends every line back with any edit: lines and totals equal to the stored ones are no edit, and
+      // are dropped, so a date-only save from the form goes through (review 2 of #1468).
+      const reversed = reversedIdOf(existing)
+      if (reversed && sameLinesAndTotals(existing, fullBody)) {
+        delete (fullBody as { lines?: unknown }).lines
+        delete (fullBody as { totalDebit?: unknown }).totalDebit
+        delete (fullBody as { totalCredit?: unknown }).totalCredit
+      }
+      if (reversed && (fullBody.lines !== undefined || fullBody.totalDebit !== undefined || fullBody.totalCredit !== undefined)) {
+        const original = await r.journalEntries.findByIdInOrg(reversed, orgId)
+        return status(409, {
+          code: 'reversal_lines',
+          message: `This entry reverses ${original?.entryNumber ?? 'another entry'}: its lines are that entry's, swapped, and are not edited. Its date may be.`,
+        })
+      }
 
       const { rest, header } = splitHeader(fullBody)
       const body = rest as typeof fullBody
@@ -293,21 +320,31 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
       const problems = headerProblems(mergedHeader(existing as any, headerUpdate))
       if (problems.length) return status(422, headerRefusal(problems))
 
-      // New lines bring new totals: posting checks the totals, so stale ones would let it through unbalanced.
-      const totalDebit = body.totalDebit ?? body.lines?.reduce((sum, l) => sum + (l.debit || 0), 0)
-      const totalCredit = body.totalCredit ?? body.lines?.reduce((sum, l) => sum + (l.credit || 0), 0)
+      // New lines bring new totals, and totals alone change nothing: they are what the stored lines add up to.
+      const read = body.lines ? await storedLines(orgId, body.lines) : undefined
+      if (read?.problem !== undefined) return status(400, unbalanced(read.problem))
+      const { totalDebit: _debit, totalCredit: _credit, ...fields } = body
 
-      if (totalDebit !== undefined && totalCredit !== undefined) {
-        if (Math.abs(totalDebit - totalCredit) > 0.01) {
-          return status(400, { message: 'Total debit must equal total credit' })
-        }
-      }
+      // #1459: a draft whose date moves goes to the new day's period, as one made on that day would.
+      const fiscalPeriodId = body.date ? await ensureFiscalPeriod(orgId, new Date(body.date)) : undefined
+
+      // #1535: an automatic entry held because it did not balance is `ready` once its lines add up (lines that do not are
+      // refused above): it stays on the banner until a person posts it, for nothing else lists a draft, and what reverses
+      // it is held for it. In a closed period it waits on, for that reason.
+      const hold = (existing as { heldBack?: { code?: string; at?: Date } }).heldBack
+      const corrected = hold?.code === 'ready' || (hold?.code === 'unbalanced' && !!read)
+      const closed = corrected ? await closedPeriodReason(orgId, body.date ?? existing.date) : null
+      const heldBack = corrected
+        ? { code: closed ? 'period_closed' : 'ready', reason: closed ?? 'Its lines were corrected and add up: post it.', at: hold?.at ?? new Date() }
+        : undefined
 
       // The draft, LGR's own, at the moment of the write: a post or an import between the checks and here changes nothing.
       const updated = await r.journalEntries.updateInOrg(id, orgId, {
-        ...body,
+        ...fields,
         ...headerUpdate.set,
-        ...(body.lines ? { lines: body.lines.map(storedLine), totalDebit, totalCredit } : {}),
+        ...(fiscalPeriodId ? { fiscalPeriodId } : {}),
+        ...(read ? { lines: read.lines, totalDebit: read.totalDebit, totalCredit: read.totalCredit } : {}),
+        ...(heldBack ? { heldBack } : {}),
       } as any, { status: 'draft', sourceModule: { $ne: BOOKS_SOURCE_MODULE } }, { unset: headerUpdate.unset })
       if (!updated) return status(409, { message: 'The entry changed meanwhile: it is no longer a draft of LGR\'s own.' })
 
@@ -330,6 +367,8 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
           exchangeRate: t.Optional(t.Number()),
           baseDebit: t.Optional(t.Number()),
           baseCredit: t.Optional(t.Number()),
+          contactId: t.Optional(t.String()),
+          tags: t.Optional(t.Array(t.String())),
         }))),
         totalDebit: t.Optional(t.Number()),
         totalCredit: t.Optional(t.Number()),
@@ -345,7 +384,14 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     if (!entry) return status(404, { message: 'Journal entry not found' })
     if ((entry as any).status !== 'draft') return status(400, { message: 'Can only delete draft entries' })
 
-    await r.journalEntries.deleteInOrg(id, orgId)
+    // #1465: a reversal held for it (`original_held`) goes with it, in one transaction: it waited for a post that never comes.
+    // #1467: and a held reversal itself is not deleted while its original stands: it is posted after it, or goes with it.
+    try {
+      if (!(await deleteDraftEntry(orgId, id))) return status(400, { message: 'Can only delete draft entries' })
+    } catch (err) {
+      if (err instanceof ReversalFollowsOriginalError || err instanceof ReversalStandsError) return status(409, { code: err.code, message: err.message })
+      throw err
+    }
 
     createAuditEntry({ orgId, userId: user.id, action: 'delete', module: 'accounting', entityType: 'journal_entry', entityId: id, entityName: entry.entryNumber })
 
@@ -363,7 +409,12 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     try {
       updated = await postJournalEntry(id, user.id)
     } catch (err) {
-      if (err instanceof JournalEntryRefusedError) return status(400, { message: err.message })
+      // #1459: a closed or locked period or year is no bad request: the entry is fine, the books are closed. Nor is a
+      // reversal whose original is held: it is posted after it.
+      if (err instanceof PeriodClosedError || err instanceof OriginalHeldError || err instanceof ReversalBeforeOriginalError) {
+        return status(409, { code: err.code, message: err.message })
+      }
+      if (err instanceof JournalEntryRefusedError) return status(400, { ...(err instanceof EntryUnbalancedError ? { code: err.code } : {}), message: err.message })
       throw err
     }
 
@@ -382,14 +433,38 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     if ((entry as any).status !== 'posted') return status(400, { message: 'Can only void posted entries' })
 
     let updated
+    const taken: NonNullable<Parameters<typeof voidJournalEntry>[2]> = []
     try {
-      updated = await voidJournalEntry(id)
+      updated = await voidJournalEntry(id, undefined, taken)
     } catch (err) {
+      // #1459: voiding takes the entry out of books someone closed (its own, or a posted reversal's that goes with it).
+      // #1467: a reversal is not voided on its own while its original is posted: the original's void takes it.
+      if (err instanceof PeriodClosedError || err instanceof ReversalFollowsOriginalError) return status(409, { code: err.code, message: err.message })
       if (err instanceof JournalEntryRefusedError) return status(400, { message: err.message })
       throw err
     }
 
     createAuditEntry({ orgId, userId: user.id, action: 'void', module: 'accounting', entityType: 'journal_entry', entityId: id, entityName: entry.entryNumber })
+    // #1467 mend: the posted reversals voided with it, each its own entry in the trail.
+    for (const reversal of taken) {
+      createAuditEntry({ orgId, userId: user.id, action: 'void', module: 'accounting', entityType: 'journal_entry', entityId: reversal.id, entityName: reversal.entryNumber, correlationId: id })
+    }
 
     return { journalEntry: updated }
   }, { isSignIn: true })
+
+/** Whether a body's lines and totals, where it sends them, are the entry's own: same accounts, debits and credits,
+ * in the same order, to the cent. A line's other fields (its description) are not compared: they are not stored. */
+function sameLinesAndTotals(
+  existing: { lines?: Array<{ accountId?: unknown; debit?: number; credit?: number }>; totalDebit?: number; totalCredit?: number },
+  body: { lines?: Array<{ accountId?: unknown; debit?: number; credit?: number }>; totalDebit?: number; totalCredit?: number },
+): boolean {
+  const cents = (a?: number, b?: number) => Math.abs((a || 0) - (b || 0)) < 0.005
+  if (body.totalDebit !== undefined && !cents(body.totalDebit, existing.totalDebit)) return false
+  if (body.totalCredit !== undefined && !cents(body.totalCredit, existing.totalCredit)) return false
+  if (body.lines === undefined) return true
+  const held = existing.lines ?? []
+  if (body.lines.length !== held.length) return false
+  return body.lines.every((l, i) =>
+    String(l.accountId) === String(held[i]?.accountId) && cents(l.debit, held[i]?.debit) && cents(l.credit, held[i]?.credit))
+}

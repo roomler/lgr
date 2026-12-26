@@ -71,6 +71,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '../../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
@@ -96,7 +97,7 @@ const form = ref({
   fromCurrency: '',
   toCurrency: '',
   rate: 1,
-  date: new Date().toISOString().split('T')[0],
+  date: useOrgDay().today(), // the org's day, never the UTC one (#1402)
   source: 'manual',
 })
 

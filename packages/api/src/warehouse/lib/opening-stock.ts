@@ -3,6 +3,10 @@
  * export (Име / Количество / Доставна цена). Matches products by Cyrillic name/SKU
  * and SETS each level (delta via adjustStock), recording one adjustment movement.
  * Idempotent: re-running with the same file is a no-op (deltas become 0).
+ *
+ * FR-34.52 (#1324): its page and its route are gone; the integration tests still lay stock down with it. ⚠ It writes
+ * levels itself, past `confirmMovement`'s guard: its route refused an external warehouse at the door, so a new
+ * caller checks `externalWarehouseIds` first.
  */
 import ExcelJS from 'exceljs'
 import { buildSearchFilter } from 'services/biz/search.utils'
@@ -107,14 +111,16 @@ export async function applyOpeningStock(
     const prices = await articlePrices(orgId, movementLines.map(l => l.productId))
     // The org's latest `SM-<year>-NNNNN` + 1, like every movement (never the `SM` sequence counter, which no
     // other path advances), and the one after it when another movement took that at the same moment.
+    // One moment dates the movement and gives its number its year (#1402).
+    const at = new Date()
     movementNumber = await withMovementNumber(orgId, async (number) => {
       await StockMovement.create({
-        orgId, movementNumber: number, type: 'adjustment', status: 'completed', date: new Date(),
+        orgId, movementNumber: number, type: 'adjustment', status: 'completed', date: at,
         toWarehouseId: warehouseId, lines: withPrices(movementLines, prices), pricesAt: new Date(), pricesFrom: 'booking',
         totalAmount, notes: 'Opening stock import', createdBy: userId,
       } as any)
       return number
-    })
+    }, { day: at })
   }
 
   return { rows: rows.length, matched, unmatched, adjusted, movementNumber, unmatchedSamples }

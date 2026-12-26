@@ -570,7 +570,7 @@ describe('every model with an orgId takes a side', () => {
   // name to either list is the decision; the test only forces it to be made.
   const CARRIED = [
     'AbsenceEntry', 'Account', 'AccountingAnalytic', 'AuditLog', 'BankAccount', 'BankReconciliation', 'CashOrder', 'Contact',
-    'CostLayer', 'Employee', 'EmploymentContract', 'ExchangeRate', 'FiscalPeriod', 'FiscalPosition', 'FiscalYear', 'FixedAsset',
+    'CostLayer', 'Delivery', 'DeliveryCertificate', 'Employee', 'EmploymentContract', 'ExchangeRate', 'FiscalPeriod', 'FiscalPosition', 'FiscalYear', 'FixedAsset',
     'GroupCostOverride', 'InternalOrder', 'InventoryCount', 'Invoice', 'Journal', 'JournalEntry', 'LeaveBalance', 'OperationType', 'Order', 'OrgApp',
     'OrgLogo', 'POSPaymentMethod', 'POSSession', 'POSTransaction', 'PaymentOrder', 'PaymentTerm', 'PayrollElement', 'PayrollRun',
     'Payslip', 'PostingRule', 'PriceList', 'Product', 'ProductCategory', 'ProductGroupMap', 'ProductSupplier', 'Reservation', 'Role', 'Sequence', 'StockLevel',

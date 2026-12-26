@@ -78,7 +78,7 @@
           </template>
           <!-- A unit price shows four decimals, the line's total two (FR-31 D-5). -->
           <template #item.unitPrice="{ item }">{{ item.unitPrice == null ? '' : formatPrice(item.unitPrice, null, { grouping: false }) }}</template>
-          <template #item.lineTotal="{ item }">{{ item.lineTotal?.toFixed(2) }}</template>
+          <template #item.lineTotal="{ item }">{{ formatNumber(item.lineTotal, { decimals: 2, grouping: false }) }}</template>
         </v-data-table-server>
 
         <!-- Summary -->
@@ -119,7 +119,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDate, formatPrice } from '../format/format'
+import { formatDate, formatNumber, formatPrice } from '../format/format'
 import { ref, computed, watch } from 'vue'
 import { isMovementRow, useContactLedger, type ContactLedgerEntry } from '../composables/useContactLedger'
 import EntityLink from './EntityLink.vue'

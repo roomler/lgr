@@ -38,15 +38,7 @@ export const manifest: ModuleManifest = {
       { labelKey: 'pos.pin.switchOperator', icon: 'mdi-account-switch', to: '/pin', when: pinShown },
     ],
   },
-  {
-    labelKey: 'nav.orders',
-    icon: 'mdi-clipboard-list-outline',
-    children: [
-      { labelKey: 'nav.internalOrders', subtitleKey: 'nav.internalOrdersHint', icon: 'mdi-account-clock-outline', to: '/internal-orders' },
-      { labelKey: 'nav.externalOrders', subtitleKey: 'nav.externalOrdersHint', icon: 'mdi-clipboard-list-outline', to: '/orders' },
-      { labelKey: 'nav.reservations', icon: 'mdi-lock-clock', to: '/reservations' },
-    ],
-  },
+  // FR-35 (#1437): the Orders group moved, whole, into the Orders & Deliveries app (`modules/orders`).
   {
     labelKey: 'nav.incomingDocs',
     icon: 'mdi-file-import-outline',
@@ -54,14 +46,7 @@ export const manifest: ModuleManifest = {
       { labelKey: 'nav.purchaseDocs', icon: 'mdi-receipt-text', to: '/bills' },
     ],
   },
-  {
-    labelKey: 'nav.payments',
-    icon: 'mdi-bank-transfer',
-    children: [
-      { labelKey: 'nav.paymentOrders', icon: 'mdi-bank-transfer', to: '/payment-orders' },
-      { labelKey: 'nav.cashOrders', icon: 'mdi-cash', to: '/cash-orders' },
-    ],
-  },
+  // The owner, 2026-12-14 (#1223): the Payments group is gone, with its two pages.
   // FR-06 (#14): the "Reporting" group held exactly these two items, and both moved to the
   // Reports app — so the group is gone. The App Hub tile (and the app switcher) replaces it.
   {
@@ -96,23 +81,19 @@ export const manifest: ModuleManifest = {
       { path: 'bills/new', name: 'invoicing.purchases.new', component: () => import('./views/PurchaseInvoiceFormView.vue') },
       { path: 'bills/:id/edit', name: 'invoicing.purchases.edit', component: () => import('./views/PurchaseInvoiceFormView.vue') },
 
-      // ── Outgoing Orders (ORDO; "external" until #203) — route paths and names kept stable ──
-      { path: 'orders', name: 'invoicing.orders', component: () => import('./views/OrdersView.vue') },
-      { path: 'orders/new', name: 'invoicing.orders.new', component: () => import('./views/OrderFormView.vue') },
-      { path: 'orders/:id/edit', name: 'invoicing.orders.edit', component: () => import('./views/OrderFormView.vue') },
-
-      // ── Incoming Orders (ORDI; "internal" until #203) ──
-      { path: 'internal-orders', name: 'invoicing.internalOrders', component: () => import('./views/InternalOrdersView.vue') },
-      { path: 'internal-orders/new', name: 'invoicing.internalOrders.new', component: () => import('./views/InternalOrderFormView.vue') },
-      { path: 'internal-orders/:id/edit', name: 'invoicing.internalOrders.edit', component: () => import('./views/InternalOrderFormView.vue') },
-
-      // ── Reservations (RES) ──
-      { path: 'reservations', name: 'invoicing.reservations', component: () => import('./views/ReservationsView.vue') },
-      // FR-22.37: a new reservation is made in a dialog ON the list. This path („+ Нов", ★) opens
-      // it there: a redirect, so the grid keeps its own route name — the key of its column
-      // preferences and of its remembered filters. `?productId=` comes along to pre-fill it.
-      { path: 'reservations/new', name: 'invoicing.reservations.new', redirect: (to) => ({ name: 'invoicing.reservations', query: { ...to.query, new: '1' } }) },
-      { path: 'reservations/:id', name: 'invoicing.reservations.detail', component: () => import('./views/ReservationDetailView.vue') },
+      // ── Orders and reservations: moved to the Orders & Deliveries app (FR-35, #1437) ──
+      // Named redirects, as the credit notes' below: a bookmark, a ★, a pending change and a
+      // `router.push({ name })` keep landing. A redirect by name keeps the params, the query (a
+      // pending change's `restore`, a tree's `?line=`) and the hash.
+      { path: 'orders', name: 'invoicing.orders', redirect: { name: 'orders.supplier' } },
+      { path: 'orders/new', name: 'invoicing.orders.new', redirect: { name: 'orders.supplier.new' } },
+      { path: 'orders/:id/edit', name: 'invoicing.orders.edit', redirect: { name: 'orders.supplier.edit' } },
+      { path: 'internal-orders', name: 'invoicing.internalOrders', redirect: { name: 'orders.customer' } },
+      { path: 'internal-orders/new', name: 'invoicing.internalOrders.new', redirect: { name: 'orders.customer.new' } },
+      { path: 'internal-orders/:id/edit', name: 'invoicing.internalOrders.edit', redirect: { name: 'orders.customer.edit' } },
+      { path: 'reservations', name: 'invoicing.reservations', redirect: { name: 'orders.reservations' } },
+      { path: 'reservations/new', name: 'invoicing.reservations.new', redirect: { name: 'orders.reservations.new' } },
+      { path: 'reservations/:id', name: 'invoicing.reservations.detail', redirect: { name: 'orders.reservations.detail' } },
 
       // ── Proforma ──
       { path: 'proforma', name: 'invoicing.proforma', component: () => import('./views/ProformaInvoicesView.vue') },
@@ -144,9 +125,11 @@ export const manifest: ModuleManifest = {
       { path: 'cash-sales/:id/view', name: 'invoicing.cash-sales.view', component: () => import('./views/CashSaleJournalDocumentView.vue'), meta: { till: true } },
       { path: 'cash-register/sessions', name: 'pos.sessions', component: () => import('./pos/views/PosSessionsView.vue'), meta: { till: true } },
 
-      // ── Payments ──
-      { path: 'payment-orders', name: 'invoicing.payment-orders', component: () => import('./views/PaymentOrdersView.vue') },
-      { path: 'cash-orders', name: 'invoicing.cash-orders', component: () => import('./views/CashOrdersView.vue') },
+      // ── Payments: the owner took its pages away (2026-12-14, #1223) ──
+      // Named redirects to the sales documents, as the credit notes' above. They drop the old page's query (its
+      // grid's state, a pending change's `restore`), which means nothing on that list.
+      { path: 'payment-orders', name: 'invoicing.payment-orders', redirect: { name: 'invoicing.sales', query: {} } },
+      { path: 'cash-orders', name: 'invoicing.cash-orders', redirect: { name: 'invoicing.sales', query: {} } },
       // ── Moved to the Reports app (FR-06 #14) ──
       // Both pages now live at /reports/*. These redirects keep the OLD ROUTE NAMES alive (the
       // repo-wide constraint: Playwright navigates by name and useGridColumns keys column

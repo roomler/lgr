@@ -16,7 +16,9 @@ import { config, nodeRole } from 'config'
 import { logger } from '../../logger/logger.js'
 import { endDesktopFamilies } from '../identity/refresh-scope.js'
 import { isUpgrade, meetsMinimum, parseVersion } from './version.js'
+import { marksOfAnotherVersion, seenNow, takeReport } from './till-sells.service.js'
 import { fingerprintWords } from './fingerprint-words.js'
+import { liveTurnOf, releaseSilentRefused } from './till-turn.service.js'
 import {
   generateEnrollmentCode,
   generateEnrollmentKey,
@@ -44,6 +46,15 @@ export class DesktopError extends Error {
     super(message)
   }
 }
+
+/**
+ * #1628: a till's own row could not be read (the database did not answer): no final refusal. It was `unauthenticated`,
+ * on which LGR Desktop gives its fiscal device up until it is restarted (`bridge.rs#is_fatal`).
+ */
+export const DESKTOP_UNREAD = {
+  message: 'The server could not check this till just now. Try again in a moment.',
+  code: 'desktop_check_unavailable',
+} as const
 
 /** What every refusal on the enroll path says, whatever the real reason. */
 const ENROLL_REFUSED = 'That registration code is not valid. Ask an administrator for a new one.'
@@ -324,6 +335,8 @@ async function upsertDesktop(credential: Credential, input: EnrollInput): Promis
   }).sort({ createdAt: -1 })
 
   const ephemeral = credential.kind === 'key'
+  // #1286: seen with `heardAt` the same moment (`seenNow`), as every write of this version that says a till was seen.
+  const seen = new Date()
   const common = {
     machineId: input.machineId,
     os: {
@@ -343,11 +356,15 @@ async function upsertDesktop(credential: Credential, input: EnrollInput): Promis
     revokedAt: undefined,
     revokedBy: undefined,
     revokeReason: undefined,
-    lastSeenAt: new Date(),
+    lastSeenAt: seen,
   }
 
   if (existing) {
+    // #1286, rows 5 and 76: a version that keeps none of the till's marks wrote the row since this one last did; this
+    // write would hide it, so what its page and window said before goes with it, and its page must speak again.
+    for (const path of Object.keys(marksOfAnotherVersion(existing.toObject()) ?? {})) existing.set(path, undefined)
     Object.assign(existing, common)
+    existing.set('lastPresence.heardAt', seen)
     // A rotation, because the machine generated a fresh keypair to re-enroll.
     existing.keyEpoch = (existing.keyEpoch ?? 1) + 1
     existing.keyRotatedAt = new Date()
@@ -365,6 +382,7 @@ async function upsertDesktop(credential: Credential, input: EnrollInput): Promis
     name: input.name,
     installationId: input.installationId,
     ...common,
+    lastPresence: { heardAt: seen },
   })
   logger.info(
     { orgId: String(credential.orgId), desktopId: String(created._id), ephemeral },
@@ -538,8 +556,14 @@ function peekAssertionSub(assertion: unknown): string | null {
  * A refresh family scoped to a desktop is held to the same row (2026-12, `identity/refresh-scope.ts`):
  * the desktop, org and key epoch it began under are asked here on every refresh.
  */
-export async function loadActiveDesktop(claims: Pick<DesktopTokenClaims, 'desktopId' | 'orgId' | 'keyEpoch'>): Promise<IDesktop> {
-  const desktop = await Desktop.findById(claims.desktopId)
+export async function loadActiveDesktop(
+  claims: Pick<DesktopTokenClaims, 'desktopId' | 'orgId' | 'keyEpoch'>,
+  opts: { maxTimeMS?: number } = {},
+): Promise<IDesktop> {
+  const read = Desktop.findById(claims.desktopId)
+  // #1427 mend 1: the turn's route bounds this read by its deadline (`desktop-auth.service.ts`).
+  if (opts.maxTimeMS) read.maxTimeMS(opts.maxTimeMS)
+  const desktop = await read
   if (!desktop || desktop.status !== 'active') {
     throw new DesktopError(401, 'desktop_revoked', 'This desktop has been removed from the organization.')
   }
@@ -651,25 +675,46 @@ export async function reportSelf(
     capabilities?: { fiscalBridge?: boolean; serialPorts?: string[] }
     hostname?: string
     clientTime?: string
+    /** The number the shell counts its reports with ("The turn"); an older shell sends none. */
+    seq?: number
     ip?: string
     updateRecovery?: UpdateRecoveryInput
+    /** #1287: since when a fetched version waits for a free moment; null when nothing waits. A shell before it says neither. */
+    updateWait?: { version: string; since: string; busySecs?: number } | null
   },
-): Promise<{ recoveryReceived: boolean }> {
-  const set: Record<string, unknown> = { lastSeenAt: new Date() }
-  const unset: Record<string, ''> = {}
-  if (input.appVersion) set.appVersion = input.appVersion
-  if (input.hostname) set.hostname = input.hostname
-  if (input.os) set.os = { platform: input.os.platform ?? '', version: input.os.version ?? '', arch: input.os.arch ?? '' }
-  if (input.capabilities) set.capabilities = input.capabilities
+): Promise<{ recoveryReceived: boolean; older: boolean; lost?: true }> {
+  // #1286: `heardAt` with `lastSeenAt` (`seenNow`), and, when a version that keeps none of the till's marks wrote the
+  // row since this one last did, those marks cleared in the same write, which would otherwise hide it.
+  const set: Record<string, unknown> = { ...seenNow(new Date()) }
+  const unset: Record<string, ''> = { ...marksOfAnotherVersion(desktop) }
+  const versionSet: Record<string, unknown> = {}
+  if (input.appVersion) versionSet.appVersion = input.appVersion
+  if (input.hostname) versionSet.hostname = input.hostname
+  if (input.os) versionSet.os = { platform: input.os.platform ?? '', version: input.os.version ?? '', arch: input.os.arch ?? '' }
+  if (input.capabilities) versionSet.capabilities = input.capabilities
+  // #1286, row 93: only the latest report names the till's version, written in one step with the mark of the report
+  // kept. An older one, delayed on its way, is acknowledged and not acted on: as the till's version it would name
+  // one the till has left, which the token exchange reads against the hub's minimum.
+  const taken = await takeReport(desktop, { seq: input.seq, clientTime: input.clientTime }, versionSet)
+  // Its row taken by other processes every time: nothing written, and the shell is told to send it again (503).
+  if (taken === 'lost') return { recoveryReceived: false, older: false, lost: true }
+  const newer = taken === 'taken'
   // ⚠ Field by field, never `lastPresence` whole: that would drop `connId`, which the socket's pod
   // owns, and the desktop would read `stale` everywhere else until its next heartbeat (#565).
   if (input.ip !== undefined) set['lastPresence.ip'] = input.ip
-  const skew = clockSkewMs(input.clientTime)
+  const skew = newer ? clockSkewMs(input.clientTime) : undefined
   if (skew !== undefined) set['lastPresence.clockSkewMs'] = skew
+  // #1287: only the latest report says what waits now (row 93).
+  if (newer && input.updateWait === null) unset['lastPresence.updateWait'] = ''
+  else if (newer && input.updateWait && Number.isFinite(Date.parse(input.updateWait.since))) {
+    const { version, since, busySecs } = input.updateWait
+    // #1526: until when the till's last fiscal command keeps it in use, by the hub's clock (the till's may be hours off).
+    set['lastPresence.updateWait'] = { version, since: new Date(since), ...(busySecs ? { busyUntil: new Date(Date.now() + busySecs * 1000) } : {}) }
+  }
 
   // lgr#999 — sent once by the desktop and kept until the hub says it has it. A report the version
   // it arrives with has already made moot is taken (so the desktop forgets it) and not shown.
-  const running = input.appVersion ?? desktop.appVersion
+  const running = (newer ? input.appVersion : undefined) ?? desktop.appVersion
   const report = normalizeUpdateRecovery(input.updateRecovery)
   if (report) {
     const current = updateRecoveryIsCurrent(report, running)
@@ -683,8 +728,8 @@ export async function reportSelf(
     unset.updateRecovery = ''
   }
 
-  await Desktop.updateOne({ _id: desktop._id }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set })
-  return { recoveryReceived: !!report }
+  await Desktop.updateOne({ _id: desktop._id, orgId: desktop.orgId }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set })
+  return { recoveryReceived: !!report, older: !newer }
 }
 
 /**
@@ -717,6 +762,8 @@ export async function revokeDesktop(
   if (desktop.ephemeral) {
     await Desktop.deleteOne({ _id: desktop._id })
     await endDesktopFamilies(String(desktop._id))
+    // #1287 (B56 mend 3, F3): a till gone on without keeps its devices refused no more once it is gone.
+    await releaseSilentRefused(orgId, String(desktop._id), undefined, true)
     return desktop
   }
 
@@ -725,6 +772,8 @@ export async function revokeDesktop(
   desktop.revokedBy = userId as any
   desktop.revokeReason = reason
   await desktop.save()
+  // #1287 (B56 mend 3, F3): revoked, it will never speak again: its devices print again on the till they go to.
+  await releaseSilentRefused(orgId, String(desktop._id), undefined, true)
   // The sign-ins redeemed on it and its till's PIN sessions stop refreshing. A refresh re-reads the
   // row anyway (`loadActiveDesktop`); ending them here makes it show at once, with its reason.
   await endDesktopFamilies(String(desktop._id))
@@ -749,16 +798,80 @@ export async function updateDesktop(
 ): Promise<IDesktop> {
   const desktop = await Desktop.findOne({ _id: desktopId, orgId })
   if (!desktop) throw new DesktopError(404, 'not_found', 'Desktop not found.')
+  // #1434 (N5): what the row was, so that a move refused after its write leaves nothing of the request written.
+  const before = { name: desktop.name, nameAdminSet: desktop.nameAdminSet, startPath: desktop.startPath }
+  const undo: Undo = {}
 
   if (input.name !== undefined && input.name !== desktop.name) {
     desktop.name = input.name
     // ⚠ From now on the desktop's own reported name loses, including across re-enrollment.
     desktop.nameAdminSet = true
+    undo.name = { wrote: input.name, was: before.name, adminSet: before.nameAdminSet }
   }
+  const had = (desktop.fiscalDeviceIds ?? []).map(String)
+  const movedOff = input.fiscalDeviceIds === undefined ? [] : had.filter(id => !input.fiscalDeviceIds!.includes(id))
+  const movedOn = input.fiscalDeviceIds === undefined ? [] : [...new Set(input.fiscalDeviceIds.filter(id => !had.includes(id)))]
+  // #1425 (item 5): a till in its turn carries the devices its yes refuses, and no other: refused before anything is
+  // written. A turn's devices are fixed at its yes, so a device added meanwhile would print while the till installs.
+  if (movedOn.length && (await liveTurnOf(orgId, String(desktop._id)))) throw tillUpdating()
   if (input.fiscalDeviceIds !== undefined) desktop.fiscalDeviceIds = input.fiscalDeviceIds as any
-  if (input.startPath !== undefined) desktop.startPath = input.startPath || undefined
+  if (input.startPath !== undefined && (input.startPath || undefined) !== before.startPath) {
+    desktop.startPath = input.startPath || undefined
+    undo.startPath = { wrote: input.startPath || undefined, was: before.startPath }
+  }
   await desktop.save()
+  if (movedOn.length) {
+    // Read again after the write: a yes kept between the look above and the write has not seen the device (the yes
+    // reads the till's devices after it keeps its own write, `till-turn-confirm.service.ts#confirmTurn`, so one of the two
+    // sees the other). At `asked` the yes to come reads it; past it, the device is taken off again.
+    const live = await liveTurnOf(orgId, String(desktop._id))
+    if (live && live.step !== 'asked' && movedOn.some(id => !live.deviceIds.includes(id))) {
+      await undoUpdate(orgId, desktop._id, undo, movedOn, movedOff)
+      throw tillUpdating()
+    }
+  }
+  // #1287 (B56 mend 3, F3): a device moved off a till gone on without is refused for it no more.
+  if (movedOff.length) await releaseSilentRefused(orgId, String(desktop._id), movedOff)
   return desktop
+}
+
+/** #1434 (N5): what a request wrote of the name and the start page, and what they were before it. */
+type Undo = {
+  name?: { wrote: string; was: string; adminSet: boolean | undefined }
+  startPath?: { wrote: string | undefined; was: string | undefined }
+}
+
+/** A field's value as a filter: absent when it is unset. */
+const valueOrAbsent = (v: string | undefined) => (v === undefined ? { $exists: false } : v)
+
+/**
+ * #1434 (N5): a move refused after its write writes nothing of the request: the devices moved on are taken off again,
+ * those moved off put back, and the name and the start page as they were. Mend 1 (F4): each only while it still holds
+ * what this request wrote (a change by another meanwhile is kept), and a device moved off put back only while no other
+ * till carries it (another request may have moved it there meanwhile).
+ */
+async function undoUpdate(orgId: string, id: unknown, undo: Undo, movedOn: string[], movedOff: string[]): Promise<void> {
+  await Desktop.updateOne({ _id: id, orgId }, { $pull: { fiscalDeviceIds: { $in: movedOn } } })
+  if (undo.name) {
+    await Desktop.updateOne({ _id: id, orgId, name: undo.name.wrote }, { $set: { name: undo.name.was, nameAdminSet: undo.name.adminSet ?? false } })
+  }
+  if (undo.startPath) {
+    const back = undo.startPath.was === undefined ? { $unset: { startPath: '' } } : { $set: { startPath: undo.startPath.was } }
+    await Desktop.updateOne({ _id: id, orgId, startPath: valueOrAbsent(undo.startPath.wrote) }, back)
+  }
+  for (const device of movedOff) {
+    if (await Desktop.exists({ orgId, _id: { $ne: id }, status: 'active', fiscalDeviceIds: device })) continue
+    await Desktop.updateOne({ _id: id, orgId }, { $addToSet: { fiscalDeviceIds: device } })
+  }
+}
+
+/** #1425 (item 5): the words of a device move refused while the till installs. */
+function tillUpdating(): DesktopError {
+  return new DesktopError(
+    409,
+    'till_updating',
+    'This till is installing an update, so a fiscal device cannot be added to it now. Add it once the update is done, in a few minutes.',
+  )
 }
 
 /**

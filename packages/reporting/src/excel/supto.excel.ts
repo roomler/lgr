@@ -7,6 +7,7 @@
 
 import { createWorkbook, finalizeWorkbook, styleHeaderRow, formatCurrency, formatDate } from './base.excel.js'
 import { paymentMethodLabel } from '../i18n.js'
+import { returnLeavesWarehouse } from 'config/movement-warehouses'
 
 // ── 18.1 Summarized Sales ──
 
@@ -333,15 +334,17 @@ export async function generateTable188(
   const periodCredits = new Map<string, { qty: number; value: number }>()
 
   for (const m of movements) {
+    // A return naming From alone (to a supplier, the revert of a receipt) takes goods out: a dispatch here (#1378).
+    const leaves = returnLeavesWarehouse(m)
     for (const line of m.lines || []) {
       const pid = line.productId
-      if (['receipt', 'return', 'production_in'].includes(m.type)) {
+      if (['receipt', 'return', 'production_in'].includes(m.type) && !leaves) {
         const cur = periodDebits.get(pid) || { qty: 0, value: 0 }
         cur.qty += line.quantity
         cur.value += line.totalCost || line.quantity * (line.unitCost || 0)
         periodDebits.set(pid, cur)
       }
-      if (['dispatch', 'production_out'].includes(m.type)) {
+      if (['dispatch', 'production_out'].includes(m.type) || leaves) {
         const cur = periodCredits.get(pid) || { qty: 0, value: 0 }
         cur.qty += line.quantity
         cur.value += line.totalCost || line.quantity * (line.unitCost || 0)
@@ -410,7 +413,7 @@ export async function generateTable189(data: {
   wsCont.columns = [
     { header: 'Type', key: 'type', width: 12 },
     { header: 'Company', key: 'companyName', width: 30 },
-    { header: 'Tax ID', key: 'taxId', width: 18 },
+    { header: 'Tax Number', key: 'taxNumber', width: 18 },
     { header: 'VAT #', key: 'vatNumber', width: 18 },
     { header: 'Active', key: 'isActive', width: 8 },
     { header: 'Created', key: 'createdAt', width: 14 },
@@ -421,7 +424,7 @@ export async function generateTable189(data: {
   for (const c of data.contacts) {
     wsCont.addRow({
       type: c.type, companyName: c.companyName || `${c.firstName} ${c.lastName}`,
-      taxId: c.taxId || '', vatNumber: c.vatNumber || '',
+      taxNumber: c.taxNumber || '', vatNumber: c.vatNumber || '',
       isActive: c.isActive ? 'Yes' : 'No',
       createdAt: c.createdAt ? formatDate(new Date(c.createdAt)) : '',
       updatedAt: c.updatedAt ? formatDate(new Date(c.updatedAt)) : '',

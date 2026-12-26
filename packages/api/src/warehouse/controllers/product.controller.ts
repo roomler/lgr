@@ -2,12 +2,16 @@ import { Elysia, t } from 'elysia'
 import { AnObject } from 'services/http/body-schemas'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
-import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
+import { createAuditEntry } from 'services/biz/audit-log.service'
+import { removeUnusedProduct } from 'services/biz/product-delete.service'
+import { recordProductTags, updateProductAs } from 'services/biz/product-save.service'
+import { importProducts, readImportUpload } from 'services/biz/product-import.service'
 import { resolveProductListFilter } from 'services/biz/product-list-query'
 import { lookupProductCode } from 'services/biz/product-code-lookup'
 import { QuickProductError, createQuickProduct } from 'services/biz/quick-product.service'
 import { createWithSku, peekNextSku } from 'services/biz/product-sku.service'
 import { findProductsByTierPrice, tierForSortKey } from 'services/biz/product-tier-sort'
+import { allowLongRequest } from '../../lib/long-request.js'
 import { findProductsByStockColumn, stockColumnForSortKey } from 'services/biz/product-stock-sort'
 import { can, grantOf } from 'services/biz/access/evaluate'
 import { exportProducts } from 'services/biz/product-export.service'
@@ -131,13 +135,7 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
 
       createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'warehouse', entityType: 'product', entityId: product.id, entityName: (product as any).name })
 
-      // Upsert tags
-      if (body.tags?.length) {
-        for (const value of body.tags) {
-          const existing = await r.tags.findOne({ orgId, type: 'product', value } as any)
-          if (!existing) await r.tags.create({ orgId, type: 'product', value } as any)
-        }
-      }
+      await recordProductTags(orgId, body.tags)
 
       return { product: redactProduct(grant, product as any) }
     },
@@ -174,16 +172,20 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
       }),
     },
   )
-  // FR-22.30: „+ Нов продукт „…"" from a receipt or bill line — the next SKU, the org's tier
-  // template, „Общи" unless a category is chosen. 409 `product_exists` (with the article) for a
-  // name the catalog already has. See services/biz/quick-product.service.ts.
+  // FR-22.30: „+ Нов продукт „…"" from a document line, and the New Product button beside its search: the next SKU (or
+  // the one typed), the org's tier template under what the form set, „Общи" unless a category is chosen. 409
+  // `product_exists` (with the article) for a name the catalog already has. See services/biz/quick-product.service.ts.
+  // Since 2026-12-14 the line's dialog is the product form, and this schema names each of its fields
+  // (`integration/product-form-fields.flow.test.ts` holds the two to each other): one it does not name never arrives.
   .post(
     '/quick',
     async ({ params: { orgId }, body, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       try {
         const grant = grantOf(user as any)
-        return { product: redactProduct(grant, await createQuickProduct(orgId, user, keepStoredCosts(grant, body, null) as typeof body) as any) }
+        const product = await createQuickProduct(orgId, user, keepStoredCosts(grant, body, null) as typeof body)
+        await recordProductTags(orgId, body.tags)
+        return { product: redactProduct(grant, product as any) }
       } catch (e: any) {
         if (e instanceof QuickProductError) return status(e.statusCode, { code: e.code, message: e.message, ...(e.details || {}) })
         throw e
@@ -194,10 +196,25 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
       body: t.Object({
         name: t.String({ minLength: 1, maxLength: 300 }),
         unit: t.Optional(t.String({ minLength: 1 })),
-        categoryId: t.Optional(t.String()),
+        categoryId: t.Optional(t.Union([t.String(), t.Null()])),
+        category: t.Optional(t.String()),
         taxRate: t.Optional(t.Number({ minimum: 0, maximum: 100 })),
         purchasePrice: t.Optional(t.Number({ minimum: 0 })),
         sellingPrice: t.Optional(t.Number({ minimum: 0 })),
+        sku: t.Optional(t.String()),
+        barcode: t.Optional(t.String()),
+        tariffCode: t.Optional(t.String({ maxLength: PRODUCT_TARIFF_CODE_MAX })),
+        code: t.Optional(t.String({ maxLength: PRODUCT_CODE_MAX })),
+        description: t.Optional(t.String()),
+        type: t.Optional(PRODUCT_TYPE),
+        isActive: t.Optional(t.Boolean()),
+        trackInventory: t.Optional(t.Boolean()),
+        minStockLevel: t.Optional(t.Number()),
+        maxStockLevel: t.Optional(t.Number()),
+        costingMethod: t.Optional(t.Union([t.Literal('wac'), t.Literal('fifo'), t.Literal('lifo'), t.Literal('fefo'), t.Literal('standard'), t.Null()])),
+        standardCost: t.Optional(t.Union([t.Number(), t.Null()])),
+        tags: t.Optional(t.Array(t.String())),
+        priceTiers: t.Optional(t.Array(AnObject)),
       }),
     },
   )
@@ -221,6 +238,20 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
     const { bytes, contentType, filename } = done.file
     return new Response(bytes, { headers: { 'content-type': contentType, 'content-disposition': `attachment; filename="${filename}"` } })
   }, { isSignIn: true, body: PRODUCT_EXPORT_BODY })
+  // The Products page's Import (owner, 2026-12-14, #1225; `config/product-import`, `services/biz/product-import.service.ts`):
+  // the Export's Excel file back, any of its columns in any order, matched by SKU. `dryRun` answers what it would
+  // change and writes nothing; without it the ticked fields are saved through the form's path, and a quantity per
+  // warehouse is booked as a completed inventory count. Multipart: `file` and `options` (JSON), read by hand.
+  // A file of every article with every row changed is a minute's work (25,000 rows: 59 s, measured): past Elysia's 30 s.
+  .post('/import', async ({ params: { orgId }, body, request, server, user, status }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    allowLongRequest(server, request)
+    const upload = await readImportUpload(body, request)
+    if ('refusal' in upload) return status(upload.refusal.statusCode, upload.refusal.body)
+    const done = await importProducts(orgId, upload, user)
+    if ('refusal' in done) return status(done.refusal.statusCode, done.refusal.body)
+    return done.summary
+  }, { isSignIn: true })
   // The SKU an article created without one gets next, without drawing it: what the new-article form shows.
   .get('/next-sku', async ({ params: { orgId }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -254,22 +285,12 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
         }))
       }
 
-      // FR-27.6: a role that read the product without its costs keeps the stored ones: its body has none to send,
-      // and the tiers it sends come back with the cost slot and every margin as stored.
-      const grant = grantOf(user as any)
-      const product = await r.products.updateInOrg(id, orgId, keepStoredCosts(grant, body, existing as any) as any)
+      // The save keeps what the role may not see, audits and records the tags: `services/biz/product-save.service.ts`,
+      // the path the Products import (#1225) saves each article through too.
+      const product = await updateProductAs(orgId, id, body as Record<string, unknown>, user, { existing })
+      if (!product) return status(404, { message: 'Product not found' })
 
-      createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'warehouse', entityType: 'product', entityId: id, entityName: (product as any).name, changes: diffChanges(existing as any, product as any) })
-
-      // Upsert tags
-      if (body.tags?.length) {
-        for (const value of body.tags) {
-          const existingTag = await r.tags.findOne({ orgId, type: 'product', value } as any)
-          if (!existingTag) await r.tags.create({ orgId, type: 'product', value } as any)
-        }
-      }
-
-      return { product: redactProduct(grant, product as any) }
+      return { product: redactProduct(grantOf(user as any), product as any) }
     },
     {
       isSignIn: true,
@@ -311,9 +332,16 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
     const existing = await r.products.findOne({ id, orgId } as any)
     if (!existing) return status(404, { message: 'Product not found' })
 
+    const entityName = (existing as any).name
+    // Owner, 2026-12-23 (#1564): a product nothing uses goes for good, any other is deactivated.
+    if (await removeUnusedProduct(orgId, id)) {
+      createAuditEntry({ orgId, userId: user.id, action: 'delete', module: 'warehouse', entityType: 'product', entityId: id, entityName })
+      return { message: 'Product deleted', deleted: true }
+    }
+
     await r.products.updateInOrg(id, orgId, { isActive: false, deactivatedAt: new Date() } as any)
 
-    createAuditEntry({ orgId, userId: user.id, action: 'deactivate', module: 'warehouse', entityType: 'product', entityId: id, entityName: (existing as any).name })
+    createAuditEntry({ orgId, userId: user.id, action: 'deactivate', module: 'warehouse', entityType: 'product', entityId: id, entityName })
 
-    return { message: 'Product deactivated' }
+    return { message: 'Product deactivated', deleted: false }
   }, { isSignIn: true })

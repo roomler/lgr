@@ -1,4 +1,4 @@
-import { formatDate, formatNumber } from '../../format/format'
+import { formatDate, formatQuantity } from '../../format/format'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { hasNoReorderLevels, reorderPosition, toOrderQuantity } from 'config/reorder-quantity'
 import { accessGrant, useAccess } from '../../access/useAccess'
@@ -116,6 +116,9 @@ export function useProductList(opts: UseProductListOptions) {
   const categoryFilter = ref<string | null>(null)
   const typeFilter = ref<string | null>(null)
   const tagFilter = ref<string[]>([])
+  // #1224: the tags a price carries (a price slot's contact tags, an older tag price's). Not the till's: its catalogue
+  // is the cash register's own.
+  const priceTagFilter = ref<string[]>([])
   const warehouseFilter = ref<string | null>(null)
   const activeFilter = ref<ActiveFilter>('active')
   // FR-28.3: the supplier ids and the two stock bounds are what the user chose; the bounds are typed, so they are
@@ -132,6 +135,7 @@ export function useProductList(opts: UseProductListOptions) {
     category: categoryFilter.value,
     type: typeFilter.value,
     tags: tagFilter.value,
+    priceTags: priceTagFilter.value,
     warehouse: warehouseFilter.value,
     status: activeFilter.value,
     supplierIds: supplierFilter.value,
@@ -181,6 +185,7 @@ export function useProductList(opts: UseProductListOptions) {
       { key: 'category', ref: categoryFilter },
       { key: 'type', ref: typeFilter },
       { key: 'tags', ref: tagFilter, codec: 'csv' },
+      { key: 'priceTags', ref: priceTagFilter, codec: 'csv' },
       { key: 'warehouse', ref: warehouseFilter },
       // The default is declared, so a bare URL stays bare and means "active articles".
       { key: 'status', ref: activeFilter, default: 'active', sanitize: (v) => ((ACTIVE_FILTERS as readonly string[]).includes(v) ? v : undefined) },
@@ -442,6 +447,7 @@ export function useProductList(opts: UseProductListOptions) {
     categoryFilter.value = null
     typeFilter.value = null
     tagFilter.value = []
+    priceTagFilter.value = []
     warehouseFilter.value = null
     activeFilter.value = 'active'
     supplierFilter.value = []
@@ -463,7 +469,7 @@ export function useProductList(opts: UseProductListOptions) {
   // ── what a cell says ──
   const fmtPrice = (amount: number, currency?: string) => formatUnitPrice(amount, currency || opts.baseCurrency() || 'EUR', opts.locale())
   const fmtDate = (iso?: string) => (iso ? formatDate(iso, { lang: opts.locale() }) : '')
-  const fmtQty = (n: number) => formatNumber(n || 0, { lang: opts.locale(), maxDecimals: 3 })
+  const fmtQty = (n: number) => formatQuantity(n || 0, { lang: opts.locale() })
   const stockFor = (id: string): StockBadge[] => (stockMap.value[id] || []).filter((s) => (s.quantity || 0) !== 0)
   const supplyFor = (id: string): SupplyTotals => supplyMap.value[id] || NO_SUPPLY
   const factsOf = (id: string): SupplierFact[] => supplierMap.value[id] || []
@@ -489,7 +495,7 @@ export function useProductList(opts: UseProductListOptions) {
     source,
     seesSuppliers,
     // filters
-    search, debouncedSearch, categoryFilter, typeFilter, tagFilter, warehouseFilter, activeFilter,
+    search, debouncedSearch, categoryFilter, typeFilter, tagFilter, priceTagFilter, warehouseFilter, activeFilter,
     supplierFilter, noSupplier, supplierSearch, stockMin, stockMax, belowMin, projected,
     outOfStockOn, toggleOutOfStock, filters, hasActiveFilters,
     // the table

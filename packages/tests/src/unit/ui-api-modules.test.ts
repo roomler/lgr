@@ -16,7 +16,8 @@ const PACKAGES = resolve(import.meta.dir, '..', '..', '..')
 const CONVERTED = [
   // The modules of each make at least this many calls: the screens' requests are there, not gone.
   { pkg: 'web/src/modules/inventory', calls: 40 },
-  { pkg: 'web/src/modules/invoicing', calls: 100 },
+  // 95 since the payment and cash orders' pages went, and with them their modules' calls (#1223).
+  { pkg: 'web/src/modules/invoicing', calls: 95 },
 ] as const
 
 /** `httpClient.get(…)`, `httpClient.post<T>(…)`, `axios.put(…)`: a request made where it stands. */

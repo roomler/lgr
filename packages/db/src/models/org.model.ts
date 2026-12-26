@@ -127,6 +127,10 @@ export interface IOrg extends Document {
     }
     inventory?: {
       defaultCostingMethod?: string
+      /**
+       * „Allow Negative Stock" (#1240): an invoice's issue, and a received bill's void, may take more than the
+       * warehouse holds (`orgAllowsNegativeStock`). Default false. The till has its own, `cashRegister.allowNegativeStock`.
+       */
       allowNegativeStock?: boolean
       autoPostJournalEntries?: boolean
       defaultInventoryAccountId?: string
@@ -139,8 +143,8 @@ export interface IOrg extends Document {
        * Whether the till may sell what the warehouse does not hold (FR-21.16). Unset means YES,
        * which is what the till always did: it never checked. `false` checks the stock before a
        * receipt can print, and refuses the sale. Not `inventory.allowNegativeStock`, which
-       * defaults to false and which no code read: following it would have made every till that
-       * never touched it refuse sales.
+       * defaults to false: following it would have made every till that never touched it refuse
+       * sales. That one is the invoices' (#1240).
        */
       allowNegativeStock?: boolean
       /**
@@ -149,6 +153,36 @@ export interface IOrg extends Document {
        * connected. `false` is for an org with no device at all — a demo or a test org.
        */
       requireConnectedDevice?: boolean
+      /**
+       * FR-9.11 (#1349): a session somebody forgot to close closes by itself at `time` (`HH:MM`, the org's own
+       * `timezone`), on the org's home. Off unless the org turns it on. People close their own sessions as before:
+       * this touches only one still open at that time, opened before it.
+       */
+      autoClose?: { enabled?: boolean; time?: string }
+    }
+    /** The invoicing app's own settings. */
+    invoicing?: {
+      /**
+       * FR-35 R6: the payment methods (`IInvoice.paymentMethod` keys) whose documents must be delivered. Shown, never
+       * blocking: such a document not fully delivered is marked on the lists and the form. UNSET reads as
+       * `['bank_transfer']` (`config/deliveries#deliveryRequiredMethodsOf`); an empty list names none.
+       */
+      deliveryRequiredPaymentMethods?: string[]
+      /**
+       * #1485 (owner, 2026-12-21): whether a sales document (an invoice, an offer, a proforma, a credit or a debit
+       * note, a cash sale) may carry a line without an article, a description typed in. UNSET reads as YES, what every
+       * org did before (`config/zero-lines#typedLinesAllowedOf`); `false` refuses such a line for every role, the
+       * Administrator's too (regal-pz and regal-sf, migration 0036). Where it is allowed, a typed line's price is still
+       * `sales-docs.manual-price`'s to give.
+       */
+      allowTypedLines?: boolean
+      /**
+       * #1537 (owner, 2026-12-22): whether a new document (an invoice, a quote, a note, a cash sale, a bill, a stock
+       * note) rounds each line's quantity × price to the cent before it sums them. UNSET reads as NO
+       * (`config/line-rounding#lineRoundingOf`). On at regal-pz and regal-sf (migration 0037). A document keeps the rule
+       * it was made with (`Invoice.roundsLines`).
+       */
+      roundLines?: boolean
     }
     /**
      * FR-27 (#529): which model decided access, as last switched (`legacy`, `shadow`, `roles`). Read by nothing since
@@ -307,7 +341,9 @@ const orgSchema = new Schema<IOrg>(
       baseCurrency: { type: String, default: 'EUR' },
       fiscalYearStart: { type: Number, default: 1 },
       dateFormat: { type: String, default: 'DD.MM.YYYY' },
-      timezone: { type: String, default: 'Europe/Berlin' },
+      // #1402: Bulgarian time, the zone LGR's orgs keep and the one every reader falls back to (`orgTimeZone`). It was
+      // Europe/Berlin, an hour behind: from 00:00 to 01:00 Sofia time such an org's day was still the day before.
+      timezone: { type: String, default: 'Europe/Sofia' },
       locale: { type: String, default: 'en' },
       // No default: unset is "no badge", so no org needs a backfill.
       environment: { type: String, enum: ['prod', 'dev'] },
@@ -336,6 +372,19 @@ const orgSchema = new Schema<IOrg>(
       cashRegister: {
         allowNegativeStock: Boolean,
         requireConnectedDevice: Boolean,
+        autoClose: {
+          enabled: Boolean,
+          time: { type: String, match: /^([01]\d|2[0-3]):[0-5]\d$/ },
+        },
+      },
+      // FR-35 R6. ⚠ `default: undefined`: an array path defaults to `[]`, which would read as "none required" on every
+      // org that never chose, where unset means the default (`['bank_transfer']`).
+      invoicing: {
+        deliveryRequiredPaymentMethods: { type: [String], default: undefined },
+        // #1485. No default: unset is "allowed", so no org needs a backfill and a lean read sees what was chosen.
+        allowTypedLines: Boolean,
+        // #1537. No default: unset is "no", what every org did before.
+        roundLines: Boolean,
       },
       // FR-27: unset is `legacy`.
       access: {

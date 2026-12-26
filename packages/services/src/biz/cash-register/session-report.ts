@@ -82,15 +82,17 @@ const sum = (ns: number[]) => ns.reduce((s, n) => s + n, 0)
  * negative line), the lines' own figures stand, as before.
  */
 function rowByRate(row: any): ByRate {
-  const lines: ByRate = new Map()
+  // A rate's lines summed at full precision, then to the cent (#1368): never each line rounded first.
+  const raw = new Map<number, { gross: number; vat: number }>()
   for (const l of row.lines || []) {
     const rate = Number(l.taxRate) || 0
-    const acc = lines.get(rate) || { gross: 0, vat: 0 }
+    const acc = raw.get(rate) || { gross: 0, vat: 0 }
     // A till row's line total is net; its tax is beside it.
-    acc.gross += toCents(l.lineTotal) + toCents(l.taxAmount)
-    acc.vat += toCents(l.taxAmount)
-    lines.set(rate, acc)
+    acc.gross += (Number(l.lineTotal) || 0) + (Number(l.taxAmount) || 0)
+    acc.vat += Number(l.taxAmount) || 0
+    raw.set(rate, acc)
   }
+  const lines: ByRate = new Map([...raw].map(([rate, a]) => [rate, { gross: toCents(a.gross), vat: toCents(a.vat) }]))
   const rates = [...lines.keys()]
   if (!rates.length) return lines
   const total = toCents(row.total)
@@ -122,6 +124,33 @@ function deviceZOf(z: any): SessionReport['deviceZ'] {
     ...(hasTotal ? { fmTotal: z.fmTotal } : {}),
     turnover: (z.turnover || []).filter((t: any) => t.amount).map((t: any) => ({ group: t.group, amount: t.amount })),
   }
+}
+
+/**
+ * #1349 (sixteenth review): why a session's report did not print when the server failed, not the device (the turn's
+ * opener on the database, the org's read): one fixed sentence, stored as the session's `reportError` and answered by
+ * the close, the report's read and a reprint (`reason: 'unreadable'`), which a page says in the org's language. The
+ * database's own text, its host and port, go to the log under a ref, never to a person (S-12).
+ */
+export const REPORT_UNREADABLE = 'The session report could not be printed: the server could not read its data. Print it again later.'
+
+/**
+ * #1349 (seventeenth review): `REPORT_UNREADABLE` as it is stored and answered, with the ref its log line carries, so a
+ * person can quote it: "… Print it again later. (ref 0123456789)".
+ */
+export function reportUnreadable(ref: string): string {
+  return `${REPORT_UNREADABLE} (ref ${ref})`
+}
+
+/** The code of a session report's failure a page says in its own words (`REPORT_UNREADABLE`), or undefined. */
+export function reportErrorCode(error: unknown): 'unreadable' | undefined {
+  return typeof error === 'string' && error.startsWith(REPORT_UNREADABLE) ? 'unreadable' : undefined
+}
+
+/** The ref of an unreadable report's failure (`reportUnreadable`), answered beside its code; undefined for any other. */
+export function reportErrorRef(error: unknown): string | undefined {
+  if (!reportErrorCode(error)) return undefined
+  return /\(ref ([0-9a-f]+)\)$/.exec(String(error))?.[1]
 }
 
 /**
@@ -199,7 +228,8 @@ export function buildSessionReport(
     drawer: {
       opening: cents(session.openingBalance),
       ...(session.deviceFloat ? { onDevice: session.deviceFloat.state === 'registered' } : {}),
-      ...(cash ? { expected: cents(cash.expected), counted: cents(cash.counted ?? 0), difference: cents(cash.difference ?? 0) } : {}),
+      // FR-9.11: a session closed by itself was counted by nobody: expected only, and no counted figure invented.
+      ...(cash ? { expected: cents(cash.expected), ...(cash.counted !== undefined ? { counted: cents(cash.counted), difference: cents(cash.difference ?? 0) } : {}) } : {}),
     },
     ...(numbers.length ? { documents: { first: numbers[0], last: numbers[numbers.length - 1] } } : {}),
     ...(receipts.length ? { receipts: { first: receipts[0], last: receipts[receipts.length - 1] } } : {}),

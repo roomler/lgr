@@ -1,0 +1,61 @@
+/**
+ * What a role is told of the document an import found already in the system (#1551). The analysis and the commit name
+ * it by its id and number; a role that does not read documents of that kind is told only that it is here. The document
+ * still counts as a duplicate, so it stays out of the pre-selection and is not booked twice.
+ */
+import { mayRead, mayReadMovements, type ImportActor } from './target-access.js'
+
+/** `dedupe.ts` says more; `docWarningText` has a sentence for this one too. */
+export const ALREADY_HERE = 'already in the system'
+
+/** The duplicate is of the document's own kind: `dedupe.ts` looks for the same type and direction. */
+function readsDuplicate(user: ImportActor, target: unknown, mapped: any): boolean {
+  if (target === 'movement') return mayReadMovements(user)
+  // A cash sale is a sale whatever direction the body gives it, as `kindOfImport` has it.
+  return mayRead(user, mapped?.type === 'cash_sale' ? { type: 'cash_sale', direction: 'outgoing' } : mapped)
+}
+
+/**
+ * An analysis (a job's, or the one a stored document keeps) as this role may read it. ⚠ The Files list leaves the mapping
+ * out: the analysis's own direction then says a purchase from a sale, and a reader makes no quote.
+ */
+export function duplicateFor<T extends Record<string, any>>(user: ImportActor, a: T, target: unknown = a?.target): T {
+  if (!a?.duplicate || typeof a.duplicate !== 'object' || readsDuplicate(user, target, a.mapped ?? { direction: a.direction })) return a
+  return { ...a, duplicate: { reason: ALREADY_HERE } }
+}
+
+/** A commit's answer for one document, the same. */
+export function duplicateResultFor<T extends { duplicate?: boolean; id?: string; number?: string }>(user: ImportActor, target: unknown, mapped: any, r: T): T {
+  if (!r?.duplicate || readsDuplicate(user, target, mapped)) return r
+  const said: T & { error?: string } = { ...r, error: ALREADY_HERE }
+  delete said.id
+  delete said.number
+  return said
+}
+
+/**
+ * A row of the Files list: `supersededBy` is the number of the document that won. Its state still says that there is one.
+ * ⚠ The number outlives the analysis it was stamped with (a re-upload drops the one and keeps the other), and the kind of
+ * the new one says nothing of it: outside the state `superseded` it is told to nobody but who reads every kind.
+ */
+export function supersededFor<T extends { status?: string; supersededBy?: string }>(user: ImportActor, doc: T, kind: { target: string; mapped: unknown } | undefined): T {
+  if (!doc.supersededBy) return doc
+  if (doc.status === 'superseded' && kind && readsDuplicate(user, kind.target, kind.mapped)) return doc
+  const { supersededBy: _number, ...rest } = doc
+  return rest as T
+}
+
+/** `till-overlap.ts#tillOverlapWarning` where it names the booked cash sale, not the day's own export. */
+const NAMED_TILL = /( are covered by )(?!the day's till export \()[^(]*\([^)]*\)\./
+const withoutTill = (warning: string): string => warning.replace(NAMED_TILL, '$1a cash sale already booked, which your role may not see.')
+
+/** An analysis whose warnings name the day's cash sale (#1556), as this role may read it. The stored one keeps the number. */
+export function tillFor<T extends Record<string, any>>(user: ImportActor, a: T): T {
+  if (mayRead(user, { type: 'cash_sale', direction: 'outgoing' })) return a
+  const of = (warnings: unknown) => (Array.isArray(warnings) ? warnings.map(withoutTill) : warnings)
+  return {
+    ...a,
+    ...(a.warnings ? { warnings: of(a.warnings) } : {}),
+    ...(a.diagnostics?.warnings ? { diagnostics: { ...a.diagnostics, warnings: of(a.diagnostics.warnings) } } : {}),
+  }
+}

@@ -1,53 +1,63 @@
 import { Elysia, t } from 'elysia'
 import { grantOf } from 'services/biz/access/evaluate'
 import { kindOfDocument, readsKind } from 'config/access'
-import { representativeOf } from 'config/party-identity'
-import { documentSigners } from 'config/document-signers'
+import { QTY_DECIMALS, roundPrice, roundTo } from 'config/price-precision'
+import { inDeliveryScope } from 'config/deliveries'
+import { legacyCompanionSource } from 'services/biz/deliveries/delivery-read.service'
 import { assertHomeIsHere, HomeElsewhereError } from 'db/home/home'
 import { AppAuthService } from '../auth/app-auth.service.js'
-import { Invoice, Contact, Org, Product } from 'db/models'
+import { Invoice, Org, Product } from 'db/models'
 import { generateInvoicingListXLSX, type InvoiceExportRow } from 'reporting/excel/invoicing-list.excel'
 import { generateInvoicingListPDF } from 'reporting/pdf/invoicing-list.pdf'
 import { generateCashAggXLSX, CASH_AGG_KEYS, type CashAggRow, type CashAggSection } from 'reporting/excel/cash-agg.excel'
 import { generateCashAggPDF } from 'reporting/pdf/cash-agg.pdf'
 import { generateInvoicingSingleXLSX } from 'reporting/excel/invoicing-single.excel'
 import { generateInvoicePDF, HEADER_NOTE_MAX } from 'reporting/pdf/invoice.pdf'
-import { generateCompanionDocPDF, type CompanionDocData } from 'reporting/pdf/companion-doc.pdf'
+import { generateCompanionDocPDF } from 'reporting/pdf/companion-doc.pdf'
 import { generateCompanionDocXLSX } from 'reporting/excel/companion-doc.excel'
 import { billMovementsPrint } from 'services/biz/stock-movement-print.service'
-import { personNameOf } from 'services/biz/creator-name'
 import { docTitleFor, exportI18n } from 'reporting/i18n'
-import { sourceDocLabel } from 'reporting/companion-doc.i18n'
-import { getNextCompanionNumber, companionNumberField, buildPaymentMethodFilter, invoiceSortField, type CompanionDocKind } from './invoice.controller.js'
+import { buildCompanionData } from '../lib/companion-data.js'
+export { buildCompanionData }
+import { getNextCompanionNumber, companionNumberField, buildPaymentMethodFilter, type CompanionDocKind } from './invoice.controller.js'
+import { chooseListSort, putsDraftsFirst } from 'config/list-sorts'
+import { orderedListIds, sortOf } from 'services/biz/document/document-list'
+import { firstDraftsFirst } from 'services/biz/drafts-first'
 import { canExport, canWrite } from '../lib/export-access.js'
 import { emailRequestBlock, isValidRecipient, RESEND_WINDOW_MS } from '../lib/email-guards.js'
 import { getOrgLogoDataUri } from 'services/biz/org-logo.service'
-import { moneySign } from 'services/biz/money-sign'
 import { orgFooterLine, renderInvoicePdf } from '../lib/invoice-pdf.js'
-import { lineColumnsAsked, mailLineColumnsAsked, sheetWithLines } from '../lib/print-line-columns.js'
+import { lineColumnsAsked, listLineSpec, mailLineColumnsAsked, sheetWithLines } from '../lib/print-line-columns.js'
+import { toExportRows } from '../lib/export-rows.js'
 import { sendEmail } from 'services/biz/email.service'
 import { buildEmailHtml } from 'services/biz/doc-email/body'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { EmailLog } from 'db/models'
-import { BULGARIAN_TIME_ZONE, localDayWindow } from 'services/biz/local-day'
-import { NOT_UNPROVED_STORNO } from 'services/biz/sale-counting'
+import { BULGARIAN_TIME_ZONE, endOfDate, localDayWindow } from 'services/biz/local-day'
+import { NOT_UNPROVED_STORNO, printsHere } from 'services/biz/sale-counting'
 
 const MAX_ROWS = 1000
 
 // Columns allowed in the export request. Kept in sync with useExportColumns.ts.
 // Unknown keys are rejected with 400 to catch drift early.
 const ALLOWED_COLUMN_KEYS = new Set([
-  'number', 'type', 'issueDate', 'dueDate', 'contactName', 'contactTaxId', 'status', 'currency',
+  'number', 'type', 'issueDate', 'dueDate', 'contactName', 'contactTaxId', 'contactVatNumber', 'status', 'currency',
   'subtotal', 'taxTotal', 'total', 'amountPaid', 'amountDue', 'reference', 'paymentMethod',
   'lineNo', 'description', 'quantity', 'unit', 'unitPrice', 'discount', 'taxRate', 'lineTotal',
 ])
 
-const ALLOWED_SORT_FIELDS = new Set([
-  'createdAt', 'updatedAt', 'issueDate', 'dueDate', 'invoiceNumber', 'total', 'status', 'amountDue',
-])
-
-function isAllowedSortField(key: string): boolean {
-  return ALLOWED_SORT_FIELDS.has(key)
+/**
+ * The documents of a list export, in the grid's sort as `GET /invoices` pages it (`config/list-sorts`): a key the list
+ * does not declare is its default, the number, the highest first; under the number the drafts first (#1296). Owner,
+ * 2026-12-12: the export follows the grid, and a grid sorted by the contact, the currency or the tax answered 400 here.
+ */
+async function exportedInvoices(filter: Record<string, any>, sortBy: unknown, sortOrder: unknown, max: number = MAX_ROWS): Promise<any[]> {
+  const sort = chooseListSort('invoices', sortBy, sortOrder)
+  const ids = await orderedListIds(filter, sort, max)
+  const read = (part: Record<string, any>, skip: number, limit: number) => Invoice.find(part).sort(sortOf(sort)).skip(skip).limit(limit).lean().exec()
+  if (!ids) return putsDraftsFirst('invoices', sort.field) ? firstDraftsFirst(filter, max, read) : read(filter, 0, max)
+  const found = new Map((await Invoice.find({ _id: { $in: ids } }).lean()).map((d: any) => [String(d._id), d]))
+  return ids.map((id) => found.get(id)).filter(Boolean)
 }
 
 export class ColumnValidationError extends Error {}
@@ -119,95 +129,13 @@ function buildFilter(orgId: string, q: Record<string, any>): Record<string, any>
   if (q.startDate || q.endDate) {
     f.issueDate = {} as any
     if (q.startDate) f.issueDate.$gte = new Date(q.startDate)
-    if (q.endDate) f.issueDate.$lte = new Date(q.endDate)
+    if (q.endDate) f.issueDate.$lte = endOfDate(String(q.endDate))
   }
   return f
 }
 
-/** A storno's or a credit note's amounts with its sign: what it takes back, as a negative row. */
-function negatedRow(inv: any): any {
-  const neg = (n: unknown) => (Number(n) ? -Number(n) : 0)
-  return {
-    ...inv,
-    subtotal: neg(inv.subtotal),
-    taxTotal: neg(inv.taxTotal),
-    total: neg(inv.total),
-    amountPaid: neg(inv.amountPaid),
-    amountDue: neg(inv.amountDue),
-    payments: (inv.payments || []).map((p: any) => ({ ...p, amount: neg(p.amount) })),
-    lines: (inv.lines || []).map((l: any) => ({ ...l, quantity: neg(l.quantity), lineTotal: neg(l.lineTotal) })),
-  }
-}
-
-/**
- * `signStornos` (on by default) turns a storno and a credit note negative, for a list that sums them
- * against the sales (`moneySign`, #447): the totals and the footer's methods used to add a note as a
- * sale and its cash refund as cash taken. A document exported on its own keeps its own amounts, as its
- * PDF and its receipt print them.
- */
-export async function toExportRows(invoices: any[], opts: { signStornos?: boolean } = {}): Promise<InvoiceExportRow[]> {
-  const signStornos = opts.signStornos ?? true
-  // Batch-load contacts
-  const contactIds = new Set<string>()
-  for (const inv of invoices) if (inv.contactId) contactIds.add(String(inv.contactId))
-  const contacts = contactIds.size
-    ? await Contact.find({ _id: { $in: [...contactIds] } }).lean()
-    : []
-  const cmap = new Map(contacts.map((c: any) => [String(c._id), c]))
-
-  return invoices.map((raw: any) => {
-    // A cash-sale storno is stored positive and gives its sale back: it exports negative (FR-21.9).
-    // So does a credit note in a list (#447).
-    const inv = signStornos && moneySign(raw.type) < 0 ? negatedRow(raw) : raw
-    const c = inv.contactId ? cmap.get(String(inv.contactId)) : null
-    const contactName = c
-      ? ((c as any).companyName || [(c as any).firstName, (c as any).lastName].filter(Boolean).join(' '))
-      : ''
-
-    // Collapse payments[] by method for the aggregate footer. Cash sales that never recorded a
-    // payment still count as cash (method inferred from `status === 'paid'` + no payment rows).
-    const paymentsByMethod: Record<string, number> = {}
-    for (const p of (inv.payments || [])) {
-      const m = (p as any).method || 'other'
-      paymentsByMethod[m] = (paymentsByMethod[m] || 0) + Number((p as any).amount || 0)
-    }
-    if (inv.type === 'cash_sale' && !Object.keys(paymentsByMethod).length && (inv.amountPaid || 0) > 0) {
-      paymentsByMethod.cash = (paymentsByMethod.cash || 0) + (inv.amountPaid || 0)
-    }
-
-    return {
-      invoiceNumber: inv.invoiceNumber,
-      type: inv.type,
-      direction: inv.direction,
-      status: inv.status,
-      issueDate: inv.issueDate,
-      dueDate: inv.dueDate,
-      contactName,
-      contactTaxId: (c as any)?.taxId || '',
-      currency: inv.currency,
-      subtotal: inv.subtotal,
-      taxTotal: inv.taxTotal,
-      total: inv.total,
-      amountPaid: inv.amountPaid,
-      amountDue: inv.amountDue,
-      reference: inv.reference,
-      notes: inv.notes,
-      paymentsByMethod,
-      // Methods actually used, in payment order; falls back to the header-level
-      // `paymentMethod` for documents recorded without payment rows.
-      paymentMethod: Object.keys(paymentsByMethod).join(',') || inv.paymentMethod || '',
-      lines: (inv.lines || []).map((l: any) => ({
-        description: l.description,
-        quantity: l.quantity,
-        unit: l.unit,
-        unitPrice: l.unitPrice,
-        discount: l.discount,
-        taxRate: l.taxRate,
-        lineTotal: l.lineTotal,
-      })),
-    }
-  })
-}
+// The rows of a list export: `lib/export-rows.ts`, re-exported here for the routes' and the tests' callers.
+export { toExportRows }
 
 // ── FR-03 (#10): aggregated cash-register export — one row per product ──
 
@@ -288,8 +216,11 @@ export async function aggregateCashSales(filter: Record<string, any>): Promise<{
             productName: p?.name || a.productName,
             sku: p?.sku || '',
             unit: a.unit || p?.unit || '',
-            totalQuantity: round2(a.totalQuantity),
-            avgUnitPrice: a.totalQuantity ? round2(net / a.totalQuantity) : 0,
+            // A quantity keeps its own decimals (#1254), never a cent's two: a kilogram sold to the gram reads so.
+            totalQuantity: roundTo(a.totalQuantity, QTY_DECIMALS),
+            // A unit price, the day's average: to the decimals a price keeps (#1254), never a cent's two, where a
+            // fastener at 0.0472 read 0.05.
+            avgUnitPrice: a.totalQuantity ? roundPrice(net / a.totalQuantity) : 0,
             netTotal: net,
             taxTotal: round2(a.taxTotal),
             grossTotal: round2(a.grossTotal),
@@ -380,7 +311,7 @@ async function ensureCompanionNumber(orgId: string, invoice: any, kind: Companio
   // FR-20.6: a number is allocated only at the org's home — printing on a mirror must never make
   // it a second allocator. Fresh, not cached: a move freezes the org first.
   await assertHomeIsHere(orgId, { fresh: true })
-  const allocated = await getNextCompanionNumber(orgId, kind)
+  const allocated = await getNextCompanionNumber(orgId, kind, invoice.issueDate)
   const claimed = await Invoice.findOneAndUpdate(
     { _id: invoice._id, orgId, $or: [{ [field]: { $exists: false } }, { [field]: null }, { [field]: '' }] },
     { $set: { [field]: allocated } },
@@ -391,76 +322,6 @@ async function ensureCompanionNumber(orgId: string, invoice: any, kind: Companio
   // Lost the race — another print already stored a number; use theirs and drop ours.
   const current = await Invoice.findById(invoice._id, { [field]: 1 }).lean()
   return (current as any)?.[field] || allocated
-}
-
-function partyFromContact(contact: any, invoice: any) {
-  const addr = contact?.addresses?.find((a: any) => a.isDefault) || contact?.addresses?.[0] || invoice?.billingAddress
-  const name = contact
-    ? (contact.companyName || [contact.firstName, contact.lastName].filter(Boolean).join(' '))
-    : ''
-  return {
-    name: name || '',
-    city: addr?.city || '',
-    address: [addr?.street, addr?.street2].filter(Boolean).join(' '),
-    taxId: contact?.taxId || contact?.vatNumber || '',
-    // FR-25a: the form prints a МОЛ row only when a party has one.
-    representative: representativeOf(contact),
-  }
-}
-
-function partyFromOrg(org: any) {
-  const addr = org?.addresses?.find((a: any) => a.isDefault) || org?.addresses?.[0]
-  return {
-    name: org?.name || '',
-    city: addr?.city || '',
-    address: addr?.street || '',
-    taxId: org?.taxNumber || org?.vatNumber || '',
-    representative: representativeOf(org),
-  }
-}
-
-/**
- * What a companion document prints, from its invoice. „Съставил" is the invoice's creator by the name they carry now,
- * or the name an import carried in (`config/document-signers`). Exported for the tests, which read it without Chromium.
- */
-export async function buildCompanionData(
-  orgId: string,
-  invoice: any,
-  kind: CompanionDocKind,
-  locale: string,
-  number: string,
-): Promise<CompanionDocData> {
-  const [contact, org, creator] = await Promise.all([
-    invoice.contactId ? Contact.findOne({ _id: invoice.contactId, orgId }).lean() : null,
-    Org.findById(orgId).lean(),
-    personNameOf(orgId, invoice.createdBy),
-  ])
-
-  return {
-    kind,
-    number,
-    date: invoice.issueDate,
-    recipient: partyFromContact(contact, invoice),
-    supplier: partyFromOrg(org),
-    // Service lines (no product) still belong on a handover protocol, so nothing is filtered out.
-    lines: (invoice.lines || []).map((l: any) => ({
-      name: l.description,
-      unit: l.unit || '',
-      quantity: Number(l.quantity || 0),
-    })),
-    sourceDocs: [{
-      label: sourceDocLabel(invoice.type, locale),
-      number: invoice.invoiceNumber,
-      date: invoice.issueDate,
-    }],
-    preparedBy: documentSigners(invoice, creator).preparedBy,
-    // Typed on the document, printed in the "Допълнителна информация" block of both companions.
-    additionalInfo: invoice.companionNote || '',
-    footerText: orgFooterLine(org),
-    // Same letterhead the invoice form prints; the generator falls back to the bundled asset.
-    logo: (await getOrgLogoDataUri(orgId)) ?? (org as any)?.logo,
-    locale,
-  }
 }
 
 // ── „Print Stock Movement" of a supplier bill: the goods receipts it booked (`stock-movement-print.service`) ──
@@ -509,13 +370,9 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       // With no sort named, the lists' own: the number, the highest first. Accept explicit
       // overrides from the caller so the export row order mirrors what the user sees on screen.
       // The grid's sort, № included (`number` is the column, `invoiceNumber` the field).
-      const sortBy = invoiceSortField((body as any).sortBy)
-      const sortOrder = ((body as any).sortOrder as string) === 'asc' ? 1 : -1
-      if (!isAllowedSortField(sortBy)) return status(400, { message: `Invalid sortBy: ${sortBy}` })
-      const invoices = await Invoice.find(filter).sort({ [sortBy]: sortOrder }).limit(MAX_ROWS).lean()
+      const invoices = await exportedInvoices(filter, (body as any).sortBy, (body as any).sortOrder)
       if (invoices.length === 0) return status(404, { message: 'No documents match the filter' })
 
-      const rows = await toExportRows(invoices)
       const docType = (body as any).docType || 'invoice'
       const direction = (body as any).direction
       const locale = ((body as any).locale as string) || 'en'
@@ -528,10 +385,17 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       } catch (e: any) {
         return status(400, { message: e.message })
       }
+      // #1348: detailed mode's line table with the line grid's columns, as a document's print takes them. Only the
+      // detailed mode prints lines; a compact export ignores it.
+      const lineColumns = lineColumnsAsked(body.lineColumns)
+      if (lineColumns.refused) return status(422, lineColumns.refused)
+      const lineSpec = mode === 'detailed' ? await listLineSpec(orgId, invoices, lineColumns.keys, grantOf(user)) : undefined
+      // #1357: the summary splits a sales document's whole total by method, as the sales register does.
+      const rows = await toExportRows(invoices, { wholeLines: !!lineSpec, salesSplit: { prints: await printsHere(orgId) } })
       const filename = `${docType}-${mode}-${new Date().toISOString().split('T')[0]}.${format}`
 
       if (format === 'xlsx') {
-        const buffer = await generateInvoicingListXLSX({ title, mode, rows, columns, locale })
+        const buffer = await generateInvoicingListXLSX({ title, mode, rows, columns, locale, lineSpec })
         set.headers['content-type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         set.headers['content-disposition'] = `attachment; filename="${filename}"`
         return new Response(buffer)
@@ -545,6 +409,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
             rows,
             columns,
             locale,
+            lineSpec,
             period: { from: (body as any).startDate, to: (body as any).endDate },
             footerText: orgFooterLine(org),
             logo: (await getOrgLogoDataUri(orgId)) ?? (org as any)?.logo,
@@ -586,9 +451,81 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         sortBy: t.Optional(t.String()),
         sortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
         columns: t.Optional(t.Array(t.String())),
+        // #1348: detailed mode's line table, the line grid's keys in its order (`config/print-line-columns`).
+        lineColumns: t.Optional(t.Array(t.String())),
         locale: t.Optional(t.String()),
         // FR-03: pivot to one row per product (cash_sale docType only).
         aggregated: t.Optional(t.Boolean()),
+      }),
+    },
+  )
+
+  /**
+   * #1431, the list Export's „Original / ZIP": the documents the list export of the same body would hold, in its order,
+   * with what the page needs to print each as its Print does (`GET /export/:id`, one request each, the line grid's
+   * columns by its type) and to zip them. More than a list export holds (MAX_ROWS) is refused, never cut: a ZIP that
+   * leaves documents out silently would read as complete.
+   */
+  .post(
+    '/documents',
+    async ({ params: { orgId }, body, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!canExport(user)) return status(403, { message: 'Forbidden' })
+      let filter: Record<string, any>
+      try {
+        filter = buildFilter(orgId, body)
+      } catch (e: any) {
+        if (e instanceof ColumnValidationError) return status(400, { message: e.message })
+        throw e
+      }
+      // FR-27.6, as the list export: without bills, outgoing documents only.
+      if (!readsKind(grantOf(user), 'bills')) {
+        if (body.direction === 'incoming' || body.docType === 'bill') return status(403, PURCHASES_REFUSED)
+        filter.direction = 'outgoing'
+      }
+      // One past the cap, read to tell "too many" from "exactly the cap".
+      const invoices = await exportedInvoices(filter, body.sortBy, body.sortOrder, MAX_ROWS + 1)
+      if (invoices.length === 0) return status(404, { message: 'No documents match the filter' })
+      if (invoices.length > MAX_ROWS) {
+        return status(422, {
+          code: 'too_many_documents',
+          max: MAX_ROWS,
+          message: `More than ${MAX_ROWS} documents match the filter, and one ZIP holds at most ${MAX_ROWS}. Narrow the filter (a shorter period) and export again.`,
+        })
+      }
+      return {
+        documents: invoices.map((d: any) => ({
+          _id: String(d._id),
+          invoiceNumber: d.invoiceNumber ?? '',
+          type: d.type,
+          direction: d.direction,
+          currency: d.currency,
+          status: d.status,
+          stockSource: d.stockSource?.marker ? { marker: String(d.stockSource.marker) } : null,
+        })),
+      }
+    },
+    {
+      isSignIn: true,
+      body: t.Object({
+        docType: t.Union([
+          t.Literal('invoice'),
+          t.Literal('proforma'),
+          t.Literal('offer'),
+          t.Literal('credit_note'),
+          t.Literal('debit_note'),
+          t.Literal('cash_sale'),
+          t.Literal('bill'),
+        ]),
+        direction: t.Optional(t.Union([t.Literal('outgoing'), t.Literal('incoming')])),
+        types: t.Optional(t.String()),
+        status: t.Optional(t.String()),
+        contactId: t.Optional(t.String()),
+        tags: t.Optional(t.Union([t.String(), t.Array(t.String())])),
+        startDate: t.Optional(t.String()),
+        endDate: t.Optional(t.String()),
+        sortBy: t.Optional(t.String()),
+        sortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
       }),
     },
   )
@@ -641,7 +578,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         else {
           filter.issueDate = {} as any
           if (b.startDate) filter.issueDate.$gte = new Date(b.startDate)
-          if (b.endDate) filter.issueDate.$lte = new Date(b.endDate)
+          if (b.endDate) filter.issueDate.$lte = endOfDate(String(b.endDate))
         }
       }
       if (b.status) {
@@ -674,11 +611,8 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         return status(res.error.code, { message: res.error.message, ...(res.error.detail ? { detail: res.error.detail } : {}) })
       }
 
-      const sortBy = invoiceSortField(b.sortBy)
-      const sortOrder = (b.sortOrder as string) === 'asc' ? 1 : -1
-      if (!isAllowedSortField(sortBy)) return status(400, { message: `Invalid sortBy: ${sortBy}` })
-
-      const invoices = await Invoice.find(filter).sort({ [sortBy]: sortOrder }).limit(MAX_ROWS).lean()
+      // The grid's sort, as on the list (`exportedInvoices`).
+      const invoices = await exportedInvoices(filter, b.sortBy, b.sortOrder)
       const rows = await toExportRows(invoices)
 
       const mode = ((b.mode as 'compact' | 'detailed')) || 'compact'
@@ -769,6 +703,9 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       if (lineColumns.refused) return status(422, lineColumns.refused)
       const filename = `${(invoice as any).invoiceNumber}.${format}`
       const doc = query.doc as string | undefined
+      // #1438: `copy=original` prints the ОРИГИНАЛ page alone (the list Export's „Original / ZIP"); nothing else is a copy.
+      if (query.copy !== undefined && query.copy !== 'original') return status(400, { message: 'copy must be original' })
+      const copyMark = query.copy === 'original' ? 'original' as const : undefined
 
       // ── „Print Stock Movement" (?doc=stock_receipt): the receipts a supplier bill booked, each its own document ──
       if (doc === STOCK_RECEIPT_DOC) {
@@ -792,20 +729,34 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         // Allocating the number mutates the invoice, so a read-only role (nra_auditor) may only
         // reprint a companion whose number already exists.
         const existingNumber = (invoice as any)[companionNumberField(kind)]
+        // FR-35 (R2): a sales invoice, credit note or debit note has its protocols and certificates by its deliveries
+        // (`invoicing/deliveries`). This print still reprints a number it already has (R7 kept them on the migrated
+        // delivery and certificate), and issues none.
+        if (!existingNumber && inDeliveryScope(invoice)) {
+          return status(409, {
+            code: 'companion_by_delivery',
+            message: 'This document\'s handover protocols and certificates are issued with its deliveries: create a delivery to print one.',
+          })
+        }
         if (!existingNumber && !canWrite(user)) {
           return status(403, { message: 'Issuing a new companion document number requires write permission' })
         }
 
+        // FR-35 (R7): a number a delivery (a certificate) keeps prints as that delivery's PPP (that certificate's CERT):
+        // its own lines and quantities, never the document's lines as they are now.
+        const kept = existingNumber && inDeliveryScope(invoice) ? await legacyCompanionSource(orgId, id, kind, String(existingNumber), locale) : null
         let number: string
         try {
-          number = await ensureCompanionNumber(orgId, invoice, kind)
+          number = kept ? kept.number : await ensureCompanionNumber(orgId, invoice, kind)
         } catch (e) {
           if (e instanceof HomeElsewhereError) {
             return status(409, { code: 'org_home_elsewhere', message: 'This document has no companion number yet, and numbers are issued only on the server that is this organization\'s home.' })
           }
           throw e
         }
-        const data = await buildCompanionData(orgId, invoice, kind, locale, number)
+        const data = kept
+          ? await buildCompanionData(orgId, kept.invoice, kept.kind, locale, kept.number, kept.over)
+          : await buildCompanionData(orgId, invoice, kind, locale, number)
         const companionFilename = `${(invoice as any).invoiceNumber}-${kind}.${format}`
         set.headers['x-document-number'] = encodeURIComponent(number) // the number every reprint keeps: the page names the file by it
         if (format === 'xlsx') {
@@ -831,7 +782,10 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       if (format === 'xlsx') {
         const [row] = await toExportRows([invoice], { signStornos: false })
         const sheet = await sheetWithLines(orgId, invoice, row, lineColumns.keys, grantOf(user))
-        const buffer = await generateInvoicingSingleXLSX(sheet.row, mode, columns, locale, sheet.spec)
+        // #1253: the print note the PDF prints, this request's own when it brings one, else the stored one. The PDF's
+        // route keeps a writer's new note; the sheet only prints it.
+        const printNote = query.note === undefined ? invoice.printNote : String(query.note).trim().slice(0, HEADER_NOTE_MAX)
+        const buffer = await generateInvoicingSingleXLSX({ ...sheet.row, printNote }, mode, columns, locale, sheet.spec, copyMark)
         set.headers['content-type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         set.headers['content-disposition'] = `attachment; filename="${filename}"`
         return new Response(buffer)
@@ -845,6 +799,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
           lineColumns: lineColumns.keys, grant: grantOf(user),
           note: query.note === undefined ? undefined : String(query.note),
           canPersistNote: canWrite(user),
+          copyMark,
         })
         if (!rendered.ok) {
           const detail = (rendered as any).detail

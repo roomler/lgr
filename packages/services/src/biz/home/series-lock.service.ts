@@ -54,6 +54,7 @@ import { mongoose } from 'db/connection'
 import { OrgHome, ReplOrg } from 'db/models'
 import { thisNode } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
+import { callCut } from '../../scheduler/run-signal.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken } from '../relay/outbox-worker.js'
 import { captureOn } from '../replication/engine.js'
@@ -254,6 +255,8 @@ export async function linkAlarmsTick(fetchImpl: typeof fetch = fetch, now = new 
   const res = await fetchWithTimeout(new URL('/api/node/v1/self', token.server), { headers: { authorization: `Bearer ${token.token}` } }, { timeoutMs: 15_000, fetchImpl })
   if (!res.ok) return 0
   const self: any = await res.json().catch(() => ({}))
+  // #1283: cut in the body, for a handover: what it said before stands.
+  if (callCut()) return 0
   lastSelf = { at: now, body: self }
   const homes: any[] = await OrgHome.find({ home: thisNode() }, { orgId: 1, seriesUnlockedAt: 1 }).lean()
   if (!homes.length) return 0

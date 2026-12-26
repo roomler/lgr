@@ -89,7 +89,11 @@ export interface IReplOrg {
    * here, each as it is now or as gone. `after` is where the next page starts (absent: from the
    * beginning), so a restart goes on from there.
    */
-  reconcile?: { journalEpoch: number; coll?: string; after?: unknown; asked: number; startedAt: Date }
+  reconcile?: {
+    journalEpoch: number; coll?: string; after?: unknown; asked: number; startedAt: Date
+    /** B32: the administrator's ask it answers, and, before the copy's ids, where this server's own documents stand. */
+    ask?: string; own?: { coll: string; after?: unknown }
+  }
   updatedAt: Date
 }
 
@@ -104,7 +108,7 @@ const orgSchema = new Schema<IReplOrg>(
     wentBack: { type: new Schema({ at: Date, reason: String, detail: String }, { _id: false }), default: undefined },
     reconciledEpoch: Number,
     reconcile: {
-      type: new Schema({ journalEpoch: Number, coll: String, after: Schema.Types.Mixed, asked: Number, startedAt: Date }, { _id: false }),
+      type: new Schema({ journalEpoch: Number, coll: String, after: Schema.Types.Mixed, asked: Number, startedAt: Date, ask: String, own: { type: Schema.Types.Mixed } }, { _id: false }),
       default: undefined,
     },
   },

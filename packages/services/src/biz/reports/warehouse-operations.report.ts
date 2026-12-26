@@ -32,13 +32,16 @@
  *    invoice is issued; until then, and for a note nobody has invoiced, the note's own stand.
  */
 
-import { StockMovement, ProductCategory } from 'db/models'
+import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
+import { StockLevel, StockMovement } from 'db/models'
+import { contactFilterParam, contactMatch, productFilterParam, resolveReportContactIds, resolveReportProductIds } from '../report-filters.js'
 import {
   rowCapFor,
   type ReportHandlerContext,
   type ReportResult,
   type ReportColumn,
 } from '../report-registry.types.js'
+import { periodBounds, reportZone } from './report-zone.js'
 
 /** Movement statuses that count as real stock activity. Drafts never do. */
 const LIVE_STATUSES = ['confirmed', 'completed']
@@ -130,31 +133,8 @@ function oid(v: unknown) {
   return new StockMovement.base.Types.ObjectId(String(v))
 }
 
-/** Local calendar day → the instant boundaries the movement/invoice dates are compared to. */
-function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
-function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
-
-/**
- * A category filter includes its descendants (FR-7.2): picking „Крепежни елементи" must not
- * exclude products filed under a child category.
- */
-async function categoryWithDescendants(orgId: string, categoryId: string): Promise<any[]> {
-  const ids = [oid(categoryId)]
-  let frontier = [oid(categoryId)]
-  // Depth-guarded: the fastener tree is 2 levels, but a cycle would otherwise hang the report.
-  for (let depth = 0; depth < 6 && frontier.length; depth++) {
-    const children = await ProductCategory.find(
-      { orgId: oid(orgId), parentId: { $in: frontier } },
-      { _id: 1 },
-    ).lean()
-    frontier = children.map((c: any) => c._id)
-    ids.push(...frontier)
-  }
-  return ids
-}
-
 const PRODUCT_COLUMNS: ReportColumn[] = [
-  { key: 'sku', labelKey: 'reports.columns.sku' },
+  { key: 'sku', labelKey: 'reports.columns.sku', nowrap: true },
   { key: 'name', labelKey: 'reports.columns.product' },
   { key: 'unit', labelKey: 'reports.columns.unit' },
   { key: 'category', labelKey: 'reports.columns.category' },
@@ -166,12 +146,12 @@ const PRODUCT_COLUMNS: ReportColumn[] = [
 ]
 
 const DOCUMENT_COLUMNS: ReportColumn[] = [
-  { key: 'date', labelKey: 'reports.columns.date', type: 'date' },
-  { key: 'documentNumber', labelKey: 'reports.columns.document' },
+  { key: 'date', labelKey: 'reports.columns.date', type: 'date', sortWith: ['documentNumber'] },
+  { key: 'documentNumber', labelKey: 'reports.columns.document', nowrap: true },
   { key: 'docType', labelKey: 'reports.columns.docType' },
   { key: 'contactName', labelKey: 'reports.columns.contact' },
   { key: 'warehouseName', labelKey: 'reports.columns.warehouse' },
-  { key: 'sku', labelKey: 'reports.columns.sku' },
+  { key: 'sku', labelKey: 'reports.columns.sku', nowrap: true },
   { key: 'name', labelKey: 'reports.columns.product' },
   { key: 'unit', labelKey: 'reports.columns.unit' },
   { key: 'quantity', labelKey: 'reports.columns.quantity', type: 'quantity', align: 'end' },
@@ -179,15 +159,49 @@ const DOCUMENT_COLUMNS: ReportColumn[] = [
   { key: 'value', labelKey: 'reports.columns.value', type: 'money', align: 'end' },
 ]
 
-export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise<ReportResult> {
-  const cap = rowCapFor(ctx.output)
-  const operation: OperationKey = ctx.params.operation === 'purchases' ? 'purchases' : 'sales'
-  const op = OPERATIONS[operation]
-  const groupByDocument = ctx.params.groupBy === 'document'
-  const withBatches = ctx.params.withBatches === true
+/** `shown`, or for a caller who does not read bills and a movement a bill holds, `hidden` (FR-26.6, below). */
+function unlessBillHiddenFor(sees: ReportHandlerContext['sees']) {
+  const billHidden: any = sees && !sees.bills ? { $eq: ['$invoice.direction', 'incoming'] } : false
+  return (shown: any, hidden: any) => (billHidden ? { $cond: [billHidden, hidden, shown] } : shown)
+}
 
-  const period = (ctx.params.period || {}) as { from?: string; to?: string }
-  const orgObjectId = oid(ctx.orgId)
+/** What `buildOperationLinesPipeline` reads: the operation and the filters that narrow its lines. */
+export interface OperationLinesOptions {
+  orgId: string
+  operation: OperationKey
+  period?: { from?: string; to?: string }
+  /** #1452: the org's zone, whose days the period's are (`reportZone`): a day spans its instants there. */
+  timeZone: string
+  warehouseId?: string
+  /** The document types kept (the row's `docType`, as the caller is shown it); absent or empty: all. */
+  docTypes?: string[]
+  /** A match on the document's counterparty (`contactMatch('effectiveContactId', …)`); absent or null: all. */
+  contactMatch?: Record<string, any> | null
+  /** The articles kept; absent or null: all, empty: none. */
+  productIds?: string[] | null
+  sees?: ReportHandlerContext['sees']
+  /** Stages run per document, after its invoice is read and before its lines are unwound. */
+  perDocument?: any[]
+  /**
+   * #1341: what a line costs. `stock` (the default): the cost basis below. `purchase`: the article's purchase price
+   * on its card (`Product.purchasePrice`) times the quantity, for every line; `_noPurchasePrice` marks a line whose
+   * article has none (costed at 0).
+   */
+  costBasis?: 'stock' | 'purchase'
+}
+
+/**
+ * FR-07 and FR-34.2: the lines of the operation, one per `$unwind`ed movement line, each with its business date
+ * (`effectiveDate`), its document (`docType`, `documentNumber`, `effectiveContactId`, `currency`), its article
+ * (`product`) and its signed figures (`signedQty`, `signedValue`, `signedCost`). Warehouse operations groups them per
+ * article or lists them per document; profitability groups them by its dimensions. One builder, so the two reconcile.
+ */
+export function buildOperationLinesPipeline(o: OperationLinesOptions): any[] {
+  const operation = o.operation
+  const op = OPERATIONS[operation]
+  const period = o.period || {}
+  const bounds = periodBounds(period, o.timeZone)
+  const orgObjectId = oid(o.orgId)
 
   // ── Stage 1: what could possibly qualify ──────────────────────────────────
   // A `return` belongs to this operation only when its own side carries a warehouse.
@@ -204,9 +218,9 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
     recordOnly: { $ne: true },
   }
 
-  if (ctx.params.warehouseId) {
+  if (o.warehouseId) {
     // The warehouse must be on the operation's own side; a return uses the opposite one.
-    const wh = oid(ctx.params.warehouseId)
+    const wh = oid(o.warehouseId)
     match.$and = [{ $or: [{ [op.sideField]: wh }, { [op.returnSide]: wh }] }]
   }
 
@@ -217,22 +231,21 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
    * between issuing a document and booking its movement.
    */
   const SLACK_DAYS = 45
-  if (period.from || period.to) {
+  if (bounds.from || bounds.to) {
     const dateClause: Record<string, Date> = {}
-    if (period.from) dateClause.$gte = new Date(dayStart(period.from).getTime() - SLACK_DAYS * 86400000)
-    if (period.to) dateClause.$lte = new Date(dayEnd(period.to).getTime() + SLACK_DAYS * 86400000)
+    if (bounds.from) dateClause.$gte = new Date(bounds.from.getTime() - SLACK_DAYS * 86400000)
+    if (bounds.to) dateClause.$lte = new Date(bounds.to.getTime() + SLACK_DAYS * 86400000)
     match.date = dateClause
   }
 
   const productMatch: Record<string, any> = {}
-  if (ctx.params.productId) productMatch['lines.productId'] = oid(ctx.params.productId)
+  if (o.productIds) {
+    productMatch['lines.productId'] = o.productIds.length === 1 ? oid(o.productIds[0]) : { $in: o.productIds.map(oid) }
+    // A movement with none of them has nothing to list: dropped before the lookups.
+    match['lines.productId'] = productMatch['lines.productId']
+  }
 
-  let categoryIds: any[] | null = null
-  if (ctx.params.categoryId) categoryIds = await categoryWithDescendants(ctx.orgId, ctx.params.categoryId)
-
-  const docTypes: string[] | undefined = Array.isArray(ctx.params.docTypes) && ctx.params.docTypes.length
-    ? ctx.params.docTypes
-    : undefined
+  const docTypes: string[] | undefined = Array.isArray(o.docTypes) && o.docTypes.length ? o.docTypes : undefined
 
   /**
    * FR-26.6 `purchases` (#493): for a caller without the area a movement names no bill, here as on the movement's own
@@ -240,8 +253,7 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
    * stays the business date below. Decided where the row's type and number are, so a filter by document type reads
    * what the caller is shown.
    */
-  const billHidden: any = ctx.sees && !ctx.sees.bills ? { $eq: ['$invoice.direction', 'incoming'] } : false
-  const unlessBillHidden = (shown: any, hidden: any) => (billHidden ? { $cond: [billHidden, hidden, shown] } : shown)
+  const unlessBillHidden = unlessBillHiddenFor(o.sees)
 
   const pipeline: any[] = [
     { $match: match },
@@ -271,12 +283,13 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
 
   // ── Stage 2: the real period filter, on the effective date ────────────────
   const effective: Record<string, Date> = {}
-  if (period.from) effective.$gte = dayStart(period.from)
-  if (period.to) effective.$lte = dayEnd(period.to)
+  if (bounds.from) effective.$gte = bounds.from
+  if (bounds.to) effective.$lte = bounds.to
   if (Object.keys(effective).length) pipeline.push({ $match: { effectiveDate: effective } })
 
   if (docTypes) pipeline.push({ $match: { docType: { $in: docTypes } } })
-  if (ctx.params.contactId) pipeline.push({ $match: { effectiveContactId: oid(ctx.params.contactId) } })
+  if (o.contactMatch) pipeline.push({ $match: o.contactMatch })
+  if (o.perDocument?.length) pipeline.push(...o.perDocument)
 
   pipeline.push({ $unwind: '$lines' })
   if (Object.keys(productMatch).length) pipeline.push({ $match: productMatch })
@@ -289,17 +302,20 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
         localField: 'lines.productId',
         foreignField: '_id',
         as: 'product',
-        pipeline: [{ $project: { name: 1, sku: 1, unit: 1, category: 1, categoryId: 1, avgCost: 1 } }],
+        pipeline: [{ $project: { name: 1, sku: 1, unit: 1, category: 1, categoryId: 1, ...(o.costBasis === 'purchase' ? { purchasePrice: 1 } : {}) } }],
       },
     },
     { $unwind: { path: '$product', preserveNullAndEmptyArrays: true } },
   )
-  if (categoryIds) pipeline.push({ $match: { 'product.categoryId': { $in: categoryIds } } })
 
   /**
    * Cost basis (FR-7.6). NEVER `lines.unitCost` — on invoice-born movements that is the
    * sale price (trap 2). Preference: actual layer allocations → the resolved WAC/FIFO cost
-   * → the product's current average cost (an approximation, flagged in meta).
+   * → the article's current average cost in the line's warehouse (an approximation, flagged in meta).
+   * ⚠ That average is `StockLevel.avgCost`: an article stores none (it read `$product.avgCost` until FR-34, so such a
+   * line was costed at 0). The line's warehouse is its own side's: a sale's from-warehouse, a sale return's
+   * to-warehouse. Sales only: on the purchases side the last resort stays 0, as it always was (what a purchase cost is
+   * its own document's price, never measured against the stock's average).
    */
   // FR-22.61: a stock note an issued invoice claims is sold at that invoice's prices, not at what it cost.
   pipeline.push({ $addFields: { _soldAt: CLAIMED_SALE_UNIT_PRICE } })
@@ -310,23 +326,81 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
       allocCost: { $sum: { $ifNull: ['$lines.costAllocations.totalCost', []] } },
     },
   })
-  pipeline.push({
-    $addFields: {
-      costBasis: {
-        $switch: {
-          branches: [
-            { case: { $gt: ['$allocCost', 0] }, then: '$allocCost' },
-            {
-              case: { $gt: [{ $ifNull: ['$lines.resolvedUnitCost', 0] }, 0] },
-              then: { $multiply: ['$lines.resolvedUnitCost', '$lines.quantity'] },
-            },
-          ],
-          default: { $multiply: [{ $ifNull: ['$product.avgCost', 0] }, '$lines.quantity'] },
+  if (o.costBasis === 'purchase') {
+    // #1341: the purchase price on the article's card, whatever the stock's layers say.
+    pipeline.push({
+      $addFields: {
+        _needsAvg: false,
+        _noPurchasePrice: { $lte: [{ $ifNull: ['$product.purchasePrice', 0] }, 0] },
+        costBasis: { $multiply: [{ $ifNull: ['$product.purchasePrice', 0] }, '$lines.quantity'] },
+      },
+    })
+  } else {
+    // `_needsAvg`: neither layers nor a resolved cost, so the last resort costs it (profitability counts these lines).
+    pipeline.push({
+      $addFields: {
+        _needsAvg: { $and: [{ $lte: ['$allocCost', 0] }, { $lte: [{ $ifNull: ['$lines.resolvedUnitCost', 0] }, 0] }] },
+      },
+    })
+    if (operation === 'sales') pipeline.push({
+      $lookup: {
+        from: StockLevel.collection.name,
+        // Only a line that needs it reads its level: any other probes the index with a key no level has.
+        let: {
+          p: { $cond: ['$_needsAvg', '$lines.productId', '-'] },
+          w: { $cond: [{ $eq: ['$type', 'return'] }, `$${op.returnSide}`, `$${op.sideField}`] },
+        },
+        pipeline: [
+          { $match: { $expr: { $and: [{ $eq: ['$orgId', orgObjectId] }, { $eq: ['$productId', '$$p'] }, { $eq: ['$warehouseId', '$$w'] }] } } },
+          { $project: { _id: 0, avgCost: 1 } },
+          { $limit: 1 },
+        ],
+        as: '_level',
+      },
+    })
+    pipeline.push({
+      $addFields: {
+        costBasis: {
+          $switch: {
+            branches: [
+              { case: { $gt: ['$allocCost', 0] }, then: '$allocCost' },
+              {
+                case: { $gt: [{ $ifNull: ['$lines.resolvedUnitCost', 0] }, 0] },
+                then: { $multiply: ['$lines.resolvedUnitCost', '$lines.quantity'] },
+              },
+            ],
+            default: { $multiply: [{ $ifNull: [{ $first: '$_level.avgCost' }, 0] }, '$lines.quantity'] },
+          },
         },
       },
-    },
-  })
+    })
+  }
   pipeline.push({ $addFields: { signedCost: { $multiply: ['$costBasis', '$sign'] } } })
+  return pipeline
+}
+
+export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise<ReportResult> {
+  const cap = rowCapFor(ctx.output)
+  const operation: OperationKey = ctx.params.operation === 'purchases' ? 'purchases' : 'sales'
+  const op = OPERATIONS[operation]
+  const groupByDocument = ctx.params.groupBy === 'document'
+  const withBatches = ctx.params.withBatches === true
+  const zone = await reportZone(ctx)
+
+  const pipeline = buildOperationLinesPipeline({
+    orgId: ctx.orgId,
+    operation,
+    period: ctx.params.period,
+    timeZone: zone,
+    warehouseId: ctx.params.warehouseId,
+    docTypes: ctx.params.docTypes,
+    // FR-34.42: the articles of the Products list's filters and the ones chosen (an old link's article or product group
+    // among them, FR-34.43); the contacts of the Contacts list's filters, and the sales with no customer.
+    productIds: await resolveReportProductIds(ctx.orgId, productFilterParam(ctx.params), ctx.caller),
+    contactMatch: contactMatch('effectiveContactId', await resolveReportContactIds(ctx.orgId, contactFilterParam(ctx.params))),
+    sees: ctx.sees,
+  })
+  const unlessBillHidden = unlessBillHiddenFor(ctx.sees)
 
   if (groupByDocument) {
     pipeline.push(
@@ -358,7 +432,11 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
           movementId: { $toString: '$_id' },
           productId: { $toString: '$lines.productId' },
           invoiceId: unlessBillHidden({ $cond: [{ $ifNull: ['$invoice._id', false] }, { $toString: '$invoice._id' }, null] }, null),
-          date: '$effectiveDate',
+          // The pages the number and the contact open (the registry's `links`): a bill on the bill form.
+          invoiceDirection: { $ifNull: ['$invoice.direction', null] },
+          contactId: { $toString: '$contact._id' },
+          // The org's day (#1452): a moment, sent raw, printed the server's (UTC) day in the PDF and the sheet.
+          date: { $dateToString: { format: '%Y-%m-%d', date: '$effectiveDate', timezone: zone } },
           documentNumber: 1,
           docType: 1,
           contactName: {
@@ -372,8 +450,8 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
           name: { $ifNull: ['$product.name', ''] },
           unit: { $ifNull: ['$product.unit', ''] },
           batchNumber: { $ifNull: ['$lines.batchNumber', ''] },
-          quantity: { $round: ['$signedQty', 3] },
-          price: { $round: [{ $ifNull: ['$_soldAt', { $ifNull: ['$lines.unitCost', 0] }] }, 4] },
+          quantity: { $round: ['$signedQty', QTY_DECIMALS] },
+          price: { $round: [{ $ifNull: ['$_soldAt', { $ifNull: ['$lines.unitCost', 0] }] }, PRICE_DECIMALS] },
           value: { $round: ['$signedValue', 2] },
           currency: 1,
         },
@@ -407,7 +485,7 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
           unit: { $ifNull: ['$unit', ''] },
           category: { $ifNull: ['$category', ''] },
           batchNumber: { $ifNull: ['$batchNumber', ''] },
-          quantity: { $round: ['$quantity', 3] },
+          quantity: { $round: ['$quantity', QTY_DECIMALS] },
           value: { $round: ['$value', 2] },
           cost: { $round: ['$cost', 2] },
           // Weighted average, not the mean of the line prices.
@@ -415,7 +493,7 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
             $cond: [
               { $eq: ['$quantity', 0] },
               0,
-              { $round: [{ $divide: ['$value', '$quantity'] }, 4] },
+              { $round: [{ $divide: ['$value', '$quantity'] }, PRICE_DECIMALS] },
             ],
           },
           profit: { $round: [{ $subtract: ['$value', '$cost'] }, 2] },
@@ -440,7 +518,7 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
     : shown
 
   const totals: Record<string, number> = {
-    quantity: +rows.reduce((s, r) => s + (r.quantity || 0), 0).toFixed(3),
+    quantity: roundTo(rows.reduce((s, r) => s + (r.quantity || 0), 0), QTY_DECIMALS),
     value: +rows.reduce((s, r) => s + (r.value || 0), 0).toFixed(2),
   }
   if (!groupByDocument) {

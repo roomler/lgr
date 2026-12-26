@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { signInForUx, uxApi } from './helpers/ux-budget'
 import { openSelect } from './helpers/vuetify'
+import { bookedAndBack } from './helpers/movement-saved'
 
 /**
  * An external warehouse in the Bulgarian UI: another site's warehouse, named here so that a transfer can say where
@@ -189,9 +190,7 @@ test.describe('an external warehouse', () => {
 
     const confirmed = page.waitForResponse(r => r.request().method() === 'POST' && r.url().includes('/confirm'))
     await actions(page).getByRole('button', { name: 'Запази и потвърди' }).click()
-    expect((await confirmed).status()).toBe(200)
-    await page.waitForURL(/\/inventory\/movements\/[0-9a-f]{24}/)
-    const id = page.url().match(/movements\/([0-9a-f]{24})/)![1]
+    const id = await bookedAndBack(page, await confirmed)
 
     // Our level dropped, and the external warehouse has no level at all.
     await expect.poll(() => stockOf(w)).toBe(7)
@@ -201,7 +200,8 @@ test.describe('an external warehouse', () => {
     expect([movement.status, movement.fromWarehouseId, movement.toWarehouseId ?? null, movement.externalToWarehouseId, movement.toExternal])
       .toEqual(['completed', w.warehouse._id, null, externalId, true])
 
-    // The booked movement still reads as it was written, and prints.
+    // The booked movement, opened again, still reads as it was written, and prints.
+    await page.goto(`/inventory/movements/${id}`, { waitUntil: 'networkidle' })
     await expect(toField(page)).toContainText(label)
     await expect(note(page)).toBeVisible()
     await expectPrints(page, () => page.getByTestId('movement-print').click(), id, movement.number)
@@ -236,15 +236,14 @@ test.describe('an external warehouse', () => {
 
     const confirmed = page.waitForResponse(r => r.request().method() === 'POST' && r.url().includes('/confirm'))
     await actions(page).getByRole('button', { name: 'Запази и потвърди' }).click()
-    expect((await confirmed).status()).toBe(200)
-    await page.waitForURL(/\/inventory\/movements\/[0-9a-f]{24}/)
-    const id = page.url().match(/movements\/([0-9a-f]{24})/)![1]
+    const id = await bookedAndBack(page, await confirmed)
 
     await expect.poll(() => stockOf(w)).toBe(14)
     expect(await levelsIn(w, external.id)).toEqual([])
     const movement = await movementOf(w, id)
     expect([movement.status, movement.fromWarehouseId ?? null, movement.externalFromWarehouseId, movement.toWarehouseId, movement.fromExternal])
       .toEqual(['completed', null, external.id, w.warehouse._id, true])
+    await page.goto(`/inventory/movements/${id}`, { waitUntil: 'networkidle' })
     await expect(fromField(page)).toContainText(external.label)
   })
 

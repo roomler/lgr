@@ -9,6 +9,16 @@ What the audit named and found closed before it ran needed no block: the tickets
 #976, #1005 and #785, and the merged changes #881, #927 and #973. Acceptance criterion 65 has no
 block either, because rows that do not name its number prove it.
 
+Three more blocks followed. B41 and B42 finish what a second move to the same server leaves: kept
+sales reach their server, so that a move back can finish, and an administrator removes an
+organisation's old copy from a server. B43 designs how a master and its tills take an update, and
+go back from one, with no gap that anyone selling sees. Its page,
+[`updates-without-a-gap.md`](../../docs/architecture/updates-without-a-gap.md), ends in nineteen
+blocks, B44 to B62, which are a phase of their own, *Updates without a gap*: each starts after B43,
+and each has a lane that measures the gap it closes. By the person's ruling of 2026-12-15 the first
+shop, B20, starts after seven of them, B44 to B47 and B55 to B57, and B20 says what more it waits
+for if the shop is open at night. `bun plan/fr-20/plan.mjs waves` prints them with the others.
+
 This folder holds that work as a plan in the terms of [Hive](https://github.com/roomler/hive):
 **34 blocks of work in five waves, and six parked options**. Every box is ticked by exactly one
 block, and the twelve blocks of the audit tick none. One ownership map says which paths each block
@@ -86,8 +96,8 @@ Agents can be added. A node cannot.
 
 | | |
 |---|---|
-| The build | 136.5 units, about 273 agent-hours (174 to 504). Side by side, with up to four workers to a coordinator since 2026-12-07, that is a week or two of sessions. More workers shorten the build, and not the nodes' hours |
-| Green runs on the shop host | 82 hours, one run at a time. A red cell adds a run, and every lane so far had some |
+| The build | 199 units, about 398 agent-hours (257 to 721). Side by side, with up to four workers to a coordinator since 2026-12-07, that is a week or two of sessions. More workers shorten the build, and not the nodes' hours |
+| Green runs on the shop host | 129 hours, one run at a time. A red cell adds a run, and every lane so far had some |
 | Faults the lanes find in the product | not in the blocks: each is a ticket and a change of its own. A quarter of the lanes' size is set aside |
 | Only the person | the lab's name under a zone he has, with a token of the lab's own, and the first shop's dates. He decided on 2026-12-06 what the plan had asked: the two-shops lanes run on the shop host with no window on the storage host, yes to the anchor, and the macOS server is built here. On 2026-12-07 he chose a zone he has over a bought domain, the installer certificate of the macOS package is in place, and he chose the PDF tools a Windows server ships |
 | The first shop | a rehearsal, a date that the shop sets, and a week of trading before the last box is ticked |

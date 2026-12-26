@@ -108,9 +108,13 @@ export function recorded(s: Shop, kind: string, from: string, to: string, minute
 /** What a move back verified, from a server whose release kept a record of what it left. */
 export const verifiedCopy = () => ({ digests: { contacts: { count: 1, sha256: 'b'.repeat(64) } }, at: new Date(Date.now() - 10 * 60_000), lineVersion: HOME_LINE_VERSION, serverReleaseWhenLeft: masterVersion.TAKE_OVER_MASTER_VERSION })
 
-/** Start a move and run the tick past the home cache's lifetime: the copy is built. */
-export async function copying(s: Shop) {
+/**
+ * Start a move and run the tick past the home cache's lifetime: the copy is built. `afterStart` runs between the two:
+ * what a bug or a hand might leave in the frozen org past the preflight (raw: the freeze refuses the app's writes).
+ */
+export async function copying(s: Shop, afterStart?: (s: Shop) => Promise<void>) {
   const move: any = await startMove(String(s.orgId), s.nodeId, { id: String(s.ana.user._id) }, s.allow)
+  await afterStart?.(s)
   expect(await moveTick(new Date(Date.now() + 2 * HOME_CACHE_MS + 1_000))).toBe(1)
   return (await OrgMove.findById(move._id).lean()) as any
 }

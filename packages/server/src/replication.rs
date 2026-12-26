@@ -7,7 +7,8 @@
 //!   global said the mirror stands. The supervisor sends the bytes as one binary frame and never reads
 //!   them: nothing it says decides what a page holds.
 //! - **One page in flight per org.** Global answers `page-ack` (the new watermark and chain hash, and
-//!   documents to resend after a collision), `page-refused` (why, and where the mirror stands), or
+//!   documents to resend after a collision), `page-refused` (why, and where the mirror stands once
+//!   global has found this master registered for the org; before that, no position), or
 //!   `page-error`. An answer that never comes is given up after a minute and the page built again
 //!   from the last acknowledged point: global acknowledges what it already holds.
 //! - **Refusals by kind.** Behind or ahead of the mirror: again, from where global says. Another
@@ -123,17 +124,20 @@ const CHUNK_MAX: usize = (1 << 20) + 4096;
 /// The first chunk of a file is read after the whole file is hashed: an archive unit may be large.
 const CHUNK_WAIT: Duration = Duration::from_secs(75);
 
-/// The API's control socket.
+/// The API that serves, over its control socket: asked anew for every page (`serving.rs`).
 pub struct ApiPages {
-    socket: PathBuf,
-    secret: String,
+    serving: Arc<crate::serving::Serving>,
     /// FR-20.52: pages and chunks asked for in pieces the line sends in a moment.
     pacer: Option<Arc<crate::pacing::Pacer>>,
 }
 
 impl ApiPages {
-    pub fn new(socket: PathBuf, secret: String, pacer: Option<Arc<crate::pacing::Pacer>>) -> Self {
-        Self { socket, secret, pacer }
+    pub fn new(serving: Arc<crate::serving::Serving>, pacer: Option<Arc<crate::pacing::Pacer>>) -> Self {
+        Self { serving, pacer }
+    }
+
+    fn api(&self) -> Result<(PathBuf, String)> {
+        self.serving.control().ok_or_else(|| anyhow!("the API has not started yet"))
     }
 }
 
@@ -146,7 +150,8 @@ impl PageSource for ApiPages {
                 ask["maxBytes"] = p.piece().into();
             }
             let ask = ask.to_string();
-            let r = control::call_with(&self.socket, &self.secret, "POST", "/replication/page", Some(ask.as_bytes()), PAGE_WAIT, PAGE_MAX).await?;
+            let (socket, secret) = self.api()?;
+            let r = control::call_with(&socket, &secret, "POST", "/replication/page", Some(ask.as_bytes()), PAGE_WAIT, PAGE_MAX).await?;
             match r.code {
                 200 => {
                     let to_seq = r.header("x-lgr-page-to").and_then(|v| v.parse::<u64>().ok()).ok_or_else(|| anyhow!("the API sent a page without where it ends"))?;
@@ -165,7 +170,8 @@ impl PageSource for ApiPages {
     fn resend<'a>(&'a self, ask: serde_json::Value) -> BoxFut<'a, Result<()>> {
         Box::pin(async move {
             let body = ask.to_string();
-            let r = control::call_with(&self.socket, &self.secret, "POST", "/replication/resend", Some(body.as_bytes()), Duration::from_secs(30), control::JSON_MAX).await?;
+            let (socket, secret) = self.api()?;
+            let r = control::call_with(&socket, &secret, "POST", "/replication/resend", Some(body.as_bytes()), Duration::from_secs(30), control::JSON_MAX).await?;
             if r.code == 200 {
                 Ok(())
             } else {
@@ -181,7 +187,8 @@ impl PageSource for ApiPages {
                 ask["length"] = p.piece().into();
             }
             let ask = ask.to_string();
-            let r = control::call_with(&self.socket, &self.secret, "POST", "/replication/blob", Some(ask.as_bytes()), CHUNK_WAIT, CHUNK_MAX).await?;
+            let (socket, secret) = self.api()?;
+            let r = control::call_with(&socket, &secret, "POST", "/replication/blob", Some(ask.as_bytes()), CHUNK_WAIT, CHUNK_MAX).await?;
             match r.code {
                 200 => {
                     let len = r.header("x-lgr-blob-length").and_then(|v| v.parse::<u64>().ok()).ok_or_else(|| anyhow!("the API sent a chunk without its length"))?;

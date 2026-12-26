@@ -346,7 +346,7 @@ async function submitGenerate() {
     showSuccess(t(appending ? 'invoicing.externalOrderAppended' : 'invoicing.externalOrderCreated', { number: order.orderNumber }))
     generateDialog.value = false
     // FR-22.35: the user lands on the supplier order — the next step is sending it.
-    await router.push({ name: 'invoicing.orders.edit', params: { id: order._id } })
+    await router.push({ name: 'orders.supplier.edit', params: { id: order._id } })
   } catch (e: any) {
     showError(reservationErrorMessage(e, t))
   } finally {

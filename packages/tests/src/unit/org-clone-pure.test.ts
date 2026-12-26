@@ -174,7 +174,7 @@ describe('what a test copy holds', () => {
   })
 
   it('names the file store, the hardware and the credentials as never copied', () => {
-    for (const m of ['File', 'DocFile', 'ArchiveUnit', 'FiscalDevice', 'Workstation', 'Desktop', 'Invite', 'OAuthHandoff', 'Code', 'PersonalDataKey']) {
+    for (const m of ['File', 'DocFile', 'ArchiveUnit', 'FiscalDevice', 'Workstation', 'Desktop', 'Invite', 'PersonalDataKey']) {
       expect(m in NEVER_CLONED).toBe(true)
     }
     expect(SEED_ONLY).toEqual(['User', 'Role', 'OrgApp'])

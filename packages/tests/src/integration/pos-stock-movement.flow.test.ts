@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import {
+import { orgYearNow,
   createTestOrg,
   createTestUser,
   createTestWarehouse,
@@ -37,7 +37,7 @@ import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 
 let app: Elysia
 const registered: string[] = []
-const YEAR = new Date().getFullYear()
+const YEAR = orgYearNow()
 const sm = (n: number) => `SM-${YEAR}-${String(n).padStart(5, '0')}`
 
 beforeAll(async () => {

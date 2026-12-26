@@ -216,6 +216,10 @@ registered desktop (`bridge.rs`).
 
 ### Updates (FR-14.28, FR-14.29)
 
+How the tills of a shop are to take an update one at a time, never on a till that sells, and go
+back on every build, is designed in [Updates without a gap](updates-without-a-gap.md#the-tills).
+This section says what is built.
+
 The shell asks the hub for a manifest (`GET /api/desktop/v1/update`). `update.rs` decides whether
 the offer is an upgrade and whether now is a safe moment. `install.rs` then installs it, but only
 after two checks against anchors compiled into the binary:
@@ -276,6 +280,8 @@ Linux.
   reports it. The Desktops page shows it under the version: "Rolled back from Y to X", "Crash loop
   on Y: reinstall needed" (the tooltip says why), or "No rollback kept for Y". The hub keeps it
   only while it describes the build the desktop runs.
+- A crash loop of the version offered, rolled back or not, stops that version's rollout in the shop, and the rollout's card
+  names a till stuck on it and what to do (#1488; [the turn's protocol](the-turn-protocol.md), "A crash loop is a verdict").
 - ⚠ **Report only**, no rollback: the per-machine MSI (it never installs anything itself), macOS
   and Linux, a kept installer that fails its checks, and a rollback that did not take (the refused
   build started again). Whoever manages the machine reinstalls.

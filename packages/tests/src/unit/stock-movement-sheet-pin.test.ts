@@ -51,15 +51,26 @@ function pages(locale: string | undefined): string {
  * Re-taken the same day, when every export's unit and quantity columns took the short words (owner: „Мяр." / „Кол.",
  * „UoM" / „Qty", „ME" / „Mge.", „Мер." / „Кол."). With the old words put back in `stockMovementI18n`'s headings, every
  * language hashed to its value before that again: 4b7dc0ea…, 398663e1… (en, none, xx), 3f98f3ba…, da10b511….
+ *
+ * Re-taken on 2026-12-14, when a dotted rule began to fall between two lines on every document (owner, #1226:
+ * `LINE_SEPARATOR` in `LINE_GRID_CSS`, `reporting/pdf/line-grid.ts`). With the one rule taken out of `LINE_GRID_CSS`,
+ * every language hashed to its value before again: 169f8912…, 6e46f031… (en, none, xx), c1ea52a7…, cd97ca41….
+ *
+ * Re-taken on 2026-12-15 (#1256), when the page foot left the page for Chrome's footer template, in the bottom margin
+ * (`reporting/pdf/page-foot.ts`): a fixed foot in the page had every page but the last print its lines over it. The
+ * sheet lost exactly three things, its `.page-foot` div, the CSS of it, and the body's `padding-bottom: 14mm` that
+ * reserved its room, and nothing else: every string these hashes read, before and after, was diffed whole. The issuer
+ * line and the credit still print, in the foot Chrome adds to every page. They were 3132ed54…, 20a84d1f… (en, none,
+ * xx), e469f28a…, 37dd5563….
  */
 const TODAY: Record<string, string> = {
-  bg: '169f89125531ad9e3dd97e014dfb1b31f62d677cd0405daec58ae6b58271a35e',
-  en: '6e46f03105a7346481a2b49c3fd546143f253bbe5b976388e6c69bd417020c6f',
-  de: 'c1ea52a7164c8038f2fb6e9c85de3a95633732f466ceda80fe9ce181cb6b346d',
-  mk: 'cd97ca418a296904e526d20ce2117885249e90d78b5ba40440abfcc4c12800d0',
+  bg: 'a154a59e8132e98dbc9d06780aecf955c94e1e94d09ea9199d194c657b0a7e3f',
+  en: '71b09bd826c8b5b864eba3716b84eec3eaa624d17308dc76c861dae6317f9dcc',
+  de: '4be9f49fe8fc9bcea5f8915cf04d362039eee0f3feb2bd8024840b4342f1fa6c',
+  mk: '9bdf8745da51479fb878794690f8be451948e44df38cf9187cab17ac9fe54e4c',
   // No language, and one it does not know: English.
-  none: '6e46f03105a7346481a2b49c3fd546143f253bbe5b976388e6c69bd417020c6f',
-  xx: '6e46f03105a7346481a2b49c3fd546143f253bbe5b976388e6c69bd417020c6f',
+  none: '71b09bd826c8b5b864eba3716b84eec3eaa624d17308dc76c861dae6317f9dcc',
+  xx: '71b09bd826c8b5b864eba3716b84eec3eaa624d17308dc76c861dae6317f9dcc',
 }
 
 describe('the movement sheet with no price is the sheet it always was, byte for byte', () => {

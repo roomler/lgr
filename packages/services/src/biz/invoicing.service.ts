@@ -1,13 +1,16 @@
 import type { RepositoryRegistry } from 'dal'
-import type { IInvoice, IStockMovement } from 'dal/entities'
+import type { IInvoice, IInvoiceLine, IStockMovement } from 'dal/entities'
 import type { ClientSession } from 'mongoose'
 import { QUOTE_TYPES, isQuoteType } from 'config/constants'
-import { Reservation, Product, StockMovement } from 'db/models'
+import { roundPrice } from 'config/price-precision'
+import { Org, Reservation, Product, StockMovement } from 'db/models'
 import { getRepos } from '../context.js'
-import { confirmMovement, MovementClaimedError, unclaimedMovement } from './warehouse.service.js'
+import { confirmMovement, costsAt, MovementClaimedError, unclaimedMovement } from './warehouse.service.js'
 import { loadAllocationSupply } from './reservation.service.js'
 import { restoreCostLayers } from './costing.service.js'
 import { createNumberedMovement } from './movement-number.js'
+import { movementLineValue, movementTotal, orgRoundsLines } from './line-rounding.js'
+import { exchangeRateFor } from './cash-register/mapping.js'
 import { externalWarehouseIds } from './external-warehouses.js'
 import { logger } from '../logger/logger.js'
 
@@ -169,6 +172,17 @@ export async function loadReservationBudgets(orgId: string, reservationIds: stri
   }
 }
 
+/**
+ * #1240: whether the organization lets a document take its stock below zero (Settings → Organization, „Allow Negative
+ * Stock", `settings.inventory.allowNegativeStock`). Unset or false, a dispatch a warehouse cannot cover is refused
+ * (`validateStockAvailability`), as ever. Not the till's switch: the till has its own (`settings.cashRegister`,
+ * FR-21.16), and `assertDispatchAvailable` stays the check it runs.
+ */
+export async function orgAllowsNegativeStock(orgId: unknown): Promise<boolean> {
+  const org: any = await Org.findById(orgId, { 'settings.inventory.allowNegativeStock': 1 }).lean().exec()
+  return org?.settings?.inventory?.allowNegativeStock === true
+}
+
 export async function validateStockAvailability(
   orgId: string,
   lines: { productId?: string; warehouseId?: string; quantity: number; description?: string }[],
@@ -271,7 +285,7 @@ export async function validateStockAvailability(
  * month — but it has no stock to move, and it must not trip the no-warehouse guard below either.
  * Inventory tracking is a property of the product, so ask the catalog rather than guess from the line.
  */
-async function stockTrackedIds(orgId: string, lines: Array<{ productId?: string | null }>): Promise<Set<string>> {
+export async function stockTrackedIds(orgId: string, lines: Array<{ productId?: string | null }>): Promise<Set<string>> {
   const ids = Array.from(new Set(lines.filter(l => l.productId).map(l => String(l.productId))))
   if (!ids.length) return new Set()
   const rows: any[] = await Product.find({ orgId, _id: { $in: ids } } as any).select('trackInventory').lean()
@@ -480,7 +494,7 @@ export async function returnedUnitCost(orgId: string, productId: string, warehou
  * line resolved to its own price (`confirmMovement`). Goods sold before their delivery was booked leave so, and that
  * line says nothing of what they cost.
  */
-async function returnCostOf(invoice: IInvoice, r: RepositoryRegistry): Promise<(productId: string, warehouseId: string) => Promise<number>> {
+export async function returnCostOf(invoice: IInvoice, r: RepositoryRegistry): Promise<(productId: string, warehouseId: string) => Promise<number>> {
   const relatedId = (invoice as any).relatedInvoiceId
   const related: any = relatedId ? await r.invoices.findOne({ id: String(relatedId), orgId: invoice.orgId } as any) : null
   const documents = [related?.id, related?.cashSaleRef?.cashSaleId].filter(Boolean).map(String)
@@ -500,6 +514,43 @@ async function returnCostOf(invoice: IInvoice, r: RepositoryRegistry): Promise<(
     if (left?.qty) return left.cost / left.qty
     return costNoDispatchSays(invoice.orgId, productId, warehouseId, r)
   }
+}
+
+/**
+ * The movement a document books and the side whose stock it moves. Credit notes are returns on both sides: an outgoing
+ * one restocks (the customer returns the goods), an incoming one de-stocks (we return the goods to the supplier).
+ */
+export function stockKindOf(invoice: Pick<IInvoice, 'type' | 'direction'>): { type: 'dispatch' | 'receipt' | 'return'; side: 'from' | 'to' } {
+  if (invoice.type === 'credit_note') return { type: 'return', side: invoice.direction === 'incoming' ? 'from' : 'to' }
+  if (invoice.direction === 'outgoing') return { type: 'dispatch', side: 'from' }
+  return { type: 'receipt', side: 'to' }
+}
+
+/**
+ * Lines grouped by their warehouse, one movement each. `String()` is load-bearing: a caller handing over a raw/lean
+ * invoice carries ObjectId warehouseIds, and a Map keys those by REFERENCE — so one 50-line invoice silently became 50
+ * single-line movements instead of one.
+ */
+function byWarehouseOf(lines: IInvoice['lines']): Map<string, IInvoice['lines']> {
+  const byWarehouse = new Map<string, IInvoice['lines']>()
+  for (const line of lines) {
+    const whId = String(line.warehouseId!)
+    if (!byWarehouse.has(whId)) byWarehouse.set(whId, [])
+    byWarehouse.get(whId)!.push(line)
+  }
+  return byWarehouse
+}
+
+/**
+ * What a document books as it stands, per warehouse, or why booking it is refused; null for one that moves no stock (a
+ * quote, a document made from stock notes or receipts, an invoice for a till sale). An edit of an issued document's
+ * lines re-books its movements to this (#1365, `document/document-stock.ts`).
+ */
+export async function documentStockLines(invoice: IInvoice): Promise<null | { refusal: StockBookingRefusal } | { refusal: null; byWarehouse: Map<string, IInvoice['lines']> }> {
+  if (movesNoStock(invoice, 'book')) return null
+  const booking = await stockBooking(invoice)
+  if (booking.refusal) return { refusal: booking.refusal }
+  return { refusal: null, byWarehouse: byWarehouseOf(booking.lines) }
 }
 
 export interface InvoiceStockOptions {
@@ -523,6 +574,73 @@ export interface InvoiceStockOptions {
 const isBooked = (m: { status?: string }) => m.status === 'completed' || m.status === 'confirmed'
 
 /**
+ * #1571: one unit of a bill's currency in the org's, for what its goods cost: stock is kept in the org's currency. Leva and
+ * euro by the fixed rate, any other by the bill's own, as its journal entry (`auto-journal`). ⚠ „BGN" with a rate of 1, or
+ * of 1.95583, says nothing: the import wrote „BGN" wherever it found no currency, beside the rate a document in euro prints.
+ * Such a bill is booked at its figures as they stand, as it always was: turned into euro again its goods would cost half.
+ */
+export async function costRateOf(bill: Pick<IInvoice, 'orgId' | 'currency' | 'exchangeRate'>): Promise<number> {
+  const rate = Number(bill.exchangeRate) || 1
+  if (rate === 1 || !bill.currency) return 1
+  const org: any = await Org.findById(bill.orgId, { 'settings.baseCurrency': 1 }).lean()
+  const base = org?.settings?.baseCurrency || 'EUR'
+  if (bill.currency === base) return 1
+  const fixed = exchangeRateFor(bill.currency, base)
+  return fixed === null ? rate : Math.abs(rate / fixed - 1) < 0.01 ? fixed : 1
+}
+
+/** #1580: a bill's line whose document printed neither a price nor a value (`IInvoiceLine.priceUnstated`), and nobody gave it one since. */
+const lacksPrice = (l: Pick<IInvoiceLine, 'priceUnstated' | 'unitPrice'>): boolean => !!l.priceUnstated && !Number(l.unitPrice)
+
+/**
+ * A bill's edited lines, each keeping its mark. A page opened before the mark existed sends its lines without it, and their
+ * goods would come in at 0: a line at 0 with the article and the wording of a stored one that has the mark has it too.
+ * ⚠ Not where any line sent carries one: that page knows the mark, and says itself which lines have it.
+ */
+export function keepUnstatedPrices<L extends { productId?: unknown; sourceText?: string; unitPrice?: number; priceUnstated?: boolean }>(lines: L[], stored: IInvoiceLine[] | undefined): L[] {
+  if (!stored?.some(lacksPrice) || lines.some(l => l.priceUnstated)) return lines
+  const keyOf = (l: { productId?: unknown; sourceText?: string }) => `${l.productId ?? ''}|${l.sourceText ?? ''}`
+  // In order: a free line may stand beside it with the same article and wording.
+  const open = stored.filter(l => !Number(l.unitPrice))
+  return lines.map(l => {
+    if (Number(l.unitPrice)) return l
+    const at = open.findIndex(s => keyOf(s) === keyOf(l))
+    return at >= 0 && open.splice(at, 1)[0]!.priceUnstated ? { ...l, priceUnstated: true } : l
+  })
+}
+
+/**
+ * What the goods of an article without a price came in at on this movement: undefined where it holds none. The highest, as
+ * a line of the same article that is free came in at 0.
+ */
+function bookedAt(m: Pick<IStockMovement, 'lines'> | undefined, productId: string): number | undefined {
+  const costs = (m?.lines ?? []).filter(l => String(l.productId) === productId && !Number(l.unitCost)).map(l => Number(l.resolvedUnitCost) || 0)
+  return costs.length ? Math.max(...costs) : undefined
+}
+
+/**
+ * What a received line's goods are worth, where the line's price does not say it as it stands: the price in the org's
+ * currency (`costRateOf`); and of a line whose document printed no price (#1580) what `costsAt` answers, the average the
+ * article has there, else its purchase price, so that such a line moves no average. With neither it comes in at 0, which
+ * the import's review asked a person about (`doc-import/bill-costs`). The bill keeps its 0: it is what the supplier charges.
+ *
+ * ⚠ `booked`: the movements an edit books again, by warehouse. Their goods keep the cost they came in at: asked again, an
+ * edit of another line would take the average of today, which later bills moved, and move it once more with every save.
+ */
+export async function receiptCostOf(bill: IInvoice, byWarehouse: Map<string, IInvoice['lines']>, r: RepositoryRegistry, { session, booked }: { session?: ClientSession; booked?: Map<string, IStockMovement> } = {}): Promise<(l: IInvoiceLine, warehouseId: string) => { resolvedUnitCost?: number }> {
+  const rate = await costRateOf(bill)
+  const costs = new Map<string, Map<string, number>>()
+  for (const [warehouseId, lines] of byWarehouse) {
+    const open = lines.filter(lacksPrice)
+    if (open.length) costs.set(warehouseId, await costsAt(String(bill.orgId), warehouseId, open.map(l => l.productId), r, session))
+  }
+  return (l, warehouseId) => {
+    const cost = lacksPrice(l) ? bookedAt(booked?.get(warehouseId), String(l.productId)) ?? costs.get(warehouseId)?.get(String(l.productId)) : rate !== 1 ? roundPrice((Number(l.unitPrice) || 0) * rate) : undefined
+    return cost === undefined ? {} : { resolvedUnitCost: cost }
+  }
+}
+
+/**
  * Book a document's goods: one movement per warehouse, each confirmed. Returns the movements booked by
  * this call (none for a document that moves no stock).
  */
@@ -538,31 +656,8 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
 
   const orgId = invoice.orgId
 
-  // Group lines by warehouseId. `String()` is load-bearing: a caller handing over a raw/lean
-  // invoice carries ObjectId warehouseIds, and a Map keys those by REFERENCE — so one 50-line
-  // invoice silently became 50 single-line movements instead of one.
-  const byWarehouse = new Map<string, typeof productLines>()
-  for (const line of productLines) {
-    const whId = String(line.warehouseId!)
-    if (!byWarehouse.has(whId)) byWarehouse.set(whId, [])
-    byWarehouse.get(whId)!.push(line)
-  }
-
-  // Determine movement type + direction based on invoice type and direction.
-  // Credit notes are returns on both sides: an outgoing CN restocks (customer returns the
-  // goods), an incoming CN de-stocks (we return the goods to the supplier).
-  let movementType: string
-  let stockSide: 'from' | 'to'
-  if (invoice.type === 'credit_note') {
-    movementType = 'return'
-    stockSide = invoice.direction === 'incoming' ? 'from' : 'to'
-  } else if (invoice.direction === 'outgoing') {
-    movementType = 'dispatch'
-    stockSide = 'from'
-  } else {
-    movementType = 'receipt'
-    stockSide = 'to'
-  }
+  const byWarehouse = byWarehouseOf(productLines)
+  const { type: movementType, side: stockSide } = stockKindOf(invoice)
 
   // FR-29.9: what an earlier attempt left. A booked movement stands for its warehouse; a draft is never
   // skipped (its goods did not move, and confirmed later from the movements list they would move twice).
@@ -582,10 +677,11 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
   const linesToBook = [...byWarehouse.values()].flat()
 
   // Validate stock availability for dispatch movements (outgoing).
-  // Migration imports pass allowNegative to permit dispatching items not yet in stock.
+  // Migration imports pass allowNegative to permit dispatching items not yet in stock, and an org
+  // that allows negative stock (#1240) dispatches what its warehouse does not hold.
   // Incoming credit notes reduce stock too but deliberately skip validation — returning
   // more than is on hand is an operational reality the correction itself documents.
-  if (movementType === 'dispatch' && !opts?.allowNegative) {
+  if (movementType === 'dispatch' && !opts?.allowNegative && !(await orgAllowsNegativeStock(orgId))) {
     await validateStockAvailability(orgId, linesToBook, r)
   }
 
@@ -593,6 +689,8 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
   // columns off it. What the goods are worth is `resolvedUnitCost`, which stock, the layers and the valuation entry read.
   const comesBackAt = movementType === 'return' && stockSide === 'to' ? await returnCostOf(invoice, r) : null
 
+  const rounds = await orgRoundsLines(orgId) // #1537
+  const receivedAt = movementType === 'receipt' ? await receiptCostOf(invoice, byWarehouse, r, { session }) : null
   const booked: IStockMovement[] = []
   // Its reads (`comesBackAt`) are outside the session, so they may run at once.
   for (const [warehouseId, lines] of byWarehouse) {
@@ -600,10 +698,10 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
       productId: l.productId!,
       quantity: l.quantity,
       unitCost: l.unitPrice,
-      totalCost: l.quantity * l.unitPrice,
-      ...(comesBackAt ? { resolvedUnitCost: await comesBackAt(String(l.productId), warehouseId) } : {}),
+      totalCost: movementLineValue(l.quantity, l.unitPrice, rounds),
+      ...(comesBackAt ? { resolvedUnitCost: await comesBackAt(String(l.productId), warehouseId) } : receivedAt?.(l, warehouseId)),
     })))
-    const totalAmount = movementLines.reduce((s, l) => s + l.totalCost, 0)
+    const totalAmount = movementTotal(movementLines, rounds)
 
     const movement = await createNumberedMovement(r, orgId, {
       type: movementType,
@@ -688,10 +786,12 @@ export async function reverseInvoiceStockMovement(invoice: IInvoice, userId: str
   // Validate stock availability for reverse dispatch movements. ORD-linked bill voids
   // pass allowNegative: the goods being dispatched back out are the very stock whose
   // receipt created the reservation holds — the next order sync re-balances the holds.
-  if (reverseType === 'dispatch' && !opts?.allowNegative) {
+  // An org that allows negative stock (#1240) takes them out below zero too.
+  if (reverseType === 'dispatch' && !opts?.allowNegative && !(await orgAllowsNegativeStock(orgId))) {
     await validateStockAvailability(orgId, productLines, r)
   }
 
+  const rounds = await orgRoundsLines(orgId) // #1537
   for (const [warehouseId, lines] of byWarehouse) {
     const movementLines = await Promise.all(lines.map(async l => {
       // #276: a receipt's unitCost is folded into avgCost and becomes a layer. At the document's
@@ -707,9 +807,9 @@ export async function reverseInvoiceStockMovement(invoice: IInvoice, userId: str
           if (level) unitCost = Number((level as any).avgCost) || 0
         }
       }
-      return { productId: l.productId!, quantity: l.quantity, unitCost, totalCost: l.quantity * unitCost }
+      return { productId: l.productId!, quantity: l.quantity, unitCost, totalCost: movementLineValue(l.quantity, unitCost, rounds) }
     }))
-    const totalAmount = movementLines.reduce((s, l) => s + l.totalCost, 0)
+    const totalAmount = movementTotal(movementLines, rounds)
 
     const movement = await createNumberedMovement(r, orgId, {
       type: reverseType,

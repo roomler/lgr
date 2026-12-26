@@ -111,7 +111,7 @@ export interface ProductExportRequest {
   /**
    * `filter`, and a `selected` that is "all that match the filter" (with or without ids beside it: the union): the
    * list's own query keys, exactly as `GET /warehouse/product` takes them (search, status, warehouseId, categoryId,
-   * type, tags, supplierId, noSupplier, stockMin, stockMax, belowMin, basis, sortBy, sortOrder, …). Paging keys are
+   * type, tags, priceTags, supplierId, noSupplier, stockMin, stockMax, belowMin, basis, sortBy, sortOrder, …). Paging keys are
    * ignored. Ignored by `all`.
    */
   filter?: Record<string, string>

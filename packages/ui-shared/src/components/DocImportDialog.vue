@@ -101,8 +101,9 @@
                     size="small"
                   />
                   {{ e.filename }}
-                  <v-chip v-if="e.method" size="x-small" class="ml-2" :color="e.method === 'native' ? 'info' : 'warning'">
-                    {{ e.method }}
+                  <DocReadFrom v-if="e.method === 'tesseract'" from="scan" class="ml-2" />
+                  <v-chip v-else-if="e.method" size="x-small" class="ml-2" color="info">
+                    {{ e.method === 'native' ? $t('docImport.readFrom.native') : e.method }}
                   </v-chip>
                   <span v-if="e.error" class="text-error text-caption ml-2">{{ e.error }}</span>
                   <span v-else class="text-caption text-medium-emphasis ml-2">
@@ -241,7 +242,7 @@
                       {{ $t('docImport.duplicate') }}
                     </v-chip>
                     <v-chip
-                      v-else-if="item.doc.validation?.status === 'needs_review' || item.doc.diagnostics.warnings.length"
+                      v-else-if="needsReview(item.doc)"
                       size="x-small"
                       color="warning"
                       variant="tonal"
@@ -252,6 +253,7 @@
                     <v-chip v-else size="x-small" color="success" variant="tonal" prepend-icon="mdi-check">
                       {{ $t('docImport.ready') }}
                     </v-chip>
+                    <DocReadFrom :from="item.doc.readFrom" class="ml-1" />
                   </template>
                 </template>
                 <template #[`item.direction`]="{ item }">
@@ -268,8 +270,20 @@
                 <template #expanded-row="{ columns, item }">
                   <tr>
                     <td :colspan="columns.length" class="pa-3">
-                      <DocWarnings :doc="item.doc" />
-                      <LineReview :doc="item.doc" @pick="openPicker" />
+                      <div class="doc-review">
+                        <DocWarnings :doc="item.doc" />
+                        <v-checkbox
+                          v-if="statedCosts(item.doc)"
+                          v-model="takenCosts"
+                          :value="item.fileId"
+                          :label="$t('docImport.takeStatedCosts', { n: statedCosts(item.doc) }, statedCosts(item.doc))"
+                          :disabled="!selectedIds.includes(item.fileId)"
+                          density="compact"
+                          hide-details
+                          data-testid="take-stated-costs"
+                        />
+                        <LineReview :doc="item.doc" @pick="openPicker" />
+                      </div>
                     </td>
                   </tr>
                 </template>
@@ -295,7 +309,16 @@
                   — {{ $t('docImport.failedN', { n: failedResults.length }) }}
                 </template>
               </v-alert>
-              <v-table density="compact">
+              <!-- A phone: under one another. In three columns the answer ran off the right edge (#1602). -->
+              <template v-if="xs">
+                <div v-for="(r, i) in committed" :key="i" class="result-row py-2 text-body-2">
+                  <div>{{ filenameFor(r.fileId) }}<span v-if="r.issuedNumber || r.number"> · {{ r.issuedNumber || r.number }}</span></div>
+                  <span v-if="r.ok && !r.error" class="text-success">{{ $t('docImport.ok') }}</span>
+                  <span v-else class="text-error">{{ refusedText(r, t) }}</span>
+                  <div v-for="(w, j) in r.warnings || []" :key="j" class="text-warning">{{ warningText(w, t) }}</div>
+                </div>
+              </template>
+              <v-table v-else density="compact">
                 <thead>
                   <tr>
                     <th>{{ $t('docImport.file') }}</th>
@@ -309,7 +332,9 @@
                     <td class="text-body-2">{{ r.issuedNumber || r.number || '—' }}</td>
                     <td class="text-body-2">
                       <span v-if="r.ok && !r.error" class="text-success">{{ $t('docImport.ok') }}</span>
-                      <span v-else class="text-error">{{ r.error }}</span>
+                      <span v-else class="text-error">{{ refusedText(r, t) }}</span>
+                      <!-- Booked, and to be seen: goods at a cost far from their average (#1602). -->
+                      <div v-for="(w, j) in r.warnings || []" :key="j" class="text-warning">{{ warningText(w, t) }}</div>
                     </td>
                   </tr>
                 </tbody>
@@ -322,7 +347,7 @@
       </v-card-text>
 
       <v-divider />
-      <v-card-actions>
+      <v-card-actions class="flex-wrap">
         <v-btn v-if="step > 1 && step < 3" variant="text" prepend-icon="mdi-arrow-left" :disabled="busy" @click="step--">
           {{ $t('common.back') }}
         </v-btn>
@@ -367,11 +392,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useDisplay } from 'vuetify'
 import { httpClient } from '../composables/useHttpClient'
-import { useDocImport, MAX_IMPORT_FILES, type AnalyzedDoc, type ImportTarget } from '../composables/useDocImport'
+import { expandedDocs, markScans, needsReview, preselectedDocs, statedCosts, useDocImport, MAX_IMPORT_FILES, type AnalyzedDoc, type ImportTarget } from '../composables/useDocImport'
+import { refusedText, warningText } from '../composables/docWarningText'
 import ProductPickerDialog from './ProductPickerDialog.vue'
 import DocWarnings from './doc-import/DocImportWarnings.vue'
 import LineReview from './doc-import/DocImportLines.vue'
+import DocReadFrom from './doc-import/DocReadFrom.vue'
 
 const props = withDefaults(defineProps<{
   modelValue: boolean
@@ -403,6 +431,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const { xs } = useDisplay()
 
 const show = computed({
   get: () => props.modelValue,
@@ -424,6 +453,8 @@ const orderOptions = ref<any[]>([])
 const loadingOrders = ref(false)
 const selectedIds = ref<string[]>([])
 const expanded = ref<string[]>([])
+/** The documents whose costs that are not certain the person takes (#1602). */
+const takenCosts = ref<string[]>([])
 const convertNow = ref(false)
 const adjustStock = ref(true)
 const createMissingProducts = ref(true)
@@ -576,8 +607,12 @@ async function doAnalyze() {
       // The single-document flow must not invent a counterparty behind the user's back.
       { createMissingContact: props.mode === 'batch' },
     )
-    // Preselect everything that can be committed; duplicates and errors stay unchecked.
-    selectedIds.value = docs.filter(d => !d.error && !d.duplicate).map(d => d.fileId)
+    markScans(docs, extractedOk.value)
+    // Preselect everything that can be committed; duplicates, errors and a document whose figures do not
+    // add up stay unchecked. That one, and a scan, open with their lines in sight (#1530).
+    selectedIds.value = preselectedDocs(docs)
+    expanded.value = expandedDocs(docs)
+    takenCosts.value = []
     setAllFields(true)
   } catch {
     step.value = 1
@@ -601,6 +636,7 @@ async function doCommit() {
           createMissingProducts: createMissingProducts.value,
           // Duplicates are unchecked by default; ticking one is an explicit "yes, again".
           allowDuplicate: !!d.duplicate,
+          ...(takenCosts.value.includes(d.fileId) ? { takeStatedCosts: true } : {}),
         },
       })),
     )
@@ -698,6 +734,7 @@ watch(() => props.modelValue, (open) => {
   files.value = []
   selectedIds.value = []
   expanded.value = []
+  takenCosts.value = []
   convertNow.value = false
   adjustStock.value = true
   lineMode.value = 'replace'
@@ -712,5 +749,15 @@ watch(() => props.modelValue, (open) => {
 .text-mono :deep(textarea) {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
+}
+.result-row {
+  border-bottom: 1px solid rgba(0, 0, 0, 0.12);
+  overflow-wrap: anywhere;
+}
+/* On a phone the list scrolls sideways; what is read before the import stays inside the screen. */
+@media (max-width: 599px) {
+  .doc-review {
+    max-width: calc(100vw - 150px);
+  }
 }
 </style>

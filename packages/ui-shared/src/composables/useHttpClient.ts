@@ -1,4 +1,4 @@
-import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from 'axios'
+import axios, { type AxiosInstance, type AxiosRequestConfig, type InternalAxiosRequestConfig } from 'axios'
 import { useSnackbar } from './useSnackbar'
 import { getToken, recoverFrom401 } from '../session/session'
 import { after401, freshToken, startSessionRefresh, type RefusalStep } from '../session/refresh'
@@ -6,14 +6,18 @@ import { portalHref } from '../nav/navigate'
 import { currentReturnPath, signInPath } from '../nav/return-path'
 import { followAccessVersion } from '../access/live-grant'
 import { isAbort } from './latest-only'
+import { isOutcomeUnknown } from './idempotency'
+import { missingIdRefusal, missingPathValue } from './missing-id'
 
 /**
- * FR-20.75 (P3-5): the app shell's words for a refusal the server names by code. The client has no
- * i18n of its own, and every view shows `data.message`: the shell registers this once, and a
+ * FR-20.75 (P3-5): the app's words for a refusal the server names by code (`refusal-words.ts`). The client has no
+ * i18n of its own, and every view shows `data.message`: the app registers this once, as it starts, and a
  * refusal it knows reaches every view in the reader's language.
  */
 type RefusalTranslator = (code: string, data?: Record<string, unknown>) => string | null
 let translateRefusal: RefusalTranslator | null = null
+/** #1628: the reader's language is loaded: a page's first question may fail before it is. */
+let wordsReady: Promise<void> | undefined
 
 /**
  * FR-31.9: the code the translator is asked for when an answer says nothing a person can read (a network failure,
@@ -21,13 +25,10 @@ let translateRefusal: RefusalTranslator | null = null
  */
 export const UNEXPECTED_ERROR_CODE = 'unexpected_error'
 
-/**
- * Returns the way to take it back. ⚠ That undoes THIS translator only: in the one SPA two shells
- * trade places in one document (the portal's and a module's), and the new one's banner sets its
- * translator before the old one's unmount runs.
- */
-export function setRefusalTranslator(fn: RefusalTranslator): () => void {
+/** Returns the way to take it back. ⚠ That undoes THIS translator only, never one set after it. */
+export function setRefusalTranslator(fn: RefusalTranslator, ready?: Promise<void>): () => void {
   translateRefusal = fn
+  wordsReady = ready
   return () => {
     if (translateRefusal === fn) translateRefusal = null
   }
@@ -35,7 +36,24 @@ export function setRefusalTranslator(fn: RefusalTranslator): () => void {
 
 /** Calls that never refresh the session: signing in, signing out, and the refresh itself. */
 const SESSION_CALL = /\/auth\/(?:login|logout|refresh)(?:[?#]|$)/
-type RetriableConfig = InternalAxiosRequestConfig & { lgrRetried?: boolean }
+type RetriableConfig = InternalAxiosRequestConfig & { lgrRetried?: boolean; lgrSaysLost?: boolean; lgrQuiet?: boolean }
+
+/**
+ * #1496: a call whose screen says a lost answer itself (`isOutcomeUnknown`): a till sale, a close. The shell's "Something
+ * went wrong. Try again." is not shown for it: it contradicts a page saying the sale may be recorded, and an error stays
+ * until it is closed, over the menu. Every other failure of the call is said as always.
+ */
+export function saysLost(config: AxiosRequestConfig): AxiosRequestConfig {
+  const said: AxiosRequestConfig & { lgrSaysLost: true } = { ...config, lgrSaysLost: true }
+  return said
+}
+
+/** #1628: a call the page repeats by itself while the server cannot answer: the first failure was shown, these are not. */
+export function quietly(config: AxiosRequestConfig = {}): AxiosRequestConfig {
+  const quiet: AxiosRequestConfig & { lgrQuiet: true } = { ...config, lgrQuiet: true }
+  return quiet
+}
+
 const bearerOf = (config?: RetriableConfig) => String(config?.headers?.Authorization ?? '').replace(/^Bearer\s+/i, '')
 
 /**
@@ -68,6 +86,17 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
   // has run out is refreshed first (2026-12), rather than sent to be refused.
   client.interceptors.request.use(
     async (config) => {
+      // #1474: an address that names a missing value (`/invoices/undefined`) is answered here, as a 404, and never sent.
+      const missing = missingPathValue(config.url)
+      if (missing) {
+        // Never silent (review of #1475): the link or call that built this address is a bug, and this line is its
+        // only trace. It names the address and the page it was asked from, never a body or a token.
+        console.warn('[lgr] not sent: the address names no record', {
+          url: config.url,
+          page: typeof location === 'undefined' ? undefined : `${location.pathname}${location.hash}`,
+        })
+        throw missingIdRefusal(config, missing)
+      }
       startSessionRefresh()
       const token = SESSION_CALL.test(String(config.url ?? '')) ? getToken() : await freshToken(30_000)
       if (token) {
@@ -87,6 +116,7 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
       return response
     },
     async (error) => {
+      await wordsReady
       const data = error.response?.data
       // FR-31.9: a coded refusal the shell knows is said in the reader's language, whatever its status (it was a
       // 409's only); the server's English sentence is kept for a code the UI does not know.
@@ -111,11 +141,15 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
       } else if (isAbort(error)) {
         // A request its caller gave up on (a newer search replaced it, FR-31.4): nobody is waiting for it, and it
         // failed nothing. It has no response, and without this it read as a network failure.
+      } else if ((error.config as RetriableConfig | undefined)?.lgrSaysLost && isOutcomeUnknown(error)) {
+        // The caller's screen says it, and what to do about it.
+      } else if ((error.config as RetriableConfig | undefined)?.lgrQuiet) {
+        // Said already (`quietly`).
       } else if (!error.response || error.response.status >= 500) {
         // Only show snackbar for server errors (5xx) and network failures.
         // 4xx errors are handled by the calling code (forms, views).
         // FR-31.9: the server's own sentence when it sent one; otherwise the shell's words, never the browser's
-        // English ("Network Error"). The English literal is only what a page with no shell yet would show.
+        // English ("Network Error"). The English literal is only what an app that set no words would show.
         const message = error.response?.data?.message || translateRefusal?.(UNEXPECTED_ERROR_CODE) || 'Something went wrong. Try again.'
         const { showError } = useSnackbar()
         showError(message)

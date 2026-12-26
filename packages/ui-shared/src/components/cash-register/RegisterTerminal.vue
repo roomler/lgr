@@ -25,6 +25,9 @@
           <!-- FR-28.25: the grid stays the till's search; "Details" is the Products list in a window, reading this
                catalog (active articles, this warehouse's stock), for the article the grid does not show. -->
           <ProductDetailsButton class="align-self-center" @click="openDetails" />
+          <!-- Owner, 2026-12-14: an article the catalog does not have yet, made here in the Products page's form and put
+               in the cart; what was typed in the search is its name. -->
+          <NewProductButton class="align-self-center" :org-url="orgUrl" :name="search || ''" @created="addCreated" />
           <v-select
             v-model="categoryFilter"
             :items="categoryOptions"
@@ -102,7 +105,12 @@
     <!-- ── Right: the cart, its totals, and the door's own actions ── -->
     <v-col cols="12" :md="readonly ? 12 : 5">
       <v-card variant="outlined">
-        <v-card-title>{{ $t('pos.cart') }} ({{ lines.length }})</v-card-title>
+        <v-card-title class="d-flex align-center">
+          {{ $t('pos.cart') }} ({{ lines.length }})
+          <v-spacer />
+          <!-- The door's own controls for its lines (the cash-sale form: its line columns). -->
+          <slot name="cart-title" />
+        </v-card-title>
         <v-card-text>
           <slot name="cart-top" />
           <v-list v-if="lines.length" density="compact">
@@ -122,8 +130,33 @@
                       @select="emit('price', idx, $event)"
                     />
                   </slot>
+                  <!-- The till's line discount, while its Discount column is on (owner, 2026-12-13): the invoice's cell,
+                       taken as the quantity is: when the cursor leaves it, Enter back to the search, a scan to the search.
+                       It reads „− 10 %", as a saved sale's line says it; a floating label would sit under the line's name. -->
+                  <DecimalField
+                    v-if="discountField"
+                    :key="`discount-${discountResets[idx] || 0}`"
+                    :model-value="line.discount || 0"
+                    :decimals="2"
+                    :min-decimals="0"
+                    min="0"
+                    max="100"
+                    prefix="−"
+                    suffix="%"
+                    density="compact"
+                    hide-details
+                    variant="underlined"
+                    :aria-label="$t('invoicing.discount')"
+                    :title="$t('invoicing.discount')"
+                    class="register-discount"
+                    data-testid="cart-discount"
+                    @change="(e: Event) => onDiscountTyped(idx, (e.target as HTMLInputElement).value)"
+                    @focus="($event.target as HTMLInputElement)?.select()"
+                    @keydown.enter.prevent="focusSearch(true)"
+                  />
                 </template>
                 <span v-else>{{ line.quantity }} × {{ fmt(line.unitPrice, 4) }}</span>
+                <span v-if="readonly && Number(line.discount) > 0" data-testid="cart-line-discount">−{{ line.discount }} %</span>
               </v-list-item-subtitle>
               <template v-if="!readonly" #prepend>
                 <div class="d-flex align-center mr-2">
@@ -133,7 +166,7 @@
                   <DecimalField
                     :key="qtyResets[idx] || 0"
                     :model-value="line.quantity"
-                    :decimals="QTY_DECIMALS"
+                    :decimals="FISCAL_QTY_DECIMALS"
                     :min-decimals="0"
                     min="0"
                     hide-details
@@ -162,6 +195,10 @@
              check and the fiscal device's: gross rounded once per VAT rate. -->
         <v-card-text>
           <div class="d-flex justify-space-between mb-1"><span>{{ $t('pos.subtotal') }}</span><span data-testid="register-subtotal">{{ fmt(totals.subtotal) }}</span></div>
+          <!-- As on an invoice's totals: while the door's discount is on, or a line has one (owner, 2026-12-13). -->
+          <div v-if="showDiscount" class="d-flex justify-space-between mb-1">
+            <span>{{ $t('invoicing.discountTotal') }}</span><span class="text-error" data-testid="register-discount">-{{ fmt(totals.discountTotal ?? 0) }}</span>
+          </div>
           <div class="d-flex justify-space-between mb-1"><span>{{ $t('pos.tax') }}</span><span data-testid="register-tax">{{ fmt(totals.taxTotal) }}</span></div>
           <v-divider class="my-2" />
           <div class="d-flex justify-space-between text-h6"><span>{{ $t('pos.total') }}</span><span data-testid="register-total">{{ fmt(totals.total) }}</span></div>
@@ -210,7 +247,7 @@ export interface RegisterLine {
 import { rowKey } from '../../composables/row-key'
 import { formatMoney, intlLocale } from '../../format/format'
 import DecimalField from '../DecimalField.vue'
-import { QTY_DECIMALS } from '../../composables/price-precision'
+import { FISCAL_QTY_DECIMALS, roundTo } from '../../composables/price-precision'
 import { computed, nextTick, onMounted, ref, toRaw, watch, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDisplay } from 'vuetify'
@@ -219,6 +256,7 @@ import TagInput from '../TagInput.vue'
 import PriceSelectButton from '../PriceSelectButton.vue'
 import { tierLabel } from 'config/price-tiers'
 import ProductDetailsButton from '../ProductDetailsButton.vue'
+import NewProductButton from '../product-form/NewProductButton.vue'
 import ProductPickerDialog from '../ProductPickerDialog.vue'
 
 /** An article as `/trade/pos/catalog` answers it. */
@@ -257,15 +295,21 @@ const props = withDefaults(defineProps<{
    * the one function the till, the server's check and the fiscal device's arithmetic share. The
    * door computes them: it holds the lines.
    */
-  totals: { subtotal: number; taxTotal: number; total: number }
+  totals: { subtotal: number; taxTotal: number; total: number; discountTotal?: number }
   lineGross: (line: L) => number
-}>(), { active: true, readonly: false })
+  /** The „Discount Total" row, `totals.discountTotal` off the subtotal (the door decides when, as an invoice does). */
+  showDiscount?: boolean
+  /** A discount field on each line, emitting `discount` (the till's, while its Discount column is on). */
+  discountField?: boolean
+}>(), { active: true, readonly: false, showDiscount: false, discountField: false })
 
 const emit = defineEmits<{
   (e: 'add', product: RegisterCatalogProduct): void
   (e: 'quantity', idx: number, quantity: number): void
   (e: 'remove', idx: number): void
   (e: 'price', idx: number, option: any): void
+  /** A line's discount, in percent, 0 to 100. */
+  (e: 'discount', idx: number, discount: number): void
 }>()
 
 const { t, locale } = useI18n()
@@ -358,6 +402,33 @@ function onQuantityTyped(idx: number, typed: string) {
   if (props.lines[idx] === line && line.quantity === before && String(before) !== typed) resetQuantityField(idx)
 }
 
+/** Per line, as `qtyResets`, for the discount field. */
+const discountResets = ref<Record<number, number>>({})
+
+/**
+ * A line's discount as typed (owner, 2026-12-13): percent, two decimals, held to the field's 0–100; an emptied field is
+ * none. A scan that lands here, the cursor left in the field, is an article, as in the quantity: 100 % off a line would
+ * be what the scanner's code otherwise meant.
+ */
+function onDiscountTyped(idx: number, typed: string) {
+  const line = props.lines[idx]
+  if (!line) return
+  const before = Number(line.discount) || 0
+  const code = typed.trim()
+  if (SCANNED_CODE.test(code)) {
+    discountResets.value[idx] = (discountResets.value[idx] || 0) + 1
+    search.value = code
+    onSearchEnter()
+    return
+  }
+  const d = Number(code)
+  emit('discount', idx, Number.isFinite(d) ? Math.min(100, Math.max(0, Math.round(d * 100) / 100)) : 0)
+  // The door kept the discount it had (a sale on its way): show it, not the typing.
+  if (props.lines[idx] === line && (Number(line.discount) || 0) === before && String(before) !== code) {
+    discountResets.value[idx] = (discountResets.value[idx] || 0) + 1
+  }
+}
+
 function fmt(n: number, decimals = 2) {
   return formatMoney(n || 0, props.currency || 'EUR', { decimals })
 }
@@ -373,7 +444,8 @@ function setQuantity(idx: number, value: unknown) {
   if (typeof value === 'string' && !value.trim()) value = 1
   const q = Number(value)
   if (q === 0 || (typeof value === 'number' && value <= 0)) { emit('remove', idx); return }
-  emit('quantity', idx, Number.isFinite(q) && q > 0 ? Math.round(q * 1000) / 1000 : 1)
+  // A fiscal device takes a quantity to three places (`FISCAL_QTY_DECIMALS`), and every line of the cart goes to one.
+  emit('quantity', idx, Number.isFinite(q) && q > 0 ? roundTo(q, FISCAL_QTY_DECIMALS) : 1)
 }
 
 // ── The catalog ─────────────────────────────────────────────────────────────
@@ -463,6 +535,22 @@ async function fetchCategories() {
 let enterQueue: Promise<void> = Promise.resolve()
 function onSearchEnter() {
   enterQueue = enterQueue.then(addTypedCode, addTypedCode)
+}
+
+/**
+ * The article made with New Product, into the cart as the till sells it: read through the catalog's own lookup (by its
+ * SKU), so its price and stock are the grid's. One the catalog does not offer (made inactive) is only made.
+ */
+async function addCreated(created: { sku?: string; barcode?: string } | null) {
+  const code = created?.sku || created?.barcode
+  if (!code || props.readonly || props.active === false) return
+  let product: RegisterCatalogProduct | null = null
+  try {
+    const { data } = await httpClient.get(`${props.orgUrl}/trade/pos/catalog/lookup`, { params: { ...gridParams(), code } })
+    product = data?.product ?? null
+  } catch { /* made, and the grid offers it: the clerk picks it there */ }
+  if (product) await pick([product])
+  await fetchCatalog(0)
 }
 
 async function addTypedCode() {
@@ -585,5 +673,10 @@ defineExpose({ refresh: () => fetchCatalog(page.value - 1), reset, focusSearch: 
 }
 .register-qty :deep(input) {
   text-align: center;
+}
+/* The till's line discount: „100.00 %" fits, as the cash-sale form's field. */
+.register-discount {
+  max-width: 90px;
+  flex: 0 0 90px;
 }
 </style>

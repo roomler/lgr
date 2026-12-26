@@ -3,6 +3,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { unlink } from 'fs/promises'
 import { randomUUID } from 'crypto'
+import { formatFixed } from 'config/price-precision'
 
 export async function createWorkbook(): Promise<{ workbook: ExcelJS.stream.xlsx.WorkbookWriter; tmpFile: string }> {
   // ⚠ Never the clock alone: two exports in one millisecond shared a file, each writing over the other's rows, and the first to finish deleted it under the second.
@@ -52,8 +53,9 @@ export function styleHeaderRow(worksheet: ExcelJS.Worksheet, columnCount: number
  * Cell kinds drive the number format and alignment, and keep amounts/dates real values
  * (not text) so a sheet stays sortable, filterable and summable in Excel.
  *
- * `price` is a unit price: four decimals (`12.5000`, `0.0472`), as every screen shows one (owner,
- * 2026-12-07). `money` is an amount (a line's value, VAT, a total): two. Only the format differs;
+ * `price` is a unit price: four decimals at least (`12.5000`, `0.0472`), as every screen shows one (owner,
+ * 2026-12-07), and up to the eight a price keeps (#1254: `0.00012345`). A `quantity` shows as many as it has,
+ * up to eight too. `money` is an amount (a line's value, VAT, a total): two. Only the format differs;
  * the cell holds the figure as stored either way.
  */
 export type CellType = 'text' | 'money' | 'price' | 'quantity' | 'percent' | 'int' | 'date'
@@ -61,8 +63,8 @@ export type CellType = 'text' | 'money' | 'price' | 'quantity' | 'percent' | 'in
 export const NUM_FMT = {
   text: undefined,
   money: '#,##0.00',
-  price: '#,##0.0000',
-  quantity: '#,##0.###',
+  price: '#,##0.0000####',
+  quantity: '#,##0.########',
   percent: '0.##"%"',
   int: '0',
   date: 'dd.mm.yyyy',
@@ -111,6 +113,30 @@ export const GRID_RULE = { style: 'thin' as const, color: { argb: BORDER_COLOR }
 export const GRID_BORDER = { top: GRID_RULE, bottom: GRID_RULE, left: GRID_RULE, right: GRID_RULE }
 
 /**
+ * The rule between two line items of a document's sheet (owner, 2026-12-14): dotted, in the grey
+ * the printed document draws it in (`pdf/line-grid.ts`, `LINE_SEPARATOR`). It falls only between
+ * two lines: the line table's heading band, its sides, the rule under its last line and the totals
+ * beneath it keep theirs. The list and report exports are not documents and keep the grid.
+ */
+export const LINE_RULE = { style: 'dotted' as const, color: { argb: 'FF777777' } }
+
+/** Whether a document's line row has another line above it and another below it: the edges `LINE_RULE` takes. */
+export interface LineNeighbours { above: boolean; below: boolean }
+
+/**
+ * `border` with `LINE_RULE` on each edge the row shares with another line. ⚠ Both rows of such an
+ * edge carry it, the upper one's bottom and the lower one's top: two cells that give one edge
+ * different borders leave the viewer to pick one, and the grid's solid rule would win it back.
+ */
+export function lineBorder(border: Partial<ExcelJS.Borders>, at: LineNeighbours): Partial<ExcelJS.Borders> {
+  return {
+    ...border,
+    ...(at.above ? { top: LINE_RULE } : {}),
+    ...(at.below ? { bottom: LINE_RULE } : {}),
+  }
+}
+
+/**
  * Heading band: bold black on the sheet's own background, closed by a hairline rule. Styled per
  * cell over `columnCount` columns so the rule stops at the last data column rather than running
  * the full sheet width.
@@ -132,14 +158,15 @@ export function styleHeaderBand(row: any, columnCount: number, height = 30) {
  * Per-cell data formatting. The streaming writer drops the `style` set on
  * `worksheet.columns`, so number formats and alignment have to be stamped on the cells —
  * otherwise amounts render unformatted and dates fall back to Excel's mm-dd-yy default.
+ * A document's line row passes `line`: where it meets another line, the dotted `LINE_RULE`.
  */
-export function styleDataCells(row: any, types: (CellType | undefined)[], zebra: boolean) {
+export function styleDataCells(row: any, types: (CellType | undefined)[], zebra: boolean, line?: LineNeighbours) {
   types.forEach((type, i) => {
     const cell = row.getCell(i + 1)
     const fmt = fmtForValue(type, cell.value)
     if (fmt) cell.numFmt = fmt
     cell.alignment = { horizontal: alignFor(type), vertical: 'middle', wrapText: false }
-    cell.border = { ...GRID_BORDER }
+    cell.border = line ? lineBorder(GRID_BORDER, line) : { ...GRID_BORDER }
     if (zebra) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA_FILL } }
   })
 }
@@ -156,8 +183,9 @@ export function toExcelDate(d: Date | string | undefined | null): Date | null {
   return new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()))
 }
 
+/** An amount to the cent, a half away from zero, of its decimal value and never its float noise (`formatFixed`, #1420). */
 export function formatCurrency(value: number): string {
-  return value.toFixed(2)
+  return formatFixed(Number(value) || 0, 2)
 }
 
 export function formatDate(date: Date): string {

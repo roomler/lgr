@@ -8,6 +8,7 @@
  * something to re-derive in a second place.
  */
 
+import { QTY_DECIMALS, roundPrice, roundTo } from 'config/price-precision'
 import { getProductLedger, withoutLedgerCosts } from '../product-ledger.service.js'
 import {
   rowCapFor,
@@ -16,10 +17,11 @@ import {
   type ReportHandlerContext,
   type ReportResult,
 } from '../report-registry.types.js'
+import { dayIn, reportZone } from './report-zone.js'
 
 const COLUMNS: ReportColumn[] = [
-  { key: 'date',           labelKey: 'reports.columns.date',        type: 'date' },
-  { key: 'documentRef',    labelKey: 'reports.columns.document' },
+  { key: 'date',           labelKey: 'reports.columns.date',        type: 'date', sortWith: ['documentRef'] },
+  { key: 'documentRef',    labelKey: 'reports.columns.document', nowrap: true },
   { key: 'eventType',      labelKey: 'reports.columns.operation' },
   { key: 'warehouseName',  labelKey: 'reports.columns.warehouse' },
   { key: 'contactName',    labelKey: 'reports.columns.contact' },
@@ -36,12 +38,15 @@ export async function runProductLedger(ctx: ReportHandlerContext): Promise<Repor
 
   const cap = rowCapFor(ctx.output)
   const period = (ctx.params.period || {}) as { from?: string; to?: string }
+  // #1452: the period's days are the org's, and so is the day a row prints.
+  const zone = await reportZone(ctx)
 
   const read = await getProductLedger(ctx.orgId, productId, {
     warehouseId: ctx.params.warehouseId ? String(ctx.params.warehouseId) : undefined,
     contactId: ctx.params.contactId ? String(ctx.params.contactId) : undefined,
     dateFrom: period.from,
     dateTo: period.to,
+    timeZone: zone,
     eventTypes: ctx.params.eventTypes as string[] | undefined,
     // As the ledger's own route reads it: a movement names no bill without the purchases side (#493)…
     withoutBills: ctx.sees ? !ctx.sees.bills : false,
@@ -58,11 +63,14 @@ export async function runProductLedger(ctx: ReportHandlerContext): Promise<Repor
 
   const rows = entries.map(e => ({
     ...e,
+    // The org's day of the row, as the other reports send it: a moment, sent raw, printed the server's (UTC) day in
+    // the PDF and the sheet (a till's sale of 00:20 on 1 January in Sofia as 31.12).
+    date: dayIn(e.date, zone),
     // `runningQty` duplicates `endQty` (the service says so); only one goes on screen.
-    quantityChange: +(e.quantityChange || 0).toFixed(3),
-    startQty: +(e.startQty || 0).toFixed(3),
-    endQty: +(e.endQty || 0).toFixed(3),
-    ...(costs ? { unitCost: +(e.unitCost || 0).toFixed(4), lineTotalCost: +(e.lineTotalCost || 0).toFixed(2) } : {}),
+    quantityChange: roundTo((e.quantityChange || 0), QTY_DECIMALS),
+    startQty: roundTo((e.startQty || 0), QTY_DECIMALS),
+    endQty: roundTo((e.endQty || 0), QTY_DECIMALS),
+    ...(costs ? { unitCost: roundPrice(e.unitCost || 0), lineTotalCost: +(e.lineTotalCost || 0).toFixed(2) } : {}),
   }))
 
   return {

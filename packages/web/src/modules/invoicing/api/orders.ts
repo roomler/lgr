@@ -172,6 +172,18 @@ export async function updateOrder(id: string, body: SupplierOrderBody): Promise<
   return data
 }
 
+/**
+ * #1391: one supplier group's supplier alone, in any status (a completed or cancelled order too). That group's bills
+ * follow on the server; `kept` names a document that could not.
+ */
+export async function changeOrderGroupSupplier(id: string, groupId: string, supplierId: string): Promise<{
+  order: SupplierOrder
+  changed: { kept: Array<{ id: string; number: string; message: string }> }
+}> {
+  const { data } = await httpClient.put(orgPath(`${BASE}/${id}/groups/${groupId}/supplier`), { supplierId })
+  return data
+}
+
 /** FR-22.36: an invoice for one client's reservations on the order, as far as the order has delivered (`waiting`). */
 export interface Conversion {
   invoice: InvoiceDocument
@@ -197,9 +209,9 @@ export async function exportOrderGroup(id: string, params: { groupId?: string; v
   return data
 }
 
-/** The number a new order would take, the counter untouched. */
-export async function peekNextOrderNumber(): Promise<{ next: string; counter: number; prefix: string }> {
-  const { data } = await httpClient.get(orgPath(`${BASE}/peek-next`))
+/** The number a new order dated `issueDate` (`YYYY-MM-DD`) would take, from its year's series (#1402), the counter untouched. */
+export async function peekNextOrderNumber(issueDate?: string): Promise<{ next: string; counter: number; prefix: string }> {
+  const { data } = await httpClient.get(orgPath(`${BASE}/peek-next`), { params: issueDate ? { issueDate } : {} })
   return data
 }
 
@@ -223,7 +235,8 @@ export async function runOrderAction(id: string, action: 'send' | 'cancel' | 'co
  * supplier order and a client order: the next number, Delete, and an order-wide action. Each form hands its own.
  */
 export interface OrderRoutes {
-  peekNext(): Promise<{ next: string }>
+  /** The next number for the form's issue date (`YYYY-MM-DD`): its year's series (#1402). */
+  peekNext(issueDate?: string): Promise<{ next: string }>
   remove(id: string): Promise<Done>
   /** `action` is one the order's controller takes (its `runOrderAction`): the form names it. */
   act(id: string, action: string): Promise<object>

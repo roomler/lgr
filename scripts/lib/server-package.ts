@@ -196,6 +196,18 @@ export function suptoVersion(repo: string = REPO_ROOT): string {
   return version
 }
 
+const BUILD_KIND = 'packages/config/src/build-kind.json'
+
+/** Whether `build-kind.json` is the commit's own, or the commit's with `testKeys` turned on and nothing else. */
+function onlyTestKeysOn(repo: string, committed: () => string): boolean {
+  const path = join(repo, BUILD_KIND)
+  if (!existsSync(path)) return true // a tree without one: git's own word decides
+  const lines = (s: string) => s.replaceAll('\r\n', '\n').trim()
+  const here = lines(readFileSync(path, 'utf8'))
+  const was = lines(committed())
+  return here === was || here === was.replace('"testKeys": false', '"testKeys": true')
+}
+
 export interface SourceIdentity {
   commit: string
   commitDate: string
@@ -212,6 +224,9 @@ export interface SourceIdentity {
  *
  * ⚠ In a checkout the three variables are not read at all: nobody talks a working tree into
  * another commit's name.
+ *
+ * A TEST build is still its commit's: the workflow turns `testKeys` on in its own checkout, which the manifest
+ * says by itself. That one word, in that one file, is no other source; anything beside it is.
  */
 export function sourceIdentity(repo: string = REPO_ROOT, env: Record<string, string | undefined> = process.env): SourceIdentity {
   if (existsSync(join(repo, '.git'))) {
@@ -220,7 +235,7 @@ export function sourceIdentity(repo: string = REPO_ROOT, env: Record<string, str
       if (r.exitCode !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr.toString()}`)
       return r.stdout.toString().trim()
     }
-    return { commit: git('rev-parse', 'HEAD'), commitDate: git('log', '-1', '--format=%cI'), dirty: git('status', '--porcelain').length > 0 }
+    return { commit: git('rev-parse', 'HEAD'), commitDate: git('log', '-1', '--format=%cI'), dirty: !['', `M ${BUILD_KIND}`].includes(git('status', '--porcelain')) || !onlyTestKeysOn(repo, () => git('show', `HEAD:${BUILD_KIND}`)) }
   }
   const commit = env.LGR_COMMIT ?? ''
   const commitDate = env.LGR_COMMIT_DATE ?? ''

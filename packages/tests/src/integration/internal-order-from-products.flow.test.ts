@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestOrg, createTestUser, createTestContact, createTestProduct, createTestStockLevel, createTestWarehouse, createTestPerson } from '../helpers/factories'
+import { orgYearNow, createTestOrg, createTestUser, createTestContact, createTestProduct, createTestStockLevel, createTestWarehouse, createTestPerson } from '../helpers/factories'
 import { tokenize } from 'services/biz/auth.service'
 import { internalOrderController } from 'api/src/invoicing/controllers/internal-order.controller'
 import { orderController } from 'api/src/invoicing/controllers/order.controller'
@@ -11,6 +11,7 @@ import { AuditLog, InternalOrder, Order, Reservation, StockLevel } from 'db/mode
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 import { MAX_ORDER_ITEMS } from 'services/biz/orders-from-products.service'
+import { orgToday } from 'services/biz/org-day'
 
 /**
  * FR-28.18 — a customer order from the Products list: ONE draft ORDI, idempotent on `requestId`, that confirms,
@@ -33,7 +34,7 @@ afterAll(async () => { await teardownTestDB() }, 60_000)
 afterEach(async () => { await clearCollections() }, 30_000)
 
 const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
-const year = new Date().getFullYear()
+const year = orgYearNow()
 const READ_ONLY = { role: 'member', permissions: ['invoicing.read', 'inventory.read'] }
 
 async function world() {
@@ -95,7 +96,8 @@ describe('the create: one draft customer order (FR-28.18)', () => {
     expect(res.json.skipped).toEqual([])
     const order = res.json.order
     expect(order.status).toBe('draft')
-    expect(order.orderNumber).toMatch(new RegExp(`^DRF-ORDI-${year}-\\d{5}$`))
+    // The year of its issue date, 2026, in any year (#1402, #1442).
+    expect(order.orderNumber).toMatch(/^DRF-ORDI-2026-\d{5}$/)
     expect(order.contactId).toBe(String(w.client._id))
     expect(order.priority).toBe('high')
     expect(order.warehouseId).toBe(String(w.main._id))
@@ -125,7 +127,8 @@ describe('the create: one draft customer order (FR-28.18)', () => {
     expect(res.status).toBe(200)
     expect(res.json.order).toMatchObject({ contactId: String(w.both._id), priority: 'normal' })
     expect(res.json.order.warehouseId).toBeUndefined()
-    expect(res.json.order.issueDate.slice(0, 10)).toBe(new Date().toISOString().slice(0, 10))
+    // Today in the org's zone, as the service dates it (`orgToday`): the UTC date differs from it before midnight UTC.
+    expect(res.json.order.issueDate.slice(0, 10)).toBe((await orgToday(w.org._id)).toISOString().slice(0, 10))
   })
 
   it('writes an audit entry: a create of a customer order, with its source and the number of articles', async () => {

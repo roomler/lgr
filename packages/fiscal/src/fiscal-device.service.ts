@@ -10,7 +10,9 @@ import { DatecsFiscalPrinter } from './datecs.js'
 import { EltradeFiscalPrinter } from './eltrade.js'
 import { IslTcpTransport } from './isl-tcp.js'
 import { tracked } from './in-flight.js'
-import { PRINTING_COMMANDS, deviceTurn } from './device-turn.js'
+import { outsideRequest } from 'db/home/request-context'
+import { PRINTING_COMMANDS, deviceTurn, outsideTurns } from './device-turn.js'
+import { watchReceipt } from './receipt-left.js'
 import { noteAnswered } from './device-reach.js'
 import { FiscalNotConnectedError } from './errors.js'
 import { resolveFiscalTcpTarget, fiscalTcpPolicy, type FiscalTcpPolicy } from './tcp-target.js'
@@ -28,9 +30,48 @@ const activeConnections = new Map<string, IFiscalPrinter>()
 const lostAt = new Map<string, number>()
 const waiters = new Map<string, Set<() => void>>()
 
+/** FR-9.12 (#1349): told each time this process comes to hold a device (a TCP connect, a bridge registered). */
+const heldListeners = new Set<(deviceId: string) => void>()
+export function onDeviceHeld(fn: (deviceId: string) => void): () => void {
+  heldListeners.add(fn)
+  return () => { heldListeners.delete(fn) }
+}
+
+/**
+ * #1476: the till whose bridge a printer registered here is: the desktop the bridge's token names, and its org. Kept by
+ * the printer object itself, so a printer routed again (#1222) keeps it and one replaced takes it away with it. A
+ * browser's bridge, or a device this process opened over TCP, has none.
+ */
+export interface PrinterHolder { orgId: string; desktopId: string }
+const holders = new WeakMap<IFiscalPrinter, PrinterHolder>()
+
+/**
+ * #1476: told of every command a device ANSWERED (fulfilled, `tracked`'s `onAnswered`) through a printer a till's bridge
+ * registered here, with that till: what the turn reads as a printer that answered under the version a till runs
+ * (`till-turn-proof.service.ts#provePrinterByDevice`). Synchronous and best effort: a listener never turns an answer into an
+ * error, and never delays it.
+ */
+export type DeviceAnswered = (deviceId: string, holder: PrinterHolder, method: string, result: unknown) => void
+const answeredListeners = new Set<DeviceAnswered>()
+export function onDesktopDeviceAnswered(fn: DeviceAnswered): () => void {
+  answeredListeners.add(fn)
+  return () => { answeredListeners.delete(fn) }
+}
+
+function heardFromHolder(deviceId: string, printer: IFiscalPrinter, method: string, result: unknown): void {
+  const holder = holders.get(printer)
+  if (!holder) return
+  for (const fn of answeredListeners) {
+    try { fn(deviceId, holder, method, result) } catch { /* a listener never stops an answer */ }
+  }
+}
+
 function setActive(deviceId: string, printer: IFiscalPrinter): void {
   activeConnections.set(deviceId, printer)
   lostAt.delete(deviceId)
+  for (const fn of heldListeners) {
+    try { fn(deviceId) } catch { /* a listener never stops the device being held */ }
+  }
   const waiting = waiters.get(deviceId)
   if (!waiting) return
   waiters.delete(deviceId)
@@ -99,6 +140,7 @@ export async function connectDevice(
   const printer = createPrinter(manufacturer, config, deviceId)
   await printer.connect()
   setActive(deviceId, printer)
+  void askMemoryNumber(deviceId)
 
   logger.info({ deviceId, manufacturer }, 'Fiscal device connected and registered')
   return printer
@@ -137,15 +179,57 @@ export function getPrinter(deviceId: string): IFiscalPrinter {
   }
   let view = trackedPrinters.get(printer)
   if (!view) {
-    // Each answer is the device reached (FR-20.49): what the two-hour rule reads.
+    // Each answer is the device reached (FR-20.49): what the two-hour rule reads. #1476: and, through a till's bridge,
+    // a printer that answered on that till (`onDesktopDeviceAnswered`).
     view = tracked(
       printer,
-      (method, result) => noteAnswered(deviceId, method, result),
-      (method, run) => (PRINTING_COMMANDS.has(method) ? deviceTurn(deviceId, async () => run()) : run()),
+      (method, result) => {
+        noteAnswered(deviceId, method, result)
+        heardFromHolder(deviceId, printer, method, result)
+      },
+      // #1286: each command's outcome says whether a receipt may be left open on the device (`receipt-left.ts`).
+      (method, run) => watchReceipt(deviceId, method, PRINTING_COMMANDS.has(method) ? deviceTurn(deviceId, async () => run()) : run()),
     )
     trackedPrinters.set(printer, view)
   }
   return view
+}
+
+/**
+ * #1650: asks a device for the number of its fiscal memory, which its driver keeps while the device answers
+ * (`IFiscalPrinter.fiscalMemoryNumber`) and every fiscal receipt takes. True when it was asked and it answered.
+ *
+ * ⚠ **An Eltrade only**: no other driver has the read, and a device of another make is sent nothing by this. A Tremol that
+ * ignores 60h holds a sale for 30 s, and its late answer is read as the next command's (#1651, on real devices first).
+ *
+ * In a turn of its own, and outside the request, which it may outlive. Asked as the server connects a device, every 6 hours
+ * (`time-sync.service.ts`) and by the device's page, for a memory replaced while the connection stood. Never throws: a device
+ * that does not say it still sells.
+ */
+export async function askMemoryNumber(deviceId: string, opts: { waitMs?: number } = {}): Promise<boolean> {
+  if (!activeConnections.get(deviceId)?.readFiscalMemoryNumber) return false
+  try {
+    return await outsideRequest(() => outsideTurns(() => deviceTurn(deviceId, async () => {
+      const printer = getPrinter(deviceId) // the one that is there now: it may have waited
+      if (!printer.readFiscalMemoryNumber) return false
+      await printer.readFiscalMemoryNumber()
+      return true
+    }, { printsNothing: true, waitMs: opts.waitMs })))
+  } catch (e: any) {
+    logger.info({ deviceId, error: e?.message }, 'The fiscal device did not say the number of its fiscal memory')
+    return false
+  }
+}
+
+/** A device busy for longer is asked by the next refresh: one long report does not hold the others up. */
+const REFRESH_WAIT_MS = 30_000
+
+/** #1650: every device this process holds, asked again: its memory, or the device itself, may have been replaced on a connection that stood. */
+export async function refreshMemoryNumbers(leaveTheRest: () => boolean): Promise<void> {
+  for (const deviceId of getActiveDeviceIds()) {
+    if (leaveTheRest()) return
+    await askMemoryNumber(deviceId, { waitMs: REFRESH_WAIT_MS })
+  }
 }
 
 /**
@@ -164,11 +248,15 @@ export function lastFiscalized(deviceId: string): boolean | undefined {
 }
 
 /**
- * Get status of a connected fiscal device.
+ * Get status of a connected fiscal device (the Devices page's status read, `GET …/fiscal/device/:id/status`).
+ *
+ * #1476 mend 1 (ruling 2): read through the counted view (`getPrinter`), as every other command, so its answer is the
+ * device reached (`noteAnswered`) and, through a till's own bridge, a printer that answered on that till
+ * (`onDesktopDeviceAnswered`): an admin's status press after a till's `started` proves the printer under its version, by
+ * the same rule (`healthyAnswer`: `connected`, no `errors`). It used to read the printer itself and prove nothing.
  */
 export async function getDeviceStatus(deviceId: string): Promise<FiscalDeviceStatus> {
-  const printer = activeConnections.get(deviceId)
-  if (!printer) {
+  if (!activeConnections.has(deviceId)) {
     return {
       connected: false,
       paperPresent: false,
@@ -176,7 +264,25 @@ export async function getDeviceStatus(deviceId: string): Promise<FiscalDeviceSta
       errors: ['Device not connected'],
     }
   }
-  return printer.getStatus()
+  return getPrinter(deviceId).getStatus()
+}
+
+/** How long the device's page waits for the memory's number: a device that ignores the question is asked three times, 2.5 s each. */
+const PAGE_WAIT_MS = 5_000
+
+/**
+ * #1650: the status as the device's page shows it, with the memory's number asked for anew. ⚠ Not in line behind a
+ * document: while one prints, a status read still answers, with the number the device said last. The same once the wait is over.
+ */
+export async function getDeviceStatusAnew(deviceId: string): Promise<FiscalDeviceStatus> {
+  const status = await getDeviceStatus(deviceId)
+  if (!status.connected) return status
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), PAGE_WAIT_MS) })
+  const said = await Promise.race([askMemoryNumber(deviceId, { waitMs: 0 }), late])
+  clearTimeout(timer)
+  if (!said) return status
+  return { ...status, fiscalMemoryNumber: activeConnections.get(deviceId)?.fiscalMemoryNumber }
 }
 
 /**
@@ -189,8 +295,11 @@ export function getActiveDeviceIds(): string[] {
 /**
  * Register an externally-created printer (e.g., WebSocketFiscalPrinter from browser bridge).
  * Unlike connectDevice(), this does NOT call printer.connect() — the caller manages the connection.
+ *
+ * `holder` (#1476): the till whose bridge this is (its desktop token's), for a desktop's bridge only.
  */
-export function registerPrinter(deviceId: string, printer: IFiscalPrinter): void {
+export function registerPrinter(deviceId: string, printer: IFiscalPrinter, holder?: PrinterHolder): void {
+  if (holder) holders.set(printer, holder)
   setActive(deviceId, printer)
   logger.info({ deviceId }, 'Fiscal printer registered (external)')
 }
@@ -200,11 +309,15 @@ export function registerPrinter(deviceId: string, printer: IFiscalPrinter): void
  *
  * `lost`: its bridge went away by itself (#869), so a request for the device may wait a few seconds for it to come
  * back (`bridge-hold.ts`). Not for a deliberate stop.
+ *
+ * Returns the printer it took out, if any: a bridge the hub took out of the routing is routed again with it (#1222).
  */
-export function unregisterPrinter(deviceId: string, opts: { lost?: boolean } = {}): void {
+export function unregisterPrinter(deviceId: string, opts: { lost?: boolean } = {}): IFiscalPrinter | undefined {
+  const printer = activeConnections.get(deviceId)
   activeConnections.delete(deviceId)
   if (opts.lost) lostAt.set(deviceId, Date.now())
   logger.info({ deviceId, ...(opts.lost ? { lost: true } : {}) }, 'Fiscal printer unregistered')
+  return printer
 }
 
 /** #869: when this process last lost the device's bridge (ms since the epoch); undefined when it has not, or it came back. */

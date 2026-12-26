@@ -37,7 +37,6 @@ import { join, basename } from 'node:path'
 import ExcelJS from 'exceljs'
 import { assertTokenOrg } from './lib/token-org.js'
 
-const EXCHANGE_RATE_BGN = 1.95583
 const VAT_RATE = 20
 const GROUP_ROWS = new Set(['СТОКИ', 'УСЛУГИ', 'МАТЕРИАЛИ', 'ПАРТНЬОРИ', 'ПРОДУКЦИЯ', 'Общо'])
 const HEADER_ROW = 9 // "Артикул | Количество | Стойност | % Ст-ст | % Кол-во"
@@ -217,10 +216,10 @@ async function main() {
   const mvBefore = (await http('GET', org('/warehouse/movement?page=0&size=1'))).total ?? 0
   const res = await http('POST', org('/invoices'), {
     type: 'cash_sale', direction: 'outgoing',
-    issueDate: dateArg, currency: 'EUR', exchangeRate: EXCHANGE_RATE_BGN,
+    issueDate: dateArg, currency: 'EUR', exchangeRate: 1,
     reference,
     lines, subtotal, discountTotal: 0, taxTotal, total,
-    totalBase: round2(total * EXCHANGE_RATE_BGN),
+    totalBase: total,
     paymentMethod: 'cash',
     preparedBy: USER_NAME || undefined,
     placeOfTransaction: place,
@@ -231,7 +230,7 @@ async function main() {
   })
   const inv = res.invoice
   const mvAfter = (await http('GET', org('/warehouse/movement?page=0&size=1'))).total ?? 0
-  console.log(`\n✓ ${inv.invoiceNumber} | ${dateArg} | ${lines.length} lines | net ${subtotal} + VAT ${taxTotal} = ${total} EUR (${round2(total * EXCHANGE_RATE_BGN)} BGN)`)
+  console.log(`\n✓ ${inv.invoiceNumber} | ${dateArg} | ${lines.length} lines | net ${subtotal} + VAT ${taxTotal} = ${total} EUR`)
   console.log(`stock movements: ${mvBefore} → ${mvAfter} (${noStock ? 'skipped by design' : '+' + (mvAfter - mvBefore)})`)
 }
 

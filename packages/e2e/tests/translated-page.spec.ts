@@ -19,7 +19,7 @@ import { translatePage } from './helpers/translator'
 /** The language menu in the top bar: its label is the language every print and export asks for. */
 const languageMenu = (page: any) => page.locator('.v-app-bar button').filter({ has: page.locator('.mdi-translate') })
 
-test('a page something else has rewritten: the status advances, and Back still leaves the form', async ({ page }) => {
+test('a page something else has rewritten: the receive still moves to the list, and Back still leaves the form', async ({ page }) => {
   const broken: string[] = []
   page.on('console', (m) => { if (m.type() === 'error') broken.push(m.text()) })
   page.on('pageerror', (e) => broken.push(e.message))
@@ -39,12 +39,18 @@ test('a page something else has rewritten: the status advances, and Back still l
   const received = page.waitForResponse((r) => /\/invoices\/[0-9a-f]{24}\/receive$/.test(new URL(r.url()).pathname) && r.request().method() === 'POST')
   await form.locator('button:has(.mdi-package-down)').first().click()
   expect((await received).ok()).toBe(true)
-  // The step is behind the document now: its chip carries the tick, placed beside text the app no longer owns.
-  await expect(draftStep.locator('.mdi-check')).toBeVisible({ timeout: 15000 })
+  // Received, the form moves to the bills by itself (#1264, owner 2026-12-15). The form is gone and the list is there:
+  // the move happened on the screen, not only in the address bar.
+  await expect(page).toHaveURL(/\/invoicing\/bills(\?|$)/, { timeout: 15000 })
+  await expect(page.getByTestId('form-back')).toHaveCount(0)
+  await expect(page.locator('.v-data-table tbody tr').first()).toBeVisible({ timeout: 15000 })
 
+  // Opened again and rewritten again: the step is behind the document, its chip carries the tick, and Back leaves.
+  await page.goto(`/invoicing/bills/${bill.id}/edit`)
+  await expect(draftStep.locator('.mdi-check')).toBeVisible({ timeout: 15000 })
+  expect(await translatePage(page)).toBeGreaterThan(20)
   await page.getByTestId('form-back').click()
   await expect(page).toHaveURL(/\/invoicing\/bills(\?|$)/)
-  // The form is gone and the list is there: the move happened on the screen, not only in the address bar.
   await expect(page.getByTestId('form-back')).toHaveCount(0)
   await expect(page.locator('.v-data-table tbody tr').first()).toBeVisible({ timeout: 15000 })
   expect(broken.filter((line) => /insertBefore|__asyncLoader|NotFoundError/.test(line))).toEqual([])

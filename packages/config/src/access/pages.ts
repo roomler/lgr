@@ -1,5 +1,6 @@
 import type { CapabilityId } from './catalogue'
 import { can, type Grant } from './grant'
+import { REPORT_IDS, REPORT_NEEDS, REPORT_TYPES, reportCapOf } from './report-caps'
 
 /**
  * FR-27.2 — who opens each page: any one of these capabilities (#529).
@@ -17,6 +18,8 @@ export interface PageAccess {
    * acceptance 4: no page loads with a 403). The two invoicing pages that moved into Reports read invoices.
    */
   readonly alsoAnyOf?: readonly CapabilityId[]
+  /** And every one of these (FR-34.31: a report's page needs the Reports app, and a costs report the costs). */
+  readonly allOf?: readonly CapabilityId[]
   readonly till?: true
 }
 
@@ -25,39 +28,41 @@ const p = (...anyOf: Cap[]): PageAccess => ({ anyOf })
 const till = (...anyOf: Cap[]): PageAccess => ({ anyOf, till: true })
 
 const SUPTO_TABLES = ['18.1', '18.2', '18.3', '18.4', '18.5', '18.6', '18.7', '18.8', '18.9']
-const REPORT_PAGES = [
-  'export', 'aging', 'sales-documents', 'purchase-documents', 'cash-register', 'contact-ledger', 'inventory-valuation',
-  'stock-levels', 'stock-movements', 'product-ledger', 'warehouse-operations', 'sales-history', 'order-sheet',
-  'accounting-trial-balance', 'accounting-analytic-balance', 'accounting-main-book', 'accounting-chronology',
-  'accounting-documents', ...SUPTO_TABLES.map(t => `supto/${t}`),
-]
+
+/**
+ * FR-34.31 (#1324): a report's page opens by the server's own rule (`report-caps.ts#opensReport`): the report's
+ * capability, what it shows (one of `alsoAnyOf`), and the Reports app with, for a costs report, the costs (`allOf`).
+ * The aging and the export read invoices this way since FR-06; now every report does, so the menu lists what opens.
+ */
+function reportPage(id: string): PageAccess {
+  const needs = REPORT_NEEDS[id]!
+  return { anyOf: [reportCapOf(id)!], alsoAnyOf: [needs.cap], allOf: needs.costs ? ['reports.view', 'products.costs'] : ['reports.view'] }
+}
+const REPORT_PAGES = REPORT_TYPES.flatMap(type => [...REPORT_IDS[type]] as string[])
 
 export const PAGE_ACCESS: Readonly<Record<string, PageAccess>> = {
   // ── Invoicing ──
   '/invoicing/invoices': p('sales-docs.view'),
-  '/invoicing/orders': p('orders.view', 'orders.browse'),
-  '/invoicing/internal-orders': p('orders.view'),
-  '/invoicing/reservations': p('orders.view'),
   '/invoicing/proforma': p('proforma.view'),
   // An offer is a quote, of the proforma kind (`partition.ts`): the proforma capabilities open it.
   '/invoicing/offer': p('proforma.view'),
   '/invoicing/bills': p('bills.view'),
   '/invoicing/cash-sales': till('cash-sales.view'),
-  '/invoicing/payment-orders': p('payments.view'),
-  '/invoicing/cash-orders': p('payments.view'),
   '/invoicing/contacts': p('contacts.view', 'contacts.browse'),
   '/invoicing/configuration/sequences': p('sequences.view'),
   // ── Inventory ──
   '/inventory/products': p('products.view'),
   '/inventory/categories': p('categories.view'),
   '/inventory/warehouses': p('warehouses.view'),
-  '/inventory/stock-levels': p('stock-levels.view'),
   '/inventory/movements': p('movements.view'),
   '/inventory/inventory-counts': p('inventory-counts.view'),
-  '/inventory/inventory-valuation': p('valuation.view'),
-  '/inventory/opening-stock': p('opening-stock.view'),
-  '/inventory/price-lists': p('price-lists.view'),
-  '/inventory/bulk-pricing': p('bulk-pricing.view'),
+  // ── Orders & Deliveries (FR-35, #1437: Invoicing's Orders menu moved here) ──
+  '/orders/customer-orders': p('orders.view'),
+  '/orders/supplier-orders': p('orders.view', 'orders.browse'),
+  '/orders/reservations': p('orders.view'),
+  // FR-35: the deliveries are the sales documents' paperwork, read as they are (`invoicing/deliveries` in routes.ts). The
+  // owner, 2026-12-20: a Seller, who reads no order, opening the app for its Deliveries is fine.
+  '/orders/deliveries': p('sales-docs.view'),
   // ── New documents ──
   '/invoicing/invoices/new': p('sales-docs.create'),
   '/invoicing/invoices/new?type=credit_note': p('sales-docs.create'),
@@ -67,9 +72,9 @@ export const PAGE_ACCESS: Readonly<Record<string, PageAccess>> = {
   '/invoicing/cash-sales/new': till('till.sell'),
   '/invoicing/bills/new': p('bills.create'),
   '/inventory/movements/new': p('movements.create', 'movements.create:transfer'),
-  '/invoicing/internal-orders/new': p('orders.create'),
-  '/invoicing/orders/new': p('orders.create'),
-  '/invoicing/reservations/new': p('orders.create'),
+  '/orders/customer-orders/new': p('orders.create'),
+  '/orders/supplier-orders/new': p('orders.create'),
+  '/orders/reservations/new': p('orders.create'),
   // ── Accounting ──
   '/accounting/accounts': p('accounts.view'),
   // FR-25a §3.2: the analytic tree reads with the chart (`accounting/analytics` in routes.ts).
@@ -96,11 +101,11 @@ export const PAGE_ACCESS: Readonly<Record<string, PageAccess>> = {
   '/payroll/payslips': p('payroll-people.view'),
   '/payroll/timesheets': p('payroll-people.view'),
   // ── Reports ──
-  ...Object.fromEntries(REPORT_PAGES.map(r => [`/reports/${r}`, p('reports.view')])),
-  // FR-06 moved these two out of Invoicing: the aging reads `invoicing/reports/aging` (sales documents), the export
-  // lists the invoices and exports them (`canExport`). Reports alone opened them, and their data answered 403.
-  '/reports/aging': { anyOf: ['reports.view'], alsoAnyOf: ['sales-docs.view'] },
-  '/reports/export': { anyOf: ['reports.view'], alsoAnyOf: ['sales-docs.export'] },
+  // FR-06 moved the aging and the export out of Invoicing: the aging reads `invoicing/reports/aging` (sales documents),
+  // the export lists the invoices and exports them (`canExport`); `REPORT_NEEDS` says so for them as for the rest.
+  ...Object.fromEntries(REPORT_PAGES.map(r => [`/reports/${r}`, reportPage(r)])),
+  // The SUPTO tables keep their own feature (FR-34.30), and the menu lists them only to who reads them (FR-34.31).
+  ...Object.fromEntries(SUPTO_TABLES.map(t => [`/reports/supto/${t}`, { anyOf: ['supto.view'], allOf: ['reports.view'] } satisfies PageAccess])),
   // ── The portal's own pages ──
   '/dashboard': p('dashboard.view'),
   '/settings/organization': p('org-settings.view'),
@@ -123,5 +128,5 @@ export function canOpen(pageId: string, grant: Grant | null | undefined, amr?: r
   const page = PAGE_ACCESS[pageId]
   if (!page) return false
   if (amr?.includes('pin') && !page.till) return false
-  return can(grant, page.anyOf) && (!page.alsoAnyOf || can(grant, page.alsoAnyOf))
+  return can(grant, page.anyOf) && (!page.alsoAnyOf || can(grant, page.alsoAnyOf)) && (page.allOf ?? []).every(c => can(grant, c))
 }

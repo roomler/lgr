@@ -1,14 +1,16 @@
 import { describe, it, expect } from 'bun:test'
 import { createHash } from 'node:crypto'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import ExcelJS from 'exceljs'
 import { buildInvoiceHtml } from 'reporting/pdf/invoice.pdf'
 import { buildCompanionHtml, type CompanionDocData } from 'reporting/pdf/companion-doc.pdf'
 import { generateCompanionDocXLSX } from 'reporting/excel/companion-doc.excel'
 
 /**
- * FR-25a §3.5 / §3.7: what a printed document says of its two parties beyond their names and numbers, the МОЛ
- * (`Org.representative`, `Contact.representative`) and the place of issue (`Org.placeOfIssue`, the fallback of the
- * document's own `placeOfTransaction`).
+ * FR-25a §3.5 / §3.7: what a printed document says of its two parties beyond their names and numbers: the place of
+ * issue (`Org.placeOfIssue`, the fallback of the document's own `placeOfTransaction`). The МОЛ (`Org.representative`,
+ * `Contact.representative`) printed from FR-25a until the owner withdrew it on 2026-12-12: no document prints it.
  *
  * ⚠ Printed documents are legal paperwork. A document whose org and contact set none of these must print EXACTLY as
  * before, byte for byte. The hashes in `BEFORE` were taken from the renderers before FR-25a touched them, over a
@@ -34,7 +36,7 @@ const ORG = {
 
 const CONTACT = {
   companyName: 'КЛИЕНТ ПРОБА ЕООД',
-  taxId: '000000025',
+  taxNumber: '000000025',
   vatNumber: 'BG000000025',
   addresses: [{ type: 'billing', street: 'бул. Пробен 2', city: 'Пробоград', country: 'BG', isDefault: true }],
 }
@@ -146,19 +148,68 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
  * words put back in the dictionaries, and the companion form's old CSS comment (its hash covers the CSS), every form and
  * worksheet hashed to its value before that again: 25ee22a1…, 73c6ef73…, 9eff645e…, 51daa371…, 45b583ab…, 630e30ea…,
  * 6932e3da…, d51cf1b8…, 1cfe5c2e…, 699fb606….
+ *
+ * The six invoice forms were re-taken on 2026-12-12, when a line's „Стойност" became the figure the document's page
+ * shows (owner): its own terms, not the stored gross less the stored VAT. The second line (2.5 × 4.0000 less 1 %,
+ * stored 9) prints 9.90 where its form takes the discount (the sales invoice, the note, the proforma) and 10.00 where
+ * it takes none (the bill, the cash sale), in place of 9.00. With 9.00 put back in those cells, every form hashed to
+ * its value from 2026-12-10 again: c9d4e446…, 7b08de42…, 6c6e5a66…, 684d9dd9…, caf0f98e…, df19f63b…. The companions
+ * print no figure and keep theirs.
+ *
+ * The cash sale was re-taken on 2026-12-13, when its form began to take a line discount (owner): its second line prints
+ * 9.90 where it printed 10.00, the one difference (3ddb0f8a… before). A cash sale without a discount, as every one stored
+ * before that day, prints byte for byte as it did (`CASH_SALE_NO_DISCOUNT`, below).
+ *
+ * All eight forms and that cash sale were re-taken on 2026-12-14, when a dotted rule began to fall between two lines on
+ * every document (owner, #1226: `LINE_SEPARATOR` in `LINE_GRID_CSS`, `reporting/pdf/line-grid.ts`). With the one rule
+ * taken out of `LINE_GRID_CSS`, every form hashed to its value from 2026-12-13 again: 5dcdf4f1…, 3e4e0cd1…, 143bb242…,
+ * 87c3af49…, 5b950ea0…, 345f5f5b…, 3848445c…, e658ee0d…, and the cash sale without a discount 865e8ce5…. The
+ * worksheets' hashes read their cells' values, which the rule does not touch: they keep theirs.
+ *
+ * The credit note was re-taken on 2026-12-15, when a credit or debit note began to print as the ОРИГИНАЛ and an
+ * unmarked copy, as a sales invoice does (owner, #1251: `printsOriginalAndCopy`). It was 9f029458… before.
+ *
+ * The certificate was re-taken on 2026-12-15 (#1254), when a quantity began to print as many decimals as it holds, up
+ * to eight. The certificate printed it with none, so its 2.5 kg read 3 and its total of 12.5 read 13; it prints 2.5
+ * and 12.5 now, as its worksheet always did. With the old `toFixed(0)` put back, it hashed to 78e522be… again. The
+ * handover protocol prints three decimals at least, as before.
+ *
+ * All eight forms and the cash sale without a discount were re-taken on 2026-12-15 (#1256), when the page foot left the
+ * page for Chrome's footer template, in the bottom margin (`reporting/pdf/page-foot.ts`): a fixed foot in the page had
+ * every page but the last print its lines over it. Each form lost exactly three things, its `.page-foot` div, the CSS
+ * of it, and the body's `padding-bottom: 14mm` that reserved its room, and nothing else: every string these hashes
+ * read, before and after, was diffed whole. They were 9a49156b…, 4840bb02…, 4d76d011…, 33e07613…, dc360c6f…,
+ * 0bf9ba83…, 510e6fcc…, 1c242a58…, and the cash sale without a discount 0c26df57…. The worksheets keep theirs.
+ *
+ * The credit note was re-taken on 2026-12-17 (#1340), when a credit note began to print its amounts with a minus
+ * (owner: a credit note is money out). Its ten figures (two line values, the tax base, the VAT and the total, on each
+ * copy) carry the minus and nothing else changed: with the minus taken out of them, it hashes to 3aa2db7b… again.
  */
 const BEFORE: Record<string, string> = {
-  'invoice: sales invoice, with its place (bg)': 'c9d4e4464b66431bfcf5bc84bf5742ef29b3253ecab3059d26d09d6800619174',
-  'invoice: sales invoice, no place (en)': '7b08de42cf8b4b94af88b166e7ce246c8a1f1f8b833f209ab91f698787e82ac0',
-  'invoice: bill (bg)': '6c6e5a668e11f4122c48ec0246e8e573f19aee50c403223ef157379c7f5c7ef6',
-  'invoice: credit note (de)': '684d9dd91af3b569c9758306d80f449b3feff59b70abdfef075ec22d86147784',
-  'invoice: draft proforma (mk)': 'caf0f98e5b9919fabf8a78699591ffce4c62509623b39a7d01c05a0d3796ad88',
-  'invoice: cash sale (bg)': 'df19f63b2531a59bad94ed6339f64758c7003e0670bbe857e35acdcbdbc9fa92',
-  'companion: certificate (bg)': '3848445ca7469527c1fa8afde3fd3eb83daa32ae34ddeaef86e870b04a46bfc1',
+  'invoice: sales invoice, with its place (bg)': '78b6b1da7d180e0c0587d048ed2d108323ff3aa5f2456fc21fe41977dda1a8c1',
+  'invoice: sales invoice, no place (en)': '1f0618ca347f31e4e277ccb702af8b21cb62ed919be91830ae37041d54e63ecb',
+  'invoice: bill (bg)': '833273a7cb03dcd6cffba6e944a14c8c3a97b1dfb2e1e2d09841cf27a368c7a2',
+  'invoice: credit note (de)': '47aa3a03feec094c6d962624daa6943fa6a68b42fb10035203561e8c99ea529a',
+  'invoice: draft proforma (mk)': '3ee0b60a0c3ce1be881c6edb1a2f13b6f6a3e015246257af75efe7f1b82c0aa2',
+  'invoice: cash sale (bg)': 'a7ff426804daa2666d05a3b743b17ce8fc3ecdb4530d176bdf1a88ff1f12a994',
+  'companion: certificate (bg)': 'b42cb8e3d353cf8c88835558ec286c6af037eba1d2ef38944036c3572185a3b4',
   'sheet: certificate (bg)': 'c507749cdbe5d1b5b91cb3a71b31c277823de598ae4accc0027a81310796211a',
-  'companion: handover protocol (en)': 'e658ee0dbf4515c40b8d24479863cc01e33f90ee95ea38ac70bd144c67b10536',
+  'companion: handover protocol (en)': '90cd5cc268b7540b90e42726c866c8b6c48dc37f99fac9e452c155cc640c0a5f',
   'sheet: handover protocol (en)': '8285b80e8e04574a40164a56b2880d9f74e8eb75fefa1a67674f426da190716e',
 }
+
+/**
+ * The cash sale's print with no line discount, taken from the renderer before a cash sale took one (master at c195bedb),
+ * and re-taken with every form on 2026-12-14 for the dotted rule between two lines (865e8ce5… before; above), and on
+ * 2026-12-15 for the page foot in the margin (#1256, 0c26df57… before; above).
+ */
+const CASH_SALE_NO_DISCOUNT = 'e30658780fcd3227512dfb9b74d70e6afeaddc2d46fec8ec98d2e15235ed46f5'
+
+describe('a cash sale without a discount prints exactly as before a cash sale took one (2026-12-13)', () => {
+  it('the invoice form: cash sale (bg), its lines without a discount', () => {
+    expect(sha(invoiceHtml('cash sale (bg)', ORG, CONTACT, { lines: LINES.map(l => ({ ...l, discount: 0 })) }))).toBe(CASH_SALE_NO_DISCOUNT)
+  })
+})
 
 describe('a document that names no МОЛ and no place of issue prints exactly as before FR-25a', () => {
   for (const name of Object.keys(INVOICES)) {
@@ -195,10 +246,6 @@ describe('…and so does one whose fields are there but say nothing', () => {
   }
 })
 
-/** A party row of the parties table, as the form flattens it: the recipient's half, then the supplier's. */
-const partyRow = (key: string, left: string, right: string) =>
-  `<td class="k">${key}</td><td class="v">${left}</td>\n<td class="gap"></td>\n<td class="k">${key}</td><td class="v">${right}</td>`
-
 describe('the place of issue: the document\'s own place wins, the company\'s stands in for none', () => {
   it('a document with no place prints the company\'s', () => {
     const html = invoiceHtml('sales invoice, no place (en)', { ...ORG, placeOfIssue: '  Testville ' })
@@ -225,44 +272,32 @@ describe('the place of issue: the document\'s own place wins, the company\'s sta
   })
 })
 
-describe('the МОЛ closes each party\'s block', () => {
+/**
+ * Owner, 2026-12-12: „МОЛ" is never printed on any document. The parties keep it (the contact, the company, the
+ * screens): a document whose parties name one prints byte for byte as one whose parties name none, and no print reads
+ * the field. `integration/print-no-representative.flow` holds every kind through the routes, PDF text and sheet cells.
+ */
+describe('no document prints a party\'s МОЛ, whoever names one', () => {
   const org = { ...ORG, representative: ' Лице Издател ' }
   const contact = { ...CONTACT, representative: 'Лице Клиент' }
 
-  it('on a sales document the company is the supplier, on the right, and the customer on the left: in both copies', () => {
-    const html = invoiceHtml('sales invoice, with its place (bg)', org, contact)
-    const row = partyRow('МОЛ', 'Лице Клиент', 'Лице Издател')
-    expect(html.split(row).length - 1).toBe(2)
-    // after the VAT number, the last row of the block
-    expect(html.indexOf(row)).toBeGreaterThan(html.indexOf('<td class="k">ИН по ДДС</td>'))
-    expect(html.indexOf(row)).toBeLessThan(html.indexOf('<table class="lines">'))
-  })
-
-  it('on a bill the company is the recipient, on the left', () => {
-    expect(invoiceHtml('bill (bg)', org, contact)).toContain(partyRow('МОЛ', 'Лице Издател', 'Лице Клиент'))
-  })
-
-  it('a party with none leaves its half empty', () => {
-    expect(invoiceHtml('sales invoice, no place (en)', org)).toContain(partyRow('Representative', '', 'Лице Издател'))
-    expect(invoiceHtml('credit note (de)', ORG, contact)).toContain(partyRow('Vertreter', 'Лице Клиент', ''))
-    expect(invoiceHtml('draft proforma (mk)', org)).toContain(partyRow('Застапник', '', 'Лице Издател'))
-  })
-
-  it('is printed as text, never as markup', () => {
-    expect(invoiceHtml('bill (bg)', { ...ORG, representative: 'Лице <b>&</b>' })).toContain('Лице &lt;b&gt;&amp;&lt;/b&gt;')
-  })
-
-  it('on both companion forms and their worksheets', async () => {
+  for (const name of Object.keys(INVOICES)) {
+    it(`the invoice form: ${name}`, () => {
+      expect(sha(invoiceHtml(name, org, contact))).toBe(BEFORE[`invoice: ${name}`])
+    })
+  }
+  for (const name of Object.keys(COMPANIONS)) {
     const parties = { recipient: { representative: 'Лице Клиент' }, supplier: { representative: 'Лице Издател' } }
-    expect(companionHtml('certificate (bg)', parties)).toContain(partyRow('МОЛ', 'Лице Клиент', 'Лице Издател'))
-    expect(companionHtml('handover protocol (en)', { supplier: { representative: 'Лице Издател' } }))
-      .toContain(partyRow('Representative', '', 'Лице Издател'))
-    const sheet = await companionSheet('certificate (bg)', parties)
-    // right under the tax numbers, the parties' last row
-    expect(sheet).toContain([
-      '9: ["ЕИК","000000025",null,"ЕИК","000000017"]',
-      '10: ["МОЛ","Лице Клиент",null,"МОЛ","Лице Издател"]',
-      '11: []',
-    ].join('\n'))
+    it(`the companion form and its worksheet: ${name}`, async () => {
+      expect(sha(companionHtml(name, parties))).toBe(BEFORE[`companion: ${name}`])
+      expect(sha(await companionSheet(name, parties))).toBe(BEFORE[`sheet: ${name}`])
+    })
+  }
+
+  it('no print reads the field', () => {
+    const root = join(import.meta.dir, '../../../reporting/src')
+    const reading = readdirSync(root, { recursive: true }).map(String).filter((f) => /\.ts$/.test(f))
+      .filter((f) => /representative/i.test(readFileSync(join(root, f), 'utf8')))
+    expect(reading).toEqual([])
   })
 })

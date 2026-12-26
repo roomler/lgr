@@ -5,6 +5,10 @@ import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { clientCreate, clientUpdate } from 'services/biz/server-owned'
 import { buildSearchFilter } from 'services/biz/search.utils'
 import { listContactId } from 'services/biz/list-contact-filter'
+import { findDraftsFirstPage } from 'services/biz/drafts-first'
+import { putsDraftsFirst } from 'config/list-sorts'
+import { numberYear } from 'services/biz/org-day'
+import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
 
 function mapPaymentOrderBody(body: any) {
   const mapped = { ...body }
@@ -21,9 +25,10 @@ function mapPaymentOrderBody(body: any) {
   return mapped
 }
 
-async function getNextOrderNumber(orgId: string): Promise<string> {
+/** The year is the order's date's in the org's zone; with no date, the org's day's (#1402). */
+async function getNextOrderNumber(orgId: string, day: unknown): Promise<string> {
   const r = getRepos()
-  const year = new Date().getFullYear()
+  const year = await numberYear(orgId, day)
   const prefix = `PO-${year}-`
   const orders = await r.paymentOrders.findMany(
     { orgId, orderNumber: { $regex: `^${prefix}` } } as any,
@@ -66,7 +71,10 @@ export const paymentOrderController = new Elysia({ prefix: '/org/:orgId/invoicin
     // model does not know finds nothing.
     if (typeof query.status === 'string' && query.status) filter.status = query.status
 
-    const result = await r.paymentOrders.findAll(filter, { page, size, sort: { [sortBy]: sortOrder } })
+    // #1296 (owner, 2026-12-15): under the number, in either order, the drafts first (`config/list-sorts#DRAFTS_FIRST`).
+    const result = putsDraftsFirst('paymentOrders', sortBy)
+      ? await findDraftsFirstPage(r.paymentOrders, filter, { [sortBy]: sortOrder }, page, size)
+      : await r.paymentOrders.findAll(filter, { page, size, sort: { [sortBy]: sortOrder } })
 
     // Manual batch lookups to replace .populate()
     const contactIds = new Set<string>()
@@ -113,7 +121,7 @@ export const paymentOrderController = new Elysia({ prefix: '/org/:orgId/invoicin
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()
     const mapped = mapPaymentOrderBody(clientCreate('PaymentOrder', body, { orgId: params.orgId, createdBy: user.id, status: 'draft' }))
-    const orderNumber = await getNextOrderNumber(params.orgId)
+    const orderNumber = await getNextOrderNumber(params.orgId, (mapped as { date?: unknown }).date)
     const item = await r.paymentOrders.create({ ...mapped, orgId: params.orgId, createdBy: user.id, orderNumber } as any)
 
     createAuditEntry({ orgId: params.orgId, userId: user.id, action: 'create', module: 'invoicing', entityType: 'payment_order', entityId: item.id, entityName: orderNumber })
@@ -125,6 +133,9 @@ export const paymentOrderController = new Elysia({ prefix: '/org/:orgId/invoicin
     const r = getRepos()
     const existing = await r.paymentOrders.findByIdInOrg(params.id, params.orgId)
     if (!existing) return status(404, { message: 'Not found' })
+    // #1402: its date stays in its number's year (`number-year-lock.ts`).
+    const leaves = await dateLeavesNumberYear(params.orgId, existing.orderNumber, (existing as { date?: unknown }).date, (body as { date?: unknown }).date)
+    if (leaves) return status(422, leaves)
     const mapped = mapPaymentOrderBody(clientUpdate('PaymentOrder', body, existing))
     const item = await r.paymentOrders.updateInOrg(params.id, params.orgId, mapped as any, {}, { validate: true })
     if (!item) return status(404, { message: 'Not found' })

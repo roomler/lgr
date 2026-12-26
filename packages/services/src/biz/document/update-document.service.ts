@@ -1,12 +1,17 @@
+import { inDeliveryScope } from 'config/deliveries'
+import { linesForEdit, refreshDeliveryStateNow } from '../deliveries/delivery.service.js'
 import { cashSaleLineAmounts } from 'config/line-amounts'
+import { documentRoundsLines } from 'config/line-rounding'
+import { articlesAsStored, lineRuleRefusal } from './line-rules.js'
 import { Invoice } from 'db/models'
 import { getRepos } from '../../context.js'
 import { grantOf } from '../access/evaluate.js'
 import { keepStoredTrails } from '../access/price-trails.js'
+import { keepUnstatedPrices } from '../invoicing.service.js'
 import { createAuditEntry, diffChanges } from '../audit-log.service.js'
 import { CashSaleInvoiceError, checkInvoiceForCashSaleEdit, liveInvoiceNumbersFor } from '../cash-sale-invoice.service.js'
-import { settlesOnIssue, syncCashSettlement } from '../cash-settlement.service.js'
-import { isImmutableRegisterDocument, REGISTER_DOCUMENT_IMMUTABLE } from '../cash-register/immutability.js'
+import { settleWithin, settlesOnIssue, withEntryUndo, type Settled } from '../cash-settlement.service.js'
+import { isImmutableRegisterDocument, partyMovesAlone, REGISTER_DOCUMENT_IMMUTABLE } from '../cash-register/immutability.js'
 import { DOCUMENT_CHANGED, DOCUMENT_CLAIMED, freezeRefusal, owedByMovingToDelivery } from '../cash-register/payment-receipt.service.js'
 import { movesPrintedMoney } from '../cash-register/receipt-lines.js'
 import { originOf } from '../cash-register/register.service.js'
@@ -21,10 +26,14 @@ import { syncOrderForInvoice } from '../reservation.service.js'
 import { typedPriceRefusal, withArticleUnits } from '../sales-lines.js'
 import { ISSUE_IN_PROGRESS, draftTaken, receiptPrinting, ruleSettles } from './document-claims.js'
 import { inactivePartyRefusal } from '../inactive-contact.js'
+import { dateLeavesNumberYear } from '../number-year-lock.js'
+import { isPendingNumber } from '../cash-register/pending-number.js'
 import { logger } from '../../logger/logger.js'
 import { carryDocumentParty } from './movement-party.js'
+import { documentStockRefusal, followDocumentStock } from './document-stock.js'
 import { correctsAnother, foreignCurrencyRefusal, orderLinkRefusal, round2, validateRelatedInvoiceRef, validateReservationLineRefs } from './document-checks.js'
-import { refuse } from './refused.js'
+import { changeDocumentParty, givenAddress, isPartyOnlyBody } from './party-change.js'
+import { refuse, Refused } from './refused.js'
 
 /**
  * FR-32.21 (#797): updating a document, `PUT /invoices/:id`. Moved whole from the route: what an edit may change, the
@@ -52,14 +61,47 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
 
   // Sanitize empty string IDs to undefined
   if (!body.contactId) body.contactId = undefined
+  articlesAsStored(body.lines)
 
   const existing: any = await r.invoices.findOne({ id, orgId })
   if (!existing) return refuse(404, { message: 'Invoice not found' })
-  // FR-21.11: a till document or a storno is corrected by a storno, never edited.
-  if (isImmutableRegisterDocument(existing)) return refuse(409, { ...REGISTER_DOCUMENT_IMMUTABLE })
+  // FR-21.11: a till document or a storno is corrected by a storno, never edited. Its party alone moves (#1391): a sale
+  // takes a body that is the party and nothing else, and carries it to what it made; a storno or a receipt follows.
+  // A new `billingAddress` with the same contact is written on the sale alone; `{}` is no address.
+  if (isImmutableRegisterDocument(existing)) {
+    if (!partyMovesAlone(existing) || !isPartyOnlyBody(body)) return refuse(409, { ...REGISTER_DOCUMENT_IMMUTABLE })
+    const moved = await changeDocumentParty(orgId, id, body.contactId, user.id, { billingAddress: givenAddress(body.billingAddress) })
+    if (moved instanceof Refused) return moved
+    return { invoice: await r.invoices.findOne({ id, orgId }) }
+  }
+  // #1402: an issued document's date stays in its number's year (`number-year-lock.ts`). A draft holds no number yet;
+  // a proforma or an offer is no tax document, and an incoming one's date is its supplier's, so neither is held.
+  if (existing.status !== 'draft' && !isPendingNumber(existing.invoiceNumber) && existing.direction !== 'incoming' && existing.type !== 'proforma' && existing.type !== 'offer') {
+    const leaves = await dateLeavesNumberYear(orgId, existing.invoiceNumber, existing.issueDate, body.issueDate)
+    if (leaves) return refuse(422, leaves)
+  }
   // FR-26.6: the order links it has are kept; without `orders` none is added or changed.
   const unlinked = orderLinkRefusal(user, body, existing)
   if (unlinked) return refuse(403, unlinked)
+  // Credit/debit notes must keep a valid related-invoice reference. Validate the
+  // EFFECTIVE values (body wins, existing fills the gaps) so a partial PUT can't
+  // silently clear or corrupt the link. Before the lines (#1485): a note of an invoice voided since is told that, not
+  // that the lines it took from it name no article.
+  const relErr = await validateRelatedInvoiceRef(orgId, {
+    type: existing.type,
+    direction: existing.direction,
+    contactId: body.contactId !== undefined ? body.contactId : existing.contactId,
+    relatedInvoiceId: body.relatedInvoiceId !== undefined ? body.relatedInvoiceId : existing.relatedInvoiceId,
+  })
+  if (relErr) return refuse(422, { message: relErr })
+
+  // #1485: a line at quantity 0 or unit price 0, or without an article where the org allows none, is refused on a
+  // document we issue (`./line-rules`); an invoice for a cash sale keeps the sale's lines, and a note may carry its
+  // invoice's as they were. A save that sends no lines changes none, and is not asked.
+  const lineRule = await lineRuleRefusal(orgId, {
+    ...existing, relatedInvoiceId: body.relatedInvoiceId !== undefined ? body.relatedInvoiceId : existing.relatedInvoiceId,
+  }, body.lines)
+  if (lineRule) return refuse(422, lineRule)
   // #724: a line price this session's role may not type is refused (FR-27 `sales-docs.manual-price`; the
   // document's own lines are not this save's figures), and an outgoing article line's unit is its article's.
   if (Array.isArray(body.lines)) {
@@ -84,10 +126,11 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   // invoice for a cash sale takes all of it from the sale, below.
   // #573: a cash sale's line amounts are the server's, as when it was made. An imported day keeps its file's.
   // FR-27.11.C.4: a role shown a redacted trail does not overwrite the stored one on a line it did not reprice.
-  if (Array.isArray(body.lines)) body.lines = keepStoredTrails(grantOf(user), body.lines, existing.lines)
+  if (Array.isArray(body.lines)) body.lines = keepUnstatedPrices(keepStoredTrails(grantOf(user), body.lines, existing.lines) ?? [], existing.lines)
   if (existing.type === 'cash_sale' && body.lines && originOf(existing) !== 'import') {
-    body.lines = body.lines.map((l: any) => ({ ...l, ...cashSaleLineAmounts(l) }))
+    body.lines = body.lines.map((l: any) => ({ ...l, ...cashSaleLineAmounts(l, documentRoundsLines(existing)) }))
   }
+  delete body.roundsLines // #1537: a document keeps the rule it was made with.
   if (!existing.cashSaleRef?.cashSaleId) Object.assign(body, editedAmounts(existing, body))
   // FR-23 §2.7: a printed receipt cannot change, so what it printed cannot either. Anything else
   // on the document stays editable, as on every other.
@@ -128,17 +171,6 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
     )
     if (refErr) return refuse(422, { message: refErr })
   }
-
-  // Credit/debit notes must keep a valid related-invoice reference. Validate the
-  // EFFECTIVE values (body wins, existing fills the gaps) so a partial PUT can't
-  // silently clear or corrupt the link.
-  const relErr = await validateRelatedInvoiceRef(orgId, {
-    type: existing.type,
-    direction: existing.direction,
-    contactId: body.contactId !== undefined ? body.contactId : existing.contactId,
-    relatedInvoiceId: body.relatedInvoiceId !== undefined ? body.relatedInvoiceId : existing.relatedInvoiceId,
-  })
-  if (relErr) return refuse(422, { message: relErr })
 
   // A document keeps the party it was made out to, whatever became of the contact since; a party the edit brings in
   // may not be a deactivated contact (`inactive-contact.ts`).
@@ -202,9 +234,48 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   delete body.status
   delete body.draftNumber
   delete body.numberHistory
+  // #1365: an issued document's stock follows its lines, below. Lines it could not book are refused here, before
+  // anything is written: the document would say one thing and the warehouse another.
+  const linesEdited = Array.isArray(body.lines) && existing.status !== 'draft'
+  if (linesEdited) {
+    const stockRefused = await documentStockRefusal(orgId, existing, { ...existing, ...body })
+    if (stockRefused) return refuse(422, stockRefused)
+  }
   if (body.paymentMethod === 'cash_on_delivery' && await owedByMovingToDelivery(orgId, existing)) {
     body.deliveryReceiptOwed = true
   }
+  // FR-35: an issued sales document's lines keep their ids, which its deliveries name, and an edit never takes back what
+  // they handed over. ⚠ Read from the model, never from `existing`: the repository's read drops every nested `_id`. For
+  // every such document, delivered or not, and here, after a cash sale's lines were rebuilt above: a first delivery
+  // made since `existing` was read names ids this edit keeps, and the write below holds only while the delivery count
+  // read here stands.
+  let deliveryGuard: Record<string, unknown> = {}
+  if (linesEdited && inDeliveryScope(existing)) {
+    const kept = await linesForEdit(orgId, id, body.lines)
+    if (kept.refusal) return refuse(422, kept.refusal)
+    body.lines = kept.lines
+    deliveryGuard = kept.guard
+  }
+  const guarded = Object.keys(deliveryGuard).length > 0
+
+  // An issued invoice edited to cash (or its total changed while cash) is paid; one edited away from cash gives back the
+  // payment that rule recorded. A debit note the same, and a credit note its refund. Drafts are untouched.
+  // ⚠ FR-23: where LGR prints the rule does not settle. That money goes through the payment action, which prints, and an
+  // edit must not take it silently. An imported document never prints, so the rule stays its own.
+  // ⚠ #1467 mend: the edit's write and that settlement are ONE transaction (`withEntryUndo`). Before, the edit was saved
+  // first, and when the withdrawn payment's entry could not be undone the answer said the invoice "was left as it was"
+  // while its new method stood beside the old payment.
+  const settling = settlesOnIssue(existing) && existing.status !== 'draft'
+  const settles = settling ? await ruleSettles(orgId, { ...existing, ...body }) : false
+  let settlement: Settled | undefined
+  const writeIssued = (where: Record<string, unknown>): Promise<any> => !settling
+    ? r.invoices.updateInOrg(id, orgId, body, where)
+    : withEntryUndo({ orgId, number: existing.invoiceNumber }, async (session, undo) => {
+      settlement = undefined
+      const written = await r.invoices.updateInOrg(id, orgId, body, where, { session })
+      if (written) settlement = await settleWithin(orgId, id, user.id, { settles }, { session, undo })
+      return written
+    })
 
   let updated: any
   if (Array.isArray(productUpdates) && productUpdates.length > 0) {
@@ -250,8 +321,9 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
     // here, past its own write: nothing stands on this document until its receipt does, and an
     // edit in that gap printed 36 for a receipt of 24.
     const writing = new Date()
-    updated = await r.invoices.updateInOrg(id, orgId, body, {
+    updated = await writeIssued({
       'receiptHolds.0': { $exists: false }, amountPaid: existing.amountPaid ?? null, $and: [issueLeaseFree(writing), notBeingVoided(writing)],
+      ...deliveryGuard,
     })
     if (!updated) {
       const frozen = await freezeRefusal(orgId, id)
@@ -262,33 +334,53 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
       return refuse(409, { ...(isBeingVoided(now) ? DOCUMENT_CLAIMED : DOCUMENT_CHANGED) })
     }
   } else {
-    updated = await r.invoices.updateInOrg(id, orgId, body)
+    updated = await writeIssued(deliveryGuard)
+    // FR-35: a delivery was made or reversed while this edit was on its way; what it was checked against is gone.
+    if (!updated && guarded) return refuse(409, { ...DOCUMENT_CHANGED })
   }
 
   createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'invoicing', entityType: 'invoice', entityId: id, entityName: updated?.invoiceNumber || existing?.invoiceNumber, changes: diffChanges(existing, updated) })
+  // What the settlement says once it is committed: its audit entry and its event, after the edit's.
+  settlement?.after?.()
 
+  // #1365: the movements the document booked itself are booked again as its lines say now. The document is saved by now,
+  // and what could refuse was refused above: a failure here is logged, and the next save of its lines puts it right.
+  if (linesEdited && updated) {
+    await followDocumentStock(orgId, existing, updated, user.id)
+      .catch(e => logger.error({ orgId, documentId: id, err: e?.message }, 'document-stock: the edited document\'s stock was not booked again'))
+  }
+  // FR-35: what its deliveries handed over is measured against its lines as they are now, in a transaction: a delivery
+  // committed meanwhile conflicts with it, and the state is never written from counts read before that delivery.
+  if (linesEdited && updated && inDeliveryScope(existing)) {
+    await refreshDeliveryStateNow(orgId, id)
+      .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'deliveries: the edited document\'s delivery status was not taken again'))
+  }
   // Quantity edits on ORD-linked documents shift the derived reservation/receipt state.
   await syncOrderForInvoice(orgId, updated || existing, user.id)
-  // The movements and register receipts the document holds name its party (owner, 2026-12-08). The document is saved
-  // by now: a failure here is put right by its next save, never a refused edit.
-  await carryDocumentParty(orgId, updated || existing, user.id)
-    .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'movement-party: the movements and receipts kept their party'))
+  // The movements and register receipts the document holds name its party (owner, 2026-12-08), and so does what it made
+  // when the party moved (#1391, `changeDocumentParty`, which carries the document's own too). The document is saved
+  // by now: a failure here is logged, never a refused edit. Its own movements and receipts are put right by its next
+  // save (`carryDocumentParty` runs on every save); what it made is NOT: a save with the same contact walks nothing
+  // downstream, so a document the walk left (logged `party-change:`) keeps its old party until it is changed itself
+  // (a note to its invoice's contact) or this document's contact is changed again. The root is saved: the walk never
+  // writes it, and stops if another write moved it since (`rootSaved`), so that write is not reverted.
+  const party = String(updated?.contactId?._id ?? updated?.contactId ?? '')
+  const previous = String(existing.contactId?._id ?? existing.contactId ?? '')
+  if (updated && party && party !== previous) {
+    await changeDocumentParty(orgId, id, party, user.id, { rootSaved: true, previousContactId: previous || null })
+      .then(moved => { if (moved instanceof Refused) logger.warn({ orgId, documentId: id, refused: moved.body }, 'party-change: what the document made kept its party') })
+      .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'party-change: what the document made kept its party'))
+  } else {
+    await carryDocumentParty(orgId, updated || existing, user.id)
+      .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'movement-party: the movements and receipts kept their party'))
+  }
   // So do their articles' prices, taken again where they changed (owner, 2026-12-10, `movement-prices.service`).
   await retakeDocumentPrices(orgId, updated || existing, user.id)
     .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'movement-prices: the movements kept the prices they had'))
 
-  // An issued invoice edited to cash (or its total changed while cash) is paid; one edited
-  // away from cash gives back the payment that rule recorded. A debit note the same, and a
-  // credit note its refund. Drafts are untouched.
-  // ⚠ FR-23: where LGR prints the rule does not settle. That money goes through the payment
-  // action, which prints, and an edit must not take it silently. An imported document never
-  // prints, so the rule stays its own.
-  let settled = false
-  if (settlesOnIssue(existing) && existing.status !== 'draft') {
-    const settlement = await syncCashSettlement(orgId, id, user.id, { settles: await ruleSettles(orgId, updated ?? existing) })
-    settled = settlement.action !== 'none'
-    if (settled) updated = await r.invoices.findOne({ id, orgId })
-  }
+  // The settlement ran in the edit's transaction (`writeIssued`, above): the document as it left it.
+  const settled = !!settlement && settlement.result.action !== 'none'
+  if (settled) updated = await r.invoices.findOne({ id, orgId })
   // Whatever that rule left alone: a bill, a draft, a document paid by bank. A cash sale owes
   // nothing, and an invoice for one is the service's above.
   const owes = existing.type !== 'cash_sale' && !existing.cashSaleRef?.cashSaleId

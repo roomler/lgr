@@ -49,6 +49,8 @@ export interface DocumentLine {
   priceExplanation?: PriceStep[]
   orderRef?: LineOrderRef
   sourceText?: string
+  /** #1580: an imported bill's line whose document prints no price. */
+  priceUnstated?: boolean
   cashSaleLineId?: string
   /** FR-30.10: the one read (`GET /:id`) names each line's article. */
   productName?: string
@@ -81,6 +83,8 @@ export interface InvoiceDocument {
   relatedInvoiceId?: string
   paymentMethod?: string
   lines: DocumentLine[]
+  /** #1537, the server's: each line is to the cent before the lines are summed (`config/line-rounding`). */
+  roundsLines?: boolean
   subtotal: number
   discountTotal?: number
   taxAmount?: number
@@ -96,6 +100,10 @@ export interface InvoiceDocument {
   /** The companion documents' numbers (CERT-…, PPP-…), given by their first print and kept by every reprint. */
   certificateNumber?: string
   ppProtocolNumber?: string
+  /** FR-35, the server's: how much of it its deliveries handed over (unset = none), and its active deliveries and certificates. */
+  deliveryStatus?: 'none' | 'partial' | 'full'
+  deliveryCount?: number
+  certificateCount?: number
   preparedBy?: string
   placeOfTransaction?: string
   tags?: string[]
@@ -150,6 +158,8 @@ export interface DocumentDetail extends Omit<InvoiceDocument, 'contactId'> {
 
 export interface DocumentListParams {
   type?: string
+  /** Several types, comma-separated (the sales list's invoices and notes). */
+  types?: string
   direction?: DocumentDirection
   /** Statuses, comma-separated. */
   status?: string
@@ -157,6 +167,8 @@ export interface DocumentListParams {
   search?: string
   page?: number
   size?: number
+  /** The rows without their lines (`config/list-rows`). */
+  fields?: 'list'
 }
 
 export async function listDocuments(params: DocumentListParams, signal?: AbortSignal): Promise<ListPage & { invoices: DocumentRow[] }> {
@@ -165,7 +177,7 @@ export async function listDocuments(params: DocumentListParams, signal?: AbortSi
 }
 
 /** The number a new document would take, the counter untouched (`status: 'draft'`: its draft number). */
-export async function peekNextDocumentNumber(params: { type?: string; direction?: string; status?: string }): Promise<{ next: string; counter: number; prefix: string }> {
+export async function peekNextDocumentNumber(params: { type?: string; direction?: string; status?: string; issueDate?: string }): Promise<{ next: string; counter: number; prefix: string }> {
   const { data } = await httpClient.get(orgPath(`${BASE}/peek-next`), { params })
   return data
 }
@@ -312,6 +324,23 @@ export async function recordPayment(id: string, body: PaymentBody, headers: Head
   return data
 }
 
+/** #1248: what the customer's slip says of the receipt another system printed: its moment as `YYYY-MM-DDTHH:mm`. */
+export interface ForeignReceiptBody {
+  unp: string
+  receiptNumber: string
+  printedAt: string
+}
+
+/**
+ * #1248: the receipt another system printed for an imported invoice, brought off the customer's slip, so that a credit
+ * note's refund at the counter storno-es it (`foreign-receipt.controller.ts`); corrected the same way until a storno
+ * cites it. It reaches no device, so it takes no `Idempotency-Key`: a repeat writes the same.
+ */
+export async function bringForeignReceipt(invoiceId: string, body: ForeignReceiptBody): Promise<{ foreignReceipt: ForeignReceiptBody & { deviceNumber: string } }> {
+  const { data } = await httpClient.post(orgPath(`${BASE}/${invoiceId}/foreign-receipt`), body)
+  return data
+}
+
 /** The receipt of a cash-on-delivery invoice, when issuing it did not print one. Sent an empty body. */
 export async function printDeliveryReceipt(id: string, headers: Headers): Promise<ReceiptAnswer> {
   const { data } = await httpClient.post(orgPath(`${BASE}/${id}/receipt`), {}, { headers })
@@ -324,7 +353,7 @@ export async function printDeliveryReceipt(id: string, headers: Headers): Promis
 export interface CashSaleInvoicing {
   cashSale: {
     id: string; number: string; issueDate: string; status: string; contactId: string | null
-    currency: string; total: number; paymentMethod: string
+    currency: string; total: number; paymentMethod: string; roundsLines?: boolean
   }
   /** Invoiced whole only: the sale names a customer. */
   wholeOnly: boolean

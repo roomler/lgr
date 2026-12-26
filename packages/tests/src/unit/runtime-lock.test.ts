@@ -75,14 +75,15 @@ describe('the runtime a master is packaged with (FR-20.10, plan step P1-2)', () 
     // supervisor's own tests read the same two keys out of a manifest (`fcv.rs`, `helper.rs`): the
     // key's name, spelled out on both sides, is what holds the two ends together.
     const lock = readRuntimeLock()
-    const manifest = homeManifest({ version: '1.2.3', target: 'linux-x64', commit: 'abc1234', commitDate: '2026-01-01', supto: '1', lock, chrome: null, files: 3, bytes: 9 })
+    const manifest = homeManifest({ version: '1.2.3', target: 'linux-x64', commit: 'abc1234', commitDate: '2026-01-01', supto: '1', lock, chrome: null, release: { readsBack: '1.2.2', oldestDesktop: null }, files: 3, bytes: 9 })
     const written = JSON.parse(JSON.stringify(manifest, null, 2))
     expect(written.mongod).toBe(lock.mongod.version)
     // Flat, as the lock has it: a list of releases, oldest first, the bundle's own last.
     expect(written.mongodOpens).toEqual(lock.mongod.opens)
     expect(written.mongodOpens.every((o: unknown) => typeof o === 'string')).toBe(true)
     // The keys of every released home, in the order they are written: one is added, never renamed.
-    expect(Object.keys(written)).toEqual(['name', 'version', 'target', 'commit', 'commitDate', 'supto', 'bun', 'mongod', 'mongodOpens', 'chrome', 'files', 'bytes'])
+    // FR-20 B47 (FR-20.126): the five lines of a release, after what it carries.
+    expect(Object.keys(written)).toEqual(['name', 'version', 'target', 'commit', 'commitDate', 'supto', 'bun', 'mongod', 'mongodOpens', 'chrome', 'apiKnowsStandby', 'oldestSupervisor', 'oldestApi', 'readsBack', 'oldestDesktop', 'files', 'bytes'])
     expect(written).toMatchObject({ name: 'lgr-server', version: '1.2.3', target: 'linux-x64', bun: lock.bun.version, chrome: null, files: 3, bytes: 9 })
   })
 

@@ -111,6 +111,11 @@ export interface IOrgMove {
   replaced?: { file: string; documents: number; onlyThere: number; sales: number; salesNumbers: string[] }
   steps: IOrgMoveStep[]
   error?: string
+  /**
+   * #1387: why the server refused the copy, by a code the Servers page words in four languages (`MOVE_FAILURE_CODES`
+   * in `move.service.ts`); `error` keeps the server's own sentence.
+   */
+  errorCode?: string
   endedAt?: Date
   updatedAt: Date
 }
@@ -152,6 +157,7 @@ const orgMoveSchema = new Schema<IOrgMove>(
     replaced: { type: new Schema({ file: String, documents: Number, onlyThere: Number, sales: Number, salesNumbers: [String] }, { _id: false }), default: undefined },
     steps: { type: [stepSchema], default: [] },
     error: { type: String, maxlength: 2000 },
+    errorCode: { type: String, maxlength: 64 },
     endedAt: Date,
   },
   { timestamps: { createdAt: false, updatedAt: true }, collection: 'org_moves' },

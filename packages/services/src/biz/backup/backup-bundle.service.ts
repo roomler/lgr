@@ -62,8 +62,17 @@ const sha256 = (s: string | Buffer) => createHash('sha256').update(s).digest('he
  * token: `restore/apply` names an `inspectionId` that must be a completed Inspect of the same
  * bundle. A restorable audit trail is a rewritable audit trail, and a restorable
  * authorisation is one that can be reinstated after it was used.
+ *
+ * ⚠ #1411 (mend 3): a ONE-TIME CREDENTIAL is never the org's data either. `Code` (a membership's activation link: whoever
+ * holds it proves the address and sets the person's password) and `OAuthHandoff` (a sign-in's one-time hand-off) live
+ * for minutes, and a bundle is a file an org's administrator downloads: an activation code in it let the admin of any org
+ * activate a waiting member at someone else's address with a password of their own. Both are hashed where they are
+ * stored too; out of the bundle, no restore can bring one back either. Every other one-time secret is global (no
+ * `orgId`, so never in a bundle: `AuthToken`, `IdpCode`, `OAuthPendingRegistration`, `NodeEnrollmentCode`) or stored
+ * as a hash only (`DesktopEnrollmentCode`, `DesktopEnrollmentKey`); an invitation's code is withheld from every bundle
+ * ({@link withoutInviteCodes}). `backup-bundle.flow.test.ts` holds a built bundle to it.
  */
-const OPERATIONAL_COLLECTIONS = new Set(['BackupRun', 'DigestRun', 'RestoreRun'])
+const OPERATIONAL_COLLECTIONS = new Set(['BackupRun', 'DesktopRollout', 'DigestRun', 'RestoreRun', 'Code', 'OAuthHandoff'])
 
 /** FR-20.3 — node state about an org, never its data (`db/home/node-state.ts`, plan step P0b-10). */
 const NODE_STATE_COLLECTIONS = NODE_STATE_MODELS
@@ -198,6 +207,8 @@ export interface BuildBundleOptions {
    * an explicit manual re-run) need to distinguish themselves within a day.
    */
   filenameSuffix?: string
+  /** FR-20.126 (B47 mend): written into the manifest: `pre-update` for the backup before an update (`restore-newer.ts`). */
+  reason?: 'pre-update'
 }
 
 export interface BuiltBundle {
@@ -208,6 +219,58 @@ export interface BuiltBundle {
   /** Over the COMPRESSED artifact. The manifest cannot contain its own hash. */
   sha256: string
   manifest: BackupBundleManifest
+}
+
+/**
+ * The invitations of a bundle, each with its code replaced by one that nobody holds (`withheld-…`).
+ *
+ * FR-20 B40 (mend 4) did this for a member's invitation (`existingMember`): whoever opens it takes the membership its
+ * server holds. #1411 (mend 3) does it for EVERY invitation: an invitation's code is a credential (it admits a person to
+ * the org, with a role), and a bundle is a file that leaves the install. So no code leaves in a backup, and none comes
+ * back by a restore: a restored invitation admits nobody, and its org invites the person again. The row itself (who was
+ * invited, by whom, with which role, its join) is the org's record, and stays.
+ *
+ * The stand-in is derived from the code (a SHA-256 under a label of its own, of a code of 126 bits: nothing finds the
+ * code from it, and nothing opens an invitation by it), so the same row always bundles the same, and an org drop can
+ * prove a bundle holds the live rows (`bundledRow`). Unique as the codes are, so a restore meets no duplicate key.
+ */
+export function withheldInviteCode(code: unknown): string {
+  return `withheld-${sha256(`lgr-bundle-withheld-invite/1:${String(code ?? '')}`).slice(0, 32)}`
+}
+
+export async function* withoutInviteCodes(rows: AsyncIterable<any>): AsyncGenerator<unknown> {
+  for await (const row of rows) yield bundledRow('Invite', row)
+}
+
+/**
+ * #1411 (mend 3): the one-time links a mail carried (an invitation's, an activation's, a reset's), as they stand in a
+ * logged body: the path or fragment that holds the code, up to the end of the URL.
+ */
+const MAILED_LINK = /(\/invite\/|\/auth\/activate#|\/auth\/reset-password#)[^"'<>\s]+/g
+
+/**
+ * #1411 (mend 3): the org's mail log, each body without the one-time links it carried (`[one-time link withheld]`). A
+ * mail sent since mend 3 logs its body without its link already (`email.service.ts#SendEmailOptions.logBody`); a row
+ * logged before it still holds one, and an invitation's code in it may still admit someone. So no bundle carries one,
+ * whatever the row's age.
+ */
+export async function* withoutMailedLinks(rows: AsyncIterable<any>): AsyncGenerator<unknown> {
+  for await (const row of rows) yield bundledRow('EmailLog', row)
+}
+
+/**
+ * #1411 (mend 3): a live row as a bundle holds it: an invitation without its code ({@link withheldInviteCode}), a mail
+ * log row without its one-time links (`withoutMailedLinks`), every other row as it is. Deterministic, so whoever compares
+ * a bundle with the live rows (`org-drop.service.ts#planOrgDrop`) reads the live row through it.
+ */
+export function bundledRow(modelName: string | undefined, row: any): any {
+  if (!row || typeof row !== 'object') return row
+  if (modelName === 'Invite') return { ...row, code: withheldInviteCode(row.code) }
+  if (modelName === 'EmailLog' && typeof row.body === 'string') {
+    const body = row.body.replace(MAILED_LINK, '$1[one-time link withheld]')
+    return body === row.body ? row : { ...row, body }
+  }
+  return row
 }
 
 /**
@@ -222,6 +285,9 @@ export interface BuiltBundle {
  * to build a query-delta.
  */
 export async function buildBundle(orgId: string, opts: BuildBundleOptions): Promise<BuiltBundle> {
+  // FR-20.126 (B47 mend): before anything is read. A document written while the sections are read may be missing from
+  // the bundle, so what is newer than a backup is counted from here, never from `createdAt`, stamped at the end.
+  const startedAt = new Date().toISOString()
   const kind = opts.kind || 'full'
   // Checked HERE, not only at the controller, because this is the function that turns the
   // value into a filesystem path. A future caller that forgets the route-level check must
@@ -289,7 +355,8 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
   }
 
   for (const modelName of tenantCollections()) {
-    await appendSection(modelName, mongoose.models[modelName].find({ orgId }).lean().cursor())
+    const cursor = mongoose.models[modelName].find({ orgId }).lean().cursor()
+    await appendSection(modelName, modelName === 'Invite' ? withoutInviteCodes(cursor) : modelName === 'EmailLog' ? withoutMailedLinks(cursor) : cursor)
   }
 
   // The people behind the memberships (see PEOPLE_MODEL). ⚠ `+password`: it is `select: false`
@@ -309,7 +376,9 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
     orgName: org.name || '',
     kind,
     date: opts.date,
+    startedAt,
     createdAt: new Date().toISOString(),
+    ...(opts.reason ? { reason: opts.reason } : {}),
     coversFrom: opts.coversFrom?.toISOString(),
     coversTo: opts.coversTo?.toISOString(),
     schemaVersion: BUNDLE_FORMAT,

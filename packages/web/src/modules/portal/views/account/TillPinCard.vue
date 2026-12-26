@@ -5,6 +5,10 @@
       <p class="text-body-2 text-medium-emphasis mb-4">{{ $t('account.pin.description') }}</p>
       <v-alert v-if="isSet" type="success" variant="tonal" density="compact" class="mb-4" data-testid="till-pin-set">
         {{ $t('account.pin.isSet') }}
+        <div v-if="cloudKey" class="text-caption mt-1" data-testid="till-pin-cloud">{{ $t(cloudKey) }}</div>
+      </v-alert>
+      <v-alert v-else-if="cloud === 'removed_on_lgrai'" type="info" variant="tonal" density="compact" class="mb-4" data-testid="till-pin-removed-on-lgrai">
+        {{ $t('account.pin.cloudRemoved') }}
       </v-alert>
       <v-form ref="formRef" @submit.prevent="save">
         <v-text-field
@@ -51,7 +55,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { refusalCode } from 'ui-shared/session/useOrgSession'
@@ -60,11 +64,15 @@ import { refusalCode } from 'ui-shared/session/useOrgSession'
  * The person's till PIN for this server (FR-20.40, plan step P1-5b). Shown on an on-prem master
  * only: everywhere else `/auth/local/pin` answers 404 and the card does not appear. Setting it
  * takes the password; a password change ends it (the account view remounts this card).
+ *
+ * B39: on a server linked to lgrai.app a PIN set here goes up to it, sealed, so that a replacement server receives it;
+ * the card says whether lgrai.app holds it (`cloud`, `local-credentials.service.ts#pinCloudOf`).
  */
 
 const { t } = useI18n()
 const available = ref(false)
 const isSet = ref(false)
+const cloud = ref<string | null>(null)
 const formRef = ref()
 const password = ref('')
 const pin = ref('')
@@ -72,6 +80,20 @@ const confirm = ref('')
 const busy = ref(false)
 const error = ref('')
 const done = ref('')
+
+const CLOUD_KEYS: Record<string, string> = {
+  held: 'account.pin.cloudHeld',
+  pending: 'account.pin.cloudPending',
+  cloud_too_old: 'account.pin.cloudTooOld',
+  refused: 'account.pin.cloudRefused',
+  // Mend 1: lgrai.app holds a newer PIN (ruling 6), or this server's clock was too far ahead (ruling 3).
+  cloud_newer: 'account.pin.cloudNewer',
+  clock_ahead: 'account.pin.cloudClockAhead',
+  // Mend 2: lgrai.app refuses this server's rounds while its clock is more than five minutes off, either way (ruling 2).
+  // With no PIN here, `removed_on_lgrai` (ruling 3) is said by its own alert above.
+  clock_behind: 'account.pin.cloudClockBehind',
+}
+const cloudKey = computed(() => (isSet.value && cloud.value ? CLOUD_KEYS[cloud.value] : undefined))
 
 const required = (v: string) => !!v || t('validation.required')
 const digits = (v: string) => /^\d{6,12}$/.test(v ?? '') || t('account.pin.rule')
@@ -82,6 +104,7 @@ async function load() {
     const { data } = await httpClient.get('/auth/local/pin')
     available.value = true
     isSet.value = !!data.set
+    cloud.value = typeof data.cloud === 'string' ? data.cloud : null
   } catch {
     available.value = false
   }
@@ -101,7 +124,8 @@ async function save() {
   busy.value = true
   error.value = done.value = ''
   try {
-    await httpClient.put('/auth/local/pin', { password: password.value, pin: pin.value })
+    const { data } = await httpClient.put('/auth/local/pin', { password: password.value, pin: pin.value })
+    cloud.value = typeof data?.cloud === 'string' ? data.cloud : null
     password.value = pin.value = confirm.value = ''
     formRef.value.resetValidation()
     isSet.value = true
@@ -119,6 +143,7 @@ async function remove() {
   try {
     await httpClient.delete('/auth/local/pin')
     isSet.value = false
+    cloud.value = null
     done.value = t('account.pin.removed')
   } catch (err) {
     error.value = message(err)

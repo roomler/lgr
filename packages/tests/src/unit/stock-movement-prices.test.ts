@@ -316,7 +316,7 @@ describe('several movements, one document: a bill that booked its goods into two
   }
 
   it('prints each movement as its own document, on its own page, with the same prices', () => {
-    const { html, css } = buildStockMovementsHtml(two())
+    const { html, css, foot } = buildStockMovementsHtml(two())
     expect(html.match(/class="section-break"/g)).toHaveLength(1)
     expect(css).toContain('.section-break { page-break-before: always; break-before: page; }')
     expect(html.match(/СТОКОВА РАЗПИСКА/g)).toHaveLength(2)
@@ -327,8 +327,10 @@ describe('several movements, one document: a bill that booked its goods into two
     // Each values its own lines: 40 × 0.02.
     expect(rows(second)).toEqual([['1', 'ШАЙБА М8', 'БР.', '40', '0.0200', '0.80']])
     expect(text(html).match(/Цена: Цена на едро \(€\)/g)).toHaveLength(2)
-    // The page foot is painted once; Chromium repeats it on every page.
-    expect(html.match(/class="page-foot"/g)).toHaveLength(1)
+    // One page foot for the document, the first movement's: Chrome prints it in the bottom margin
+    // of every page (#1256), so it is not in the body.
+    expect(html).not.toContain('page-foot')
+    expect(foot).toContain('LGR')
   })
 
   it('one movement needs no page break', () => {

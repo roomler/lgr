@@ -12,7 +12,7 @@ import { masterSealKey } from '../node/node-seal-key.js'
 import { digestMismatch } from './move-bundle.js'
 import { HOME_LINE_VERSION, homeDigests } from './home-digest.js'
 import {
-  NO_COPY, carried, discardOrg, downloadBoth, downloadsOf, finishEnding, giveRowBack, importCopy, keptOf, key, oid, phaseOf,
+  NO_COPY, carried, discardOrg, downloadBoth, downloadsOf, failureCode, finishEnding, giveRowBack, importCopy, keptOf, key, oid, phaseOf,
   removeDownloads, report, sendCopied, setPhase, type Call, type MoveView, type ObjectId, type Paths, type Phase, type TakeOver,
 } from './move-worker.service.js'
 
@@ -225,9 +225,11 @@ async function replaceOldCopy(call: Call, m: MoveView, at: Phase, downloaded?: P
     logger.error({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e), ...(kept && { keptFiles: kept.count, keptIn: kept.folder }) }, 'Take-over: failed after its licence; the org is emptied here')
     // In this order: a stop before the row goes back finds the move frozen here and resumes; one after it says it again.
     await discardOrg(orgId, held.people)
-    await setPhase(m.id, 'failed', { people: held.people, reason, ...carry, ...(kept && { keptFiles: kept }) })
+    // #1387: a copy refused for its personal data says so by code too, kept for each later report.
+    const code = failureCode(e)
+    await setPhase(m.id, 'failed', { people: held.people, reason, ...code, ...carry, ...(kept && { keptFiles: kept }) })
     await giveRowBack(m, at.takeOver!)
-    await report(call, m.id, 'failed', { reason })
+    await report(call, m.id, 'failed', { reason, ...code })
   } finally {
     if (!downloaded) await removeDownloads(paths)
   }
@@ -236,7 +238,7 @@ async function replaceOldCopy(call: Call, m: MoveView, at: Phase, downloaded?: P
 
 /** Past its licence with its row given back: the take-over failed here, and lgrai.app hears so until it ends the move. */
 async function endedPastTheLicence(call: Call, m: MoveView, at: Phase): Promise<void> {
-  if (at.phase === 'failed' && at.reason) await report(call, m.id, 'failed', { reason: at.reason })
+  if (at.phase === 'failed' && at.reason) await report(call, m.id, 'failed', { reason: at.reason, ...(at.code && { code: at.code }) })
 }
 
 /**

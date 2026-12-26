@@ -169,7 +169,7 @@ describe('order-insensitive digests of the home parts (FR-20.80)', () => {
   const splitFixtures = (orgId = fixtureOrg): [string, Record<string, unknown>][] => [
     ['users', { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d4'), orgId, identityId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d5'), roleId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d6'), username: 'ana', operatorCode: '0007', isActive: true, email: 'ana@fixture.test', firstName: 'Ana', lastName: 'Shop', password: 'a word, not a hash', lastLoginAt: new Date('2026-12-02T08:00:00Z'), createdAt: new Date('2026-12-01T10:00:00Z') }],
     ['desktops', { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d7'), orgId, name: 'Till 1', hostname: 'till-1', status: 'active', keyEpoch: new B.Int32(2), fiscalDeviceIds: [new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8')], lastSeenAt: new Date('2026-12-02T09:00:00Z'), lastPresence: { at: new Date('2026-12-02T09:00:00Z'), online: true } }],
-    ['fiscaldevices', { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8'), orgId, name: 'Till printer', deviceNumber: 'DT000001', manufacturer: 'eltrade', connectionType: 'desktop', connectionParams: { port: 'COM3', baudRate: new B.Int32(115200) }, isActive: true, status: 'online', lastCommunicationAt: new Date('2026-12-02T09:00:00Z'), bridgeLostAt: null, clockHeld: true }],
+    ['fiscaldevices', { _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9d8'), orgId, name: 'Till printer', deviceNumber: 'DT000001', manufacturer: 'eltrade', connectionType: 'desktop', connectionParams: { port: 'COM3', baudRate: new B.Int32(115200) }, isActive: true, status: 'online', lastCommunicationAt: new Date('2026-12-02T09:00:00Z'), bridgeLostAt: null, serverHeldAt: null, clockHeld: true }],
   ]
   /** L3: the paths of the same models that the fixtures above lack, each document again with fields of every owner. */
   const morePaths = (orgId = fixtureOrg): [string, Record<string, unknown>][] => {
@@ -187,7 +187,7 @@ describe('order-insensitive digests of the home parts (FR-20.80)', () => {
         os: { platform: 'windows', version: '11', arch: 'x64' }, publicKey: 'a public key, in words', keyRotatedAt: at(2), ephemeral: false,
         ephemeralTtlSec: new B.Int32(3600), enrollKeyId: id('e8'), enrolledBy: id('d4'), enrolledAt: at(1), revokedAt: at(3), revokedBy: id('d4'),
         revokeReason: 'replaced by till 3', appVersion: '0.1.16', capabilities: { fiscalBridge: true, serialPorts: ['COM3'] }, startPath: '/pos/',
-        updateRequestedAt: at(2), updateRecovery: { kind: 'rolled_back', version: '0.1.16', fallback: '0.1.15', failedStarts: new B.Int32(2), reason: 'did not start', occurredAt: at(2), reportedAt: at(2) },
+        updateRequestedAt: at(2), updateRequestedBy: 'admin', updateRecovery: { kind: 'rolled_back', version: '0.1.16', fallback: '0.1.15', failedStarts: new B.Int32(2), reason: 'did not start', occurredAt: at(2), reportedAt: at(2) },
         lastSeenAt: at(3), createdAt: at(1), updatedAt: at(3),
       }],
       ['fiscaldevices', {

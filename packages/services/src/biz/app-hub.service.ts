@@ -1,6 +1,6 @@
 import type { RepositoryRegistry } from 'dal'
 import { isHomeHere } from 'db/home/home'
-import { APP_REGISTRY, APP_IDS, type AppId } from 'config/constants'
+import { APP_REGISTRY, APP_IDS, isAppId, type AppId } from 'config/constants'
 import { appsOpenedBy, type Grant } from 'config/access'
 import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
@@ -60,7 +60,22 @@ export async function getAvailableApps(orgId: string, grant: Grant | null | unde
     }))
 }
 
+/**
+ * #1477: an app id that is not in the catalogue (`APP_IDS`). The address's `:appId` is any string, and the activate
+ * route used to store an `OrgApp` row for one (`not-an-id`, logged "App activated"); the deactivate route switched off
+ * a stored row of an app that is gone (`pos`). Refused before anything is read or written; the controller answers 404.
+ */
+export class UnknownAppError extends Error {
+  readonly code = 'unknown_app'
+  readonly param = 'appId'
+  constructor() {
+    super('There is no such app.')
+    this.name = 'UnknownAppError'
+  }
+}
+
 export async function activateApp(orgId: string, appId: AppId, userId: string, repos?: RepositoryRegistry): Promise<AppInfo> {
+  if (!isAppId(appId)) throw new UnknownAppError()
   const r = repos ?? getRepos()
   const org = await r.orgs.findById(orgId)
   if (!org) throw new Error('Organization not found')
@@ -87,6 +102,7 @@ export async function activateApp(orgId: string, appId: AppId, userId: string, r
 }
 
 export async function deactivateApp(orgId: string, appId: AppId, repos?: RepositoryRegistry): Promise<AppInfo> {
+  if (!isAppId(appId)) throw new UnknownAppError()
   const r = repos ?? getRepos()
   const existing = await r.orgApps.findOne({ orgId, appId } as any)
   if (existing) {

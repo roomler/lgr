@@ -32,7 +32,7 @@ import { grantRefreshToken } from '../auth/session-answer.js'
 import { IdentityError, emailInUse } from 'services/biz/identity/identity.service'
 import { isLinkedMaster } from 'services/biz/node/link'
 import { identityClaims, type IdentityClaims } from 'services/biz/identity/session.service'
-import { accessAnswerFor } from 'services/biz/access/live'
+import { RoleCheckUnavailableError, accessAnswerFor } from 'services/biz/access/live'
 import type { SessionUser, UserTokenized } from 'services/biz/auth.service'
 import { config } from 'config'
 
@@ -247,7 +247,8 @@ export const oauthController = new Elysia({ prefix: '/oauth' })
         // A CODE, never the message: the login page translates known codes and shows a generic
         // line for anything else, so a crafted link cannot put arbitrary text on our sign-in page.
         // The message itself is for the log.
-        const known = err instanceof OAuthSignInError || err instanceof IdentityError
+        // #1628: a role that could not be read is said as at the password sign-in: try to sign in again.
+        const known = err instanceof OAuthSignInError || err instanceof IdentityError || err instanceof RoleCheckUnavailableError
         if (!known) console.warn('OAuth sign-in failed:', err?.message)
         return Response.redirect(`${config.oauth.frontendUrl}/auth/login?error=${known ? err.code : 'oauth_failed'}`, 302)
       }

@@ -48,10 +48,12 @@ import { logger } from '../../logger/logger.js'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { buildFilesSidecar } from '../backup/backup-files.service.js'
 import { isSealPublicKey } from '../crypto/node-seal.js'
+import { PERSONAL_DATA_WORDS, personalDataHeldIn } from '../personal-data/sealed-paths.js'
 import { sealedCredentialsForMove } from '../identity/onprem-credentials.service.js'
 import { presenceOfNodes } from '../node/node.service.js'
 import { collectionDigests, digestMismatch, writeMoveBundle, type Digests } from './move-bundle.js'
 import { masterVersionRefusal, takeOverVersionRefusal } from './master-version.js'
+import { endMemberInvitations } from '../identity/member-join.service.js'
 // A cycle, by design: move-back reads MoveError from here, and nothing of either runs at load.
 import { tenureEnd } from './move-back.service.js'
 
@@ -89,7 +91,8 @@ const oid = (v: unknown) => new mongoose.Types.ObjectId(String(v)) as unknown as
 async function credentialsMissing(orgId: ObjectId): Promise<MissingCredential[]> {
   const members: any[] = await User.find({ orgId, isActive: true, identityId: { $ne: null } }, { identityId: 1, firstName: 1, lastName: 1, email: 1, username: 1 }).lean()
   if (!members.length) return []
-  const have = new Set((await OnpremCredential.find({ orgId, identityId: { $in: members.map(m => m.identityId) } }, { identityId: 1 }).lean()).map((c: any) => String(c.identityId)))
+  // A removed one (its tombstone, B39) is none: the person would arrive on the server with no way to sign in there.
+  const have = new Set((await OnpremCredential.find({ orgId, identityId: { $in: members.map(m => m.identityId) }, removedAt: { $exists: false } }, { identityId: 1 }).lean()).map((c: any) => String(c.identityId)))
   return members
     .filter(m => !have.has(String(m.identityId)))
     .map(m => ({ identityId: String(m.identityId), name: [m.firstName, m.lastName].filter(Boolean).join(' ') || m.username, email: m.email }))
@@ -113,6 +116,12 @@ export async function preflightMove(
   // FR-25 §3.11: a legal entity's books and payroll stay off the stores' servers.
   const row: any = await Org.findById(org, { 'settings.accounting.books.mode': 1 }).lean()
   add('not_books', row?.settings?.accounting?.books?.mode !== 'books', 'this organisation holds a company\'s books: they stay on lgrai.app')
+  // FR-25 §3.11 (#1387): and payroll and people's personal data stay too, in an org of any mode: any document of
+  // `PERSONAL_DATA_MODELS` (its key row, an employee, a contract, an absence, a leave balance, a timesheet, a run or a
+  // payslip). The master's first import refuses them as well (`move-bundle.ts`). The detail says what in words.
+  const personal = await personalDataHeldIn(org)
+  // Passing, it says nothing: the failure's words name what the org holds.
+  add('personal_data_stays', !personal, personal ? `this organisation holds ${PERSONAL_DATA_WORDS[personal]}: payroll and employees' personal data stay on lgrai.app, never on a store's server` : undefined)
 
   const node: any = await ServerNode.findById(nodeId).lean()
   const registered = !!node && node.status === 'active' && (node.orgIds ?? []).some((id: unknown) => String(id) === orgId)
@@ -207,11 +216,18 @@ async function unfreeze(orgId: ObjectId, epoch: number) {
   forgetHome(orgId)
 }
 
+/**
+ * #1387: the codes a server may give with a refused copy, which global keeps on the move (`errorCode`) and the Servers
+ * page says in four languages (`servers.move.failure.<code>`). Any other code a server sends is not kept: its sentence is.
+ */
+export const MOVE_FAILURE_CODES: readonly string[] = ['personal_data_stays']
+
 /** Abort a move before its flip: global unfreezes, and the copy is deleted. */
-export async function abortMove(moveId: string, reason: string, by?: { id: string; operatorCode?: string }) {
+export async function abortMove(moveId: string, reason: string, by?: { id: string; operatorCode?: string }, code?: string) {
+  const errorCode = code && MOVE_FAILURE_CODES.includes(code) ? { errorCode: code } : {}
   const move: any = await OrgMove.findOneAndUpdate(
     { _id: oid(moveId), state: { $in: ['freezing', 'copying', 'verifying'] } },
-    { $set: { state: 'aborted', error: reason.slice(0, 2000), endedAt: new Date() }, $push: { steps: step('abort', false, reason) } },
+    { $set: { state: 'aborted', error: reason.slice(0, 2000), ...errorCode, endedAt: new Date() }, $push: { steps: step('abort', false, reason) } },
     { new: true },
   ).lean()
   if (!move) throw new MoveError(409, 'not_abortable', 'The move is past its flip, or already over.')
@@ -399,6 +415,8 @@ async function flip(m: any): Promise<boolean> {
       await Org.collection.updateOne({ _id: m.orgId }, { $set: { homeEpochHighWater: m.epochTo } }, { session })
       // The mirror's chain starts again at the move: the master's first pages re-send the copy.
       await mongoose.connection.db!.collection('mirror_state').deleteOne({ orgId: m.orgId }, { session })
+      // B40 (mend 5): a member's invitation of the org's former home names a membership no server takes now.
+      await endMemberInvitations(m.orgId, session)
       flipped = true
     })
   } finally {
@@ -418,7 +436,7 @@ async function flip(m: any): Promise<boolean> {
  * (P3-6c), the master would not freeze the org (a till open, a print running): the move ends, and the
  * org stays home there.
  */
-export async function copyFailed(nodeId: string, moveId: string, reason: string) {
+export async function copyFailed(nodeId: string, moveId: string, reason: string, code?: string) {
   const m: any = await OrgMove.findOne({
     _id: oid(moveId),
     $or: [{ to: nodeId, state: { $in: ['copying', 'verifying'] } }, { from: nodeId, kind: 'to_global', state: { $in: ['freezing', 'copying'] } }],
@@ -427,5 +445,7 @@ export async function copyFailed(nodeId: string, moveId: string, reason: string)
   return abortMove(
     moveId,
     m.kind === 'to_global' ? `the server would not leave the organisation: ${reason}` : m.kind === 'reseed' ? `the server was not re-seeded: ${reason}` : `the server could not take the copy: ${reason}`,
+    undefined,
+    code,
   )
 }

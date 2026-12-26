@@ -28,6 +28,8 @@ export interface CompanionDocI18n {
     credit_note: string
     debit_note: string
     cash_sale: string
+    /** FR-35: a certificate names the handover protocols of the deliveries it covers. */
+    ppprotocol: string
   }
   label: {
     number: string
@@ -37,8 +39,6 @@ export interface CompanionDocI18n {
     city: string
     address: string
     taxId: string
-    /** The МОЛ, the person legally responsible for a party (FR-25a): printed only when a party has one. */
-    representative: string
     /**
      * Heading of the source-document reference block. Per kind: the protocol is "issued
      * against" its documents, while the declaration simply "refers to" them — the old shared
@@ -86,6 +86,7 @@ const bg: CompanionDocI18n = {
     credit_note: 'Кредитно известие',
     debit_note: 'Дебитно известие',
     cash_sale: 'Касова продажба',
+    ppprotocol: 'Приемо-предавателен протокол',
   },
   label: {
     number: 'Номер',
@@ -95,7 +96,6 @@ const bg: CompanionDocI18n = {
     city: 'Град',
     address: 'Адрес',
     taxId: 'ЕИК',
-    representative: 'МОЛ',
     docList: {
       certificate: 'Отнася се за документ:',
       ppprotocol: 'Списък с документи, по които е издаден протоколът:',
@@ -138,6 +138,7 @@ const en: CompanionDocI18n = {
     credit_note: 'Credit Note',
     debit_note: 'Debit Note',
     cash_sale: 'Cash Sale',
+    ppprotocol: 'Handover Protocol',
   },
   label: {
     number: 'Number',
@@ -147,7 +148,6 @@ const en: CompanionDocI18n = {
     city: 'City',
     address: 'Address',
     taxId: 'Reg. No',
-    representative: 'Representative',
     docList: {
       certificate: 'Refers to document:',
       ppprotocol: 'Documents this protocol was issued against:',
@@ -190,6 +190,7 @@ const de: CompanionDocI18n = {
     credit_note: 'Gutschrift',
     debit_note: 'Lastschrift',
     cash_sale: 'Barverkauf',
+    ppprotocol: 'Übergabeprotokoll',
   },
   label: {
     number: 'Nummer',
@@ -199,7 +200,6 @@ const de: CompanionDocI18n = {
     city: 'Stadt',
     address: 'Adresse',
     taxId: 'Reg.-Nr.',
-    representative: 'Vertreter',
     docList: {
       certificate: 'Betrifft Dokument:',
       ppprotocol: 'Dokumente, zu denen dieses Protokoll ausgestellt wurde:',
@@ -242,6 +242,7 @@ const mk: CompanionDocI18n = {
     credit_note: 'Кредитна белешка',
     debit_note: 'Дебитна белешка',
     cash_sale: 'Касова продажба',
+    ppprotocol: 'Приемно-предавателен записник',
   },
   label: {
     number: 'Број',
@@ -251,7 +252,6 @@ const mk: CompanionDocI18n = {
     city: 'Град',
     address: 'Адреса',
     taxId: 'ЕДБ',
-    representative: 'Застапник',
     docList: {
       certificate: 'Се однесува на документ:',
       ppprotocol: 'Список на документи по кои е издаден протоколот:',

@@ -2,12 +2,13 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact } from '../helpers/factories'
+import { orgTodayNow, orgDayAfter, allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { resolveDocPrefix } from 'services/biz/invoice-numbering.service'
 import { getCurrentNumber, setDisplayPrefix } from 'services/biz/sequence.service'
-import { Invoice } from 'db/models'
+import { Invoice, Org } from 'db/models'
+import { localDayOf } from 'services/biz/local-day'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 // The form's own payload builder, reached by path (`web/src/modules/invoicing` is not a workspace package): the
@@ -49,8 +50,17 @@ async function tokenFor(u: { id: string; orgId: string }) {
   })
 }
 
-const YEAR = new Date().getFullYear()
 const suffix = (number: string) => Number(number.match(/(\d+)$/)![1])
+
+/**
+ * Today in the org's own zone, read by the test from the zone the org stores (`YYYY-MM-DD`): never through the
+ * product's `orgTimeZone` / `orgYear`, which are what is under test (#1402). The factory's org keeps Berlin time, and
+ * from 00:00 to 01:00 Sofia time Sofia's day is already the next one.
+ */
+async function orgDayNow(orgId: string): Promise<string> {
+  const org: any = await Org.findById(orgId, { 'settings.timezone': 1 }).lean().exec()
+  return localDayOf(new Date(), org.settings.timezone)
+}
 
 async function world() {
   const org = await createTestOrg()
@@ -76,12 +86,23 @@ async function world() {
   /** A sales invoice issued the ordinary way — the number the series is at. */
   async function issuedInvoice(): Promise<string> {
     const created = await call('POST', '', buildPayload({
-      contactId, issueDate: '2026-10-20', dueDate: '2026-11-19', currency: 'EUR', exchangeRate: 1, tags: [], lines,
+      // Today, as the conversion dates its invoice: one yearly series for both, at the turn of a year too (#1442).
+      contactId, issueDate: orgTodayNow(), dueDate: orgDayAfter(30), currency: 'EUR', exchangeRate: 1, tags: [], lines,
     }, DOCUMENT_CONFIGS.invoice))
     expect(created.status).toBe(200)
     const sent = await call('POST', `/${created.json.invoice.id}/send`, {})
     expect(sent.status).toBe(200)
     return sent.json.invoice.invoiceNumber
+  }
+
+  /** The same, its id. */
+  async function issuedInvoiceId(): Promise<string> {
+    const created = await call('POST', '', buildPayload({
+      contactId, issueDate: '2026-12-15', dueDate: '2027-01-14', currency: 'EUR', exchangeRate: 1, tags: [], lines,
+    }, DOCUMENT_CONFIGS.invoice))
+    expect(created.status).toBe(200)
+    expect((await call('POST', `/${created.json.invoice.id}/send`, {})).status).toBe(200)
+    return String(created.json.invoice.id)
   }
 
   async function proforma(validUntil = '2026-11-30'): Promise<string> {
@@ -94,13 +115,15 @@ async function world() {
   }
 
   const load = async (id: string) => (await Invoice.findById(id).lean().exec()) as any
-  return { orgId, call, issuedInvoice, proforma, load }
+  return { orgId, call, issuedInvoice, issuedInvoiceId, proforma, load }
 }
 
 describe('converting a proforma burns no invoice number (FR-22.3)', () => {
   it('the converted invoice is a draft with a DRAFT number; the issued series does not move', async () => {
     const w = await world()
     await w.issuedInvoice()
+    // The year of the org's day, which the converted draft is dated (#1402): never the year of this process's clock.
+    const YEAR = Number((await orgDayNow(w.orgId)).slice(0, 4))
     const counterBefore = await getCurrentNumber(w.orgId, 'SALES_DOC', YEAR)
 
     const conv = await w.call('POST', `/${await w.proforma()}/convert`, {})
@@ -108,6 +131,8 @@ describe('converting a proforma burns no invoice number (FR-22.3)', () => {
     expect(conv.status).toBe(200)
     const draft = conv.json.invoice
     expect(draft.status).toBe('draft')
+    // Its number is of its issue date's year.
+    expect(new Date((await w.load(draft.id)).issueDate).getUTCFullYear()).toBe(YEAR)
     const draftPrefix = await resolveDocPrefix(w.orgId, 'invoice', 'outgoing', 'draft')
     expect(draft.invoiceNumber).toStartWith(`${draftPrefix}-${YEAR}-`)
     expect(await getCurrentNumber(w.orgId, 'SALES_DOC', YEAR)).toBe(counterBefore)
@@ -139,6 +164,7 @@ describe('converting a proforma burns no invoice number (FR-22.3)', () => {
   it("the draft number takes the org's own prefix for drafts, from the sequences configuration", async () => {
     const w = await world()
     await setDisplayPrefix(w.orgId, 'DRAFT_INV', 'ЧЕРН')
+    const YEAR = Number((await orgDayNow(w.orgId)).slice(0, 4))
 
     const conv = await w.call('POST', `/${await w.proforma()}/convert`, {})
 
@@ -172,5 +198,39 @@ describe("a proforma's validity is stored (FR-22.9)", () => {
     const w = await world()
     const conv = await w.call('POST', `/${await w.proforma('2026-11-30')}/convert`, {})
     expect(new Date((await w.load(conv.json.invoice.id)).dueDate).toISOString().slice(0, 10)).toBe('2026-11-30')
+  })
+})
+
+describe('a converted document is listed on its issue day (#1355)', () => {
+  it("its issueDate is the org's day, and a list filtered from and to that day shows it", async () => {
+    const w = await world()
+    const conv = await w.call('POST', `/${await w.proforma()}/convert`, {})
+    expect(conv.status).toBe(200)
+    const id = conv.json.invoice.id
+    const sent = await w.call('POST', `/${id}/send`, {})
+    expect(sent.status).toBe(200)
+
+    // Today in the org's own zone, kept as a day: 00:00 UTC. It was the moment (13:47 UTC), past the day's end bound.
+    // The org's zone, not Sofia's: the factory's org keeps Berlin time, and from 00:00 to 01:00 Sofia time (22:00 to
+    // 23:00 UTC in winter) Sofia's day is the next one (#1402: the test read Sofia's, at 22:05 UTC, and failed).
+    const today = await orgDayNow(w.orgId)
+    expect(new Date((await w.load(id)).issueDate).toISOString()).toBe(`${today}T00:00:00.000Z`)
+
+    const listed = await w.call('GET', `?type=invoice&direction=outgoing&startDate=${today}&endDate=${today}`)
+    expect(listed.status).toBe(200)
+    expect(listed.json.invoices.map((i: any) => String(i._id ?? i.id))).toContain(id)
+  })
+
+  it('a document stamped with a time of its day is in the list filtered to that day: `to` runs to 23:59:59.999', async () => {
+    const w = await world()
+    const id = await w.issuedInvoiceId()
+    // As INV-2000130766 was stored before the fix.
+    await Invoice.updateOne({ _id: id }, { $set: { issueDate: new Date('2026-12-15T13:47:03.945Z') } }).exec()
+
+    const ids = async (from: string, to: string) =>
+      (await w.call('GET', `?type=invoice&direction=outgoing&startDate=${from}&endDate=${to}`)).json.invoices.map((i: any) => String(i._id ?? i.id))
+    expect(await ids('2026-12-15', '2026-12-15')).toContain(id)
+    expect(await ids('2026-12-14', '2026-12-14')).not.toContain(id)
+    expect(await ids('2026-12-16', '2026-12-16')).not.toContain(id)
   })
 })

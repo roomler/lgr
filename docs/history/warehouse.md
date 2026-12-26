@@ -492,7 +492,7 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
     preference applies to a match by name); two that merely share another name, or only the words, are `ambiguous`; only
     a deactivated contact fits: `inactive`. Each of those is an `ACT` of `daily.ts dry`, and nothing is written for it.
   - **What is written**: a contact nobody holds is created with what PlusMinus knows; a contact somebody holds is
-    FILLED WHERE EMPTY (ЕИК in `taxId` and `taxNumber`, VAT, phone, address, МОЛ in the notes), given the documents'
+    FILLED WHERE EMPTY (ЕИК in `taxNumber`, VAT, phone, address, МОЛ in the notes), given the documents'
     name as one of its other names when the match was made by number or by the words, and widened to `both` when the
     documents use it in a role no other contact of that number plays. **Nothing a person typed is overwritten, nothing
     is deleted or deactivated.** Twins that already exist are not merged either: that is a person's call on the contact
@@ -663,3 +663,235 @@ movement happened.
 - Rules: the warehouse rule ("Print"), the reporting rule ("Stock movement prices"), the invoicing rule (a bill's
   print). Tests: `unit/stock-movement-prices.test.ts`, `unit/stock-movement-sheet-pin.test.ts`,
   `integration/movement-print.flow.test.ts`, `integration/bill-stock-receipt.flow.test.ts`.
+
+## A new article from any document line, in the Products page's own form (2026-12-14)
+
+The owner asked for a New Product button right next to the product search icon of every line (sales invoice, bill,
+cash sale, customer and supplier order, proforma, reservation): the search's „+ Нов продукт" row was hard to find and
+needed a name typed first. And the dialog it opened had a name, a unit, a VAT rate and two prices, no tiers: it was to
+have the Products page's tabs (Edit, Price, Settings) with the same form and fields.
+
+- **One form.** The Products page's form moved whole into `ui-shared`: its state, rules and price arithmetic in
+  `composables/product-form/useProductForm.ts`, its three panes in `components/product-form/ProductFormTabs.vue`, the
+  tab list in `tabs.ts`. `ProductFormView` keeps its frame (address, the article's other tabs, kept edits, Save) and
+  went from 1 015 lines to 221 (off `LARGE_FILES`). The dead legacy `priceEntries` went with the move; an edit kept
+  before carries it and the page drops it on restore.
+- **The dialog** (`NewProductDialog.vue`) is that form in a window, opening on Edit with what was typed on the line as
+  its name, „Общи" as its category until another is picked, the org's VAT rate; the Price tab puts the caret in the
+  first price. It closes on a click outside only while nothing was changed. It replaced `QuickProductDialog.vue`.
+- **The button** (`NewProductButton.vue`, `products.create`) is beside the search icon on `DocumentLineTable` (every
+  invoicing document), both order forms, the reservation dialog and the till (`RegisterTerminal`, which reads the new
+  article back through its catalog lookup, so the cart has the till's price). The stock receipt keeps its search row,
+  which opens the new dialog.
+- **`POST /warehouse/product/quick`** names every field of the form (a typed SKU, the codes, the description, the type,
+  the tags, the settings, the tiers), and what it is sent stands over what an imported article is born with
+  (`newProductDoc`). The never-a-second-copy guard (409 `product_exists`) and „Общи" stay; the category's name in the
+  body is not read. The tag vocabulary is written by one helper for the three create and update routes.
+- Tests: `integration/product-form-fields.flow.test.ts` (the form's fields against both routes),
+  `integration/quick-product.flow.test.ts`, `unit/price-precision`, `unit/price-tier-slots`, `unit/row-key` (repointed),
+  `e2e/tests/line-new-product.spec.ts`, `e2e/tests/ux-budgets/p2-receive.spec.ts` (one click more: the Price tab).
+
+## Update Prices and the price tags filter on the Products page (2026-12-14, #1224)
+
+The owner asked for three things on the Products page: "Filter by tags" renamed "Filter by product tags", a "Filter by
+price tags" beside it, and an "Update Prices" button doing what the Bulk Pricing page did, on the articles of the list's
+result (all its pages), in a dialog listing every price with a checkbox and a percentage of its own, and an option to
+give every ticked price the same percentage.
+
+- **The filters.** "Filter by product tags" is the old filter under its new name (`warehouse.filterByProductTags`;
+  `common.filterByTags` stays the till's and the other lists'). "Filter by price tags" (`priceTags`) lists the articles
+  with a slot tagged with one of the tags (`priceTiers.tags`: a sales slot carries its own name, „Цена 4") or an older
+  tag price of one (`tagPrices.tag`). `resolveProductListFilter` ANDs it, so "all that match" for an order, the export
+  (its filter lines name both tag filters) and Update Prices read it as the list does. The two filters have a row of
+  their own: at 1366 px „Филтриране по тагове" was already cut by five pixels in a sixth of the first row.
+- **Update Prices** (`POST /warehouse/bulk-pricing/update`, under Bulk Pricing's route rule; the button is behind
+  `bulk-pricing.create`/`.edit`): the purchase price, the selling price, the thirteen slots and "other prices" (by
+  contact, tag and category), each the role sees, ticked with a percentage above -100 and at most 1 000. The dialog
+  takes every article of the list's result, or only the ticked ones when some are; Apply asks the server what would
+  change (`dryRun`), the confirm step says it, then the run writes. The arithmetic and the slot's `manualOverride` and
+  margin are `config/price-update#planPriceUpdate`'s; the writes are held to each article's `updatedAt`.
+- **What went.** The `/adjust` route and `bulkAdjustPrices`, which took the articles of some product tags (their
+  selling price, and on request their prices by contact and tag) or the tag prices of some tags, and never touched a
+  slot; the Bulk Pricing page itself went in #1223. The audit is written as Bulk Pricing wrote it.
+- **A whole catalogue** (25 000 articles with 13 slots, three prices, on the dev PC against the e2e `mongo:7`): the
+  count (dry run) 5 s, the run 13 s, and its 25 000 audit entries 10 s more, written after the answer.
+- Rules: the products part ("Update Prices and price tags"). Tests: `unit/price-update.test.ts`,
+  `unit/product-price-update.test.ts`, `integration/bulk-pricing.flow.test.ts` (rewritten),
+  `integration/products-price-tags.flow.test.ts`, `e2e/tests/product-update-prices.spec.ts`; the labels at 1366 px in
+  `e2e/tests/product-search.spec.ts`.
+
+## Products Import: the exported Excel back, any columns, any order (2026-12-14, #1225)
+
+The owner asked for an Import on the Products page that takes back the Excel file the page's Export writes, with
+whatever columns it carries, and updates the code, the tariff code, the category (created when it does not exist), the
+type, the prices, the unit, the min. quantity and the quantity per warehouse.
+
+- **The route** `POST /warehouse/product/import` (`products.edit`; multipart `file` + `options`) answers a preview
+  (`dryRun`, nothing written) and applies the ticked fields with the same request. The contract is
+  `config/product-import.ts`; the service `services/biz/product-import.service.ts` finds the heading row by the
+  Export's words in the four languages (`product-import-parse.ts`), matches the rows by SKU, plans each article as the
+  product form saves it and saves it through `product-save.service.ts`, the PUT's body moved out of the controller.
+  `fixTierPrice` (`config/price-precision`) is the form's "a tier's price set by hand" rule, now shared with the import.
+- **The stock** is booked as stock is: one partial inventory count per warehouse, completed through
+  `inventory-count-complete.service.ts` (the body of `POST inventory-count/:id/complete`, moved out of the controller,
+  its lease kept), whose adjustment movement changes the stock.
+- **The dialog** (`ui-shared/components/product-list/ProductImportDialog.vue`, the button `products-import` before
+  Export): a chosen file is previewed at once (rows, articles matched and changing, each field's changes, the
+  categories it creates, the stock changes per warehouse and the Stock column's warehouse, the SKUs not found, shared
+  or repeated, the problems by row); the person ticks what to change, the quantity unticked to begin with; the answer
+  links each inventory count and its adjustment, and the list is read again.
+- **Its first run in a browser** found the field ticks unclickable: a `v-checkbox-btn` grows from no width in a flex
+  row, its name sat in the middle, and a click on it missed the box (now its label, `flex-0-0`; rule in `web-app.md`).
+- **The 25,000-article timing** found exceljs's streaming reader breaking Cyrillic at the 16 KB pieces it decodes one by
+  one: the unchanged Bulgarian export previewed six changes and three new categories with broken names, and an apply
+  of every row wrote two broken codes. `reporting/excel/read-sheet.excel.ts` now reads a sheet whole when a streamed
+  cell holds U+FFFD. With that, on 25,000 articles with 13 tiers: a preview 7 s, an apply of 1,000 rows (code, selling
+  price, stock) 12 s, an apply of every row in one field 59 s, each one request.
+- Rules: the products rule ("Products Import"). Tests: `integration/product-import.flow.test.ts`,
+  `unit/product-import-parse.test.ts`, `unit/product-import-dialog.test.ts`, `unit/read-sheet.test.ts`,
+  `e2e/tests/products-import.spec.ts` (a Bulgarian session: the Export dialog's own file, edited with exceljs, previewed
+  and applied, then the articles and the count read back over the API, and the same file again changing nothing).
+
+## Update Prices applies a run once, under its Idempotency-Key (2026-12-14, #1231)
+
+Update Prices (#1224) carried no idempotency key, so the same request arriving twice applied its percentage twice: +10 %
+became +21 %. It happens when the answer is lost (a network error, a proxy's 502 or 504, the 300 s limit) while the
+server finishes and the person presses again, when a browser retries a POST on a reset connection, and when a process
+dies part way through a run that is then run again.
+
+- **The contract is the hot path's** (`services/biz/hot-path-key.ts`, #155), and the key lives on the run itself: a
+  new model, `PriceUpdateRun` (`db/models/price-update-run.model.ts`, unique `{orgId, clientKey}`, a guard index,
+  class R; as a posting job, the org's data in a bundle and in a role-holder's restore, and never copied into a test
+  org). `services/biz/price-update-run.service.ts` takes a
+  non-dry request with a key: same key and body, the run's outcome with the whole run's counts; 409
+  `idempotency_in_progress` while a request holds its lease (`LEASE_MS`, renewed every 40 s as it works); another body,
+  422 `idempotency_key_reused`. No key: the old path, unchanged. A dry run is never keyed.
+- **A run that died is finished, not started over.** The articles go in id order, and each batch of 1 000 commits in
+  ONE transaction with its prices, their audit entries, the run's `cursor` (the batch's last id) and its counts, so the
+  cursor never says less than the prices did, nor more. A request that failed lets go of the run at once; one that
+  died leaves its lease to lapse. The same key then reads the scope again and goes on after the cursor. Each commit
+  names its `holder` and the cursor it left, so a request whose lease lapsed under it, and whose run another request
+  took over, commits nothing more.
+- **Rejected**: keeping the resolved ids on the run (a whole catalogue is half a megabyte, written again with every
+  batch on a master's journal) and marking each article with the run that wrote it (a field on every product, and a
+  second run over the same article would wipe the first one's mark).
+- **The audit** of a keyed run is written in each batch's transaction, once per article it changed, and the run's own
+  `bulk_price_adjust` entry with the run's completion: a replay writes none, and a run that died has the entries of
+  every batch it committed. Entries that fail alone commit again without them, logged and counted (D-6).
+- **A whole catalogue** (25 000 articles with 13 slots, three prices, on the dev PC against the e2e `mongo:7`, through
+  the server): the keyed run 9.0 s with its 25 000 entries in the database at its answer, its replay 0.0 s; the same
+  run without a key 5.2 s, its entries written after the answer.
+- **The dialog** keeps one key per confirmed run (`product-price-update#createRunKeys`, the repo's key maker
+  `newIdempotencyKey`, since `crypto.randomUUID` needs a secure context and a master's LAN over plain HTTP is not one),
+  across closing and opening it, until a run answers; another choice of articles, prices or percentages is another
+  key. A 409 says the prices are still being changed and the button becomes "Check again"; a failure that may have
+  changed prices (no answer, 408, 5xx) says pressing again finishes the run without changing a price twice.
+- Rules: the products rule ("Update Prices and price tags"). Tests: `integration/bulk-pricing.flow.test.ts` (#1231's
+  cases: the same key twice, two at once, another body, a live lease, a run that died part way, a run that failed after
+  its first batch of 1 000 and was asked again, entries that fail alone, a keyed dry run, a malformed key),
+  `unit/product-price-update.test.ts` (the key's life), `e2e/tests/product-update-prices.spec.ts`.
+
+## A stock level keeps six places (2026-12-15, #1245)
+
+A shop's article read **7.105427357601002e-15** in the movement form where 0 was meant. The database worked a level
+out in binary floating point and never rounded it, where a decimal quantity is not exact: the level of 1040.74 less a
+dispatch of 1000 was stored as 40.74000000000001, the staff's adjustment of −40.74 then left 2⁻⁴⁷, and a zero
+adjustment after it changed nothing. Counted on prod that day: 26 levels of the two shops (and the same in their test
+copies) held such a crumb, in `quantity` and `availableQuantity`; none of the 81 032 movement lines held more than three
+places or a crumb, so they came only from the running sums. The one the shop saw was set to 0 by hand.
+
+- ⚠ **A stock level is rounded at each write** (#1245): `moveLevel` rounds the quantity it works out, and the
+  available quantity, to `LEVEL_DECIMALS` (six) places in the database (`roundedLevel`: `$round`, then `$add` 0, so it
+  is never -0); a level's first write and the reservations' sums (`syncReservedQuantities`) through `roundLevel`.
+  Unrounded, binary floating point left crumbs: 1040.74 − 1000 is 40.74000000000001, and −40.74 more left 7.1e-15
+  where the shop meant 0. A new writer of a level rounds the same way, and a screen prints a level through
+  `roundLevel`.
+- **`config/price-precision#LEVEL_DECIMALS` = 6**: finer than any quantity a line holds (`QTY_DECIMALS` = 3), so a sum of
+  lines loses nothing, and than the finest real level on prod (2.38024 kg, an import of August); far coarser than a
+  double's crumb (about 1e-10 at a million).
+- **The screens that printed a level as it came** print it through `roundLevel`: the movement form's stock chip per
+  line, Stock levels (its figure and the colour beside it), the product's stock table, the transfer dialog's sources.
+- **Migration `0030-stock-level-crumbs`** rounds the stored `quantity`, `availableQuantity` and `reservedQuantity` the same
+  way, in the node's orgs, conditional in itself, and writes 0, never -0.
+- Tests: `unit/price-precision` (`roundLevel`), `integration/stock-level-crumbs.flow` (the booking's write, a first write,
+  a crumb already stored, the reservations' sums), `stock-level-crumbs.migration`.
+
+## Prices and quantities keep eight decimals (2026-12-15, #1254)
+
+The owner, after the fastener shop's prices of a hundredth of a cent: "lets go with 8 decimal places and also price
+and qty froms allow up to 8 decimal places in all the number controls (inv, bill, prf, ofr, credit/debit note, res,
+ordo/ordi, sm as well as [the article's] pricing". No stored figure changes: a price or a quantity is kept as it was
+written, and only what is typed from now on is rounded at eight.
+
+- **`config/price-precision`**: `PRICE_DECIMALS` 4 → 8 with `PRICE_MIN_DECIMALS` = 4 shown at rest (D-5 of FR-31),
+  `QTY_DECIMALS` 3 → 8, `LEVEL_DECIMALS` 6 → 8 (finer than a line's quantity again, as #1245 meant), and
+  `FISCAL_QTY_DECIMALS` = 3 for the till's cart and the cash sale, what a fiscal device prints. `formatUpTo`,
+  `formatPriceText` (four to eight) and `formatQtyText` (none to eight) are the one text form of a printed figure.
+- **Every price and quantity field** of the documents (invoice, bill, proforma, offer, credit and debit note), the
+  orders, the movements and the article's pricing takes eight; a price field shows four at least
+  (`:min-decimals="PRICE_MIN_DECIMALS"`), so a price of four reads as before. `formatPrice` shows four to eight,
+  `formatQuantity` up to eight.
+- **Prints, sheets and reports**: the PDFs through `formatPriceText` / `formatQtyText`, the Excel formats
+  `#,##0.0000####` (price) and `#,##0.########` (quantity), the reports' `$round` at `PRICE_DECIMALS` /
+  `QTY_DECIMALS`. Fixed on the way: the companion certificate printed 2.5 kg as 3, and the cash sales' aggregate
+  rounded a quantity and the average price to the cent.
+- **The fiscal receipt**: a document line with more than three decimals of quantity prints as its one amount with how
+  it sold in text („0.12345678 x 12.00", `receipt-lines.ts#takes`), never as a quantity the device would round.
+- **Comparisons at eight**: the sales-price check's "rounded on its way" (`PRICE_TOLERANCE`, 0.6 of the eighth
+  decimal), a booked movement's edit (`lineKey`: an eighth-decimal change is an edit, a cost the form rounded is not),
+  Update Prices (`priceAtMargin`), and the supplier order's tree, whose sums of quantities `roundTo` eight (0.1 and 0.2
+  placed of an ordered 0.3 read as over-allocated). „Цена 2" / 1.2 stays at four (`TIER2_PURCHASE_DECIMALS`, D-2).
+- Tests: `unit/price-precision`, `one-formatter`, `price-update`, `product-price-columns`, `report-pdf-layout`,
+  `order-sheet-*`, `receipt-lines`, `supplier-order-tree`, `print-party-identity` (the certificate's quantity);
+  `integration/movement-edit.flow`, `stock-level-crumbs.flow`, `sales-line-rules.flow`, `bulk-pricing.flow`,
+  `invoice-export`; `e2e/fields-and-dialogs.spec.ts` loads a line of nine decimals and saves it untouched.
+
+## The movement form and a reservation return to their list (2026-12-15, #1264)
+
+The owner's ask for every document form (FR-22.16 reversed: „A document is issued only with its party; the save
+actions return to the list" in [`invoicing.md`](invoicing.md)) covers the stock movement („sm") and the reservation
+(„res") too.
+
+- **The movement form**: „Запази", „Запази и потвърди" and a booked movement's save go to `inventory.movements`
+  (`MovementFormView#backToList`). A refused save stays; a confirm refused after its save moves onto the saved draft
+  (`showSaved`) and stays, so pressing again confirms that draft. The view stays under its `code-ratchets` count
+  (1 225 of 1 228).
+- **A reservation made on the Reservations list stays on the list**, read again with the new one in it: it opened
+  its own page until now (FR-22.37, P7-new). Its quantity saved on its page (`ReservationQuantityDialog`) returns
+  to the list. Release, „Повтори" and the links are unchanged.
+- Tests: `e2e/issue-party-back-to-list.spec` (a movement's „Запази и потвърди", a reservation's quantity),
+  `e2e/reservations-page.spec` (made on the list, found in it, opened from its number).
+
+## A return goes the way its warehouses say (2026-12-18, #1378)
+
+Found by the FR-20 B45 lane: the revert of a confirmed goods receipt books a `return` naming only the warehouse the
+goods leave, and the stock engine took them out, but the product ledger read every `return` as goods in. Its row said
++10 at no warehouse and the ledger's current quantity 20 where the shelf held 0.
+
+- **A `return` naming From alone is goods out** (`config/movement-warehouses#returnLeavesWarehouse`): the revert of a
+  receipt and a return to a supplier. The product ledger signs and places it by its From warehouse, SUPTO 18.8 counts
+  it with the dispatches, and its valuation entry, "Inventory purchase return", credits the stock account (it
+  debited it) at the cost the goods left the stock at, the level's average or the layers they consumed. A customer's return, into
+  To, stays goods in everywhere. The digest and the warehouse operations report already filed a return by its side;
+  the contact ledger negates a return's value whichever way it went, as a credit note's line.
+- Tests: `integration/return-direction.flow.test.ts` (the ledger and SUPTO 18.8), `unit/biz/movement-valuation.test.ts`.
+
+## A movement whose document was voided is reverted and edited again (2026-12-24, #1618)
+
+Found by the lab of FR-20 B45: a goods receipt was billed, the bill voided, and the receipt could never be reverted.
+The refusal said "undo it there, with its document", and that document was voided. The void gave the receipt back
+(`invoiceId` off), but the voided bill keeps the list of what it was made from (`stockSource.movementIds`), and the
+holder's search read every document whatever its status.
+
+- **What holds a movement is one file now**, `services/biz/movement-holder.service.ts`, with the table of what each
+  document's void does to the goods. A voided bill made from receipts, a voided invoice made from stock notes (an
+  imported one converted from its note too) and a voided document that asked for a transfer moved nothing, and hold
+  nothing. A voided document that booked its own stock holds its movement and its void's for good: the void has undone
+  it (409 `movement_document_undone`). So does a till sale its storno took back whole.
+- **A void that did not finish still holds**: with active deliveries (FR-35 R5), 409 `movement_void_unfinished`. One cut
+  short before it gave the receipts back is finished by the revert, the edit or the change of party itself
+  (`finishReleaseOf`).
+- **A bill made at the same moment as a revert**: the claim of a receipt or a note asks that it was not reverted, and the
+  revert and the edit that nobody claimed it since they read it.
+- The DELETE of a draft movement keeps refusing under a voided document: it keeps that document's links whole.
+- Tests: `integration/movement-revert-after-void.flow.test.ts`.

@@ -74,6 +74,18 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   "90h fails with no ЕИК" does not hold there. A fiscal receipt through LGR itself is still unproven on hardware.
   Field guide: **`docs/guides/eltrade-fiscal-device.md`**
 
+- ⚠ **A fiscal receipt of an Eltrade keeps the number of the fiscal memory it is in** (#1650, `register.fiscal.memoryNumber`):
+  what the device on the line said in 5Ah (`eltrade-diagnostics.ts`, `fiscalMemoryNumber` on the driver), written with the
+  attempt and again with its outcome, or none. Never of the device's row, of another attempt or of one printed by hand. A
+  print judged or settled later keeps what stood. The driver reads it with its first status and forgets it when an exchange
+  fails or the document count goes back; `askMemoryNumber` asks anew, in a turn of its own, as the server connects the
+  device, with the clocks' cycle (start, then 6 h) and from the device's page. One that ignores 5Ah costs one sale 7.5 s, not each;
+  one that said it once on the connection is asked again by the next document.
+  ⚠ **A Tremol, a Datecs and a Daisy are asked nothing new, on no path** (until #1651, on real devices): their receipts have
+  no number, and the page says LGR does not read it yet (`capabilities.ts`, `fiscalMemoryNumber`). A Tremol that ignored 60h
+  held a sale for 30 s, and its late answer was read as the next command's: that driver checks neither NBL nor CMD, and the
+  till's shell never empties its port. A 5Ah through the Datecs `buildFrame` (+20h) goes out as 7Ah, which opens a service receipt.
+
 - ⚠ **A report never touches a receipt the driver is still printing** (2026-10-31): X, Z and the fiscal-memory
   reports read the status, deal with an open receipt and print in ONE turn of the command queue. A receipt THIS
   driver is printing (`receipt` / `textReceipt`) refuses the report (`busy` → HTTP 409 `receipt_open`): they used
@@ -223,12 +235,15 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `tillLineAmounts`, the back office (POST and PUT) the cash-sale form's rule, `config/line-amounts#cashSaleLineAmounts`
   (the forms re-export its `lineAmounts`). They were stored as sent, so an old tab, an API client or a test helper
   moved the per-rate split, on the receipt and in the books. An imported day keeps its file's.
+  Since #1368 (2026-12-18) those line amounts are stored at full precision (`invoicing.md`, "A line keeps its full
+  precision"), so a new sale's lines no longer miss its rate's money by a cent each rounded on its own.
 
 - Web Serial gives a COM port to ONE tab. A second tab's CONNECT fails with Chrome's NetworkError "Failed to
-  open serial port". `useFiscalBridge` maps that to `errorCode: 'port_in_use'`, never status `error`: an
-  `error` status marks the device record `error`, and the server then 503s every sale once no bridge holds
-  the device. `GET /fiscal/device` returns a live `connected` flag, and the terminal shows "connected in
-  another tab" (sales print through the tab that holds it). A POS tab left open reconnects by itself when
+  open serial port". `useFiscalBridge` maps that to `errorCode: 'port_in_use'`, never status `error`: on
+  a device's page an `error` status marks the device record `error`, and the server then 503s every sale once no
+  bridge holds the device. ⚠ The till writes no status (#1598): the server does, `online` as a bridge registers,
+  `offline` as it goes, `error` when a print fails. `GET /fiscal/device` returns a live `connected` flag, and the
+  terminal shows "connected in another tab" (sales print through the tab that holds it). A POS tab left open reconnects by itself when
   the device is switched on, so a forgotten tab can be the one holding the port
 
 - POS sale / storno stock movements are numbered **latest `SM-<year>-NNNNN` + 1** (retried on a duplicate), like
@@ -255,11 +270,37 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   sale answers 409 `fiscal_device_unreached` when none of the warehouse's active devices was reached within 2 h
   AND none answers a status read now. A keyed retry is a sale that already opened and is never refused. The same
   holds at the counter receipt and, since #467, for a back-office cash sale that joins its author's session and prints.
+  - ⚠ **The device's reach is no request's write** (#1481). An answer arrives in the async context of the request that
+    sent the command, a read as often as not (`GET …/payment-names`, the status read): `noteAnswered` writes
+    `lastCommunicationAt`, and the status read its `status` (`device-reach.ts#noteDeviceState`), in `outsideRequest`,
+    so no read-only route records the write (`readOnlyWrites`) or is warned of it. Each write names the device's org
+    (`{ _id, orgId }`), so the home guard below the request still checks that org; off its home it is refused and
+    skipped quietly (debug, never thrown), and the read answers all the same. Not `GET_WRITERS`: the reader writes
+    nothing of its own. A new write of the device's state from a command's answer goes the same way.
 
 - `lastCommunicationAt` is kept by every command a device answers (`getPrinter`'s counted view →
   `noteAnswered`, at most one write a minute per device). ⚠ It used to be written only when a bridge
   registered, so a till printing all day read "not reached since 07:00" by 09:00, and the rule would have
   stopped a working shop.
+
+- ⚠ **A till's bridge names its till on its printer** (#1476, `fiscal-device.service.ts#registerPrinter`'s `holder`,
+  kept by the printer object, so a bridge routed again keeps it): a desktop's bridge only
+  (`fiscal-bridge.ts#printerHolderOf`, at its registration and at `rebindBridgePrinter`), never a browser's or a device
+  this process opened over TCP. The counted view (`getPrinter`) tells `onDesktopDeviceAnswered` of every command such a
+  printer's device answered, beside `noteAnswered`; the listener (`desktop-v1.controller.ts#installPrinterProof`) keeps
+  the healthy ones (`healthyAnswer`: a status read `connected` with no `errors`, or any other command carried out),
+  proves off the answer's path (never awaited by it, at most once every `PROOF_EVERY_MS` per till and device) and tells
+  the tills that waited `printer_unproven`. A new way to register a till's printer passes its holder, or what its device
+  answers proves nothing.
+  - ⚠ **Every command reaches the device through `getPrinter`**, the Devices page's status read too
+    (`getDeviceStatus`, #1476 mend 1): it used to read the printer itself, so an admin's status press proved no printer
+    for a till's turn. A command sent around the counted view is not counted in flight, is not the device reached
+    (`noteAnswered`), and is no printer's proof.
+  - ⚠ **The proof is no request's** (#1476 mend 1): the answer arrives in the async context of the request that sent the
+    command, so the listener runs the proof in `outsideRequest` (`db/home/request-context.ts`). Inside it, a read-only
+    route (`GET …/payment-names`, the status read) recorded a `DesktopRollout` write in `readOnlyWrites` and warned "a
+    read-only route wrote". Work a request only sets going, from a listener, runs there, with its own `.catch`. There
+    no request's time limit reaches it either: its queries pass `maxTimeMS(QUERY_TIME_LIMIT_MS)` themselves (mend 2).
 
 - ⚠ **`SUPTO_MODE=production` enforced NOTHING before this:** it only logged a banner saying fiscal receipts
   are required. A fiscal sale on a warehouse whose device is not connected still completes without a receipt
@@ -284,12 +325,99 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   device `status: 'error'`, which makes the server 503 every sale once no bridge holds it. An admin
   idly pressing Connect used to take the till out of service.
 
+- ⚠ **A device the server holds over TCP carries `serverHeldAt`** (B51, row 94), a field of the node: a Connect that
+  opens it over TCP writes it; a Disconnect, a Connect that fails (but one refused because another SERVER holds the
+  device, the API before, #1448 mend 1), another holder's takeover
+  (`heartbeatServerHolds`), a deactivation by its route or an edit, an edit off TCP and an edit to another
+  manufacturer while it is open remove it. The stop keeps it, and on a master the next API opens the device again from
+  it (`websocket/fiscal-server-holds.ts#reopenServerHeld`). A new path that ends the server's hold removes the mark
+  too (`forgetServerHeld`), or the next start opens a printer nobody asked for. Rules and story:
+  [`nodes/standby.md`](../nodes/standby.md), "An API that stands by", and `docs/history/nodes.md`, "An API told to serve".
+  #1448: what opens or closes the server's connection to a device (Connect, Disconnect, a deactivation, the reopen) runs
+  in the device's turn with `printsNothing` (`device-turn.ts`): queued with the prints, refused by no till's update, no
+  opener run. ⚠ So a person's Connect, Disconnect or deactivation waits behind a running print up to 30 s
+  (`fiscal-device.controller.ts#inOpenCloseTurn`), then answers 409 `device_busy` with nothing changed. An Eltrade Z or
+  fiscal-memory report holds the device's turn up to `REPORT_MAX_MS` (`eltrade.ts`, ≈ 990 s: its status read and
+  itself, each with three attempts), so the person may get 409 again and again for that long. The 409's words for the
+  person say that a document is printing and to try again once it has finished (`BUSY`); a new path that waits in the
+  turn says the same.
+
 - **Fiscal bridge WebSocket**: `ws[s]://host/ws/fiscal-bridge` — a browser tab (Web Serial) or a
   registered LGR Desktop (Rust `serialport`) relays commands from the LGR server to a USB fiscal
   printer. Protocol: `fiscal:bridge:register` → `fiscal:command` / `fiscal:response`, with
-  `fiscal:bridge:evicted` and `fiscal:bridge:error` codes (`bridge_in_use`, `device_not_assigned`,
-  `bridged_by_desktop`, `desktop_revoked`, `key_rotated`, `org_moved`). ⚠ An unauthenticated socket is closed
-  after 10 s.
+  `fiscal:bridge:evicted` and `fiscal:bridge:error` codes (`bridge_in_use`, `device_taken_off`, `device_not_assigned`,
+  `bridged_by_desktop`, `desktop_revoked`, `key_rotated`, `org_moved`, `org_home_elsewhere`,
+  `registration_failed`). ⚠ An unauthenticated socket is closed after 10 s. ⚠ A till closes its socket on any
+  `fiscal:bridge:error`, so a bridge with a command out is told nothing until the command has ended.
+- ⚠ **A bridge is routed only where its organisation is written, and every bridge routed is answered** (#1222).
+  The register handler asks `offHome` (`websocket/fiscal-bridge-device.ts`) before the device lookup, the presence
+  row and the routing: while a master's org is freezing, frozen or homed elsewhere it refuses with
+  `org_home_elsewhere`, which a bridge tries again; so is a desktop whose row a move's import has not put back yet,
+  or put back by the check (`goneWhileAway` reads the row once, after the home: a row active now is tried again,
+  here or not), never `desktop_revoked`, final for a till: it deletes its key. The desktop socket asks the same
+  (`websocket/desktop.ts`): its sign in is told `org_home_elsewhere`, its heartbeat acknowledged, never
+  `desktop:revoked`; a row that says revoked revokes. Once the printer is routed nothing may escape before
+  `fiscal:bridge:registered`: a write the home guard refuses lets the bridge go by the tick's rule (`letGo`), any
+  other failure is logged (`markOnline`). Whatever else fails in a registration is answered `registration_failed`,
+  which a bridge tries again, and its socket closed: none is left authenticated and unanswered. A device row is
+  written in its org (`writeDevice`, `updateInOrg`). Until #1222 the refused status write escaped to the socket's
+  catch-all: the till's bridge held a routed socket its hub never answered, its sales printing, its link `opening`.
+- ⚠ **The hub lets go when an organisation leaves** (#1222, the owner's ruling). Each presence tick (5 s) first runs
+  `letGoNotOurs` (`websocket/fiscal-bridge-device.ts`): every held bridge of an org not written here now, frozen for
+  a move or living on another server, goes by `letGo`, refused with `org_home_elsewhere` and closed, its presence
+  row released. It tries again, and is refused until the org is home again. **Never cut, on the tick and on a
+  registration alike:** one with a command out, or whose device's turn is taken (`deviceTurnTaken`), leaves the
+  routing at once and goes on the first tick after it ends. A registration wakes the prints waiting for its device
+  (#869), and one may send before its status write is refused. One whose org is home again first is routed again
+  with its printer, but never one that was not told `fiscal:bridge:registered`: the registration's own let go clears
+  what a tick during its status write kept. What fails in the letting go is logged, and the heartbeat of every bridge
+  still runs. Until #1222 a till's bridge held its master's hub through the org's whole stay on the cloud.
+  ⚠ Open, roomler/lgr#1308: a document already queued for the device's turn prints through a bridge leaving
+  (`printerForOperation` hands it the printer it held); a sale is stopped by its own first write, which the guard
+  refuses.
+- ⚠ **A device taken off a till is let go by its bridge, in that device's turn** (#1287). The same tick reads the tills' rows
+  (`unassigned`), in every process, never a message; the admin's `PUT /desktops/:id` only makes it come at once
+  (`letGoUnassigned`) and waits for no print: `leavingDeviceIds` says what is still held. By `letGo`, with
+  `device_taken_off`, and not even out of the routing while a document a door let through is on its
+  way (`anyOnItsWay`), or a sale already written finds no printer. ⚠ Never `device_not_assigned` for it, at the let go or at a
+  registration (`refusalFor`): every shell ends the device's thread on a code of `bridge.rs#is_fatal` until LGR Desktop is
+  started again, and a device given back stayed without its printer. That code is left for a device bound to another till
+  (`bridgeDesktopId`). The till asks again once a minute, so the log says it once (`sayTakenOff`). A sale while the bridge is out
+  of the routing is refused with `fiscal_device_changing` (`getFiscalContext`), never "another server process". ⚠ A registration reads the assignment again AFTER its
+  claim and before it routes (`carriesNow`): else a till holds a device that no yes of its turn names. Never let such a
+  bridge go by an eviction of its presence row: that cuts the receipt, and stops the heartbeat that keeps the next till off.
+
+## Who holds a device: its presence row (#1630)
+
+- ⚠ **`fiscal_presence.heartbeatAt` is the database's clock, never this process's**: write it with `$currentDate` and read it against
+  `$$NOW` (`fiscal-presence.service.ts#beatWithin`), in every query of it: read by a clock 30 s ahead, a till that prints looked free to
+  its update (`till-bridges.service.ts`). Its TTL index deletes a row 300 s after that date by the database's clock, so one written by a
+  clock 5 minutes behind went at every sweep, under a print. ⚠ A test makes a row old with `helpers/wall-clock.ts#beatenAgo`.
+- ⚠ **A claim is answered ok only when it stands in memory** (`stands`): its answer may have been lost, and `watchDevice` then refuses
+  every print. A row of this very connection is read and taken as its own, by the claim it names, at the next claim or heartbeat.
+- ⚠ **An answer to a claim never replaces what came into memory while it was on its way** (`claimed`): the next heartbeat may have met
+  the row first, and a print begun on that. Only the line from before the claim goes, whatever moment it names.
+- ⚠ **Of two claims of one process the ROW says which came last, never the order of their answers** (#1637, `passedBy`): a till that
+  connected again was answered before its old connection, whose late answer then took the printer to a dead socket. A bridge is
+  routed only after it asked, with nothing awaited in between, that its socket is open (`goneSockets`) and that no newer
+  connection has the device (`heldByAnother`), and a socket that has closed does not claim; and it lets go whoever is routed THEN, not whoever was before its claim.
+- ⚠ **Of two connections of the same page or till the one OPENED later has the device** (#1641, `claimPresence`), whatever order their
+  claims land in: an earlier one's claim, on its way while its socket closed, cut the receipt of the later one. In one process their
+  ids say it (`nextConnId`, given at the opening, `handleOpen`: never `randomUUID` for a bridge); of a row another process wrote, its
+  `takenAt`, by the database's clock. A new way to take a row asks `isLater` first. ⚠ How long ago a connection opened is counted
+  both before the question and after its answer (#1649): counted before it alone, a slow question hid a later claim, and its print was cut.
+- ⚠ **Before a till's connection takes the device from another of the same till, that one is asked whether anybody is there** (#1649,
+  `till-twin.ts`, in its own process or over a fiscal hop): one that answers is a second PC with a copied identity, and keeps its
+  printer. The question is a `fiscal:command` with an empty frame, which every shell answers before it touches the port: never let
+  `bridge.rs#relay` drop that answer, and never ask a page so (it opens its next connection while the one before is up). A stand-in
+  socket of a test that does not answer costs its till's next connection `IDLE_MS`; one whose `send` throws, nothing.
+- ⚠ **A refusal says `own: true` only where the page's own other connection has the device** (#1649): its first connect then tries
+  again by itself, three times. One without it is another's, and the page never fights for the device.
+- ⚠ **`fiscal:bridge:evicted` only when ANOTHER page or till has the device, or it was revoked** (`samePrincipal`, `takeBack`): a
+  shell does not come back from it until LGR Desktop starts again. Its own other connection is closed `replaced`, with no word. And a
+  bridge takes a row back only while it is still the routed one, asked before the claim and after it.
+- ⚠ **A test's clock is `helpers/wall-clock.ts#setClock`**: Mongoose knows a date by its class's name, `Date`, and stored one of a
+  class without a name as a number, so that no query found it.
 
 ## A sale waits for a bridge that has just dropped (#869, 2026-11-19)
 
@@ -304,3 +432,15 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **`handleClose` unregisters the printer before its first await**, when its socket is the registered one. Before
   #869 that came after a database read, and a sale in between was handed a driver whose socket had closed. The later
   unregister asks again after its read, so a bridge that registered meanwhile keeps its printer.
+- ⚠ **A break on the serial line is not the end of the port, and a line that failed is never answered by sending again
+  what may have printed** (#1523). A printer switched on after the page opened its port puts a break on the line. The
+  browser then errors the stream it gave out and `port.readable` is a new one, and Chrome says so only to a read that
+  waits, so the day's first command met a dead reader and its sale was saved with no receipt. `fiscalSerialLine.ts`
+  keeps a read waiting between commands and takes the new stream when the break comes; nothing else takes a reader of the
+  port. Under a command the page fails it with `Serial line error: …` and the driver asks again only `STATE_READS`
+  (`eltrade-transport.ts`: 4Ah, 5Ah, 61h, 3Eh, 71h). Never add a command that prints, sells, moves cash or sets: after
+  a power cycle the device may not know the SEQ, so a repeat can be a second receipt.
+- ⚠ **A close of ours is recorded by the socket's own close event, which Bun fires INSIDE `ws.close()`** (#1520):
+  whoever needs the record written awaits `handleClose`, which gives a second caller the first one's promise. The stop
+  marks each device lost, then frees its presence row, then closes. A stand-in socket fires no such event: a test of a
+  close uses a real listener (`bridge-lost-at-stop.flow.test.ts`) or a stand-in that calls back inside `close()`.

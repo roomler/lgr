@@ -18,6 +18,52 @@ this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one are
     own row over at once; a dead row is anyone's; an admin takeover replaces it.
   - A close releases the row only while `connId` is its own. A takeover or a revocation decided on
     another pod is acted on by the holder's next heartbeat (`presenceTick`, `evict`).
+  - **`heartbeatAt` goes by the database's clock alone** (#1630): written with `$currentDate`, read against `$$NOW` (`beatWithin`).
+    The row's TTL index deletes it 300 s after that date by the database's clock, and each process wrote its own: one 5 minutes behind
+    had its row deleted at every sweep, its next heartbeat claimed it back as another claim, and a print in progress was cut. Now a dead
+    process's row frees its device after 20 s whatever the clocks say. The index is as it was, so there is no migration. During a
+    rollout the processes before write their own clock still, as before. Not closed: a database clock set forward by more than 5 minutes
+    between a heartbeat and a sweep.
+  - **A claim answered ok stands in memory too** (#1630, `stands`): a claim that landed and whose answer was lost left the device
+    "lost" for every print until its page connected again. Asked again on the same connection, or at the next heartbeat, the row that
+    is its own is now read, and memory goes by it. A print that began before that claim stays lost. Without a row there is no ok.
+    An answer slower than one heartbeat cut the print that had begun meanwhile on what that heartbeat put in memory: what is put there
+    while a claim waits for its answer now stays, and a row that went again is still lost at the next heartbeat.
+  - **What a till's bridges hold** (`till-bridges.service.ts`: the yes to its update, and the Desktops page) goes by the same clock: by
+    a process's own, 30 s ahead, a till whose heartbeats were late counted as one that holds nothing.
+  - Tests: `integration/fiscal-presence-clocks.flow.test.ts` (the clocks 6 minutes and 1 hour apart, the database sweeping every
+    second), and the rows "before its till connected" of `integration/till-short-stall.flow.test.ts`.
+  - **A till that connects again while its first connection waits for the database** (#1637, found by reading, never seen): the
+    first one's answer, when it came last, was routed over the new connection. The next heartbeat heard that the row was the new one's
+    and let the old one go, and the new one stayed open, told that it is registered, with no printer behind it: no sale printed until
+    it connected again. The old one is now refused (`bridge_in_use`) and nothing of the new one is touched. And a socket that closed
+    before its answer came was routed all the same, and its row was kept alive by each heartbeat for as long as the process ran: a
+    device "connected" by nobody. It is let go at once. One that closed before it claimed claims nothing: its claim took the row from
+    under a receipt that the new connection was printing, and the sale was booked `failed` (late-RV11). Tests: the rows of #1637 in `integration/till-turn-bridges.flow.test.ts` (real
+    registrations, a simulated device) and in `integration/fiscal-presence-clocks.flow.test.ts`.
+  - **What an old connection of a till left its new one** (#1641, from the review of #1638, walked and never seen in a shop): a claim
+    on its way when its socket closed still took the row, and the receipt of the new connection was booked `failed`; and a tick that fell
+    between the two told a till's own live connection `evicted`, after which its shell does not come back until LGR Desktop starts
+    again. Now the connection opened later has the device, here by the order of their opening, between two processes by `takenAt` (a new
+    field of the row, by the database's clock; a row without it is taken as before, so there is no migration). The server says `evicted`
+    only for another page or till, or a revocation, so the shells already installed come back by themselves, with no update of theirs.
+    A row that goes while a claim asks whose it is is claimed again, where the bridge was told `registration_failed`.
+    Between two processes the later connection may be refused once, when the earlier one's claim lands between its opening and its
+    own claim: it tries again after a second or two, a page's first connect too since #1649.
+    Tests: `integration/fiscal-bridge-orders.flow.test.ts` walks the orders of the claims, their answers, the closes and the tick,
+    all of them in the short scenarios and 2 000 in each long one.
+  - **What the review of #1641 left** (#1649, none of it seen in a shop). A slow answer of the database could still hide that a row
+    was taken since the connection opened: the moment is now counted on both ways of the question, and an answer that says nothing is
+    asked for again, for 2 s at most. A page's first connect that only its own connection from just before stands in the way of tries again
+    after 1, 2 and 4 s, on the port that is open, and then says so; on another's it stops at once, as before.
+    **Two PCs with one till's identity** (a copied disk) took the device from each other for ever, 57 of 59 prints cut in a minute on
+    one process. Now the one that has it is asked whether it is there (`till-twin.ts`) and keeps it if it answers: the other is refused
+    `bridge_in_use` and asks again, at last once a minute. It is said once in the log, and on the Desktops page while it lasts (`twinAt`
+    of the presence row). The price: a till that comes back before the server knows that its old connection is dead waits 1 s for its
+    printer, 3 s where a command was out. Weighed and not taken: a limit on swaps in a minute, which also stops a till on a bad line
+    that reconnects as often, and still lets the two swap; `evicted` to the one that loses, which keeps the shop's own till out until
+    LGR Desktop starts again. Not closed: a command longer than 3 s (a Z) is not waited for, and a PC that does not answer in that
+    second loses the device to the other. Tests: `integration/till-twin.flow.test.ts`, `unit/fiscal-bridge-own-connection.test.ts`.
   - `connected` / `bridgedBy` (device list, close preview, terminal) = held by this process OR a live
     row anywhere.
 - **No reset at boot** (FR-24.46): the `fiscal-presence` scheduler marks offline only `online` devices
@@ -252,7 +298,10 @@ LGR implements СУПТО (Софтуер за Управление на Про�
 - Web Serial gives a COM port to ONE tab. A second tab's CONNECT fails with Chrome's NetworkError "Failed to
   open serial port". `useFiscalBridge` maps that to `errorCode: 'port_in_use'`, never status `error`: an
   `error` status marks the device record `error`, and the server then 503s every sale once no bridge holds
-  the device. `GET /fiscal/device` returns a live `connected` flag, and the terminal shows "connected in
+  the device. Since 2026-12-23 (#1598) the till writes no status at all: it wrote it on the organisation's
+  first `browser` device, whichever it had, a manager's browser with no Web Serial marked it `error`, and a cashier was refused
+  the PUT (403) at every load. The server records it: `online` as a bridge registers, `offline` as it goes, `error`
+  when a print fails. `GET /fiscal/device` returns a live `connected` flag, and the terminal shows "connected in
   another tab" (sales print through the tab that holds it). A POS tab left open reconnects by itself when
   the device is switched on, so a forgotten tab can be the one holding the port
 - POS sale / storno stock movements are numbered **latest `SM-<year>-NNNNN` + 1** (retried on a duplicate), like
@@ -622,6 +671,35 @@ migrations `0006`/`0007` applied). What remains is in `docs/fr/FR-21-HANDOVER.md
     sale). Refused: an imported day, an INVOICED sale (its credit note corrects it), a storno. A
     POS-row sale is stornoed as its copy (0008/0009; R2's on-the-spot `copyPosRow` went in R4); the
     frozen row is never written.
+  - ⚠ **A till sale's storno prints on the device that printed the sale, by its number, and on no other** (#1640, `storno-device.ts#stornoDeviceOf`,
+    `cash-register-till.ts#ownDeviceContext`): not here, it is refused before the claim, 409 `storno_device_away` with `why` and the device. LGR's
+    Datecs and Tremol drivers never look whose receipt it is. Nothing asks for "the first device connected" once a document names one: its retry
+    goes by number (`saleRetryContext`, `documentContext`), and its ROUTE too (`fiscal-route.ts#deviceFromTillStorno`, `deviceFromTillSale`,
+    `deviceOfRefund`), or it runs in the process that holds the shop's other device. A slip, and a sale with no number on record, go to the first.
+  - ⚠ **A till drops its key on every refusal that `isOutcomeUnknown` does not name, and its next press sells the basket again** (#1646). So the retry of
+    a sale that is made hears `idempotency_in_progress` of a device that cannot be asked now: one that may have printed waits while some process holds
+    its device (`unsent-sale.ts#waitsForItsDevice`, asked before its lease), and the route says it for `fiscal_holder_moved` too (`started`).
+    ⚠ It must end: the till neither sells nor closes meanwhile. Held by nobody, five minutes after it was sent, or at its session's close, it
+    is booked `unknown` with nothing printed, for a person. In error and held by nobody is as away: nothing says that it comes back.
+    Only a press ends it, so "Complete sale" stays open for such a sale with no printer connected (`answerLost`). And the retry goes on with the
+    sale as it was read last (storno-RV17): with the one its press had found, a sale printed meanwhile was refused 503, and its key was lost.
+  - ⚠ **A refund that prints nothing asks for no device** (#1646, `fiscal-route.ts#deviceFromCounter`): by bank, or with the printer gate off, it
+    runs where it is. What a dead request left on the document still goes to its own device first.
+  - ⚠ **A close prints the Z of its own device alone, and names every other one its session printed on** (#1646, `invoicing/lib/other-devices.ts`,
+    `otherDevices` with `owesZ` in the preview, the close's answer, its retry's and the session's report): a storno on its sale's own device leaves a
+    slip there, and another cashier may be selling on it, so no second Z prints by itself. `owesZ` is what LGR has on record since that slip (a
+    session's `fiscalClosedAt`, or the page's Z on the trail, found by the ObjectId, never by its text): a Z from the keypad is not on it.
+  - ⚠ **What those words lead to is never a second Z** (`other-devices.ts`, `ui-shared/cash-register/other-devices.ts`): with another session open on
+    that device (`sessionOpen`: its newest document but a storno is there, or with none its opening amount) its own close prints the Z and nobody
+    prints one now; with none, a manager prints it from the device's page, after a look that none was printed since, on the device too. One that is
+    inactive in LGR, or has no row, is `gone`: LGR prints none there, and its day is closed on the device itself.
+  - ⚠ **A slip a person said printed counts from `attemptedAt`**, never from `fiscal.printedAt`, which is then the moment they said it: after that
+    device's Z it read as a Z owed. One by hand, or whose moment was typed off the slip, keeps the slip's.
+  - ⚠ **A print that failed may have a receipt on paper all the same** (`alsoPrinted`, `mayHavePrinted`, a doubt, a reversed or proved number):
+    `other-devices.ts#MAY_HAVE_PRINTED` counts it, never `fiscal.state` alone, and whoever asks what a session printed uses that one filter.
+  - ⚠ **Until a session is closed, no other device is named while nobody holds the one it would close on** (`otherDevicesSeen`): that one is then the
+    warehouse's first row, a guess, and a session's one device, away, was named as the other. An open session's report runs where its device is
+    (`deviceFromOpenSession`), as the preview.
   - ⚠ **The storno's return restocks at the cost the goods LEFT at** (the dispatch line's
     `resolvedUnitCost`), through `confirmMovement`. Not `reverseInvoiceStockMovement`: on a void
     it restores the consumed layers AND confirms a receipt that layers them again, at the sale
@@ -1021,6 +1099,28 @@ invoice issued for a till sale, that sale's own). The door is `api/src/invoicing
 - ⚠ **`handleClose` unregisters the printer before its first await**, when its socket is the registered one. Before
   #869 that came after a database read, and a sale in between was handed a driver whose socket had closed. The later
   unregister asks again after its read, so a bridge that registered meanwhile keeps its printer.
+- ⚠ **A break on the serial line is not the end of the port, and a line that failed is never answered by sending again
+  what may have printed** (#1523). A printer switched on after the page opened its port puts a break on the line. The
+  browser then errors the stream it gave out and `port.readable` is a new one, and Chrome says so only to a read that
+  waits, so the day's first command met a dead reader and its sale was saved with no receipt. `fiscalSerialLine.ts`
+  keeps a read waiting between commands and takes the new stream when the break comes; nothing else takes a reader of the
+  port. Under a command the page fails it with `Serial line error: …` and the driver asks again only `STATE_READS`
+  (`eltrade-transport.ts`: 4Ah, 5Ah, 61h, 3Eh, 71h). Never add a command that prints, sells, moves cash or sets: after
+  a power cycle the device may not know the SEQ, so a repeat can be a second receipt.
+  Found on 4 of a live shop's 259 till sales, each a morning's first, each `Eltrade "read status" (4Ah): Break received`:
+  the driver did ask three times, but every time through the reader that had failed. LGR Desktop never had it: its Rust
+  transport reads through `serialport`, which on Windows sets `fAbortOnError` off and raises no break. The till's red chip also
+  opens the port again while its own tab still holds it, which used to fail with "already open".
+- ⚠ **A close of ours is recorded by the socket's own close event, which Bun fires INSIDE `ws.close()`** (#1520):
+  whoever needs the record written awaits `handleClose`, which gives a second caller the first one's promise. The stop
+  marks each device lost, then frees its presence row, then closes. A stand-in socket fires no such event: a test of a
+  close uses a real listener (`bridge-lost-at-stop.flow.test.ts`) or a stand-in that calls back inside `close()`.
+  Until #1520 the stop's awaited `handleClose` found the socket already taken off the maps by the event's call and
+  returned at once, and the database closed under the event's call ("Client must be connected before running
+  operations"): a stop left `bridgeLostAt` unwritten unless something else kept the process a few milliseconds more.
+  The same code stops a pod of lgrai.app and a shop's server. A sale that reached
+  the next API, or the other pod, before its till's bridge was refused at once, or booked with no fiscal receipt where
+  `requireConnectedDevice` is off. Found by the field lane of FR-20 B49 (`app-stays`).
 - Not covered: a document already in print whose bridge comes back on ANOTHER pod cannot follow it, and fails as
   before (a request cannot move once it has written). FR-24.50 forwards everything that has not started.
 - `fiscal-bridge.ts` was at its FR-32.26 line ceiling: FR-24.45's server-held TCP devices moved, unchanged, to
@@ -1029,3 +1129,667 @@ invoice issued for a till sale, that sale's own). The door is `api/src/invoicing
   back on another pod, never back: the route's own answer after 5 s, lost long ago, a GET), the hub's stamp and a
   revocation's none, a command in flight never sent through the next bridge, and three till sales on the Eltrade
   simulator (one arriving in the gap, one that waited for its turn across a drop and a return, one dropped mid-print).
+
+## A credit note on an imported invoice refunds in cash or by card, by a storno of the other system's receipt (2026-12-15, #1248)
+
+regal-pz's invoices imported from PlusMinus are paid at the counter, and PlusMinus printed their receipts on the
+shop's Eltrade device. A credit note on one could be refunded only by bank: LGR had no receipt of its own to storno,
+and the refund was refused (`no_receipt_to_storno`, reason `imported` since #1247, in `docs/history/invoicing.md`). The
+owner, 2026-12-15: "yes, build that". FR-23 §2.5 now says so.
+
+- **The cashier brings the receipt off the slip.** On that refusal the credit note's form and the refund dialog offer
+  „Въведи бона" (`bringsForeignReceipt`, `BringReceiptDialog.vue`) to whoever holds `cash-sales.storno`. Its dialog
+  asks for the УНП, the receipt number, the date and the time, and opens on a receipt brought before, to correct it,
+  or else on a УНП found in the invoice's notes (`unpInNotes`) and the invoice's date. Its button saves, then issues
+  the note or records the refund again.
+- **`POST /org/:orgId/invoices/:id/foreign-receipt`** (`foreign-receipt.controller.ts`, under `cash-sales.storno`, the
+  permission a refund at the counter already needs) checks them and stores them on the invoice as
+  `register.foreignReceipt` (`unp`, `receiptNumber`, `printedAt`, `deviceId`, `broughtBy`, `broughtAt`). The trail
+  records `foreign_receipt`. It reaches no device: the refund itself goes through `/send` or `/payments` on the note,
+  as every refund does.
+- **The storno** (`services/biz/cash-register/foreign-receipt.ts`): `refundBacking` counts the invoice itself as the
+  receipt brought (`broughtReceipt`), so the machinery is a receipt's, unchanged. Its budget is the invoice's money
+  per VAT rate, claimed in the invoice's `register.refundClaims`, so a second note sees what the first took. The storno
+  cites the brought УНП, number and moment, and prints only on the device the УНП names (else
+  `receipt_on_other_device`).
+- **Which invoices**: an outgoing invoice imported from another system (`statusHistory[0].reason === 'ocr_import'`, read
+  by `isImportedDocument`, now in `imported-document.ts`), paid in full in cash or by card at the counter, and not
+  voided. Otherwise 422 `foreign_receipt_refused` with reason `not_imported` (its refund cites LGR's own receipt) or
+  `not_at_counter` (refund it by bank). A partial counter payment is still refunded by bank: nothing proves what its
+  receipt printed rate by rate.
+- **What is cited**: a УНП in the fiscal form (`ED338085-1111-0082884`, upper-cased), the number's digits, and a date
+  and time read in Bulgarian time that are a real moment and not in the future (else `unp`, `number`, `date`). The
+  УНП's first part must be one of the org's fiscal devices (else `device`, which names the number to add). regal-pz's
+  PlusMinus receipts carry `ED338085`, the shop's online Eltrade device.
+- **Refunded once**: a receipt belongs to one invoice. The same УНП, or the same device's number within 31 days, is 409
+  `taken`, which names the invoice that cites it.
+- **Corrections** until a storno cites it, then 409 `foreign_receipt_cited`. One that lands between a storno's claim
+  and its print is refused, 409 `foreign_receipt_changed`: the claim is given back, nothing prints, and the next press
+  cites the receipt as it stands.
+- **Frozen once cited**: the invoice stands as a fiscally paid one (`freezeRefusal`: `fiscally_paid`, `foreign: true`).
+  Its total no longer changes, and it is neither voided nor rolled back.
+- The refusals have their words in the four languages (`FOREIGN_RECEIPT_KEYS` and `foreignReceiptRefusalKey` in
+  `receipt-refusal.ts`; `cashRegister.receipt.foreignReceiptChanged`).
+- On prod, read for the pull request on 2026-12-15: only 7 of regal-pz's 916 imported counter invoices carry „УНП:"
+  in their notes, so the cashier will mostly type it off the slip.
+- Tests: `integration/cash-invoice-foreign-receipt.flow.test.ts` (new: every refusal, the input ones too; the storno on
+  the named device, in cash at issue and by card later; the budget per rate across two notes; `taken`; a correction;
+  the freeze; the claim given back on a moved citation), `unit/receipt-lines.test.ts` (the refusal helpers,
+  `unpInNotes`, the keys in all four languages).
+- The code: PR #1259.
+
+## A shop that prints its Z on the device closes its session without one (2026-12-15, #1266)
+
+regal-sf's cashiers could not close their till session: „Няма връзка с фискалното устройство. Денят НЕ е приключен.
+(Fiscal device … is not connected)". The org's printer gate is off. Its warehouse keeps one active device row, a
+non-fiscalized Tremol T20 that a till held for about 15 minutes on 12-13 and never since. The shop prints its Z on
+the device itself, which is not connected to LGR (owner, 2026-12-15: "they print z-report directly from the fiscal
+device, which is not connected with LGR. no need for z-report"). The close took the warehouse's device whatever its
+state (`resolveFiscalDeviceForClose`, FR-09 above) and ran the Z on it. The gate was read only by the sale path, so
+only a manager's „Приключване без фискален отчет" got a session closed (POS-2026-000003).
+
+- **The close reads the gate** (`cash-register-till.ts#zIsTheDevices`, beside `tillSettings`). Gate off and nothing
+  holding the device: no Z, the session closes as `skipped` for its cashier too, nothing is sent to the device, and
+  the session report is kept for a reprint, not printed. A device another pod holds has the close forwarded there
+  (FR-24.50), so in the handler "not held here" means held by nobody.
+- **The dialog says so first.** The close preview carries `zOnDevice`, and `CloseSessionDialog.vue` shows „Фискалното
+  устройство не е свързано с LGR: касата се приключва без Z-отчет от LGR. Отпечатайте Z-отчета на самото
+  устройство." It hides the manager's bypass and the note that text receipts are not on the Z. The answer carries
+  `zOnDevice` too, and the result says to print the Z on the device. Both keys are in all four languages.
+- **Nothing else moves.** A held device still runs its Z with the gate off. With the gate on (unset reads on), a device
+  nobody holds is still 503 `fiscal_error`, `away`.
+- `pos.controller.ts` keeps its length (1136, `LARGE_FILES`): the rule lives in the till's library.
+- Proved on prod with the code that runs (`v20261215-ac8472e5c4a4`): regal-sf's device closes without a Z, and
+  regal-pz's two Eltrade A3 keep theirs (gate on).
+- Tests: `integration/pos-close.flow.test.ts` gets three new cases (the cashier's close with the gate off and the
+  device away, the same close with the gate on, a held device with the gate off). The code: PR #1267.
+
+## A till's bridge through its organisation's move to the cloud and back (#1222, 2026-12-15)
+
+- **Seen** on the lab's linked shop at Full (`move-roundtrip`, with the paired till): after the organisation moved
+  from its master to the cloud and back, the till's bridge printed through the master's hub but was never told
+  `fiscal:bridge:registered`. Its link stayed `opening`, its last line the move's failed credential.
+- **Three mends, merged together once a lab run passed:**
+  1. **The hub routes a bridge only where its organisation is written, and answers every bridge it routes.** The
+     bridge had registered while the organisation was freezing for its move out: the hub routed its printer and
+     claimed its presence row, the home guard then refused the device's status write, nothing caught it, and the
+     bridge was never answered. A registration now asks `offHome` (`websocket/fiscal-bridge-device.ts`) before the
+     device lookup, the presence row and the routing, and is refused with `org_home_elsewhere`, which a bridge tries
+     again. Once routed, `markOnline` answers it whatever the status write does: a home that left in between takes
+     the routing back (`withdraw`), any other failure is logged. A device row is written in its org (`writeDevice`).
+  2. **A desktop's heartbeat while its organisation moves is answered from a read** (`websocket/desktop.ts`,
+     `heartbeatRow`). The first heartbeat after the freeze wrote the desktop's row by its id, the home guard refused
+     it, and the socket handler let the rejection go: the API process ended at every move out, every socket with
+     it. The handler now catches what fails, and the desktop row's writes name its org.
+  3. **The hub lets go when an organisation leaves** (the owner's ruling, "Hub lets go"). With the first two nothing
+     crashed, but the bridge held the master's hub through the organisation's whole stay on the cloud. Each presence
+     tick (5 s) first runs `letGoOffHome`: every held bridge of an org not written here, frozen for a move or living
+     on another server, is refused with `org_home_elsewhere` and closed, its presence row released, and is refused
+     on each try until the org is home again; then it registers and is told so. Never cut: a bridge with a command
+     out, or whose device's turn is taken (`fiscal/device-turn.ts#deviceTurnTaken`, a document between two of its
+     commands), leaves the routing at once and goes on the first tick after it ends. In time: the freeze forgets
+     the cached home, and the org leaves no sooner than `DRAIN_AFTER_MS` (20 s) after it, so nothing new reaches a
+     bridge of the org once it lives elsewhere.
+- **Proved on the lab:** a test build 0.1.17 of the three mends, the moves group with the till (run `n4ddry`): every
+  check as in the run before the third mend, and `move-roundtrip` PASS: "its printer registered with its master's
+  hub again (… 5 registrations and 13 losses of the hub, 4 and 7 before the move), and it printed a sale without
+  being paired again". The master's API log, one process at a time and no crash: frozen 19:22:27, the bridge let go
+  19:22:32, refused at each try, the org on the cloud 19:22:57, home again 19:23:47, registered 19:24:07; the second
+  round trip the same (frozen 19:25:07, let go 19:25:12).
+- **Before the merge, no refused write cuts a command, and each rule is pinned by a test:**
+  - **A registration follows the tick's rule.** A registration wakes the prints waiting for its device (#869), and
+    one could send its first command before the status write was refused; the refusal then closed the bridge at
+    once, under the command, which could leave a receipt open on the device or printed with no record. Now the
+    registration lets the bridge go by `letGo`, the tick's own rule: out of the routing at once, told nothing while
+    its command is out (a till closes its socket on any `fiscal:bridge:error`), let go on the first tick after. The
+    order stays route, then write: a status written first would leave a socket that closed during the write routed.
+  - **A bridge out of the routing whose org is home again first is routed again** with its printer
+    (`unregisterPrinter` returns the printer it took out), instead of staying out until the till registered again.
+  - **The tick survives:** what fails in the letting go (a home that cannot be read) is logged, and the heartbeat of
+    every bridge still runs; one failed read skipped them all.
+  - **No socket is left authenticated and unanswered:** whatever fails in a registration is answered
+    `registration_failed`, which a bridge tries again, and the socket closed (`registrationFailed`).
+  - **A desktop row a move's import has not put back yet is no revocation.** A take-over replaces the org's copy on
+    the master, its desktops' rows with it (`replaceOldCopy`: `discardOrg`, then `importCopy`), and a till's retry
+    in between was told `desktop_revoked`, final for its bridge. While the org is not written here and the row is
+    missing, the bridge is told `org_home_elsewhere` (`goneWhileAway`); a row that says revoked is still revoked.
+  - **A till that authenticates while its org is freezing is answered from the row just read**, not closed.
+  - **Every socket handler catches:** the uplink's message and close and the tasks socket's message voided their
+    promise, and the tasks socket rethrows what is not a session check; `unit/socket-handlers-catch.test.ts`.
+  - **Proved on the lab again:** a test build 0.1.17 with all of it, the moves group with the till (run `n6a`):
+    every check as in `n4ddry`, and `move-roundtrip` PASS with the same line. The master's API log: one process at
+    a time, each ended by its own stop and none by a crash; frozen 21:01:23, the bridge let go 21:01:28, refused at
+    each try, the org on the cloud 21:01:53, registered 21:03:03; the second round trip the same (frozen 21:03:53,
+    let go 21:03:58, registered 21:05:00).
+- **A move back never revokes a till, and the bridge's last races are closed** (a second reading of the mends):
+  - **The desktop socket follows `goneWhileAway` too.** In the gap of a move back's import (`discardOrg`, then
+    `importCopy`, the org frozen on the master) a till's heartbeat found no desktop row and was answered
+    `desktop:revoked`: the shell stops its bridge and deletes its key, and an admin must enrol the till again, with a
+    new code. The gap is as long as the import and the heartbeat comes every 30 s, so for a real shop it is likely.
+    While the org is not written here and the row is missing, the heartbeat is now acknowledged: nothing is written,
+    the link stays up, and the next heartbeat asks again; `desktop:error` would have shown "Signed out" and waited a
+    minute, as the shell takes every `desktop:error` as a refused credential. The sign in, which has no row to answer
+    from, is told `org_home_elsewhere`, which the shell tries again with its key kept, never `desktop_revoked`. A row
+    that says revoked revokes, and a row missing where the org is written is gone, as before.
+  - **A bridge never told it is registered is never routed again.** A tick during the registration's status write
+    took the bridge as told and kept its printer; the registration's own let go returned early, and an org home
+    again before the woken print ended routed a bridge that never heard `fiscal:bridge:registered`, #1222's own
+    symptom. The registration's let go now clears what the tick kept (`letGo`, one line): the printer kept for
+    `routeAgain` stays the one record of a bridge told, with no second record to keep in step.
+  - **Still open, roomler/lgr#1308: a document already queued for the device's turn prints through the bridge
+    leaving.** The hub takes a busy bridge out of the routing as no loss, its socket still open, and
+    `printerForOperation` hands the queued document the printer it held. A sale is stopped by its own first write,
+    which the guard refuses; a document with no write before its print still goes out. Failing the operation before
+    anything is sent (`FiscalNotConnectedError` when the registry holds none) was tried and taken back: that error
+    comes before the operation's own function, outside its failure handling, and a takeover mid-queue on two pods
+    answered 500 instead of 503 (`two-node/two-pods-roll.test.ts`). A printer that fails its first command as
+    `not_connected` would keep it inside.
+  - **The socket-handler test reads each handler whole**, over every line it spans, and fails a `void` or a call of
+    a function that returns a promise without `.catch` (`unit/socket-handlers-catch.test.ts`); it read one line at a
+    time and looked only for `void`.
+  - The desktop socket's sign in and close write its row in its org, now pinned by a test.
+  - **Proved on the lab again:** a test build 0.1.17 of this round, built before the print's half was taken back,
+    the moves group with the till (run `n7a`): every check as in `n6a`, and `move-roundtrip` PASS: "its printer
+    registered with its master's hub again (… 4 registrations and 12 losses of the hub, 3 and 6 before the move),
+    and it printed a sale without being paired again". The master's API log: six processes one at a time, each
+    ended by its own stop, none by a crash; frozen 22:46:51, the bridge let go 22:46:56, the org on the cloud
+    22:47:21, registered 22:48:31; the second round trip frozen 22:49:31, let go 22:49:36, registered 22:51:38. No
+    revocation in the shell's, the master's or the cloud's log. No heartbeat fell in an import's gap there: a lab
+    org imports in moments, so the tests are what pin the gap.
+- **No race with the import revokes a till** (a third reading of the mends):
+  - **`goneWhileAway` reads the row once, after the home, and a row active now is tried again**, here or not. The
+    import could put the row back between the caller's read and the check: a heartbeat that had found no row, its
+    org frozen, then found the row and was answered `desktop:revoked`; the bridge was told `desktop_revoked`, final
+    for it; an org home again by then did the same. Only a row that says revoked, or a row missing where the org is
+    written, revokes. Pinned by a first read stubbed to find nothing, for the heartbeat and the bridge.
+  - **The socket-handler test counts only a catch that logs**: an arrow whose whole body is one `logger.error` or
+    `logger.warn`. Any `.catch(` passed, a rethrowing one too, which lets the rejection go again; one rule binds
+    every socket endpoint, a new one with it, where driving each handler would pin only those written today.
+  - Pinned too: `letGo` never takes the printer of the bridge that replaced its socket (`hub.holds`), and the row's
+    check reads the row in the token's org only.
+- `fiscal-bridge.ts` stays under its FR-32.26 ceiling (1 063 of 1 083 lines): the registration is a function of its
+  own, and what the mends add lives in `fiscal-bridge-device.ts`, the device probe with it.
+- Tests: `integration/fiscal-bridge-home.flow.test.ts` (21: a registration refused while freezing and answered once
+  home again, a status write that fails after the routing, a home that left before it; let go within one tick of a
+  freeze and once on the cloud, a bridge with a command out and one printing a document let go only after it; a
+  print the registration woke goes on whole through a refused write; a frozen org whose device row is missing, and
+  one whose desktop row is, and a desktop row missing where the org is written; a registration that fails; a device
+  row written only in its org; a desktop row found again by the check, frozen and home, tried again; a let go of a
+  replaced socket that keeps the new bridge's printer; a bridge never told it is registered, with and without a tick
+  during its status write, not routed again; routed again once home, through two ticks away, and out of the routing at the next move;
+  the tick through a failed read), `integration/desktop-ws-home.flow.test.ts`
+  (15: the heartbeat while the org moves, a revoked desktop, the heartbeat once home again, an authentication while
+  freezing, the heartbeat's row in its org, the sign in's and the close's writes in its org, the message handler's
+  catch; a row missing while frozen at the heartbeat and the sign in, one missing where the org is written, a
+  revoked row at the sign in; a row found again by the check, frozen and home, acknowledged; a token whose org is not
+  its row's revoked), `unit/socket-handlers-catch.test.ts` (3: a catch that does not log is found).
+
+## A till session somebody forgot closes by itself, and a Z its device missed prints when it is back (2026-12-17, #1349)
+
+The owner answered FR-20's question 8 (a shop closes at night, its sessions every evening) and then ruled the
+automatic close: an org setting, the close at a time of the org's day, and where the fiscal device is not online the
+close without its Z, which prints when the device is back. People still close their own sessions; this is the
+fallback for one they forgot. It matters beyond the till: a session `open` or `closing_control` keeps an on-prem
+master's nightly update gate shut (`packages/server/src/updates.rs#gate`). Spec: FR-9.11 and FR-9.12 in
+[`docs/fr/FR-09-pos-end-of-day-close.md`](../fr/FR-09-pos-end-of-day-close.md).
+
+- `settings.cashRegister.autoClose` (`enabled`, `time`), on Settings → Organization → Cash register. The scheduler
+  `session-auto-close` (`every-pod`, 5 min) closes on the org's home the sessions opened before the org's latest
+  closing moment, through the person's close, moved whole out of `pos.controller.ts` into `invoicing/lib/session-close.ts#closeSession`. Nothing is counted, the system is
+  the actor (`auto_close`, `z_owed`), and POS Sessions marks the session „Closed by itself" and „Z-report owed".
+- An owed Z (`fiscalStatus: 'owed'`, `zOwed`) prints first in the device's next turn, on its reconnect, before the
+  next sale at any door that prints, or by a manager's press; its answer lands on the session as a close's does.
+- ⚠ **The close is one function, `session-close.ts#closeSession`**, for a person's close and the automatic one
+  (`auto`). The route keeps only who may close and its key's replay. A change to the close changes both: the claim and
+  its lease are the automatic close's lock too, which is why two processes never both close one session.
+- ⚠ **Nobody counted an automatic close**: `closingBreakdown` holds `expected` only (`uncountedBreakdown`), and
+  `closingBalance` / `difference` stay unset, so the JE handler books no overage or shortage. Never fill them with
+  zeros: a counted 0 is a shortage of the whole drawer.
+- ⚠ **An owed Z goes first in every turn on its device** (`fiscal/device-turn.ts#setTurnOpener`, installed on import by
+  `invoicing/lib/owed-z.ts`). A turn whose owed Z does not print throws `ZOwedError`, which is a `device_busy` (nothing
+  of the turn's own document was sent): a sale, a storno or a payment receipt nobody started is removed with what it
+  held and refused 409 `z_owed` (`owed-z-sale.ts#givesWayToOwedZ`, never voided), a float stays owed, a close and a
+  device report answer 409 `z_owed`. Every door that prints asks first (`printOwedZOfWarehouse`: `assertSaleMayOpen` at
+  the sale, the back-office sale, the counter receipt and refund; `stornoDoor` for both storno routes), so a document is
+  refused before it is written or claimed. A storno and a receipt that print draw their number, and a storno its УНП,
+  in the turn after the owed Z (`numberInTurn`): one that gives way spends none.
+- ⚠ **An owed Z is never printed twice**: what the device said before it (registers, counter) is on the attempt, and a
+  lost answer is judged by `judgeLostZ`. A device that cannot say leaves it `unknown`, and only a manager's word in POS
+  Sessions settles it. A dropped bridge mid-Z is NOT `not_connected` for this (`zMayHavePrinted`): it may have run.
+
+A fresh review of the pull request (2026-12-18) found what could still print a Z twice, and it was mended before the
+merge: an automatic close passed `'system'` as the posting job's `userId`, an ObjectId, so in an org that posts the
+session's entry the close's transaction threw after the Z, the session went back to `open`, and each pass printed
+another Z; a session reopened after an interrupted close was closed by the next pass. The coordinator ruled the
+closing time a window of six hours. A manager now records an owed Z printed on the device by hand, or owed on a device
+since deactivated (`settled`); a driver with no reads (Datecs, Tremol) leaves a cut-off attempt `unknown` at once; a
+Tremol NAK is a Z that did not run; and the refusal reaches the cashier in four languages by its code.
+
+- ⚠ **The automatic close never runs a Z over one that may have printed**: `reopenDeadClose`, a person's close whose Z got
+  no answer, and a close whose record failed after its Z set `zInDoubtAt` (never cleared), and the pass skips it (and
+  the words `CLOSE_INTERRUPTED_ERROR` of one reopened before the mark). A Z that printed is never undone: what throws
+  after it keeps the Z's answer on the reopened session. Nothing after the Z may throw before the record: compute
+  before it.
+- ⚠ **No `'system'` into an ObjectId**: an automatic close passes no `userId` to `enqueuePosting` or the
+  `pos.session.closed` event (`PostingJob.userId` is an ObjectId; the posting falls back to the system). It threw a
+  CastError in the close's transaction after the Z printed, the session went back to `open`, and every pass printed
+  another Z.
+- ⚠ **The closing time is a window of 6 hours** (`closeMomentInWindow`): an org turning the close on mid-day closes
+  nothing until that night. A device nothing holds is not owed a Z in the 30 s after its bridge dropped nor in a
+  process's first two minutes (`awayTooRecently`, asked again inside `closeSession`).
+- ⚠ **A refusal of an owed Z is `z_owed` with a `reason` and `sessions`** (`ZOwedError.refusal`); the screens map it
+  (`receiptRefusalKey`), never its English. Inside a turn it is still `device_busy`; the sale, the storno and the payment
+  receipt refuse it (`printInTurn` `refuseOwedZ`, `printReceiptStep`), removing the document nobody started, and a
+  device report or a session report's reprint says `z_owed` (`fiscal/device-command.ts#onDevice`,
+  `printSessionReport`'s `zOwed`), never "busy with another document"; its page says it by the code (`zOwedMessage`).
+
+A second fresh review (2026-12-18) found more before the merge: a storno refused for an owed Z inside its turn was voided
+with its number and УНП spent and answered in English, and no storno door looked first; an automatic close whose Z lost
+its answer and whose record then failed went back `open` owing nothing, for the next pass to Z again; a failed close an
+older release left was closed by the pass; and the automatic close's own dead close stayed `closing_control` until
+somebody pressed, keeping a master's update gate shut.
+
+- ⚠ **An automatic close's Z that got no answer is a Z that may have printed** (`zOwed.attemptedAt`): when its close
+  cannot be recorded, the session is `zInDoubtAt` and a person's, never put back plainly with `release()`.
+- ⚠ **A failed close is a person's unless this release marked its Z as never run**: the pass skips an open session with
+  `fiscalStatus: 'failed'` unless `zNotRun.error` is its `fiscalError` (a clear refusal of a person's close). What an
+  older release left says nothing, and a plain `release()` after a Z that printed left no trace at all: that history
+  cannot be told apart, the same risk as a person pressing Close on it.
+- ⚠ **The automatic close's own dead close goes back by itself** (`autoCloseClaimedAt` on its claim): past the lease the
+  pass reopens it `zInDoubtAt`, and the first person to press Close is told (`closeInterruptedUntold`). A person's dead
+  close is still reopened only by a press: put back silently, their next press ran a Z unwarned.
+
+
+A third fresh review (2026-12-18) found the last ways to a second Z: the pass claimed a session on `status: 'open'` alone,
+from a list read minutes before, so one a person's close had put back in doubt meanwhile was closed with another Z; the Z
+was owed on the warehouse's first device, not the one the session printed on; the device page's Z on a device that owed
+one printed the owed Z, then an empty second; a long turn with an owed Z first lapsed the close's lease; an Eltrade Z
+refused for no paper was read as never run; and a counter that did not move was read as "not printed".
+
+- **The claim carries the read's filter** (`autoClosable`): the pass's list is stale by its claim.
+- **The session's device, or a person's** (`autoCloseDevice`, `device_ambiguous`; since #1646 the device of its sales, when the other holds only stornos).
+- **Only a sale can spend a CS number** (it draws it before its turn); a keyless storno now waits under a placeholder
+  and draws in its turn. No УНП is ever spent.
+- **A paper or printer state in a Z's refusal, or a counter that did not move, is `unknown`**, for a manager.
+
+The fourth fresh review (2026-12-18) held at the merge (#1360, `f42468193`), the automatic close off in every org; its
+follow-ups landed before any org turned it on: an owed Z on D1 refused the sales, refunds and stornos of the till on D2;
+a device that answered and refused the Z (locked, not fiscalized) owed it, where the owner's ruling covered only a
+device not online; the presence read before the claim was not read again before owing; the owed session's stored report
+had no Z number; a close whose lease another press took answered "already being closed" over an open session; and the
+write after an automatic close's Z got no answer could land on a session a person held.
+
+- ⚠ **Only the owed Z of the device the document prints on refuses it** (its
+  `printer.deviceId`): asked of every device of the warehouse, a Z owed (or `unknown`) on D1 stopped the till on D2.
+- ⚠ **A Z is owed only on a device that is not online** (the owner's ruling, fourth review): nothing holds it, or it went
+  before the Z was sent (`not_connected`), or it gave no answer (may have printed). A device that answers and refuses the
+  Z (locked, not fiscalized, a Tremol NAK; not busy, not `zRefusedMidPrint`) leaves the session open as a person's close
+  does: `fiscalStatus: 'failed'` with no `zNotRun` (no pass tries it again), `autoCloseLeft` (`device_refused`) for POS
+  Sessions, `auto_close_left` on the trail, and the till keeps selling.
+- ⚠ **The device's presence is read again before a close owes a Z it has not yet tried** (`!zOwed.attemptedAt`;
+  `deviceHeldNow`, every pod's rows): a bridge that registered on another pod since the pass looked holds the device, and
+  the session waits for the next pass; a read that fails is a wait too (`presence_unread`, fifth review). This narrows
+  the window between pods; it does not close it: a bridge registering between that read and the commit is still owed a
+  Z, which then prints first in its next turn.
+- ⚠ **A close that lost its hold says so** (`close_taken_over`, en/bg/de/mk): its lease lapsed while it waited for the
+  device, and another press put the session back or took it. Never "already being closed" over an open session. What a
+  close writes after it lost its hold is only a Z's answer that printed (`Z_NOT_RECORDED`), whoever holds it now; an
+  automatic close's Z that got no answer marks the session only while that close still holds it (`holdsIt`, with its
+  `autoCloseClaimedAt`).
+- ⚠ **`judgeLostZ` reads what a person on the keypad can change** (fourth review, no guard): registers refilled by hand
+  (a service-in) after a Z that printed read "not printed", and the owed Z prints a second, empty Z, which the session
+  keeps as its own; after a card-only day (registers at 0) a receipt printed by hand on the keypad moves the counter, and
+  a Z that did not print reads "printed", so the day's totals land in the next Z. While a session's Z is owed nobody
+  prints on its device by hand. A manager who sees either compares the device's last Z (its number and time, the
+  journal) with the session: two Zs need nothing more; a day with no Z of its own gets one printed now from the device
+  page, before the next sale.
+
+The fifth fresh review (2026-12-18, #1377) found nothing that blocks, and these were mended before any org turned the
+close on: a close that only waited (the presence re-read, a busy device, a bridge just lost, an owed Z) released the
+session without the `zNotRun` its claim found, so a session a person's refused close had left to the pass was skipped
+by every later pass, with no chip; an owed Z that printed between the close's commit and its report's write left the
+report without its number; a device id that is no ObjectId threw a cast error at a door (a 500); a failed presence
+re-read left the session `closing_control`, to be reopened in doubt with no Z sent; and `bad_input`, `unsupported`
+and a Tremol NAK were said as "the device refused" (now `z_not_run`, still a person's).
+
+- ⚠ **A close that only waits puts the session back as its claim found it** (`release()` with no failure): `zNotRun`
+  and the failure it names stay.
+
+## A read that reaches a fiscal device writes nothing of its own (2026-12-21, #1481)
+
+Found while mending #1478: two GETs that reach a device wrote inside the read. `GET …/fiscal/device/:id/payment-names`
+(and any read through the counted printer) logged "[home] a read-only route wrote … → FiscalDevice.updateOne":
+`noteAnswered`'s `lastCommunicationAt`. `GET …/fiscal/device/:id/status` wrote `status` and `lastCommunicationAt`
+through its own `updateInOrg`, awaited, so off the org's home the read itself failed (a 500), and neither route was in
+`GET_WRITERS`.
+
+- **Both are the device's reach, not the reader's write**, so both run in `outsideRequest`
+  (`db/home/request-context.ts`, added identically to #1478's): `noteAnswered`'s write (not awaited, its own `.catch`)
+  and the status read's, now `device-reach.ts#noteDeviceState` (awaited, so the row is current when the page reads it
+  again, never thrown). `GET_WRITERS` was the other way; the rule file prefers fewer of them, and the reader writes
+  nothing it owns.
+- **Each write names its org**: `noteAnswered` knew only the device's id and wrote `{ _id }`, which the home guard
+  resolved from the data once some org was away. It now reads the device's org once (cached, its own time limit) and
+  writes `{ _id, orgId }`.
+- **Off the org's home** the write guard refuses it, and that is said at debug: the read answers.
+- Tests: `integration/reads-that-write-device.flow.test.ts` (each GET records no write and keeps the reach at home, both
+  answer off home and write nothing, the reach write names its org, `noteAnswered` writes outside the request).
+
+## A sale written and never sent to the printer (2026-12-23, #1553)
+
+Found by the review of #1549, on the simulator: the API's process ends between writing a till sale and its first command.
+Nobody saw it in production. The retry with the same key took the sale's lease before it looked for a printer, so one that
+came back sooner than the bridge ended the sale for good: 200, `unknown`, and no later retry printed. Under a till's
+update it became `failed` the same way. The close wrote `unknown` ("check whether the receipt printed") over a sale that
+nothing was ever sent of, and its storno waited for a person to look at a device that had never heard of it.
+
+- ⚠ **A sale nothing was sent of is proved not printed** (#1553, `unsent-sale.ts#neverSent`: `pending` with no
+  `fiscal.attemptedAt`). The retry asks the door a new sale asks (`assertPrinterConnected`, the update's mark with it),
+  then takes the lease; refused, 409 and the sale is as it was. A turn that does not come after that gives the lease back.
+- ⚠ That 409 is `idempotency_in_progress` (`reason: receipt_not_sent`): a till drops its key on any other
+  code, a page served before this change too. The till says it in its own words (`cashRegister.receipt.notSentYet`).
+- A lease given back could be overwritten by `keepLease`'s own first renewal, still on its way: what stops it now answers
+  once that has landed.
+- An org that sells with no printer is not held: there the retry ends the sale `failed`, its money booked, and the till
+  goes on.
+- A payment's receipt and a storno need none of it: with nothing sent they are voided and what they held goes back, so
+  the next press makes a new one.
+- Tests: `integration/unsent-sale.flow.test.ts`.
+
+### Part B: its receipt printed later, and who is told (2026-12-23, #1553)
+
+- **Printed later** (`services/biz/cash-register/print-later.ts`, the door in `api/src/invoicing/lib/print-later.ts`): the
+  cashier for a sale of their own open session, anybody else with `cash-sales.settle`. Ruled: only while the sale's own
+  session is open. Four sales of regal-pz (9, 15 and 21 December, `failed`, no `attemptedAt`, sessions closed) get no button.
+- A `pending` one resumes as its keyed retry does, with `kept`: an owed Z, a session that began to close or a number that
+  cannot be drawn leaves it `pending`, where a retry with a basket removes it. A finished `failed` one is claimed inside the
+  device's turn (`pending`, a lease), so two presses print one receipt; what stops it before its first command puts it back.
+- It prints on the sale's own device only, never "without a printer" whatever the org's switch, and the УНП and the receipt
+  name who sold. The audit entry `print_receipt` names who pressed.
+- ⚠ **One run prints a document: the one whose write of `attemptedAt` lands** (#1553, `unsent-sale.ts#beginPrint`): only while
+  it is `pending` with the attempt that run read; null means send nothing. A new path that prints begins with it. A run that
+  lost its lease writes neither `failed` nor a УНП over `printed` (`setRegister`, `notOverPrinted`).
+- ⚠ **A later print holds a lease on a finished sale** (`hot-path-key.ts#holdLease`): while it lives no second print claims the
+  sale, and a storno is refused (409 `sale_receipt_printing`). Lapsed with no `attemptedAt`, the close, the storno and
+  the refund door end the sale `failed` (`endUnsentPrints`); with `attemptedAt` it is a person's, and nothing ends it.
+- ⚠ **A storno claims its sale only in the print state it was decided from** (`asItWasRead`), and one that lost to a print stops
+  (`assertNotPrintedSince`): going round again with the old decision, a part was refunded with nothing on the device (#281).
+- What a refused press says is by its `why`: the printer (away, busy, its till updating), the sale still finishing, another print
+  of it at work, a number that could not be drawn, a seller with no operator code. The trail says `print_receipt` only of a
+  receipt that printed, and `print_receipt_attempt` of any other.
+- **Cash Register Sales** says "no receipt, nothing was sent", not "in doubt" (`fiscal.notSent`, `fiscal.printableBy`), and
+  no `~pending:` as a number. **The close** offers the print and looks again. **The till** gets such sales with its list of
+  sessions (`?unsent=true`), so a page load asks nothing more; only while one may still be running does it look again,
+  every 10 s. **The digest** has a section `receipts`: sales without a receipt, and apart from them those in doubt; it is
+  absent on a day with neither, and has no switch.
+- From the review of part A: the settle door refuses "printed" for a sale nothing was sent of (409 `sale_never_sent`), and the
+  question on leaving the till says that the sale is recorded and where its receipt still prints.
+- Tests: `integration/print-later.flow.test.ts`, `print-later-claims.flow.test.ts`, `daily-digest.flow.test.ts`, `e2e/tests/print-later.spec.ts`.
+
+### What #1553 left over (2026-12-23, #1566)
+
+Found by the review of #1557, on the simulator. Nobody saw it in production.
+
+- ⚠ **A document still `pending` after its print step is another run's** (#1566, `unsent-sale.ts#assertDecided`): it answers 409
+  `idempotency_in_progress` and books, voids and gives back nothing; that run does, and the same press gets it. Before, the
+  run that lost `beginPrint` went on and booked the document while the other printed it.
+- A run whose turn on the device never came, or whose device did not say how it prints, ended the document as `failed` though
+  another run had begun it: a storno was voided and its sale given back, a payment's money let go. Those writes now carry
+  `sameAttempt`, and an attempt that appears between a run's read and the device's answer is not judged by it (`takenSince`, since #1608 `assertOurs`).
+  A slip's storno begins with `beginPrint` too.
+- The refund door ends a later print that died before its first command (`endUnsentPrintOf`), and waits for one at work (409
+  `payment_in_progress`). An invoice's till sale with no receipt (`failed`, `none`) is refused with `sale_no_receipt`, not
+  `none`, which spoke of sales from before LGR printed. A slip that may have printed answers `other_kind`.
+- Of a sale whose receipt is `unknown` the screens no longer say "not printed": `saleReceiptMessage` says that it is not known,
+  to look at the paper and to settle it on its page (a slip has no settle door, so only the paper is named). One that printed
+  with a warning says that it printed.
+- A sale's retry under a till's update keeps `waits`, and so does its receipt printed later: the screens then name who can
+  release the printer (`notSentTillWaits`, `printTillWaits`).
+- A second storno of a sale whose first is not finished answers 409 `storno_in_progress`, not 400 "already cancelled": the first
+  may still fail and give the sale back. A storno from before `completedAt` has no lease either, and still answers the 400.
+- The till says "recorded, without a receipt" only on `reason: receipt_not_sent`. A sale answered 503 `fiscal_holder_unreachable`
+  may be recorded, and is said so. Any other `idempotency_in_progress` has words of its own (`stillAtWork`): the same press is safe.
+- `cash-register-till.ts` was at its 1000 lines: the slip's text is in `cash-register-slip.ts`.
+- Tests: `integration/print-taken-by-another.flow.test.ts`, with one test for each of five rules of #1553 that could be taken
+  out with every test green.
+
+### A receipt a person printed on the device by hand (2026-12-23, #1583)
+
+LGR could not print a sale's receipt, and the shop printed one on the device itself. Nothing on the page could say so: the
+settle door takes a receipt nothing can prove, and this one is proved not printed by LGR. The sale read "no receipt" for ever.
+
+- ⚠ **A receipt a person printed on the device by hand is said, never guessed, and only of a sale that stands `failed`** (#1583,
+  `by-hand.ts`, the settle door with `byHand`): the claim asks all of it again in one write, prints nothing, and moves no money
+  and no stock. A reader tells it from LGR's own by `printedByHand`, never by `fiscal.state`, which is `printed` for both.
+- ⚠ **A storno cites the moment of the receipt, never the sale's** (#1583, `receiptMoment`): one printed later, or by hand, is
+  hours after it. A new door that cites reads it there. The slip's moment is not earlier than the sale nor in the future, ten
+  minutes apart for the clocks (`momentOffSlip`).
+- ⚠ **A receipt number is digits** (`hasReceiptNumber`; older documents hold the word "unknown"). A sale that stands printed with
+  none is refused its storno before the claim (409 `sale_number_missing`), and takes it at the settle door (`receiptNumberMissing`).
+- ⚠ **The one number of LGR's a mark by hand draws is the УНП of a sale that has none** (#1583, `withItsUnp`: its turn on the
+  device never came): in the mark's own transaction, so one that loses draws none.
+- ⚠ **A run that wakes never writes its number over what a person settled** (#1583, `notOverSettled`, in `recordPrinted`).
+- The page offers it beside "Print the receipt", and on a sale whose print was tried and failed, to whoever may settle
+  (`cash-sales.settle`). It asks for the number, the date and the time on the slip, and asks once more before it writes. The
+  number may wait: the page says that the sale cannot be stornoed without it. The device is asked only to check a number, and
+  one that is silent behind its bridge is as one that is not here: the number waits. The dialog names the device whose slip it
+  must be, and its last button takes no press for half a second after it appears or comes to say something else.
+- A credit note waiting on the sale's invoice does not stand in the way: the note's refund prints a storno that cites the slip.
+- What was known before is on the trail under a name of its own, `receipt_by_hand`, with why LGR's print failed. The page, the
+  list and the daily report say "printed by hand" and never "printed" alone.
+- A sale LGR printed whose device gave no number takes one at the same door. Until now only a payment's receipt did.
+- Two people, a print later and a storno at the same moment: one goes through, the others read why (`receipt_not_by_hand`).
+- Tests: `integration/printed-by-hand.flow.test.ts`, `e2e/tests/printed-by-hand.spec.ts`.
+
+### A run that wakes late judges its own attempt only (2026-12-23, #1592)
+
+What #1566 left: four writes that ended a document without asking whose attempt it holds. Found by review, on the simulator.
+
+- ⚠ **What ends a document as `failed`, `unknown` or held carries the attempt that run made or read** (#1592, `endFailed`,
+  `holdInDoubt`): a print that threw judges the document `beginPrint` gave it, never the one it read before. Without it a run that
+  woke late ended another run's print as `failed`, which a person may then print again. A write of the whole `fiscal` block
+  asks for the state too, because `notOverPrinted` sees only its fields.
+- Tests: `integration/print-taken-by-another.flow.test.ts`, one for each of the writes, two attempts on one document.
+
+### A run that stands still before its own attempt (2026-12-24, #1608)
+
+What #1592 left: a run that stopped before `beginPrint` (its process stood still past its lease) read the document again when it
+woke, with another run's attempt on it, and took that one for its own. Proved with two processes on one database and one
+simulated device: 38 of the 87 cases of the first list were wrong before.
+
+- ⚠ **A run asks whose the document is each time it reads it again** (#1608, `unsent-sale.ts#assertOurs`, against what it read
+  before it waited): after its number, in its turn, after the device said how it prints, and after every write that answers the
+  document. Its first read is held against its own lease (`assertLeaseOurs`, the document the lease's write answered, handed
+  down as `leased`). Another run's attempt taken for its own interrupted one was judged, held for a person, or printed again. A
+  new step that reads the document again asks it, and a caller of the steps hands down the lease it took.
+- ⚠ **What removes, ends or holds money for a document asks that it is no further than this run read it** (#1608, `noFurther` in
+  `endFailed` and `rollBack`; `assertStillPending` in `holdAmount` and `takeFromCited`): a storno that prints nothing has no attempt to tell two runs apart.
+- ⚠ **What a receipt or a refund holds is its document's, never one run's** (#1608, `payment-hold.ts`): a run that wakes takes the
+  hold or the claim away only when the other gave the document up or removed it, and the hold once its payment is recorded. Held
+  for a person, or printed and not booked yet, both stay: taken away, the bank paid the same money and it was booked twice. One
+  that gives way ends its document first (`letGo`), then gives back, then removes it, and only while no run is further.
+- ⚠ **The paper takes the doubt off** (#1608, `record-printed.ts#recordPrinted`): a run that wakes and finds that it printed
+  books its document, held for a person or not, and one that knows nothing printed ends it (`endFailed`). One that stands `printed` and `inDoubt` was left by an older version: the settle
+  door books it with one press (`bookPrinted`), asks no device, and refuses "not printed" (409 `receipt_is_printed`).
+- ⚠ **What only the counter says is never proof** (#1608, `recordUnproved`, the one place for a sale, a storno and a payment): a
+  print that threw is `printed` by a counter that moved by one only on its own attempt, still `pending`. A run that stood still
+  is in no turn, and another till's receipt moved it. It takes no doubt off, gives no number to what a person holds, and says of
+  a sale settled meanwhile only that LGR's own may have come out (`register.settled.mayHavePrinted`). An older document printed
+  that way and in doubt (it has `fiscal.error`, `in-doubt.ts#moneyMissing`) is settled as any, "not printed" too.
+- ⚠ **Two receipts on paper, LGR's and one by hand, are said and never settled by LGR** (#1608, `register.settled.alsoPrinted`,
+  `receipt_printed_twice` on the trail): a person reverses one on the device. The same number is the same slip.
+- Whoever loses answers 409 `idempotency_in_progress`, also where the other run is done: the same press then gets the document.
+- The number of a sale (УНП) and the way it prints are written only over the attempt the run read.
+- A document held for a person is only ever one that nobody decided: `holdInDoubt` asks for `pending` or `unknown`.
+- A number corrected while the device is silent, or not here, answers `receipt_number_unchecked`, as its first entry does.
+- A storno settled after its session closed is on its own record and in no session's total: a closed session is never changed.
+- An older version's storno settled as not printed had brought its goods back: its return is reversed (`storno-goods.ts`). Sold since,
+  they cannot be, and the storno says so (`register.stockError`).
+- Left as it was then, until #1617 (below): when nobody touched a document while its run stood still, it took the counter's word, another
+  till's too. A turn is one process's.
+- Tests: `integration/till-woken-run.flow.test.ts` (what a run may say when it wakes) and `integration/till-two-processes.flow.test.ts` (`helpers/second-till.ts` starts the second process and stops it at a named
+  place), and two of #1592's guards that had none, in `integration/print-taken-by-another.flow.test.ts`.
+
+### What gives way, and what a person says did not print (2026-12-24, #1617)
+
+What #1608's reviews left. A person's "not printed" could void a document its first run had found printed a moment before; a till
+storno gave its sale back before it was ended; and one that gave way was removed with a number another run had drawn for it.
+
+- ⚠ **"Not printed" stands only while nothing proves that it did** (#1617, `give-up.ts#givingUp`): what gives a document up marks it
+  first (`register.cancelledAt`), only of one that still stands `failed`, and gives back and voids after that. One its first run
+  found printed meanwhile, booked or not, is left to that run, and whoever said it reads 409 `receipt_printed_after_all`.
+- ⚠ **What gives way ends its document first, a till storno too** (#1617, `give-up.ts#giveWay`, `payment-hold.ts#letGo`): ended, then its
+  sale, its hold and its claim given back, then removed. Given back first, a sale was free for a second storno while another run printed this one.
+- ⚠ **No number drawn leaves with its document** (#1617, SUPTO): a storno, a payment's receipt or a refund's storno that gives way
+  under a number stays, voided, with its УНП, and one removed while its number was being drawn is put back under it
+  (`putBackVoided`). `noFurther` asks for the number too. A sale with a УНП is never removed: its retry or its close finishes it.
+- ⚠ **Whether LGR's own receipt came out is a person's to say, and moves no money** (#1617, `own-receipt.ts`, the settle door with
+  `ownReceipt`): there is none, or its number. The answer and its entry on the trail (`own_receipt_checked`) are one write;
+  pressed twice it is one answer, and the opposite is refused (409 `own_receipt_answered`).
+  ⚠ A typed number never replaces one that the device gave LGR meanwhile: the write names what stood beside as it was read.
+- ⚠ **What became of LGR's own beside the one by hand is said as of any receipt that came out** (#1617, `settleCameOut` with `ownReceipt`,
+  `settled.alsoPrinted.said`): there is none, or it was reversed. "Reversed" is LGR's own: where the one by hand was, its number is
+  corrected to LGR's first. Answered, its number is corrected no more, and one said to be reversed is never the document's own (`said-reversed.ts`): a storno would cite it.
+- ⚠ **A receipt said to be reversed stays so** (#1632, `said-reversed.ts`), whatever the device proves or prints after it: `recordPrinted` neither
+  makes it the document's own nor asks about it again. One more that comes out takes its place beside, and its number goes to `register.reversedReceipts` (the last 50).
+  Whatever writes over an `alsoPrinted` spreads `movesReversed` and asks `asSaid`; every write that makes a number the document's own, or puts it beside, asks `notReversed`.
+- ⚠ **A sale's receipt by hand is a slip of its own device** (#1636): its storno belongs on the device its УНП names. So numbers are compared with no device
+  beside them, and `receipt_number_reversed` names it (`deviceNumbers`) and the way out, only of a sale with no receipt known by a number (`needsReceiptByHand`). Its storno goes there (#1640).
+- ⚠ **A number typed wrong for LGR's own receipt, and said to be reversed, is taken back** (#1632, `takeBackNumber`, the settle door with `takeBack`):
+  only one a person typed and the device never confirmed, and only until something cites the sale's number. The page asks again; `own_number_taken_back` is on the trail.
+  The device's word for a receipt beside is on the document (`register.provedReceipts`), written with it (`movesReversed(its, proved)`, `itsWord`), and `takeBackNumber`
+  asks `notProved`: of the two at once the second sees the first. ⚠ Never by the trail alone, which is written after the document.
+  Its page says before "reversed" whether it can be undone (`mayTakeBack`), and offers it in a box only while the sale has no number; else by a quiet button beside the receipt.
+  ⚠ In Bulgarian and Macedonian a number is „премахнат“ / „отстранет“, never „върнат“: at a till that word is a refund.
+- ⚠ **Of a sale settled "not printed" that receipt is the sale's** (#1617): printed, with its number and the moment off its slip, so its
+  storno prints and cites them. Claimed as `by-hand.ts#failedAndFree` asks, never as `recordPrinted` does: with a storno or a refund's claim on the sale, or one
+  by hand, it stands beside (`alsoPrinted`), for a person to reverse. A closed session's kept report still counts it as not printed.
+- ⚠ **A sale with a УНП whose turn did not come tells its till why, on the code it keeps its basket on** (#1617, `unsent-sale.ts#keepDrawn`):
+  `idempotency_in_progress` with `receipt_not_sent`, and the owed Z or `session_closing`, its lease let go. On `z_owed` or `session_closing`
+  as the code, the till drops its key, and the next press sells the basket twice.
+- A till storno ended hard once it is ended keeps its sale for a lease: the sale's next storno, its session's close or its own retry
+  then finds it, voids it, and the sale can be reversed. Ended hard once its sale is free, the sale is reversed at once, and the
+  close or the retry finds what is left.
+- A sale still draws its number before its turn, and one that gives way there leaves a gap of one in CS (accepted, #1349).
+- The number typed for LGR's own receipt is held to all a sale's is. The number of the receipt by hand is that slip, typed first or as a
+  correction (`corrects`): there is one, so "there is none", and the trail keeps what was typed (`sameAsByHand`). "There is none" is not taken while the device holds a receipt open; a device that is away leaves it to the person.
+- Typed wrong, the number, the date and the time of the sale's own are corrected where every typed number is, until a storno or an invoice
+  cites it (`in-doubt.ts#momentTyped`). One that stands beside is corrected at its own door, by naming the number it replaces (`corrects`):
+  only a number a person typed, or one with no number, never what the device told LGR. An invoice made before the answer stays as it is,
+  and cites nothing, so the page offers the correction all the same (`numberCited`, by the door's own answer).
+- A number that stands only beside another document (`alsoPrinted`) is taken too, and is asked about once more, unless a person said that there is no such receipt.
+- The same answer again finishes a sale whose first press stopped before `finishSale`.
+- What a receipt said to be reversed could still do (#1632, the closing review of #1624): the run that printed it woke with its number, and
+  the page asked again, or the sale of which a part was reversed took it as its own; one more receipt took its place, and its number was free; and
+  "reversed", said while another person typed that number for a receipt in doubt, was not seen by that write. Each ended in a storno that cites a
+  receipt that stands no more. And the number of the slip printed by hand, typed by mistake for LGR's own and said to be reversed, was
+  refused for the sale for good, so no storno of it could print.
+- The slip of another device can carry the number of the one that was reversed (#1636, late-RV8's probe E): a print that failed on one device, a
+  receipt by hand on the other, and the first one's came out after all and was reversed. The refusal said only that the number was reversed, so the
+  person had a slip in hand, a sale no storno could cite, and no word of what to do. Whether a receipt by hand may be another device's was
+  settled by the storno: it belongs where the УНП names, and would cite there a receipt that device never gave. The advice was first given of
+  every sale (device-RV12): of one that has its receipt, typed for LGR's own beside it, it asked for a second fiscal receipt.
+  The same review found that the till's storno went to the first device connected (#1640). With two in a shop, an Eltrade refused it by its
+  УНП, and the advice was to give the device another number. LGR's Datecs and Tremol drivers sent it whole to a device that never gave the
+  receipt, and the sale was reversed in LGR on a 200 (`unit/storno-wrong-device.test.ts`). The retry of a sale had the same fault: one that may
+  have printed was judged by the other device's counter. Tests: `integration/storno-own-device.flow.test.ts`.
+- What the review of #1640 left (#1646). A sale that may have printed, retried while its device was held by another process or just changing, was
+  booked at once as `unknown`; before #1640 it got a 503, on which the till dropped its key and sold the basket again. It waits now, five minutes at
+  most. A credit note by bank was refused while the process with the receipt's device did not answer. A sale whose device has no row in LGR was told
+  to turn it on on its page (`why: 'missing'` now). Tests: `integration/sale-device-busy.flow.test.ts`, with one for each condition by which a
+  document's own device is found.
+  A session that reverses a sale of another device closed with a Z on its own device and said nothing of the other, whose day stayed open. The
+  close still prints that one Z, and names the other device now. Tests: `integration/session-other-device.flow.test.ts`. Its review found it said
+  "no Z" of a device that had one, named a session's own device as the other when that was away or on the other API pod, and led to a second Z where
+  another session was open there. A session's Z of a device is found by an index of its own (`{ orgId, fiscalDeviceId, fiscalClosedAt }`), a plain one
+  that the API builds as it starts; a standby finds it missing and does not serve, so a master comes to that version by a restart. The automatic
+  close left such a session to a person (`device_ambiguous`), and no screen told anybody. By the owner's ruling of 2026-12-25 it closes it on the
+  device of its sales when the other one holds only stornos of it, and POS Sessions marks that the other owes a Z; a session with sales on both is
+  a person's, and is marked too (`auto-close-device.ts`). Tests: `integration/session-auto-close-two-devices.flow.test.ts`.
+- That the device proved it is on the document and on the trail all the same, and then its number is no typing mistake: it is not taken back,
+  not even by a person who presses as the device answers (late-RV8's probe: the trail alone was read before, and written after). One that came out with
+  no number, of a sale settled "not printed" with a receipt said to be reversed, may be that one: it stands beside, and a person says.
+- "There is none" is another matter: the device's word that there is one is news, and is asked about, as before.
+- A voided storno of an older version whose goods were taken back shows so in the list and on its page (`stock: takenBack`), and
+  not as moved. Goods that could not be taken back stay an error until somebody takes them back.
+- Tests: `integration/storno-gives-way.flow.test.ts` (two processes), `integration/own-receipt.flow.test.ts`, `integration/receipt-came-out.flow.test.ts`, `integration/said-reversed.flow.test.ts`, `e2e/tests/printed-by-hand.spec.ts`.
+
+### A run that stands still after its own attempt (2026-12-24, #1617)
+
+What #1608 left: a run that stopped after `beginPrint` woke and went on printing. One that had sent nothing yet printed a second
+receipt of a document another run had printed since; one between two lines put its goods on the receipt another till had open,
+and both sales got one number; the opening amount went out twice. 32 of the 36 cases of the first list were wrong before.
+
+- ⚠ **A run that stood still, and may have lost what it holds, sends the printer nothing more** (#1617, #1626, `device-turn.ts#assertNotStoodStill`,
+  `hot-path-key.ts#leaseClock`): looked at by both clocks of the process where a frame leaves a driver, repeats and reads included. Its lease
+  is late after 100 s of 120, its device 15 s after the last heartbeat that landed (`fiscal-presence.service.ts#watchDevice`, kept in
+  memory). Late is not lost: the database is asked once, and only then, whether both are its own still: the document by its attempt and a
+  lease this run wrote, the device by the claim that stood when the run's turn came (`cash-register/held.ts`, `heldAllAlong`). Yes: it goes on. No: it stays late, and its device is not marked in error.
+  ⚠ **Whose it is, is asked by equality, never by which of two moments is older**: the claim's connection and its `connectedAt` as written, the
+  lease, the attempt. How long ago something was, is read by both clocks (`since`), a wait and its end too, never by a timer.
+  ⚠ No answer about the lease is a no. No answer about the device alone is none, within 3 s: a database away for a minute cuts no receipt.
+  A new driver takes the look (`unit/print-look.test.ts`), awaited, with nothing awaited after it; a new way to print on a lease runs
+  `asOneRun` and hands its `held` to `printer.operation`. ⚠ `heldAllAlong` asks for this process, never `isOurs`, which is true of every row on a master.
+- ⚠ **What it left on the device is closed only where nobody else has had the device** (#1617, `stood-still.ts#judgeLeft`,
+  `held.ts#deviceOfRun`: the claim that stood when the turn came stands still). Eltrade then voids it. Otherwise it only
+  reads: what had no payment sent is `failed`, what had is `unknown` unless the counter stands and nothing is open. Datecs and Tremol cannot void,
+  and what they close is a real receipt, so there a person looks, always.
+- ⚠ **A number is never written over another run's** (#1617, `record-printed.ts#besideIt`, `register.fiscal.alsoPrinted`, `receipt_came_out` on
+  the trail): nor over a document given up, nor over what a person typed. It stands beside, the page says so, and a person decides.
+- ⚠ **What became of it is a person's to say** (#1617, `own-receipt.ts#settleCameOut`, the settle door with `cameOut`): there is no second
+  receipt, or it was reversed on the device. No money moves and no number changes: `alsoPrinted.said` and its entry on the trail
+  (`came_out_checked`) are one write, the page says it in the past and asks nothing, and the opposite is refused (409 `came_out_answered`).
+  One more receipt that comes out after it is asked about again.
+- ⚠ **A receipt that ended and whose number was not read says so** (#1617, `stood-still.ts#numberLeft`, `in-doubt.ts#numberUnread`): read
+  after a stall only where the device was its own all along and the counter moved by one. Otherwise a person looks at the slip.
+- ⚠ **The opening float goes out within 15 s of the read that proves it** (#1617, `opening-float.ts#SEND_WITHIN_MS`), or its attempt and its
+  device are asked about as above, and with no yes it stays owed. Its own limit: it holds no lease, and its open waits for no device.
+- What a clock that jumps does: a PC that slept reads as late, by the wall clock everywhere and by the steady one on Windows too. A wall
+  clock set forward reads as late, is asked about, and the receipt prints. Set back, it hides nothing, for the steady clock goes on.
+  Not seen: a virtual machine paused with both its clocks, until its clock is set right.
+- A clock set back after the till had connected (the second review of #1625): the claim of the device then read as younger than every
+  print, and none printed on it until the clock had passed that moment again or the till reconnected. So a run keeps the claim itself.
+  And a process that stood still while it went on without an answer, or in the wait for one, woke with its timer run out and went on.
+- Why late asks (the first review of #1625): a database away for more than a minute under a long receipt, or a PC's clock set forward,
+  cut an ordinary receipt although nobody else had the device. Why both are asked: The document may still be this run's while another till
+  has printed on the device, and the device this process's all along while a person gave the document up. Still cut: a print whose database
+  is away when its lease is 100 s old, and is not back within the 30 s its driver waits.
+- A shorter stall (#1626): lgrai.app runs two API processes, and one may take a device 20 s after the other's last heartbeat
+  (`DEAD_MS`), long before a lease lapses. A yes is a heartbeat too, so nobody takes the device right after it. Never late by this: a
+  device with no row here (in production every printer has one: a page's, a Desktop's, the server's own over TCP), and one whose page
+  has come back on another connection, for that print's commands go nowhere. One held by the other process prints there.
+- What no look closes: the instant between the look and the write, and a frame already handed to a till's page or its Desktop. The
+  next command is refused, so such an open or line is left on the device and no second receipt is finished.
+- A sale that stood still stands with its money and no receipt, as one whose print failed. A storno and a payment are given back.
+- A run that stood still in its turn before its own attempt asks the device nothing either.
+- `datedAsItPrints` dates only its own attempt: a woken run dated a receipt another had printed.
+- SUPTO version 10: `register.fiscal.alsoPrinted`. Version 11: `alsoPrinted.said`, there and in `register.settled`. Version 12 (#1632): `register.reversedReceipts` and `register.provedReceipts`.
+- Tests: `unit/print-look.test.ts` (each driver, the clocks, the verdicts) and `integration/till-late-command.flow.test.ts` (two processes; the
+  one that stood still wakes with its steady clock 130 s on), and `integration/till-short-stall.flow.test.ts` (25 to 130 s, with another
+  till on the device meanwhile and with none, and a database that is away).
+
+## An Eltrade's receipt keeps the number of its fiscal memory (2026-12-26, #1650)
+
+A storno names the fiscal memory of the receipt it reverses (Н-18 чл. 31 ал. 2). LGR kept the device's number only, and a memory
+that is replaced takes its number with it: nobody could say afterwards which one a receipt was in.
+
+- **An Eltrade only.** It says the number in 5Ah, which its driver read already for the model. The first build asked a Tremol (60h)
+  and a Datecs or Daisy (5Ah) too, as they connected, and its review stopped it: a Tremol that ignores 60h held a sale for 30 s, and
+  an answer that came later was read as the next command's, so a sale the device refused was recorded as printed. Their drivers
+  send what they sent before. Theirs comes with #1651, on real devices.
+- **The read took the last field of 8 digits.** With the memory missing that could be `<Sw>`, the switches ("00001000"). It is now
+  the field after the serial, and never zeros.
+- **How soon a replaced memory is known.** At once when the device connects again or LGR starts; at the next status read after an
+  exchange that failed. Where the connection outlived the swap and nothing was asked while the device was off: at the next read of
+  its document count when that went back, else from the device's page or the clocks' cycle, within 6 hours.
+- **An Eltrade that ignores 5Ah** cost every sale 15 s before this (5Ah three times at the status, and three at the open), and 7.5 s
+  behind it with the first build. The driver now remembers it until another command fails too (never of a device that said 5Ah once on the connection: one lost
+  answer left every receipt after it without a number): 7.5 s once, measured over TCP with the
+  simulator. A storno still asks, for it cannot go without the number. The page waits 5 s for it at most.
+- **A receipt with none**: every make but Eltrade; an Eltrade that does not say it; a slip in text; one a person printed by hand;
+  everything before this release.
+- **Old receipts are left as they are.** Those of a device whose memory never changed could be filled later from what it says now, where
+  its receipts' numbers run on without going back and the service's papers show no replacement. Not built.
+- SUPTO version 13: `register.fiscal.memoryNumber`.
+- Tests: `unit/fiscal-memory-number.test.ts` (the driver, and who asks when) and `integration/fiscal-memory-number.flow.test.ts` (the
+  receipts, and the commands the other makes are sent, which are master's).

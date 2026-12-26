@@ -80,7 +80,7 @@
                 <v-text-field v-model="form.mobile" :label="$t('invoicing.mobile')" />
               </v-col>
               <v-col cols="12" md="4">
-                <v-text-field v-model="form.taxId" :label="$t('invoicing.taxId')" />
+                <v-text-field v-model="form.website" :label="$t('invoicing.website')" />
               </v-col>
             </v-row>
             <v-row dense>
@@ -98,6 +98,9 @@
                   </template>
                 </v-text-field>
               </v-col>
+              <v-col cols="12" md="4">
+                <CompanyLookupSourceSelect v-model="lookupSource" />
+              </v-col>
               <!-- FR-25a: the МОЛ, the person legally responsible for the company. The importers write it here
                    since #746 (before, a notes line `МОЛ: <name>`). -->
               <v-col cols="12" md="4">
@@ -110,9 +113,6 @@
                   type="number"
                   :suffix="$t('invoicing.days')"
                 />
-              </v-col>
-              <v-col cols="12" md="4">
-                <v-text-field v-model="form.website" :label="$t('invoicing.website')" />
               </v-col>
               <v-col cols="12" md="4">
                 <v-switch v-model="form.isActive" :label="$t('common.active')" color="primary" />
@@ -168,6 +168,7 @@
       <EntityNotesPanel :org-url="orgUrl()" entity-type="contact" :entity-id="isEdit ? (route.params.id as string) : undefined" />
     </template>
 
+    <ContactExistsDialog v-model="onFile" :edited="isEdit" />
     <ContactLedgerDialog v-model="invoicesDialog" :contact-id="route.params.id as string" :org-url="orgUrl()" :selectable="false" />
     <ContactUnpaidDialog v-model="balanceDialog" :contact-id="route.params.id as string" :base-currency="baseCurrency" />
     <ContactMovementsDialog v-model="movementsDialog" :contact-id="route.params.id as string" />
@@ -185,6 +186,10 @@ import {
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import TagInput from 'ui-shared/components/TagInput.vue'
 import AddressBankEditor from 'ui-shared/components/AddressBankEditor.vue'
+import ContactExistsDialog from 'ui-shared/components/ContactExistsDialog.vue'
+import { contactOnFileOf, type ContactOnFile } from 'ui-shared/composables/contact-on-file'
+import CompanyLookupSourceSelect from 'ui-shared/components/CompanyLookupSourceSelect.vue'
+import { useCompanyLookupSource } from 'ui-shared/composables/useCompanyLookupSource'
 import EntityFormShell from 'ui-shared/components/EntityFormShell.vue'
 import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
 import ContactLedgerDialog from 'ui-shared/components/ContactLedgerDialog.vue'
@@ -239,7 +244,6 @@ const form = reactive({
   email: '',
   phone: '',
   mobile: '',
-  taxId: '',
   taxNumber: '',
   vatNumber: '',
   registrationNumber: '',
@@ -282,7 +286,10 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   entityId: () => route.params.id as string,
 })
 
+/** The contact that already holds the number typed (#1502): the save was refused over it. */
+const onFile = ref<ContactOnFile | null>(null)
 const lookingUp = ref(false)
+const lookupSource = useCompanyLookupSource()
 
 const rules = {
   required: (v: string) => !!v || t('validation.required'),
@@ -387,7 +394,7 @@ async function doLookup(value: string) {
   if (!value?.trim()) return
   lookingUp.value = true
   try {
-    const { company: info } = await lookupCompany(value.trim())
+    const { company: info } = await lookupCompany(value.trim(), lookupSource.value)
     // Always fill taxNumber/vatNumber when returned
     if (info.taxNumber) form.taxNumber = info.taxNumber
     if (info.vatNumber) form.vatNumber = info.vatNumber
@@ -445,7 +452,8 @@ async function handleSubmit() {
     showSuccess(t('common.savedSuccessfully'))
     router.push({ name: 'invoicing.contacts' })
   } catch (e: any) {
-    refused(e?.response?.data?.message || t('common.operationFailed'))
+    onFile.value = contactOnFileOf(e)
+    if (!onFile.value) refused(e?.response?.data?.message || t('common.operationFailed'))
   } finally {
     loading.value = false
   }
@@ -473,7 +481,6 @@ async function loadContact() {
         email: contact.email || '',
         phone: contact.phone || '',
         mobile: contact.mobile || '',
-        taxId: contact.taxId || '',
         taxNumber: contact.taxNumber || '',
         vatNumber: contact.vatNumber || '',
         registrationNumber: contact.registrationNumber || '',

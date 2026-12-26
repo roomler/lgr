@@ -34,7 +34,7 @@ export interface IContact extends Document {
   phone?: string
   mobile?: string
   website?: string
-  taxId?: string
+  /** The company's number, the ЕИК ("Tax Number (EIK)" on the form). The one field for it since #1588: `taxId` held it too. */
   taxNumber?: string
   vatNumber?: string
   registrationNumber?: string
@@ -67,7 +67,6 @@ export interface IContact extends Document {
   firstNameLower?: string
   lastNameLower?: string
   emailLower?: string
-  taxIdLower?: string
   vatNumberLower?: string
   aliasesLower?: string[]
   /** The МОЛ lowered, for the contact search (FR-25a). Absent until the contact's МОЛ is written, or backfilled. */
@@ -86,7 +85,6 @@ const contactSchema = new Schema<IContact>(
     phone: String,
     mobile: String,
     website: String,
-    taxId: String,
     taxNumber: String,
     vatNumber: String,
     registrationNumber: String,
@@ -131,7 +129,6 @@ const contactSchema = new Schema<IContact>(
     firstNameLower: { type: String },
     lastNameLower: { type: String },
     emailLower: { type: String },
-    taxIdLower: { type: String },
     vatNumberLower: { type: String },
     aliasesLower: { type: [String], default: undefined },
     // No index, like `aliasesLower`: the search reads it with an unanchored pattern, which an index does not serve.
@@ -147,7 +144,6 @@ contactSchema.plugin(loweredFieldsPlugin, {
     firstName: 'firstNameLower',
     lastName: 'lastNameLower',
     email: 'emailLower',
-    taxId: 'taxIdLower',
     vatNumber: 'vatNumberLower',
     aliases: 'aliasesLower',
     representative: 'representativeLower',
@@ -156,7 +152,6 @@ contactSchema.plugin(loweredFieldsPlugin, {
 contactSchema.index({ orgId: 1, type: 1 })
 contactSchema.index({ orgId: 1, email: 1 })
 contactSchema.index({ orgId: 1, companyName: 1 })
-contactSchema.index({ orgId: 1, taxId: 1 })
 contactSchema.index({ orgId: 1, vatNumber: 1 })
 contactSchema.index({ orgId: 1, taxNumber: 1 })
 // FR-30.4: no text index. Nothing ran a `$text` query, and every write kept one up; migration 0016 drops it.

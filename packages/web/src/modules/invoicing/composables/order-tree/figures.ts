@@ -9,6 +9,7 @@ import type {
   StagedCreate,
   TreeFigures,
 } from './types'
+import { QTY_DECIMALS, roundTo } from 'ui-shared/composables/price-precision'
 
 /**
  * FR-28.37 — ONE set of figures for an order's allocations and reservations.
@@ -29,6 +30,11 @@ import type {
  */
 
 const num = (v: unknown) => Number(v) || 0
+/**
+ * A sum of quantities, to the places a quantity keeps (#1254). Summed in binary floating point, 0.1 + 0.2 is
+ * 0.30000000000000004: a line of 0.3 so placed read as over-allocated, and its last 0.1 as more than was free.
+ */
+const qty = (n: number) => roundTo(n, QTY_DECIMALS)
 
 /** What a reservation row holds, counted. */
 export function countedQuantity(row: ReservationRow): number {
@@ -229,7 +235,7 @@ export function createOrderFigures(input: FigureInput) {
       invoiced += r.invoiced
       dispatched += r.dispatched
     }
-    return { quantity, reserved, free: Math.max(0, quantity - reserved), received: num(alloc.receivedQuantity), invoiced, dispatched }
+    return { quantity, reserved: qty(reserved), free: Math.max(0, qty(quantity - reserved)), received: num(alloc.receivedQuantity), invoiced: qty(invoiced), dispatched: qty(dispatched) }
   }
 
   /** A line's row: what is ordered, what of it is placed, held, and still to place. */
@@ -246,10 +252,11 @@ export function createOrderFigures(input: FigureInput) {
       invoiced += f.invoiced
       dispatched += f.dispatched
     }
+    allocated = qty(allocated)
     return {
       allocated,
       overAllocated: allocated > quantity,
-      figures: { quantity, reserved, free: Math.max(0, quantity - allocated), received: num(l.receivedQuantity), invoiced, dispatched },
+      figures: { quantity, reserved: qty(reserved), free: Math.max(0, qty(quantity - allocated)), received: num(l.receivedQuantity), invoiced: qty(invoiced), dispatched: qty(dispatched) },
     }
   }
 

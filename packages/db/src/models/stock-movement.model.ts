@@ -1,5 +1,6 @@
 import { Schema, model, type Document, type Types } from 'mongoose'
 import { tenantPlugin } from '../plugins/tenant.plugin.js'
+import { DRAFT_STATUS, DRAFTS_INDEX } from 'config/list-sorts'
 import { replicate } from '../replication/declare.js'
 import { MOVEMENT_PRICES_FROM, type MovementLinePrice, type MovementPricesFrom } from 'config/movement-prices'
 
@@ -21,6 +22,13 @@ export interface IStockMovementLine {
   costAllocations?: ICostAllocation[]
   resolvedUnitCost?: number
   costingMethod?: string
+  /** #1602: it was booked at the cost its imported document states, so a new version of the document takes it back at that. */
+  documentCost?: boolean
+  /**
+   * #1602: what the level held as an import brought this line in. A removal gives the average back where nothing of the
+   * goods is left to work it out from (`files/doc-average`). ⚠ A cost, and no answer needs it: `redactMovementLine` drops it for everybody.
+   */
+  levelBefore?: { quantity: number; avgCost: number }
   /**
    * The article's price at each level when the movement's prices were taken (`pricesAt`): what „Print Stock Movement"
    * prints, at any levels, however often (`config/movement-prices`). Absent until they are taken.
@@ -143,6 +151,8 @@ const stockMovementSchema = new Schema<IStockMovement>(
         ],
         resolvedUnitCost: Number,
         costingMethod: { type: String, enum: ['wac', 'fifo', 'lifo', 'fefo', 'standard'] },
+        documentCost: Boolean,
+        levelBefore: { type: new Schema({ quantity: Number, avgCost: Number }, { _id: false }), default: undefined },
         // What a goods receipt DELIVERED for this product (Цена + the Цена1..Цена5 tiers off
         // the стокова разписка). Applied to the product master AND kept here, so reopening the
         // movement shows "With product update" with the prices it actually carried.
@@ -179,6 +189,9 @@ const stockMovementSchema = new Schema<IStockMovement>(
 
 stockMovementSchema.plugin(tenantPlugin)
 stockMovementSchema.index({ orgId: 1, movementNumber: 1 }, { unique: true })
+// #1296: the drafts by their number, the first part of a page under the number (`config/list-sorts#DRAFTS_FIRST`; the
+// rest is read off the unique index above). Partial, the drafts only.
+stockMovementSchema.index({ orgId: 1, status: 1, movementNumber: 1 }, { name: DRAFTS_INDEX, partialFilterExpression: { status: DRAFT_STATUS } })
 stockMovementSchema.index({ orgId: 1, type: 1, date: -1 })
 // FR-28.2: the receipts a supplier delivered (`product-suppliers.service.ts`). The reverse question, which
 // suppliers delivered an article, is served by the index below.

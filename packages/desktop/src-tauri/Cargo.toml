@@ -86,7 +86,9 @@ serialport = { version = "4", default-features = false }
 # lgr#999 — and `OpenMutexW`, for the start guard to tell a second launch from a start of its own.
 # lgr#1014 — and WinHTTP's reading of Internet Options and of a PAC script, and the registry, for the
 # machine's own settings when a GPO makes them per machine (`sysproxy.rs`).
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_System_Registry", "Win32_System_Threading"] }
+# FR-20 B56 — and the process snapshot, a process's start time and path, and the boot time: whether an
+# installer of a turn still runs (`install::procs`, the turn's protocol, section 6).
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [target.'cfg(not(windows))'.dependencies]
 # FR-20.28 — the same off Windows, with a pure-Rust mDNS client.

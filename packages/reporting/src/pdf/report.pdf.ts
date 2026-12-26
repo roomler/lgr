@@ -12,7 +12,8 @@
  * its own grey-grid style, which they were not.
  */
 
-import { PRICE_DECIMALS } from 'config/price-precision'
+import { fullPrecision } from 'config/pos-totals'
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, formatQtyText } from 'config/price-precision'
 import { markdownToPdf, escHtml as esc, flattenHtml } from './base.pdf.js'
 import {
   HOUSE_CSS,
@@ -39,6 +40,8 @@ export interface ReportPdfColumn {
   type?: ReportCellType
   /** Relative width; actual percentages are computed over the picked set. */
   weight?: number
+  /** A text column on one line, as wide as its widest value, as on screen: a document number (owner, 2026-12-12). */
+  nowrap?: boolean
 }
 
 export interface ReportPdfOptions {
@@ -85,28 +88,26 @@ function localeTag(locale?: string): string {
   return NUMBER_LOCALE[(locale || 'en').toLowerCase().split('-')[0]] || 'en-US'
 }
 
-function money(n: unknown, locale?: string, decimals = 2): string {
+function money(n: unknown, locale?: string, decimals = 2, maxDecimals = decimals): string {
   if (n === null || n === undefined || n === '') return ''
   const v = Number(n)
   if (Number.isNaN(v)) return ''
   try {
-    return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(v)
+    return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: decimals, maximumFractionDigits: maxDecimals }).format(fullPrecision(v)) // #1373: the decimal value, not its float noise
   } catch {
     return v.toFixed(decimals)
   }
 }
 
-/** A unit price: as an amount, to four decimals („12.5000"). */
+/** A unit price: as an amount, to four decimals at least („12.5000") and eight at most („0.00012345"). */
 function price(n: unknown, locale?: string): string {
-  return money(n, locale, PRICE_DECIMALS)
+  return money(n, locale, PRICE_MIN_DECIMALS, PRICE_DECIMALS)
 }
 
-/** Quantities print without trailing zeros ("16", "2.5"), as on the printed forms. */
+/** Quantities print without trailing zeros ("16", "2.5"), as on the printed forms, up to eight decimals. */
 function qty(n: unknown): string {
   if (n === null || n === undefined || n === '') return ''
-  const v = Number(n)
-  if (Number.isNaN(v)) return ''
-  return Number.isInteger(v) ? String(v) : String(Number(v.toFixed(3)))
+  return formatQtyText(n)
 }
 
 function day(v: unknown): string {
@@ -193,7 +194,7 @@ function widths(cols: ReportPdfColumn[], opts: ReportPdfOptions): string[] {
     // A date and a number are known-width values, so they take a floor from their content
     // rather than the free-text default — in a wide register that default was crowding out
     // the columns that actually needed the room.
-    const sized = isNumeric(c.type) || c.type === 'date'
+    const sized = isNumeric(c.type) || c.type === 'date' || c.nowrap === true
     const base = sized ? 10 : 18
     const headerFloor = longestWord(c.header) * WEIGHT_PER_HEADER_CHAR + WEIGHT_PADDING
     const valueFloor = sized ? longestValue(c, opts) * WEIGHT_PER_VALUE_CHAR + WEIGHT_PADDING : 0
@@ -277,7 +278,7 @@ export function buildReportHtml(opts: ReportPdfOptions): { html: string; css: st
   const body = opts.rows
     .map(row => `<tr>${cols
       .map(c => {
-        const cls = `a-${isNumeric(c.type) ? 'right' : 'left'}${isNumeric(c.type) || c.type === 'date' ? ' nowrap' : ''}`
+        const cls = `a-${isNumeric(c.type) ? 'right' : 'left'}${isNumeric(c.type) || c.type === 'date' || c.nowrap ? ' nowrap' : ''}`
         return `<td class="${cls}">${esc(format(row[c.key], c.type, opts.locale))}</td>`
       })
       .join('')}</tr>`)

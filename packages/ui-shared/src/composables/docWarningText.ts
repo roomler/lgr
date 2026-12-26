@@ -1,0 +1,157 @@
+/**
+ * #1530: the mappers write their warnings in English and the analysis keeps them so. This table says each in the reader's
+ * language, also those of a document analysed long ago. `unit/doc-warning-text.test.ts` reads the mappers' own source:
+ * a warning without a row here fails it. A text no row knows is shown as it is.
+ */
+type Row = [key: string, re: RegExp]
+
+const N = String.raw`-?[\d.,]+`
+const ROWS: Row[] = [
+  ['direction', /^document is (?<is>outgoing|incoming), this page imports (?:outgoing|incoming) documents$/],
+  ['directionGuess', /^could not confirm the org identity in the text — direction is a guess$/],
+  ['numberNotInName', /^document number (?<number>.+) does not appear in the filename$/],
+  ['numberNotInText', /^document number (?<number>.+) not found in the extracted text$/],
+  ['numberTwice', /^document number (?<number>.+) appears on more than one file in this batch$/],
+  ['orderGroup', /^supplier is not a group on this order$/],
+  ['noRelated', /^the note does not name the document it corrects$/],
+  ['noNumber', /^no document number found$/],
+  ['noNumberStock', /^no document number — the idempotency marker/],
+  ['noLines', /^no line items extracted$/],
+  ['manyContacts', /^(?:partner: )?(?<n>\d+) contacts match „(?<name>.+)" by name and none of them exactly/],
+  ['noPartner', /^the document names „(?<name>.+)" as partner and no contact matches/],
+  ['warehouse', /^warehouse "(?<name>.+)" did not match any of yours — using the selected one$/],
+  ['noWarehouse', /^no warehouse resolved — pick one before importing$/],
+  ['freeText', /^(?<n>\d+) of (?<total>\d+) item\(s\) have no catalog match/],
+  ['notInCatalog', /^(?<n>\d+) item\(s\) are not in the catalog/],
+  ['negativeOut', /^(?<n>\d+) line\(s\) had a negative quantity — booked as a separate \S+ out of the warehouse$/],
+  ['negativeIn', /^(?<n>\d+) line\(s\) had a negative quantity — booked as a separate \S+ into the warehouse$/],
+  ['pricesApplied', /^this document delivers nothing — .*its prices are applied to (?<n>\d+) product\(s\)$/],
+  ['pricesOnly', /^this document delivers nothing — /],
+  ['noQuantity', /^(?<n>\d+) line\(s\) carry no quantity and were left out of the movement$/],
+  ['wrapped', new RegExp(String.raw`^"(?<text>.+)": quantity (?<read>${N}) did not reconcile with the printed value(?: ${N})? — read as (?<quantity>${N}) `)],
+  ['value', new RegExp(String.raw`^"(?<text>.+)": quantity (?<quantity>${N}) × price (?<price>${N}) = (?<expected>${N}) but the document prints (?<stated>${N}) — VERIFY`)],
+  ['valueWithheld', new RegExp(String.raw`^"(?<text>.+)": quantity (?<quantity>${N}) does not give the value the document prints — VERIFY`)],
+  // #1571: goods that come in and nobody states a price of, or the document says are free; the second is for a role that sees no costs.
+  // What the import's answer says of goods it has booked already (`bill-costs.ts`).
+  ['noCostBooked', /^"(?<text>.+)": neither the document nor the article states a price — it was booked at a cost of 0/],
+  ['freeLineBooked', /^"(?<text>.+)": the document prints a value of 0 — it was booked at a cost of 0/],
+  ['noCost', /^"(?<text>.+)": neither the document nor the article states a price — it will be booked at a cost of 0/],
+  ['noCostWithheld', /^"(?<text>.+)": neither the document nor the article states a price — only a role that sees costs/],
+  ['freeLine', /^"(?<text>.+)": the document prints a value of 0 — it will be booked at a cost of 0/],
+  ['freeLineWithheld', /^"(?<text>.+)": its cost is a person's to confirm — only a role that sees costs/],
+  // #1602: the average cost of an article that has one: moved far, or kept; each also as a role without costs is told it.
+  ['costJump', new RegExp(String.raw`^"(?<text>.+)": the document's cost of (?<cost>${N}) is far from the average cost of (?<average>${N}) — it will move`)],
+  ['costJumpWithheld', /^"(?<text>.+)": the document's cost is far from the article's average cost$/],
+  ['costJumpBooked', new RegExp(String.raw`^"(?<text>.+)": booked at (?<cost>${N}), far from the average cost of (?<average>${N}) it had$`)],
+  ['costJumpBookedWithheld', /^"(?<text>.+)": booked at a cost far from the article's average cost$/],
+  ['keptFree', new RegExp(String.raw`^"(?<text>.+)": the document prints a value of 0 — the average cost of (?<average>${N}) is kept$`)],
+  ['keptForeign', new RegExp(String.raw`^"(?<text>.+)": the document's price is in (?<currency>[^\s,]+), not in (?<base>\S+) — the average cost of (?<average>${N}) is kept$`)],
+  ['keptCurrency', new RegExp(String.raw`^"(?<text>.+)": it is not certain that the document's cost of (?<cost>${N}) is in (?<currency>\S+) — the average cost of (?<average>${N}) is kept$`)],
+  ['keptVat', new RegExp(String.raw`^"(?<text>.+)": it is not certain that the document's cost of (?<cost>${N}) is without VAT — the average cost of (?<average>${N}) is kept$`)],
+  ['keptFigures', new RegExp(String.raw`^"(?<text>.+)": the document's cost of (?<cost>${N}) does not follow from its price — the average cost of (?<average>${N}) is kept$`)],
+  ['keptExport', new RegExp(String.raw`^"(?<text>.+)": the cost of (?<cost>${N}) is an export's, not a delivery document's — the average cost of (?<average>${N}) is kept$`)],
+  ['costKeptWithheld', /^"(?<text>.+)": the article's average cost is kept$/],
+  // `files/doc-reconcile.service.ts`: a new version of a booked document states another cost.
+  ['costTakenBack', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) booked at (?<was>${N}) go back, and (?<comes>${N}) come in at (?<is>${N}), as this version states$`)],
+  ['costTakenBackWithheld', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) go back, and (?<comes>${N}) come in at the cost this version states$`)],
+  ['costGivenUp', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) booked at (?<was>${N}) go back, and what comes in is booked at the average cost of (?<average>${N})$`)],
+  ['costGivenUpWithheld', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) go back, and what comes in is booked at the average cost$`)],
+  ['costNotTaken', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) are booked at the average cost of (?<average>${N}), not at the (?<cost>${N}) this version states$`)],
+  ['costNotTakenWithheld', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) are booked at the average cost, not at the one this version states$`)],
+  ['costNotBooked', new RegExp(String.raw`^"(?<text>.+)": this version states a cost of (?<cost>${N}), and an article costed this way keeps what it was booked at$`)],
+  ['costNotBookedWithheld', /^"(?<text>.+)": this version states another cost, and an article costed this way keeps what it was booked at$/],
+  ['averageOff', /^"(?<text>.+)": goods were sold since at the old cost — the average cost cannot be put right by this, check it$/],
+  ['costStays', new RegExp(String.raw`^"(?<text>.+)": this version states no cost for certain, and the article has no average cost — (?<quantity>${N}) stay booked at (?<cost>${N})$`)],
+  ['costStaysWithheld', new RegExp(String.raw`^"(?<text>.+)": this version states no cost for certain, and the article has no average cost — (?<quantity>${N}) stay booked at the cost they came in at$`)],
+  // `files/doc-delete.service.ts`: a removal that could not put an average back.
+  ['averageUnknown', /^(?<number>.+): the average cost of these articles could not be put back, check it: (?<names>[^]+)$/],
+  // `files/doc-claim.ts`: two people at one document of Files at once.
+  ['documentBusy', /^(?<number>.+) is being booked, reconciled or removed right now — it is free again when that is done, by (?<until>.+) at the latest$/],
+  ['documentLate', /^(?<number>.+): this took longer than a document is held for one person — nothing was booked$/],
+  // `transaction.ts#TransactionContendedError`, and as a removal says it, under the document's number.
+  ['stockBusy', /^The same records were changed by others all the while\. Nothing was saved: try again$/],
+  ['stockBusyOf', /^(?<number>.+): The same records were changed by others all the while\. Nothing was saved: try again$/],
+  ['documentGone', /^(?:.+: )?DocFile not found$/],
+  // `line-cost.ts#currencyWarning`
+  ['foreignPrice', /^"(?<text>.+)": the document's price is in (?<currency>[^\s,]+), not in (?<base>\S+) — VERIFY/],
+  ['currencyUnsure', /^"(?<text>.+)": it is not certain that the document's price is in (?<currency>[^\s,]+), as it was read — VERIFY/],
+  // `line-cost.ts#billCurrencyWarning`: the same of a bill, once of the whole of it
+  ['foreignPrices', /^the document's prices are in (?<currency>[^\s,]+), not in (?<base>\S+) — VERIFY/],
+  ['currencyUnsureAll', /^it is not certain that the document's prices are in (?<currency>[^\s,]+), as they were read — VERIFY/],
+  // #1587: `map-invoice.ts`
+  ['noCurrency', /^the document names no currency — taken as (?<base>\S+)$/],
+  ['vatUnsure', /^it is not certain that the document's prices are without VAT — VERIFY/],
+  // Goods that come back over a note of goods that leave, of an article without an average and a purchase price.
+  ['saleCost', /^"(?<text>.+)": only the price it was sold at is known — it will be booked at that cost/],
+  ['period', /^the export covers (?<covers>.+) but you are importing (?<date>.+)$/],
+  // #1535, PR #1539: a discount the document states.
+  ['documentDiscount', /^the document's discount of (?<percent>[\d.]+) % is spread over its lines$/],
+  // #1535: one it does not state, read from the figures. The analysis keeps the sentence as it is: the pre-selection reads its VERIFY.
+  ['guessedDiscount', /^The lines come to (?<gap>[\d.]+) more than the total; read as a discount of (?<percent>[\d.]+) %, which the document does not state: VERIFY/],
+  // `conversion.ts#HIDDEN_CONVERSION`: a sale of goods a stock note took out, told to a role that may not see the note (#1556).
+  ['stockNoteHidden', /^the goods already left with a stock note your role may not see/],
+  // `files/doc-audit-view.ts#HIDDEN`: what stands for a document's number in the trail of Files.
+  ['documentHidden', /^a document your role may not see$/],
+  // `dedupe.ts`, with the number the review puts behind it.
+  ['duplicateHere', /^already in the system$/],
+  ['duplicateDraft', /^already imported as a draft \((?<number>.+)\)$/],
+  ['duplicateIssued', /^already issued \((?<number>.+)\)$/],
+  ['duplicateDay', /^already imported \([^)]*\) \((?<number>.+)\)$/],
+  ['duplicateBooked', /^already booked \([^)]*\) \((?<number>.+)\)$/],
+  ['tillOverlap', /^all (?<n>\d+) line\(s\) of this invoice — (?<quantity>\S+) unit\(s\) — are covered by /],
+]
+
+/** Every key of the table: each language file has its sentence under `docImport.warn`. */
+export const WARNING_KEYS = ROWS.flatMap(([key]) => (key === 'direction' ? ['isSale', 'isPurchase'] : [key]))
+
+export function warningKey(warning: string): { key: string; params: Record<string, string> } | null {
+  for (const [key, re] of ROWS) {
+    const m = re.exec(warning)
+    if (m) return { key, params: { ...m.groups } }
+  }
+  return null
+}
+
+/** The warning in the reader's language. `t` is the component's own. */
+export function warningText(warning: string, t: (key: string, params: Record<string, string>) => string): string {
+  const known = warningKey(warning)
+  if (!known) return warning
+  if (known.key !== 'direction') return t(`docImport.warn.${known.key}`, known.params)
+  return t(`docImport.warn.${known.params.is === 'outgoing' ? 'isSale' : 'isPurchase'}`, {})
+}
+
+/** A document's kind or type and its state, as words of the table (`docImport.kind`, `docImport.state`), or as they came. */
+const KINDS = ['invoice', 'credit_note', 'debit_note', 'bill', 'cash_register', 'goods_receipt', 'correction', 'transfer_note', 'issue_note', 'store_operations', 'store_availability', 'unknown', 'sales_invoice', 'cash_sale', 'movement', 'outgoing', 'incoming']
+const STATES = ['uploaded', 'extracted', 'analyzed', 'committed', 'superseded', 'error']
+export const kindText = (kind: string | null | undefined, t: (key: string) => string): string => (kind && KINDS.includes(kind) ? t(`docImport.kind.${kind}`) : kind ?? '')
+export const stateText = (state: string | null | undefined, t: (key: string) => string): string => (state && STATES.includes(state) ? t(`docImport.state.${state}`) : state ?? '')
+export const KIND_KEYS = KINDS, STATE_KEYS = STATES
+
+/**
+ * Why an uploaded stock snapshot was not compared: what the role may not see in the reader's language, else the server's
+ * own words. Who may read stock lacks only the costs (`compareRefusal` answers that with a code of its own).
+ */
+export const notComparedText = (compare: { error?: string; code?: string }, t: (key: string, params: Record<string, string>) => string): string =>
+  (compare.code ? t(`files.compare.${compare.code === 'capability_required' ? 'costsNotYourRole' : 'notYourRole'}`, {}) : t('files.compare.failed', { reason: compare.error ?? '' }))
+
+/** #1551: why an import refused one document, by what the role may not import (`doc-import/target-access#RefusedPart`). */
+const REFUSED = ['sales_invoice', 'cash_sale', 'bill', 'movement', 'quote', 'storno', 'order', 'stock_note', 'unreadable', 'no_cost']
+export const REFUSED_KEYS = REFUSED
+
+/**
+ * An import's answer for one document: the refusal in the reader's language under the document's number, with a word that
+ * its direction was a guess (#1556), else its own text, each sentence of it the table knows in the reader's language.
+ */
+export function refusedText(r: { refused?: string; reference?: string; guessed?: boolean; error?: string }, t: (key: string, params: Record<string, string>) => string): string {
+  if (!r.refused || !REFUSED.includes(r.refused)) return (r.error ?? '').split('; ').map(s => warningText(s, t)).join('; ')
+  return `${r.reference ? `${r.reference}: ` : ''}${t(`docImport.refused.${r.refused}`, {})}${r.guessed ? `. ${t('docImport.refusedGuess', {})}` : ''}`
+}
+
+/** Why a reconcile that was to book booked nothing (`doc-reconcile.service.ts`), or null: a cost the role is not shown (#1593), or lines not read. */
+export function reconcileRefusedText(r: { refused?: string; reference?: string; error?: string; blocked?: boolean; unmatchedLines?: number; otherStore?: { booked: string; named: string } }, t: (key: string, params: Record<string, any>) => string): string | null {
+  // Its own sentence: there is no import to repeat, and what is booked is the difference.
+  if (r.refused === 'no_cost') return `${r.reference ? `${r.reference}: ` : ''}${t('files.reconcile.noCost', {})}`
+  if (r.refused) return refusedText(r, t)
+  if (r.otherStore) return t('files.reconcile.otherStore', { ...r.otherStore, force: t('files.delete.optForce', {}), duplicate: t('files.batch.allowDuplicate', {}) })
+  return r.blocked ? t('files.reconcile.unmatchedBlock', { n: r.unmatchedLines ?? 0 }) : null
+}

@@ -204,6 +204,46 @@ impl HomeManifest {
     }
 }
 
+/// B47 (FR-20.126): the five lines of a release, in its signed `HOME.json` beside what
+/// [`HomeManifest`] reads (`scripts/assemble-server-home.ts` writes them from
+/// `packages/server/release.json`). Each is `None` in a home from before B47, which said none of them.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReleaseLines {
+    /// Its API knows standby: it can start beside the API that runs (B51). False for every release
+    /// before that block.
+    pub api_knows_standby: Option<bool>,
+    /// The oldest supervisor its API runs under.
+    pub oldest_supervisor: Option<String>,
+    /// The oldest API its supervisor starts.
+    pub oldest_api: Option<String>,
+    /// The oldest version that reads what it writes while it is not settled: a person's way back to
+    /// an older one is refused (the design's rows 13, 14, 25), and the update says so before it installs.
+    pub reads_back: Option<String>,
+    /// The oldest desktop app it needs: the gate holds the update while a till registered to the
+    /// server and not revoked runs below it, and `update apply` refuses, naming the till (row 30).
+    /// `None` written as `null`: it needs none in particular.
+    pub oldest_desktop: Option<String>,
+}
+
+impl ReleaseLines {
+    pub fn read(home: &Path) -> Result<Self> {
+        let file = home.join(MANIFEST);
+        let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+        serde_json::from_str(&text).with_context(|| format!("{} is not a home manifest", file.display()))
+    }
+
+    /// Why a person's way back from this release to `to` is refused, by its fourth line: `to` is older
+    /// than the oldest version that reads what this release writes. None when it reads it, or when
+    /// the release says nothing (a home from before B47, whose way back is as built).
+    pub fn back_refused(&self, version: &str, to: &str) -> Option<String> {
+        let oldest = self.reads_back.as_deref()?;
+        version::is_upgrade(to, oldest).then(|| {
+            format!("{version} writes what versions older than {oldest} cannot read, and {to} is older: going back to it would leave it data it misreads, with no error (its release says so in its HOME.json)")
+        })
+    }
+}
+
 /// Count what `dir` holds the way the assembler counted it (`sizeOf`): every entry that is not a
 /// directory is a file, a link counted with what it points at, and every file's size but the
 /// manifest's. ⚠ A link that leaves the directory refuses the whole tree: a version is everything it
@@ -469,6 +509,431 @@ pub struct UpdateState {
     pub attempting: Option<Attempt>,
     /// Versions that failed their confirmation, newest last: never switched to again.
     pub failed: Vec<Failure>,
+    /// B46 (FR-20.123): since when the last known good version is confirmed, the days it has run on
+    /// since, and whether it is settled. Written in the same save that makes a version the last
+    /// known good one. ⚠ None (a state a helper from before B46 wrote) is settled, as every confirmed
+    /// version was before B46: B46 protects a switch once a B46 version is the known good one, whose
+    /// helper writes it ([`UpdateState::way_back`]).
+    pub confirmation: Option<Confirmation>,
+    /// B47 (FR-20.126): a way back a person asked, by a restart, after the confirmation: written
+    /// BEFORE it is made, and standing until the watch of the version gone back to has passed or the
+    /// return to the version left is made (the design's rows 21 and 65). While it stands the version
+    /// left stays on disk ([`UpdateState::keep`]), the helper that runs is the version left's (it
+    /// stays `last_known_good`), no newer version is switched to ([`plan`]), and the supervisor wakes
+    /// the helper whenever none runs (`updates.rs#mark_wake_due`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub going_back: Option<GoingBack>,
+    /// B47: the last return to the version left, after the version a person went back to failed the
+    /// watch's numbers: the way back failed, and the status says so loudly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub returned: Option<Returned>,
+    /// B47 (row 91): the names of the asks for a way back that the helper has taken, kept after the
+    /// mark has ended, the newest last ([`ASKS_KEPT`] of them): a copy is acknowledged, never acted on.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asks_taken: Vec<String>,
+    /// B47 (row 91): how many ways back this state has recorded, the helper's own and a person's: a
+    /// settle asked before a way back names fewer, and is refused after it (B48).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub ways_back: u32,
+    /// B47 mend 6: what a stop or restart of the helper's own left that it could not make right at
+    /// once, until it is (`helper.rs#ensure_serving`): a start refused, the service's pointer not moved
+    /// to `current`. Said by `update status`; the supervisor's wake waits for the pointing's next try.
+    /// None once `current` runs and the service names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serving: Option<ServingFault>,
+}
+
+/// B47 mend 6 ([`UpdateState::serving`]): what is wrong with what the service runs, after a stop or
+/// restart of the helper's own.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ServingFault {
+    /// What ran at the last look when it was not `current`: another version; empty when nothing ran.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub runs: String,
+    /// The starts or restarts of the service refused in a row (`systemctl`, the SCM).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Tries>,
+    /// The pointings of the service at `current` that failed in a row. ⚠ While it stands the service
+    /// is never restarted (it would start the version it still names again), and the pointing is tried
+    /// again only once [`Tries::next_at`] has passed, with no stop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointing: Option<Tries>,
+    /// B47 mend 7 (F3): the pointings that moved the service's pointer to `current` and failed after
+    /// it (on Windows the firewall rule beside the service, #590): the service names `current`, so
+    /// nothing is held for it; the rest is tried again once [`Tries::next_at`] has passed, with no
+    /// stop and no restart. Never a [`ServingFault::pointing`], which means the pointer names another.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest: Option<Tries>,
+    /// B47 mend 7 (F2): the restarts OWED to `current`: a later look found another version still
+    /// running with the service already pointed at `current` (a restart accepted and then lost,
+    /// #1062). Each is made again, through `helper.rs#ensure_serving`, once [`Tries::next_at`] has
+    /// passed (a minute, doubled, 16 minutes at most); `error` says what ran. Ends once `current` runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restarted: Option<Tries>,
+}
+
+/// B47 mend 6: tries that failed in a row: how many, the last one's error and time, and, while
+/// nothing runs, the end of the run that tries again (its unit's limit on Linux; None: none known).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Tries {
+    pub times: u32,
+    pub error: String,
+    /// Unix seconds: the last.
+    pub at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+impl Tries {
+    /// One more after `before`, failed now with `error`.
+    pub fn again(before: Option<&Tries>, error: &str, now: i64) -> Tries {
+        Tries { times: before.map_or(0, |t| t.times).saturating_add(1), error: error.to_string(), at: now, until: None }
+    }
+
+    /// When the next try is due: a minute after the first, doubled each time, 16 minutes at most
+    /// ([`return_restart_wait`]).
+    pub fn next_at(&self) -> i64 {
+        self.at.saturating_add(return_restart_wait(self.times.saturating_sub(1)))
+    }
+}
+
+/// B47 mend 6: a unix second as `update status` writes it.
+fn rfc3339(t: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp(t).ok().and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok()).unwrap_or_default()
+}
+
+impl ServingFault {
+    /// Whether there is anything to say: a refusal or a pointing that failed (what runs alone is not
+    /// kept).
+    pub fn stands(&self) -> bool {
+        self.refused.is_some() || self.pointing.is_some() || self.rest.is_some() || self.restarted.is_some()
+    }
+
+    /// B47 mend 7 (F3): what is kept once another version is decided to run (a mark of a way back, a
+    /// switch by hand, a package's switch, a switch not made): only a start refused while nothing
+    /// runs, which the helper still owes. A pointing, its rest and a restart owed were the old
+    /// `current`'s. None when nothing is left.
+    pub fn decided_again(self) -> Option<ServingFault> {
+        Some(ServingFault { refused: self.refused.filter(|_| self.runs.is_empty()), ..ServingFault::default() }).filter(ServingFault::stands)
+    }
+
+    /// B47 mend 6: the lines `update status` prints, loudly and truthfully: what runs, and what the
+    /// helper does about it. `current` is the version the state names; `by_hand` how a person starts
+    /// the service on this platform.
+    #[cfg(test)]
+    pub fn said(&self, current: &str, by_hand: &str) -> Vec<String> {
+        self.said_at(current, None, by_hand)
+    }
+
+    /// [`ServingFault::said`], knowing what the service's pointer names (`pointer`, None: not known).
+    /// B47 mend 7 (F3): never "POINTING FAILED … not `current`" while the pointer names `current`:
+    /// such a record is stale (`reconcile` drops it at its next run).
+    pub fn said_at(&self, current: &str, pointer: Option<&str>, by_hand: &str) -> Vec<String> {
+        let mut lines = vec![];
+        if let Some(p) = self.pointing.as_ref().filter(|_| pointer != Some(current)) {
+            let runs = if self.runs.is_empty() { "nothing (see below)".to_string() } else { self.runs.clone() };
+            lines.push(format!(
+                "POINTING FAILED {} time(s): {}; the server keeps running {runs}, not {current}. The update helper tries again at {}, with no stop, and restarts the service only once it names {current}",
+                p.times,
+                p.error,
+                rfc3339(p.next_at())
+            ));
+        }
+        if let Some(r) = &self.refused {
+            if self.runs.is_empty() {
+                let until = match r.until {
+                    Some(t) => format!(", until {} (the end of its run), and after that only at the next start of the service: a restart of the machine, or a person's {by_hand}", rfc3339(t)),
+                    None => String::new(),
+                };
+                lines.push(format!(
+                    "THE SERVICE DOES NOT RUN: its start was refused {} time(s) ({}). The update helper starts it again, 16 minutes apart at most{until}. To start it by hand: {by_hand}",
+                    r.times, r.error
+                ));
+            } else {
+                lines.push(format!(
+                    "RESTART REFUSED {} time(s) ({}): the server still runs {}, not {current}; the update helper restarts it again, 16 minutes apart at most",
+                    r.times, r.error, self.runs
+                ));
+            }
+        }
+        if let Some(r) = &self.rest {
+            lines.push(format!(
+                "POINTING NOT FINISHED {} time(s): {}; the service is pointed at {current}, and the rest of its pointing (on Windows the firewall rule that lets the tills on the LAN reach it) is tried again at {}, with no stop and no restart",
+                r.times,
+                r.error,
+                rfc3339(r.next_at())
+            ));
+        }
+        if let Some(r) = self.restarted.as_ref().filter(|_| self.refused.is_none()) {
+            lines.push(format!(
+                "RESTART LOST {} time(s): {}, though the service is pointed at {current}; the update helper restarts it again at {}, 16 minutes apart at most",
+                r.times,
+                r.error,
+                rfc3339(r.next_at())
+            ));
+        }
+        lines
+    }
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// B47: how many names of asks taken the state keeps.
+pub const ASKS_KEPT: usize = 20;
+
+/// B47 (FR-20.126): a way back a person asked ([`UpdateState::going_back`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GoingBack {
+    /// The version left: confirmed, kept on disk, and the one whose helper runs while the mark stands.
+    pub left: String,
+    /// The version gone back to.
+    pub to: String,
+    /// Unix seconds: when it was marked.
+    pub at: i64,
+    /// Who asked: `person:<OS user>` at the server.
+    pub by: String,
+    /// Why, in the person's words.
+    pub reason: String,
+    /// The ask from the shop's page or the cloud it answers, by its name (B48); none at the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
+}
+
+/// B47 (FR-20.126): the return to the version left ([`UpdateState::returned`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Returned {
+    /// The version returned to: the one the person left.
+    pub version: String,
+    /// The version gone back to, which did not run.
+    pub from: String,
+    /// Unix seconds.
+    pub at: i64,
+    /// What the watch of the version gone back to saw.
+    pub reason: String,
+    /// The steps `version` had applied are applied again at the first start after the return
+    /// (`migration_hold::decide` names it), until the helper's watch of that start has CONFIRMED it
+    /// (B47 mend 3, F-A: never a watch that failed, or a start that never came), or the supervisor has
+    /// recorded that start's API serving with them applied (`migration_hold::AgainDone`).
+    pub steps_again: bool,
+    /// B47 mend 3 (F-F, row 73): the return's own start, as its watch judged it. None while it is not
+    /// judged: the return is still being made ([`UpdateState::return_pending`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<ReturnVerdict>,
+    /// B47 mend 3 (F-A): the restarts later runs of the helper made for the return, the version
+    /// returned to not running (its restart refused while systemd's bus was away, #1062, or lost),
+    /// each [`return_restart_wait`] after the last. B47 mend 4 (finding 3): never a cap: a restart
+    /// refused or lost says nothing of the version returned to, and is tried again, 16 minutes apart
+    /// at most, for as long as it takes; only that version's own start failing its watch judges it.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub restarts: u32,
+    /// Unix seconds: when the return's last restart was asked, its own or a later run's.
+    pub restarted_at: i64,
+    /// B47 mend 4 (finding 3): what the last look of a run saw while the return is not judged: what
+    /// runs instead of the version returned to, and whether the restart for it was refused. Empty
+    /// until a run has looked. Said by [`Returned::said`], so the status says truthfully what runs.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub seen: String,
+    /// B47 mend 4 (finding 2): when the record ended, and why: a later version confirmed, or, after
+    /// a failed verdict, the version returned to seen serving (a person restarted it). Kept as
+    /// history; the status, the alarm and the wake read only a record that has not ended
+    /// ([`UpdateState::return_live`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended: Option<ReturnEnded>,
+    /// B47 mend 5 (F3): while nothing runs and the run that waits to restart it has an end (the
+    /// helper's unit on Linux, `TimeoutStartSec`), that end in unix seconds: no supervisor wakes a
+    /// later run, so after it the restart comes only at the next start of the service. None while
+    /// another version runs (its supervisor wakes the helper), or where the run has no end (Windows).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retried_until: Option<i64>,
+}
+
+/// B47 mend 5 (F1): one run of the supervisor, as the helper tells it from another: its process,
+/// and its start in unix seconds by its own account (`uptimeSecs` taken from the time it answered),
+/// None when it gave no answer and only the service manager named its process.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SupervisorRun {
+    pub pid: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started: Option<i64>,
+}
+
+/// B47 mend 5 (F1): how far apart two accounts of one supervisor's start may be (whole seconds, and
+/// the moment between its start and its wake's first look). Its process is what tells two runs apart;
+/// the start keeps a process id used again (another boot, a wrap) from passing for the one judged.
+pub const SAME_RUN_SECS: i64 = 120;
+
+impl SupervisorRun {
+    /// Whether `other` is this same run of the supervisor.
+    pub fn is(&self, other: &SupervisorRun) -> bool {
+        self.pid == other.pid && self.started.zip(other.started).is_none_or(|(a, b)| (a - b).abs() <= SAME_RUN_SECS)
+    }
+}
+
+/// B47 mend 4 (finding 2): how a return's record ended ([`Returned::ended`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReturnEnded {
+    /// Unix seconds.
+    pub at: i64,
+    pub why: String,
+}
+
+/// B47 mend 3 (F-F): how the start of the version returned to was judged ([`Returned::verdict`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReturnVerdict {
+    /// It ran through its watch: it runs again, with the fault it was left for.
+    pub ran: bool,
+    /// Unix seconds.
+    pub at: i64,
+    /// Why not, when it did not run.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    /// B47 mend 5 (F1): the run of the supervisor that ran the version when it was judged not to run
+    /// (its API exited, or did not serve, under it); None when none ran. That supervisor runs on (its
+    /// API restarted with no end, `Restart=always`), and only a start AFTER it is woken for and watched
+    /// ([`Returned::started_after_verdict`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub judged: Option<SupervisorRun>,
+}
+
+/// B47 mend 3 (F-A): how long after the return's last restart the next is made, `made` restarts in:
+/// a minute, doubled each time, 16 minutes at most. B47 mend 4 (finding 3): and then every 16
+/// minutes, with no end, while the restart is refused or another version answers.
+pub fn return_restart_wait(made: u32) -> i64 {
+    60 << made.min(4)
+}
+
+impl Returned {
+    /// B47 mend 3 (F-A): when the next restart for the return is due, while another version answers.
+    /// B47 mend 4 (finding 3): always one; a service that runs nothing is restarted at once
+    /// (`helper.rs#return_watch`).
+    pub fn next_restart_at(&self) -> i64 {
+        self.restarted_at.saturating_add(return_restart_wait(self.restarts))
+    }
+
+    /// B47 mend 3 (F-F, row 73): the return failed too: no version serves, and a person must act.
+    /// B47 mend 4 (finding 2): not once the record has ended.
+    pub fn person_needed(&self) -> bool {
+        self.ended.is_none() && self.verdict.as_ref().is_some_and(|v| !v.ran)
+    }
+
+    /// B47 mend 5 (F1): whether `run`, a supervisor that runs the version now, was started after the
+    /// failed verdict: never the run judged ([`ReturnVerdict::judged`]); any run when none ran then.
+    pub fn started_after_verdict(&self, run: &SupervisorRun) -> bool {
+        self.person_needed() && !self.verdict.as_ref().and_then(|v| v.judged.as_ref()).is_some_and(|j| j.is(run))
+    }
+
+    /// B47 mend 3 (F-F): the return in words, as `update status` and the API's status say it: being
+    /// made, made, or failed too. B47 mend 4 (finding 3): while it is being made, what a run saw
+    /// running instead, once one has looked. B47 mend 5 (F3): while nothing runs and the run that
+    /// restarts it has an end, until when, and what comes after.
+    pub fn said(&self) -> String {
+        match &self.verdict {
+            None if !self.seen.is_empty() && self.retried_until.is_some() => format!(
+                "{} did not run ({}): the server is returning to {} by itself, and does not run it yet: {}; the update helper restarts the service for it, every 16 minutes at most, until {} (the end of its run), and after that only at the next start of the service: a restart of the machine, or a person's `sudo systemctl start lgr-server` ({} restart(s) so far)",
+                self.from,
+                self.reason,
+                self.version,
+                self.seen,
+                self.retried_until.and_then(|t| time::OffsetDateTime::from_unix_timestamp(t).ok()).and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok()).unwrap_or_default(),
+                self.restarts
+            ),
+            None if !self.seen.is_empty() => format!(
+                "{} did not run ({}): the server is returning to {} by itself, and does not run it yet: {}; the service is restarted for it again, every 16 minutes at most ({} restart(s) so far)",
+                self.from, self.reason, self.version, self.seen, self.restarts
+            ),
+            None => format!("{} did not run ({}): the server is returning to {} by itself, and watches its start", self.from, self.reason, self.version),
+            Some(v) if v.ran => format!("{} did not run ({}): the server returned to {}, and runs it with the fault it was left for", self.from, self.reason, self.version),
+            Some(v) => format!(
+                "{} did not run ({}), and {}, returned to, did not run either ({}): no version serves, and a person must act at the machine",
+                self.from, self.reason, self.version, v.reason
+            ),
+        }
+    }
+}
+
+/// B47 mend 4 (finding 4): why `update settle` and `update back` refuse while a return is not judged.
+struct ReturnPending<'a>(&'a Returned);
+
+impl std::fmt::Display for ReturnPending<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let r = self.0;
+        write!(
+            f,
+            "the way back to {} failed, and the server is returning to {} by itself: its start is not yet judged, and nothing is settled or gone back from until it is (`lgr-server update status` says how it stands)",
+            r.from, r.version
+        )
+    }
+}
+
+/// B46 (FR-20.123): the way back from a confirmed version stays open for [`SETTLE_DAYS`] days on
+/// which it ran, or until a person settles it (`lgr-server update settle`), and never before its
+/// confirmation. While it is open the contract steps stay held (`migration_hold.rs`), the database's
+/// compatibility version is not raised (`fcv.rs`), a unique index that waits is not built
+/// (`packages/db/src/indexes/verify.ts`), and no newer version is switched to ([`plan`]).
+pub const SETTLE_DAYS: usize = 7;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Confirmation {
+    /// The version it speaks for: only the last known good one's is read.
+    pub version: String,
+    /// Unix seconds: when it was confirmed.
+    pub at: i64,
+    /// The dates it ran on (`YYYY-MM-DD`, the machine's own clock and zone), each once: a clock that
+    /// jumps, forwards or backwards, adds the one date it jumped to, one day at most.
+    pub days: Vec<String>,
+    /// Unix seconds: when it was settled. None while the way back is open.
+    pub settled_at: Option<i64>,
+    /// `days` (the last day counted), `person:<user>` (`update settle`, with the OS user who asked) or
+    /// `install` (a first install, which has nothing to go back to).
+    pub settled_by: Option<String>,
+    /// B46-W3: settled by `update settle` from a missing state: no watch confirmed this version, and
+    /// nothing proves it but the clean minutes its API had served when a person settled it. Written
+    /// only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unproven: bool,
+}
+
+/// B46: where a version stands after its confirmation ([`UpdateState::way_back`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WayBack {
+    /// It is not the confirmed version: watched, or not the one the state names (why).
+    NotConfirmed(String),
+    /// Confirmed, and the way back to the version before is still open: these days are counted.
+    Open { days: Vec<String> },
+    /// Confirmed and settled: the version before can no longer be gone back to.
+    Settled,
+}
+
+/// What counting a day did ([`UpdateState::count_day`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Counted {
+    /// Nothing to count: the version is not confirmed, or it is settled already.
+    Nothing,
+    /// The date was counted before: a day is counted once.
+    Already(usize),
+    /// A new day: this many are counted now.
+    Day(usize),
+    /// The last day counted: the version is settled now.
+    Settled,
+}
+
+/// What `update settle` did ([`UpdateState::settle`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settle {
+    /// Settled now.
+    Now,
+    /// It was settled already (by its days, a person, or before B46).
+    Already,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -495,13 +960,66 @@ pub fn now_secs() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// B46 (FR-20.123): no `state.json` on a root that has versions on disk. Not read as a state with
+/// nothing installed: that would tell the API `try` (its contract steps would run while a way back
+/// may be open) and let a newer version in as a first install. It is held as a state that cannot be
+/// read is, until a person's `lgr-server update settle` writes one for the version that serves, which it
+/// does only once that version's API has served the watch's clean minutes and no helper run, watch
+/// or install is in progress (`helper::settle_missing`), and marks `unproven`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateMissing {
+    pub file: PathBuf,
+    /// The versions on disk, newest first.
+    pub on_disk: Vec<String>,
+}
+
+impl std::fmt::Display for StateMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is missing while {} is on disk: held as a state that cannot be read (contract steps held, no update). `lgr-server update settle` writes it for the version that serves, once its API has served the watch's clean minutes (5 unless tuned) and no update runs; that version is then settled with no proven confirmation",
+            self.file.display(),
+            self.on_disk.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for StateMissing {}
+
+/// B46: the status's short word for a missing state (what global keeps of a reason: 160 characters).
+pub const STATE_MISSING_REASON: &str = "update state missing: contract steps held, no update; `lgr-server update settle` writes it once the version that serves ran 5 clean minutes and no update runs";
+
 impl UpdateState {
+    /// The state, or an error when it cannot be read. ⚠ B46: a missing file is a state with nothing
+    /// installed only where no version is on disk; on a root that has one it is [`StateMissing`].
     pub fn load(root: &Root) -> Result<Self> {
+        Self::load_beside(root, None)
+    }
+
+    /// [`UpdateState::load`] for a package's install, right after it unpacked `unpacked` new: that
+    /// version alone on disk is a first install, not a lost state.
+    pub fn load_for_install(root: &Root, unpacked: Option<&str>) -> Result<Self> {
+        Self::load_beside(root, unpacked)
+    }
+
+    fn load_beside(root: &Root, unpacked: Option<&str>) -> Result<Self> {
         match std::fs::read_to_string(root.state_file()) {
             Ok(t) => serde_json::from_str(&t).with_context(|| format!("{} is damaged", root.state_file().display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let on_disk: Vec<String> = root.installed().into_iter().filter(|v| Some(v.as_str()) != unpacked).collect();
+                if on_disk.is_empty() {
+                    Ok(Self::default())
+                } else {
+                    Err(anyhow::Error::new(StateMissing { file: root.state_file(), on_disk }))
+                }
+            }
             Err(e) => Err(e).with_context(|| format!("reading {}", root.state_file().display())),
         }
+    }
+
+    /// B46: whether `e` is a [`StateMissing`].
+    pub fn is_missing(e: &anyhow::Error) -> bool {
+        e.downcast_ref::<StateMissing>().is_some()
     }
 
     /// Written beside the file, flushed and renamed over it: a crash or a power cut leaves the old
@@ -524,12 +1042,315 @@ impl UpdateState {
         self.failed.drain(..excess);
     }
 
+    /// B46: where `version` stands after its confirmation. A record for another version (a state
+    /// someone wrote by hand) is an open way back whose days start again: never settled by default.
+    pub fn way_back(&self, version: &str) -> WayBack {
+        if let Some(a) = self.attempting.as_ref().filter(|a| a.version == version) {
+            return WayBack::NotConfirmed(format!("{} is not confirmed yet: the watch of the update confirms it after five clean minutes", a.version));
+        }
+        if version.is_empty() || self.last_known_good != version {
+            return WayBack::NotConfirmed(format!("the update state does not name {version} as the version known good"));
+        }
+        match &self.confirmation {
+            None => WayBack::Settled,
+            Some(c) if c.version == version && c.settled_at.is_some() => WayBack::Settled,
+            Some(c) if c.version == version => WayBack::Open { days: c.days.clone() },
+            Some(_) => WayBack::Open { days: vec![] },
+        }
+    }
+
+    /// B46: why no newer version is switched to now, while the way back from the last known good
+    /// version is open; None once it is settled.
+    pub fn way_back_open(&self) -> Option<String> {
+        let WayBack::Open { days } = self.way_back(&self.last_known_good) else { return None };
+        let to = if self.previous.is_empty() { "the version before".to_string() } else { self.previous.clone() };
+        Some(format!(
+            "the way back from {} to {to} stays open for {} more day(s) on which it runs ({} of {SETTLE_DAYS} counted): `lgr-server update settle` ends it sooner",
+            self.last_known_good,
+            SETTLE_DAYS.saturating_sub(days.len()),
+            days.len()
+        ))
+    }
+
+    /// B46: count `today` as a day `version` ran on, once a date, and settle it on the last
+    /// ([`SETTLE_DAYS`]). Only for the confirmed version whose way back is open.
+    pub fn count_day(&mut self, version: &str, today: time::Date, now: i64) -> Counted {
+        if !matches!(self.way_back(version), WayBack::Open { .. }) {
+            return Counted::Nothing;
+        }
+        let c = self.confirmation.get_or_insert_with(Confirmation::default);
+        if c.version != version {
+            *c = Confirmation { version: version.to_string(), at: now, ..Default::default() };
+        }
+        let day = today.to_string();
+        if c.days.contains(&day) {
+            return Counted::Already(c.days.len());
+        }
+        c.days.push(day);
+        if c.days.len() >= SETTLE_DAYS {
+            c.settled_at = Some(now);
+            c.settled_by = Some("days".into());
+            return Counted::Settled;
+        }
+        Counted::Day(c.days.len())
+    }
+
+    /// B46: `lgr-server update settle`: the version that runs settled now, on the word of `by`
+    /// (`person:<user>`). Refused, with the reason, while it is not confirmed: it may still be gone
+    /// back from by itself, and once settled its contract steps run, after which the version before
+    /// could not read the data (the design's row 66).
+    pub fn settle(&mut self, now: i64, by: &str) -> std::result::Result<Settle, String> {
+        let version = self.current.clone();
+        if version.is_empty() {
+            return Err("no version is installed here: there is nothing to settle".into());
+        }
+        if let Some(a) = &self.attempting {
+            return Err(format!("{} is not confirmed yet, and is not settled: the watch of the update confirms it after five clean minutes of running, and it may be settled after that", a.version));
+        }
+        // B47: the person who went back still decides; nothing is settled while that way back is watched.
+        if let Some(m) = &self.going_back {
+            return Err(format!("a way back from {} to {} is watched: nothing is settled until it ends (`lgr-server update status` says how it stands)", m.left, m.to));
+        }
+        // B47 mend 4 (finding 4): nor while the return after a failed way back is not judged: as during
+        // any watch (B46), and the version may yet not run.
+        if let Some(r) = self.return_pending() {
+            return Err(ReturnPending(r).to_string());
+        }
+        match self.way_back(&version) {
+            WayBack::NotConfirmed(why) => Err(format!("{version} is not settled: {why}")),
+            WayBack::Settled => Ok(Settle::Already),
+            WayBack::Open { .. } => {
+                let c = self.confirmation.get_or_insert_with(Confirmation::default);
+                if c.version != version {
+                    *c = Confirmation { version: version.clone(), at: now, ..Default::default() };
+                }
+                c.settled_at = Some(now);
+                c.settled_by = Some(by.to_string());
+                Ok(Settle::Now)
+            }
+        }
+    }
+
+    /// B47 (FR-20.126): the version a person's way back goes to now, or why there is none: it is made
+    /// only after the confirmation and before the version is settled, to the version before, kept on
+    /// disk, and never while another way back is watched. The release's own line is judged apart
+    /// ([`ReleaseLines::back_refused`]), and the version's home on disk by the caller.
+    pub fn back_to(&self) -> std::result::Result<String, String> {
+        if let Some(m) = &self.going_back {
+            return Err(format!("a way back from {} to {} is under way, asked by {}: the update helper watches {} and returns to {} by itself if it does not run", m.left, m.to, m.by, m.to, m.left));
+        }
+        if let Some(a) = &self.attempting {
+            return Err(format!("{} is still watched: it goes back to {} by itself if it fails its watch, and a person's way back is asked once it is confirmed", a.version, a.from));
+        }
+        // B47 mend 4 (finding 4): the return after a failed way back, not yet judged, is a watch too.
+        if let Some(r) = self.return_pending() {
+            return Err(ReturnPending(r).to_string());
+        }
+        let v = self.current.clone();
+        if v.is_empty() {
+            return Err("no version is installed here: there is nothing to go back from".into());
+        }
+        match self.way_back(&v) {
+            WayBack::NotConfirmed(why) => Err(format!("no way back from {v}: {why}")),
+            WayBack::Settled => Err(format!("{v} is settled: its contract steps ran, the version before can no longer read the data, and there is no way back to it (the next release is the way forward)")),
+            WayBack::Open { .. } if self.previous.is_empty() || self.previous == v => Err(format!("no version before {v} is kept here: there is nothing to go back to")),
+            WayBack::Open { .. } => Ok(self.previous.clone()),
+        }
+    }
+
+    /// B47: the state with a person's way back marked, before it is made: the service is to start the
+    /// version gone back to, the version left is on the failed list (never installed again by itself,
+    /// `plan`), and stays the known good one, whose helper runs, until the mark ends. Counted, and the
+    /// ask it answers, if any, taken.
+    pub fn going_back_marked(&self, mark: GoingBack) -> UpdateState {
+        let mut s = self.clone();
+        s.current = mark.to.clone();
+        s.record_failure(&mark.left, &format!("gone back from by {}: {}", mark.by, mark.reason));
+        if let Some(ask) = &mark.ask {
+            s.take_ask(ask);
+        }
+        s.ways_back += 1;
+        s.going_back = Some(mark);
+        s
+    }
+
+    /// B47: the watch of the version gone back to passed: the mark ends, and that version is the known
+    /// good one again, settled as it was before the update it is back from (B46 lets no newer version
+    /// in before the one it replaces is settled). Nothing when `mark` is not the one that stands.
+    pub fn back_made(&self, mark: &GoingBack, now: i64) -> UpdateState {
+        let mut s = self.clone();
+        if s.going_back.as_ref() != Some(mark) {
+            return s;
+        }
+        s.going_back = None;
+        // B47 mend 4 (finding 2): a version confirmed: an earlier return's record ends.
+        s.end_return(now, &format!("{} was confirmed after a later way back", mark.to));
+        s.current = mark.to.clone();
+        s.last_known_good = mark.to.clone();
+        s.previous = String::new();
+        s.confirmation = Some(Confirmation { version: mark.to.clone(), at: now, days: vec![], settled_at: Some(now), settled_by: Some("way back".into()), unproven: false });
+        s
+    }
+
+    /// B47 (row 65): the version gone back to failed the watch's numbers: the return to the version
+    /// left, marked before it is made, once. The mark ends with it, the version left is taken off the
+    /// failed list, and its steps are applied again at the first start after it ([`Returned`]). Its
+    /// confirmation stands as it was: the way back stays open, and the person decides. Nothing when
+    /// `mark` is not the one that stands.
+    pub fn returned_to_left(&self, mark: &GoingBack, reason: &str, now: i64) -> UpdateState {
+        let mut s = self.clone();
+        if s.going_back.as_ref() != Some(mark) {
+            return s;
+        }
+        s.going_back = None;
+        s.current = mark.left.clone();
+        s.failed.retain(|f| f.version != mark.left);
+        s.returned = Some(Returned { version: mark.left.clone(), from: mark.to.clone(), at: now, reason: reason.to_string(), steps_again: true, restarted_at: now, ..Default::default() });
+        s
+    }
+
+    /// B47 mend 3 (F-A): the return not yet judged, while the state still names its version and marks
+    /// nothing else: every run of the helper takes it up until its start is judged (`helper.rs#return_watch`).
+    pub fn return_pending(&self) -> Option<&Returned> {
+        if self.attempting.is_some() || self.going_back.is_some() {
+            return None;
+        }
+        self.return_live().filter(|r| r.verdict.is_none() && r.version == self.current && !r.version.is_empty())
+    }
+
+    /// B47 mend 4 (finding 2): the return's record, while it has not ended: what `update status`, the
+    /// API's `wayBack.returned` and the supervisor's wake read. An ended one is history.
+    pub fn return_live(&self) -> Option<&Returned> {
+        self.returned.as_ref().filter(|r| r.ended.is_none())
+    }
+
+    /// B47 mend 4 (finding 2): the return's record ended now, for `why`, if it has not.
+    fn end_return(&mut self, now: i64, why: &str) {
+        if let Some(r) = self.returned.as_mut().filter(|r| r.ended.is_none()) {
+            r.ended = Some(ReturnEnded { at: now, why: why.to_string() });
+        }
+    }
+
+    /// B47 mend 4 (finding 2): after a return judged failed, the version returned to (`serving`) ran
+    /// clean again, and the alarm ends. None when nothing changes. B47 mend 5 (F1): ONLY once a start
+    /// after the verdict ([`Returned::started_after_verdict`]) has passed the watch's full numbers
+    /// (`helper.rs#return_started_again`): never because it serves now, which the supervisor that was
+    /// judged does between its API's crashes.
+    pub fn return_served(&self, serving: &str, now: i64) -> Option<UpdateState> {
+        let r = self.return_live().filter(|r| r.person_needed() && r.version == serving)?;
+        let why = format!("{} was started again after the return was judged failed, and ran clean through its watch", r.version);
+        let mut s = self.clone();
+        s.end_return(now, &why);
+        Some(s)
+    }
+
+    /// B47 mend 5 (F1): the supervisor run (`judged`) that ran the version returned to when its return
+    /// (`at`) was judged failed, so that run is never taken for a start after the verdict.
+    pub fn return_judged_by(&self, at: i64, judged: Option<SupervisorRun>) -> UpdateState {
+        let mut s = self.clone();
+        if let Some(v) = s.returned.as_mut().filter(|r| r.at == at && r.ended.is_none()).and_then(|r| r.verdict.as_mut()).filter(|v| !v.ran) {
+            v.judged = judged;
+        }
+        s
+    }
+
+    /// B47 mend 5 (F1): a start after the failed verdict of the return (`at`) failed the watch too:
+    /// the verdict now names it (`why`, `now`, its supervisor run `judged`), so it is woken for no more.
+    pub fn return_failed_again(&self, at: i64, why: &str, now: i64, judged: Option<SupervisorRun>) -> UpdateState {
+        let mut s = self.clone();
+        if let Some(v) = s.returned.as_mut().filter(|r| r.at == at && r.ended.is_none()).and_then(|r| r.verdict.as_mut()).filter(|v| !v.ran) {
+            v.at = now;
+            v.reason = why.to_string();
+            v.judged = judged;
+        }
+        s
+    }
+
+    /// B47 mend 4 (finding 3): what a run saw running instead of the version returned to (`at`).
+    pub fn return_seen(&self, at: i64, seen: &str) -> UpdateState {
+        let mut s = self.clone();
+        if let Some(r) = s.returned.as_mut().filter(|r| r.at == at && r.verdict.is_none()) {
+            r.seen = seen.to_string();
+            r.retried_until = None;
+        }
+        s
+    }
+
+    /// B47 mend 5 (F3): nothing runs for the return (`at`), and the run that waits to restart it ends
+    /// at `until` (None: it has no end).
+    pub fn return_waits(&self, at: i64, until: Option<i64>) -> UpdateState {
+        let mut s = self.clone();
+        if let Some(r) = s.returned.as_mut().filter(|r| r.at == at && r.verdict.is_none()) {
+            r.retried_until = until;
+        }
+        s
+    }
+
+    /// B47 mend 3 (F-A, F-F): the start after the return (`at`) judged: ran (`Ok`), or not, and why.
+    /// Only a start that ran ends `steps_again`: its steps were applied again at it and its API served.
+    /// A start that failed, or never came, leaves them to the first start that serves, and the
+    /// supervisor's record (`migration_hold::AgainDone`, keyed on `at`) keeps that to one start.
+    /// Nothing when the return that stands is another one, or judged already.
+    pub fn return_judged(&self, at: i64, ran: std::result::Result<(), String>, now: i64) -> UpdateState {
+        let mut s = self.clone();
+        if let Some(r) = s.returned.as_mut().filter(|r| r.at == at && r.verdict.is_none()) {
+            if ran.is_ok() {
+                r.steps_again = false;
+            }
+            r.verdict = Some(ReturnVerdict { ran: ran.is_ok(), at: now, reason: ran.err().unwrap_or_default(), judged: None });
+        }
+        s
+    }
+
+    /// B47 mend 3 (F-A): a restart for the return (`at`) asked now, counted for the wait before the
+    /// next ([`return_restart_wait`]); B47 mend 4: with what was seen running instead (`seen`).
+    pub fn return_restarted(&self, at: i64, now: i64, seen: &str) -> UpdateState {
+        let mut s = self.clone();
+        if let Some(r) = s.returned.as_mut().filter(|r| r.at == at && r.verdict.is_none()) {
+            r.restarts += 1;
+            r.restarted_at = now;
+            r.seen = seen.to_string();
+            r.retried_until = None;
+        }
+        s
+    }
+
+    /// B47 (row 91): whether an ask for a way back from `from` is acted on: `Err` with why when it is
+    /// a copy of one taken, or names a version that does not run, which the helper acknowledges and
+    /// does not act on. The asks come by the shop's page and the cloud (B48), which act on it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn ask_verdict(&self, ask: &str, from: &str) -> std::result::Result<(), String> {
+        if self.asks_taken.iter().any(|a| a == ask) {
+            return Err(format!("the ask {ask} was taken already: acknowledged, and not acted on again"));
+        }
+        if from != self.current {
+            return Err(format!("the ask {ask} goes back from {from}, and {} runs: acknowledged, and not acted on", self.current));
+        }
+        Ok(())
+    }
+
+    fn take_ask(&mut self, ask: &str) {
+        self.asks_taken.retain(|a| a != ask);
+        self.asks_taken.push(ask.to_string());
+        let excess = self.asks_taken.len().saturating_sub(ASKS_KEPT);
+        self.asks_taken.drain(..excess);
+    }
+
     /// The versions that must stay on disk: what runs, what it goes back to, and the one before.
+    /// B47: and both versions of a way back a person asked, while its mark stands.
     pub fn keep(&self) -> Vec<String> {
         let mut keep = vec![self.current.clone(), self.last_known_good.clone(), self.previous.clone()];
         if let Some(a) = &self.attempting {
             keep.push(a.version.clone());
             keep.push(a.from.clone());
+        }
+        if let Some(m) = &self.going_back {
+            keep.push(m.left.clone());
+            keep.push(m.to.clone());
+        }
+        // B47 mend 6: a version that runs while the service could not be pointed away from it.
+        if let Some(f) = &self.serving {
+            keep.push(f.runs.clone());
         }
         keep.retain(|v| !v.is_empty());
         keep.sort();
@@ -619,7 +1440,20 @@ pub fn plan(state: &UpdateState, candidate: &str, current_exists: bool) -> Plan 
     if version::parse(candidate).is_none() {
         return Plan::Refused(format!("{candidate:?} is not a version"));
     }
+    // B47: while a way back a person asked is watched, nothing else is switched to: the version left
+    // must stay on disk and its helper run, so the return to it can be made.
+    if let Some(m) = state.going_back.as_ref().filter(|_| candidate != state.current) {
+        return Plan::Refused(format!("{candidate} is not switched to while the way back from {} to {} is watched", m.left, m.to));
+    }
     if state.current.is_empty() || !current_exists {
+        // B46: a damaged current home is no first install while the way back is open: a newer version
+        // put in its place would close it, unwatched. What repairs it is the same version's package
+        // (`install_bundle` replaces the home, and the plan is then `Same`).
+        if candidate != state.current {
+            if let Some(why) = state.way_back_open() {
+                return Plan::Refused(format!("{candidate} is not switched to while {why}; a damaged {} is repaired by its own package", state.current));
+            }
+        }
         return Plan::First;
     }
     if candidate == state.current {
@@ -634,6 +1468,11 @@ pub fn plan(state: &UpdateState, candidate: &str, current_exists: bool) -> Plan 
     if !version::is_upgrade(floor, candidate) {
         return Plan::Refused(format!("{candidate} is not newer than {floor}: an update is never a downgrade"));
     }
+    // B46: two versions are kept, and a newer one would take the place of the version before while
+    // the way back to it is open. Never ended by a newer offer by itself: a person settles first.
+    if let Some(why) = state.way_back_open() {
+        return Plan::Refused(format!("{candidate} is not switched to while {why}"));
+    }
     Plan::Attempt {
         // ⚠ Back to the last version KNOWN good, not to an attempt still being watched.
         from: if state.last_known_good.is_empty() { state.current.clone() } else { state.last_known_good.clone() },
@@ -645,9 +1484,21 @@ pub fn apply(state: &UpdateState, candidate: &str, plan: &Plan, by: &str) -> Upd
     let mut s = state.clone();
     match plan {
         Plan::First => {
+            // B46: settled at once only where the state names no known good version: a real first
+            // install, with nothing to go back to. Over a known good version (a damaged home planned
+            // as first) its record is kept when it names the same version, and is otherwise a new one,
+            // open: never settled by an install.
+            let known = !s.last_known_good.is_empty();
+            let same = known && s.last_known_good == candidate;
             s.current = candidate.to_string();
             s.last_known_good = candidate.to_string();
             s.attempting = None;
+            let now = now_secs();
+            if !known {
+                s.confirmation = Some(Confirmation { version: candidate.to_string(), at: now, days: vec![], settled_at: Some(now), settled_by: Some("install".into()), unproven: false });
+            } else if !same {
+                s.confirmation = Some(Confirmation { version: candidate.to_string(), at: now, ..Default::default() });
+            }
         }
         Plan::Attempt { from } => {
             s.attempting = Some(Attempt { version: candidate.to_string(), from: from.clone(), at: now_secs(), by: by.to_string() });
@@ -659,13 +1510,18 @@ pub fn apply(state: &UpdateState, candidate: &str, plan: &Plan, by: &str) -> Upd
 }
 
 /// The attempt ran cleanly: it is the known good version now, and the one it replaced is kept as
-/// the previous.
+/// the previous. B46: confirmed now, and not settled: the way back to the previous stays open, and
+/// its days are counted from here ([`UpdateState::count_day`]), in the same save.
 pub fn confirmed(state: &UpdateState, attempt: &Attempt) -> UpdateState {
     let mut s = state.clone();
     if s.attempting.as_ref() == Some(attempt) {
         s.previous = attempt.from.clone();
         s.last_known_good = attempt.version.clone();
         s.attempting = None;
+        let now = now_secs();
+        s.confirmation = Some(Confirmation { version: attempt.version.clone(), at: now, ..Default::default() });
+        // B47 mend 4 (finding 2): a later version confirmed: the return's record, and its alarm, end.
+        s.end_return(now, &format!("{} was confirmed after it", attempt.version));
     }
     s
 }
@@ -677,6 +1533,8 @@ pub fn rolled_back(state: &UpdateState, attempt: &Attempt, reason: &str) -> Upda
         s.current = attempt.from.clone();
         s.attempting = None;
         s.record_failure(&attempt.version, reason);
+        // B47 (row 91): every way back recorded is counted.
+        s.ways_back += 1;
     }
     s
 }
@@ -695,9 +1553,22 @@ pub fn to_prune(installed: &[String], state: &UpdateState) -> Vec<String> {
 // ---------------------------------------------------------------------------------------------
 // One at a time
 
+/// B46-W3: the file of [`Lock::helper_run`], in `update/`.
+pub const HELPER_RUN_LOCK: &str = "helper-run.lock";
+
 /// Held while a version is installed or switched: the package's action, the helper and an operator
 /// never interleave. An OS lock, released if the holder dies.
-pub struct Lock(#[allow(dead_code)] std::fs::File);
+pub struct Lock(std::fs::File);
+
+/// Unlocked at once when dropped: on Windows a lock left to the handle's close is released "when the
+/// system has resources to" (LockFileEx), which let a settle's check of the run mark outlast its
+/// instant and a run that started then go unmarked (B46-RV3 F1). A process that dies is still released
+/// by the OS.
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 impl Lock {
     pub fn take(root: &Root, wait: std::time::Duration) -> Result<Lock> {
@@ -707,8 +1578,32 @@ impl Lock {
     /// [`Lock::take`], with `None` when another holder keeps the lock past `wait`: the caller then
     /// says what that means in its own words.
     pub fn take_within(root: &Root, wait: std::time::Duration) -> Result<Option<Lock>> {
+        Self::take_named(root, "lock", wait)
+    }
+
+    /// B46-W3: held by the update helper's run from its start to its end (`helper::run`), its watch
+    /// outside the update lock included: what tells a person's `update settle` that a run or a watch
+    /// is in progress, even where the state that would name the watch is missing. An OS lock, as the
+    /// update lock is: released when the run ends or dies. None when another run holds it.
+    pub fn helper_run(root: &Root) -> Result<Option<Lock>> {
+        Self::helper_run_within(root, std::time::Duration::ZERO)
+    }
+
+    /// [`Lock::helper_run`], waiting up to `wait` for it: a run takes its mark with a little patience,
+    /// as a settle's check ([`Lock::helper_runs`]) holds it for an instant and must not leave a run
+    /// that starts in that instant unmarked for its whole length (B46-RV3 F1).
+    pub fn helper_run_within(root: &Root, wait: std::time::Duration) -> Result<Option<Lock>> {
+        Self::take_named(root, HELPER_RUN_LOCK, wait)
+    }
+
+    /// B46-W3: whether a run of the update helper holds [`Lock::helper_run`] now.
+    pub fn helper_runs(root: &Root) -> Result<bool> {
+        Ok(Self::helper_run(root)?.is_none())
+    }
+
+    fn take_named(root: &Root, name: &str, wait: std::time::Duration) -> Result<Option<Lock>> {
         readable_dir(&root.update())?;
-        let path = root.update().join("lock");
+        let path = root.update().join(name);
         let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).with_context(|| format!("opening {}", path.display()))?;
         let until = std::time::Instant::now() + wait;
         loop {
@@ -859,6 +1754,166 @@ mod tests {
         assert!(to_prune(&installed, &UpdateState::default()).is_empty(), "a lost state prunes nothing");
     }
 
+    /// B46: a day of the fake clock, in December 2026.
+    fn dec(day: u8) -> time::Date {
+        time::Date::from_calendar_date(2026, time::Month::December, day).unwrap()
+    }
+
+    /// 0.2.0 confirmed over 0.1.0 by this helper: the way back is open, and no day is counted yet.
+    fn just_confirmed() -> UpdateState {
+        let s = apply(&state("0.1.0", "0.1.0"), "0.2.0", &Plan::Attempt { from: "0.1.0".into() }, "helper");
+        confirmed(&s, &s.attempting.clone().unwrap())
+    }
+
+    #[test]
+    fn the_days_are_counted_by_date_once_each_and_the_seventh_settles() {
+        let mut s = just_confirmed();
+        assert_eq!(s.way_back("0.2.0"), WayBack::Open { days: vec![] });
+        assert_eq!(s.count_day("0.2.0", dec(1), 10), Counted::Day(1));
+        // The same date again, at any hour: counted once.
+        assert_eq!(s.count_day("0.2.0", dec(1), 11), Counted::Already(1));
+        for day in 2..=6 {
+            assert_eq!(s.count_day("0.2.0", dec(day), 10), Counted::Day(day as usize));
+        }
+        // The day before the last: still open.
+        assert!(matches!(s.way_back("0.2.0"), WayBack::Open { days } if days.len() == 6));
+        assert!(s.way_back_open().unwrap().contains("1 more day(s)"));
+        // A day the machine was off is not counted: the last is the seventh day it RAN on.
+        assert_eq!(s.count_day("0.2.0", dec(9), 12), Counted::Settled);
+        assert_eq!(s.way_back("0.2.0"), WayBack::Settled);
+        let c = s.confirmation.clone().unwrap();
+        assert_eq!((c.settled_at, c.settled_by.as_deref(), c.days.len()), (Some(12), Some("days"), 7));
+        assert_eq!(s.way_back_open(), None);
+        // Settled: nothing more is counted.
+        assert_eq!(s.count_day("0.2.0", dec(10), 13), Counted::Nothing);
+    }
+
+    #[test]
+    fn a_clock_that_jumps_adds_one_day_at_most() {
+        let mut s = just_confirmed();
+        s.count_day("0.2.0", dec(1), 10);
+        // Forwards a year, then back to the right date: the jump counted one day, the return none.
+        let next_year = time::Date::from_calendar_date(2027, time::Month::December, 1).unwrap();
+        assert_eq!(s.count_day("0.2.0", next_year, 11), Counted::Day(2));
+        assert_eq!(s.count_day("0.2.0", dec(1), 12), Counted::Already(2));
+        // Backwards a month, and back: one day again.
+        assert_eq!(s.count_day("0.2.0", time::Date::from_calendar_date(2026, time::Month::November, 1).unwrap(), 13), Counted::Day(3));
+        assert_eq!(s.count_day("0.2.0", dec(1), 14), Counted::Already(3));
+    }
+
+    #[test]
+    fn settle_is_refused_before_the_confirmation_and_ends_the_days_sooner_after_it() {
+        // Watched: refused, with the reason, and nothing changes.
+        let watched = apply(&state("0.1.0", "0.1.0"), "0.2.0", &Plan::Attempt { from: "0.1.0".into() }, "helper");
+        let mut s = watched.clone();
+        assert!(matches!(s.settle(10, "person:goran"), Err(why) if why.contains("0.2.0 is not confirmed yet") && why.contains("it may be settled after that")));
+        assert_eq!(s, watched);
+        // Nothing installed: refused.
+        assert!(UpdateState::default().settle(10, "person:goran").is_err());
+        // Running and not the version known good (a state someone repaired by hand): refused.
+        let mut repaired = state("0.2.0", "0.1.0");
+        assert!(matches!(repaired.settle(10, "person:goran"), Err(why) if why.contains("does not name 0.2.0 as the version known good")));
+        assert_eq!(repaired, state("0.2.0", "0.1.0"));
+        // Confirmed, two days counted: settled now, on a person's word.
+        let mut s = just_confirmed();
+        s.count_day("0.2.0", dec(1), 10);
+        s.count_day("0.2.0", dec(2), 10);
+        assert_eq!(s.settle(20, "person:goran"), Ok(Settle::Now));
+        assert_eq!(s.way_back("0.2.0"), WayBack::Settled);
+        assert_eq!(s.confirmation.as_ref().and_then(|c| c.settled_by.clone()).as_deref(), Some("person:goran"));
+        assert_eq!(s.settle(21, "person:goran"), Ok(Settle::Already));
+        // A state from before B46 (no record) is settled already.
+        assert_eq!(state("0.2.0", "0.2.0").settle(10, "person:goran"), Ok(Settle::Already));
+    }
+
+    #[test]
+    fn no_newer_version_is_switched_to_while_the_way_back_is_open() {
+        let mut s = just_confirmed();
+        s.count_day("0.2.0", dec(1), 10);
+        // Whoever asks: the helper, an operator's `update apply`, a package. All plan through here.
+        assert!(matches!(plan(&s, "0.3.0", true), Plan::Refused(why) if why.contains("way back from 0.2.0 to 0.1.0 stays open") && why.contains("update settle")));
+        // Still a repair of what runs.
+        assert_eq!(plan(&s, "0.2.0", true), Plan::Same);
+        // Settled: the newer version is an attempt again.
+        s.settle(20, "person:goran").unwrap();
+        assert_eq!(plan(&s, "0.3.0", true), Plan::Attempt { from: "0.2.0".into() });
+    }
+
+    /// B46-W2 F1: a damaged current home over an open way back is no first install. A newer version
+    /// is refused, whatever `current_exists` says; the same version's package repairs it and keeps
+    /// the record; and an install over a known good version never writes settled.
+    #[test]
+    fn a_damaged_home_lets_no_newer_version_in_while_the_way_back_is_open() {
+        let mut s = just_confirmed();
+        s.count_day("0.2.0", dec(1), 10);
+        for whole in [true, false] {
+            assert!(matches!(plan(&s, "0.3.0", whole), Plan::Refused(why) if why.contains("way back from 0.2.0 to 0.1.0 stays open")), "whole: {whole}");
+        }
+        // The same version: a first install of what runs, and its record, open, is kept.
+        assert_eq!(plan(&s, "0.2.0", false), Plan::First);
+        let repaired = apply(&s, "0.2.0", &Plan::First, "package");
+        assert_eq!(repaired.confirmation, s.confirmation);
+        assert!(matches!(repaired.way_back("0.2.0"), WayBack::Open { days } if days.len() == 1));
+        // Settled, a damaged home takes a newer version as a first install: its way back opens, and
+        // is never settled by the install.
+        let mut settled = s.clone();
+        settled.settle(20, "person:goran").unwrap();
+        assert_eq!(plan(&settled, "0.3.0", false), Plan::First);
+        let next = apply(&settled, "0.3.0", &Plan::First, "package");
+        assert_eq!(next.way_back("0.3.0"), WayBack::Open { days: vec![] });
+        assert!(next.way_back_open().is_some());
+        // A state from before B46 (no record) over a damaged home: the same.
+        assert_eq!(apply(&state("0.2.0", "0.2.0"), "0.3.0", &Plan::First, "package").way_back("0.3.0"), WayBack::Open { days: vec![] });
+    }
+
+    /// B46-W2 F2: no state on a root that has versions on disk is no state with nothing installed: it
+    /// is held as a state that cannot be read. A package's first install, whose version alone is on
+    /// disk, still reads an empty state.
+    #[test]
+    fn a_missing_state_on_a_versioned_root_is_not_read_as_nothing_installed() {
+        let t = tempfile::tempdir().unwrap();
+        let root = Root(t.path().to_path_buf());
+        // Nothing on disk: nothing installed.
+        assert_eq!(UpdateState::load(&root).unwrap(), UpdateState::default());
+        std::fs::create_dir_all(root.version_dir("0.1.0")).unwrap();
+        let e = UpdateState::load(&root).unwrap_err();
+        assert!(UpdateState::is_missing(&e), "{e:#}");
+        assert!(format!("{e:#}").contains("0.1.0 is on disk") && format!("{e:#}").contains("update settle"), "{e:#}");
+        // What a package just unpacked, alone on disk: a first install.
+        assert_eq!(UpdateState::load_for_install(&root, Some("0.1.0")).unwrap(), UpdateState::default());
+        // Beside another version: a lost state, never a first install.
+        assert!(UpdateState::is_missing(&UpdateState::load_for_install(&root, Some("0.2.0")).unwrap_err()));
+        assert!(UpdateState::is_missing(&UpdateState::load_for_install(&root, None).unwrap_err()));
+        // A damaged one is no missing one.
+        std::fs::create_dir_all(root.update()).unwrap();
+        std::fs::write(root.state_file(), "{").unwrap();
+        assert!(!UpdateState::is_missing(&UpdateState::load(&root).unwrap_err()));
+        assert!(STATE_MISSING_REASON.chars().count() <= 160);
+    }
+
+    #[test]
+    fn a_first_install_is_settled_at_once_and_a_state_from_before_b46_is_settled() {
+        assert_eq!(plan(&UpdateState::default(), "0.1.0", false), Plan::First);
+        let s = apply(&UpdateState::default(), "0.1.0", &Plan::First, "package");
+        assert_eq!(s.way_back("0.1.0"), WayBack::Settled);
+        assert_eq!(s.confirmation.as_ref().and_then(|c| c.settled_by.clone()).as_deref(), Some("install"));
+        // A state.json a helper from before B46 wrote: no record, read as settled (the known limit:
+        // B46 protects a switch once a B46 version is the known good one).
+        let old: UpdateState = serde_json::from_str(r#"{ "current": "0.1.0", "lastKnownGood": "0.1.0", "previous": "", "attempting": null, "failed": [] }"#).unwrap();
+        assert_eq!(old.way_back("0.1.0"), WayBack::Settled);
+        // A record of another version: open, and its days start again.
+        let mut other = just_confirmed();
+        other.confirmation.as_mut().unwrap().version = "0.1.0".into();
+        assert_eq!(other.way_back("0.2.0"), WayBack::Open { days: vec![] });
+        assert_eq!(other.count_day("0.2.0", dec(3), 30), Counted::Day(1));
+        assert_eq!(other.confirmation.as_ref().map(|c| (c.version.as_str(), c.at)), Some(("0.2.0", 30)));
+        // The record goes with the state, whole.
+        let t = tempfile::tempdir().unwrap();
+        let root = Root(t.path().to_path_buf());
+        other.save(&root).unwrap();
+        assert_eq!(UpdateState::load(&root).unwrap(), other);
+    }
+
     #[test]
     fn failures_are_remembered_and_the_oldest_forgotten() {
         let mut s = UpdateState::default();
@@ -960,6 +2015,117 @@ mod tests {
         home(t.path(), "0.1.0", &[(exe_name(), b"exe")]);
         std::os::unix::fs::symlink("/etc/passwd", t.path().join("passwd")).unwrap();
         assert!(verify_home(t.path()).unwrap_err().to_string().contains("outside"));
+    }
+
+    /// B47 (FR-20.126): the five lines are read from a home's HOME.json beside what the manifest says,
+    /// none in a home from before B47; the fourth refuses a person's way back to an older version.
+    #[test]
+    fn the_five_lines_are_read_and_the_fourth_refuses_a_way_back_to_an_older_version() {
+        let t = tempfile::tempdir().unwrap();
+        let text = r#"{"name":"lgr-server","version":"1.2.0","target":"x","files":1,"bytes":0,"apiKnowsStandby":false,"oldestSupervisor":"1.2.0","oldestApi":"1.2.0","readsBack":"1.1.0","oldestDesktop":null}"#;
+        std::fs::write(t.path().join(MANIFEST), text).unwrap();
+        let lines = ReleaseLines::read(t.path()).unwrap();
+        assert_eq!(lines, ReleaseLines { api_knows_standby: Some(false), oldest_supervisor: Some("1.2.0".into()), oldest_api: Some("1.2.0".into()), reads_back: Some("1.1.0".into()), oldest_desktop: None });
+        assert_eq!(lines.back_refused("1.2.0", "1.1.0"), None);
+        assert_eq!(lines.back_refused("1.2.0", "1.1.5"), None);
+        assert!(lines.back_refused("1.2.0", "1.0.9").unwrap().starts_with("1.2.0 writes what versions older than 1.1.0 cannot read, and 1.0.9 is older"));
+        // A home from before B47 says none: its way back is as built.
+        std::fs::write(t.path().join(MANIFEST), r#"{"name":"lgr-server","version":"1.2.0","target":"x","files":1,"bytes":0}"#).unwrap();
+        assert_eq!(ReleaseLines::read(t.path()).unwrap(), ReleaseLines::default());
+        assert_eq!(ReleaseLines::default().back_refused("1.2.0", "0.0.1"), None);
+    }
+
+    /// B47 mend 4 (findings 4 and 2): while a return is not judged, `update settle` and `update back`
+    /// refuse, as B46 refuses a settle during a watch, and `update back`'s words stay true; judged,
+    /// both are open again. A later version confirmed, by an update or a later way back, ends the
+    /// return's record, kept as history, and its alarm.
+    #[test]
+    fn a_return_not_judged_refuses_settle_and_back_and_a_later_confirmation_ends_its_record() {
+        let open = UpdateState {
+            current: "1.1.0".into(),
+            last_known_good: "1.1.0".into(),
+            previous: "1.0.0".into(),
+            confirmation: Some(Confirmation { version: "1.1.0".into(), at: 5, ..Default::default() }),
+            ..Default::default()
+        };
+        assert_eq!(open.back_to(), Ok("1.0.0".to_string()));
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 10, by: "person:x".into(), reason: "r".into(), ask: None };
+        let returned = open.going_back_marked(mark.clone()).returned_to_left(&mark, "its API exited 3 times within 10 minutes", 20);
+        assert!(returned.return_pending().is_some());
+        let back = returned.back_to().unwrap_err();
+        assert!(back.contains("returning to 1.1.0 by itself: its start is not yet judged"), "{back}");
+        let settle = returned.clone().settle(30, "person:x").unwrap_err();
+        assert!(settle.contains("its start is not yet judged"), "{settle}");
+        // Judged: both open again.
+        let judged = returned.return_judged(20, Ok(()), 40);
+        assert_eq!(judged.back_to(), Ok("1.0.0".to_string()));
+        assert_eq!(judged.clone().settle(50, "person:x"), Ok(Settle::Now));
+        // A later version confirmed: the record ends, kept as history, and its alarm.
+        let failed = returned.return_judged(20, Err("it has not been running for 180 seconds".into()), 40);
+        assert!(failed.return_live().is_some_and(Returned::person_needed));
+        let attempt = Attempt { version: "1.2.0".into(), from: "1.1.0".into(), at: 60, by: "package".into() };
+        let trying = UpdateState { current: "1.2.0".into(), attempting: Some(attempt.clone()), ..failed.clone() };
+        assert!(trying.return_live().is_some(), "not before the confirmation");
+        let after = confirmed(&trying, &attempt);
+        assert!(after.return_live().is_none());
+        let r = after.returned.clone().unwrap();
+        assert!(!r.person_needed() && r.ended.as_ref().is_some_and(|e| e.why.contains("1.2.0 was confirmed")), "{r:?}");
+        // A later way back made, the same.
+        let again = GoingBack { at: 70, ..mark };
+        let made = judged.going_back_marked(again.clone()).back_made(&again, 80);
+        assert!(made.return_live().is_none() && made.returned.is_some());
+    }
+
+    /// B47 mend 5 (F3): while nothing runs and the run that restarts the return has an end (the helper's
+    /// unit on Linux), the status says until when, and that after it only the service's next start
+    /// restarts it; a new restart, or another version seen running, drops it (that version's supervisor
+    /// wakes a later run, with no end); with no end it says so as before.
+    #[test]
+    fn a_return_retried_while_nothing_runs_says_until_when_and_what_comes_after() {
+        let open = UpdateState { current: "1.1.0".into(), last_known_good: "1.1.0".into(), previous: "1.0.0".into(), ..Default::default() };
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 10, by: "person:x".into(), reason: "r".into(), ask: None };
+        let returned = open.going_back_marked(mark.clone()).returned_to_left(&mark, "its API exited 3 times within 10 minutes", 20);
+        let refused = returned.return_restarted(20, 30, "no version runs, and the restart for it was refused (bus)");
+        let waits = refused.return_waits(20, Some(1_766_224_800));
+        let said = waits.return_live().unwrap().said();
+        assert!(said.contains("does not run it yet: no version runs, and the restart for it was refused (bus); the update helper restarts the service for it, every 16 minutes at most, until 2025-12-20T10:00:00Z (the end of its run)"), "{said}");
+        assert!(said.contains("only at the next start of the service: a restart of the machine, or a person's `sudo systemctl start lgr-server`"), "{said}");
+        // A run with no end (Windows): as before.
+        let said = refused.return_waits(20, None).return_live().unwrap().said();
+        assert!(said.contains("the service is restarted for it again, every 16 minutes at most (1 restart(s) so far)") && !said.contains("until"), "{said}");
+        // The next restart, or another version seen running, drops it.
+        assert_eq!(waits.return_restarted(20, 90, "no version runs").returned.unwrap().retried_until, None);
+        assert_eq!(waits.return_seen(20, "1.0.0 runs instead").returned.unwrap().retried_until, None);
+    }
+
+    /// B47 (row 91): the state counts every way back it records, the helper's own and a person's, keeps
+    /// the names of the asks it took, and acknowledges a copy, or an ask that names a version that does
+    /// not run, without acting on it.
+    #[test]
+    fn ways_back_are_counted_and_a_copy_of_an_ask_is_not_acted_on() {
+        let s = apply(&state("1.0.0", "1.0.0"), "1.1.0", &Plan::Attempt { from: "1.0.0".into() }, "helper");
+        let back = rolled_back(&s, s.attempting.as_ref().unwrap(), "it did not run cleanly");
+        assert_eq!(back.ways_back, 1);
+        let open = confirmed(&s, s.attempting.as_ref().unwrap());
+        assert_eq!(open.ask_verdict("ask-1", "1.1.0"), Ok(()));
+        assert!(open.ask_verdict("ask-1", "1.0.0").unwrap_err().contains("goes back from 1.0.0, and 1.1.0 runs"));
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 1, by: "page:admin".into(), reason: "r".into(), ask: Some("ask-1".into()) };
+        let marked = open.going_back_marked(mark.clone());
+        assert_eq!((marked.ways_back, marked.asks_taken.clone()), (1, vec!["ask-1".to_string()]));
+        // The return: the mark ends, the ask's name stays, and a copy of it is acknowledged.
+        let returned = marked.returned_to_left(&mark, "it did not run", 2);
+        assert_eq!(returned.current, "1.1.0");
+        assert!(returned.ask_verdict("ask-1", "1.1.0").unwrap_err().contains("taken already"));
+        let mut many = open.clone();
+        for n in 0..ASKS_KEPT + 3 {
+            many.take_ask(&format!("a{n}"));
+        }
+        assert_eq!((many.asks_taken.len(), many.asks_taken[0].as_str()), (ASKS_KEPT, "a3"));
+        // A state written before B47 reads with none of it, and one with none writes none of its keys.
+        let old: UpdateState = serde_json::from_str(r#"{"current":"1.0.0","lastKnownGood":"1.0.0"}"#).unwrap();
+        assert_eq!((old.ways_back, old.going_back.clone(), old.returned.clone(), old.asks_taken.len()), (0, None, None, 0));
+        let text = serde_json::to_string(&old).unwrap();
+        assert!(!text.contains("waysBack") && !text.contains("goingBack") && !text.contains("asksTaken"), "{text}");
     }
 
     #[test]

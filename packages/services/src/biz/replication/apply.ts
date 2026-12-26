@@ -2,9 +2,10 @@
  * The mirror apply (FR-20.65, FR-20.66, plan step P3-2a, Part A.6.4): global writes a master's page
  * into its mirror of the org, in one transaction, or refuses all of it.
  *
- * - **Isolation first** (FR-20.66). The page's hash is recomputed from its bytes; the sender must be
- *   registered for the org, not revoked there and not under a clone alarm (P2-1, FR-20.51), linked at
- *   Full (FR-20.54), and the org's home at the page's epoch; every row must be of a replicated
+ * - **Isolation first** (FR-20.66). The sender must be registered for the org and not revoked there
+ *   (P2-1), checked before the page waits in the org's queue (#1262); then the page's hash is
+ *   recomputed from its bytes; the sender must not be under a clone alarm (FR-20.51), be linked at
+ *   Full (FR-20.54), and be the org's home at the page's epoch; every row must be of a replicated
  *   collection, the page's org
  *   (`Org` by its `_id`), and every file path in it a stored path under that org (FR-20.24). Any
  *   failure refuses the page and raises an alarm. A compromised master can damage only its own org's
@@ -46,9 +47,11 @@ import { logger } from '../../logger/logger.js'
 import { validateStored } from '../files/stored-path.js'
 import { DEAD_MAX, dueForResend, recordSetAside, resolveWritten, type SetAside } from './dead-letters.js'
 import { ISSUED_SALE_FIELDS, issuedSale } from './issued-sales.js'
+import { namesOf } from './mirror-file-names.js'
 import { namedBySale, STORES, storesNamedBySales } from './named-by-sales.js'
 import { mirrorPipeline } from './project.js'
-import { PAGE_DOCS, chainHash, decodeDoc, decodePage, idKey, metaOf, type Page, type PageRow } from './pages.js'
+import { sanctioningJoin } from './sanctioned.js'
+import { BSON, PAGE_DOCS, chainHash, decodeDoc, decodePage, idKey, metaOf, type Page, type PageRow } from './pages.js'
 
 type ClientSession = mongo.ClientSession
 type Db = mongo.Db
@@ -95,6 +98,20 @@ export type Refusal =
 /** Refusals that need a person, not a resend. */
 const ALARMING: ReadonlySet<Refusal> = new Set(['forged', 'not_home', 'not_registered', 'clone_alarm', 'foreign', 'org_missing', 'instance_changed', 'stale_journal', 'diverged'])
 
+/** Refusals that mean the master's history went back (`series-lock.service#WENT_BACK_REFUSALS`). */
+const WENT_BACK: ReadonlySet<Refusal> = new Set(['instance_changed', 'stale_journal', 'diverged'])
+
+/**
+ * Whether a mirror row's last refusal is a went-back reason that no page of the org has applied since, as the re-seed's
+ * check and the server's own numbering lock read it (`reseed.service`, `nodeSelf`): an aggregation expression.
+ */
+const WENT_BACK_HELD = {
+  $and: [
+    { $in: [{ $ifNull: ['$lastRefusal.reason', null] }, [...WENT_BACK]] },
+    { $or: [{ $eq: [{ $ifNull: ['$lastPageAt', null] }, null] }, { $gt: ['$lastRefusal.at', '$lastPageAt'] }] },
+  ],
+}
+
 export type ApplyResult =
   | {
       ok: true
@@ -110,7 +127,15 @@ export type ApplyResult =
       resend: Array<{ coll: string; ids: unknown[] }>
       alarms: string[]
     }
-  | { ok: false; refused: Refusal; detail?: string; watermark: number; chainHash: string }
+  | ({ ok: false; refused: Refusal; detail?: string } & Position)
+
+/**
+ * Where the org's mirror stands, in a refusal: only to a sender proven registered and active for the org, once its page's
+ * chain hash and sender are checked (#1262). `not_registered` carries neither field (before the org's queue, or in it), nor
+ * does a registered sender's page whose chain hash does not match (`forged`) or that names another sender (`not_home`).
+ * Every refusal after those carries both, to a registered sender only: the `forged` and `foreign` ones of `prepare` too.
+ */
+type Position = { watermark: number; chainHash: string } | { watermark?: undefined; chainHash?: undefined }
 
 export interface ApplyContext {
   /** The node the transport authenticated: never the page's own word. */
@@ -232,9 +257,14 @@ function decide(st: Record<string, any> | null, page: Page): 'genesis' | 'apply'
  * joined by THIS person, or ended here (`not_taken`, `home_changed`: `JOIN_ENDINGS`), because a page
  * from the org's home is the server's word that the membership exists, which outranks global's
  * conclusion that nobody took the join, as a late `joined` acknowledgement does. A `refused` join
- * sanctions nothing. Nothing else: not the same person under another id or in another org.
+ * sanctions nothing, and a member's join (`existingMember`) without `join.addressProvenAt` neither (B40 mend 6).
+ * Nothing else: not the same person under another id or in another org.
+ *
+ * `person`: the person fields a copy takes when a join links it to its person here for the first time (B40: a
+ * membership its server made before B29, whose copy held no person and the inert fields). The address only when
+ * no other membership of the org has it, as the copy's own unique index asks.
  */
-async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: Record<string, any>): Promise<{ doc: Record<string, any>; fallbacks: Record<string, unknown>; alarm?: string }> {
+async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: Record<string, any>): Promise<{ doc: Record<string, any>; fallbacks: Record<string, unknown>; alarm?: string; person?: Record<string, unknown> }> {
   const current = await db.collection<any>('users').findOne({ _id: doc._id, orgId }, { session, projection: { identityId: 1 } })
   let out = doc
   let alarm: string | undefined
@@ -242,8 +272,9 @@ async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: 
   if (doc.identityId != null && !(current?.identityId != null && String(current.identityId) === String(doc.identityId))) {
     const join = await db.collection<any>('invites').findOne(
       {
-        orgId, proposalId: doc._id, 'join.identityId': doc.identityId,
-        $or: [{ 'join.state': { $in: ['accepted', 'joined'] } }, { 'join.state': 'ended', 'join.reason': { $in: ['not_taken', 'home_changed'] } }],
+        // The join states that sanction (B29; B40 mend 6: a member's join only with the proof of the invited mailbox),
+        // one rule with the grace mail's list from the home (#1445): `sanctioned.ts#sanctioningJoin`.
+        orgId, proposalId: doc._id, 'join.identityId': doc.identityId, ...sanctioningJoin(),
       },
       { session, projection: { _id: 1 } },
     )
@@ -257,12 +288,17 @@ async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: 
   // The person fields are global's: a membership seen for the first time has none yet, but that of a
   // join, whose person global knows. Inert ones keep the mirror's own rules (required, unique per
   // org) without naming anybody.
+  const named = joiner && { email: joiner.email, firstName: joiner.firstName ?? '', lastName: joiner.lastName ?? '' }
   const fallbacks = current
     ? {}
-    : joiner
-      ? { email: joiner.email, firstName: joiner.firstName ?? '', lastName: joiner.lastName ?? '' }
-      : { email: `${String(doc._id)}@inert.invalid`, firstName: String(out.username ?? ''), lastName: '' }
-  return { doc: out, fallbacks, alarm }
+    : named ?? { email: `${String(doc._id)}@inert.invalid`, firstName: String(out.username ?? ''), lastName: '' }
+  let person: Record<string, unknown> | undefined
+  if (current && named) {
+    const { email, ...names } = named
+    const held = await db.collection<any>('users').findOne({ orgId, email, _id: { $ne: doc._id } }, { session, projection: { _id: 1 } })
+    person = held ? names : named
+  }
+  return { doc: out, fallbacks, alarm, person }
 }
 
 const locks = new Map<string, Promise<unknown>>()
@@ -278,6 +314,41 @@ async function serially<T>(key: string, fn: () => Promise<T>): Promise<T> {
   } finally {
     if (locks.get(key) === tail) locks.delete(key)
   }
+}
+
+/**
+ * B40: the copy of a membership its server held before B29, linked to the join's person when an invitation
+ * that named it (`existingMember`) was accepted by that person, with the invited mailbox proven (`addressProvenAt`).
+ * Null when the id holds no such row: the plain join's upsert decides then. `written` when this call linked it, `present` when it was linked to this person
+ * already, `collision` when the row is there but no such invitation names it.
+ */
+async function linkHeld(db: Db, join: BornJoin, person: Record<string, any>, now: Date): Promise<'written' | 'present' | 'collision' | null> {
+  const users = db.collection<any>('users')
+  const held = await users.findOne({ _id: join.userId, orgId: join.orgId, identityId: null }, { projection: { _id: 1 } })
+  if (!held) return null
+  // Mend 5: only a join whose person proved the invited mailbox at the acceptance (`addressProvenAt`), the one join the
+  // server may adopt, links the copy.
+  const named = await db.collection<any>('invites').findOne(
+    {
+      orgId: join.orgId, proposalId: join.userId, existingMember: true, 'join.identityId': join.identityId, 'join.state': { $ne: 'refused' },
+      'join.addressProvenAt': { $type: 'date' },
+    },
+    { projection: { _id: 1 } },
+  )
+  if (!named) return 'collision'
+  try {
+    const r = await db.collection<any>('users').updateOne(
+      { _id: join.userId, orgId: join.orgId, identityId: null },
+      { $set: { identityId: join.identityId, email: person.email, firstName: person.firstName ?? '', lastName: person.lastName ?? '', updatedAt: now } },
+    )
+    if (r.modifiedCount) return 'written'
+  } catch (e: any) {
+    // The person's membership there, or the address, is another row's.
+    if (e?.code !== 11000) throw e
+    return 'collision'
+  }
+  // Linked meanwhile (a page that the join sanctions): present when to this person.
+  return (await users.findOne({ _id: join.userId, orgId: join.orgId, identityId: join.identityId }, { projection: { _id: 1 } })) ? 'present' : 'collision'
 }
 
 /** A join's membership as global's own rows name it: the invitation's `proposalId` and org, the join's person. */
@@ -299,6 +370,11 @@ export interface BornJoin {
  * `written` or `present` (the row there has this id, org and person) let the join move; `collision`
  * (anything else holds the id, or the person's membership there, or the address) and `no_person`
  * leave it waiting. A code another member of the org holds is left out, with a warn line.
+ *
+ * B40: a membership its server made before B29 is here already, from its pages, naming no person (the
+ * mirror never applied the link it had). The join of an invitation that named it (`existingMember`, under
+ * its id, in its org, by this person) links that row, once: the row is the membership, and no second one
+ * is written. A row that names a person, or of another org, stays a collision.
  */
 export async function bornMembership(db: Db, join: BornJoin, { operatorCode, now = new Date() }: { operatorCode?: string; now?: Date } = {}): Promise<'written' | 'present' | 'collision' | 'no_person'> {
   return serially(String(join.orgId), async () => {
@@ -306,21 +382,26 @@ export async function bornMembership(db: Db, join: BornJoin, { operatorCode, now
     if (!person) return 'no_person'
     const key = { _id: join.userId, orgId: join.orgId, identityId: join.identityId }
     let outcome: 'written' | 'present'
-    try {
-      const r = await db.collection<any>('users').updateOne(key, {
-        $setOnInsert: {
-          email: person.email, firstName: person.firstName ?? '', lastName: person.lastName ?? '',
-          // The unique `{username, orgId}` index allows one row without a name: `~` is the mirror's own parking mark.
-          username: `~join~${String(join.userId)}`, isActive: true, createdAt: now, updatedAt: now,
-        },
-      }, { upsert: true })
-      outcome = r.upsertedCount ? 'written' : 'present'
-    } catch (e: any) {
-      if (e?.code !== 11000) throw e
-      // Two at once lose to each other here; the row that won is this one only with this id, org and person.
-      const there = await db.collection<any>('users').findOne({ _id: join.userId }, { projection: { orgId: 1, identityId: 1 } })
-      if (!(there && String(there.orgId) === String(join.orgId) && String(there.identityId) === String(join.identityId))) return 'collision'
-      outcome = 'present'
+    const linked = await linkHeld(db, join, person, now)
+    if (linked === 'collision') return 'collision'
+    if (linked) outcome = linked
+    else {
+      try {
+        const r = await db.collection<any>('users').updateOne(key, {
+          $setOnInsert: {
+            email: person.email, firstName: person.firstName ?? '', lastName: person.lastName ?? '',
+            // The unique `{username, orgId}` index allows one row without a name: `~` is the mirror's own parking mark.
+            username: `~join~${String(join.userId)}`, isActive: true, createdAt: now, updatedAt: now,
+          },
+        }, { upsert: true })
+        outcome = r.upsertedCount ? 'written' : 'present'
+      } catch (e: any) {
+        if (e?.code !== 11000) throw e
+        // Two at once lose to each other here; the row that won is this one only with this id, org and person.
+        const there = await db.collection<any>('users').findOne({ _id: join.userId }, { projection: { orgId: 1, identityId: 1 } })
+        if (!(there && String(there.orgId) === String(join.orgId) && String(there.identityId) === String(join.identityId))) return 'collision'
+        outcome = 'present'
+      }
     }
     if (operatorCode) {
       try {
@@ -334,24 +415,92 @@ export async function bornMembership(db: Db, join: BornJoin, { operatorCode, now
   })
 }
 
+/**
+ * B32: a page names files. Those already here are on their way out no more, and keep who named them: a row that
+ * goes before the next pass of the sweep, whose id another row still holds, would otherwise be forgotten.
+ */
+async function filesNamed(db: Db, session: ClientSession, orgId: ObjectId, docs: Array<{ coll: string; doc: Record<string, any> }>, now: Date): Promise<void> {
+  const ops: any[] = []
+  const given = new Set<string>()
+  for (const { coll, doc } of docs) {
+    const { contents, ids, isRow } = namesOf(coll, doc)
+    for (const id of ids) given.add(id)
+    if (contents.length) ops.push({ updateMany: { filter: { orgId, sha256: { $in: contents } }, update: { $unset: { unnamedSince: '' }, $set: { updatedAt: now }, ...(isRow ? { $addToSet: { namedBy: doc._id } } : {}) } } })
+  }
+  // By the id of a row that is gone: only a file on its way out is touched.
+  if (given.size) ops.push({ updateMany: { filter: { orgId, namedBy: { $in: [...given].map(oidOf) }, unnamedSince: { $exists: true } }, update: { $unset: { unnamedSince: '' }, $set: { updatedAt: now } } } })
+  if (ops.length) await db.collection<any>('mirror_blobs').bulkWrite(ops, { session, ordered: false })
+}
+const oidOf = (id: string) => new BSON.ObjectId(id)
+
 async function where(db: Db, orgId: ObjectId): Promise<{ watermark: number; chainHash: string }> {
   const st = await db.collection<any>(MIRROR).findOne({ orgId }, { projection: { watermark: 1, chainHash: 1 } })
   return { watermark: st?.watermark ?? 0, chainHash: st?.chainHash ?? '' }
 }
 
-async function refuse(db: Db, page: Page, r: Refused, now: Date): Promise<ApplyResult> {
+/** Whether a registry row is a node registered and active for the org. */
+function registeredFor(node: any, orgId: ObjectId): boolean {
+  return !!node && node.status === 'active' && (node.orgIds ?? []).some((id: unknown) => String(id) === String(orgId))
+}
+
+/** The sender's registry row, read fresh: what the apply checks a sender against. */
+const registryRow = (db: Db, nodeId: string) => db.collection<any>('nodes').findOne({ _id: nodeId }, { projection: { status: 1, orgIds: 1, cloneAlarm: 1, linkLevel: 1 } })
+
+const notRegistered = (node: any) => new Refused('not_registered', node?.status === 'active' ? 'the node is not registered for this org' : 'the node is not registered')
+
+/** Who sent a refused page, as the apply knows it (#1262). */
+interface Sender {
+  /** The node the transport authenticated: never the page's own word. */
+  nodeId: string
+  /** Registered and active for the page's org: only then is the refusal recorded on that org's mirror. */
+  proven: boolean
+  /** Past the registration check: only then does the answer say where the org's mirror stands. */
+  registered: boolean
+}
+
+/**
+ * Records a refusal and answers it (#1262). A sender registered and active for the page's org has it recorded on that
+ * org's mirror (the count, the last refusal, an alarm), and is told where the mirror stands once past the registration
+ * check; before that the answer says nothing of it, or a node would learn another org's place in its chain. Any other
+ * sender has it counted on its own registry row, the count and the last one only: nothing is written on the mirror of an
+ * org it is not registered for (it would overwrite that org's went-back reason and push out its alarms), and no row is
+ * made for an org id it names. No registry row, no record: the warning log is all.
+ *
+ * On the mirror, a went-back reason that no page has applied since stays the last refusal whatever comes after it but
+ * another went-back reason (`WENT_BACK_HELD`): the re-seed and the server's numbering lock read it, and a forged page would
+ * hide it. `org_missing` makes no row for the org it says is missing: with none there, its sender's row counts it.
+ */
+async function refuse(db: Db, page: Page, r: Refused, now: Date, sender: Sender): Promise<ApplyResult> {
   const alarm = ALARMING.has(r.reason)
-  const update: Record<string, any> = {
-    $inc: { refused: 1 },
-    $set: { lastRefusal: { reason: r.reason, at: now, ...(r.detail ? { detail: r.detail.slice(0, 500) } : {}) }, updatedAt: now },
-    $setOnInsert: { watermark: 0, chainHash: '' },
+  const detail = r.detail ? { detail: r.detail.slice(0, 500) } : {}
+  let recordedOn: 'mirror' | 'sender' | 'nowhere' = 'nowhere'
+  if (sender.proven) {
+    const last = { reason: r.reason, at: now, ...detail }
+    // One update pipeline: the went-back reason is read and kept in the same write.
+    const set: Record<string, unknown> = {
+      refused: { $add: [{ $ifNull: ['$refused', 0] }, 1] },
+      lastRefusal: WENT_BACK.has(r.reason) ? { $literal: last } : { $cond: [WENT_BACK_HELD, '$lastRefusal', { $literal: last }] },
+      updatedAt: now,
+      watermark: { $ifNull: ['$watermark', 0] },
+      chainHash: { $ifNull: ['$chainHash', ''] },
+    }
+    if (alarm) set.alarms = { $slice: [{ $concatArrays: [{ $ifNull: ['$alarms', []] }, [{ $literal: { kind: r.reason, at: now, ...detail } }]] }, -ALARMS_KEPT] }
+    const w = await db.collection<any>(MIRROR).updateOne({ orgId: page.orgId }, [{ $set: set }], { upsert: r.reason !== 'org_missing' })
+    if (w.matchedCount || w.upsertedCount) recordedOn = 'mirror'
   }
-  if (alarm) update.$push = { alarms: { $each: [{ kind: r.reason, at: now, ...(r.detail ? { detail: r.detail.slice(0, 500) } : {}) }], $slice: -ALARMS_KEPT } }
-  await db.collection<any>(MIRROR).updateOne({ orgId: page.orgId }, update, { upsert: true })
-  const log = { orgId: String(page.orgId), nodeId: page.nodeId, reason: r.reason, detail: r.detail, fromSeq: page.fromSeq, toSeq: page.toSeq }
+  if (recordedOn === 'nowhere') {
+    // Never upserted: a registry row is made by an enrolment, not by a page.
+    const w = await db.collection<any>('nodes').updateOne(
+      { _id: sender.nodeId },
+      { $inc: { 'pagesRefused.count': 1 }, $set: { 'pagesRefused.last': { reason: r.reason, at: now, ...(r.detail ? { detail: r.detail.slice(0, 200) } : {}) } } },
+    )
+    if (w.matchedCount) recordedOn = 'sender'
+  }
+  const log = { orgId: String(page.orgId), nodeId: page.nodeId, sender: sender.nodeId, recordedOn, reason: r.reason, detail: r.detail, fromSeq: page.fromSeq, toSeq: page.toSeq }
   if (alarm) logger.warn(log, 'Mirror: a page was refused')
   else logger.info(log, 'Mirror: a page was refused')
-  return { ok: false, refused: r.reason, ...(r.detail ? { detail: r.detail } : {}), ...(await where(db, page.orgId)) }
+  const said = { ok: false as const, refused: r.reason, ...(r.detail ? { detail: r.detail } : {}) }
+  return sender.registered ? { ...said, ...(await where(db, page.orgId)) } : said
 }
 
 /** Server codes that say nothing about the document: the database's moment, tried again as a whole. */
@@ -376,17 +525,26 @@ function collisionOf(e: any): { p: Prepared; keyPattern: Record<string, unknown>
 export async function applyPage(client: MongoClient, db: Db, input: Uint8Array | Page, ctx: ApplyContext): Promise<ApplyResult> {
   const now = ctx.now ?? new Date()
   const page = input instanceof Uint8Array ? decodePage(input) : input
+  // ⚠ A sender not registered and active for the page's org is refused here, before the page joins that org's queue and
+  // before its chain hash is computed: another org's node can neither make the org's own pages wait behind its pages nor
+  // make the mirror hash them (#1262). Counted on its own row; the answer says nothing of where the mirror stands.
+  const first = await registryRow(db, ctx.nodeId)
+  if (!registeredFor(first, page.orgId)) {
+    const stranger: Sender = { nodeId: ctx.nodeId, proven: false, registered: false }
+    return refuse(db, page, notRegistered(first), now, stranger)
+  }
   return serially(String(page.orgId), async () => {
     let prepared: Prepared[]
+    // Global's registry, read fresh again in the org's turn: a node revoked for this org while its page
+    // waited, or under a clone alarm, writes nothing, whatever the home record still says. Read first,
+    // so that a refusal of any check is recorded where its sender has a right to it (#1262).
+    const node = await registryRow(db, ctx.nodeId)
+    const sender: Sender = { nodeId: ctx.nodeId, proven: registeredFor(node, page.orgId), registered: false }
     try {
+      if (!sender.proven) throw notRegistered(node)
       if (chainHash(page, page.rows) !== page.chainHash) throw new Refused('forged', 'the chain hash does not match the page')
       if (page.nodeId !== ctx.nodeId) throw new Refused('not_home', 'the page names another sender')
-      // Global's registry, read fresh: a node revoked for this org, or under a clone alarm, writes
-      // nothing, whatever the home record still says.
-      const node = await db.collection<any>('nodes').findOne({ _id: ctx.nodeId }, { projection: { status: 1, orgIds: 1, cloneAlarm: 1, linkLevel: 1 } })
-      if (!node || node.status !== 'active' || !(node.orgIds ?? []).some((id: unknown) => String(id) === String(page.orgId))) {
-        throw new Refused('not_registered', node?.status === 'active' ? 'the node is not registered for this org' : 'the node is not registered')
-      }
+      sender.registered = true
       if (node.cloneAlarm) throw new Refused('clone_alarm', 'two live uplinks share this node id')
       // ⚠ Enforced here, not trusted to the master: at Control no business data leaves the building.
       if (node.linkLevel !== 'full') throw new Refused('not_full', `the master is linked at ${String(node.linkLevel ?? 'control')}: the mirror is Full only`)
@@ -396,7 +554,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
       }
       prepared = prepare(page)
     } catch (e) {
-      if (e instanceof Refused) return refuse(db, page, e, now)
+      if (e instanceof Refused) return refuse(db, page, e, now, sender)
       throw e
     }
 
@@ -426,6 +584,8 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
       let applied = 0
       let deleted = 0
       let alarms: string[] = []
+      // B40 (mend 4): the memberships whose page named a person global never linked (the link dropped, `membership`).
+      let unlinked: string[] = []
       let kept: Array<{ coll: string; id: string; number: string }> = []
       let keptNamed: Array<{ coll: string; id: string; number: string }> = []
       let freshAside: SetAside[] = []
@@ -439,6 +599,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
             applied = 0
             deleted = 0
             alarms = []
+            unlinked = []
             kept = []
             keptNamed = []
             freshAside = []
@@ -495,13 +656,21 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
                 } else {
                   let doc = p.doc
                   let fallbacks: Record<string, unknown> = {}
+                  let person: Record<string, unknown> | undefined
                   if (p.row.coll === 'users') {
                     const m = await membership(db, session, page.orgId, p.doc)
                     doc = m.doc
                     fallbacks = m.fallbacks
-                    if (m.alarm) alarms.push(m.alarm)
+                    if (m.alarm) {
+                      alarms.push(m.alarm)
+                      unlinked.push(String(doc._id))
+                    }
+                    person = m.person
                   }
                   await coll.updateOne({ _id: doc._id, orgId: page.orgId }, mirrorPipeline(doc, p.entry, fallbacks), { upsert: true, session })
+                  // B40: the person's address and names on a copy a page newly links (`membership`), global's own fields.
+                  // Through `db.collection` by name, so that the raw write sites' count sees it (`home-write-guard.flow`).
+                  if (person) await db.collection<any>('users').updateOne({ _id: doc._id, orgId: page.orgId }, { $set: person }, { session })
                   applied++
                 }
               } catch (e: any) {
@@ -510,6 +679,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
                 throw e
               }
             }
+            await filesNamed(db, session, page.orgId, prepared.flatMap(p => (p.doc && !setAside.has(rowKey(p)) ? [{ coll: p.row.coll, doc: p.doc }] : [])), new Date())
             // P3-2c: what this page sets aside, and what it wrote that had been.
             if (setAside.size) freshAside = await recordSetAside(db, session, page.orgId, page.nodeId, { fromSeq: page.fromSeq, toSeq: page.toSeq, journalEpoch: page.journalEpoch }, [...setAside.values()], now)
             await resolveWritten(db, session, page.orgId, prepared.filter(p => !setAside.has(rowKey(p)) && !keptKeys.has(rowKey(p))).map(p => ({ coll: p.row.coll, id: p.row.id })), now)
@@ -533,6 +703,9 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
               ...freshAside.map(a => ({ kind: 'dead_letter', at: now, detail: `${a.coll} ${String(a.id)} (${a.reason}): ${a.detail}`.slice(0, 500) })),
             ]
             if (raised.length) update.$push = { alarms: { $each: raised, $slice: -ALARMS_KEPT } }
+            // B40 (mend 4): kept for good, unlike the alarms (the newest 20): its server's membership names a person, so a
+            // member's invitation of it must name that person (`invite-relay.service.ts#memberIdRefusal`, `memberIid`).
+            if (unlinked.length) update.$addToSet = { unlinkedMembers: { $each: unlinked } }
             // FR-20.70 (P3-7f): the reconcile this page starts, or goes on with.
             const rec = st?.reconcile
             const keptRows = kept.map(k => ({ ...k, at: now }))
@@ -562,7 +735,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
           { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }, readPreference: 'primary' },
         )
       } catch (e: any) {
-        if (e instanceof Refused) return refuse(db, page, e, now)
+        if (e instanceof Refused) return refuse(db, page, e, now, sender)
         if (e?.lgrSetAside) {
           // The database refuses this document, whatever the page: the rest of it goes on (P3-2c).
           putAside(e.lgrSetAside, 'write_error', `${e.codeName ?? e.code}: ${String(e.message ?? '').slice(0, 300)}`)

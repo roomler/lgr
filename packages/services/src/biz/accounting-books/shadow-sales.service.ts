@@ -1,3 +1,4 @@
+import { balanceProblem } from '../journal-balance.js'
 import { mongoose } from 'db/connection'
 import {
   Account, AccountingAnalytic, BOOKS_IMPORT, Contact, FiscalPeriod, Invoice, JournalEntry, POSTED_BOOKS, Product, ProductGroupMap, SHADOW_SALES, VatRegisterEntry,
@@ -169,7 +170,7 @@ export async function postShadowSales(orgId: string, opts: ShadowRunOptions): Pr
   const docRows: any[] = await Invoice.find({
     orgId: org, direction: 'outgoing', type: { $in: SALES_DOCUMENT_TYPES }, status: { $nin: NOT_ISSUED },
     issueDate: { $gte: new Date(from.getTime() - DAY_MS), $lt: new Date(to.getTime() + 2 * DAY_MS) },
-  }).select('invoiceNumber type direction status statusHistory tags issueDate currency subtotal discountTotal taxTotal total contactId cashSaleRef.cashSaleId paymentMethod lines.productId lines.quantity lines.unitPrice lines.discount lines.taxRate payments.date payments.amount payments.method payments.origin').lean()
+  }).select('invoiceNumber type direction status statusHistory tags issueDate currency subtotal discountTotal taxTotal total contactId cashSaleRef.cashSaleId paymentMethod roundsLines lines.productId lines.quantity lines.unitPrice lines.discount lines.taxRate payments.date payments.amount payments.method payments.origin').lean()
   const docs = docRows.filter(d => { const day = sofiaDay(d.issueDate); return day >= from && day <= to })
 
   // The chart, and the products the documents sell with their groups, all of the posting org.
@@ -188,7 +189,7 @@ export async function postShadowSales(orgId: string, opts: ShadowRunOptions): Pr
     products.set(id, !m ? { service: false } : POSTABLE_SOURCES.has(m.source as never) ? { service: false, ...(group ? { group } : {}) } : { service: false, suggestionOnly: true })
   }
   const contactIds = [...new Set(docs.map(d => d.contactId).filter(Boolean).map(String))]
-  const contacts = new Map((await Contact.find({ orgId: org, _id: { $in: contactIds.map(oid) } }).select('taxId vatNumber companyName firstName lastName').lean<any[]>()).map(c => [String(c._id), c]))
+  const contacts = new Map((await Contact.find({ orgId: org, _id: { $in: contactIds.map(oid) } }).select('taxNumber vatNumber companyName firstName lastName').lean<any[]>()).map(c => [String(c._id), c]))
   const partnerRows = await AccountingAnalytic.find({ orgId: org, root: { $in: partnerRoots }, contactId: { $in: contactIds.map(oid) } }).select('root contactId').lean<{ _id: unknown; root: string; contactId: unknown }[]>()
   const partnerOf = (contactId: string | undefined, root: string): PartnerFacts => {
     const found = partnerRows.filter(a => a.root === root && String(a.contactId) === contactId)
@@ -232,9 +233,10 @@ export async function postShadowSales(orgId: string, opts: ShadowRunOptions): Pr
       ...(d.status === 'voided' ? { voidedAt: voidedAt(d) } : {}), currency: d.currency,
       subtotal: d.subtotal, discountTotal: d.discountTotal, taxTotal: d.taxTotal, total: d.total,
       ...(d.contactId ? { contactId: String(d.contactId) } : {}),
-      partner: c ? { vatNumber: c.vatNumber, taxId: c.taxId, name: c.companyName || [c.firstName, c.lastName].filter(Boolean).join(' ') } : undefined,
+      partner: c ? { vatNumber: c.vatNumber, taxNumber: c.taxNumber, name: c.companyName || [c.firstName, c.lastName].filter(Boolean).join(' ') } : undefined,
       ...(d.cashSaleRef?.cashSaleId ? { tillSale: true } : {}),
       ...(d.paymentMethod ? { paymentMethod: String(d.paymentMethod) } : {}),
+      ...(d.roundsLines ? { roundsLines: true } : {}),
       lines: (d.lines ?? []).map((l: any) => ({ ...(l.productId ? { productId: String(l.productId) } : {}), quantity: Number(l.quantity) || 0, unitPrice: Number(l.unitPrice) || 0, discount: Number(l.discount) || 0, taxRate: l.taxRate })),
       payments: (d.payments ?? []).map((p: any) => ({ date: p.date ? new Date(p.date) : (undefined as never), amount: Number(p.amount) || 0, method: p.method, origin: p.origin })),
     }
@@ -356,6 +358,9 @@ async function write(orgId: string, homeOrg: string, by: string, work: { doc: an
           if (live) await reverse(live, plan.reverse.revision, plan.reverse.on, reversalPeriod!, reversalNumber!)
         }
         if (newDoc) {
+          // Each operation is on both sides (`shadow-sales.ts`), so this never says anything; if it did, nothing is posted (#1535).
+          const problem = balanceProblem(newDoc.lines)
+          if (problem) throw new Error(`The shadow posting of ${input.number} does not balance. ${problem}`)
           const [created] = await JournalEntry.create([newDoc], { session })
           made.entries++
           if (reverseNew) await reverse(created.toObject(), reverseNew.revision, reverseNew.on, voidPeriod!, voidNumber!)

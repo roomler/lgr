@@ -76,7 +76,7 @@ async function branchRows(branch: BooksBranches['branches'][number], period: str
   if (annulledOfEarlier) refusals[`${branch.code}: annulled this period, issued before it: no row derived`] = annulledOfEarlier
 
   const contactIds = [...new Set(docs.map(d => d.contactId).filter(Boolean).map(String))]
-  const contacts = new Map((await Contact.find({ orgId: branch.orgId, _id: { $in: contactIds } }).select('taxId vatNumber companyName firstName lastName').lean() as any[]).map(c => [String(c._id), c]))
+  const contacts = new Map((await Contact.find({ orgId: branch.orgId, _id: { $in: contactIds } }).select('taxNumber vatNumber companyName firstName lastName').lean() as any[]).map(c => [String(c._id), c]))
   const productIds = [...new Set(docs.flatMap(d => (d.lines ?? []).map((l: any) => l.productId)).filter(Boolean).map(String))]
   const services = new Set((await Product.find({ orgId: branch.orgId, _id: { $in: productIds }, type: 'service' }).select('_id').lean() as any[]).map(p => String(p._id)))
   const withPdf = await committedFromFiles(branch.orgId, docs.map(d => d._id))
@@ -89,7 +89,7 @@ async function branchRows(branch: BooksBranches['branches'][number], period: str
       type: d.type, number: d.invoiceNumber, issueDate: d.issueDate, status: d.status, voidedAt: voidedAt(d), currency: d.currency,
       subtotal: d.subtotal, discountTotal: d.discountTotal, taxTotal: d.taxTotal, total: d.total,
       lines: (d.lines ?? []).map((l: any) => ({ taxRate: l.taxRate, service: !!l.productId && services.has(String(l.productId)) })),
-      partner: c ? { vatNumber: c.vatNumber, taxId: c.taxId, name: c.companyName || [c.firstName, c.lastName].filter(Boolean).join(' ') } : undefined,
+      partner: c ? { vatNumber: c.vatNumber, taxNumber: c.taxNumber, name: c.companyName || [c.firstName, c.lastName].filter(Boolean).join(' ') } : undefined,
     }
     const r = salesRegisterRow(doc, period)
     if ('row' in r) {

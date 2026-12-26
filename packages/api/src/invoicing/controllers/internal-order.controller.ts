@@ -9,6 +9,9 @@ import { productIdsForList } from 'services/biz/product-list-filter'
 import { listContactId } from 'services/biz/list-contact-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
+import { numberYear } from 'services/biz/org-day'
+import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
+import { isDateOnly } from 'services/biz/local-day'
 import { syncInternalOrderDerivedState } from 'services/biz/reservation.service'
 import {
   ReservationOpsError,
@@ -19,6 +22,8 @@ import {
   generateExternalOrder,
 } from 'services/biz/reservation-ops.service'
 import { InternalOrder, Reservation, Invoice, Order, Contact, Warehouse, Product } from 'db/models'
+import { putsDraftsFirst } from 'config/list-sorts'
+import { leanReader, readListPage } from 'services/biz/drafts-first'
 import { sequenceDefFor, resolveSequencePrefix } from 'services/biz/sequence-registry'
 import { getNextOrderNumber, getNextInternalOrderNumber } from 'services/biz/order-numbering'
 import {
@@ -33,6 +38,10 @@ import { canExport } from '../lib/export-access.js'
 import { renderInternalOrderPdf } from '../lib/internal-order-pdf.js'
 import { lineColumnsAsked } from '../lib/print-line-columns.js'
 import { ORDER_SHEET_LINE_COLUMN_KEYS } from 'config/print-line-columns'
+import { answered } from 'services/biz/document/refused'
+import {
+  carryCustomerOrderParty, changeCustomerOrderParty, customerOrderDocuments, documentsRefusal,
+} from 'services/biz/order-party-change'
 
 // ── numbering ─────────────────────────────────────────────────────────────────
 // Internal orders: issued ORDI-YYYY-NNNNN (key INTERNAL_ORDER), drafts
@@ -215,10 +224,8 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
     const sortBy = query.sortBy === 'number' ? 'orderNumber' : (query.sortBy as string) || 'orderNumber'
     const sortOrder = (query.sortOrder as string) === 'asc' ? 1 : -1
 
-    const [items, total] = await Promise.all([
-      InternalOrder.find(filter as any).sort({ [sortBy]: sortOrder }).skip(page * size).limit(size || 10).lean().exec(),
-      InternalOrder.countDocuments(filter as any).exec(),
-    ])
+    // #1296 (owner, 2026-12-15): under the number, in either order, the drafts first (`config/list-sorts#DRAFTS_FIRST`).
+    const { items, total } = await readListPage(filter, page * size, size || 10, leanReader(InternalOrder, { [sortBy]: sortOrder }), putsDraftsFirst('internalOrders', sortBy))
 
     const contactIds = [...new Set(items.map((o: any) => String(o.contactId)))]
     const contacts = contactIds.length
@@ -256,7 +263,8 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
     const wantDraft = (query.status as string | undefined) !== 'issued'
     const variant = wantDraft ? 'draft' : 'issued'
     const key = sequenceDefFor('internal_order', variant)!.prefix
-    const year = new Date().getFullYear()
+    // #1402: the year of the issue date the form holds (`issueDate=YYYY-MM-DD`); of the org's day without one.
+    const year = await numberYear(orgId, isDateOnly(query.issueDate) ? query.issueDate : undefined)
     const counter = await getCurrentNumber(orgId, key, year)
     const display = await resolveSequencePrefix(orgId, 'internal_order', variant)
     return { next: `${display}-${year}-${String(counter + 1).padStart(5, '0')}`, counter, prefix: display }
@@ -291,7 +299,7 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       let ordi: any
       let lastErr: any
       for (let attempt = 0; attempt < 3; attempt++) {
-        const orderNumber = await getNextInternalOrderNumber(orgId, true)
+        const orderNumber = await getNextInternalOrderNumber(orgId, true, body.issueDate)
         try {
           ordi = await InternalOrder.create({
             orgId,
@@ -375,6 +383,12 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       if (!['draft', 'confirmed'].includes(existing.status)) {
         return status(400, { message: `Cannot edit a ${existing.status} incoming order` })
       }
+      // #1406: a confirmed order's issue date stays in its number's year (`number-year-lock.ts`). A draft holds no
+      // number of its series yet: its `ORDI` number is drawn for the date it holds when it is confirmed.
+      if (existing.status !== 'draft') {
+        const leaves = await dateLeavesNumberYear(orgId, existing.orderNumber, existing.issueDate, body.issueDate)
+        if (leaves) return status(422, leaves)
+      }
       // FR-28.20: what this save introduces is one of THIS organization's, and active when new. The client, warehouse and
       // articles the order already held are left alone: one deactivated since must not lock the order out of its own dates.
       try { await checkOrderReferences(orgId, customerOrderRefs(body, existing)) } catch (e) {
@@ -384,6 +398,15 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       // #724: the price chosen on a line, as on POST; one the order already carries is not this save's.
       const typed = await pinnedPriceRefusal(orgId, user as any, { contactId: body.contactId, lines: body.lines as any[] }, existing.lines)
       if (typed) return status(403, typed)
+      // #1391: a new client carries down to what the order made, read now so a document the person may not change
+      // refuses the save before anything is written. Only what named the old client moves. An id in capitals is the
+      // same id.
+      const partyFrom = String(existing.contactId ?? '')
+      const partyTo = String(body.contactId ?? '').toLowerCase()
+      const partyMoves = partyFrom !== partyTo
+      const partyDocs = partyMoves ? await customerOrderDocuments(orgId, id, [partyFrom, partyTo]) : []
+      const cannot = documentsRefusal(user, partyDocs, partyTo)
+      if (cannot) return answered(status, cannot)
 
       // Lines carrying reservations or deliveries must survive with enough quantity.
       const liveRes = await Reservation.find(
@@ -422,6 +445,7 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       existing.tags = body.tags || []
       existing.lines = sanitizeLines(body.lines as any[], before.lines)
       await existing.save()
+      if (partyMoves) await carryCustomerOrderParty(orgId, existing, partyTo, user.id, partyDocs)
 
       const synced = await syncInternalOrderDerivedState(orgId, id, user.id)
       await upsertTags(orgId, 'internal_order', body.tags)
@@ -429,6 +453,17 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       return { internalOrder: synced || existing }
     },
     { isSignIn: true, body: orderBody },
+  )
+  // #1391 (owner, 2026-12-19): the client, alone, in EVERY status (a delivered, completed or cancelled order too), and
+  // what the order made follows: its reservations, its invoices and, through them, their movements, receipts and notes.
+  // Nothing else of the order changes here; a closed order still refuses the full PUT above.
+  .put(
+    '/:id/contact',
+    async ({ params: { orgId, id }, body, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      return answered(status, await changeCustomerOrderParty(orgId, id, body.contactId, user))
+    },
+    { isSignIn: true, body: t.Object({ contactId: t.String() }) },
   )
   .delete('/:id', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -447,7 +482,7 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
     if (ordi.status !== 'draft') return status(400, { message: 'Incoming order is not in draft status' })
 
     const draftNumber = ordi.orderNumber
-    const issuedNumber = await getNextInternalOrderNumber(orgId, false)
+    const issuedNumber = await getNextInternalOrderNumber(orgId, false, ordi.issueDate)
     ordi.draftNumber = draftNumber
     ordi.orderNumber = issuedNumber
     ordi.numberHistory = [...(ordi.numberHistory || []), { number: issuedNumber, allocatedAt: new Date(), status: 'confirmed' }]

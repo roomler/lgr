@@ -13,6 +13,7 @@
  *
  * Import-pure: plain objects in, plain objects out; ids pass through untouched.
  */
+import { fullPrecision } from 'config/pos-totals'
 
 /** The fixed lev-euro conversion rate (BGN per EUR). */
 export const BGN_PER_EUR = 1.95583
@@ -137,8 +138,8 @@ export function fromPosTransaction(row: any, session: PosSessionInfo | null | un
       discount: l.discount || 0,
       taxRate: l.taxRate || 0,
       taxAmount: l.taxAmount || 0,
-      // Gross, the Invoice convention (FR-21.5); a POS line keeps the net.
-      lineTotal: round2((Number(l.lineTotal) || 0) + (Number(l.taxAmount) || 0)),
+      // Gross, the Invoice convention (FR-21.5); a POS line keeps the net. Full precision (#1368): a line keeps its precision, and only a display rounds it.
+      lineTotal: fullPrecision((Number(l.lineTotal) || 0) + (Number(l.taxAmount) || 0)),
       warehouseId: session?.warehouseId,
       ...(l.priceExplanation?.length ? { priceExplanation: l.priceExplanation } : {}),
     })),
@@ -233,7 +234,7 @@ export function toPosTransaction(doc: any): Record<string, any> {
       discount: l.discount || 0,
       taxRate: l.taxRate || 0,
       taxAmount: l.taxAmount || 0,
-      lineTotal: round2((Number(l.lineTotal) || 0) - (Number(l.taxAmount) || 0)),
+      lineTotal: fullPrecision((Number(l.lineTotal) || 0) - (Number(l.taxAmount) || 0)),
       ...(l.priceExplanation?.length ? { priceExplanation: l.priceExplanation } : {}),
     })),
     subtotal: doc.subtotal,

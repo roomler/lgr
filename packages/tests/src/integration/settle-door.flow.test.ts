@@ -92,7 +92,7 @@ async function receipt(w: TillWorld) {
   await send(w, d.id)
   const invoice = await raw(d.id)
   const body = receiptBody({ doc: invoice, amount: d.total, whole: false, printsText: true, receipts: [] })!
-  const document = paymentReceiptDocument({
+  const document = paymentReceiptDocument({ baseCurrency: 'EUR',
     invoice, body, tender: { method: 'cash', amount: d.total, date: new Date() },
     session: { id: w.sessionId, warehouseId: String(w.warehouse._id) },
     user: { id: String(w.user._id), operatorCode: '0001' },
@@ -801,7 +801,8 @@ describe('a number typed off the slip (finding 7)', () => {
       expect((await settle(w, id, true, '9999999')).json.code).toBe('receipt_number_off_device')
       expect((await settle(w, id, true, other)).json.code).toBe('receipt_number_taken')
       forgetDevices()
-      expect((await settle(w, id, true, '2')).json.code).toBe('receipt_device_away')
+      // #1608: nobody asks what the device holds, only whether the number can be: said as the first entry of one says it.
+      expect((await settle(w, id, true, '2')).json.code).toBe('receipt_number_unchecked')
       expect((await fields(id)).number).toBe('1')
       expect(await AuditLog.countDocuments({ orgId: w.oid, action: 'correct_receipt_number' })).toBe(0)
     })
@@ -1004,7 +1005,7 @@ describe('the route: the document\'s own device (finding 1)', () => {
     const ctx = { params: { orgId: w.orgId, id: held.id }, user: { id: String(w.user._id) }, body: {} }
 
     expect(await deviceFromSettledDocument(ctx)).toEqual({ orgId: w.orgId, deviceId: String(other._id), deviceNumber: 'ED654321' })
-    // The storno's route stays the warehouse's, and that is why the settle door has its own.
+    // A document's session or warehouse is what a storno's route falls back on, and that is why the settle door has its own.
     expect((await deviceFromJournalDocument(ctx))?.deviceNumber).toBe('ED123456')
   })
 

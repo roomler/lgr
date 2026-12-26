@@ -585,6 +585,29 @@ describe('the question before an invoice dispatches goods a note already deliver
     expect(asked.json.notes).toMatchObject([{ number: n.movementNumber, noCustomer: true }])
   }, 60_000)
 
+  it('#1263: an invoice with no customer is asked first; „issue anyway" is refused for want of one', async () => {
+    const w = await world()
+    await w.note([[w.bolt, 10]], { contactId: null })
+    const created = await w.call('POST', '/invoices', {
+      type: 'invoice', direction: 'outgoing', issueDate: '2026-10-21', dueDate: '2026-11-21', currency: 'EUR',
+      lines: [{ productId: String(w.bolt._id), warehouseId: String(w.warehouse._id), description: w.bolt.name, quantity: 10, unit: 'pcs', unitPrice: 9, taxRate: 20 }],
+      subtotal: 90, total: 108,
+    })
+    expect(created.status).toBe(200)
+    const invoice = created.json.invoice
+    const stock = await w.stock(w.bolt)
+
+    // The question issues nothing, and its link writes the customer the invoice lacks (FR-22.61): it comes first.
+    const asked = await w.send(invoice)
+    expect([asked.status, asked.json.code]).toEqual([409, 'dispatch_overlap'])
+    // Issued anyway, it would be an invoice of nobody's: refused, the draft as it was.
+    const anyway = await w.send(invoice, { acknowledgeOverlap: true })
+    expect([anyway.status, anyway.json.code, anyway.json.party]).toEqual([422, 'contact_required', 'customer'])
+    const kept = await w.load(invoice.id || invoice._id)
+    expect([kept.status, kept.invoiceNumber, kept.issue?.leaseUntil ?? null]).toEqual(['draft', invoice.invoiceNumber, null])
+    expect(await w.stock(w.bolt)).toBe(stock)
+  }, 60_000)
+
   it('is asked once per note, however many of the customer\'s own dispatches stand before it', async () => {
     const w = await world()
     const n = await w.note([[w.nut, 4]], { date: '2026-10-02' })

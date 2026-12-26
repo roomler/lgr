@@ -22,7 +22,12 @@ function schemaRejection(): any {
     code: { type: String, validate: { validator: (v: string) => /^\d{4}$/.test(v), message: 'an operator code is four digits' } },
   })
   const Model = mongoose.models.ServerErrorProbe || mongoose.model('ServerErrorProbe', schema)
-  return new Model({ status: 'zzz', quantity: 0, productId: 'nope', billingAddress: { street: 'x' }, code: '12' }).validateSync()
+  try {
+    return new Model({ status: 'zzz', quantity: 0, productId: 'nope', billingAddress: { street: 'x' }, code: '12' }).validateSync()
+  } finally {
+    // A probe leaves the registry with its test: a later file of the process reads every model there (#1443).
+    mongoose.deleteModel('ServerErrorProbe')
+  }
 }
 
 /** The driver's duplicate key, as `MongoServerError` carries it. */
@@ -54,6 +59,24 @@ describe('S-12: what a 500 says', () => {
       const e = Object.assign(new Error(`${name}: connection 4 to 192.0.2.10:27017 closed`), { name })
       expect(serverErrorMessage(e, REF)).toBe(`${INTERNAL_MESSAGE} (ref ${REF})`)
     }
+  })
+
+  it('says only the reference for an error of ours that carries the machinery\'s as its cause (#1349)', () => {
+    const network = Object.assign(new Error('connection 7 to 192.0.2.10:27017 closed'), { name: 'MongoNetworkError' })
+    class Wrapper extends Error {}
+    const wrapped = new Wrapper(network.message, { cause: network })
+    expect(isInternalError(wrapped)).toBe(true)
+    expect(serverErrorMessage(wrapped, REF)).toBe(`${INTERNAL_MESSAGE} (ref ${REF})`)
+    expect(serverErrorMessage(new Wrapper('outer', { cause: new Wrapper('middle', { cause: new TypeError('x') }) }), REF)).toBe(`${INTERNAL_MESSAGE} (ref ${REF})`)
+    // Our own words over our own words still pass; a cause that is its own cause ends.
+    expect(serverErrorMessage(new Wrapper('The session is closed', { cause: new Error('it was closed by another till') }), REF)).toBe('The session is closed')
+    const loop: any = new Error('The session is closed')
+    loop.cause = loop
+    expect(serverErrorMessage(loop, REF)).toBe('The session is closed')
+    // A till's turn opener that threw anything but the device's refusal (eighteenth review): the server's, whatever it
+    // wraps, our own words included.
+    const opener = Object.assign(new Error('This master has no node identity (LGR_NODE_ID): run it under lgr-server.', { cause: new Error('ours') }), { name: 'OwedZOpenerError' })
+    expect(serverErrorMessage(opener, REF)).toBe(`${INTERNAL_MESSAGE} (ref ${REF})`)
   })
 
   it('says only the reference for a file or socket the server could not use', () => {

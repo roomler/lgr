@@ -68,6 +68,25 @@ export function localDayOf(at: Date | string | number, timeZone: string = BULGAR
   return `${get('year')}-${get('month')}-${get('day')}`
 }
 
+/**
+ * A list's `to` bound: a calendar date (`YYYY-MM-DD`) runs to its 23:59:59.999 UTC, the end of the day a date-only
+ * value names, so the last day is whole whatever time a document of it carries (#1355). `new Date('2026-12-15')`
+ * is that day's FIRST instant, and dropped every document of the 15th stamped after 00:00. Anything else (a full
+ * timestamp) bounds where it says.
+ */
+export function endOfDate(value: string): Date {
+  return isDateOnly(value) ? new Date(`${value}T23:59:59.999Z`) : new Date(value)
+}
+
+/**
+ * `at`'s calendar day in `timeZone` as the date-only value a document keeps: 00:00 UTC of that day, as the forms
+ * send it (`2026-12-15`). Every document but a till one keeps its `issueDate` so, and a list filtered to a day reads
+ * it so (`document-list.ts#listFilter`): the moment itself (13:47 UTC) fell past the day's end bound (#1355).
+ */
+export function calendarDate(at: Date | string | number, timeZone: string = BULGARIAN_TIME_ZONE): Date {
+  return new Date(`${localDayOf(at, timeZone)}T00:00:00.000Z`)
+}
+
 /** The last millisecond of `date` (`YYYY-MM-DD`) in `timeZone`. */
 export function localDayEnd(date: string, timeZone: string = BULGARIAN_TIME_ZONE): Date {
   const m = DATE_ONLY.exec(date)
@@ -88,6 +107,22 @@ export function knownTimeZone(zone: unknown): string | null {
   } catch {
     return null
   }
+}
+
+/**
+ * The zone an org's day is counted in, from what it stores (`settings.timezone`): that zone when this runtime knows it,
+ * Bulgarian time otherwise, never UTC (#1402). `org-day.ts#orgTimeZone` reads the org for it; a caller holding the org
+ * passes its zone here, so the digest, the backups and the browser all count the same day as the numbers do.
+ */
+export function zoneOrBulgarian(zone: unknown): string {
+  return knownTimeZone(zone) ?? BULGARIAN_TIME_ZONE
+}
+
+/** A moment as a shop's clock shows it: `14:05`, and `25.12. 00:03` where it is not on the day of `now` there. */
+export function shopClock(at: Date, timeZone: string, now: Date = new Date()): string {
+  const time = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at)
+  const [, month, day] = localDayOf(at, timeZone).split('-')
+  return localDayOf(at, timeZone) === localDayOf(now, timeZone) ? time : `${day}.${month}. ${time}`
 }
 
 /**

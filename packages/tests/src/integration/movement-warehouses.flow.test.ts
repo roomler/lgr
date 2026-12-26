@@ -350,6 +350,25 @@ describe('at the doors', () => {
     expect(await w.stock()).toBe(4)
   }, 60_000)
 
+  it('/doc-import/commit books a stock document through the route, at the price its lines carry (#1546)', async () => {
+    const w = await world()
+    const mapped = {
+      type: 'receipt', date: '2026-10-20', toWarehouseId: String(w.main._id), notes: 'x', marker: 'x', totalAmount: 20, newProducts: [],
+      lines: [{ productId: String(w.bolt._id), productName: 'x', quantity: 4, unitCost: 5 }],
+    }
+    const back = { ...mapped, type: 'dispatch', toWarehouseId: undefined, fromWarehouseId: String(w.main._id), marker: 'y', lines: [{ ...mapped.lines[0], quantity: 1 }], totalAmount: 5 }
+    const { json } = await w.call('POST', '/doc-import/commit', { target: 'movement', items: [{ mapped, extraMovements: [back] }] })
+    let task: any
+    for (let i = 0; i < 200 && !['completed', 'failed'].includes(task?.status); i++) {
+      await Bun.sleep(50)
+      task = (await w.call('GET', `/doc-import/task/${json.taskId}`)).json
+    }
+    expect(task.result.results).toMatchObject([{ ok: true }])
+    const booked: any[] = await StockMovement.find({ orgId: w.orgId }).sort({ _id: 1 }).lean().exec()
+    expect(booked.map(m => [m.type, m.status, m.totalAmount, m.lines[0].unitCost])).toEqual([['receipt', 'completed', 20, 5], ['dispatch', 'completed', 5, 5]])
+    expect(await w.stock()).toBe(3)
+  }, 60_000)
+
   it('a dispatch can no longer add stock, and takes it out as a dispatch should', async () => {
     const w = await world()
     await w.stocked(10)

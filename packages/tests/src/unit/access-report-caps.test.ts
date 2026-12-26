@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { ROLE_TEMPLATES, can, isCapability, seesCosts, templateGrant, type CapabilityId, type Grant } from 'config/access'
+import { REPORT_CAPS, ROLE_TEMPLATES, can, isCapability, reportCapOf, seesCosts, templateGrant, type CapabilityId, type Grant } from 'config/access'
 import { REPORT_REGISTRY, reportById } from 'services/biz/report-registry'
 import { canAccessReport, canExportReport } from 'services/biz/report-registry.types'
 
@@ -12,6 +12,8 @@ import { canAccessReport, canExportReport } from 'services/biz/report-registry.t
  */
 
 const caps = (...c: string[]): Grant => ({ caps: new Set(c as CapabilityId[]) })
+/** FR-34.31 (#1324): the Reports app and every report's own capability, which every role reading reports holds since 0031. */
+const reading = (...c: string[]): Grant => caps('reports.view', ...REPORT_CAPS, ...c)
 const onRoles = (grant: Grant) => ({ id: 'u', access: grant })
 const report = (id: string) => reportById(id)!
 
@@ -36,14 +38,15 @@ describe('an org on roles: the role decides', () => {
       const grant = templateGrant(t.key)
       const user = onRoles(grant)
       for (const e of REPORT_REGISTRY) {
-        const want = can(grant, e.cap) && (e.fieldGroup !== 'costs' || seesCosts(grant))
+        const own = reportCapOf(e.id)
+        const want = can(grant, e.cap) && (e.fieldGroup !== 'costs' || seesCosts(grant)) && (!own || (can(grant, own) && can(grant, 'reports.view')))
         expect({ role: t.key, report: e.id, reads: canAccessReport(e, user) }).toEqual({ role: t.key, report: e.id, reads: want })
       }
     }
   })
 
   it('a role holding a capability its projection carries no permission for still reads the report', () => {
-    const bookkeeper = { role: 'member', permissions: [] as string[], access: caps('ledgers.view') }
+    const bookkeeper = { role: 'member', permissions: [] as string[], access: reading('ledgers.view') }
     expect(canAccessReport(report('accounting-trial-balance'), bookkeeper)).toBe(true)
     expect(canAccessReport(report('accounting-chronology'), bookkeeper)).toBe(false)
     // A session without a role reads nothing.
@@ -51,7 +54,7 @@ describe('an org on roles: the role decides', () => {
   })
 
   it('a role without bills reads no purchase register, whatever its invoicing reads (FR-27.6)', () => {
-    const counter = { role: 'member', permissions: ['invoicing.read'], access: caps('sales-docs.view', 'cash-sales.view') }
+    const counter = { role: 'member', permissions: ['invoicing.read'], access: reading('sales-docs.view', 'cash-sales.view') }
     expect(canAccessReport(report('sales-documents'), counter)).toBe(true)
     expect(canAccessReport(report('cash-register'), counter)).toBe(true)
     expect(canAccessReport(report('purchase-documents'), counter)).toBe(false)
@@ -60,10 +63,10 @@ describe('an org on roles: the role decides', () => {
   it('SUPTO is `supto.view`, not a role name; the export is `reports.export` on top', () => {
     const fiscal = REPORT_REGISTRY.find(e => e.category === 'fiscal')!
     expect(canAccessReport(fiscal, { role: 'member', permissions: [], access: caps('supto.view') })).toBe(true)
-    expect(canAccessReport(fiscal, { role: 'nra_auditor', permissions: [], access: caps('sales-docs.view') })).toBe(false)
-    const reader = { role: 'member', permissions: [] as string[], access: caps('sales-docs.view') }
+    expect(canAccessReport(fiscal, { role: 'nra_auditor', permissions: [], access: reading('sales-docs.view') })).toBe(false)
+    const reader = { role: 'member', permissions: [] as string[], access: reading('sales-docs.view') }
     expect(canExportReport(report('sales-documents'), reader)).toBe(false)
-    expect(canExportReport(report('sales-documents'), { ...reader, access: caps('sales-docs.view', 'reports.export') })).toBe(true)
+    expect(canExportReport(report('sales-documents'), { ...reader, access: reading('sales-docs.view', 'reports.export') })).toBe(true)
   })
 })
 

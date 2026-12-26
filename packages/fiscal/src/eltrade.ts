@@ -60,7 +60,10 @@ import {
   parseDeviceDateTime,
 } from './zoned-time.js'
 import { logger } from 'services/logger'
+import { parseEltradeDiagnostics, type EltradeDiagnostics } from './eltrade-diagnostics.js'
+import { goesOutAgain, isFatalTransportError, saidNothing, unanswered } from './eltrade-transport.js'
 import { stagedPrint } from './print-stage.js'
+import { assertNotStoodStill } from './device-turn.js'
 import type { AbandonOutcome } from 'services/biz/cash-register/print-verdict'
 
 export const ELTRADE_CMD = {
@@ -191,10 +194,6 @@ const CLOCK_TOLERANCE_MS = 5_000
  */
 const MAX_CLOCK_ROLLBACK_MS = 5 * 60_000
 
-const NOT_RESPONDING_HINT =
-  'Check that the Eltrade is switched on, at its main menu (not inside a sub-menu), and on the port that was picked.'
-const GARBLED_HINT =
-  'Repeated NAKs or unreadable answers usually mean a speed mismatch — the device and the POS baud selector must both be 115200.'
 const REFUND_ABOVE_CASH_HINT =
   '. A device refuses a cash refund above the cash it holds (Н-18 чл. 31 ал. 3): an X-report shows how much that is.'
 
@@ -326,34 +325,6 @@ function stateHints(s: EltradeStatus): string[] {
 
 // ── Parsing helpers ────────────────────────────────────────────────────────
 
-export interface EltradeDiagnostics {
-  model?: string
-  firmwareVersion?: string
-  serialNumber?: string
-  fiscalMemoryNumber?: string
-  raw: string
-}
-
-/**
- * 5Ah answer. The protocol lists `<Name>,<FwRev> <FwDate> <FwTime>,<Chk>,<Sw>,<Ser>,<FM>`
- * but real devices send an extra field (ErpNet.FP reads 7), so fields are recognised by
- * shape rather than position: the serial is two letters + six digits (ED123456), the fiscal
- * memory number eight digits.
- */
-export function parseEltradeDiagnostics(text: string): EltradeDiagnostics {
-  const fields = text.split(',').map(f => f.trim())
-  const serialNumber = fields.find(f => /^[A-Z]{2}\d{6}$/.test(f))
-  const fiscalMemoryNumber = [...fields].reverse().find(f => /^\d{8}$/.test(f))
-  const firmwareVersion = fields.find(f => /\d{2}[A-Za-z]{3}\d{2}/.test(f)) ?? fields[1]
-  return {
-    model: fields[0] || undefined,
-    firmwareVersion: firmwareVersion || undefined,
-    serialNumber,
-    fiscalMemoryNumber,
-    raw: text,
-  }
-}
-
 /**
  * An amount as a device reports it. With a decimal point it is read as written; without one
  * it is an integer count of cents — the ISL convention ErpNet.FP also relies on.
@@ -456,11 +427,6 @@ interface ReceiptState {
   lastPaidCode: string | null
 }
 
-/** Transport failures where a retransmit cannot help. */
-function isFatalTransportError(message: string): boolean {
-  return /disconnected|not connected|failed to send|bridge command timeout/i.test(message)
-}
-
 export class EltradeFiscalPrinter implements IFiscalPrinter {
   private readonly exchangeFn: EltradeExchange
   private readonly openFn?: () => Promise<void>
@@ -482,7 +448,14 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   private receipt: ReceiptState | null = null
   /** A service (non-fiscal) receipt this driver is printing: set before its 26h is sent. */
   private textReceipt = false
+  /** ⚠ Of the device that answers now: forgotten when an exchange fails, for it may come back as another one (#1650). */
   private diagnostics: EltradeDiagnostics | null = null
+  /** It answers and said nothing to 5Ah: no document asks it again, 7.5 s each time, until another command fails too (#1650). */
+  private ignoresDiagnostics = false
+  /** It said 5Ah once on this connection: a later silence is a lost answer, and the next document asks again (#1650). */
+  private saidDiagnostics = false
+  /** The last document number it said. */
+  private lastDocument = 0
   private taxRates: (number | null)[] | null = null
   /** Status carried by the most recent answer. */
   lastStatus: EltradeStatus | null = null
@@ -582,18 +555,22 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     let problem = ''
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      await assertNotStoodStill() // #1617, each repeat too
       logger.info({ deviceId: this.deviceId, cmd: cmdLabel(cmd), data, frame: toHex(frame), attempt }, 'Eltrade command SENT')
       let raw: Uint8Array
       try {
         raw = new Uint8Array(await this.exchangeFn(frame, { protocol: 'isl', timeoutMs }))
       } catch (e: any) {
+        this.diagnostics = null
+        this.ignoresDiagnostics = false // 5Ah's own silence is noted once it is given up on (`readDiagnostics`)
         const message = String(e?.message || e)
         if (isFatalTransportError(message)) {
           // A bridge that gave up waiting is a timeout; one that is gone is not connected.
           throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${message}`, /timeout/i.test(message) ? 'timeout' : 'unreachable', cmd)
         }
         problem = message
-        logger.warn({ deviceId: this.deviceId, cmd: cmdLabel(cmd), attempt, error: message }, 'Eltrade exchange failed — resending with the same SEQ')
+        logger.warn({ deviceId: this.deviceId, cmd: cmdLabel(cmd), attempt, error: message }, 'Eltrade exchange failed')
+        if (!(await goesOutAgain(message, cmd, attempt, MAX_ATTEMPTS))) break
         continue
       }
 
@@ -623,10 +600,8 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       logger.warn({ deviceId: this.deviceId, cmd: cmdLabel(cmd), attempt, problem }, 'Eltrade: resending with the same SEQ')
     }
 
-    if (/timeout|no valid answer \(nothing/i.test(problem) || !problem) {
-      throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: no response from the device (timeout). ${NOT_RESPONDING_HINT}`, 'timeout', cmd)
-    }
-    throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${problem}. ${GARBLED_HINT}`, 'protocol', cmd)
+    const { kind, message } = unanswered(problem)
+    throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${message}`, kind, cmd)
   }
 
   private assertExecuted(cmd: number, status: EltradeStatus, opts: RequestOptions): void {
@@ -655,23 +630,42 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     return (await this.request(ELTRADE_CMD.GET_STATUS, 'X', { check: false })).status
   }
 
-  async readDiagnostics(): Promise<EltradeDiagnostics> {
+  /** ⚠ Only right behind a command the device answered: silence here is then a device that ignores 5Ah (`ignoresDiagnostics`). */
+  private async readDiagnostics(): Promise<EltradeDiagnostics> {
     if (this.diagnostics) return this.diagnostics
     // Calc '0': skip the firmware checksum (the device then answers FFFF for it) — nothing here
     // needs it, and computing it on every connect only keeps the device busy.
     const { data } = await this.request(ELTRADE_CMD.DIAGNOSTIC_INFO, '0', { check: false, timeoutMs: TIMEOUT_MS.print })
+      .catch((e: unknown) => { this.ignoresDiagnostics = !this.saidDiagnostics && saidNothing(e); throw e })
     const d = parseEltradeDiagnostics(data)
     if (!d.serialNumber && !d.fiscalMemoryNumber) {
       throw new EltradeError(`Eltrade ${cmdLabel(ELTRADE_CMD.DIAGNOSTIC_INFO)}: unexpected answer "${data}"`, 'protocol', ELTRADE_CMD.DIAGNOSTIC_INFO)
     }
     this.diagnostics = d
+    this.saidDiagnostics = true
+    this.ignoresDiagnostics = false
     return d
+  }
+
+  /** The same, for a sale or a status, which go on without it. */
+  private async diagnosticsIfSaid(): Promise<EltradeDiagnostics | null> {
+    return this.ignoresDiagnostics ? null : this.readDiagnostics().catch(() => null)
+  }
+
+  get fiscalMemoryNumber(): string | undefined {
+    return this.diagnostics?.fiscalMemoryNumber
+  }
+
+  async readFiscalMemoryNumber(): Promise<string | undefined> {
+    this.diagnostics = null
+    await this.readStatus()
+    return (await this.readDiagnostics()).fiscalMemoryNumber
   }
 
   async getStatus(): Promise<FiscalDeviceStatus> {
     try {
       const status = await this.readStatus()
-      const diag = await this.readDiagnostics().catch(() => null)
+      const diag = await this.diagnosticsIfSaid()
       const dateTime = await this.readDateTime().catch(() => undefined)
       const last = await this.readLastDocumentNumber().catch(() => undefined)
       const { errors, warnings } = describeEltradeStatus(status)
@@ -707,7 +701,11 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   private async readLastDocumentNumber(): Promise<string | undefined> {
     const { data } = await this.request(ELTRADE_CMD.LAST_DOCUMENT_NUMBER, '', { check: false })
     const n = data.trim()
-    return /^\d+$/.test(n) ? n : undefined
+    if (!/^\d+$/.test(n)) return undefined
+    // #1650: a count that went back is not the count of the device, or of the memory, that was here.
+    if (Number(n) < this.lastDocument) this.diagnostics = null
+    this.lastDocument = Number(n)
+    return n
   }
 
   private async readTaxRates(): Promise<(number | null)[]> {
@@ -864,7 +862,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   /** Explains the most likely rejection of 90h: the УНП names another device. */
   private async unpHint(unp: string): Promise<string | undefined> {
     const prefix = unp.split('-')[0]?.toUpperCase()
-    const serial = (await this.readDiagnostics().catch(() => null))?.serialNumber?.toUpperCase()
+    const serial = (await this.diagnosticsIfSaid())?.serialNumber?.toUpperCase()
     if (!serial || !prefix || serial === prefix) return undefined
     logger.warn({ deviceId: this.deviceId, unpPrefix: prefix, serial }, 'Eltrade: УНП prefix does not match the device serial number')
     return `The УНП starts with ${prefix} but this device's serial number is ${serial} — set the device number in LGR to ${serial}`
@@ -1050,7 +1048,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   ): Promise<FiscalStornoResult> {
     this.receipt = null
     return stagedPrint(async (reached) => {
-      reached('refused')
+      await reached('refused')
       // A reversal carries the ORIGINAL sale's УНП — it is an operation on that sale.
       const unp = originalUNP || unpNumber
       this.assertUnp(unp)
@@ -1058,7 +1056,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       if (!/^\d+$/.test(receiptNumber)) {
         throw new EltradeError('This sale has no fiscal receipt number on record, so its storno has nothing to cite. Nothing was sent to the device.', 'input', ELTRADE_CMD.OPEN_FISCAL)
       }
-      reached('opening')
+      await reached('opening')
       await this.ensureNoOpenReceipt()
       const diag = await this.readDiagnostics()
       if (!diag.fiscalMemoryNumber) {
@@ -1074,7 +1072,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
         formatDeviceIsoDateTime(originalDate, this.timeZone),
       ].join(',')
       await this.openReceipt(header, await this.unpHint(unp))
-      reached('lines')
+      await reached('lines')
 
       // ⚠ No cancel of its own here. Its caller abandons a print that threw, as it does a sale's, and has
       // to hear what that did: a cancel in here left the second one nothing to see (`AbandonOutcome`).
@@ -1082,7 +1080,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       for (const line of lines) {
         await this.printSaleLine(line.name, Math.abs(line.quantity), Math.abs(line.price), line.vatGroup, line.discount, line.taxRate, line.note)
       }
-      reached('paying')
+      await reached('paying')
       await this.printPayment(payment.type, Math.abs(payment.amount)).catch((e: any) => {
         // Н-18 чл. 31 ал. 3: no storno above the cash the device holds, an operator's error aside. No device has
         // shown what that refusal looks like, so this says what a refused cash refund may be, not that it is.
@@ -1092,7 +1090,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
         }
         throw e
       })
-      reached('closing')
+      await reached('closing')
       const result = await this.closeFiscalReceipt()
       logger.info({ deviceId: this.deviceId, stornoReceiptNumber: result.fiscalReceiptNumber, originalReceiptNumber, reason }, 'Eltrade storno receipt printed')
       return result

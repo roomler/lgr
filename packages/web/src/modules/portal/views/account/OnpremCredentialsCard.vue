@@ -26,15 +26,30 @@
               <span v-else class="text-warning">{{ $t('account.onprem.ended') }}</span>
             </template>
             <template #append>
-              <v-btn size="small" variant="tonal" color="primary" class="mr-1" @click="open(org, kind)">
+              <v-btn size="small" variant="tonal" color="primary" @click="open(org, kind)">
                 {{ org[kind]?.live ? $t('account.onprem.change') : $t('account.onprem.set') }}
-              </v-btn>
-              <v-btn v-if="org[kind]" size="small" variant="text" color="error" :loading="removing === `${org.orgId}:${kind}`" @click="remove(org, kind)">
-                {{ $t('account.onprem.remove') }}
               </v-btn>
             </template>
           </v-list-item>
         </v-list>
+      </div>
+
+      <!-- B39 mend 6 (ruling 2): one Remove per kind, not per org: a removal is the person's, on every server. -->
+      <div v-if="removable.length" data-testid="onprem-remove-everywhere">
+        <p class="text-body-2 text-medium-emphasis mb-2">{{ $t('account.onprem.removeEverywhere') }}</p>
+        <v-btn
+          v-for="r in removable"
+          :key="r.kind"
+          size="small"
+          variant="text"
+          color="error"
+          class="mr-2"
+          :loading="removing === r.kind"
+          :data-testid="`onprem-remove-${r.kind}`"
+          @click="remove(r.org, r.kind)"
+        >
+          {{ r.kind === 'password' ? $t('account.onprem.removePassword') : $t('account.onprem.removePin') }}
+        </v-btn>
       </div>
     </v-card-text>
 
@@ -56,6 +71,22 @@
               :rules="[required]"
               class="mb-2"
             />
+            <template v-else>
+              <p class="text-body-2 mb-2">{{ $t('account.onprem.codeHint') }}</p>
+              <div class="d-flex align-start ga-2 mb-2">
+                <v-text-field
+                  v-model="code"
+                  :label="$t('account.onprem.code')"
+                  autocomplete="one-time-code"
+                  :rules="[required]"
+                  data-testid="onprem-code"
+                />
+                <v-btn variant="tonal" class="mt-2" :loading="mailing" data-testid="onprem-ask-code" @click="askCode">
+                  {{ $t('account.onprem.askCode') }}
+                </v-btn>
+              </div>
+              <v-alert v-if="codeSent" type="info" variant="tonal" density="compact" class="mb-2">{{ codeSent }}</v-alert>
+            </template>
             <v-text-field
               v-model="secret"
               :label="editing.kind === 'password' ? $t('account.onprem.newPassword') : $t('account.pin.newPin')"
@@ -96,7 +127,7 @@
 
 <script setup lang="ts">
 import { formatDate } from 'ui-shared/format'
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { refusalCode } from 'ui-shared/session/useOrgSession'
@@ -114,6 +145,13 @@ import { asksCurrentPassword, credentialRefusal, type CredentialRefusal } from '
  * B29: whether it asks for the current password comes from that answer, in a session in an org and
  * in none alike (`join-view.ts#asksCurrentPassword`), and so does what it says beside a refusal
  * (`#credentialRefusal`).
+ *
+ * #1444: a person with no password (one who signs in with Google only) proves it with a code mailed to their
+ * proven address instead (`POST /auth/onprem/code`), never with the session alone.
+ *
+ * B39 mend 6 (ruling 2): a set is per org, a removal per PERSON. lgrai.app removes every row of the person and kind, of
+ * every org, and every server drops it (`onprem-pin-register.ts#removeFromRegister`). So Remove is one button per kind,
+ * below the orgs, and says before and after that it acts on every server: a Remove beside one org read as that org only.
  */
 
 type Kind = 'password' | 'pin'
@@ -136,6 +174,9 @@ const dialog = ref(false)
 const editing = ref<{ org: OrgRow; kind: Kind } | null>(null)
 const formRef = ref()
 const current = ref('')
+const code = ref('')
+const mailing = ref(false)
+const codeSent = ref('')
 const secret = ref('')
 const confirm = ref('')
 const busy = ref(false)
@@ -145,6 +186,11 @@ const cardError = ref('')
 const done = ref('')
 
 const kindsOf = (org: OrgRow): Kind[] => (org.operatorCode ? ['password', 'pin'] : ['password'])
+/** Each kind the person holds a row of in any org, with an org to name in the request (lgrai.app removes every org's). */
+const removable = computed(() => (['pin', 'password'] as Kind[]).flatMap(kind => {
+  const org = orgs.value.find(o => o[kind])
+  return org ? [{ kind, org }] : []
+}))
 const when = (iso: string) => formatDate(iso)
 const required = (v: string) => !!v || t('validation.required')
 const shape = (v: string) =>
@@ -167,7 +213,7 @@ const refusal = (err: unknown): CredentialRefusal => credentialRefusal(refusalCo
 
 function open(org: OrgRow, kind: Kind) {
   editing.value = { org, kind }
-  current.value = secret.value = confirm.value = ''
+  current.value = secret.value = confirm.value = code.value = codeSent.value = ''
   error.value = cardError.value = done.value = ''
   errorResetLink.value = false
   dialog.value = true
@@ -182,8 +228,12 @@ async function save() {
   errorResetLink.value = false
   try {
     const { org, kind } = editing.value
-    await httpClient.put(`/auth/onprem/${org.orgId}/${kind}`, { secret: secret.value, ...(current.value ? { currentPassword: current.value } : {}) })
-    current.value = secret.value = confirm.value = ''
+    await httpClient.put(`/auth/onprem/${org.orgId}/${kind}`, {
+      secret: secret.value,
+      ...(current.value ? { currentPassword: current.value } : {}),
+      ...(code.value ? { code: code.value } : {}),
+    })
+    current.value = secret.value = confirm.value = code.value = codeSent.value = ''
     dialog.value = false
     done.value = t('account.onprem.saved')
     await load()
@@ -196,12 +246,31 @@ async function save() {
   }
 }
 
+/** #1444: the code that proves it, mailed to the person's own address; the mail names the org and what it sets. */
+async function askCode() {
+  if (!editing.value) return
+  mailing.value = true
+  error.value = codeSent.value = ''
+  errorResetLink.value = false
+  try {
+    const { data } = await httpClient.post('/auth/onprem/code', { org: editing.value.org.orgId, kind: editing.value.kind })
+    codeSent.value = t('account.onprem.codeSent', { email: data?.sentTo ?? '' })
+  } catch (err) {
+    const said = refusal(err)
+    error.value = t(said.textKey)
+    errorResetLink.value = said.resetLink
+  } finally {
+    mailing.value = false
+  }
+}
+
+/** Removes the person's credential of `kind` from every server: the route names an org, and lgrai.app removes every org's. */
 async function remove(org: OrgRow, kind: Kind) {
-  removing.value = `${org.orgId}:${kind}`
+  removing.value = kind
   cardError.value = done.value = ''
   try {
     await httpClient.delete(`/auth/onprem/${org.orgId}/${kind}`)
-    done.value = t('account.onprem.removed')
+    done.value = kind === 'password' ? t('account.onprem.removedPassword') : t('account.onprem.removedPin')
     await load()
   } catch (err) {
     cardError.value = t(refusal(err).textKey)

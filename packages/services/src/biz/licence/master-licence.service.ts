@@ -122,6 +122,6 @@ export async function licenceRefusal(orgId: string | undefined, what: string, st
     code: 'licence_expired',
     action: what,
     restrictedFrom: status.restrictedFrom,
-    message: `${why}, so ${what} is paused. Reading, exports, closing the day, credit notes and payments still work. An administrator renews the licence on lgrai.app.`,
+    message: `${why}, so ${what} is paused. Reading, exports, closing the day, credit notes and payments still work. An administrator renews the licence on lgrai.app, and this server receives it over its link to lgrai.app, or as a licence file.`,
   }
 }

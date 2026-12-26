@@ -2,24 +2,51 @@ import { describe, it, expect } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  PERCENT_DECIMALS, PRICE_DECIMALS, cascadeTiers, followsPurchasePrice, formatFixed, marginOver, markFollowers, parseTyped, parseTypedPrice,
-  priceAtMargin, roundPercent, roundPrice, roundTo,
+  PERCENT_DECIMALS, PRICE_DECIMALS, PRICE_MIN_DECIMALS, FISCAL_QTY_DECIMALS, cascadeTiers, followsPurchasePrice, formatFixed, formatPriceText,
+  formatQtyText, formatUpTo, marginOver, markFollowers, parseTyped, parseTypedPrice, priceAtMargin, roundPercent, roundPrice, roundTo, roundLevel,
+  LEVEL_DECIMALS, QTY_DECIMALS,
 } from 'ui-shared/composables/price-precision'
 import { cascadePurchasePrice, seedFromProduct } from 'ui-shared/composables/gr-product-update'
 
 /**
- * A price keeps four decimals and a margin three (owner, 2026-11-12: 0.0472 is a fastener's price, 2000.555 a margin).
- * The product form rounded a price to the cent and a margin to a tenth, so a tier recomputed from a purchase price of
- * 0.0472 at 25 % was stored as 0.06, and the goods receipt's cascade, which kept four decimals, disagreed with it.
+ * A price keeps eight decimals and so does a line's quantity (#1254, owner, 2026-12-15: "price and qty forms allow up
+ * to 8 decimal places in all the number controls"); four and three until then (owner, 2026-11-12: 0.0472 is a
+ * fastener's price). A margin keeps three (2000.555). The product form rounded a price to the cent and a margin to a
+ * tenth before that, so a tier recomputed from a purchase price of 0.0472 at 25 % was stored as 0.06, and the goods
+ * receipt's cascade, which kept four decimals, disagreed with it.
  */
 
 describe('how many decimals', () => {
-  it('a price keeps four, a margin three', () => {
-    expect([PRICE_DECIMALS, PERCENT_DECIMALS]).toEqual([4, 3])
-    expect(roundPrice(0.04723)).toBe(0.0472)
-    expect(roundPrice(12345.67891)).toBe(12345.6789)
+  it('a price and a quantity keep eight, a stock level as many, a margin three (#1254)', () => {
+    expect([PRICE_DECIMALS, QTY_DECIMALS, LEVEL_DECIMALS, PERCENT_DECIMALS]).toEqual([8, 8, 8, 3])
+    expect(roundPrice(0.04723)).toBe(0.04723)
+    expect(roundPrice(0.00012345)).toBe(0.00012345)
+    expect(roundPrice(0.000123454)).toBe(0.00012345)
+    expect(roundPrice(0.000123455)).toBe(0.00012346)
+    expect(roundPrice(12345.678912345)).toBe(12345.67891235)
     expect(roundPercent(2000.5554)).toBe(2000.555)
     expect(roundPercent(12.3456)).toBe(12.346)
+  })
+
+  it('a price shows four at least (D-5), and a fiscal device prints three of a quantity', () => {
+    expect(PRICE_MIN_DECIMALS).toBe(4)
+    expect(FISCAL_QTY_DECIMALS).toBe(3)
+  })
+})
+
+describe('formatUpTo: a price or a quantity as a print writes it (#1254)', () => {
+  it('a price: four decimals at least, eight at most, the figure rounded as it is written', () => {
+    expect([formatPriceText(12.5), formatPriceText(0.0472), formatPriceText(0.04723), formatPriceText(0)]).toEqual(['12.5000', '0.0472', '0.04723', '0.0000'])
+    expect([formatPriceText(0.00012345), formatPriceText(0.000123455), formatPriceText(1234.123456789)]).toEqual(['0.00012345', '0.00012346', '1234.12345679'])
+  })
+
+  it('a quantity: as many decimals as it has, up to eight, and no crumb of arithmetic', () => {
+    expect([formatQtyText(16), formatQtyText(2.5), formatQtyText(0.125), formatQtyText(0.12345678)]).toEqual(['16', '2.5', '0.125', '0.12345678'])
+    expect([formatQtyText(1.123456789), formatQtyText(0.1 + 0.2), formatQtyText(-2.5), formatQtyText(-1e-12)]).toEqual(['1.12345679', '0.3', '-2.5', '0'])
+  })
+
+  it('no figure is empty, never "NaN"', () => {
+    for (const v of [null, undefined, '', 'abc', Number.NaN]) expect(formatUpTo(v, 8, 4)).toBe('')
   })
 })
 
@@ -59,12 +86,46 @@ describe('roundTo: the figure as it is written', () => {
   })
 })
 
+describe('roundLevel: a stock level keeps eight places (#1245, six until #1254)', () => {
+  it('the crumbs of a running sum go, and what a shop holds stays', () => {
+    // The level of the bolt on 2026-12-15: 1040.74 less a dispatch of 1000, then an adjustment of −40.74.
+    expect(1040.74 - 1000).not.toBe(40.74)
+    expect(roundLevel(1040.74 - 1000)).toBe(40.74)
+    expect(1040.74 - 1000 - 40.74).toBe(7.105427357601002e-15)
+    expect(roundLevel(1040.74 - 1000 - 40.74)).toBe(0)
+    expect(roundLevel(0.1 + 0.2)).toBe(0.3)
+    // A real level of five places (an import of August): kept.
+    expect(roundLevel(2.38024)).toBe(2.38024)
+    // As many places as a line's quantity, so a sum of lines loses nothing.
+    expect(LEVEL_DECIMALS).toBeGreaterThanOrEqual(QTY_DECIMALS)
+    expect(roundLevel(0.12345678 + 0.00000001)).toBe(0.12345679)
+    expect(roundLevel(1000000.12345678 - 0.00000001)).toBe(1000000.12345677)
+  })
+
+  it('a crumb below zero is 0, never -0, which a screen prints as "-0"', () => {
+    expect(Object.is(roundLevel(-7.105427357601002e-15), 0)).toBe(true)
+    expect(roundLevel(-40.74000000000001)).toBe(-40.74)
+    expect(roundLevel(undefined)).toBe(0)
+  })
+})
+
 describe('formatFixed: what a field shows at rest', () => {
   it('every decimal, the trailing zeros too', () => {
     expect(formatFixed(0.053, 4)).toBe('0.0530')
     expect(formatFixed(12, 4)).toBe('12.0000')
     expect(formatFixed(2000.555, 3)).toBe('2000.555')
     expect(formatFixed(0, 3)).toBe('0.000')
+  })
+
+  it('rounds the decimal value, never its float noise, and so does every print and sheet amount (#1420)', async () => {
+    // 0.05 × 1.1 + 0.022 × 5 is 0.165, which a double holds as 0.16499999999999998.
+    const sum = 0.05 * 1.1 + 0.022 * 5
+    expect(sum).toBe(0.16499999999999998)
+    expect([formatFixed(sum, 2), formatFixed(-sum, 2)]).toEqual(['0.17', '-0.17'])
+    expect(formatFixed(3.575, 2)).toBe('3.58')
+    const { formatCurrency } = await import('reporting/excel/base.excel')
+    const { money } = await import('reporting/pdf/line-format')
+    expect([formatCurrency(sum), formatCurrency(3.575), money(sum)]).toEqual(['0.17', '3.58', '0.17'])
   })
 
   it('a figure with more decimals is shown rounded, and a tiny negative one as zero', () => {
@@ -108,12 +169,14 @@ describe('parseTypedPrice: a price typed on a line', () => {
 })
 
 describe('a price and its margin over the purchase price', () => {
-  it('a tier that follows the purchase price is the price plus its margin, to four decimals', () => {
-    expect(priceAtMargin(0.0472, 12.345)).toBe(0.053) // 0.05302684
+  it('a tier that follows the purchase price is the price plus its margin, to eight decimals (four until #1254)', () => {
+    expect(priceAtMargin(0.0472, 12.345)).toBe(0.05302684) // 0.053 at four
     expect(priceAtMargin(0.0472, 25)).toBe(0.059) // the form stored 0.06
     expect(priceAtMargin(10, 25)).toBe(12.5)
     expect(priceAtMargin(0.0472, 0)).toBe(0.0472)
-    expect(priceAtMargin(0.5, 0.01)).toBe(0.5001) // 0.50005: a half, up
+    expect(priceAtMargin(0.5, 0.01)).toBe(0.50005) // 0.5001 at four
+    expect(priceAtMargin(0.123456785, 0)).toBe(0.12345679) // a half, up
+    expect(priceAtMargin(0.00012345, 33.333)).toBe(0.00016460) // 0.000164599…
   })
 
   it('a price fixed by hand shows its margin to three decimals', () => {
@@ -140,7 +203,7 @@ describe('the goods receipt gives the article the price the product form gives i
     const line: any = { productId: 'p1', ...seedFromProduct(product) }
     cascadePurchasePrice(line, 0.5)
     expect(line.priceTiers.map((t: any) => t.finalPrice)).toEqual([priceAtMargin(0.5, 12.345), priceAtMargin(0.5, 0.01)])
-    expect(line.priceTiers.map((t: any) => t.finalPrice)).toEqual([0.5617, 0.5001])
+    expect(line.priceTiers.map((t: any) => t.finalPrice)).toEqual([0.561725, 0.50005])
   })
 })
 
@@ -199,20 +262,26 @@ describe('which tiers a change of the purchase price moves', () => {
 })
 
 describe('the product form computes with the one rule', () => {
-  const form = readFileSync(join(import.meta.dir, '../../../web/src/modules/inventory/views/ProductFormView.vue'), 'utf8')
+  // ONE form for the Products page and the New Product dialog of a document line (2026-12-14): its logic, its tabs, and
+  // the page, which keeps its edits for later.
+  const read = (rel: string) => readFileSync(join(import.meta.dir, '../../..', rel), 'utf8')
+  const logic = read('ui-shared/src/composables/product-form/useProductForm.ts')
+  const tabs = read('ui-shared/src/components/product-form/ProductFormTabs.vue')
+  const page = read('web/src/modules/inventory/views/ProductFormView.vue')
+  const dialog = read('ui-shared/src/components/product-form/NewProductDialog.vue')
 
   it('moves its tiers by the shared cascade, and notes on load which of them follow', () => {
-    expect(form).toMatch(/function recomputeTiersFromPurchase\(\) \{\s*cascadeTiers\(priceTiers\.value, form\.purchasePrice\)\s*\}/)
-    expect(form).toContain('markFollowers(priceTiers.value, product?.purchasePrice)')
+    expect(logic).toMatch(/function recomputeTiersFromPurchase\(\) \{\s*cascadeTiers\(priceTiers\.value, form\.purchasePrice\)\s*\}/)
+    expect(logic).toContain('markFollowers(priceTiers.value, product?.purchasePrice)')
     // The tiers are part of what the form holds, so an edit of a tier alone is an unsaved change.
-    expect(form).toContain('priceTiers: priceTiers.value }),')
+    expect(page).toContain('priceTiers: priceTiers.value }),')
   })
 
-  const pricing = form.slice(form.indexOf('<v-tabs-window-item value="pricing">'), form.indexOf('<!-- Inventory Settings -->'))
+  const pricing = tabs.slice(tabs.indexOf('<v-tabs-window-item value="pricing">'), tabs.indexOf('<!-- Inventory Settings -->'))
 
   it('rounds nothing by itself', () => {
-    expect(form).not.toMatch(/toFixed\(/)
-    expect(form).toContain("from 'ui-shared/composables/price-precision'")
+    for (const text of [logic, tabs, page, dialog]) expect(text).not.toMatch(/toFixed\(/)
+    expect(logic).toContain("from '../price-precision'")
   })
 
   it('every price and margin on the pricing tab is a DecimalField with its decimals named', () => {

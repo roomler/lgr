@@ -75,6 +75,15 @@
               {{ $t('common.save') }}
             </v-btn>
           </v-form>
+          <!-- #1426: the person's own address, changed by a code mailed to the new one. -->
+          <OwnAddressChange
+            v-if="!person.manageOn"
+            :has-password="!!person.hasPassword"
+            :email="person.email"
+            :email-verified="person.emailVerified === true"
+            :password-set-by="person.passwordSetBy ?? null"
+            @changed="afterAddressChange"
+          />
         </v-card-text>
       </v-card>
 
@@ -186,6 +195,7 @@ import { useAppStore } from '../../store/app.store'
 import { hasOrgSession } from 'ui-shared/session/session'
 import TillPinCard from './TillPinCard.vue'
 import OnpremCredentialsCard from './OnpremCredentialsCard.vue'
+import OwnAddressChange from './OwnAddressChange.vue'
 import { accountParts } from '../invite/join-view'
 
 /**
@@ -305,6 +315,20 @@ async function changePassword() {
     error.value = message(err)
   } finally {
     busy.value = false
+  }
+}
+
+/**
+ * #1426: the address changed and was proven, with a new password: the token version moved (a till PIN and the server
+ * passwords ended), and the page shows the person as they are now.
+ */
+async function afterAddressChange() {
+  pinKey.value++
+  try {
+    await appStore.fetchProfile()
+    loadName()
+  } catch {
+    // The change is made: a read that failed shows the old address until the next load.
   }
 }
 

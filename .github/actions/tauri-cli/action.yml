@@ -58,7 +58,16 @@ runs:
 
         case "$asset" in
           *.tgz) tar -xzf "$tmp/$asset" -C "$tmp/x" ;;
-          *.zip) unzip -q "$tmp/$asset" -d "$tmp/x" ;;
+          # ⚠ The Windows runner image of 2026-12 (windows-2025-vs2026) ships Git Bash without `unzip`
+          # (exit 127 in desktop-v0.1.18's first release run). Windows' own bsdtar reads a .zip.
+          *.zip)
+            if command -v unzip >/dev/null; then
+              unzip -q "$tmp/$asset" -d "$tmp/x"
+            elif [ "$OS" = Windows ]; then
+              "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$tmp/$asset")" -C "$(cygpath -w "$tmp/x")"
+            else
+              echo "::error::no unzip on this $OS runner to unpack $asset"; exit 1
+            fi ;;
         esac
 
         exe=cargo-tauri

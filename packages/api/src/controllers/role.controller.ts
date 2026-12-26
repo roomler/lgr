@@ -1,7 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { AuthService } from '../auth/auth.service.js'
 import { can } from 'services/biz/access/evaluate'
-import { RoleRefusal, createRole, defaultRoleOf, deleteRole, getRole, listRoles, setDefaultRole, updateRole } from 'services/biz/access/role.service'
+import { RoleRefusal, createRole, defaultRoleOf, deleteRole, getRole, isOrgOwner, listRoles, setDefaultRole, updateRole } from 'services/biz/access/role.service'
 
 /**
  * FR-27.4 (#529) — Settings → Roles & access: the roles of the org, and what each grants.
@@ -41,7 +41,8 @@ export const roleController = new Elysia({ prefix: '/org/:orgId/roles' })
     if (!user) return status(401, { message: 'Unauthorized' })
     if (!can(user, 'roles.view')) return status(403, { code: 'roles_required', message: 'Roles are not part of your role.' })
     try {
-      return await getRole(orgId, roleId)
+      // FR-13.26 P2: `isOwner` tells the editor whether its owner-granted switches are this person's to change.
+      return { ...(await getRole(orgId, roleId)), isOwner: await isOrgOwner(user, orgId) }
     } catch (e) {
       return refused(status, e)
     }
@@ -77,6 +78,8 @@ export const roleController = new Elysia({ prefix: '/org/:orgId/roles' })
       description: t.Optional(t.String({ maxLength: 300 })),
       caps: capsBody,
       landing: landingBody,
+      // FR-13.26 P2: the owner's switch, alone in its body (`role.service#setOwnerGranted`).
+      ownerCaps: t.Optional(t.Array(t.String({ maxLength: 120 }), { maxItems: 20 })),
     }),
   })
   .delete('/:roleId', async ({ params: { orgId, roleId }, user, status }) => {

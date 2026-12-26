@@ -280,3 +280,41 @@ describe('Export aggregates', () => {
     expect(hasTotalsLabel).toBe(false)
   })
 })
+
+describe('the list export splits a sales document\'s whole total by method, as the sales register does (#1357)', () => {
+  const doc = (n: string, o: Record<string, any>) => ({
+    invoiceNumber: n, type: 'invoice', direction: 'outgoing', status: 'sent', currency: 'EUR', issueDate: new Date('2026-12-01'), lines: [], ...o,
+  })
+
+  it('an unpaid bank invoice counts under Bank, a credit note against it, and the method lines add up to the Total', async () => {
+    const { toExportRows } = await import('../../../api/src/invoicing/lib/export-rows.js')
+    const rows = await toExportRows([
+      doc('INV-1', { paymentMethod: 'bank_transfer', total: 1000, amountPaid: 0, payments: [] }),
+      doc('INV-2', { paymentMethod: 'cash', total: 50, amountPaid: 50, status: 'paid', payments: [{ method: 'cash', amount: 50 }] }),
+      doc('INV-3', { paymentMethod: 'card', total: 30, amountPaid: 30, status: 'paid', payments: [{ method: 'card', amount: 30 }] }),
+      doc('INV-4', { total: 70, amountPaid: 0, payments: [] }),
+      doc('INV-5', { paymentMethod: 'cash_on_delivery', total: 40, amountPaid: 0, payments: [] }),
+      doc('CN-1', { type: 'credit_note', paymentMethod: 'bank_transfer', total: 200, amountPaid: 0, payments: [] }),
+      doc('INV-6', { paymentMethod: 'bank_transfer', total: 500, status: 'voided', payments: [] }),
+    ], { salesSplit: { prints: false } })
+    const agg = computeAggregates(rows)
+    expect(agg.byMethod).toEqual({ bank_transfer: 870, cash: 50, card: 30, cash_on_delivery: 40 })
+    expect(agg.columns.total).toBe(990)
+    expect(Object.values(agg.byMethod).reduce((a, b) => a + (b || 0), 0)).toBe(990)
+  })
+
+  it('a bill and a cash sale keep the split of what was paid', async () => {
+    const { toExportRows } = await import('../../../api/src/invoicing/lib/export-rows.js')
+    const rows = await toExportRows([
+      doc('BILL-1', { direction: 'incoming', paymentMethod: 'bank_transfer', total: 300, amountPaid: 0, payments: [] }),
+      doc('CS-1', { type: 'cash_sale', paymentMethod: 'cash', total: 25, amountPaid: 25, status: 'paid', payments: [] }),
+    ], { salesSplit: { prints: false } })
+    expect(computeAggregates(rows).byMethod).toEqual({ cash: 25 })
+  })
+
+  it('without the option (the frozen `export/kind` route) the summary still counts payments only', async () => {
+    const { toExportRows } = await import('../../../api/src/invoicing/lib/export-rows.js')
+    const rows = await toExportRows([doc('INV-1', { paymentMethod: 'bank_transfer', total: 1000, amountPaid: 0, payments: [] })])
+    expect(computeAggregates(rows).byMethod).toEqual({})
+  })
+})

@@ -257,6 +257,8 @@ export function plusminusInvoiceToExtraction(doc: PlusMinusDocument, supplier: O
     line_items,
     vat_total: num(h.vat),
     gross_total: num(h.sum),
+    // As a till receipt's header states it (`map-plusminus-pos.ts`): type 1 is a percentage of the whole document.
+    ...(String(h.discountType ?? '') === '1' && num(h.discount) ? { discount_percent: num(h.discount) } : {}),
     payment_terms: plusminusPaymentMethod(h.paymentMethod ?? h.paymentType),
     doc_kind: 'invoice',
   }

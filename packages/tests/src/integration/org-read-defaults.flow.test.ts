@@ -46,7 +46,7 @@ const stored = async () => (await Org.findById(orgId).lean().exec()) as any
 
 /** The settings the model fills in, as an answer must carry them for an org that stores none of them. */
 const MODEL_DEFAULTS = {
-  timezone: 'Europe/Berlin',
+  timezone: 'Europe/Sofia',
   taxConfig: { defaultVatRate: 20, taxIdLabel: 'VAT ID' },
   inventory: { defaultCostingMethod: 'wac', allowNegativeStock: false },
   dailyDigest: { enabled: false, hour: 7, sections: { kpis: true, documents: true, backups: false, server: true } },
@@ -132,7 +132,7 @@ describe('the rate of a new article, in an org that stores no default VAT rate',
   })
 
   it('a bill made from a receipt reads the same rate for a line whose article is gone', async () => {
-    expect(await orgDefaults(orgId)).toEqual({ currency: 'EUR', vat: 20 })
+    expect(await orgDefaults(orgId)).toEqual({ currency: 'EUR', vat: 20, rounds: false })
   })
 
   it('and the rate the org does store wins over the model\'s', async () => {

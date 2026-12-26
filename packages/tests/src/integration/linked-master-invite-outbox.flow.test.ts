@@ -111,8 +111,11 @@ describe('an invitation on a linked server is an outbox item (POST /api/org/:org
           payload: {
             proposalId: body.id, orgId: s.orgId, inviterIid: String(s.person._id), targetEmail: 'nova.person@shop.test',
             assignRoleId: roleId, roleLabel: 'Kasa smjena 2 vodja', expiresInHours: 72,
+            // #1464: the invitation's own id, beside the proposal's.
+            offerId: expect.stringMatching(/^[0-9a-f]{24}$/),
           },
         })
+        expect(item.payload.offerId).not.toBe(body.id)
         expect(await counts()).toEqual({ ...before, items: before.items + 1 })
       } else {
         expect(res.status).toBe(200)

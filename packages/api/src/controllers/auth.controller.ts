@@ -4,6 +4,7 @@ import {
   register,
   registerForServerInvite,
   activatePerson,
+  activateMembership,
   login,
   sessionFor,
   tokenize,
@@ -12,19 +13,21 @@ import {
   INVALID_CREDENTIALS,
   type SessionUser,
 } from 'services/biz/auth.service'
-import { identityClaims, keptOnServer, membershipsOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
-import { accessAnswerFor, accessAnswerOf } from 'services/biz/access/live'
+import { chooseLanding, identityClaims, keptOnServer, membershipsOf, orgWarehouseOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
+import { RoleCheckUnavailableError, accessAnswerFor, accessAnswerOf } from 'services/biz/access/live'
 import {
   BEARER_REQUIRED,
   NOT_A_PERSON,
   auditSignIn,
   bearerPresent,
   callerOf,
+  enterJoined,
   enterOrg,
   grantRefreshToken,
   orgBrief,
   orgList,
   personSummary,
+  warehouseFor,
 } from '../auth/session-answer.js'
 import { revokeRefreshFamilyOf } from 'services/biz/identity/refresh-token.service'
 import { desktopScope } from 'services/biz/identity/refresh-scope'
@@ -34,6 +37,8 @@ import {
   changeOwnName,
   changePassword,
   createOrgForPerson,
+  mailOwnInvitation,
+  ownInvitation,
   requestPasswordReset,
   resetPassword,
 } from 'services/biz/identity/account.service'
@@ -43,11 +48,19 @@ import {
   clearLoginFailures,
   passwordResetRetryAfterSeconds,
   recordPasswordResetRequest,
+  activationRetryAfterSeconds,
+  recordActivationFailure,
+  activationResendRetryAfterSeconds,
+  recordActivationResend,
+  inviteMailRetryAfterSeconds,
+  recordInviteMail,
 } from 'services/biz/login-throttle.service'
+import { isWithheldInviteCode } from 'services/dao/invite.dao'
+import { confirmAddressChange, requestAddressChange } from 'services/biz/identity/address-change.service'
 import { clientIp } from '../auth/client-ip.js'
 import { frontSource } from '../front/front-guard.js'
 import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
-import { IdentityError, completeActivation } from 'services/biz/identity/identity.service'
+import { IdentityError } from 'services/biz/identity/identity.service'
 import {
   redeemLoginHandoff,
   redeemDesktopHandoff,
@@ -64,20 +77,67 @@ import {
 } from '../auth/session-cookie.js'
 import { orgDao } from 'services/dao/org.dao'
 import { userDao } from 'services/dao/user.dao'
-import { Identity, Invite, Org, Role, User, settingsForClient, type IIdentity } from 'db/models'
+import { Identity, Invite, Org, Role, User, settingsForClient, type IIdentity, type IUser } from 'db/models'
 import { roleDisplay } from 'config/access'
-import { codeDao } from 'services/dao/code.dao'
 import { sendEmail } from 'services/biz/email.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { config, nodeRole } from 'config'
 
-/** Open invitations pinned to this address, with their org: what the person may join. */
-async function invitationsFor(email: string) {
+const ACTIVATED = 'Account activated successfully. You can now sign in.'
+const ACTIVATION_INVALID = 'Invalid or expired activation token'
+
+/**
+ * #1411: the browser that opened an activation link and chose the password is signed in, as a sign-in with that
+ * password would be: into the membership the link activated when it has a role and is not kept on its server, else
+ * where the person lands (`chooseLanding`), else as the person alone, to choose (`needsOrgChoice`). The person is read
+ * after the activation, so the session carries the `tokenVersion` it moved to.
+ */
+async function sessionAfterActivation(
+  ctx: { jwt: { sign(payload: Record<string, unknown>): Promise<string> }; cookie: Record<string, any>; headers: Record<string, string | undefined> },
+  identity: IIdentity,
+  member?: IUser,
+) {
+  // The activation is done whatever happens here: a session that cannot be given leaves the person to sign in.
+  return signInAfterActivation(ctx, identity, member).catch(err => {
+    logger.warn({ err, identityId: identity._id }, 'Activated, but no session could be given: the person signs in')
+    return {}
+  })
+}
+
+async function signInAfterActivation(
+  ctx: { jwt: { sign(payload: Record<string, unknown>): Promise<string> }; cookie: Record<string, any>; headers: Record<string, string | undefined> },
+  identity: IIdentity,
+  member?: IUser,
+) {
+  const memberships = await membershipsOf(identity._id)
+  const landable = (m?: IUser | null) => !!m?.roleId && m.isActive !== false
+  const chosen = member && landable(member) && !(await keptOnServer(member)) ? member : chooseLanding(identity, memberships)?.user
+  if (chosen && landable(chosen)) return enterOrg(ctx, chosen, identity, undefined, 'password')
+  const person = identityClaims(identity)
+  const token: string = await ctx.jwt.sign({ ...person, exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS })
+  await grantRefreshToken(ctx.cookie, person, ctx.headers)
+  return { token, needsOrgChoice: true, orgs: orgList(memberships), identity: personSummary(identity) }
+}
+
+/**
+ * Open invitations pinned to this address, with their org: what the person may join. #1411 (mend 3): to a person whose
+ * address nothing proved, each is marked `confirmAddress` ("Confirm your address to accept"): accepting it mails a code
+ * to the address, and only that code with the password they choose accepts it (`account.service.ts#confirmsAddressFirst`).
+ * #1411 (mend 4): such an invitation is listed WITHOUT its code: the account's holder may not be the mailbox's reader,
+ * and the code is the invitation's credential, which goes only by mail to its address. It names its `inviteId`, by which
+ * the person asks for the invitation to be mailed again (`POST /auth/invitations/:inviteId/mail`). A bundle's stand-in
+ * (`withheld-…`, a restore before mend 4) is no invitation, and is not listed.
+ */
+async function invitationsFor(identity: Pick<IIdentity, 'email' | 'emailVerified'>) {
   // B29: on a linked server an invitation is accepted on the cloud, and a row of this server admits nobody.
   if (isLinkedMaster()) return []
+  const confirmAddress = identity.emailVerified !== true
   const invites = await Invite.find({
-    targetEmail: email,
+    targetEmail: identity.email,
     status: 'active',
+    // FR-20 B40 (mend 4): a member's invitation is never listed with its code: whoever opens it takes the membership
+    // its server holds, so it is opened only from the mail to the member's address.
+    existingMember: { $ne: true },
     $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
   })
     .collation({ locale: 'en', strength: 2 })
@@ -90,15 +150,20 @@ async function invitationsFor(email: string) {
   const roles = roleIds.length ? await Role.find({ _id: { $in: roleIds } }, { name: 1, isBuiltin: 1, templateKey: 1 }).lean().exec() : []
   const roleOf = new Map(roles.map(r => [String(r._id), roleDisplay(r)]))
   return invites
-    .filter(i => byId.has(String(i.orgId)))
-    .map(i => ({
-      code: i.code,
-      orgId: String(i.orgId),
-      name: byId.get(String(i.orgId))!.name,
-      slug: byId.get(String(i.orgId))!.slug,
-      role: (i.assignRoleId && roleOf.get(String(i.assignRoleId))) || '',
-      expiresAt: i.expiresAt,
-    }))
+    .filter(i => byId.has(String(i.orgId)) && !isWithheldInviteCode(i.code))
+    // #1411 (mend 5, N3): to a holder whose address nothing proved, only THAT an invitation waits: its `inviteId`, by
+    // which they ask for it to be mailed, and nothing that names its org or its role. The account's holder may not be
+    // the mailbox's reader, and an invitation tells who works where, as what; the mail to the address names both.
+    .map(i => confirmAddress
+      ? { inviteId: String(i._id), confirmAddress: true as const, expiresAt: i.expiresAt }
+      : {
+        code: i.code,
+        orgId: String(i.orgId),
+        name: byId.get(String(i.orgId))!.name,
+        slug: byId.get(String(i.orgId))!.slug,
+        role: (i.assignRoleId && roleOf.get(String(i.assignRoleId))) || '',
+        expiresAt: i.expiresAt,
+      })
 }
 
 export const authController = new Elysia({ prefix: '/auth' })
@@ -140,6 +205,8 @@ export const authController = new Elysia({ prefix: '/auth' })
           set.status = err.status
           return { message: err.message, code: err.code }
         }
+        // #1628: the invitation's role could not be read, before anything was written: try again.
+        if (err instanceof RoleCheckUnavailableError) throw err
         set.status = 400
         return { message: err.message }
       }
@@ -222,13 +289,15 @@ export const authController = new Elysia({ prefix: '/auth' })
         return {
           user,
           token,
-          org: orgBrief(org),
+          org: orgBrief(org, await warehouseFor(result.memberships, user.orgId)),
           orgs: orgList(result.memberships, user.orgId),
           needsOrgChoice: false,
           // FR-27 P3-5 (#529): the token carries no grant; the SPA decides on this until `/auth/me`.
           access: await accessAnswerFor(user),
         }
       } catch (err: any) {
+        // #1628: the password was right and nothing is issued yet: try again, never "wrong password".
+        if (err instanceof RoleCheckUnavailableError) throw err
         set.status = 401
         if (err instanceof LoginRefusedError) {
           // Several people use this username: ask for the email or the org. Nothing was checked
@@ -274,17 +343,51 @@ export const authController = new Elysia({ prefix: '/auth' })
       // issued before it was. Its org is all it has; it carries no `tv` to be revoked by, so it
       // must not mint sessions in other orgs. The next sign-in names the person.
       const org = await orgDao.findById(user.orgId)
+      const warehouse = org ? await orgWarehouseOf(user.orgId) : undefined
       return {
-        orgs: org ? [{ orgId: user.orgId, name: org.name, slug: org.slug, ...(org.settings?.environment ? { environment: org.settings.environment } : {}), role: await roleDisplayOfMember(user.id), current: true }] : [],
+        orgs: org ? [{ orgId: user.orgId, name: org.name, slug: org.slug, ...(org.settings?.environment ? { environment: org.settings.environment } : {}), ...(warehouse ? { warehouse } : {}), role: await roleDisplayOfMember(user.id), current: true }] : [],
         invitations: [],
       }
     }
-    const identity = await Identity.findById(iid, { email: 1 }).lean().exec()
+    const identity = await Identity.findById(iid, { email: 1, emailVerified: 1, passwordSetBy: 1 }).lean().exec()
     return {
       orgs: orgList(await membershipsOf(iid), user?.orgId),
-      invitations: identity ? await invitationsFor(identity.email) : [],
+      invitations: identity ? await invitationsFor(identity) : [],
     }
   })
+  /**
+   * #1411 (mend 4): mail an invitation pinned to the signed-in person's address to that address again: the org picker
+   * lists one that asks the address confirmed first with nothing naming it (`invitationsFor`), and the person opens it
+   * from the mail. The same answer whether or not anything was mailed (another's invitation, a spent one), so it tells
+   * nothing of invitations that are not the person's. Mend 5 (N1): ownership is asked FIRST (`ownInvitation`); only
+   * then is the limit read, per invitation and person and per IP, and only a mail that went out is counted, so a
+   * stranger's posts never throttle the invitation's owner.
+   */
+  .post('/invitations/:inviteId/mail', async ({ params: { inviteId }, user, person, headers, status }) => {
+    const iid = user?.iid ?? person?.iid
+    if (!iid) return status(401, { message: 'Unauthorized' })
+    const answer = { message: 'If this invitation is yours, it is on its way to your address.' }
+    const own = await ownInvitation(iid, inviteId).catch(e => {
+      console.warn('Invitation lookup failed:', e)
+      return null
+    })
+    if (!own) return answer
+    const ip = clientIp(headers)
+    // A throttle that cannot be read fails OPEN, as the sign-in's does.
+    const retryAfter = await inviteMailRetryAfterSeconds(inviteId, String(iid), ip).catch(e => {
+      console.warn('Invitation mail throttle read failed:', e)
+      return 0
+    })
+    if (retryAfter > 0) {
+      return status(429, { message: 'Too many requests. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
+    }
+    const sent = await mailOwnInvitation(own).catch(e => {
+      console.warn('Invitation mail failed:', e)
+      return false
+    })
+    if (sent) await recordInviteMail(inviteId, String(iid), ip).catch(e => console.warn('Invitation mail throttle write failed:', e))
+    return answer
+}, { params: t.Object({ inviteId: t.String({ maxLength: 24 }) }) })
   /**
    * Enter one of the person's orgs. The answer is an ordinary org session for that membership:
    * the tenant guard and every permission check work on it exactly as on a sign-in's.
@@ -332,6 +435,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       if (retryAfter > 0) {
         return status(429, { message: 'Too many attempts. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
       }
+      accessAnswerOf(user) // #1628: every session ends with the change; this tab's next one names the role
       try {
         // Every refresh family of the person ended with the change (`setOwnPassword`); this browser gets a new one,
         // so the session that made the change stays signed in.
@@ -367,6 +471,102 @@ export const authController = new Elysia({ prefix: '/auth' })
     },
   )
   /**
+   * #1426: the person changes their own address, step 1: proving their password, they name the new address, and a code
+   * goes to it (`address-change.service.ts#requestAddressChange`). The same answer for an address that is someone
+   * else's: its mail says so. Wrong passwords count against the sign-in throttle under the password change's own key
+   * (`#password`), so a stolen session guesses no faster here. ⚠ Bearer only (rule 7), like the password. ⚠ An org
+   * session only (#1430 mend 2, N2): neither step is an identity route (`identity-routes.ts`), so the guard answers an
+   * identity-only token 401, and the account page offers the change only in an org (`join-view.ts#accountParts`).
+   */
+  .post(
+    '/email',
+    async ({ body, user, headers, status }) => {
+      if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
+      if (!user) return status(401, { message: 'Unauthorized' })
+      const caller = callerOf(user, null)
+      if (!caller?.iid) return status(403, NOT_A_PERSON)
+      const attempt = { orgSlug: '#password', username: caller.iid, ip: clientIp(headers) }
+      // A throttle that cannot be read fails OPEN, as the sign-in's does.
+      const retryAfter = await loginRetryAfterSeconds(attempt).catch(e => {
+        logger.warn({ err: e }, 'Address change throttle read failed')
+        return 0
+      })
+      if (retryAfter > 0) {
+        return status(429, { message: 'Too many attempts. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
+      }
+      try {
+        const mailed = await requestAddressChange(caller.iid, body.email, body.currentPassword, { tv: caller.tv, ip: attempt.ip })
+        await clearLoginFailures(attempt).catch(e => logger.warn({ err: e }, 'Sign-in throttle clear failed'))
+        return { ...mailed, message: 'We sent a code to the new address.' }
+      } catch (err) {
+        if (err instanceof IdentityError) {
+          if (err.code === 'wrong_password') await recordLoginFailure(attempt).catch(e => logger.warn({ err: e }, 'Sign-in throttle write failed'))
+          // #1430 mend 3 (F-4): `confirm_current_address` carries the person's own org count, for the account page's words.
+          return status(err.status, { message: err.message, code: err.code, ...(err.details ? { details: err.details } : {}) })
+        }
+        throw err
+      }
+    },
+    {
+      body: t.Object({
+        email: t.String({ minLength: 3, maxLength: 254 }),
+        currentPassword: t.String({ maxLength: 256 }),
+      }),
+    },
+  )
+  /**
+   * #1426, step 2: the code mailed to the new address and (#1430 F4) the one mailed to the current address
+   * come back with the password the person chooses (`address-change.service.ts#confirmAddressChange`): the address
+   * changes and is proven, and every other session, provider link and on-prem credential ends. This tab gets a fresh
+   * session and refresh token on the person as the change left them, ending when the old one would have, as a password
+   * change gives one. ⚠ Bearer only (rule 7), an org session only (N2, above). ⚠ #1430 F8: the membership is read
+   * BEFORE the change, and after it commits only a success is answered: a session this tab cannot be given says to sign
+   * in again (`signInAgain`).
+   */
+  .post(
+    '/email/confirm',
+    async ({ jwt, body, user, headers, cookie, status }) => {
+      if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
+      if (!user) return status(401, { message: 'Unauthorized' })
+      const caller = callerOf(user, null)
+      if (!caller?.iid) return status(403, NOT_A_PERSON)
+      const ownMember = (m: { identityId?: unknown; isActive?: boolean } | null) => !!m?.isActive && String(m.identityId) === caller.iid
+      if (!ownMember(await userDao.findById(user.id))) return status(401, { message: 'Unauthorized' })
+      accessAnswerOf(user) // #1628: as a password change
+      let identity: Awaited<ReturnType<typeof confirmAddressChange>>
+      try {
+        identity = await confirmAddressChange(caller.iid, body.code, body.newPassword, { tv: caller.tv, oldCode: body.oldCode })
+      } catch (err) {
+        if (err instanceof IdentityError) return status(err.status, { message: err.message, code: err.code })
+        throw err
+      }
+      const changed = { person: personSummary(identity) }
+      const signInAgain = { ...changed, signInAgain: true, message: 'Your email address was changed. Sign in again with it.' }
+      try {
+        const exp = caller.exp ?? Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS
+        const member = await userDao.findById(user.id)
+        if (!member || !ownMember(member)) return signInAgain
+        const claims = await sessionFor(member, identity)
+        const token: string = await jwt.sign({ ...claims, exp })
+        setSessionCookie(cookie, token, Math.max(0, exp - Math.floor(Date.now() / 1000)))
+        await grantRefreshToken(cookie, claims, headers)
+        return { token, user: claims, ...changed }
+      } catch (err) {
+        logger.warn({ err }, 'An address changed, and its browser could not be signed in again')
+        return signInAgain
+      }
+    },
+    {
+      body: t.Object({
+        code: t.String({ minLength: 1, maxLength: 32 }),
+        // #1430 mend 3 (F-5): every request mails the current address a code (mend 2), so the confirmation asks it.
+        oldCode: t.String({ minLength: 1, maxLength: 32 }),
+        // S-09: the password chosen with the proof is the account's only one.
+        newPassword: t.String({ minLength: 12, maxLength: 256 }),
+      }),
+    },
+  )
+  /**
    * The person changes their own name: on the person and on their memberships here, so every org
    * they work in shows it, also one whose admin may not change it for them (`identity_shared`). It
    * is no credential: their other sessions stay, and this tab gets a token carrying the new name,
@@ -379,6 +579,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
       const caller = callerOf(user, person)
       if (!caller?.iid) return status(403, NOT_A_PERSON)
+      accessAnswerOf(user) // #1628: before the name is written; this tab's next session names the role
       try {
         const identity = await changeOwnName(caller.iid, body)
         if (!identity) return status(401, { message: 'Unauthorized' })
@@ -461,9 +662,8 @@ export const authController = new Elysia({ prefix: '/auth' })
       const caller = callerOf(user, person)
       if (!caller?.iid) return status(403, NOT_A_PERSON)
       try {
-        const { member } = await createOrgForPerson(caller.iid, body)
-        const identity = await Identity.findById(caller.iid, { tokenVersion: 1 }).exec()
-        return await enterOrg({ jwt, cookie, headers }, member, identity!, caller.exp, 'new_org')
+        const { member, identity } = await createOrgForPerson(caller.iid, body)
+        return await enterJoined({ jwt, cookie, headers }, member, identity, caller.exp, 'new_org')
       } catch (err) {
         if (err instanceof IdentityError) return status(err.status, { message: err.message, code: err.code })
         throw err
@@ -478,67 +678,76 @@ export const authController = new Elysia({ prefix: '/auth' })
       }),
     },
   )
+  /**
+   * Open an activation link (S-06), with the password its reader chooses (#1411). The link proves the mailbox, so the
+   * password chosen here becomes the account's only credential: whatever was set before it (a registration at someone
+   * else's address, an administrator's password, sessions, refresh families, on-prem credentials, unconfirmed provider
+   * links) ends, in one transaction with the activation (`identity.service.ts#provenByMail`). Every session of the
+   * person ended with it, so the activating browser is given a fresh one where it can land (`sessionAfterActivation`):
+   * the login's answer, with `message`. Every refusal is one answer, so a link says nothing about the account.
+   */
   .post(
     '/activate',
-    async ({ body, set }) => {
-      try {
-        // B29: the link of a person who registered through a server's invitation and has no membership yet.
-        if (!('userId' in body)) {
-          if (await activatePerson(body.identityId, body.token)) return { message: 'Account activated successfully. You can now sign in.' }
-          set.status = 400
-          return { message: 'Invalid or expired activation token' }
+    async ({ body, jwt, cookie, headers, status }) => {
+      // #1411 (mend 2): the sign-in throttle's mechanism, with keys of its own; only a refused link counts.
+      // #1411 (mend 4, finding 5): the lock is read only AFTER a code was refused, never before: a correct code always
+      // passes, so nobody at the person's address (a shared NAT, an office) locks them out of their own link. The code is
+      // looked up before any password is hashed (`activatePerson`, `activateMembership`), so a locked guesser still costs
+      // one indexed read a try, and is answered 429.
+      const ip = clientIp(headers)
+      const linkOf = 'userId' in body ? body.userId : body.identityId
+      const refused = async () => {
+        await recordActivationFailure(linkOf, ip).catch(e => console.warn('Activation throttle write failed:', e))
+        // A throttle that cannot be read fails OPEN, as the sign-in's does.
+        const retryAfter = await activationRetryAfterSeconds(linkOf, ip).catch(e => {
+          console.warn('Activation throttle read failed:', e)
+          return 0
+        })
+        if (retryAfter > 0) {
+          return status(429, { message: 'Too many attempts. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
         }
-        const { userId, token } = body
-        const code = await codeDao.findActivationCode(userId, token)
-        if (!code) {
-          set.status = 400
-          return { message: 'Invalid or expired activation token' }
-        }
+        return status(400, { message: ACTIVATION_INVALID })
+      }
+      // B29: the link of a person who registered through a server's invitation and has no membership yet.
+      if (!('userId' in body)) {
+        const identity = await activatePerson(body.identityId, body.token, body.newPassword)
+        if (!identity) return refused()
+        return { message: ACTIVATED, ...(await sessionAfterActivation({ jwt, cookie, headers }, identity)) }
+      }
+      const done = await activateMembership(body.userId, body.token, body.newPassword)
+      if (!done) return refused()
+      const { member, identity } = done
 
-        const user = await User.findById(userId)
-        if (!user) {
-          set.status = 404
-          return { message: 'User not found' }
-        }
-        // An admin deactivated this account after the mail went out. Its code must not undo that,
-        // and the answer is the same as for a bad code, so the link says nothing about the account.
-        if (user.deactivatedAt) {
-          set.status = 400
-          return { message: 'Invalid or expired activation token' }
-        }
-
-        user.isActive = true
-        await user.save()
-        // The link proved the address: the person behind this membership is live and verified.
-        await completeActivation(user)
-        await codeDao.deleteForUser(userId)
-
-        // Send success email (non-fatal)
-        await sendEmail({
-          to: user.email,
-          subject: 'Your LGR account is active',
-          html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
-<h2>Account activated, ${user.firstName}!</h2>
+      // Send success email (non-fatal)
+      await sendEmail({
+        to: member.email,
+        subject: 'Your LGR account is active',
+        html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
+<h2>Account activated, ${member.firstName}!</h2>
 <p>Your LGR account is now active. <a href="${config.email.appUrl}/auth/login">Sign in here</a>.</p>
 </div>`,
-        }).catch(err => console.warn('Failed to send activation success email:', err))
+      }).catch(err => console.warn('Failed to send activation success email:', err))
 
-        return { message: 'Account activated successfully. You can now sign in.' }
-      } catch (err: any) {
-        set.status = 400
-        return { message: err.message }
-      }
+      // A membership no person is linked to (before the identity migration) signs in as it always did.
+      if (!identity) return { message: ACTIVATED }
+      return { message: ACTIVATED, ...(await sessionAfterActivation({ jwt, cookie, headers }, identity, member)) }
     },
     {
+      // S-09: the password chosen here has at least 12 characters (`password-minimum.flow.test.ts`).
       body: t.Union([
+        // #1411 (mend 2): a membership's code is 256 bits too (`code.dao.ts`), 43 characters of base64url; it was 7.
+        // #1411 (mend 3): the schema bounds the code only; a code of the wrong length (a link mailed before #1411) is a
+        // bad link, the service's refusal (400, "Send a new link"), never a 422 the page would read as a bad password.
         t.Object({
-          userId: t.String(),
-          token: t.String({ minLength: 7, maxLength: 7 }),
+          userId: t.String({ maxLength: 24 }),
+          token: t.String({ maxLength: 256 }),
+          newPassword: t.String({ minLength: 12, maxLength: 256 }),
         }),
         // B29: a person's link (`personActivationUrl`) names the person, not a membership.
         t.Object({
-          identityId: t.String(),
-          token: t.String({ minLength: 43, maxLength: 43 }),
+          identityId: t.String({ maxLength: 24 }),
+          token: t.String({ maxLength: 256 }),
+          newPassword: t.String({ minLength: 12, maxLength: 256 }),
         }),
       ]),
     },
@@ -555,7 +764,18 @@ export const authController = new Elysia({ prefix: '/auth' })
    */
   .post(
     '/activate/resend',
-    async ({ body }) => {
+    async ({ body, headers, status }) => {
+      // #1411 (mend 4, finding 4): limited per address and per IP, as a reset request is (`/password/forgot`), in counters
+      // of its own: a burst of these never locks anyone out of signing in or of a reset.
+      const ip = clientIp(headers)
+      const retryAfter = await activationResendRetryAfterSeconds(body.email, ip).catch(e => {
+        console.warn('Activation resend throttle read failed:', e)
+        return 0
+      })
+      if (retryAfter > 0) {
+        return status(429, { message: 'Too many requests. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
+      }
+      await recordActivationResend(body.email, ip).catch(e => console.warn('Activation resend throttle write failed:', e))
       await resendActivation(body.email).catch(err => console.warn('Activation resend failed:', err))
       return {
         message: 'If an account with this email is waiting for activation, a new activation link is on its way.',
@@ -625,13 +845,15 @@ export const authController = new Elysia({ prefix: '/auth' })
       // `POST /auth/login` was — so the audit log showed no login for anyone using Google.
       await auditSignIn(user, 'oauth')
 
+      const memberships = user.iid ? await membershipsOf(user.iid) : []
+      const warehouse = await warehouseFor(memberships, user.orgId)
       return {
         user,
         token,
-        org: orgBrief(org),
+        org: orgBrief(org, warehouse),
         orgs: user.iid
-          ? orgList(await membershipsOf(user.iid), user.orgId)
-          : [{ orgId: user.orgId, name: org.name, slug: org.slug, role: await roleDisplayOfMember(user.id), current: true }],
+          ? orgList(memberships, user.orgId)
+          : [{ orgId: user.orgId, name: org.name, slug: org.slug, ...(warehouse ? { warehouse } : {}), role: await roleDisplayOfMember(user.id), current: true }],
         needsOrgChoice: false,
         access: await accessAnswerFor(user),
       }
@@ -684,7 +906,7 @@ export const authController = new Elysia({ prefix: '/auth' })
           entityName: `${user.firstName} ${user.lastName}`,
         })
 
-        return { user, token, org: orgBrief(org), access: await accessAnswerFor(user) }
+        return { user, token, org: orgBrief(org, await orgWarehouseOf(user.orgId)), access: await accessAnswerFor(user) }
       } catch (err: any) {
         set.status = 400
         return { message: err instanceof HandoffError ? err.message : HANDOFF_REFUSED }
@@ -733,6 +955,8 @@ export const authController = new Elysia({ prefix: '/auth' })
     // The person behind this membership, for the account page: never the hash, only whether
     // there is one and who set it.
     const person = user.iid ? await Identity.findById(user.iid).select('+password').lean().exec() : null
+    // Owner, 2026-12-13: the top bar names the org by its own warehouse (`orgWarehouses`).
+    const warehouse = org ? await orgWarehouseOf(user.orgId) : undefined
 
     return {
       identity: person
@@ -753,7 +977,7 @@ export const authController = new Elysia({ prefix: '/auth' })
       access: accessAnswerOf(user),
       org: org
         ? {
-            ...orgBrief(org),
+            ...orgBrief(org, warehouse),
             taxNumber: (org as any).taxNumber || undefined,
             vatNumber: (org as any).vatNumber || undefined,
             email: (org as any).email || undefined,
@@ -764,7 +988,8 @@ export const authController = new Elysia({ prefix: '/auth' })
             activityCode: (org as any).activityCode || undefined,
             addresses: (org as any).addresses || [],
             bankDetails: (org as any).bankDetails || [],
-            settings: settingsForClient((org as any).settings) || undefined,
+            // #1402: the zone as `orgBrief` says it (one this runtime knows, or Bulgarian time), never the raw stored value.
+            settings: { ...(settingsForClient((org as any).settings) || {}), timezone: orgBrief(org, warehouse).settings.timezone },
           }
         : null,
     }

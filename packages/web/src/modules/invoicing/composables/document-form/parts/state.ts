@@ -8,10 +8,13 @@
  * as it always did (FR-31 A1: the clean state is taken when the load resolves).
  */
 import { intlLocale } from 'ui-shared/format'
+import { documentRoundsLines, lineRoundingOf } from 'config/line-rounding'
 import { ref, reactive, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '../../../store/app.store'
+import type { DeliveryState } from '../../../api/deliveries'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
@@ -49,19 +52,10 @@ export interface DocFormReactive {
   billingAddress: { street: string; city: string; state: string; postalCode: string; country: string }
   tags: string[]
   lines: Line[]
+  /** #1537: the rule of the invoice a new note corrects (`config/line-rounding`); null on any other document. */
+  sourceRoundsLines: boolean | null
 }
 
-function todayStr(): string {
-  return new Date().toISOString().split('T')[0]
-}
-function plusDays(n: number): string {
-  return new Date(Date.now() + n * 86_400_000).toISOString().split('T')[0]
-}
-function plusMonths(n: number): string {
-  const d = new Date()
-  d.setMonth(d.getMonth() + n)
-  return d.toISOString().split('T')[0]
-}
 export function emptyBillingAddress() {
   return { street: '', city: '', state: '', postalCode: '', country: '' }
 }
@@ -96,6 +90,11 @@ export function useFormState(config: DocumentTypeConfig) {
    * which specs and `.v-form` selectors would see.)
    */
   const issueDateRef = ref<{ validate: (silent?: boolean) => Promise<string[]> } | null>(null)
+  /**
+   * The party select itself (`ContactAutocompleteWithCreate`): its create and edit dialogs, and, #1263, the mark an
+   * issue without a party puts on it (`saving.ts#partyChosen`). A save still never asks it.
+   */
+  const partyRef = ref<{ openCreateDialog: () => void; openEditDialog: () => void; markRequired: () => Promise<void> } | null>(null)
   const loading = ref(false)
   const loadingContacts = ref(false)
   const contacts = ref<any[]>([])
@@ -220,6 +219,8 @@ export function useFormState(config: DocumentTypeConfig) {
     }
   }
 
+  // The org's day, never the UTC one: from 00:00 to 02:00 Sofia time that was the day before (#1402).
+  const { today: todayStr, plusDays, plusMonths } = useOrgDay()
   const form = reactive<DocFormReactive>({
     contactId: '',
     supplierInvoiceNumber: '',
@@ -240,7 +241,16 @@ export function useFormState(config: DocumentTypeConfig) {
     billingAddress: emptyBillingAddress(),
     tags: [],
     lines: [emptyLine()],
+    sourceRoundsLines: null,
   })
+
+  /**
+   * #1537: whether this document rounds each line to the cent before it sums them: a stored one's own rule, a new
+   * note's invoice's, else the org's.
+   */
+  const roundsLines = computed(() => (isEdit.value
+    ? documentRoundsLines(invoiceData.value)
+    : form.sourceRoundsLines ?? lineRoundingOf(appStore.currentOrg)))
 
   // ── the article's codes for their two line columns (`line-product-codes.ts`): read only while one is shown ──
   const lineCodes = useLineProductCodes({
@@ -321,6 +331,14 @@ export function useFormState(config: DocumentTypeConfig) {
    * taken from the answer of the print that gave it (`x-document-number`).
    */
   const companionNumbers = ref<Record<CompanionDoc, string>>({ certificate: '', ppprotocol: '' })
+  /**
+   * FR-35: what the document's deliveries left on it (`deliveryStatus`, `deliveryCount`, `certificateCount`, the
+   * server's): read on load, and taken from the answer of every delivery write made from the form (its Deliveries
+   * button, its Print dialog). Null until a stored document is read.
+   */
+  const deliveryState = ref<DeliveryState | null>(null)
+  /** FR-35: a save was refused because a delivery changed the document meanwhile (409 `document_changed`): offer a reload. */
+  const documentChanged = ref(false)
 
   /** Bumped when the form takes a fresh clean state, so `isDirtyNow` reads it again. */
   const cleanTick = ref(0)
@@ -347,7 +365,7 @@ export function useFormState(config: DocumentTypeConfig) {
   return {
     config, t, locale, route, router, appStore, showSuccess, showError, showSnackbar, feedback, formatCurrency,
     vatRates, defaultVatRate, baseCurrency, localeCode, isEdit,
-    formRef, issueDateRef, loading, loadingContacts, contacts, warehouses, invoices,
+    formRef, issueDateRef, partyRef, loading, loadingContacts, contacts, warehouses, invoices,
     invoiceStatus, invoiceNumber, invoiceData, peekedNumber,
     ledgerDialog, productPickerOpen, productPickerRowIdx, productPickerText, importDialogOpen,
     columnPickerOpen, selectedCols, availableLineColumns, activeLineColumns, lineColumnEntries,
@@ -356,9 +374,9 @@ export function useFormState(config: DocumentTypeConfig) {
     withProductUpdate, onWithProductUpdateChange, foreignBillCurrency, productUpdateOffered,
     grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
-    emptyLine, form, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
+    emptyLine, form, roundsLines, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
     markSaved, markLoaded, tryRestore, rules, orgUrl,
-    printNote, companionNote, companionNumbers, isDirtyNow, noteLoaded,
+    printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow, noteLoaded,
   }
 }
 

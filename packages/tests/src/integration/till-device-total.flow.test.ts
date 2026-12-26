@@ -235,7 +235,7 @@ describe('what a till sale prints comes to its document, to the cent (D2)', () =
       const w = await tillWorld(app, { stock: 5000, ...opts })
       unit(w.sim!)
       const { body, total } = saleOf(w, CART, 'cash')
-      // The lines say 0.05 + 0.07 + 0.05 and the sale, rounded once, 0.16.
+      // The lines are worth 0.0432 + 0.07128 + 0.0432 (#1368: at full precision) and the sale, rounded once, 0.16.
       expect(total).toBe(0.16)
       const r = await sell(w, body)
       expect(r.status).toBe(200)
@@ -248,11 +248,12 @@ describe('what a till sale prints comes to its document, to the cent (D2)', () =
       const { w, id, total } = await world()
       const [printed] = onDevice(w, 'fiscal')
       exact(printed, total, 'cash')
-      // The cent the lines run over by comes off the washers, the line furthest above what its terms come to.
-      expect(printed.sales.map((s: any) => [s.text, s.quantity, s.amount])).toEqual([['Шайба DIN 125 М6', 1, 0.04], ['Винт DIN 7504 4.2Х16', 1, 0.07], ['Гайка DIN 934 М6', 5, 0.05]])
-      expect(printed.texts).toEqual(['5 x 0.00864', '2 x 0.03564'])
+      // To the cent the lines say 0.04 + 0.07 + 0.04: the cent they fall short by goes onto the washers, the first of the
+      // lines furthest below what their terms come to, which the device then makes 5 × 0.01 of by itself.
+      expect(printed.sales.map((s: any) => [s.text, s.quantity, s.amount])).toEqual([['Шайба DIN 125 М6', 5, 0.05], ['Винт DIN 7504 4.2Х16', 1, 0.07], ['Гайка DIN 934 М6', 1, 0.04]])
+      expect(printed.texts).toEqual(['2 x 0.03564', '5 x 0.00864'])
       // In the order they print: each text right under the line it explains.
-      expect(w.sim!.executed.filter(e => e.cmd === 0x31 || e.cmd === 0x36).map(e => e.cmd)).toEqual([0x31, 0x36, 0x31, 0x36, 0x31])
+      expect(w.sim!.executed.filter(e => e.cmd === 0x31 || e.cmd === 0x36).map(e => e.cmd)).toEqual([0x31, 0x31, 0x36, 0x31, 0x36])
       expect((await docOf(id)).register.printsArticles).toBe(true)
     })
 
@@ -265,10 +266,10 @@ describe('what a till sale prints comes to its document, to the cent (D2)', () =
 
       expect([first.status, rest.status]).toEqual([200, 200])
       const [one, others] = onDevice(w, 'storno')
-      exact(one, 0.04, 'cash')
-      expect(one.sales.map((s: any) => [s.text, s.amount])).toEqual([['Шайба DIN 125 М6', 0.04]])
-      exact(others, 0.12, 'cash')
-      expect(others.sales.map((s: any) => [s.text, s.amount])).toEqual([['Винт DIN 7504 4.2Х16', 0.07], ['Гайка DIN 934 М6', 0.05]])
+      exact(one, 0.05, 'cash')
+      expect(one.sales.map((s: any) => [s.text, s.amount])).toEqual([['Шайба DIN 125 М6', 0.05]])
+      exact(others, 0.11, 'cash')
+      expect(others.sales.map((s: any) => [s.text, s.amount])).toEqual([['Винт DIN 7504 4.2Х16', 0.07], ['Гайка DIN 934 М6', 0.04]])
       expect(roundCents(one.total + others.total)).toBe(total)
       expect((await docOf(id)).register.stornoState).toBe('full')
       expect(await sessionOf(w)).toMatchObject({ totalCash: 0 })
@@ -286,7 +287,7 @@ describe('what a till sale prints comes to its document, to the cent (D2)', () =
       const { w, total } = await world({ manufacturer: 'datecs' })
       const [printed] = onDevice(w, 'fiscal')
       exact(printed, total, 'cash')
-      expect(printed.sales.map((s: any) => [s.text, s.quantity, s.amount])).toEqual([['5x Шайба DIN 125 М6', 1, 0.04], ['2x Винт DIN 7504 4.2Х16', 1, 0.07], ['Гайка DIN 934 М6', 5, 0.05]])
+      expect(printed.sales.map((s: any) => [s.text, s.quantity, s.amount])).toEqual([['Шайба DIN 125 М6', 5, 0.05], ['2x Винт DIN 7504 4.2Х16', 1, 0.07], ['5x Гайка DIN 934 М6', 1, 0.04]])
       expect(printed.texts).toEqual([])
     })
   })

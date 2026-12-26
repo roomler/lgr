@@ -1,4 +1,6 @@
 //! #980: the contract migrations a master's API holds while its update is watched, and their release.
+//! B46 (FR-20.123): and after its confirmation, until the version is settled (`install.rs#WayBack`):
+//! seven days on which it ran, or sooner on a person's word (`lgr-server update settle`).
 //!
 //! A master's update runs, in one start, every migration of the releases the master skipped, and goes
 //! back to the version before if the update fails its confirmation. A contract step
@@ -11,9 +13,11 @@
 //! delete), decides:
 //!
 //! - at the API's spec ([`decide`], `config.rs#update_env`): hold while this version is the attempt,
-//!   or while the state cannot be read; otherwise run them, and one that fails waits (`try`). Either
-//!   way the API applies again what a version that failed its confirmation applied;
-//! - here ([`run`]), once the update is confirmed: ask the API to run what it holds
+//!   while it is confirmed and not settled (B46), or while the state cannot be read; otherwise run
+//!   them, and one that fails waits (`try`). Either way the API applies again what a version that
+//!   failed its confirmation applied. `try` is also the API's word that the version is settled, by
+//!   which it builds a unique index that waits (`packages/db/src/indexes/verify.ts`);
+//! - here ([`run`]), once the update is confirmed and settled: ask the API to run what it holds
 //!   (`POST /migrations/release`, `migrations/start.ts#releaseHeld`), once for each start of the API,
 //!   because a respawned API is given the same environment and holds again.
 
@@ -58,15 +62,168 @@ impl Decision {
 
 /// What a start of `version` does, by the helper's state. A state that cannot be read holds: a held
 /// contract step costs nothing the new code reads, and one applied under a watch is what this prevents.
+/// B46: so does every start while the way back from the version known good is open, whatever version
+/// starts (FR-20.123, "at every start"): the version before may run on the data again until it is
+/// settled, and a contract step would leave it data it cannot read (the design's rows 14 and 15). A
+/// version pointed to by hand while another's way back is open (the way back a person asked, B47, whose
+/// mark keeps the version left known good) is
+/// held too. And a state missing on a root with versions on disk cannot be read (`UpdateState::load`).
+///
+/// ⚠ `version` is the one of the API that is started (`config.rs#update_env`, by its paths), never the
+/// supervisor's own: a handover makes them two (the design's row 87).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn decide(state: &anyhow::Result<UpdateState>, version: &str) -> Decision {
+    decide_after(state, version, None)
+}
+
+/// [`decide`], with the supervisor's record of a start that applied a return's steps again and served
+/// ([`AgainDone`], `config.rs#update_env`): that return's version is not named again.
+pub fn decide_after(state: &anyhow::Result<UpdateState>, version: &str, done: Option<&AgainDone>) -> Decision {
     match state {
         Err(_) => Decision { hold: true, failed: vec![] },
         Ok(s) => Decision {
-            hold: watched(s, version),
+            hold: watched(s, version) || s.way_back_open().is_some(),
             // A version that runs is not one gone back from, whatever an old record says: its own steps
-            // would otherwise be applied again at every start.
-            failed: s.failed.iter().map(|f| f.version.clone()).filter(|v| !v.is_empty() && v != version).collect(),
+            // would otherwise be applied again at every start. B47 (FR-20.126, row 65): but for the
+            // first start after a return to the version a person left, whose version before may have
+            // served and written in the old shape meanwhile: named for that start alone.
+            failed: s
+                .failed
+                .iter()
+                .map(|f| f.version.clone())
+                .filter(|v| !v.is_empty() && v != version)
+                .chain(steps_again(s, version, done))
+                .collect(),
         },
+    }
+}
+
+/// B52 (row 87): the one rule for every start of a version that was handed over to, the switch's and a later round's:
+/// its contract steps are held until that version itself is settled, whatever the state says of another. [`decide`] asks
+/// only whether the attempt at it is marked, and that mark may be gone, or say that it failed. With no versioned
+/// install (`None`) there is no state, and nothing is held.
+pub fn hold_until_settled(env: &mut std::collections::BTreeMap<String, String>, state: Option<&anyhow::Result<UpdateState>>) {
+    let version = env.get("LGR_SERVER_VERSION").cloned().unwrap_or_default();
+    if state.is_some_and(|s| !s.as_ref().is_ok_and(|s| settled(s, &version))) {
+        env.insert(CONTRACT_ENV.into(), "hold".into());
+    }
+}
+
+/// B47: `version`, when it is the one a return went to and the first start after the return has not
+/// yet been watched to its end (`install.rs#Returned`): its steps are applied again at that start.
+/// B47 mend (F1): nor recorded by the supervisor as applied again and served ([`AgainDone`]): the
+/// helper's watch of that start may never end (a restart of the machine inside it, the helper ended,
+/// a failure after the return was saved), and the flag would then stand for every later start.
+fn steps_again(s: &UpdateState, version: &str, done: Option<&AgainDone>) -> Option<String> {
+    s.returned
+        .as_ref()
+        .filter(|r| r.steps_again && r.version == version && !version.is_empty() && !done.is_some_and(|d| d.answers(r)))
+        .map(|r| r.version.clone())
+}
+
+/// B47 mend (F1): the supervisor's record that a start of the version a return went to applied its
+/// steps again and its API then served (`<data>/state/steps-again.json`), keyed on the return it
+/// answers. The API runs its migrations before it serves, and its status names the versions whose
+/// steps it applied again, so once it answers with this one they are applied: no later start names
+/// it again for that return ([`steps_again`]), whatever became of the helper's watch. The supervisor
+/// writes it, since the update state is the helper's to write; a later return is another record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgainDone {
+    /// The version returned to.
+    pub version: String,
+    /// The return's own time (`Returned::at`).
+    pub at: i64,
+}
+
+impl AgainDone {
+    /// None when there is none, or it cannot be read: the steps are then applied again, which is the
+    /// side a migration (idempotent) can take.
+    pub fn load(file: &std::path::Path) -> Option<Self> {
+        serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
+    }
+
+    fn save(&self, file: &std::path::Path) -> anyhow::Result<()> {
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        crate::config::write_durable(file, (serde_json::to_string_pretty(self)? + "\n").as_bytes(), 0o644)
+    }
+
+    fn answers(&self, r: &crate::install::Returned) -> bool {
+        self.version == r.version && self.at == r.at
+    }
+}
+
+/// B47 mend (F1): where the supervisor keeps [`AgainDone`].
+pub fn again_file(data: &std::path::Path) -> std::path::PathBuf {
+    data.join("state").join("steps-again.json")
+}
+
+/// B47 mend (F1): the record a start owes once its API serves: its environment names the version it
+/// runs among those whose steps are applied again, which only a return does ([`steps_again`]).
+pub fn again_given(env: &std::collections::BTreeMap<String, String>, state: &anyhow::Result<UpdateState>) -> Option<AgainDone> {
+    let version = env.get("LGR_SERVER_VERSION").filter(|v| !v.is_empty())?;
+    let named = env.get(FAILED_ENV)?.split(',').any(|v| v == version);
+    let r = state.as_ref().ok()?.returned.as_ref().filter(|r| r.version == *version)?;
+    named.then(|| AgainDone { version: version.clone(), at: r.at })
+}
+
+/// B47 mend (F1): whether the API's `/status` says it serves after applying `version`'s steps again.
+fn served_again(body: &str, version: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return false };
+    v["ok"] == true && v["migrations"]["failedVersions"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(version)))
+}
+
+/// B47 mend (F1): [`AgainDone`] written once the API that serves and owes it says so, asked over its
+/// control socket. Kept for the round, as a service is: an API handed over to may owe one too (B52).
+pub async fn record_again(serving: Arc<crate::serving::Serving>, file: std::path::PathBuf, every: Duration) {
+    let mut done: Option<AgainDone> = None;
+    loop {
+        if let Some(owed) = serving.api().and_then(|a| a.again).filter(|owed| done.as_ref() != Some(owed)) {
+            let still = || serving.api().filter(|a| a.again.as_ref() == Some(&owed)).map(|a| (a.front.socket, a.front.secret));
+            record_when_served(&file, &owed, every, || {
+                let api = still();
+                async move {
+                    let Some((socket, secret)) = api else { return Ok(None) };
+                    crate::control::call(&socket, &secret, "GET", "/status", ASK).await.map(Some)
+                }
+            })
+            .await;
+            done = Some(owed);
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+/// [`record_again`] of one record, with the ask passed in: `None` once another API serves, which ends it.
+pub async fn record_when_served<A, F>(file: &std::path::Path, done: &AgainDone, every: Duration, ask: A)
+where
+    A: Fn() -> F,
+    F: Future<Output = anyhow::Result<Option<(u16, String)>>>,
+{
+    let mut said = false;
+    loop {
+        let answer = ask().await;
+        if matches!(answer, Ok(None)) {
+            return;
+        }
+        if let Ok(Some((200, body))) = answer {
+            if served_again(&body, &done.version) {
+                match done.save(file) {
+                    Ok(()) => {
+                        tracing::info!(version = %done.version, "the steps of the version returned to were applied again, and its API serves: no later start applies them again");
+                        return;
+                    }
+                    Err(e) if !said => {
+                        tracing::warn!(error = %format!("{e:#}"), file = %file.display(), "the record that the steps were applied again cannot be written: the next start applies them again");
+                        said = true;
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        tokio::time::sleep(every).await;
     }
 }
 
@@ -81,12 +238,17 @@ fn watched(s: &UpdateState, version: &str) -> bool {
 }
 
 /// This version ran cleanly through its confirmation.
-fn confirmed(s: &UpdateState, version: &str) -> bool {
+pub(crate) fn confirmed(s: &UpdateState, version: &str) -> bool {
     !watched(s, version) && s.last_known_good == version
 }
 
+/// B46: confirmed AND settled: what the release of the contract steps waits for.
+pub(crate) fn settled(s: &UpdateState, version: &str) -> bool {
+    confirmed(s, version) && s.way_back(version) == crate::install::WayBack::Settled
+}
+
 /// Gone back from: the helper stops this server for the switch.
-fn gone_back(s: &UpdateState, version: &str) -> bool {
+pub(crate) fn gone_back(s: &UpdateState, version: &str) -> bool {
     !watched(s, version) && s.failed.iter().any(|f| f.version == version)
 }
 
@@ -98,79 +260,87 @@ fn answer(body: &str) -> Option<(bool, Vec<String>)> {
     Some((v["released"].as_bool()?, held))
 }
 
-/// Once `version` is confirmed, asks the API to run what it held, once for each of its starts. Gone
-/// back from, it never asks. Kept for the round, as a service is (`Supervisor::add_service`).
-pub async fn run(sup: Arc<crate::supervisor::Supervisor>, root: Root, version: String) {
-    let control = sup.clone();
-    release_when_confirmed(&root, &version, EVERY, move || sup.starts("api"), move || {
-        let api = control.api_control();
-        async move {
-            let (socket, secret) = api.context("the API has no control socket")?;
-            crate::control::call(&socket, &secret, "POST", "/migrations/release", ASK).await
-        }
+/// The API that serves, as the release sees it: its version, which of its starts, and where it is asked.
+#[derive(Clone)]
+pub struct Held {
+    pub version: String,
+    pub start: u32,
+    pub socket: std::path::PathBuf,
+    pub secret: String,
+}
+
+/// Once the version of the API that serves is confirmed and settled (B46), asks that API to run what it held, once for
+/// each of its starts. Kept for the round, as a service is (`Supervisor::add_service`).
+pub async fn run(sup: Arc<crate::supervisor::Supervisor>, root: Root) {
+    release_when_settled(&root, EVERY, move || sup.held_api(), |api| async move {
+        crate::control::call(&api.socket, &api.secret, "POST", "/migrations/release", ASK).await
     })
     .await
 }
 
-/// [`run`], with what it needs of the supervisor passed in: the API's starts, and a release.
-pub async fn release_when_confirmed<S, R, F>(root: &Root, version: &str, every: Duration, starts: S, release: R)
+/// [`run`], with what it needs of the supervisor passed in: the API that serves, when its process holds its contract
+/// steps, and a release.
+///
+/// ⚠ Judged at every turn, by the version of the API that is asked (B52, the design's row 87): a handover puts another
+/// version's API here, whose way back is open though the version before was settled long ago.
+pub async fn release_when_settled<N, R, F>(root: &Root, every: Duration, now: N, release: R)
 where
-    S: Fn() -> Option<u32>,
-    R: Fn() -> F,
+    N: Fn() -> Option<Held>,
+    R: Fn(Held) -> F,
     F: Future<Output = anyhow::Result<(u16, String)>>,
 {
-    let mut said: Option<String> = None;
-    loop {
-        match UpdateState::load(root) {
-            Ok(s) if confirmed(&s, version) => break,
-            Ok(s) if gone_back(&s, version) => {
-                tracing::warn!(%version, "the update was gone back from: the contract migrations it held never run in this version");
-                return;
-            }
-            Ok(_) => {}
-            Err(e) => {
-                let e = format!("{e:#}");
-                if said.as_ref() != Some(&e) {
-                    tracing::warn!(error = %e, "the update state cannot be read: the API's contract migrations stay held until it can");
-                    said = Some(e);
-                }
-            }
+    let mut done: Option<(String, u32)> = None;
+    // What was said last of what the state says, and of what an ask met: once each, not every five seconds. ⚠ Two, since
+    // one turn may say both.
+    let (mut state_said, mut ask_said) = (String::new(), String::new());
+    let say = |said: &mut String, what: String, line: &dyn Fn(&str)| {
+        if *said != what {
+            line(&what);
+            *said = what;
         }
-        tokio::time::sleep(every).await;
-    }
-    tracing::info!(%version, "the update is confirmed: the API runs the contract migrations it held");
-    let mut done: Option<u32> = None;
-    let mut said: Option<String> = None;
+    };
     loop {
-        if let Some(start) = starts().filter(|&n| n > 0 && done != Some(n)) {
-            let problem = match release().await {
-                Ok((200, body)) => match answer(&body) {
-                    Some((true, held)) => {
-                        done = Some(start);
-                        if held.is_empty() {
-                            tracing::info!(start, "the API applied the contract migrations it held");
-                        } else {
-                            tracing::warn!(start, held = %held.join(", "), "the API applied the contract migrations it held, but for some that failed: they wait for a later start (its status says why)");
-                        }
-                        None
+        if let Some(api) = now().filter(|a| a.start > 0 && done.as_ref() != Some(&(a.version.clone(), a.start))) {
+            let (version, start) = (api.version.clone(), api.start);
+            match UpdateState::load(root) {
+                Ok(s) if settled(&s, &version) => {
+                    say(&mut state_said, format!("version {version} is confirmed and settled: its API runs the contract migrations it held"), &|m| tracing::info!("{m}"));
+                    match release(api).await {
+                        Ok((200, body)) => match answer(&body) {
+                            Some((true, held)) => {
+                                ask_said.clear();
+                                done = Some((version, start));
+                                if held.is_empty() {
+                                    tracing::info!(start, "the API applied the contract migrations it held");
+                                } else {
+                                    tracing::warn!(start, held = %held.join(", "), "the API applied the contract migrations it held, but for some that failed: they wait for a later start (its status says why)");
+                                }
+                            }
+                            Some((false, _)) => {}
+                            None => say(&mut ask_said, format!("version {version}: its answer is not one: {}", body.chars().take(200).collect::<String>()), &not_taken),
+                        },
+                        Ok((code, body)) => say(&mut ask_said, format!("version {version}: its control socket answered {code}: {}", body.chars().take(200).collect::<String>()), &not_taken),
+                        // Starting, or between two starts: asked again on the next turn.
+                        Err(e) => tracing::debug!(error = %format!("{e:#}"), "the API did not take the release yet"),
                     }
-                    Some((false, _)) => None,
-                    None => Some(format!("its answer is not one: {}", body.chars().take(200).collect::<String>())),
-                },
-                Ok((code, body)) => Some(format!("its control socket answered {code}: {}", body.chars().take(200).collect::<String>())),
-                // Starting, or between two starts: asked again on the next turn.
-                Err(e) => {
-                    tracing::debug!(error = %format!("{e:#}"), "the API did not take the release yet");
-                    None
                 }
-            };
-            if let Some(p) = problem.filter(|p| said.as_ref() != Some(p)) {
-                tracing::warn!(problem = %p, "the API did not take the release of its contract migrations: asked again");
-                said = Some(p);
+                Ok(s) if confirmed(&s, &version) => {
+                    let why = s.way_back_open().unwrap_or_default();
+                    say(&mut state_said, format!("version {version} is confirmed and not settled, so its contract migrations stay held: {why}"), &|m| tracing::info!("{m}"));
+                }
+                Ok(s) if gone_back(&s, &version) => {
+                    say(&mut state_said, format!("version {version} was gone back from: the contract migrations it held never run in it"), &|m| tracing::warn!("{m}"));
+                }
+                Ok(_) => {}
+                Err(e) => say(&mut state_said, format!("the update state cannot be read, so the API's contract migrations stay held until it can: {e:#}"), &|m| tracing::warn!("{m}")),
             }
         }
         tokio::time::sleep(every).await;
     }
+}
+
+fn not_taken(problem: &str) {
+    tracing::warn!(problem, "the API did not take the release of its contract migrations: asked again");
 }
 
 #[cfg(test)]
@@ -187,7 +357,89 @@ mod tests {
             previous: String::new(),
             attempting: attempting.map(|v| Attempt { version: v.into(), from: lkg.into(), at: 1, by: "helper".into() }),
             failed: failed.iter().map(|v| Failure { version: (*v).into(), at: 1, reason: "it did not run cleanly".into() }).collect(),
+            // A state from before B46: a confirmed version is settled.
+            confirmation: None,
+            ..Default::default()
         }
+    }
+
+    /// B46: confirmed by a helper that writes the record, on `days` days, and settled or not.
+    fn confirmed_on(version: &str, days: usize, settled_by: Option<&str>) -> UpdateState {
+        UpdateState {
+            previous: "0.1.12".into(),
+            confirmation: Some(crate::install::Confirmation {
+                version: version.into(),
+                at: 1,
+                days: (1..=days).map(|d| format!("2026-12-{d:02}")).collect(),
+                settled_at: settled_by.map(|_| 2),
+                settled_by: settled_by.map(str::to_string),
+                unproven: false,
+            }),
+            ..state(version, version, None, &[])
+        }
+    }
+
+    #[test]
+    fn a_confirmed_version_holds_its_contract_steps_until_it_is_settled() {
+        // Confirmed, the way back open: held, on the first day and on the sixth.
+        for days in [1, 6] {
+            let d = decide(&Ok(confirmed_on("0.1.14", days, None)), "0.1.14");
+            assert_eq!((d.hold, d.contract()), (true, "hold"), "{days} days");
+        }
+        // Settled by its days, or by a person: run.
+        assert!(!decide(&Ok(confirmed_on("0.1.14", 7, Some("days"))), "0.1.14").hold);
+        assert!(!decide(&Ok(confirmed_on("0.1.14", 2, Some("person"))), "0.1.14").hold);
+        // A record that speaks for another version is no word that this one is settled.
+        let other = UpdateState { confirmation: confirmed_on("0.1.13", 7, Some("days")).confirmation, ..state("0.1.14", "0.1.14", None, &[]) };
+        assert!(decide(&Ok(other), "0.1.14").hold);
+        // The days counted on the fake clock, and a person's word, through the state's own steps.
+        let mut s = confirmed_on("0.1.14", 0, None);
+        for day in 1..=7u8 {
+            assert!(decide(&Ok(s.clone()), "0.1.14").hold, "day {day}");
+            s.count_day("0.1.14", time::Date::from_calendar_date(2026, time::Month::December, day).unwrap(), 10);
+        }
+        assert!(!decide(&Ok(s), "0.1.14").hold);
+    }
+
+    /// B46-W2 F4: while the way back from the version known good is open, every start is held, whatever
+    /// version starts: the version before pointed to by hand (the way back itself), or any other.
+    #[test]
+    fn every_start_is_held_while_the_way_back_is_open_whatever_the_version() {
+        let open = confirmed_on("0.1.14", 3, None);
+        for version in ["0.1.14", "0.1.12", "0.1.13", "0.1.15"] {
+            assert!(decide(&Ok(open.clone()), version).hold, "{version}");
+        }
+        // Settled: a version pointed to by hand runs its contract steps, as before B46.
+        let settled = confirmed_on("0.1.14", 7, Some("days"));
+        assert!(!decide(&Ok(settled), "0.1.12").hold);
+    }
+
+    /// B46-W2 F2: no state on a root with versions on disk holds, as a state that cannot be read does;
+    /// a root with none (nothing installed yet) does not.
+    #[test]
+    fn a_missing_state_on_a_versioned_root_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        assert!(!decide(&UpdateState::load(&root), "0.1.14").hold);
+        std::fs::create_dir_all(root.version_dir("0.1.14")).unwrap();
+        let d = decide(&UpdateState::load(&root), "0.1.14");
+        assert_eq!((d.hold, d.contract()), (true, "hold"));
+    }
+
+    #[tokio::test]
+    async fn the_release_waits_for_settled_and_not_only_for_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        confirmed_on("0.1.14", 6, None).save(&root).unwrap();
+        let fake = Arc::new(Fake { version: Default::default(), starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
+        let task = spawn_loop(&root, "0.1.14", fake.clone());
+        // Confirmed, the day before the last: nothing is asked.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(fake.asked.lock().unwrap().is_empty());
+        // The last day counted: released.
+        confirmed_on("0.1.14", 7, Some("days")).save(&root).unwrap();
+        until("released once settled", || fake.asked.lock().unwrap().len() == 1).await;
+        task.abort();
     }
 
     #[test]
@@ -209,6 +461,74 @@ mod tests {
         assert_eq!(d.failed, ["0.1.13", "0.1.14"]);
     }
 
+    /// B47 (FR-20.126, row 65): after the return to the version a person left, the first start of it
+    /// names it among the versions whose steps are applied again: the version before may have served
+    /// and written in the old shape meanwhile. Once the helper's watch of that start has ended, the
+    /// start after it names it no more, and neither does the start of any other version.
+    #[test]
+    fn the_first_start_after_a_return_applies_the_steps_of_the_version_returned_to_again_once() {
+        let left = confirmed_on("0.1.15", 2, None);
+        let mark = crate::install::GoingBack { left: "0.1.15".into(), to: "0.1.12".into(), at: 3, by: "person:goran".into(), reason: "a wrong total".into(), ask: None };
+        let marked = left.going_back_marked(mark.clone());
+        // While the mark stands: the version gone back to starts, every start held, the version left named.
+        let d = decide(&Ok(marked.clone()), "0.1.12");
+        assert_eq!((d.hold, d.failed.clone()), (true, vec!["0.1.15".to_string()]));
+        // The return: the first start of the version left names it, and holds (its way back is open).
+        let back = marked.returned_to_left(&mark, "its API exited 3 times within 10 minutes", 4);
+        let first = decide(&Ok(back.clone()), "0.1.15");
+        assert_eq!((first.hold, first.failed), (true, vec!["0.1.15".to_string()]));
+        // A start of another version is not told to apply the version left's steps.
+        assert!(decide(&Ok(back.clone()), "0.1.12").failed.is_empty());
+        // B47 mend 3 (F-A): the helper's watch of that start FAILED it, or it never came: still named,
+        // so the first start that serves applies them (the supervisor's record keeps that to one).
+        assert_eq!(decide(&Ok(back.return_judged(4, Err("it did not run".into()), 5)), "0.1.15").failed, ["0.1.15"]);
+        // The helper's watch of that start confirmed it: the start after it names nothing.
+        let watched = back.return_judged(4, Ok(()), 5);
+        assert!(decide(&Ok(watched), "0.1.15").failed.is_empty());
+    }
+
+    /// B47 mend (F1): the record of a start that applied a return's steps again: owed only by a start
+    /// whose environment names the version it runs, written only once its API answers that it serves
+    /// with them applied, and keyed on the return, so a later return's first start names it again.
+    #[tokio::test]
+    async fn the_record_of_steps_applied_again_is_written_once_the_api_serves_and_names_its_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = again_file(dir.path());
+        let left = confirmed_on("0.1.15", 2, None);
+        let mark = crate::install::GoingBack { left: "0.1.15".into(), to: "0.1.12".into(), at: 3, by: "person:goran".into(), reason: "r".into(), ask: None };
+        let back = left.going_back_marked(mark.clone()).returned_to_left(&mark, "it did not run", 4);
+        let env = |failed: &str| [("LGR_SERVER_VERSION", "0.1.15"), (FAILED_ENV, failed)].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<std::collections::BTreeMap<_, _>>();
+        let done = again_given(&env("0.1.12,0.1.15"), &Ok(back.clone())).unwrap();
+        assert_eq!(done, AgainDone { version: "0.1.15".into(), at: 4 });
+        assert_eq!(again_given(&env("0.1.12"), &Ok(back.clone())), None, "a start that does not name the version it runs owes nothing");
+        assert_eq!(again_given(&env("0.1.15"), &Ok(left.clone())), None, "nor one with no return");
+        // Asked until the API serves with the version's steps applied again: then written, and the ask ends.
+        let asked = AtomicU32::new(0);
+        record_when_served(&file, &done, Duration::from_millis(1), || {
+            let n = asked.fetch_add(1, Ordering::SeqCst);
+            async move {
+                match n {
+                    0 => Err(anyhow::anyhow!("the API is starting")),
+                    1 => Ok(Some((200, r#"{"ok":true,"migrations":{"failedVersions":["0.1.12"]}}"#.to_string()))),
+                    2 => Ok(Some((200, r#"{"ok":false,"migrations":{"failedVersions":["0.1.15"]}}"#.to_string()))),
+                    _ => Ok(Some((200, r#"{"ok":true,"migrations":{"failedVersions":["0.1.15"]}}"#.to_string()))),
+                }
+            }
+        })
+        .await;
+        assert_eq!(asked.load(Ordering::SeqCst), 4);
+        // B52: another version's API serves before this one said so: it ends, and nothing is recorded.
+        let none = dir.path().join("none.json");
+        record_when_served(&none, &done, Duration::from_millis(1), || async { Ok(None) }).await;
+        assert_eq!(AgainDone::load(&none), None);
+        assert_eq!(AgainDone::load(&file), Some(done.clone()));
+        assert!(decide_after(&Ok(back.clone()), "0.1.15", AgainDone::load(&file).as_ref()).failed.is_empty());
+        // A later return to the same version is another: its first start names it again.
+        let mark2 = crate::install::GoingBack { at: 9, ..mark.clone() };
+        let again = back.going_back_marked(mark2.clone()).returned_to_left(&mark2, "it did not run", 10);
+        assert_eq!(decide_after(&Ok(again), "0.1.15", AgainDone::load(&file).as_ref()).failed, ["0.1.15"]);
+    }
+
     #[test]
     fn only_a_hold_is_released_and_the_version_comes_with_it() {
         let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<std::collections::BTreeMap<_, _>>();
@@ -228,6 +548,8 @@ mod tests {
 
     /// The loop against a state on disk and a counted API: what it asked, and when.
     struct Fake {
+        /// The version whose API serves, holding its contract steps; empty: one that holds none.
+        version: Mutex<String>,
         starts: AtomicU32,
         asked: Mutex<Vec<u32>>,
         /// Answers `released: false` this many times, then `true`.
@@ -235,14 +557,15 @@ mod tests {
     }
 
     fn spawn_loop(root: &Root, version: &str, fake: Arc<Fake>) -> tokio::task::JoinHandle<()> {
-        let (root, version) = (root.clone(), version.to_string());
+        let root = root.clone();
+        *fake.version.lock().unwrap() = version.into();
         tokio::spawn(async move {
             let (s, r) = (fake.clone(), fake.clone());
-            release_when_confirmed(&root, &version, Duration::from_millis(10), move || Some(s.starts.load(Ordering::SeqCst)), move || {
+            let now = move || Some(s.version.lock().unwrap().clone()).filter(|v| !v.is_empty()).map(|version| Held { version, start: s.starts.load(Ordering::SeqCst), socket: Default::default(), secret: String::new() });
+            release_when_settled(&root, Duration::from_millis(10), now, move |api| {
                 let f = r.clone();
                 async move {
-                    let start = f.starts.load(Ordering::SeqCst);
-                    f.asked.lock().unwrap().push(start);
+                    f.asked.lock().unwrap().push(api.start);
                     let released = f.busy.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |b| b.checked_sub(1)).is_err();
                     Ok((200, format!(r#"{{"released":{released},"releasing":{},"held":[]}}"#, !released)))
                 }
@@ -266,7 +589,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = Root(dir.path().to_path_buf());
         state("0.1.14", "0.1.12", Some("0.1.14"), &[]).save(&root).unwrap();
-        let fake = Arc::new(Fake { starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(2) });
+        let fake = Arc::new(Fake { version: Default::default(), starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(2) });
         let task = spawn_loop(&root, "0.1.14", fake.clone());
 
         // Watched: nothing is asked.
@@ -287,16 +610,93 @@ mod tests {
         task.abort();
     }
 
+    /// An API that answers the release with anything but its word is asked at every turn. What is said of it is said once,
+    /// and so is that its version is settled.
+    #[tokio::test]
+    async fn a_release_not_taken_is_said_once_however_often_it_is_asked() {
+        let (log, _logging) = crate::ingress::tests::Log::begin();
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        state("0.1.14", "0.1.14", None, &[]).save(&root).unwrap();
+        let asked = AtomicU32::new(0);
+        let api = || Some(Held { version: "0.1.14".into(), start: 1, socket: Default::default(), secret: String::new() });
+        let looped = release_when_settled(&root, Duration::from_millis(2), api, |_| {
+            let n = asked.fetch_add(1, Ordering::SeqCst);
+            async move { Ok(if n < 10 { (500, "no".to_string()) } else { (200, "<html>".to_string()) }) }
+        });
+        tokio::select! {
+            _ = looped => unreachable!(),
+            _ = until("asked again and again", || asked.load(Ordering::SeqCst) >= 20) => {}
+        }
+        let text = log.text();
+        for (words, times) in [("is confirmed and settled", 1), ("its control socket answered 500", 1), ("its answer is not one", 1)] {
+            assert_eq!(text.matches(words).count(), times, "{words}: {text}");
+        }
+    }
+
     #[tokio::test]
     async fn an_update_gone_back_from_never_releases() {
         let dir = tempfile::tempdir().unwrap();
         let root = Root(dir.path().to_path_buf());
         state("0.1.14", "0.1.12", Some("0.1.14"), &[]).save(&root).unwrap();
-        let fake = Arc::new(Fake { starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
+        let fake = Arc::new(Fake { version: Default::default(), starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
         let task = spawn_loop(&root, "0.1.14", fake.clone());
         state("0.1.12", "0.1.12", None, &["0.1.14"]).save(&root).unwrap();
-        until("the loop ended", || task.is_finished()).await;
+        // It goes on (B52: another version's API may serve next), and asks this one nothing, at no start of it.
+        for start in 2..5 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            fake.starts.store(start, Ordering::SeqCst);
+        }
+        assert!(fake.asked.lock().unwrap().is_empty() && !task.is_finished());
+        task.abort();
+    }
+
+    /// B52 (row 87): the version before was settled long ago and its API released; then another version's API serves,
+    /// by a handover. Nothing is asked of that one, at its first start or a later one, before its own version is settled.
+    #[tokio::test]
+    async fn an_api_handed_over_to_is_released_only_once_its_own_version_is_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        state("0.1.14", "0.1.14", None, &[]).save(&root).unwrap();
+        let fake = Arc::new(Fake { version: Default::default(), starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
+        let task = spawn_loop(&root, "0.1.14", fake.clone());
+        until("the version before is released", || fake.asked.lock().unwrap().len() == 1).await;
+
+        state("0.1.14", "0.1.14", Some("0.1.15"), &[]).save(&root).unwrap();
+        *fake.version.lock().unwrap() = "0.1.15".into();
+        for start in 2..5 {
+            fake.starts.store(start, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(*fake.asked.lock().unwrap(), [1], "watched, at each of its starts");
+        // Its pointer moved, and still watched; then confirmed, its way back open.
+        state("0.1.15", "0.1.14", Some("0.1.15"), &[]).save(&root).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        confirmed_on("0.1.15", 6, None).save(&root).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(*fake.asked.lock().unwrap(), [1], "confirmed and not settled");
+        confirmed_on("0.1.15", 7, Some("days")).save(&root).unwrap();
+        until("released once its own version is settled", || fake.asked.lock().unwrap().len() == 2).await;
+        assert_eq!(*fake.asked.lock().unwrap(), [1, 4]);
+        // Counted by the version and its start: another version's, settled too, at a start of the same number is asked.
+        state("0.1.16", "0.1.16", None, &[]).save(&root).unwrap();
+        *fake.version.lock().unwrap() = "0.1.16".into();
+        until("the next version's API is asked", || fake.asked.lock().unwrap().len() == 3).await;
+        assert_eq!(*fake.asked.lock().unwrap(), [1, 4, 4]);
+        task.abort();
+    }
+
+    /// With one API whose start held nothing, nothing is asked, as before B52.
+    #[tokio::test]
+    async fn an_api_that_holds_nothing_is_asked_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        state("0.1.14", "0.1.14", None, &[]).save(&root).unwrap();
+        let fake = Arc::new(Fake { version: Default::default(), starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
+        let task = spawn_loop(&root, "", fake.clone());
+        tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(fake.asked.lock().unwrap().is_empty());
+        task.abort();
     }
 
     #[tokio::test]
@@ -305,7 +705,7 @@ mod tests {
         let root = Root(dir.path().to_path_buf());
         std::fs::create_dir_all(root.update()).unwrap();
         std::fs::write(root.state_file(), "{ \"current\": \"0.1.1").unwrap();
-        let fake = Arc::new(Fake { starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
+        let fake = Arc::new(Fake { version: Default::default(), starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
         let task = spawn_loop(&root, "0.1.14", fake.clone());
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(fake.asked.lock().unwrap().is_empty());

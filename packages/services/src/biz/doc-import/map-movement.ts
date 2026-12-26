@@ -13,20 +13,24 @@
  * Two rules carried over verbatim from the CLI skills, both of which are easy to get wrong
  * and expensive to discover later:
  *
- *  1. **Costing.** For a product that already exists, `unitCost` must be its CURRENT
- *     avgCost, which makes the confirm-time weighted-average recompute a no-op. Passing 0
- *     (or the разписка price) would silently drag avgCost toward that number on every
- *     receipt. For a brand-new product there is no avgCost to protect, so the разписка's
- *     `Цена` is used and becomes the opening cost.
+ *  1. **Costing.** Goods a разписка brings in are booked at what it says they cost, and the article's average follows
+ *     by weight, as on a receipt entered by hand (#1602, the owner's ruling of 2026-12-23). A cost far from the average
+ *     is said before the booking (`config/cost-jump`). ⚠ A line without a cost, a free one, one whose cost is not
+ *     certain, a КОРЕКЦИЯ and goods that come back take the CURRENT average, which makes the confirm-time recompute a
+ *     no-op: 0 would silently drag it down. An article without an average opens at a price somebody stated (#1571), and
+ *     at 0 only where nobody stated one, which the review says before the commit (`withArrivalCosts`). ⚠ The price is
+ *     what the line COST (`line-cost.ts`), not its `Цена`.
  *  2. **Idempotency.** StockMovement has no `reference` field, so the marker lives in
  *     `notes` (`stokrazp:<n>`, `corr:<n>`, `sklrazp:<n>`, `sklisk:<n>`,
  *     `storeOperations:<date>`) — the same markers `check-doc-sequences` looks for.
  */
 import { deliveryNote, movementMarker as noteMarker } from 'config/movement-notes'
+import { isCostJump } from 'config/cost-jump'
 import { tierNameOfLabel } from 'config/price-tiers'
-import { Product, StockLevel, Warehouse } from 'db/models'
+import { Org, Product, StockLevel, Warehouse } from 'db/models'
 import { normalizeUomBg } from '../uom.utils.js'
 import { clean, num } from './detect.js'
+import { averageKeptWarning, costJumpWarning, currencyWarning, documentCurrency, freeLineWarning, lineCost, misfits, misfitWarning, noCostWarning, paidShares, printedValue, VAT_UNSURE, type DocumentCurrency, type KeptBecause } from './line-cost.js'
 import { matchContact, matchProductsExact } from './matching.js'
 import { bgDateToIso, storeLeaf } from './parse-text.js'
 import { unmatchedPartnerWarning } from './supplier-name.js'
@@ -71,6 +75,8 @@ export interface MapMovementOptions {
   date?: string
   /** Source file name, so the movement can carry the document it came from. */
   filename?: string
+  /** The document's text: what it says of its currency and of a discount on the whole of it (`line-cost.ts`). */
+  text?: string
 }
 
 /**
@@ -131,7 +137,7 @@ export async function resolveWarehouse(orgId: string, printed?: string | null): 
 }
 
 /** Current average cost per product at a warehouse — the avgCost-invariant unit cost. */
-async function avgCostMap(orgId: string, productIds: string[], warehouseId?: string): Promise<Map<string, number>> {
+export async function avgCostMap(orgId: string, productIds: string[], warehouseId?: string): Promise<Map<string, number>> {
   const out = new Map<string, number>()
   if (!productIds.length) return out
   const rows: any[] = await StockLevel.find(
@@ -161,6 +167,98 @@ async function productPriceMap(orgId: string, productIds: string[]): Promise<Map
   return out
 }
 
+/** The org's own currency, and the document's in it (`line-cost.ts#documentCurrency`). */
+async function moneyOf(orgId: string, stated: string | null | undefined, text: string | undefined, date?: string | null): Promise<{ base: string; money: DocumentCurrency }> {
+  const org: any = await Org.findById(orgId, { 'settings.baseCurrency': 1 }).lean()
+  const base = String(org?.settings?.baseCurrency || 'EUR').toUpperCase()
+  return { base, money: documentCurrency(stated, text, base, date) }
+}
+
+interface Arrivals {
+  /** What the document says each line cost (`lineCost`). */
+  paid: Map<MappedMovementLine, number | undefined>
+  current: Map<string, { purchasePrice: number }>
+  /** A line's own sentence that its figures do not agree, said where its cost is taken from them. */
+  misfit?: Map<MappedMovementLine, string>
+  /** Whose price the document prints: what we paid; an export's, no authority on it; what we sell for. The purchase price goes before the last two. */
+  priceIs: 'cost' | 'unsure' | 'sale'
+  /** #1602: a delivery, whose stated cost moves an average. A correction and goods that come back leave it. */
+  delivery: boolean
+  /** Lines whose price and quantity do not give their value. */
+  figuresOff?: Set<MappedMovementLine>
+  base: string
+  money: DocumentCurrency
+  /** The document's prices may be with VAT (`paidShares`). */
+  vatUnsure?: boolean
+}
+
+/**
+ * #1571, #1602: lines whose goods come in, each at a cost: what the document says it cost, else the average the article
+ * has, else its purchase price. An average moves only by a delivery's certain cost (`overAverage`). ⚠ A wrong cost is worse than a 0, because nobody sees it: whatever is not certain is said,
+ * and holds the document back from the pre-selection. Where nobody states a cost the line stays at 0: booked so, it pulls
+ * down the average of whatever arrives later, and yet a free sample does cost 0. A person decides.
+ */
+function withArrivalCosts(lines: MappedMovementLine[], from: Arrivals, warnings: string[]): MappedMovementLine[] {
+  // Two lines of one article ask once.
+  const asked = new Set<string>()
+  const ask = (of: 'currency' | 'cost' | 'misfit' | 'vat' | 'average', l: MappedMovementLine, warning: string | null | undefined) => {
+    const key = of === 'vat' ? of : of === 'average' ? warning ?? '' : `${of} ${l.productId ?? l.sourceText ?? l.productName}`
+    if (warning && !asked.has(key)) { asked.add(key); warnings.push(warning) }
+  }
+  return lines.map((l) => {
+    const text = l.sourceText ?? l.productName
+    const unsureOf = currencyWarning(text, from.money, from.base)
+    if (l.productId && l.unitCost > 0) {
+      // Whatever its average does, the prices it brings are written to the article.
+      if (l.productUpdate) ask('currency', l, unsureOf)
+      const { line, warning } = overAverage(l, text, from)
+      ask('average', l, warning)
+      return line
+    }
+    const paid = from.paid.get(l), purchase = from.current.get(String(l.productId))?.purchasePrice || undefined
+    // A price in a currency nothing converts is no better than what the article is bought at.
+    // A value of 0 on a document of goods we bought says that the line is free, whatever the article costs otherwise.
+    const free = paid === 0
+    const unitCost = (free ? 0 : from.priceIs !== 'cost' || from.money.foreign ? purchase ?? paid : paid ?? purchase) ?? 0
+    if (paid) ask('currency', l, unsureOf)
+    if (unitCost && unitCost === paid) {
+      ask('misfit', l, from.misfit?.get(l))
+      if (from.vatUnsure) ask('vat', l, VAT_UNSURE)
+      if (from.priceIs === 'sale' && !purchase) ask('cost', l, `"${text}": only the price it was sold at is known — it will be booked at that cost, VERIFY before committing`)
+    }
+    if (free) ask('cost', l, freeLineWarning(text))
+    else if (!unitCost) ask('cost', l, noCostWarning(text))
+    return { ...l, unitCost, ...(free ? { free: true } : {}), ...(from.delivery && paid && unitCost === paid ? { documentCost: true } : {}) }
+  })
+}
+
+/**
+ * #1602: a line of an article that has an average, `l.unitCost`. A cost the document states for certain is what the goods
+ * come in at. One that is not certain leaves the average, and stands beside it for a person to take.
+ */
+function overAverage(l: MappedMovementLine, text: string, from: Arrivals): { line: MappedMovementLine; warning?: string } {
+  const average = l.unitCost, paid = from.paid.get(l), kept = { ...l, atAverage: true }
+  if (!from.delivery || paid === undefined) return { line: kept }
+  const because = keptBecause(l, paid, from)
+  if (!because) return { line: { ...l, unitCost: paid, documentCost: true }, ...(isCostJump(paid, average) ? { warning: costJumpWarning(text, paid, average) } : {}) }
+  const warning = averageKeptWarning(text, average, because)
+  if (because.why === 'free' || because.why === 'foreign') return { line: kept, warning }
+  return Math.abs(paid - average) < 1e-6 ? { line: { ...kept, statedAsAverage: paid } } : { line: { ...kept, statedCost: paid }, warning }
+}
+
+function keptBecause(l: MappedMovementLine, cost: number, from: Arrivals): KeptBecause | null {
+  if (cost === 0) return { why: 'free' }
+  if (from.money.foreign) return { why: 'foreign', currency: from.money.currency, base: from.base }
+  if (from.money.unsure) return { why: 'currency', currency: from.money.currency, cost }
+  if (from.vatUnsure) return { why: 'vat', cost }
+  if (from.figuresOff?.has(l)) return { why: 'figures', cost }
+  return from.priceIs === 'cost' ? null : { why: 'export', cost }
+}
+
+/** A price as a margin over the purchase price, in percent; 0 where either is not known. */
+export const marginOver = (price: number, purchase: number): number =>
+  (purchase > 0 && price > 0 ? +(((price - purchase) / purchase) * 100).toFixed(1) : 0)
+
 /**
  * Price-tier slots for a NEW product: the delivery price in Доставна цена, sale tiers tagged by name.
  *
@@ -174,7 +272,7 @@ export function buildTiers(cost: number, tiers: Record<string, number> | undefin
     const price = name === 'Доставна цена' ? cost : (delivered[name] ?? 0)
     return {
       name,
-      percent: purchase > 0 && price > 0 ? +(((price - purchase) / purchase) * 100).toFixed(1) : 0,
+      percent: marginOver(price, purchase),
       finalPrice: price,
       manualOverride: price > 0,
       contactIds: [] as string[],
@@ -203,7 +301,7 @@ export function repriceTiers(existing: any[] | undefined, tiers: Record<string, 
     const t = slots.find((x: any) => x.name === name)
     if (!t || !(price > 0)) continue
     t.finalPrice = price
-    t.percent = costBasis > 0 ? +(((price - costBasis) / costBasis) * 100).toFixed(1) : 0
+    t.percent = marginOver(price, costBasis)
     t.manualOverride = true
     t.tags = t.tags?.length ? t.tags : [name]
     t.contactIds = t.contactIds || []
@@ -291,10 +389,15 @@ export async function mapMovementExtraction(
   if (!warehouseId) warnings.push('no warehouse resolved — pick one before importing')
 
   const matchedIds = matches.filter(Boolean).map(m => m!.productId)
-  const [costs, current] = await Promise.all([
+  const [costs, current, { base, money }] = await Promise.all([
     avgCostMap(orgId, matchedIds, warehouseId),
     productPriceMap(orgId, matchedIds),
+    moneyOf(orgId, ext.currency, opts.text, ext.issue_date),
   ])
+  const shares = paidShares(ext, opts.text)
+  const paid: Arrivals['paid'] = new Map()
+  /** The article's prices are kept in the org's currency. */
+  const own = (price: number) => (money.rate === 1 ? price : +(price * money.rate).toFixed(6))
 
   const positive: MappedMovementLine[] = []
   /** Lines the document prices but does not deliver — see the classification below. */
@@ -304,10 +407,11 @@ export async function mapMovementExtraction(
   const newProducts: NewProductDraft[] = []
 
   const qtyWarnings: string[] = []
+  const figuresOff = new Set<MappedMovementLine>()
 
   items.forEach(({ li, desc }, i) => {
     const m = matches[i]
-    let qty = num(li.quantity)
+    let qty = num(li.quantity), off = false
     // A quantity that wraps across physical lines in the PDF ("-79" / "43." / "000") can come
     // back TRUNCATED to its first fragment (-79 instead of -7943) — silent, and it books a
     // fraction of the real movement. The printed Стойност is the cross-check: qty × Цена must
@@ -329,8 +433,9 @@ export async function mapMovementExtraction(
         if (isTruncation) {
           qtyWarnings.push(`"${desc}": quantity ${qty} did not reconcile with the printed value ${printedTotal} — read as ${qty < 0 ? -rounded : rounded} (wrapped-number truncation)`)
           qty = qty < 0 ? -rounded : rounded
-        } else {
-          qtyWarnings.push(`"${desc}": quantity ${qty} × price ${priceForCheck} = ${expected.toFixed(2)} but the document prints ${printedTotal} — VERIFY before committing`)
+        } else if (misfits({ quantity: qty, price: priceForCheck, value: printedTotal })) {
+          off = true
+          qtyWarnings.push(misfitWarning(desc, { quantity: qty, price: priceForCheck, value: printedTotal }))
         }
       }
     }
@@ -340,20 +445,27 @@ export async function mapMovementExtraction(
     // „Цена 2" / 1.2 now (`newProductDoc`). What we SELL for is „Прод. цена", a separate column the wide layout
     // added. An older разписка carries no selling price at all, and then sellingPrice must be left
     // alone — filling it from „Цена" set every received product's price to what we paid for it.
-    const deliveryPrice = num(li.prices?.['Цена'] ?? li.unit_price)
-    const sellingPrice = priceColumn(li.prices, 'Прод. цена')
-    const tiers = saleTiers(li.prices)
+    const priceCell = li.prices?.['Цена'] ?? li.unit_price
+    const deliveryPrice = num(priceCell)
+    const sellingPrice = own(priceColumn(li.prices, 'Прод. цена'))
+    const tiers = Object.fromEntries(Object.entries(saleTiers(li.prices)).map(([name, price]) => [name, own(price)]))
 
-    // Existing product: keep avgCost untouched. New product: the разписка's delivery price opens it.
-    const unitCost = m ? (costs.get(m.productId) ?? 0) : deliveryPrice
+    // Existing product: its average for now (`overAverage`). New product: what the line cost opens it.
+    // On a note of goods that leave, a value of 0 says what they were sold for, never that they cost nothing.
+    const value = printedValue(li.total)
+    const cost = lineCost({ quantity: qty, ...(priceCell == null ? {} : { price: deliveryPrice }), value: rule.side === 'from' ? value || null : value }, { share: shares.of(li), rate: money.rate })
+    const unitCost = m ? (costs.get(m.productId) ?? 0) : (cost ?? 0)
 
     const line: MappedMovementLine = {
       productId: m?.productId,
       productName: m?.name || desc,
       quantity: Math.abs(qty),
       unitCost,
+      ...(deliveryPrice ? { printedPrice: deliveryPrice } : {}),
       sourceText: desc,
     }
+    paid.set(line, cost)
+    if (off) figuresOff.add(line)
     // Delivered SALE prices update the product master through the goods-receipt-with-update path.
     // The buying price is deliberately not among them: a разписка prices what we sell it for.
     if (m && (sellingPrice > 0 || Object.keys(tiers).length)) {
@@ -372,7 +484,7 @@ export async function mapMovementExtraction(
 
     const candidateNew: NewProductDraft | undefined = m
       ? undefined
-      : { name: desc, unit: normalizeUomBg(li.unit), cost: deliveryPrice, ...(sellingPrice > 0 ? { selling: sellingPrice } : {}), tiers }
+      : { name: desc, unit: normalizeUomBg(li.unit), cost: cost ?? 0, ...(sellingPrice > 0 ? { selling: sellingPrice } : {}), tiers }
     if (candidateNew) newProducts.push(candidateNew)
 
     perLine.push({
@@ -408,19 +520,26 @@ export async function mapMovementExtraction(
   }
 
   const movements: MappedMovement[] = []
-  const build = (type: MovementType, side: 'to' | 'from', lines: MappedMovementLine[], suffix = ''): MappedMovement => ({
-    type,
-    date,
-    ...(side === 'to' ? { toWarehouseId: warehouseId } : { fromWarehouseId: warehouseId }),
-    ...(partner ? { contactId: partner.contactId } : {}),
-    ...(partner?.fill ? { contactFill: partner.fill } : {}),
-    notes: suffix ? `${baseNotes} ${suffix}` : baseNotes,
-    marker,
-    ...(reference ? { reference } : {}),
-    lines,
-    totalAmount: round2(lines.reduce((s, l) => s + l.quantity * l.unitCost, 0)),
-    newProducts: [],
-  })
+  const build = (type: MovementType, side: 'to' | 'from', printed: MappedMovementLine[], suffix = ''): MappedMovement => {
+    const lines = side === 'to'
+      // What comes back over a note of goods that leave is priced as they are sold.
+      ? withArrivalCosts(printed, { paid, current, priceIs: rule.side === 'from' ? 'sale' : 'cost', delivery: kind === 'goods_receipt' && (!opts.movementType || opts.movementType === 'receipt'), figuresOff, base, money, vatUnsure: shares.unsure }, warnings)
+      : printed
+    return {
+      type,
+      date,
+      ...(side === 'to' ? { toWarehouseId: warehouseId } : { fromWarehouseId: warehouseId }),
+      ...(resolved ? { namesWarehouse: true } : {}),
+      ...(partner ? { contactId: partner.contactId } : {}),
+      ...(partner?.fill ? { contactFill: partner.fill } : {}),
+      notes: suffix ? `${baseNotes} ${suffix}` : baseNotes,
+      marker,
+      ...(reference ? { reference } : {}),
+      lines,
+      totalAmount: round2(lines.reduce((s, l) => s + l.quantity * l.unitCost, 0)),
+      newProducts: [],
+    }
+  }
 
   if (kind === 'correction') {
     // A КОРЕКЦИЯ mixes increases and decreases; each half books its own movement so the
@@ -451,6 +570,12 @@ export async function mapMovementExtraction(
   // storeOperations delivery, and a transfer or write-off out of the warehouse never reprices.
   const repricing = MOVEMENT_RULES[kind]?.type === 'receipt'
   const priceOnly = zeroQty.filter(l => l.productId && (l.productUpdate || l.priceTiers?.length))
+  if (repricing && !movements.length) {
+    for (const l of priceOnly) {
+      const unsure = currencyWarning(l.sourceText ?? l.productName, money, base)
+      if (unsure) warnings.push(unsure)
+    }
+  }
   if (zeroQty.length && !movements.length) {
     warnings.push(
       `this document delivers nothing — ${zeroQty.length} line(s) carry prices with no quantity, so no stock movement is booked`
@@ -512,9 +637,16 @@ export async function mapStoreOperations(
   if (!warehouseId) warnings.push('no warehouse resolved — pick one before importing')
 
   const matches = await matchProductsExact(orgId, parsed.rows.map(r => r.name))
-  const costs = await avgCostMap(orgId, matches.filter(Boolean).map(m => m!.productId), warehouseId)
+  const matchedIds = matches.filter(Boolean).map(m => m!.productId)
+  const costs = await avgCostMap(orgId, matchedIds, warehouseId)
+  const [current, { base, money }] = await Promise.all([
+    productPriceMap(orgId, matchedIds.filter(id => !(Number(costs.get(id)) > 0))),
+    moneyOf(orgId, parsed.currency, undefined, opts.date),
+  ])
+  const paid: Arrivals['paid'] = new Map()
+  const misfit = new Map<MappedMovementLine, string>()
 
-  const lines: MappedMovementLine[] = []
+  const printed: MappedMovementLine[] = []
   const perLine: LineDiagnostic[] = []
   const newProducts: NewProductDraft[] = []
 
@@ -522,17 +654,24 @@ export async function mapStoreOperations(
     const m = matches[i]
     // Quantities only: this export's `Цена` is not authoritative, and the receive-stock
     // skill deliberately never writes prices from it.
-    const unitCost = m ? (costs.get(m.productId) ?? 0) : num(r.price)
-    lines.push({
+    // ⚠ An empty cell reads as 0 here: without a price beside it, it says nothing.
+    const said = { quantity: r.qty, price: num(r.price), value: num(r.value) || num(r.price) ? r.value : null }
+    const cost = lineCost(said, { share: 1, rate: money.rate })
+    const unitCost = m ? (costs.get(m.productId) ?? 0) : (cost ?? 0)
+    const line: MappedMovementLine = {
       productId: m?.productId,
       productName: m?.name || r.name,
       quantity: r.qty,
       unitCost,
+      ...(num(r.price) ? { printedPrice: num(r.price) } : {}),
       sourceText: r.name,
-    })
+    }
+    paid.set(line, cost)
+    if (misfits(said)) misfit.set(line, misfitWarning(r.name, said))
+    printed.push(line)
     const candidateNew: NewProductDraft | undefined = m
       ? undefined
-      : { name: r.name, unit: normalizeUomBg(r.unit), cost: num(r.price), tiers: {} }
+      : { name: r.name, unit: normalizeUomBg(r.unit), cost: cost ?? 0, tiers: {} }
     if (candidateNew) newProducts.push(candidateNew)
     perLine.push({
       sourceText: r.name,
@@ -547,12 +686,16 @@ export async function mapStoreOperations(
     warnings.push(`${newProducts.length} item(s) are not in the catalog — create them, or those quantities are lost`)
   }
 
+  // This export's own price is the last to be asked: it is not authoritative, and still better than 0.
+  const lines = withArrivalCosts(printed, { paid, misfit, current, priceIs: 'unsure', delivery: true, base, money }, warnings)
+
   const marker = movementMarker('store_operations', opts.date)
   const reference = documentReference('store_operations', opts.date, opts.filename)
   const movement: MappedMovement = {
     type: 'receipt',
     date: opts.date,
     toWarehouseId: warehouseId,
+    ...(resolved ? { namesWarehouse: true } : {}),
     notes: deliveryNote(opts.date, marker),
     marker,
     ...(reference ? { reference } : {}),

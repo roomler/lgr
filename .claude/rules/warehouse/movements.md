@@ -1,6 +1,6 @@
 ---
 paths:
-  - "packages/api/src/warehouse/controllers/{movement,movement-email,warehouse,opening-stock,stock-level,cost-layer,inventory-count}.controller.ts"
+  - "packages/api/src/warehouse/controllers/{movement,movement-email,warehouse,stock-level,cost-layer,inventory-count}.controller.ts"
   - "packages/api/src/warehouse/lib/**"
   - "packages/services/src/biz/*movement*"
   - "packages/services/src/biz/*stock*"
@@ -40,6 +40,14 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `consumeCostLayers`, `restoreCostLayers` take it. A write without it commits at once, outside the
   booking. `movement-confirm-atomic.flow` reads the driver's own calls and fails on one.
 
+- ⚠ **A stock level is rounded at each write** (#1245): `moveLevel` rounds the quantity it works out, and the
+  available quantity, to `LEVEL_DECIMALS` (eight; six until #1254) places in the database (`roundedLevel`:
+  `$round`, then `$add` 0, so it is never -0); a level's first write and the reservations' sums
+  (`syncReservedQuantities`) through `roundLevel`.
+  Unrounded, binary floating point left crumbs: 1040.74 − 1000 is 40.74000000000001, and −40.74 more left 7.1e-15
+  where the shop meant 0. A new writer of a level rounds the same way, and a screen prints a level through
+  `roundLevel`.
+
 - ⚠ **Never two operations at once on a transaction's session** (`Promise.all`). Both try to start
   the transaction, and `withTransaction` runs the whole booking again.
 
@@ -74,8 +82,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `movement.controller` POST `/`, POST `/with-update`, PUT `/:id`, POST `/:id/confirm`;
   `/doc-import/convert`; `doc-import/commit.ts`; the movement form, before it sends anything. The
   flag is read at the door and never remembered on a draft, so a draft whose warehouse became
-  external since is judged at `/confirm`. Opening stock writes levels past the engine, so it refuses
-  one at its own door (422 `external_warehouse`). A transfer-only session (FR-26.7) writes both
+  external since is judged at `/confirm`. `lib/opening-stock` writes levels past the engine: its route,
+  which refused one at the door (422 `external_warehouse`), went with its page (FR-34.52), so a new caller
+  checks `externalWarehouseIds` first. A transfer-only session (FR-26.7) writes both
   directions: an external warehouse counts as a named side.
 
 - ⚠ **Completed, `fromWarehouseId` / `toWarehouseId` name only warehouses whose stock the movement
@@ -186,11 +195,29 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `{ status: 'completed', reversedBy: { $exists: false } }` inside the booking's transaction. A read-then-write lets
   two clicks book two mirrors.
 - ⚠ **A mirror's journal entry is the original's, swapped** (`post-entries#postMovementReversal`), never a valuation
-  of the mirror itself: `createMovementValuationEntry` counts every `return` as a receipt (`isReceipt`), so the
-  valued mirror of a receipt (a return to the supplier) would add to the stock account instead of clearing it. A
-  movement already reverted is never posted again (`reversedBy` → null).
+  of the mirror itself: a valuation prices the goods as it finds them (the mirror of a dispatch, a customer's return,
+  at the level's average now), and only the swapped entry takes back exactly what the original posted. A movement
+  already reverted is never posted again (`reversedBy` → null).
+- ⚠ **A `return` goes the way its warehouses say** (#1378): naming From alone (goods sent back to a supplier, and the
+  mirror of a receipt) it takes goods OUT; else they come in. The stock engine reads only the sides; every reader that
+  signs a movement by its type asks `config/movement-warehouses#returnLeavesWarehouse`: the product ledger, SUPTO
+  18.8 and the valuation entry. That entry ("Inventory purchase return") credits stock at the cost the goods left
+  it at, the line's `resolvedUnitCost` (the average under WAC, the layers consumed under FIFO), never at the note's
+  price, which it falls to only when none was resolved. Read as a receipt, the revert of a receipt showed +qty at no
+  warehouse and the ledger's current quantity at twice the shelf. The digest and the warehouse operations report file a return by its
+  side already.
 - ⚠ **`movements.revert` is an extra, in no level and no built-in template** (`config/access` `EXTRAS`). In a level
   it would hand every manager-like role the power to undo booked stock.
+- ⚠ **A voided document is never simply left out of the holders** (#1618, `movement-holder.service#movementHolder`, the
+  one answer for a revert, an edit and a change of party). One MADE FROM the movement (`stockSource.movementIds`) or
+  that only asked for it (a transfer) moved nothing: voided, it holds the movement no more. One that BOOKED it has
+  undone it by its void's own movement, which carries the same `invoiceId` and no `reversalOf`: neither of the two is
+  ever reverted or edited (409 `movement_document_undone`), or the goods would move twice. A void whose deliveries
+  still stand (FR-35 R5) holds until they are reversed (`movement_void_unfinished`). A new field of a document that
+  names a movement is added there, with what its void does to the goods. The DELETE of a draft keeps its own list,
+  voided documents included: it asks who names the draft, not who holds stock.
+- ⚠ **A claim and a revert exclude each other**: the claim of a receipt or a note asks `reversedBy: null`, and the
+  revert's and the edit's own write ask the `invoiceId` they read. Without either, a bill stood on goods that had left.
 - A mirror carries no contact and no bill or invoice is ever made from it (`receipt_is_reversal`,
   `dispatch_is_reversal`); an adjustment's inventory count is cancelled with it.
 
@@ -212,17 +239,30 @@ under its own number: no mirror document, no event, no journal entry. The audit 
 - ⚠ **`revision` is the lock, for edits and reverts alike.** The edit claims with `updateInOrg(…, { status:
   'completed', reversedBy: { $exists: false }, revision: <the one it read> })` and a revert claims on the same
   revision, so neither books on lines the other changed. The page sends the revision it loaded (`movement_changed`).
-- ⚠ **What it refuses, and why**: held by a document (`movementHolderOf`, the revert's list); an import's marker in
+- ⚠ **What it refuses, and why**: held by a document (`movementHolderOf`, the revert's list), except by the document that
+  booked it re-booking it to follow its own edit (`forDocument`, #1365: `invoicing/stock-links.md`); an import's marker in
   `notes` (`stokrazp:` …: the import's idempotency key, and the books pair receipts by it); a journal entry posted or
   owed (a `PostingJob` not `done`, or `done` with an entry: revert it instead, which takes the entry back); layered
   costing; a reversal, a reverted movement, `recordOnly`; no lines (revert instead); a count-linked correction's
   warehouse. Transfers and corrections never have a posting job (`VALUED_MOVEMENT_TYPES`).
+- ⚠ **Its date stays in its number's year** (#1406, `invoicing/numbering.md`): the PUT refuses a date in another year
+  than its `SM` number's (422 `date_leaves_number_year`) before it splits into a draft's edit and a booked one, so a
+  draft is held too (its number is drawn when it is made). A count in progress is held the same way on its own PUT.
 - ⚠ **A role that sees no costs sends 0s.** `keepCosts` keeps each line's cost per article (one it adds costs what it
   costs on our side: To, or From when To is another company's) and the total is recomputed from the kept lines.
   Taking the page's 0s would revalue the stock.
 - **Access**: `movements.edit-booked`, an extra in no level (`EXTRAS`). `PUT warehouse/movement/:id` has an exact rule
   admitting it alone; the handler keeps drafts to the movements work (`DRAFT_WORK`). FR-26.7 still holds: a role
   without `movements.create` (a Seller) edits booked TRANSFERS only.
+- ⚠ **A party alone is no booked edit** (#1391, owner 2026-12-19, `movement-party-change.ts`). A body that is a
+  `contactId` (an id, or `null`, which takes the partner off) and at most the `revision` goes there, before the edit-booked check: the movements work
+  (`movements.create`, `movements.edit`) or `movements.edit-booked` moves it, and none of a booked edit's refusals but
+  the holder apply (an import's marker, a posted entry, a reversal move no stock). A movement a document holds is 409
+  `movement_party_follows_document`, naming it: it follows its document (`invoicing/stock-links.md`); one a Files
+  import or a production order holds is refused with the same code, saying its partner is fixed by that import or
+  order (`holder: 'file' | 'production_order'`: they have no contact to change). It raises
+  `revision`, writes on the party and revision it read, and carries to its reversal if that named the same party.
+  Anything else beside it makes the body a booked edit.
 - A correction's inventory count follows (`followCount`): a count made first keeps every article it counted (one no
   longer moved, at no difference); a count the correction made lists what the correction moves.
 
@@ -244,3 +284,24 @@ moment").
   prices like any other. A create entry of a movement booked in its own request (a revert's mirror, an import) holds
   them too: `audit-visible` reads them level by level. Anything else that reads movements shapes its rows field by
   field (ledgers, reports, a bill's receipts): never spread a whole line into an answer.
+
+## The form's saves return to the list (2026-12-15, #1264)
+
+- **„Запази", „Запази и потвърди" and a booked movement's save go to `inventory.movements`** (`MovementFormView#backToList`),
+  on the owner's word: FR-22.16 kept the form open until then. A refused save stays. A confirm refused after its save
+  moves onto the saved draft (`showSaved`) and stays there, so pressing again confirms that draft rather than saving a
+  second one. `code-ratchets` holds the view to its line count: a change there is paid for in the same view.
+
+## A booked movement's partner, changed alone (owner, 2026-12-19, #1391)
+
+- **A completed movement no document holds (no `invoiceId`) keeps its partner field open** on its page, without Edit
+  (`movement-actions#movesParty`: `movements.edit-booked`, `movements.create` or `movements.edit`, the three the
+  server's PUT takes for a `contactId` alone, else 403 `edit_booked_forbidden`; a transfer-only session its transfers).
+  Once the field names another partner the bar offers „Запази контрагента" (`party-save`, Ctrl+S too), which sends
+  `PUT /warehouse/movement/:id` with `{ contactId }` ALONE: no lines, no revision, nothing booked again. A movement a
+  document holds keeps the field closed and says it follows its document (`partyFollowsDocument`): the document's
+  save carries its party there (`document/movement-party.ts`). What the page holds of its read is
+  `composables/movement-state.ts` (`movementStateOf`), moved out of the view to pay for this.
+- ⚠ **A restore from Pending Changes (`?restore=`) reads the movement's state first** (`fetchItem({ stateOnly: true })`
+  before `tryRestore()`): the restore brings back the fields alone, and the page kept `{ status: 'draft' }`, so a
+  restored completed movement offered Save and Save and confirm with a full body.

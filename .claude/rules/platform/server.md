@@ -35,6 +35,17 @@ another server goes through **`services/biz/outbound-fetch.ts#fetchWithTimeout`*
 response, for a body streamed on to a client (the installer download). ⚠ `unit/outbound-timeouts.test.ts`
 scans server code and fails on any `fetch(` call without one.
 
+## A request answers within 30 s, unless its route says otherwise (#1225)
+
+Elysia starts `Bun.serve` with `idleTimeout: 30`, and Bun closes a connection whose handler has not answered by
+then, the handler still running: the person sees a failure (a 502 behind nginx) for work the server goes on to
+finish. Measured in production's scripts pod on 2026-12-14 (Bun 1.4.4): a handler answering after 40 s was cut at
+32 s. ⚠ A route whose own work may pass that over a large org calls **`lib/long-request.ts#allowLongRequest(server,
+request)`** first thing, which gives that request 300 s, what the front nginx of lgrai.app waits
+(`proxy_read_timeout 300`, `client_max_body_size 50m`): the Products import and Update Prices do. Never raise
+`idleTimeout` for the whole server: it is what frees the connections of clients that went away. In a test that
+calls `app.handle`, `server` is null and the call does nothing.
+
 ## Auth Pattern
 
 `AuthService` is an Elysia plugin (`packages/api/src/auth/auth.service.ts`) that:
@@ -69,11 +80,23 @@ token and issues none, and admits no identity-only token. The portal's own contr
 A person and their memberships (multi-org sign-in), each browser tab keeping its own org (⚠ never read
 `lgr_token` / `lgr_org` yourself), OAuth and FR-27's roles: [`.claude/rules/access.md`](../access.md).
 
+## Whether the database is there (#1628)
+
+- ⚠ **Mongoose's `readyState` goes by the wall clock; ours does not.** It calls a connection down 20 s after the last
+  heartbeat by `Date.now()`, so a clock set forward read as an outage. `db/connection.ts` keeps that stamp on the steady
+  clock. A Mongoose upgrade that renames `_lastHeartbeatAt` undoes it: `clock-forward.flow.test.ts` fails then.
+- ⚠ A test that moves `performance.now` past 20 s moves that silence too: `helpers/database-heard.ts`.
+
 ## Startup & Shutdown
 
 - **Startup**: NTP time verification, schedule periodic time sync. No reset of fiscal device statuses at boot
   (FR-24.46): with two pods it marked offline the devices the sibling held. The `fiscal-presence` scheduler
   marks offline only what no live presence row holds
+- ⚠ **A timer that begins work by itself goes through `scheduler/registry.ts#beginByItself`**, or it begins in a
+  handover's pause (`POST /drain`), or after the stop.
+- ⚠ **A scheduled job that writes down for good that a call failed asks `scheduler/run-signal.ts#callCut` first**, or
+  runs that part with `neverCut`: the pause ends a run's network calls, and that says nothing of the other server. It asks
+  again after a body read whose error it swallows: a 200 cut in its body reads as an empty answer.
 - **Schedulers start independently** (FR-20.23): `unified.ts` hands them to
   `services/scheduler/registry.ts#startSchedulers`, each in its own `try`, each tick caught, each with a
   health record (`schedulerHealth()`). ⚠ They used to share one `try { } catch { }`, so a failed NTP check

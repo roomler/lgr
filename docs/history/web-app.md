@@ -146,7 +146,7 @@ still writes it). Migration 0028 rebuilt the field without it. ⚠ Migration 001
 again, it puts the category back on every article (and cuts the code and tariff code off) until 0028, the backfill or
 the article's next write.
 
-`packages/db/src/plugins/lowered-fields.plugin.ts` maintains `*Lower` mirror fields via Mongoose pre-save / pre-insertMany / pre-(findOneAndUpdate|updateOne|updateMany) hooks (locale='bg'). `buildSearchFilter(search, fields, { lowered: { name: 'nameLower', ... } })` lowercases the keyword and queries the mirrors without `$options:'i'`. Backfill: `bun run scripts/backfill-search-lowercase.ts --execute`. Models with mirrors: Product (name/sku/barcode/description/category), Contact (companyName/firstName/lastName/email/taxId/vatNumber), Warehouse (name/code), ProductCategory (name/description).
+`packages/db/src/plugins/lowered-fields.plugin.ts` maintains `*Lower` mirror fields via Mongoose pre-save / pre-insertMany / pre-(findOneAndUpdate|updateOne|updateMany) hooks (locale='bg'). `buildSearchFilter(search, fields, { lowered: { name: 'nameLower', ... } })` lowercases the keyword and queries the mirrors without `$options:'i'`. Backfill: `bun run scripts/backfill-search-lowercase.ts --execute`. Models with mirrors: Product (name/sku/barcode/description/category), Contact (companyName/firstName/lastName/email/vatNumber), Warehouse (name/code), ProductCategory (name/description).
 
 ## Generic grid column picker + price-select + Словом + perf (2026-07-26)
 
@@ -234,3 +234,108 @@ Debit Notes moved from Vendors group (outgoing-direction) to Outgoing Documents.
   `document-lists.spec` (5). Walks P5-invoice and P6 assert the remembered method, the place of
   deal and the 1366 fit; P7-chain issues through ⋮ → „Издай", one click more than the old row icon,
   until the client order links its invoice (FR-22.35).
+
+## A hovered grid row is orange (owner, 2026-12-15, #1265)
+
+The owner: "increase the contrast of hover over grid rows with orange color (or other with more contrast for particular
+case)". Vuetify marked a hovered row with black at 4 % (white at 4 % on the dark theme): on a list it was hardly seen,
+and the line grids did not hover at all.
+
+- One rule for every grid, `ui-shared/styles/row-hover.css` (loaded by `plugins/vuetify.ts`): a hovered row of a
+  `hover` table takes the theme's `row-hover` (orange) at `row-hover-opacity` over its cells, and a 3 px strip of it at
+  its start. Every data table hovers (the defaults); a line grid turns it on with `hover` (a document's lines, a
+  movement's lines, the order trees). A new grid of rows does the same, never a hover style of its own.
+- The colours: `#ef6c00` at 22 % on the light theme (the row reads about 13:1 with its ink), `#ffa726` at 28 % on the
+  dark one (about 7:1).
+- A row that is already amber or orange carries `row-warm` and hovers in the primary colour (an order tree's flagged or
+  found line, the count's found line): orange over amber does not stand out.
+- ⚠ **The selectors repeat `.v-table--hover`.** Vuetify's own rule has the same selector, and its CSS comes with each
+  view's chunk, after the shell's: without the extra class its 4 % grey wins wherever a view loads later.
+- Checked with Vuetify's whole stylesheet loaded after the rule (the worst order), on both themes: the plain row's
+  tint and strip are orange, a `row-warm` row's are the primary colour.
+
+## A form takes no input until it holds its record (#1260, 2026-12-15)
+
+`docs/fr/FR-31-forms-and-lists-that-do-not-lose-or-mislead.md` §2.2, FR-31.2 and its build log. The owner: a figure
+typed into a form before its record had loaded ended as a different figure. `usePendingChanges#markLoaded` applies the
+loaded values, waits a tick and writes back what the person changed; meanwhile `DecimalField` padded the text of the
+focused field („0.12" → „0.1200"), and the keys still to come were taken as more decimals, so `0.12345678` was stored
+as 0.12003457. The settled design is not "typing wins": the record's fields take no input until its load ends, and a
+focused field is never padded.
+- `usePendingChanges#recordLoadPending`, provided under `RECORD_LOAD_PENDING` (`ui-shared/composables/record-load.ts`):
+  true from setup on an edit form, and again when the view moves from one stored record onto another, only where the
+  view sets `reloadsOnIdChange`: JournalEntryFormView and MovementFormView, which load the record a link names in
+  place (a Save in that window wrote the record shown into the other id). No `<router-view>` is keyed, so every other
+  view stays across such a move and never loads the other record: the first cut re-armed on any view, and the review
+  of #1273 caught a restore from the Pending Changes panel moving an article's form onto another article and leaving
+  it locked for good. Never on a move from no record, or a new one's, to an id (a create's own save). It ends with
+  `markLoaded`, `markClean`, the returned `snapshot`, `markSaved` and a restore, only when they succeed.
+- `EntityFormShell` reads it: a 2 px progress line, the paper's slots in a `disabled` and `inert` fieldset that draws
+  nothing, the actions disabled in their places; a load error shows instead. `EmployeeFormView`, which has no shell,
+  does it by hand and gained the load error card (Back, Retry). Account, BankAccount and JournalEntry no longer wait
+  for the chart before reading the record (`Promise.allSettled`).
+- ⚠ **An edit form takes no input until it holds its record** (#1260): a figure typed while the record loaded ended as
+  another. A view's load must end in `markLoaded`, `markClean`, `snapshot`, `markSaved`, a restore or `loadFailed`,
+  and nothing it awaits before may throw, or the form stays locked for good; so does a view that sets
+  `reloadsOnIdChange` and does not load a new id in place. Bind a presence attribute as `:inert="x || undefined"`
+  (`inert="false"` is still inert). `inert` is needed beside `disabled`: a select opens its menu on a press on the
+  field around its input, which a disabled fieldset does not stop (the e2e took `inert` away and the menu opened). A
+  browser test types once the field is enabled: `fill` and `click` wait for it, `focus()`, `press` and
+  `pressSequentially` do not.
+- Tests: `unit/pending-changes-guard.test.ts` (+9), `unit/decimal-field-text.test.ts` (4), e2e
+  `typing-during-load.spec.ts` (3: a bill, an article's pricing, a movement opened from the one it reverts). With the
+  record in, an invoice, an article's Edit and its Pricing page shot at 1366 px are pixel for pixel the same with the
+  fieldset as with it taken out of the page.
+
+## An edit view moved onto another record shows that record (#1274, 2026-12-15)
+
+Reproduced on production (the demo org, read-only): on article A's form, the app's own router moved to article B's
+address; the address read B, and the inputs still read A's SKU and name 4 s later, so a Save there would have written
+A into B. A change of `:id` alone kept the view, and every edit view but the documents (`useDocumentRouteKey`), the
+journal entries and the movements (`reloadsOnIdChange`) reads its record once, on mount: Product, Contact, the client
+and internal orders, Account, BankAccount, ExchangeRate, FixedAsset, Category, InventoryCount, Warehouse,
+PosDeviceDetail, Employee, PayrollRun, Timesheet. The move people make is a restore from the Pending Changes panel
+(`ModuleLayout#handleRestore`): on article A's form, restoring a kept edit of article B showed A, and B's kept edit was
+never applied (`tryRestore` runs on mount).
+- `ui-shared/nav/record-view-key`: `nextRecordView` (pure) and `useRecordViewKey`, the key of the `<router-view>` in
+  `ModuleLayout` (beside `viewKey`, FR-24.6) and in the portal's `DefaultLayout`. The issue named `App.vue` and
+  `DefaultLayout`; the module views render under `ModuleLayout`'s, through each module's `ModuleOutlet`.
+- `usePendingChanges` runs its leave guard on such a move too (`updateGuards`): vue-router runs a record's leave guards
+  only when the move leaves the record, and A's unsaved edits went with the remounted form without a word. A change of
+  tab or query, and a create moving onto its own route, ask nothing.
+- ⚠ **A view moved from one stored record onto another is mounted afresh** (#1274): the `<router-view>` of `ModuleLayout`
+  and of the portal's `DefaultLayout` is keyed by `ui-shared/nav/record-view-key#useRecordViewKey`, which changes only
+  when the same route record moves its `:id` from one stored id to another (`new` and no id are not stored). Unkeyed,
+  Vue Router kept the view, and a form that reads its record on mount went on showing article A under B's address (a
+  restore from the Pending Changes panel moved it so); its Save wrote A into B. So a new edit view reads its record on
+  mount and needs no watcher on `route.params.id`. The key stays for a create moving onto its own edit route (FR-22.16:
+  `useDocumentRouteKey#adopt`, `MovementFormView#showSaved`, a document's issue), for a change of tab or query
+  (`?restore=`, `?line=`), and for a move onto another route record. Two records that show the same component with a
+  stored id on each are NOT remounted between them, and a move from a stored record onto `new` is the view's own
+  (`useDocumentRouteKey`, `openPage`'s `viewKey`): give an edit view one record. `usePendingChanges` puts its leave
+  guard on the record's `updateGuards` too, so such a move asks about unsaved edits, or keeps them, as a leave does.
+- `useDocumentRouteKey` and the in-place reloads of JournalEntryFormView and MovementFormView stay, for the moves the
+  key leaves to them (onto a new document; a view the same instance keeps).
+- Tests: `unit/record-view-key.test.ts` (15), `unit/pending-changes-guard.test.ts` (+4; the load of another record now
+  answers the question first), e2e `in-place-record-move.spec.ts` (3: an in-place move shows B and a Save writes B; the
+  panel's restore of B on A's form; an unsaved edit of A is asked about, and kept). On master's build each of the
+  three failed at its first check of the move.
+
+## The Orders & Deliveries app (FR-35, #1437, owner 2026-12-20)
+
+- A seventh app, `orders` at `/orders` (`web/src/modules/orders/manifest.ts`, `APP_IDS` / `APP_REGISTRY` /
+  `APP_NAV_META`, „Поръчки и доставки"). Invoicing's Orders menu moved into it whole, with its six views (the
+  lists and forms of customer orders, supplier orders and reservations); their components, composables and API
+  modules stay in `modules/invoicing` and are imported from there.
+- New addresses and names: `/orders/customer-orders` (`orders.customer`, `.new`, `.edit`), `/orders/supplier-orders`
+  (`orders.supplier`, `.new`, `.edit`), `/orders/reservations` (`orders.reservations`, `.new`, `.detail`), and
+  `/orders/deliveries` (`orders.deliveries`), a placeholder with no menu entry until the Deliveries list is built.
+- Every old `/invoicing/...` address and route name of those pages is a named redirect, which keeps the params, the
+  query and the hash; a ★ and a role's landing on an old page id move through `LEGACY_PAGE_IDS`. The three grids keep
+  their old ids (`grid-id="invoicing.orders"`…), the key of a person's stored columns. A pending change takes `appId:
+  'orders'`; one recorded before reopens by its old route name.
+- Who opens it: `PAGE_ACCESS`'s rows moved with the pages (`orders.view`, the supplier orders `orders.browse` too), so a
+  role that opened the orders before opens the app now, and a role with none of them (the Seller) has no tile. Its
+  home (`ordersLanding`) is the first list the person opens. No org needs a row: the App Hub activates a missing app
+  at the org's home.
+- The server's report links send the order sheet's orders to `/orders/supplier-orders/<id>/edit`.

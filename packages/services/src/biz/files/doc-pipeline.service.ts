@@ -1,11 +1,15 @@
 import { DocFile, Warehouse, Invoice, StockMovement } from 'db/models'
 import { createAuditEntry } from '../audit-log.service.js'
 import { analyzeDocuments, profileForKind, type AnalyzeContext } from '../doc-import/analyze.js'
-import { commitDocuments } from '../doc-import/commit.js'
+import { commitDocuments, userIdOf } from '../doc-import/commit.js'
+import { mayRead, mayReadMovements, type ImportActor } from '../doc-import/target-access.js'
+import { duplicateResultFor } from '../doc-import/duplicate-view.js'
 import { applyDeliveredPrices } from '../doc-import/persist-movement.js'
+import { judgeStored, storedComparedWithTotal } from '../doc-import/arithmetic.js'
 import { parseSpreadsheet } from '../doc-import/xlsx.js'
 import { mapWithConcurrency } from '../doc-import/ocr-client.js'
 import type { ImportTarget, DocKind } from '../doc-import/types.js'
+import { DocFileBusyError, withDocClaim } from './doc-claim.js'
 import { ocrDocument, isStaleBooking } from './doc-store.service.js'
 import { draftFromLayoutText } from '../doc-import/parse-table.js'
 import { findTillOverlap, loadCommittedTillDay, tillOverlapWarning, type TillDay } from '../doc-import/till-overlap.js'
@@ -138,7 +142,12 @@ async function buildAnalyzeItem(orgId: string, userId: string, doc: any): Promis
     item.deterministic = true   // the spreadsheet parsers never call the model either
   } else {
     let text = doc.extractedText
-    if (!text) { text = (await ocrDocument(orgId, userId, String(doc._id))).docFile.extractedText }
+    if (!text) {
+      const read = (await ocrDocument(orgId, userId, String(doc._id))).docFile
+      text = read.extractedText
+      // `ocrDocument` writes its own copy of the row; the review reads this one.
+      doc.extractMethod = read.extractMethod
+    }
     item.text = text
     item.profile = profileForKind(doc.docType as DocKind)
     // The filename prefix is authoritative for these PlusMinus exports; pass it as a fallback so a
@@ -159,12 +168,44 @@ async function buildAnalyzeItem(orgId: string, userId: string, doc: any): Promis
 function analysisRecord(target: ImportTarget, a: any, draftSource?: 'parsed' | 'llm') {
   return {
     target, draftSource, docKind: a.docKind, direction: a.direction, uncertain: a.uncertain,
-    duplicate: a.duplicate, validation: a.validation,
+    duplicate: a.duplicate, validation: a.validation, arithmetic: a.arithmetic, summed: a.summed,
     mapped: a.mapped, extraMovements: a.extraMovements, nothingToMove: a.nothingToMove,
     // A price-only разписка's whole payload. Dropping it here would make the commit a no-op again.
     priceOnly: a.priceOnly,
     diagnostics: a.diagnostics, error: a.error,
   }
+}
+
+/**
+ * #1530: where a document's text came from. `unknown`: it was read before that was recorded, so nobody
+ * can say it was not a scan. That is said only where it helps: not of a booked document, nor of one the layout
+ * parser took, which checked every figure against the document's own. A spreadsheet has no text to misread.
+ */
+export function readFrom(
+  doc: { originalName: string; extractMethod?: string; extractedText?: string; status?: string },
+  draftSource?: 'parsed' | 'llm',
+): 'scan' | 'text' | 'unknown' | null {
+  if (isXlsx(doc.originalName) || (!doc.extractMethod && !doc.extractedText)) return null
+  if (doc.extractMethod) return doc.extractMethod === 'tesseract' ? 'scan' : 'text'
+  return draftSource === 'parsed' || doc.status === 'committed' || doc.status === 'superseded' ? null : 'unknown'
+}
+
+/**
+ * #1530: a scan, or what may be one, whose lines were compared with no total of its own. A misread line that still
+ * multiplies is then contradicted by nothing, so a person compares it before the commit. A text layer is not misread.
+ */
+export function noTotalOf(from: ReturnType<typeof readFrom>, a: any): boolean {
+  return (from === 'scan' || from === 'unknown') && !!a?.mapped && !(a.summed ?? storedComparedWithTotal(a))
+}
+
+/** A booked document has nothing left to decide; one booked from other bytes has. */
+const isSettled = (doc: any) => (doc.status === 'committed' || doc.status === 'superseded') && !isStaleBooking(doc)
+
+/** The figures that do not add up: as judged by the analysis, or now, for one made before #1530. A booked
+ *  document has nothing left to decide, so nothing is said of it; one booked from other bytes has. */
+export function arithmeticOf(doc: { extractedText?: string; status?: string }, a: any) {
+  if (isSettled(doc)) return []
+  return (a?.arithmetic ?? (a ? judgeStored(a, doc.extractedText) : [])) as ReturnType<typeof judgeStored>
 }
 
 /**
@@ -202,10 +243,15 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
   }
   /** A warning that quotes this line's text belongs to this line. */
   const BLOCKING = /VERIFY before committing/i
+  const arithmetic = arithmeticOf(doc, a)
+  const from = readFrom(doc, a?.draftSource)
+  const noTotal = !isSettled(doc) && noTotalOf(from, a)
   const lines = perLine.map((d: any, i: number) => {
     const m = mappedFor(d, i) || {}
     const mine = warnings.filter(w => d.sourceText && w.includes(`"${d.sourceText}"`))
-    const severity = mine.some(w => BLOCKING.test(w)) ? 'error' : (mine.length || !d.matched) ? 'warning' : 'ok'
+    // A mapping made before it kept the printed price: a line that does not add up quotes it.
+    const printed = m.printedPrice ?? arithmetic.find(x => x.line === i + 1)?.unitPrice
+    const severity = (mine.some(w => BLOCKING.test(w)) || arithmetic.some(m => m.line === i + 1)) ? 'error' : (mine.length || !d.matched) ? 'warning' : 'ok'
     return {
       index: i,
       sourceText: d.sourceText,
@@ -214,27 +260,33 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
       productName: m.productName || m.description || d.candidateNew?.name || null,
       willCreate: !d.matched && !!d.candidateNew,
       quantity: m.quantity ?? null,
-      unitPrice: m.unitPrice ?? m.unitCost ?? null,
+      // The document's own price, to compare with the paper, and the one the commit stores where that is derived from the
+      // line's value. Never `unitCost`: that is our average cost (#1530).
+      unitPrice: printed ?? m.unitPrice ?? null,
+      ...(printed != null && m.unitPrice != null ? { storedPrice: m.unitPrice } : {}),
       severity,
       messages: mine,
     }
   })
-  const hasBlocking = !!error || warnings.some(w => BLOCKING.test(w)) || lines.some(l => l.severity === 'error')
+  const hasBlocking = !!error || arithmetic.length > 0 || warnings.some(w => BLOCKING.test(w)) || lines.some(l => l.severity === 'error')
   return {
     docFileId: String(doc._id), docNumber: doc.docNumber, docType: doc.docType, originalName: doc.originalName,
     docDate: doc.docDate, target, status: doc.status, version: doc.version, docKind: a?.docKind, direction: a?.direction,
     draftSource: a?.draftSource,
     matched, total: perLine.length, unmatched: perLine.length - matched,
     warnings, duplicate, committed: alreadyCommitted, uncertain: !!a?.uncertain, error,
-    lines, hasBlocking,
+    lines, hasBlocking, arithmetic, readFrom: from, noTotal,
+    // #1602: lines whose stated cost is not certain and stands beside the average they keep: a person may take it.
+    statedCosts: mappedLines.filter(l => l?.statedCost > 0).length,
     // Booked, but from DIFFERENT bytes than the ones on disk now. Not a duplicate to shrug at — a
     // correction waiting to be applied, which only `reconcile` can do (commit would double-book).
     staleBooking: isStaleBooking(doc),
     committable: !!a?.mapped && !error && !alreadyCommitted,
     reconcilable: isStaleBooking(doc) && target === 'movement',
     // Pre-select only what is genuinely clean. Matching every line is not enough on its own: a
-    // document can match perfectly and still carry a "VERIFY before committing" quantity warning.
-    recommended: !!a?.mapped && !error && !duplicate && !alreadyCommitted && !hasBlocking
+    // document can match perfectly and still carry a "VERIFY before committing" quantity warning, or
+    // figures that do not add up, or be a scan with no total to check it against (#1530).
+    recommended: !!a?.mapped && !error && !duplicate && !alreadyCommitted && !hasBlocking && !noTotal
       && perLine.length > 0 && matched === perLine.length,
   }
 }
@@ -258,7 +310,8 @@ export async function analyzeDocFile(orgId: string, userId: string, docFileId: s
   doc.status = 'analyzed'
   await doc.save()
   createAuditEntry({ orgId, userId, action: 'analyze', module: 'files', entityType: 'DocFile', entityId: docFileId, entityName: doc.originalName, changes: [{ field: 'target', oldValue: null, newValue: target }, { field: 'docKind', oldValue: null, newValue: analyzed.docKind }, { field: 'lines', oldValue: null, newValue: (analyzed.diagnostics?.perLine || []).length }] })
-  return { target, analyzed }
+  const from = readFrom(doc, item.draft || item.deterministic ? 'parsed' : 'llm')
+  return { target, analyzed, readFrom: from, noTotal: noTotalOf(from, analyzed) }
 }
 
 /**
@@ -275,10 +328,13 @@ export async function analyzeDocFile(orgId: string, userId: string, docFileId: s
  * this day" means all of it: one still `uploaded` (nothing to show yet but its state), one
  * `analyzed` (its full line detail), one already `committed` (plus the documents it booked). The
  * rows are the same shape the batch analyze returns, so the same table renders both.
+ *
+ * `reader`: whose review it is. What a document booked is named to who reads its kind, else only counted (#1556).
  */
 export async function storedAnalyses(
   orgId: string,
   filter: { docFileIds?: string[]; docDate?: string; docType?: string; status?: string },
+  reader?: ImportActor,
 ) {
   const q: Record<string, any> = { orgId, isActive: true }
   if (filter.docFileIds?.length) q._id = { $in: filter.docFileIds }
@@ -289,10 +345,12 @@ export async function storedAnalyses(
 
   // What the committed ones booked, resolved in two queries rather than one per document.
   const ids = docs.flatMap((d: any) => (d.committedIds || []).map(String))
-  const numbers = new Map<string, string>()
+  /** A number, or null for one the reader may not see. */
+  const numbers = new Map<string, string | null>()
   if (ids.length) {
-    for (const inv of await Invoice.find({ orgId, _id: { $in: ids } }).select('invoiceNumber').lean()) numbers.set(String(inv._id), (inv as any).invoiceNumber)
-    for (const mv of await StockMovement.find({ orgId, _id: { $in: ids } }).select('movementNumber').lean()) numbers.set(String(mv._id), (mv as any).movementNumber)
+    for (const inv of await Invoice.find({ orgId, _id: { $in: ids } }).select('invoiceNumber type direction').lean()) numbers.set(String(inv._id), !reader || mayRead(reader, inv) ? (inv as any).invoiceNumber : null)
+    const movements = !reader || mayReadMovements(reader)
+    for (const mv of await StockMovement.find({ orgId, _id: { $in: ids } }).select('movementNumber').lean()) numbers.set(String(mv._id), movements ? (mv as any).movementNumber : null)
   }
 
   return docs.map((doc: any) => {
@@ -301,7 +359,8 @@ export async function storedAnalyses(
     // to „Операция: Продажби" is a cash sale, which only the parsed sheet could reveal.
     const target = a?.target ?? targetForDocType(doc.docType)
     const booked = (doc.committedIds || []).map((id: any) => numbers.get(String(id))).filter(Boolean)
-    const base = { booked, committedTarget: doc.committedTarget ?? null, uploadedAt: doc.uploadedAt }
+    const bookedHidden = (doc.committedIds || []).filter((id: any) => numbers.get(String(id)) === null).length
+    const base = { booked, ...(bookedHidden ? { bookedHidden } : {}), committedTarget: doc.committedTarget ?? null, uploadedAt: doc.uploadedAt }
     // Nothing analyzed yet: report the state rather than an empty analysis, so the row reads
     // "uploaded — not analyzed" instead of looking like a document with no lines.
     if (!a?.mapped && !a?.error) {
@@ -370,7 +429,7 @@ export async function analyzeDocFilesBatch(
   //
   // It only ever ADDS a warning. See `till-overlap.ts` for why it must not suppress the dispatch.
   const fresh: any[] = await DocFile.find({ orgId, _id: { $in: docs.map((d: any) => d._id) } } as any)
-    .select('docDate docType status version analysis committedIds committedTarget uploadedAt originalName docNumber extractedText')
+    .select('docDate docType status version analysis committedIds committedTarget uploadedAt originalName docNumber extractedText extractMethod')
     .lean()
   const tills = await tillDaysFor(orgId, fresh)
   for (const [i, r] of results.entries()) {
@@ -393,16 +452,16 @@ export async function analyzeDocFilesBatch(
 }
 
 /** The engine CommitItem for a DocFile's stored analysis. */
-function commitItemFor(doc: any, opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean }) {
+function commitItemFor(doc: any, opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: boolean }) {
   const a: any = doc.analysis
   return {
-    fileId: String(doc.fileId), mapped: a.mapped, extraMovements: a.extraMovements,
-    options: { convert: opts.convert ?? true, adjustStock: opts.adjustStock ?? true, createMissingProducts: true, allowDuplicate: opts.allowDuplicate ?? false },
+    fileId: String(doc.fileId), mapped: a.mapped, extraMovements: a.extraMovements, uncertain: !!a.uncertain,
+    options: { convert: opts.convert ?? true, adjustStock: opts.adjustStock ?? true, createMissingProducts: true, allowDuplicate: opts.allowDuplicate ?? false, takeStatedCosts: opts.takeStatedCosts ?? false },
   }
 }
 
-/** The DocFile stamp after a successful commit (returns a bulkWrite op + fires the audit entry). */
-function stampCommitted(orgId: string, userId: string, doc: any, result: any) {
+/** The DocFile stamp after a successful commit, and its audit entry. */
+async function stampCommitted(orgId: string, userId: string, doc: any, result: any) {
   const a: any = doc.analysis
   const target: ImportTarget = a.target
   const newMarkers = [a.mapped?.marker, ...((a.extraMovements || []) as any[]).map((m) => m?.marker)].filter(Boolean) as string[]
@@ -419,7 +478,7 @@ function stampCommitted(orgId: string, userId: string, doc: any, result: any) {
   // name-match guess (see doc-delete.service).
   if (result.createdProductIds?.length) set.createdProductIds = Array.from(new Set([...(doc.createdProductIds || []).map(String), ...result.createdProductIds]))
   createAuditEntry({ orgId, userId, action: 'commit', module: 'files', entityType: 'DocFile', entityId: String(doc._id), entityName: doc.originalName, changes: [{ field: 'target', oldValue: null, newValue: target }, { field: 'id', oldValue: null, newValue: result.id }, { field: 'number', oldValue: null, newValue: result.issuedNumber || result.number }] })
-  return { updateOne: { filter: { _id: doc._id }, update: { $set: set } } }
+  await DocFile.updateOne({ orgId, _id: doc._id }, { $set: set })
 }
 
 /**
@@ -429,26 +488,41 @@ function stampCommitted(orgId: string, userId: string, doc: any, result: any) {
  * at 21:12:01, byte-identical: 106 lines, 510.76). The duplicate guard refuses the second, which is
  * right, but leaving it `analyzed` leaves the day looking unfinished for ever and invites a retry
  * that can only fail again. `superseded` says what actually happened, and names the document that
- * won. Forcing it in remains possible via `allowDuplicate`.
+ * won. Forcing it in remains possible via `allowDuplicate`. ⚠ A document refused for its own booking did not lose to
+ * another one: committed twice, it stays the one that booked it.
  */
-function stampSuperseded(orgId: string, userId: string, doc: any, result: any) {
+async function stampSuperseded(orgId: string, userId: string, doc: any, result: any) {
+  if (result.id && (doc.committedIds ?? []).some((id: unknown) => String(id) === String(result.id))) return
   createAuditEntry({
     orgId, userId, action: 'supersede', module: 'files', entityType: 'DocFile', entityId: String(doc._id), entityName: doc.originalName,
     changes: [{ field: 'status', oldValue: doc.status, newValue: 'superseded' }, { field: 'supersededBy', oldValue: null, newValue: result.number ?? null }],
   })
-  return { updateOne: { filter: { _id: doc._id }, update: { $set: { status: 'superseded' as const, supersededBy: result.number ?? null } } } }
+  await DocFile.updateOne({ orgId, _id: doc._id }, { $set: { status: 'superseded' as const, supersededBy: result.number ?? null } })
 }
 
-/** Commit the stored analysis via the engine (book stock / issue doc), stamp the DocFile. */
-export async function commitDocFile(orgId: string, userId: string, docFileId: string, opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean } = {}) {
-  const doc = await DocFile.findOne({ orgId, _id: docFileId })
-  if (!doc) throw new Error('DocFile not found')
-  const a: any = doc.analysis
-  if (!a?.mapped) throw new Error('Analyze the document first')
-  const [result] = await commitDocuments(orgId, userId, a.target, [commitItemFor(doc, opts)])
-  if (result?.ok) await DocFile.bulkWrite([stampCommitted(orgId, userId, doc, result)])
-  else if (result?.duplicate) await DocFile.bulkWrite([stampSuperseded(orgId, userId, doc, result)])
-  return result
+export interface CommitDocOptions { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: boolean }
+
+/** Commit a document's stored analysis via the engine (book stock / issue doc) and stamp it. It is claimed (`withDocClaim`). */
+async function commitClaimed(orgId: string, by: string | ImportActor, doc: any, opts: CommitDocOptions) {
+  const a: any = doc.analysis, userId = userIdOf(by)
+  const [result] = await commitDocuments(orgId, by, a.target, [commitItemFor(doc, opts)])
+  if (result?.ok) await stampCommitted(orgId, userId, doc, result)
+  else if (result?.duplicate) await stampSuperseded(orgId, userId, doc, result)
+  return result && typeof by !== 'string' ? duplicateResultFor(by, a.target, a.mapped, result) : result
+}
+
+/** `by`: `commitDocuments`'. */
+export async function commitDocFile(orgId: string, by: string | ImportActor, docFileId: string, opts: CommitDocOptions = {}) {
+  try {
+    return await withDocClaim(orgId, docFileId, async (doc) => {
+      if (!doc.analysis?.mapped) throw new Error('Analyze the document first')
+      return commitClaimed(orgId, by, doc, opts)
+    })
+  } catch (e) {
+    // Said as an answer, as every other reason a document was not booked.
+    if (e instanceof DocFileBusyError) return { fileId: docFileId, ok: false, code: e.code, error: e.message } as Awaited<ReturnType<typeof commitClaimed>>
+    throw e
+  }
 }
 
 /**
@@ -481,27 +555,29 @@ export async function ocrDocFilesBatch(
 /**
  * Batch commit: one `$in` load, then commit each selected doc's stored analysis. Runs SERIALLY —
  * the sidecar isn't involved (fast), and serial keeps concurrent StockLevel updates from racing
- * when two documents touch the same product. DocFile stamps land in ONE bulkWrite.
+ * when two documents touch the same product. Each is claimed and stamped by itself (#1602): read once for the whole batch,
+ * the last document was as old as the batch was long, and nothing was stamped when the server stopped in it.
  */
 export async function commitDocFilesBatch(
-  orgId: string, userId: string, docFileIds: string[],
-  opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean } = {},
+  orgId: string, by: string | ImportActor, docFileIds: string[],
+  /** `takeStatedCosts`: the documents whose costs that are not certain a person took (#1602). */
+  opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: string[] } = {},
   onProgress?: (done: number, total: number, label: string) => void,
 ) {
+  const userId = userIdOf(by)
   const docs: any[] = await DocFile.find({ orgId, _id: { $in: docFileIds } })
   const byId = new Map(docs.map((d) => [String(d._id), d]))
   const total = docFileIds.length
   const results: any[] = []
-  const bulk: any[] = []
   let done = 0
   // Commit in the canonical order, not the order the client happened to send: a receipt has to
   // create its products before an invoice that sells them is booked.
   const ordered = inProcessingOrder(docFileIds.map(id => byId.get(String(id)) ?? { _id: id })) as any[]
   for (const doc0 of ordered) {
     const id = String(doc0._id)
-    const doc = byId.get(String(id))
+    const listed = byId.get(id)
     try {
-      if (!doc) { results.push({ docFileId: String(id), ok: false, error: 'DocFile not found' }); continue }
+      results.push(await withDocClaim(orgId, id, async (doc) => {
       const a: any = doc.analysis
       // A price-only разписка has no movement to book and never will — but it is NOT a no-op: it
       // exists to restate sale prices, so apply them. Until 2026-10-08 this branch stamped the
@@ -510,7 +586,7 @@ export async function commitDocFilesBatch(
       // absolute values, not deltas, so a re-commit is idempotent.
       if (!a?.mapped && a?.nothingToMove) {
         const repriced = a.priceOnly?.length ? await applyDeliveredPrices(orgId, a.priceOnly) : 0
-        bulk.push({ updateOne: { filter: { _id: doc._id }, update: { $set: { status: 'committed', committedTarget: 'movement', committedChecksum: doc.currentChecksum, committedVersion: doc.version } } } })
+        await DocFile.updateOne({ orgId, _id: doc._id }, { $set: { status: 'committed', committedTarget: 'movement', committedChecksum: doc.currentChecksum, committedVersion: doc.version } })
         if (repriced) {
           createAuditEntry({
             orgId, userId, action: 'update', module: 'files', entityType: 'DocFile', entityId: String(doc._id),
@@ -518,23 +594,20 @@ export async function commitDocFilesBatch(
             changes: [{ field: 'repricedProducts', oldValue: null, newValue: repriced }],
           })
         }
-        results.push({
-          docFileId: String(id), docNumber: doc.docNumber, ok: true, repriced,
+        return {
+          docFileId: id, docNumber: doc.docNumber, ok: true, repriced,
           error: `delivers nothing — no stock movement booked${repriced ? `; prices applied to ${repriced} product(s)` : ''}`,
-        })
-        continue
+        }
       }
-      if (!a?.mapped) { results.push({ docFileId: String(id), docNumber: doc.docNumber, ok: false, error: 'Analyze the document first' }); continue }
-      const [result] = await commitDocuments(orgId, userId, a.target, [commitItemFor(doc, opts)])
-      if (result?.ok) bulk.push(stampCommitted(orgId, userId, doc, result))
-      else if (result?.duplicate) bulk.push(stampSuperseded(orgId, userId, doc, result))
-      results.push({ docFileId: String(id), docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, error: result?.error })
+      if (!a?.mapped) return { docFileId: id, docNumber: doc.docNumber, ok: false, error: 'Analyze the document first' }
+      const result: any = await commitClaimed(orgId, by, doc, { ...opts, takeStatedCosts: opts.takeStatedCosts?.includes(id) })
+      return { docFileId: id, docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities, guessed: result.guessed } : {}), error: result?.error, ...(result?.warnings?.length ? { warnings: result.warnings } : {}) }
+      }))
     } catch (e: any) {
-      results.push({ docFileId: String(id), docNumber: doc?.docNumber, ok: false, error: String(e?.message || e) })
+      results.push({ docFileId: id, docNumber: listed?.docNumber, ok: false, ...(e instanceof DocFileBusyError ? { code: e.code } : {}), error: String(e?.message || e) })
     } finally {
-      onProgress?.(++done, total, doc?.docNumber || String(id))
+      onProgress?.(++done, total, listed?.docNumber || id)
     }
   }
-  if (bulk.length) await DocFile.bulkWrite(bulk)
   return results
 }

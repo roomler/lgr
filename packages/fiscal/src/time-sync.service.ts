@@ -22,9 +22,10 @@
  */
 
 import { logger } from 'services/logger'
+import { leaveTheRest } from 'services/scheduler/run-signal'
 import { mongoose } from 'db/connection'
 import { FiscalDevice } from 'db/models'
-import { getActiveDeviceIds, getPrinter } from './fiscal-device.service.js'
+import { getActiveDeviceIds, getPrinter, refreshMemoryNumbers } from './fiscal-device.service.js'
 import { clockTrusted, formatStep, MAX_STEP_MS, verifyClock, type ClockCheck } from './clock.js'
 
 /** Check the server's clock and say how it stands. A check that reached nothing is *unknown*. */
@@ -84,6 +85,8 @@ export async function syncAllFiscalDevices(): Promise<DeviceSyncResult> {
   }
 
   for (const deviceId of deviceIds) {
+    // #1283: paused for a handover: no device is asked now. The cycle comes again after it, and sets them all.
+    if (leaveTheRest()) break
     try {
       const printer = getPrinter(deviceId)
       const theirs = await printer.readDateTime()
@@ -116,4 +119,5 @@ export async function syncAllFiscalDevices(): Promise<DeviceSyncResult> {
 export async function runTimeSyncCycle(): Promise<void> {
   await verifyServerTime()
   await syncAllFiscalDevices()
+  await refreshMemoryNumbers(leaveTheRest) // #1650
 }

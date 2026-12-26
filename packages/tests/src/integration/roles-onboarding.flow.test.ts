@@ -43,9 +43,9 @@ async function call(method: string, path: string, token: string, body?: unknown)
 
 const sign = async (userId: unknown) => (signer as any).decorator.jwt.sign(await tokenize((await User.findById(userId).exec())!))
 
-/** Someone with their own password, who can accept an invitation. */
+/** Someone with their own password and a proven address (#1411 mend 3: else a code is mailed first), who can accept an invitation. */
 async function person(email: string) {
-  return Identity.create({ email, password: await Bun.password.hash('secure123'), passwordSetBy: 'self', firstName: 'New', lastName: 'Person', isActive: true })
+  return Identity.create({ email, password: await Bun.password.hash('secure123'), passwordSetBy: 'self', emailVerified: true, firstName: 'New', lastName: 'Person', isActive: true })
 }
 
 beforeAll(async () => {

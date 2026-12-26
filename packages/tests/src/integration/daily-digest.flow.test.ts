@@ -14,7 +14,7 @@ import { buildDailyDigest } from 'services/biz/digest/daily-digest.service'
 import { renderDigestHtml, digestSubject, DIGEST_I18N } from 'services/biz/digest/daily-digest.render'
 import { isSectionError, DIGEST_CAPS } from 'services/biz/digest/daily-digest.types'
 import { runDigestForOrg, resolveRecipients, STALE_CLAIM_MS } from 'services/biz/digest/digest-runner.service'
-import { DigestRun, Org, User } from 'db/models'
+import { DigestRun, Invoice, Org, Product, User } from 'db/models'
 import { paginateQuery } from 'services/utils/pagination'
 import type { Types } from 'mongoose'
 
@@ -127,6 +127,68 @@ describe('digest content (FR-11.7 …)', () => {
     const methods = Object.fromEntries(k.byMethod.map((m: any) => [m.method, m.amount]))
     expect(methods.cash).toBeGreaterThan(0)
     expect(methods.card).toBe(60)
+  })
+
+  it('#1553: names the day\'s sales without a receipt, and apart from them those in doubt', async () => {
+    const { orgId } = await seedDay()
+    const at = new Date(`${DAY}T10:00:00Z`)
+    const Id = Invoice.base.Types.ObjectId
+    const row = (n: string, fiscal: any, more: any = {}, reg: any = {}) => ({
+      _id: new Id(), orgId: new Id(orgId), type: 'cash_sale', direction: 'outgoing', status: 'paid', invoiceNumber: n, total: 12,
+      issueDate: at, createdAt: at, completedAt: at, lines: [], ...more,
+      register: { sessionId: new Id(), isFiscal: true, origin: 'pos', fiscal, ...reg },
+    })
+    await Invoice.collection.insertMany([
+      row('R-FAILED', { state: 'failed' }),
+      row('R-REFUSED', { state: 'failed', attemptedAt: at }),
+      row('~pending:k', { state: 'pending' }, { completedAt: undefined }),
+      row('R-DOUBT', { state: 'unknown', attemptedAt: at }),
+      row('R-CUT', { state: 'pending', attemptedAt: at }, { completedAt: undefined }),
+      row('R-PRINTED', { state: 'printed', attemptedAt: at }),
+      row('R-NONE', { state: 'none' }),
+      row('R-REVERSED', { state: 'failed' }, {}, { stornoState: 'full' }),
+      row('R-OTHER-DAY', { state: 'failed' }, { issueDate: new Date(at.getTime() - 3 * 86_400_000) }),
+    ] as any[])
+    const d = await buildDailyDigest(orgId, DAY, { locale: 'bg' })
+    const r: any = d.receipts
+    expect(r.rows.map((x: any) => x.number)).toEqual(['R-FAILED', 'R-REFUSED', ''])
+    expect(r.inDoubt.map((x: any) => x.number)).toEqual(['R-DOUBT', 'R-CUT'])
+    expect([r.count, d.allClear]).toEqual([5, false])
+    const html = renderDigestHtml(d)
+    const [none, doubt] = [html.indexOf('Продажби без касов бон (3)'), html.indexOf('Продажби със съмнителен бон (2)')]
+    expect(none).toBeGreaterThan(0)
+    expect(doubt).toBeGreaterThan(none)
+    expect(html).toContain('още няма номер')
+    expect(html.slice(none, html.indexOf('Продажби без складов документ'))).not.toContain('~pending')
+  })
+
+  it('#1583: names apart those a person printed on the device by hand, and not one looked up on the device', async () => {
+    const { orgId } = await seedDay()
+    const at = new Date(`${DAY}T10:00:00Z`)
+    const Id = Invoice.base.Types.ObjectId
+    const row = (n: string, settled?: any) => ({
+      _id: new Id(), orgId: new Id(orgId), type: 'cash_sale', direction: 'outgoing', status: 'paid', invoiceNumber: n, total: 12,
+      issueDate: at, createdAt: at, completedAt: at, lines: [],
+      register: { sessionId: new Id(), isFiscal: true, origin: 'pos', fiscal: { state: 'printed', attemptedAt: at }, ...(settled ? { settled: { printed: true, by: new Id(), at, ...settled } } : {}) },
+    })
+    await Invoice.collection.insertMany([
+      row('R-HAND', { byHand: true, receiptNumber: '41' }), row('R-MARKED', {}), row('R-LOOKED-UP', { receiptNumber: '42' }), row('R-PRINTED'),
+    ] as any[])
+    const d = await buildDailyDigest(orgId, DAY, { locale: 'bg' })
+    const r: any = d.receipts
+    expect(r.byHand.map((x: any) => x.number)).toEqual(['R-HAND', 'R-MARKED'])
+    expect([r.rows, r.inDoubt, r.count, d.allClear]).toEqual([[], [], 2, false])
+    expect(renderDigestHtml(d)).toContain('Продажби с бон, отпечатан ръчно (2)')
+    // One kept from before it renders as it did.
+    const { byHand, byHandMore, ...old } = r
+    expect(renderDigestHtml({ ...d, receipts: { ...old, count: 0 } } as any)).not.toContain('отпечатан ръчно')
+  })
+
+  it('#1553: says nothing of receipts on a day when all printed', async () => {
+    const { orgId } = await seedDay()
+    const d = await buildDailyDigest(orgId, DAY, { locale: 'bg' })
+    expect((d.receipts as any).count).toBe(0)
+    expect(renderDigestHtml(d)).not.toContain('Продажби без касов бон')
   })
 
   it('ignores drafts entirely — they are outside the issued sequence', async () => {
@@ -387,6 +449,24 @@ describe('FR-11.3 — the user list must not ship password hashes', () => {
     await createTestUser(org._id as any, { email: 'y@test.local' })
     const unprojected = await paginateQuery(User as any, { orgId: org._id }, {})
     expect((unprojected.items[0] as any).password).toBeTruthy()
+  })
+})
+
+describe('deleted products (#1559)', () => {
+  it('leaves a deactivated product out of the stock rows and the count, and in the day\'s materials', async () => {
+    const { orgId, nut, wh, org } = await seedDay()
+    // Below every live level: unfiltered it would be the first row.
+    const gone = await createTestProduct(org._id as Types.ObjectId, { sku: 'GONE-1', name: 'Gone', isActive: false } as any)
+    await createTestStockLevel(org._id as Types.ObjectId, gone._id as Types.ObjectId, wh._id as Types.ObjectId, { quantity: -3120, avgCost: 0 })
+    await Product.updateOne({ _id: nut._id, orgId: org._id }, { $set: { isActive: false, deactivatedAt: new Date() } })
+
+    const d = await buildDailyDigest(orgId, DAY)
+    const s: any = d.stock
+    expect(s.rows.map((r: any) => r.sku)).toEqual(['BOLT-1'])
+    expect(s.count).toBe(1)
+    expect(s.more).toBe(0)
+    // What came in that day is history: deleting the product later does not take it out.
+    expect((d.materials as any).loaded.rows.map((r: any) => r.sku)).toContain('NUT-1')
   })
 })
 

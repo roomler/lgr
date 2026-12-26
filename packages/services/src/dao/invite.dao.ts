@@ -3,6 +3,17 @@ import { BaseDao, type PaginatedResult } from './base.dao.js'
 import { isLinkedMaster } from '../biz/node/link.js'
 import { nanoid } from 'nanoid'
 
+/**
+ * #1411 (mend 4): the stand-in a backup bundle holds in place of an invitation's code (`backup-bundle.service.ts`
+ * `withheldInviteCode`). It is in every copy of the bundle, so it opens nothing: no lookup finds an invitation by it, no
+ * list shows it, and a restore gives the row a code of its own (`restore-bounds.ts#restoredInvites`).
+ */
+export const WITHHELD_INVITE_PREFIX = 'withheld-'
+export const isWithheldInviteCode = (code: unknown): boolean => typeof code === 'string' && code.startsWith(WITHHELD_INVITE_PREFIX)
+
+/** A new invitation's code: 21 characters of nanoid's alphabet (126 bits). */
+export const newInviteCode = (): string => nanoid(21)
+
 export interface CreateInviteParams {
   orgId: string
   inviterId: string
@@ -18,7 +29,7 @@ class InviteDaoClass extends BaseDao<IInvite> {
   }
 
   async createInvite(params: CreateInviteParams): Promise<IInvite> {
-    const code = nanoid(21)
+    const code = newInviteCode()
     const data: Partial<IInvite> = {
       code,
       orgId: params.orgId as any,
@@ -51,6 +62,8 @@ class InviteDaoClass extends BaseDao<IInvite> {
    */
   async findByCode(code: string): Promise<IInvite | null> {
     if (isLinkedMaster()) return null
+    // #1411 (mend 4): a bundle's stand-in is no code (review 3's probe F: a trusted restore brought one back as the row's).
+    if (typeof code !== 'string' || isWithheldInviteCode(code)) return null
     return this.model.findOne({ code }).exec()
   }
 

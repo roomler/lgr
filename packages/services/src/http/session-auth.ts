@@ -9,6 +9,7 @@ import { homeGate } from '../biz/home-gate'
 import { licenceGate } from '../biz/licence/master-licence.service'
 import { isPublicRoute } from '../biz/public-routes'
 import { isIdentityRoute } from '../biz/identity-routes'
+import { malformedRouteId } from '../biz/route-ids'
 import { pickSessionToken, asSessionUser, sessionCookieValue } from '../biz/session-token'
 import {
   asIdentityClaims,
@@ -88,6 +89,11 @@ export function sessionAuth({ name, identityRoutes }: SessionAuthOptions) {
       // FR-27.11.C.3: a sort on a price the role does not see.
       const sorted = sortAccessRefusal(user, request.url)
       if (sorted) throw status(403, sorted)
+      // #1474: an id in the address that cannot name a record (`/invoices/undefined`) is 404 in our words, before the
+      // body is validated or the handler reads it (a CastError, a 500 at error level). After the access checks: a
+      // caller who may not use the route is told that, never whether an id is well formed.
+      const malformed = malformedRouteId(route, params)
+      if (malformed) throw status(404, malformed)
     })
     /**
      * gjovanov/lgr#41 — the cross-tenant guard, applied to every route of every controller that

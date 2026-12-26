@@ -9,6 +9,8 @@ import '../styles/tooltip.css'
 import '../styles/line-grid.css'
 // And again: a list fits 1366 px by one class, whether `ListScaffold` places its table or the view does.
 import '../styles/list-fit.css'
+// And for a hovered row of every grid: orange, with contrast, on both themes (#1265).
+import '../styles/row-hover.css'
 import { createVuetify } from 'vuetify'
 import { createVueI18nAdapter } from 'vuetify/locale/adapters/vue-i18n'
 import { useI18n } from 'vue-i18n'
@@ -53,12 +55,16 @@ export function createVuetifyPlugin(i18nInstance?: I18n) {
             // tint, `success` reads at 2.0:1 and `error` at 3.0:1; these read at about 6.5:1 and 6.6:1.
             'stock-in': '#1b5e20',
             'stock-out': '#9b1c1c',
+            // A hovered grid row (#1265, `styles/row-hover.css`): at 22 % over white the row reads about 13:1 with
+            // its ink, and stands apart from its neighbours; the strip at its start is the colour itself.
+            'row-hover': '#ef6c00',
           },
           variables: {
             'high-emphasis-opacity': 1.0,
             'medium-emphasis-opacity': 0.76,
             'border-color': '0, 0, 0',
             'border-opacity': 0.08,
+            'row-hover-opacity': 0.22,
           },
         },
         dark: {
@@ -81,12 +87,15 @@ export function createVuetifyPlugin(i18nInstance?: I18n) {
             // On a dark surface the contrast runs the other way: a LIGHT green and red (about 6.5:1 and 6.1:1).
             'stock-in': '#81c784',
             'stock-out': '#ef9a9a',
+            // A lighter orange, stronger: at 28 % on the dark surface the row reads about 7:1 with its light ink.
+            'row-hover': '#ffa726',
           },
           variables: {
             'high-emphasis-opacity': 1.0,
             'medium-emphasis-opacity': 0.70,
             'border-color': '255, 255, 255',
             'border-opacity': 0.06,
+            'row-hover-opacity': 0.28,
           },
         },
       },

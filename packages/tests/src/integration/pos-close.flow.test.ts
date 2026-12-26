@@ -135,10 +135,10 @@ describe('a close that dies in its Z (the third read of FR-23, finding 6)', () =
     expect(lease - Date.now()).toBeGreaterThan(CLOSE_LEASE_MS - 60_000)
     expect(CLOSE_LEASE_MS).toBeGreaterThanOrEqual(330_000 + 300_000)
 
-    // A live claim answers as it always did.
+    // A live claim answers as it always did, by its code (#1349, twentieth review: `session_closing`, as the open route).
     const second = await close(w, { counted: { cash: 100 } })
     expect(second.status).toBe(400)
-    expect(second.json.message).toContain('already being closed')
+    expect(second.json.code).toBe('session_closing')
     expect((await session(w)).status).toBe('closing_control')
 
     w.sim!.beforeCommand = null
@@ -324,9 +324,16 @@ describe('a close that dies in its Z (the third read of FR-23, finding 6)', () =
   it('and closed since by someone else, it does not reopen it', async () => {
     const w = await tillWorld(app)
     const held = gate()
-    w.sim!.beforeCommand = cmd => (cmd === Z ? held.closed : undefined)
+    let inZ = false
+    w.sim!.beforeCommand = cmd => {
+      if (cmd !== Z) return undefined
+      inZ = true
+      return held.closed
+    }
     const first = close(w, { counted: { cash: 100 } })
-    await until(async () => (await session(w)).status === 'closing_control', 'the claim')
+    // In its Z, as the title says (#1349: a close renews its lease as its turn begins, and one whose lease went before
+    // that prints no Z at all).
+    await until(() => inZ, 'the Z reached the device')
     await POSSession.updateOne({ _id: w.sessionId }, { $set: { closeLeaseUntil: new Date(Date.now() - 1000) } })
     expect((await close(w, { counted: { cash: 100 } })).json.code).toBe('close_interrupted')
 
@@ -425,6 +432,73 @@ describe('a close while a sale is printing on the device', () => {
     const r = await w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 100 } })
     expect(r.status).toBe(503)
     expect(r.json.message).toStartWith('Фискалното устройство върна грешка. Денят НЕ е приключен.')
+  })
+})
+
+describe('#1266: an org that needs no connected printer, and a device nothing holds', () => {
+  const Z_REPORT = 0x45
+  const GATE = 'settings.cashRegister.requireConnectedDevice'
+  const close = (w: TillWorld, key?: string) => w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 100 } }, key)
+  const preview = (w: TillWorld) => w.call('GET', `/trade/pos/session/${w.sessionId}/close-preview`)
+
+  /** regal-sf: an active device row (a Tremol nobody connects, its Z printed on the device by hand), the session its cashier's. */
+  async function awayDevice(gateOff: boolean) {
+    const w = await tillWorld(app, { role: 'sales' })
+    if (gateOff) await Org.updateOne({ _id: w.oid }, { $set: { [GATE]: false } }).exec()
+    forgetDevices()
+    return w
+  }
+
+  it('its cashier closes it: no Z, nothing sent to the device, the report kept and not printed, and the dialog told first', async () => {
+    const w = await awayDevice(true)
+    const sent = w.sim!.executed.length
+
+    const p = await preview(w)
+    expect(p.status).toBe(200)
+    expect(p.json.zOnDevice).toBe(true)
+    expect(p.json.fiscalDevice).toMatchObject({ id: w.deviceId, connected: false })
+
+    const r = await close(w, 'close-z-on-device')
+    expect(r.status).toBe(200)
+    expect(r.json).toMatchObject({ fiscalStatus: 'skipped', zOnDevice: true })
+    expect(r.json.reportError).toBeUndefined()
+    expect(w.sim!.executed).toHaveLength(sent)
+
+    const session: any = await POSSession.findById(w.sessionId).lean().exec()
+    expect(session.status).toBe('closed')
+    expect(session.fiscalStatus).toBe('skipped')
+    expect(session.fiscalError).toBeUndefined()
+    expect(session.report).toBeTruthy()
+    expect(session.reportPrintedAt).toBeUndefined()
+    expect(session.reportError).toBeUndefined()
+    const device: any = await FiscalDevice.findById(w.deviceId).lean().exec()
+    expect(device.status).not.toBe('error')
+    expect(await AuditLog.countDocuments({ orgId: w.oid, action: 'z_report_failed' })).toBe(0)
+  })
+
+  it('with the gate on (unset reads on), the same close is refused as before: 503, away, the session open', async () => {
+    const w = await awayDevice(false)
+    expect((await preview(w)).json.zOnDevice).toBeUndefined()
+
+    const r = await close(w)
+    expect(r.status).toBe(503)
+    expect(r.json).toMatchObject({ code: 'fiscal_error', away: true })
+    expect(r.json.zOnDevice).toBeUndefined()
+    const session: any = await POSSession.findById(w.sessionId).lean().exec()
+    expect(session.status).toBe('open')
+    expect(session.fiscalStatus).toBe('failed')
+  })
+
+  it('a device that is held still runs its Z with the gate off', async () => {
+    const w = await tillWorld(app, { role: 'sales' })
+    await Org.updateOne({ _id: w.oid }, { $set: { [GATE]: false } }).exec()
+    expect((await preview(w)).json.zOnDevice).toBeUndefined()
+
+    const r = await close(w)
+    expect(r.status).toBe(200)
+    expect(r.json.fiscalStatus).toBe('closed')
+    expect(r.json.zOnDevice).toBeUndefined()
+    expect(w.sim!.executed.filter(e => e.cmd === Z_REPORT)).toHaveLength(1)
   })
 })
 

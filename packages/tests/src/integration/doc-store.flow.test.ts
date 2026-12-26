@@ -124,7 +124,7 @@ describe('Files — a re-upload that CHANGED, versus one that did not', () => {
     await DocFile.updateOne({ _id: docFileId }, {
       $set: {
         status: 'committed', committedTarget: 'movement', committedIds: [docFileId],
-        markers: ['stokrazp:3000619311'], extractedText: 'OLD TEXT — ПОП-НИТ 4х20',
+        markers: ['stokrazp:3000619311'], extractedText: 'OLD TEXT — ПОП-НИТ 4х20', extractMethod: 'tesseract',
         analysis: { target: 'movement', mapped: { lines: [{ description: 'ПОП-НИТ 4х20' }] } },
         committedChecksum: checksum, committedVersion: version,
       },
@@ -143,6 +143,7 @@ describe('Files — a re-upload that CHANGED, versus one that did not', () => {
     const after: any = await DocFile.findById(a.docFile._id).lean()
     expect(after.version).toBe(1)
     expect(after.extractedText).toBe('OLD TEXT — ПОП-НИТ 4х20')   // untouched
+    expect(after.extractMethod).toBe('tesseract')
   })
 
   it('a CHANGED re-upload is an update, drops the stale extraction, and flags the booking', async () => {
@@ -160,6 +161,7 @@ describe('Files — a re-upload that CHANGED, versus one that did not', () => {
     // The whole bug: these described the OLD bytes, and buildAnalyzeItem reuses extractedText
     // whenever it is set — so the correction re-analyzed to exactly what it said before.
     expect(after.extractedText).toBeUndefined()
+    expect(after.extractMethod).toBeUndefined()                  // #1530: whether the NEW file is a scan is not known yet
     expect(after.analysis).toBeUndefined()
     // …while what it BOOKED is kept, because that is what a reconcile diffs against.
     expect(after.committedIds).toHaveLength(1)

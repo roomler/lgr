@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { startWalk, uxApi } from '../helpers/ux-budget'
+import { fewDraftsAhead, startWalk, uxApi } from '../helpers/ux-budget'
 
 /**
  * P7 — Orders chain. One client order, end to end: an internal order (ORDI) for the client,
@@ -8,7 +8,8 @@ import { startWalk, uxApi } from '../helpers/ux-budget'
  *
  * The route (FR-22.35, since slice 4b): generating the ORDO lands on it, so it is sent right there;
  * the ORDI is reached back through its number on the ORDO; Convert lands on the new draft invoice,
- * which is issued on its own form („Издай", FR-22.17) — the sales list is never visited.
+ * which is issued on its own form („Издай", FR-22.17). Since #1264 (owner, 2026-12-15) Save, Confirm,
+ * Send and the issue return to their list, and the walk opens the order again from its number there.
  *
  * Products used: PRD-0026..0028 (this walk's share of the acme-corp seed). Customer: Nordic
  * Wholesale. Supplier: Luxor Imports.
@@ -48,6 +49,18 @@ async function freeStock(api: Api, productId: string): Promise<number> {
 
 async function onHand(api: Api, productId: string): Promise<number> {
   return (await stockLevels(api, productId)).reduce((s, sl) => s + (sl.quantity || 0), 0)
+}
+
+/** The client order the walk just saved (uncounted): after `clearLeftovers`, the one draft with the walk's short article. */
+async function newClientOrder(api: Api, shortProductId: string): Promise<string> {
+  const { internalOrders } = await api.get('/invoicing/internal-orders?size=100&status=draft')
+  const mine = (internalOrders || []).filter((o: any) => (o.lines || []).some((l: any) => String(l.productId) === shortProductId))
+  expect(mine, 'the client order the walk saved').toHaveLength(1)
+  return String(mine[0]._id)
+}
+
+async function orderNumberOf(api: Api, id: string): Promise<string> {
+  return (await api.get(`/invoicing/internal-orders/${id}`)).internalOrder.orderNumber
 }
 
 /**
@@ -120,6 +133,9 @@ async function settledShot(walk: Walk, name: string): Promise<void> {
 }
 
 test('P7 chain: client order → reserve → external order → send → invoice → issue', async ({ page }, testInfo) => {
+  // The longest walk, and since #1264 it opens the order from its list three times: ~23 s on a quiet machine, over
+  // the 30 s default on a loaded one. Its budget is clicks, not seconds.
+  test.setTimeout(60000)
   const api = await uxApi()
   const [p26, p27, p28] = await Promise.all(['PRD-0026', 'PRD-0027', 'PRD-0028'].map((s) => productBySku(api, s)))
   const supplier = await contactByName(api, SUPPLIER)
@@ -128,6 +144,10 @@ test('P7 chain: client order → reserve → external order → send → invoice
   await clearLeftovers(api, p28._id)
   await ensureSupplierHistory(api, p28, supplier._id)
   await topUp(api, p28, 20, 50)
+  // The confirmed client order and the sent external order are the first numbered rows of their lists, after the
+  // drafts (#1296).
+  await fewDraftsAhead(api, 'clientOrders')
+  await fewDraftsAhead(api, 'supplierOrders')
   const free28 = await freeStock(api, p28._id)
   expect(free28).toBeGreaterThan(0)
   const shortQty = free28 + SHORTAGE
@@ -149,7 +169,7 @@ test('P7 chain: client order → reserve → external order → send → invoice
   // ── 1. New internal order ──
   // FR-22.50: the list's Create says what it creates.
   await walk.click(page.getByRole('link', { name: 'Нова входяща поръчка' }).first(), 'create internal order („Нова входяща поръчка")')
-  await page.waitForURL(/\/internal-orders\/new/)
+  await page.waitForURL(/\/customer-orders\/new/)
   await expect(page.getByRole('heading', { name: 'Нова входяща поръчка' })).toBeVisible()
 
   // A new document starts in its first field (FR-22.52): the customer search.
@@ -181,17 +201,30 @@ test('P7 chain: client order → reserve → external order → send → invoice
   await settledShot(walk, 'ordi-filled')
 
   await walk.click(page.locator('.form-actions-bar').getByRole('button', { name: 'Запази' }), 'save')
-  await page.waitForURL(/\/internal-orders\/[0-9a-f]{24}\/edit/)
+  // #1264 (owner, 2026-12-15): Save returns to the client orders; the order opens again from its number there. The
+  // list puts its drafts first, the highest number first (#1296, owner 2026-12-15): the new draft is its first row.
+  await page.waitForURL(/\/customer-orders(\?|$)/)
   await expect(snackbar(walk, 'Успешно запазено')).toBeVisible()
+  const ordiId = await walk.offTheClock(() => newClientOrder(api, p28._id))
+  const draftNumber = await walk.offTheClock(() => orderNumberOf(api, ordiId))
+  const firstRow = page.locator('.v-main tbody tr').first()
+  await expect(firstRow.getByRole('link', { name: draftNumber, exact: true })).toBeVisible()
+  await walk.click(firstRow.getByRole('link', { name: draftNumber, exact: true }), 'open the saved client order, the first row of the list')
+  await page.waitForURL(new RegExp(`/customer-orders/${ordiId}/edit`))
   const confirmBtn = page.locator('.form-actions-bar').getByRole('button', { name: 'Потвърди' })
   await expect(confirmBtn).toBeVisible()
 
   await walk.click(confirmBtn, 'confirm the order')
   await expect(snackbar(walk, 'Поръчката е потвърдена')).toBeVisible()
+  // Confirm returns to the client orders too, and the order opens again from its number.
+  await page.waitForURL(/\/customer-orders(\?|$)/)
+  const ordiNumber = await walk.offTheClock(() => orderNumberOf(api, ordiId))
+  expect(ordiNumber).toMatch(/^ORDI-/)
+  // By its whole number: a draft's DRF-ORDI-2026-00003 holds ORDI-2026-00003, and the drafts come first (#1296).
+  await walk.click(page.getByRole('link', { name: ordiNumber, exact: true }).first(), 'open the confirmed client order from the list')
+  await page.waitForURL(new RegExp(`/customer-orders/${ordiId}/edit`))
   const reserveBtn = page.getByRole('button', { name: 'Резервирай от склад' })
   await expect(reserveBtn).toBeVisible()
-  const ordiNumber = (await page.locator('.form-paper-header .text-h6').innerText()).trim()
-  expect(ordiNumber).toMatch(/^ORDI-/)
   await settledShot(walk, 'ordi-confirmed')
 
   // ── 2. Reserve what stock covers ──
@@ -227,16 +260,22 @@ test('P7 chain: client order → reserve → external order → send → invoice
   expect(draftOrdo).toMatch(/ORDO-/)
 
   // ── 4. Send the external order: FR-22.35 lands the user on it ──
-  await page.waitForURL(/\/orders\/[0-9a-f]{24}\/edit/)
+  await page.waitForURL(/\/orders\/supplier-orders\/[0-9a-f]{24}\/edit/)
   await expect(page.locator('.form-paper-header .text-h6')).toHaveText(draftOrdo)
   const sendBtn = page.locator('.form-actions-bar').getByRole('button', { name: 'Изпрати поръчката' })
   await expect(sendBtn).toBeVisible()
   await settledShot(walk, 'ordo-form')
   walk.note(`„Създай" lands on the new external order ${draftOrdo} (FR-22.35): its number is on the page, not only in the snackbar, and „Изпрати поръчката" is the next click.`)
+  const ordoId = page.url().match(/orders\/([0-9a-f]{24})/)![1]
   await walk.click(sendBtn, 'send the external order')
   await expect(snackbar(walk, 'Поръчката е изпратена')).toBeVisible()
-  await expect(page.locator('.form-paper-header .text-h6')).not.toHaveText(draftOrdo)
-  const ordoNumber = (await page.locator('.form-paper-header .text-h6').innerText()).trim()
+  // #1264: Send returns to the supplier orders; the order opens again from its new number there.
+  await page.waitForURL(/\/orders\/supplier-orders(\?|$)/)
+  const ordoNumber = await walk.offTheClock(async () => (await api.get(`/invoicing/orders/${ordoId}`)).order.orderNumber as string)
+  expect(ordoNumber).not.toBe(draftOrdo)
+  await walk.click(page.getByRole('link', { name: ordoNumber, exact: true }).first(), 'open the sent external order from the list')
+  await page.waitForURL(new RegExp(`/orders/supplier-orders/${ordoId}/edit`))
+  await expect(page.locator('.form-paper-header .text-h6')).toHaveText(ordoNumber)
   await settledShot(walk, 'ordo-sent')
   walk.note(`Sending renumbers the external order: ${draftOrdo} becomes ${ordoNumber}.`)
 
@@ -247,8 +286,7 @@ test('P7 chain: client order → reserve → external order → send → invoice
   await ordiLink.scrollIntoViewIfNeeded()
   await settledShot(walk, 'ordo-reservations')
   await walk.click(ordiLink, 'open the internal order (link on the reservation under the allocation)')
-  await page.waitForURL(/\/internal-orders\/[0-9a-f]{24}\/edit/)
-  const ordiId = page.url().match(/internal-orders\/([0-9a-f]{24})/)![1]
+  await page.waitForURL(new RegExp(`/customer-orders/${ordiId}/edit`))
   const convertBtn = page.locator('.form-actions-bar').getByRole('button', { name: 'Преобразувай във фактура' })
   await expect(convertBtn).toBeVisible()
   await walk.click(convertBtn, 'convert to invoice')
@@ -291,6 +329,8 @@ test('P7 chain: client order → reserve → external order → send → invoice
   walk.dialog('confirm the payment method (owner, 2026-11-12)')
   await walk.click(page.getByTestId('issue-payment-yes'), 'yes, issue with that payment method')
   await expect(snackbar(walk, 'Фактурата е изпратена успешно')).toBeVisible()
+  // #1264: issued, the invoices list.
+  await page.waitForURL(/\/invoicing\/invoices(\?|$)/)
   await settledShot(walk, 'issued')
 
   // What the walk did (uncounted), and the rest of the B-7 guard: nothing left the warehouse that
@@ -321,6 +361,9 @@ test('P7 chain: client order → reserve → external order → send → invoice
   // starts in (FR-22.52) saves one the walk had not taken. FR-22.35 lands on the new external order
   // (no click on its number) and on the new invoice, which issues on its own form (one click where
   // the sales list took a menu and a row action). FR-22's target is ≤ 22. Owner, 2026-11-12: issuing it confirms its
-  // payment method first, one more click (Yes).
-  expect(result.clicks).toBeLessThanOrEqual(19)
+  // payment method first, one more click (Yes). Owner, 2026-12-15 (#1264): Save, Confirm and Send return to their list,
+  // and the walk opens the order again from its number each time, the new draft found by its customer's name first
+  // (the list's highest number first put a draft last): four clicks more, 23, one over FR-22's target. The same day
+  // (#1296) the list puts its drafts first: the saved draft is its first row, no search, 22, FR-22's target again.
+  expect(result.clicks).toBeLessThanOrEqual(22)
 })

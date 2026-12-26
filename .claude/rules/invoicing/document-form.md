@@ -11,6 +11,7 @@ paths:
   - "packages/web/src/modules/inventory/components/ProductDocActions.vue"
   - "packages/ui-shared/src/components/{EntityFormShell,FormActionBar,ListScaffold,ListLoadError,RowActionsMenu,GRProductUpdateCell}.vue"
   - "packages/ui-shared/src/components/form-action-collapse.ts"
+  - "packages/ui-shared/src/components/{ContactAutocompleteWithCreate,ContactDialog,ContactEditButton}.vue"
   - "packages/ui-shared/src/composables/{usePendingChanges,latest-only,row-key,confirm,useFormFeedback,load-failure,usePaginatedTable,useListQueryState}.ts"
   - "packages/ui-shared/src/format/**"
   - "packages/config/src/price-precision.ts"
@@ -30,18 +31,39 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 ## Issue, print and get paid on the document (2026-10-26, FR-22 slice 2a: FR-22.16–.22)
 
-- **Save stays on the document** (every invoicing document form but the cash sale, which FR-21
-  owns): a new one moves onto its own edit route. The views key `DocumentForm` on
-  `document-form/useDocumentRouteKey`: a different document remounts the form (Vue Router reuses the
-  view when only the id or query changes, so A's form used to stay up under B's address), and the
-  form's own create keeps it (`onCreated` → `adopt`) — it goes on issuing or printing what it made.
+- **A save that finishes returns to the list** (#1264, owner 2026-12-15; until then FR-22.16 kept the form open), on
+  every invoicing document form but the cash sale, which FR-21 owns. „Запази", „Издай", „Запази и издай", „Издай и
+  печатай" and a bill's „Запази и получи" go to `config.listRouteName` through `parts/saving.ts#leaveToList`, never
+  `router.back()`: `markSaved()` has taken the clean state, so the leave does not ask, and the list recalls its place
+  (`list-query-memory`). „Издай и печатай" leaves only once its print came (`onExportSingle` answers whether it
+  printed). The form stays while the person is still needed: a validation error, a refusal, the transfer dialog, the
+  payment-method question, an overlap question (the dispatch's „issue anyway" and the receipt's „receive anyway"
+  leave once answered, „link" stays), a fiscal receipt that failed or is in doubt, a delivery receipt still due
+  (`useDocumentForm#waitsOnForm`). A save made on the way to something else (`saveIfNeeded`: print, attach, a
+  conversion, an issue that is then refused) moves a new document onto its own edit route, as before. The views key
+  `DocumentForm` on `document-form/useDocumentRouteKey`: a different document remounts the form (Vue Router reuses the
+  view when only the id or query changes, so A's form used to stay up under B's address), and the form's own create
+  keeps it (`onCreated` → `adopt`) — it goes on issuing or printing what it made.
   ⚠ `usePendingChanges`' leave guard now FOLLOWS the route record: `onBeforeRouteLeave` binds to
   the record of the moment, and after new → edit in the same form it never ran again.
 
+- **A document is issued or received only with its party** (#1263, owner 2026-12-15). `config/document-party`
+  holds the rule (`missingParty`: a cash sale and an invoice made for one are exempt) and the code
+  `contact_required`. The form asks before anything happens (`parts/saving.ts#partyChosen`, first in
+  `onIssueAndPrint`, `issueFromForm` and `onSaveAndReceive`: no Print dialog, no save), says why on the refusal
+  line (FR-31.8), marks and focuses the picker (`ContactAutocompleteWithCreate#markRequired`), and drops what it
+  said once a party is chosen; `useDocumentIssue#issue` asks too, for a list row's issue. The server refuses on
+  every path, `/send` (`document-checks#partyRefusal`) and a bill's `/receive`, `422 { code: 'contact_required',
+  party }`, and the shell's refusal translator says it by its code. ⚠ The server asks it AFTER the overlap questions
+  and before the counter, the claim and the number: a question issues nothing, and its link writes the party the
+  document lacks (FR-22.31a, FR-22.61), so a bill's Receive on the list still asks who; „anyway" is what is refused.
+  A draft may still lack one: only issuing and receiving need it.
+
 - ⚠ **Saving never switches the guard off** (FR-31.1, 2026-11-16). `markSaved()` takes the clean state again and
-  keeps guarding: it used to raise a flag nothing lowered, and on the eight forms that stay open after a save
+  keeps guarding: it used to raise a flag nothing lowered, and on the eight forms that stayed open after a save
   (movement, count, price list, warehouse, category, POS device, timesheet, payroll run) an edit made afterwards
-  was dropped on leaving without a word.
+  was dropped on leaving without a word. The movement form returns to its list since #1264, and stays only when
+  its confirm was refused.
 
 - **`useDocumentForm` is built from parts** (FR-32.22): `document-form/parts/` (state, totals, lines, product-update,
   pricing, products, party, load, status, print, saving, issue), each at most 500 lines, a part reading only the
@@ -51,6 +73,13 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `onMounted` first, and the clean state is taken when the load resolves (FR-31 A1). `unit/document-form-parts.test`
   holds the order and the sizes; `unit/document-form-actions.test` reads the actions and the print in
   `useDocumentForm.ts` itself, so those stay there.
+- ⚠ **A document being edited takes no input until its load has resolved** (#1260): `usePendingChanges#recordLoadPending`
+  is true until `markLoaded` (`load.ts#loadDocument`) succeeds, and `EntityFormShell` then shows a progress line,
+  disables and makes inert the fieldset around the banner and the lines, and shows the actions disabled. Everything
+  `onMounted` awaits before the load (`Promise.all` of the contacts, the warehouses, the related invoices, the GR
+  categories) and everything `apply` awaits (the contact, a bill's seeded lines) keeps the form locked: a fetch there
+  that throws instead of catching leaves it locked for good. A browser test types once the field is enabled: `fill` and
+  `click` wait for that, `focus()`, `press` and `pressSequentially` do not.
 
 - **The latest question wins** (FR-31.4): a search, a list page or a price lookup goes through
   `ui-shared/composables/latest-only.ts#latestOnly`, one wrapper per consumer. Only the latest call's answer is
@@ -73,17 +102,26 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   or `numberFormat(` outside `ui-shared/src/format/`: `unit/one-formatter.test.ts` fails, with an empty allow-list.
   Dates are `dd.MM.yyyy` (bg, de, mk) and `dd/MM/yyyy` (en); a list shows `formatDate(x)`, never `x.split('T')[0]`.
 
-- **A price shows four decimals, always; an amount two** (owner, 2026-12-07: "All prices should always be displayed at 4
-  decimals on every screen"). A price is a per-unit figure: a line's unit price, an article's buying or selling price,
-  a tier's, an order line's expected price, a price offered in a picker or the explain dialog. `formatPrice` and every
-  price field (`DecimalField :decimals="PRICE_DECIMALS"`, no `minDecimals`) show `12.5000`; the document PDFs print it
-  so (`invoice.pdf.ts`, `stock-movement.pdf.ts`, the list and cash-register exports) and an Excel price cell carries
-  `NUM_FMT.price` (`#,##0.0000`) with the figure unchanged. Line totals, VAT, totals, payments and balances keep two.
-  Display only: what is stored, the rounding and the totals' arithmetic are untouched, and so is what goes to a fiscal
-  device (`fiscalUnitPrice`, the drivers). The rule reaches past the documents: the catalog (`formatUnitPrice` is
-  `formatPrice`), a unit or average cost (a movement line, the product ledger, stock and valuation), the receipt's
-  product columns (the shared `GRProductUpdateCell`) and the Reports module, where a per-unit column is typed `price`
-  (`report-registry.types#ColumnType`: runner, sheet and PDF print it to four) and an amount stays `money`.
+- **A price keeps eight decimals and shows four at least; a quantity keeps eight and shows what it holds; an amount
+  two** (owner, 2026-12-07: "All prices should always be displayed at 4 decimals on every screen"; 2026-12-15, #1254:
+  "lets go with 8 decimal places and also price and qty froms allow up to 8 decimal places in all the number
+  controls"). A price is a per-unit figure: a line's unit price, an article's buying or selling price, a tier's, an
+  order line's expected price, a price offered in a picker or the explain dialog. It keeps `PRICE_DECIMALS` (8) and
+  shows `PRICE_MIN_DECIMALS` (4) at least: `formatPrice` and every price field (`DecimalField
+  :decimals="PRICE_DECIMALS" :min-decimals="PRICE_MIN_DECIMALS"`) show `12.5000` and `0.00012345`; the document PDFs
+  print it so (`formatPriceText`: `invoice.pdf.ts`, `stock-movement.pdf.ts`, the list and cash-register exports) and an
+  Excel price cell carries `NUM_FMT.price` (`#,##0.0000####`) with the figure unchanged. A line's quantity keeps
+  `QTY_DECIMALS` (8) and shows what it holds (`formatQuantity`, `formatQtyText`, `NUM_FMT.quantity`); the till's cart
+  and the cash sale keep `FISCAL_QTY_DECIMALS` (3), what a fiscal device prints. Line totals, VAT, totals, payments
+  and balances keep two. What goes to a fiscal device is the device's (`fiscalUnitPrice`, the drivers; a line finer
+  than it prints as one amount: `fiscal/payment-receipts.md`). The rule reaches past the documents: the catalog
+  (`formatUnitPrice` is `formatPrice`), a unit or average cost (a movement line, the product ledger, stock and
+  valuation), the receipt's product columns (the shared `GRProductUpdateCell`) and the Reports module, where a per-unit
+  column is typed `price` (`report-registry.types#ColumnType`: runner, sheet and PDF print it to four at least and
+  eight at most, and a report's pipeline `$round`s it to `PRICE_DECIMALS`, a quantity to `QTY_DECIMALS`) and an amount
+  stays `money`.
+  ⚠ A `DecimalField` without `minDecimals` shows every one of its `decimals` at rest: a price field without it reads
+  `12.50000000`, a quantity field without `:min-decimals="0"` reads `2.00000000`.
   ⚠ A price FIELD in a fixed-width column is cut, never widened: `9999.9999` is 76 px of the field's 16 px digits, and
   the form's 8 px field gutters (`EntityFormShell`) take 16 px of the column. The receipt's line table drops those
   gutters for its number fields and keeps a product-update column at 88 px or more; measure a new price column at
@@ -110,6 +148,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   издай" / „Издай и печатай" and the cash-sale form's pre-create check (`useStockTransfer`) use it.
   A proforma is never stock-checked, nor is a credit note: its return brings the goods in. Refused, or the transfer dialog closed: nothing prints, and the
   draft says why (`issueError`).
+- ⚠ **Two switches let stock go below zero, and neither reads the other** (#1240). The org's „Allow Negative Stock"
+  (`settings.inventory.allowNegativeStock`, default false) is read by the server in `createInvoiceStockMovement` and
+  `reverseInvoiceStockMovement` (`orgAllowsNegativeStock`), and the stock check answers it as `negativeAllowed`: the
+  issue is then held only where a transfer is on offer (`holdsIssue`), and the dialog's „Издай без прехвърляне" goes on
+  without one. The till's is `settings.cashRegister.allowNegativeStock` (unset = allowed, FR-21.16); the cash-sale
+  forms show the dialog without `negativeAllowed`. The imports pass `allowNegative` themselves.
 
 - **„Печат" prints in one click** with the user's last settings (`lgr:doc-print:<user>:<org>`:
   format, mode, columns — never the companion documents); „Печат с настройки…" beside it opens the
@@ -121,6 +165,22 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   invoice (`noteFromInvoice`: customer, the invoice, currency and rate, payment method, lines as
   sold). ⚠ The customer is set without `onContactChange`: its price re-resolution would replace the
   prices the invoice charged.
+- ⚠ **A note whose invoice is picked in the form** („+ Нов", then the invoice: `relatedInvoiceAutofill`,
+  `parts/party.ts`) takes its lines AND its payment method (#1247). Without the method it kept the form's default,
+  cash, on an invoice paid by bank, and its issue was refused for a cash refund nobody had taken. A field copied
+  from the invoice is copied on both paths, this one and `noteFromInvoice`. Since #1339 both are `noteFromInvoice`,
+  customer, currency and rate included.
+- ⚠ **A note's line copied from its invoice keeps the price the invoice charged** (#1339): `chargedPrice` on the line
+  (`linesFromRelatedInvoice`, a copied note's lines, a saved note's lines). `reResolveLinePrices` (a pick of the
+  customer) skips it and „Automatic" for all lines puts it back on that price; only another article on the line
+  (`onProductSelected` drops it) or a price the user chooses replaces it. The invoice picked first and the customer
+  after re-priced every copied line at today's selling price (demo: sold at 1.00, the note said 20.00). A new bulk
+  re-pricing of the lines must skip `chargedPrice` too. Never sent: `buildPayloadLines` names its fields.
+- ⚠ **A credit or debit note's Reason box is `reason`** (`notesFieldModel: 'reason'`, both directions), and an outgoing
+  note's form writes „Словом" there. Until #1253 neither the model nor the bodies of `POST /invoices` and
+  `PUT /invoices/:id` named it, so every save dropped it and answered 200 (a body schema is a whitelist:
+  `warehouse/products.md`). A field the form binds needs its place in the model and in both bodies. It prints in the
+  PDF and the Excel as „Основание" (`reporting.md`).
 
 ## One list of actions for a document's two bars; „Издай и печатай" asks how to print (2026-11-15)
 
@@ -136,6 +196,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - **Save is offered in every status**, in both bars (the cash-sale terminal apart): the foot always
   had it, the API takes an edit in every status, and `editSaveGate: 'draft-only'` (the sales invoice)
   now only keeps Import off an issued one. So Ctrl+S saves an issued invoice too.
+
+- **The status line names a status on no step as itself** (#1270, `configs.ts#statusLine`): voided, cancelled, and
+  converted where the type has no such step, with the list's word (`invoicing.status.<status>`), and no step current.
+  It fell to the first step until 2026-12-15, so a voided invoice read „Чернова" on its own form. A status added to
+  the model needs that word in the four languages: `unit/document-status-steps.test.ts` walks every status on every
+  form.
 
 - **One line where it fits** (`form-action-collapse.ts`, `COLLAPSE` in `form-actions.ts`): an action
   with a `collapse` rank gives up its label for its icon when the row would wrap, the rarest first
@@ -169,6 +235,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   the foot both share (`OrderFormFooter`: notes, terms, tags, the totals and Save) and each form's own cards and
   dialogs; `composables/order-form/` holds each form's body, its load and its tree's cells. `unit/order-form-size`
   holds each form to 900 lines (they were 1 544 and 1 564).
+- **Save, Send and Confirm return to the order's list** (#1264, owner 2026-12-15) through `useOrderFormBase#backToList`.
+  „Изпрати поръчката" and „Потвърди" save what was typed first (ORDO `save(true)`, ORDI `saveIfNeeded`): a send that
+  left unsaved edits behind would be asked about on the way out. A refused save or action stays on the order.
+  Complete, Cancel, Generate and Convert keep their own way.
 - ⚠ **A form's `usePendingChanges` stays in the view, after `useOrderFormBase` and before its `onMounted`.** The clean
   state is taken when the load resolves (FR-31.2, `snapshotPending()` at the end of `loadOrder`): a base that
   registered the guard or the mount itself would change the order the hooks run in.
@@ -185,9 +255,36 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   companyName… }` when the contact exists and the stored id when it is gone: read it by `typeof`, as
   `document-payload#contactIdOf` and `load#loadDocument` do. The model has no `supplierInvoiceNumber` (a bill's number
   is `reference`) and no `date` (a document's day is `issueDate`).
-- **`PUT /fiscal/device/:id` names `status`** (fixed 2026-11-18: it did not, and the device list's and the till's
-  status writes, `api/fiscal-devices#recordFiscalDeviceStatus`, were dropped with a 200). It takes the model's enum,
+- **`PUT /fiscal/device/:id` names `status`** (fixed 2026-11-18: it did not, and the device pages' status
+  writes, `api/fiscal-devices#recordFiscalDeviceStatus`, were dropped with a 200). ⚠ The till writes none (#1598): the
+  server records its printer by itself, and a cashier is refused the PUT. It takes the model's enum,
   `online | offline | error`; anything else is a 422. ⚠ **A written `error` stops sales**: a device in `error` that no
   bridge holds makes every sale on it a 503 until a connect or an `online`/`offline` write clears it. The create takes
   the form's `isActive` (default true). A device's warehouse is the model's required field: both schemas refuse `null`,
   and the form cannot clear it.
+
+## The party edited from the document (owner, 2026-12-13)
+
+- **„Edit contact" (`mdi-account-edit`) stands beside every document's party**: the document forms, right of „Create New
+  Contact" (the picker's `openEditDialog`); the stock movement, the orders' supplier and customer, and a reservation's
+  client (`ui-shared/components/ContactEditButton.vue`). It shows for a chosen contact to a person with `contacts.edit`
+  (`v-cap`), on an issued or booked document too: it edits the contact, not the document. The server's check decides.
+- **One dialog creates and edits** (`ui-shared/components/ContactDialog.vue`). An edit reads the contact by id and saves
+  `PUT /invoicing/contact/:id` with `buildContactPayload(contactDialogForm(…), 'update')`, which names only the fields the
+  dialog shows: the notes, the МОЛ, the other names, the tags and the payment terms stay as stored.
+- ⚠ **After the save the form takes the new data without `onContactChange`** (`parts/party.ts#onContactUpdated`): the
+  picker shows it and the document keeps its `contactId`; a new document or a draft re-takes the billing address, an
+  issued one keeps the party data it was issued with; no line is repriced (`onContactChange` re-resolves the prices, and
+  a fixed name must not change one). `unit/document-party-contact-edit.test.ts` and `e2e/contact-inline-create.spec.ts`
+  hold it.
+- ⚠ **Another party on an ISSUED document keeps its lines and its total** (#1391, owner 2026-12-19). `onContactChange`
+  re-prices (R6, the document price, the last price) only a new document or a draft
+  (`document-form/contact-change#repricesOnContactChange`); in any other status, with or without a receipt, only the
+  party moves, and the billing address and the related-invoice candidates still follow it. A printed receipt freezes
+  the total: a party change that re-priced was refused `409 fiscally_paid` (prod INV-3000102352). A new path that
+  re-prices on a change of party asks the same helper. A saved cash sale counts as issued whatever its status: its
+  terminal keeps the party field open (a storno or a payment receipt does not), and its Save sends `{ contactId }`
+  ALONE (`parts/saving.ts#onSaveParty`): a till's sale refuses any other field `409 register_document_immutable`.
+  ⚠ A restore from Pending Changes (`?restore=`) brings back the fields alone: on a stored document `load.ts#mountForm`
+  reads its state first (`readRecordState`: status, number, the read), while the form still takes no typing, and then
+  restores; without it the status stayed 'draft' and a restored issued document re-priced on a party change.

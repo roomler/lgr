@@ -93,6 +93,8 @@ export interface ShellStatus {
     request?: UpdateRequest | null
     /** lgr#976 — the last promise this run withdrew, and why. */
     withdrawn?: { version: string; reason: string; at: number } | null
+    /** #1526 — for how many seconds more the last fiscal command keeps the till in use. */
+    busySecs?: number | null
   }
   /** The desktop's assignment (C06/C07). `managed` means an admin set `startPath`. */
   assignment: { startPath: string | null; managed: boolean }
@@ -315,10 +317,33 @@ export async function checkForUpdates(): Promise<UpdateCheck> {
 /**
  * Install a version the hub offered.
  *
- * Answers `"installing"` or `"deferred"` — a till with a fiscal command in flight is not
+ * Answers `"installing"`, `"deferred"` or (B56) `"waits_for_turn"` — a till with a fiscal command in flight is not
  * interrupted, and one mid-receipt is never interrupted at all. ⚠ `"deferred"` is a promise the
  * shell keeps (lgr#976): `status.update.request` carries it until the install happens.
  */
 export async function installUpdate(version: string): Promise<string> {
   return invoke<string>('install_update', { version })
+}
+
+/** B56 (#1287): the notice of an install in its turn, `seconds` before the till updates. */
+export interface UpdateNotice {
+  version: string
+  seconds: number
+}
+
+/** B56: the notice going up, and coming down (`true`: the install goes on; `false`: put off). */
+export function onUpdateNotice(up: (n: UpdateNotice) => void, down: () => void): void {
+  if (!inShell) return
+  void listen<UpdateNotice>('shell:update-notice', e => up(e.payload))
+  void listen<boolean>('shell:update-notice-end', () => down())
+}
+
+/** B56: the version a notice is up for now, for a page that loads while it is. */
+export async function updateNotice(): Promise<string | null> {
+  return inShell ? invoke<string | null>('update_notice') : null
+}
+
+/** B56: *Not now* on the notice: the install is put off, as for a till in use. */
+export async function updateNotNow(): Promise<boolean> {
+  return inShell ? invoke<boolean>('update_not_now') : false
 }

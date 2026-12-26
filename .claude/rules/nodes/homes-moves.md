@@ -261,6 +261,10 @@ mirror holds ALL of it. Global: `services/biz/move/move-back.service.ts`; the ma
   `{home: 'global', epoch}`. It keeps a read-only copy (its home gate refuses writes). ⚠ A later move
   to that master takes the copy over when lgrai.app's record of the move back allows it (B31,
   `take-over.service.ts`), and is refused otherwise; no administrator's removal of the copy exists yet.
+  ⚠ The take-over replaces the copy while the org is frozen there (`replaceOldCopy`: `discardOrg`, then
+  `importCopy`): for as long as the import, its desktops' rows are missing. A desktop socket or a fiscal bridge
+  that finds no row while the org is not written here, or finds it active again by the check, is never told it is
+  revoked (`goneWhileAway`, #1222): a till deletes its key on that, and an admin must enrol it again.
 
 - ⚠ B42, lgrai.app's half (`move/old-copy.service.ts`): a server's report that it removed its old
   copy of an org is dated by lgrai.app's OWN clock when it heard it (`heardAt`), never by the
@@ -295,3 +299,16 @@ mirror holds ALL of it. Global: `services/biz/move/move-back.service.ts`; the ma
 
 - The org's own address (P3-4) shows a static notice while its server is offline, never a sign-in
   (`api/src/tunnel/notice.ts`).
+
+## A store's server refuses personal data at the move's borders (2026-12-19, FR-20.79, FR-25 §3.11, #1387 S1)
+
+- ⚠ **A move's first import into the server refuses a copy that carries personal data, whatever lgrai.app's
+  preflight said** (`move-bundle.ts#PersonalDataStaysError`, code `personal_data_stays`; the list is
+  `personal-data/sealed-paths.ts#PERSONAL_DATA_MODELS`). It stops on the first such document, so what it wrote before
+  goes as any failed import's does (`removeHalfImport`). The server reports the code with the failure
+  (`failureCode`), and lgrai.app keeps it on the move (`OrgMove.errorCode`, only the codes of `MOVE_FAILURE_CODES`),
+  which the Servers page words in four languages (`servers.move.failure.<code>`).
+- ⚠ **A re-seed and its rollback never refuse**: only `importCopy` asks for the refusal
+  (`ImportOptions.refusePersonalData`, off by default). A re-seed puts back what the server held; refused, it would
+  have left the org frozen, half replaced.
+- The preflight's detail names what the org holds in words (`PERSONAL_DATA_WORDS`), never a model's name.

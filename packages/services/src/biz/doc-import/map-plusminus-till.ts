@@ -30,7 +30,28 @@ export interface TillRow {
   name: string
   qty: number
   value: number
+  /**
+   * #1321: what the row's goods cost, Σ quantity × the line's `averagePrice` (the store's average cost when it
+   * sold). Absent when a line of the row states none: a part of a cost is no cost.
+   */
+  cost?: number
 }
+
+/** A line's cost, quantity × `averagePrice`; null when the line states no average price. */
+export function lineCostOf(l: { quantity?: unknown; averagePrice?: unknown }): number | null {
+  const raw = l?.averagePrice
+  if (raw === undefined || raw === null || raw === '') return null
+  const p = Number(String(raw).replace(',', '.'))
+  const q = Number(String(l?.quantity ?? '').replace(',', '.'))
+  return Number.isFinite(p) && Number.isFinite(q) ? p * q : null
+}
+
+/** Adds a line's cost to a row's running one; NaN marks a row a line of which stated none. */
+export const addCost = (sum: number | undefined, line: { quantity?: unknown; averagePrice?: unknown }): number => {
+  const c = lineCostOf(line)
+  return c === null ? NaN : (sum ?? 0) + c
+}
+const costOut = (c: number | undefined) => (c === undefined || Number.isNaN(c) ? {} : { cost: Math.round(c * 10000) / 10000 })
 
 export interface TillAggregate {
   rows: TillRow[]
@@ -75,11 +96,12 @@ export function aggregateTillDay(docs: PlusMinusDocument[]): TillAggregate {
       const row = byName.get(name) ?? { name, qty: 0, value: 0 }
       row.qty += num(l.quantity)
       row.value += num(l.sum) // absent → 0 (a zero-price line), never guessed from price×qty
+      row.cost = addCost(row.cost, l)
       byName.set(name, row)
     }
   }
 
-  const rows = [...byName.values()].map(r => ({ name: r.name, qty: round2(r.qty), value: round2(r.value) }))
+  const rows = [...byName.values()].map(r => ({ name: r.name, qty: round2(r.qty), value: round2(r.value), ...costOut(r.cost) }))
   const totalQty = round2(rows.reduce((s, r) => s + r.qty, 0))
   const totalValueNet = round2(rows.reduce((s, r) => s + r.value, 0))
   totalValueGross = round2(totalValueGross)

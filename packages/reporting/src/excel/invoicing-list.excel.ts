@@ -4,6 +4,7 @@ import {
 } from './base.excel.js'
 import { exportI18n, statusLabel, paymentMethodLabel, docTypeLabel, type ExportLocale } from '../i18n.js'
 import { invoiceDocI18n } from '../invoice-doc.i18n.js'
+import { printLineColumns, type PrintLineSpec } from '../print-line-columns.js'
 
 export type ExportMode = 'compact' | 'detailed'
 
@@ -18,6 +19,7 @@ export interface InvoiceExportRow {
   dueDate: Date | string
   contactName?: string
   contactTaxId?: string
+  contactVatNumber?: string
   currency: string
   subtotal?: number
   taxTotal?: number
@@ -26,6 +28,11 @@ export interface InvoiceExportRow {
   amountDue?: number
   reference?: string
   notes?: string
+  /** The document's sheet prints these when they hold text (#1253); a list prints none of them. */
+  terms?: string
+  reason?: string
+  /** The print note: the request's own, when it brings one, else the document's (the export route sets it). */
+  printNote?: string
   /** Sum of applied payments grouped by method. Keys absent when no payment of that method. */
   paymentsByMethod?: Partial<Record<PaymentMethod, number>>
   /** Canonical method(s) used by this document, comma-joined when a document mixes methods. */
@@ -49,6 +56,11 @@ interface ListOptions {
   columns?: string[]
   /** Locale for headers, status, and footer labels. Defaults to 'en'. */
   locale?: ExportLocale | string
+  /**
+   * Detailed mode's line table with the line grid's columns (`lineColumns`, #1348), as a document's print takes them
+   * (`print-line-columns.ts`). The rows then carry their documents' whole lines. Left out, the legacy line columns.
+   */
+  lineSpec?: PrintLineSpec
 }
 
 /**
@@ -68,6 +80,8 @@ type RowCellCtx = { row: InvoiceExportRow; line?: InvoiceExportRow['lines'] exte
 interface ColumnDef {
   /** Header lookup key into ExportI18n.header */
   headerKey: keyof ReturnType<typeof exportI18n>['header']
+  /** The heading itself, for a column the export dictionary does not head (a line grid's column). */
+  header?: string
   key: string
   width: number
   modes: ExportMode[]
@@ -79,18 +93,19 @@ const COLUMN_DEFS: Record<string, ColumnDef> = {
   number:       { headerKey: 'number',       key: 'invoiceNumber', width: 20, modes: ['compact','detailed'], value: ({ row }) => row.invoiceNumber },
   type:         { headerKey: 'docType',      key: 'docType',       width: 18, modes: ['compact','detailed'], value: ({ row, locale }) => docTypeLabel(row.type, locale) },
   issueDate:    { headerKey: 'issueDate',    key: 'issueDate',     width: 13, modes: ['compact','detailed'], type: 'date',     value: ({ row }) => toExcelDate(row.issueDate) },
-  dueDate:      { headerKey: 'dueDate',      key: 'dueDate',       width: 13, modes: ['compact'],            type: 'date',     value: ({ row }) => toExcelDate(row.dueDate) },
+  dueDate:      { headerKey: 'dueDate',      key: 'dueDate',       width: 13, modes: ['compact','detailed'], type: 'date',     value: ({ row }) => toExcelDate(row.dueDate) },
   contactName:  { headerKey: 'contactName',  key: 'contactName',   width: 34, modes: ['compact','detailed'], value: ({ row }) => row.contactName || '' },
-  contactTaxId: { headerKey: 'contactTaxId', key: 'contactTaxId',  width: 16, modes: ['compact'],            value: ({ row }) => row.contactTaxId || '' },
+  contactTaxId: { headerKey: 'contactTaxId', key: 'contactTaxId',  width: 16, modes: ['compact','detailed'], value: ({ row }) => row.contactTaxId || '' },
+  contactVatNumber: { headerKey: 'contactVatNumber', key: 'contactVatNumber', width: 16, modes: ['compact','detailed'], value: ({ row }) => row.contactVatNumber || '' },
   status:       { headerKey: 'status',       key: 'status',        width: 16, modes: ['compact','detailed'], value: ({ row, locale }) => statusLabel(row.status, locale) },
   currency:     { headerKey: 'currency',     key: 'currency',      width: 9,  modes: ['compact','detailed'], value: ({ row }) => row.currency },
-  subtotal:     { headerKey: 'subtotal',     key: 'subtotal',      width: 14, modes: ['compact'],            type: 'money',    value: ({ row }) => numOrBlank(row.subtotal) },
-  taxTotal:     { headerKey: 'taxTotal',     key: 'taxTotal',      width: 13, modes: ['compact'],            type: 'money',    value: ({ row }) => numOrBlank(row.taxTotal) },
+  subtotal:     { headerKey: 'subtotal',     key: 'subtotal',      width: 14, modes: ['compact','detailed'], type: 'money',    value: ({ row }) => numOrBlank(row.subtotal) },
+  taxTotal:     { headerKey: 'taxTotal',     key: 'taxTotal',      width: 13, modes: ['compact','detailed'], type: 'money',    value: ({ row }) => numOrBlank(row.taxTotal) },
   total:        { headerKey: 'total',        key: 'total',         width: 15, modes: ['compact','detailed'], type: 'money',    value: ({ row }) => numOrBlank(row.total) },
-  amountPaid:   { headerKey: 'amountPaid',   key: 'amountPaid',    width: 14, modes: ['compact'],            type: 'money',    value: ({ row }) => numOrBlank(row.amountPaid) },
-  amountDue:    { headerKey: 'amountDue',    key: 'amountDue',     width: 14, modes: ['compact'],            type: 'money',    value: ({ row }) => numOrBlank(row.amountDue) },
-  reference:    { headerKey: 'reference',    key: 'reference',     width: 20, modes: ['compact'],            value: ({ row }) => row.reference || '' },
-  paymentMethod:{ headerKey: 'paymentMethod',key: 'paymentMethod', width: 18, modes: ['compact'],            value: ({ row, locale }) => paymentMethodLabel(row.paymentMethod, locale) },
+  amountPaid:   { headerKey: 'amountPaid',   key: 'amountPaid',    width: 14, modes: ['compact','detailed'], type: 'money',    value: ({ row }) => numOrBlank(row.amountPaid) },
+  amountDue:    { headerKey: 'amountDue',    key: 'amountDue',     width: 14, modes: ['compact','detailed'], type: 'money',    value: ({ row }) => numOrBlank(row.amountDue) },
+  reference:    { headerKey: 'reference',    key: 'reference',     width: 20, modes: ['compact','detailed'], value: ({ row }) => row.reference || '' },
+  paymentMethod:{ headerKey: 'paymentMethod',key: 'paymentMethod', width: 18, modes: ['compact','detailed'], value: ({ row, locale }) => paymentMethodLabel(row.paymentMethod, locale) },
   // Line-level (detailed only)
   lineNo:       { headerKey: 'lineNo',       key: 'lineNo',        width: 7,  modes: ['detailed'],           type: 'int',      value: ({ lineNo }) => lineNo ?? 0 },
   description:  { headerKey: 'description',  key: 'description',   width: 42, modes: ['detailed'],           value: ({ line }) => line?.description ?? '' },
@@ -112,6 +127,33 @@ function pickColumns(mode: ExportMode, requested?: string[]): string[] {
   const all = requested?.length ? requested : DEFAULT_COLUMNS[mode]
   // Keep only columns that are defined AND applicable to this mode.
   return all.filter(k => COLUMN_DEFS[k] && COLUMN_DEFS[k].modes.includes(mode))
+}
+
+/** The legacy catalog's line columns: with a `lineSpec` the line grid's columns print in their place. */
+const LEGACY_LINE_KEYS = new Set(['lineNo', 'description', 'quantity', 'unit', 'unitPrice', 'discount', 'taxRate', 'lineTotal'])
+
+/**
+ * Detailed mode's columns with the line grid's (#1348): the document's and the contact's fields, then the line table as
+ * a document's print lays it out (`printLineColumns`), then the document's money columns, which close each line as
+ * the legacy sheet's Total did.
+ */
+function detailedWithLineSpec(requested: string[] | undefined, spec: PrintLineSpec, locale?: string): ColumnDef[] {
+  const docKeys = pickColumns('detailed', requested).filter(k => !LEGACY_LINE_KEYS.has(k))
+  const money = new Set<string>(MONEY_COLUMN_KEYS)
+  const lineDefs: ColumnDef[] = printLineColumns(spec, locale).map(col => ({
+    headerKey: 'description',
+    header: col.heading,
+    key: `line:${col.key}`,
+    width: col.width,
+    modes: ['detailed'],
+    type: col.type,
+    value: ({ line, lineNo }) => (line ? col.value(line, (lineNo ?? 1) - 1) : null),
+  }))
+  return [
+    ...docKeys.filter(k => !money.has(k)).map(k => COLUMN_DEFS[k]),
+    ...lineDefs,
+    ...docKeys.filter(k => money.has(k)).map(k => COLUMN_DEFS[k]),
+  ]
 }
 
 /**
@@ -285,8 +327,9 @@ export async function generateInvoicingListXLSX(opts: ListOptions): Promise<Buff
   const { workbook, tmpFile } = await createWorkbook()
 
   const i18n = exportI18n(opts.locale)
-  const selected = pickColumns(opts.mode, opts.columns)
-  const defs = selected.map(k => COLUMN_DEFS[k])
+  const defs = opts.mode === 'detailed' && opts.lineSpec
+    ? detailedWithLineSpec(opts.columns, opts.lineSpec, opts.locale)
+    : pickColumns(opts.mode, opts.columns).map(k => COLUMN_DEFS[k])
 
   // Header stays on row 1 (no title banner) so the sheet can be filtered and re-imported.
   const worksheet = workbook.addWorksheet(opts.title.substring(0, 30), {
@@ -296,7 +339,7 @@ export async function generateInvoicingListXLSX(opts: ListOptions): Promise<Buff
   worksheet.autoFilter = `A1:${colLetter(defs.length - 1)}1`
 
   worksheet.columns = defs.map(d => ({
-    header: i18n.header[d.headerKey],
+    header: d.header ?? i18n.header[d.headerKey],
     key: d.key,
     width: d.width,
     style: {

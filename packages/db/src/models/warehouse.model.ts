@@ -2,6 +2,7 @@ import { Schema, model, type Document, type Types } from 'mongoose'
 import { tenantPlugin } from '../plugins/tenant.plugin.js'
 import { loweredFieldsPlugin } from '../plugins/lowered-fields.plugin.js'
 import { replicate } from '../replication/declare.js'
+import { WAREHOUSE_COLORS, type WarehouseColor } from 'config/warehouse-colors'
 
 export interface IWarehouseAddress {
   street: string
@@ -29,6 +30,8 @@ export interface IWarehouse extends Document {
   isActive: boolean
   deactivatedAt?: Date
   tags?: string[]
+  /** A key of `config/warehouse-colors` (owner, 2026-12-13): the org menu's badge of the org's default warehouse. */
+  color?: WarehouseColor | null
   nameLower?: string
   codeLower?: string
   createdAt: Date
@@ -54,6 +57,8 @@ const warehouseSchema = new Schema<IWarehouse>(
     isActive: { type: Boolean, default: true },
     deactivatedAt: Date,
     tags: [String],
+    // Null clears it (a body's empty choice): the enum lets null and absent through.
+    color: { type: String, enum: [...WAREHOUSE_COLORS] },
     nameLower: { type: String },
     codeLower: { type: String },
   },

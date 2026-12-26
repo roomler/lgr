@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Db } from 'mongodb'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact, createTestInvoice, createTestOrg } from '../helpers/factories'
+import { orgYearNow, createTestContact, createTestInvoice, createTestOrg } from '../helpers/factories'
 import { mongoose } from 'db/connection'
 import { Invoice, INVOICE_NUMBER_SEQ_KEY } from 'db/models'
 import { withNumberParts } from 'db/plugins/invoice-number-parts'
@@ -22,7 +22,7 @@ import { invoiceNumberParts } from 'migrations/migrations/0024-invoice-number-pa
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
 
-const year = new Date().getFullYear()
+const year = orgYearNow()
 const scratch = mkdtempSync(join(tmpdir(), 'lgr-929-'))
 const db = () => mongoose.connection.db as unknown as Db
 

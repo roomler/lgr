@@ -38,6 +38,7 @@ import { createHash } from 'node:crypto'
 import { join, resolve, sep } from 'node:path'
 import { stat } from 'node:fs/promises'
 import { config, nodeRole } from 'config'
+import { withOneTaxNumber } from 'config/contact-tax-number'
 import { mongoose } from 'db/connection'
 import { assertHomeIsHere } from 'db/home/home'
 import { withDerivedFields } from 'db/plugins/invoice-number-parts'
@@ -52,6 +53,7 @@ import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.
 import { orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { copyCashRegisterOrg } from '../cash-register/copy-org.js'
+import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptWarning, sectionToWrite, untrustedPlan, withoutCredentials } from './restore-bounds.js'
 
 /** Documents per `insertMany`. Large enough to be worth batching, small enough to stay bounded. */
 const INSERT_BATCH = 500
@@ -173,7 +175,8 @@ const hashDoc = (d: any) =>
  * costing the whole document: a restore that drops a field is recoverable, a restore that
  * refuses the row is not.
  */
-function castForModel(modelName: string, doc: any): any {
+function castForModel(modelName: string, raw: any): any {
+  const doc = modelName === 'Contact' ? withOneTaxNumber(raw) : raw   // #1588: the cast would drop an older bundle's `taxId`
   const model: any = mongoose.models[modelName]
   if (!model?.castObject) return doc
   try {
@@ -181,9 +184,7 @@ function castForModel(modelName: string, doc: any): any {
     // `castObject` honours `strict` and can drop `_id`; preserving identity is the whole
     // basis of both the Merge diff and the reference integrity remap relies on.
     if (doc._id !== undefined && cast._id === undefined) {
-      cast._id = mongoose.Types.ObjectId.isValid(doc._id)
-        ? new mongoose.Types.ObjectId(String(doc._id))
-        : doc._id
+      cast._id = mongoose.Types.ObjectId.isValid(doc._id) ? new mongoose.Types.ObjectId(String(doc._id)) : doc._id
     }
     return cast
   } catch {
@@ -277,6 +278,7 @@ export interface RestoreOptions {
   actor?: RestoreActor
   /** FR-13.29 — also put the `docs/` bytes back, when the bundle came with a sidecar. */
   restoreFiles?: boolean
+  bounded?: boolean   // FR-13.26 P2: a role-holder's restore (`backup.restore`), not an operator's: `restore-bounds.ts`
 }
 
 /**
@@ -291,6 +293,7 @@ export async function inspectBundle(
   orgId: string,
   src: RestoreSourceRef,
   actor?: RestoreActor,
+  opts: { bounded?: boolean } = {},   // FR-13.26 P2: a role-holder's, which reads this org's data only
 ): Promise<any> {
   const started = Date.now()
   const resolved = await resolveSource(orgId, src)
@@ -347,10 +350,11 @@ export async function inspectBundle(
       )
     }
 
+    if (opts.bounded) warnings.push(...boundsWarnings(orgId, manifest, byCollection), ...keptWarning(byCollection))   // FR-13.26 P2, said before apply
     const collections: any[] = []
     for (const name of new Set([...byCollection.keys(), ...tenantCollections()])) {
       // Never restored (see `applyRestore`): an older bundle may still carry them.
-      if (bundleExclusion(name)) continue
+      if (bundleExclusion(name) || (opts.bounded && !isOrgSection(name))) continue
       const docs = byCollection.get(name) || []
       // For the people section, `inLive` counts only the bundle's own people that exist live:
       // every other person in the database is outside this org's backup by design.
@@ -388,19 +392,21 @@ export async function inspectBundle(
       warnings.push('this bundle carries no DocFile rows')
     }
 
+    const bundleSha = verified.bundleShaOk && resolved.expectedSha ? resolved.expectedSha : await shaOfFile(resolved.absolutePath)
+    // #1411, as the apply says it; mend 4: with the people and roles it adds (`admits`).
+    const untrusted = opts.bounded ? null : await untrustedPlan(bundleSha, manifest, byCollection, warnings, { orgId, inserted: [], refuse: false })
     await RestoreRun.updateOne({ _id: row._id }, {
       $set: {
         status: 'completed',
         manifestOrgId: String(manifest.orgId),
-        bundleSha256: verified.bundleShaOk && resolved.expectedSha
-          ? resolved.expectedSha
-          : await shaOfFile(resolved.absolutePath),
+        bundleSha256: bundleSha,
         bundleDate: manifest.date,
         bundleKind: manifest.kind,
         bundleAppImageTag: manifest.appImageTag,
         runningAppImageTag: runningTag,
         collections,
         warnings,
+        ...(untrusted ? { admits: untrusted.admits } : {}),
         completedAt: new Date(),
         durationMs: Date.now() - started,
       },
@@ -687,7 +693,7 @@ async function reconcileSequences(
  *
  * Returns the ids it inserted, so a rollback removes exactly those and nobody else.
  */
-async function restorePeople(bundleDocs: any[]): Promise<{
+async function restorePeople(bundleDocs: any[], opts: { trusted: boolean }): Promise<{
   inBundle: number
   present: number
   inserted: number
@@ -699,7 +705,7 @@ async function restorePeople(bundleDocs: any[]): Promise<{
   // token issued before they were lost would validate again the moment they reappear.
   const absent = bundleDocs
     .filter(d => !live.has(String(d?._id)))
-    .map(d => ({ ...d, tokenVersion: (Number(d?.tokenVersion) || 0) + 1 }))
+    .map(d => ({ ...(opts.trusted ? d : withoutCredentials(d)), tokenVersion: (Number(d?.tokenVersion) || 0) + 1 }))
   const { inserted, conflicts } = await insertDocs(PEOPLE_MODEL, absent)
   // Which of the absent ones exist NOW. One refused by the unique email index (the person exists
   // under another record) did not land, and must not be rolled back either.
@@ -854,6 +860,8 @@ export async function applyRestore(
       throw new Error(`bundle schema ${manifest.schemaVersion} is not ${BUNDLE_FORMAT}`)
     }
 
+    if (opts.bounded) assertBounded(orgId, manifest, byCollection)   // FR-13.26 P2: a role-holder's stays inside this org
+    const untrusted = opts.bounded ? null : await untrustedPlan(actualSha, manifest, byCollection, warnings, { orgId, inserted: insertedPeople, refuse: true })   // #1411 (mend 2)
     // ── FR-13.32: the cross-tenant refusal ─────────────────────────────────────
     const crossOrg = String(manifest.orgId) !== String(orgId)
     if (crossOrg && !opts.remap) {
@@ -876,10 +884,10 @@ export async function applyRestore(
         throw new Error('Replace requires the organisation’s slug to be typed to confirm it')
       }
       const blocked = await replaceBlockedReason(orgId, {
-        from: manifest.coversFrom ? new Date(manifest.coversFrom) : undefined,
-        to: manifest.coversTo ? new Date(manifest.coversTo) : undefined,
+        from: manifest.coversFrom ? new Date(manifest.coversFrom) : undefined, to: manifest.coversTo ? new Date(manifest.coversTo) : undefined,
       })
-      if (blocked) throw new Error(blocked)
+      const refused = blocked ?? await (await import('./restore-newer.js')).refusedForNewer(orgId, resolved.filename, byCollection.keys(), manifest)   // FR-20.126 (B47)
+      if (refused) throw new Error(refused)
     }
 
     // ── FR-13.34: the safety bundle, before a single write ─────────────────────
@@ -911,8 +919,9 @@ export async function applyRestore(
 
     // People first, so every membership written below has its person (see `restorePeople`).
     const peopleDocs = byCollection.get(PEOPLE_MODEL) || []
-    if (peopleDocs.length) {
-      const people = await restorePeople(peopleDocs)
+    if (opts.bounded) await boundedPeople(byCollection, warnings, results)   // FR-13.26 P2: no person, and what it keeps
+    else if (peopleDocs.length) {
+      const people = await restorePeople(peopleDocs, { trusted: !untrusted })   // #1411
       insertedPeople.push(...people.insertedIds)
       documentsInserted += people.inserted
       if (people.conflicts) {
@@ -922,19 +931,15 @@ export async function applyRestore(
         )
       }
       results.push({
-        name: PEOPLE_MODEL,
-        inBundle: people.inBundle,
-        inLive: people.present,
-        missing: people.inBundle - people.present,
-        differing: 0,
-        inserted: people.inserted,
-        deleted: 0,
-        skipped: people.inBundle - people.inserted,
+        name: PEOPLE_MODEL, inBundle: people.inBundle, inLive: people.present, missing: people.inBundle - people.present,
+        differing: 0, inserted: people.inserted, deleted: 0, skipped: people.inBundle - people.inserted,
       })
     }
 
-    for (const [name, rawDocs] of byCollection) {
-      if (name === PEOPLE_MODEL) continue
+    for (const [name, bundled] of byCollection) {
+      // FR-13.26 P2 (a bounded restore's kept sections) and #1411 mend 2 (an untrusted bundle's credentials): not written.
+      const rawDocs = name === PEOPLE_MODEL ? null : await sectionToWrite(name, bundled, { bounded: !!opts.bounded, untrusted }, String(orgId), results, warnings)
+      if (!rawDocs) continue
       // ⚠ A section this deployment no longer bundles, from a bundle made before it stopped: node
       // state (FR-20.3) or the scheduler's bookkeeping. Restoring it would rewrite who the org's
       // home is, or revive a job owned by a process that is not here. Reported, never written.
@@ -981,7 +986,7 @@ export async function applyRestore(
       const docs = await personalData.prepare(name, rawDocs, rawDocs.map(d => remapDoc(d, remapTo, String(manifest.orgId), idMap)))
       touched.push(name)
 
-      if (opts.mode === 'replace') {
+      if (opts.mode === 'replace' && !(untrusted && name === 'User')) {   // #1411 mend 5 (N6): `liveMembershipsKept`
         const del: any = await model.collection.deleteMany({
           orgId: new mongoose.Types.ObjectId(String(orgId)),
         })
@@ -1092,6 +1097,7 @@ export async function applyRestore(
         danglingFiles: dangling.sample,
         danglingFileCount: dangling.count,
         warnings,
+        ...(untrusted ? { admits: untrusted.admits } : {}),   // #1411 (mend 4)
         completedAt: new Date(),
         durationMs: Date.now() - started,
       },

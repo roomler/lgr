@@ -55,7 +55,7 @@ beforeAll(async () => {
   await setupTestDB()
   org = await createTestOrg()
   user = await createTestUser(org._id)
-  contact = await createTestContact(org._id, { companyName: 'ТЕСТ КЛИЕНТ ООД', taxId: '999000191', vatNumber: undefined } as any)
+  contact = await createTestContact(org._id, { companyName: 'ТЕСТ КЛИЕНТ ООД', taxNumber: '999000191', vatNumber: undefined } as any)
   const payment = (amount: number, extra: Record<string, unknown> = {}) => ({ date: new Date('2026-09-15'), amount, method: 'cash', origin: 'cash_on_issue', ...extra })
   await imported('unpaid', '3000700101', { status: 'sent', amountPaid: 0, amountDue: 0.8, payments: [] })
   await imported('paid', '3000700102', { status: 'paid', amountPaid: 0.8, amountDue: 0, payments: [payment(0.8, { tendered: 0.8 })] })
@@ -136,7 +136,7 @@ describe('#485 repair — the printed VAT and sum due, back on the stored invoic
   })
 
   it('leaves a contact alone when its invoices print more than one VAT number', async () => {
-    const other: any = await createTestContact(org._id, { companyName: 'ДРУГ', taxId: '123456786', vatNumber: undefined } as any)
+    const other: any = await createTestContact(org._id, { companyName: 'ДРУГ', taxNumber: '123456786', vatNumber: undefined } as any)
     for (const [n, vat] of [['3000700201', 'BG123456786'], ['3000700202', 'BG999999999']] as const) {
       const inv: any = await createTestInvoice(org._id, other._id, { invoiceNumber: `INV-${n}`, lines: [line, line], ...asStored, status: 'sent', amountDue: 0.8 } as any)
       await DocFile.create({

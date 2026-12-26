@@ -170,8 +170,20 @@ them into PRs.
 
 ### 2.2 Issue, print and get paid without leaving the document (slice 2: P5, P6)
 
-- **FR-22.16 (MUST)** Save keeps the user on the saved document, on every invoicing document
-  form.
+- **FR-22.16 (MUST)** A save action that finishes returns to the document's list (reversed by the owner
+  on 2026-12-15, #1264; until then Save kept the user on the saved document).
+  - On every invoicing document form: „Запази", „Издай", „Запази и издай", „Издай и печатай" (after
+    its print) and a bill's „Запази и получи". On the order forms: „Запази", a supplier order's
+    „Изпрати поръчката" and a client order's „Потвърди", which save first. On the stock movement
+    form: „Запази" and „Запази и потвърди". A reservation's quantity saved on its page.
+  - The form stays while the action has not finished or still needs the person: a validation error,
+    a server refusal, the transfer dialog, the payment-method question, a dispatch or receipt
+    overlap question, a fiscal receipt that failed or is in doubt, a delivery receipt still due.
+  - Print, the conversions (FR-22.35), credit and debit notes, payment, attach and import keep
+    their behaviour.
+  - A document is issued or received only with its customer or supplier (#1263): the form says so
+    before anything happens, and the server refuses it on every path (`422 contact_required`). A
+    draft may still lack one.
 - **FR-22.17 (MUST)** The form issues.
   - A draft offers „Издай"; a new or edited document offers „Запази и издай".
   - The stock check and transfer dialog move out of `SalesInvoicesView` into a shared composable
@@ -431,7 +443,8 @@ already delivered took them out of stock a second time, and nothing said so unti
   already returns them.
 - **FR-22.37 (MUST)** Reservations get a screen:
   - Create on the list: client, article, quantity, and a source of free stock in a warehouse or an
-    ORDO allocation, with an optional ORDI line;
+    ORDO allocation, with an optional ORDI line. The new reservation shows in the list, read again,
+    and the user stays there (owner, 2026-12-15, #1264; it opened its page until then);
   - a detail page at `/reservations/:id` with history and links;
   - „Повтори" on a cancelled reservation (#203.7, D-4);
   - partial release;
@@ -481,7 +494,7 @@ already delivered took them out of stock a second time, and nothing said so unti
   and debit note (#203.1, D-8).
 - **FR-22.51 (SHOULD)** ★ (favorites):
   - pins forms (`/new`) and filtered lists;
-  - opens on hover;
+  - opens on a click (hover-open withdrawn, owner, 2026-12-13);
   - appears on the App Hub and the dashboard.
 - **FR-22.52 (SHOULD)** Keyboard:
   - Ctrl+S saves;
@@ -532,7 +545,7 @@ then asserts them.
 | P7-repeat | 4 · only for reservations with a client order | ≤ 4 for every reservation | FR-22.37 |
 | P7-who | 2 + a second page | 1 click, answered on the supplier order | FR-22.40 |
 | *new* P0-new | — | from any page to any new daily document: ≤ 2 clicks | FR-22.49 |
-| *new* P7-new | — | a reservation made on the Reservations list: ≤ 4 clicks, ending on its own page | FR-22.37 |
+| *new* P7-new | — | a reservation made on the Reservations list: ≤ 4 clicks, ending on the list with it in it (#1264; on its own page until 2026-12-15) | FR-22.37 |
 
 ## 4. Owner decisions
 
@@ -698,6 +711,8 @@ the owner asks. Everything merged is on production.
 | 7: counter | FR-22.54, .55 (D-6) | merged: #256. P4-till 8 → 3, P4-backoffice 9 → 6 |
 | 7 | FR-22.60 cash sale → invoice (D-5) | merged: #249 (owned by another session) |
 | 7 | FR-22.56–.59 | FR-21 R5 requirements |
+| owner, 2026-12-15 | FR-22.16 reversed (#1264), the party before an issue (#1263) | the save actions of the document, order and movement forms and of a reservation return to their list; a document is issued or received only with its party. P6 15 → 16 clicks and P7-chain 19 → 23 (the proforma or the order opened again from its list; a new draft order is found by its customer, the list putting the highest number first): what the return costs the walks, P7-chain one over its target of 22 |
+| owner, 2026-12-15 | drafts first on every list (#1296) | under the number a list puts its drafts first: a new draft is the first row of the list its „Запази" returns to. P7-chain 23 → 22 clicks, 9 → 8 typed (the saved order opens from the first row, no search by its customer): its target of 22 again. P6 stays at 16 |
 
 Found along the way and fixed on its own:
 - the fiscal-device address check (#257; S-30, GHSA-5qqr-5jf7-pq2q, published 2026-10-26);

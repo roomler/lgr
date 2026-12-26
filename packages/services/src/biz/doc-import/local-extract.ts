@@ -1,16 +1,16 @@
 /**
  * FR-20.88 (plan step P2-6c): a master reads its own PDFs. Extracting text is poppler and
  * tesseract, nothing that needs a model, so a master runs it itself and only the steps that do
- * (the draft, the line matching) go through lgrai.app (`ocr-client.ts`). With the tools missing
- * (a Windows package before it carries them), extraction still goes through lgrai.app, as P2-6b
- * made it.
+ * (the draft, the line matching) go through lgrai.app (`ocr-client.ts`). With the tools missing,
+ * extraction still goes through lgrai.app, as P2-6b made it.
  *
  * ⚠ The same algorithm as the sidecar's (`packages/ocr-server/src/extract.ts`), on purpose: the
  * native text layer when it holds at least 40 non-space characters, otherwise every page
- * rasterised at 300 dpi and read by `tesseract -l bul --psm 6`. A master and lgrai.app reading the
+ * rasterised at 300 dpi, rid of a table's ruled lines (`scan-rules.ts`, #1529: the same file in both) and
+ * read by `tesseract -l bul --psm 6`. A master and lgrai.app reading the
  * same PDF differently would import it differently. The cross-check test runs both.
  *
- * Where the tools are: `LGR_PDF_TOOLS_DIR` (the supervisor names the package's own `tools/`), else
+ * Where the tools are: `LGR_PDF_TOOLS_DIR` (the supervisor names the Windows package's own `tools/`, FR-20 B33), else
  * `PATH` (a Linux master: the .deb depends on poppler-utils, tesseract-ocr and tesseract-ocr-bul).
  */
 import { execFile } from 'node:child_process'
@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ExtractResult } from './ocr-client.js'
+import { pageWithoutRules } from './scan-rules.js'
 
 const BIG = 1 << 28
 /** A long scan rasterised at 300 dpi and read page by page takes a while; never forever. */
@@ -34,7 +35,8 @@ function run(file: string, args: string[], timeout = TOOL_TIMEOUT_MS): Promise<s
   return new Promise((resolve, reject) => {
     execFile(file, args, { encoding: 'utf-8', maxBuffer: BIG, timeout, windowsHide: true }, (err, stdout, stderr) => {
       if (err) reject(Object.assign(err, { stderr }))
-      else resolve(stdout)
+      // On Windows both write CRLF: the same text as on Linux and on the cloud, or it would parse differently.
+      else resolve(process.platform === 'win32' ? stdout.replaceAll('\r\n', '\n') : stdout)
     })
   })
 }
@@ -45,6 +47,16 @@ function tool(dir: string | undefined, name: string): string {
     for (const candidate of [join(dir, exe), join(dir, 'bin', exe)]) if (existsSync(candidate)) return candidate
   }
   return exe
+}
+
+/**
+ * poppler prints its version on stderr and may exit non-zero for -v. A failure without one is no answer:
+ * on Windows a program whose library is missing starts, says nothing and exits.
+ */
+export async function answersItsVersion(program: string): Promise<void> {
+  await run(program, ['-v'], 10_000).catch((e: any) => {
+    if (!/version/i.test(String(e?.stderr))) throw e
+  })
 }
 
 let cached: { at: number; tools: LocalTools | null } | null = null
@@ -60,12 +72,7 @@ export async function localTools(): Promise<LocalTools | null> {
   const tools: LocalTools = { pdftotext: tool(dir, 'pdftotext'), pdftoppm: tool(dir, 'pdftoppm'), pdfinfo: tool(dir, 'pdfinfo'), tesseract: tool(dir, 'tesseract') }
   let found: LocalTools | null = null
   try {
-    // poppler prints its version on stderr and may exit non-zero for -v: answering at all is enough.
-    for (const t of [tools.pdftotext, tools.pdftoppm, tools.pdfinfo]) {
-      await run(t, ['-v'], 10_000).catch((e: any) => {
-        if (e?.code === 'ENOENT') throw e
-      })
-    }
+    for (const t of [tools.pdftotext, tools.pdftoppm, tools.pdfinfo]) await answersItsVersion(t)
     const langs = await run(tools.tesseract, ['--list-langs'], 10_000)
     if (/^bul$/m.test(langs)) found = tools
   } catch {
@@ -97,12 +104,36 @@ async function nativeText(t: LocalTools, pdf: string): Promise<string> {
   }
 }
 
+/**
+ * The page tesseract is to read: without ruled lines, or as it is when they cannot be taken out. In steps, with
+ * the server's other work between them: on a printed A4 page some 300 of a few milliseconds, and one of 25 to 35, the
+ * unpacking of its picture. A page that is all photograph has had one of 0.4 s. The work on one page is bounded
+ * (`MAX_WORK`): the worst patterns tried took 6 s in all on an A3, with one step of 1.4 s.
+ */
+async function readable(png: string): Promise<string> {
+  try {
+    const work = pageWithoutRules(png)
+    let step = work.next()
+    while (!step.done) {
+      await new Promise(resolve => setImmediate(resolve))
+      step = work.next()
+    }
+    return step.value
+  } catch {
+    return png
+  }
+}
+
 async function tesseractText(t: LocalTools, pdf: string, dir: string, lang = 'bul', dpi = 300): Promise<string> {
   await run(t.pdftoppm, ['-r', String(dpi), '-png', pdf, join(dir, 'page')])
   const pngs = readdirSync(dir).filter(f => f.endsWith('.png')).sort()
   const pages: string[] = []
   // One page at a time: tesseract is already multi-threaded, and a master is also a till's server.
-  for (const png of pngs) pages.push(await run(t.tesseract, [join(dir, png), 'stdout', '-l', lang, '--psm', '6']).catch(() => ''))
+  for (const png of pngs) {
+    const page = await readable(join(dir, png))
+    pages.push(await run(t.tesseract, [page, 'stdout', '-l', lang, '--psm', '6', '--dpi', String(dpi)]).catch(() => ''))
+    rmSync(page, { force: true })
+  }
   return pages.join('\n\n')
 }
 

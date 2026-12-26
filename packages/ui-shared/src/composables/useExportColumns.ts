@@ -23,6 +23,13 @@ export interface ExportColumn {
    * line grid's own columns (`lineColumns`, owner 2026-12-10), so `columns` carries only what it still decides.
    */
   line?: true
+  /** A field of the document's contact: a list export shows these as a group of their own, „Contact fields" (#1348). */
+  contact?: true
+  /**
+   * Offered by a list export only (`filterColumns(…, { list: true })`), in the modes it names. A document's Print dialog
+   * does not offer it: the printed form already names its party in full.
+   */
+  listModes?: ExportMode[]
 }
 
 export const EXPORT_COLUMNS: ExportColumn[] = [
@@ -31,22 +38,27 @@ export const EXPORT_COLUMNS: ExportColumn[] = [
   // Off by default in detailed mode so the single-document Print dialog stays unchanged.
   { key: 'type',         i18n: 'invoicing.documentType',  label: 'Type',        modes: ['compact','detailed'], docs: ['invoice','bill'], defaultOn: true, defaultOnByMode: { detailed: false } },
   { key: 'issueDate',    i18n: 'invoicing.issueDate',     label: 'Issue Date',  modes: ['compact','detailed'], defaultOn: true },
-  { key: 'dueDate',      i18n: 'invoicing.dueDate',       label: 'Due Date',    modes: ['compact'], docs: ['invoice','proforma','offer','bill'], defaultOn: true },
-  { key: 'contactName',  i18n: 'invoicing.contact',       label: 'Contact',     modes: ['compact','detailed'], defaultOn: true },
-  { key: 'contactTaxId', i18n: 'invoicing.taxId',         label: 'Tax ID',      modes: ['compact'], defaultOn: false },
+  { key: 'dueDate',      i18n: 'invoicing.dueDate',       label: 'Due Date',    modes: ['compact'], listModes: ['detailed'], docs: ['invoice','proforma','offer','bill'], defaultOn: true, defaultOnByMode: { detailed: false } },
+  // The contact's fields (#1348): a list export groups them as „Contact fields", in both modes; the EIK and the VAT
+  // number are a list export's only in detailed mode, and the VAT number is never a compact print's.
+  { key: 'contactName',  i18n: 'invoicing.contact',       label: 'Contact',     modes: ['compact','detailed'], defaultOn: true, contact: true },
+  { key: 'contactTaxId', i18n: 'export.contactTaxId',     label: 'EIK',         modes: ['compact'], listModes: ['detailed'], defaultOn: false, contact: true },
+  { key: 'contactVatNumber', i18n: 'export.contactVatNumber', label: 'VAT number', modes: [], listModes: ['compact','detailed'], defaultOn: false, contact: true },
   // Status/currency stay default-on for the detailed (print) flow but start unticked on the
   // compact list exports — those are journal-style reports where both are noise.
   { key: 'status',       i18n: 'common.status',           label: 'Status',      modes: ['compact','detailed'], defaultOn: true, defaultOnByMode: { compact: false } },
   { key: 'currency',     i18n: 'common.currency',         label: 'Currency',    modes: ['compact','detailed'], defaultOn: true, defaultOnByMode: { compact: false } },
   // Net / VAT / gross are the three figures the journal report is read for, so all three
   // are on by default — the totals line sums each of them.
-  { key: 'subtotal',     i18n: 'common.subtotal',         label: 'Subtotal',    modes: ['compact'], defaultOn: true, align: 'end' },
-  { key: 'taxTotal',     i18n: 'invoicing.tax',           label: 'Tax',         modes: ['compact'], defaultOn: true,  align: 'end' },
+  // #1431: every document field a list's compact export offers, its detailed export offers too (`listModes`), unticked
+  // there so the detailed export opens as it did; a document's Print dialog is unchanged.
+  { key: 'subtotal',     i18n: 'common.subtotal',         label: 'Subtotal',    modes: ['compact'], listModes: ['detailed'], defaultOn: true, defaultOnByMode: { detailed: false }, align: 'end' },
+  { key: 'taxTotal',     i18n: 'invoicing.tax',           label: 'Tax',         modes: ['compact'], listModes: ['detailed'], defaultOn: true, defaultOnByMode: { detailed: false }, align: 'end' },
   { key: 'total',        i18n: 'common.total',            label: 'Total',       modes: ['compact','detailed'], defaultOn: true, align: 'end' },
-  { key: 'amountPaid',   i18n: 'invoicing.amountPaid',    label: 'Amount Paid', modes: ['compact'], docs: ['invoice','bill','cash_sale'], defaultOn: false, align: 'end' },
-  { key: 'amountDue',    i18n: 'invoicing.amountDue',     label: 'Amount Due',  modes: ['compact'], docs: ['invoice','bill'], defaultOn: false, align: 'end' },
-  { key: 'reference',    i18n: 'invoicing.reference',     label: 'Reference',   modes: ['compact'], defaultOn: false },
-  { key: 'paymentMethod',i18n: 'invoicing.paymentMethod', label: 'Payment Method', modes: ['compact'], defaultOn: true },
+  { key: 'amountPaid',   i18n: 'invoicing.amountPaid',    label: 'Amount Paid', modes: ['compact'], listModes: ['detailed'], docs: ['invoice','bill','cash_sale'], defaultOn: false, align: 'end' },
+  { key: 'amountDue',    i18n: 'invoicing.amountDue',     label: 'Amount Due',  modes: ['compact'], listModes: ['detailed'], docs: ['invoice','bill'], defaultOn: false, align: 'end' },
+  { key: 'reference',    i18n: 'invoicing.reference',     label: 'Reference',   modes: ['compact'], listModes: ['detailed'], defaultOn: false },
+  { key: 'paymentMethod',i18n: 'invoicing.paymentMethod', label: 'Payment Method', modes: ['compact'], listModes: ['detailed'], defaultOn: true, defaultOnByMode: { detailed: false } },
   // line-level columns (detailed only): the list exports' line rows. A document's print takes the line grid's instead.
   { key: 'lineNo',       i18n: 'invoicing.lineNo',        label: 'Line #',      modes: ['detailed'], defaultOn: true, line: true },
   { key: 'description',  i18n: 'common.description',      label: 'Description', modes: ['detailed'], defaultOn: true, line: true },
@@ -85,16 +97,21 @@ export const CASH_AGG_COLUMNS: ExportColumn[] = [
   { key: 'grossTotal',   i18n: 'common.total',           label: 'Total',      modes: ['compact','detailed'], defaultOn: true, align: 'end' },
 ]
 
+/** Where the columns are offered: a list export (`list`) offers its own columns too (`listModes`). */
+export interface ColumnScope {
+  list?: boolean
+}
+
 /** Columns applicable to the given mode + docType. */
-export function filterColumns(mode: ExportMode, docType: DocType): ExportColumn[] {
+export function filterColumns(mode: ExportMode, docType: DocType, scope: ColumnScope = {}): ExportColumn[] {
   return EXPORT_COLUMNS.filter(c =>
-    c.modes.includes(mode) && (!c.docs || c.docs.includes(docType)),
+    (c.modes.includes(mode) || (!!scope.list && !!c.listModes?.includes(mode))) && (!c.docs || c.docs.includes(docType)),
   )
 }
 
 /** Default on/off selection for a (mode, docType) pair. Per-mode overrides beat defaultOn. */
-export function defaultSelection(mode: ExportMode, docType: DocType): string[] {
-  return filterColumns(mode, docType)
+export function defaultSelection(mode: ExportMode, docType: DocType, scope: ColumnScope = {}): string[] {
+  return filterColumns(mode, docType, scope)
     .filter(c => c.defaultOnByMode?.[mode] ?? c.defaultOn)
     .map(c => c.key)
 }

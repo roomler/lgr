@@ -17,6 +17,9 @@
  */
 import { config } from 'config'
 import { FiscalDevice } from 'db/models'
+import { HomeElsewhereError } from 'db/home/home'
+import { outsideRequest } from 'db/home/request-context'
+import { QUERY_TIME_LIMIT_MS } from 'db/plugins/query-time-limit'
 import { logger } from 'services/logger'
 import { getPrinter, isDeviceConnected } from './fiscal-device.service.js'
 
@@ -32,9 +35,27 @@ const ASK_TIMEOUT_MS = 5_000
 /** Commands that do not reach the device itself: opening and closing the transport. */
 const NOT_THE_DEVICE = new Set(['connect', 'disconnect'])
 
+/** Each device's org, read once: a device never changes org (`updateInOrg` drops `orgId`). */
+const orgOfDevice = new Map<string, string>()
+
+async function orgOf(deviceId: string): Promise<string | null> {
+  const known = orgOfDevice.get(deviceId)
+  if (known) return known
+  // No request's time limit reaches a write made outside one (`outsideRequest`): this read carries its own.
+  const row = (await FiscalDevice.findOne({ _id: deviceId }).select('orgId').maxTimeMS(QUERY_TIME_LIMIT_MS).lean().exec()) as
+    { orgId?: unknown } | null
+  if (!row?.orgId) return null
+  orgOfDevice.set(deviceId, String(row.orgId))
+  return String(row.orgId)
+}
+
 type Writer = (deviceId: string, at: Date) => Promise<unknown>
-const writeToDb: Writer = (deviceId, at) =>
-  FiscalDevice.updateOne({ _id: deviceId }, { $set: { lastCommunicationAt: at } }).exec()
+/** #1481: the write names the device's org, so the home guard checks that org's home, never resolves it from the data. */
+const writeToDb: Writer = async (deviceId, at) => {
+  const orgId = await orgOf(deviceId)
+  if (!orgId) return // no row (a device deleted under its bridge): nothing to keep
+  await FiscalDevice.updateOne({ _id: deviceId, orgId }, { $set: { lastCommunicationAt: at } }).exec()
+}
 let write: Writer = writeToDb
 const lastWritten = new Map<string, number>()
 
@@ -42,6 +63,35 @@ const lastWritten = new Map<string, number>()
 export function setReachWriterForTests(w: Writer | null): void {
   write = w ?? writeToDb
   lastWritten.clear()
+  orgOfDevice.clear()
+}
+
+/**
+ * #1481: a write of the device's reach that did not land. Off the org's home the write guard refuses it, as it must (a
+ * mirror keeps no device's reach), and that is no news: said at debug. Anything else is a warning. Never thrown: the read
+ * that set it going answers all the same.
+ */
+function reachNotKept(what: string, ids: Record<string, string>) {
+  return (err: any): void => {
+    if (err instanceof HomeElsewhereError || err?.name === 'HomeElsewhereError') {
+      logger.debug({ ...ids }, `${what}: the org's home is elsewhere, not kept here`)
+      return
+    }
+    logger.warn({ ...ids, err: err?.message }, what)
+  }
+}
+
+/**
+ * #1481: the device's state as a status read found it (`GET …/fiscal/device/:id/status`): `online` and reached now, or
+ * `offline`. Bookkeeping of the device's reach, as `noteAnswered` is, and not the reader's write: it runs outside the
+ * request (`outsideRequest`), so the read-only route records no write (`readOnlyWrites`), and it is home-guarded by its
+ * `orgId` filter, below the request (`write-guard.ts`). Off the org's home it is refused and skipped quietly; it never
+ * fails the read.
+ */
+export function noteDeviceState(orgId: string, deviceId: string, connected: boolean, now = new Date()): Promise<void> {
+  const $set = connected ? { status: 'online', lastCommunicationAt: now } : { status: 'offline' }
+  return outsideRequest(() => FiscalDevice.updateOne({ _id: deviceId, orgId }, { $set }).exec())
+    .then(() => undefined, reachNotKept('fiscal: could not record the device\'s state', { orgId, deviceId }))
 }
 
 /** The device answered `method` with `result` (`tracked`'s callback). */
@@ -51,9 +101,10 @@ export function noteAnswered(deviceId: string, method: string, result: unknown, 
   if (method === 'getStatus' && (result as { connected?: boolean } | undefined)?.connected === false) return
   if (now - (lastWritten.get(deviceId) ?? 0) < WRITE_EVERY_MS) return
   lastWritten.set(deviceId, now)
-  write(deviceId, new Date(now)).catch((err: any) =>
-    logger.warn({ deviceId, err: err?.message }, 'fiscal: could not record that the device answered'),
-  )
+  // #1481: the answer arrives in the async context of the request that sent the command, a read as often as not
+  // (`GET …/payment-names`, the status read): the reach is no request's write, so it runs outside it. Not awaited.
+  outsideRequest(() => write(deviceId, new Date(now)))
+    .catch(reachNotKept('fiscal: could not record that the device answered', { deviceId }))
 }
 
 /** Was the device reached within the window? Never reached is not. */

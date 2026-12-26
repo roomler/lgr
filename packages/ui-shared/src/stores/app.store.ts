@@ -8,7 +8,7 @@
  */
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { httpClient } from '../composables/useHttpClient'
+import { httpClient, quietly } from '../composables/useHttpClient'
 import {
   getOrg,
   getToken,
@@ -23,7 +23,8 @@ import { getI18n, getVuetify } from '../plugins'
 import { initialLocale, loadLocale } from '../plugins/i18n'
 import { portalHref } from '../nav/navigate'
 import { currentAppId } from '../session/useOrgSession'
-import { setAccessRefetch, setLiveAccess, type LiveAccess } from '../access/live-grant'
+import { currentMembership, setAccessRefetch, setLiveAccess, type LiveAccess } from '../access/live-grant'
+import type { OrgWarehouse } from 'config/warehouse-colors'
 
 export interface User {
   _id: string
@@ -61,6 +62,8 @@ export interface OrgBankDetail {
 export interface OrgClientSettings {
   taxConfig?: { vatEnabled?: boolean; defaultVatRate?: number; vatRates?: { name: string; rate: number }[]; taxIdLabel?: string }
   cashRegister?: { requireConnectedDevice?: boolean }
+  /** FR-35 R6: the payment methods whose documents must be delivered; unset reads `['bank_transfer']` (`config/deliveries`). */
+  invoicing?: { deliveryRequiredPaymentMethods?: string[]; /** #1485: unset is allowed (`config/zero-lines`). */ allowTypedLines?: boolean; /** #1537: unset is no (`config/line-rounding`). */ roundLines?: boolean }
   timezone?: string
 }
 
@@ -70,6 +73,8 @@ export interface Organization {
   slug: string
   /** The PROD / DEV marker (`Org.settings.environment`); absent = no badge. */
   environment?: 'prod' | 'dev'
+  /** The org's own warehouse, its badge in the top bar (owner, 2026-12-13); absent = none. */
+  warehouse?: OrgWarehouse
   baseCurrency?: string
   locale?: string
   taxNumber?: string
@@ -97,7 +102,7 @@ export interface Person {
   lastName: string
   emailVerified?: boolean
   hasPassword?: boolean
-  passwordSetBy?: 'self' | 'admin' | 'legacy' | null
+  passwordSetBy?: 'self' | 'registration' | 'admin' | 'legacy' | null
   providers?: { provider: string; verified: boolean }[]
   /** FR-20.42: on a linked master, the lgrai.app where the person's name, email and password are changed. */
   manageOn?: string | null
@@ -114,6 +119,9 @@ export interface SignInAnswer {
   /** FR-27 P3-5: the role's grant in the org entered (the token carries none). */
   access?: LiveAccess | null
 }
+
+/** How long the page waits for one `/auth/me` before it asks again (#1628). */
+const ACCESS_ASK_MS = 20_000
 
 export const useAppStore = defineStore('app', () => {
   // Auth state: this tab's session (multi-org: each tab keeps its own org, see ui-shared/session).
@@ -193,9 +201,18 @@ export const useAppStore = defineStore('app', () => {
     return data.message as string
   }
 
-  /** S-06 — redeem the code from an activation link. */
-  async function activate(userId: string, code: string): Promise<void> {
-    await httpClient.post('/auth/activate', { userId, token: code })
+  /**
+   * S-06 — redeem an activation link (`body`: its person or membership and its code), with the password its reader
+   * chooses (#1411): it becomes the account's only credential, and every earlier session ends. The answer signs this
+   * browser in (the login's answer) when there is somewhere to land; without a `token` the person signs in themselves.
+   */
+  async function activate(
+    body: { userId: string; token: string } | { identityId: string; token: string },
+    newPassword: string,
+  ): Promise<Partial<SignInAnswer> & { message: string }> {
+    const { data } = await httpClient.post('/auth/activate', { ...body, newPassword })
+    if (data?.token) applySession(data)
+    return data
   }
 
   /**
@@ -335,9 +352,13 @@ export const useAppStore = defineStore('app', () => {
   }
 
   // FR-27.5: a response's new access version asks `/auth/me` again through here.
-  setAccessRefetch(async () => {
-    const { data } = await httpClient.get('/auth/me')
-    applyProfile(data)
+  setAccessRefetch(async (quiet) => {
+    const who = currentMembership()
+    // #1628: a deadline, or a question nobody answers is the last one: the next waits for it.
+    const config = { timeout: ACCESS_ASK_MS }
+    const { data } = await httpClient.get('/auth/me', quiet ? quietly(config) : config)
+    // The tab went to another organisation meanwhile: this answer is not about it.
+    if (who === currentMembership()) applyProfile(data)
     return data.access ?? null
   })
 

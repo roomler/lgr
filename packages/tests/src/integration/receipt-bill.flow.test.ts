@@ -501,6 +501,23 @@ describe('a receipt that names no supplier (FR-22.31a)', () => {
     expect(after.needsSupplier).toBeUndefined()
   }, 60_000)
 
+  it('#1263: a typed bill with no supplier is asked first; „receive anyway" is refused for want of one', async () => {
+    const w = await world()
+    await w.receipt([[w.bolt, 10, 5]], { contactId: null })
+    const bill = await w.typedBill([[w.bolt, 10, 5]], { contactId: null, reference: 'F-NS-1' })
+    const stock = await w.stock(w.bolt)
+
+    // The question issues nothing, and its link writes the supplier the bill lacks (FR-22.31a): it comes first.
+    const asked = await w.receiveBill(bill)
+    expect([asked.status, asked.json.code]).toEqual([409, 'receipt_overlap'])
+    // Received anyway, it would be a bill of nobody's: refused, the draft as it was.
+    const anyway = await w.receiveBill(bill, { acknowledgeOverlap: true })
+    expect([anyway.status, anyway.json.code, anyway.json.party]).toEqual([422, 'contact_required', 'supplier'])
+    const kept = await w.load(bill.id || bill._id)
+    expect([kept.status, kept.invoiceNumber, kept.issue?.leaseUntil ?? null]).toEqual(['draft', bill.invoiceNumber, null])
+    expect(await w.stock(w.bolt)).toBe(stock)
+  }, 60_000)
+
   it('names the supplier in what reads the receipt, and leaves its journal entry alone', async () => {
     const w = await world()
     const r = await w.receipt([[w.bolt, 10, 5]], { contactId: null })
@@ -972,11 +989,13 @@ describe('a receipt that still cannot be billed says why (FR-22.31a)', () => {
       uploadedAt: new Date(Date.now() - 3_600_000),
     } as any)
 
-    // The real rollback books the mirror: a `receipt` that names no supplier.
+    // The real rollback books the mirror, the transfer turned round.
     await deleteDocFiles(w.orgId, String(w.user._id), [String(doc._id)], { rollback: true, execute: true })
-    const mirror: any = await StockMovement.findOne({ orgId: w.orgId, type: 'receipt', status: 'completed', contactId: null }).lean().exec()
-    expect(mirror).toBeTruthy()
+    const mirror: any = await StockMovement.findOne({ orgId: w.orgId, reversalOf: outId }).lean().exec()
+    expect(mirror).toMatchObject({ type: 'transfer', status: 'completed', toWarehouseId: w.warehouse._id })
     expect(await w.stock(w.bolt)).toBe(10)
+    // One booked before #1602 is a `receipt` that names no supplier, and only its note says what it is.
+    await StockMovement.updateOne({ _id: mirror._id }, { $set: { type: 'receipt' }, $unset: { reversalOf: 1 } })
 
     expect(await page(w, mirror)).toMatchObject({ billable: false, notBillable: { code: 'receipt_is_reversal' } })
     expect((await w.fromReceipt([mirror._id], { contactId: String(w.supplier._id) })).json.code).toBe('receipt_is_reversal')

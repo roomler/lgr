@@ -48,8 +48,9 @@
     <!-- FR-27.7: a page the role does not open shows why instead; its view never mounts. -->
     <NotAvailable v-if="pageAccess.state.value === 'blocked'" :page="pageAccess.page.value" />
     <v-progress-linear v-else-if="pageAccess.state.value === 'waiting'" indeterminate color="primary" data-testid="page-access-waiting" />
-    <!-- FR-24.6: `viewKey` remounts the view when a page opens the same view it shows. -->
-    <router-view v-else :key="viewKey" />
+    <!-- FR-24.6: `viewKey` remounts the view when a page opens the same view it shows; #1274: the record key, when the
+         view moves from one stored record onto another (`useRecordViewKey`). -->
+    <router-view v-else :key="`${viewKey}:${recordViewKey}`" />
   </AppShell>
 </template>
 
@@ -66,9 +67,11 @@ import AppShell from './AppShell.vue'
 import TopMenuBar, { type TopMenuItem, type TopMenuChild } from './TopMenuBar.vue'
 import PendingChangesPanel from './PendingChangesPanel.vue'
 import NotAvailable from './NotAvailable.vue'
+import { untilAccessSettled } from 'ui-shared/access/live-grant'
 import { usePageAccess } from 'ui-shared/access/page-access'
 import { appHomeHref, goTo, portalHref } from 'ui-shared/nav/navigate'
 import { inModule, pendingRestoreUrl, viewKey } from 'ui-shared/nav/open-page'
+import { useRecordViewKey } from 'ui-shared/nav/record-view-key'
 import { useFiscalBridge } from 'ui-shared/composables/useFiscalBridge'
 import { useFiscalBridgeAlerts } from 'ui-shared/composables/useFiscalBridgeAlerts'
 import { useAppStore } from 'ui-shared/stores/app.store'
@@ -92,6 +95,7 @@ const pendingChangesOpen = ref(false)
 const bridge = useFiscalBridge()
 useFiscalBridgeAlerts()
 const pageAccess = usePageAccess()
+const recordViewKey = useRecordViewKey()
 
 function child(item: ModuleMenuItem): TopMenuChild {
   if (item.divider) return { label: '', divider: true }
@@ -139,6 +143,8 @@ onMounted(async () => {
     if (appStore.currentOrg?.id && !pendingChangesStore.currentOrgId) pendingChangesStore.load(appStore.currentOrg.id, jwtUserId())
   }
   loadPending()
+  // #1628: with the role unread the server answers none of this; asked then, the apps stayed switched off for good.
+  await untilAccessSettled()
   if (!appStore.user && appStore.token) {
     await appStore.fetchProfile()
   }

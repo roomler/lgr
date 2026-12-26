@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import type { Elysia } from 'elysia'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { forgetDevices, tillApp, tillWorld, type TillWorld } from '../helpers/till-world'
-import { draftOf, raw, send } from '../helpers/receipt-world'
+import { draftOf, raw, send, shown } from '../helpers/receipt-world'
 import { printableDocument } from 'api/src/invoicing/lib/invoice-pdf'
 import { buildInvoiceHtml } from 'reporting/pdf/invoice.pdf'
 import { Invoice } from 'db/models'
@@ -78,4 +78,24 @@ describe('the invoice a note corrects, on its printout', () => {
 
     expect(doc.relatedInvoiceRef).toBeUndefined()
   })
+})
+
+// #1253: a note's form binds its Reason box to `reason`, which neither the routes nor the model held, so what was typed
+// there was dropped on save and never printed.
+describe('a note\'s reason (#1253)', () => {
+  for (const type of ['credit_note', 'debit_note']) {
+    it(`a ${type} keeps its reason on create and on edit, gives it back to its form, and prints it`, async () => {
+      const w = await tillWorld(app, { device: false })
+      const inv = await issued(w)
+      const note = await draftOf(w, { type, method: 'bank_transfer', extra: { relatedInvoiceId: inv.id, contactId: inv.contactId, reason: 'Върната стока' } })
+      expect((await raw(note.id)).reason).toBe('Върната стока')
+
+      const edited = await w.call('PUT', `/invoices/${note.id}`, { contactId: inv.contactId, reason: 'Отстъпка за качество' })
+      expect(edited.status).toBe(200)
+
+      expect((await shown(w, note.id)).reason).toBe('Отстъпка за качество')
+      const html = printed(await printableDocument(w.orgId, await raw(note.id)))
+      expect(html).toContain('<td class="k">Основание:</td><td class="v doc-text">Отстъпка за качество</td>')
+    })
+  }
 })

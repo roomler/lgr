@@ -69,6 +69,9 @@ export function counterAtIssue(orgId: string, id: string, user: any, key?: strin
   const refusedAfterIssue = async (e: RegisterRefusal) => ({
     invoice: await r.invoices.findOne({ id, orgId }),
     receiptError: e.message,
+    // FR-9.12 (#1349): the device owes a session's Z, met in the receipt's own turn: said by its code, `reason` and
+    // `sessions`, which the page says in the org's language, never as the English of `receiptError`.
+    ...(e.body.code === 'z_owed' ? { receiptCode: 'z_owed', receiptRefusal: { code: 'z_owed', reason: e.body.reason, sessions: e.body.sessions } } : {}),
     ...(e.body.stornos ? { refunded: e.body.refunded, stornos: e.body.stornos } : {}),
   })
   /** What an issue's refund answers. What printed stands, and it says when the rest stopped because the note moved. */

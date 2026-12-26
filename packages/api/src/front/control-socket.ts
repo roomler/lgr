@@ -20,11 +20,39 @@
  */
 import { chmodSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { instanceNames } from 'config'
+import { countWork } from 'services/background/work-in-flight'
+import type { AtWork } from './at-work.js'
 import { FRONT_HEADER, secretMatches } from './front-guard.js'
 
 export interface ControlHandlers {
   status: () => Promise<Record<string, unknown>> | Record<string, unknown>
-  /** Begin the graceful stop. Called after the answer has gone out. */
+  /**
+   * B44: how many fiscal operations are in flight, `{ fiscalInFlight }`, read from memory only, no database: the
+   * supervisor asks it each second while the API stops (`packages/server/src/child.rs#FISCAL_ASK`) and keeps its long
+   * grace while it says one is, so it must answer in time on a loaded shop PC where `/status` may not.
+   */
+  fiscal?: () => Record<string, unknown>
+  /**
+   * #1283 (FR-20 B52): whether anything is still at work here, and what (`front/at-work.ts`), from memory only, as
+   * `fiscal`: a handover's drain asks it every 100 ms.
+   */
+  work?: () => AtWork
+  /**
+   * #1283 (FR-20 B52): `POST /drain` pauses the schedulers for a handover, or renews the pause, and answers for how long
+   * it holds; `POST /drain/end` ends it (`scheduler/registry.ts#pauseSchedulers`). A master's only.
+   */
+  drain?: { begin: () => Record<string, unknown>; end: () => Record<string, unknown> }
+  /**
+   * FR-20.127 (B52): the moves of an organization this server has in work, by their own record (`moves-in-work.ts`): no
+   * handover begins, and a drain is called off, while there is one. It reads the database. A master's only.
+   */
+  moves?: () => Promise<{ inWork: string[] }>
+  /**
+   * Begin the graceful stop. Called after the answer has gone out, but for `POST /stop?onlyIfIdle=1` (FR-20.127, B52), a
+   * handover's: judged by {@link work} and begun in one turn of this loop, so nothing begins between, or refused with a
+   * 409 that names what is at work.
+   */
   stop: (reason: string) => void
   /**
    * FR-20.20 (plan step P1-8d): back up every org homed here, now, and answer once it is done. The
@@ -45,6 +73,11 @@ export interface ControlHandlers {
    * answer says `released`.
    */
   migrations?: { release: () => Promise<Record<string, unknown>> }
+  /**
+   * B51 step 3: the supervisor's word to an API that stands by to serve (`front/standby.ts#serve`), in the handover's
+   * hold, with the names of the APIs it knows are gone (`?gone=`, FR-20.127). Answers once it serves (`serving: true`, the word), or why it does not (500: it stays a standby).
+   */
+  serve?: (gone: string[]) => Promise<{ serving: boolean } & Record<string, unknown>>
 }
 
 export interface ReplicationHandlers {
@@ -69,15 +102,36 @@ export interface ReplicationHandlers {
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
+/**
+ * #1283: the asks that write, each counted as work while it runs (`GET /work`), also when the supervisor has given up on
+ * its answer. Not the reads: a mirror's page or a file's chunk cut by a stop is asked again of the next API.
+ */
+const WRITES = new Set(['/backup', '/replication/resend', '/serve'])
+
 export function startControlSocket(path: string, secret: string, handlers: ControlHandlers): { close: () => void } {
   mkdirSync(dirname(path), { recursive: true })
   // A socket left by a crash would make the bind fail, and its directory belongs to us alone.
   rmSync(path, { force: true })
-  const answer = async (request: Request): Promise<Response> => {
+  const answer = (request: Request): Promise<Response> => {
+    const { pathname, searchParams } = new URL(request.url)
+    return WRITES.has(pathname) ? countWork('control', pathname, () => route(request, pathname, searchParams)) : route(request, pathname, searchParams)
+  }
+  const route = async (request: Request, pathname: string, asked: URLSearchParams): Promise<Response> => {
     if (!secretMatches(request.headers.get(FRONT_HEADER), secret)) return json(403, { code: 'front_required' })
-    const { pathname } = new URL(request.url)
+    if (request.method === 'GET' && pathname === '/work' && handlers.work) return json(200, handlers.work())
+    if (request.method === 'POST' && pathname === '/drain' && handlers.drain) return json(200, handlers.drain.begin())
+    if (request.method === 'POST' && pathname === '/drain/end' && handlers.drain) return json(200, handlers.drain.end())
+    if (request.method === 'GET' && pathname === '/moves' && handlers.moves) {
+      // One that cannot be read is said so, never answered as none.
+      return handlers.moves().then(moves => json(200, moves), () => json(500, { code: 'moves_unreadable' }))
+    }
+    if (request.method === 'GET' && pathname === '/fiscal' && handlers.fiscal) return json(200, handlers.fiscal())
     if (request.method === 'GET' && pathname === '/status') return json(200, await handlers.status())
     if (request.method === 'GET' && pathname === '/setup' && handlers.setup) return json(200, await handlers.setup())
+    if (request.method === 'POST' && pathname === '/serve' && handlers.serve) {
+      const answer = await handlers.serve(instanceNames(asked.get('gone')))
+      return json(answer.serving ? 200 : 500, answer)
+    }
     if (request.method === 'POST' && pathname === '/migrations/release' && handlers.migrations) return json(200, await handlers.migrations.release())
     if (request.method === 'POST' && pathname === '/backup' && handlers.backup) {
       // Awaited: the helper switches only on an answer that says the backup is done.
@@ -92,6 +146,13 @@ export function startControlSocket(path: string, secret: string, handlers: Contr
         if (e?.status === 400) return json(400, { code: 'bad_request', message: String(e.message ?? e) })
         throw e
       }
+    }
+    if (request.method === 'POST' && pathname === '/stop' && asked.has('onlyIfIdle') && handlers.work) {
+      // ⚠ No await between the look and the stop.
+      const work = handlers.work()
+      if (!work.idle) return json(409, { code: 'at_work', ...work })
+      handlers.stop('control socket, nothing at work')
+      return json(202, { ok: true, stopping: true })
     }
     if (request.method === 'POST' && pathname === '/stop') {
       // Answered first: the stop closes this socket, and the supervisor waits for the exit.

@@ -3,11 +3,16 @@ import { describe, it, expect } from 'bun:test'
 // web app (not a workspace dependency / not symlinked in node_modules), so we reach the
 // source file by path rather than by package name. The module has zero runtime imports
 // (only `import type`, which bun elides), so this loads cleanly.
+import { readFileSync } from 'fs'
+import { resolve } from 'path'
 import {
   buildPayload,
+  buildPayloadLines,
   buildProductUpdates,
   computeTotals,
   copyOfDocument,
+  unpricedGoods,
+  noteFromInvoice,
   linesFromRelatedInvoice,
   MAX_PRICE_TIERS,
   resolvesSalesPrice,
@@ -385,12 +390,12 @@ describe('copyOfDocument — „Копирай" starts a new draft as another do
     lines: [{
       productId: 'p-1', description: 'Bolt', quantity: 3, unit: 'box', unitPrice: 12.5, discount: 10, taxRate: 20,
       warehouseId: 'w-1', priceExplanation: [{ type: 'base', price: 12.5 }],
-      orderRef: { reservationId: 'res-1' }, sourceText: 'OCR', cashSaleLineId: 'csl-1',
+      orderRef: { reservationId: 'res-1' }, sourceText: 'OCR', priceUnstated: true, cashSaleLineId: 'csl-1',
     }],
   }
 
   it('takes the partner, terms and lines as they were sold — the copied price stays the price', () => {
-    const c = copyOfDocument(source)
+    const c = copyOfDocument(source, 'EUR')
     expect(c).toMatchObject({
       contactId: 'c-1', relatedInvoiceId: 'inv-0', currency: 'USD', exchangeRate: 0.92, paymentMethod: 'card',
       notes: 'n', terms: 't', footer: 'f', reason: 'r', placeOfTransaction: 'София', tags: ['vip'],
@@ -403,18 +408,44 @@ describe('copyOfDocument — „Копирай" starts a new draft as another do
   })
 
   it('leaves behind what belongs to the original alone', () => {
-    const c: any = copyOfDocument(source)
+    const c: any = copyOfDocument(source, 'EUR')
     for (const k of ['invoiceNumber', 'draftNumber', 'status', 'issueDate', 'dueDate', 'reference', 'printNote', 'companionNote']) {
       expect(c).not.toHaveProperty(k)
     }
     // A copy must not draw on the reservations the original consumed, nor carry its import wording.
-    for (const k of ['orderRef', 'sourceText', 'cashSaleLineId']) expect(c.lines[0]).not.toHaveProperty(k)
+    for (const k of ['orderRef', 'sourceText', 'priceUnstated', 'cashSaleLineId']) expect(c.lines[0]).not.toHaveProperty(k)
+  })
+
+  it('keeps the mark of a line whose document prints no price while it has none, and names its goods (#1580)', () => {
+    const line = (over: object) => ({ productId: 'p', description: 'Bolt', quantity: 1, unitPrice: 0, ...over })
+    const c = copyOfDocument({ lines: [line({ priceUnstated: true }), line({ priceUnstated: true, unitPrice: 2, description: 'Nut' }), line({ description: 'Gift' })] }, 'EUR')
+    expect(c.lines.map(l => l.priceUnstated)).toEqual([true, undefined, undefined])
+    expect(unpricedGoods([...c.lines, ...c.lines, { description: 'Text', unitPrice: 0, priceUnstated: true }] as any)).toBe('„Bolt“')
+    expect(unpricedGoods(undefined)).toBe('')
+  })
+
+  it('has its own rate only in another currency than the org\'s; so has a note of an invoice (#1587)', () => {
+    for (const start of [copyOfDocument, noteFromInvoice]) {
+      const rate = (currency: string | undefined, base: string) => start({ currency, exchangeRate: 1.95583, lines: [] }, base).exchangeRate
+      expect([start.name, rate('EUR', 'EUR'), rate(undefined, 'EUR'), rate('USD', 'EUR'), rate('EUR', 'BGN')]).toEqual([start.name, 1, 1, 1.95583, 1.95583])
+    }
   })
 
   it('reads a contact given by id, and a document without the optional parts', () => {
-    const c = copyOfDocument({ contactId: 'c-9', lines: [] })
+    const c = copyOfDocument({ contactId: 'c-9', lines: [] }, 'EUR')
     expect(c).toMatchObject({ contactId: 'c-9', relatedInvoiceId: '', exchangeRate: 1, tags: [], lines: [] })
     expect(c).not.toHaveProperty('billingAddress')
+  })
+})
+
+describe('#1580: an imported bill\'s line the document prints no price of', () => {
+  const config = Object.values(DOCUMENT_CONFIGS).find(c => c.docType === 'purchase_invoice')!
+  const saved = (unitPrice: number) => buildPayloadLines([{ productId: 'p-1', description: 'Bolt', quantity: 3, unitPrice, taxRate: 20, priceUnstated: true }], config)[0]!.priceUnstated
+  it('stays marked as the form saves it, until a person gives it a price', () => {
+    expect([saved(0), saved(2)]).toEqual([true, undefined])
+    // Both ways a line enters the form: the import's document, and the stored one.
+    const load = readFileSync(resolve(import.meta.dir, '../../../web/src/modules/invoicing/composables/document-form/parts/load.ts'), 'utf8')
+    expect(load.match(/priceUnstated: l\.priceUnstated \|\| undefined/g)).toHaveLength(2)
   })
 })
 
@@ -460,10 +491,24 @@ describe('buildPayload — cash sale', () => {
         { productId: 'p6', description: 'Coffee', quantity: 2, unit: 'pcs', unitPrice: 3, taxRate: 20, taxAmount: 1.2, lineTotal: 7.2, warehouseId: 'w4' },
       ],
       subtotal: 6,
+      // Owner, 2026-12-13: a cash sale takes a line discount, and says its total, as an invoice does.
+      discountTotal: 0,
       total: 7.2,
       notes: 'Walk-in',
       tags: [],
     })
+  })
+
+  it('sends each line\'s discount and the discount total, off the till\'s total (owner, 2026-12-13)', () => {
+    const sale = { ...state, lines: [
+      { productId: 'p6', description: 'Coffee', quantity: 2, unit: 'pcs', unitPrice: 3, discount: 10, taxRate: 20, warehouseId: 'w4' },
+      { productId: 'p7', description: 'Tea', quantity: 1, unit: 'pcs', unitPrice: 5, taxRate: 20, warehouseId: 'w4' },
+    ] }
+    const p = wire(buildPayload(sale, DOCUMENT_CONFIGS.cash_sale))
+    // 6 less 10 % is 5.40, at 20 % 6.48; 5 at 20 % is 6. The till's total of both: 12.48, 0.60 of it off.
+    expect(p.lines.map((l: any) => [l.discount, l.taxAmount, l.lineTotal])).toEqual([[10, 1.08, 6.48], [undefined, 1, 6]])
+    expect({ subtotal: p.subtotal, discountTotal: p.discountTotal, total: p.total }).toEqual({ subtotal: 11, discountTotal: 0.6, total: 12.48 })
+    expect(computeTotals(sale.lines, DOCUMENT_CONFIGS.cash_sale)).toMatchObject({ discountTotal: 0.6, taxTotal: 2.08, total: 12.48 })
   })
 
   it('drops empty contactId and never emits a due date', () => {
@@ -491,14 +536,15 @@ describe('buildPayload — cash sale', () => {
 
   // #554: the server stores the VAT the device takes out of the gross per rate these lines give it. The form shows
   // that, and its „Словом" note's tax base is that net, so the saved document, its view and its print agree.
-  it('shows the VAT and net the server stores: the device\'s, a cent from each rate\'s own rounding here', () => {
+  it('shows the VAT and net the server stores: the device\'s, out of lines at full precision (#1368)', () => {
     const line = (productId: string, quantity: number, unitPrice: number, taxRate: number) => ({ productId, description: productId, quantity, unit: 'pcs', unitPrice, taxRate, warehouseId: 'w4' })
     const lines = [line('strainer', 1, 4.2233, 20), line('washer', 2, 0.1234, 20), line('pipe', 1, 5.5555, 9)]
     const t = computeTotals(lines, DOCUMENT_CONFIGS.cash_sale)
-    // Each rate's own rounding says 1.39 and 10.03; the device is given 5.37 and 6.05 and takes 0.90 + 0.50 out.
-    expect(t).toEqual({ subtotal: 10.02, discountTotal: 0, taxTotal: 1.4, total: 11.42 })
+    // Lines rounded one by one (5.07 + 0.30 = 5.37 and 6.06) once gave the device 5.37 and 6.05, VAT 0.90 + 0.50.
+    // At full precision they come to 5.36412 and 6.055495: the device is given 5.36 and 6.06, VAT 0.89 + 0.50.
+    expect(t).toEqual({ subtotal: 10.03, discountTotal: 0, taxTotal: 1.39, total: 11.42 })
     // The payload carries the lines the server shares the total by.
-    expect(wire(buildPayload({ ...state, lines }, DOCUMENT_CONFIGS.cash_sale)).lines.map((l: any) => l.lineTotal)).toEqual([5.07, 0.3, 6.06])
+    expect(wire(buildPayload({ ...state, lines }, DOCUMENT_CONFIGS.cash_sale)).lines.map((l: any) => l.lineTotal)).toEqual([5.06796, 0.29616, 6.055495])
   })
 })
 

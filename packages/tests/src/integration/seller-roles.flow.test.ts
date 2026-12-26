@@ -224,7 +224,7 @@ describe('transfers only (FR-26.7)', () => {
 
 describe('prices, stock control, the portal, payments', () => {
   it('are refused to the Seller and open to an admin', async () => {
-    for (const rest of ['/warehouse/price-list', '/warehouse/inventory-count', '/warehouse/cost-layer/valuation', '/invoicing/payment-order', '/invoicing/cash-order', '/dashboard/summary']) {
+    for (const rest of ['/warehouse/price-list', '/warehouse/inventory-count', '/invoicing/payment-order', '/invoicing/cash-order', '/dashboard/summary']) {
       const r = await request('GET', rest, tokens.seller)
       expect({ rest, status: r.status }).toEqual({ rest, status: 403 })
     }
@@ -436,9 +436,10 @@ describe('the App Hub', () => {
     expect(apps.map(a => a.id).sort()).toEqual([...APP_IDS].sort())
   })
 
-  it('a Seller gets Invoicing and Inventory', async () => {
+  // FR-35 (#1437): and Orders & Deliveries, for its Deliveries alone (the owner, 2026-12-20).
+  it('a Seller gets Invoicing, Inventory and Orders & Deliveries', async () => {
     const { json } = await request('GET', '/apps', tokens.seller)
-    expect(json.apps.map((a: any) => a.id).sort()).toEqual(['inventory', 'invoicing'])
+    expect(json.apps.map((a: any) => a.id).sort()).toEqual(['inventory', 'invoicing', 'orders'])
   })
 })
 
@@ -464,7 +465,7 @@ describe('assigning a role takes effect (FR-26.9)', () => {
     expect([role.templateKey, role.isBuiltin]).toEqual(['seller', true])
     // The role is live: the session issued before the change is the Seller's now, with no sign-out.
     const { json } = await request('GET', '/apps', token)
-    expect(json.apps.map((a: any) => a.id).sort()).toEqual(['inventory', 'invoicing'])
+    expect(json.apps.map((a: any) => a.id).sort()).toEqual(['inventory', 'invoicing', 'orders'])
   })
 
   it('an edit that changes nothing of the grant leaves the sessions alone', async () => {

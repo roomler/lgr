@@ -59,6 +59,7 @@
 import { formatDateTime } from 'ui-shared/format'
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { warningText } from 'ui-shared/composables/docWarningText'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
@@ -95,7 +96,8 @@ function actorName(item: any) {
   if (u && typeof u === 'object') return [u.firstName, u.lastName].filter(Boolean).join(' ') || u.username || u.email || ''
   return item.operatorCode || ''
 }
-function fmt(v: any) { return v === null || v === undefined ? '∅' : String(v) }
+/** A number the role may not see comes as a sentence, which has its own in the reader's language. */
+function fmt(v: any) { return v === null || v === undefined ? '∅' : warningText(String(v), t) }
 
 async function reload() {
   loading.value = true

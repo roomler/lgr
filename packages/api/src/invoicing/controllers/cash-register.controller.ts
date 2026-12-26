@@ -1,4 +1,4 @@
-import { FiscalRoute, deviceFromJournalDocument, deviceFromSettledDocument } from 'fiscal/fiscal-route'
+import { FiscalRoute, deviceFromJournalStorno, deviceFromSettledDocument, deviceFromUnsentSale } from 'fiscal/fiscal-route'
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { orgDao } from 'services/dao/org.dao'
@@ -10,6 +10,7 @@ import { SETTLEABLE_TYPES, settleInDoubt } from 'services/biz/cash-register/sett
 import { RegisterRefusal } from 'services/biz/cash-register/register.service'
 import { can } from 'services/biz/access/evaluate'
 import { deviceless, settleDevice, stornoDoor } from '../lib/cash-register-till.js'
+import { printReceiptLater } from '../lib/print-later.js'
 
 /**
  * FR-21.12 — the cash-register journal („Касови продажби").
@@ -119,8 +120,27 @@ export const cashRegisterController = new Elysia({ prefix: '/org/:orgId/cash-reg
       }
       return { document: await getJournalDocument(orgId, id) }
     },
-    { isSignIn: true, fiscalDevice: deviceFromSettledDocument, body: t.Object({ printed: t.Boolean(), receiptNumber: t.Optional(t.String({ maxLength: 20 })), confirmNumber: t.Optional(t.Boolean()) }) },
+    { isSignIn: true, fiscalDevice: deviceFromSettledDocument, body: t.Object({ printed: t.Boolean(), receiptNumber: t.Optional(t.String({ maxLength: 20 })), confirmNumber: t.Optional(t.Boolean()),
+      // #1583: LGR's print failed and this person printed it on the device by hand; with a number, the slip's date and time.
+      // #1617: whether LGR's own receipt came out beside what a person settled; and what became of one that came out beside the number on record.
+      cameOut: literal('none', 'reversed'),
+      // #1632: and a number typed wrong for LGR's own, said to be reversed since, that is taken back.
+      takeBack: t.Optional(t.String({ maxLength: 20 })),
+      ownReceipt: t.Optional(t.Boolean()), corrects: t.Optional(t.String({ maxLength: 20 })), byHand: t.Optional(t.Boolean()), printedAt: t.Optional(t.String({ maxLength: 40 })) }) },
   )
+  // #1553: the receipt of a sale nothing was ever sent of, once, while its session is open.
+  .post('/documents/:id/print-receipt', async ({ params: { orgId, id }, user, status }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    try {
+      const sale = await printReceiptLater(orgId, user, id)
+      if (!sale) return status(404, { message: 'Receipt not found' })
+      const { receiptError, fiscal } = sale.register
+      return { document: await getJournalDocument(orgId, id), printed: fiscal.state === 'printed', ...(receiptError ? { receiptError } : {}) }
+    } catch (e: any) {
+      if (e instanceof RegisterRefusal) return status(e.statusCode, e.body)
+      throw e
+    }
+  }, { isSignIn: true, fiscalDevice: deviceFromUnsentSale })
   .post(
     '/documents/:id/storno',
     async ({ params: { orgId, id }, body, user, status, headers }) => {
@@ -152,7 +172,7 @@ export const cashRegisterController = new Elysia({ prefix: '/org/:orgId/cash-reg
       return 'status' in out ? status(out.status, out.body) : out
     },
     {
-      isSignIn: true, fiscalDevice: deviceFromJournalDocument,
+      isSignIn: true, fiscalDevice: deviceFromJournalStorno,
       body: t.Object({
         reason: t.Union([t.Literal('operator_error'), t.Literal('customer_return'), t.Literal('price_reduction'), t.Literal('tax_base_reduction')]),
         /** The open session a till sale's refund leaves; a back-office sale takes none. */

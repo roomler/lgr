@@ -137,9 +137,8 @@ test('P3 bill: the supplier invoice for goods already received', async ({ page, 
   await walk.fill(page.getByLabel('Покупна фактура №'), supplierNo, 'supplier invoice number')
   await walk.click(page.locator('.form-actions-bar').getByRole('button', { name: 'Запази и получи' }), '„Запази и получи"')
   await expect(page.locator('.v-snackbar .v-snackbar__content')).toContainText('стоката е заприходена с разписката')
-  // The bill's CURRENT status (the pipeline in the action bar shows every step, received or not).
-  await expect(page.locator('.doc-banner-meta .v-chip')).toHaveText('Получена')
-  await expect(page.locator('.form-header-bar')).toContainText(/BILL-\d{4}-\d+/)
+  // #1264 (owner, 2026-12-15): received, the bills list; the bill stayed open until then.
+  await page.waitForURL(/\/invoicing\/bills(\?|$)/)
   await walk.shot('bill-received')
 
   const result = walk.finish()
@@ -148,6 +147,11 @@ test('P3 bill: the supplier invoice for goods already received', async ({ page, 
   const s1 = { p13: await stock(api, p13._id, wh._id), p14: await stock(api, p14._id, wh._id) }
   const bill = (await api.get(`/invoices/${billId}`)).invoice
   const movementsAfter = (await api.get('/warehouse/movement?size=1')).total
+  // The bill, opened again: its CURRENT status (the pipeline in the action bar shows every step, received or not), its
+  // number, and its banner's link to the receipt.
+  await page.goto(`/invoicing/bills/${billId}/edit`, { waitUntil: 'networkidle' })
+  await expect(page.locator('.doc-banner-meta .v-chip')).toHaveText('Получена')
+  await expect(page.locator('.form-header-bar')).toContainText(/BILL-\d{4}-\d+/)
   const receiptHref = await banner.getByTestId('bill-receipt-link').getAttribute('href')
   // The receipt names its bill, as a link into invoicing; the receipts list marks it billed.
   await page.goto(`/inventory/movements/${receiptId}`, { waitUntil: 'networkidle' })
@@ -155,7 +159,8 @@ test('P3 bill: the supplier invoice for goods already received', async ({ page, 
   await expect(backLink).toHaveText(bill.invoiceNumber)
   const billHref = await backLink.getAttribute('href')
   const billingActions = (await page.locator('.form-actions-bar').getByRole('button').allInnerTexts()).map(s => s.trim())
-  await page.goto('/inventory/movements?type=receipt', { waitUntil: 'networkidle' })
+  // Searched by its number: the drafts come first (#1296), and a night leaves more than a page of them.
+  await page.goto(`/inventory/movements?type=receipt&q=${encodeURIComponent(receiptNo)}`, { waitUntil: 'networkidle' })
   const listRow = page.locator('tbody tr').filter({ hasText: receiptNo })
   await expect(listRow.getByTestId('movement-billed')).toBeVisible()
 

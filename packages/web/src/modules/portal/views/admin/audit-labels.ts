@@ -7,13 +7,13 @@
 
 /** The actions: every one the live trail holds, and every one the code writes. */
 export const AUDIT_ACTIONS = [
-  'adopt', 'analyze', 'approve', 'auto_create', 'billed', 'bulk_price_adjust', 'calculate', 'cancel', 'close', 'close_interrupted',
-  'commit', 'compare', 'complete', 'confirm', 'convert', 'correct_receipt_number', 'create', 'deactivate', 'delete', 'email', 'execute',
-  'export', 'file', 'generate', 'generate_external', 'import', 'in_use', 'invoiced', 'issue_overlap_acknowledged', 'login', 'logout',
-  'mismatch', 'note', 'ocr', 'overwrite', 'post', 'preempt', 'print_session_report', 'program_operator', 'program_payment_name',
-  'receive', 'receive_overlap_acknowledged', 'reconcile', 'record_payment', 'release', 'release_reservation', 'retry', 'reveal',
+  'adopt', 'analyze', 'approve', 'auto_close', 'auto_close_left', 'auto_create', 'billed', 'bulk_price_adjust', 'calculate', 'came_out_checked', 'cancel', 'close', 'close_interrupted',
+  'commit', 'compare', 'complete', 'confirm', 'convert', 'copy_reconcile', 'correct_receipt_number', 'create', 'deactivate', 'delete', 'email', 'execute',
+  'export', 'file', 'foreign_receipt', 'generate', 'generate_external', 'import', 'in_use', 'invoiced', 'issue_overlap_acknowledged', 'login', 'logout',
+  'mismatch', 'note', 'ocr', 'overwrite', 'own_number_taken_back', 'own_receipt_checked', 'post', 'preempt', 'print_receipt', 'print_receipt_attempt', 'print_session_report', 'program_operator', 'program_payment_name',
+  'receipt_by_hand', 'receipt_came_out', 'receipt_printed_twice', 'receive', 'receive_overlap_acknowledged', 'reconcile', 'record_payment', 'release', 'release_reservation', 'retry', 'reveal',
   'revert', 'revoke', 'send', 'sent', 'service_cash_in', 'settle_receipt', 'storno', 'supersede', 'update', 'upload', 'view', 'void',
-  'x_report', 'z_report', 'z_report_failed',
+  'x_report', 'z_owed', 'z_owed_not_printed', 'z_owed_settled', 'z_report', 'z_report_failed', 'z_report_found',
 ] as const
 
 /** The modules an entry is filed under. */
@@ -25,7 +25,7 @@ export const AUDIT_MODULES = [
 /** The entity types: what an entry is about. */
 export const AUDIT_ENTITY_TYPES = [
   'DocFile', 'absence', 'account', 'accounting_analytic', 'accounting_import', 'backup', 'bank_account', 'bill', 'cash_order',
-  'cash_sale', 'contact', 'credit_note', 'debit_note', 'desktop', 'digest', 'employee', 'employment_contract', 'exchange_rate',
+  'cash_sale', 'contact', 'credit_note', 'debit_note', 'delivery', 'delivery_certificate', 'desktop', 'digest', 'employee', 'employment_contract', 'exchange_rate',
   'fenced_export', 'fiscalDevice', 'fiscal_device', 'fiscal_period', 'fiscal_position', 'fiscal_year', 'fixed_asset',
   'group_cost_override', 'integration', 'internal_order', 'inventory_count', 'invite', 'invoice', 'journal', 'journal_entry',
   'kept_sales', 'leave_balance', 'node', 'offer', 'old_copy', 'operation_type', 'order', 'org', 'org_home', 'org_move', 'organization',
@@ -50,11 +50,11 @@ export const AUDIT_FIELDS = [
   'matched', 'matches', 'maxStockLevel', 'method', 'minStock', 'minStockLevel', 'missingFromLgr', 'mobile', 'moved',
   'movementNumber', 'movements', 'name', 'new', 'note', 'notes', 'number', 'openingBalance', 'operatorCode', 'orderNumber',
   'outcome', 'pairs', 'password', 'payment', 'paymentCode', 'paymentMethod', 'payments', 'permissions', 'personal', 'phone',
-  'placeOfTransaction', 'priceMismatches', 'priceTiers', 'pricesAt', 'pricesFrom', 'printNote', 'printed', 'productId',
+  'placeOfTransaction', 'priceMismatches', 'priceTiers', 'pricesAt', 'pricesFrom', 'printNote', 'printed', 'printedAt', 'productId', 'receiptError',
   'purchasePrice', 'qtyMismatches', 'quantity', 'reExport', 'reason', 'receipt', 'receiptNumber', 'receipts', 'recordedSupplier',
   'reference', 'registrationCode', 'registrationNumber', 'relays', 'removed', 'representative', 'repricedLines', 'repricedProducts',
   'result', 'reversals', 'reversedMovements',
-  'revokedAt', 'role', 'salary', 'sellingPrice', 'settings', 'sku', 'snapshotRows', 'source', 'standardCost', 'startPath',
+  'revokedAt', 'role', 'salary', 'sameAsByHand', 'secondReceipt', 'sellingPrice', 'settings', 'sku', 'snapshotRows', 'source', 'standardCost', 'startPath',
   'state', 'status', 'stockSource', 'subtotal', 'supersededBy', 'supplierGroups', 'tags', 'target', 'tariffCode',
   'taxDepreciationRate', 'taxId', 'taxNumber', 'taxRate', 'taxTotal', 'terms', 'to', 'total', 'totalBase', 'twins', 'type',
   'unit', 'unlinked', 'updateRequested', 'updated', 'username', 'vatNumber', 'vatRows', 'version', 'voidedInvoices',

@@ -18,12 +18,20 @@ const PACKAGES = resolve(import.meta.dir, '../../..')
 /** `file method first-argument`, as this test prints it, and why it is safe. */
 const SAYS_SO: Record<string, string> = {
   'api/src/invoicing/controllers/invoice-export.controller.ts find filter': 'its callers set `type`, or a kind',
-  'api/src/invoicing/controllers/invoice.controller.ts findAll filter': 'the list route: NOT_PAYMENT_RECEIPT unless a type is asked for',
+  // FR-9.11 (#1349): the automatic close's device is the one the session's documents printed on, whatever their type.
+  'api/src/invoicing/lib/auto-close-device.ts distinct \'register.fiscalDeviceNumber\'': 'the devices a session printed on: no money read',
+  // #1349 (tenth review): what a Z refused with a receipt open names: every receipt type on purpose, any may be it.
+  'api/src/invoicing/lib/z-receipt-open.ts find { orgId, \'register.fiscalDeviceNumber\': deviceNumber': 'the documents on a device nothing proves, of every receipt type: named for a person, no money read',
+  // #1296: the export follows the list, the drafts first: each part is that filter with its status.
+  'api/src/invoicing/controllers/invoice-export.controller.ts find part': 'the same filter, the drafts or the rest of it',
+  // The list route's page read, moved out of the controller with the contact sort (2026-12-12): `listFilter` built it.
+  'services/src/biz/document/document-list.ts findAll filter': 'the list route: NOT_PAYMENT_RECEIPT unless a type is asked for',
   'services/src/biz/cash-register/copy-org.ts find { orgId: org, invoiceNumber: { $in: numbers.slice(i, i + BATCH) } }': 'a number taken is taken, whoever took it',
   'services/src/biz/cash-register/journal.service.ts find docMatch': 'TILL_DOCUMENT_TYPES: the journal lists receipts',
   'services/src/biz/cash-register/journal.service.ts countDocuments docMatch': 'the same',
   'services/src/biz/cash-register/payment-receipt.service.ts distinct \'register.paidInvoiceId\'': 'names the type in its second argument',
   'services/src/biz/cash-register/payment-receipt.service.ts find liveReceipts(orgId, documentId)': 'the receipts of a document',
+  'services/src/biz/cash-register/receipts-of-run.ts find liveReceiptsOf(orgId, documentIds)': 'the receipts of a run of documents: each branch of its filter names its type',
   'services/src/biz/cash-register/pos-union.ts find match': 'REGISTER_TYPES, or TILL_DOCUMENT_TYPES when asked',
   'services/src/biz/cash-sale-invoice.service.ts distinct CASH_SALE_REF_ID': 'only invoices carry a cash-sale link',
   'services/src/biz/contact-ledger.service.ts aggregate countPipeline': 'its $match says NOT_PAYMENT_RECEIPT',

@@ -32,7 +32,7 @@ describe('productDocActions — what an article offers (FR-22.47)', () => {
     expect(actions.map((a) => [a.key, a.appId, a.path])).toEqual([
       ['receive', 'inventory', `/inventory/movements/new?productId=${ID}`],
       ['sell', 'invoicing', `/invoicing/invoices/new?productId=${ID}`],
-      ['reserve', 'invoicing', `/invoicing/reservations/new?productId=${ID}`],
+      ['reserve', 'orders', `/orders/reservations/new?productId=${ID}`],
     ])
     const menu = new Set(NEW_DOCUMENT_MENU.flat().map((e) => e.pageId))
     for (const a of actions) {

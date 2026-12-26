@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { instanceNames, readFrontSecret } from './front-env.js'
 
 export const PLANS = {
   free: {
@@ -236,17 +237,7 @@ const DESKTOP_TOKEN_DEV_FALLBACK = 'lgr-dev-desktop-token-secret'
 /** ⚠ Distinct from both, for the same reason. */
 const NODE_TOKEN_DEV_FALLBACK = 'lgr-dev-node-token-secret'
 
-/**
- * FR-20.16 — the supervisor's per-boot front secret. Unset means no supervisor stands in front of
- * this API (global, a developer's machine, the tests), and the front checks are off.
- */
-function readFrontSecret(raw: string | undefined): string | undefined {
-  const secret = (raw ?? '').trim()
-  if (!secret) return undefined
-  // The supervisor makes 43 characters. Anything short was typed by a person, and is guessable.
-  if (secret.length < 32) throw new Error('LGR_FRONT_SECRET must be at least 32 characters.')
-  return secret
-}
+export { instanceNames }
 
 export const config = {
   node: {
@@ -323,6 +314,7 @@ export const config = {
    */
   mirror: {
     filesMaxBytes: Math.round((Number(process.env.MIRROR_FILES_MAX_GB) || 50) * 1024 ** 3),
+    sweepRemoves: process.env.MIRROR_FILES_SWEEP === 'remove', sweepIntervalMs: Number(process.env.MIRROR_FILES_SWEEP_INTERVAL_MS ?? 6 * 3600_000), // B32: `mirror-sweep.ts`
   },
   /**
    * FR-20.79 (plan step P3-6a) — moving an org's home: global's tick (a frozen move's copy) and a
@@ -365,16 +357,15 @@ export const config = {
   /** FR-20.55 — the licence of an org whose home is a master (plan step P2-3b). */
   licence: {
     signingKey: readLicenceSigningKey(process.env.LICENCE_SIGNING_KEY, readNodeRole(process.env.LGR_NODE_ROLE)),
-    /**
-     * On a master: where the supervisor keeps its licences, one `<orgId>.jws` per org, as global
-     * sent them or an operator imported them. Unset elsewhere.
-     */
+    /** On a master: where the supervisor keeps its licences, one `<orgId>.jws` per org, as global sent them or an operator imported them. Unset elsewhere. */
     dir: (process.env.LGR_LICENCE_DIR || '').trim(),
     /**
      * On a master: when it was made (seconds since the epoch, from `state/node.json`). An org with
      * no licence here is evaluated for 30 days from it.
      */
     nodeCreatedAt: Number(process.env.LGR_NODE_CREATED_AT) || undefined,
+    /** On global (B38): how often the grace mail looks for a linked server's org in its grace (`grace-mail.service.ts`). 0 disables it, as `.env.test` does. */
+    graceMailIntervalMs: numEnv(process.env.LICENCE_GRACE_MAIL_INTERVAL_MS, 30 * 60 * 1000),
   },
   host: process.env.HOST || '0.0.0.0',
   port: Number(process.env.PORT) || 4001,
@@ -388,6 +379,12 @@ export const config = {
     hosts: (process.env.LGR_FRONT_HOSTS || '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean),
     /** The control socket (AF_UNIX): status and stop, never a TCP port (FR-20.16). */
     controlSocket: (process.env.LGR_CONTROL_SOCKET || '').trim() || undefined,
+    /**
+     * FR-20.127: this process's own name, and those of the APIs before it that the supervisor knows are gone
+     * (`packages/server/src/instance.rs`, `services/scheduler/dead-holders.ts`).
+     */
+    instance: instanceNames(process.env.LGR_API_INSTANCE)[0],
+    gone: instanceNames(process.env.LGR_API_GONE),
     /**
      * FR-20.29 — the LAN ingress, when the supervisor has opened one: the address a pairing code
      * names (`https://192.168.1.10:4443`), and the fingerprint of the master's own CA
@@ -405,11 +402,11 @@ export const config = {
   },
   stop: {
     /**
-     * FR-20.23 — how long a graceful stop waits for an in-flight fiscal operation and for the
-     * requests already being served. Under Kubernetes' 30 s grace by default; the supervisor gives
-     * its own grace on top of whatever this is.
+     * FR-20.23 — how long a graceful stop waits for an in-flight fiscal operation and for the requests already being served.
+     * Under Kubernetes' 30 s grace by default; the supervisor gives its own grace on top of whatever this is.
      */
     waitMs: Number(process.env.LGR_STOP_WAIT_MS) || 25_000,
+    fiscalWaitMs: ((ms: number) => (ms > 0 ? ms : undefined))(Number(process.env.LGR_FISCAL_STOP_WAIT_MS)), // B44 W6m: the supervisor's, under systemd or the SCM only (`graceful-stop.ts#fiscalStopWaitMs`)
   },
   mongodb: {
     uri: process.env.MONGODB_URI || 'mongodb://localhost:27018/lgr',
@@ -507,7 +504,7 @@ export const config = {
     sendgridApiKey: process.env.SENDGRID_API_KEY || '',
     fromEmail: process.env.FROM_EMAIL || 'noreply@lgr.app',
     appUrl: process.env.APP_URL || 'http://localhost:4001',
-    activationTokenTtlMinutes: Number(process.env.ACTIVATION_TOKEN_TTL_MINUTES) || 5,
+    activationTokenTtlMinutes: Number(process.env.ACTIVATION_TOKEN_TTL_MINUTES) || 60, // #1411: an hour, as a reset (was 5)
   },
   oauth: {
     baseUrl: process.env.OAUTH_BASE_URL || 'http://localhost:4001',
@@ -575,6 +572,7 @@ export const config = {
       ? Number(process.env.DIGEST_CHECK_INTERVAL_MS)
       : 10 * 60 * 1000, // 10 minutes
   },
+  sessionAutoClose: { checkIntervalMs: numEnv(process.env.SESSION_AUTO_CLOSE_INTERVAL_MS, 5 * 60 * 1000), bridgeGraceMs: numEnv(process.env.SESSION_AUTO_CLOSE_BRIDGE_GRACE_MS, 2 * 60 * 1000) }, // FR-9.11 (#1349), session-auto-close.ts: how often each process looks for till sessions past their org's time (0 disables it, as .env.test does), and how long after a process starts it owes no Z on a device it does not hold, while its bridges re-register (0 in .env.test)
   // #994, invoice-number-check.service.ts: the nightly check of the invoices' running numbers. The tick (0 disables it, as .env.test does) and the hour in Sofia
   invoiceNumberCheck: { checkIntervalMs: numEnv(process.env.INVOICE_NUMBER_CHECK_INTERVAL_MS, 10 * 60 * 1000), hour: numEnv(process.env.INVOICE_NUMBER_CHECK_HOUR, 2) },
   shadowSales: { checkIntervalMs: numEnv(process.env.SHADOW_SALES_CHECK_INTERVAL_MS, 10 * 60 * 1000), hour: numEnv(process.env.SHADOW_SALES_HOUR, 4) }, // FR-25 R3, shadow-nightly.service.ts: the tick (0 disables it, as .env.test does) and the hour in Sofia
@@ -693,9 +691,9 @@ export const config = {
   serverRelease: {
     /** The version masters are offered (N.N.N). Empty: nothing is offered. A human promotes it. */
     version: (process.env.SERVER_RELEASE_VERSION || '').trim(),
+    oldestDesktop: (process.env.SERVER_RELEASE_OLDEST_DESKTOP || '').trim(), // FR-20.126: HOME.json's oldestDesktop (lgr-deploy's promote); see offeredTo
     repo: (process.env.SERVER_RELEASE_REPO || process.env.DESKTOP_RELEASE_REPO || 'roomler/lgr').trim(),
-    /** Optional and read-only, shared with the desktop's: GitHub's higher API limit. */
-    githubToken: (process.env.DESKTOP_RELEASE_GITHUB_TOKEN || '').trim(),
+    githubToken: (process.env.DESKTOP_RELEASE_GITHUB_TOKEN || '').trim(), // optional, read-only, shared with the desktop's: GitHub's higher API limit
   },
   backup: {
     /**

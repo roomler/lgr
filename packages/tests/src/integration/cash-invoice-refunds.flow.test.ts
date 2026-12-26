@@ -229,6 +229,20 @@ describe('§2.5 the risk: no credit note has ever been refunded through /payment
     expect(await stornosOf(note.id)).toHaveLength(0)
   })
 
+  it('a receipt and a refund\'s storno are at 1 in the org\'s own currency, whatever rate their document was stored with (#1587)', async () => {
+    const w = await tillWorld(app)
+    const d = await draftOf(w, { method: 'bank_transfer' })
+    await send(w, d.id)
+    await Invoice.updateOne({ _id: d.id }, { $set: { exchangeRate: 1.95583 } })
+    expect((await pay(w, d.id, 24, 'cash')).status).toBe(200)
+    const receipt: any = await Invoice.findOne({ type: 'payment_receipt', 'register.paidInvoiceId': d.id }).lean().exec()
+    expect([receipt.total, receipt.exchangeRate, receipt.totalBase]).toEqual([24, 1, 24])
+    const note = await issuedNote(w, d)
+    await Invoice.updateOne({ _id: note.id }, { $set: { exchangeRate: 1.95583 } })
+    expect((await pay(w, note.id, 24, 'cash')).status).toBe(200)
+    expect((await stornosOf(note.id)).map(s => [s.total, s.exchangeRate, s.totalBase])).toEqual([[24, 1, 24]])
+  })
+
   it('a cash refund the same: Dr receivable, Cr cash, stamped on its row, once', async () => {
     const w = await tillWorld(app)
     const a = await books(w)
@@ -1326,7 +1340,10 @@ describe('a refund recorded later (/payments, §2.5)', () => {
       await send(w, inv.id)
       await Invoice.updateOne({ _id: inv.id }, { $set: { paymentMethod: 'cash', status: 'paid', amountPaid: 24, amountDue: 0, payments: [{ date: new Date(), amount: 24, method: 'cash', origin: 'cash_on_issue' }] } })
       const note = await issuedNote(w, inv)
-      expect((await pay(w, note.id, 24)).json.code).toBe('no_receipt_to_storno')
+      const r = await pay(w, note.id, 24)
+      // #1247: paid at the counter before LGR printed, and it says that, of this invoice.
+      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'none', invoice: { id: inv.id, number: (await raw(inv.id)).invoiceNumber } })
+      expect(r.json.message).toContain('before LGR printed')
     })
 
     it('an imported invoice\'s credit note, written by a person: nothing to cite', async () => {
@@ -1334,7 +1351,10 @@ describe('a refund recorded later (/payments, §2.5)', () => {
       const contact = await draftOf(w, { method: 'bank_transfer' })
       const { invoiceId } = await importedInvoice(w, contact.contactId)
       const note = await issuedNote(w, { id: invoiceId, contactId: contact.contactId })
-      expect((await pay(w, note.id, 24)).json.code).toBe('no_receipt_to_storno')
+      const r = await pay(w, note.id, 24)
+      // #1247: the other system printed its receipt, and the refusal says so, of this invoice.
+      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'imported', invoice: { id: invoiceId } })
+      expect(r.json.message).toContain('imported from another system')
     })
 
     it('a receipt on delivery holds nothing to give back: its money is the courier\'s', async () => {
@@ -1695,7 +1715,7 @@ describe('what backs a refund, in doubt: a person settles it, and it holds what 
     expect((await send(w, d.id)).status).toBe(200)
     const invoice = await raw(d.id)
     const body = receiptBody({ doc: invoice, amount: 24, whole: false, printsText: true, receipts: [] })!
-    const document = paymentReceiptDocument({
+    const document = paymentReceiptDocument({ baseCurrency: 'EUR',
       invoice, body, tender: { method: 'cash', amount: 24, date: new Date() },
       session: { id: w.sessionId, warehouseId: String(w.warehouse._id) },
       user: { id: String(w.user._id), operatorCode: '0001' },
@@ -1998,10 +2018,67 @@ describe('what backs a refund, in doubt: a person settles it, and it holds what 
       const r = await pay(w, note.id, 24)
 
       expect(r.status).toBe(409)
-      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'none' })
-      expect(r.json.message).toContain('paid by bank')
+      // #1247: paid, never at the counter: the money goes back the way it came, and the invoice is named.
+      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'bank', invoice: { id: inv.id, number: (await raw(inv.id)).invoiceNumber } })
+      expect(r.json.message).toContain('not paid in cash or by card at the counter')
       expect((await shown(w, note.id)).refundable).toBe(0)
       expect((await pay(w, note.id, 24, 'bank_transfer')).status).toBe(200)
+    })
+
+    /**
+     * #1247, as production met it: a note started in cash for an invoice paid by bank and still unpaid. Its issue
+     * tried to give back cash nobody took, and the refusal named every cause at once, "imported" among them.
+     */
+    it('an invoice with nothing paid: nothing goes back at the counter, it says so of that invoice, and by bank the note issues', async () => {
+      const w = await tillWorld(app)
+      const inv = await draftOf(w, { method: 'bank_transfer' })
+      expect((await send(w, inv.id)).status).toBe(200)
+      const note = await noteOn(w, inv)
+      const before = await footprint(w)
+
+      const r = await send(w, note.id)
+
+      expect(r.status).toBe(409)
+      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'unpaid', invoice: { id: inv.id, number: (await raw(inv.id)).invoiceNumber } })
+      expect(r.json.message).toContain('has no payment recorded')
+      // Refused before the claim: still a draft, with no number, no stock and nothing printed.
+      expect(await footprint(w)).toEqual(before)
+      expect((await raw(note.id)).status).toBe('draft')
+
+      // The way out the form offers in one press: its method, then the issue.
+      expect((await w.call('PUT', `/invoices/${note.id}`, { paymentMethod: 'bank_transfer' })).status).toBe(200)
+      const issued = await send(w, note.id)
+      expect(issued.status).toBe(200)
+      expect(await raw(note.id)).toMatchObject({ status: 'sent', paymentMethod: 'bank_transfer', amountPaid: 0 })
+      expect(await stornosOf(note.id)).toHaveLength(0)
+    })
+
+    it('the same of an imported invoice paid by bank: the import is not the reason, the money is', async () => {
+      const w = await tillWorld(app)
+      const inv = await draftOf(w, { method: 'bank_transfer' })
+      expect((await send(w, inv.id)).status).toBe(200)
+      await Invoice.updateOne({ _id: inv.id }, { $set: { 'statusHistory.0.reason': 'ocr_import' } })
+      const note = await noteOn(w, inv, { method: 'card' })
+
+      const r = await send(w, note.id)
+
+      expect(r.status).toBe(409)
+      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'unpaid', invoice: { id: inv.id } })
+    })
+
+    it('a note whose invoice is not in LGR: nothing to cite, and it says that', async () => {
+      const w = await tillWorld(app)
+      const inv = await draftOf(w, { method: 'bank_transfer' })
+      expect((await send(w, inv.id)).status).toBe(200)
+      const note = await issuedNote(w, inv)
+      // A note is created only with its invoice: this is data older than that rule.
+      await Invoice.updateOne({ _id: note.id }, { $unset: { relatedInvoiceId: 1 } })
+
+      const r = await pay(w, note.id, 24)
+
+      expect(r.status).toBe(409)
+      expect(r.json).toMatchObject({ code: 'no_receipt_to_storno', reason: 'no_invoice' })
+      expect(r.json.invoice).toBeUndefined()
     })
 
     it('settled printed with no number: the invoice is paid, the dialog no longer says the receipts hold it, and the door names it', async () => {
@@ -2157,7 +2234,7 @@ describe('what backs a refund, in doubt: a person settles it, and it holds what 
       expect((await settle(w, id, true, undefined, '9999999')).json.code).toBe('receipt_number_off_device')
       expect((await settle(w, id, true, undefined, other)).json.code).toBe('receipt_number_taken')
       forgetDevices()
-      expect((await settle(w, id, true, undefined, '77')).json.code).toBe('receipt_device_away')
+      expect((await settle(w, id, true, undefined, '77')).json.code).toBe('receipt_number_unchecked')
 
       expect((await fresh(id)).register.fiscalReceiptNumber).toBeUndefined()
       expect(await trail(w)).toBeNull()
@@ -2208,14 +2285,16 @@ describe('what backs a refund, in doubt: a person settles it, and it holds what 
       expect((await w.call('GET', `/cash-register/documents/${inv.receipt._id}`)).json.row.fiscal.numberMissing).toBeUndefined()
     })
 
-    it('a sale settled printed already needs one, so none of this is a sale\'s', async () => {
+    it('a sale that stands printed with none takes one too (#1583, which ended "none of this is a sale\'s")', async () => {
       const w = await tillWorld(app)
       const sold = await w.sell(1)
       const id = String(sold.json.transaction.id)
+      const number = String(sold.json.transaction.fiscalReceiptNumber)
       await Invoice.updateOne({ _id: id }, { $unset: { 'register.fiscalReceiptNumber': 1, 'register.fiscal.receiptNo': 1 } })
 
-      expect((await settle(w, id, true, undefined, '77')).json.code).toBe('receipt_not_in_doubt')
-      expect((await w.call('GET', `/cash-register/documents/${id}`)).json.row.fiscal.numberMissing).toBeUndefined()
+      expect((await w.call('GET', `/cash-register/documents/${id}`)).json.row.fiscal.numberMissing).toBe(true)
+      expect((await settle(w, id, true, undefined, number)).status).toBe(200)
+      expect((await w.call('GET', `/cash-register/documents/${id}`)).json.row.fiscal).toMatchObject({ receiptNumber: number })
     })
 
     it('a text receipt has no number to bring, and a receipt on the device\'s word has one already', async () => {
@@ -2278,7 +2357,7 @@ describe('what backs a refund, in doubt: a person settles it, and it holds what 
       expect((await settle(w, id, true, undefined, '9999999')).json.code).toBe('receipt_number_off_device')
       expect((await settle(w, id, true, undefined, other)).json.code).toBe('receipt_number_taken')
       forgetDevices()
-      expect((await settle(w, id, true, undefined, '78')).json.code).toBe('receipt_device_away')
+      expect((await settle(w, id, true, undefined, '78')).json.code).toBe('receipt_number_unchecked')
       expect((await fields(id)).number).toBe('77')
       expect(await corrected(w)).toBe(0)
     })
@@ -2954,7 +3033,7 @@ describe('print-once, the receipt\'s own (#155): a storno on a device', () => {
   async function interrupted(w: TillWorld, inv: { receipt: any }, note: { id: string; total?: number }, fiscal: Record<string, unknown>, amount = 24) {
     const doc = await raw(note.id)
     const cited = await fresh(inv.receipt._id)
-    const document = paymentStornoDocument({
+    const document = paymentStornoDocument({ baseCurrency: 'EUR',
       note: doc, cited, take: new Map([[20, Math.round(amount * 100)]]), tender: { method: 'cash', amount, date: new Date() },
       session: { id: w.sessionId, warehouseId: String(w.warehouse._id) },
       user: { id: String(w.user._id), operatorCode: '0001' },
@@ -3333,10 +3412,12 @@ describe('print-once, the receipt\'s own (#155): a storno on a device', () => {
     const taken = gate()
     const holder = deviceTurn(w.deviceId, () => taken.closed)
     const refunding = pay(w, note.id, 24)
+    // Its claim on the receipt is the last thing it takes before its turn: it draws its number in the turn (#1349, after
+    // a Z the device owes).
     await until(async () => {
       const [storno] = await stornosOf(note.id)
-      return !!storno && !String(storno.invoiceNumber).startsWith('~')
-    }, 'the storno to hold its claim and its number')
+      return !!storno && ((await fresh(inv.receipt._id)).register.refundClaims?.length ?? 0) > 0
+    }, 'the storno to hold its claim')
     await POSSession.updateOne({ _id: w.sessionId }, { $set: { status: 'closing_control', closeLeaseUntil: new Date(Date.now() + 60_000) } })
     taken.open()
     await holder
@@ -3439,6 +3520,27 @@ describe('an invoice issued for a till sale (R0): the refund cites the sale\'s o
     const [storno] = await stornosOf(note.id)
     expect(String(storno.register.storno.originalId)).toBe(inv.saleId)
     expect(leftByRate(await fresh(inv.saleId)).get(20)).toBe(3600)
+  })
+
+  it('#1583: printed by hand: with no number the refund says so, and with one it cites the slip, its time too', async () => {
+    const w = await tillWorld(app)
+    const inv = await invoicedSale(w)
+    const at = new Date(Date.now() - 3 * 3_600_000)
+    const byHand = (more: any) => Invoice.collection.updateOne({ _id: inv.sale._id }, {
+      $set: { 'register.settled': { printed: true, byHand: true, by: w.user._id, at: new Date(), ...more.settled }, ...more.set },
+      ...(more.unset ? { $unset: more.unset } : {}),
+    })
+    const number = inv.sale.register.fiscalReceiptNumber
+    await byHand({ unset: { 'register.fiscalReceiptNumber': 1, 'register.fiscal.receiptNo': 1 } })
+    const note = await issuedNote(w, inv, { quantity: 1 })
+    const refused = await pay(w, note.id, 12)
+    expect([refused.status >= 400, (await stornosOf(note.id)).length, w.sim!.receipts.filter(r => r.kind === 'storno').length]).toEqual([true, 0, 0])
+    expect(JSON.stringify(refused.json)).toContain(inv.sale.invoiceNumber)
+
+    await byHand({ settled: { receiptNumber: number }, set: { 'register.fiscalReceiptNumber': number, 'register.printedAt': at } })
+    expect((await pay(w, note.id, 12)).status).toBe(200)
+    const [storno] = await stornosOf(note.id)
+    expect([storno.register.storno.originalReceiptNumber, +storno.register.storno.originalDate]).toEqual([number, +at])
   })
 
   it('at issue too, and beyond what the invoice took: 422', async () => {
@@ -4550,7 +4652,7 @@ describe('a session takes nothing new unless it is open: a refund no more than a
 describe('the loser of a race is told it lost (the readers, A5)', () => {
   /** A storno of this note in the instant between its insert and its hold: written, live, holding nothing yet. */
   async function justInserted(w: TillWorld, inv: { receipt: any }, noteId: string, amount = 24) {
-    const document = paymentStornoDocument({
+    const document = paymentStornoDocument({ baseCurrency: 'EUR',
       note: await raw(noteId), cited: await fresh(inv.receipt._id), take: new Map([[20, Math.round(amount * 100)]]), tender: { method: 'cash', amount, date: new Date() },
       session: { id: w.sessionId, warehouseId: String(w.warehouse._id) },
       user: { id: String(w.user._id), operatorCode: '0001' },

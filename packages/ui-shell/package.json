@@ -13,7 +13,7 @@
     "./components/NewOrgDialog": "./src/components/NewOrgDialog.vue",
     "./components/UserMenu": "./src/components/UserMenu.vue",
     "./components/NotificationBell": "./src/components/NotificationBell.vue",
-    "./components/ThemeToggle": "./src/components/ThemeToggle.vue",
+    "./components/WarehouseBadge": "./src/components/WarehouseBadge.vue",
     "./components/LocaleSwitcher": "./src/components/LocaleSwitcher.vue",
     "./components/types": "./src/components/types.ts",
     "./components/PendingChangesPanel": "./src/components/PendingChangesPanel.vue",

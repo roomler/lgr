@@ -38,6 +38,11 @@ export interface RenderInvoicePdfOptions {
    */
   lineColumns?: readonly string[]
   grant?: Grant | null
+  /**
+   * #1438: the ОРИГИНАЛ page alone (`copy=original`, the list Export's „Original / ZIP"), never the unmarked copy an
+   * outgoing invoice, credit or debit note otherwise prints after it. Left out, the print is the one it always was.
+   */
+  copyMark?: 'original'
 }
 
 export type RenderInvoicePdfResult =
@@ -137,6 +142,7 @@ export async function renderInvoicePdf(
       footerText: orgFooterLine(org),
       headerNote: supplied ?? stored,
       lineColumns: await printLineSpec(orgId, invoice, opts.lineColumns, opts.grant),
+      ...(opts.copyMark ? { copyMark: opts.copyMark } : {}),
     })
     if (!buffer) return { ok: false, status: 503, message: 'PDF renderer unavailable' }
     return { ok: true, buffer, filename: `${(invoice as any).invoiceNumber}.pdf`, invoice }

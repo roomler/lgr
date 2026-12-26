@@ -40,6 +40,120 @@
       />
     </div>
 
+    <!--
+      #1287, "The turn": the shop's rollout of the version offered. The tills take it one at a time, never on a till
+      that sells. Who holds the turn and where it is, the first till, which passed, failed and wait; *Go on without
+      it* for a till silent since its install, *Stop*, and *Release again* after a stop or a failure. The shop has one
+      turn whatever its version (mend 2, F1): a turn held of a version no longer offered is shown in a card of its own.
+      On the cloud the version offered has its card, with *Stop*, before the shop has a rollout of it (#1506, `behind`).
+    -->
+    <v-card
+      v-for="rollout in shownRollouts"
+      :key="rollout.version"
+      variant="outlined"
+      class="mb-4"
+      data-testid="desktops-rollout"
+      :data-version="rollout.version"
+    >
+      <v-card-title class="text-subtitle-1 d-flex align-center flex-wrap ga-2">
+        {{ $t('desktops.rollout.title', { version: rollout.version }) }}
+        <v-chip size="small" variant="tonal" :color="rollout.state === 'stopped' ? 'error' : holding(rollout).length ? 'warning' : 'info'" data-testid="rollout-state">
+          {{ rollout.state === 'stopped'
+            ? (rollout.stoppedBy === 'failure' ? $t('desktops.rollout.stoppedByFailure', { reason: stopReasonText(rollout.stopReason) }) : $t('desktops.rollout.stopped'))
+            : $t(holding(rollout).length ? 'desktops.rollout.holding' : rollout.behind !== undefined ? 'desktops.rollout.onOffer' : onCloud ? 'desktops.rollout.openCloud' : 'desktops.rollout.open') }}
+        </v-chip>
+      </v-card-title>
+      <v-card-text>
+        <div v-if="rollout.turn" data-testid="rollout-holder">
+          {{ $t('desktops.rollout.holder', { name: tillName(rollout.turn.desktopId) }) }}:
+          {{ $t(`desktops.rollout.step.${rollout.turn.step}`) }}
+        </div>
+        <v-alert v-if="rollout.turn?.silent" type="warning" density="compact" variant="tonal" class="my-2" data-testid="rollout-silent">
+          {{ $t('desktops.rollout.silent') }}
+        </v-alert>
+        <!--
+          #1488: a till that crash-loops on this version with no way back (its report, kept while it runs the version):
+          nothing on it can undo the update, so the page says what a person can.
+        -->
+        <v-alert v-for="s in rollout.stuck ?? []" :key="s.desktopId" type="error" density="compact" variant="tonal" class="my-2" data-testid="rollout-stuck">
+          <div>{{ $t('desktops.rollout.stuck', { name: s.name, version: rollout.version }) }}</div>
+          <div v-if="s.reason && te(`desktops.recovery.reason.${s.reason}`)">{{ $t(`desktops.recovery.reason.${s.reason}`) }}</div>
+          <div>{{ $t('desktops.rollout.stuckAdvice', { fallback: s.fallback || '—' }) }}</div>
+        </v-alert>
+        <div v-if="rollout.firstTillId" data-testid="rollout-first">{{ $t('desktops.rollout.first', { name: tillName(rollout.firstTillId) }) }}</div>
+        <!-- #1507: on the cloud a till installs without a turn, so none is counted however many updated: a 0 says nothing there. -->
+        <div v-if="rollout.behind === undefined && (!onCloud || rollout.passed.length)">{{ $t('desktops.rollout.passed', { count: rollout.passed.length }) }}</div>
+        <div v-if="rollout.behind !== undefined" data-testid="rollout-behind">{{ $t('desktops.rollout.behind', { count: rollout.behind }) }}</div>
+        <div v-if="rollout.failed.length">{{ $t('desktops.rollout.failed', { names: rollout.failed.map(f => tillName(f.desktopId)).join(', ') }) }}</div>
+        <div v-if="rollout.waiting.length">{{ $t('desktops.rollout.waiting', { names: rollout.waiting.map(w => tillName(w.desktopId)).join(', ') }) }}</div>
+        <!--
+          FR-20.128: what each till's shell found after its update: the page, the link to its device, the printer. A till
+          whose check came to nothing holds the rollout until that check passes, or *Go on without it*, or *Stop*.
+        -->
+        <v-alert v-if="holding(rollout).length" type="warning" density="compact" variant="tonal" class="my-2" data-testid="rollout-holds">
+          {{ $t('desktops.rollout.holds', { names: holding(rollout).map(c => tillName(c.desktopId)).join(', ') }) }}
+        </v-alert>
+        <div v-for="c in rollout.checks ?? []" :key="c.desktopId" class="my-1" data-testid="rollout-check" :data-till="c.desktopId">
+          <div :class="{ 'text-error': c.outcome === 'back', 'text-warning': c.outcome === 'held' || c.outcome === 'printer_owed' }">
+            {{ tillName(c.desktopId) }}: {{ $t(`desktops.rollout.check.outcome.${c.outcome}`) }}
+          </div>
+          <div class="text-caption">{{ checkLine(c) }}</div>
+          <!-- The line above is of all its devices together: with more than one, each by its name. -->
+          <template v-if="(c.devices?.length ?? 0) > 1">
+            <div v-for="d in c.devices" :key="d.id" class="text-caption ps-4" data-testid="rollout-check-device" :data-device="d.id">
+              {{ deviceLabel(d.id) }}: {{ checkLine(d) }}
+            </div>
+          </template>
+        </div>
+        <div v-if="rollout.printerAwaited?.length" class="text-warning" data-testid="rollout-printer-awaited">
+          {{ $t('desktops.rollout.printerAwaited', { names: rollout.printerAwaited.map(tillName).join(', ') }) }}
+        </div>
+        <div v-if="rollout.silentRefused?.length" class="text-warning" data-testid="rollout-silent-refused">
+          {{ $t('desktops.rollout.silentRefused', { names: rollout.silentRefused.map(tillName).join(', ') }) }}
+          <!-- B56 mend 3 (F3): an admin's word releases a till that will not speak again; the server refuses it otherwise. -->
+          <div class="d-flex flex-wrap ga-2 mt-1">
+            <v-btn
+              v-for="id in rollout.silentRefused"
+              :key="id"
+              v-cap="'desktops.manage'"
+              size="small"
+              variant="tonal"
+              color="warning"
+              data-testid="rollout-release-devices"
+              @click="releaseDevices(id)"
+            >
+              {{ $t('desktops.rollout.releaseDevices', { name: tillName(id) }) }}
+            </v-btn>
+          </div>
+        </div>
+      </v-card-text>
+      <v-card-actions>
+        <v-btn v-if="rollout.turn?.silent || holding(rollout).length || waitsForFirst(rollout)" v-cap="'desktops.manage'" variant="text" color="warning" data-testid="rollout-go-on" @click="rolloutAction(rollout, 'go-on')">
+          {{ $t('desktops.rollout.goOn') }}
+        </v-btn>
+        <!--
+          #1434 mend 2: "End this till's turn", the Administrator's only, once the turn has had no word for 15 minutes:
+          a shell that cannot say whether its installer still runs says nothing, and a till heard from is never silent.
+          The dialog says the till may still be installing; the server refuses it otherwise, and audits who and why.
+        -->
+        <v-btn
+          v-if="rollout.turn?.endable && isAdministrator"
+          variant="text"
+          color="error"
+          data-testid="rollout-end-turn"
+          @click="openEndTurn(rollout)"
+        >
+          {{ $t('desktops.rollout.endTurn') }}
+        </v-btn>
+        <v-btn v-if="rollout.state === 'open'" v-cap="'desktops.manage'" variant="text" color="error" data-testid="rollout-stop" @click="rolloutAction(rollout, 'stop')">
+          {{ $t('desktops.rollout.stop') }}
+        </v-btn>
+        <v-btn v-else v-cap="'desktops.manage'" variant="text" color="primary" data-testid="rollout-release" @click="rolloutAction(rollout, 'release')">
+          {{ $t('desktops.rollout.releaseAgain') }}
+        </v-btn>
+      </v-card-actions>
+    </v-card>
+
     <v-data-table-server
       :headers="headers"
       :items="items"
@@ -72,6 +186,30 @@
         <v-chip :color="item.status === 'active' ? 'success' : 'error'" size="small" variant="tonal">
           {{ item.status === 'active' ? $t('common.active') : $t('desktops.revoked') }}
         </v-chip>
+        <!--
+          #1286: whether the till sells now, and whether its page waits for a reload. A till registered to the cloud
+          counts as selling while its window is open, its page naming no till: its own chip, never "waits for a reload".
+        -->
+        <template v-if="tillStates[item.id]">
+          <v-tooltip v-if="sellingWhy(tillStates[item.id]).length" location="top" max-width="360">
+            <template #activator="{ props }">
+              <v-chip v-bind="props" color="warning" size="x-small" variant="tonal" class="mt-1">{{ $t('desktops.till.sells') }}</v-chip>
+            </template>
+            <div v-for="why in sellingWhy(tillStates[item.id])" :key="why">{{ $t(`desktops.till.why.${why}`) }}</div>
+          </v-tooltip>
+          <v-tooltip v-if="tillStates[item.id].why.includes('cloud_window_open')" location="top" max-width="360">
+            <template #activator="{ props }">
+              <v-chip v-bind="props" color="info" size="x-small" variant="tonal" class="mt-1">{{ $t('desktops.till.cloudWindow') }}</v-chip>
+            </template>
+            {{ $t('desktops.till.cloudWindowHint') }}
+          </v-tooltip>
+          <v-tooltip v-if="tillStates[item.id].waitingForReload" location="top" max-width="360">
+            <template #activator="{ props }">
+              <v-chip v-bind="props" color="info" size="x-small" variant="tonal" class="mt-1">{{ $t('desktops.till.waitingForReload') }}</v-chip>
+            </template>
+            {{ tillStates[item.id].waitingForReload === 'unheard' ? $t('desktops.till.unheard') : $t('desktops.till.otherBuild') }}
+          </v-tooltip>
+        </template>
       </template>
 
       <!--
@@ -89,6 +227,20 @@
           </template>
           <div v-for="line in recoveryDetails(item.updateRecovery)" :key="line">{{ line }}</div>
         </v-tooltip>
+        <!-- #1526: put off by its last fiscal command: what it waits for, and until when. -->
+        <v-chip v-if="busyUntil(item)" color="info" size="x-small" variant="tonal" class="mt-1" :data-testid="`update-busy-${item.id}`">
+          {{ $t('desktops.wait.busy', { version: item.updateWait!.version, time: formatDateTime(busyUntil(item)!) }) }}
+        </v-chip>
+        <!-- #1287: a till that has waited a day for a free moment is marked; after three, listed as a crash loop is. -->
+        <v-tooltip v-if="waitDays(item) >= 1" location="top" max-width="360">
+          <template #activator="{ props }">
+            <v-chip v-bind="props" :color="waitDays(item) >= 3 ? 'error' : 'warning'" size="x-small" variant="tonal" class="mt-1" :data-testid="`update-wait-${item.id}`">
+              {{ waitDays(item) >= 3 ? $t('desktops.wait.days', { days: waitDays(item) }) : $t('desktops.wait.day', { time: formatDateTime(item.updateWait!.since!) }) }}
+            </v-chip>
+          </template>
+          <div v-if="waitDays(item) >= 3">{{ $t('desktops.wait.advice') }}</div>
+          <div v-else>{{ $t('desktops.wait.day', { time: formatDateTime(item.updateWait!.since!) }) }}</div>
+        </v-tooltip>
       </template>
 
       <template #item.os="{ item }">
@@ -98,6 +250,12 @@
       <template #item.fiscalDevices="{ item }">
         <span v-if="!item.fiscalDeviceIds?.length" class="text-medium-emphasis">—</span>
         <span v-else>{{ item.fiscalDeviceIds.map(deviceLabel).join(', ') }}</span>
+        <div v-for="d in item.leavingDeviceIds ?? []" :key="d" class="text-caption" data-testid="desktop-device-leaving">
+          {{ $t('desktops.deviceLeaving', { device: deviceLabel(d) }) }}
+        </div>
+        <div v-for="d in item.twoPcsDeviceIds ?? []" :key="`two-${d}`" class="text-caption text-error" data-testid="desktop-two-pcs">
+          {{ $t('desktops.twoPcs', { device: deviceLabel(d) }) }}
+        </div>
       </template>
 
       <template #item.startPath="{ item }">
@@ -138,6 +296,10 @@
             <v-list-item :disabled="item.status !== 'active'" @click="handleUpdate(item)">
               <template #prepend><v-icon size="small">mdi-update</v-icon></template>
               <v-list-item-title>{{ $t('desktops.updateNow') }}</v-list-item-title>
+            </v-list-item>
+            <v-list-item v-if="offered" :disabled="item.status !== 'active'" @click="makeFirst(item)">
+              <template #prepend><v-icon size="small">mdi-update</v-icon></template>
+              <v-list-item-title>{{ $t('desktops.rollout.makeFirst') }}</v-list-item-title>
             </v-list-item>
             <v-list-item :disabled="item.status !== 'active'" @click="openRotate(item)">
               <template #prepend><v-icon size="small">mdi-key-change</v-icon></template>
@@ -293,6 +455,33 @@
       </v-card>
     </v-dialog>
 
+    <v-dialog v-model="endTurnOpen" max-width="520">
+      <v-card data-testid="rollout-end-turn-dialog">
+        <v-card-title>{{ $t('desktops.rollout.endTurnTitle', { name: endTurnTarget ? tillName(endTurnTarget.desktopId) : '' }) }}</v-card-title>
+        <v-card-text>
+          <!-- Says what happens, as the revoke dialog does: the till may still be installing. -->
+          <v-alert type="warning" variant="tonal" density="comfortable" class="mb-3">
+            {{ $t('desktops.rollout.endTurnWarning') }}
+          </v-alert>
+          <v-text-field
+            v-model="endTurnReason"
+            :label="$t('desktops.rollout.endTurnReason')"
+            density="compact"
+            variant="outlined"
+            hide-details
+            data-testid="rollout-end-turn-reason"
+          />
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn @click="endTurnOpen = false">{{ $t('common.cancel') }}</v-btn>
+          <v-btn color="error" :disabled="!endTurnReason.trim()" :loading="saving" data-testid="rollout-end-turn-confirm" @click="handleEndTurn">
+            {{ $t('desktops.rollout.endTurn') }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
     <v-dialog v-model="revokeOpen" max-width="520">
       <v-card>
         <v-card-title>{{ $t('desktops.revokeTitle', { name: revokeTarget?.name }) }}</v-card-title>
@@ -336,6 +525,8 @@ import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useListQueryState } from 'ui-shared/composables/useListQueryState'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
+import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
+import { grantOfViewer } from 'ui-shared/nav/page-registry'
 import { useAppStore } from '../../store/app.store'
 import { useDesktopStore, type Desktop, type DesktopUpdateRecovery, type MintedCode } from '../../store/desktop.store'
 
@@ -394,6 +585,169 @@ const headers = computed(() => [
   { title: t('desktops.clock'), key: 'clock', sortable: false },
 ])
 
+// ── #1286: whether each till sells, and whether its page waits for a reload ───────────────────
+interface TillState { desktopId: string; sells: boolean; why: string[]; waitingForReload: null | 'unheard' | 'other_build' }
+const tillStates = ref<Record<string, TillState>>({})
+/** The reasons it sells, but a cloud till's open window, which has a chip of its own. */
+const sellingWhy = (s: TillState) => s.why.filter(w => w !== 'cloud_window_open')
+async function loadTillStates() {
+  try {
+    const { data } = await httpClient.get(`${appStore.orgUrl()}/desktops/till-states`)
+    tillStates.value = Object.fromEntries((data?.tills ?? []).map((s: TillState) => [s.desktopId, s]))
+  } catch { /* the rows stand without it; the next refresh asks again */ }
+}
+watch(items, () => { void loadTillStates(); void loadRollout() })
+
+// ── #1287: the shop's rollout, and how long a till has waited for a free moment ───────────────
+interface CheckResult { result: 'passed' | 'failed' | 'not_made'; reason?: string }
+/** FR-20.128: what a till's shell found after its update. `holds`: the rollout waits for it, or for a person. */
+interface TillCheck {
+  desktopId: string; at: string; outcome: 'proven' | 'back' | 'printer_owed' | 'held'; holds: boolean
+  page: CheckResult; bridge: CheckResult; printer: CheckResult
+  devices?: { id: string; bridge: CheckResult; printer: CheckResult }[]
+}
+interface Rollout {
+  /** #1494: the record as this page read it, sent back by *Release again*. Null: no record yet (#1506). */
+  rev: number | null
+  /** #1506: only where the version offered has no record yet: how many active tills do not run it. */
+  behind?: number
+  version: string; state: 'open' | 'stopped'; stoppedBy: string | null; stopReason: string | null; firstTillId: string | null
+  turn: null | {
+    desktopId: string; step: string; since: string; installingAt: string | null; refusing: boolean; legacy: boolean; silent: boolean
+    /** #1434 mend 2: no word of the turn for 15 minutes: "End this till's turn", an Administrator's. */
+    endable?: boolean
+  }
+  passed: string[]; failed: Array<{ desktopId: string; reason: string | null }>; skipped: string[]; waiting: Array<{ desktopId: string; since: string; reason: string }>; printerAwaited?: string[]
+  /** Tills gone on without whose printing stays refused until each says a word naming that turn, or its devices are released. */
+  silentRefused?: string[]
+  /** #1488: tills that crash-loop on this version with no way back. */
+  stuck?: Array<{ desktopId: string; name: string; fallback: string | null; reason: string | null }>
+  /** FR-20.128; absent from a server from before it. */
+  checks?: TillCheck[]
+}
+const offered = ref<string | null>(null)
+/** #1507: on the cloud each till installs by itself; on an org's own server they go one at a time. */
+const onCloud = ref(false)
+const rollouts = ref<Rollout[]>([])
+/**
+ * The rollout of the version offered, else the newest; and before it the rollout whose turn is held, when that is of
+ * another version (mend 2, F1): the shop has one turn whatever its version, so a turn held is always shown. After them
+ * every rollout that keeps a till's printing refused (mend 3, F3) or of a version a till is stuck on (#1488), whatever
+ * its version, so the admin sees why.
+ */
+const shownRollouts = computed(() => {
+  const main = rollouts.value.find(r => r.version === offered.value) ?? rollouts.value[0] ?? null
+  const held = rollouts.value.find(r => r.turn) ?? null
+  const refusing = rollouts.value.filter(r => r.silentRefused?.length || r.stuck?.length)
+  return [held, main, ...refusing].filter((r, i, all): r is Rollout => !!r && all.indexOf(r) === i)
+})
+/** The first till named has neither passed nor been gone on without, and holds no turn: the others wait for it. */
+function waitsForFirst(r: Rollout): boolean {
+  return !!r.firstTillId && !r.passed.includes(r.firstTillId) && !r.skipped.includes(r.firstTillId) && r.turn?.desktopId !== r.firstTillId
+}
+/** FR-20.128: the tills whose check came to nothing, and that nobody went on without; a stop says more than they do. */
+const holding = (r: Rollout) => (r.state === 'stopped' ? [] : (r.checks ?? []).filter(c => c.holds))
+/** The checks on one line (a device has no page's), each with its reason; a reason this page does not know yet, as it came. */
+function checkLine(c: Partial<Record<'page' | 'bridge' | 'printer', CheckResult>>): string {
+  return (['page', 'bridge', 'printer'] as const).flatMap(k => {
+    const said = c[k]
+    if (!said) return []
+    const { result, reason } = said
+    const key = `desktops.rollout.check.reason.${reason}`
+    const why = reason ? ` (${te(key) ? t(key) : reason})` : ''
+    return `${t(`desktops.rollout.check.item.${k}`)}: ${t(`desktops.rollout.check.result.${result}`)}${why}`
+  }).join(' · ')
+}
+/** Why a till's failure stopped it, in words where the page has them; a reason it does not know yet, as it came. */
+function stopReasonText(reason: string | null): string {
+  return reason && te(`desktops.rollout.stopReason.${reason}`) ? t(`desktops.rollout.stopReason.${reason}`) : reason ?? '—'
+}
+async function loadRollout() {
+  try {
+    const { data } = await httpClient.get(`${appStore.orgUrl()}/desktops/rollout`)
+    offered.value = data?.offered ?? null
+    onCloud.value = data?.cloud === true
+    rollouts.value = data?.rollouts ?? []
+    // The names of the devices a check tells apart; the page reads them otherwise only for its assign dialog.
+    if (!fiscalDevices.value.length && rollouts.value.some(r => r.checks?.some(c => (c.devices?.length ?? 0) > 1))) void loadFiscalDevices()
+  } catch { /* the rows stand without it; the next refresh asks again */ }
+}
+function tillName(id: string) {
+  return (items.value as Desktop[]).find(d => d.id === id)?.name ?? id
+}
+/** A refusal in the reader's language where the page has words for its code, else as the server said it. */
+function refusalText(data: { code?: string; message?: string } | undefined): string {
+  const key = `desktops.rollout.refusal.${data?.code}`
+  return data?.code && te(key) ? t(key) : data?.message ?? t('desktops.rollout.refused')
+}
+async function rolloutAction(r: Rollout, action: 'go-on' | 'stop' | 'release') {
+  try {
+    const { data } = await httpClient.post(`${appStore.orgUrl()}/desktops/rollout/${encodeURIComponent(r.version)}/${action}`, action === 'release' ? { rev: r.rev } : {})
+    // #1494: it was stopped before this *Stop*, by a till's failure say: that stop stands, and the card read below says why.
+    if (data?.stopped === false) showSnackbar(t('desktops.rollout.alreadyStopped'), 'info', 6000)
+    else showSnackbar(t('desktops.rollout.done'), 'success', 3000)
+  } catch (e: any) {
+    // A 4xx is the caller's to say: *Go on without it* refused for a holder heard from, or a rollout that moved on.
+    if (e?.response?.status < 500) showSnackbar(refusalText(e.response.data), 'error', 6000)
+  }
+  await loadRollout()
+}
+/** B56 mend 3 (F3): the till's devices, kept refused after *Go on without it*, print again by the admin's word. */
+async function releaseDevices(desktopId: string) {
+  try {
+    await httpClient.post(`${appStore.orgUrl()}/desktops/rollout/tills/${encodeURIComponent(desktopId)}/release-devices`, {})
+    showSnackbar(t('desktops.rollout.done'), 'success', 3000)
+  } catch (e: any) {
+    if (e?.response?.status < 500) showSnackbar(e.response.data?.message ?? t('desktops.rollout.refused'), 'error', 6000)
+  }
+  await loadRollout()
+}
+/** #1434 mend 2: the Administrator (every capability): the only one who ends a till's turn. */
+const isAdministrator = computed(() => grantOfViewer(sessionViewer()).all === true)
+const endTurnTarget = ref<{ desktopId: string; version: string } | null>(null)
+const endTurnReason = ref('')
+function openEndTurn(r: Rollout) {
+  if (!r.turn) return
+  endTurnTarget.value = { desktopId: r.turn.desktopId, version: r.version }
+  endTurnReason.value = ''
+  endTurnOpen.value = true
+}
+async function handleEndTurn() {
+  if (!endTurnTarget.value || !endTurnReason.value.trim()) return
+  saving.value = true
+  try {
+    await httpClient.post(`${appStore.orgUrl()}/desktops/rollout/tills/${encodeURIComponent(endTurnTarget.value.desktopId)}/end-turn`, { reason: endTurnReason.value.trim() })
+    endTurnOpen.value = false
+    showSnackbar(t('desktops.rollout.done'), 'success', 3000)
+  } catch (e: any) {
+    // A 4xx is the server's to say: a word of the turn within 15 minutes, or a turn that moved on.
+    if (e?.response?.status < 500) showSnackbar(e.response.data?.message ?? t('desktops.rollout.refused'), 'error', 6000)
+  } finally {
+    saving.value = false
+  }
+  await loadRollout()
+}
+async function makeFirst(item: Desktop) {
+  if (!offered.value) return
+  await httpClient.post(`${appStore.orgUrl()}/desktops/rollout/${encodeURIComponent(offered.value)}/first`, { desktopId: item.id })
+  showSnackbar(t('desktops.rollout.done'), 'success', 3000)
+  await loadRollout()
+}
+const DAY_MS = 24 * 60 * 60 * 1000
+/** Whole days a fetched version has waited for a free moment on this till: 1 marks it, 3 lists it with the crash loops. */
+function waitDays(item: Desktop): number {
+  // #1501: a version whose rollout is stopped waits for *Release again*, not for a free moment: no restart installs it.
+  if (rollouts.value.some(r => r.state === 'stopped' && r.version === item.updateWait?.version)) return 0
+  const since = item.updateWait?.since ? Date.parse(item.updateWait.since) : NaN
+  return Number.isFinite(since) ? Math.floor((Date.now() - since) / DAY_MS) : 0
+}
+
+/** #1526: until when the till's last fiscal command puts its install off, while that is still ahead. */
+function busyUntil(item: Desktop): string | null {
+  const until = item.updateWait?.busyUntil
+  return until && Date.parse(until) > Date.now() ? until : null
+}
+
 // ── Presence ────────────────────────────────────────────────────────────────────────────────
 function presenceColor(p: string) {
   return p === 'online' ? 'success' : p === 'stale' ? 'warning' : 'grey'
@@ -433,6 +787,8 @@ function recoveryDetails(r: DesktopUpdateRecovery) {
   // A reason a newer desktop sends and this page does not know yet is left out, not shown raw.
   if (r.reason && te(`desktops.recovery.reason.${r.reason}`)) lines.push(t(`desktops.recovery.reason.${r.reason}`))
   if (r.failedStarts) lines.push(t('desktops.recovery.failedStarts', { count: r.failedStarts }))
+  // #1488: nothing on the machine undoes it, so a person does.
+  if (r.kind === 'crash_loop') lines.push(t('desktops.recovery.crashLoopAdvice', { fallback: r.fallback || '—' }))
   if (r.kind === 'rolled_back') lines.push(t('desktops.recovery.skipped', { version: r.version }))
   lines.push(t('desktops.recovery.reportedAt', { time: formatDateTime(r.reportedAt) }))
   return lines
@@ -471,9 +827,10 @@ const registerOpen = ref(false)
 const assignOpen = ref(false)
 const revokeOpen = ref(false)
 const rotateOpen = ref(false)
+const endTurnOpen = ref(false)
 
 const anyDialogOpen = computed(
-  () => registerOpen.value || assignOpen.value || revokeOpen.value || rotateOpen.value,
+  () => registerOpen.value || assignOpen.value || revokeOpen.value || rotateOpen.value || endTurnOpen.value,
 )
 
 watch([autoRefresh, anyDialogOpen], ([on, dialog]) => {

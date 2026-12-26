@@ -1,3 +1,4 @@
+import type { CompanyLookupSource } from 'config/company-lookup-sources'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { orgPath, type Done, type ListPage } from './org-path'
 
@@ -42,7 +43,6 @@ export interface Contact {
   phone?: string
   mobile?: string
   website?: string
-  taxId?: string
   taxNumber?: string
   vatNumber?: string
   registrationNumber?: string
@@ -72,7 +72,6 @@ export interface ContactCreateBody {
   phone?: string
   mobile?: string
   website?: string
-  taxId?: string
   taxNumber?: string
   vatNumber?: string
   registrationNumber?: string
@@ -216,13 +215,14 @@ export interface CompanyInfo {
   taxNumber: string
   vatNumber: string
   address?: { street: string; city: string; postalCode: string; country: string }
-  founders?: string[]
-  owners?: string[]
   isValid: boolean
 }
 
-/** A Bulgarian EIK or an EU VAT number. Not found is a 404; an EU number this server cannot check, a 503. */
-export async function lookupCompany(vatNumber: string): Promise<{ company: CompanyInfo }> {
-  const { data } = await httpClient.get(orgPath(`${BASE}/lookup/${encodeURIComponent(vatNumber)}`))
+/**
+ * A Bulgarian EIK, asked of `source`, or an EU VAT number. Not found is a 404; a number that cannot be checked now (an
+ * EU number on this server, a source over its limit), a 503.
+ */
+export async function lookupCompany(vatNumber: string, source: CompanyLookupSource): Promise<{ company: CompanyInfo }> {
+  const { data } = await httpClient.get(orgPath(`${BASE}/lookup/${encodeURIComponent(vatNumber)}`), { params: { source } })
   return data
 }

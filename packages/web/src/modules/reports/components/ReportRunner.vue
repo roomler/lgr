@@ -1,8 +1,89 @@
 <template>
-  <div>
-    <!-- Filter bar, built from the registry's `params` (FR-6.9) -->
-    <v-card v-if="meta.params.length" variant="outlined" class="mb-4">
-      <v-card-text>
+  <!-- FR-34.40: a report looks like a list, the Products list's scaffold: the title with its actions, the filter card,
+       the results card with the count and the column cog, the same table, its density, hover, footer and page sizes. -->
+  <ListScaffold
+    :title="$t(meta.labelKey)"
+    :subtitle="$t(meta.descriptionKey)"
+    :headers="headers"
+    :items="shownRows"
+    :loading="loading"
+    :pagination="resultsPagination"
+    :has-active-filters="!!resultSearch"
+    :empty="{ icon: 'mdi-file-search-outline', title: $t('list.noMatches'), description: $t('list.adjustFilters') }"
+    :empty-filtered="{ title: $t('list.noMatches'), description: $t('reports.runner.searchNoMatches') }"
+    :grid-id="`reports:${meta.id}`"
+    client-side
+    :default-size="25"
+    v-model:sort-by="sortBy"
+    @columns="onColumns"
+  >
+    <template #title-prepend>
+      <v-btn
+        icon="mdi-arrow-left"
+        variant="text"
+        size="small"
+        :title="$t('reports.backToHub')"
+        :aria-label="$t('reports.backToHub')"
+        @click="router.push({ name: 'reports.hub' })"
+      />
+    </template>
+
+    <template #actions>
+      <v-btn
+        v-if="exportFormats.length"
+        v-cap="'reports.export'"
+        variant="outlined"
+        prepend-icon="mdi-download"
+        :disabled="!rows.length"
+        :loading="exportLoading"
+        data-testid="report-export"
+        @click="exportDialog = true"
+      >
+        {{ $t('common.export') }}
+      </v-btn>
+    </template>
+
+    <!-- FR-8.7 „Обобщение" — the reconciliation block. Generic: any report whose meta
+         carries a `summary` array gets it, keyed off the same per-currency shape. -->
+    <template v-if="summary.length" #kpis>
+      <v-row dense>
+        <v-col v-for="s in summary" :key="s.currency" cols="12" :md="summary.length > 1 ? 6 : 12">
+          <v-card variant="tonal" color="primary">
+            <v-card-text class="d-flex flex-wrap ga-6 align-center py-3">
+              <div>
+                <div class="text-caption text-medium-emphasis">{{ $t('reports.summary.operations') }}</div>
+                <div class="text-h6">{{ s.count }}</div>
+              </div>
+              <div>
+                <div class="text-caption text-medium-emphasis">{{ $t('reports.summary.systemSales') }}</div>
+                <div class="text-h6">{{ money(s.total, s.currency) }}</div>
+              </div>
+              <div>
+                <div class="text-caption text-medium-emphasis">{{ $t('reports.summary.expectedCash') }}</div>
+                <div class="text-h6">{{ money(s.cash, s.currency) }}</div>
+              </div>
+              <div>
+                <div class="text-caption text-medium-emphasis">{{ $t('reports.summary.cardPayments') }}</div>
+                <div class="text-h6">{{ money(s.card, s.currency) }}</div>
+              </div>
+              <div v-if="s.other">
+                <div class="text-caption text-medium-emphasis">{{ $t('reports.summary.otherPayments') }}</div>
+                <div class="text-h6">{{ money(s.other, s.currency) }}</div>
+              </div>
+              <div v-if="s.unpaid" data-testid="summary-unpaid">
+                <div class="text-caption text-medium-emphasis">{{ $t('reports.summary.unpaid') }}</div>
+                <div class="text-h6">{{ money(s.unpaid, s.currency) }}</div>
+              </div>
+            </v-card-text>
+          </v-card>
+        </v-col>
+      </v-row>
+    </template>
+
+    <template #filters>
+    <!-- Filter bar, built from the registry's `params` (FR-6.9), in the card the Products list's filters sit in -->
+    <v-card v-if="meta.params.length" class="mb-4" data-testid="report-filters">
+      <v-card-text class="pb-4">
         <v-row dense align="center">
           <template v-for="p in meta.params" :key="p.key">
             <!-- period: preset picker, with a from/to pair revealed for `custom` -->
@@ -41,8 +122,9 @@
               </template>
             </template>
 
-            <v-col v-else cols="12" md="3">
-              <ReportParamField v-model="values[p.key]" :def="p" :siblings="values" />
+            <!-- A filter of a list (FR-34.20 / .21) takes the row: it is that list's whole filter bar. -->
+            <v-col v-else cols="12" :md="isFilterParam(p) ? 12 : 3">
+              <ReportParamField v-model="values[p.key]" :def="p" :siblings="values" :sibling-types="paramTypes" />
             </v-col>
           </template>
 
@@ -67,45 +149,16 @@
       {{ $t('reports.runner.chooseRequired', { params: missingRequired.map(p => $t(p.labelKey)).join(', ') }) }}
     </v-alert>
 
+    <!-- #1459: a books period across an imported opening, with entries before it, is refused: said here as what to do,
+         never as an error. -->
+    <v-alert v-if="crossesOpening" type="info" variant="tonal" density="compact" class="mb-3" data-testid="report-crosses-opening">
+      {{ $t('reports.runner.periodCrossesOpening', { year: crossesOpening, previous: crossesOpening - 1 }) }}
+    </v-alert>
+
     <!-- FR-6.15: an explicit "narrow it down", never a silent truncation -->
     <v-alert v-if="result?.meta?.truncated" type="info" variant="tonal" density="compact" class="mb-3">
       {{ $t('reports.runner.truncated', { cap: result.meta.cap }) }}
     </v-alert>
-
-    <!-- FR-8.7 „Обобщение" — the reconciliation block. Generic: any report whose meta
-         carries a `summary` array gets it, keyed off the same per-currency shape. -->
-    <v-row v-if="summary.length" dense class="mb-3">
-      <v-col v-for="s in summary" :key="s.currency" cols="12" :md="summary.length > 1 ? 6 : 12">
-        <v-card variant="tonal" color="primary">
-          <v-card-text class="d-flex flex-wrap ga-6 align-center py-3">
-            <div>
-              <div class="text-caption text-medium-emphasis">{{ $t('reports.summary.operations') }}</div>
-              <div class="text-h6">{{ s.count }}</div>
-            </div>
-            <div>
-              <div class="text-caption text-medium-emphasis">{{ $t('reports.summary.systemSales') }}</div>
-              <div class="text-h6">{{ money(s.total, s.currency) }}</div>
-            </div>
-            <div>
-              <div class="text-caption text-medium-emphasis">{{ $t('reports.summary.expectedCash') }}</div>
-              <div class="text-h6">{{ money(s.cash, s.currency) }}</div>
-            </div>
-            <div>
-              <div class="text-caption text-medium-emphasis">{{ $t('reports.summary.cardPayments') }}</div>
-              <div class="text-h6">{{ money(s.card, s.currency) }}</div>
-            </div>
-            <div v-if="s.other">
-              <div class="text-caption text-medium-emphasis">{{ $t('reports.summary.otherPayments') }}</div>
-              <div class="text-h6">{{ money(s.other, s.currency) }}</div>
-            </div>
-            <div v-if="s.unpaid" data-testid="summary-unpaid">
-              <div class="text-caption text-medium-emphasis">{{ $t('reports.summary.unpaid') }}</div>
-              <div class="text-h6">{{ money(s.unpaid, s.currency) }}</div>
-            </div>
-          </v-card-text>
-        </v-card>
-      </v-col>
-    </v-row>
 
     <!-- Rows imported as a whole-day aggregate carry no time of day; say so rather than
          leaving an unexplained blank column. -->
@@ -119,79 +172,53 @@
       {{ $t('reports.runner.noTimeFootnote', { n: result.meta.rowsWithoutTime }) }}
     </v-alert>
 
-    <v-card>
-      <v-card-text>
-        <div class="d-flex align-center mb-2">
-          <span class="text-body-2 text-medium-emphasis">{{ rows.length }} {{ $t('common.results') }}</span>
-          <v-spacer />
-          <v-btn
-            v-if="exportFormats.length"
-            v-cap="'reports.export'"
-            color="primary"
-            variant="flat"
-            prepend-icon="mdi-download"
-            :disabled="!rows.length"
-            :loading="exportLoading"
-            @click="exportDialog = true"
-          >
-            {{ $t('common.export') }}
-          </v-btn>
-          <!-- FR-7.9 / FR-8.9: column settings act on the run that is already on screen —
-               hiding or reordering never refetches. Same composable (and storage key shape)
-               as every ListScaffold grid; the runner is not built on ListScaffold, so it
-               wires it up itself. -->
-          <v-btn
-            icon="mdi-cog"
-            size="x-small"
-            variant="text"
-            class="ml-1"
-            :color="colsCustomized ? 'primary' : undefined"
-            :title="$t('grid.columns')"
-            :aria-label="$t('grid.columns')"
-            @click="colDialogOpen = true"
-          />
-        </div>
+    </template>
 
-        <GridColumnPickerDialog
-          v-if="colDialogOpen"
-          v-model="colDialogOpen"
-          :entries="colEntries"
-          @toggle="toggleCol"
-          @reorder="reorderCols"
-          @reset="resetCols"
-        />
+    <!-- FR-34.41: a search over the results filters what is shown (every visible column, as it reads on screen), the
+         count and the totals with it; the run is not asked again. -->
+    <template #results-actions>
+      <v-text-field
+        :model-value="resultSearchInput"
+        prepend-inner-icon="mdi-magnify"
+        :placeholder="$t('reports.runner.searchResults')"
+        :aria-label="$t('reports.runner.searchResults')"
+        clearable
+        hide-details
+        density="compact"
+        variant="outlined"
+        class="results-search mr-2"
+        data-testid="report-results-search"
+        @update:model-value="resultSearchInput = $event ?? ''"
+      />
+    </template>
 
-        <v-data-table :headers="effectiveHeaders" :items="rows" :loading="loading" density="compact" :items-per-page="25" hover>
-          <template v-for="col in visibleColumns" :key="col.key" #[`item.${col.key}`]="{ item }">
-            <entity-link
-              v-if="col.key === firstColumnKey && drilldownHref(item)"
-              :label="String(item[col.key] ?? '')"
-              :href="drilldownHref(item)"
-            />
-            <span v-else>{{ formatCell(item[col.key], col.type) }}</span>
+    <!-- A link in every column whose page the registry names (`_links`), several joined by ", "; a report
+         with only a drill-down links its first visible column. A name column that may wrap keeps to its width. -->
+    <template v-for="col in visibleColumns" :key="col.key" #[`item.${col.key}`]="{ item }">
+      <span
+        :class="{ 'report-cell--wrap': !!col.maxWidth }"
+        :style="col.maxWidth ? { maxWidth: `${col.maxWidth}px` } : undefined"
+      >
+        <template v-if="cellLinks(item, col)">
+          <template v-for="(link, i) in cellLinks(item, col)" :key="i"
+            ><template v-if="i">, </template
+            ><entity-link :label="link.label" :href="link.href"
+          /></template>
+        </template>
+        <template v-else>{{ formatCell(item[col.key], col.type) }}</template>
+      </span>
+    </template>
+
+    <template v-if="shownTotals" #body.append>
+      <tr class="font-weight-bold totals-row">
+        <td v-for="(col, i) in visibleColumns" :key="col.key" :class="col.align === 'end' ? 'text-end' : ''">
+          <template v-if="i === 0">{{ $t('common.total') }}</template>
+          <template v-else-if="shownTotals[col.key] !== undefined">
+            {{ formatCell(shownTotals[col.key], col.type) }}
           </template>
-
-          <template v-if="result?.totals" #body.append>
-            <tr class="font-weight-bold totals-row">
-              <td v-for="(col, i) in visibleColumns" :key="col.key" :class="col.align === 'end' ? 'text-end' : ''">
-                <template v-if="i === 0">{{ $t('common.total') }}</template>
-                <template v-else-if="result.totals[col.key] !== undefined">
-                  {{ formatCell(result.totals[col.key], col.type) }}
-                </template>
-              </td>
-            </tr>
-          </template>
-
-          <template #no-data>
-            <EmptyState
-              icon="mdi-file-search-outline"
-              :title="$t('list.noMatches')"
-              :description="$t('list.adjustFilters')"
-            />
-          </template>
-        </v-data-table>
-      </v-card-text>
-    </v-card>
+        </td>
+      </tr>
+    </template>
 
     <!-- Format picker only — the column cog above already decides WHICH columns go in, and
          the export follows it. What the dialog owes the user is the other half: what the two
@@ -276,28 +303,40 @@
         </v-card-actions>
       </v-card>
     </v-dialog>
-  </div>
+  </ListScaffold>
 </template>
 
 <script setup lang="ts">
-import { formatDate, formatMoney, formatNumber, formatPrice } from 'ui-shared/format'
-import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue'
+import { formatDate, formatMoney, formatNumber, formatPrice, formatQuantity } from 'ui-shared/format'
+import { ref, computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useListQueryState, type QueryParamDef } from 'ui-shared/composables/useListQueryState'
-import { useGridColumns } from 'ui-shared/composables/useGridColumns'
 import { decodeBlobError } from 'ui-shared/composables/useInvoicingExport'
-// FR-30.23: the drag library comes with the picker, when it opens, and not with the screen.
-const GridColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/GridColumnPickerDialog.vue'))
+import { useRouter } from 'vue-router'
 import DateField from 'ui-shared/components/DateField.vue'
 import EntityLink from 'ui-shared/components/EntityLink'
-import EmptyState from 'ui-shared/components/EmptyState.vue'
+import ListScaffold from 'ui-shared/components/ListScaffold.vue'
 import ReportParamField from './ReportParamField.vue'
+import { searchTextMatcher } from 'config/search-text'
+import { reportRowSearchText } from 'config/report-row-search'
+import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
 import { appHref } from 'ui-shared/nav/navigate'
 import { useAppStore } from '../store/app.store'
 import { exportHeadingKey } from '../export-headings'
-import { PERIOD_PRESETS, type ReportMeta, type ReportRunResult, type ColumnType, type PeriodValue } from '../types/report'
+import { compareReportRows, type ReportSortContext } from 'config/report-sort'
+import { type ContactFilterValue, type ProductFilterValue } from 'config/report-filters'
+import { filterAddressDefs } from '../report-filter-address'
+import {
+  PERIOD_PRESETS,
+  type ReportMeta,
+  type ReportRunResult,
+  type ReportColumn,
+  type ReportCellLink,
+  type ColumnType,
+  type PeriodValue,
+} from '../types/report'
 
 /**
  * FR-6.9 — the generic report runner. It knows nothing about any individual report: the
@@ -318,10 +357,19 @@ function statusLabel(value: string): string {
   return te(`invoicing.status.${value}`) ? t(`invoicing.status.${value}`) : value
 }
 const appStore = useAppStore()
+const router = useRouter()
 const { showError, showSuccess } = useSnackbar()
 
 const loading = ref(false)
 const result = ref<ReportRunResult | null>(null)
+/** #1459: the year of the imported opening a books period crosses, when the run was refused for it. */
+const crossesOpening = ref<number | null>(null)
+
+/** The year of a refusal for a period across an opening (422 `period_crosses_opening`), or null. */
+function openingYearOf(e: any): number | null {
+  const data = e?.response?.data
+  return e?.response?.status === 422 && data?.code === 'period_crosses_opening' && Number.isFinite(data.year) ? Number(data.year) : null
+}
 
 /** Flat param values; a `period` param's value is a `PeriodValue` object. */
 const values = ref<Record<string, any>>({})
@@ -337,39 +385,86 @@ const exportFormats = computed(() =>
   props.meta.outputs.filter((o): o is 'xlsx' | 'pdf' => o === 'xlsx' || o === 'pdf'),
 )
 
+/** The grid's sort; the export is sent it, so the file's rows come in the order on screen. */
+const sortBy = ref<{ key: string; order?: 'asc' | 'desc' }[]>([])
+
+/** A status is compared by the word on screen, in the person's language (`config/report-sort`). */
+const sortContext = computed<ReportSortContext>(() => ({
+  word: (_key, value) => statusLabel(String(value)),
+  locale: appStore.locale,
+}))
+
 const headers = computed(() =>
   columns.value.map(c => ({
     title: t(c.labelKey),
     key: c.key,
     align: (c.align || (c.type && c.type !== 'text' && c.type !== 'date' ? 'end' : 'start')) as 'start' | 'end' | 'center',
     sortable: true,
+    // A date and a document number on one line (owner, 2026-12-12).
+    nowrap: c.nowrap ?? c.type === 'date',
+    // The export's comparator, over the whole run, so page 2 follows page 1. Vuetify hands a descending sort the
+    // pair swapped: it is swapped back here, which keeps a blank cell last both ways.
+    sortRaw: (x: Record<string, unknown>, y: Record<string, unknown>) =>
+      sortBy.value.find(s => s.key === c.key)?.order === 'desc'
+        ? compareReportRows(y, x, c, 'desc', sortContext.value, columns.value)
+        : compareReportRows(x, y, c, 'asc', sortContext.value, columns.value),
   })),
 )
 
 // ── Per-user column visibility + order (FR-7.9 / FR-8.9) ──────────────────────
-// Keyed per REPORT, not per route: the runner serves every registry entry from one
-// route, so a shared key would let one report's hidden columns follow the user into
-// another whose column set is unrelated.
-const colDialogOpen = ref(false)
-const {
-  effectiveHeaders,
-  entries: colEntries,
-  toggle: toggleCol,
-  reorder: reorderCols,
-  reset: resetCols,
-  customized: colsCustomized,
-} = useGridColumns({ headers, gridId: () => `reports:${props.meta.id}` })
+// The scaffold's column cog keeps them, keyed per REPORT (`reports:<id>`), not per route: the runner serves every
+// registry entry from one route, so a shared key would let one report's hidden columns follow the user into another
+// whose column set is unrelated. It hands back the headers on screen (`@columns`).
+const shownHeaders = ref<any[]>([])
+function onColumns(h: any[]) { shownHeaders.value = h }
 
 /**
- * The registry column defs behind `effectiveHeaders`, in the user's order — the cell
+ * The registry column defs behind the headers on screen, in the user's order — the cell
  * renderers, the totals row and the export all follow the visible set, so what is on
  * paper is what is on screen.
  */
 const visibleColumns = computed(() => {
   const byKey = new Map(columns.value.map(c => [c.key, c]))
-  return effectiveHeaders.value
+  return shownHeaders.value
     .map((h: any) => byKey.get(h?.key))
     .filter((c): c is (typeof columns.value)[number] => !!c)
+})
+
+// ── FR-34.41: a search over the results ──
+// Debounced: a run holds up to TABLE_ROW_CAP rows, each read whole on every keystroke otherwise.
+const { search: resultSearchInput, debouncedSearch: resultSearch } = useSearchDebounce(250)
+/**
+ * A row as it reads on screen: every visible column's text, a link by its label; and as the export reads it
+ * (`config/report-row-search`, #1341), so whatever the file keeps, the screen keeps too.
+ */
+function rowText(row: Record<string, any>): string {
+  const shown = visibleColumns.value.map((col) => {
+    const links = cellLinks(row, col)
+    return links ? links.map(l => l.label).join(' ') : formatCell(row[col.key], col.type)
+  }).join(' ')
+  return `${shown} ${reportRowSearchText(row, visibleColumns.value, { word: (_key, v) => statusLabel(String(v)) })}`
+}
+const shownRows = computed(() => {
+  const matches = searchTextMatcher(resultSearch.value)
+  return matches ? rows.value.filter(row => matches(rowText(row))) : rows.value
+})
+/** The results line's count: what the search leaves. The table pages over it itself. */
+const resultsPagination = computed(() => ({
+  page: 0, size: 25, sortBy: '', sortOrder: 'asc' as const, total: shownRows.value.length, totalPages: 1,
+}))
+/**
+ * The totals row: the run's, or, while a search narrows it, the same columns summed over what is shown (a total the
+ * server gave is a sum: the columns it names are amounts and quantities).
+ */
+const shownTotals = computed<Record<string, number> | null>(() => {
+  const totals = result.value?.totals
+  if (!totals) return null
+  if (shownRows.value === rows.value) return totals
+  const out: Record<string, number> = {}
+  for (const key of Object.keys(totals)) {
+    out[key] = +shownRows.value.reduce((sum, r) => sum + (Number(r[key]) || 0), 0).toFixed(4)
+  }
+  return out
 })
 
 /** Drill-down anchors on the first VISIBLE column, so hiding one never hides the link. */
@@ -419,11 +514,43 @@ const activeFilterMeta = computed(() => {
       if (v === true) out.push({ label: t(p.labelKey), value: t('common.yes') })
     } else if (p.type === 'text' || p.type === 'date') {
       out.push({ label: t(p.labelKey), value: String(v) })
+    } else if (p.type === 'productFilter' || p.type === 'contactFilter') {
+      const words = filterSummary(p.type, v)
+      if (words) out.push({ label: t(p.labelKey), value: words })
     }
     // Entity ids are deliberately omitted — "Warehouse: 6a8d…bbcd" helps nobody.
   }
   return out
 })
+
+const isFilterParam = (p: { type: string }) => p.type === 'productFilter' || p.type === 'contactFilter'
+const paramTypes = computed(() => props.meta.params.map(p => p.type))
+
+/**
+ * A filter of a list in words, for the PDF's header block: what was typed and chosen (the search, a category, the
+ * tags), and how many articles or contacts were picked. Ids alone help nobody on paper.
+ */
+function filterSummary(type: 'productFilter' | 'contactFilter', v: ProductFilterValue | ContactFilterValue): string {
+  const parts: string[] = []
+  if (v.search) parts.push(`„${v.search}"`)
+  if (type === 'productFilter') {
+    const f = v as ProductFilterValue
+    if (f.category) parts.push(f.category)
+    if (f.type) parts.push(f.type)
+    if (f.tags) parts.push(f.tags)
+    if (f.priceTags) parts.push(f.priceTags)
+  } else {
+    const f = v as ContactFilterValue
+    if (f.type) parts.push(t(`invoicing.${f.type}`))
+    if (f.tags?.length) parts.push(f.tags.join(', '))
+    if (f.noClient) parts.push(`${t('reports.filters.noClient')}: ${t(`reports.filters.noClient${f.noClient[0].toUpperCase()}${f.noClient.slice(1)}`)}`)
+  }
+  const ids = (v as { ids?: string[] }).ids
+  if (ids?.length) {
+    parts.push(t(type === 'productFilter' ? 'reports.filters.summaryArticles' : 'reports.filters.summaryContacts', { n: ids.length }))
+  }
+  return parts.join('; ')
+}
 
 function money(value: number, currency: string): string {
   return formatMoney(value || 0, currency, { lang: appStore.locale })
@@ -454,6 +581,9 @@ function setPeriodField(key: string, field: keyof PeriodValue, value: any) {
         { key: `${p.key}From`, ref: periodField(p.key, 'from'), codec: 'date' },
         { key: `${p.key}To`, ref: periodField(p.key, 'to'), codec: 'date' },
       )
+    } else if (p.type === 'productFilter' || p.type === 'contactFilter') {
+      // FR-34.20 / .21, .43: a filter's keys, each a key of the address (`report-filter-address.ts`).
+      defs.push(...filterAddressDefs(values, p.key, p.type))
     } else {
       if (p.default !== undefined) values.value[p.key] = p.default
       defs.push({
@@ -494,7 +624,7 @@ function formatCell(value: any, type: ColumnType | undefined): string {
     case 'price':
       return formatPrice(Number(value) || 0, null, { lang })
     case 'quantity':
-      return formatNumber(Number(value) || 0, { lang, maxDecimals: 3 })
+      return formatQuantity(Number(value) || 0, { lang })
     case 'percent':
       return `${formatNumber(Number(value) || 0, { lang, maxDecimals: 2 })}%`
     case 'int':
@@ -506,6 +636,28 @@ function formatCell(value: any, type: ColumnType | undefined): string {
     default:
       return String(value)
   }
+}
+
+/**
+ * The links a cell shows, or null for plain text. A report whose registry entry names pages per column sends them per
+ * row (`_links`, owner 2026-12-12): one page for the cell, under the cell's own text, or a page per name the cell
+ * lists. A report with only a drill-down links its first visible column, as before.
+ */
+function cellLinks(row: Record<string, any>, col: ReportColumn): { label: string; href: string }[] | null {
+  if (row._links && typeof row._links === 'object') {
+    const link = (row._links as Record<string, ReportCellLink>)[col.key]
+    if (typeof link === 'string') return [{ label: formatCell(row[col.key], col.type), href: hrefOf(link) }]
+    if (Array.isArray(link) && link.length) return link.map(l => ({ label: l.label, href: hrefOf(l.href) }))
+    return null
+  }
+  if (col.key !== firstColumnKey.value) return null
+  const href = drilldownHref(row)
+  return href ? [{ label: formatCell(row[col.key], col.type), href }] : null
+}
+
+/** A path of another app's SPA, as an href (never a route name: Vue Router cannot cross them). */
+function hrefOf(path: string): string {
+  return appHref(String(path).split('/')[1], path)
 }
 
 /**
@@ -535,8 +687,10 @@ async function run() {
       locale: appStore.locale,
     })
     result.value = data
+    crossesOpening.value = null
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    crossesOpening.value = openingYearOf(e)
+    if (!crossesOpening.value) showError(e?.response?.data?.message || t('common.operationFailed'))
     result.value = null
   } finally {
     loading.value = false
@@ -552,9 +706,10 @@ async function doExport() {
     // are the short words every export prints (`export-headings.ts`); the table on screen keeps its own.
     const labels: Record<string, string> = {}
     for (const c of visibleColumns.value) labels[c.key] = t(exportHeadingKey(c.labelKey))
-    // …and so are the statuses, the values the user reads on screen in their own words.
+    // …and so are the statuses, the values the user reads on screen in their own words: every status column's, so
+    // the file's rows follow a sort by one that is hidden, too.
     const valueLabels: Record<string, Record<string, string>> = {}
-    for (const c of visibleColumns.value.filter(col => col.type === 'status')) {
+    for (const c of columns.value.filter(col => col.type === 'status')) {
       const seen = new Set((result.value?.rows || []).map(r => r[c.key]).filter(v => typeof v === 'string'))
       valueLabels[c.key] = Object.fromEntries([...seen].map(v => [v, statusLabel(v)]))
     }
@@ -565,8 +720,12 @@ async function doExport() {
         format: exportFormat.value,
         params: values.value,
         columns: visibleColumns.value.map(c => c.key),
+        // The rows in the order on screen: the server sorts what it re-reads with the grid's comparator.
+        sortBy: sortBy.value,
         labels,
         valueLabels,
+        // #1341: the results search: the file prints the rows the screen shows (`config/report-row-search`).
+        ...(resultSearch.value?.trim() ? { search: resultSearch.value.trim() } : {}),
         title: t(props.meta.labelKey),
         totalsLabel: t('common.total'),
         // The PDF's header block is localized here for the same reason the column headers
@@ -586,7 +745,9 @@ async function doExport() {
           otherPayments: t('reports.summary.otherPayments'),
           unpaid: t('reports.summary.unpaid'),
         },
-        meta: activeFilterMeta.value,
+        meta: resultSearch.value?.trim()
+          ? [...(activeFilterMeta.value || []), { label: t('reports.runner.searchResults'), value: resultSearch.value.trim() }]
+          : activeFilterMeta.value,
         locale: appStore.locale,
       },
       { responseType: 'blob' },
@@ -605,7 +766,9 @@ async function doExport() {
   } catch (e: any) {
     // Server errors arrive as a Blob of JSON under responseType:'blob' — decode in place.
     await decodeBlobError(e).catch(() => {})
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    crossesOpening.value = openingYearOf(e)
+    if (crossesOpening.value) exportDialog.value = false
+    else showError(e?.response?.data?.message || t('common.operationFailed'))
   } finally {
     exportLoading.value = false
   }
@@ -626,6 +789,19 @@ onMounted(() => {
 .totals-row {
   border-top: 2px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background: rgba(var(--v-theme-surface-variant), 0.06);
+}
+
+/* The search over the results, on the results line beside the column cog. */
+.results-search {
+  width: 260px;
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+
+/* A name that may wrap, within its column's width. */
+.report-cell--wrap {
+  display: inline-block;
+  white-space: normal;
 }
 
 /* The whole card is the hit target, so it has to look like one. */

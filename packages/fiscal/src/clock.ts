@@ -16,6 +16,8 @@
  * (ECONNRESET from the cluster and from mars, 2026-10-25): every check "passed".
  */
 
+import { cuttableCall } from 'services/scheduler/run-signal'
+
 export interface ClockVerification {
   at: Date
   /** Positive when this server's clock is ahead. */
@@ -81,9 +83,11 @@ export async function verifyClock(over: Partial<ClockDeps> = {}): Promise<ClockC
   for (const source of d.sources) {
     try {
       const t0 = d.now()
-      const res = await d.fetch(source.url, { signal: AbortSignal.timeout(5000), headers: { 'cache-control': 'no-cache' } })
-      const t1 = d.now()
-      const remote = await source.read(res)
+      // The scheduled time sync asks here: its ask ends when the schedulers are paused (#1283), and comes again.
+      const { t1, remote } = await cuttableCall(AbortSignal.timeout(5000), async signal => {
+        const res = await d.fetch(source.url, { signal, headers: { 'cache-control': 'no-cache' } })
+        return { t1: d.now(), remote: await source.read(res) }
+      })
       if (remote === null) {
         failures.push(`${source.name}: no time in the answer`)
         continue

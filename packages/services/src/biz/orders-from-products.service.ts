@@ -9,6 +9,7 @@ import { getNextInternalOrderNumber, getNextOrderNumber } from './order-numberin
 import { productIdsMatching } from './product-list-filter.js'
 import { resolveProductListFilter, type ProductListQuery } from './product-list-query.js'
 import { getProductsSupplyTotals } from './product-supply.service.js'
+import { orgToday } from './org-day.js'
 import { getRecordedSupplierNames } from './recorded-suppliers.service.js'
 import {
   SUPPLIER_FACTS_PER_PRODUCT,
@@ -403,14 +404,15 @@ export async function createSupplierOrderFromProducts(
   const currency = await baseCurrencyOf(orgId)
   let lastErr: any
   for (let attempt = 0; attempt < 3; attempt++) {
-    const orderNumber = await getNextOrderNumber(orgId, true)
+    const issueDate = await orgToday(orgId)
+    const orderNumber = await getNextOrderNumber(orgId, true, issueDate)
     const order = new Order({
       orgId,
       orderNumber,
       status: 'draft',
       statusHistory: [{ status: 'draft', changedAt: new Date(), changedBy: userId, reason: 'created_from_products' }],
       numberHistory: [{ number: orderNumber, allocatedAt: new Date(), status: 'draft' }],
-      issueDate: new Date(),
+      issueDate,
       currency,
       exchangeRate: 1,
       supplierGroups: [],
@@ -472,7 +474,8 @@ export async function createCustomerOrderFromProducts(
   }
   const delivery = validDate(input.requestedDeliveryDate)
   if (!delivery) throw new OrdersFromProductsError(422, 'requestedDeliveryDate is required', { code: 'delivery_date_required' })
-  const issued = input.issueDate ? validDate(input.issueDate) : new Date()
+  // None given: the org's day, as a document keeps it (#1355), never the moment (#1402).
+  const issued = input.issueDate ? validDate(input.issueDate) : await orgToday(orgId)
   if (!issued) throw new OrdersFromProductsError(422, 'issueDate is not a date', { code: 'invalid_issue_date' })
   let warehouseId: string | undefined
   if (input.warehouseId) {
@@ -507,7 +510,7 @@ export async function createCustomerOrderFromProducts(
   const currency = await baseCurrencyOf(orgId)
   let lastErr: any
   for (let attempt = 0; attempt < 3; attempt++) {
-    const orderNumber = await getNextInternalOrderNumber(orgId, true)
+    const orderNumber = await getNextInternalOrderNumber(orgId, true, issued)
     try {
       const order = await InternalOrder.create({
         orgId,

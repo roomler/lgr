@@ -30,6 +30,7 @@ const PARTS = [
   ['load', 'useFormLoad('],
   ['status', 'useFormStatus('],
   ['print', 'useFormPrint('],
+  ['line-checks', 'useFormLineChecks('],
   ['saving', 'useFormSaving('],
   ['issue', 'useFormIssue('],
 ] as const

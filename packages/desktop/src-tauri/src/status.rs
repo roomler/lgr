@@ -121,6 +121,9 @@ pub struct Update {
     pub request: Option<crate::update::InstallRequest>,
     /// lgr#976 — the last promise this run withdrew, and why.
     pub withdrawn: Option<crate::update::Withdrawn>,
+    /// #1526 — for how many seconds more the last fiscal command keeps the till "in use"
+    /// (`BUSY_WINDOW_SECS`), so the page says until when a promised install waits. Additive.
+    pub busy_secs: Option<i64>,
 }
 
 /// Default = unassigned and unmanaged, i.e. **Open LGR** lands on the server's home page and

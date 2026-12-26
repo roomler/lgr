@@ -41,11 +41,12 @@ test.describe('The Seller and the Sales Consultant', () => {
     }
   })
 
-  test('the App Hub API gives each Invoicing and Inventory, and the grant names their areas', async () => {
+  // FR-35 (#1437): Orders & Deliveries too, the Consultant's for its orders, the Seller's for its Deliveries alone (the owner, 2026-12-20).
+  test('the App Hub API gives each Invoicing, Inventory and Orders & Deliveries, and the grant names their areas', async () => {
     for (const [role, username] of Object.entries(users)) {
       const session = await apiLogin('acme-corp', username, PASSWORD)
       const { apps } = await apiGet(session, '/apps')
-      expect({ role, apps: apps.map((a: any) => a.id).sort() }).toEqual({ role, apps: ['inventory', 'invoicing'] })
+      expect({ role, apps: apps.map((a: any) => a.id).sort() }).toEqual({ role, apps: ['inventory', 'invoicing', 'orders'] })
       // FR-27 P3-5 (#529): the token carries the role, not its areas; the sign-in answer's grant
       // says what the role opens. The Sales Consultant's own area is the customer orders.
       const orders = (session.access?.caps ?? []).filter((c: string) => c.startsWith('orders.'))
@@ -63,7 +64,7 @@ test.describe('The Seller and the Sales Consultant', () => {
     await page.locator('button:has(.mdi-apps)').first().click()
     const tiles = page.locator('.v-overlay--active .app-tile')
     await expect(tiles.first()).toBeVisible()
-    expect((await tiles.allInnerTexts()).map(t => t.trim()).sort()).toEqual(['Inventory', 'Invoicing'])
+    expect((await tiles.allInnerTexts()).map(t => t.trim()).sort()).toEqual(['Inventory', 'Invoicing', 'Orders & Deliveries'])
     await expect(page.locator('.v-overlay--active').getByText('Portal', { exact: true })).toHaveCount(0)
   })
 
@@ -84,12 +85,15 @@ test.describe('The Seller and the Sales Consultant', () => {
     expect(await menuTexts(page, /Configuration/)).toEqual(['Contacts', 'Devices'])
   })
 
-  test('the Sales Consultant\'s has the Orders group too', async ({ page }) => {
+  // FR-35 (#1437): the Orders group lives in the Orders & Deliveries app now.
+  test('the Sales Consultant\'s has the Orders group too, in Orders & Deliveries', async ({ page }) => {
     await loginForApp(page, 'acme-corp', users.sales_consultant, PASSWORD)
     await page.goto('/invoicing/invoices')
     await expect(page.locator('.top-menu-inline')).toBeVisible({ timeout: 15000 })
-    expect((await topMenu(page)).join('|')).toMatch(/orders/i)
     expect((await topMenu(page)).join('|')).not.toMatch(/incoming|payments/i)
+    await page.goto('/orders/customer-orders')
+    await expect(page.locator('.top-menu-inline')).toBeVisible({ timeout: 15000 })
+    expect((await topMenu(page)).join('|')).toMatch(/orders/i)
   })
 
   test('the inventory menu: products, categories, warehouses and the movement documents', async ({ page }) => {

@@ -69,11 +69,18 @@
   <template v-if="!tillOnly">
     <ExportDialog
       v-model="showExportDialog"
-      :loading="exportLoading"
+      :loading="exportLoading || !!zipProgress"
       doc-type="cash_sale"
       default-format="pdf"
       show-aggregate
       default-aggregate
+      list-export
+      zip-option
+      :progress="zipProgress"
+      :default-mode="exportMode"
+      :remembered-columns="exportRemembered"
+      :zip-initial="exportZipInitial"
+      :line-choice="exportLineChoice"
       @confirm="onExport"
     />
 
@@ -117,6 +124,9 @@ import { documentLineColumns, journalRowDoc, lineColumnsContext } from '../compo
 import CashSaleInvoiceDialog from '../components/CashSaleInvoiceDialog.vue'
 import type { InvoiceDocument } from '../api/documents'
 import { journalRoute } from '../pos/till-rules'
+import { useListExportLines } from '../composables/list-export-lines'
+import { useListZipExport } from '../composables/list-export-zip'
+import { useListExportMemory } from '../composables/list-export-memory'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -164,6 +174,8 @@ function onImported(results: any[]) {
 const showExportDialog = ref(false)
 const exportFilters = ref<Record<string, any>>({})
 const { loading: exportLoading, exportList, exportOne } = useInvoicingExport(() => appStore.orgUrl())
+// #1357: the columns as the invoice lists choose them, the line items the cash sale grid's (not for the per-product pivot).
+const { lineChoice: exportLineChoice, exportColumns } = useListExportLines('cash_sale')
 
 /** The row's Печат: the document's PDF, in the user's language; a sale's lines in the cash sale grid's columns. */
 const printingId = ref('')
@@ -182,13 +194,27 @@ function openExport(filters: Record<string, any>) {
   showExportDialog.value = true
 }
 
-async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[]; aggregated?: boolean }) {
+// #1431: „Original / ZIP", each document as its Print makes it, in one ZIP.
+const { progress: zipProgress, exportZip } = useListZipExport()
+// #1438: the Export opens on this user's last choice of columns (the list's per mode, the ZIP's the last print's).
+const { mode: exportMode, columns: exportRemembered, zipInitial: exportZipInitial, remember: rememberExport } = useListExportMemory('cash-sales')
+
+async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[]; aggregated?: boolean; zip?: boolean }) {
   const f = exportFilters.value
   // The export reads documents: a voided one is `voided`, a completed or stornoed sale (and a
   // storno) is `paid`.
   const status = f.status === 'voided' ? 'voided' : f.status ? 'paid' : undefined
+  rememberExport(opts)
   try {
-    await exportList('cash_sale', opts.format, opts.mode, {
+    if (opts.zip) {
+      await exportZip('cash_sale', opts.format, { status, startDate: f.dateFrom || undefined, endDate: f.dateTo || undefined }, {
+        sortBy: 'issueDate',
+        sortOrder: 'desc',
+        locale: appStore.locale,
+        mode: opts.mode,
+        columns: opts.columns ?? [],
+      })
+    } else await exportList('cash_sale', opts.format, opts.mode, {
       status,
       startDate: f.dateFrom || undefined,
       endDate: f.dateTo || undefined,
@@ -197,7 +223,7 @@ async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detai
     }, {
       sortBy: 'issueDate',
       sortOrder: 'desc',
-      columns: opts.columns,
+      ...(opts.aggregated ? { columns: opts.columns } : exportColumns(opts)),
       locale: appStore.locale,
     })
     showExportDialog.value = false

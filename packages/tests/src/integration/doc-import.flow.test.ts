@@ -119,7 +119,7 @@ describe('doc-import engine', () => {
     const sl: any = await StockLevel.findOne({ orgId: org._id, productId: product._id, warehouseId: wh._id }).lean()
     expect(sl.quantity).toBe(-30) // 10 − 40, negatives allowed for migration
 
-    const seq = await getCurrentNumber(String(org._id), 'SALES_DOC', new Date().getFullYear())
+    const seq = await getCurrentNumber(String(org._id), 'SALES_DOC', 2026) // the year of the imported document's date, in any year (#1442)
     expect(seq).toBeGreaterThanOrEqual(2000725757)
   })
 
@@ -471,7 +471,7 @@ function stockDraft(overrides: any, lines: any[]): DraftResult {
 }
 
 describe('doc-import — stock movements', () => {
-  it('books a стокова разписка as a completed receipt and leaves avgCost untouched', async () => {
+  it('books a стокова разписка as a completed receipt, and its price moves avgCost by weight (#1602)', async () => {
     const org = await createTestOrg({ taxNumber: ORG_EIK } as any)
     const user = await createTestUser(org._id)
     const wh = await createTestWarehouse(org._id)
@@ -493,8 +493,8 @@ describe('doc-import — stock movements', () => {
     expect(mapped.type).toBe('receipt')
     expect(mapped.toWarehouseId).toBe(String(wh._id))
     expect(mapped.marker).toBe('stokrazp:3000619107')
-    // THE costing rule: an existing product keeps its avgCost, so confirming is cost-neutral.
-    expect(mapped.lines[0].unitCost).toBe(5)
+    // THE costing rule: what the document says the goods cost, as on a receipt entered by hand.
+    expect(mapped.lines[0].unitCost).toBe(8.24)
 
     const [res] = await commitDocuments(String(org._id), String(user._id), 'movement', [
       { fileId: 'f1', mapped, options: { adjustStock: true } },
@@ -507,7 +507,7 @@ describe('doc-import — stock movements', () => {
 
     const sl: any = await StockLevel.findOne({ orgId: org._id, productId: product._id, warehouseId: wh._id }).lean()
     expect(sl.quantity).toBe(14)
-    expect(sl.avgCost).toBeCloseTo(5, 4) // unchanged — the whole point of the rule
+    expect(sl.avgCost).toBeCloseTo((10 * 5 + 4 * 8.24) / 14, 4)
   })
 
   it('rescues a stokrazp whose landscape title is fragmented (СТОКОВА … РАЗПИСКА) via the filename kind hint', async () => {
@@ -1507,8 +1507,8 @@ describe('matching — a counterparty known by its name', () => {
    * contact's ЕИК said it was another company: the invoice then went on another company's account.
    */
   const party = (name: string, eik?: string) => ({ name, ...(eik ? { company_id: eik, vat_id: 'BG' + eik } : {}) })
-  const customer = (orgId: unknown, companyName: string, taxId?: string) =>
-    Contact.create({ orgId, type: 'customer', companyName, ...(taxId ? { taxId, taxNumber: taxId } : {}), isActive: true })
+  const customer = (orgId: unknown, companyName: string, taxNumber?: string) =>
+    Contact.create({ orgId, type: 'customer', companyName, ...(taxNumber ? { taxNumber } : {}), isActive: true })
 
   it('never matches a contact whose ЕИК belongs to another company', async () => {
     const org = await createTestOrg()
@@ -1519,9 +1519,9 @@ describe('matching — a counterparty known by its name', () => {
     expect(hit!.created).toBe(true)
     expect(hit!.contactId).not.toBe(String(other._id))
     const made: any = await Contact.findById(hit!.contactId).lean()
-    expect(made.taxId).toBe('999000412')
+    expect(made.taxNumber).toBe('999000412')
     // The other company's record is left as it was: it is not enriched with this ЕИК.
-    expect(((await Contact.findById(other._id).lean()) as any).taxId).toBe('999000317')
+    expect(((await Contact.findById(other._id).lean()) as any).taxNumber).toBe('999000317')
   })
 
   it('refuses a name several contacts share, and creates nothing', async () => {
@@ -1556,12 +1556,11 @@ describe('matching — a counterparty known by its name', () => {
     const hit = await matchContact(String(org._id), party('ПРИМЕР ЕООД', '999000412'), 'customer')
 
     expect(hit!.contactId).toBe(String(only._id))
-    expect(((await Contact.findById(only._id).lean()) as any).taxId).toBe('999000412')
+    expect(((await Contact.findById(only._id).lean()) as any).taxNumber).toBe('999000412')
   })
 
   it('finds a contact whose ЕИК was entered only as its tax number', async () => {
     const org = await createTestOrg()
-    // The contact form writes the ЕИК to `taxNumber` ("Tax Number (EIK)") and leaves `taxId` empty.
     const formMade = await Contact.create({ orgId: org._id, type: 'customer', companyName: 'ДРУГО ИМЕ ООД', taxNumber: '999000412', isActive: true })
 
     const hit = await matchContact(String(org._id), party('ПРИМЕР ЕООД', '999000412'), 'customer')
@@ -1639,7 +1638,7 @@ describe('the analysis writes no contact; the commit does (#484)', () => {
     expect(results.map(r => r.ok)).toEqual([true, true])
     const contacts: any[] = await Contact.find({ orgId: org._id }).lean()
     expect(contacts).toHaveLength(1)
-    expect(contacts[0]).toMatchObject({ companyName: CUSTOMER.name, taxId: CUSTOMER.company_id })
+    expect(contacts[0]).toMatchObject({ companyName: CUSTOMER.name, taxNumber: CUSTOMER.company_id })
     const invoices: any[] = await Invoice.find({ orgId: org._id }).lean()
     expect(invoices.map(i => String(i.contactId))).toEqual([String(contacts[0]._id), String(contacts[0]._id)])
     expect(invoices.every(i => !('newContact' in i) && !('contactFill' in i))).toBe(true)
@@ -1664,14 +1663,13 @@ describe('the analysis writes no contact; the commit does (#484)', () => {
     const untouched: any = await Contact.findById(existing._id).lean()
     expect(untouched.taxNumber).toBeUndefined()
     expect(untouched.addresses ?? []).toHaveLength(0)
-    expect(mapped.contactFill).toMatchObject({ taxNumber: CUSTOMER.company_id, taxId: CUSTOMER.company_id })
+    expect(mapped.contactFill).toMatchObject({ taxNumber: CUSTOMER.company_id })
 
     // Somebody typed the ЕИК in by hand between the analysis and the commit: it stands.
     await Contact.updateOne({ _id: existing._id }, { $set: { taxNumber: '111111111' } })
     await commitDocuments(String(org._id), String(user._id), 'sales_invoice', [{ mapped }])
     const after: any = await Contact.findById(existing._id).lean()
     expect(after.taxNumber).toBe('111111111')
-    expect(after.taxId).toBe(CUSTOMER.company_id)
     expect(after.addresses[0].street).toBe(CUSTOMER.address)
     expect(await Contact.countDocuments({ orgId: org._id })).toBe(1)
   })

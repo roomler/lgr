@@ -14,9 +14,11 @@ import { BackupRun, Org, User } from 'db/models'
 import { homeScope } from 'db/home/home'
 import { config, nodeRole } from 'config'
 import { logger } from '../../logger/logger.js'
+import { RunPausedError, callCut, leaveTheRest } from '../../scheduler/run-signal.js'
 import { sendEmail, MAX_ATTACHMENT_BYTES } from '../email.service.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { orgLocalParts, digestHourReached } from '../digest/digest-time.js'
+import { zoneOrBulgarian } from '../local-day.js'
 import { join } from 'node:path'
 import { buildBundle, bundleDir, pruneBundles, readBundleManifest, verifyBundle } from './backup-bundle.service.js'
 import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.js'
@@ -212,6 +214,8 @@ export async function runBackupForOrg(
      * otherwise land in the digest recipient's inbox every time. Defaults to mailing.
      */
     mail?: boolean
+    /** FR-20.126 (B47 mend): what the bundle's manifest says it was taken for (`pre-update`: before an update). */
+    reason?: 'pre-update'
     /**
      * `false`: the bundle stays on this server and goes to no destination. For a bundle an org
      * admin asked for: every off-site destination counts its generations in one folder, so each
@@ -278,7 +282,7 @@ export async function runBackupForOrg(
 
     progress(10, 'Exporting collections', 'exporting')
     const built = await buildBundle(orgId, {
-      kind, date, coversFrom, coversTo, filenameSuffix: opts.filenameSuffix,
+      kind, date, coversFrom, coversTo, filenameSuffix: opts.filenameSuffix, reason: opts.reason,
     })
 
     // FR-13.29 — the `docs/` bytes, as a sidecar beside the rows rather than inside them.
@@ -338,6 +342,10 @@ export async function runBackupForOrg(
       // returned 200" gets mistaken for "the bytes are there".
       verify: new Date().getUTCDay() === 1,
     })
+
+    // #1283: an upload ended for a handover is not a destination that failed: recorded as one, the night would be done
+    // with no copy off this server. The run fails, and comes again whole.
+    if (callCut() && destinations.some(d => d.status === 'failed')) throw new RunPausedError()
 
     const mail = opts.mail === false ? { emailed: false, skippedReason: 'not_mailed' } : await mailBundle(orgId, built, opts.email)
 
@@ -442,6 +450,8 @@ export async function runBackupForOrg(
         failedAt: new Date(),
         durationMs: Date.now() - started,
       },
+      // #1283: and it is none of the day's attempts: a window of handovers would otherwise use them up.
+      ...(e instanceof RunPausedError ? { $inc: { attempts: -1 } } : {}),
     }).exec()
     return { status: 'failed', reason: e?.message || 'failed', runId: String(claimId) }
   }
@@ -621,8 +631,10 @@ export async function backupTick(now = new Date()): Promise<{ checked: number; r
   let ran = 0
 
   for (const org of orgs) {
+    // #1283: the schedulers are paused for a handover: the organisations left are made after it, by this run again.
+    if (leaveTheRest()) break
     try {
-      const tz = org.settings?.timezone || 'UTC'
+      const tz = zoneOrBulgarian(org.settings?.timezone) // #1402: as the route claims it, never UTC
       const { date: today, hour } = orgLocalParts(now, tz)
       const wantedHour = org.settings?.backup?.hour ?? config.backup.hour
       if (!digestHourReached(hour, wantedHour)) continue

@@ -26,6 +26,7 @@ const MIN = 12
 const VERIFIES: Record<string, string> = {
   'POST /api/auth/login password': 'signs in with it',
   'POST /api/auth/password currentPassword': 'proves the old password before a change',
+  'POST /api/auth/email currentPassword': 'proves the password before a code goes to a new address (#1426)',
   'PUT /api/auth/local/pin password': 'proves the password before a PIN is set',
   'PUT /api/auth/onprem/:org/:kind currentPassword': 'proves the password before a local one is set',
   'POST /api/org/:orgId/fiscal/device/:id/program-operator password': "a fiscal device's operator password, under the device's own rule",

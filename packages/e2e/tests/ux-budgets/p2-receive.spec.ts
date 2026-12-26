@@ -16,8 +16,9 @@ import { startWalk, uxApi } from '../helpers/ux-budget'
  *  - „Към склад" comes preselected (the user's pinned warehouse, else the org's default);
  *  - picking an article adds the next line and puts the caret in its quantity;
  *  - the article the catalog does not have is created from its line („+ Нов продукт „…""), in a
- *    compact dialog, so there is no detour through Products — P2b, which measured that detour
- *    (43 clicks), is retired;
+ *    dialog, so there is no detour through Products — P2b, which measured that detour (43 clicks),
+ *    is retired. Since 2026-12-14 the dialog is the Products page's own form (Edit, Price,
+ *    Settings): the name comes from the line, the prices are one tab click away;
  *  - „Запази и потвърди" saves and books in one action, and the page then shows the SM- number.
  *
  * The switch „С актуализация на продукт" is clicked on, as on a user's first receipt, and the walk
@@ -212,16 +213,17 @@ test('P2 receive: goods before the invoice — receipt with product update, incl
   const create = page.locator('.v-overlay--active .v-list-item').filter({ hasText: `Нов продукт „${newName}“` }).first()
   await expect(create).toBeVisible()
   await walk.click(create, `line 3: „+ Нов продукт „${newName}"`)
-  const dialog = page.getByTestId('quick-product-dialog')
+  const dialog = page.getByTestId('new-product-dialog')
   await expect(dialog).toBeVisible()
-  walk.dialog('new article (name, unit, category „Общи", VAT and prices preset)')
-  await expect(dialog.getByTestId('quick-product-name').locator('input')).toHaveValue(newName)
-  const purchaseIn = dialog.getByTestId('quick-product-purchase').locator('input')
-  await expect.poll(() => isFocused(purchaseIn), { timeout: 3000 }).toBe(true)
+  walk.dialog('new article: the Products page form (name from the line; unit, category „Общи" and VAT preset)')
+  await expect(dialog.getByTestId('product-name').locator('input')).toHaveValue(newName)
   await walk.shot('new-article-dialog')
+  await walk.click(dialog.getByTestId('new-product-tab-pricing'), 'new article: the Price tab')
+  const purchaseIn = dialog.getByTestId('base-purchase-price').locator('input')
+  await expect.poll(() => isFocused(purchaseIn), { timeout: 3000 }).toBe(true)
   await walk.fill(purchaseIn, target[newName].purchase, 'new article: purchase price', { focused: await isFocused(purchaseIn) })
-  await walk.fill(dialog.getByTestId('quick-product-selling').locator('input'), target[newName].selling, 'new article: selling price')
-  await walk.click(dialog.getByTestId('quick-product-create'), 'create the article')
+  await walk.fill(dialog.getByTestId('base-selling-price').locator('input'), target[newName].selling, 'new article: selling price')
+  await walk.click(dialog.getByTestId('new-product-create'), 'create the article')
   await expect(dialog).toBeHidden()
   // The unit cost and the product's prices are `DecimalField`s at four decimals at rest (FR-31.16, owner 2026-12-07):
   // 12.4 reads 12.4000.
@@ -251,15 +253,19 @@ test('P2 receive: goods before the invoice — receipt with product update, incl
   expect(createRes.status(), `save: ${await createRes.text()}`).toBeLessThan(400)
   expect((await confirmed).status()).toBeLessThan(400)
   const movementId = (await createRes.json()).stockMovement?._id
-  await page.waitForURL(/\/movements\/[0-9a-f]{24}$/)
+  // #1264 (owner, 2026-12-15): booked, the movements list; the receipt stayed open until then.
+  await page.waitForURL(/\/inventory\/movements(\?|$)/)
   await expect(page.locator('.v-snackbar').filter({ hasText: 'Успешно завършено' })).toBeVisible()
-  // FR-22.29: the page names the receipt by its number, and its pipeline reads in Bulgarian.
-  await expect(page.locator('.form-header-bar')).toContainText(/SM-\d{4}-\d+/)
-  const chips = (await page.locator('.form-actions-bar .v-chip').allInnerTexts()).map(s => s.trim()).filter(Boolean)
-  expect(chips, 'the movement\'s status pipeline').toEqual(['Чернова', 'Потвърдена', 'Завършена'])
   await walk.shot('receipt-completed')
 
   const result = walk.finish()
+
+  // FR-22.29 (uncounted, the walk is over): the receipt, opened again, names itself by its number, and its pipeline reads
+  // in Bulgarian.
+  await page.goto(`/inventory/movements/${movementId}`, { waitUntil: 'networkidle' })
+  await expect(page.locator('.form-header-bar')).toContainText(/SM-\d{4}-\d+/)
+  const chips = (await page.locator('.form-actions-bar .v-chip').allInnerTexts()).map(s => s.trim()).filter(Boolean)
+  expect(chips, 'the movement\'s status pipeline').toEqual(['Чернова', 'Потвърдена', 'Завършена'])
 
   // ── Uncounted checks ──
   const after = await snapshot(api, ['PRD-0013', 'PRD-0014', newName], wh._id)

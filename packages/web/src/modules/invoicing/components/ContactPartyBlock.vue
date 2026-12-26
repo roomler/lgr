@@ -35,7 +35,6 @@ interface Contact {
   lastName?: string
   taxNumber?: string
   vatNumber?: string
-  taxId?: string
   representative?: string
   addresses?: Array<{ type?: string; street: string; city: string; state?: string; postalCode: string; country: string; isDefault?: boolean }>
 }
@@ -74,13 +73,12 @@ const representative = computed(() => representativeOf(props.contact))
 
 const { t } = useI18n()
 
-// Labelled as on the printed invoice (ЕИК / ИН по ДДС). The registration number lives in
-// `taxNumber` for contacts made in the form and in `taxId` for imported ones — the print
-// reads `taxId`, so fall back to it rather than show nothing.
+// Labelled as on the printed invoice (ЕИК / ИН по ДДС). The registration number is the
+// contact's `taxNumber`, which the print reads too.
 const taxLabel = computed(() => {
   if (!props.contact) return ''
   const parts: string[] = []
-  const reg = props.contact.taxNumber || props.contact.taxId
+  const reg = props.contact.taxNumber
   if (reg) parts.push(`${t('invoicing.partyTaxId')}: ${reg}`)
   if (props.contact.vatNumber) parts.push(`${t('invoicing.partyVatId')}: ${props.contact.vatNumber}`)
   return parts.join(' · ')

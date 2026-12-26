@@ -109,7 +109,7 @@ async function makeWorld(): Promise<World> {
   for (const org of [home, store]) {
     const orgId = String(org._id)
     // The partner card the books' customer links to, by its number.
-    customers.set(orgId, (await createTestContact(org._id, { companyName: 'Тест Клиент', taxId: CUSTOMER_EIK } as never))._id as Types.ObjectId)
+    customers.set(orgId, (await createTestContact(org._id, { companyName: 'Тест Клиент', taxNumber: CUSTOMER_EIK } as never))._id as Types.ObjectId)
     await importChart(orgId, { eik: EIK, dryRun: false, accounts: CHART }, by)
     await importAnalytics(orgId, { eik: EIK, dryRun: false, items: ITEMS }, by)
     await importJournalMonth(orgId, { eik: EIK, dryRun: false, month: '2026-03', coverage: { from: '2026-01-01', to: '2026-12-31' }, documents: MARCH }, by)

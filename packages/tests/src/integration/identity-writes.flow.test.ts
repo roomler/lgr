@@ -301,16 +301,18 @@ describe('registering', () => {
 
     const pending = await Identity.findOne({ email: 'founder@example.com' }).lean().exec()
     expect(pending!.isActive).toBe(false)
-    expect(pending!.passwordSetBy).toBe('self')
+    // #1411 (mend 2): the registrant's, which the activation link's reader replaces with their own.
+    expect(pending!.passwordSetBy).toBe('registration')
     expect(pending!.emailVerified).toBe(false)
     expect(String(user.identityId)).toBe(String(pending!._id))
 
-    const { token: code } = await codeDao.createActivationCode(String(user._id), String(user.orgId), 30)
+    // As registration makes it (B40, mend 4): with the address it is mailed to, which the link then proves.
+    const { token: code } = await codeDao.createActivationCode(String(user._id), String(user.orgId), 30, 'founder@example.com')
     const res = await app.handle(
       new Request('http://localhost/api/auth/activate', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ userId: String(user._id), token: code }),
+        body: JSON.stringify({ userId: String(user._id), token: code, newPassword: 'chosen at the activation' }),
       }),
     )
     expect(res.status).toBe(200)

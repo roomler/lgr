@@ -171,7 +171,8 @@ no view and no endpoint.
   `contact-ledger` + `product-ledger` (thin adapters over the *existing* services behind
   `/invoicing/contacts/:id/ledger` and `/inventory/products/:id/ledger` — two implementations
   of "what did we sell this customer" would drift inside a release), `stock-levels` (per
-  warehouse, `belowMin` reorder filter, roll-up mode), `stock-movements` (the raw journal —
+  warehouse, `belowMin` reorder filter, roll-up mode; a deactivated product's levels are in no row and no total, #1576,
+  unless the product filter asks for the inactive ones; `inventory-valuation` the same, #1578: `stockedProductCondition`), `stock-movements` (the raw journal —
   unlike FR-07 it hides nothing: transfers, adjustments and production are the point),
   `order-sheet` (ORDO lines with ordered/received/outstanding — NOT the per-order supplier
   sheet at `/orders/:id/export`, which is a document and untouched).
@@ -349,3 +350,298 @@ prints at 62.1 x 25.5 mm (82.9 x 34 mm doubled, 41.4 x 17 mm before).
   that step. Both logos it replaced were transparent, so it had never come up. Only the white that
   is background went: the white R and E stand on the orange block and stay opaque, so the logo still
   reads right on a dark Settings preview.
+
+## An invoice, a credit note and a debit note print as the ОРИГИНАЛ and a copy, in the PDF and the Excel (2026-12-15, #1251)
+
+The owner, 2026-12-15: "the print in pdf/excel needs to be consistent with other invoices with Original and Copy pages.
+This is missing. Also for debit note." Only an outgoing sales invoice printed twice, as the ОРИГИНАЛ and then an
+unmarked copy on a new page (the PDF's `isSalesInvoice`). A credit or debit note printed one ОРИГИНАЛ, and no Excel
+carried the mark or a copy.
+
+- **One rule for both formats**, `printsOriginalAndCopy` (`reporting/src/invoice-doc.i18n.ts`): an outgoing invoice,
+  credit note or debit note.
+- **PDF** (`pdf/invoice.pdf.ts`): those three print the ОРИГИНАЛ and the unmarked copy, as the sales invoice did. The
+  e-mail attachment is the same bytes.
+- **Excel** (`excel/invoicing-single.excel.ts`): the same two pages. ОРИГИНАЛ sits under the first title, and the rule
+  closes the two; the copy follows after a page break, with an empty mark row, so both pages lay out alike.
+- **Unchanged:** a draft prints once (ЧЕРНОВА in the PDF), and so do a received document and every other type
+  (proforma, offer, cash sale, …). A caller that names one `copyMark` still gets that single copy.
+- Tests: `unit/invoice-copies.test.ts` (new: the rule; the Excel of each of the three, read from the sheet's XML, holds
+  two titles, ОРИГИНАЛ under the first and one page break; a draft, a received note and a proforma print once, with no
+  mark and no break), `unit/invoice-pdf-form.test.ts` (both notes print twice, a received note once). The credit
+  note's golden form in `unit/print-party-identity` was re-taken, and `unit/print-line-separators` reads the line
+  table of both copies.
+- The code: PR #1252.
+
+## The print note, the terms and a note's reason print whenever they hold text (2026-12-15, #1253)
+
+The owner, 2026-12-15: "'Print note' and 'Terms' and 'Reason' are not being printed in pdf/excel … they should get
+printed if they have a text in it. on all doc types that have export to pdf/excel."
+
+- **A note's reason was never stored.** A credit or debit note's form binds its Reason box to `reason`
+  (`notesFieldModel: 'reason'`, both directions). Neither the bodies of `POST /invoices` and `PUT /invoices/:id` nor
+  the Invoice model named it, so every save dropped what was typed there, and „Словом", which an outgoing note's form
+  writes into the same field, with it. The model and both bodies hold it now.
+- **The PDF** (`pdf/invoice.pdf.ts`) never read `terms` or a note's `reason`. **The Excel** of one document
+  (`excel/invoicing-single.excel.ts`) printed none of the print note, the terms, the reason or the notes, and its route
+  ignored the print dialog's note. The supplier order's internal sheet printed no terms, in either format.
+- **One reading for both files**, `reporting/src/document-texts.ts` (`documentTexts`, `orderTexts`; `splitNotes` and
+  `HEADER_NOTE_MAX` moved there from the PDF). Each text is trimmed, and one of whitespace only prints nothing, not
+  even its label. „Словом" comes from the notes, or from a note's reason, without its tax-base tail.
+- **Where each prints**, on both copies (#1251):
+  - the print note: under the PDF's number block, the print's own or else the stored one; under the sheet's title, the
+    request's own or else the stored one. The PDF's route stores a new one; the sheet only prints it;
+  - a credit or debit note's reason: „Основание: …" in the PDF's number block, after „Към фактура"; „Основание" after
+    the sheet's fields;
+  - „Словом": beside the PDF's totals, as before; under the sheet's totals;
+  - the notes: under the PDF's totals, unlabelled, as before; under „Словом" on the sheet, unlabelled;
+  - the terms: „Условия" under the notes, in both.
+
+  Free text keeps its line breaks. A document with none of them prints byte for byte as before: the PDF adds their CSS
+  only when one prints.
+- **The sheet prints the notes again.** LGR-03 (2026-08-20) had taken the raw notes block off the single sheet,
+  because it restated the tax base the totals state. They now print as the PDF prints them, without that tail.
+- **Order sheets**: the internal sheet prints the terms too, as the supplier's does (`orderTexts`, PDF and Excel). The
+  customer order's PDF already printed its notes and terms. No other document has these fields: the print note is on
+  the invoicing documents only, the terms on invoices, proformas, offers and orders.
+- Tests: `unit/document-texts.test.ts` (new: the reading; each field in the PDF and the Excel, their order, both
+  copies, escaping; blank text gives the identical HTML, CSS and sheet; the order sheets on both variants),
+  `integration/note-related-invoice.flow.test.ts` (a credit and a debit note keep their reason through create, edit
+  and GET, and print it), `integration/invoice-export.test.ts` (the sheet's notes, without the tail and without a
+  label). The eight internal order-sheet fingerprints of `unit/order-sheet-codes` were re-taken: the old sheet is the
+  new one less its terms line.
+- The code: PR #1255.
+
+## The forms' page foot prints in the bottom margin, below the last line of every page (2026-12-15, #1256)
+
+The owner's `PRF-2026-00002.pdf`, a proforma of 43 lines: on page 1, line 33 printed through the page foot's rule and
+„Software product LGR https://lgrai.app". Page 2, where the document ends, was clean.
+
+- **Why.** The invoicing documents, the companion documents and the stock movements painted their foot (the issuer
+  line, the software credit, a rule over both) as a `position: fixed` box at the bottom of the page area. Chrome
+  repeats such a box on every page, but lays the lines out as if it were not there. Their CSS kept a 14 mm bottom
+  padding on the body for it, but a body's padding is laid out once, at the end of the document: every page but the
+  last ran its lines under the foot. The lists, the reports and the markdown documents were never affected: their
+  foot is Chrome's footer template, which prints in the bottom margin.
+- **The fix**: `reporting/src/pdf/page-foot.ts` (`formFootTemplate(text, locale)`) builds the forms' foot as a footer
+  template. Each builder returns it as `foot`, and each `generate*PDF` passes it as `footerHtml`. The `.page-foot`
+  box, its CSS and the body's bottom padding are gone, and so is the renderer's `defaultFooter` opt-out, which only
+  these forms used.
+- **Where Chrome draws the template**, measured on `chrome-headless-shell` 151.0.7922.77 (production's browser) under
+  8, 14 and 30 mm margins: its box is as tall as the bottom margin, but ends 19.5 px (5.2 mm) above the sheet's edge,
+  so its top reaches into the page area. A first try lifted the foot to the top of its box
+  (`align-self: flex-start`), and it printed over the lines again. At the foot of its box, where it stays, a form's
+  rule is at 1088 px of the 1122 px sheet: below the page area, which the forms' 14 mm margin ends at 1070.3 px, and
+  9 mm above the sheet's edge, where the lists' foot has always printed (theirs, in 7 pt, at 1089 px). Measured on the
+  PDF, on prod too: the owner's PRF-2026-00002 of regal-sf, 47 lines by then, prints clear on both its pages.
+- **On paper**: on every page the forms' foot prints about 9 mm lower than before, in the margin, as on the lists.
+  The page area is unchanged, so every page holds the lines it held.
+- Tests: `unit/pdf-page-foot.test.ts` (new) measures the PDF itself, page by page, with `helpers/pdf-page-geometry.ts`,
+  which reads Chrome's drawing commands: the body is clipped to the page area, so a foot that starts below the clip
+  meets no line. It covers a 45-line proforma, a 45-line sales invoice (its original and its copy), a 70-line
+  certificate, a 90-line stock movement, a 150-row list export and a 150-row markdown document. It asks the laid-out
+  page for fixed boxes, and only a draft's watermark may be one: with the old `invoice.pdf.ts` put back, that check
+  fails. One more test pins Chrome's box: a foot lifted to the top of its box overlaps on every page, and if Chrome
+  moves the box, that test fails and the warning in `page-foot.ts` needs another look. `invoice-pdf-form`,
+  `pdf-product-credit`, `stock-movement-document` and `stock-movement-prices` read the foot from the builder's `foot`.
+- **The golden prints were re-taken**: the eight forms and the cash sale without a discount
+  (`unit/print-party-identity`), and the movement sheet the movement e-mail attaches, in every language
+  (`unit/stock-movement-sheet-pin`, which says that sheet must not change by one byte). Every string those hashes read
+  was written out on master and on the branch and diffed whole, 73 documents: each lost exactly its `.page-foot` div,
+  that CSS and the body's 14 mm bottom padding, and nothing else. The issuer line and the credit still print, in the
+  foot Chrome adds to every page. The companions' worksheets keep their hashes.
+- The code: PR #1258.
+
+## Profitability: simpler filters, the purchase price as the cost, the export follows the search (2026-12-17, #1341)
+
+The owner's ask after FR-34 went live: fewer, plainer filters on the profitability page, the purchase price offered as
+the cost (the stores' stored averages sit far above what they paid, FR-34 §9), and the small things FR-34 left.
+
+- **The filters.** The Products list's whole bar and the Contacts list's filters give way to six fields, each picking
+  several: articles and counterparties (an autocomplete, and the search dialog a document's line or party opens, now
+  with ticks: `MultiProductField`, `MultiContactField`, `ContactPickerDialog`'s `multiple`), article tags, price tags
+  and counterparty tags (an autocomplete, and a dialog listing every tag with how many carry it, a tick each and one
+  for all those shown: `TagPickerField`), and „Sales without a client". They are keys of the same `productFilter` /
+  `contactFilter` (`ids`, `tags`, `priceTags`; `ids`, `tags`, `noClient`), so the server is unchanged; the page reads
+  and writes only those keys (`filterAddressDefs(…, only)`). The report runner keeps the lists' whole filters.
+- ⚠ **An article's tags never enter the tag vocabulary** (`Tag`): only a contact's do, on save (`upsertTags`). A picker
+  that lists the vocabulary misses them: `GET /tags?type=product&counts=true` lists the tags the articles carry, joined
+  with the vocabulary (`services/biz/tag-list.service.ts#usedTagsOf`). The price tags have no vocabulary at all:
+  `type=price` reads them from the articles' price slots and tag prices (`priceTagsOf`).
+- **The cost** (`costBasis`): `stock`, as before (layers, else the resolved cost, else the warehouse's average), or
+  `purchase`, the article's purchase price on its card times the quantity, the cost the contact ledger reads
+  (`buildOperationLinesPipeline`'s `costBasis`). `meta.noPurchasePriceLines` counts the lines whose article has none
+  (costed at 0), and the page says so.
+- **The export follows the results search.** The profitability file keeps the nodes the screen keeps
+  (`filterProfitTree`, the request's `search`); the runner's file keeps the rows the screen keeps, read by one rule,
+  `config/report-row-search` (a cell's words: its text, a status's word, a link's label, a number's digits as stored
+  and as rounded, a date in every language's form), with the totals summed over them as the screen sums them.
+- ⚠ **The runner's screen search reads a row as it is formatted AND by `reportRowSearchText`**, the export's rule, so
+  whatever the file keeps, the screen keeps too. A new column type needs its words in `reportCellWords`, or a search
+  for what the screen prints finds it on screen and not in the file.
+- **An old link is rewritten at once**: `?productId=` / `?contactId=` was read into the filter, but the address kept it
+  until a filter changed. A `QueryParamDef` with `rewrite` is read and never written, and an address that holds one is
+  written in the new form when the list opens (`useListQueryState`).
+- **The smoke**: the profitability page's short test (a run, the grid paged, the cost choice) is the smoke's sixth
+  (owner; FR-32 D-2 said five).
+- Tests: `unit/report-row-search` (new), `unit/profitability-view`, `unit/e2e-smoke`;
+  `integration/profitability-access.flow` (the cost, the file's search, the price and article tags),
+  `integration/report-links-sort.flow` (the runner's file follows the search); `e2e/profitability.spec` (the tag
+  dialog, the cost choice, an old link rewritten).
+
+## A list's Export chooses its columns as a document's Print does, with the contact's fields (2026-12-17, #1348)
+
+Owner: the Export of the invoices, proformas, offers and bills lists should offer the columns of a document's Print
+dialog („Document fields", „Line items"), and the contact's Name, EIK and VAT number, which that dialog does not have.
+
+- **The dialog** (`ExportDialog`'s `listExport`): the columns in groups, the document's fields, the contact's
+  (`ExportColumn.contact`: name, `contactTaxId` headed EIK, the new `contactVatNumber`), and in detailed mode the line
+  grid's own choice for the list's document type (`useListExportLines`, the same choice the form's grid and its Print
+  dialog edit: a column ticked or moved in one is ticked or moved in the others). A bill list's grid leaves out the
+  product columns (`gr:`). A column only a list offers names its modes in `listModes`: the Print dialog does not offer
+  the EIK or the VAT number.
+- **The route** `POST /invoicing/export/list` takes `lineColumns` (the grid's keys, `config/print-line-columns`), read
+  in detailed mode only: the sheet's line columns and the PDF's line table are then `printLineColumns`'s, as on a
+  document's print, after the document's and the contact's fields, with the document's money columns closing each
+  line on the sheet. An unknown key is 422 `unknown_line_column`; without it the lines print as before. The lines'
+  articles and warehouses are read once for the whole list (`lib/print-line-columns#listLineSpec`), and a `gr:` column
+  prints only when every document is incoming, trimmed to the role (FR-27), as on one document.
+- A list's rows are `lib/export-rows.ts#toExportRows` (moved out of the controller, which had reached the 1 000-line
+  ratchet; the controller re-exports it). It reads the contacts within their documents' orgs (S-35), and the VAT
+  number with the name and the EIK.
+- The PDF's line table weighs its columns from `printLineColumns` (the description the most, a code or a name capped, a
+  figure its own width) and turns landscape above eight line columns.
+- The file's headings: en „EIK" for the tax id (it said „Tax ID"), de „Steuernummer" (it said „USt-IdNr.", now the
+  VAT number's), and a „VAT number" heading in every language.
+- Tests: `integration/print-line-columns.flow` (a list's export: the sheet's columns and cells, a bill list's `gr:`,
+  the 422, compact mode, the legacy lines, the PDF), `unit/export-columns` (the list's columns),
+  `e2e/invoicing-export.spec` (the four lists' groups, the request, and the column ticked there shown in a new
+  invoice's grid).
+
+## The cash sales and the notes export so too; a Subtotal column on every document list; Bank counts the bank invoices (2026-12-18, #1357)
+
+Owner, after #1348: the cash sales („CRS") and the credit and debit notes take the same Export columns; every document
+list offers the net amount as a column, hidden by default; and the list export's summary read „Bank 0.00 EUR" over
+regal-sf's sales, though most of its invoices are paid by bank.
+
+- **Cash sales**: the journal's Export (`CashSalesView`) groups its columns as the other lists do once the per-product
+  pivot is off, its line items the cash sale grid's.
+- **The notes** are rows of the Sales list (and the Bills list): asked, the owner chose that the Export's line items
+  follow the type filter. Filtered to credit notes only (debit notes only), they are that note type's grid choice, a
+  bill list's the purchase notes'; a list of several types takes the invoice's (the bill's)
+  (`list-export-lines.ts#listExportDocType`).
+- **Subtotal** (`subtotal`, a sort key already) on the cog of the sales, bills, proformas and offers lists, hidden by
+  default, signed as the row's other amounts. The cash sales journal had one.
+- **Bank**: the summary's Cash / Card / Bank lines summed the recorded payments, and a bank invoice stays unpaid until
+  the transfer arrives (only a cash invoice is settled on issue), so Bank read 0, the same mistake #127 made in the
+  sales register. A sales document's whole total is now split as that register splits it (`splitTotal`, exported for
+  it): its payments, then what is open by its own method, anything else Bank, so the lines add up to the Total. Bills
+  and cash sales keep the paid split, and the frozen `export/kind` route is unchanged.
+- Tests: `integration/invoice-export-aggregates` (the split, a credit note against it, a voided one out, bills and cash
+  sales paid-only, the route without the option), `unit/document-form-actions` (the five lists), and
+  `e2e/invoicing-export.spec` (cash sales' groups, the credit note filter's grid, the Subtotal on four lists' cogs).
+
+## A list's detailed Export offers every compact column; „Original / ZIP" of each document's print (2026-12-20, #1431)
+
+Owner: the detailed Export missed columns the compact one has (Payment Method among them); and a new checkbox,
+„Original / ZIP" (the default), downloads every document as its Print makes it, in one ZIP, on the sales invoices,
+bills, proformas, offers and cash sales. Unticked, the export is the list's one file, as before.
+
+- **Columns**: Due Date, Subtotal, Tax, Amount Paid, Amount Due, Reference and Payment Method are the detailed list's
+  too (`listModes`), unticked there; the sheet takes them as columns (`invoicing-list.excel.ts` modes), the PDF in each
+  document's heading band (it already printed any compact field it was sent).
+- **ZIP**: `POST /invoicing/export/documents` (rule `self('canExport')`) answers the documents of the list export of
+  the same body, in its order, with what the page needs to print each (`type`, `direction`, `currency`,
+  `stockSource.marker`); then the page prints each through `GET /export/:id` (`useInvoicingExport#printedFile`), the
+  user's last print settings and the type's line grid, the Export dialog's format, three at a time, a bar showing the
+  count, and stores them in a ZIP of its own making (no library: a PDF and an .xlsx are compressed already). A refused
+  print stops the ZIP and names the document. Names: the print's file name, `/` and Windows' refused characters as
+  `_`, a second document of one number „(2)".
+- Tests: `unit/list-export-zip` (the archive read back), `unit/export-columns`, `integration/list-export-zip.flow`,
+  `integration/invoice-export-columns`, `e2e/invoicing-export.spec` (the ZIP of three real prints, the list tests
+  untick it).
+
+## „Original / ZIP" chooses its columns as the Print dialog does, prints the ORIGINAL alone; every Export remembers its columns (2026-12-21, #1438)
+
+Owner, after #1431: the ZIP should offer the document's and the line items' columns as the Print dialog does, download
+the ORIGINAL page only (not the unmarked copy), and the column choice should be remembered per user.
+
+- **The dialog**: ticked, „Original / ZIP" makes the Export the Print dialog (`ExportDialog`'s `listView` false): its
+  modes, the document's fields, the line grid's columns, no contact group. It opens on the user's last print
+  (`zipInitial`, `print-settings.ts`) and a ZIP is remembered as a print, so the Print dialog and a row's „Печат" take
+  the same choice. Each document prints with that mode and those columns, and its own type's line grid.
+- **The original alone**: `GET /invoicing/export/:id?copy=original` (any other value 400) prints the ОРИГИНАЛ page and
+  no copy after it: the PDF through `renderInvoicePdf`'s `copyMark`, the sheet through `generateInvoicingSingleXLSX`'s
+  `copyMark`. A document printed in one copy (a proforma, an offer, a cash sale, a draft) is unchanged.
+- **Remembered**: a list's own export opens on the user's last mode and its columns per mode
+  (`composables/list-export-memory.ts`, `lgr:list-export:<list>:<user>:<org>`, the pivot's as `aggregated`); Reset
+  goes back to the defaults.
+- Tests: `integration/list-export-zip.flow` (`copy=original`: PDF pages 2 → 1, the sheet's copy, a proforma, the 400),
+  `e2e/invoicing-export.spec` (the ZIP's columns and `copy=original` in every print, both remembered).
+
+## A report's today, this month and this year are the org's days, bounded in its zone (2026-12-21, #1452)
+
+Found by #1449 (the suite at a faked 2026-12-31 23:30 UTC): `resolvePeriod` worked the presets out on the server's
+calendar, UTC in production, so from 00:00 Sofia time (22:00 UTC, 21:00 in summer) to 00:00 UTC a Sofia org's
+„today" showed yesterday, „this month" on the 1st the month before, „this year" on 1 January the year before.
+
+- **The presets**: `resolvePeriod(value, timeZone, now)` takes the org's zone and counts today from its clock
+  (`localDayOf`); `validateParams(entry, raw, { timeZone, now })` passes it; the run and export routes read the org's
+  zone once (`orgTimeZone`) and pass it to both, and to the handler as `ctx.timeZone`. A zone the runtime does not know,
+  or none given, reads as Bulgarian time, as `orgTimeZone` reads an org that names none.
+- **The days a handler bounds**: every handler bounded `from`/`to` on the server's clock (`` new Date(`${d}T00:00`) ``), so
+  the period's org days met the server's day: a till's sale rung at 00:20 on 1 January in Sofia (22:20 UTC on the 31st)
+  was outside „today". `reports/report-zone.ts`: `reportZone(ctx)` (the route's zone, else the org's), `periodBounds` /
+  `periodRange` (00:00 of `from` to the last millisecond of `to`, in that zone) and `dayIn`. The sales, purchase and
+  cash-register registers, the order sheet, stock movements, sales history (its date and time columns too),
+  warehouse operations and profitability (its day of a sale, `$dateToString` in the zone) bound and name their days so;
+  the contact and article ledgers bound a calendar date in the org's zone (`timeZone` option, else `orgTimeZone`), the
+  contact ledger's was always Sofia's and the article ledger's the UTC day.
+- **The books** (mend 1, the review of #1454): they kept the UTC day on the belief that a journal entry's `date` is a
+  calendar date. It is not always one: an invoice's entry takes its `issueDate`, a till sale's the moment it was rung
+  (`auto-journal.service.ts:193`), a payment's its time (`:255`), a session's close `new Date()` (`:606`). So the
+  trial balance, the analytic one, the main book, the chronology and the document journal bound the org's days in its
+  zone (`books-ledger.ts#daysOf`), as the profit and loss, the balance sheet and the journal analysis (its month too,
+  `$dateToString` in the zone) do; the chronology and the document journal name the org's day of an entry. An imported
+  opening keeps 00:00 UTC of its day, after 00:00 of it in Sofia, so the opening column looks it up at that instant
+  (`JournalLineTotalsQuery.openingAt`): looked up at the zone's start, a year's opening went missing from it. And
+  `ensureFiscalPeriod` takes the org's day of the entry (noon of it on the server's clock), never the server's: an entry
+  of 00:20 on 1 January in Sofia went into December's period.
+- **What an export prints** (mend 1): warehouse operations, the contact ledger and the product ledger sent a row's raw
+  moment, which the PDF and the sheet format on the server's clock: the 00:20 sale printed 31.12. They send the org's
+  day, `YYYY-MM-DD`, as the other handlers do; the screen shows it as the same day.
+- **The digest**: its reported day was already the org's (`orgLocalParts`), but its windows were the server's day, the
+  „≤3 h skew" it recorded; now the org's day in its zone (`dayStart(date, zone)`).
+- **The other defaults**: the dashboard's year to date, and the accounting profit and loss's, journal analysis's and
+  balance sheet's defaults, were `new Date(new Date().getFullYear(), 0, 1)` to now: now the org's year so far
+  (`utils/report-day.ts#yearSoFar`); an explicit date there is the org's day in its zone (`reportDayStart`/`End`
+  take it). A report's file is named by the org's today; a SUPTO file by its Bulgarian days (its name printed the UTC
+  date of 00:00 Sofia time, the day before).
+- ⚠ **A report's period is the org's days, and a handler bounds them in the org's zone (`reports/report-zone.ts`),
+  never on the server's clock** (`` new Date(`${day}T00:00:00.000`) ``, `getFullYear()`, `toISOString().slice(0, 10)`):
+  the server runs in UTC. That window holds both ways a document keeps its date: a moment (a till's sale, a movement's
+  booking, `createdAt`) on the day the shop's clock showed, a calendar date (00:00 UTC of its day) on its own day in a
+  zone at or east of UTC, every org's here. The accountant's books too (`accounting-books/books-ledger.ts#daysOf`), one
+  rule for every accounting report: a journal entry's `date` is not always a calendar date (an invoice's entry takes
+  its `issueDate`, a till sale's the moment it was rung, a payment's its time, a session's close `new Date()`:
+  `auto-journal.service.ts`), and an entry's fiscal period is the org's month (`ensureFiscalPeriod`).
+- ⚠ **A row's day goes out as the org's day, `YYYY-MM-DD` (`dayIn`, `$dateToString` with `timezone`), never as a
+  raw moment**: the PDF (`report.pdf.ts#day`) and the sheet (`toExcelDate`) format a moment on the server's clock, so
+  a till's sale of 00:20 on 1 January in Sofia printed 31.12. The screen shows a `YYYY-MM-DD` as that day.
+- **Known limit, west of UTC** (#1457): 00:00 UTC of a day is the evening before there, so a calendar-dated document
+  or imported entry falls on the day before. No org runs there; before one does, a bound has to read a calendar date
+  as its own day.
+- Not changed: the SUPTO page resolves its preset in the browser (`web/.../types/report.ts#resolvePeriod`), the one
+  report page that does; a browser outside the org's zone picks other days.
+- Tests: `unit/report-registry` (the presets at 23:30 UTC on 31 December in Sofia, Berlin and New York, at 00:30
+  on 1 June in Sofia, an unknown zone), `integration/report-org-day.flow` (a Sofia org at 23:30 UTC and a Tokyo org at
+  15:30 UTC through the handlers: today, this month, this year, last month, the till's sale and the movement of the
+  new year's first minutes; and the routes at the real clock, which under the clock preload are the turn). Mend 1 adds,
+  in that file and with the process in UTC: the sales history (window, day, time), warehouse operations, the product
+  and contact ledgers, the order sheet, the digest's windows and profitability's supplier of the sale's day at the
+  fixed moments; the year so far of the dashboard, the profit and loss, the journal analysis and the balance sheet and
+  the report's and the SUPTO file's names on a fixed clock (`setSystemTime`); the books' entry of 00:20 Sofia time
+  (its fiscal period, the profit and loss, trial balance, main book, chronology, a 1 January opening); and the day
+  the three exports print, in the sheet and the PDF. Nineteen mutations, each back to the server's clock, each fail it.
+  `integration/fiscal-period-auto-create` takes a moment late on 31 October as the org's day: 23:59 Sofia time is
+  October's, 00:00 on 1 November there (22:00 UTC) November's.

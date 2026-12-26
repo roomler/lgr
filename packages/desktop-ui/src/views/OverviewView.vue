@@ -160,8 +160,11 @@
             <p class="text-body-2 mt-2 mb-0" data-field="update-request">
               {{ $t('shell.overview.updateWaiting', { version: updateRequest.version }) }}
             </p>
+            <p v-if="busyUntil" class="text-body-2 mb-0" data-field="update-busy-until">
+              {{ $t('shell.overview.updateBusyUntil', { time: busyUntil }) }}
+            </p>
             <p v-if="updateRequest.lastError" class="text-caption text-medium-emphasis mb-0" data-field="update-request-error">
-              {{ $t('shell.overview.updateWaitingRetry', { error: updateRequest.lastError }) }}
+              {{ $t('shell.overview.updateWaitingRetry', { error: errorWords(updateRequest.lastError, true) }) }}
             </p>
           </template>
           <p v-else-if="updateWithdrawn" class="text-body-2 text-medium-emphasis mt-2 mb-0" data-field="update-withdrawn">
@@ -195,6 +198,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDateTime } from 'ui-shared/format'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import ShellFrame from '../components/ShellFrame.vue'
 import ShellBanners from '../components/ShellBanners.vue'
@@ -202,7 +206,7 @@ import { useShellState } from '../composables/useShellState'
 import { openLgr, checkForUpdates, installUpdate, type UpdateCheck } from '../shell'
 
 const { status, settings, inShell, load } = useShellState()
-const { t, te } = useI18n()
+const { t, te, locale } = useI18n()
 const { showError, showSuccess } = useSnackbar()
 const opening = ref(false)
 const checking = ref(false)
@@ -215,12 +219,27 @@ const devices = computed(() => status.value?.bridge.devices ?? [])
 
 /** lgr#976 — the install the shell promised and has not carried out yet. */
 const updateRequest = computed(() => status.value?.update.request ?? null)
+/** #1526: until when the last fiscal command keeps the till in use, on this machine's clock. */
+const busyUntil = computed(() => {
+  const secs = status.value?.update.busySecs
+  return secs ? formatDateTime(new Date(Date.now() + secs * 1000), { lang: locale.value }) : null
+})
 const updateWithdrawn = computed(() => status.value?.update.withdrawn ?? null)
 
 /**
  * ⚠ `te()` before `t()`, as for device states: a newer shell may withdraw for a reason this build
  * predates, and the raw code beats a missing-key path.
  */
+/**
+ * #1470: a fault inside the shell (`shell_fault`, `install_panicked`) in words; the till's log has the panic.
+ * Every other error as the shell gave it.
+ */
+const FAULTS = ['shell_fault', 'install_panicked']
+function errorWords(error: string, short = false): string {
+  if (!FAULTS.includes(error.split(':')[0])) return error
+  return t(short ? 'shell.overview.updateFaultShort' : 'shell.overview.updateFault')
+}
+
 const withdrawnReason = computed(() => {
   const reason = updateWithdrawn.value?.reason ?? ''
   const code = reason.split(':')[0]
@@ -350,10 +369,12 @@ async function onInstall() {
     const outcome = await installUpdate(version)
     // "deferred" is a success, not a failure: the till was busy, and the shell installs the update
     // itself once it is free (lgr#976). The status now carries that promise; the card shows it.
-    showSuccess(outcome === 'deferred' ? t('shell.overview.updateDeferred') : t('shell.overview.updateStarted'))
-    if (outcome === 'deferred') await load()
+    // B56: "waits_for_turn" is neither: another till of the shop is updating, or this one sells.
+    const said = { deferred: 'shell.overview.updateDeferred', waits_for_turn: 'shell.overview.updateWaitsForTurn' }[outcome]
+    showSuccess(t(said ?? 'shell.overview.updateStarted'))
+    if (said) await load()
   } catch (e: any) {
-    updateError.value = String(e?.message || e)
+    updateError.value = errorWords(String(e?.message || e))
   } finally {
     installing.value = false
   }

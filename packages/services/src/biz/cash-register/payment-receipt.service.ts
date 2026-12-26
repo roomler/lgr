@@ -51,6 +51,7 @@
  * (`refund-budget.ts`), both before a number is drawn. Past the print it goes as a receipt goes.
  */
 import { isQuoteType } from 'config/constants'
+import { documentRate } from 'config/document-rate'
 import { Invoice, POSSession } from 'db/models'
 import { assertHomeIsHere } from 'db/home/home'
 import { createAuditEntry } from '../audit-log.service.js'
@@ -58,21 +59,28 @@ import { eventBus } from '../../events/event-bus.js'
 import { inTransaction } from '../transaction.js'
 import { enqueuePosting } from '../postings/posting.service.js'
 import { LEASE_MS } from '../hot-path-key.js'
-import { fitsDue, heldOn, isBeingVoided, outstandingOf, overpays, paymentPipeline, type PaymentRow } from '../invoice-payment.js'
+import { heldOn, isBeingVoided, outstandingOf, overpays, paymentPipeline, type PaymentRow } from '../invoice-payment.js'
 import { printsHere } from '../sale-counting.js'
 import { SETTLED_ON_ISSUE } from '../cash-settlement.service.js'
 import { receiptTookMoney, refundGaveMoney } from './counting.js'
 import { toPosTransaction } from './mapping.js'
-import { saleInDoubt, saleProgress } from './in-doubt.js'
+import { hasReceiptNumber, receiptMoment, saleInDoubt, saleProgress } from './in-doubt.js'
 import { MONEY_DOCUMENT_TYPES, PAYMENT_RECEIPT, PAYMENT_STORNO } from './pos-union.js'
-import { giveBackBudget, holdEnough, leftByRate, takeBudget, totalOf, wantedBy, type ByRate } from './refund-budget.js'
+import { holdEnough, leftByRate, takeBudget, totalOf, wantedBy, type ByRate } from './refund-budget.js'
 import type { RegisterPrinter } from './printer.js'
 import { grossByRate, receiptedByRate, refundBody, splitByRate, type ReceiptBody } from './receipt-lines.js'
 import { receiptMode } from './receipt-mode.js'
+import { INVOICE_MONEY_FIELDS, invoiceMoney, whyNoReceipt, type InvoiceMoney, type NoCitation } from './no-citation.js'
+import { isImportedDocument } from './imported-document.js'
+import { broughtReceipt, citationMoved, foreignFreeze } from './foreign-receipt.js'
 import {
-  RegisterRefusal, applySessionTotals, asFiscal, bookedOnItsSession, couldNotPrint, decideInterrupted, holdInDoubt, inTurn, isPendingNumber, numberPending, printSaleStep, rollBack,
+  RegisterRefusal, applySessionTotals, asFiscal, bookedOnItsSession, couldNotPrint, decideInterrupted, holdInDoubt, inTurn, isPendingNumber, numberPending, numberUnprinted, printSaleStep, rollBack,
   saleInDoubtRefusal, setRegister, type RegisterContext, type RegisterSession, type RegisterUser,
 } from './register.service.js'
+import { givesWayToOwedZ, numberInTurn } from './owed-z-sale.js'
+import { giveWay, givingUp, voidGivenUp } from './give-up.js'
+import { documentIdOf, giveBackCited, holdAmount, releaseHold } from './payment-hold.js'
+import { assertDecided, assertLeaseOurs, assertOurs, assertStillPending, printingLater, sameAttempt } from './unsent-sale.js'
 
 type ObjectId = InstanceType<typeof Invoice.base.Types.ObjectId>
 const oid = (v: unknown): ObjectId => new Invoice.base.Types.ObjectId(String(v))
@@ -97,18 +105,8 @@ const COUNTER_METHODS = Object.keys(SETTLED_ON_ISSUE)
 /** What a session does not close over, nobody having finished it. */
 const HOLDS_THE_CLOSE = [...MONEY_DOCUMENT_TYPES, 'cash_storno']
 
-/**
- * A document §2.2 means by imported: written by the Files app, the conversion or the API import
- * skills, whose receipt another system printed. They all come through `persistInvoiceDraft`.
- *
- * ⚠ Only its first status entry says so. It is written once, by the import, and neither a copy nor a
- * person can give it to a document. The `ocr-import` tag does not do: "Копирай" carries it, and a
- * user can type it. Nor does `importedFrom`: that is LGR moving its own document between its nodes,
- * and such a document prints like any other.
- */
-export function isImportedDocument(doc: any): boolean {
-  return doc?.statusHistory?.[0]?.reason === 'ocr_import'
-}
+/** A document §2.2 means by imported: its first status entry says so, and only that (`imported-document.ts`). */
+export { isImportedDocument }
 
 /**
  * Whether taking `method` on this document prints a receipt (§2.2): an outgoing invoice or debit
@@ -175,8 +173,8 @@ const liveReceipts = (orgId: unknown, documentId: unknown) => ({
   orgId: oid(orgId), status: { $ne: 'voided' }, ...ofDocument(documentId),
 })
 
-/** The document whose money a receipt or a storno moves, and the number it printed for it. */
-const documentIdOf = (doc: any) => doc.register?.refundOf ?? doc.register?.paidInvoiceId
+/** The document whose money a receipt or a storno moves (`payment-hold.ts`), and the number it printed for it. */
+export { documentIdOf }
 const documentNumberOf = (doc: any) => doc.register?.refundOfNumber ?? doc.register?.paidInvoiceNumber
 
 /** The receipts of a document that printed, are printing or may have printed, oldest first; a credit note's stornos. */
@@ -229,7 +227,8 @@ export async function freezeRefusal(orgId: string, documentId: string): Promise<
   const live: any[] = await Invoice.find(liveReceipts(orgId, documentId), { type: 1, invoiceNumber: 1, 'register.fiscal.inDoubt': 1 }).sort({ _id: 1 }).lean().exec()
   const doubt = live.find(r => r.register?.fiscal?.inDoubt)
   if (doubt) return inDoubtRefusal(doubt)
-  if (!live.length) return null
+  // #1248: no receipt of LGR's, and the one another system printed may stand for it, cited by a storno.
+  if (!live.length) return foreignFreeze(orgId, documentId)
   return live.some(r => r.type === PAYMENT_STORNO) ? { ...FISCALLY_PAID_NOTE } : { ...FISCALLY_PAID }
 }
 
@@ -294,10 +293,10 @@ const mayOweDeliveryReceipt = (doc: any) => !!doc?.deliveryReceiptOwed && doc.pa
   && PAYABLE.includes(doc.status) && printsAtCounter(doc, doc.paymentMethod, true)
 
 /** What a document's receipts are read for. A receipt printed whole holds the invoice's lines. */
-const RECEIPT_FIELDS = { type: 1, status: 1, invoiceNumber: 1, total: 1, paymentMethod: 1, issueDate: 1, register: 1 }
+export const RECEIPT_FIELDS = { type: 1, status: 1, invoiceNumber: 1, total: 1, paymentMethod: 1, issueDate: 1, register: 1 }
 
 /** What the form and the PDF say of a document's receipts, of those that took money on it; the form, of a credit note's stornos. */
-function paidBy(receipts: any[]): Array<{ id: string; number: string; amount: number; state?: string; method?: string; unp?: string; receiptNumber?: string; date?: Date; text?: true }> {
+export function paidBy(receipts: any[]): Array<{ id: string; number: string; amount: number; state?: string; method?: string; unp?: string; receiptNumber?: string; date?: Date; text?: true }> {
   return receipts
     .filter((d) => {
       const row = toPosTransaction(d) as any
@@ -358,13 +357,15 @@ interface PaymentReceiptInput {
   session: RegisterSession
   user: RegisterUser
   printer: RegisterPrinter
+  /** The org's: a receipt in it is at a rate of 1, whatever its document was stored with (#1587). */
+  baseCurrency: string | undefined
 }
 
 /** The receipt's document: what the device is about to print, under its session. */
 export function paymentReceiptDocument(input: PaymentReceiptInput): Record<string, any> {
   const { invoice, body, tender, session, user, printer } = input
   const now = new Date()
-  const exchangeRate = Number(invoice.exchangeRate) || 1
+  const exchangeRate = documentRate(invoice, input.baseCurrency)
   return {
     orgId: invoice.orgId,
     type: PAYMENT_RECEIPT,
@@ -411,31 +412,6 @@ export function paymentReceiptDocument(input: PaymentReceiptInput): Record<strin
     },
     createdBy: oid(user.id),
   }
-}
-
-/**
- * Hold the receipt's amount on its invoice, atomically. False when it does not fit, or a claim stands
- * on the invoice (`fitsDue`): of a void and a payment at once, one gives way.
- */
-async function holdAmount(doc: any): Promise<boolean> {
-  const invoiceId = documentIdOf(doc)
-  const amount = Number(doc.total) || 0
-  const held = await Invoice.findOneAndUpdate(
-    {
-      _id: invoiceId, orgId: doc.orgId, status: { $nin: ['draft', 'voided', 'cancelled', 'paid'] },
-      'receiptHolds.receiptId': { $ne: doc._id }, ...fitsDue(amount),
-    },
-    { $push: { receiptHolds: { receiptId: doc._id, amount } } },
-    { new: true },
-  ).lean().exec()
-  return !!held || !!(await Invoice.exists({ _id: invoiceId, orgId: doc.orgId, 'receiptHolds.receiptId': doc._id }).exec())
-}
-
-async function releaseHold(doc: any): Promise<void> {
-  await Invoice.updateOne(
-    { _id: documentIdOf(doc), orgId: doc.orgId },
-    { $pull: { receiptHolds: { receiptId: doc._id } } },
-  ).exec()
 }
 
 /**
@@ -519,26 +495,21 @@ export async function recordPayment(c: RegisterContext, doc: any): Promise<void>
 /**
  * A receipt that did not print: the amount goes back to the invoice and no payment is recorded.
  * Numbered, it stays a voided document, its number and УНП accounted for (SUPTO 18.5); one that
- * never got as far as a number leaves nothing behind.
+ * never got as far as a number leaves nothing behind. ⚠ One that has a УНП and no number is numbered, and stays too (#1617).
  */
-async function giveUp(c: RegisterContext, doc: any): Promise<any> {
+async function giveUp(c: RegisterContext, read: any): Promise<any> {
+  // ⚠ Its first run may have found meanwhile that it printed (#1617).
+  let doc = await givingUp(read)
   await releaseHold(doc)
   await giveBackCited(doc)
   if (isPendingNumber(doc.invoiceNumber)) {
-    await rollBack(doc)
-    return { ...doc, status: 'voided', completedAt: new Date() }
+    if (!doc.register?.unp) {
+      await rollBack(doc)
+      return { ...doc, status: 'voided', completedAt: new Date() }
+    }
+    doc = (await numberUnprinted(c.orgId, doc)) ?? doc
   }
-  const now = new Date()
-  const voided: any = await Invoice.findOneAndUpdate(
-    { _id: doc._id, completedAt: { $exists: false } },
-    {
-      $set: { status: 'voided', 'register.cancelledAt': now, completedAt: now },
-      $push: { statusHistory: { status: 'voided', fromStatus: 'paid', changedAt: now, changedBy: oid(c.user.id), reason: 'receipt_not_printed' } },
-      $unset: { leaseUntil: 1 },
-    },
-    { new: true },
-  ).lean().exec()
-  return voided ?? Invoice.findById(doc._id).lean().exec()
+  return voidGivenUp(doc, c.user.id, 'receipt_not_printed')
 }
 
 /**
@@ -558,7 +529,7 @@ async function decideMode(c: RegisterContext, printer: RegisterPrinter, doc: any
   const mode = await receiptMode(printer)
   if (doc.type === PAYMENT_STORNO && (mode === 'text') === !!doc.register?.storno?.originalReceiptNumber) throw new NotCiteable(mode)
   if (mode === 'text') {
-    return fiscal?.mode === 'text' ? doc : setRegister(doc._id, { isFiscal: false, 'fiscal.mode': 'text' })
+    return fiscal?.mode === 'text' ? doc : setRegister(doc._id, { isFiscal: false, 'fiscal.mode': 'text' }, sameAttempt(doc))
   }
   if (fiscal?.attemptedAt) return holdInDoubt(doc)
   return asFiscal(c, printer, doc)
@@ -582,6 +553,8 @@ async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
   if (!printer) return couldNotPrint(doc, 'The fiscal device is no longer connected, so the receipt was not printed.')
   try {
     return await inTurn(printer, doc, async (fresh) => {
+      fresh = await numberInTurn(c.orgId, fresh)
+      if (fresh.register?.fiscal?.state !== 'pending') return fresh
       // In the turn, so that a close finds this receipt or this receipt finds the close: money that
       // lands after the day was counted is in no session's drawer (`pos.controller.ts`, the close).
       const open = await POSSession.exists({ _id: fresh.register?.sessionId, status: 'open' }).exec()
@@ -594,11 +567,15 @@ async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
         // ⚠ Never text: the path of a device that went away.
         return couldNotPrint(fresh, `The device could not say how it prints, so the receipt was not printed: ${e?.message}`)
       }
-      return decided.register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
+      return assertOurs(fresh, decided).register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
     })
   } catch (e: any) {
-    if (e?.code !== 'device_busy') throw e
-    return couldNotPrint(doc, e.message)
+    if (e?.code !== 'device_busy' || await givesWayToOwedZ(doc, e)) throw e // FR-9.12: a Z went first in its turn, so it has no number.
+    const read = doc
+    // A turn that never came: numbered, as it was before its turn, for the moment it was written (#1402), and given up.
+    if (isPendingNumber(doc.invoiceNumber)) doc = (await numberUnprinted(c.orgId, doc)) ?? doc
+    // Judged by what this run read: an attempt that is there since is another run's, and that one's to decide (#1566).
+    return couldNotPrint({ ...doc, register: read.register }, e.message)
   }
 }
 
@@ -606,8 +583,8 @@ async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
  * Run whatever the receipt has not done yet, then mark it complete. `neverPrint`: what finishes a
  * request that died, which leaves a receipt that was not decided exactly as it found it.
  */
-export async function runReceiptSteps(c: RegisterContext, id: string, opts: { neverPrint?: boolean } = {}): Promise<any> {
-  let doc: any = await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId), type: { $in: MONEY_DOCUMENT_TYPES } }).lean().exec()
+export async function runReceiptSteps(c: RegisterContext, id: string, opts: { neverPrint?: boolean; leased?: any } = {}): Promise<any> {
+  let doc: any = assertLeaseOurs(opts.leased, await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId), type: { $in: MONEY_DOCUMENT_TYPES } }).lean().exec())
   if (!doc) throw new RegisterRefusal(404, { message: 'Receipt not found' })
   if (doc.status === 'voided') return doc
   if (opts.neverPrint && doc.register?.fiscal?.state === 'pending') return doc
@@ -617,27 +594,30 @@ export async function runReceiptSteps(c: RegisterContext, id: string, opts: { ne
     if (!(await holdAmount(doc))) {
       const invoice: any = await Invoice.findOne({ _id: documentIdOf(doc), orgId: doc.orgId }).lean().exec()
       const refusal = await paymentRefusal(String(doc.orgId), invoice, Number(doc.total) || 0)
-      await rollBack(doc)
+      await giveWay(doc)
       throw refusal ?? new RegisterRefusal(409, { ...PAYMENT_IN_PROGRESS })
     }
     // A later claim that does not fit gives way, and its hold goes with it.
     const refused = await takeFromCited(doc)
     if (refused) {
-      await releaseHold(doc)
-      await rollBack(doc)
+      await giveWay(doc)
       throw refused
     }
-    const numbered = await numberPending(c.orgId, doc)
-    if (!numbered) {
-      await releaseHold(doc)
-      await giveBackCited(doc)
-      await rollBack(doc)
-      throw new RegisterRefusal(409, { message: 'Could not allocate the cash-register number after 3 attempts' })
+    // One that prints is numbered in its turn (`printReceiptStep`), after an owed Z went first.
+    if (!c.printer) {
+      const numbered = await numberPending(c.orgId, doc)
+      if (!numbered) {
+        await giveWay(doc)
+        throw new RegisterRefusal(409, { message: 'Could not allocate the cash-register number after 3 attempts' })
+      }
+      doc = numbered
     }
-    doc = numbered
   }
 
-  if (doc.register?.fiscal?.state === 'pending') doc = await printReceiptStep(c, doc)
+  if (doc.register?.fiscal?.state === 'pending') {
+    doc = await printReceiptStep(c, doc)
+    assertDecided(doc)
+  }
   // Given up, or a person's to settle: nothing more happens to it here.
   if (doc.status === 'voided' || doc.register?.fiscal?.inDoubt) return doc
   if (doc.register?.fiscal?.state === 'failed') return giveUp(c, doc)
@@ -766,44 +746,25 @@ async function takeFromCited(doc: any): Promise<RegisterRefusal | null> {
     ])
     return exceedsReceipts(fittingAmount(note, stornos.filter((s: any) => String(s._id) !== String(doc._id)), now ? [now] : [], Number(doc.total) || 0))
   }
-  const claimed: any = await Invoice.findOne({ _id: cited._id, orgId: doc.orgId }, { 'register.fiscalReceiptNumber': 1 }).lean().exec()
+  await assertStillPending(doc, async state => { if (!state || state === 'failed') await giveBackCited(doc) }) // ⚠ one document, one claim: what the other run printed keeps it
+  const claimed: any = await Invoice.findOne({ _id: cited._id, orgId: doc.orgId }, { type: 1, createdAt: 1, issueDate: 1, 'register.fiscalReceiptNumber': 1, 'register.printedAt': 1, 'register.settled': 1, 'register.fiscal.attemptedAt': 1, 'register.foreignReceipt': 1 }).lean().exec()
+  // #1248: a receipt a person brought is corrected until a claim stands; one corrected since the door read it never prints.
+  const moved = citationMoved(doc, claimed)
+  if (moved) return moved // Its claim goes with it (`letGo`).
   const number = claimed?.register?.fiscalReceiptNumber
-  if (number && number !== doc.register.storno.originalReceiptNumber) await setRegister(doc._id, { 'storno.originalReceiptNumber': number })
+  if (number) {
+    const at = receiptMoment(claimed)
+    if (number !== doc.register.storno.originalReceiptNumber || +at !== +doc.register.storno.originalDate) await setRegister(doc._id, { 'storno.originalReceiptNumber': number, 'storno.originalDate': at })
+  }
   return null
 }
 
-async function giveBackCited(doc: any): Promise<void> {
-  if (doc.type === PAYMENT_STORNO) await giveBackBudget(doc.register.storno.originalId, doc.orgId, doc._id)
-}
-
-/**
- * Why nothing behind a refund can be cited, each in its own words. The bank is the way out of all of them, and
- * a number off the slip where one can still be brought.
- *  - `none`: no receipt in LGR, because it was paid by bank, imported or paid before LGR printed.
- *  - `no_number`: a fiscal receipt that stands printed and has no number from the device, so a storno has
- *    nothing to cite and a person can bring it.
- *  - `other_kind`: a receipt no storno from here can reverse: text on a fiscal device or the reverse, on
- *    delivery, one nothing proves printed, or one with no number or device on record.
- */
-export type NoCitation = { reason: 'none' } | { reason: 'no_number'; receipt: any } | { reason: 'other_kind' }
-
-/** A refund with no receipt behind it that a storno can cite: §2.5, the owner's decision. */
-export const noReceiptToStorno = (why: NoCitation = { reason: 'none' }) => new RegisterRefusal(409, {
-  code: 'no_receipt_to_storno',
-  reason: why.reason,
-  ...(why.reason === 'no_number' ? { receipt: { id: String(why.receipt._id), number: why.receipt.invoiceNumber } } : {}),
-  message: why.reason === 'no_number'
-    ? `Receipt ${why.receipt.invoiceNumber} has no number from the device on record, and a storno cites that number. Bring it off the slip on the receipt's page, or refund it by bank.`
-    : why.reason === 'other_kind'
-      ? 'This credit note\'s invoice has a receipt, but not one a storno from here can reverse: a text receipt on a fiscal device or the reverse, one on delivery, one nothing proves printed, or one with no number or device on record. Refund it by bank.'
-      : 'This credit note\'s invoice has no receipt in LGR to storno: it was paid by bank, imported, or paid before LGR printed. Refund it by bank.',
-})
-
 /** Why what stands behind this note has nothing to cite, here or on any other device. */
 export function whyNoCitation(backing: RefundBacking): NoCitation {
-  const numberless = backing.cited.filter(r => r.type === PAYMENT_RECEIPT && !isTextReceipt(r) && !hasReceiptNumber(r))
+  const numberless = backing.cited.filter(r => (r.type === PAYMENT_RECEIPT || r.type === 'cash_sale') && !isTextReceipt(r) && !hasReceiptNumber(r))
   if (numberless.length) return { reason: 'no_number', receipt: numberless[numberless.length - 1] }
-  return backing.cited.length || backing.uncitable.length ? { reason: 'other_kind' } : { reason: 'none' }
+  if (backing.cited.length || backing.uncitable.length) return { reason: 'other_kind' }
+  return whyNoReceipt(backing.invoice)
 }
 
 /**
@@ -907,6 +868,8 @@ export interface RefundBacking {
    * its money booked, as one did before those were held for a person (the prod sweep's D3): that one has no way to a storno.
    */
   uncitable: any[]
+  /** What the invoice behind the note says of its money, for a refusal to name (#1247). Null when the note names none. */
+  invoice: InvoiceMoney | null
 }
 
 /** The stornos holding a claim on what these hold, of whichever note. */
@@ -922,8 +885,6 @@ async function claimantInDoubt(orgId: string, cited: any[]): Promise<any | null>
 }
 
 const isTextReceipt = (d: any) => d.register?.fiscal?.mode === 'text' || (!d.register?.fiscal?.mode && !d.register?.isFiscal)
-/** A device takes a storno only of a receipt it can name, by number. */
-const hasReceiptNumber = (d: any) => /^\d+$/.test(String(d?.register?.fiscalReceiptNumber ?? ''))
 
 /**
  * What stands behind a refund on this credit note (§2.5): the receipts that took money on its invoice,
@@ -938,29 +899,36 @@ const hasReceiptNumber = (d: any) => /^\d+$/.test(String(d?.register?.fiscalRece
  * nothing to give back. Such a refund goes by bank, as one on an invoice with no receipt does.
  */
 export async function refundBacking(orgId: string, note: any): Promise<RefundBacking> {
-  const none: RefundBacking = { cited: [], doubt: null, printing: false, uncitable: [] }
+  const none: RefundBacking = { cited: [], doubt: null, printing: false, uncitable: [], invoice: null }
   if (!note?.relatedInvoiceId) return none
-  const invoice: any = await Invoice.findOne({ _id: note.relatedInvoiceId, orgId: oid(orgId) }, { 'cashSaleRef.cashSaleId': 1 }).lean().exec()
+  const invoice: any = await Invoice.findOne({ _id: note.relatedInvoiceId, orgId: oid(orgId) }, INVOICE_MONEY_FIELDS).lean().exec()
   if (!invoice) return none
   if (invoice.cashSaleRef?.cashSaleId) {
     const sale: any = await Invoice.findOne({ _id: invoice.cashSaleRef.cashSaleId, orgId: oid(orgId), type: 'cash_sale', status: 'paid' }).lean().exec()
-    if (saleInDoubt(sale)) return { ...none, doubt: sale }
+    const ofSale = { ...none, invoice: invoiceMoney(invoice, isImportedDocument(invoice) || sale?.register?.origin === 'import') }
+    if (saleInDoubt(sale)) return { ...ofSale, doubt: sale }
     const state = sale?.register?.fiscal?.state
     // ⚠ Whatever it prints, fiscal or text. Nothing of it is booked yet, so a refund gives back money that never
     // landed (`stornoRefusal` says the same). One whose request died the door finishes first, so this is one
-    // still running, or whose finish threw.
-    if (saleProgress(sale) || (sale?.register?.isFiscal && state === 'pending')) return { ...none, printing: true }
+    // still running, or whose finish threw. Or its receipt is being printed later (#1553).
+    if (saleProgress(sale) || printingLater(sale) || (sale?.register?.isFiscal && state === 'pending')) return { ...ofSale, printing: true }
     const printed = state ? state === 'printed' : hasReceiptNumber(sale)
     const onSale = sale && printed ? [sale] : []
-    return { ...none, cited: onSale, doubt: await claimantInDoubt(orgId, onSale) }
+    // #1566: `failed` is proved, and `none` never printed: it has no receipt. A slip that may have printed is neither.
+    if (ofSale.invoice && (state === 'failed' || state === 'none')) ofSale.invoice.saleWithoutReceipt = true
+    const unproved = state === 'pending' || state === 'unknown' ? [sale] : []
+    return { ...ofSale, cited: onSale, doubt: await claimantInDoubt(orgId, onSale), uncitable: unproved }
   }
   const live: any[] = await Invoice.find(liveReceipts(orgId, invoice._id)).sort({ _id: 1 }).lean().exec()
-  const cited = live.filter(r => r.completedAt && r.paymentMethod !== 'cash_on_delivery' && r.register?.fiscal?.state === 'printed')
+  const money = invoiceMoney(invoice, isImportedDocument(invoice))
+  // #1248: an imported invoice paid at the counter in full stands as the receipt a person brought for it.
+  const cited = [...live.filter(r => r.completedAt && r.paymentMethod !== 'cash_on_delivery' && r.register?.fiscal?.state === 'printed'), ...broughtReceipt(invoice, money)]
   return {
     cited,
     doubt: live.find(r => r.register?.fiscal?.inDoubt) ?? await claimantInDoubt(orgId, cited),
     printing: live.some(r => !r.completedAt && !r.register?.fiscal?.inDoubt),
     uncitable: live.filter(r => r.completedAt && !cited.includes(r)),
+    invoice: money,
   }
 }
 
@@ -1019,14 +987,11 @@ async function refundableOn(orgId: string, note: any): Promise<number> {
  */
 const reasonOf = (note: any) => ((note.lines || []).some((l: any) => l.productId) ? 'customer_return' : 'tax_base_reduction')
 
-export interface PaymentStornoInput {
+/** The receipt's input, for a note. */
+export interface PaymentStornoInput extends Omit<PaymentReceiptInput, 'invoice' | 'body'> {
   note: any
   cited: any
   take: ByRate
-  tender: ReceiptTender
-  session: RegisterSession
-  user: RegisterUser
-  printer: RegisterPrinter
 }
 
 /**
@@ -1036,7 +1001,7 @@ export interface PaymentStornoInput {
 export function paymentStornoDocument(input: PaymentStornoInput): Record<string, any> {
   const { note, cited, take, tender, session, user, printer } = input
   const body = refundBody(note, take, printer.lineNameMax)
-  const base = paymentReceiptDocument({ invoice: note, body, tender: { ...tender, amount: body.total }, session, user, printer })
+  const base = paymentReceiptDocument({ invoice: note, body, tender: { ...tender, amount: body.total }, session, user, printer, baseCurrency: input.baseCurrency })
   const { paidInvoiceId: _id, paidInvoiceNumber: _number, ...register } = base.register
   const reg = cited.register || {}
   return {
@@ -1053,7 +1018,7 @@ export function paymentStornoDocument(input: PaymentStornoInput): Record<string,
         originalId: cited._id,
         ...(reg.unp ? { originalUnp: reg.unp } : {}),
         ...(reg.fiscalReceiptNumber ? { originalReceiptNumber: reg.fiscalReceiptNumber } : {}),
-        originalDate: reg.printedAt ?? cited.createdAt ?? cited.issueDate,
+        originalDate: receiptMoment(cited),
         reason: reasonOf(note),
       },
     },

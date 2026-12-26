@@ -6,7 +6,7 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import type { Types } from 'mongoose'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestOrg, createTestUser } from '../helpers/factories'
+import { orgYearNow, createTestOrg, createTestUser } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { config } from 'config'
 import { AuditLog, OrgHome, ReplOrg, Sequence } from 'db/models'
@@ -41,7 +41,7 @@ const saved = {
 let root = ''
 let drive = ''
 let n = 0
-const year = new Date().getFullYear()
+const year = orgYearNow()
 const SALES = `SALES_DOC|${year}`
 
 beforeAll(async () => {

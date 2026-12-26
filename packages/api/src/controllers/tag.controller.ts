@@ -4,6 +4,8 @@ import type { CapabilityId } from 'config/access'
 import { AuthService } from '../auth/auth.service.js'
 import { Tag, Product, Contact, Warehouse, Employee, Invoice } from 'db/models'
 import { createAuditEntry } from 'services/biz/audit-log.service'
+import { escapeSearchRegex } from 'config/search-text'
+import { PRICE_TAG_TYPE, priceTagsOf, usedTagsOf } from 'services/biz/tag-list.service'
 
 const modelMap: Record<string, any> = {
   product: Product,
@@ -49,12 +51,23 @@ export const tagController = new Elysia({ prefix: '/org/:orgId/tags' })
   // List / search tags
   .get('/', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
+    const search = typeof query.search === 'string' && query.search ? query.search : undefined
+    const withCounts = query.counts === 'true' || query.counts === '1'
+
+    // #1341: the price tags, the tags the articles' prices carry (a price slot's, an older tag price's): no vocabulary
+    // of their own, read from the articles.
+    if (query.type === PRICE_TAG_TYPE) return { tags: await priceTagsOf(orgId, search) }
 
     const filter: Record<string, any> = { orgId }
     if (query.type) filter.type = query.type
-    if (query.search) filter.value = { $regex: query.search, $options: 'i' }
+    if (search) filter.value = { $regex: escapeSearchRegex(search), $options: 'i' }
 
-    const tags = await Tag.find(filter).sort({ value: 1 }).lean().exec()
+    const tags: any[] = await Tag.find(filter).sort({ value: 1 }).lean().exec()
+    // #1341: for the tag dialog, every tag the articles or contacts carry (an article's never enters the vocabulary),
+    // with how many carry it.
+    if (withCounts && (query.type === 'product' || query.type === 'contact')) {
+      return { tags: await usedTagsOf(query.type, orgId, tags.map(t => t.value), search) }
+    }
     return { tags }
   }, { isSignIn: true })
 

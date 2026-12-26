@@ -8,19 +8,23 @@
  * `/trade/pos/session/:id/storno` and the journal's `/cash-register/documents/:id/storno` — and
  * both come through `stornoDoor`.
  */
-import { Invoice, Org, POSSession } from 'db/models'
+import { FiscalDevice, Invoice, Org, POSSession } from 'db/models'
 import { getRepos } from 'services/context'
 import { orgDao } from 'services/dao/org.dao'
 import { logger } from 'services/logger'
 import { toPosTransaction } from 'services/biz/cash-register/mapping'
 import { finishInterruptedReceipt, interruptedDocuments, unfinishedReceipts } from 'services/biz/cash-register/payment-receipt.service'
 import { registerOpeningFloat, type FloatPrinter } from 'services/biz/cash-register/opening-float'
-import { saleProgress } from 'services/biz/cash-register/in-doubt'
+import { hasReceiptNumber, saleProgress } from 'services/biz/cash-register/in-doubt'
 import { asEntity } from 'services/biz/cash-register/pos-union'
+import { assertNotPrintedSince, endUnsentPrintOf, endUnsentPrints } from 'services/biz/cash-register/print-later'
+import { saleNumberMissing } from 'services/biz/cash-register/by-hand'
+import { stornoDeviceAway, stornoDeviceOf } from 'services/biz/cash-register/storno-device'
+import { STILL_AT_WORK, neverSent, waitsForItsDevice } from 'services/biz/cash-register/unsent-sale'
 import { RECEIPT_DEVICE_AWAY, auditStoppedSettlement } from 'services/biz/cash-register/settle.service'
 import type { RegisterPrinter } from 'services/biz/cash-register/printer'
 import { clientKeyIs, takeLease } from 'services/biz/hot-path-key'
-import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
+import { POD_ID, isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import {
   RegisterRefusal, SESSION_CLOSING, claimForStorno, markStornoWritten, finishInterruptedStorno, finishSale, insertRegisterDocument, invoicedRefusal, newDocumentId, originOf, printedAsText, printedFiscally,
   releaseOrphanClaims, releaseStornoClaim, runStornoSteps, settleKeyedDocument, stornoClaimed, stornoDocument, stornoInDoubtRefusal, stornoRefusal,
@@ -36,11 +40,15 @@ import { fiscalCapabilities, lineNameMaxOf, unsupportedReason } from 'fiscal/cap
 import { receiptMode } from 'services/biz/cash-register/receipt-mode'
 import { mapTaxRateToVatGroup } from 'fiscal/vat-groups'
 import { fiscalOperation } from 'fiscal/in-flight'
-import { deviceTurn, inDeviceTurn } from 'fiscal/device-turn'
+import { deviceTurn, inDeviceTurn, lookingAnew, runStoodStill, whileHeld } from 'fiscal/device-turn'
+// FR-9.12: a Z a session's close owes its device goes first in each turn on it (installed on import).
+import { printOwedZOfDevice, readZEvidence, type ZEvidence } from './owed-z.js'
 import { printerForOperation } from 'fiscal/bridge-hold'
 import { fiscalSelf } from 'fiscal/fiscal-route'
 import { stagedPrint } from 'fiscal/print-stage'
 import { roundCents } from 'config/pos-totals'
+import { assertTillNotUpdating } from '../../lib/till-turn.js'
+import { formatNonFiscalLines } from './cash-register-slip.js'
 
 export { fiscalUnitPrice }
 
@@ -53,6 +61,13 @@ export type FiscalCtx = {
   printsFiscalText: boolean
   lineNameMax?: number
 } | null
+
+/** What a cashier reads while the printer is out of the routing (#1287); the screens say it by `fiscal_device_changing`. */
+const changing = (name: string) =>
+  `The fiscal device "${name}" is being taken off this till, or its connection is just changing. Nothing was done. Wait a few seconds and try again. If it stays so, ask an administrator which till the device is assigned to.`
+
+/** The body a device's refusal is answered with: its words, and its code where the screens have words of their own. */
+export const deviceRefusal = (e: any) => ({ ...(e?.code === 'fiscal_device_changing' ? { code: e.code } : {}), message: e.message })
 
 /**
  * Look up the active fiscal device for a warehouse.
@@ -82,8 +97,13 @@ export async function getFiscalContext(orgId: string, warehouseId: string, devic
     // ⚠ FR-24.52: "held elsewhere" is never "offline". A device another pod holds right now prints
     // there; a request that reached this pod anyway (a route that did not declare its device,
     // FR-24.50) is refused, and never completes without the receipt it should have.
+    // ⚠ Any live row, never `isOurs`: on a master that is true of the row an API that is gone left behind, whose bridge is
+    // on its way back, and the sale would be finished here without its receipt (FR-20.127, `dead-api-rows.flow.test.ts`).
     for (const d of devices) {
-      if (await livePresence({ orgId, deviceNumber: String(d.deviceNumber) })) {
+      const row = await livePresence({ orgId, deviceNumber: String(d.deviceNumber) })
+      // #1287: held by THIS very process and not routed: its bridge is on its way out, or just coming in.
+      if (row?.podId === POD_ID) throw Object.assign(new Error(changing(d.name)), { code: 'fiscal_device_changing' })
+      if (row) {
         throw Object.assign(
           new Error(`Fiscal device "${d.name}" is connected to another server process. Nothing was done; try again.`),
           { code: 'fiscal_held_elsewhere' },
@@ -118,94 +138,6 @@ export async function connectedInWarehouse(orgId: string, warehouseId: string, d
 /** What the customer handed over, per payment: the device computes the change itself. */
 const tendered = (doc: any) => (doc.payments || []).map((p: any) => ({ method: p.method, amount: Number(p.tendered ?? p.amount) || 0 }))
 
-/** `text` in lines of `width`, broken at its spaces. */
-function wrapped(text: string, width: number): string[] {
-  const out: string[] = []
-  let line = ''
-  for (const word of String(text).split(/\s+/).filter(Boolean)) {
-    if (line && line.length + 1 + word.length > width) {
-      out.push(line)
-      line = ''
-    }
-    line = line ? `${line} ${word}` : word
-  }
-  if (line) out.push(line)
-  return out
-}
-
-/**
- * Format receipt as text lines for non-fiscal printing (testing with non-fiscalized devices).
- * Uses the org locale for translated labels and the given (session) currency for amounts.
- */
-export function formatNonFiscalLines(body: any, transactionNumber: string, operatorName: string, locale: string, currency: string, timeZone = 'Europe/Sofia'): string[] {
-  const labels: Record<string, Record<string, string>> = {
-    en: { subtotal: 'Subtotal:', vat: 'VAT:', total: 'TOTAL:', cash: 'CASH:', card: 'CARD:', cod: 'ON DELIVERY:', change: 'CHANGE:', nonFiscal: '* NON-FISCAL *', operator: 'Op:', storno: 'STORNO', refunded: 'REFUNDED:' },
-    bg: { subtotal: 'Междинна сума:', vat: 'ДДС:', total: 'ОБЩО:', cash: 'В БРОЙ:', card: 'КАРТА:', cod: 'НАЛОЖЕН ПЛАТЕЖ:', change: 'РЕСТО:', nonFiscal: '* НЕФИСКАЛЕН *', operator: 'Оп:', storno: 'СТОРНО', refunded: 'ВЪРНАТИ:' },
-    de: { subtotal: 'Zwischensumme:', vat: 'MwSt:', total: 'GESAMT:', cash: 'BAR:', card: 'KARTE:', cod: 'NACHNAHME:', change: 'WECHSEL:', nonFiscal: '* NICHT-FISKAL *', operator: 'Op:', storno: 'STORNO', refunded: 'ERSTATTET:' },
-    mk: { subtotal: 'Меѓузбир:', vat: 'ДДВ:', total: 'ВКУПНО:', cash: 'ГОТОВИНА:', card: 'КАРТИЦА:', cod: 'ПРИ ДОСТАВА:', change: 'КУСУР:', nonFiscal: '* НЕФИСКАЛЕН *', operator: 'Оп:', storno: 'СТОРНО', refunded: 'ВРАТЕНИ:' },
-  }
-  const l = labels[locale] || labels.en
-
-  const paymentLabels: Record<string, string> = {
-    cash: l.cash,
-    card: l.card,
-    cash_on_delivery: l.cod,
-    mobile: 'MOBILE:',
-    voucher: 'VOUCHER:',
-  }
-
-  const fmt = (amount: number) => `${amount.toFixed(2)} ${currency}`
-
-  // Tremol M20 adds '# ' prefix and ' #' suffix to each line (4 chars total)
-  // 57mm paper = ~32 printable chars, minus 4 for borders = 28 usable
-  const W = 28
-  const sep = '-'.repeat(W)
-  const center = (s: string) => {
-    const pad = Math.max(0, Math.floor((W - s.length) / 2))
-    return ' '.repeat(pad) + s
-  }
-  const lr = (left: string, right: string) => {
-    const gap = Math.max(1, W - left.length - right.length)
-    return left + ' '.repeat(gap) + right
-  }
-  const lines: string[] = []
-  lines.push(center(l.nonFiscal))
-  // A storno says so at its head, and what it reverses under its number (owner, 2026-11-08): with only a
-  // line under its articles, its slip read as a sale.
-  if (body.storno) lines.push(center(l.storno))
-  lines.push(sep)
-  lines.push(transactionNumber)
-  if (body.storno && body.receiptText) lines.push(...wrapped(body.receiptText, W))
-  // #454: the org's clock, as the session report reads it (`formatSessionReport`), Sofia when it names none.
-  lines.push(new Date().toLocaleString(`${locale}-${locale.toUpperCase()}`, { timeZone }))
-  lines.push(`${l.operator} ${operatorName.substring(0, W - l.operator.length - 1)}`)
-  lines.push(sep)
-  for (const item of body.lines) {
-    // A payment's receipt names the invoice in the line: that number is what must not be cut.
-    lines.push(...(body.keepNames ? wrapped(item.name, W) : [item.name.substring(0, W)]))
-    const qty = ` ${item.quantity}x${item.unitPrice.toFixed(4)}`
-    const total = fmt(item.quantity * item.unitPrice)
-    lines.push(lr(qty, total))
-  }
-  // FR-23: „Фактура № …", as a fiscal receipt says it under its lines.
-  if (body.receiptText && !body.storno) lines.push(...wrapped(body.receiptText, W))
-  lines.push(sep)
-  lines.push(lr(l.subtotal, fmt(body.subtotal)))
-  lines.push(lr(l.vat, fmt(body.taxTotal)))
-  lines.push(lr(l.total, fmt(body.total)))
-  lines.push(sep)
-  // A storno's money went back to the customer.
-  if (body.storno) lines.push(l.refunded)
-  for (const p of body.payments) {
-    const label = paymentLabels[p.method] || (p.method.toUpperCase() + ':')
-    lines.push(lr(label, fmt(p.amount)))
-  }
-  if (body.changeDue > 0) lines.push(lr(l.change, fmt(body.changeDue)))
-  lines.push(sep)
-  lines.push(center(l.nonFiscal))
-  return lines
-}
-
 /**
  * The till's fiscal device as the cash-register service drives it: the device connected for the
  * session's warehouse, the operator signed in, and what this device needs for a sale.
@@ -225,6 +157,7 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
     deviceId: fiscal.deviceId,
     deviceNumber: fiscal.deviceNumber,
     lastReceiptNumber: async () => (p.getLastReceiptNumber ? p.getLastReceiptNumber() : undefined),
+    memoryNumber: () => p.fiscalMemoryNumber,
     receiptOpen: async () => p.isReceiptOpen?.(),
     clearLeftovers: async () => p.clearLeftovers?.(),
     async fiscalized() {
@@ -245,16 +178,16 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
       const lines: any[] = linesOnDevice(doc, documentText(doc, fiscal.lineNameMax), { texts: fiscal.printsFiscalText })
       return stagedPrint(async (reached) => {
         await p.openFiscalReceipt(operatorCode, operatorName, doc.register?.unp)
-        reached('lines')
+        await reached('lines')
         for (const line of lines) {
           const taxRate = line.taxRate ?? 0
           await p.printSaleLine(line.description, line.quantity, fiscalUnitPrice(line.unitPrice, taxRate), mapTaxRateToVatGroup(taxRate), line.discount || undefined, taxRate, line.note)
         }
         // FR-23: the invoice a whole payment is for, under its lines. Only ever on a device that can.
         if (doc.register?.receiptText) await p.printFiscalText?.(doc.register.receiptText)
-        reached('paying')
+        await reached('paying')
         for (const payment of payments) await p.printPayment(payment.type, payment.amount)
-        reached('closing')
+        await reached('closing')
         const { fiscalReceiptNumber } = await p.closeFiscalReceipt()
         return fiscalReceiptNumber
       })
@@ -302,6 +235,7 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
       )
       return result.fiscalReceiptNumber
     },
+    voids: !!p.cancelFiscalReceipt,
     async abandonReceipt() {
       if (p.cancelFiscalReceipt) return p.cancelFiscalReceipt()
       // Drivers without a cancel keep the old best-effort close. If it goes through, that receipt is
@@ -316,6 +250,8 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
       await r.fiscalDevices.update(fiscal.deviceId, { lastCommunicationAt: new Date(), status: 'online' } as any)
     },
     async failed() {
+      // #1617: it was this run that stood still, and a device marked in error refuses every sale.
+      if (await runStoodStill()) return
       await r.fiscalDevices.update(fiscal.deviceId, { status: 'error' } as any)
     },
     // Counted from the moment it is asked for, so a graceful stop waits for one still in the queue.
@@ -329,8 +265,16 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
         return fn()
       }, opts))
     },
+    stoodStill: runStoodStill,
+    async afterStandingStill(stillOurs, run) {
+      const alone = await stillOurs().catch((e: any) => {
+        logger.warn({ deviceNumber: fiscal.deviceNumber, error: e?.message }, 'Who held the fiscal device meanwhile could not be read: nothing on it is closed')
+        return false
+      })
+      return lookingAnew(alone ? stillOurs : undefined, () => run(alone))
+    },
     readServiceCash: p.readServiceCash && (() => p.readServiceCash!()),
-    moveServiceCash: p.moveServiceCash && ((amount) => p.moveServiceCash!(amount)),
+    moveServiceCash: p.moveServiceCash && ((amount, held) => whileHeld(held, () => p.moveServiceCash!(amount))),
   }
 }
 
@@ -341,7 +285,7 @@ const FLOAT_TURN_WAIT_MS = 5_000
 const floatPrinterOf = (p: IFiscalPrinter, deviceNumber: string): FloatPrinter => ({
   deviceNumber,
   readServiceCash: p.readServiceCash && (() => p.readServiceCash!()),
-  moveServiceCash: p.moveServiceCash && ((amount) => p.moveServiceCash!(amount)),
+  moveServiceCash: p.moveServiceCash && ((amount, held) => whileHeld(held, () => p.moveServiceCash!(amount))),
 })
 
 /** Whether a session opening with `openingBalance` owes it to a device: one stands in its warehouse that can take it (#473). */
@@ -370,12 +314,24 @@ export async function floatInItsOwnTurn(deviceId: string, deviceNumber: string, 
  * that lost its answer is settled by the second look's read of `ServIn`, before the Z clears it. A float that
  * does not get there never stops the Z, and the session's report says so.
  */
-export function zReportOwingFloat(deviceId: string, deviceNumber: string, sessionId: string): Promise<ZReportResult> {
+export function zReportOwingFloat(
+  deviceId: string, deviceNumber: string, sessionId: string,
+  opts: { waitMs?: number; evidence?: (e: ZEvidence) => void; inTurn?: (opened: unknown) => Promise<void>; beforeZ?: () => Promise<void> } = {},
+): Promise<ZReportResult> {
   const p = getPrinter(deviceId)
-  return fiscalOperation(() => deviceTurn(deviceId, async () => {
+  return fiscalOperation(() => deviceTurn(deviceId, async (opened) => {
+    // FR-9.12: first thing in the turn, once its opener (a Z the device owes) is done: the close renews its lease. What
+    // the opener answered (an owed Z it printed) goes with it.
+    await opts.inTurn?.(opened)
     for (let look = 0; look < 2; look++) await registerOpeningFloat(floatPrinterOf(p, deviceNumber), sessionId, { closing: true })
+    // FR-9.11: a close nobody waits for keeps what the device says before its Z, read in the Z's turn, so a Z whose
+    // answer is lost and is owed from then on is not printed twice (`owed-z.ts#judgeLostZ`).
+    if (opts.evidence) opts.evidence(await readZEvidence(p))
+    // #1349 (eighteenth review): the close's record that its Z goes out, the last write before the command: one that
+    // throws sends nothing, and a close that died before it never sent its Z (`closeZUnsent`, `reopenDeadClose`).
+    await opts.beforeZ?.()
     return p.printDailyZReport()
-  }))
+  }, opts.waitMs ? { waitMs: opts.waitMs } : {}))
 }
 
 /**
@@ -468,7 +424,12 @@ function assertStornoTender(refund: { method: string; amount: number }[] | undef
  * FR-20.49 — Прил. 29 т. 8: no fiscal receipt opens on a device not reached in two hours (SUPTO
  * production mode only). For a NEW document only: a retry of one that already opened must finish.
  */
-export async function assertSaleMayOpen(orgId: string, warehouseId: unknown): Promise<void> {
+export async function assertSaleMayOpen(orgId: string, warehouseId: unknown, printer: { deviceId: string } | null | undefined): Promise<void> {
+  // FR-9.12: a Z a session closed by itself owes on the device this document prints on (`printer`) prints first. One that
+  // does not print refuses the document before anything of it is written, in the words of why. Another device's owed Z
+  // refuses nothing here (#1349, fourth review).
+  const owed = await printOwedZOfDevice(orgId, printer?.deviceId)
+  if (owed) throw new RegisterRefusal(409, owed)
   const verdict = await maySaleOpen(orgId, warehouseId as any)
   if (verdict.ok) return
   throw new RegisterRefusal(409, {
@@ -508,7 +469,7 @@ export async function tillContext(orgId: string, user: RegisterUser, session: an
   try {
     fiscal = await getFiscalContext(orgId, String(session.warehouseId), opts.deviceNumber)
   } catch (e: any) {
-    throw new RegisterRefusal(503, { message: e.message })
+    throw new RegisterRefusal(503, deviceRefusal(e))
   }
   if (!user.operatorCode && fiscal && opts.needsOperator) {
     throw new RegisterRefusal(400, { message: 'User has no operator code. Contact admin to assign one before using POS with fiscal device.' })
@@ -546,6 +507,46 @@ export async function documentContext(orgId: string, user: RegisterUser, doc: an
 }
 
 /**
+ * What a sale's own retry goes on with: the device it started on, by its number (#1640). Another one's counter says nothing about
+ * it, and its УНП names this one. ⚠ With that device in error, or held by another pod, one that was never sent stays as it is, and
+ * its till is told so. One that may have printed waits while some process holds the device (`waitsForItsDevice`, #1646), whatever its
+ * row says. Held by nobody, in error too, it goes on with no device: its money stands, and a person looks.
+ */
+export async function saleRetryContext(orgId: string, user: RegisterUser, session: any, sale: any): Promise<RegisterContext> {
+  const deviceNumber: string | undefined = sale.register?.fiscalDeviceNumber
+  try {
+    return await tillContext(orgId, user, session, { needsOperator: false, deviceNumber })
+  } catch (e) {
+    if (!(e instanceof RegisterRefusal && e.statusCode === 503) || !deviceNumber || neverSent(sale)) throw e
+    if (waitsForItsDevice(sale) && await livePresence({ orgId, deviceNumber })) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
+    return { ...deviceless(orgId, user), session: registerSession(session), allowNegative: true }
+  }
+}
+
+/**
+ * The till's context on the device that printed this sale (#1640), or the refusal that names it: with it away, another one's
+ * is no answer. Before the claim, so nothing is written. ⚠ In the session's warehouse and active, as a refund's is
+ * (`connectedInWarehouse`): only a storno that started goes back to its device wherever that stands (`contextOf`).
+ */
+async function ownDeviceContext(orgId: string, user: RegisterUser, session: any, sale: any, deviceNumber: string): Promise<RegisterContext> {
+  const away = (why: Parameters<typeof stornoDeviceAway>[1]) => new RegisterRefusal(409, stornoDeviceAway(sale, why))
+  const device = await FiscalDevice.findOne({ orgId, deviceNumber }, { warehouseId: 1, isActive: 1 }).lean().exec()
+  if (!device) throw away('missing')
+  if (device.isActive === false) throw away('inactive')
+  if (String(device.warehouseId) !== String(session.warehouseId)) throw away('moved')
+  const context = await tillContext(orgId, user, session, { needsOperator: true, deviceNumber }).catch((e: unknown) => {
+    // In error, held by another pod, or on its way out: said below, by what stands now.
+    if (e instanceof RegisterRefusal && e.statusCode === 503) return null
+    throw e
+  })
+  if (context?.printer) return context
+  // A till that updates has its bridge down: that is why, and it is back in a minute.
+  await assertTillNotUpdating(orgId, String(device._id))
+  const row = await livePresence({ orgId, deviceNumber })
+  throw away(!row ? 'away' : row.podId === POD_ID ? 'changing' : 'held')
+}
+
+/**
  * The device a person's word about `doc` has to get past at the settle door, by the number on the document.
  * Null when the word stands: a text document, which leaves no money on a device; one with no number; and a
  * device with no row or deactivated, which is the way out for one gone for good. Otherwise it refuses,
@@ -568,7 +569,7 @@ export async function settleDevice(orgId: string, user: RegisterUser, doc: any):
   // ⚠ FR-24.52: held elsewhere is never "not here". The route hops to the holder first, so this is a
   // request no hop reached. A row naming this process, with nothing connected, is a bridge that just went.
   const row = await livePresence({ orgId, deviceNumber: String(deviceNumber) })
-  if (row && row.podId !== POD_ID) {
+  if (row && !isOurs(row)) {
     throw new RegisterRefusal(503, { code: 'fiscal_holder_unreachable', message: `Fiscal device "${device.name}" is connected to another server process. Nothing was done; try again.` })
   }
   throw new RegisterRefusal(409, { ...RECEIPT_DEVICE_AWAY })
@@ -582,8 +583,10 @@ export async function settleDevice(orgId: string, user: RegisterUser, doc: any):
  */
 export async function finishInterruptedDocuments(orgId: string, user: RegisterUser, where: string | { sessionId: string } | { ids: unknown[] }): Promise<boolean> {
   let any = false
-  for (const doc of await interruptedDocuments(orgId, typeof where === 'string' ? { documentId: where } : where)) {
-    if (!(await takeLease(Invoice, orgId, doc._id))) continue
+  for (const { _id } of await interruptedDocuments(orgId, typeof where === 'string' ? { documentId: where } : where)) {
+    // ⚠ From here on as the lease's own write read it: what the list read may be another run's since (#1608).
+    const doc = await takeLease(Invoice, orgId, _id)
+    if (!doc) continue
     try {
       const c = await documentContext(orgId, user, doc)
       await auditStoppedSettlement(c, doc)
@@ -606,16 +609,18 @@ export async function finishDeadSales(orgId: string, user: RegisterUser, session
   for (const doc of await unfinishedReceipts(orgId, sessionId)) {
     if (saleProgress(doc) === 'dead') await finishDeadSale(orgId, user, doc)
   }
+  await endUnsentPrints(orgId, { 'register.sessionId': sessionId })
 }
 
 /** One sale whose request died. True when this request finished it. */
-export async function finishDeadSale(orgId: string, user: RegisterUser, doc: any): Promise<boolean> {
-  if (!(await takeLease(Invoice, orgId, doc._id))) return false
+export async function finishDeadSale(orgId: string, user: RegisterUser, dead: any): Promise<boolean> {
+  const doc = await takeLease(Invoice, orgId, dead._id)
+  if (!doc) return false
   try {
     const c = deviceless(orgId, user)
     // One a person settled, that stopped there: what they said reaches the trail however it ended.
     await auditStoppedSettlement(c, doc)
-    await finishSale(c, String(doc._id))
+    await finishSale(c, String(doc._id), doc)
     return true
   } catch (e: any) {
     logger.error({ orgId, documentId: String(doc._id), error: e?.message }, 'Interrupted sale could not be finished')
@@ -677,8 +682,8 @@ export interface StornoDoorInput {
  * Storno a sale (D-2, §3.5), from the till or from the journal.
  *
  * - **A till sale** goes back through a till: an open session in the sale's own warehouse, so the
- *   same fiscal device prints the storno receipt (it cites that device's receipt number) and the
- *   refund leaves the drawer that took the money.
+ *   refund leaves a drawer of the shop that took the money. ⚠ Its storno receipt prints on the device that
+ *   printed the sale, by its number, and on no other (`ownDeviceContext`, #1640): it cites that device's receipt.
  * - **A back-office sale** has no receipt and no drawer: its storno prints nothing and needs no session.
  * - **An imported till day** and **an invoiced sale** are refused (`stornoRefusal`).
  *
@@ -726,6 +731,7 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
     if (saleProgress(original) === 'dead' && originOf(original) !== 'import' && await finishDeadSale(orgId, user, original)) {
       original = await read()
     }
+    if (await endUnsentPrintOf(original)) original = await read()
     /** The storno of a racing duplicate of this request, once nothing more is coming: every claim on the sale has its document. */
     const ownOnceWritten = async (): Promise<any | null> => {
       if (!key) return null
@@ -779,7 +785,12 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
       }
     }
 
-    const c = tillSale ? await tillContext(orgId, user, session, { needsOperator: printedFiscally(original) }) : backOffice()
+    // #1640: with no device on record to go to (a slip, a sale that printed nothing, an old row), the first one connected.
+    const own = tillSale ? stornoDeviceOf(original) : undefined
+    const c = own ? await ownDeviceContext(orgId, user, session, original, own)
+      : tillSale ? await tillContext(orgId, user, session, { needsOperator: printedFiscally(original) }) : backOffice()
+    // #1287 (row 67): before the claim, so a storno refused while its till updates writes nothing.
+    await assertTillNotUpdating(orgId, c.printer?.deviceId)
     // #281 (owner, 2026-10-27): a sale that printed a FISCAL receipt is reversed by a storno receipt
     // on the device (Н-18). With no device connected it went through printing nothing: the cash left
     // the drawer, the goods came back, and the device's records and the books disagreed. It is
@@ -792,9 +803,15 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
       })
     }
     const printsReceipt = !!c.printer && printedFiscally(original)
+    // #1583: before the claim too. The driver refuses it as well, after a storno was numbered and voided, in its own words.
+    if (printsReceipt && !hasReceiptNumber(original)) throw new RegisterRefusal(409, saleNumberMissing(original))
     // #467: a sale that printed a slip is reversed by one, on its device, as a refund's storno is. With the device
     // away nothing prints, as before: a slip has no legal weight, and nothing on the device holds the sale.
     const printsSlip = !printsReceipt && !!c.printer?.printsText && printedAsText(original)
+    // FR-9.12: a Z the storno's device owes prints first, or the storno is refused before its claim, with nothing written or
+    // drawn. Only its own device's (#1349, fourth review).
+    const owed = (printsReceipt || printsSlip) && session ? await printOwedZOfDevice(orgId, c.printer?.deviceId) : undefined
+    if (owed) throw new RegisterRefusal(409, owed)
 
     /**
      * What this request takes of the sale as it stands, and how it goes back. All before the claim: a refused
@@ -859,6 +876,7 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
         payments = ready.payments
         break
       }
+      await assertNotPrintedSince(original)
       // ⚠ All of a sale nothing has touched: lost, it is someone else's by now, and it does not go on as "what is left".
       if (!ready.plan.partial) break
       // A part, on a sale that moved since it read it. The other storno may have taken what this one needs, or left
@@ -908,7 +926,7 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
     }
     // #454: the claim's storno exists. Outside the block above: a failed mark must never give the sale back.
     await markStornoWritten(original, stornoId).catch(err => logger.warn({ err, stornoId: String(stornoId) }, 'Could not mark a storno claim as written'))
-    return answer(await runStornoSteps({ ...c, printer: printsReceipt || printsSlip ? c.printer : null }, String(inserted._id)))
+    return answer(await runStornoSteps({ ...c, printer: printsReceipt || printsSlip ? c.printer : null }, String(inserted._id), inserted))
   } catch (e: any) {
     if (e instanceof RegisterRefusal) return { status: e.statusCode, body: e.body }
     throw e
@@ -932,6 +950,19 @@ export async function tillSettings(orgId: string): Promise<{ baseCurrency?: stri
   }
 }
 
+/**
+ * #1266: a session's close runs no Z when the org sells with nothing connected to print on (the printer gate off) and
+ * nothing holds its device: that Z is the device's own, printed on the device by hand. The session closes, for its
+ * cashier too, and nothing is sent to the device. regal-sf keeps a device row and prints its Z on the device, which is
+ * not connected to LGR: every close of its cashiers answered „Няма връзка с фискалното устройство", and the session
+ * stayed open. With the gate on, or the device held, the close runs its Z as before. `connected`: the device is held,
+ * here or (the close preview) by another pod, to which the close itself is forwarded.
+ */
+export async function zIsTheDevices(orgId: string, device: unknown, connected: boolean): Promise<boolean> {
+  if (!device || connected) return false
+  return !(await tillSettings(orgId)).requireConnectedDevice
+}
+
 /** The way out of the printer gate. Every refusal of it says so: an org with no printer has no other. */
 export const PRINTER_GATE_SWITCH = 'An organization that prints nothing here turns "A sale needs a connected fiscal printer" off in Settings → Organization → Cash register.'
 
@@ -941,7 +972,9 @@ export const PRINTER_GATE_SWITCH = 'An organization that prints nothing here tur
  * print it, unless the org turned the rule off (a demo or test org with no device). Called before
  * anything is written, so a refused sale draws no number and no УНП.
  */
-export async function assertPrinterConnected(orgId: string, warehouseId: string, ctx: { printer?: unknown } | null): Promise<void> {
+export async function assertPrinterConnected(orgId: string, warehouseId: string, ctx: { printer?: { deviceId?: string } | null } | null): Promise<void> {
+  // #1287 (row 67): the till that carries the device, or whose token the request carries, is updating.
+  await assertTillNotUpdating(orgId, ctx?.printer?.deviceId)
   if (ctx?.printer) return
   if (!(await tillSettings(orgId)).requireConnectedDevice) return
   const configured = (await getRepos().fiscalDevices.count({ orgId, warehouseId, isActive: true } as any)) > 0

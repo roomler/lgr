@@ -38,6 +38,8 @@ which is every org today. `db/home/home.ts`: `homeOf` (5 s cache, `forgetHome`) 
 - ⚠ **Raw driver writes (`Model.collection.*`) bypass it.** Each is listed in
   `home-write-guard.flow.test.ts#RAW_WRITE_SITES`, guarded by `assertHomeIsHere(orgId)` or exempt with a
   reason; a new one fails that test.
+- **A read of what this node's tills do** (a gate that waits for them) uses `hubScope()`, which keeps an org `freezing`
+  here for a move; `homeScope()` leaves it out, since nothing of it may be written (#1287). Both states in one query: in two, an org that starts to freeze between them is in neither. Never `hubScope()` for a write.
 - **Writes that fan out across orgs use `homeScope()`** (FR-20.5, `db/home/home.ts`): `{}` on global
   today, `{orgId: {$nin: away}}` once an org moves, `{orgId: {$in: mine}}` on a master. ⚠ Merge it into
   any `updateMany`/sweep that is not scoped to one org (`{ ...filter, ...(await homeScope()) }`): unscoped,
@@ -62,13 +64,24 @@ which is every org today. `db/home/home.ts`: `homeOf` (5 s cache, `forgetHome`) 
   REFUSED unless the route is in `route-class.ts#GET_WRITERS`, each of which checks the home itself (the
   companion-number print answers 409 on a mirror; the App Hub inserts no `OrgApp` rows there). At home an
   unlisted one is only warned about, and `reads-that-write.flow.test.ts` walks every GET route and fails
-  on it. ⚠ Prefer making a new writer a POST over adding it to `GET_WRITERS`.
+  on it. ⚠ Prefer making a new writer a POST over adding it to `GET_WRITERS`. Work a request only sets going and does
+  not own (a listener told of something that happened inside it) runs in `outsideRequest(fn)`, so its writes are no
+  route's (#1476 mend 1: the printer's proof a device's answer sets); the home guard below still holds for it.
 - **Scripts** (FR-20.4, P0b-6): a script that opens the database checks the home BEFORE it writes, through
   `scripts/lib/home-guard.ts`: `assertScriptHome(org._id)` for a `--org` script (exit 2, nothing written),
   `keepHomeOrgs(orgs, { named })` for one that walks every org (skips the away ones; a NAMED one stops),
   `tenantHomeScope()` for a collection sweep, `assertAllOrgsHome()` for the identity migration. A script run
   from a pod path checks `db/home/home` directly. `unit/scripts-home-guard.test.ts` fails any `scripts/*.ts`
   that opens the database without one (read-only ones are listed there with a reason).
+- ⚠ **A socket's handler catches what it awaits** (#1222). On a master an org freezing or frozen for a move is
+  still served, read-only (`movedFor`), and every write to it is refused. A socket then answers from a read
+  (`websocket/desktop.ts`: a heartbeat's `heartbeatRow`, and an authentication's status write), or refuses before it
+  routes anything (`websocket/fiscal-bridge-device.ts`, `offHome`, code `org_home_elsewhere`). A rejection a socket
+  handler lets go (`void handler()`) ends the API process, every socket with it: the desktop heartbeat's refused
+  write did, at each move out, until #1222. So every `open`, `message` and `close` of the four socket endpoints
+  (desktop, fiscal bridge, uplink, tasks) catches what it calls, and `unit/socket-handlers-catch.test.ts`, which reads
+  each handler whole over every line it spans, fails one that voids a promise or calls a function returning one
+  without `.catch`.
 
 ## Data migrations (FR-20.19, plan step P0b-7)
 
@@ -85,9 +98,15 @@ default, the kill switch); `bun run migrate` runs it by hand.
   `unit/migration-fingerprints.test.ts` fails until it does. A record made under the old checksum is
   re-recorded by the first SOURCE run (`Re-recorded … under its file fingerprint`); a bundle cannot
   recompute the old one, so a database meets a source runner of this version before a bundled one.
+- ⚠ **B51: a new step goes on ONE of the three lists of `registry.ts`** (`CONTRACT`, `BESIDE`, `AT_A_RESTART`) when
+  it is written; `unit/migration-kinds.test.ts` fails one on none. What each means, and what a step marked `BESIDE`
+  must do: [`nodes/standby.md`](../nodes/standby.md), "An API that stands by".
 - **Idempotent** (AC 8: every registered migration is re-run on a seeded DB in
   `migrations.flow.test.ts` and must change nothing), **expand-then-contract** across a release, and scoped
   by `ctx.orgFilter` (every org today; P0b-3 narrows it to the orgs whose home is this node).
+- ⚠ **A step that makes NEW rows with a number leaves the test copies out** (`environment: 'dev'` orgs that the
+  nightly sync fills): it would make the copy's own rows under the shop's numbers, and the shop's then never sync
+  (#1517: 293 deliveries and certificates of `0034`). The sync brings the migrated rows.
 - The backup FR-20.19 asks for comes from whoever runs it (the master supervisor, the nightly backup on
   global), not from server start.
 - **The lock** (`__lock__`, owner `host:pid:uuid`) lapses after 10 min. A start waits for it for up to 15 min.

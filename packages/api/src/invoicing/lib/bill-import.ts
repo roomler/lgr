@@ -24,6 +24,7 @@ export type { DocumentExtraction as InvoiceExtraction, DraftResult } from 'servi
 
 import { mapInvoiceExtraction } from 'services/biz/doc-import/map-invoice'
 import { persistInvoiceDraft } from 'services/biz/doc-import/persist'
+import { itemRefusal, type ImportActor } from 'services/biz/doc-import/target-access'
 import type { DraftResult } from 'services/biz/doc-import/types'
 
 /**
@@ -40,13 +41,18 @@ export async function createDraftInvoice(
   warehouseId: string,
   batchId: string,
   rawText = '',
-  opts: { orderId?: string } = {},
+  opts: { orderId?: string; by?: ImportActor } = {},
 ) {
   const { mapped, perLine, contact, uncertain, orderGroupMatched } = await mapInvoiceExtraction(orgId, draft, rawText, {
     warehouseId,
     orderId: opts.orderId,
     batchId,
     createMissingContact: true,
+    // #1551: read as a sale, it takes the right of a sale, whatever the page was. Without `by` nobody's session asks.
+    refuse: doc => {
+      const refused = opts.by && itemRefusal(opts.by, 'bill', { mapped: doc })
+      if (refused) throw new Error(refused.error)
+    },
   })
   const invoice = await persistInvoiceDraft(orgId, userId, mapped)
   return {

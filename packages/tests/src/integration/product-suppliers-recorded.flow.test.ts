@@ -259,7 +259,8 @@ describe('who may record, and what may be recorded (FR-28.9)', () => {
     expect(foreign.status).toBe(422)
     expect(foreign.json.code).toBe('supplier_not_found')
     expect((await w.http('PUT', `/product/${w.bolt._id}/suppliers/${new Types.ObjectId()}`, await w.token(), {})).json.code).toBe('supplier_not_found')
-    expect((await w.http('PUT', `/product/${w.bolt._id}/suppliers/not-an-id`, await w.token(), {})).json.code).toBe('supplier_not_found')
+    // No id at all: the route table's own 404, before the handler (#1474).
+    expect((await w.http('PUT', `/product/${w.bolt._id}/suppliers/not-an-id`, await w.token(), {})).json.code).toBe('no_such_record')
 
     expect(await ProductSupplier.countDocuments({})).toBe(0)
     // A supplier and a "both" contact are fine.
@@ -339,7 +340,7 @@ describe('clearing what is recorded', () => {
     expect(first.json).toEqual({ deleted: true })
     expect(await ProductSupplier.countDocuments({})).toBe(0)
     expect((await w.del(w.bolt, w.alfa)).json).toEqual({ deleted: false })
-    expect((await w.http('DELETE', `/product/${w.bolt._id}/suppliers/not-an-id`, await w.token())).json).toEqual({ deleted: false })
+    expect((await w.http('DELETE', `/product/${w.bolt._id}/suppliers/not-an-id`, await w.token())).json?.code).toBe('no_such_record')
   })
 
   it('cannot remove a supplier the documents name: its facts return, only the recorded fields go', async () => {

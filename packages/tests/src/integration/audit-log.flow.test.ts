@@ -149,24 +149,24 @@ describe('Audit Log Service', () => {
     expect(correlated.map(c => c.entityName).sort()).toEqual(['Bulk Adjust', 'Widget A', 'Widget B'])
   })
 
-  it('bulkAdjustPrices should return productChanges with before/after', async () => {
+  it('Update Prices (#1224) returns each changed article\'s prices before and after, for its audit entry', async () => {
     const org = await createTestOrg()
-    const { bulkAdjustPrices } = await import('services/biz/bulk-pricing.service')
+    const { updateProductPrices } = await import('services/biz/bulk-pricing.service')
     const { Product } = await import('db/models')
 
     await Product.create({ orgId: org._id, sku: 'BA-1', name: 'Bolt A', category: 'Test', type: 'goods', unit: 'pcs', sellingPrice: 100, purchasePrice: 50, taxRate: 0, trackInventory: true, isActive: true, customPrices: [], tagPrices: [{ name: 'Loyal', tag: 'test', price: 80 }], tags: ['bolts'] })
 
-    const result = await bulkAdjustPrices(String(org._id), {
-      productTagFilters: ['bolts'],
-      sellingPricePercent: 10,
-      adjustCustomPrices: true,
+    const everything = { id: 'x', orgId: String(org._id), access: { all: true, caps: new Set() } as any }
+    const result = await updateProductPrices(String(org._id), everything, {
+      filter: { tags: 'bolts' },
+      prices: [{ key: 'sellingPrice', percent: 10 }, { key: 'other', percent: 10 }],
     })
 
     expect(result.productChanges).toHaveLength(1)
     expect(result.productChanges[0].productName).toBe('Bolt A')
-    expect(result.productChanges[0].changes.length).toBeGreaterThanOrEqual(1)
-    expect(result.productChanges[0].changes[0].field).toBe('sellingPrice')
-    expect(result.productChanges[0].changes[0].oldValue).toBe(100)
-    expect(result.productChanges[0].changes[0].newValue).toBe(110)
+    expect(result.productChanges[0].changes).toEqual([
+      { field: 'sellingPrice', oldValue: 100, newValue: 110 },
+      { field: 'tagPrices.0', oldValue: 80, newValue: 88 },
+    ])
   })
 })

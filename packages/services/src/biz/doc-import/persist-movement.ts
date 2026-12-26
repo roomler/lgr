@@ -12,14 +12,16 @@
  * The movement is created `draft` and immediately confirmed — confirming is the only step
  * that writes stock.
  */
-import { Product, ProductCategory, StockMovement } from 'db/models'
+import { Org, Product, ProductCategory, StockMovement } from 'db/models'
 import { getRepos } from '../../context.js'
 import { confirmMovement } from '../warehouse.service.js'
 import { createNumberedMovement } from '../movement-number.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { createWithNextSku } from '../product-sku.service.js'
+import { isCostJump } from 'config/cost-jump'
 import { purchasePriceForNewProduct } from 'config/price-tiers'
-import { buildTiers, repriceTiers, PROTECTED_TIERS } from './map-movement.js'
+import { costJumpBooked } from './line-cost.js'
+import { avgCostMap, buildTiers, marginOver, repriceTiers, PROTECTED_TIERS } from './map-movement.js'
 import { findSeparatorTwins } from './matching.js'
 import type { MappedMovement, NewProductDraft } from './types.js'
 
@@ -90,6 +92,9 @@ export async function createMissingProducts(
 
   const categoryName = opts.categoryName || DEFAULT_CATEGORY
   const category: any = await ProductCategory.findOne({ orgId, name: categoryName } as any).lean()
+  // Its prices are the org's money, as those of an article made in a form (`quick-product.service`, #1587).
+  const org = await Org.findById(orgId, { 'settings.baseCurrency': 1 }).lean()
+  const currency = org?.settings?.baseCurrency || 'EUR'
 
   const out: CreatedProduct[] = []
 
@@ -129,9 +134,9 @@ export async function createMissingProducts(
       continue
     }
 
-    // The next SKU of the org's series. The import's own defaults (its currency and VAT) are unchanged by the extraction.
+    // The next SKU of the org's series. The import's own default VAT is unchanged by the extraction.
     const created: any = await createWithNextSku(orgId, sku => Product.create(newProductDoc(orgId, d, {
-      sku, categoryName, categoryId: category?._id, currency: 'BGN', taxRate: 20,
+      sku, categoryName, categoryId: category?._id, currency, taxRate: 20,
     })))
     out.push({ productId: String(created._id), sku: created.sku, name: d.name, created: true, requestedName: d.name })
   }
@@ -146,6 +151,27 @@ export interface PersistMovementResult {
   createdProducts: CreatedProduct[]
   /** Lines dropped because their product still had no match and creation was declined. */
   droppedLines: string[]
+  /** #1602: of goods booked at a cost far from the average they met, with both figures. */
+  warnings: string[]
+}
+
+/**
+ * #1602: what the lines that bring goods in are booked at, against the average as it is now: the documents before this one
+ * in the batch may have moved it since the analysis. A line that keeps the average takes today's; `take`: a person takes the
+ * costs that are not certain too.
+ */
+async function withAveragesOfToday(orgId: string, mapped: MappedMovement, usable: MappedMovement['lines'], take: boolean): Promise<{ lines: MappedMovement['lines']; warnings: string[] }> {
+  if (!mapped.toWarehouseId || mapped.fromWarehouseId) return { lines: usable, warnings: [] }
+  const averages = await avgCostMap(orgId, usable.map(l => String(l.productId)), String(mapped.toWarehouseId))
+  const warnings = new Set<string>()
+  const lines = usable.map((l) => {
+    const average = averages.get(String(l.productId)) ?? 0, stated = Number(l.statedCost)
+    const line = take && stated > 0 && Number.isFinite(stated) ? { ...l, unitCost: stated, documentCost: true, atAverage: false }
+      : l.atAverage && average > 0 ? { ...l, unitCost: average } : l
+    if (!line.atAverage && isCostJump(line.unitCost, average)) warnings.add(costJumpBooked(l.sourceText ?? l.productName, line.unitCost, average))
+    return line
+  })
+  return { lines, warnings: [...warnings] }
 }
 
 /**
@@ -175,15 +201,18 @@ export async function applyDeliveredPrices(orgId: string, lines: MappedMovement[
       // Overlay by NAME onto what the product holds now. Assigning the staged array outright
       // would carry that array's cost slots over the product's, and a stale analysis would put
       // the разписка's Цена back into Доставна цена — the exact write this rule removes.
-      const prod: any = await Product.findOne({ orgId, _id: l.productId } as any, { priceTiers: 1 }).lean()
+      const prod: any = await Product.findOne({ orgId, _id: l.productId } as any, { priceTiers: 1, purchasePrice: 1 }).lean()
       const slots = (prod?.priceTiers?.length ? prod.priceTiers : buildTiers(0, {})).map((t: any) => ({ ...t }))
       for (const staged of l.priceTiers as any[]) {
         if (!staged?.name || PROTECTED_TIERS.has(staged.name)) continue
         const t = slots.find((x: any) => x.name === staged.name)
         if (!t || !(Number(staged.finalPrice) > 0)) continue
+        // A margin left out was not shown to who imports (#1536), and the analysis that had it is gone: a price that
+        // stays keeps its own, a new one has it over the purchase price.
+        const margin = staged.percent ?? (Number(t.finalPrice) === Number(staged.finalPrice) ? t.percent : marginOver(Number(staged.finalPrice), Number(prod?.purchasePrice) || 0))
         Object.assign(t, {
           finalPrice: Number(staged.finalPrice),
-          percent: Number(staged.percent) || 0,
+          percent: Number(margin) || 0,
           manualOverride: true,
           tags: t.tags?.length ? t.tags : [staged.name],
           contactIds: t.contactIds || [],
@@ -203,7 +232,7 @@ export async function persistMovement(
   orgId: string,
   userId: string,
   mapped: MappedMovement,
-  opts: { createMissingProducts?: boolean; confirm?: boolean } = {},
+  opts: { createMissingProducts?: boolean; confirm?: boolean; takeStatedCosts?: boolean } = {},
 ): Promise<PersistMovementResult> {
   const r = getRepos()
 
@@ -228,15 +257,17 @@ export async function persistMovement(
   // Receipts only: a transfer or write-off out of the warehouse must not reprice anything.
   if (mapped.type === 'receipt') await applyDeliveredPrices(orgId, mapped.lines)
 
-  const usable = mapped.lines.filter(l => l.productId)
+  const matched = mapped.lines.filter(l => l.productId)
   const droppedLines = mapped.lines.filter(l => !l.productId).map(l => l.productName || l.sourceText || '')
-  if (!usable.length) {
+  if (!matched.length) {
     throw new Error(
       droppedLines.length
         ? `none of the ${droppedLines.length} line(s) matched a product — create them first`
         : 'the document has no lines',
     )
   }
+
+  const { lines: usable, warnings } = await withAveragesOfToday(orgId, mapped, matched, opts.takeStatedCosts === true)
 
   // `SM-<year>-NNNNN`, continuing the org's movement sequence, whoever else books at this moment.
   const movement: any = await createNumberedMovement(r, orgId, {
@@ -253,6 +284,8 @@ export async function persistMovement(
       quantity: l.quantity,
       unitCost: l.unitCost,
       totalCost: +(l.quantity * l.unitCost).toFixed(2),
+      // A new version of the document takes the goods back at it (`files/doc-reconcile.service`).
+      ...(l.documentCost ? { documentCost: true } : {}),
       // Record what the разписка delivered so reopening the movement shows
       // "With product update" with the Цена / Цена1..Цена5 it actually carried.
       ...(mapped.type === 'receipt' && l.productUpdate ? { productUpdate: l.productUpdate } : {}),
@@ -267,7 +300,7 @@ export async function persistMovement(
   let status = 'draft'
   if (opts.confirm !== false) {
     // Confirming is the only step that writes stock.
-    const confirmed = await confirmMovement(id)
+    const confirmed = await confirmMovement(id, undefined, { keepsLevel: true })
     status = (confirmed as any)?.status || 'completed'
   }
 
@@ -276,7 +309,7 @@ export async function persistMovement(
     entityId: id, entityName: movementNumber,
   })
 
-  return { id, movementNumber, status, createdProducts, droppedLines }
+  return { id, movementNumber, status, createdProducts, droppedLines, warnings: opts.confirm === false ? [] : warnings }
 }
 
 /** Movements carrying this marker already exist — the marker lives inside `notes`. */

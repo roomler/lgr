@@ -2,6 +2,8 @@
 
 Status: schema and import shipped (this PR); UI planned here, not built. Parent: [FR-25](FR-25-books-payroll-and-bg-filings.md) (§3.4, §5).
 
+Printing the МОЛ withdrawn (owner, 2026-12-12): no printed document carries a party's МОЛ (§3.5, §3.7); the fields, the imports, the search and the screens keep it.
+
 ## 0. What this is
 
 FR-25 imports a legal entity's books from the accountant's PlusMinus database exactly as booked. The import took what the

@@ -1,3 +1,4 @@
+import { callCut } from '../../scheduler/run-signal.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { CLOUD_TOO_OLD, CLOUD_UNREACHABLE } from './outbox-invite.js'
 import type { NodeToken } from './outbox-worker.js'
@@ -18,6 +19,26 @@ export interface RevokeMessage {
   proposalId: string
   orgId: string
   byIid: string
+  /** #1464: the invitation withdrawn ({@link invitationOf}); absent for an item queued before #1464, whose message 1 had none. */
+  offerId?: string
+  /** #1484: the invitation the one withdrawn renews ({@link invitationOf}), which the cloud may hold live as a stray. */
+  replacesOfferId?: string
+}
+
+/**
+ * #1464: the invitation an item's revoke names: its message 1's `offerId`, the invitation being withdrawn. Never a
+ * waiting renewal's (`renewal.payload`): that one is proposed only after this revoke is done.
+ *
+ * #1484: and, beside it, the one that message 1 renews (its `replacesOfferId`), withdrawn or spent here before it was
+ * renewed. Should the withdrawn invitation's own message 1 never have reached the cloud while the cloud holds that one
+ * live (B29's stray, or the row an older cloud answered as its repeat), the cloud revokes that one. Only with `offerId`:
+ * an item's message 1 names both or neither; a cloud before #1484 drops it.
+ */
+export function invitationOf(item: { payload?: Record<string, unknown> }): { offerId?: string; replacesOfferId?: string } {
+  const offerId = item.payload?.offerId
+  if (typeof offerId !== 'string') return {}
+  const replaces = item.payload?.replacesOfferId
+  return typeof replaces === 'string' ? { offerId, replacesOfferId: replaces } : { offerId }
 }
 
 export type RevokeVerdict =
@@ -64,5 +85,7 @@ export async function postRevoke(token: NodeToken, message: RevokeMessage, { fet
     // Not JSON (a router's 404, a proxy's 5xx): the status decides.
     return null
   })
+  // #1283: cut in the body, for a handover: not heard, whatever its status.
+  if (callCut()) return { verdict: 'unreachable', delay: 'backoff', reason: `${CLOUD_UNREACHABLE}: the answer of lgrai.app was not read to its end` }
   return revokeVerdict(res.status, body, res.statusText)
 }

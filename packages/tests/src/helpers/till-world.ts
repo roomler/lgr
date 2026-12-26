@@ -15,6 +15,7 @@ import {
 } from './factories'
 import { EltradeSimulator } from './eltrade-simulator'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
+import { foreignReceiptController } from 'api/src/invoicing/controllers/foreign-receipt.controller'
 import { posController } from 'api/src/invoicing/controllers/pos.controller'
 import { cashRegisterController } from 'api/src/invoicing/controllers/cash-register.controller'
 import { stockAvailabilityController } from 'api/src/invoicing/controllers/stock-availability.controller'
@@ -34,6 +35,7 @@ import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 export const tillApp = () => new Elysia()
   .onError(spaErrorHandler({}) as any)
   .use(invoiceController)
+  .use(foreignReceiptController)
   .use(posController)
   .use(cashRegisterController)
   .use(stockAvailabilityController)
@@ -210,7 +212,7 @@ export async function tillWorld(app: Elysia, opts: TillWorldOptions = {}) {
 
   return {
     org, orgId, warehouse, user, product, sim, deviceId, token, tokenAs, session, sessionId, clerk, clerkToken,
-    call, saleBody, sell, storno, backOfficeSale, sessionlessSale, cashierBackOfficeSale, stock,
+    call, saleBody, cashSaleBody, sell, storno, backOfficeSale, sessionlessSale, cashierBackOfficeSale, stock,
     oid: org._id as Types.ObjectId,
   }
 }

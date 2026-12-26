@@ -94,7 +94,9 @@ describe('decimal fields (FR-31.16)', () => {
       ['web/src/modules/inventory/components/MovementCostField.vue', [':model-value="modelValue"']],
       // FR-33.1: the count's lines are a data table, its Counted cell a DecimalField in the `qty` column's slot.
       ['web/src/modules/inventory/views/InventoryCountFormView.vue', [':model-value="item.countedQuantity"']],
-      ['ui-shared/src/components/cash-register/RegisterTerminal.vue', ['data-testid="cart-qty"']],
+      // The till's line discount (owner, 2026-12-13), as the cash-sale form's.
+      ['ui-shared/src/components/cash-register/RegisterTerminal.vue', ['data-testid="cart-qty"', 'data-testid="cart-discount"']],
+      ['web/src/modules/invoicing/components/document-form/CashSaleTerminal.vue', ['v-model="line.discount"']],
     ]
     for (const [file, fields, component = 'DecimalField'] of grids) {
       const text = readFileSync(join(PACKAGES, file), 'utf8')

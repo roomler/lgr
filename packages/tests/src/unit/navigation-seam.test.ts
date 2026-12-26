@@ -21,6 +21,7 @@ const PAGE_LOADS: Record<string, string> = {
   'ui-shared/src/composables/useHttpClient.ts': 'a 401: the session lapsed (FR-24.5 SHOULD make this a push later)',
   'ui-shell/src/components/OrgSwitcher.vue': 'an org switch reloads into the other org (switch-guards.ts asks first)',
   'web/src/modules/portal/views/OrgPickerView.vue': 'entering an org: a new session',
+  'web/src/modules/portal/follow-org-link.ts': 'a link naming its org (#1447) entered it: a new session, as the org menu',
   'web/src/modules/portal/views/auth/LoginView.vue': 'OAuth leaves the origin; a sign-in is a new session',
   'web/src/modules/portal/views/auth/RegisterView.vue': 'OAuth leaves the origin',
   'web/src/modules/portal/views/auth/OAuthCallbackView.vue': 'a sign-in is a new session',

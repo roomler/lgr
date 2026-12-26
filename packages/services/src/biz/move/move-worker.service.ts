@@ -53,6 +53,7 @@ import { BackgroundTask, Identity, LocalCredential, NodeState, OrgHome, POSSessi
 import { HOME_CACHE_MS, forgetHome, thisNode } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { recordAuditEntry } from '../audit-log.service.js'
+import { leaveTheRest, neverCut } from '../../scheduler/run-signal.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken, type NodeToken } from '../relay/outbox-worker.js'
 import { KEEPING_FILE, restoreFilesSidecar } from '../backup/backup-files.service.js'
@@ -117,6 +118,8 @@ export interface Phase {
   licence?: { at: Date }
   /** B31, a take-over `refused`, `failed` or `discarded`: what it said. */
   reason?: string
+  /** #1387, a take-over `failed`: the code its report gives (`failureCode`), said again with each later report. */
+  code?: string
   /** B31, a take-over that ended before its licence: its row is still to be given back (and a refusal said). */
   pending?: boolean
   /**
@@ -175,6 +178,14 @@ async function download(call: Call, path: string, to: string, want: { sha256: st
   await Bun.write(to, res)
   const sha = await fileSha256(to)
   if (sha !== want.sha256) throw new Error(`${path} arrived with another sha256 than global's`)
+}
+
+/**
+ * #1387: the code a failed copy is reported with, when global words it (`move.service.ts#MOVE_FAILURE_CODES`): the
+ * import's refusal of personal data (`PersonalDataStaysError`). Its sentence goes as the reason, as every failure's.
+ */
+export function failureCode(e: unknown): { code?: string } {
+  return (e as { code?: unknown } | null)?.code === 'personal_data_stays' ? { code: 'personal_data_stays' } : {}
 }
 
 export async function report(call: Call, moveId: string, path: 'copied' | 'failed' | 'drained', body: unknown) {
@@ -379,7 +390,7 @@ async function takeCopy(call: Call, m: MoveView) {
     // L7: the half import goes before the move ends. One that cannot be removed keeps the move where it is.
     if ((await removeHalfImport(m, orgId, held.people)) === null) return
     await unfreezePlain(m, rowBefore)
-    await report(call, m.id, 'failed', { reason: String(e?.message ?? e).slice(0, 500) }).catch(() => {})
+    await report(call, m.id, 'failed', { reason: String(e?.message ?? e).slice(0, 500), ...failureCode(e) }).catch(() => {})
     await setPhase(m.id, 'failed', { people: held.people, ...carry, ...(kept && { keptFiles: kept }) })
   } finally {
     await removeDownloads(paths)
@@ -394,6 +405,8 @@ async function takeCopy(call: Call, m: MoveView) {
  */
 export async function importCopy(m: MoveView, held: { people: string[] }, paths: { bundle: string; files: string }, seal: SealKey, carry: Partial<Phase> = {}): Promise<void> {
   const imported = await importMoveBundle(mongoose.connection.db!, oid(m.orgId), paths.bundle, {
+    // FR-25 §3.11 (#1387): a move's first import here refuses personal data; a re-seed and its rollback never do.
+    refusePersonalData: true,
     onNewPeople: async ids => {
       held.people = [...new Set([...held.people, ...ids.map(String)])]
       await setPhase(m.id, 'importing', { people: held.people, ...carry })
@@ -953,7 +966,10 @@ export async function moveWorkerTick(now = new Date(), fetchImpl: Fetch = fetch,
       return 0
     }
     for (const m of moves) {
-      if (await oneMove(call, m, now, fiscalBusy).catch(e => {
+      // #1283: the schedulers are paused for a handover: no move's step begins now.
+      if (leaveTheRest()) break
+      // ⚠ Never cut: a copy that stops arriving is a move that FAILED, for good, and said so to lgrai.app.
+      if (await neverCut(() => oneMove(call, m, now, fiscalBusy)).catch(e => {
         logger.warn({ orgId: m?.orgId, moveId: m?.id, kind: m?.kind, err: e?.message ?? String(e) }, 'Move: this round failed for this move; the next round tries again')
         return false
       })) acted++

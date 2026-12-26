@@ -53,6 +53,21 @@ export function splitProblems(name: string, schema: ModelLike['schema'], decl: E
   return [...new Set(problems)]
 }
 
+/**
+ * The models the db package declares: those `db/models` exports, once each (#1443). Not `mongoose.modelNames()`: in a
+ * test process that registry holds every model an earlier file compiled, a probe's too (an index probe, a schema-error
+ * probe), and the generation then refused the probe as a model that did not decide. `scripts/gen-replication-meta.ts`
+ * checks, in a process that loaded nothing else, that the registry names no model the package does not export.
+ */
+export function declaredModels(exports: Record<string, unknown>): ModelLike[] {
+  const byName = new Map<string, ModelLike>()
+  for (const v of Object.values(exports)) {
+    const m = v as Partial<ModelLike> | null
+    if (typeof v === 'function' && typeof m?.modelName === 'string' && m.schema && m.collection) byName.set(m.modelName, m as ModelLike)
+  }
+  return [...byName.values()]
+}
+
 /** The metadata of every model, in name order. Throws for a model that made no decision. */
 export function replicationMeta(models: ModelLike[]): Record<string, MetaEntry> {
   const out: Record<string, MetaEntry> = {}

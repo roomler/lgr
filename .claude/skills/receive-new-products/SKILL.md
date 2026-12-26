@@ -106,7 +106,8 @@ Options: `--org <slug>` (default `regal-pz`) · `--api <url>` ·
 - **Books ONE receipt** (`POST /warehouse/movement` + `/confirm`) with
   `unitCost = cost` — these are new products, so this SETS their initial
   avgCost to the real supplier cost (deliberately unlike receive-stock's
-  avgCost-invariant rule, which protects EXISTING products).
+  avgCost-invariant rule, which protects EXISTING products). The app's import of a стокова разписка (PDF)
+  moves the average of an existing product too (#1602).
 - **Idempotent**: movement notes carry `stokrazp:<receipt>` (or
   `new-products:<date>` without a receipt number) — if found, the QUANTITY is not
   re-received (product creation is ensure-exists, prices are re-applied).

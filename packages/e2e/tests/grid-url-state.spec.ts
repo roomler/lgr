@@ -3,14 +3,14 @@ import { loginForApp } from './helpers/login'
 import { appears, openSelect } from './helpers/vuetify'
 
 // FR-05 (#12): grid state lives in the querystring — Back restores the exact view and
-// URLs are shareable. Menus hover-open on desktop (Playwright runs a fine-pointer
-// profile, so hover applies).
+// URLs are shareable. The top menus open on a click only (owner, 2026-12-13: FR-05's
+// hover-open withdrawn).
 /** status= present and Voided un-ticked (the filter the test sets). */
 const NO_VOIDED = /[?&]status=(?![^&]*voided)[^&]+/
 /** A document number link (not the empty state's Create link). */
 const DOC_LINK = '.v-data-table tbody a[href$="/edit"]'
 
-test.describe('Grid URL state + hover menus', () => {
+test.describe('Grid URL state + click-only menus', () => {
   test('search lands in the URL and Back from a detail page restores it', async ({ page }) => {
     await loginForApp(page)
     await page.goto('/invoicing/invoices')
@@ -104,15 +104,23 @@ test.describe('Grid URL state + hover menus', () => {
     await expect(page).toHaveURL(/size=25/)
   })
 
-  test('top-menu groups open on hover (desktop)', async ({ page }) => {
+  test('top-menu groups open on a click, never on hover (desktop)', async ({ page }) => {
     await loginForApp(page)
     await page.goto('/invoicing/invoices')
     await expect(page.locator('.v-data-table')).toBeVisible({ timeout: 10000 })
 
-    // Hover (no click) over the Outgoing Documents group must open its list.
+    // Owner, 2026-12-13: a pointer resting on a group opens nothing (a hover-opened menu was
+    // closed again by the click the person meant to open it with).
     const group = page.getByRole('button', { name: /outgoing documents/i })
+    const proforma = page.locator('.v-overlay__content .v-list-item', { hasText: /proforma/i })
     await group.hover()
-    await expect(page.locator('.v-overlay__content .v-list-item', { hasText: /proforma/i }))
-      .toBeVisible({ timeout: 3000 })
+    await page.waitForTimeout(800) // well past the old hover wait (100 ms) and Vuetify's own
+    await expect(proforma).toBeHidden()
+
+    // A click opens it, a second click on the same button closes it.
+    await group.click()
+    await expect(proforma).toBeVisible({ timeout: 3000 })
+    await group.click()
+    await expect(proforma).toBeHidden({ timeout: 3000 })
   })
 })

@@ -1,12 +1,14 @@
 import { upsertAmountInWords, amountInWordsLocale } from 'config/amount-in-words'
-import { isRemovalReversalNote, noteSaysNoDelivery } from 'config/movement-notes'
+import { MOVEMENT_MARKER_PREFIX, isRemovalReversalNote, noteSaysNoDelivery } from 'config/movement-notes'
 import { mongoose } from 'db/connection'
 import { Contact, Invoice, StockMovement } from 'db/models'
 import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
+import { documentRoundsLines } from 'config/line-rounding'
 import { invoiceTotalsOf, withLineAmounts } from './document-amounts.js'
 import { getNextDraftInvoiceNumber, getNextInvoiceNumber } from './invoice-numbering.service.js'
+import { orgToday } from './org-day.js'
 import { unclaimedDraft } from './invoice-payment.js'
 import { resolvePrice } from './pricing.service.js'
 import { RECEIPT_OVERLAP_WINDOW_DAYS, invoicesOf, orgDefaults, productsOf, releaseClaims, type ProductInfo } from './receipt-bill.service.js'
@@ -42,6 +44,10 @@ import { RECEIPT_OVERLAP_WINDOW_DAYS, invoicesOf, orgDefaults, productsOf, relea
  *     (`replaceLines`); lines that hold no stock (a service, a fee, free text) stay either way.
  *   - **The marker is its own** (`dispatch:`), so nothing written for a bill made from receipts
  *     (`isReceiptLinked`: its costs sent to the form, its purchase prices carried forward) ever runs on an invoice.
+ *
+ * An imported invoice that PlusMinus converted from a stock note claims it too, under the note's own marker
+ * (`doc-import/conversion.ts`, `sklrazp:<n>`): its claim is given back the same way (#1621, `claimedNoteIds`). Its edit
+ * and its form are not a note-linked invoice's (`isDispatchLinked`): its lines are the ones PlusMinus printed.
  *
  * A note that names no customer is invoiced too (FR-22.61a), as a receipt that names no supplier is billed: the
  * invoice's customer is written onto it in the claim's own compare-and-set, the invoice remembers which notes it
@@ -95,9 +101,6 @@ function round2(v: number): number {
 function idOf(v: any): string {
   return v === undefined || v === null ? '' : String(v._id ?? v)
 }
-function isoDay(d: Date): string {
-  return d.toISOString().slice(0, 10)
-}
 /** A well-formed id: anything else would throw a CastError (a 500) instead of a 404. */
 function isId(v: unknown): boolean {
   return typeof v === 'string' && /^[0-9a-f]{24}$/i.test(v) && mongoose.Types.ObjectId.isValid(v)
@@ -112,6 +115,21 @@ export function isDispatchLinked(invoice: any): boolean {
 /** The notes a note-linked invoice names, as ids. */
 export function linkedDispatchIds(invoice: any): string[] {
   return isDispatchLinked(invoice) ? (invoice.stockSource.movementIds || []).map(idOf) : []
+}
+
+/** The markers of an invoice that claims stock notes: one made from them here, and one converted from its note by its import. */
+const CLAIMING_MARKERS = [DISPATCH_MARKER, `${MOVEMENT_MARKER_PREFIX.transfer_note}:`, `${MOVEMENT_MARKER_PREFIX.issue_note}:`]
+
+/** The stock notes an invoice claims, as ids: what its void or delete gives back, whichever way it came to claim them. */
+export function claimedNoteIds(invoice: any): string[] {
+  const marker = String(invoice?.stockSource?.marker ?? '')
+  return CLAIMING_MARKERS.some(m => marker.startsWith(m)) ? (invoice.stockSource.movementIds || []).map(idOf) : []
+}
+
+/** Is the claim on `movement` one its invoice's void did not take off? Then the note is free. `invoices` as in `invoicingStateOf`. */
+export function claimLeftByVoid(movement: any, invoices: Map<string, any>): boolean {
+  const holder = invoices.get(idOf(movement.invoiceId))
+  return !!holder && RELEASED.includes(holder.status) && claimedNoteIds(holder).includes(idOf(movement._id))
 }
 
 // ── Who holds a note ────────────────────────────────────────────────────────────────────────
@@ -164,7 +182,7 @@ export function invoicingStateOf(movement: any, invoices: Map<string, any>): Dis
   if (inv.direction === 'incoming') return { invoiceable: false, reason: 'dispatch_is_reversal' }
   const ref = { id: invId, number: inv.invoiceNumber, status: inv.status, type: inv.type, direction: inv.direction }
   if (!RELEASED.includes(inv.status)) return { invoiceable: false, reason: 'dispatch_already_invoiced', invoice: ref }
-  if (linkedDispatchIds(inv).includes(idOf(movement._id))) return free
+  if (claimLeftByVoid(movement, invoices)) return free
   return { invoiceable: false, reason: 'dispatch_not_invoiceable', invoice: ref }
 }
 
@@ -176,8 +194,7 @@ export function invoicingStateOf(movement: any, invoices: Map<string, any>): Dis
 async function finishReleases(orgId: string, movements: any[], invoices: Map<string, any>, userId?: string): Promise<boolean> {
   const unfinished = new Map<string, any>()
   for (const m of movements) {
-    const holder = invoices.get(idOf(m.invoiceId))
-    if (holder && RELEASED.includes(holder.status) && linkedDispatchIds(holder).includes(idOf(m._id))) unfinished.set(idOf(holder._id), holder)
+    if (claimLeftByVoid(m, invoices)) unfinished.set(idOf(m.invoiceId), invoices.get(idOf(m.invoiceId)))
   }
   for (const holder of unfinished.values()) await releaseDispatchLinks(orgId, holder, userId)
   return unfinished.size > 0
@@ -304,7 +321,7 @@ async function settleCustomer(orgId: string, movements: any[], chosen: string | 
  * invoice form proposes when the article is picked, with its trail. Never the note's unit cost. The VAT and the line
  * total are rounded per line, as the form rounds them (`withLineAmounts`), so the form re-saves the same figures.
  */
-async function invoiceLinesFrom(orgId: string, movements: any[], products: Map<string, ProductInfo>, customerId: string, defaultVatRate: number): Promise<any[]> {
+async function invoiceLinesFrom(orgId: string, movements: any[], products: Map<string, ProductInfo>, customerId: string, defaultVatRate: number, rounds: boolean): Promise<any[]> {
   const lines: any[] = []
   for (const m of movements) {
     for (const l of m.lines || []) {
@@ -333,7 +350,7 @@ async function invoiceLinesFrom(orgId: string, movements: any[], products: Map<s
         taxRate: p?.taxRate ?? defaultVatRate,
         warehouseId: m.fromWarehouseId || undefined,
         ...(steps.length ? { priceExplanation: steps } : {}),
-      } as any))
+      } as any, rounds))
     }
   }
   return lines
@@ -414,7 +431,7 @@ async function claimDispatches(orgId: string, invoiceId: unknown, movements: any
   for (const m of sorted) {
     const unnamed = !m.contactId
     const res = await StockMovement.updateOne(
-      { _id: m._id, orgId, type: 'dispatch', status: 'completed', invoiceId: m.invoiceId ?? null, ...(unnamed ? { contactId: null } : {}) } as any,
+      { _id: m._id, orgId, type: 'dispatch', status: 'completed', reversedBy: null, invoiceId: m.invoiceId ?? null, ...(unnamed ? { contactId: null } : {}) } as any,
       { $set: { invoiceId, ...(unnamed ? { contactId: customerId } : {}) } },
     ).exec()
     if (res.modifiedCount === 1) {
@@ -454,7 +471,7 @@ function auditInvoiced(orgId: string, userId: string, invoiceId: string, invoice
  * invoice wrote goes with its claim: a completed movement cannot be edited, so a wrong choice has no other way back.
  */
 export async function releaseDispatchLinks(orgId: string, invoice: any, userId?: string): Promise<number> {
-  const ids = linkedDispatchIds(invoice)
+  const ids = claimedNoteIds(invoice)
   if (!ids.length) return 0
   const invoiceId = idOf(invoice._id ?? invoice.id)
   const givenTo: unknown[] = invoice.stockSource?.customerGivenTo || []
@@ -524,18 +541,19 @@ export async function createInvoiceFromDispatches(orgId: string, actor: Actor, i
     Contact.findOne({ orgId, _id: customerId } as any, { addresses: 1 }).lean().exec(),
   ])
   refuseForeignInvoice(input.currency, defaults.currency)
-  const lines = await invoiceLinesFrom(orgId, movements, products, customerId, defaults.vat)
+  const lines = await invoiceLinesFrom(orgId, movements, products, customerId, defaults.vat, defaults.rounds)
   if (!lines.length) throw new DispatchInvoiceError(422, 'nothing_to_invoice', 'The stock notes carry no quantities to invoice')
-  const totals = invoiceTotalsOf(lines)
-  const issueDate = input.issueDate ? new Date(input.issueDate) : new Date(isoDay(new Date()))
+  const totals = invoiceTotalsOf(lines, defaults.rounds)
+  // None given: the org's day, never the UTC one (#1402).
+  const issueDate = input.issueDate ? new Date(input.issueDate) : await orgToday(orgId)
   const numbers = movements.map(m => m.movementNumber).join(', ')
   // No `preparedBy` (owner, 2026-12-07): the invoice is prepared by its `createdBy`, the actor, and prints and shows
   // them by the name they carry then (`config/document-signers`). Text written here would freeze today's.
 
   let invoice: any = null
   for (let attempt = 0; attempt < 3 && !invoice; attempt++) {
-    const invoiceNumber = (await getNextDraftInvoiceNumber(orgId, 'outgoing', 'invoice'))
-      || (await getNextInvoiceNumber(orgId, 'outgoing', 'invoice'))
+    const invoiceNumber = (await getNextDraftInvoiceNumber(orgId, 'outgoing', 'invoice', issueDate))
+      || (await getNextInvoiceNumber(orgId, 'outgoing', 'invoice', { day: issueDate }))
     try {
       invoice = (await Invoice.create({
         orgId,
@@ -554,6 +572,7 @@ export async function createInvoiceFromDispatches(orgId: string, actor: Actor, i
         // Every outgoing document carries „Словом" (`useDocumentForm.buildPayload`); so does this one.
         notes: upsertAmountInWords(input.notes || '', totals.total, totals.subtotal, defaults.currency, input.locale || 'bg'),
         lines,
+        ...(defaults.rounds ? { roundsLines: true } : {}), // #1537
         ...totals,
         totalBase: totals.total,
         amountPaid: 0,
@@ -660,7 +679,7 @@ export async function linkDispatchesToInvoice(orgId: string, actor: Actor, invoi
     refuseForeignInvoice(invoice.currency, defaults.currency, invoice.invoiceNumber)
     const holdsStock = (l: any) => !!l.productId && products.get(idOf(l.productId))?.trackInventory !== false
     lines = [
-      ...await invoiceLinesFrom(orgId, movements, products, customerId, defaults.vat),
+      ...await invoiceLinesFrom(orgId, movements, products, customerId, defaults.vat, documentRoundsLines(invoice)),
       ...filled.filter((l: any) => !holdsStock(l)),
     ]
     if (!lines.length) throw new DispatchInvoiceError(422, 'nothing_to_invoice', 'The stock notes carry no quantities to invoice')
@@ -676,7 +695,7 @@ export async function linkDispatchesToInvoice(orgId: string, actor: Actor, invoi
   else unsetOnUndo.contactId = 1
   let totals: ReturnType<typeof invoiceTotalsOf> | null = null
   if (lines) {
-    totals = invoiceTotalsOf(lines)
+    totals = invoiceTotalsOf(lines, documentRoundsLines(invoice))
     Object.assign(before, {
       lines: invoice.lines || [], notes: invoice.notes ?? '',
       subtotal: num(invoice.subtotal), discountTotal: num(invoice.discountTotal), taxTotal: num(invoice.taxTotal),
@@ -768,7 +787,7 @@ function asInvoiceable(m: any): InvoiceableDispatch {
  * is the one an invoice booked for itself, and a read of the newest few hundred would hold nothing else.
  */
 async function freeOf(orgId: string): Promise<Record<string, any>> {
-  const unreleased = await Invoice.distinct('_id', { orgId, status: { $in: RELEASED }, 'stockSource.marker': { $regex: `^${DISPATCH_MARKER}` } } as any).exec()
+  const unreleased = await Invoice.distinct('_id', { orgId, status: { $in: RELEASED }, 'stockSource.marker': { $regex: `^(${CLAIMING_MARKERS.join('|')})` } } as any).exec()
   return unreleased.length ? { $or: [{ invoiceId: null }, { invoiceId: { $in: unreleased } }] } : { invoiceId: null }
 }
 

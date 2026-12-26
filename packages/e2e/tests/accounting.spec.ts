@@ -183,21 +183,30 @@ test.describe('Accounting', () => {
     // Its totals agree, and stand under their own columns: a row outside the <table> stacked them at the left.
     const totals = trialBalance.locator('tfoot td')
     await expect(totals).toHaveCount(4)
-    expect(await totals.nth(1).innerText()).toBe(await totals.nth(2).innerText())
+    const debitOfAll = await totals.nth(1).innerText()
+    expect(debitOfAll).toBe(await totals.nth(2).innerText())
     const debitTotal = await totals.nth(1).boundingBox()
     const debitHeader = await trialBalance.getByRole('columnheader', { name: /debit/i }).boundingBox()
     expect(Math.abs(debitTotal!.x - debitHeader!.x)).toBeLessThan(2)
 
-    // A year, then a period in it, narrow it: every seeded entry is in January 2025.
+    // A year, then a period in it, narrow it. A period reads the entries of its days (#1459), whatever period an entry
+    // carries: the seed posts entries dated January to April 2025 and names January on them all; May has drafts only.
     await openSelect(page, /fiscal year/i)
     await page.getByRole('option', { name: /2025/ }).click()
     await openSelect(page, /fiscal period/i)
     await page.getByRole('option', { name: 'January 2025' }).click()
     await page.getByRole('button', { name: /generate/i }).click()
-    await expect(trialBalance.locator('tbody tr').first()).toBeVisible({ timeout: 10000 })
+    await expect(totals.nth(1)).not.toHaveText(debitOfAll, { timeout: 10000 })
+    const debitOfJanuary = await totals.nth(1).innerText()
 
     await openSelect(page, /fiscal period/i)
     await page.getByRole('option', { name: 'February 2025' }).click()
+    await page.getByRole('button', { name: /generate/i }).click()
+    await expect(totals.nth(1)).not.toHaveText(debitOfJanuary, { timeout: 10000 })
+    expect(await totals.nth(1).innerText()).not.toBe(debitOfAll)
+
+    await openSelect(page, /fiscal period/i)
+    await page.getByRole('option', { name: 'May 2025' }).click()
     await page.getByRole('button', { name: /generate/i }).click()
     await expect(trialBalance).toHaveCount(0, { timeout: 10000 })
 

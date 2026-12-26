@@ -1,9 +1,12 @@
-import { Identity, Invite, MirrorState, ServerNode, User, type IIdentity, type IInvite, type IOrg } from 'db/models'
+import { AuthToken, Identity, Invite, MirrorState, ServerNode, User, type IIdentity, type IInvite, type IOrg } from 'db/models'
 import { mongoose } from 'db/connection'
+import type { ClientSession } from 'mongoose'
 import { homeOf } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { bornMembership } from '../replication/apply.js'
-import { IdentityError } from './identity.service.js'
+import { IdentityError, JOIN_WAIT_MS, addressTurns } from './identity.service.js'
+import { forgetIdentity } from './session.service.js'
+import { inTransaction } from '../transaction.js'
 import { PERSON_FIELDS, identityChangeOf, type IdentityChange } from './identity-feed.service.js'
 
 /**
@@ -51,11 +54,43 @@ export function isOwnWaitingJoin(invite: Pick<IInvite, 'origin' | 'join'>, ident
  * The org's server can take a join now, all read fresh: the org lives on a server in the active state,
  * that server is registered, serves the org, and has no clone alarm.
  */
-async function homeServerTakesJoins(orgId: unknown): Promise<boolean> {
+export async function homeServerTakesJoins(orgId: unknown): Promise<boolean> {
   const home = await homeOf(orgId, { fresh: true })
   if (home.home === 'global' || home.state !== 'active') return false
   const node: any = await ServerNode.findOne({ _id: home.home, orgIds: orgId, status: 'active' }, { cloneAlarm: 1 }).lean().exec()
   return !!node && !node.cloneAlarm?.at
+}
+
+/**
+ * B40 (mend 4): the proof that the person read the invited mailbox at the acceptance of a member's invitation
+ * (`member-confirmation.service.ts#redeemMemberConfirmation`): the membership the invitation named and the address the
+ * code went to, as they were, and when it came back.
+ */
+export interface MemberProof {
+  proposalId: unknown
+  targetEmail: string
+  at: Date
+  /**
+   * #1412: the code's token, checked and still open. It is marked used only in the transaction that records what the code
+   * proves (`acceptNodeInvite`, or the address's proof), never before it: a record that gives way (a credential changed at
+   * that moment) leaves the code open, so the person tries it again.
+   */
+  tokenId: unknown
+}
+
+/**
+ * #1412: the code of a proof is used, inside the transaction that records what it proves; false when it was used or
+ * ended meanwhile (another confirmation recorded it, or a turn of the address ended it), and then nothing is recorded.
+ */
+export async function spendProof(proof: MemberProof, session: ClientSession, now: Date): Promise<boolean> {
+  if (!proof.tokenId) return false
+  const r = await AuthToken.updateOne({ _id: proof.tokenId, purpose: 'member_confirmation', usedAt: null }, { $set: { usedAt: now } }, { session }).exec()
+  return r.matchedCount === 1
+}
+
+/** B40 (mend 6): what the confirmation of a member's invitation sets on the person: the new password they chose (a hash). */
+export interface MemberReset {
+  passwordHash: string
 }
 
 /**
@@ -66,32 +101,115 @@ async function homeServerTakesJoins(orgId: unknown): Promise<boolean> {
  * the server's revoke answers `already_accepted` from then on, and writes the join. No membership is
  * written and no session enters the org. A request that loses that update to the same person's answers
  * the same.
+ *
+ * B40 (mend 4): a member's invitation (`existingMember`) gives whoever accepts it the membership the server holds,
+ * so it is recorded only with `proof`, the one-time code mailed to the invited address at this acceptance and given
+ * back (`account.service.ts#confirmJoinByInvite`). The claim then also asks that the invitation still names that
+ * membership and that address, and the join records when the mailbox was proven (`addressProvenAt`): the server
+ * adopts only such a join (route 3's `addressProven`). Without proof nothing is written.
+ *
+ * B40 (mend 5): from the moment it is recorded the join counts as a membership elsewhere
+ * (`identity.service.ts#JOIN_STATES_HELD`), so no organisation's admin may set the person's password or address from
+ * then on. The claim and a write of the person are one transaction, which goes through only while the person still
+ * holds the credential and the address the acceptance read (`identity`: `tokenVersion`, which an admin's new password
+ * moves, and `email`). An admin's edit asks again in its own transaction, which writes the person too: of the two,
+ * one gives way. A credential that changed meanwhile records nothing (`own_password_required`, or
+ * `invite_for_other_email` for a changed address).
+ *
+ * B40 (mend 6): for a member's invitation the confirmation TAKES THE ACCOUNT OVER, in the same transaction (`reset`):
+ * the person's password becomes the new one they chose at the confirmation (`passwordSetBy: self`), their address is
+ * proven (`emailVerified`), every provider link goes, `tokenVersion` moves, and `endCredentialsOf` revokes every
+ * refresh family, removes every on-prem credential and ends every open reset, activation and confirmation token. So
+ * whoever set a credential on the account before (an administrator's "Add user", someone who changed its password, a
+ * session) holds nothing once the join is recorded, whatever the order in which those credentials were set. The join is
+ * recorded under the new `tokenVersion`: route 3 gives the server the person as the reset left them.
  */
 export async function acceptNodeInvite(
-  identity: Pick<IIdentity, '_id' | 'email'>,
-  invite: Pick<IInvite, '_id'>,
+  identity: Pick<IIdentity, '_id' | 'email' | 'tokenVersion'>,
+  invite: Pick<IInvite, '_id' | 'existingMember'>,
   org: IOrg,
   now = new Date(),
+  proof?: MemberProof,
+  reset?: MemberReset,
 ): Promise<NodeJoinAnswer> {
+  if (invite.existingMember === true && (!proof?.tokenId || !reset?.passwordHash)) throw new IdentityError('confirmation_spent')
   if (!(await homeServerTakesJoins(org._id))) throw new IdentityError('home_unavailable')
   await assertNotMember(identity, org._id)
-  const claimed = await Invite.findOneAndUpdate(
-    { _id: invite._id, origin: 'node', status: 'active', useCount: 0, join: { $exists: false }, expiresAt: { $gt: now } },
-    { $inc: { useCount: 1 }, $set: { status: 'exhausted', join: { identityId: identity._id, acceptedAt: now, state: 'accepted' } } },
-  ).lean().exec()
+  const changed = new Error('the person changed')
+  const spent = new Error('the code was used')
+  let claimed: unknown
+  try {
+    claimed = await inTransaction(async session => {
+      const row = await Invite.findOneAndUpdate(
+        {
+          _id: invite._id, origin: 'node', status: 'active', useCount: 0, join: { $exists: false }, expiresAt: { $gt: now },
+          ...(proof ? { existingMember: true, proposalId: proof.proposalId, targetEmail: proof.targetEmail } : {}),
+        },
+        { $inc: { useCount: 1 }, $set: { status: 'exhausted', join: { identityId: identity._id, acceptedAt: now, state: 'accepted', ...(proof ? { addressProvenAt: proof.at } : {}) } } },
+        { session },
+      ).lean().exec()
+      if (!row) return null
+      // #1412: the code is used here, with the record, and before the reset ends every open code of the person: a record
+      // that gives way below leaves it open (this transaction writes nothing), so a credential changed at this moment
+      // never burns it.
+      if (proof && !(await spendProof(proof, session, now))) throw spent
+      // The person as the acceptance read them. The write always changes the row (one millisecond past its
+      // `updatedAt` at the least, or the reset of a member's confirmation), so that it meets an admin's edit of the same
+      // person.
+      const asRead = { _id: identity._id, tokenVersion: identity.tokenVersion ? identity.tokenVersion : { $in: [0, null] }, email: identity.email }
+      // #1411 (mend 4): the reset is a proof by mail, through the one function every proof goes through
+      // (`identity.service.ts#addressTurns`), on the person as the acceptance read them.
+      const held = reset
+        ? await addressTurns(identity._id, { kind: 'mail', mailedTo: identity.email, passwordHash: reset.passwordHash, asRead: { tokenVersion: asRead.tokenVersion } }, session, now)
+        : (await Identity.updateOne(
+          asRead,
+          [{ $set: { updatedAt: { $add: [{ $max: ['$updatedAt', '$$NOW'] }, 1] } } }],
+          { session, timestamps: false },
+        ).exec()).matchedCount > 0
+      if (!held) throw changed
+      return row
+    }, { attempts: 1 })
+  } catch (err) {
+    if (err !== changed && err !== spent) throw err
+    // A turn of the address ends the code too: that is said first.
+    const person: any = await Identity.findById(identity._id, { email: 1 }).lean().exec()
+    if (person?.email !== identity.email) throw new IdentityError('invite_for_other_email')
+    throw new IdentityError(err === spent ? 'confirmation_spent' : 'own_password_required')
+  }
   if (!claimed) {
+    // #1412: a code is used only by the record that won; the other confirmation is refused as its code was, never handed
+    // a session for a record it did not make.
+    if (proof) throw new IdentityError('confirmation_spent')
     // Two at once: the other request's update won. When that was this person's, the answer is the same.
     const row = await Invite.findById(invite._id, { origin: 1, join: 1 }).lean().exec()
     if (row && isOwnWaitingJoin(row, identity._id)) return { joined: 'pending', org }
     throw new IdentityError('invite_invalid')
   }
+  // Mend 6: this process stops honouring the person's sessions at once (the new `tokenVersion` ends them everywhere).
+  if (reset) forgetIdentity(identity._id)
   return { joined: 'pending', org }
+}
+
+/**
+ * B40 (mend 5): the org's home changed (a move to a server, a move back to lgrai.app: `move.service.ts#flip`,
+ * `move-back.service.ts#flipBack`, in their transaction). A member's invitation that waits to be accepted names a
+ * membership of the server that held the org, which no longer takes its join, so it ends (`revoked`), and with it every
+ * code mailed for it (the redemption reads the invitation). A join recorded already is settled like every other
+ * (`settleJoin`: `home_changed`). Answers how many ended.
+ */
+export async function endMemberInvitations(orgId: unknown, session: ClientSession): Promise<number> {
+  const r = await Invite.updateMany(
+    { orgId, origin: 'node', existingMember: true, status: 'active', join: { $exists: false } },
+    { $set: { status: 'revoked' } },
+    { session },
+  ).exec()
+  return r.modifiedCount
 }
 
 // ── A join that no server takes ─────────────────────────────────────────────────────────────────
 
-/** How long a join waits for its org's server after the acceptance, before it ends `not_taken`. */
-export const JOIN_WAIT_MS = 30 * 86_400_000
+/** How long a join waits for its org's server after the acceptance, before it ends `not_taken` (`identity.service.ts`). */
+export { JOIN_WAIT_MS }
 
 /** Why global ended a join that no server took: a fixed list, because the newcomer is shown it. */
 export const JOIN_ENDINGS = ['home_changed', 'not_taken'] as const
@@ -149,6 +267,14 @@ export interface MemberJoinItem {
   /** Global's copy of the inviter's membership, which has the same id on the server. */
   inviterUserId: string
   acceptedAt: Date
+  /**
+   * B40, for an invitation that named a membership the server holds (`existingMember`) only: the person proved, at
+   * the acceptance, that they read the invited mailbox (mend 4: the one-time code mailed to `targetEmail` came back,
+   * `join.addressProvenAt`). Never a stored flag of the person. The server adopts the membership only when it is `true`.
+   */
+  addressProven?: boolean
+  /** B40 (mend 4), with `addressProven: true`: when the code came back. */
+  addressProvenAt?: Date
 }
 
 export type MemberJoinsAnswer =
@@ -189,7 +315,7 @@ export async function memberJoinsFor(node: any, now = new Date()): Promise<Membe
   for (const row of waited) await settleJoin(row, now)
   const rows: any[] = await Invite.find(
     { orgId: { $in: orgIds }, origin: 'node', 'join.state': 'accepted', 'join.acceptedAt': { $gt: waitedFrom } },
-    { orgId: 1, proposalId: 1, inviterId: 1, assignRoleId: 1, join: 1 },
+    { orgId: 1, proposalId: 1, inviterId: 1, assignRoleId: 1, join: 1, existingMember: 1 },
   ).sort({ 'join.acceptedAt': 1, _id: 1 }).limit(JOINS_PER_CALL).lean().exec()
   const people: any[] = rows.length
     ? await Identity.find({ _id: { $in: rows.map(r => r.join.identityId) } }).select(PERSON_FIELDS).lean().exec()
@@ -208,13 +334,25 @@ export async function memberJoinsFor(node: any, now = new Date()): Promise<Membe
       ...(r.assignRoleId ? { assignRoleId: String(r.assignRoleId) } : {}),
       inviterUserId: String(r.inviterId),
       acceptedAt: r.join.acceptedAt,
+      // B40 (mend 4): proven only by the code mailed to the invited address at the acceptance, which recorded when.
+      ...(r.existingMember === true
+        ? { addressProven: r.join.addressProvenAt instanceof Date, ...(r.join.addressProvenAt instanceof Date ? { addressProvenAt: r.join.addressProvenAt } : {}) }
+        : {}),
     })
   }
   return { status: 200, body: { items } }
 }
 
-/** Why a server could not add the person: a fixed list, because the newcomer is shown it. */
-export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn'] as const
+/**
+ * Why a server could not add the person: a fixed list, because the newcomer is shown it. B40's three: `member_changed`,
+ * the membership the invitation named is gone, names a person lgrai.app knows, or no longer has the address invited;
+ * `member_shared`, its person on the server holds a membership of another organisation there too; `address_unproven`,
+ * lgrai.app did not say that the person's address is proven (`addressProven`). #1412 mend 1 (N5):
+ * `member_accounts_differ`, that person's memberships here were invited by their organisations and the invitations
+ * accepted by different lgrai.app accounts (a code of its own, so that a B40 `member_shared` record keeps its words).
+ * ⚠ The cloud learns a new code before a server sends it: one it does not know refuses the whole acknowledgement.
+ */
+export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn', 'member_changed', 'member_shared', 'address_unproven', 'member_accounts_differ'] as const
 export type JoinRefusal = (typeof JOIN_REFUSALS)[number]
 
 /** One item of route 4: a join the server took (`joined`, with the operator code it gave) or could not take. */
@@ -295,9 +433,10 @@ export async function acknowledgeJoins(node: any, items: readonly JoinAck[], now
 
 /** One item of route 4. `again` is the one retry of an item whose join another writer moved between the read and the update. */
 async function acknowledgeOne(item: JoinAck, orgIds: unknown[], now: Date | undefined, again = true): Promise<JoinAckResult> {
-  // Global's own row: every value of the copy comes from it, never from the acknowledgement's body.
+  // Global's own row: every value of the copy comes from it, never from the acknowledgement's body. One that a newer
+  // invitation of its membership replaced (B40, no `proposalId` now) names no membership, and is unknown here.
   const row: any = orgIds.length
-    ? await Invite.findOne({ _id: item.joinId, orgId: { $in: orgIds }, origin: 'node', 'join.state': { $exists: true } }, { orgId: 1, proposalId: 1, join: 1 }).lean().exec()
+    ? await Invite.findOne({ _id: item.joinId, orgId: { $in: orgIds }, origin: 'node', proposalId: { $exists: true }, 'join.state': { $exists: true } }, { orgId: 1, proposalId: 1, join: 1 }).lean().exec()
     : null
   if (!row) return { joinId: item.joinId, result: 'unknown' }
   const named = item.outcome === 'refused' ? 'refused' : 'joined'

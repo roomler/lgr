@@ -18,10 +18,12 @@ import { Invoice } from 'db/models'
 import { outstandingOf } from 'services/biz/invoice-payment'
 import { saleProgress } from 'services/biz/cash-register/in-doubt'
 import { PAYMENT_STORNO } from 'services/biz/cash-register/pos-union'
+import { endUnsentPrintOf } from 'services/biz/cash-register/print-later'
 import {
-  PAYMENT_IN_PROGRESS, citeableElsewhere, citeableOn, claimantsOf, devicesThatCite, doubtRefusal, exceedsPaid, exceedsReceipts, fittingAmount, inDoubtRefusal, noReceiptToStorno, onOtherDevice, paymentStornoDocument,
+  PAYMENT_IN_PROGRESS, citeableElsewhere, citeableOn, claimantsOf, devicesThatCite, doubtRefusal, exceedsPaid, exceedsReceipts, fittingAmount, inDoubtRefusal, onOtherDevice, paymentStornoDocument,
   printsRefund, receiptInDoubt, receiptsOf, refundBacking, refundCap, refundNeed, runReceiptSteps, whyNoCitation, type ReceiptTender,
 } from 'services/biz/cash-register/payment-receipt.service'
+import { noReceiptToStorno } from 'services/biz/cash-register/no-citation'
 import { drawOn, holdEnough, wantedBy, type ByRate } from 'services/biz/cash-register/refund-budget'
 import { grossByRate } from 'services/biz/cash-register/receipt-lines'
 import { receiptMode, type ReceiptMode } from 'services/biz/cash-register/receipt-mode'
@@ -36,6 +38,7 @@ export interface PreparedRefund {
   context: RegisterContext
   tender: ReceiptTender
   mode: ReceiptMode
+  baseCurrency: string | undefined
 }
 
 const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100
@@ -72,13 +75,15 @@ async function assertBacked(orgId: string, note: any, amount: number, deviceNumb
  * What a request that died left of the till sale behind this note. Its money stands (D-4), so it is booked
  * before anything reverses it, printing nothing, as at its own storno door: refunded first, the refund leaves
  * a drawer that never had it. An imported day has nothing to finish. One that cannot be finished stays what it
- * was, and `refundBacking` refuses it.
+ * was, and `refundBacking` refuses it. A later print that died before its first command ends here too, as at the close
+ * and the storno door (#1566): nothing was sent, so nobody has to say.
  */
 async function finishDeadSaleBehind(orgId: string, user: RegisterUser, note: any): Promise<void> {
   const invoice: any = await Invoice.findOne({ _id: note.relatedInvoiceId, orgId }, { 'cashSaleRef.cashSaleId': 1 }).lean().exec()
   if (!invoice?.cashSaleRef?.cashSaleId) return
   const sale: any = await Invoice.findOne({ _id: invoice.cashSaleRef.cashSaleId, orgId, type: 'cash_sale' }).lean().exec()
   if (saleProgress(sale) === 'dead' && originOf(sale) !== 'import') await finishDeadSale(orgId, user, sale)
+  else await endUnsentPrintOf(sale)
 }
 
 /**
@@ -152,7 +157,7 @@ export async function prepareRefund(orgId: string, user: RegisterUser & { role?:
   await assertPrinterConnected(orgId, String(session.warehouseId), context)
   const printer = context.printer!
   assertTillTender([tender], tender.amount, printer)
-  await assertSaleMayOpen(orgId, session.warehouseId)
+  await assertSaleMayOpen(orgId, session.warehouseId, printer)
   // The device says how it prints (`receiptMode`). A device that cannot say counts as fiscal here and
   // is asked again in the storno's turn, where it decides.
   const mode = await receiptMode(printer).catch((): ReceiptMode => 'fiscal')
@@ -165,7 +170,7 @@ export async function prepareRefund(orgId: string, user: RegisterUser & { role?:
     throw new RegisterRefusal(422, { code: 'receipt_currency', message: `The session's device prints in ${currency}, and this document is in ${note.currency}.` })
   }
   await assertBacked(orgId, note, tender.amount, printer.deviceNumber, mode, atIssue)
-  return { context, tender, mode }
+  return { context, tender, mode, baseCurrency: settings.baseCurrency }
 }
 
 /** What a credit note issued in cash or by card gives back: all of it. */
@@ -267,6 +272,7 @@ async function nextPart(orgId: string, prepared: PreparedRefund, note: any, amou
   if (!part) throw exceedsReceipts(fittingAmount(note, stornos, citeable, amount))
   const document = paymentStornoDocument({
     note, cited: part.cited, take: part.take, tender: prepared.tender, session: c.session!, user: c.user, printer,
+    baseCurrency: prepared.baseCurrency,
   })
   const outcome = await insertRegisterDocument(orgId, document, keyed)
   // A racing duplicate of this request won the insert: its part is this one.
@@ -275,7 +281,7 @@ async function nextPart(orgId: string, prepared: PreparedRefund, note: any, amou
   // or draws a number, as a sale does: read as open the close finds this storno and refuses, read as not open this
   // gives way. It looks again in its turn on the device (`printReceiptStep`).
   if (!(await sessionIsOpen(outcome.inserted))) await giveWayToTheClose(outcome.inserted)
-  return runReceiptSteps(c, String(outcome.inserted._id))
+  return runReceiptSteps(c, String(outcome.inserted._id), { leased: outcome.inserted })
 }
 
 /** What an answer says about a refund: its last storno as a receipt is said, and all of them. */

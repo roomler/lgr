@@ -122,12 +122,12 @@ describe('planPartnerContacts', () => {
     const created = plan.items.filter((i) => i.kind === 'create')
     expect(created.map((i) => i.kind === 'create' && i.body)).toEqual([
       {
-        type: 'customer', companyName: 'Нов Клиент - ООД', taxId: '300400500', taxNumber: '300400500', vatNumber: 'BG300400500',
+        type: 'customer', companyName: 'Нов Клиент - ООД', taxNumber: '300400500', vatNumber: 'BG300400500',
         // FR-25a: the МОЛ in a field of its own, no longer a notes line
         addresses: [{ type: 'billing', street: 'ул. Нова 5', city: 'СОФИЯ', country: 'BG', isDefault: true }], representative: 'Петър Тестов', isActive: true,
       },
       {
-        type: 'supplier', companyName: 'Нов Доставчик ЕООД', taxId: '400500600', taxNumber: '400500600', vatNumber: 'BG400500600', phone: '032 111 222',
+        type: 'supplier', companyName: 'Нов Доставчик ЕООД', taxNumber: '400500600', vatNumber: 'BG400500600', phone: '032 111 222',
         addresses: [{ type: 'billing', street: 'бул. Нов 7', city: 'ПЛОВДИВ', country: 'BG', isDefault: true }], isActive: true,
       },
     ])
@@ -158,7 +158,7 @@ describe('planPartnerContacts', () => {
     if (made?.kind !== 'create') throw new Error('expected a create')
     expect(made.nameOnly).toBe(true)
     expect(made.body).toMatchObject({ type: 'supplier', companyName: 'Тест-флекс България ООД', isActive: true })
-    expect(made.body.taxId).toBeUndefined()
+    expect(made.body.taxNumber).toBeUndefined()
     expect(made.body.notes).toContain('Създаден от партньор')
     // „Тест" starts both names, so the look-alike is named for a person to see; the contact is created all the same
     expect(made.similar).toEqual(['ТЕСТ ТРЕЙД ЕООД'])
@@ -184,7 +184,7 @@ describe('planPartnerContacts', () => {
   })
 
   it('finds the contact by number when the names differ, fills what is empty, and gives the documents\' name as another name', () => {
-    const contacts = [contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС - АД', taxId: '500600700', taxNumber: '500600700' })]
+    const contacts = [contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС - АД', taxNumber: '500600700' })]
     const plan = planPartnerContacts({ directory: DIR, contacts, uses: uses(['ПАРТНЬОРИ:ТЕСТ ЕКСПРЕС АД', ['customer']]) })
     expect(plan.items).toHaveLength(1)
     const u = plan.items[0]
@@ -197,11 +197,11 @@ describe('planPartnerContacts', () => {
     })
     expect(u.changes).toEqual(['fill vatNumber', 'fill address', 'alias „ТЕСТ ЕКСПРЕС АД"'])
     // The caller's list is not edited by the plan.
-    expect(contacts[0]).toEqual(contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС - АД', taxId: '500600700', taxNumber: '500600700' }))
+    expect(contacts[0]).toEqual(contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС - АД', taxNumber: '500600700' }))
   })
 
   it('is settled once its own body is applied: a second plan finds nothing to do', () => {
-    const c = contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС - АД', taxId: '500600700', taxNumber: '500600700' })
+    const c = contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС - АД', taxNumber: '500600700' })
     const first = planPartnerContacts({ directory: DIR, contacts: [c], uses: uses(['ПАРТНЬОРИ:ТЕСТ ЕКСПРЕС АД', ['customer']]) })
     const u = first.items[0]
     if (u.kind !== 'update') throw new Error('expected an update')
@@ -219,14 +219,14 @@ describe('planPartnerContacts', () => {
     if (u.kind !== 'update') throw new Error('expected an update')
     expect(u.by).toBe('name')
     expect(u.body.aliases).toBeUndefined()
-    expect(u.changes).toEqual(['fill taxId', 'fill taxNumber', 'fill vatNumber', 'fill address', 'fill representative'])
+    expect(u.changes).toEqual(['fill taxNumber', 'fill vatNumber', 'fill address', 'fill representative'])
     expect(u.body.representative).toBe('Петър Тестов')
     expect(u.body.notes).toBeUndefined()
   })
 
   it('gives no second МОЛ to a contact that keeps one, in its field or still as the old notes line (FR-25a)', () => {
     const fields = mapPartner('КЛИЕНТИ:Нов Клиент - ООД', DIR['КЛИЕНТИ:Нов Клиент - ООД'])
-    const full = { companyName: 'Нов Клиент - ООД', taxId: '300400500', taxNumber: '300400500', vatNumber: 'BG300400500', addresses: [{ street: 'ул. Нова 5' }] }
+    const full = { companyName: 'Нов Клиент - ООД', taxNumber: '300400500', vatNumber: 'BG300400500', addresses: [{ street: 'ул. Нова 5' }] }
     for (const held of [{ representative: 'Друг Човек' }, { notes: 'МОЛ: Петър Тестов' }, { notes: 'МОЛ: Друг Човек · бележка' }]) {
       const { body, changes } = fillsFor(contact('c1', { ...full, ...held }), 'Нов Клиент - ООД', 'name', ['customer'], fields)
       expect(body).toEqual({})
@@ -248,7 +248,7 @@ describe('planPartnerContacts', () => {
 
   it('leaves a name that a contact with ANOTHER ЕИК holds to a person, and does not create a second contact', () => {
     const plan = planPartnerContacts({
-      directory: DIR, contacts: [contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС АД', taxId: '999000111' })], uses: uses(['ПАРТНЬОРИ:ТЕСТ ЕКСПРЕС АД', ['customer']]),
+      directory: DIR, contacts: [contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС АД', taxNumber: '999000111' })], uses: uses(['ПАРТНЬОРИ:ТЕСТ ЕКСПРЕС АД', ['customer']]),
     })
     expect(plan.items.map((i) => i.kind)).toEqual(['conflict'])
     expect(plan.counts).toMatchObject({ conflict: 1, create: 0 })
@@ -256,16 +256,16 @@ describe('planPartnerContacts', () => {
 
   it('does not revive or duplicate a deactivated contact', () => {
     const plan = planPartnerContacts({
-      directory: DIR, contacts: [contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС - АД', taxId: '500600700', isActive: false })], uses: uses(['ПАРТНЬОРИ:ТЕСТ ЕКСПРЕС АД', ['customer']]),
+      directory: DIR, contacts: [contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС - АД', taxNumber: '500600700', isActive: false })], uses: uses(['ПАРТНЬОРИ:ТЕСТ ЕКСПРЕС АД', ['customer']]),
     })
     expect(plan.items.map((i) => i.kind)).toEqual(['inactive'])
   })
 
   it('does not stop at a company held twice: the one named so, else the oldest', () => {
     const contacts = [
-      contact('c2', { companyName: 'Друго Име', taxId: '500600700', taxNumber: '500600700', vatNumber: 'BG500600700', addresses: [{ street: 'ул. А' }] }),
-      contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС АД', taxId: '500600700', taxNumber: '500600700', vatNumber: 'BG500600700', addresses: [{ street: 'ул. А' }] }),
-      contact('c3', { companyName: 'Още Едно', taxId: '500600700', taxNumber: '500600700', vatNumber: 'BG500600700', addresses: [{ street: 'ул. А' }] }),
+      contact('c2', { companyName: 'Друго Име', taxNumber: '500600700', vatNumber: 'BG500600700', addresses: [{ street: 'ул. А' }] }),
+      contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС АД', taxNumber: '500600700', vatNumber: 'BG500600700', addresses: [{ street: 'ул. А' }] }),
+      contact('c3', { companyName: 'Още Едно', taxNumber: '500600700', vatNumber: 'BG500600700', addresses: [{ street: 'ул. А' }] }),
     ]
     const named = planPartnerContacts({ directory: DIR, contacts, uses: uses(['ПАРТНЬОРИ:ТЕСТ ЕКСПРЕС АД', ['customer']]) })
     expect(named.items[0]).toMatchObject({ kind: 'same', contactId: 'c1' })
@@ -289,7 +289,7 @@ describe('planPartnerContacts', () => {
 
   it('widens a contact to both when the documents use it in the other role', () => {
     const plan = planPartnerContacts({
-      directory: DIR, contacts: [contact('c1', { type: 'customer', companyName: 'Нов Доставчик ЕООД', taxId: '400500600', taxNumber: '400500600', vatNumber: 'BG400500600', phone: 'x', addresses: [{ street: 'a' }] })],
+      directory: DIR, contacts: [contact('c1', { type: 'customer', companyName: 'Нов Доставчик ЕООД', taxNumber: '400500600', vatNumber: 'BG400500600', phone: 'x', addresses: [{ street: 'a' }] })],
       uses: uses(['ПАРТНЬОРИ:Нов Доставчик ЕООД', ['supplier']]),
     })
     expect(plan.items[0]).toMatchObject({ kind: 'update', body: { type: 'both' }, changes: ['type customer→both'] })
@@ -313,7 +313,7 @@ describe('planPartnerContacts', () => {
   it('finds a head office by the number of its branch', () => {
     const plan = planPartnerContacts({
       directory: { 'ПАРТНЬОРИ:Клон ООД': { БУЛСТАТ: '7008009000001', ГРАД: 'гр.СОФИЯ' } },
-      contacts: [contact('c1', { companyName: 'Клон Централа', taxId: '700800900', taxNumber: '700800900', addresses: [{ street: 'x' }] })],
+      contacts: [contact('c1', { companyName: 'Клон Централа', taxNumber: '700800900', addresses: [{ street: 'x' }] })],
       uses: uses(['ПАРТНЬОРИ:Клон ООД', ['customer']]),
     })
     expect(plan.items[0]).toMatchObject({ contactId: 'c1', by: 'eik' })
@@ -322,7 +322,7 @@ describe('planPartnerContacts', () => {
   it('does not match two companies on a placeholder number', () => {
     const plan = planPartnerContacts({
       directory: { 'ПАРТНЬОРИ:Нов ООД': { БУЛСТАТ: '999999999', АДРЕС: 'ул. 1', ГРАД: 'гр.СОФИЯ' } },
-      contacts: [contact('c1', { companyName: 'Стар ООД', taxId: '999999999' })],
+      contacts: [contact('c1', { companyName: 'Стар ООД', taxNumber: '999999999' })],
       uses: uses(['ПАРТНЬОРИ:Нов ООД', ['customer']]),
     })
     expect(plan.items[0].kind).toBe('create')
@@ -341,7 +341,7 @@ describe('planPartnerContacts', () => {
   })
 
   it('writes nothing over what somebody typed', () => {
-    const c = contact('c1', { companyName: 'Нов Доставчик ЕООД', type: 'supplier', taxId: '400500600', taxNumber: '400500600', vatNumber: 'BG0', phone: '111', notes: 'моя бележка', addresses: [{ street: 'моя улица' }] })
+    const c = contact('c1', { companyName: 'Нов Доставчик ЕООД', type: 'supplier', taxNumber: '400500600', vatNumber: 'BG0', phone: '111', notes: 'моя бележка', addresses: [{ street: 'моя улица' }] })
     const { body, changes } = fillsFor(c, 'Нов Доставчик ЕООД', 'name', ['supplier'], mapPartner('ПАРТНЬОРИ:Нов Доставчик ЕООД', DIR['ПАРТНЬОРИ:Нов Доставчик ЕООД']))
     expect(body).toEqual({})
     expect(changes).toEqual([])
@@ -349,7 +349,7 @@ describe('planPartnerContacts', () => {
 
   it('adds no other name to a contact that keeps the most it may', () => {
     const full = Array.from({ length: MAX_CONTACT_ALIASES }, (_, i) => `Име ${i}`)
-    const c = contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС - АД', taxId: '500600700', taxNumber: '500600700', vatNumber: 'BG500600700', addresses: [{ street: 'x' }], aliases: full })
+    const c = contact('c1', { companyName: 'ТЕСТ ЕКСПРЕС - АД', taxNumber: '500600700', vatNumber: 'BG500600700', addresses: [{ street: 'x' }], aliases: full })
     const { body } = fillsFor(c, 'ТЕСТ ЕКСПРЕС АД', 'eik', ['customer'], mapPartner('ПАРТНЬОРИ:ТЕСТ ЕКСПРЕС АД', DIR['ПАРТНЬОРИ:ТЕСТ ЕКСПРЕС АД']))
     expect(body.aliases).toBeUndefined()
   })
@@ -361,7 +361,7 @@ describe('planPartnerContacts', () => {
 describe('planPartnerContacts: one number, two contacts', () => {
   const dir: PartnerDirectory = { 'ПАРТНЬОРИ:Двойка ООД': { БУЛСТАТ: '700800900', ИНДДС: 'BG700800900', АДРЕС: 'ул. Двойка 1', ГРАД: 'гр.СОФИЯ' } }
   // Complete on purpose: the only things a plan could still change are a role or another name.
-  const held = { taxId: '700800900', taxNumber: '700800900', vatNumber: 'BG700800900', addresses: [{ street: 'ул. Двойка 1', city: 'СОФИЯ' }] }
+  const held = { taxNumber: '700800900', vatNumber: 'BG700800900', addresses: [{ street: 'ул. Двойка 1', city: 'СОФИЯ' }] }
   const twin = (id: string, type: LgrContact['type'], o: Partial<LgrContact> = {}) => contact(id, { type, companyName: 'Двойка ООД', ...held, ...o })
   const plan = (contacts: LgrContact[], ...roles: ('customer' | 'supplier')[]) =>
     planPartnerContacts({ directory: dir, contacts, uses: uses(['ПАРТНЬОРИ:Двойка ООД', roles]) })

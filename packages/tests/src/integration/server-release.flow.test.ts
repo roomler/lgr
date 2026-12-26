@@ -76,7 +76,8 @@ async function aMaster() {
   await enrollNode({ ...nodeEnrollBody(stub, ENROLL), code } as any, [ENROLL])
   const token = (await issueNodeToken(stub.assertion({ sub: stub.nodeId, audience: TOKEN }), [TOKEN])).token
   const app = new Elysia().use(createApiApp())
-  const get = (path: string, auth = true) => app.handle(new Request(`http://localhost${path}`, { headers: auth ? { authorization: `Bearer ${token}` } : {} }))
+  const get = (path: string, auth = true, agent?: string) =>
+    app.handle(new Request(`http://localhost${path}`, { headers: { ...(auth ? { authorization: `Bearer ${token}` } : {}), ...(agent ? { 'user-agent': agent } : {}) } }))
   return { get }
 }
 
@@ -127,6 +128,30 @@ describe('the server release lgrai.app offers', () => {
     expect((await m.get('/api/node/v1/server-release')).status).toBe(502)
     fakeGitHub()
     expect((await m.get('/api/node/v1/server-release')).status).toBe(200)
+  })
+
+  it('offers a release that needs a desktop app only to a master that reads that line (FR-20.126, B47)', async () => {
+    const m = await aMaster()
+    fakeGitHub()
+    // No fifth line: every master, whatever it says it runs.
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.14')).status).toBe(200)
+    config.serverRelease.oldestDesktop = '0.2.0'
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.14')).status).toBe(204)
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.15')).status).toBe(204)
+    expect((await m.get('/api/node/v1/server-release', true, 'curl/8')).status).toBe(204)
+    expect((await m.get('/api/node/v1/server-release')).status).toBe(204)
+    // B47 mend 7 (N7): 0.1.16 is master's version from before B47 (#1073), never trusted to read the line.
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.16')).status).toBe(204)
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.17')).status).toBe(200)
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.2.3')).status).toBe(200)
+    // B47 mend 4: a pre-release or a build is read by its base version; a line it cannot read still refuses.
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.17-rc.1')).status).toBe(200)
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.17-rc.1+b7')).status).toBe(200)
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.16-rc.9+b7')).status).toBe(204)
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.15-rc.9')).status).toBe(204)
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.17-')).status).toBe(204)
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.17rc1')).status).toBe(204)
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/')).status).toBe(204)
   })
 })
 

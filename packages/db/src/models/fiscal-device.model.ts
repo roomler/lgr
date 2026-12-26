@@ -36,6 +36,16 @@ export interface IFiscalDevice extends Document {
    * on whichever pod it lands (`fiscal/bridge-hold.ts`). A deliberate stop (a revocation, a takeover) writes none.
    */
   bridgeLostAt?: Date
+  /**
+   * B51 (row 94 of `docs/architecture/updates-without-a-gap.md`): the server holds this device itself over TCP, since a
+   * person's Connect opened it then. An API's stop lets the device go and keeps this, so the API that serves next opens
+   * it again by itself (`api/src/websocket/fiscal-server-holds.ts#reopenServerHeld`): after its word that it serves, or
+   * at a start, once no live presence row of another process holds it. Removed by a Disconnect, a Connect that fails,
+   * another holder taking it, a deactivation (its route or an edit), and an edit off TCP or that closes it for another
+   * manufacturer (`controllers/fiscal-device.controller.ts`). ⚠ A field of the NODE, as `status` is: true only where
+   * the printer is reached from, so a move of the organisation never carries it.
+   */
+  serverHeldAt?: Date
   /** #450: the clock the scheduled sync would not set, left for a person (`config/fiscal-clock`). Cleared once set. */
   clockHeld?: { deviceTime: Date; serverTime: Date; stepMs: number; at: Date }
   firmwareVersion?: string
@@ -86,6 +96,7 @@ const fiscalDeviceSchema = new Schema<IFiscalDevice>(
     },
     lastCommunicationAt: Date,
     bridgeLostAt: Date,
+    serverHeldAt: Date,
     clockHeld: {
       type: new Schema({ deviceTime: Date, serverTime: Date, stepMs: Number, at: Date }, { _id: false }),
       default: undefined,
@@ -104,10 +115,11 @@ fiscalDeviceSchema.index({ orgId: 1, warehouseId: 1 })
 replicate(fiscalDeviceSchema, {
   class: 'S',
   // The configuration is the home's; whether the device answers is true only where it is plugged in, and so is what
-  // its clock read (#450: read by the node that holds it), and when its bridge last went away (#869).
+  // its clock read (#450: read by the node that holds it), when its bridge last went away (#869), and that its server
+  // holds it over TCP (B51, row 94): a move never carries it.
   home: ['deviceNumber', 'name', 'manufacturer', 'connectionType', 'connectionParams', 'warehouseId', 'workstationId', 'firmwareVersion', 'isActive', 'deactivatedAt', 'createdAt', 'updatedAt'],
   global: [],
-  node: ['status', 'lastCommunicationAt', 'bridgeLostAt', 'clockHeld'],
+  node: ['status', 'lastCommunicationAt', 'bridgeLostAt', 'serverHeldAt', 'clockHeld'],
 })
 
 export const FiscalDevice = model<IFiscalDevice>('FiscalDevice', fiscalDeviceSchema)

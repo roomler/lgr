@@ -12,8 +12,9 @@ import { findProductIdsBySupplierCode } from './recorded-suppliers.service.js'
  *
  * FR-28.14 / .16: "all that match the filter" travels to the server as the filter, never as a list of ids, and
  * the server resolves it with the list's OWN builder. This is that builder, taken out of the controller so the
- * list and the order preview cannot drift: the search (`buildProductListFilter`), the warehouse restriction, the
- * `ids` override, and the supplier and quantity filters (FR-28.3), all AND-ed, in the order the list applies them.
+ * list and the order preview cannot drift: the search (`buildProductListFilter`), the price tags (#1224), the
+ * warehouse restriction, the `ids` override, and the supplier and quantity filters (FR-28.3), all AND-ed, in the
+ * order the list applies them. The export and Update Prices read it too (`product-export-rows.ts`).
  *
  * The values are what a querystring or a JSON body carries: strings (a tag list may also be an array).
  */
@@ -47,6 +48,21 @@ export type ResolvedProductListFilter =
 /** The id list a querystring carries: what is not an ObjectId matches nothing. */
 const idList = (v: unknown): string[] => String(v ?? '').split(',').filter((id) => /^[0-9a-f]{24}$/i.test(id))
 
+/** A tag list as a querystring (CSV) or a JSON body (an array) carries it. */
+const tagList = (v: unknown): string[] =>
+  (Array.isArray(v) ? v.map(String) : String(v ?? '').split(',')).map((s) => s.trim()).filter(Boolean)
+
+/**
+ * #1224: the articles with a PRICE that carries any of these tags: a price slot's tags (a sales slot carries its own
+ * name, „Цена 4", so that a contact tagged with it gets that slot) or an older tag price's tag. ANDed with the rest of
+ * the filter, whose search may hold an `$or` of its own.
+ */
+function narrowByPriceTags(filter: Record<string, any>, tags: string[]): void {
+  if (!tags.length) return
+  const any = { $or: [{ 'priceTiers.tags': { $in: tags } }, { 'tagPrices.tag': { $in: tags } }] }
+  filter.$and = [...(Array.isArray(filter.$and) ? filter.$and : []), any]
+}
+
 export async function resolveProductListFilter(
   orgId: string,
   query: ProductListQuery,
@@ -73,6 +89,7 @@ export async function resolveProductListFilter(
     ...(codeHits.some((ids) => ids.length) ? { supplierCodeIds: codeHits } : {}),
     searchComplete,
   })
+  narrowByPriceTags(filter, tagList(query.priceTags))
 
   // FR-28.3: filter by supplier and by quantity. Who we buy from is incoming-document data, so a caller who may
   // not read bills is refused rather than answered with a list that hides why.

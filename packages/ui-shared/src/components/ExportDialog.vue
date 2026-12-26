@@ -16,7 +16,8 @@
               <v-radio label="Excel (.xlsx)" value="xlsx" />
             </v-radio-group>
           </v-col>
-          <!-- Modes are meaningless for the per-product pivot — hidden while aggregating. -->
+          <!-- Modes are meaningless for the per-product pivot — hidden while aggregating. With „Original / ZIP" they are
+               the Print dialog's (#1438). -->
           <v-col v-if="!aggregated" cols="12" md="6">
             <v-radio-group v-model="mode" :label="$t ? $t('common.mode') : 'Mode'" density="compact" inline hide-details>
               <v-radio :label="$t ? $t('export.compact') : 'Compact'" value="compact" />
@@ -25,6 +26,16 @@
           </v-col>
         </v-row>
 
+        <!-- #1431: each document as its Print makes it, one file each, in one ZIP; unticked, the list's own file. -->
+        <v-checkbox
+          v-if="zipOption"
+          v-model="zip"
+          :label="$t ? $t('export.zip') : 'Original / ZIP'"
+          density="compact"
+          hide-details
+          class="mt-1"
+          data-testid="export-zip"
+        />
         <v-checkbox
           v-if="showAggregate"
           v-model="aggregated"
@@ -35,7 +46,8 @@
         />
 
         <div class="text-caption text-medium-emphasis mt-2 mb-2">
-          <span v-if="aggregated">{{ $t ? $t('export.aggregatedHint') : 'One row per product across the period; document headers are omitted.' }}</span>
+          <span v-if="zipped">{{ $t ? $t('export.zipHint') : 'Every document as its Print makes it, the ORIGINAL page only, one file each, in one ZIP.' }}</span>
+          <span v-else-if="aggregated">{{ $t ? $t('export.aggregatedHint') : 'One row per product across the period; document headers are omitted.' }}</span>
           <span v-else-if="mode === 'compact'">{{ $t ? $t('export.compactHint') : 'One row per document, summary columns.' }}</span>
           <span v-else>{{ $t ? $t('export.detailedHint') : 'Includes line items (one row per line).' }}</span>
         </div>
@@ -43,7 +55,7 @@
         <!-- Companion documents: each ticked box downloads an extra file alongside the
              document itself, in the same format. Sits above the column picker because it
              decides *which documents* print, while the columns only shape one of them. -->
-        <template v-if="companionDocs?.length">
+        <template v-if="companionDocs?.length && !zipped">
           <v-divider class="my-2" />
           <div class="mb-1">
             <strong>{{ $t ? $t('export.companionDocs') : 'Additional documents' }}</strong>
@@ -77,6 +89,26 @@
             </v-col>
           </v-row>
         </template>
+        <!-- What prints alongside, when the caller draws it itself (FR-35: an invoice's deliveries, in place of its
+             companion boxes). The caller keeps its own state and reads it when the dialog confirms. -->
+        <template v-if="$slots.companions && !zipped">
+          <v-divider class="my-2" />
+          <slot name="companions" />
+        </template>
+
+        <!-- How far a ZIP is: its documents are printed one by one. -->
+        <div v-if="progress" class="mb-2" data-testid="export-progress">
+          <v-progress-linear
+            :model-value="progress.total ? (progress.done / progress.total) * 100 : 0"
+            :indeterminate="!progress.total"
+            color="primary"
+            height="6"
+            rounded
+          />
+          <div v-if="progress.total" class="text-caption text-medium-emphasis mt-1">
+            {{ $t ? $t('export.zipProgress', { done: progress.done, total: progress.total }) : `${progress.done} / ${progress.total}` }}
+          </div>
+        </div>
 
         <v-divider class="my-2" />
 
@@ -121,12 +153,13 @@
         <!-- A document's lines in detailed mode: the line grid's own columns, the same list and the same choice as the
              grid's column dialog (owner, 2026-12-10) — a column ticked or moved here is ticked or moved in the grid.
              Above them the document's fields, which the Excel file prints above its lines: the print's own choice, kept
-             with the last print as before. -->
-        <v-expand-transition v-if="gridColumns">
+             with the last print as before. A list's export (`listExport`, #1348) groups its columns the same way, with
+             the contact's fields (name, EIK, VAT number) as a group of their own, in both modes. -->
+        <v-expand-transition v-if="sectioned">
           <div v-show="columnsOpen" :id="columnsId" data-testid="export-columns">
             <template v-if="headerColumns.length">
               <strong class="d-block px-2">{{ $t ? $t('export.documentFields') : 'Document fields' }}</strong>
-              <div class="text-caption text-medium-emphasis px-2">{{ $t ? $t('export.documentFieldsHint') : '' }}</div>
+              <div v-if="!listView" class="text-caption text-medium-emphasis px-2">{{ $t ? $t('export.documentFieldsHint') : '' }}</div>
               <v-row dense class="px-2 mb-1" data-testid="export-header-columns">
                 <v-col v-for="col in headerColumns" :key="col.key" cols="12" sm="6">
                   <v-checkbox
@@ -139,15 +172,32 @@
                   />
                 </v-col>
               </v-row>
-              <strong class="d-block px-2 mt-2">{{ $t ? $t('invoicing.lineItems') : 'Line items' }}</strong>
             </template>
-            <p class="text-body-2 text-medium-emphasis px-2 mb-2">{{ $t ? $t('invoicing.linePicker.hint') : '' }}</p>
-            <LineColumnList
-              :entries="lineChoice!.entries"
-              @toggle="lineChoice!.toggle($event)"
-              @reorder="lineChoice!.reorder($event)"
-              @move="(key, dir) => lineChoice!.move(key, dir)"
-            />
+            <template v-if="contactColumns.length">
+              <strong class="d-block px-2 mt-2">{{ $t ? $t('export.contactFields') : 'Contact fields' }}</strong>
+              <v-row dense class="px-2 mb-1" data-testid="export-contact-columns">
+                <v-col v-for="col in contactColumns" :key="col.key" cols="12" sm="6">
+                  <v-checkbox
+                    :model-value="selectedSet.has(col.key)"
+                    :label="labelFor(col)"
+                    density="compact"
+                    hide-details
+                    :data-testid="`export-contact-column-${col.key}`"
+                    @update:model-value="toggle(col.key, $event)"
+                  />
+                </v-col>
+              </v-row>
+            </template>
+            <template v-if="gridColumns">
+              <strong v-if="headerColumns.length || contactColumns.length" class="d-block px-2 mt-2">{{ $t ? $t('invoicing.lineItems') : 'Line items' }}</strong>
+              <p class="text-body-2 text-medium-emphasis px-2 mb-2">{{ $t ? $t('invoicing.linePicker.hint') : '' }}</p>
+              <LineColumnList
+                :entries="lineChoice!.entries"
+                @toggle="lineChoice!.toggle($event)"
+                @reorder="lineChoice!.reorder($event)"
+                @move="(key, dir) => lineChoice!.move(key, dir)"
+              />
+            </template>
           </div>
         </v-expand-transition>
         <v-expand-transition v-else>
@@ -243,11 +293,32 @@ const props = defineProps<{
    * list. The print sends the choice as `lineColumns`.
    */
   lineChoice?: LineColumnControls
+  /**
+   * A list's export, not a document's print (#1348): it offers the list's own columns (the contact's EIK and VAT
+   * number, `ExportColumn.listModes`) and shows the columns in groups, as the Print dialog does: the document's fields,
+   * the contact's, and in detailed mode the line grid's (`lineChoice`).
+   */
+  listExport?: boolean
+  /**
+   * Offer „Original / ZIP" (#1431), ticked on every open: the confirm then asks for each document's own print, one file
+   * each, in one ZIP (`zip: true`). Ticked, the dialog is the Print dialog (#1438): its modes, the document's fields
+   * and the line grid's columns, starting from `zipInitial`. It and the per-product pivot exclude each other.
+   */
+  zipOption?: boolean
+  /** #1438: where „Original / ZIP" starts, the user's last print (its mode and its columns), as the Print dialog does. */
+  zipInitial?: { mode: ExportMode; columns: string[] }
+  /**
+   * #1438: the list's own columns as this user last exported them, per mode (`aggregated` the per-product pivot's).
+   * A mode with none remembered starts from its defaults; Reset goes back to the defaults.
+   */
+  rememberedColumns?: Partial<Record<ExportMode | 'aggregated', string[]>>
+  /** How far a ZIP being made is (`useListZipExport`): a bar under the options while it is set. */
+  progress?: { done: number; total: number } | null
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [v: boolean]
-  confirm: [opts: { format: 'xlsx' | 'pdf'; mode: ExportMode; columns: string[]; companions: string[]; aggregated: boolean }]
+  confirm: [opts: { format: 'xlsx' | 'pdf'; mode: ExportMode; columns: string[]; companions: string[]; aggregated: boolean; zip: boolean }]
 }>()
 
 const { t, te } = useI18n()
@@ -266,20 +337,32 @@ const selectedCompanions = ref<string[]>([])
 const companionSet = computed(() => new Set(selectedCompanions.value))
 
 const aggregated = ref(false)
+/** „Original / ZIP" ticked (#1431); `zipped` while it is offered. */
+const zip = ref(false)
+const zipped = computed(() => !!props.zipOption && zip.value)
 
 /** The column picker shows; with `collapsibleColumns` it starts folded on every open. */
 const columnsOpen = ref(!props.collapsibleColumns)
 const columnsId = `export-columns-${useId()}`
 
 const docType = computed<DocType>(() => props.docType || 'invoice')
+/** A list's own export: not while „Original / ZIP" is ticked, when the dialog is the Print dialog (#1438). */
+const listView = computed(() => !!props.listExport && !zipped.value)
+const scope = computed(() => ({ list: listView.value }))
 const availableColumns = computed<ExportColumn[]>(() =>
-  aggregated.value ? CASH_AGG_COLUMNS : filterColumns(mode.value, docType.value),
+  aggregated.value ? CASH_AGG_COLUMNS : filterColumns(mode.value, docType.value, scope.value),
 )
 
 /** The columns shown are the document's line grid's (`lineChoice`, detailed mode). */
 const gridColumns = computed(() => !!props.lineChoice && !aggregated.value && mode.value === 'detailed')
-/** Beside the grid's columns, the document's fields the Excel file prints above its lines, ticked as before. */
-const headerColumns = computed(() => (gridColumns.value ? availableColumns.value.filter(c => !c.line) : []))
+/** The columns shown in groups: beside the grid's columns, or in any mode of a list's export. */
+const sectioned = computed(() => gridColumns.value || (listView.value && !aggregated.value))
+/** The contact's fields, a group of their own in a list's export. */
+const contactColumns = computed(() => (listView.value && sectioned.value ? availableColumns.value.filter(c => c.contact) : []))
+/** The document's fields (the Excel file prints them above its lines), ticked as before. */
+const headerColumns = computed(() => (sectioned.value
+  ? availableColumns.value.filter(c => !c.line && !(listView.value && c.contact))
+  : []))
 /** What the folded header counts: everything ticked in it — the document's fields and the grid's shown columns. */
 const shownCount = computed(() => gridColumns.value
   ? documentColumns(selectedColumns.value).length + props.lineChoice!.entries.filter(e => e.visible).length
@@ -287,17 +370,44 @@ const shownCount = computed(() => gridColumns.value
 
 // Reset columns when the dialog opens or mode/docType/aggregate changes so stale
 // selections from a previous export don't bleed in.
-function resetSelection() {
-  selectedColumns.value = aggregated.value
+function defaultColumns(): string[] {
+  return aggregated.value
     ? CASH_AGG_COLUMNS.filter(c => c.defaultOn).map(c => c.key)
-    : defaultSelection(mode.value, docType.value)
+    : defaultSelection(mode.value, docType.value, scope.value)
+}
+
+/**
+ * #1438: the columns this user chose last for what the dialog shows now: with „Original / ZIP" the last print's (in its
+ * mode), else the list's, per mode. Undefined when nothing is remembered.
+ */
+function rememberedNow(): string[] | undefined {
+  if (zipped.value) return props.zipInitial && props.zipInitial.mode === mode.value ? props.zipInitial.columns : undefined
+  return props.rememberedColumns?.[aggregated.value ? 'aggregated' : mode.value]
+}
+
+/** The columns a mode starts with: the remembered ones still offered, else the defaults. */
+function resetSelection() {
+  const wanted = rememberedNow()
+  if (wanted) {
+    const keep = new Set(wanted)
+    const cols = availableColumns.value.filter(c => keep.has(c.key)).map(c => c.key)
+    // Nothing of the document's beside the grid's columns is a choice too; elsewhere an empty choice cannot download.
+    if (cols.length || gridColumns.value) {
+      selectedColumns.value = cols
+      return
+    }
+  }
+  selectedColumns.value = defaultColumns()
 }
 
 watch(() => props.modelValue, (open) => {
   if (open) {
     format.value = props.defaultFormat || DEFAULT_FORMAT
-    mode.value = props.defaultMode || 'compact'
-    aggregated.value = props.showAggregate ? (props.defaultAggregate ?? false) : false
+    // „Original / ZIP" opens ticked where it is offered, and then the pivot does not (they exclude each other); its
+    // mode is the last print's (#1438).
+    zip.value = !!props.zipOption
+    mode.value = zipped.value ? (props.zipInitial?.mode ?? 'detailed') : (props.defaultMode || 'compact')
+    aggregated.value = props.showAggregate && !zip.value ? (props.defaultAggregate ?? false) : false
     columnsOpen.value = !props.collapsibleColumns
     resetSelection()
     // Companion documents are opt-in on every print — never carried over from the last one.
@@ -314,7 +424,23 @@ watch(() => props.modelValue, (open) => {
 })
 watch(mode, resetSelection)
 watch(docType, resetSelection)
-watch(aggregated, resetSelection)
+watch(aggregated, (on) => {
+  if (on) zip.value = false
+  resetSelection()
+})
+watch(zip, (on) => {
+  if (on) {
+    aggregated.value = false
+    mode.value = props.zipInitial?.mode ?? 'detailed'
+  } else {
+    // Unticked, the dialog is the list's export as it opens without the ZIP: the pivot back where it starts (the cash
+    // sales'), unless the pivot's own tick just unticked the ZIP; the list's mode.
+    if (!aggregated.value) aggregated.value = props.showAggregate ? (props.defaultAggregate ?? false) : false
+    mode.value = props.defaultMode || 'compact'
+  }
+  // The other columns: the Print dialog's or the list's (the mode watcher does it too when the mode changed).
+  resetSelection()
+})
 
 function toggle(key: string, checked: boolean | null) {
   const next = new Set(selectedColumns.value)
@@ -335,7 +461,7 @@ function selectNone() {
 }
 function resetColumns() {
   props.lineChoice!.resetDefaults()
-  resetSelection()
+  selectedColumns.value = defaultColumns()
 }
 
 function toggleCompanion(key: string, checked: boolean | null) {
@@ -363,6 +489,7 @@ function onConfirm() {
     columns: gridColumns.value ? documentColumns(selectedColumns.value) : [...selectedColumns.value],
     companions: [...selectedCompanions.value],
     aggregated: aggregated.value,
+    zip: zipped.value,
   })
 }
 </script>

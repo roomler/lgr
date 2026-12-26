@@ -6,11 +6,13 @@ import { lookupCompany, takesEuCheck } from 'services/biz/company-lookup.service
 import { VAT_LOOKUP_UNAVAILABLE, checksVatThroughCloud, lookupThroughCloud } from 'services/biz/relay/vat-relay.service'
 import { moneySign } from 'services/biz/money-sign'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
-import { buildSearchFilter } from 'services/biz/search.utils'
+import { buildContactListFilter } from 'services/biz/contact-list-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { pickerContacts } from 'services/biz/contact-picker.service'
 import { contactUsage } from 'services/biz/contact-usage.service'
+import { contactHoldingNumber } from 'services/biz/contact-duplicate.service'
 import { Invoice, StockMovement } from 'db/models'
+import { COMPANY_LOOKUP_SOURCES } from 'config/company-lookup-sources'
 import { cleanContactAliases, MAX_CONTACT_ALIASES, MAX_CONTACT_ALIAS_LENGTH } from 'config/contact-aliases'
 import { QUOTE_TYPES } from 'config/constants'
 import { listProjection } from 'config/list-rows'
@@ -46,6 +48,13 @@ const representativeField = t.Optional(t.String({ maxLength: MAX_REPRESENTATIVE_
 
 /** The МОЛ as it is stored: trimmed; undefined when the body does not carry it. */
 const trimmedRepresentative = (v: string | undefined) => (typeof v === 'string' ? v.trim() : undefined)
+
+/** #1497: why a Bulgarian source gave no company, for a client that shows the API's own message. */
+const BG_SOURCE_SAYS = {
+  eik_bg_unavailable: 'eik.bg did not answer about this number; its monthly limit may be used up. Look it up in the Commercial Register instead.',
+  registry_unavailable: 'The Commercial Register is not answering right now. Try again in a minute, or look the number up in eik.bg.',
+  not_in_registry: 'The Commercial Register does not have this number: it holds traders, not schools or municipalities. Look it up in eik.bg.',
+} as const
 
 /** The statuses in which a document still owes. */
 const OWING_STATUSES = ['sent', 'partially_paid', 'overdue', 'received'] as const
@@ -92,43 +101,25 @@ function openBalanceOf(docs: any[]): { openBalance: number | null; currency: str
   return { openBalance: mixedCurrency ? null : +sum.toFixed(2), currency: mixedCurrency ? null : currency, mixedCurrency }
 }
 
+/** #1502: the refusal of a second contact of one company: it names the one on file, which the form shows. */
+function contactExists({ contact: { _id, ...known }, number }: NonNullable<Awaited<ReturnType<typeof contactHoldingNumber>>>) {
+  const name = known.companyName || [known.firstName, known.lastName].filter(Boolean).join(' ')
+  return {
+    code: 'contact_exists',
+    message: `${number} is already the number of the contact „${name}“`,
+    number,
+    contact: { ...known, _id: String(_id), name },
+  }
+}
+
 export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/contact' })
   .use(AppAuthService)
   .get('/', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()
 
-    const filter: Record<string, any> = { orgId }
-    // Whether a text was searched: the document party picker then orders by name, not by recent use (owner, 2026-12-08).
-    let searched = false
-    if (query.search) {
-      // `aliases`: a contact is found by its other names too („Also known as"), in the list and in every picker.
-      // `representative`: and by its МОЛ (FR-25a), through its mirror (`scripts/backfill-contact-representative-lower.ts`).
-      const searchFilter = buildSearchFilter(query.search as string, ['companyName', 'aliases', 'firstName', 'lastName', 'email', 'phone', 'taxId', 'vatNumber', 'representative'], {
-        lowered: {
-          companyName: 'companyNameLower',
-          aliases: 'aliasesLower',
-          representative: 'representativeLower',
-          firstName: 'firstNameLower',
-          lastName: 'lastNameLower',
-          email: 'emailLower',
-          taxId: 'taxIdLower',
-          vatNumber: 'vatNumberLower',
-        },
-      })
-      Object.assign(filter, searchFilter)
-      searched = Object.keys(searchFilter).length > 0
-    }
-    if (query.type) {
-      // 'both' contacts act as customer AND supplier — include them in either filter
-      filter.type = query.type === 'customer' || query.type === 'supplier'
-        ? { $in: [query.type, 'both'] }
-        : query.type
-    }
-    if (query.tags) {
-      const tagList = Array.isArray(query.tags) ? query.tags : (query.tags as string).split(',')
-      filter.tags = { $in: tagList }
-    }
+    // The list's search, type and tags (FR-34.21: one builder, which a report's contact filter shares).
+    const { filter, searched } = buildContactListFilter(orgId, query)
 
     const page = Math.max(0, Number(query.page) || 0)
     const size = query.size !== undefined ? Number(query.size) : 10
@@ -163,6 +154,10 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
       if (!user) return status(401, { message: 'Unauthorized' })
       const r = getRepos()
 
+      // #1502: one company, one contact. The answer names the one on file, which the form shows.
+      const onFile = await contactHoldingNumber(orgId, body)
+      if (onFile) return status(409, contactExists(onFile))
+
       // An empty email means none: store nothing rather than ''. The same for other names and the МОЛ: none, no field.
       const { email, aliases, representative, ...rest } = body
       const names = cleanContactAliases(aliases, rest.companyName)
@@ -189,7 +184,6 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
         phone: t.Optional(t.String()),
         mobile: t.Optional(t.String()),
         website: t.Optional(t.String()),
-        taxId: t.Optional(t.String()),
         taxNumber: t.Optional(t.String()),
         vatNumber: t.Optional(t.String()),
         registrationNumber: t.Optional(t.String()),
@@ -294,6 +288,13 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
       const existing = await r.contacts.findOne({ id, orgId } as any)
       if (!existing) return status(404, { message: 'Contact not found' })
 
+      // #1508: the numbers after this save, against the ones stored: a field the body does not carry stays.
+      const stored = { taxNumber: existing.taxNumber, vatNumber: existing.vatNumber }
+      const onFile = await contactHoldingNumber(orgId, {
+        taxNumber: body.taxNumber ?? stored.taxNumber, vatNumber: body.vatNumber ?? stored.vatNumber,
+      }, stored)
+      if (onFile) return status(409, contactExists(onFile))
+
       // Other names are stored cleaned, against the name the contact will have after this save. A body that does
       // not carry them leaves them as they are; an empty list clears them.
       const names = body.aliases === undefined ? undefined : cleanContactAliases(body.aliases, body.companyName ?? (existing as any).companyName)
@@ -321,7 +322,6 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
         phone: t.Optional(t.String()),
         mobile: t.Optional(t.String()),
         website: t.Optional(t.String()),
-        taxId: t.Optional(t.String()),
         taxNumber: t.Optional(t.String()),
         vatNumber: t.Optional(t.String()),
         registrationNumber: t.Optional(t.String()),
@@ -356,7 +356,7 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
       }),
     },
   )
-  .get('/lookup/:vatNumber', async ({ params: { orgId, vatNumber }, user, status }) => {
+  .get('/lookup/:vatNumber', async ({ params: { orgId, vatNumber }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     // B37: a server with no key of its own asks the cloud for an EU number, over its link. A Bulgarian
     // number stays here, as does every number on the cloud.
@@ -366,13 +366,22 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
       if (!r.company.isValid) return status(404, { message: 'Company not found' })
       return { company: r.company }
     }
-    const company = await lookupCompany(vatNumber)
+    const company = await lookupCompany(vatNumber, query.source)
+    // #1497: a Bulgarian source over its limit, or down, is not "not found"; either way the other one may answer.
+    if (!company.isValid && company.reason) {
+      const said = { reason: company.reason, message: BG_SOURCE_SAYS[company.reason] }
+      return company.unavailable ? status(503, { code: 'lookup_unavailable', ...said }) : status(404, said)
+    }
     if (!company.isValid && company.unavailable) {
       return status(503, { code: 'lookup_unavailable', message: 'EU VAT numbers cannot be checked on this server. A Bulgarian EIK still can be.' })
     }
     if (!company.isValid) return status(404, { message: 'Company not found' })
     return { company }
-  }, { isSignIn: true })
+  }, {
+    isSignIn: true,
+    // Where a Bulgarian number is looked up; without it (an older client), the Commercial Register.
+    query: t.Object({ source: t.Optional(t.Union(COMPANY_LOOKUP_SOURCES.map(s => t.Literal(s)))) }),
+  })
   .delete('/:id', async ({ params: { orgId, id }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()

@@ -67,7 +67,8 @@
     <!-- FR-27.7: a Settings or Admin page the role does not open shows why instead; its view never mounts. -->
     <NotAvailable v-if="pageAccess.state.value === 'blocked'" :page="pageAccess.page.value" />
     <v-progress-linear v-else-if="pageAccess.state.value === 'waiting'" indeterminate color="primary" data-testid="page-access-waiting" />
-    <router-view v-else />
+    <!-- #1274: a view moved from one stored record onto another mounts afresh (`useRecordViewKey`). -->
+    <router-view v-else :key="recordViewKey" />
   </AppShell>
 </template>
 
@@ -77,8 +78,10 @@ import { useRouter } from 'vue-router'
 import AppShell from 'ui-shell/components/AppShell'
 import PendingChangesPanel from 'ui-shell/components/PendingChangesPanel'
 import NotAvailable from 'ui-shell/components/NotAvailable'
+import { untilAccessSettled } from 'ui-shared/access/live-grant'
 import { usePageAccess, useRoleLanding } from 'ui-shared/access/page-access'
 import { accessGrant } from 'ui-shared/access/useAccess'
+import { can } from 'config/access'
 import { useAppStore } from '../store/app.store'
 import { useNotificationStore } from '../store/notification.store'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
@@ -86,6 +89,7 @@ import { jwtUserId, sessionViewer } from 'ui-shared/composables/useStorageIdenti
 import { portalPagesFor } from 'ui-shared/nav/page-registry'
 import { appHomeHref, goTo } from 'ui-shared/nav/navigate'
 import { pendingRestoreUrl } from 'ui-shared/nav/open-page'
+import { useRecordViewKey } from 'ui-shared/nav/record-view-key'
 import { usePendingChangesStore } from 'ui-shared/stores/pending-changes.store'
 import type { AppInfo } from 'ui-shell/components/types'
 import type { PendingChangeEntry } from 'ui-shared/stores/pending-changes.types'
@@ -110,6 +114,7 @@ const offered = (path: string) => offeredPages.value.has(path)
 // FR-27.7: "Not available for your role"; FR-27.4: a role's landing page, the first time the Dashboard opens.
 const pageAccess = usePageAccess()
 useRoleLanding()
+const recordViewKey = useRecordViewKey()
 
 function handleRestore(entry: PendingChangeEntry) {
   pendingChangesOpen.value = false
@@ -127,6 +132,8 @@ onMounted(async () => {
     // Keyed on the session, as ModuleLayout's is, and never on `/auth/me`'s answer: this list and
     // that one are the same list.
     pendingChangesStore.load(appStore.currentOrg.id, jwtUserId())
+    // #1628: with the role unread the server answers none of this, and what is asked once stayed hidden for good.
+    await untilAccessSettled()
     try {
       const { data } = await httpClient.get(`/org/${appStore.currentOrg.id}/apps`)
       apps.value = data.apps
@@ -145,12 +152,13 @@ onMounted(async () => {
     // the question itself being an error, and a failure to answer simply hides the entries.
     // FR-27 acceptance 4: only an Administrator is ever answered (its guard asks the admin role), so nobody else
     // asks: a page never loads with a 403.
-    if (accessGrant().all) {
+    // FR-13.26 P2: a role the org's owner gave `backup.restore` reaches the screen too, to restore.
+    if (accessGrant().all || can(accessGrant(), 'backup.restore')) {
       try {
         const { data } = await httpClient.get(`/org/${appStore.currentOrg.id}/backup/access`)
         canAdminBackups.value = !!data?.sysAdmin
         // `create` is what a server that lets org admins make backups says; one that does not says only `sysAdmin`.
-        canBackup.value = !!(data?.create ?? data?.sysAdmin)
+        canBackup.value = !!(data?.create ?? data?.sysAdmin) || !!data?.restore
       } catch {
         canAdminBackups.value = false
         canBackup.value = false

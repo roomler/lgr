@@ -12,6 +12,7 @@
  * (`recomputeOrderReceipts`), so outstanding = ordered − received needs no re-derivation here.
  */
 
+import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { Order } from 'db/models'
 import {
   rowCapFor,
@@ -19,6 +20,7 @@ import {
   type ReportHandlerContext,
   type ReportResult,
 } from '../report-registry.types.js'
+import { periodRange, reportZone } from './report-zone.js'
 
 export const ORDER_STATUS_OPTIONS = [
   'draft', 'sent', 'partially_received', 'received', 'completed', 'cancelled',
@@ -27,15 +29,13 @@ export const ORDER_STATUS_OPTIONS = [
 function oid(v: unknown) {
   return new Order.base.Types.ObjectId(String(v))
 }
-function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
-function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
 
 const COLUMNS: ReportColumn[] = [
-  { key: 'date',         labelKey: 'reports.columns.date',        type: 'date' },
-  { key: 'orderNumber',  labelKey: 'reports.columns.document' },
+  { key: 'date',         labelKey: 'reports.columns.date',        type: 'date', sortWith: ['orderNumber'] },
+  { key: 'orderNumber',  labelKey: 'reports.columns.document', nowrap: true },
   { key: 'status',       labelKey: 'common.status' },
   { key: 'supplierName', labelKey: 'reports.columns.supplier' },
-  { key: 'sku',          labelKey: 'reports.columns.sku' },
+  { key: 'sku',          labelKey: 'reports.columns.sku', nowrap: true },
   { key: 'description',  labelKey: 'reports.columns.product' },
   { key: 'unit',         labelKey: 'reports.columns.unit' },
   { key: 'ordered',      labelKey: 'reports.columns.ordered',     type: 'quantity', align: 'end' },
@@ -51,12 +51,10 @@ export async function runOrderSheet(ctx: ReportHandlerContext): Promise<ReportRe
   const onlyOutstanding = ctx.params.onlyOutstanding === true
 
   const match: Record<string, any> = { orgId: oid(ctx.orgId) }
-  if (period.from || period.to) {
-    match.issueDate = {
-      ...(period.from ? { $gte: dayStart(period.from) } : {}),
-      ...(period.to ? { $lte: dayEnd(period.to) } : {}),
-    }
-  }
+  // #1452: the period's days are the org's, and so is the day a row names.
+  const zone = await reportZone(ctx)
+  const range = periodRange(period, zone)
+  if (range) match.issueDate = range
 
   const statuses = (ctx.params.statuses as string[] | undefined)?.filter(s => ORDER_STATUS_OPTIONS.includes(s))
   // Cancelled orders are noise in a "what is coming" report unless explicitly asked for.
@@ -117,8 +115,10 @@ export async function runOrderSheet(ctx: ReportHandlerContext): Promise<ReportRe
       $project: {
         _id: 0,
         orderId: { $toString: '$_id' },
+        // The supplier's form (the registry's `links`).
+        supplierId: { $toString: '$supplierGroups.supplierId' },
         productId: { $toString: '$line.productId' },
-        date: { $dateToString: { format: '%Y-%m-%d', date: '$issueDate' } },
+        date: { $dateToString: { format: '%Y-%m-%d', date: '$issueDate', timezone: zone } },
         orderNumber: 1,
         status: 1,
         currency: 1,
@@ -137,10 +137,10 @@ export async function runOrderSheet(ctx: ReportHandlerContext): Promise<ReportRe
         sku: { $ifNull: ['$line.sku', ''] },
         description: { $ifNull: ['$line.description', ''] },
         unit: { $ifNull: ['$line.unit', ''] },
-        ordered: { $round: ['$line.quantity', 3] },
-        received: { $round: [{ $ifNull: ['$line.receivedQuantity', 0] }, 3] },
-        outstanding: { $round: ['$outstanding', 3] },
-        unitPrice: { $round: [{ $ifNull: ['$line.expectedUnitPrice', 0] }, 4] },
+        ordered: { $round: ['$line.quantity', QTY_DECIMALS] },
+        received: { $round: [{ $ifNull: ['$line.receivedQuantity', 0] }, QTY_DECIMALS] },
+        outstanding: { $round: ['$outstanding', QTY_DECIMALS] },
+        unitPrice: { $round: [{ $ifNull: ['$line.expectedUnitPrice', 0] }, PRICE_DECIMALS] },
         value: {
           $round: [{ $multiply: ['$line.quantity', { $ifNull: ['$line.expectedUnitPrice', 0] }] }, 2],
         },
@@ -158,9 +158,9 @@ export async function runOrderSheet(ctx: ReportHandlerContext): Promise<ReportRe
     columns: COLUMNS,
     rows,
     totals: {
-      ordered: +rows.reduce((s, r) => s + (r.ordered || 0), 0).toFixed(3),
-      received: +rows.reduce((s, r) => s + (r.received || 0), 0).toFixed(3),
-      outstanding: +rows.reduce((s, r) => s + (r.outstanding || 0), 0).toFixed(3),
+      ordered: roundTo(rows.reduce((s, r) => s + (r.ordered || 0), 0), QTY_DECIMALS),
+      received: roundTo(rows.reduce((s, r) => s + (r.received || 0), 0), QTY_DECIMALS),
+      outstanding: roundTo(rows.reduce((s, r) => s + (r.outstanding || 0), 0), QTY_DECIMALS),
       value: +rows.reduce((s, r) => s + (r.value || 0), 0).toFixed(2),
     },
     meta: {

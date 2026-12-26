@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { clearCollections, setupTestDB, teardownTestDB } from '../setup'
-import { createTestOrg, createTestUser } from '../helpers/factories'
+import { createTestOrg, createTestUser, orgTodayNow } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
@@ -665,7 +665,7 @@ describe('the analytics', () => {
   it('links a partner to a Contact by ЕИК, and one with no number by name, as the seed skills do', async () => {
     await chartIn()
     await importAnalytics(world.orgId, { ...execute, items }, world.by)
-    const contact: any = await Contact.findOne({ orgId: world.orgId, taxId: '000000000' }).lean()
+    const contact: any = await Contact.findOne({ orgId: world.orgId, taxNumber: '000000000' }).lean()
     // FR-25a: the МОЛ in a field of its own, not a notes line
     expect(contact).toMatchObject({ type: 'customer', companyName: 'Клиент А', taxNumber: '000000000', vatNumber: 'BG000000000', phone: '000', representative: 'Лице' })
     expect(contact.notes).toBeUndefined()
@@ -680,14 +680,14 @@ describe('the analytics', () => {
   })
 
   it('two companies of one name are two Contacts: a number is what says who someone is', async () => {
-    await Contact.create({ orgId: world.orgId, type: 'customer', companyName: 'Клиент А', taxId: '111111111' })
+    await Contact.create({ orgId: world.orgId, type: 'customer', companyName: 'Клиент А', taxNumber: '111111111' })
     const answer = await importAnalytics(world.orgId, { ...execute, items: [items[1]] }, world.by)
     expect(answer.contacts).toEqual({ created: 1, linked: 0, withoutIdentifier: 0 })
     expect(await Contact.countDocuments({ orgId: world.orgId, companyName: 'Клиент А' })).toBe(2)
   })
 
   it('one with no number is found by name, as the seed skills find it', async () => {
-    const existing = await Contact.create({ orgId: world.orgId, type: 'customer', companyName: 'Без номер', taxId: '111111111' })
+    const existing = await Contact.create({ orgId: world.orgId, type: 'customer', companyName: 'Без номер', taxNumber: '111111111' })
     const answer = await importAnalytics(world.orgId, { ...execute, items: [items[2]] }, world.by)
     expect(answer.contacts).toEqual({ created: 0, linked: 1, withoutIdentifier: 1 })
     const analytic: any = await AccountingAnalytic.findOne({ orgId: world.orgId, path: 'КЛИЕНТИ:Без номер' }).lean()
@@ -695,7 +695,7 @@ describe('the analytics', () => {
   })
 
   it('finds a Contact that is already there, rather than making a second', async () => {
-    const existing = await Contact.create({ orgId: world.orgId, type: 'customer', companyName: 'Старо име', taxId: '000000000' })
+    const existing = await Contact.create({ orgId: world.orgId, type: 'customer', companyName: 'Старо име', taxNumber: '000000000' })
     const answer = await importAnalytics(world.orgId, { ...execute, items: [items[1]] }, world.by)
     expect(answer.contacts).toEqual({ created: 0, linked: 1, withoutIdentifier: 0 })
     const analytic: any = await AccountingAnalytic.findOne({ orgId: world.orgId, path: CUSTOMER }).lean()
@@ -706,11 +706,11 @@ describe('the analytics', () => {
     await chartIn()
     await importJournal('2025-03', [{ date: '2025-03-03', docType: '-ФЕ', docNumber: '1', ops: [{ d: '411', k: '702', ad: CUSTOMER, amount: 1 }] }])
     const bare: any = await Contact.findOne({ orgId: world.orgId, companyName: 'Клиент А' }).lean()
-    expect(bare.taxId).toBeUndefined()
+    expect(bare.taxNumber).toBeUndefined()
 
     await importAnalytics(world.orgId, { ...execute, items: [items[1]] }, world.by)
     const filled: any = await Contact.findById(bare._id).lean()
-    expect(filled).toMatchObject({ taxId: '000000000', taxNumber: '000000000', vatNumber: 'BG000000000', taxIdLower: '000000000', phone: '000' })
+    expect(filled).toMatchObject({ taxNumber: '000000000', vatNumber: 'BG000000000', phone: '000' })
     expect(await Contact.countDocuments({ orgId: world.orgId, companyName: 'Клиент А' })).toBe(1)
 
     await Contact.updateOne({ _id: bare._id }, { $set: { phone: 'keyed by hand' } })
@@ -867,7 +867,7 @@ describe('the opening', () => {
     const before: any = await JournalEntry.findOne({ orgId: world.orgId }).lean()
     expect((await importOpening(world.orgId, { ...OPENING, dryRun: true }, world.by)).outcome).toBe('unchanged')
 
-    const accounts = OPENING.accounts.map(a => (a.code === '101' ? { ...a, credit: 1001 } : a))
+    const accounts = OPENING.accounts.map(a => (a.code === '101' ? { ...a, credit: 1001 } : a.code === '411' ? { ...a, debit: 401 } : a))
     expect((await importOpening(world.orgId, { ...OPENING, accounts }, world.by)).outcome).toBe('changed')
     const after: any[] = await JournalEntry.find({ orgId: world.orgId }).lean()
     expect(after).toHaveLength(1)
@@ -875,9 +875,24 @@ describe('the opening', () => {
     expect(after[0].entryNumber).toBe(before.entryNumber)
   })
 
+  it('#1535: a cent apart goes onto the largest line, and is not written again; past a cent nothing is imported', async () => {
+    const off = (credit: number) => ({ ...OPENING, accounts: OPENING.accounts.map(a => (a.code === '101' ? { ...a, credit } : a)) })
+    const refused = await captureRejection(importOpening(world.orgId, off(1000.02), world.by))
+    expect([(refused as any)?.code, refused?.message]).toEqual(['opening_unbalanced', 'The opening of 2026 does not balance. The debits are 1100.00 and the credits 1100.02 EUR: they differ by 0.02. Nothing was imported: read the file again, an account is missing or misread.'])
+    expect(await JournalEntry.countDocuments({ orgId: world.orgId })).toBe(0)
+    // Nor anything else: the period, the analytics and their partners come after the check.
+    expect(await Promise.all([FiscalPeriod, AccountingAnalytic, Contact].map(m => (m as any).countDocuments({ orgId: world.orgId })))).toEqual([0, 0, 0])
+    expect((await importOpening(world.orgId, { ...off(1000.02), dryRun: true }, world.by)).balanced).toBe(false)
+
+    expect(await importOpening(world.orgId, off(1000.01), world.by)).toMatchObject({ outcome: 'new', balanced: true })
+    const stored: any = await JournalEntry.findOne({ orgId: world.orgId }).lean()
+    expect([stored.totalDebit, stored.totalCredit]).toEqual([1100, 1100])
+    expect((await importOpening(world.orgId, off(1000.01), world.by)).outcome).toBe('unchanged')
+  })
+
   it('an analytic balance on the credit side keeps its stock on hand', async () => {
     const analytics = [{ code: '304', path: GOODS, debit: 0, credit: 5, quantity: 3 }]
-    await importOpening(world.orgId, { ...execute, year: 2026, accounts: [{ code: '304', debit: 0, credit: 5 }], analytics }, world.by)
+    await importOpening(world.orgId, { ...execute, year: 2026, accounts: [{ code: '304', debit: 0, credit: 5 }, { code: '501', debit: 5, credit: 0 }], analytics }, world.by)
     const [goods] = (await analyticTrialBalance(world.orgId, { from: '2026-01-01', to: '2026-12-31' }, 'СТОКИ')).rows
     expect(goods).toMatchObject({ openingCredit: 5, openingQuantity: 3, closingQuantity: 3 })
   })
@@ -994,10 +1009,11 @@ describe('the books, read back', () => {
 
     it('each is in the catalog for who reads accounting, and only for them', () => {
       const ids = ['accounting-trial-balance', 'accounting-analytic-balance', 'accounting-main-book', 'accounting-chronology', 'accounting-documents']
-      // A role holding what each legacy permission gave (FR-27 P3-6: the grant decides).
+      // A role holding what each legacy permission gave (FR-27 P3-6: the grant decides), and Reports with every report
+      // (FR-34.31, #1324: a report needs its own capability too).
       const seen = (permissions: string[]) => listReportsFor({ access: capsOfPermissions(...permissions) } as any).map(r => r.id)
-      expect(seen(['accounting.read'])).toEqual(expect.arrayContaining(ids))
-      for (const id of ids) expect(seen(['invoicing.read'])).not.toContain(id)
+      expect(seen(['accounting.read', 'reports.read'])).toEqual(expect.arrayContaining(ids))
+      for (const id of ids) expect(seen(['invoicing.read', 'reports.read'])).not.toContain(id)
       for (const id of ids) expect(reportById(id)!.category).toBe('accounting')
       expect(REPORT_REGISTRY.filter(r => r.id.startsWith('accounting-'))).toHaveLength(5)
     })
@@ -1115,7 +1131,9 @@ describe('the statements, over imported books', () => {
   })
 
   describe('a shadow entry reaches no statement (FR-25 §3.4)', () => {
-    const today = new Date().toISOString().slice(0, 10)
+    // The org's today (`createTestOrg`'s org is in Berlin), never the UTC date: the dashboard counts the org's year so
+    // far (#1452), and from 23:00 UTC on 31 December an entry of the UTC date is the year before's.
+    const today = orgTodayNow()
     const THIS_YEAR = { from: `${today.slice(0, 4)}-01-01`, to: today }
     const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
 

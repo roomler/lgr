@@ -39,7 +39,7 @@ export async function customerOrderCtx(orgId: string, order: any, locale: string
     order.contactId
       ? Contact.findOne(
         { _id: order.contactId, orgId } as any,
-        { companyName: 1, firstName: 1, lastName: 1, taxId: 1, taxNumber: 1, vatNumber: 1, email: 1, phone: 1, mobile: 1 },
+        { companyName: 1, firstName: 1, lastName: 1, taxNumber: 1, vatNumber: 1, email: 1, phone: 1, mobile: 1 },
       ).lean().exec()
       : null,
     productIds.length
@@ -53,7 +53,7 @@ export async function customerOrderCtx(orgId: string, order: any, locale: string
   return {
     order,
     org: { name: o?.name || '', taxId: o?.taxNumber, vatId: o?.vatNumber, email: o?.email, phone: o?.phone },
-    customer: { name: contactName(c), taxId: c?.taxId || c?.taxNumber, vatId: c?.vatNumber, email: c?.email, phone: c?.phone || c?.mobile },
+    customer: { name: contactName(c), taxId: c?.taxNumber, vatId: c?.vatNumber, email: c?.email, phone: c?.phone || c?.mobile },
     productInfo: Object.fromEntries((products as any[]).map((p) => [String(p._id), { name: p.name, sku: p.sku, unit: p.unit, ...(codes ? { code: p.code, tariffCode: p.tariffCode } : {}) }])),
     locale,
     ...(codes ? { lineColumns } : {}),

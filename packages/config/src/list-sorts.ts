@@ -85,11 +85,12 @@ export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
     special: (key) => PRODUCT_SPECIAL_SORT.test(key),
   },
   // `GET /invoices`: Sales invoices, Bills, and every other list of documents (proforma, offers, cash sales).
-  // Owner, 2026-12-08: a list opens on the number, the highest first, and so do the grids. The number is text: a draft's
-  // `DRF-…` and another prefix of the series sort where their letters fall.
+  // Owner, 2026-12-08: a list opens on the number, the highest first, and so do the grids. The number is text: another
+  // prefix of the series sorts where its letters fall. Owner, 2026-12-15 (#1296): the drafts first (`DRAFTS_FIRST`).
   // ⚠ A list of one `type` and no direction (Proforma, Offers, the cash register's documents) is not ordered by the
-  // direction's index: its documents are read through `{ orgId, type, issueDate }` and sorted in memory, as they were
-  // by `createdAt` before. They are few beside the sales documents; `integration/list-plans.flow.test.ts` holds it.
+  // direction's index: each part of its page is read through an index that bounds it (its type, or the drafts) and
+  // sorted in memory, as it was by `createdAt` before. They are few beside the sales documents;
+  // `integration/list-plans.flow.test.ts` holds it.
   invoices: {
     defaultKey: 'invoiceNumber',
     defaultOrder: 'desc',
@@ -111,6 +112,9 @@ export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
       taxTotal: { field: 'taxTotal', served: { scan: SCAN_FIGURE } },
       total: { field: 'total', served: { scan: SCAN_FIGURE } },
       amountDue: { field: 'amountDue', served: { scan: SCAN_FIGURE } },
+      // Owner, 2026-12-12: every column of a list sorts across its pages, the contact by its name as the row prints it
+      // (`document-list#CONTACT_NAME_KEY`), which only an aggregation can order by.
+      contactName: { field: 'contactName', served: { aggregate: 'the contact\'s name, looked up' } },
     },
   },
   // `GET /warehouse/stock-level`. The product's and the warehouse's names are looked up after the page. By the article's
@@ -125,7 +129,8 @@ export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
       productName: { field: 'productName', served: { aggregate: 'the article\'s name: the articles by name off their own index, then their levels (stock-level-order)' } },
     },
   },
-  // `GET /warehouse/movement`. Owner, 2026-12-08: the list opens on the number, the highest first, and so does the grid.
+  // `GET /warehouse/movement`. Owner, 2026-12-08: the list opens on the number, the highest first, and so does the grid;
+  // the drafts first since 2026-12-15 (#1296, `DRAFTS_FIRST`).
   movements: {
     defaultKey: 'number',
     defaultOrder: 'desc',
@@ -145,12 +150,59 @@ export const LIST_SORTS: Record<ListSortId, ListSortSpec> = {
   },
 }
 
+/**
+ * #1296 (owner, 2026-12-15: "yes, drafts first on every list"). Under its number sort, the default or a chosen one, in
+ * either order, a list puts its drafts first, then the rest, each part ordered by the number in the order asked. The
+ * number is text, so a new draft (`DRF-…`) sorted where its letters fall: after every issued number on most lists, off
+ * the first page that „Запази" returns to (#1264). A sort on any other column is the person's alone: drafts get no
+ * place of their own there.
+ *
+ * A page is read in two parts (`services/biz/drafts-first`): the drafts (`status: 'draft'`) through `DRAFTS_INDEX`, a
+ * partial index of the drafts alone on `{ orgId, …, status, <number> }`, then the rest (`status: { $ne: 'draft' }`)
+ * through the number's own index. Each part is a page read off its index (`integration/list-plans.flow.test.ts`).
+ * Reservations and cash orders have no draft status: their lists are as they were.
+ */
+export const DRAFT_STATUS = 'draft'
+/** The partial index a list's drafts are read through, by name: the same name on each collection of `DRAFTS_FIRST`. */
+export const DRAFTS_INDEX = 'drafts_by_number'
+
+export type DraftsFirstListId = 'invoices' | 'movements' | 'orders' | 'internalOrders' | 'paymentOrders'
+
+/** Each list that puts its drafts first, and the stored number it does it under. */
+export const DRAFTS_FIRST: Record<DraftsFirstListId, { number: string }> = {
+  // `GET /invoices`: Sales, Bills, Proforma, Offers, and the Reports register's documents.
+  invoices: { number: 'invoiceNumber' },
+  // `GET /warehouse/movement`.
+  movements: { number: 'movementNumber' },
+  // Supplier orders (ORDO), client orders (ORDI), payment orders.
+  orders: { number: 'orderNumber' },
+  internalOrders: { number: 'orderNumber' },
+  paymentOrders: { number: 'orderNumber' },
+}
+
+/** Does a list sorted on the stored `field` put its drafts first: only under its number, in either order. */
+export function putsDraftsFirst(list: DraftsFirstListId, field: string): boolean {
+  return DRAFTS_FIRST[list].number === field
+}
+
 export interface ChosenSort {
   /** The key as the table names it: what the list was asked for when it is declared, else the default. */
   key: string
   /** The stored field to sort on. */
   field: string
   order: 1 | -1
+}
+
+/**
+ * What breaks a tie in the sort `chooseListSort` chose: nothing for a key an index serves (its index scan returns equal
+ * keys in one order for every page), the id for any other. The database sorts those rows in memory, and rows with equal
+ * keys (every document in EUR, every one of a status) could come in another order for another skip: a page repeated a
+ * row and left another out (owner, 2026-12-12: "sorting with pagination works properly on all columns").
+ */
+export function tieBreakOf(list: ListSortId, sort: ChosenSort): Record<string, 1 | -1> {
+  const served = LIST_SORTS[list].keys[sort.key]?.served
+  // The id has no ties, and a second `_id` would take the order asked away from it.
+  return sort.field === '_id' || (served && 'index' in served) ? {} : { _id: 1 }
 }
 
 /** Is `key` a sort the list offers: a key of its table, or one of its special ones. */

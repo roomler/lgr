@@ -46,7 +46,6 @@ export interface CustomerPlan {
 export interface CreateContact {
   type: 'customer'
   companyName: string
-  taxId?: string
   taxNumber?: string
   vatNumber?: string
   addresses: ReturnType<typeof partyAddressEntry>[]
@@ -70,7 +69,7 @@ const clean = (v: unknown) => String(v ?? '').trim()
 function holdingNumber(orgId: unknown, ...numbers: string[]) {
   const wanted = [...new Set(numbers.map(digits).filter(d => d.length >= 9))]
   const anyFormat = (d: string) => new RegExp(`^\\D*${d.split('').join('\\D*')}\\D*$`)
-  const or = wanted.flatMap(d => ['taxId', 'taxNumber', 'vatNumber'].map(field => ({ [field]: anyFormat(d) })))
+  const or = wanted.flatMap(d => ['taxNumber', 'vatNumber'].map(field => ({ [field]: anyFormat(d) })))
   return { orgId, $or: or.length ? or : [{ _id: null }] }
 }
 
@@ -97,8 +96,8 @@ async function planOne(orgId: unknown, inv: any, party: Party | undefined, sourc
   if (!ids) { bump('left: the printed customer has no company number'); return }
   if (!inv.contactId) { bump('left: no contact linked'); return }
 
-  const current: any = await Contact.findOne({ _id: inv.contactId, orgId }).select('taxId taxNumber vatNumber').lean()
-  const held = new Set([digits(current?.taxId), digits(current?.taxNumber), digits(current?.vatNumber)].filter(Boolean))
+  const current: any = await Contact.findOne({ _id: inv.contactId, orgId }).select('taxNumber vatNumber').lean()
+  const held = new Set([digits(current?.taxNumber), digits(current?.vatNumber)].filter(Boolean))
   if (held.has(ids.eik)) { bump('equal: the linked contact holds the printed number'); return }
   if (!held.size) { bump('left: the linked contact holds no company number, so nothing says it is another company'); return }
   // A store can re-issue an invoice under its number to another customer after its PDF was imported. Whoever
@@ -128,7 +127,7 @@ async function planOne(orgId: unknown, inv: any, party: Party | undefined, sourc
   bump('to relink: to a contact created from the print')
   return {
     ...base,
-    target: { create: { type: 'customer', companyName: name, taxId: ids.eik, taxNumber: ids.eik, vatNumber: ids.vat || undefined, addresses } },
+    target: { create: { type: 'customer', companyName: name, taxNumber: ids.eik, vatNumber: ids.vat || undefined, addresses } },
     billingAddress: invoiceAddress(addresses[0]),
   }
 }
@@ -175,13 +174,13 @@ export async function planInvoiceCustomers(orgId: unknown, printed: PrintedDocum
 /** The contacts a run creates: one per printed number. */
 export function contactsToCreate(plans: CustomerPlan[]): Map<string, CreateContact> {
   const out = new Map<string, CreateContact>()
-  for (const p of plans) if ('create' in p.target && p.target.create.taxId && !out.has(p.target.create.taxId)) out.set(p.target.create.taxId, p.target.create)
+  for (const p of plans) if ('create' in p.target && p.target.create.taxNumber && !out.has(p.target.create.taxNumber)) out.set(p.target.create.taxNumber, p.target.create)
   return out
 }
 
 /** Create one contact, unless one holds its number by now. One AuditLog row. Returns its id. */
 export async function createContact(orgId: unknown, c: CreateContact, by: unknown, reason: string): Promise<string> {
-  const holder: any = await Contact.findOne(holdingNumber(orgId, c.taxId ?? '', c.vatNumber ?? '')).select('_id').lean()
+  const holder: any = await Contact.findOne(holdingNumber(orgId, c.taxNumber ?? '', c.vatNumber ?? '')).select('_id').lean()
   if (holder) throw new Error('a contact holds that number by now: run the dry run again')
   const created: any = await Contact.create({ orgId, ...c, isActive: true })
   await audited({

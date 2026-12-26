@@ -12,7 +12,7 @@ paths:
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: The supervisor, lgr-server
 
-Part of [`nodes.md`](../nodes.md), the rule of its area: lgr-server supervisor: backoff, API environment, update helper, mongod, oplog retention, featureCompatibilityVersion, LAN ingress and CA, CA rotation, setup console, egress, address conflicts, desktop pinning and window proxy, the API behind the front
+Part of [`nodes.md`](../nodes.md), the rule of its area: lgr-server supervisor: backoff, API environment, update helper, mongod, oplog retention, featureCompatibilityVersion, LAN ingress and CA, setup console, egress, address conflicts, desktop pinning and window proxy, the API behind the front
 Every section stands here as it stood there. Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md).
 
 ## The API behind the supervisor (FR-20 plan step P1-3)
@@ -51,6 +51,11 @@ supervisor, the socket is the only graceful stop.
 
 - a POS sale's and a storno's whole print sequence is one `fiscalOperation`, so a stop never lands
   between "open receipt" and "close receipt".
+- ⚠ **Never wait for requests by `pendingRequests` alone** (#1283): Bun drops a request from it as its client's
+  connection closes, while the handler runs on and writes. `front/handlers-in-flight.ts` counts the handlers, its
+  `wrap` the first thing of `unified.ts`'s app, and the stop waits for both: Bun's holds a stream still being read.
+- ⚠ **Work that goes on after its answer is counted** (`background/work-in-flight.ts#countWork`), or `GET /work`
+  (`front/at-work.ts`) says that nothing is at work, and a handover will cut it.
 
 ## The supervisor, `lgr-server` (FR-20 plan step P1-1)
 
@@ -143,6 +148,90 @@ everything at once let `mongod` go first, under the API's last writes.
 - The first 0.1.4 rollback lane's helper reported "the previous version runs" while that API sat
   behind a migration lock, alive and serving nothing. A version whose API never answers is now
   never confirmed: it reaches the 20-minute deadline instead.
+
+- **The watch sees the API** (B44): it also reads the supervisor's `apiWatch` (`supervisor.rs#ApiWatch`)
+  and fails a version on 3 exits of the API in 10 minutes or 3 minutes with no API that serves,
+  under a supervisor that runs. `underWatch` there is the word the tills' turn reads (B56).
+  - ⚠ `notServingSecs` counts only after the API first served in this process: its first start
+    runs the migrations of every release skipped, and only the 20-minute deadline judges those.
+  - ⚠ No `apiWatch` (a supervisor from before B44) is unknown, never clean: read it with
+    `helper::under_watch`, and never count an exit twice (the helper keeps the count it has seen
+    per supervisor PID).
+  - ⚠ The counts and `underWatch` start again at every start of the process, not only at a switch:
+    a reboot, a crash's or an operator's restart, and on Linux the night's re-exec in place. A
+    reload in place (setup) keeps them (`process_api_watch`).
+  - ⚠ Once clean the supervisor asks the API nothing more (each `/status` is about seven reads of
+    the database): `notServingSecs` is then what the asks of others saw, from the first that found
+    it not serving to the latest. `status_with_api` counts its ask before it reads the status.
+  - ⚠ The helper that watches a switch is the last known good version's (`pointer::point_helper`):
+    the first switch to a B44 build is watched by a helper that ignores `apiWatch`. B44 protects a
+    switch only once a B44 version is the known good one.
+  - A way back by a restart (`go_back`, `reconcile`) first waits, five minutes at most, until the
+    API says no `fiscalInFlight` and no `backgroundTasks` (`helper::wait_for_quiet`, asked over
+    `Status` each second). ⚠ No answer within 5 s is NOTHING in flight there, the opposite of the
+    update's gate, which reads it as busy: keep both. ⚠ `go_back` marks the way back in the state
+    BEFORE the wait: a helper stopped during it keeps the verdict.
+  - ⚠ The watch counts nothing while the service is stopping (`Observed::stopping`: `deactivating`,
+    STOP_PENDING), up to `LONGEST_STOP_SECS`, which must stay above every limit of a whole stop
+    (`helper::whole_stop`, tested): a longer grace for the API raises it. On Windows, sooner: up to
+    the wait hint the service reports, from its checkpoint's last move, keyed on the process that
+    stops too (`Watch::within_hint`, B44 W5, W6).
+    An asked stop of the API child (`restart api`, a reload, the service's stop) stands
+    `notServingSecs` still until the API serves again or exits unasked (`stopAskedSecs`): while the
+    stop runs, the child's `longest_stop` of its `longest_grace` at most; once `Running::stop` returned
+    (`ApiWatch::stop_ended`), the down rule's time after that end (`stopAskedLimitSecs`); then it
+    counts from the ask. A look whose ask began before the latest stop asked or ended is dropped, and
+    an ok while the stop runs clears nothing (`ApiWatch::looked_since`, B44 W4).
+  - B44 W4: the API's stop waits for each fiscal operation in flight, up to 1710 s from its start, only
+    on a master whose supervisor systemd or the Windows SCM runs (`config.rs#service_manager_runs_this`:
+    `pointer::has_systemd`, as the helper and `updates.rs#Elsewhere` test; on Windows the service's own
+    start): the supervisor then gives the API `LGR_FISCAL_STOP_WAIT_MS` (1710 s, never the operator's)
+    and keeps its long grace (`api_fiscal_grace`), and the API takes it on a master only
+    (`graceful-stop.ts#fiscalStopWaitMs`, B44 W6, W6m). Everywhere else both are the stop's own wait,
+    `LGR_STOP_WAIT_MS`, as before B44: global's pods (no supervisor; SIGKILLed at their 200 s grace),
+    the server image (its runtime SIGKILLs the container at its 30 s, `compose.yaml`, `k8s.yaml`), a
+    Linux with no systemd, a console's `run`. ⚠ `unified.ts` sets neither `role` nor `fiscalWaitMs` in
+    the stop's deps: the defaults decide (`unit/graceful-stop.test.ts` holds both) (`FISCAL_STOP_WAIT_MS` =
+    `config.rs#API_FISCAL_WAIT` = `CLOSE_LEASE_MS` = `in-flight.ts#FISCAL_OPERATION_MAX_MS`, a unit
+    test holds them equal). ⚠ A CAP, not the longest a
+    turn can hold: a Z over a fiscal bridge can take 1980 s, a void left open 540 s more; those are
+    cut at it, and an operation older than it is no longer counted in flight. The supervisor keeps
+    its long grace (`api_fiscal_grace`, 1725 s) only while the API says fiscal work is in flight on
+    `GET /fiscal` (the count in memory, never `/status`, which reads the database; `child::StopGrace`,
+    asked each second, each ask cut at 2 s and at the wait's deadline): else today's grace, counted
+    from the wait's start or the last answer that said fiscal work, whichever is later. A slow answer
+    after one that said fiscal work counts as fiscal work; a socket gone is no answer.
+  - A second asked stop while the first's pause runs keeps the first ask's time and pauses for its own
+    stop (`ApiWatch::asked_to_stop`). The update helper's watch stands still for an asked stop of the
+    API alone as for a service's stop, while `stopAskedSecs` < `stopAskedLimitSecs`, up to
+    `LONGEST_STOP_SECS` (`helper.rs#Watch::step`, the fresh review of #1370, F8).
+  - B44 W5: the limits of a whole stop, each above the one before (`helper.rs`'s
+    `the_longest_stop_is_above_every_limit_of_a_whole_stop`). Ubuntu: the whole stop 3520 s < the
+    unit's `TimeoutStopSec` 3600 s (`service::UNIT_STOP_LIMIT`) < `LONGEST_STOP_SECS` 3660 s. Windows:
+    the whole stop under the SCM 1765 s (no grace after a signal it cannot send) < the limit the
+    service reports, `service::SCM_STOP_LIMIT` 1800 s (STOP_PENDING with a new checkpoint every 5 s,
+    its wait hint the time left, `service::report_stop`) < the helper's own wait for a stop it asked,
+    `pointer::HELPER_STOP_WAIT` 1860 s < 3660 s. ⚠ A unit reaches a master only with its package:
+    the helper writes `TimeoutStopSec` (and `LimitNOFILE`, #1421) at each of its starts in
+    `/etc/systemd/system/lgr-server.service.d/stop-limit.conf` and runs `daemon-reload` when the file
+    says otherwise (`service::keep_stop_limit`, from `helper::begin`). It sorts after an operator's
+    `override.conf` and so wins over it: a master has no operator, and the limit protects a fiscal
+    operation. The service runs as `lgr` and cannot write it: at its start on Linux under systemd
+    (`stop_limit::wanted`: none in the image) it wakes the helper (`stop_limit::run`) while the file
+    says otherwise and its version is the known good one, so the drop-in is there from the
+    confirmation of the first W5 version, not from its helper's next run (B44 W6). ⚠ Only while the
+    helper's unit is idle, and never again after a run it woke ended without the drop-in (another
+    `InvocationID`): each run also looks for an update, which #952 keeps to one an hour; a wake that
+    started no run is made again, a minute apart, 10 at most (B44 W6m). `service uninstall` and the package's `postrm`
+    take it away (an operator's drop-ins stay). ⚠ The operator's `LGR_STOP_WAIT_MS` is counted up to
+    1710 s at most (`config.rs#api_stop_wait`), and the API is given that counted value, never the
+    raw one (`config::api_spec`): the limits are fixed. ⚠ The first update INTO a W5 version is
+    governed by the old helper's limits (2 minutes on Windows, the old unit's 30 s on Ubuntu):
+    confirm a W5 build first, then switch to a second.
+  - A run of the helper ended after it marked a way back and before it made it (its wait for what is
+    in flight) is followed by a run whose `reconcile` makes it and which watches the version gone
+    back to (`helper::resumed_watch`, B44 W5). One ended inside the watch AFTER a way back leaves
+    nothing marked, and that watch is not taken up again; a person's way back is marked (B47, `nodes.md`).
 
 - ⚠ A switch back to a version from before FR-20.15 gives up the oplog's thirty days: that version
   starts mongod without `--oplogMinRetentionHours`, and its first writes cut the oplog back to its
@@ -314,6 +403,27 @@ authentication, and PAC off Windows.
     as known good at once), to the release of the binaries that run. ANY attempt in flight withholds
     it, the next version's too; so does a state that cannot be read, and an install nothing watches
     (an image, a home that is not versioned) is never raised by itself.
+  - ⚠ **Confirmed is not settled** (B46, FR-20.123): the raise, the release of the contract steps
+    (`migration_hold.rs#settled`) and a unique index that waits (`db/indexes/unique-indexes.ts`) wait for
+    `UpdateState::way_back` = `Settled`: seven dates it ran on (the helper's `count_today`, woken by
+    `updates.rs#day_to_count`), or `update settle`, refused before the confirmation. ⚠ A state with no
+    `confirmation` (a helper from before B46) reads as settled. ⚠ A record of another version is open,
+    never settled. ⚠ `LGR_MIGRATIONS_CONTRACT=hold` is also the API's word that its version is not settled
+    (`verify.ts#toldSettled`); a waiting index is built at a start told `try`, not at the release (B51),
+    and no code may rely on one.
+  - ⚠ **Fail closed while the way back is open** (B46-W2): `decide` holds EVERY start, whatever version;
+    `plan` refuses any version but current, even over a damaged home; `apply(First)` settles only where no
+    version is known good. ⚠ A missing `state.json` beside a version on disk is `StateMissing`: held as
+    unreadable, the status says `stateMissing`; the package's own version alone on disk, unpacked or found
+    whole (a first install cut before its save), reads it empty (`load_for_install`). Migrations: `nodes.md`.
+  - ⚠ **`update settle` is a person's act, logged and recorded as `settledBy: "person:<OS user>"`** (B46-W3).
+    It refuses, writing nothing: another update holds the lock or a helper run holds `helper-run.lock` (its
+    watch runs outside the update lock; 30 s of patience); the version is not confirmed; the API that serves
+    is not `current`'s. On a missing state also: no API serves, the pointer is unreadable or names another
+    version, the home is not whole, or the version has not passed the watch's own test (`ran_clean`). It is
+    then settled `unproven`: no watch confirmed it, and the status says so.
+  - The days are one machine's local dates: a zone difference between helper and supervisor costs hourly
+    wakes, never a wrong count.
   - ⚠ Nothing is remembered between passes: that is what makes a raise safe to repeat and heals a
     crash between `last_known_good` and the raise. `state/compatibility.json` is for the status
     page's "since when", and no decision may read it.
@@ -351,27 +461,47 @@ authentication, and PAC off Windows.
   longer works: Linux is checked by CI natively. Installing the service for real is a vmtest cell
   (T-3), not CI.
 
-## The LAN CA rotates with a week's notice (2026-10-25, FR-20.30, plan step P1-4)
+## The ingresses hold a request while the API is away (2026-12-19, FR-20.124, B49)
 
-Desktops pin a master's own CA (FR-20.31), so it is never replaced silently.
-`lgr-server ca rotate` (`--in <seconds>`, a week by default) announces the change:
-- **The next CA is made at once and served beside the current one** at `/__lgr/ca.json`, on the LAN
-  ingress. A paired desktop reads it hourly through the TLS it already trusts (`trust::follow`),
-  adds the next CA to its pin and saves it (`settings.master.next*`). The window's proxy re-trusts
-  in place (`Running::retrust`), so the switch drops nobody who came by during the week.
-- **At the switch** (`switch_if_due`, checked each minute) the next CA signs a new server
-  certificate and becomes the current one. Desktops then promote it and drop the old one. A
-  desktop that never came by pairs again.
-- ⚠ **The switch is resumable.** `lan-ca-rotation.json` is marked `switching` before a file moves,
-  and `ensure` finishes a started switch BEFORE it reads the CA. Cut off between the two CA files,
-  they belong to different CAs until it does.
-- ⚠ **A next CA is only ever taken from `ca.json` read through the pinned TLS.** Unpinned, the same
-  document proves nothing, since anyone on the LAN could serve one. `follow` returns `Unknown` for
-  a current CA the pin has never heard of.
-- **`state/lan.json`** (`LGR_LAN_STATE_FILE`) is what a pairing code names and pins, kept current
-  by the supervisor. The API reads it (`currentLan`), so a rotation or a DHCP move needs no
-  restart; the environment's values are only the fallback. A new address used to leave codes
-  naming the old one until the API restarted.
-- A connection kept from before the switch, or a TLS session resumed from one, still carries the
-  old certificate, legitimately: only that master holds the session. A probe of the old CA must
-  make a full handshake (a fresh client) to see it refused.
+- Every ingress reaches the API through `ingress::Way`: `forward` (the LAN and the console) by its steps
+  (`Way::enter`, `Held::now`, `Held::read_whole`, `Held::wait`), the tunnel's `http_stream` and `ws_stream` by
+  `Way::dial`. A refused port or a hold keeps the request waiting, unsent, up to 10 s from `Way::enter`, then 503
+  with `Retry-After`; over the cap (256, of which the tunnel takes 192 at most, so the LAN and the console always keep
+  64) at once. A request the port took keeps the 502 of today. Never dial the API's port elsewhere for a request.
+- ⚠ **A dial gives an `OnTheWay` beside the stream, dropped as the answer begins** (B52), before anything else is
+  awaited: a count that stays up calls every handover off. It is taken before the look at the hold, never after it.
+- ⚠ **Every connect to the API's port is bounded (`ingress::CONNECT_BOUND`, 250 ms: longer is a refusal), and a
+  request is counted against the cap before its first connect (`Way::enter`)**: on Windows a refused connect to
+  loopback takes about 2 s, and a request counted only after it let a full cap answer 2 s late.
+- ⚠ **The way is found by the API's first port and secret** (`ingress::ways`), never kept in `Upstream`: `main.rs`
+  builds one `Upstream` for the LAN and the console and another for the tunnel, so only a shared key gives them one
+  hold and one cap. Read where a request goes from `way().place()`, never from `Upstream.port` or `.secret`.
+- ⚠ **A held request's body is read whole on the LAN and the console (`Held::read_whole`, at most 256 KiB, within the
+  budget), or a client that goes is not seen**: hyper (1.12) watches a connection for its client's close only once it
+  has reached the end of the request's body, and it reads a body only as it is taken (one piece in its body channel
+  after a first read of 8 KB; a chunked body's last chunk and an `Expect: 100-continue` body not at all). Left unread,
+  a held sale of about 12 KB whose page closed could go to the API after the hold (measured before the fix: 6 of a
+  declared 100 000 bytes sent, and 300 000 of 400 000, each went on cut short). Read whole, the close ends the
+  connection (`half_close(false)`) and the request waiting in it. A body over 256 KiB is answered 503 at once, one
+  that does not end within the budget 503 at its end, neither sent. `Expect: 100-continue` is let continue during the
+  hold, so the client is seen as any other. A request that is not held (the API there, no hold on) streams its body
+  as before.
+  While it is collected a held body takes about twice its size in memory: about 2 × 256 KiB at most, per request.
+- ⚠ **A held request's client is watched below hyper (`ingress::ClientWatch`, #1404)**: hyper (1.12,
+  `mid_message_detect_eof`) looks for the close only while its read buffer is empty, and a pipelined request or a stray
+  CRLF stays in it. From the hold's start until the API's port took it (`forward`'s `Watching`), the socket is asked,
+  never read: Linux `poll` for `POLLRDHUP`, woken by a duplicate on the reactor (`AsyncFd`, edge-triggered); Windows
+  `WSAPoll` for `POLLHUP` every 50 ms (AFD's readiness wakes for unread data without end). Both see a FIN behind unread
+  bytes. Gone, `serve_connection` drops the connection: the request unsent, nothing behind it read. Never `peek` for
+  it: a peek sees the data, not the FIN behind it. A client that half-closes (`shutdown(SHUT_WR)`) while held and
+  still reads is taken for gone and gets nothing, as hyper's `half_close(false)` does; no LGR client half-closes. On
+  Linux each held request keeps a second descriptor: `LimitNOFILE=65536` (`service::UNIT_OPEN_FILES`) is its room,
+  in the unit and in the helper's `stop-limit.conf` (#1421); it holds from the service's next start.
+- ⚠ **The log line the node lane reads is `ingress::DROPPED_WORDS`, at info**: "a held request was dropped, never
+  sent: its client went". `ingress.rs#the_log_says_at_info_that_a_held_request_was_dropped_never_sent` pins both;
+  change neither without the lane. ⚠ It is logged for more than a client gone: for a chunked body that is malformed,
+  and for every request still held when a round ends (`Connections::close` ends their connections). The lane reads
+  it only from a window that excludes a round's end.
+- Through the tunnel the body waits unread (global sends no more than the stream's window), global's `tun-cancel`
+  aborts the stream's task, and a `tun-ws-close` read while an upgrade is held (`tunnel.rs#gone`) ends it. A held
+  WebSocket answered 503 reaches the browser as a close with code 1011: lgrai.app answered its upgrade 101 already.

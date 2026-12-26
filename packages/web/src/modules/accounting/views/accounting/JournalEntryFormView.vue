@@ -133,8 +133,8 @@
         <tfoot>
           <tr class="font-weight-bold">
             <td colspan="2">{{ $t('common.total') }}</td>
-            <td class="text-end">{{ formatCurrency(totalDebit, currency, localeCode) }}</td>
-            <td class="text-end">{{ formatCurrency(totalCredit, currency, localeCode) }}</td>
+            <td class="text-end">{{ formatCurrency(totalDebit, totals.currency, localeCode) }}</td>
+            <td class="text-end">{{ formatCurrency(totalCredit, totals.currency, localeCode) }}</td>
             <td v-if="entryStatus === 'draft'"></td>
           </tr>
         </tfoot>
@@ -156,7 +156,7 @@
         class="mt-2"
       >
         {{ $t('accounting.unbalanced') }}:
-        {{ formatCurrency(Math.abs(totalDebit - totalCredit), currency, localeCode) }}
+        {{ formatCurrency(Math.abs(totalDebit - totalCredit), totals.currency, localeCode) }}
       </v-alert>
     </v-form>
   </EntityFormShell>
@@ -170,6 +170,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { isAsBooked } from 'config/journal-header'
 import { useAppStore } from '../../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { useAccountingStore, type JournalEntryDetail } from '../../store/accounting.store'
 import { formatCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -178,6 +179,7 @@ import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import EntityFormShell from 'ui-shared/components/EntityFormShell.vue'
 import type { FormAction, SmartButtonDef } from 'ui-shared/components/EntityFormShell.vue'
 import JournalDocumentCard from '../../components/JournalDocumentCard.vue'
+import { blankLine, formLineOf, linePayloadOf, totalsOf, type EntryFormLine } from './journal-entry-lines'
 import { emptyHeaderForm, hasHeader, headerFormOf, headerPayloadOf, type HeaderForm } from './journal-header-form'
 
 const { t, te } = useI18n()
@@ -225,9 +227,9 @@ const formActions = computed<FormAction[]>(() => {
     actions.push({ label: t('common.save'), color: 'primary', handler: handleSubmit, cap: 'journal.create', loading: store.loading, disabled: !isBalanced.value })
     actions.push({ label: t('accounting.saveAndPost'), color: 'primary', variant: 'outlined', handler: saveAndPost, cap: 'journal.post', loading: store.loading, disabled: !isBalanced.value })
   } else if (s === 'draft') {
-    // Editing draft: Save + Post
+    // Editing draft: Save + Post. #1535: with unsaved edits Post saves first, and says so.
     actions.push({ label: t('common.save'), color: 'primary', handler: handleSubmit, cap: ['journal.create', 'journal.edit'], loading: store.loading, disabled: !isBalanced.value })
-    actions.push({ label: t('accounting.post'), color: 'primary', variant: 'outlined', icon: 'mdi-check', handler: postEntry, cap: 'journal.post', loading: store.loading })
+    actions.push({ label: t(unsaved.value ? 'accounting.saveAndPost' : 'accounting.post'), color: 'primary', variant: 'outlined', icon: 'mdi-check', handler: postEntry, cap: 'journal.post', loading: store.loading, disabled: unsaved.value && !isBalanced.value })
   } else if (s === 'posted' && !asBooked.value) {
     // Posted: Void. Never an imported entry's: the books are the accountant's (FR-25a).
     actions.push({ label: t('accounting.void'), color: 'warning', icon: 'mdi-cancel', handler: voidEntry, cap: 'journal.post', loading: store.loading })
@@ -256,13 +258,13 @@ const smartButtons = computed<SmartButtonDef[]>(() => {
 })
 
 const form = reactive({
-  date: new Date().toISOString().split('T')[0],
+  date: useOrgDay().today(), // the org's day, never the UTC one (#1402)
   reference: '',
   description: '',
-  lines: [] as Array<{ accountId: string; description: string; debit: number; credit: number }>,
+  lines: [] as EntryFormLine[],
 })
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { markSaved: takeSaved, markLoaded, tryRestore, isDirty } = usePendingChanges({
   appId: 'accounting',
   entityType: 'journalEntry',
   icon: 'mdi-book-open-page-variant',
@@ -278,14 +280,34 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  // A link to another entry loads it in this same view (the watch on the id below): the form waits for it (#1260).
+  reloadsOnIdChange: true,
 })
+
+/** Kept edits put back into the form: not saved, though `isDirty` counts from them. */
+const restored = ref(false)
+/** Bumped when the form takes a fresh clean state, so `unsaved` reads it again. */
+const cleanTick = ref(0)
+/** The form differs from the entry as stored. */
+const unsaved = computed(() => {
+  void cleanTick.value
+  return restored.value || isDirty()
+})
+
+function markSaved() {
+  takeSaved()
+  restored.value = false
+  cleanTick.value++
+}
 
 const accountOptions = computed(() =>
   store.activeAccounts.map(a => ({ _id: a._id, label: `${a.code} - ${a.name}` }))
 )
 
-const totalDebit = computed(() => form.lines.reduce((s, l) => s + (l.debit || 0), 0))
-const totalCredit = computed(() => form.lines.reduce((s, l) => s + (l.credit || 0), 0))
+// #1535: in the lines' own currency, or in the base one where they name several (`totalsOf`).
+const totals = computed(() => totalsOf(form.lines, currency.value))
+const totalDebit = computed(() => totals.value.debit)
+const totalCredit = computed(() => totals.value.credit)
 const isBalanced = computed(() => form.lines.length > 0 && Math.abs(totalDebit.value - totalCredit.value) < 0.01)
 
 const linesError = ref('')
@@ -300,7 +322,7 @@ function orgUrl() {
 }
 
 function addLine() {
-  form.lines.push({ accountId: '', description: '', debit: 0, credit: 0 })
+  form.lines.push(blankLine(form.lines))
 }
 
 function removeLine(idx: number) {
@@ -325,12 +347,7 @@ function buildPayload() {
     date: form.date,
     reference: form.reference || undefined,
     description: form.description,
-    lines: form.lines.map(l => ({
-      accountId: l.accountId,
-      description: l.description,
-      debit: l.debit,
-      credit: l.credit,
-    })),
+    lines: form.lines.map(linePayloadOf),
     // FR-25a: the whole header, a cleared field as `null`, which the server removes.
     ...headerPayloadOf(header.value),
   }
@@ -355,9 +372,10 @@ function refusalOf(e: any): string {
   return code && te(key) ? t(key) : data?.message || t('common.operationFailed')
 }
 
-async function handleSubmit() {
-  if (!(await validForm())) return
-  if (!validateLines()) return
+/** The entry saved as the form shows it, or false with the refusal on the form. */
+async function save(): Promise<boolean> {
+  if (!(await validForm())) return false
+  if (!validateLines()) return false
 
   try {
     if (isEdit.value) {
@@ -366,12 +384,18 @@ async function handleSubmit() {
       await store.createJournalEntry(buildPayload())
     }
     markSaved()
-    succeeded()
-    showSuccess(t('common.savedSuccessfully'))
-    router.push({ name: 'accounting.journal-entries' })
+    return true
   } catch (e: any) {
     refused(refusalOf(e))
+    return false
   }
+}
+
+async function handleSubmit() {
+  if (!(await save())) return
+  succeeded()
+  showSuccess(t('common.savedSuccessfully'))
+  router.push({ name: 'accounting.journal-entries' })
 }
 
 async function saveAndPost() {
@@ -392,14 +416,16 @@ async function saveAndPost() {
   }
 }
 
+/** #1535: what the form shows is what is posted: unsaved edits are saved first, and a refused save posts nothing. */
 async function postEntry() {
+  if (unsaved.value && !(await save())) return
   try {
     await store.postJournalEntry(route.params.id as string)
     succeeded()
     showSuccess(t('common.postedSuccessfully'))
     router.push({ name: 'accounting.journal-entries' })
   } catch (e: any) {
-    refused(e?.response?.data?.message || t('common.operationFailed'))
+    refused(refusalOf(e))
   }
 }
 
@@ -431,15 +457,12 @@ async function loadEntry(id: string) {
         date: existing.date?.split('T')[0] || '',
         reference: existing.reference || '',
         description: existing.description || '',
-        lines: (existing.lines || []).map(l => ({
-          accountId: l.accountId || '',
-          description: l.description || '',
-          debit: l.debit || 0,
-          credit: l.credit || 0,
-        })),
+        lines: (existing.lines || []).map(formLineOf),
       })
       header.value = headerFormOf(existing)
     })
+    restored.value = false
+    cleanTick.value++
   } catch (e: any) {
     loadFailed(e)
   } finally {
@@ -448,8 +471,11 @@ async function loadEntry(id: string) {
 }
 
 onMounted(async () => {
-  await store.fetchAccounts()
+  // The chart feeds the lines' account pickers, never a condition of reading the entry: refused, it left the form
+  // waiting for a load that never started, and it takes no typing until its load has ended (#1260).
+  await Promise.allSettled([store.fetchAccounts()])
   if (tryRestore()) {
+    restored.value = true
     loaded.value = true
     return
   }
@@ -457,7 +483,7 @@ onMounted(async () => {
   else loaded.value = true
 })
 
-// A link opens the entry it names on this same page: the route's id changes, the view stays.
+// A link to another entry: the shell mounts this view afresh for it (#1274); where the view stays, it loads it here.
 watch(() => route.params.id, (id, was) => {
   if (id && id !== was) void loadEntry(String(id))
 })

@@ -41,47 +41,85 @@ function entry(over: Partial<ReportEntry> = {}): ReportEntry {
 // ── period presets (FR-6.11) ────────────────────────────────────────────────
 
 describe('resolvePeriod', () => {
-  // A fixed Wednesday, so week/month/quarter maths is deterministic.
-  const now = new Date(2026, 7, 19) // 2026-08-19
+  // A fixed Wednesday, so week/month/quarter maths is deterministic: noon UTC, the same day in Sofia.
+  const now = new Date('2026-08-19T12:00:00.000Z')
+  const SOFIA = 'Europe/Sofia'
 
   it('resolves today to a single day', () => {
-    expect(resolvePeriod({ preset: 'today' }, now)).toEqual({ from: '2026-08-19', to: '2026-08-19' })
+    expect(resolvePeriod({ preset: 'today' }, SOFIA, now)).toEqual({ from: '2026-08-19', to: '2026-08-19' })
   })
 
   it('resolves this_week Monday-to-Sunday (ISO)', () => {
-    expect(resolvePeriod({ preset: 'this_week' }, now)).toEqual({ from: '2026-08-17', to: '2026-08-23' })
+    expect(resolvePeriod({ preset: 'this_week' }, SOFIA, now)).toEqual({ from: '2026-08-17', to: '2026-08-23' })
   })
 
   it('resolves this_month to the calendar month', () => {
-    expect(resolvePeriod({ preset: 'this_month' }, now)).toEqual({ from: '2026-08-01', to: '2026-08-31' })
+    expect(resolvePeriod({ preset: 'this_month' }, SOFIA, now)).toEqual({ from: '2026-08-01', to: '2026-08-31' })
   })
 
   it('resolves last_month across the boundary', () => {
-    expect(resolvePeriod({ preset: 'last_month' }, now)).toEqual({ from: '2026-07-01', to: '2026-07-31' })
+    expect(resolvePeriod({ preset: 'last_month' }, SOFIA, now)).toEqual({ from: '2026-07-01', to: '2026-07-31' })
   })
 
   it('resolves last_month in January to the previous December', () => {
-    expect(resolvePeriod({ preset: 'last_month' }, new Date(2026, 0, 15)))
+    expect(resolvePeriod({ preset: 'last_month' }, SOFIA, new Date('2026-01-15T12:00:00.000Z')))
       .toEqual({ from: '2025-12-01', to: '2025-12-31' })
   })
 
   it('resolves this_quarter to Q3', () => {
-    expect(resolvePeriod({ preset: 'this_quarter' }, now)).toEqual({ from: '2026-07-01', to: '2026-09-30' })
+    expect(resolvePeriod({ preset: 'this_quarter' }, SOFIA, now)).toEqual({ from: '2026-07-01', to: '2026-09-30' })
   })
 
   it('resolves this_year to the calendar year', () => {
-    expect(resolvePeriod({ preset: 'this_year' }, now)).toEqual({ from: '2026-01-01', to: '2026-12-31' })
+    expect(resolvePeriod({ preset: 'this_year' }, SOFIA, now)).toEqual({ from: '2026-01-01', to: '2026-12-31' })
   })
 
   it('passes custom bounds through, dropping malformed ones', () => {
-    expect(resolvePeriod({ preset: 'custom', from: '2026-01-05', to: '2026-02-09' }, now))
+    expect(resolvePeriod({ preset: 'custom', from: '2026-01-05', to: '2026-02-09' }, SOFIA, now))
       .toEqual({ from: '2026-01-05', to: '2026-02-09' })
-    expect(resolvePeriod({ preset: 'custom', from: 'last tuesday', to: '2026-02-09' }, now))
+    expect(resolvePeriod({ preset: 'custom', from: 'last tuesday', to: '2026-02-09' }, SOFIA, now))
       .toEqual({ from: undefined, to: '2026-02-09' })
   })
 
   it('treats a missing value as custom-with-nothing', () => {
-    expect(resolvePeriod(undefined, now)).toEqual({ from: undefined, to: undefined })
+    expect(resolvePeriod(undefined, SOFIA, now)).toEqual({ from: undefined, to: undefined })
+  })
+  // #1452: the org's calendar, never the server's. 23:30 UTC on 31 December is 01:30 on 1 January in Sofia (and
+  // 00:30 in Berlin), still 18:30 on the 31st in New York: today, this month and this year follow the org's clock.
+  // Two zones either side of every machine's, so the server's own zone cannot pass both.
+  it("resolves the presets on the org's calendar, not the server's (#1452)", () => {
+    const turn = new Date('2026-12-31T23:30:00.000Z')
+    expect(resolvePeriod({ preset: 'today' }, SOFIA, turn)).toEqual({ from: '2027-01-01', to: '2027-01-01' })
+    expect(resolvePeriod({ preset: 'this_month' }, SOFIA, turn)).toEqual({ from: '2027-01-01', to: '2027-01-31' })
+    expect(resolvePeriod({ preset: 'this_year' }, SOFIA, turn)).toEqual({ from: '2027-01-01', to: '2027-12-31' })
+    expect(resolvePeriod({ preset: 'this_quarter' }, SOFIA, turn)).toEqual({ from: '2027-01-01', to: '2027-03-31' })
+    expect(resolvePeriod({ preset: 'last_month' }, SOFIA, turn)).toEqual({ from: '2026-12-01', to: '2026-12-31' })
+    // 1 January 2027 is a Friday: its ISO week began on Monday 28 December.
+    expect(resolvePeriod({ preset: 'this_week' }, SOFIA, turn)).toEqual({ from: '2026-12-28', to: '2027-01-03' })
+    expect(resolvePeriod({ preset: 'today' }, 'Europe/Berlin', turn)).toEqual({ from: '2027-01-01', to: '2027-01-01' })
+    const ny = 'America/New_York'
+    expect(resolvePeriod({ preset: 'today' }, ny, turn)).toEqual({ from: '2026-12-31', to: '2026-12-31' })
+    expect(resolvePeriod({ preset: 'this_month' }, ny, turn)).toEqual({ from: '2026-12-01', to: '2026-12-31' })
+    expect(resolvePeriod({ preset: 'this_year' }, ny, turn)).toEqual({ from: '2026-01-01', to: '2026-12-31' })
+  })
+
+  it('turns the month at the org\'s midnight in summer time too (UTC+3 in Sofia)', () => {
+    // 21:30 UTC on 31 May is 00:30 on 1 June in Sofia.
+    const june = new Date('2026-05-31T21:30:00.000Z')
+    expect(resolvePeriod({ preset: 'this_month' }, SOFIA, june)).toEqual({ from: '2026-06-01', to: '2026-06-30' })
+    expect(resolvePeriod({ preset: 'today' }, 'UTC', june)).toEqual({ from: '2026-05-31', to: '2026-05-31' })
+  })
+
+  it('reads a zone it does not know as Bulgarian time, as orgTimeZone does', () => {
+    expect(resolvePeriod({ preset: 'today' }, 'Mars/Olympus', new Date('2026-12-31T23:30:00.000Z')))
+      .toEqual({ from: '2027-01-01', to: '2027-01-01' })
+  })
+
+  it("validateParams resolves a period's preset in the zone it is given", () => {
+    const e = entry({ params: [{ key: 'period', type: 'period', labelKey: 'p', default: { preset: 'today' } }] })
+    const turn = new Date('2026-12-31T23:30:00.000Z')
+    expect(validateParams(e, {}, { timeZone: SOFIA, now: turn }).period).toEqual({ preset: 'today', from: '2027-01-01', to: '2027-01-01' })
+    expect(validateParams(e, {}, { timeZone: 'America/New_York', now: turn }).period).toEqual({ preset: 'today', from: '2026-12-31', to: '2026-12-31' })
   })
 })
 

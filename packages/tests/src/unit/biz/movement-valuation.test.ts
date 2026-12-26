@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../../setup'
 import { createMovementValuationEntry } from 'services/biz/auto-journal.service'
+import { runPosting } from 'services/biz/postings/posting.service'
 import { confirmMovement } from 'services/biz/warehouse.service'
 import { getRepos } from 'services/context'
-import { JournalEntry, Org, StockLevel } from 'db/models'
+import { JournalEntry, Org, StockLevel, StockMovement } from 'db/models'
 import {
   createTestAccount, createTestOrg, createTestProduct, createTestStockLevel, createTestStockMovement, createTestWarehouse,
 } from '../../helpers/factories'
@@ -261,11 +262,56 @@ describe('goods coming in', () => {
     expect(entryValue(je)).toBe(14)
   })
 
-  it('a return to a supplier carries what we paid, so its price is its cost', async () => {
+  it('a return to a supplier with no cost resolved falls to the note\'s price', async () => {
     const w = await world()
 
     const je = await valueStored(w, 'return', { fromWarehouseId: w.warehouse._id }, { unitCost: 11, resolvedUnitCost: 0 })
 
     expect(entryValue(je)).toBe(2 * 11)
+  })
+})
+
+describe('a return goes the way its warehouses say (#1378)', () => {
+  /** Each account's [debit, credit] on the entry. */
+  const sides = (je: any) => Object.fromEntries(je.lines.map((l: any) => [String(l.accountId), [l.baseDebit, l.baseCredit]]))
+
+  it('goods sent back to a supplier (From alone) leave the stock account, under a header that says so', async () => {
+    const w = await world()
+
+    const je = await valueStored(w, 'return', { fromWarehouseId: w.warehouse._id }, { unitCost: 11, resolvedUnitCost: 0 })
+
+    expect(sides(je)).toEqual({ [String(w.inventory._id)]: [0, 22], [String(w.cogs._id)]: [22, 0] })
+    expect(je.description).toMatch(/^Inventory purchase return: SM-/)
+  })
+
+  it('a booked return to a supplier credits stock at the cost it left at, not at the note\'s price (WAC)', async () => {
+    const w = await world()
+    const book = async (side: Record<string, unknown>, type: string, quantity: number, unitCost: number) => {
+      const m = await createTestStockMovement(w.org._id, {
+        type, ...side, lines: [{ productId: w.product._id, quantity, unitCost, totalCost: quantity * unitCost }],
+      } as any)
+      await confirmMovement(String(m._id))
+      await runPosting(w.orgId, `stock.movement.confirmed:${m._id}`)
+      return StockMovement.findById(m._id).lean()
+    }
+    await book({ toWarehouseId: w.warehouse._id }, 'receipt', 5, 10)
+    await book({ toWarehouseId: w.warehouse._id }, 'receipt', 5, 12)
+
+    const returned = await book({ fromWarehouseId: w.warehouse._id }, 'return', 2, 12)
+    const je = await JournalEntry.findById(returned!.journalEntryId).lean()
+
+    expect(returned!.lines[0].resolvedUnitCost).toBe(11)
+    expect(sides(je)).toEqual({ [String(w.inventory._id)]: [0, 22], [String(w.cogs._id)]: [22, 0] })
+    expect(je!.description).toBe(`Inventory purchase return: ${returned!.movementNumber}`)
+    expect((await StockLevel.findOne({ productId: w.product._id, warehouseId: w.warehouse._id }).lean())!.quantity).toBe(8)
+  })
+
+  it('a customer\'s return (To) still comes into it', async () => {
+    const w = await world()
+
+    const je = await valueStored(w, 'return', { toWarehouseId: w.warehouse._id }, { resolvedUnitCost: 7 })
+
+    expect(sides(je)).toEqual({ [String(w.inventory._id)]: [14, 0], [String(w.cogs._id)]: [0, 14] })
+    expect(je.description).toMatch(/^Inventory receipt: SM-/)
   })
 })

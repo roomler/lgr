@@ -36,12 +36,12 @@ async function world() {
   // Each name-only contact is made first, as the import left them: the older of two of the same name.
   c = {
     bare: await customer('ДВОЙНИК ТЕСТ ЕООД'),
-    numbered: await customer('ДВОЙНИК ТЕСТ ЕООД', { taxId: '999000191', taxNumber: '999000191', vatNumber: 'BG999000191' }),
+    numbered: await customer('ДВОЙНИК ТЕСТ ЕООД', { taxNumber: '999000191', vatNumber: 'BG999000191' }),
     aliasBare: await customer('ПРЕКОР ТЕСТ ЕООД'),
-    aliasNumbered: await customer('ПРЕКОР-1 ТЕСТ ЕООД', { aliases: ['Прекор Тест ЕООД'], taxId: '999000282' }),
+    aliasNumbered: await customer('ПРЕКОР-1 ТЕСТ ЕООД', { aliases: ['Прекор Тест ЕООД'], taxNumber: '999000282' }),
     splitBare: await customer('РАЗДВОЕН ТЕСТ ООД'),
-    splitA: await customer('РАЗДВОЕН А ООД', { aliases: ['Раздвоен Тест ООД'], taxId: '999000373' }),
-    splitB: await customer('РАЗДВОЕН Б ООД', { aliases: ['Раздвоен Тест ООД'], taxId: '999000464' }),
+    splitA: await customer('РАЗДВОЕН А ООД', { aliases: ['Раздвоен Тест ООД'], taxNumber: '999000373' }),
+    splitB: await customer('РАЗДВОЕН Б ООД', { aliases: ['Раздвоен Тест ООД'], taxNumber: '999000464' }),
     lonely: await customer('САМОТЕН ТЕСТ ООД'),
   }
   const doc = (contact: any, number: string, extra: Record<string, unknown> = {}) =>

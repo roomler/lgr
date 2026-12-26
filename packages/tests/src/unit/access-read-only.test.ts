@@ -137,8 +137,9 @@ const CONSULTS = [/\buseAccess\b/, /\bgrantOfViewer\b/, /\bv-cap\b/, /\bcap:\s*(
 const PERSONAL = new Set([
   'web/src/modules/portal/views/account/AccountView.vue',
   'web/src/modules/portal/views/account/OnpremCredentialsCard.vue',
+  // #1426: the person's own address.
+  'web/src/modules/portal/views/account/OwnAddressChange.vue',
   'web/src/modules/portal/views/account/TillPinCard.vue',
-  'web/src/modules/portal/views/auth/ActivateView.vue',
   'web/src/modules/portal/views/auth/ForgotPasswordView.vue',
   'web/src/modules/portal/views/auth/ResetPasswordView.vue',
   'web/src/modules/portal/views/idp/IdpAuthorizeView.vue',
@@ -243,11 +244,8 @@ describe('FR-27.7: every view that writes consults access (the ratchet)', () => 
     expect(warehouses?.has('listWarehouses')).toBe(false)
     const planted = ['export async function a() { return httpClient.get(u) }', 'export const b = async (x: X) => httpClient.put(u, x)'].join('\n')
     expect(writeFunctionsOf(planted)).toEqual(['b'])
-    // The two inventory screens whose only write goes through a module are seen writing, and pass by their `v-cap`.
-    for (const file of ['web/src/modules/inventory/views/BulkPriceAdjustmentView.vue', 'web/src/modules/inventory/views/OpeningStockImportView.vue']) {
-      const view = VIEWS.find(v => v.file === file)!
-      expect({ file, writes: writes(view), offends: offends(view) }).toEqual({ file, writes: true, offends: false })
-    }
+    // The real screen whose only write went through a module, the opening-stock import, is gone (FR-34.50): the
+    // planted view below stands for it, gated and ungated.
   })
 
   it('a planted view that writes through a module and consults nothing offends (a positive control)', () => {

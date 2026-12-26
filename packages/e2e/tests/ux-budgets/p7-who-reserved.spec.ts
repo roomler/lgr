@@ -106,7 +106,7 @@ test('P7 who reserved: per-client reserved quantity on one line of a supplier or
 
   // ── 1. Open the order: the answer is on it ──
   await walk.click(ordoLink, 'open the external order')
-  await page.waitForURL(/\/orders\/[0-9a-f]{24}\/edit/)
+  await page.waitForURL(/\/orders\/supplier-orders\/[0-9a-f]{24}\/edit/)
   // FR-28.42: a line holding reservations opens by itself, and so does each warehouse that holds one. Under the
   // line a row per warehouse, under that a row per client — the client, the reservation's number, and the
   // quantity in a field named after the number. `data-root-id` says which line a row is under.

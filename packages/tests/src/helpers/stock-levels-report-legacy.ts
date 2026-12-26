@@ -1,7 +1,8 @@
 /**
  * FR-30.14's reference: the stock-levels report's pipeline as it was before slice D (origin/master 2ff3b036), which
  * joined every level before it sorted and cut. `stock-levels-report.flow.test.ts` holds today's rows to these.
- * Test only.
+ * Test only. It rounds as the report does today (`config/price-precision`, eight places since #1254): what it holds
+ * the report to is where the pipeline cuts, not how many decimals it keeps.
  *
  * FR-06 (#14) P2 — `stock-levels`: what is on hand right now, per product and warehouse,
  * with the below-minimum filter that turns it into a reorder list.
@@ -15,6 +16,7 @@
  * quantity when rolling up and against the row when not.
  */
 
+import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockLevel } from 'db/models'
 import {
   rowCapFor,
@@ -159,14 +161,14 @@ export async function legacyRunStockLevels(ctx: ReportHandlerContext): Promise<R
         // made-up one, and the row count next to it is the honest signal.
         warehouseName: rollUp ? '' : { $ifNull: ['$warehouse.name', ''] },
         warehouseCount: { $ifNull: ['$warehouseCount', 1] },
-        quantity: { $round: ['$quantity', 3] },
-        reserved: { $round: [{ $ifNull: ['$reserved', 0] }, 3] },
-        available: { $round: [{ $ifNull: ['$available', 0] }, 3] },
+        quantity: { $round: ['$quantity', QTY_DECIMALS] },
+        reserved: { $round: [{ $ifNull: ['$reserved', 0] }, QTY_DECIMALS] },
+        available: { $round: [{ $ifNull: ['$available', 0] }, QTY_DECIMALS] },
         minStockLevel: { $ifNull: ['$product.minStockLevel', 0] },
         shortfall: {
           $cond: [
             { $gt: [{ $ifNull: ['$product.minStockLevel', 0] }, 0] },
-            { $round: [{ $max: [0, { $subtract: ['$product.minStockLevel', '$quantity'] }] }, 3] },
+            { $round: [{ $max: [0, { $subtract: ['$product.minStockLevel', '$quantity'] }] }, QTY_DECIMALS] },
             0,
           ],
         },
@@ -174,7 +176,7 @@ export async function legacyRunStockLevels(ctx: ReportHandlerContext): Promise<R
           $cond: [
             { $eq: ['$quantity', 0] },
             { $ifNull: ['$avgCostRow', 0] },
-            { $round: [{ $divide: ['$totalValue', '$quantity'] }, 4] },
+            { $round: [{ $divide: ['$totalValue', '$quantity'] }, PRICE_DECIMALS] },
           ],
         },
         totalValue: { $round: ['$totalValue', 2] },
@@ -190,10 +192,10 @@ export async function legacyRunStockLevels(ctx: ReportHandlerContext): Promise<R
     columns: COLUMNS,
     rows,
     totals: {
-      quantity: +rows.reduce((s, r) => s + (r.quantity || 0), 0).toFixed(3),
-      reserved: +rows.reduce((s, r) => s + (r.reserved || 0), 0).toFixed(3),
-      available: +rows.reduce((s, r) => s + (r.available || 0), 0).toFixed(3),
-      shortfall: +rows.reduce((s, r) => s + (r.shortfall || 0), 0).toFixed(3),
+      quantity: roundTo(rows.reduce((s, r) => s + (r.quantity || 0), 0), QTY_DECIMALS),
+      reserved: roundTo(rows.reduce((s, r) => s + (r.reserved || 0), 0), QTY_DECIMALS),
+      available: roundTo(rows.reduce((s, r) => s + (r.available || 0), 0), QTY_DECIMALS),
+      shortfall: roundTo(rows.reduce((s, r) => s + (r.shortfall || 0), 0), QTY_DECIMALS),
       totalValue: +rows.reduce((s, r) => s + (r.totalValue || 0), 0).toFixed(2),
     },
     meta: { truncated, cap, rowCount: rows.length, belowMin, groupedByProduct: rollUp },

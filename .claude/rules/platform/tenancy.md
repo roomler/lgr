@@ -25,7 +25,7 @@ All API routes are scoped: `/api/org/:orgId/[module]/[resource]`, and **that is 
 
 **A write needs the capability its route names** (S-28, FR-27.2). Every non-GET route under `/api/org/:orgId` resolves to a rule in `packages/config/src/access/routes.ts`: the capabilities it needs (`anyOf`: `sales-docs.create`, `journal.post`, …), `self` (the controller guards itself, e.g. `canAccessReport`; its `floor` is refused first) or `member` (any member, e.g. a note). The two auth plugins (`AuthService`, `AppAuthService`) enforce it in a **transform** hook (`access/evaluate.ts#decideAccess`, on the person's role), so a caller without it gets 403 before the body is validated; the Administrator (`grant.all`) always passes. (FR-27 P3-6: the legacy permission rules of `route-permission.ts` and `permissionRefusal` are gone.) ⚠ A new write route fails `route-permission.flow.test.ts` until it has a rule, and is refused at runtime meanwhile. ⚠ The refusal is THROWN (a transform hook cannot return one), and `spaErrorHandler` passes a thrown status through; anything else it is handed becomes a 500.
 
-**A 500 says only what `api/src/lib/server-error.ts` lets through** (S-12). The server's own words pass (`throw new Error('Insufficient stock for …')`, and every class of ours), and the UI shows them. The machinery's never do: the runtime's (`TypeError`…), Mongoose's and the driver's, the OS's (`ENOENT`…), and any message quoting a server path become `Internal server error (ref <10 hex>)`. A schema rejection and a duplicate key are said as field names. Every 500 carries `ref`, and the log line has the same `ref` with the method, path and whole error: find a user's report by it. ⚠ To tell a person something, throw an `Error` written for them; a driver's or Mongoose's text never reaches them. ⚠ A controller that catches and answers `status(500, { message: e.message })` itself bypasses all of this: rethrow instead.
+**A 500 says only what `api/src/lib/server-error.ts` lets through** (S-12). The server's own words pass (`throw new Error('Insufficient stock for …')`, and every class of ours), and the UI shows them. The machinery's never do: the runtime's (`TypeError`…), Mongoose's and the driver's, the OS's (`ENOENT`…), and any message quoting a server path become `Internal server error (ref <10 hex>)`, and so does an error whose `cause` is one of those (a wrapper that copies its message). A schema rejection and a duplicate key are said as field names. Every 500 carries `ref`, and the log line has the same `ref` with the method, path and whole error: find a user's report by it. ⚠ To tell a person something, throw an `Error` written for them; a driver's or Mongoose's text never reaches them. ⚠ A controller that catches and answers `status(500, { message: e.message })` itself bypasses all of this: rethrow instead.
 
 **No answer carries a secret** (S-14). `no-secrets-in-responses.flow.test.ts` puts a marker in every secret-looking field of every model (a password, a verifier, a token or its hash, an OAuth link's provider tokens) and calls every route as an admin: a route that answers with one fails it. A user leaves the server through `USER_PUBLIC_PROJECTION` / `publicUser` (`services/dao/user.dao.ts`). ⚠ `User.password` is deliberately NOT `select: false`: backups, org moves and FR-20's replication read `User` through Mongoose and must carry the hash. **An anonymous caller gets 401 before validation** (S-15): all four auth plugins refuse in their transform hook, so a route's schema is never described to someone without a credential; a new auth plugin needs the same. **A password a person sets has at least 12 characters** (S-09): a body field named like a password either sets one with `minLength: 12` or is listed in `password-minimum.flow.test.ts` as only proving one.
 
@@ -45,6 +45,20 @@ from its URL loads and writes it with the repository's **`findByIdInOrg` / `upda
 without a full body schema carries `t.Object({ orgId: t.Optional(t.Never()) }, { additionalProperties: true })`.
 `tenant-isolation.flow.test.ts` probes every by-id route with another org's document and fails on
 a controller that passes a URL id to an unscoped method.
+
+⚠ **An id in an org address that cannot name a record is 404 before the handler** (#1474). The session plugins'
+transform hook asks `services/biz/route-ids.ts#malformedRouteId`, after the access checks and before the body is
+validated: every `:id` and `:xxxId` (`orgId` aside) of a route under `/api/org/:orgId` must be 24 hex digits, or
+the answer is 404 `{ code: 'no_such_record', message, param }`. Before it, a handler that read the id with
+`findOne({ _id: id })` answered `GET /invoices/undefined` with a Mongoose CastError, a 500 logged at error level
+(114 routes did, measured over the route table). A new route needs nothing for it. A route whose id-style
+parameter holds another kind of key (an app, a report, a SUPTO table, a server's node id) is listed in
+`KEYED_PARAMS` with the shape its value takes, and `integration/malformed-route-id.flow.test.ts` fails on an
+entry that names no route, on a listed key the guard refuses, and on any other id-style route that does not
+answer the 404 to `undefined` and `not-an-id`.
+⚠ A keyed parameter of shape `null` lets any key through: its handler refuses a key its catalogue does not have,
+before it reads or writes (`apps/:appId` answers 404 `unknown_app`, `app-hub.service.ts#UnknownAppError`; #1477: the
+activate route stored an `OrgApp` row for `not-an-id`).
 
 ## Controller Pattern
 
@@ -88,4 +102,4 @@ Models export both the interface (`IFoo`) and the model (`Foo`) from `db/models`
 
 ## Soft-Delete Pattern
 
-Nomenclature models use `isActive: boolean` + `deactivatedAt?: Date` instead of hard-delete. DELETE endpoints set `isActive: false` + `deactivatedAt: new Date()`. Applies to: Product, Contact, Warehouse, PriceList, ProductCategory, User, FiscalDevice, Workstation, Equipment, Vehicle, Employee, JobPosition.
+Nomenclature models use `isActive: boolean` + `deactivatedAt?: Date` instead of hard-delete. DELETE endpoints set `isActive: false` + `deactivatedAt: new Date()`. Applies to: Product, Contact, Warehouse, PriceList, ProductCategory, User, FiscalDevice, Workstation, Equipment, Vehicle, Employee, JobPosition. A product nothing uses is removed for good instead (#1564, `product-delete.service.ts`), and a contact on request (`contact-usage.service.ts`): a reader of `Product` by id takes a missing one.

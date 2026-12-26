@@ -14,7 +14,10 @@ export interface ProductFilterState {
   search: string
   category: string | null
   type: string | null
+  /** The article's own tags ("Filter by product tags"). */
   tags: string[]
+  /** #1224: the tags a price of the article carries: a price slot's (`priceTiers.tags`) or an older tag price's. */
+  priceTags: string[]
   /** The warehouse the user chose to RESTRICT the list to (not the one the screen's figures read). */
   warehouse: string | null
   status: ActiveFilter
@@ -31,6 +34,7 @@ export const DEFAULT_PRODUCT_FILTERS: ProductFilterState = {
   category: null,
   type: null,
   tags: [],
+  priceTags: [],
   warehouse: null,
   status: 'active',
   supplierIds: [],
@@ -52,6 +56,7 @@ export function productListParams(f: ProductFilterState, opts: { seesSuppliers: 
   if (f.category) p.category = f.category
   if (f.type) p.type = f.type
   if (f.tags.length) p.tags = f.tags.join(',')
+  if (f.priceTags.length) p.priceTags = f.priceTags.join(',')
   if (f.warehouse) p.warehouseId = f.warehouse
   if (f.status !== 'all') p.isActive = f.status === 'active' ? 'true' : 'false'
   if (opts.seesSuppliers) {
@@ -63,6 +68,31 @@ export function productListParams(f: ProductFilterState, opts: { seesSuppliers: 
   if (f.belowMin) p.belowMin = 'true'
   if (f.projected) p.basis = 'projected'
   return p
+}
+
+/**
+ * FR-34.20 (#1324): the filters a query of `productListParams` was made from, so a report's product filter (that query,
+ * kept in the report's address) opens its filter bar as it was. A query with no `isActive` is every article (`all`):
+ * a report's empty filter narrows nothing.
+ */
+export function productFilterStateFromParams(p: Readonly<Record<string, unknown>>): ProductFilterState {
+  const str = (v: unknown) => (typeof v === 'string' ? v : '')
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : str(v).split(',')).map((s) => s.trim()).filter(Boolean)
+  return {
+    search: str(p.search),
+    category: str(p.category) || null,
+    type: str(p.type) || null,
+    tags: list(p.tags),
+    priceTags: list(p.priceTags),
+    warehouse: str(p.warehouseId) || null,
+    status: p.isActive === 'true' ? 'active' : p.isActive === 'false' ? 'inactive' : 'all',
+    supplierIds: list(p.supplierId),
+    noSupplier: p.noSupplier === 'true',
+    stockMin: str(p.stockMin),
+    stockMax: str(p.stockMax),
+    belowMin: p.belowMin === 'true',
+    projected: p.basis === 'projected',
+  }
 }
 
 /**
@@ -83,7 +113,7 @@ export function tillCatalogParams(f: ProductFilterState, warehouseId?: string | 
 /** True when any filter narrows the list: switches the empty state to "no matches". (`projected` only changes a figure.) */
 export function hasActiveProductFilters(f: ProductFilterState, opts: { seesSuppliers: boolean }): boolean {
   return !!(
-    f.search || f.category || f.type || f.tags.length || f.warehouse || f.status !== 'active'
+    f.search || f.category || f.type || f.tags.length || f.priceTags.length || f.warehouse || f.status !== 'active'
     || (opts.seesSuppliers && (f.supplierIds.length || f.noSupplier))
     || f.stockMin !== '' || f.stockMax !== '' || f.belowMin
   )

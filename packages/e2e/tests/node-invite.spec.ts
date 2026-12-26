@@ -39,7 +39,9 @@ test.describe('a person joins the org on the server by invitation', () => {
     test.setTimeout(300_000)
     const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
     const email = `invite-${stamp}@e2e.invalid`
+    /** #1411: the one the newcomer chooses at the activation; `registered`, typed at the registration, never signs in. */
     const password = `nc-${stamp}-${Math.random().toString(36).slice(2, 10)}`
+    const registered = `rg-${stamp}-${Math.random().toString(36).slice(2, 10)}`
     const dialog = page.getByRole('dialog')
     const invitation = page.getByRole('row').filter({ hasText: email })
     let shownFirst = ''
@@ -102,14 +104,20 @@ test.describe('a person joins the org on the server by invitation', () => {
         await guest.getByLabel('Last Name').fill('Joiner')
         await guest.getByLabel('Email', { exact: true }).fill(email)
         await guest.getByLabel('Username').fill(`nova${stamp}`)
-        await guest.getByLabel('Password', { exact: true }).fill(password)
+        // #1411: the password registered never signs in; the activation link's reader chooses the account's own.
+        await guest.getByLabel('Password', { exact: true }).fill(registered)
         await guest.getByRole('button', { name: 'Register' }).click()
         await expect(guest.getByText('Check your email')).toBeVisible({ timeout: 15_000 })
       })
 
-      await test.step('the activation link lgrai.app mailed, read from its log, activates the account', async () => {
+      await test.step('the activation link lgrai.app mailed, read from its log, asks for the password and activates the account', async () => {
         await guest.goto(await activationLink(email), { waitUntil: 'domcontentloaded' })
-        await expect(guest.getByText('Account activated')).toBeVisible({ timeout: 15_000 })
+        // #1411: opening the link proves the address, so its reader chooses the password here, and is signed in.
+        await expect(guest.getByRole('button', { name: /activate and sign in/i })).toBeVisible({ timeout: 15_000 })
+        await guest.getByLabel(/^new password$/i).fill(password)
+        await guest.getByLabel(/repeat the new password/i).fill(password)
+        await guest.getByRole('button', { name: /activate and sign in/i }).click()
+        await guest.waitForURL(u => !u.pathname.startsWith('/auth/'), { timeout: 30_000 })
       })
 
       await test.step('the newcomer signs in, accepts, and the page says the server adds them when it connects', async () => {

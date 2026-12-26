@@ -129,20 +129,15 @@ export class UxWalk {
   }
 
   /**
-   * A top-menu entry. On a desktop the group opens on hover (FR-05), so reaching an entry costs
-   * one click; when hover does not open it, the click on the group is counted as well.
+   * A top-menu entry: a click opens the group, a second one chooses the entry. A menu opens on a
+   * click only (owner, 2026-12-13: FR-05's hover-open withdrawn), so the walk counts both.
    */
   async menu(group: string, item: string | RegExp): Promise<void> {
     const inline = this.page.locator('.top-menu-inline').getByRole('button', { name: group, exact: true })
     const button = (await inline.count()) ? inline.first() : this.page.getByRole('button', { name: group, exact: true }).first()
     const entry = this.page.locator('.v-overlay--active .v-list-item').filter({ hasText: item }).first()
-    await this.hover(button, `menu „${group}"`)
-    try {
-      await entry.waitFor({ state: 'visible', timeout: 3000 })
-    } catch {
-      await this.click(button, `open the „${group}" menu (hover did not)`)
-      await entry.waitFor({ state: 'visible' })
-    }
+    await this.click(button, `open the „${group}" menu`)
+    await entry.waitFor({ state: 'visible' })
     await this.click(entry, `menu „${group}" → „${item}"`)
   }
 
@@ -286,4 +281,33 @@ export async function closeOpenTillSessions(api: Awaited<ReturnType<typeof uxApi
     const preview = await api.get(`/trade/pos/session/${id}/close-preview`)
     await api.post(`/trade/pos/session/${id}/close`, { counted: preview.expected })
   }
+}
+
+/** The lists that put their drafts first (#1296) and a walk goes back to: how it reads their drafts and clears one. */
+const DRAFT_LISTS = {
+  sales: { read: '/invoices?direction=outgoing&types=invoice,credit_note,debit_note', key: 'invoices', clear: (id: string) => ['DELETE', `/invoices/${id}`] },
+  proformas: { read: '/invoices?type=proforma', key: 'invoices', clear: (id: string) => ['DELETE', `/invoices/${id}`] },
+  clientOrders: { read: '/invoicing/internal-orders?', key: 'internalOrders', clear: (id: string) => ['DELETE', `/invoicing/internal-orders/${id}`] },
+  // An external order has no delete: a cancelled draft leaves the drafts, and sorts after every sent number.
+  supplierOrders: { read: '/invoicing/orders?', key: 'orders', clear: (id: string) => ['POST', `/invoicing/orders/${id}/cancel`] },
+} as const
+
+/**
+ * #1296 (owner, 2026-12-15): under the number a list puts its drafts first, so what a walk issued, confirmed or sent
+ * stands after every draft the night's earlier specs left on that list, and past a page of them it is not on the page
+ * a person sees. A shop works through its drafts: before the walk (uncounted), the list keeps its `keep` newest drafts
+ * and the older ones go. Returns how many went, for the walk's note.
+ */
+export async function fewDraftsAhead(api: Awaited<ReturnType<typeof uxApi>>, list: keyof typeof DRAFT_LISTS, keep = 5): Promise<number> {
+  const { read, key, clear } = DRAFT_LISTS[list]
+  const sep = read.endsWith('?') ? '' : '&'
+  // No sort asked: each of these lists answers by the number, the highest first.
+  const answer = await api.get(`${read}${sep}status=draft&size=500`)
+  const older = ((answer[key] || []) as any[]).slice(keep)
+  for (const draft of older) {
+    const [method, path] = clear(String(draft._id || draft.id))
+    if (method === 'DELETE') await api.del(path)
+    else await api.post(path)
+  }
+  return older.length
 }

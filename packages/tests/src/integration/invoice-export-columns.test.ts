@@ -46,6 +46,33 @@ function baseRow(n: string) {
 }
 
 describe('Export column selection', () => {
+  // #1431: the detailed list takes every document field the compact list offers, in the order asked.
+  it('XLSX detailed: payment method, due date, subtotal, tax, paid, due and reference are columns of the sheet', async () => {
+    const { exportI18n } = await import('reporting/i18n')
+    const h = exportI18n('en').header
+    const buf = await generateInvoicingListXLSX({
+      title: 'Invoices',
+      mode: 'detailed',
+      rows: [{ ...baseRow('INV-2026-DET-PM'), paymentMethod: 'card', reference: 'PO-77' }],
+      columns: ['number', 'paymentMethod', 'dueDate', 'subtotal', 'taxTotal', 'amountPaid', 'amountDue', 'reference', 'description'],
+    })
+    const headers = await readFirstSheetKeys(buf)
+    expect(headers).toEqual([h.number, h.paymentMethod, h.dueDate, h.subtotal, h.taxTotal, h.amountPaid, h.amountDue, h.reference, h.description])
+  })
+
+  it('PDF detailed: the payment method and the reference print in the document\'s heading band', async () => {
+    const { buildListHtml } = await import('reporting/pdf/invoicing-list.pdf')
+    const { exportI18n, paymentMethodLabel } = await import('reporting/i18n')
+    const { html } = buildListHtml({
+      title: 'Invoices', orgName: 'Org', mode: 'detailed',
+      rows: [{ ...baseRow('INV-2026-DET-PM'), paymentMethod: 'card', reference: 'PO-77' }],
+      columns: ['paymentMethod', 'reference', 'description'],
+      locale: 'en',
+    })
+    expect(html).toContain(`${exportI18n('en').header.paymentMethod}: ${paymentMethodLabel('card', 'en')}`)
+    expect(html).toContain(`${exportI18n('en').header.reference}: PO-77`)
+  })
+
   it('XLSX compact: with columns=[number,total] only those headers appear', async () => {
     const buf = await generateInvoicingListXLSX({
       title: 'Invoices',
@@ -193,5 +220,22 @@ describe('Export row ordering', () => {
     expect(numbersInSheet).toEqual(['INV-ORDER-C', 'INV-ORDER-B', 'INV-ORDER-A'])
     // Suppress unused-var lint noise: a/b/c are only used implicitly via the sorted query.
     void a; void b; void c
+  })
+})
+
+describe('the detailed PDF\'s heading band (#1348)', () => {
+  it('prints the fields a document holds and leaves out the empty ones, never a bare label', async () => {
+    const { buildListHtml } = await import('reporting/pdf/invoicing-list.pdf')
+    const { html } = buildListHtml({
+      title: 'Invoices',
+      orgName: 'Acme',
+      mode: 'detailed',
+      rows: [{ ...baseRow('INV-2026-BAND-1'), contactTaxId: '', contactVatNumber: 'BG201234567' }],
+      columns: ['number', 'contactName', 'contactTaxId', 'contactVatNumber'],
+      locale: 'en',
+    })
+    expect(html).toContain('Contact: Acme')
+    expect(html).toContain('VAT number: BG201234567')
+    expect(html).not.toContain('EIK:')
   })
 })

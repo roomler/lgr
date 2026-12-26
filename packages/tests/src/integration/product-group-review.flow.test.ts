@@ -7,7 +7,7 @@ import type { Role } from 'config/constants'
 import { clearCollections, setupTestDB, teardownTestDB } from '../setup'
 import { captureRejection } from '../helpers/capture-rejection'
 import { createTestContact, createTestInvoice, createTestOrg, createTestProduct, createTestUser } from '../helpers/factories'
-import { AccountingAnalytic, AuditLog, ProductGroupMap } from 'db/models'
+import { AccountingAnalytic, AuditLog, Invoice, ProductGroupMap } from 'db/models'
 import { importAnalytics, importChart, importJournalMonth } from 'services/biz/accounting-books/import.service'
 import { linkBooks } from 'services/biz/accounting-books/link-books.service'
 import { learnProductGroups } from 'services/biz/accounting-books/product-groups.service'
@@ -311,6 +311,21 @@ describe('the accountant\'s writes', () => {
     expect(audit.map(a => a.action)).toEqual(['create', 'update'])
     expect(audit[0]).toMatchObject({ module: 'accounting', entityName: 'ТЕСТОВ АРТИКУЛ 4' })
     expect(audit[1].changes?.find(c => c.field === 'group')).toMatchObject({ oldValue: G1, newValue: G2 })
+  })
+
+  it('a stored document in euro that carries the lev\'s rate counts its value once, in the queue and in the coverage; one in dollars by its rate (#1587)', async () => {
+    const figures = async () => {
+      const q = await queue(world.store.id), { coverage } = await learnProductGroups(world.store.id)
+      return { rows: q.rows.map(r => r.value), summary: q.summary.coverage.all.value, invoices: coverage.invoices[0]!.cell.value, till: coverage.till[0]!.cell.value }
+    }
+    const store = { orgId: world.store.id }, plain = await figures()
+    expect([plain.summary, plain.invoices, plain.till]).toEqual([31, 28, 3])
+    await Invoice.updateMany(store, { $set: { currency: 'EUR', exchangeRate: 1.95583 } })
+    forgetReviewCache()
+    expect(await figures()).toEqual(plain)
+    await Invoice.updateMany(store, { $set: { currency: 'USD', exchangeRate: 0.5 } })
+    forgetReviewCache()
+    expect((await figures()).summary).toBe(15.5)
   })
 
   it('accepting a suggestion is setting its group; confirming keeps a learned row\'s group and source', async () => {

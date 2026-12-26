@@ -90,6 +90,11 @@ Locked entries: `NEVER_HIDE = ['actions','data-table-expand','data-table-select'
 
 ### 2.2 Hover-open menus (desktop only)
 
+> **Withdrawn (owner, 2026-12-13).** No menu opens on hover any more: a person resting the pointer on a
+> menu meant to click it, and the click closed what the hover had opened. Every top-bar menu (the groups,
+> Apps, „+ Нов", ★, the language and the user menu) opens on a click only and a second click closes it
+> (Vuetify's default); `useHoverMenus.ts` and `hover-open.ts` are deleted. FR-5.9 to FR-5.13 below are history.
+
 - **FR-5.9 (MUST)** Shared capability signal in `ui-shared`, e.g. `useHoverMenus()`:
   `enabled = !useDisplay().mobile && matchMedia('(hover: hover) and (pointer: fine)').matches`.
   Touch devices and the mobile breakpoint keep click/tap-only behavior (the mobile accordion

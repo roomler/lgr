@@ -20,8 +20,8 @@ import { join, resolve } from 'node:path'
 const ROOT = resolve(import.meta.dir, '..', '..', '..', '..')
 const PACKAGES = join(ROOT, 'packages')
 
-const CONTROLLER_MODEL_CALLS = 254
-const AS_ANY = 1954
+const CONTROLLER_MODEL_CALLS = 231
+const AS_ANY = 1894
 
 const COPY = 'copies, compares or replays documents as they are stored, which Mongoose would cast, default and hook'
 const HOME = "writes the org's home or legal-series state below the home guard, on purpose (home-write-guard's RAW_WRITE_SITES)"
@@ -39,10 +39,12 @@ const RAW_DRIVER_FILES: Record<string, string> = {
   'services/src/biz/replication/control.ts': COPY,
   'services/src/biz/replication/dead-letters.ts': COPY,
   'services/src/biz/replication/engine.ts': COPY,
+  'services/src/biz/replication/mirror-sweep.ts': COPY,
   'services/src/biz/replication/reconcile.ts': COPY,
   'services/src/biz/identity/member-join.service.ts': 'hands the mirror applier (bornMembership, FR-20.42) the database for the copy of a membership a join made: a write below the home guard on purpose, listed in home-write-guard under apply.ts',
   'services/src/biz/personal-data/employee-personal.ts': UNNAMED,
   'services/src/biz/personal-data/restore.ts': UNNAMED,
+  'services/src/biz/personal-data/sealed-paths.ts': 'reads only (FR-25 §3.11, #1387): whether an org holds a key row or a document of a model that seals a person\'s data, collection by collection, by the org\'s id, with no hook and no cast',
   'services/src/biz/org-clone/clone.service.ts': COPY,
   'services/src/biz/org-drop/org-drop.service.ts': 'deletes every row under an org id in every collection, with a model or without, and reads raw documents for its id (FR-25 §7)',
   'services/src/biz/move/fenced-import.service.ts': COPY,
@@ -62,9 +64,11 @@ const RAW_DRIVER_FILES: Record<string, string> = {
   'services/src/biz/backup/backup-status.service.ts': "reads the database's own statistics, which no model has",
   'services/src/biz/access/live.ts': UNNAMED,
   'api/src/api.ts': UNNAMED,
+  'api/src/front/standby.ts': 'a ping before it serves, which names no collection',
   'api/src/unified.ts': MIGRATIONS,
   'api/src/websocket/uplink.ts': UNNAMED,
   'migrations/src/cli.ts': MIGRATIONS,
+  'services/src/biz/node/misread-steps.ts': 'reads only (FR-20.126, B47): the migration records a version gone back from wrote, which no model has, as the migrations runner keeps them',
   'api/src/invoicing/controllers/invoice.controller.ts': PIPELINE,
 }
 
@@ -75,11 +79,10 @@ const RAW_DRIVER_FILES: Record<string, string> = {
  */
 const MAX_LINES = 1000
 const LARGE_FILES: Record<string, number> = {
-  'services/src/biz/cash-register/register.service.ts': 1542,
-  'web/src/modules/inventory/views/MovementFormView.vue': 1228,
+  'services/src/biz/cash-register/register.service.ts': 1533,
+  'web/src/modules/inventory/views/MovementFormView.vue': 1213,
   'services/src/biz/cash-sale-invoice.service.ts': 1379,
   'fiscal/src/eltrade.ts': 1351,
-  'api/src/invoicing/controllers/pos.controller.ts': 1136,
   'services/src/biz/oauth.service.ts': 1162,
   'services/src/biz/backup/backup-restore.service.ts': 1158,
   'services/src/biz/reservation-ops.service.ts': 1133,
@@ -88,9 +91,7 @@ const LARGE_FILES: Record<string, number> = {
   'config/src/index.ts': 1065,
   'services/src/biz/cash-register/payment-receipt.service.ts': 1061,
   'services/src/biz/receipt-bill.service.ts': 1025,
-  'web/src/modules/inventory/views/ProductFormView.vue': 1015,
   'services/src/biz/doc-import/parse-table.ts': 1014,
-  'services/src/biz/accounting-books/import.service.ts': 1002,
 }
 
 /** Lines as `wc -l` counts them in a file that ends with a newline, and the last line too when it does not. */

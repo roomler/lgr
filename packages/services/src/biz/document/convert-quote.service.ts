@@ -1,10 +1,12 @@
 import { kindOfDocument, writesKind } from 'config/access'
 import { QUOTE_CONVERTS_TO, isQuoteType, type QuoteType } from 'config/constants'
+import { lineRuleRefusal } from './line-rules.js'
 import { Invoice } from 'db/models'
 import { getRepos } from '../../context.js'
 import { grantOf } from '../access/evaluate.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { getNextDraftInvoiceNumber, getNextInvoiceNumber } from '../invoice-numbering.service.js'
+import { orgToday } from '../org-day.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { statusEntry } from './document-checks.js'
 import { refuse } from './refused.js'
@@ -55,11 +57,19 @@ export async function convertQuote(orgId: string, id: string, user: any, request
     const feature = targetKind === 'sales' ? 'sales-docs' : targetKind
     return refuse(403, { code: 'capability_required', capabilities: [`${feature}.create`], message: 'The document this converts into is not one your role makes.' })
   }
+  // #1485: what it becomes takes no line at 0 (nor one without an article, where the org allows none), so a quote saved
+  // before the rule with one says which, and is corrected
+  // first (a quote is editable in every status). Asked before a number is drawn.
+  const lineRule = await lineRuleRefusal(orgId, { type: target, direction: quote.direction }, quote.lines, quote.invoiceNumber)
+  if (lineRule) return refuse(422, lineRule)
 
   // FR-22.3: a DRAFT, so a number of the draft series, as a draft made by hand takes (POST /). It took one
   // from the ISSUED series, and issuing it took another: the first was left on no document.
-  const number = (await getNextDraftInvoiceNumber(orgId, quote.direction, target))
-    || (await getNextInvoiceNumber(orgId, quote.direction, target))
+  // The day, as every document keeps it: the moment fell out of a list filtered to that day (#1355). The number is
+  // of its year (#1402).
+  const issueDate = await orgToday(orgId)
+  const number = (await getNextDraftInvoiceNumber(orgId, quote.direction, target, issueDate))
+    || (await getNextInvoiceNumber(orgId, quote.direction, target, { day: issueDate }))
   // The offer behind it: this one, or the one the proforma was made from.
   const offerId = quote.type === 'offer' ? quote.id : quote.offerId
 
@@ -70,13 +80,14 @@ export async function convertQuote(orgId: string, id: string, user: any, request
     contactId: quote.contactId,
     invoiceNumber: number,
     numberHistory: [{ number, allocatedAt: new Date(), status: 'draft' }],
-    issueDate: new Date(),
+    issueDate,
     // A quote keeps its validity as its dueDate (B-11): the invoice's due date, the proforma's validity.
     dueDate: quote.dueDate,
     currency: quote.currency,
     exchangeRate: quote.exchangeRate,
     reference: quote.reference,
     lines: quote.lines,
+    ...(quote.roundsLines ? { roundsLines: true } : {}), // #1537: its figures, by its rule
     subtotal: quote.subtotal,
     discountTotal: quote.discountTotal,
     taxTotal: quote.taxTotal,

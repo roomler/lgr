@@ -16,7 +16,7 @@ import { stopCapture } from 'services/biz/replication/engine'
 import { BSON, buildPage, chainHash, decodePage, idKey, rejournal, type Page } from 'services/biz/replication/pages'
 import { applyPage, type ApplyResult } from 'services/biz/replication/apply'
 import { homePart } from 'services/biz/replication/project'
-import { ReconcileRefused, mirrorIdsFor, mirrorReconcileStatus, mirrorReconcileTick, reconcileReported } from 'services/biz/replication/reconcile'
+import { ReconcileRefused, asksFor, mirrorIdsFor, mirrorReconcileStatus, mirrorReconcileTick, reconcileReported, reconcileStarted } from 'services/biz/replication/reconcile'
 
 /**
  * FR-20.70 (plan step P3-7f): after a master lost the record of its changes (a new journal epoch),
@@ -141,6 +141,11 @@ function globalFetch(calls: string[] = []): typeof fetch {
         const page = await mirrorIdsFor(node, q.get('orgId') ?? '', { ...(q.has('coll') ? { coll: q.get('coll')! } : {}), ...(after !== undefined ? { after } : {}) }, { ...sideNow(), limit: 3 })
         return new Response(BSON.EJSON.stringify(page as any, { relaxed: false }), { headers: { 'content-type': 'application/json' } })
       }
+      if (url.pathname === '/api/node/v1/reconcile/asked') return Response.json({ asks: await asksFor(node, sideNow()) })
+      if (url.pathname === '/api/node/v1/reconcile/start') {
+        const body = JSON.parse(String(init?.body))
+        return Response.json(await reconcileStarted(node, body.orgId, body, sideNow()))
+      }
       if (url.pathname === '/api/node/v1/reconcile/done') {
         const body = JSON.parse(String(init?.body))
         return Response.json(await reconcileReported(node, body.orgId, body, sideNow()))
@@ -235,7 +240,7 @@ describe('the reconcile after lost history (FR-20.70)', () => {
     // Done once: the next tick asks nothing.
     const again: string[] = []
     expect(await mirrorReconcileTick(globalFetch(again))).toBe(0)
-    expect(again).toEqual([])
+    expect(again.filter(c => !c.endsWith('/asked'))).toEqual([])
   }, 120_000)
 
   it('the epoch is raised only by a page that continues the chain; an older one stays refused', async () => {
@@ -406,8 +411,120 @@ describe('the reconcile after lost history (FR-20.70)', () => {
     expect(done.reconciledEpoch).toBe(2)
     expect(done.reconcile).toBeUndefined()
     // It went on from where it stood, not from the beginning.
-    expect(calls[0]).toStartWith('/api/node/v1/reconcile/ids?')
-    expect(new URL(calls[0], 'https://lgrai.test').searchParams.has('coll')).toBe(true)
+    expect(calls.find(c => !c.endsWith('/asked'))).toStartWith('/api/node/v1/reconcile/ids?')
+    expect(new URL(calls.find(c => !c.endsWith('/asked'))!, 'https://lgrai.test').searchParams.has('coll')).toBe(true)
     expect(calls.at(-1)).toBe('/api/node/v1/reconcile/done')
+  }, 60_000)
+})
+
+describe('a page that names a file (B32)', () => {
+  it('ends the file\'s way out, and keeps who named it; one of another org, or that it does not name, stays as it was', async () => {
+    const orgId = await homedOrg()
+    const other = new mongoose.Types.ObjectId() as any
+    const [byContent, byId, unnamed] = ['1', '2', '3'].map(c => c.repeat(64)) as [string, string, string]
+    const gone = new mongoose.Types.ObjectId() as any
+    const customer = await createTestContact(orgId as any, { companyName: 'C' })
+    const inv = await createTestInvoice(orgId as any, customer._id as any, { status: 'draft' } as any)
+    await master.collection('invoices').updateOne({ _id: inv._id as any }, { $set: { attachments: [gone] } })
+    const row = await master.collection<any>('files').insertOne({ orgId, originalName: 'a.pdf', storagePath: `${String(orgId)}/files/a.pdf`, storageProvider: 'local', mimeType: 'application/pdf', size: 1, sha256: byContent, module: 'files' })
+    const since = new Date('2026-12-01T00:00:00Z')
+    const blob = (o: unknown, sha256: string, namedBy?: unknown[]) => ({ orgId: o, sha256, state: 'ok', size: 1, offset: 1, unnamedSince: since, updatedAt: since, ...(namedBy ? { namedBy } : {}) })
+    await mirror.collection<any>('mirror_blobs').insertMany([blob(orgId, byContent), blob(orgId, byId, [gone]), blob(orgId, unnamed), blob(other, byContent)])
+    await enableOrgs(master as any, [orgId])
+    await sync(orgId)
+    const at = async (o: unknown, sha256: string) => {
+      const b: any = await mirror.collection<any>('mirror_blobs').findOne({ orgId: o as any, sha256 })
+      return [b.unnamedSince ?? null, (b.namedBy ?? []).map(String), +b.updatedAt === +since]
+    }
+    expect(await at(orgId, byContent)).toEqual([null, [String(row.insertedId)], false])
+    expect(await at(orgId, byId)).toEqual([null, [String(gone)], false])
+    expect(await at(orgId, unnamed)).toEqual([since, [], true])
+    expect(await at(other, byContent)).toEqual([since, [], true])
+  }, 60_000)
+})
+
+describe('a reconcile asked for by hand (B32)', () => {
+  /** The administrator's ask as `askReconcile` writes it, here on the mirror's database. */
+  const ask = async (orgId: ObjectId, id = 'ask-1', at = new Date()) => {
+    await mirror.collection<any>('mirror_state').updateOne({ orgId }, { $set: { reconcileAsked: { id, by: new mongoose.Types.ObjectId(), at } } })
+    return id
+  }
+  const state = async (orgId: ObjectId) => mirror.collection<any>('mirror_state').findOne({ orgId })
+
+  it('is the reconcile that exists: what the copy lacks comes, what the server no longer has goes, an issued sale stays', async () => {
+    const orgId = await homedOrg()
+    const lost = await createTestContact(orgId as any, { companyName: 'Missing on the copy' })
+    const wrong = await createTestContact(orgId as any, { companyName: 'Right' })
+    const sale = await createTestInvoice(orgId as any, lost._id as any, { status: 'sent', invoiceNumber: 'INV-77' } as any)
+    await enableOrgs(master as any, [orgId])
+    await sync(orgId)
+    // The copy drifts, with no record of it on the server.
+    await mirror.collection('contacts').deleteOne({ _id: lost._id as any })
+    await mirror.collection('contacts').updateOne({ _id: wrong._id as any }, { $set: { companyName: 'Wrong' } })
+    const extra = new mongoose.Types.ObjectId() as any
+    await mirror.collection('contacts').insertOne({ _id: extra, orgId, companyName: 'Only here' } as any)
+    await master.collection('invoices').deleteOne({ _id: sale._id as any })
+
+    // Nobody asked: a tick journals nothing.
+    expect(await mirrorReconcileTick(globalFetch())).toBe(0)
+    await ask(orgId)
+    const calls: string[] = []
+    expect(await mirrorReconcileTick(globalFetch(calls))).toBeGreaterThan(0)
+    expect(calls.map(c => c.split('?')[0]!.split('/').pop())).toEqual(expect.arrayContaining(['asked', 'start', 'ids', 'done']))
+    const running = await mirrorReconcileStatus(String(orgId), sideNow())
+    expect([running!.byHand, running!.doneAt]).toEqual([true, null])
+    expect((await state(orgId)).reconcileAsked).toBeUndefined()
+
+    await sync(orgId)
+    const done = await mirrorReconcileStatus(String(orgId), sideNow())
+    expect(done!.doneAt).not.toBeNull()
+    expect(done!.deleted).toBe(1)
+    expect(done!.kept.map(k => k.number)).toEqual(['INV-77'])
+    expect(await digest(mirror, orgId, (c, id) => c === 'invoices' && id === idKey(sale._id))).toEqual(await digest(master, orgId))
+    expect((await state(orgId)).alarms.map((a: any) => a.kind)).toContain('sale_kept')
+    // Once: the next tick finds nothing asked for.
+    expect(await mirrorReconcileTick(globalFetch())).toBe(0)
+    expect((await master.collection<any>('repl_orgs').findOne({ orgId }))!.reconcile).toBeUndefined()
+  }, 60_000)
+
+  it('a tick cut short goes on, and the server\'s own documents are journaled once', async () => {
+    const orgId = await homedOrg()
+    for (let i = 0; i < 4; i++) await createTestContact(orgId as any, { companyName: `C${i}` })
+    await enableOrgs(master as any, [orgId])
+    await sync(orgId)
+    await ask(orgId)
+    let cut = true
+    const real = globalFetch()
+    const flaky = (async (i: any, init: any) => {
+      if (cut && String(i).includes('/reconcile/ids')) throw new Error('the line went')
+      return real(i, init)
+    }) as unknown as typeof fetch
+    const first = await mirrorReconcileTick(flaky)
+    expect(first).toBeGreaterThan(4)
+    expect((await master.collection<any>('repl_orgs').findOne({ orgId }))!.reconcile.ask).toBe('ask-1')
+    cut = false
+    expect(await mirrorReconcileTick(flaky), 'nothing the server holds goes a second time').toBe(0)
+    await sync(orgId)
+    // Its line carried nothing new past the report's head only once the pages applied.
+    expect((await mirrorReconcileStatus(String(orgId), sideNow()))!.doneAt).not.toBeNull()
+  }, 60_000)
+
+  it('does not start while the org moves, once the ask has lapsed, or on a server that went back', async () => {
+    const orgId = await homedOrg()
+    await enableOrgs(master as any, [orgId])
+    await sync(orgId)
+    await ask(orgId)
+    await mirror.collection<any>('org_moves').insertOne({ orgId, kind: 'to_global', state: 'freezing' })
+    expect(await mirrorReconcileTick(globalFetch())).toBe(0)
+    expect((await state(orgId)).reconcile).toBeUndefined()
+    await mirror.collection<any>('org_moves').deleteMany({})
+    await master.collection<any>('repl_orgs').updateOne({ orgId }, { $set: { wentBack: { at: new Date(), reason: 'test' } } })
+    expect(await mirrorReconcileTick(globalFetch())).toBe(0)
+    await master.collection<any>('repl_orgs').updateOne({ orgId }, { $unset: { wentBack: '' } })
+    await ask(orgId, 'ask-old', new Date(Date.now() - 25 * 3600_000))
+    expect(await mirrorReconcileTick(globalFetch())).toBe(0)
+    expect((await state(orgId)).reconcile).toBeUndefined()
+    // An lgrai.app of an earlier version answers 404.
+    expect(await mirrorReconcileTick((async () => new Response('{}', { status: 404 })) as unknown as typeof fetch)).toBe(0)
   }, 60_000)
 })

@@ -55,6 +55,8 @@ export const GLOBAL_STATE_WRITES: ReadonlySet<string> = new Set([
   // FR-20.69 (P3-3): whether the org's files travel to the mirror, global's part of the org
   // (`settings.node`, which no page overwrites).
   'PUT /api/org/:orgId/nodes/mirror',
+  // B32: asking the org's server to make lgrai.app's copy equal to it again, global's record of the ask.
+  'POST /api/org/:orgId/nodes/mirror/reconcile',
   // FR-20.79 (P3-6a): global's record of a move and the org's home. The abort is exactly for an org
   // that is frozen, which the home gate would otherwise refuse.
   'POST /api/org/:orgId/moves/',
@@ -87,6 +89,8 @@ export const GET_WRITERS: ReadonlyMap<string, string> = new Map([
     'the App Hub inserts the OrgApp rows an org is missing; off its home it inserts nothing'],
   ['GET /api/oauth/callback/:provider',
     'a GET because OAuth redirects back with one: signs a person in, creating or linking their membership; joining an org homed elsewhere is refused (P0b-3)'],
+  ['GET /api/desktop/v1/update',
+    "#1287: the updater plugin's manifest, a GET as the plugin asks it: it gives a shell from before the turn the turn by its request (the rollout's record, `till-turn.service.ts#legacyManifestTurn`); off the org's home the write guard refuses it, and the route answers 204, nothing to install"],
 ])
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])

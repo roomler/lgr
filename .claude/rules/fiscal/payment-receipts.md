@@ -39,6 +39,9 @@ invoice still due until the courier pays).
   `fiscal_device_not_connected` (`noSession: true` for the first), no number, no УНП, no claim on the
   draft. Each refusal names the switch and where it lives (Settings → Organization → Cash register).
 
+- **The session close reads the same switch** (#1266): off, and nothing holding the warehouse's device,
+  the close runs no Z and closes for the cashier (FR-09 in [`cash-register.md`](cash-register.md)).
+
 - ⚠ **Off unless the org opts in, and unset still reads as ON** (owner, 2026-11-01). Every path that
   creates an org writes `false` explicitly (`defaultOrgSettings`; `new-org-printer-gate.flow.test.ts`
   walks them, and a new `Org.create` fails it until it is named). Never change the reading: `regal`'s real
@@ -57,7 +60,8 @@ invoice still due until the courier pays).
   wrote. ⚠ `isImportedDocument` is `ocr_import` on its FIRST status entry and nothing else, because a
   copy does not carry that and no route writes it. The `ocr-import` tag is copied by „Копирай" and a
   user can type it; `importedFrom` is LGR moving its own document between nodes, which prints like
-  any other.
+  any other. Since #1248 a credit note on an imported invoice may print a storno, citing the receipt a person brought
+  for the invoice (`fiscal/cash-register.md`); the invoice itself still prints nothing.
 
 - ⚠ **Where LGR prints, `PUT` never settles**: `syncCashSettlement` takes one input, `settles`, and with
   `settles: false` it never adds or shrinks a payment and only says what is owed, so a raised total is
@@ -148,11 +152,51 @@ invoice still due until the courier pays).
   printed it refunds with no storno on the device (#281). A sale still running cannot either, fiscal or text
   (409 `sale_in_progress`): nothing of it is booked yet.
 
-- ⚠ **A sale whose request died is finished before anything reads its session's figures or reverses it**
-  (`saleProgress`, `finishDeadSale`), printing nothing: the rows count it and its session does not. Dead means no
-  `completedAt`, never "`pending`": a sale can stop after its print. The close runs it before `expected`, the
-  preview adds what that would book, and the storno door runs it before `stornoRefusal`. What is left, live or
-  whose finish threw, holds the close. A joined sale's transfers are on the document (`register.transfersToConfirm`).
+- ⚠ **A sale nothing was sent of is proved not printed** (#1553, `unsent-sale.ts#neverSent`: `pending` with no
+  `fiscal.attemptedAt`, which is stored before a document's first command). Its keyed retry asks the printer's door first
+  and takes its lease after: with no printer, or one held, it answers 409 and the sale stays `pending`, for the next retry
+  to print. ⚠ That 409 is `idempotency_in_progress` (`reason: receipt_not_sent`): a till drops its key on any other
+  code, and its next press sells the basket twice. What ends it without printing (the close, a storno) writes `failed`,
+  never `unknown`. One with `attemptedAt` is `printOnce`'s, and none of this prints it.
+- ⚠ **A person prints such a receipt later only while the sale's own session is open** (#1553, ruled 2026-12-23:
+  `print-later.ts`, `POST cash-register/documents/:id/print-receipt`): after the close it would stand in another day's Z, so
+  no screen offers it. `withoutReceipt` is the one test of which sale, `WITHOUT_RECEIPT` the same as a filter: change both.
+  A `pending` one takes its retry's path with `kept` (nothing that refuses it removes it: there is no basket); a finished
+  `failed` one is claimed in the device's turn and only its receipt runs. The УНП names who sold, the trail who pressed.
+- ⚠ **One run prints a document: the one whose write of `attemptedAt` lands** (#1553, `unsent-sale.ts#beginPrint`): only while
+  it is `pending` with the attempt that run read; null means send nothing. A new path that prints begins with it. A run that
+  lost its lease writes neither `failed` nor a УНП over `printed` (`setRegister`, `notOverPrinted`).
+- ⚠ **A document still `pending` after its print step is another run's** (#1566, `unsent-sale.ts#assertDecided`): it answers 409
+  `idempotency_in_progress` and books, voids and gives back nothing; that run does, and the same press gets it. A write that
+  ends one as `failed` because nothing was sent carries `sameAttempt`.
+- ⚠ **A run asks whose the document is each time it reads it again** (#1608, `unsent-sale.ts#assertOurs`, against what it read
+  before it waited): after its number, in its turn, after the device said how it prints, and after every write that answers the
+  document. Its first read is held against its own lease (`assertLeaseOurs`, the document the lease's write answered, handed
+  down as `leased`). Another run's attempt taken for its own interrupted one was judged, held for a person, or printed again. A
+  new step that reads the document again asks it, and a caller of the steps hands down the lease it took.
+- ⚠ **What removes, ends or holds money for a document asks that it is no further than this run read it** (#1608, `noFurther` in
+  `endFailed` and `rollBack`; `assertStillPending` in `holdAmount` and `takeFromCited`): a storno that prints nothing has no attempt to tell two runs apart.
+- ⚠ **What a receipt or a refund holds is its document's, never one run's** (#1608, `payment-hold.ts`): a run that wakes takes the
+  hold or the claim away only when the other gave the document up or removed it, and the hold once its payment is recorded. Held
+  for a person, or printed and not booked yet, both stay: taken away, the bank paid the same money and it was booked twice. One
+  that gives way ends its document first (`letGo`), then gives back, then removes it, and only while no run is further.
+- ⚠ **What gives way ends its document first, a till storno too** (#1617, `give-up.ts#giveWay`, `payment-hold.ts#letGo`): ended, then its
+  sale, its hold and its claim given back, then removed. Given back first, a sale was free for a second storno while another run printed this one.
+- ⚠ **No number drawn leaves with its document** (#1617, SUPTO): a storno, a payment's receipt or a refund's storno that gives way
+  under a number stays, voided, with its УНП, and one removed while its number was being drawn is put back under it
+  (`putBackVoided`). `noFurther` asks for the number too. A sale with a УНП is never removed: its retry or its close finishes it.
+- ⚠ **"Not printed" stands only while nothing proves that it did** (#1617, `give-up.ts#givingUp`): what gives a document up marks it
+  first (`register.cancelledAt`), only of one that still stands `failed`, and gives back and voids after that. One its first run
+  found printed meanwhile, booked or not, is left to that run, and whoever said it reads 409 `receipt_printed_after_all`.
+- ⚠ **What ends a document as `failed`, `unknown` or held carries the attempt that run made or read** (#1592, `endFailed`,
+  `holdInDoubt`): a print that threw judges the document `beginPrint` gave it, never the one it read before. Without it a run that
+  woke late ended another run's print as `failed`, which a person may then print again. A write of the whole `fiscal` block
+  asks for the state too, because `notOverPrinted` sees only its fields.
+- ⚠ **A later print holds a lease on a finished sale** (`hot-path-key.ts#holdLease`): while it lives no second print claims the
+  sale, and a storno is refused (409 `sale_receipt_printing`). Lapsed with no `attemptedAt`, the close, the storno and
+  the refund door end the sale `failed` (`endUnsentPrints`); with `attemptedAt` it is a person's, and nothing ends it.
+- ⚠ **A storno claims its sale only in the print state it was decided from** (`asItWasRead`), and one that lost to a print stops
+  (`assertNotPrintedSince`): going round again with the old decision, a part was refunded with nothing on the device (#281).
 
 - **The settle door** (`settle.service.ts`, `POST /cash-register/documents/:id/settle`, `STORNO_ROLES`) takes a
   receipt, a storno and a sale, by the table `FINISHES`; R2's `payment_storno` is one more row. A sale's
@@ -162,12 +206,15 @@ invoice still due until the courier pays).
   (`settleDevice`), never `documentContext` or `getFiscalContext`. Here: asked in its turn, and refused while a
   receipt is open on it (409 `receipt_open_on_device`, an X report clears it), because the next document voids it,
   or finishes it in cash if it took money, which prints it. Busy: 409 `device_busy`. A read that failed, or a device
-  not here: 409 `receipt_device_away`. Only a driver with no `isReceiptOpen` leaves it to the person. No row or
+  not here: 409 `receipt_device_away` (of a number alone, `receipt_number_unchecked`). Only a driver with no `isReceiptOpen` leaves it to the person. No row or
   `isActive: false`: the word stands, and that is the way out, by deactivating it on its page. A typed number is
   read against the device's last (`receipt_number_off_device`, ⚠ no lower bound: nobody has held a slip against
   71h), checked taken by device for 31 days either side, and corrected at this door until a storno or an invoice
   cites it (`receipt_number_cited`). ⚠ The first two are questions for the same reason: `confirmNumber`, audited as
   `confirmedOver`, goes through. Digits and a citation never do.
+
+- What a person says of a receipt (printed by hand, a second one on paper, reversed), its number, and a run that stood still:
+  [`second-receipt.md`](second-receipt.md).
 
 - ⚠ **A request that died** (`finishInterruptedReceipt`, `finishInterruptedStorno`, which NEVER print). A lease lapsed is not a
   dead request by itself: `keepLease` renews it for as long as a print waits or runs. A dead receipt is
@@ -254,6 +301,10 @@ invoice still due until the courier pays).
   1, with how it sold („1000 x 0.06396", VAT-inclusive, „-10%" for a discount) as fiscal text under it
   (`DeviceLine.note`, 36h); a driver with no text line carries the quantity in front of the name („1000x Болт"). A
   line worth nothing is left off.
+  ⚠ A device prints a quantity to three decimals (`FISCAL_QTY_DECIMALS`) and a document line keeps eight (#1254): a
+  line with more than three never goes as a quantity the device would round (`takes`, `deviceHolds`), but as its
+  ONE amount with how it sold in text („0.12345678 x 12.00"). The till and the cash sale keep three, so theirs print
+  as before.
   ⚠ The line per rate named after the document („Продажба № …", „Връщане по продажба № …") is the last resort only:
   a line below zero, or nothing to weigh. Never make it the rule again to keep the arithmetic simple.
   ⚠ A storno line is worth what its sale's receipt PRINTED for it. `register.printsArticles` marks a sale printed by

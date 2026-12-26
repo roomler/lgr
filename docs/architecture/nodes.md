@@ -394,6 +394,10 @@ GitHub token never leaves global.
 
 ## Server updates (FR-20.20)
 
+How a master is to take an update with no gap that anyone selling sees, and keep its way back open
+for days after the confirmation, is designed in [Updates without a gap](updates-without-a-gap.md).
+This section says what is built.
+
 A master updates itself, with roomler's rules: versioned installs, two signatures, a maintenance
 window, rollback from disk. Global's side (plan step P1-8a):
 - **The release** (`server-release.yml`) publishes, beside the MSI, the .deb and the tarball, an
@@ -448,6 +452,37 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
   in 10 minutes, on 3 minutes down, or with nothing clean by 20 minutes. It runs after every switch
   (the MSI starts it; the Linux unit pulls it in at every start) and at boot, and `reconcile` makes the
   pointers agree with the state after a crash.
+- **The watch sees the API** (B44). The supervisor counts its API since its process started, and its
+  status says it as `apiWatch` (`supervisor.rs#ApiWatch`; `null` with no control socket to ask).
+  Every start of the process starts the counts and `underWatch` again: a switch, and also a reboot,
+  a restart after a crash, an operator's restart of the service, and on Linux the night's re-exec in
+  place (#370). A reload in place (setup) keeps them.
+  - `exits`, each exit of the API the supervisor did not ask for and each start that failed (a
+    restart or a stop it was asked for is none), and `exitSecsAgo`, how long ago the latest 32 were;
+  - `served`, and `notServingSecs`: how long the API has not served (its `ok` on its control socket),
+    `null` while it serves. Under watch the supervisor asks each second and counts from the exit or
+    the first ask that found it not serving. Once clean it asks nothing more (each ask is about seven
+    reads of the database): the time is then what the asks of others saw (the helper's watch,
+    `lgr-server status`, the uplink's health, each of which asks just before it reads), from the
+    first ask that found it not serving to the latest, and never "down since it went clean" for an
+    API nobody asked. ⚠ Never before it first served in this process: that start runs the
+    migrations of every release skipped, and only the 20 minutes may judge how long those take;
+  - `underWatch`, the word the tills' turn reads (B56): the version that runs is still under watch,
+    its API has not yet served `cleanSecs` (the helper's 5 clean minutes, as `update/helper.json`
+    tunes them) with no exit. Then it is `false` for the rest of the process. A status without it, a
+    supervisor from before B44, is unknown, never clean (`helper::under_watch`).
+
+  The helper's watch reads both at every look and fails a version by its own numbers: 3 exits in 10
+  minutes (`its API exited 3 times within 10 minutes`), or 3 minutes with no API that serves. Each
+  exit counts once, an exit before the watch began counts by its age, and a new supervisor process
+  counts from its own. A supervisor of another version, or one that says nothing of it, is watched as
+  before. `lgr-server status` prints `api      serving, 0 exits since the start; under watch until it
+  serves 300 s with no exit`.
+
+  ⚠ The helper that watches a switch is the last known good version's (the helper's pointer,
+  `pointer::point_helper`), never the version switched to. So the first switch to a B44 build is
+  watched by a helper from before B44, which ignores `apiWatch`: B44 protects a switch only once a
+  B44 version is the known good one, from the switch after that.
 - **Only the version watched confirms itself** (#1062). The supervisor's status carries
   `homeVersion`, the version its home's `HOME.json` says it is. That is never `version`, the
   binary's: a bundle is one binary, and its home says which version it is. The watch counts the
@@ -528,6 +563,49 @@ The master's side, versioned installs (plan step P1-8b, `packages/server/src/{in
     - Until that restart the version before still answers for the server: `lgr-server status`
       cannot say the new version waits, and its supervisor still wakes the older helper for a newer
       offer, which an automatic update can install over the waiting version.
+- **One start of the helper does all of an update** (#1072). On Linux the helper is a `Type=oneshot`
+  unit, and `TimeoutStartSec=10h` is sized for the longest start the code allows.
+  - That start is a switch of the helper's own whose restart systemd refused and whose late restart
+    then fails, every step at its own limit. It comes to just under 8 hours with the default
+    tuning, which leaves room for the unpack and the checks of the bundle:
+    - the download (2 hours at most) and the backup before the switch (2 hours and a minute);
+    - a second backup before the late restart (`restart_lost`, #1062; 2 hours and a minute more);
+    - three watches of about 20 minutes each: the switch's, the late restart's, and going back;
+    - up to ten waits for the update lock (5 minutes each), four questions to the supervisor's
+      gate (70 seconds each), and the first look for the offer (90 seconds).
+  - The download, the backups and the watches stop at their own limits, and the unit's limit stops a
+    helper stuck past them. The unpack, the hashing and `systemctl` have no limit of their own.
+    They are bounded by the disk and by D-Bus.
+  - Until #1072 the limit was 45 minutes, sized for the watch alone. systemd stopped any start whose
+    steps together ran past it, and the supervisor woke the helper again an hour later in the
+    window, to the same end.
+    - A start stopped in the download or the backup had written no last attempt, and in the window
+      the status said only `installing`, which also holds the night restart.
+    - A start stopped in a watch had marked its attempt, and the next start resumed it.
+    - Only the journal shows systemd's timeout.
+  - ⚠ **A unit reaches a machine only with its package** (`apt install`). An automatic update
+    unpacks a version and moves the `current` and `lkg` links, and runs no package script. A master
+    that has only updated itself keeps the 45 minutes its package installed until its next package
+    install. Bringing the limit to those masters is #1072's next step.
+  - The limit applies to whichever helper runs, which is the last known good version's binary. A
+    switch after a long backup is decided by the gate asked again after the backup (#1069), so a
+    backup that ends past the window ends in no switch.
+  - ⚠ A helper of 0.1.15 or older asks the gate only before its backup, and takes the lock after
+    it. It runs under the new limit wherever the package that brought the limit did not become the
+    last known good version: its version was refused, or gone back from. Its switch, and the
+    restart with it, can then come up to about 2 hours after the last open gate it saw: past the
+    window, possibly with a till open. The 45 minutes had cut such a start short, by accident. It
+    needs all three: that package, an offer of a newer version, and a backup that runs past the
+    window.
+  - Nothing that serves waits for the helper's start. `lgr-server.service` only `Wants=` it, with no
+    ordering, the path unit only triggers it, and the helper's own start
+    (`pointer::start_helper`) is `--no-block`. Two things do see a long run:
+    - at boot, `systemctl is-system-running` says `starting` until a helper pulled in at boot ends;
+    - a package's install waits for the update lock, 10 minutes at most. The helper holds the lock
+      around its decisions and an unpack, never through the download or the backup (#1069), and
+      neither did a released one (0.1.15 and older). Only master builds between #1059 and #1069
+      held it through the backup.
+  - The Windows helper is a service of its own and has no such limit.
 - **What the version gone back to meets** (#980, `migration_hold.rs`, `migrations/start.ts`). The
   supervisor reads the helper's state when it builds the API's environment, and tells the API
   (`LGR_MIGRATIONS_CONTRACT`, `LGR_MIGRATIONS_FAILED_VERSIONS`, `LGR_SERVER_VERSION`):
@@ -975,9 +1053,10 @@ A master's package carries no OCR sidecar and none of the model credentials, so 
   itself, offline, with the sidecar's own algorithm (the text layer from 40 non-space characters,
   otherwise every page at 300 dpi through `tesseract -l bul --psm 6`), and only the draft and the
   line matching go through lgrai.app. The deterministic parser reads most PlusMinus documents from
-  that text alone. The .deb depends on poppler-utils, tesseract-ocr and tesseract-ocr-bul; a master
-  without them (the Windows package, until it carries them) relays extraction as above.
-  `LGR_PDF_TOOLS_DIR` names a directory of them instead of `PATH`.
+  that text alone. The .deb depends on poppler-utils, tesseract-ocr and tesseract-ocr-bul; the Windows
+  package carries them in `tools/` (B33: `scripts/fetch-pdf-tools.ts`, pinned by
+  `packages/server/pdf-tools.lock.json`), which the supervisor names in `LGR_PDF_TOOLS_DIR`. A master
+  without them relays extraction as above.
 
 ## A VAT number through lgrai.app (FR-20.59, FR-20.86, B37)
 
@@ -1011,8 +1090,8 @@ holds (`VERIFYVAT_TOKEN`, FR-20 D-12), so a server asks lgrai.app to check it.
   node token, no answer within 15 s, or an answer it does not know), `cloud_too_old` (lgrai.app
   answered 404: it does not have the route yet) and `cloud_lookup_unavailable`. The contact form
   and the contact picker's create dialog show the sentence in the clerk's language
-  (`invoicing.vatLookupUnavailable.*`, in en, bg, de and mk), and the shell's refusal translator
-  (`HomeBanner.vue`) says the 5xx in the same words, so a clerk reads them once.
+  (`invoicing.vatLookupUnavailable.*`, in en, bg, de and mk), and the app's refusal translator
+  (`refusal-words.ts`) says the 5xx in the same words, so a clerk reads them once.
 - **The level** is the one the server registered with (`upsertNode`, Control when none is given).
   The `link_not_full` sentence tells an admin to register the server again at Full, with a code from
   lgrai.app's Servers page.
@@ -1064,6 +1143,154 @@ A master registered with lgrai.app (at Control or Full) is LINKED: its people ar
   linked, and an edit waits for lgrai.app rather than splitting the person in two.
 - An Air-gapped master owns its people and keeps today's behaviour (FR-20.41).
 
+### One invitation of a membership, named on the wire (B40, #1464)
+
+A linked server's invitation goes to lgrai.app as message 1 (`POST /api/node/v1/relay/invites`) and is withdrawn by
+message 2 (`/relay/invites/revoke`). Both name it by `proposalId`. For a member the server made before B29 (B40,
+`existingMember`), `proposalId` is that membership's id, and must stay so: the cloud's membership checks, route 3's
+join (`userId`), route 4's taken check and the mirror's sanctioning (`apply.ts#membership`, `#linkHeld`) all read it as
+the membership. So a renewed invitation (#1412) has the same `proposalId` as the one it replaces, and a revoke of the
+old one that timed out on the server but reached the cloud after the renewal's proposal found the renewal and
+revoked it.
+
+**The design.** Each message 1 carries the invitation's own id, `offerId`, beside `proposalId`, and message 2 names
+the invitation it withdraws by it. `proposalId` stays the membership's (or, for a newcomer, the membership-to-be's)
+id. The name is not `inviteId`, because route 1 already answers the cloud row's `_id` as `inviteId` and a server
+shows it to its administrator, and one word must not name two ids on one wire. The cloud's row id cannot do the job
+either: a revoke must name an invitation whose answer never reached the server (an item `failed` with no answer is
+renewed too, #1412), so the server mints the id itself.
+
+- **Minted** by the server in `invite-proposal.service.ts#messageOf`, a fresh ObjectId for every message 1 (a plain
+  invitation, a member's, a renewal's). **Stored** on the server in the item's `payload` (and a waiting renewal's
+  `renewal.payload`), the Outbox's Mixed field, so no schema changes there; on the cloud as `Invite.offerId`. A
+  replaced row keeps its `offerId` when its `proposalId` moves to `replacedProposalId`, so the cloud can tell an
+  older invitation of the membership from one it never held.
+- **The revoke names the item's `payload.offerId`**, the invitation being withdrawn, never the renewal's
+  (`outbox-worker.ts#revokeOne`, `invite-items.service.ts#revokeRecorded`).
+- **A renewal names the invitation it renews** (mend 1, F2): a member's message 1 that follows another invitation of the
+  membership carries `replacesOfferId`, that one's `offerId`, beside its own. The server reads it where it renews: the
+  item it renews (`renewMemberItem`), or the spent item it frees and deletes (`memberItemFree`, which hands it to
+  `proposeForMember`); for an item the cloud holds nothing of, the one that item renewed in turn (`renewedOf`): one the
+  cloud refused (`failed` with a code), or (#1484 mend 1, F1) one withdrawn before it was ever sent (no attempt and no
+  revoke: the server could not send, its token expired). It exists for B29's race: a revoke answered
+  `unknown_proposal` before its proposal arrived, which the cloud then records live (R1), while the server holds it
+  withdrawn. Without it the renewal X2 was refused `already_invited` and a revoke of X2 `invite_not_current`, so R1
+  stayed live and the server had nothing to withdraw. With it, the cloud replaces R1 by X2
+  (`invite-relay.service.ts#strayToReplace`): only the membership's current row of the org (`proposalId` and `orgId`),
+  a member's, holding the `offerId` named, and untaken (active or expired, no use, no join). R1 is revoked (its server
+  withdrew it) and replaced as a spent row is (`proposalId` moves to `replacedProposalId`, its `offerId` kept), in one
+  update conditional on all of that, and X2 is recorded live after route 1's other checks. A name that is any other
+  row (an older offer, another membership's, one accepted, one with no `offerId`) changes nothing: the proposal is
+  answered as without it. Optional, 24 hex; absent, as before. Mend 2: a late revoke of R1 can land between its
+  finding and that update, which then matches nothing; route 1 reads the update's result and runs its insert round
+  once more as the rows now stand (`placeInvite`): R1, revoked, is spent and replaced as such, and X2 recorded. A
+  round that meets a change again (or an insert whose repeat check answers nothing) is answered 503 `proposal_busy`,
+  in our words, which the server's worker sends again with its backoff; never a 500.
+- **Legacy is a row, not only a message** (mend 1, F1): a row with no `offerId` was recorded by a cloud before #1464,
+  which drops the field, from a server of #1464 too (the order broken, or a cloud image rolled back). Such a row is
+  matched by `proposalId` alone on both routes, whatever the message names, and is never given the named `offerId`
+  afterwards: it may be another invitation of the membership (a renewal the older cloud recorded), whose revoke would
+  then be refused.
+- **A revoke names what the withdrawn invitation renews, too** (#1484): beside `offerId` X2, message 2 carries that
+  message 1's `replacesOfferId` X1 (`outbox-revoke.ts#invitationOf`, from the item's `payload`, never the waiting
+  renewal's; both or neither). It closes two cases in which the cloud holds X1 live as the membership's current row
+  while the server holds X2, so that a revoke naming X2 alone was refused `invite_not_current` until X1 expired (7 days
+  by default, at most 30) and X1 stayed acceptable meanwhile: B29's stray X1 while X2's own message 1 never reached the
+  cloud; and, after a cloud rollback, X2 answered by the older cloud as a repeat of the stray X1 (it reads
+  `proposalId` alone). The cloud, when it never held X2: if the membership's current row of the org is a member's,
+  holds `offerId` X1 and is untaken, it revokes it (`invite-relay.service.ts#strayNamed`, route 1's own guards, F2,
+  and one update conditional on its being still that row and untaken, `strayStill`), and answers `revoked`. It is safe
+  because a server names X1 so only once it withdrew X1 or X1 was spent there (`renewMemberItem`, `memberItemFree`);
+  ids are never reused. A row used, another membership's, another org's, a plain invitation's or an older one is not
+  that row: the revoke is answered as before. When no stray was revoked (none found, or the one found changed before its
+  update), X2's own message 1 may have landed since the cloud first looked for X2, in X1's place (route 1's F2), so the
+  row named X2 is tried once more, and X2 is revoked then (mend 1, F2: whether or not a stray was found); else (X1
+  taken, revoked, or no stray) as before, by whether the current row found is spent now. The row stays under the id
+  (revoked, so spent): the next invitation replaces it as a spent one. A revoke without `offerId` reads no
+  `replacesOfferId`.
+  - **One field, not two.** `replacesOfferId` is needed: in the first case X2 has no answer, so the server holds no
+    cloud row id for it. The recorded answer's `inviteId` (the cloud row's `_id`) would add nothing for the second:
+    the older cloud answers X2 from the membership's live row, and the server proposes X2 only once X1 is withdrawn and
+    its revoke done (or X1 spent), so the only row it can answer X2 with is X1's stray, which `replacesOfferId` names
+    already; an older cloud's row with no `offerId` is legacy (F1), revoked by the id alone. One name also suffices
+    after a renewal that never left (mend 1, F1): X2 created while the server could not send, then withdrawn, owes no
+    revoke, so nothing told the cloud of X1, and X3 made after it would name X2, which the cloud never saw. X3 names X1
+    instead (`renewedOf`), through any number of such renewals. That "no attempt" means "never sent" is held by the
+    worker: each send takes the item first (`outbox-worker.ts#claim`, the one way to a post, from the route and the
+    rounds alike), `attempts` one more in one acknowledged update before the post, and nothing lowers it on an item; a
+    crash between the two leaves an attempt that never went, which owes a revoke naming X2 and X1. And a row id on route 2
+    would let a revoke name any row of the cloud by a value the server shows its administrator; X1 names only an
+    invitation that server minted and withdrew. Optional, 24 hex; a cloud before #1484 drops it (inert), a server before
+    #1484 sends none (as before).
+
+What the cloud answers, route 2 (`revokeInvite`), for a revoke that names `offerId` X:
+
+| The membership's rows under the id | The answer |
+|---|---|
+| The current row is X | Revoked as before (one conditional update naming X); `revoked` again once done; `already_accepted` once used. |
+| An older row is X (`replacedProposalId`, kept `offerId`) | `revoked`, already done: a row is replaced only once spent, or revoked with it (F2); the current row is untouched. |
+| No row is X, the current row names no `offerId` (F1) | As a revoke that names none: the current row revoked, `revoked`, or `already_accepted`. |
+| The same, and that row, spent, gave the id up since it was read (#1490) | X is tried once more, as its own message 1 may be what landed: revoked, `revoked` (`already_accepted` once used). Another invitation that landed is left as it is: `unknown_proposal`, as before. |
+| No row is X, the current row is a member's, untaken, and holds the revoke's `replacesOfferId` (#1484) | That row revoked (one update, conditional on its being still that row and untaken), `revoked`. Taken or changed meanwhile: as the rows below. |
+| No row was X at the first look, and X's own message 1 landed since, in the stray's place (#1484 mend 1, F2) | X is tried once more after the look for the stray, whether or not one was found: revoked, `revoked` (`already_accepted` once used). |
+| No row is X, the current row names another and is live | 409 `invite_not_current`, nothing revoked. The worker asks again with its backoff; it ends once that row is spent. |
+| No row is X, and nothing of the membership is live | `unknown_proposal`, as before (nothing to cancel; the server's renewal goes). |
+
+What it answers, route 1 (`repeatOf`, then the insert), for a proposal that names `offerId` X:
+
+| The rows under the id | The answer |
+|---|---|
+| A row of the membership is X, current or replaced | A repeat of that row only: a late retry of an old proposal is never recorded again. |
+| The current row names no `offerId` (F1) | As a proposal that names none: a repeat of it, or (a member's, spent) replaced by X. |
+| The current row is a member's, spent | Replaced by X, as before (B40). |
+| The current row is a member's, live, untaken, and X names it as `replacesOfferId` (F2) | It is revoked and replaced, and X recorded live. |
+| The current row is a member's, live, any other | `already_invited`, one live invitation per membership. |
+| The current row is a plain invitation's, another | `proposal_conflict`. |
+
+A message that names no `offerId` is answered exactly as before #1464, on both routes.
+
+- **Absent is legacy, and needs no migration.** A message without `offerId` is handled exactly as before #1464: the
+  messages of a server on 0.1.17 or older, and the items such a server queued before it was updated (their payload
+  has none, so neither has their revoke). A row recorded without one is legacy too (F1, above). The narrow limit
+  stays for those invitations alone.
+- **Mixed versions.** A server of #1464 talking to an older cloud should not happen by the release order: the cloud
+  deploys on merge, and a server release is cut from a build whose cloud is live (the release notes owed, in
+  `docs/history/nodes.md`). Should it happen (the order broken, or a cloud image rolled back), nothing is refused:
+  Elysia drops a body field its schema does not declare (probed on Elysia 1.4.30, the locked version), so an older
+  cloud reads the message as before and records a row with no `offerId`; once the cloud of #1464 is back, that row is
+  legacy on both routes (F1), its named revoke and its named retry are answered as before, and it keeps the narrow
+  limit until it is spent. What it costs is that limit, for those rows: not a refusal, and not the 45 days of a
+  revoke refused until the give-up. The server half has no version gate: it sends `offerId` always, and reads every
+  answer as before (`invite_not_current` is a refusal its worker retries, like any code it does not know). Mend 2's
+  known limit, closed by #1484: a stray (F2) the cloud of #1464 recorded with its `offerId`, then a cloud rollback: the
+  older cloud answers the renewal X2 as a repeat of the stray R1 (it reads `proposalId` alone), so the server holds X2
+  recorded while the cloud holds R1 live. Once the cloud of #1464 is back, the server's revoke naming X2 also names X1
+  (`replacesOfferId`), and the cloud revokes R1. With a server before #1484 it is refused `invite_not_current` until
+  R1 expires, as before; should R1 be accepted, its join is refused `withdrawn` on the server.
+- **Replication.** `Invite` is class `G` (the cloud's alone), so `offerId` is `G`; the server's `Outbox` is `N`, and the
+  payload's `offerId` and `replacesOfferId` never leave the node.
+- **No index of their own.** Every new lookup names `orgId` (the `{ orgId, status }` index) or `proposalId` (its unique
+  index), and runs only on a server's route 1 or 2; the model has no rule that asks for one per lookup.
+- **Unchanged, because `proposalId` stays the membership's id:** the membership checks of route 1
+  (`memberIdRefusal`, `isMemberAlready`, `liveInvitationOf`, `spentToReplace`), route 3's `userId`
+  (`member-join.service.ts`), route 4's taken check and acknowledgement, `identity.service.ts#joinsHeld`, the
+  confirmation code's binding (`member-confirmation.service.ts`, which binds the row `_id` as well), and the mirror's
+  sanctioning (`apply.ts#membership`, `#linkHeld`).
+- **A limit that stays** (B29's, of every invitation, not this one's): a proposal that reaches the cloud after its own
+  revoke was answered `unknown_proposal` is recorded live, and the server holds it withdrawn. The cloud cannot tell it
+  from a new proposal: it never held the id. For a member's invitation the next invitation heals it (F2); a plain
+  one's stays live until it expires or is accepted. A renewal whose own message 1 never reached the cloud, then
+  withdrawn while such a stray is live, revokes the stray (#1484, above); the renewal's message 1, should it still
+  arrive after that, is B29's own case again (recorded live, the server holding it withdrawn, healed by the next
+  invitation of the membership, F2). So is a revoke that lands inside route 1, between its update that takes the id from
+  the stray and its insert of the renewal: it finds nothing live, answers `unknown_proposal`, and the renewal is
+  recorded after it.
+  Known limit (mend 2): a stray whose member's address changed on the server meanwhile is not replaced: the renewal goes
+  to the new address, a row under the id at another address is not the same proposal, and route 1 refuses it
+  `proposal_conflict` before it looks for a stray, until the stray expires (spent then, the next invitation of the
+  membership replaces it). Safe: the stray was mailed to the old address only, and the server holds it withdrawn, so a
+  join by it is refused there.
+
 ## The identity feed (FR-20.43, FR-20.44)
 
 What changes about a master's people on lgrai.app reaches the master.
@@ -1084,8 +1311,8 @@ When a shop's internet is down, its people sign in to their master with a local 
 till with their operator code and a PIN. They set both on their lgrai.app account (*Servers in your
 shops*), before the org moves too.
 - **Global keeps only an argon2id verifier** (`OnpremCredential`, node state: no backup carries
-  one). It is set with the person's own password, and a local password equal to the lgrai.app one
-  is refused. A PIN needs an operator code in that org. Removing one leaves a tombstone, so the
+  one). It is set with the person's own password (a person with none proves it with a code mailed
+  to their proven address, #1444), and a local password equal to the lgrai.app one is refused. A PIN needs an operator code in that org. Removing one leaves a tombstone, so the
   master hears of it.
 - **The master's seal key.** The master's API makes an X25519 key once and keeps it in
   `node_state`. It puts the public half in `state/seal-pub.json`, and the supervisor signs that into
@@ -1108,6 +1335,22 @@ shops*), before the org moves too.
   kind: the newer wins, and the feed never removes one set on the master itself.
 - **Ended** by a `tokenVersion` bump or a deactivation on lgrai.app: there at once, and on the master
   when the identity feed brings it (`dropDeadCredentials`).
+- **A PIN set at the master goes up** (B39). The master asks `GET /api/node/v1/credential-seal` for lgrai.app's seal
+  key, signed by lgrai.app's identity key, which it verifies with the keys built into its package, and sends each PIN
+  set there (and each removal) with `POST /api/node/v1/credentials`, sealed to that key. lgrai.app keeps it as one set
+  on the account page, for each org of the person whose home is that master, and the feed delivers it to every server
+  of the org, a replacement one included. Only a PIN: a local password is lgrai.app's to set. A cloud without the
+  routes answers 404, and the master says so and keeps the PIN. The request carries the master's clock: lgrai.app
+  compares every PIN and removal by its own clock, shifted by the offset it measures, and refuses a master more than
+  five minutes off. The newest act wins: a removal on lgrai.app after the PIN was set removes it on the master too, and
+  a removal there removes the person's PIN for every org on every master (a master keeps one PIN per person, and a
+  person may sit in orgs on several); so lgrai.app takes a removal only from the home master of the org it names,
+  and only when the person has a membership of that org, ended ones included, and the account page offers one Remove per kind, for every server. Every such decision on lgrai.app reads the person's one register: their rows of
+  every org a master holds or is home of, whatever the topology. A removal takes every live row of the person, an org
+  on no master today included (it may come back to one), is dated no later than lgrai.app's now plus five minutes
+  (clamped, never refused), and names the PIN it removes; until lgrai.app answers it the master keeps a tombstone that
+  the feed, and the round's own answer, cannot write over. A PIN sent up yields (`kept_newer`) only to a newer one the
+  sending master's feed delivers live, by the feed's own predicate.
 
 ## The mirror (FR-20.61–FR-20.66)
 
@@ -1132,7 +1375,18 @@ offline (Q2). Only the master writes the org, and the copy follows it one way:
 - **The apply** (P3-2a, on global): a page is refused whole, with an alarm, unless the sender is
   registered for the org (not revoked there, no clone alarm), linked at Full (FR-20.54: at Control no
   business data leaves the building), is its home at the page's epoch, and
-  every row is a replicated collection of that org with its file paths under it (FR-20.66). Then one
+  every row is a replicated collection of that org with its file paths under it (FR-20.66). A sender
+  not registered and active for the org is refused before its page waits in that org's queue and
+  before the page's hash is computed, and its file chunk before it waits in that file's queue, so that
+  no node can make another org's pages or files wait; the registry is read again in each queue, so a node
+  taken off the org or revoked while its page or chunk waits writes nothing. A refusal
+  is recorded on the org's mirror (`mirror_state`: the refused count, the last refusal, the alarm) only
+  when its sender is registered and active for the org; any other sender's is counted on its own
+  registry row (`nodes.pagesRefused`: the count and the last one, shown on the sys-admin Nodes page),
+  so that no node can overwrite another org's went-back reason, push out its alarms or make a row for
+  an org id it names (#1262). On the mirror a went-back reason (`diverged`, `instance_changed`,
+  `stale_journal`) stays the last refusal until a page of the org applies, whatever refusal of another
+  reason comes after it, and `org_missing` makes no row for the org it says is missing. Then one
   transaction: documents written by `{_id, orgId}` (`Org` by `_id`), split ones merged with
   global's own fields on the server, tombstones deleted, the watermark and the chain last. A
   Stripe webhook's write to `Org.subscription` survives every later page.
@@ -1142,7 +1396,8 @@ offline (Q2). Only the master writes the org, and the copy follows it one way:
     lists the org for that person on lgrai.app (FR-20.63).
 - **The transport** (P3-2b): the supervisor asks the master's API for each page over its control
   socket and sends it on the bulk socket, one page in flight per org, without reading it. Global
-  answers with where the mirror stands, and the bulk `welcome` says it on every connection
+  answers with where the mirror stands (a refusal says it only once the sender is found registered
+  for the org, #1262), and the bulk `welcome` says it on every connection
   (FR-20.67). A page from behind or ahead starts again from there; another history, an older epoch
   or a chain this master never built stops that org until a re-seed (P3-7). A newer journal epoch
   that continues the chain is taken, and lgrai.app's copy reconciled (below). Its state is in
@@ -1567,6 +1822,22 @@ a server linked at Full). lgrai.app runs the move (`services/biz/move/move.servi
   is connected on both sockets, reported healthy in the last 3 minutes and has 1 GB free; no till
   session is open, no fiscal device printing, no job running; and every member has set a local
   password for the server, or the admin names each one who may arrive without it.
+- **What never moves to a store's server** (FR-25 §3.11): a company's books (`not_books`, an org whose
+  `settings.accounting.books.mode` is `books`), and payroll and people's personal data in an org of any
+  mode (`personal_data_stays`, #1387): a `PersonalDataKey` row, or any document of the models that seal a
+  person's data (`personal-data/sealed-paths.ts`: employees, contracts, absences, payroll runs, payslips),
+  sealed or not, and leave balances and timesheets too: one list, `PERSONAL_DATA_MODELS`. The server refuses
+  them too, whatever lgrai.app sent: a move's first import stops on the first such document
+  (`PersonalDataStaysError`, code `personal_data_stays`), what it wrote goes as any failed import's does, and
+  the server reports the code with the failure, which lgrai.app keeps on the move (`errorCode`) and the
+  Servers page words. A re-seed and its rollback never refuse: they put back what the server held. A restore
+  on a server refuses a bundle that holds any (`personal_data_on_lgrai_only`). On a server every write of
+  the payroll API is refused, before anything else (`api/src/payroll/stays-on-lgrai.ts`); its reads answer.
+  - ⚠ A server holds no `PERSONAL_DATA_KEK` and never makes one: its API refuses every key row, seal
+    and reveal by name (`forOrg`, 409 `personal_data_on_lgrai_only`), never with the KEK's words. If the
+    owner ever lets a server hold personal data, the design of its own KEK and of the keys travelling
+    sealed across a move, and the review that set it aside, are in roomler/lgr#1387's comments: the
+    recovery key (its slice S2) must come first.
 - **The freeze**: the org's home record on lgrai.app goes to `freezing`, so the home gate and the
   write guard refuse every write of its data. The copy waits twice the home cache's lifetime (10 s),
   so no process still acts on a cached "home is here", then revokes the org's desktop enrollment codes
@@ -1621,8 +1892,6 @@ a server linked at Full). lgrai.app runs the move (`services/biz/move/move.servi
 What FR-20 names and the code does not have, as of 2026-12-06:
 - relayed through lgrai.app besides mail, documents and VAT numbers: invitations to an on-prem org
   (plan A.6.8), off-site backups, reference data;
-- reading documents without the internet on Windows: the package carrying poppler and tesseract
-  (P2-6c did Linux, where the .deb depends on the distribution's);
 - setting a local credential on the master itself, right after a Sign in with LGR, and sending it up
   for a replacement master (FR-20.40);
 - moving `mongod` to another release: the routine that keeps such an update able to go back is

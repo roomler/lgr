@@ -245,6 +245,71 @@
             persistent-hint
             color="primary"
           />
+          <!-- FR-9.11 (#1349): a session somebody forgot closes by itself at this time of the org's day. -->
+          <v-switch
+            v-model="form.autoCloseEnabled"
+            class="mt-4"
+            :label="$t('settings.cashRegister.autoClose')"
+            :hint="$t('settings.cashRegister.autoCloseHint')"
+            persistent-hint
+            color="primary"
+            data-testid="auto-close-enabled"
+          />
+          <v-text-field
+            v-if="form.autoCloseEnabled"
+            v-model="form.autoCloseTime"
+            type="time"
+            class="mt-4"
+            style="max-width: 220px"
+            :label="$t('settings.cashRegister.autoCloseTime')"
+            :hint="$t('settings.cashRegister.autoCloseTimeHint', { zone: autoCloseZone })"
+            persistent-hint
+            :rules="[(v: string) => /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(v || '') || $t('settings.cashRegister.autoCloseTimeInvalid')]"
+            data-testid="auto-close-time"
+          />
+        </v-card-text>
+      </v-card>
+
+      <!-- FR-35 R6: the payment methods whose documents must be delivered. Shown on the sales lists and the form while
+           such a document is not fully delivered; nothing is refused. Unset reads bank transfer; empty, none. -->
+      <v-card class="mb-4">
+        <v-card-title>{{ $t('nav.deliveries') }}</v-card-title>
+        <v-card-text>
+          <v-select
+            v-model="form.deliveryRequiredPaymentMethods"
+            :items="deliveryMethodItems"
+            :label="$t('orders.deliveries.requiredMethods')"
+            :hint="$t('orders.deliveries.requiredMethodsHint')"
+            persistent-hint
+            multiple
+            chips
+            closable-chips
+            data-testid="delivery-required-methods"
+          />
+        </v-card-text>
+      </v-card>
+
+      <!-- #1485 (owner, 2026-12-21): a line without an article on a sales document is the org's to allow. Unset is on. -->
+      <v-card class="mb-4">
+        <v-card-title>{{ $t('settings.typedLines.title') }}</v-card-title>
+        <v-card-text>
+          <v-switch
+            v-model="form.allowTypedLines"
+            :label="$t('settings.typedLines.allow')"
+            :hint="$t('settings.typedLines.hint')"
+            persistent-hint
+            color="primary"
+            data-testid="allow-typed-lines"
+          />
+          <!-- #1537 (owner, 2026-12-22): each line to the cent before the sum, on new documents. Unset is off. -->
+          <v-switch
+            v-model="form.roundLines"
+            :label="$t('settings.roundLines.label')"
+            :hint="$t('settings.roundLines.hint')"
+            persistent-hint
+            color="primary"
+            data-testid="round-lines"
+          />
         </v-card-text>
       </v-card>
 
@@ -380,6 +445,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { orgZone } from 'ui-shared/format/org-day'
 import { useSettingsStore } from '../../store/settings.store'
 import { useAppStore } from '../../store/app.store'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -387,6 +453,10 @@ import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { grantOfViewer } from 'ui-shared/nav/page-registry'
 import { can } from 'config/access'
+import { DEFAULT_DELIVERY_REQUIRED_METHODS, PAYMENT_METHOD_KEYS, deliveryRequiredMethodsOf } from 'config/deliveries'
+import { typedLinesAllowedOf } from 'config/zero-lines'
+import { lineRoundingOf } from 'config/line-rounding'
+import { paymentMethodKey } from 'ui-shared/composables/usePaymentMethods'
 import { resizeImage, ImageResizeError, LOGO_MAX_WIDTH, LOGO_MAX_HEIGHT } from 'ui-shared/composables/useImageResize'
 import {
   isValidActivityCode, MAX_ACTIVITY_CODE_LENGTH, MAX_PLACE_OF_ISSUE_LENGTH, MAX_REPRESENTATIVE_LENGTH,
@@ -423,6 +493,9 @@ const logoResizeBox = `${LOGO_MAX_WIDTH}x${LOGO_MAX_HEIGHT}`
 // so fall back to the JWT, which is always there. (The server enforces admin on POST/DELETE.)
 // FR-27: what the org's PUT and its logo ask (`org-settings.edit`).
 const isAdmin = computed(() => can(grantOfViewer(sessionViewer()), 'org-settings.edit'))
+
+/** FR-35 R6: every payment method a document carries (`config/deliveries#PAYMENT_METHOD_KEYS`), by its name. */
+const deliveryMethodItems = computed(() => PAYMENT_METHOD_KEYS.map(value => ({ value, title: t(paymentMethodKey(value)) })))
 
 function setLogoObjectUrl(blob: Blob | null) {
   if (logoUrl.value) URL.revokeObjectURL(logoUrl.value)
@@ -517,6 +590,14 @@ const form = reactive({
   // The cash register block as loaded, so a save keeps what this page does not edit.
   cashRegister: {} as Record<string, unknown>,
   requireConnectedDevice: true,
+  autoCloseEnabled: false,
+  autoCloseTime: '21:00',
+  deliveryRequiredPaymentMethods: [...DEFAULT_DELIVERY_REQUIRED_METHODS] as string[],
+  deliveryRequiredPaymentMethodsStored: null as string[] | null,
+  allowTypedLines: true,
+  allowTypedLinesStored: null as boolean | null,
+  roundLines: false,
+  roundLinesStored: null as boolean | null,
   subscription: null as any,
   // FR-11 (#21) — daily digest.
   digestEnabled: false,
@@ -550,6 +631,9 @@ const digestTesting = ref(false)
 const lastRun = ref<any>(null)
 /** The hour is meaningless without saying which clock it is on (edge case 9). */
 const orgTimezone = ref('')
+// FR-9.11: the zone the automatic close counts its time in, as the server reads it (`session-auto-close.ts`): the org's,
+// else Bulgarian time, as the digest's hour is too since #1402.
+const autoCloseZone = ref('Europe/Sofia')
 
 const lastRunColor = computed(() => ({
   sent: 'success', queued: 'info', partial: 'warning', failed: 'error', skipped: 'grey', running: 'info',
@@ -612,7 +696,18 @@ async function save() {
   try {
     // #816: what the page shows, a change sent as a change (`org-save-payload.ts`). No module list and no payroll
     // block: the page has no control for either, and the route keeps what a save does not name.
-    await store.saveOrganization(orgSavePayload(form))
+    const payload = orgSavePayload(form)
+    await store.saveOrganization(payload)
+    // FR-35 R6: the sales lists and forms read the methods from the tab's org; they follow the save at once.
+    const current = appStore.currentOrg
+    const invoicing = payload.settings.invoicing
+    if (invoicing) {
+      if (invoicing.deliveryRequiredPaymentMethods) form.deliveryRequiredPaymentMethodsStored = [...form.deliveryRequiredPaymentMethods]
+      // #1485: the sales forms read the typed-line switch from the tab's org too.
+      if (typeof invoicing.allowTypedLines === 'boolean') form.allowTypedLinesStored = invoicing.allowTypedLines
+      if (typeof invoicing.roundLines === 'boolean') form.roundLinesStored = invoicing.roundLines
+      if (current) current.settings = { ...current.settings, invoicing: { ...current.settings?.invoicing, ...invoicing } }
+    }
     showSuccess(t('common.savedSuccessfully'))
   } catch (e: any) {
     showError(e?.response?.data?.message || t('common.operationFailed'))
@@ -648,6 +743,16 @@ onMounted(async () => {
     form.cashRegister = { ...(org.settings?.cashRegister || {}) }
     // Unset means required (the server's rule).
     form.requireConnectedDevice = org.settings?.cashRegister?.requireConnectedDevice !== false
+    form.autoCloseEnabled = org.settings?.cashRegister?.autoClose?.enabled === true
+    form.autoCloseTime = org.settings?.cashRegister?.autoClose?.time || '21:00'
+    form.deliveryRequiredPaymentMethods = deliveryRequiredMethodsOf(org)
+    form.deliveryRequiredPaymentMethodsStored = Array.isArray(org.settings?.invoicing?.deliveryRequiredPaymentMethods)
+      ? [...org.settings.invoicing.deliveryRequiredPaymentMethods] : null
+    // #1485: unset is allowed (`config/zero-lines#typedLinesAllowedOf`).
+    form.allowTypedLines = typedLinesAllowedOf(org)
+    form.allowTypedLinesStored = typeof org.settings?.invoicing?.allowTypedLines === 'boolean' ? org.settings.invoicing.allowTypedLines : null
+    form.roundLines = lineRoundingOf(org)
+    form.roundLinesStored = typeof org.settings?.invoicing?.roundLines === 'boolean' ? org.settings.invoicing.roundLines : null
     form.subscription = org.subscription || null
 
     // FR-11 (#21) — daily digest. Sections default ON: a digest nobody tuned should be the
@@ -658,7 +763,9 @@ onMounted(async () => {
     form.digestLocale = dg.locale || ''
     form.digestRecipients = (dg.recipients || []).map((r: any) => String(r.userId)).filter(Boolean)
     for (const s of digestSections) form.digestSections[s] = dg.sections?.[s] ?? true
-    orgTimezone.value = org.settings?.timezone || 'UTC'
+    // #1402: the zone the server counts the digest's hour in (`zoneOrBulgarian`): the org's, else Bulgarian time.
+    orgTimezone.value = orgZone(org.settings?.timezone)
+    autoCloseZone.value = orgZone(org.settings?.timezone)
   }
 
   await Promise.all([loadDigestUsers(), loadLastRun()])

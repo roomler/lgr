@@ -11,13 +11,16 @@
  * available for the eyeball view.
  */
 
+import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockMovement } from 'db/models'
+import { productFilterParam, resolveReportProductIds } from '../report-filters.js'
 import {
   rowCapFor,
   type ReportColumn,
   type ReportHandlerContext,
   type ReportResult,
 } from '../report-registry.types.js'
+import { periodRange, reportZone } from './report-zone.js'
 
 export const MOVEMENT_TYPE_OPTIONS = [
   'receipt', 'dispatch', 'transfer', 'adjustment', 'return', 'production_in', 'production_out',
@@ -27,15 +30,13 @@ export const MOVEMENT_STATUS_OPTIONS = ['draft', 'confirmed', 'completed', 'canc
 function oid(v: unknown) {
   return new StockMovement.base.Types.ObjectId(String(v))
 }
-function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
-function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
 
 const LINE_COLUMNS: ReportColumn[] = [
-  { key: 'date',           labelKey: 'reports.columns.date',      type: 'date' },
-  { key: 'movementNumber', labelKey: 'reports.columns.document' },
+  { key: 'date',           labelKey: 'reports.columns.date',      type: 'date', sortWith: ['movementNumber'] },
+  { key: 'movementNumber', labelKey: 'reports.columns.document', nowrap: true },
   { key: 'type',           labelKey: 'reports.columns.operation' },
   { key: 'status',         labelKey: 'common.status' },
-  { key: 'sku',            labelKey: 'reports.columns.sku' },
+  { key: 'sku',            labelKey: 'reports.columns.sku', nowrap: true },
   { key: 'productName',    labelKey: 'reports.columns.product' },
   { key: 'fromWarehouse',  labelKey: 'reports.columns.fromWarehouse' },
   { key: 'toWarehouse',    labelKey: 'reports.columns.toWarehouse' },
@@ -46,8 +47,8 @@ const LINE_COLUMNS: ReportColumn[] = [
 ]
 
 const DOC_COLUMNS: ReportColumn[] = [
-  { key: 'date',           labelKey: 'reports.columns.date',      type: 'date' },
-  { key: 'movementNumber', labelKey: 'reports.columns.document' },
+  { key: 'date',           labelKey: 'reports.columns.date',      type: 'date', sortWith: ['movementNumber'] },
+  { key: 'movementNumber', labelKey: 'reports.columns.document', nowrap: true },
   { key: 'type',           labelKey: 'reports.columns.operation' },
   { key: 'status',         labelKey: 'common.status' },
   { key: 'fromWarehouse',  labelKey: 'reports.columns.fromWarehouse' },
@@ -64,12 +65,10 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
   const period = (ctx.params.period || {}) as { from?: string; to?: string }
 
   const match: Record<string, any> = { orgId: oid(ctx.orgId) }
-  if (period.from || period.to) {
-    match.date = {
-      ...(period.from ? { $gte: dayStart(period.from) } : {}),
-      ...(period.to ? { $lte: dayEnd(period.to) } : {}),
-    }
-  }
+  // #1452: the period's days are the org's, and so is the day a row names.
+  const zone = await reportZone(ctx)
+  const range = periodRange(period, zone)
+  if (range) match.date = range
 
   const types = (ctx.params.types as string[] | undefined)?.filter(t => MOVEMENT_TYPE_OPTIONS.includes(t))
   if (types?.length) match.type = { $in: types }
@@ -86,17 +85,16 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
 
   const pipeline: any[] = [{ $match: match }]
 
-  // Product filter has to bite on the LINE, so it runs both before the unwind (to skip whole
-  // documents cheaply) and after it (to keep only that product's lines).
-  if (ctx.params.productId) {
-    pipeline.push({ $match: { 'lines.productId': oid(ctx.params.productId) } })
-  }
+  // FR-34.42: the articles of the Products list's filters and the ones chosen (an old link's article among them,
+  // FR-34.43). The filter has to bite on the LINE, so it runs both before the unwind (to skip whole documents cheaply)
+  // and after it (to keep only those articles' lines).
+  const productIds = await resolveReportProductIds(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
+  const byProduct = productIds ? { 'lines.productId': { $in: productIds.map(oid) } } : null
+  if (byProduct) pipeline.push({ $match: byProduct })
 
   pipeline.push({ $unwind: '$lines' })
 
-  if (ctx.params.productId) {
-    pipeline.push({ $match: { 'lines.productId': oid(ctx.params.productId) } })
-  }
+  if (byProduct) pipeline.push({ $match: byProduct })
 
   pipeline.push(
     {
@@ -166,6 +164,7 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
           fromWarehouse: { $first: { $ifNull: ['$fromWh.name', ''] } },
           toWarehouse: { $first: { $ifNull: ['$toWh.name', ''] } },
           contactName: { $first: contactNameExpr },
+          contactId: { $first: { $toString: '$contact._id' } },
           lineCount: { $sum: 1 },
           quantity: { $sum: '$lines.quantity' },
           totalCost: { $sum: { $ifNull: ['$lines.totalCost', 0] } },
@@ -177,11 +176,11 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
         $project: {
           _id: 0,
           movementId: { $toString: '$_id' },
-          date: { $dateToString: { format: '%Y-%m-%d', date: '$date' } },
+          date: { $dateToString: { format: '%Y-%m-%d', date: '$date', timezone: zone } },
           movementNumber: 1, type: 1, status: 1,
-          fromWarehouse: 1, toWarehouse: 1, contactName: 1,
+          fromWarehouse: 1, toWarehouse: 1, contactName: 1, contactId: 1,
           lineCount: 1,
-          quantity: { $round: ['$quantity', 3] },
+          quantity: { $round: ['$quantity', QTY_DECIMALS] },
           totalCost: { $round: ['$totalCost', 2] },
         },
       },
@@ -195,15 +194,16 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
           _id: 0,
           movementId: { $toString: '$_id' },
           productId: { $toString: '$lines.productId' },
-          date: { $dateToString: { format: '%Y-%m-%d', date: '$date' } },
+          date: { $dateToString: { format: '%Y-%m-%d', date: '$date', timezone: zone } },
           movementNumber: 1, type: 1, status: 1,
           sku: { $ifNull: ['$product.sku', ''] },
           productName: { $ifNull: ['$product.name', ''] },
           fromWarehouse: { $ifNull: ['$fromWh.name', ''] },
           toWarehouse: { $ifNull: ['$toWh.name', ''] },
           contactName: contactNameExpr,
-          quantity: { $round: ['$lines.quantity', 3] },
-          unitCost: { $round: [{ $ifNull: ['$lines.unitCost', 0] }, 4] },
+          contactId: { $toString: '$contact._id' },
+          quantity: { $round: ['$lines.quantity', QTY_DECIMALS] },
+          unitCost: { $round: [{ $ifNull: ['$lines.unitCost', 0] }, PRICE_DECIMALS] },
           totalCost: { $round: [{ $ifNull: ['$lines.totalCost', 0] }, 2] },
         },
       },
@@ -218,7 +218,7 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
     columns: byDocument ? DOC_COLUMNS : LINE_COLUMNS,
     rows,
     totals: {
-      quantity: +rows.reduce((s, r) => s + (r.quantity || 0), 0).toFixed(3),
+      quantity: roundTo(rows.reduce((s, r) => s + (r.quantity || 0), 0), QTY_DECIMALS),
       totalCost: +rows.reduce((s, r) => s + (r.totalCost || 0), 0).toFixed(2),
       ...(byDocument ? { lineCount: rows.reduce((s, r) => s + (r.lineCount || 0), 0) } : {}),
     },

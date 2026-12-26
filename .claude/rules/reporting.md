@@ -70,6 +70,17 @@ declared but never written), plus a per-currency reconciliation summary.
   margin and must keep `width:100%` (Chrome lays it out in a flex row, where it shrinks to its
   text). `unit/pdf-page-layout.test.ts` measures the grid and the band as Chrome prints them.
 
+- ⚠ **A form's page foot is a footer template, in the bottom margin, never a box in its body** (#1256,
+  `pdf/page-foot.ts`). The invoicing documents, the companion documents and the stock movements build it with
+  `formFootTemplate` (the issuer line, the credit, a rule over both), return it as `foot` and pass it as `footerHtml`.
+  They had painted it as a `position: fixed` box at the foot of the page area: Chrome repeats such a box on every page
+  but lays the lines out as if it were not there (a body's padding is laid out once, at the end), so every page but
+  the last ran its lines under it. The renderer's `defaultFooter` opt-out is gone. ⚠ Chrome's box for a footer
+  template is as tall as the bottom margin but ends 19.5 px (5.2 mm) above the sheet's edge, so its top reaches into
+  the page area: a foot lifted to the top of its box (`align-self: flex-start`) prints over the lines again. Keep it
+  at the foot of its box, and a page's bottom margin over 9 mm. `unit/pdf-page-foot.test.ts` measures every kind of
+  PDF on the file itself (`helpers/pdf-page-geometry.ts`), and fails on any fixed box but a draft's watermark.
+
 ## FR-06 P2 — the rest of the report catalog (2026-08-26)
 
 - ⚠ **`STATUS_OPTIONS` mirrors the Invoice enum exactly.** Offering `completed` (which some
@@ -150,7 +161,8 @@ So a form carries everything inline: a remote image, font or stylesheet never lo
 ## The letterhead box: 67.5 x 25.5 mm (2026-12-06)
 
 `LOGO_BOX_MM` in `pdf/logo.ts`, one rule for every printed form. It was 45 x 17 mm until 2026-12-06,
-doubled that day, then set to 75% of that.
+doubled that day, then set to 75% of that. Since 2026-12-12 it is the most a logo prints at: its size is
+the title's (the next section but one).
 
 - ⚠ **The letterhead box, the upload resize target and the upload byte cap move together.**
   `LOGO_BOX_MM` is what prints. `LOGO_MAX_WIDTH` x `LOGO_MAX_HEIGHT`
@@ -178,24 +190,55 @@ style's lists, reports and cash aggregates). Until then it had a line of its own
 - One helper, `logoTitleRow` (`pdf/logo.ts`): a three-column grid, logo | title | number/date
   block, all three from the top of the line. The title is centred on the PAGE, not in the room the
   other two leave: the outer columns are equal `1fr`, and the title's column is capped at the page
-  less twice the logo's printed width (`logoPrintWidthMm`, read from the image header by
-  `pdf/image-size.ts`, so it is known before Chrome lays out) and a gap, so it never takes the
-  logo's room. A longer title wraps between its words.
+  less twice the logo's printed width (`--logo-w`: `logoPrintWidthMm` from the image header at
+  build time, then the width the fit below sizes it to) and a gap, so it never takes the logo's
+  room. A longer title wraps between its words.
 - ⚠ **Nothing on this line may be wider than the page.** Chrome prints a page whose content is
   wider than the page shrunk, ALL of it. So the number block's values may wrap (between the parts
   of a till reference, `refParts` in `invoice.pdf.ts`, never inside a number), and when the line
   cannot hold all three, a logo wider than 27% of the line gives way (its column's floor is the
-  smaller of its width and 27%), never the page. The shops' own logo (41 mm) is under 27% and
-  never gives way; the bundled one (62 mm) gives 1–4% beside „СЪОТВЕТСТВИЕ" (the word's width is
-  the font's: Windows and Linux Chrome differ), and a quarter beside a German compound such as
-  „KONFORMITÄTSERKLÄRUNG". Test that floor, never a measured width: it moves with the fonts.
+  smaller of its width and 27%), never the page. Sized to the title (2026-12-12) the bundled logo
+  prints about 40 mm wide beside an invoice's title and one shaped like the shops' about 31 mm,
+  both under 27%; a logo twelve times as wide as tall gives way beside a German compound such as
+  „KONFORMITÄTSERKLÄRUNG".
+- ⚠ **27% is not a floor the logo keeps** (owner, 2026-12-12). In a font wider than the one the
+  line was tried in, the word, the block's widest value and a logo at 27% need more than the line
+  (Linux Chrome's DejaVu Sans: 1.1 mm past the edge, where Windows' Arial fits). So the fit
+  measures what reaches past the line's right edge and narrows the logo by that much, its
+  proportions kept, its column following it (`letterhead-fit.ts`, step 5). Test that it is at most
+  the floor, fills its column and nothing passes the edge, never a measured width: it moves with
+  the fonts (a case forces Verdana on the line to be wider on every OS).
 - Beside a number block wider than its half, the title moves off the centre, towards the logo
   (a Macedonian storno with a till reference, beside the shops' logo: 8 to 10 mm).
 - `logoTitleRow` returns `null` without a logo, and each form then prints its title line as it
   always did. In practice there is always one: `resolveLogo` falls back to the bundled asset.
 - Tests: `unit/pdf-logo-size.test.ts` measures the line in Chrome on all seven document kinds
   (title within 0.5 mm of the logo's top, clear of it, centred within 0.5 mm, block at the right
-  edge), with the bundled logo and with the shops' 1374 x 854 px one.
+  edge), with the bundled logo and with one shaped like the shops' (1374 x 854 px).
+
+## The letterhead is as tall as the title beside it (2026-12-12)
+
+Owner, 2026-12-12: on every document with a letterhead the logo's lowest visible pixel is level with
+the lowest ink of the title block's last line (an invoice: the bottom of „ОРИГИНАЛ" under „ФАКТУРА"),
+its top at the top of the line as before, its proportions kept, never larger than `LOGO_BOX_MM`. A
+transparent or white margin in the file does not count: the visible part is what aligns.
+
+- Decided in the Chrome that prints, where the text is laid out: `pdf/letterhead-fit.ts`, run by
+  `base.pdf.ts` before every print and inside `evaluateRenderedPage` (through the debugger: the page
+  still runs no script). It scans the image on a canvas for its visible box, reads the last line's
+  baseline off a zero-size inline-block and its glyphs' descent with `measureText`, then scales and
+  crops the logo (`div.org-logo-crop`) and sets `--logo-w`, repeating until the size holds.
+- ⚠ **It measures at the width the page prints at** (`printedBodyWidthPx`: A4 less the margins):
+  Chrome lays a print out again at the paper's width. A measurement passes that width in its own
+  stylesheet, as the layout tests do. `renderedPageDom` (the md-to-pdf parity) is the page before it.
+- The builders' markup and `LOGO_CSS` did not change, so no print-identity hash did: the fit is the
+  print's, not the builder's. Where it cannot measure (no logo, nothing visible, no title text) the
+  line prints as `LOGO_CSS` has it.
+- A small logo grows to the title (within the box); a blank last line (the unmarked copy's „&nbsp;")
+  counts to its baseline, so both copies print the same logo.
+- Tests: `unit/pdf-logo-size.test.ts` photographs the line at 300 dpi and compares the lowest ink
+  rows (within 3 px: a screen photograph snaps the logo's edge). The PDFs rasterized by poppler at
+  300 dpi were within 1 px on every kind, 2026-12-12.
 
 ## Stock movement prices: none, one or several (2026-12-10)
 
@@ -208,7 +251,7 @@ invoicing rule.
   `unit/stock-movement-sheet-pin.test.ts` pins hashes taken from the builder before the change (eight movements,
   every type, six locales). Every price row, column and CSS rule is appended only when a price prints: never let
   the zero-price sheet go through the price path.
-- **One level**: „Цена" (four decimals) and „Стойност" (quantity × price, two), the level named in the info table
+- **One level**: „Цена" (four decimals at least, up to eight) and „Стойност" (quantity × price, two), the level named in the info table
   with its currency („Цена: Цена на едро (€)"), and no total.
 - **Several levels print a price list**: one column per level, in the order asked, headed by the
   level's name, a dash where an article has no price at that level, and NO value column. A value per
@@ -241,7 +284,7 @@ document (the PDF and the Excel sheet), on the order sheets, and on every mail t
 
 - ⚠ **Two parameters, two vocabularies.** `columns` is the legacy export dialog's catalog (`quantity`, `lineNo`,
   and a `lineTotal` that prints the NET value). `lineColumns` is the grid's keys (`config/print-line-columns.ts`):
-  `qty`, `lineSubtotal` = NET, `lineTotal` = GROSS (the stored `lineTotal`, gross since migration 0023). With
+  `qty`, `lineSubtotal` = NET, `lineTotal` = GROSS, each the figure the page shows (the next section). With
   `lineColumns` it ALONE decides the line table; without it the form prints byte for byte as before
   (`unit/print-party-identity.test.ts`, and for the order sheets `unit/order-sheet-codes.test.ts`). Never fold the
   two into one parameter: a saved print setting still sends `columns` with the old meaning.
@@ -260,8 +303,65 @@ document (the PDF and the Excel sheet), on the order sheets, and on every mail t
   → landscape 8.5pt (the description 35–52 mm); a bill with all 31 columns → landscape 6pt in 3 bands.
 - Compare two PDFs by their content streams, never their whole bytes: the creation time and Chrome's node ids
   change between two renders of the same page.
+- **A list's export takes `lineColumns` too** (#1348, `POST /invoicing/export/list`, detailed mode only): the line grid's
+  keys of the list's document type, sent by the Export of the invoices, proformas, offers and bills lists
+  (`useListExportLines`), checked and trimmed as a document's print does; the lines' articles are read once for the
+  whole list (`listLineSpec`). Its dialog (`ExportDialog`'s `listExport`) groups the document's fields, the contact's
+  (name, EIK, VAT number) and the grid's line columns; a column only a list offers names its modes in `listModes`.
+  Since #1357 the cash sales too (not the per-product pivot), and ⚠ on the Sales and Bills lists the line items follow
+  the type filter: filtered to one note type, that type's grid (`credit_note`, `purchase_debit_note`, …), else the
+  invoice's (the bill's) (`listExportDocType`). Each type's choice is made in the view's setup, never in a `computed`:
+  it watches its storage key, and a watch made there would outlive the view.
+- ⚠ **The list export's summary splits a SALES document's whole total by method** (#1357, `toExportRows`'s
+  `salesSplit`, the `/list` route only): `documents.report.ts#splitTotal`, the sales register's rule, so Bank is the
+  catch-all of everything not cash, card or cash on delivery, an unpaid bank invoice included, and the method lines
+  add up to the Total. Bills and cash sales keep the split of what was PAID. `POST /invoicing/export/kind/:kind` passes
+  no option and stays byte-compatible (FR-06).
+- **A list's Export: every compact column in detailed mode, and „Original / ZIP"** (#1431). The document fields the
+  compact list offers are the detailed list's too (`listModes: ['detailed']`, unticked; the Print dialog unchanged).
+  „Original / ZIP" (`ExportDialog`'s `zipOption`, ticked on open, excludes the cash pivot) zips each document's PRINT,
+  made in the page (`web/.../list-export-zip.ts`): `POST /invoicing/export/documents` names the list export's
+  documents (same filter and sort; more than 1000 is 422 `too_many_documents`, never cut), then one
+  `GET /export/:id` each, 3 at a time, as the row's „Печат" (last print settings, the type's line grid), stored by
+  `ui-shared/composables/zip.ts`. ⚠ Never one server request for the whole ZIP: Elysia cuts it at 30 s. ⚠ The e2e
+  helper `openExportDialog` unticks the ZIP; a test of the list's own file must too.
+  Since #1438 the ticked ZIP IS the Print dialog (its modes, document fields, line grid; `listView` false), starts from
+  and writes the last print (`print-settings.ts`), and asks `copy=original`: the ОРИГИНАЛ page alone, never the copy
+  (PDF `copyMark`, the sheet's 7th argument). A list's own columns are remembered per user, list and mode
+  (`list-export-memory.ts`, `lgr:list-export:<list>:…`); Reset goes to the defaults.
 - Tests: `unit/print-line-columns`, `unit/print-line-table`, `unit/print-line-layout` (Chrome),
   `unit/order-sheet-codes`, `integration/print-line-columns.flow`.
+
+## A line prints the figures its page shows (2026-12-12)
+
+Owner, 2026-12-12: every figure a print shows for a line is the one the document's page shows for it. 1 × 1.2143 at
+20 % printed 1.22 (the stored gross 1.46 less the stored VAT 0.24, each rounded on its own); its page showed 1.21.
+
+- A line's NET and GROSS are `config/line-amounts#documentLineFigures`: the line's own terms (`lineAmounts`), each to
+  the cent, half away from zero. Whether its discount comes off is its form's rule, `lineHasDiscount` (a purchase
+  invoice and a cash sale take none), which the forms' `configs.ts` read too, and the page's line cells
+  (`document-form/parts/totals.ts`) call `lineFigures`: the page and the print cannot part. A kind no form computes (a
+  till's storno, a payment's receipt) prints what it stores, as its page shows it.
+- ⚠ Never the stored gross less the stored VAT, never `toFixed` (`money()` is `formatFixed`), and never `roundTo` of a
+  computed product: 1 × 1.8375 × 1.2 is 2.2049999999999996 as a double, which `roundTo` reads as written (2.20).
+  `roundCents` gives 2.21, as the cash-sale page (`computePosTotals`) shows it.
+- Where: the legacy columns (`pdf/invoice.pdf.ts`), the grid's (`print-line-columns.ts`, PDF and sheet, the document
+  passed in as `spec.document`), the legacy sheet and the list exports (`toExportRows` puts the gross in a row's line).
+  The totals box, „Словом" and SUPTO's workbooks print what is stored (a credit note's totals, and its line
+  figures, with its minus since #1340: `config/money-sign#shownAmount`).
+- Tests: `unit/line-amounts` (the rule, every form, the cash-sale page over 20 000 lines),
+  `integration/print-line-figures.flow` (three such lines through the routes), `unit/print-party-identity` (re-taken).
+
+## No document prints a МОЛ (2026-12-12)
+
+Owner, 2026-12-12: „МОЛ" is never printed on any document (INV, BILL, CRS, ORDO / ORDI, PRF, OFR, credit and debit
+notes). It withdraws FR-25a's print, the МОЛ row that closed each party's block. The data stays: `Contact.representative`,
+`Org.representative`, the imports that fill them, the search, and the forms' party blocks on screen.
+
+- No print reads the field: `unit/print-party-identity` fails on a `representative` anywhere under
+  `packages/reporting/src`, and pins that a document whose parties name one prints byte for byte as one whose parties
+  name none. `integration/print-no-representative.flow` prints every kind through the routes (both directions, a
+  draft, the companions, the list export, both order sheets) and reads the PDF text and the sheet cells.
 
 ## The unit and quantity headings are short in every export (2026-12-10)
 
@@ -282,3 +382,94 @@ spelled them out. The screens keep their own words.
   out; every report column whose screen label spells one out is mapped), and the hashes of
   `unit/print-party-identity`, `unit/stock-movement-sheet-pin` and `unit/order-sheet-codes`, re-taken that day with
   the proof that the old words give the old hashes.
+
+## A report's columns: one line, a link per page, one sort, the file as on screen (2026-12-12)
+
+Owner, 2026-12-12: a date and a document number sit on one line, every column with a details page links to it, every
+column sorts the whole run, and the export has the columns on screen in their order and the rows in its sort.
+
+- A column says `nowrap` (a `date` is, by default) and the runner keeps heading and cells on one line; the PDF too.
+  A name that may wrap says `maxWidth` (the sales history's contact, 200 px).
+- ⚠ **The entry's `links` names a page per column**, and the run route resolves them into `row._links` (`rowLinks`),
+  one href or a labelled list (a cash sale's invoices). The runner links every visible column that has one; an
+  entry with only `drilldown` still links its first column. Build a path with `reports/report-links.ts`: each is a
+  route of its app (`/invoicing/orders/<id>` is none: the order opens on `…/edit`). A row carries the ids its links
+  need; the export prints only the columns it is asked for, so no id or link reaches a file.
+- ⚠ **One comparator, `config/report-sort`**: the grid's header `sortRaw` and the export's `sortReportRows` (the UI
+  sends `sortBy`). A date orders by the whole moment (its column's `sortWith`: the time, then the number), text
+  naturally („INV-999" before „INV-1000"), a status by its word (the UI's `valueLabels`), blanks last both ways,
+  ties as the server listed them. Vuetify hands a descending `sortRaw` its pair swapped: the runner swaps it back.
+  A run cut at its cap is never re-sorted on the server: the alert says to narrow it.
+- ⚠ **A handler that lays out its own file** (profitability's tree, FR-34.8) reads the request's `sortBy` and words
+  from `ctx.file` and answers `meta.ordered: true`, or `exportTable` sorts its rows flat and the tree falls apart. A
+  column it always prints says `always` (the tree's Level), its English heading `heading`. A new body field of the
+  export route is declared in its `t.Object`, or Elysia drops it before the handler sees it.
+- Tests: `unit/report-sort`, `integration/report-links-sort.flow` (every runner report's links, the xlsx and PDF
+  columns and row order).
+
+## The sales register's „Cash sale" names the till receipts that paid a document (2026-12-12)
+
+Owner, 2026-12-12: a shop's invoices are paid at the till by a FR-23 payment receipt (CSR-…), not issued for a cash
+sale (`cashSaleRef`), so the column read only the latter and stood empty.
+
+- The cell is the cash sale the document was issued for, then the receipts its form lists (`paidBy`: those that took
+  money; a credit note's stornos that gave it back), joined by ", "; each opens its page (the cash sale `…/edit`, a
+  receipt `…/view`, as the form links it). The file prints the same text.
+- ⚠ **One read per run**, `cash-register/receipts-of-run.ts`: its `$or` carries the org and the status in each branch,
+  which lets the partial `{ orgId, 'register.paidInvoiceId' }` index serve it. With the org outside the `$or` (the
+  one-document `liveReceipts`) the planner scans every receipt of the org on `{ orgId, type, issueDate }`.
+- ⚠ `meta.forCashSales` (the money the cash register report counts already) reads the hidden `cashSaleNumber`, never
+  the cell: a receipt-paid invoice is not issued for a cash sale.
+
+## An invoice, a credit note and a debit note print as the ОРИГИНАЛ and a copy, in the PDF and the Excel (2026-12-15, #1251)
+
+- ⚠ **One rule says which documents print twice, `printsOriginalAndCopy`** (`invoice-doc.i18n.ts`): an outgoing
+  invoice, credit note or debit note prints the ОРИГИНАЛ, then an unmarked copy on a page of its own, in the PDF
+  (`pdf/invoice.pdf.ts`) and in the Excel (`excel/invoicing-single.excel.ts`: the mark under the first title, a page
+  break, then the copy with an empty mark row, so both pages lay out alike). A draft prints once (ЧЕРНОВА on the PDF),
+  and so do a received document and every other type; a caller that names one `copyMark` gets that copy alone. Both
+  formats ask this one function: a type that should print twice goes in its `IN_TWO_COPIES`, never in one format.
+- ⚠ ExcelJS drops a sheet's page breaks when it loads a file: a test reads them from the sheet's XML
+  (`unit/invoice-copies.test.ts`).
+
+## The print note, the terms and a note's reason print whenever they hold text (2026-12-15, #1253)
+
+- ⚠ **A document's texts are read once, in `document-texts.ts`**, for its PDF and its sheet: `documentTexts` (the print
+  note, a credit or debit note's reason, „Словом", the notes, the terms) and `orderTexts` (an order's notes and terms,
+  on both its sheets). Each prints whenever it holds text, on every copy. One of whitespace only prints nothing, not
+  even its label, and a document with none of them prints byte for byte as before (the PDF adds their CSS only when
+  one prints). A new text a document prints is read there, never in one format alone.
+- ⚠ **„Словом" prints without its tax-base tail** (`splitNotes`), from the notes, where an invoice's form writes it, or
+  from a note's `reason`, where a note's form writes it: the reason then prints without it.
+- **The sheet of one document prints the notes** (#1253), unlabelled and without that tail, as the PDF does. LGR-03
+  (2026-08-20) had taken its notes block off, because the block restated the tax base the totals state: #1253
+  replaced that rule.
+- The print note is the print dialog's, else the stored `printNote`, cut at `HEADER_NOTE_MAX` (300). The PDF's route
+  stores a new one; the sheet only prints it.
+
+## Profitability: simpler filters, the purchase price as the cost, the export follows the search (2026-12-17, #1341)
+
+- ⚠ **An article's tags never enter the tag vocabulary** (`Tag`): only a contact's do, on save (`upsertTags`). A picker
+  that lists the vocabulary misses them: `GET /tags?type=product&counts=true` lists the tags the articles carry, joined
+  with the vocabulary (`services/biz/tag-list.service.ts#usedTagsOf`). The price tags have no vocabulary at all:
+  `type=price` reads them from the articles' price slots and tag prices (`priceTagsOf`).
+- ⚠ **The runner's screen search reads a row as it is formatted AND by `reportRowSearchText`**, the export's rule, so
+  whatever the file keeps, the screen keeps too. A new column type needs its words in `reportCellWords`, or a search
+  for what the screen prints finds it on screen and not in the file.
+
+## A report's today, this month and this year are the org's days, bounded in its zone (2026-12-21, #1452)
+
+- ⚠ **A report's period is the org's days, and a handler bounds them in the org's zone (`reports/report-zone.ts`),
+  never on the server's clock** (`` new Date(`${day}T00:00:00.000`) ``, `getFullYear()`, `toISOString().slice(0, 10)`):
+  the server runs in UTC. That window holds both ways a document keeps its date: a moment (a till's sale, a movement's
+  booking, `createdAt`) on the day the shop's clock showed, a calendar date (00:00 UTC of its day) on its own day in a
+  zone at or east of UTC, every org's here. The accountant's books too (`accounting-books/books-ledger.ts#daysOf`), one
+  rule for every accounting report: a journal entry's `date` is not always a calendar date (an invoice's entry takes
+  its `issueDate`, a till sale's the moment it was rung, a payment's its time, a session's close `new Date()`:
+  `auto-journal.service.ts`), and an entry's fiscal period is the org's month (`ensureFiscalPeriod`).
+- ⚠ **A row's day goes out as the org's day, `YYYY-MM-DD` (`dayIn`, `$dateToString` with `timezone`), never as a
+  raw moment**: the PDF (`report.pdf.ts#day`) and the sheet (`toExcelDate`) format a moment on the server's clock, so
+  a till's sale of 00:20 on 1 January in Sofia printed 31.12. The screen shows a `YYYY-MM-DD` as that day.
+- **Known limit, west of UTC** (#1457): 00:00 UTC of a day is the evening before there, so a calendar-dated document
+  or imported entry falls on the day before. No org runs there; before one does, a bound has to read a calendar date
+  as its own day.

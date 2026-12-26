@@ -31,7 +31,7 @@
             <tbody>
               <tr v-for="(src, si) in proposal.sources" :key="si">
                 <td>{{ src.fromWarehouseName }}</td>
-                <td class="text-end">{{ src.available }}</td>
+                <td class="text-end">{{ roundLevel(src.available) }}</td>
                 <td style="width:140px">
                   <v-text-field
                     v-model.number="src.transferQuantity"
@@ -54,7 +54,11 @@
           </div>
         </div>
 
-        <v-alert v-if="!allCovered" type="error" variant="tonal" density="compact">
+        <!-- #1240: where the org allows negative stock, what the transfers leave uncovered goes below zero. -->
+        <v-alert v-if="!allCovered && negativeAllowed" type="info" variant="tonal" density="compact" data-testid="transfer-goes-negative">
+          {{ $t('invoicing.transfer.goesNegative') }}
+        </v-alert>
+        <v-alert v-else-if="!allCovered" type="error" variant="tonal" density="compact">
           {{ $t('invoicing.transfer.notCovered') }}
         </v-alert>
       </v-card-text>
@@ -62,7 +66,16 @@
       <v-card-actions>
         <v-spacer />
         <v-btn variant="text" @click="$emit('update:modelValue', false)">{{ $t('common.cancel') }}</v-btn>
-        <v-btn color="primary" :loading="confirming" :disabled="!allCovered" @click="confirmTransfers">
+        <v-btn
+          v-if="negativeAllowed"
+          variant="tonal"
+          :disabled="confirming"
+          data-testid="transfer-issue-without"
+          @click="$emit('issueWithout')"
+        >
+          {{ $t('invoicing.transfer.issueWithout') }}
+        </v-btn>
+        <v-btn color="primary" :loading="confirming" :disabled="negativeAllowed ? !anyTransfer : !allCovered" @click="confirmTransfers">
           {{ $t('common.confirm') }}
         </v-btn>
       </v-card-actions>
@@ -72,6 +85,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { roundLevel } from '../composables/price-precision'
 
 const props = defineProps<{
   modelValue: boolean
@@ -79,11 +93,17 @@ const props = defineProps<{
   proposals: any[]
   allResolvable: boolean
   confirming?: boolean
+  /**
+   * #1240: the org allows negative stock. „Issue without transfer" issues the document as it is, and Confirm moves
+   * what the transfers cover: the rest goes below zero.
+   */
+  negativeAllowed?: boolean
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   'confirm': [proposals: any[]]
+  'issueWithout': []
 }>()
 
 // Deep-copy proposals so user can edit transferQuantity without mutating parent
@@ -111,6 +131,9 @@ function proposalCovered(pi: number) {
 const allCovered = computed(() => {
   return editableProposals.value.every((_, i) => proposalCovered(i))
 })
+
+/** Something is to be transferred at all: what Confirm needs where the rest may go below zero. */
+const anyTransfer = computed(() => editableProposals.value.some((_, i) => proposalTotal(i) > 0))
 
 function confirmTransfers() {
   // Filter out sources with 0 transfer quantity

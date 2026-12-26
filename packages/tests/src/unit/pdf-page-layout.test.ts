@@ -261,7 +261,7 @@ const invoiceIn = (locale: string) => buildInvoiceHtml(
     lines: [{ description: 'Болт М10х40 - DIN 931 - 8.8 - ZN', unit: 'pcs', quantity: 3, unitPrice: 41, taxRate: 20, lineTotal: 147.6 }],
   } as any,
   { name: PARTY.name, taxNumber: PARTY.taxId, vatNumber: PARTY.vatId, addresses: [{ city: PARTY.city, street: PARTY.street }] } as any,
-  { companyName: PARTY.name, taxId: PARTY.taxId, vatNumber: PARTY.vatId, addresses: [{ city: PARTY.city, street: PARTY.street }] } as any,
+  { companyName: PARTY.name, taxNumber: PARTY.taxId, vatNumber: PARTY.vatId, addresses: [{ city: PARTY.city, street: PARTY.street }] } as any,
   ['lineNo', 'description', 'unit', 'quantity', 'unitPrice', 'taxRate', 'lineTotal'],
   { locale, copyMark: 'original' },
 )

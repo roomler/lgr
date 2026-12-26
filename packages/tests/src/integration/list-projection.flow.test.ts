@@ -88,7 +88,7 @@ beforeAll(async () => {
   const contacts = Array.from({ length: CONTACTS }, (_, i) => ({
     _id: oid(), orgId: org._id, type: i % 2 ? 'customer' : 'supplier', companyName: `Фирма ${String(i).padStart(4, '0')}`,
     companyNameLower: `фирма ${String(i).padStart(4, '0')}`, notes: 'Бележка за контакта, която списъкът не показва.',
-    addresses: [{ type: 'billing', street: 'ул. Първа 1', city: 'София', isDefault: true }], taxId: `${100000000 + i}`, taxIdLower: `${100000000 + i}`,
+    addresses: [{ type: 'billing', street: 'ул. Първа 1', city: 'София', isDefault: true }], taxNumber: `${100000000 + i}`,
     isActive: true, createdAt: at(i), updatedAt: at(i),
   }))
   customer = contacts[1]!._id
@@ -202,7 +202,7 @@ describe('FR-30.7: lists send rows', () => {
       expect(json.contacts).toHaveLength(20)
       const keys = keysOf(json.contacts)
       expect({ path, hidden: keys.filter((k) => k === 'notes' || k.endsWith('Lower')) }).toEqual({ path, hidden: [] })
-      expect(json.contacts.every((c: any) => c.addresses?.[0]?.city === 'София' && c.taxId)).toBe(true)
+      expect(json.contacts.every((c: any) => c.addresses?.[0]?.city === 'София' && c.taxNumber)).toBe(true)
     }
     const whole = await get('/invoicing/contact?size=20')
     expect(whole.json.contacts.every((c: any) => c.notes && c.companyNameLower)).toBe(true)

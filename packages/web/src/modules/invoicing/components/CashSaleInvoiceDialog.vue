@@ -150,6 +150,7 @@
 
 <script setup lang="ts">
 import { formatPrice, intlLocale } from 'ui-shared/format'
+import { fullPrecision, lineNet, roundMoney } from 'config/pos-totals'
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getCashSaleInvoicing, invoiceCashSale, type CashSaleInvoiceBody, type CashSaleInvoicing, type InvoiceDocument } from '../api/documents'
@@ -162,6 +163,7 @@ import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
 import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompleteWithCreate.vue'
 import { inactiveContactRefusalText } from 'ui-shared/composables/inactive-contact'
 import { useAppStore } from '../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 
 /**
  * „Издай фактура" on a cash sale (#171): the customer, the date and — for a sale without a
@@ -189,15 +191,12 @@ const state = ref<CashSaleInvoicing | null>(null)
 const loadingState = ref(false)
 const rows = ref<Row[]>([])
 const contactId = ref('')
+/** The org's day, as the server counts it, not the browser's (#1402). */
+const { today } = useOrgDay()
 const issueDate = ref(today())
 const saving = ref<'' | 'issue' | 'draft'>('')
 // One key per opening of the dialog: a double click or a retried request issues one invoice.
 let attempt = createIdempotentAction()
-
-function today(): string {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
 
 const localeCode = computed(() => intlLocale(appStore.locale))
 /** A unit price: four decimals, where an amount (`fmt`) has two (FR-31 D-5). */
@@ -208,11 +207,15 @@ function fmt(v: number) {
   return formatCurrency(v, state.value?.cashSale.currency || 'EUR', localeCode.value)
 }
 
-const round2 = (v: number) => +(Number(v) || 0).toFixed(2)
+/** The server's rounding of a document's totals (`invoiceTotalsOf`): half away from zero. */
+const round2 = (v: number) => roundMoney(Number(v) || 0)
+/** At full precision: `fmt` rounds it as it shows it (#1368). */
 function lineTotal(r: Row): number {
-  const net = (Number(r.take) || 0) * r.unitPrice
-  const taxable = net - net * (r.discount / 100)
-  return round2(taxable * (1 + r.taxRate / 100))
+  return fullPrecision(netOf(r).net * (1 + r.taxRate / 100))
+}
+/** A row before its VAT, by the sale's own rule (#1537: each line to the cent, or not). */
+function netOf(r: Row) {
+  return lineNet(Number(r.take) || 0, r.unitPrice, r.discount, state.value?.cashSale.roundsLines === true)
 }
 /** The same arithmetic the server uses for a partial invoice (`invoiceTotalsOf`). */
 const totals = computed(() => {
@@ -220,11 +223,10 @@ const totals = computed(() => {
   let discountTotal = 0
   let taxTotal = 0
   for (const r of rows.value) {
-    const net = (Number(r.take) || 0) * r.unitPrice
-    const disc = net * (r.discount / 100)
-    subtotal += net
-    discountTotal += disc
-    taxTotal += (net - disc) * (r.taxRate / 100)
+    const { base, discount, net } = netOf(r)
+    subtotal += base
+    discountTotal += discount
+    taxTotal += net * (r.taxRate / 100)
   }
   const s = round2(subtotal)
   const d = round2(discountTotal)

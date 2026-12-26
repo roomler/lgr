@@ -1,4 +1,4 @@
-import type { CapabilityId, Grant } from 'config/access'
+import { REPORT_CAPS, type CapabilityId, type Grant } from 'config/access'
 
 /**
  * FR-27 P3-6 (#529) — a test's shorthand for an access, named by the legacy permissions it used to be.
@@ -28,7 +28,8 @@ const GAVE: Readonly<Record<string, readonly CapabilityId[]>> = {
   'payroll.approve': ['org-settings.view', 'org.switch', 'payroll-runs.approve', 'payroll-runs.lookup', 'users.view'],
   'payroll.personal': ['org-settings.view', 'org.switch', 'payroll-people.reveal', 'payroll-people.view', 'users.view'],
   'payroll.import': ['org-settings.view', 'org.switch', 'payroll-import.run', 'users.view'],
-  'reports.read': ['org-settings.view', 'org.switch', 'reports.view', 'users.view'],
+  // FR-34.34 (#1324): and every report of every type, as the legacy compiler maps it now.
+  'reports.read': ['org-settings.view', 'org.switch', 'reports.view', 'users.view', ...REPORT_CAPS],
   'reports.export': ['org-settings.view', 'org.switch', 'reports.export', 'users.view'],
   'admin.users': ['org-settings.view', 'org.switch', 'users.view'],
   'admin.settings': ['desktops.manage', 'desktops.view', 'files.manage', 'files.view', 'numbering.manage', 'org-settings.view', 'org.switch', 'roles.view', 'servers.manage', 'servers.view', 'users.view'],

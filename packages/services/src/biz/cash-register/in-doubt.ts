@@ -54,3 +54,60 @@ export function saleInDoubtFilter(now = new Date()): Record<string, unknown> {
     ],
   }
 }
+
+/**
+ * #1608: a storno or a payment's receipt an older version left printed and in doubt at once, whose paper is proved: only its
+ * money is missing. ⚠ With an error on its print only the counter said so, which another till moves: that one is in doubt like every other.
+ */
+export function moneyMissing(doc: any): boolean {
+  const fiscal = doc?.register?.fiscal
+  return doc?.type !== 'cash_sale' && !!fiscal?.inDoubt && fiscal.state === 'printed' && !fiscal.error
+}
+
+/**
+ * #1583: a sale whose receipt a person printed on the fiscal device by hand, and said so at the settle door (`by-hand.ts`).
+ * LGR did not print it. ⚠ One settled as printed with no number is one too: the door has always asked a sale for its
+ * number, so only a script that wrote what the owner said (2026-12-23) left such.
+ */
+export function printedByHand(doc: any): boolean {
+  const settled = doc?.type === 'cash_sale' ? doc.register?.settled : undefined
+  return !!settled?.printed && (!!settled.byHand || !settled.receiptNumber)
+}
+
+/**
+ * A sale whose receipt's date and time a person typed off its slip with its number: one by hand (#1583), or LGR's own, found after
+ * the sale was settled as not printed (#1617, `own-receipt.ts`). ⚠ Told by its two moments, both off the slip: a settle writes the moment it was said, or its attempt's, beside its own.
+ */
+export function momentTyped(doc: any): boolean {
+  const { settled, printedAt, fiscal } = doc?.register ?? {}
+  return doc?.type === 'cash_sale' && !!settled?.printed && !!settled.receiptNumber && !!printedAt
+    && +new Date(printedAt) === +new Date(fiscal?.printedAt ?? 0) && +new Date(printedAt) !== +new Date(settled.at)
+}
+
+/**
+ * The date and time a storno of this document cites: those of its receipt (Н-18 чл. 31 ал. 2), which may have printed hours
+ * after the sale: later (`print-later.ts`), or by hand, and then its slip says when. A document from before `printedAt` has
+ * its own. ⚠ In one case `printedAt` is not the receipt's: a settle that knew of no attempt wrote its own moment (`settled.at`).
+ */
+export function receiptMoment(doc: any): Date {
+  const { printedAt, settled, fiscal } = doc.register ?? {}
+  const settledThen = !!settled?.at && !settled.byHand && +new Date(printedAt) === +new Date(settled.at)
+  return (settledThen ? fiscal?.attemptedAt : printedAt) ?? doc.createdAt ?? doc.issueDate
+}
+
+/** Its fiscal receipt has a number a storno can cite. ⚠ Digits: older documents hold the word "unknown", which no driver takes. */
+export const hasReceiptNumber = (doc: any): boolean => /^\d+$/.test(String(doc?.register?.fiscalReceiptNumber ?? ''))
+
+/** A sale or a payment whose fiscal receipt stands printed with no such number: a person brings it off the slip. */
+export function receiptNumberMissing(doc: any): boolean {
+  const reg = doc?.register
+  if (!(doc?.type === 'payment_receipt' || (doc?.type === 'cash_sale' && reg?.isFiscal)) || reg?.fiscal?.mode === 'text' || hasReceiptNumber(doc)) return false
+  // One from before the print's state was kept: only what stands for its number says that it printed.
+  return reg?.fiscal?.state ? reg.fiscal.state === 'printed' : !!reg?.fiscalReceiptNumber
+}
+
+/** #1617: one that printed, a storno too, whose number LGR could not read, and says so (`stood-still.ts#numberLeft`): a person looks at the slip. */
+export function numberUnread(doc: any): boolean {
+  const reg = doc?.register
+  return !!reg?.isFiscal && reg.fiscal?.state === 'printed' && !reg.fiscal.inDoubt && doc.status !== 'voided' && !!reg.receiptError && !hasReceiptNumber(doc)
+}

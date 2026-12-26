@@ -16,9 +16,10 @@ import { getNextNumber } from 'services/biz/sequence.service'
 import { signDesktopToken } from 'services/biz/desktop/desktop.service'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
 import { getPrinter, isDeviceConnected, lostHereAt, registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
-import { deviceForWarehouse, setFiscalForwarding } from 'fiscal/fiscal-route'
-import { BRIDGE_HOLD_MS, BRIDGE_LOST_RECENT_MS, justLost } from 'fiscal/bridge-hold'
+import { decideFiscal, deviceForWarehouse, setFiscalForwarding } from 'fiscal/fiscal-route'
+import { BRIDGE_HOLD_MS, BRIDGE_LOST_RECENT_MS, holdForBridge, justLost } from 'fiscal/bridge-hold'
 import { deviceTurn } from 'fiscal/device-turn'
+import { receiptLeft } from 'fiscal/receipt-left'
 import { fiscalDeviceController } from '../../../api/src/controllers/fiscal-device.controller'
 import { handleClose, handleMessage, stopDesktopBridges } from '../../../api/src/websocket/fiscal-bridge'
 import { posController } from 'api/src/invoicing/controllers/pos.controller'
@@ -175,6 +176,26 @@ describe('#869: the routing layer waits for a bridge that has just dropped', () 
     expect(res.ms).toBeGreaterThanOrEqual(250)
   })
 
+  // FR-20.127: the API before was ended hard in a handover. Its row still counts as live, at a port of its own, and it
+  // stamped no loss: until 2026-12-24 the sale was sent to that port, and the till got a 501.
+  it('on a master a live row of another process is one that is gone: never asked, and the bridge is waited for', async () => {
+    const w = await deviceWorld()
+    await heldOnPodB(w)
+    const sim = new EltradeSimulator()
+    setTimeout(() => register(w.deviceId, bridgeTo(sim, w.deviceId).printer), 300)
+    const role = config.node.role
+    ;(config.node as { role: string }).role = 'master'
+    try {
+      const target = { orgId: w.orgId, deviceId: w.deviceId, deviceNumber: w.device.deviceNumber }
+      const opts = { hop: false, self: 'http://10.0.0.3:4001' }
+      expect(await decideFiscal(target, opts)).toEqual({ run: 'here' })
+      expect(await holdForBridge(target, opts)).toBe('here')
+      expect(isDeviceConnected(w.deviceId)).toBe(true)
+    } finally {
+      ;(config.node as { role: string }).role = role
+    }
+  })
+
   it('this process\'s own stamp is enough: it is there the moment the socket closes, before the device row says so', async () => {
     const w = await deviceWorld()
     const sim = new EltradeSimulator()
@@ -315,6 +336,9 @@ describe('#869: the hub says when a bridge went away by itself', () => {
     await handleClose(first)
     const err = await inFlight
     expect(String(err?.message)).toBe('Fiscal bridge disconnected')
+    // #1286: the dropped socket settled the command, so the receipt it was opening may be open: its till holds
+    // (`fiscal/receipt-left.ts`) until a later document ends cleanly or a read says none is open.
+    expect(receiptLeft(b.deviceId)).toBe('unknown')
 
     const second = fakeWs()
     await b.registerOn(second)

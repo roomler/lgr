@@ -19,8 +19,11 @@
  * materialising a collection (precedent: dashboard `/summary`, 1.6s → 25ms).
  */
 
+import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockLevel } from 'db/models'
 import { runWarehouseOperations } from './reports/warehouse-operations.report.js'
+import { productFilterParam, stockedProductCondition } from './report-filters.js'
+import { runProfitability, PROFIT_COST_BASES, PROFIT_DIMENSIONS } from './reports/profitability.report.js'
 import { runSalesHistory } from './reports/sales-history.report.js'
 import { makeDocumentsReport, DOCUMENT_STATUS_OPTIONS } from './reports/documents.report.js'
 import { runContactLedger } from './reports/contact-ledger.report.js'
@@ -39,13 +42,29 @@ import {
 } from './reports/accounting-books.report.js'
 import { ANALYTIC_ROOTS } from './accounting-books/registry.js'
 import {
+  accountHref,
+  billHref,
+  cashSaleHref,
+  contactHref,
+  invoiceHref,
+  journalHref,
+  movementHref,
+  offerHref,
+  orderHref,
+  productHref,
+  proformaHref,
+  salesDocumentHref,
+} from './reports/report-links.js'
+import {
   rowCapFor,
   type ReportCaller,
+  type ReportCellLink,
   type ReportEntry,
   type ReportMeta,
   type ReportHandlerContext,
   type ReportResult,
   canAccessReport,
+  offeredTo,
   toReportMeta,
 } from './report-registry.types.js'
 
@@ -65,6 +84,10 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
   if (ctx.params.warehouseId) {
     match.warehouseId = new StockLevel.base.Types.ObjectId(String(ctx.params.warehouseId))
   }
+
+  // FR-34.42: the articles of the Products list's filters, and the ones chosen; without the deleted ones.
+  const products = await stockedProductCondition(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
+  if (products) match.productId = products
 
   const includeZero = ctx.params.includeZero === true
 
@@ -101,13 +124,13 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
         name: { $ifNull: ['$product.name', ''] },
         category: { $ifNull: ['$product.category', ''] },
         unit: { $ifNull: ['$product.unit', ''] },
-        quantity: { $round: ['$quantity', 3] },
-        reserved: { $round: ['$reserved', 3] },
+        quantity: { $round: ['$quantity', QTY_DECIMALS] },
+        reserved: { $round: ['$reserved', QTY_DECIMALS] },
         avgCost: {
           $cond: [
             { $eq: ['$quantity', 0] },
             0,
-            { $round: [{ $divide: ['$totalValue', '$quantity'] }, 4] },
+            { $round: [{ $divide: ['$totalValue', '$quantity'] }, PRICE_DECIMALS] },
           ],
         },
         totalValue: { $round: ['$totalValue', 2] },
@@ -120,7 +143,7 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
 
   return {
     columns: [
-      { key: 'sku',        labelKey: 'reports.columns.sku' },
+      { key: 'sku',        labelKey: 'reports.columns.sku', nowrap: true },
       { key: 'name',       labelKey: 'reports.columns.product' },
       { key: 'category',   labelKey: 'reports.columns.category' },
       { key: 'unit',       labelKey: 'reports.columns.unit' },
@@ -131,11 +154,46 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
     ],
     rows: page,
     totals: {
-      quantity: +page.reduce((s, r) => s + (r.quantity || 0), 0).toFixed(3),
+      quantity: roundTo(page.reduce((s, r) => s + (r.quantity || 0), 0), QTY_DECIMALS),
       totalValue: +page.reduce((s, r) => s + (r.totalValue || 0), 0).toFixed(2),
     },
     meta: { truncated, cap, rowCount: page.length },
   }
+}
+
+/** A sales-history row's document: a till row on the journal's page, a document by its type (`salesDocumentHref`). */
+function salesHistoryHref(row: Record<string, any>): string | undefined {
+  return row.rowType === 'pos' ? journalHref(row.posId) : salesDocumentHref(row.invoiceId, row.docType)
+}
+
+/**
+ * The sales register's „Cash sale" (owner, 2026-12-12): the cash sale an invoice was issued for opens its own page, and
+ * each till receipt that paid it (FR-23) its page, as the document's form links them; several, each under its number.
+ */
+function cashSaleLinks(row: Record<string, any>): ReportCellLink | undefined {
+  const receipts = (row.receiptRefs as { id: string; number: string }[] | undefined) ?? []
+  if (!receipts.length) return cashSaleHref(row.cashSaleId)
+  return [
+    ...(row.cashSaleNumber ? [{ label: String(row.cashSaleNumber), href: cashSaleHref(row.cashSaleId) ?? '' }] : []),
+    ...receipts.map(r => ({ label: r.number, href: journalHref(r.id) ?? '' })),
+  ]
+}
+
+/**
+ * A contact ledger's document: a movement no document carries on its page, a cash sale on its own, a proforma and an
+ * offer on theirs, the rest on the invoice form, as before (the ledger's row names no direction).
+ */
+function contactLedgerHref(row: Record<string, any>): string | undefined {
+  const id = row.documentId
+  if (row.documentType === STOCK_MOVEMENT_TYPE) return movementHref(id)
+  if (row.documentType === 'proforma') return proformaHref(id)
+  if (row.documentType === 'offer') return offerHref(id)
+  return salesDocumentHref(id, row.documentType)
+}
+
+/** A product ledger's document: its invoice, else its movement. */
+function productLedgerHref(row: Record<string, any>): string | undefined {
+  return row.invoiceId ? invoiceHref(row.invoiceId) : movementHref(row.documentId)
 }
 
 // ── The registry ────────────────────────────────────────────────────────────
@@ -187,13 +245,16 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     cap: 'valuation.view',
     params: [
       { key: 'warehouseId', type: 'warehouse', labelKey: 'reports.params.warehouse' },
+      // FR-34.42: the Products list's filters and a multi-selection of articles.
+      { key: 'productFilter', type: 'productFilter', labelKey: 'reports.params.products' },
       { key: 'includeZero', type: 'bool', labelKey: 'reports.params.includeZeroStock', default: false },
     ],
     outputs: ['table', 'xlsx', 'pdf'],
     view: 'runner',
     route: '/inventory-valuation',
     handler: runInventoryValuation,
-    drilldown: (row) => (row.productId ? `/inventory/products/${row.productId}/edit` : undefined),
+    drilldown: (row) => productHref(row.productId),
+    links: { sku: (row) => productHref(row.productId), name: (row) => productHref(row.productId) },
   },
 
   // ── FR-07 (#16) — „Складови операции" ──
@@ -227,10 +288,11 @@ export const REPORT_REGISTRY: ReportEntry[] = [
           { value: 'dispatch_note', labelKey: 'reports.docTypes.dispatch_note' },
         ],
       },
-      { key: 'productId', type: 'product', labelKey: 'reports.params.product' },
-      { key: 'categoryId', type: 'category', labelKey: 'reports.params.productGroup' },
+      // FR-34.42: the Products list's filters and articles; the Contacts list's filters and contacts. An old link's
+      // `productId` / `categoryId` / `contactId` still opens on its filter (FR-34.43).
+      { key: 'productFilter', type: 'productFilter', labelKey: 'reports.params.products' },
       {
-        key: 'contactId', type: 'contact', labelKey: 'reports.params.contact',
+        key: 'contactFilter', type: 'contactFilter', labelKey: 'reports.params.contacts',
         // Sales list customers, purchases list suppliers — the docx's rule.
         contactSideFrom: { param: 'operation', map: { sales: 'customer', purchases: 'supplier' } },
       },
@@ -247,7 +309,68 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/warehouse-operations',
     handler: runWarehouseOperations,
-    drilldown: (row) => (row.productId ? `/inventory/products/${row.productId}/edit` : undefined),
+    drilldown: (row) => productHref(row.productId),
+    // Per document: its invoice (a bill on the bill form), else the movement; per article: the article.
+    links: {
+      documentNumber: (row) => (row.invoiceId
+        ? row.invoiceDirection === 'incoming' ? billHref(row.invoiceId) : salesDocumentHref(row.invoiceId, row.docType)
+        : movementHref(row.movementId)),
+      contactName: (row) => contactHref(row.contactId),
+      sku: (row) => productHref(row.productId),
+      name: (row) => productHref(row.productId),
+    },
+  },
+
+  // ── FR-34 (#1324) — „Рентабилност" ──
+  {
+    id: 'profitability',
+    category: 'inventory',
+    // FR-34.3 / FR-27.11.C.1: cost figures through and through.
+    fieldGroup: 'costs',
+    labelKey: 'reports.profitability.label',
+    descriptionKey: 'reports.profitability.description',
+    icon: 'mdi-finance',
+    permission: 'inventory.read',
+    // The sales side of warehouse operations, read by the same pipeline: the same capability.
+    cap: 'movements.view',
+    params: [
+      { key: 'period', type: 'period', labelKey: 'reports.params.period', default: { preset: 'this_month' } },
+      { key: 'warehouseId', type: 'warehouse', labelKey: 'reports.params.warehouse' },
+      {
+        key: 'docTypes', type: 'multiselect', labelKey: 'reports.params.docTypes',
+        options: [
+          { value: 'invoice', labelKey: 'reports.docTypes.invoice' },
+          { value: 'cash_sale', labelKey: 'reports.docTypes.cash_sale' },
+          { value: 'credit_note', labelKey: 'reports.docTypes.credit_note' },
+          { value: 'debit_note', labelKey: 'reports.docTypes.debit_note' },
+          { value: 'dispatch_note', labelKey: 'reports.docTypes.dispatch_note' },
+        ],
+      },
+      {
+        // FR-34.4: an ORDERED list of one to six dimensions; the handler refuses a repeat and, for a caller without
+        // bills, a supplier dimension (FR-34.6).
+        key: 'groupBy', type: 'multiselect', labelKey: 'reports.params.groupBy', default: ['product'],
+        options: PROFIT_DIMENSIONS.map(d => ({
+          value: d,
+          labelKey: `reports.profitability.dims.${d}`,
+          ...(d === 'supplier' || d === 'supplierTag' ? { needs: 'bills' as const } : {}),
+        })),
+      },
+      // FR-34.20, .21: the Products list's filters and articles (its supplier filter refused without bills, as the
+      // list refuses it); the Contacts list's filters and customers, matched on the sale's EFFECTIVE customer.
+      { key: 'productFilter', type: 'productFilter', labelKey: 'reports.params.products' },
+      { key: 'contactFilter', type: 'contactFilter', labelKey: 'reports.params.contacts', contactSide: 'customer' },
+      {
+        // #1341: the cost of a line: the stock's (FR-34.3), or the article's purchase price on its card.
+        key: 'costBasis', type: 'select', labelKey: 'reports.params.costBasis', default: 'stock',
+        options: PROFIT_COST_BASES.map(b => ({ value: b, labelKey: `reports.costBases.${b}` })),
+      },
+    ],
+    outputs: ['table', 'xlsx', 'pdf'],
+    // Its own page (the tree, FR-34.10), driven by the run and export routes.
+    view: 'custom',
+    route: '/profitability',
+    handler: runProfitability,
   },
 
   // ── FR-08 (#17) — „История на продажбите" ──
@@ -288,38 +411,38 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/sales-history',
     handler: runSalesHistory,
-    drilldown: (row) =>
-      row.rowType === 'pos'
-        ? `/invoicing/cash-sales/${row.posId}/view`
-        : row.invoiceId
-          // A cash sale opens on its own page; the invoice form would show it as an invoice (FR-21.3),
-          // and a storno on the journal's, where it reads as a storno.
-          ? row.docType === 'cash_sale'
-            ? `/invoicing/cash-sales/${row.invoiceId}/edit`
-            : row.docType === 'cash_storno'
-              ? `/invoicing/cash-sales/${row.invoiceId}/view`
-              : `/invoicing/invoices/${row.invoiceId}/edit`
-          : undefined,
+    drilldown: salesHistoryHref,
+    links: {
+      number: salesHistoryHref,
+      contactName: (row) => contactHref(row.contactId),
+      // An invoice's own number; a cash sale's invoices, each to its own page.
+      invoiceNumber: (row) => (row.docType === 'invoice'
+        ? invoiceHref(row.invoiceId)
+        : (row.invoiceRefs as { id: string; number: string }[] | undefined)
+            ?.map(i => ({ label: i.number, href: invoiceHref(i.id) ?? '' }))),
+    },
   },
 
   // ── P2: the document registers ──
   // Same three populations as `POST /invoicing/export/kind/:kind`, as runnable tables.
   ...(['outgoing', 'incoming', 'cash_register'] as const).map<ReportEntry>(kind => {
+    // Where a row's document opens: an invoice or a note on the invoice form, a bill on the bill form, a cash sale on
+    // its own page and a storno on the journal's, where it reads as a storno.
     const spec = {
       outgoing: {
         id: 'sales-documents', category: 'sales' as const, icon: 'mdi-file-document-outline',
-        i18n: 'salesDocuments', drilldownApp: '/invoicing/invoices', cap: 'sales-docs.view' as const,
-        contactSide: 'customer' as const,
+        i18n: 'salesDocuments', cap: 'sales-docs.view' as const, contactSide: 'customer' as const,
+        documentHref: (row: Record<string, any>) => salesDocumentHref(row.invoiceId, row.docType),
       },
       incoming: {
         id: 'purchase-documents', category: 'purchase' as const, icon: 'mdi-file-import-outline',
-        i18n: 'purchaseDocuments', drilldownApp: '/invoicing/bills', cap: 'bills.view' as const,
-        contactSide: 'supplier' as const,
+        i18n: 'purchaseDocuments', cap: 'bills.view' as const, contactSide: 'supplier' as const,
+        documentHref: (row: Record<string, any>) => billHref(row.invoiceId),
       },
       cash_register: {
         id: 'cash-register', category: 'sales' as const, icon: 'mdi-cash-register',
-        i18n: 'cashRegister', drilldownApp: '/invoicing/cash-sales', cap: 'cash-sales.view' as const,
-        contactSide: 'customer' as const,
+        i18n: 'cashRegister', cap: 'cash-sales.view' as const, contactSide: 'customer' as const,
+        documentHref: (row: Record<string, any>) => salesDocumentHref(row.invoiceId, row.docType),
       },
     }[kind]
 
@@ -352,12 +475,13 @@ export const REPORT_REGISTRY: ReportEntry[] = [
       view: 'runner',
       route: `/${spec.id}`,
       handler: makeDocumentsReport(kind),
-      // A storno reads as a storno on the journal's page; the cash-sale form would show a sale.
-      drilldown: (row) => (!row.invoiceId
-        ? undefined
-        : row.docType === 'cash_storno'
-          ? `/invoicing/cash-sales/${row.invoiceId}/view`
-          : `${spec.drilldownApp}/${row.invoiceId}/edit`),
+      drilldown: spec.documentHref,
+      // The number opens the document, the cash sale an invoice was issued for its own page, the contact its form.
+      links: {
+        number: spec.documentHref,
+        contactName: (row) => contactHref(row.contactId),
+        ...(kind === 'outgoing' ? { cashSale: cashSaleLinks } : {}),
+      },
     }
   }),
 
@@ -392,11 +516,13 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/contact-ledger',
     handler: runContactLedger,
-    drilldown: (row) => (!row.documentId
-      ? undefined
-      : row.documentType === STOCK_MOVEMENT_TYPE
-        ? `/inventory/movements/${row.documentId}`
-        : `/invoicing/invoices/${row.documentId}/edit`),
+    drilldown: contactLedgerHref,
+    links: {
+      documentNumber: contactLedgerHref,
+      movementNumbers: (row) => (row.movementRefs as { id: string; number: string }[] | undefined)
+        ?.map(m => ({ label: m.number, href: movementHref(m.id) ?? '' })),
+      productName: (row) => productHref(row.productId),
+    },
   },
   {
     id: 'product-ledger',
@@ -416,12 +542,8 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/product-ledger',
     handler: runProductLedger,
-    drilldown: (row) =>
-      row.invoiceId
-        ? `/invoicing/invoices/${row.invoiceId}/edit`
-        : row.documentId
-          ? `/inventory/movements/${row.documentId}`
-          : undefined,
+    drilldown: productLedgerHref,
+    links: { documentRef: productLedgerHref, contactName: (row) => contactHref(row.contactId) },
   },
 
   // ── P2: stock ──
@@ -435,8 +557,8 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     cap: 'stock-levels.view',
     params: [
       { key: 'warehouseId', type: 'warehouse', labelKey: 'reports.params.warehouse' },
-      { key: 'productId', type: 'product', labelKey: 'reports.params.product' },
-      { key: 'categoryId', type: 'category', labelKey: 'reports.params.productGroup' },
+      // FR-34.42 / .43: as warehouse operations.
+      { key: 'productFilter', type: 'productFilter', labelKey: 'reports.params.products' },
       {
         key: 'groupBy', type: 'select', labelKey: 'reports.params.groupBy', default: 'warehouse',
         options: [
@@ -452,6 +574,7 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     route: '/stock-levels',
     handler: runStockLevels,
     drilldown: (row) => (row.productId ? `/inventory/products/${row.productId}/levels` : undefined),
+    links: { sku: (row) => productHref(row.productId), name: (row) => productHref(row.productId) },
   },
   {
     id: 'stock-movements',
@@ -472,7 +595,8 @@ export const REPORT_REGISTRY: ReportEntry[] = [
         options: MOVEMENT_STATUS_OPTIONS.map(s => ({ value: s, labelKey: `invoicing.status.${s}` })),
       },
       { key: 'warehouseId', type: 'warehouse', labelKey: 'reports.params.warehouse' },
-      { key: 'productId', type: 'product', labelKey: 'reports.params.product' },
+      // FR-34.42 / .43: as warehouse operations. Its contact stays one contact (FR-34.42 names warehouse operations').
+      { key: 'productFilter', type: 'productFilter', labelKey: 'reports.params.products' },
       { key: 'contactId', type: 'contact', labelKey: 'reports.params.contact' },
       {
         key: 'groupBy', type: 'select', labelKey: 'reports.params.groupBy', default: 'line',
@@ -486,7 +610,13 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/stock-movements',
     handler: runStockMovements,
-    drilldown: (row) => (row.movementId ? `/inventory/movements/${row.movementId}` : undefined),
+    drilldown: (row) => movementHref(row.movementId),
+    links: {
+      movementNumber: (row) => movementHref(row.movementId),
+      sku: (row) => productHref(row.productId),
+      productName: (row) => productHref(row.productId),
+      contactName: (row) => contactHref(row.contactId),
+    },
   },
 
   // ── P2: purchasing ──
@@ -512,7 +642,13 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/order-sheet',
     handler: runOrderSheet,
-    drilldown: (row) => (row.orderId ? `/invoicing/orders/${row.orderId}` : undefined),
+    drilldown: (row) => orderHref(row.orderId),
+    links: {
+      orderNumber: (row) => orderHref(row.orderId),
+      supplierName: (row) => contactHref(row.supplierId),
+      sku: (row) => productHref(row.productId),
+      description: (row) => productHref(row.productId),
+    },
   },
 
   // ── FR-25: the books, as the accountant reads them ──
@@ -529,6 +665,7 @@ export const REPORT_REGISTRY: ReportEntry[] = [
     view: 'runner',
     route: '/accounting-trial-balance',
     handler: runAccountingTrialBalance,
+    links: { code: (row) => accountHref(row.accountId), name: (row) => accountHref(row.accountId) },
   },
   {
     id: 'accounting-analytic-balance',
@@ -628,5 +765,5 @@ export function reportById(id: string): ReportEntry | undefined {
 
 /** The catalog (FR-6.7): the entries this caller may see, in registry order. */
 export function listReportsFor(user: ReportCaller | null | undefined): ReportMeta[] {
-  return REPORT_REGISTRY.filter(e => canAccessReport(e, user)).map(toReportMeta)
+  return REPORT_REGISTRY.filter(e => canAccessReport(e, user)).map(e => offeredTo(toReportMeta(e), user))
 }

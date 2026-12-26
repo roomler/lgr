@@ -9,6 +9,8 @@
 //!   machine's own clock and zone).
 //! - **Never under a till:** no POS session open, no fiscal command in flight, by the API's own
 //!   account. An API that cannot say is a till that may be busy.
+//! - **Never under a till in its turn** (B56, row 84): while a till holds its turn (the API's
+//!   `tillTurn`), for at most 15 minutes from its install; shut when the API cannot say.
 //! - **Not right after the network changed** (10 minutes): a DHCP renewal or a VPN coming up is a
 //!   poor moment to download a few hundred megabytes.
 //! - **Seven windows blocked by open sessions raise an alarm** (status and the health frame), and
@@ -23,8 +25,22 @@
 //!   (`update/last-attempt.json`), and while it failed for the version offered, and the helper has
 //!   not been woken for it since, the state is `failing`, with the error and the next try. Never
 //!   `installing`, which holds the night's restart for libraries (`night_restart.rs`).
+//! - **Settled** (B46, FR-20.123): a confirmed version keeps the way back to the version before open
+//!   for seven days on which it ran (`install.rs#WayBack`). The supervisor wakes the helper once for
+//!   each date not yet counted ([`day_to_count`]), and the helper counts it and settles the version on
+//!   the last. Meanwhile no newer version is woken for, and the status (`wayBack`, beside `reason`)
+//!   and the frame to the cloud say until when.
+//! - **A till below the release's desktop line** (B47, FR-20.126): the gate reads the fifth line of
+//!   the version's signed `HOME.json` (`install.rs#ReleaseLines`), the oldest desktop app it needs,
+//!   once that version is on disk, and keeps it for its offer: while a till registered to the server
+//!   and not revoked runs below it (the API's `desktopApps`), the gate is closed by that till, and
+//!   each such window counts toward the alarm, the till named ([`desktop_line`], [`tills_below`]).
+//! - **The mark of a switch or of a way back** (B47, row 21): while the update state marks an attempt
+//!   this supervisor runs, or a way back a person asked, the supervisor wakes the helper whenever none
+//!   runs, so a helper ended inside a watch takes it up again ([`mark_wake_due`]).
 
 use crate::install::{self, LastAttempt, Root, UpdateState};
+use crate::serving::Serving;
 use crate::supervisor::{Registrar, Supervisor};
 
 use crate::version;
@@ -47,6 +63,12 @@ const NETWORK_SETTLE: Duration = Duration::from_secs(10 * 60);
 const WAKE_EVERY: Duration = Duration::from_secs(60 * 60);
 /// FR-20.20: windows blocked by open sessions before the alarm.
 pub const ALARM_WINDOWS: usize = 7;
+/// B47: how often the supervisor looks at the update state's mark ([`mark_wake_due`]).
+const MARK_LOOK: Duration = Duration::from_secs(15);
+/// B47: how often it wakes the helper for a mark that stands: a wake while a run goes on starts none
+/// (systemd merges it, the SCM starts only a stopped service), and a run that ends with the mark still
+/// standing is not started again at once.
+pub const MARK_WAKE_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
@@ -165,6 +187,49 @@ pub struct GateFacts {
     pub network_changed_secs_ago: Option<u64>,
     pub pos_open: Option<u64>,
     pub fiscal_in_flight: Option<u64>,
+    /// B47: the desktop app the version to install needs, and the tills below it; B47 mend 3 (F-E):
+    /// `Err` naming the file when that version's `HOME.json` cannot be read.
+    pub desktop: Option<std::result::Result<DesktopNeed, String>>,
+    /// B56 (#1287, row 84): whether a till holds its turn, as the API says it (`tillTurn`); None when
+    /// it cannot say.
+    pub till_turn: Option<TillTurn>,
+}
+
+/// B56 (#1287, row 84): a till that holds its turn, and how long ago its install began (None: not
+/// yet begun, or a yes with no install named). The gate waits for it, 15 minutes at most from that
+/// install: the time the till's own check is kept to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TillTurn {
+    pub held: bool,
+    pub install_secs_ago: Option<u64>,
+}
+
+impl TillTurn {
+    /// Whether it holds a gate now: the update's, and the night's restart for libraries.
+    pub fn holds(&self) -> bool {
+        self.held && self.install_secs_ago.is_none_or(|s| s < TILL_TURN_WAIT.as_secs())
+    }
+}
+
+/// B56: how long the gate waits for a till in its turn, from that till's install.
+pub const TILL_TURN_WAIT: Duration = Duration::from_secs(15 * 60);
+
+/// B56: the API's `tillTurn`, or None when it does not say (an API that cannot read it, or none).
+pub fn till_turn_from(api: &serde_json::Value) -> Option<TillTurn> {
+    let t = &api["tillTurn"];
+    Some(TillTurn { held: t["held"].as_bool()?, install_secs_ago: t["installSecsAgo"].as_u64() })
+}
+
+/// B47 (FR-20.126, row 30): the fifth line of the version to install, and the tills that run below it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopNeed {
+    /// The version to install.
+    pub release: String,
+    /// The oldest desktop app it needs.
+    pub need: String,
+    /// The tills registered to the server and not revoked that run below it, by name
+    /// ([`tills_below`]); None when the API cannot say which desktop app each till runs.
+    pub below: Option<Vec<String>>,
 }
 
 pub fn gate(f: &GateFacts) -> Gate {
@@ -183,9 +248,219 @@ pub fn gate(f: &GateFacts) -> Gate {
         _ => {}
     }
     match f.fiscal_in_flight {
-        None => Gate::Closed { reason: "the API cannot say whether a fiscal command is in flight".into(), busy: true },
-        Some(n) if n > 0 => Gate::Closed { reason: "a fiscal command is in flight".into(), busy: true },
+        None => return Gate::Closed { reason: "the API cannot say whether a fiscal command is in flight".into(), busy: true },
+        Some(n) if n > 0 => return Gate::Closed { reason: "a fiscal command is in flight".into(), busy: true },
+        _ => {}
+    }
+    // B56 (row 84): a till in its turn holds the gate, 15 minutes at most from its install; shut, as
+    // for a busy till, when the API cannot say.
+    match f.till_turn {
+        None => return Gate::Closed { reason: "the API cannot say whether a till holds its turn".into(), busy: true },
+        Some(t) if t.holds() => {
+            return Gate::Closed { reason: "a till is updating in its turn".into(), busy: true };
+        }
+        _ => {}
+    }
+    // B47: a till below the desktop app the version needs holds it, and counts toward the alarm.
+    match &f.desktop {
+        // B47 mend 3 (F-E): a line that cannot be read holds the gate, as busy, naming the file (as N2
+        // refuses the helper's reads): never read as a release that needs nothing.
+        Some(Err(why)) => Gate::Closed { reason: format!("the desktop app the version to install needs is not known: {why}"), busy: true },
+        Some(Ok(DesktopNeed { release, need, below: None })) => Gate::Closed {
+            reason: format!("{release} needs desktop app {need} or newer, and the API cannot say which desktop app each till runs"),
+            busy: true,
+        },
+        Some(Ok(DesktopNeed { release, need, below: Some(below) })) if !below.is_empty() => Gate::Closed {
+            reason: format!("{release} needs desktop app {need} or newer, and {} run(s) older: update the desktop app there, or revoke a till that is gone", named(below)),
+            busy: true,
+        },
         _ => Gate::Open,
+    }
+}
+
+/// B47 (FR-20.126): after a way back, the steps of a version gone back from that changed what data
+/// means, as the API names them (`misread`, from the migration records each version gone back from
+/// wrote): the version that runs may read their data in its own older meaning until the next update
+/// applies them again. One line each, `id (applied by version): description`.
+pub fn misread_lines(api: &serde_json::Value) -> Vec<String> {
+    api["misread"]
+        .as_array()
+        .map(|steps| {
+            steps
+                .iter()
+                .filter_map(|s| {
+                    let id = s["id"].as_str()?;
+                    let by = s["appVersion"].as_str().unwrap_or("?");
+                    Some(match s["description"].as_str() {
+                        Some(d) if !d.is_empty() => format!("{id} (applied by {by}): {d}"),
+                        _ => format!("{id} (applied by {by})"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// B47 (FR-20.126): a till registered to the server and not revoked, as the API names it in its
+/// status (`desktopApps`): its name, and the desktop app it last said it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Till {
+    pub name: String,
+    pub version: Option<String>,
+}
+
+/// B47: the tills the API's own status names (`desktopApps`). None when it names none: no answer, or
+/// an API from before B47, which cannot say.
+pub fn tills_from(api: &serde_json::Value) -> Option<Vec<Till>> {
+    let list = api["desktopApps"].as_array()?;
+    Some(
+        list.iter()
+            .map(|t| Till {
+                name: t["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("a till with no name").chars().take(80).collect(),
+                version: t["version"].as_str().filter(|v| version::parse(v).is_some()).map(str::to_string),
+            })
+            .collect(),
+    )
+}
+
+/// B47: the tills of `tills` that run a desktop app below `need`, by name with what they run. A till
+/// whose version is not known counts: nothing says it runs what the release needs.
+pub fn tills_below(tills: &[Till], need: &str) -> Vec<String> {
+    tills
+        .iter()
+        .filter(|t| t.version.as_deref().is_none_or(|v| version::is_upgrade(v, need)))
+        .map(|t| match &t.version {
+            Some(v) => format!("{} (desktop app {v})", t.name),
+            None => format!("{} (desktop app not known)", t.name),
+        })
+        .collect()
+}
+
+/// B47: tills by name for a sentence: three at most, and how many more.
+pub fn named(tills: &[String]) -> String {
+    let shown = tills.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    match tills.len() {
+        n if n > 3 => format!("the tills {shown} and {} more", n - 3),
+        1 => format!("the till {shown}"),
+        _ => format!("the tills {shown}"),
+    }
+}
+
+/// B47: the fifth line kept for a version (`state/update-desktop-need.json`), so a later look holds
+/// the gate for its offer after the helper removed the bundle it did not switch to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct KeptLine {
+    pub version: String,
+    pub need: Option<String>,
+}
+
+/// B47: the release whose fifth line the gate reads: the newest version on disk above the one that
+/// runs and not on the failed list, as its signed `HOME.json` says it (the helper installs the
+/// version before it asks the gate the last time), or else what an earlier look `kept` for the
+/// offer's `candidate`. None: no version to install is known, or it says nothing (a home from
+/// before B47). B47 mend 3 (F-E): `Err` naming the file when that version's `HOME.json` cannot be
+/// read: never the line kept for the offer, nor none, which would open the gate.
+pub fn desktop_line(root: &Root, running: &str, failed: &[String], kept: Option<&KeptLine>, candidate: Option<&str>) -> Option<std::result::Result<KeptLine, String>> {
+    let on_disk = version::newest_first(root.installed().iter().map(String::as_str))
+        .into_iter()
+        .find(|v| version::is_upgrade(running, v) && !failed.contains(v));
+    if let Some(v) = on_disk {
+        return Some(install::ReleaseLines::read(&root.version_dir(&v)).map(|lines| KeptLine { version: v, need: lines.oldest_desktop }).map_err(|e| format!("{e:#}")));
+    }
+    kept.filter(|k| candidate == Some(k.version.as_str()) && version::is_upgrade(running, &k.version)).cloned().map(Ok)
+}
+
+/// B47 (row 21): whether the supervisor wakes the helper now for the update state's mark: an attempt
+/// whose version this supervisor runs (a switch being watched), a way back a person asked, or a way
+/// back the helper marked and has not made, or a return to the version a person left that is saved
+/// and not made (B47 mend, F4: with no attempt, the state names another version than the one that
+/// runs, whether that one is on the failed list or not); and not within [`MARK_WAKE_EVERY`] of the
+/// last wake (`since_last`).
+///
+/// B47 mend 3 (F-A): and while a return is not yet judged (`return_pending`), the version returned to
+/// running or not, so a helper ended inside its watch is taken up; but never for a return judged
+/// failed, after which a person acts and a run of the helper has nothing to do.
+///
+/// B47 mend 4 (finding 2): except once the version returned to runs again after that verdict (a
+/// person restarted it): the run that is woken watches it, and ends the record and its alarm.
+///
+/// B47 mend 5 (F1): "runs again" is a supervisor started AFTER the verdict, told by its run (`own`:
+/// this process and its start) from the one judged ([`install::Returned::started_after_verdict`]).
+/// Never the supervisor that was judged, which runs on with its API restarted forever (`backoff.rs`,
+/// `Restart=always`): woken for it, a helper would be asked every minute with no end, or end the
+/// alarm at a moment its crash loop served.
+pub fn mark_wake_due(state: Option<&UpdateState>, running: &str, own: &install::SupervisorRun, since_last: Option<Duration>) -> bool {
+    mark_wake_due_at(state, running, own, since_last, install::now_secs())
+}
+
+/// [`mark_wake_due`] at `now` (unix seconds).
+///
+/// B47 mend 6 (F1): while the service's pointing at the state's version has failed (recorded by
+/// `helper.rs#ensure_serving`), the version that runs is not woken for every minute because it is not
+/// the state's: each run would try the pointing again and fail. It is woken once the pointing's next
+/// try is due (`Tries::next_at`: a minute, doubled, 16 minutes at most), and that run points with no
+/// stop and restarts only once the service names the state's version: never a flap.
+///
+/// B47 mend 7 (F2): a restart owed to the state's version after one was found lost
+/// (`ServingFault::restarted`) is woken for once its wait has passed, never every minute: the run
+/// woken restarts it then, a minute, doubled, 16 minutes apart at most. (F3) The rest of a pointing
+/// (the firewall rule) is woken for once its wait has passed, like a pointing.
+pub fn mark_wake_due_at(state: Option<&UpdateState>, running: &str, own: &install::SupervisorRun, since_last: Option<Duration>, now: i64) -> bool {
+    let Some(s) = state else { return false };
+    let person_needed = s.return_live().is_some_and(|r| r.version == s.current && r.person_needed());
+    let started_again = s.return_live().is_some_and(|r| r.version == running && r.started_after_verdict(own));
+    let pointing = s.serving.as_ref().and_then(|f| f.pointing.as_ref());
+    let rest = s.serving.as_ref().and_then(|f| f.rest.as_ref());
+    let owed = s.serving.as_ref().and_then(|f| f.restarted.as_ref());
+    let marked = s.going_back.is_some()
+        || s.attempting.as_ref().is_some_and(|a| a.version == running)
+        || s.return_pending().is_some()
+        || started_again
+        || pointing.is_some_and(|p| now >= p.next_at())
+        || rest.is_some_and(|r| now >= r.next_at())
+        || (s.attempting.is_none() && !s.current.is_empty() && s.current != running && !person_needed && pointing.is_none() && owed.is_none_or(|o| now >= o.next_at()));
+    marked && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)
+}
+
+/// #1414 (F2): `update apply`'s switch, marked and not yet made, woken for a minute apart as a way back's
+/// mark is: an attempt of an operator's (`by`), of another version than the one that runs, while the
+/// service still names the one that runs (`pointer`, asked only then; None, as when it cannot be read,
+/// never wakes). The run woken makes the switch (`reconcile`: the wait, the stop, the pointers, the
+/// restart). ⚠ Never once the service names the attempt's version, the switch made: its restart lost,
+/// every run woken would take `restart_lost`'s backup. Nor while a pointing fault stands, which
+/// [`mark_wake_due_at`] wakes for once its wait has passed.
+pub fn apply_wake_due(state: Option<&UpdateState>, running: &str, pointer: &dyn Fn() -> Option<String>, since_last: Option<Duration>) -> bool {
+    let Some(s) = state else { return false };
+    let unmade = s.attempting.as_ref().is_some_and(|a| a.by == "operator" && a.version != running && a.version == s.current);
+    unmade && s.serving.as_ref().is_none_or(|f| f.pointing.is_none()) && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY) && pointer().as_deref() == Some(running)
+}
+
+/// B47 mend (F6): the wake, spawned at the supervisor's own start (`main.rs`) on a versioned home
+/// whose helper a service manager runs, whatever the automatic updates' settings, the HTTPS client
+/// or the boot nonce: a way back is made and watched with none of them.
+pub fn spawn_wake(root: Option<Root>, serving: Arc<Serving>, data: PathBuf) -> Option<tokio::task::JoinHandle<()>> {
+    let root = root.filter(|_| Elsewhere::here().is_none())?;
+    // B47 mend 5 (F1): this run of the supervisor, as the helper records the one it judged.
+    let own = install::SupervisorRun { pid: std::process::id(), started: Some(install::now_secs()) };
+    Some(tokio::spawn(wake_while_marked(root, serving, data, own)))
+}
+
+/// B47: the loop of [`mark_wake_due`], for as long as the supervisor runs.
+async fn wake_while_marked(root: Root, serving: Arc<Serving>, data: PathBuf, own: install::SupervisorRun) {
+    let mut last: Option<Instant> = None;
+    loop {
+        let running = serving.version();
+        let state = UpdateState::load(&root).ok();
+        let since_last = last.map(|t| t.elapsed());
+        if mark_wake_due(state.as_ref(), &running, &own, since_last) || apply_wake_due(state.as_ref(), &running, &|| crate::pointer::service_version(&root), since_last) {
+            tracing::info!(version = %running, "the update state marks a switch or a way back: waking the update helper, which takes its watch up");
+            match crate::pointer::wake_helper(&data) {
+                Ok(()) => last = Some(Instant::now()),
+                Err(e) => tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken"),
+            }
+        }
+        tokio::time::sleep(MARK_LOOK).await;
     }
 }
 
@@ -305,6 +580,174 @@ pub fn installed_by_package_waiting(state: Option<&UpdateState>, running: &str) 
     (a.by == "package" && a.version != running).then(|| a.version.clone())
 }
 
+/// B46: the date the helper is woken to count as a day the version that runs ran on: today, when the
+/// version that runs is the confirmed one, its way back is open and today is not counted yet.
+pub fn day_to_count(state: Option<&UpdateState>, running: &str, today: Option<time::Date>) -> Option<time::Date> {
+    let (s, today) = (state?, today?);
+    if s.attempting.is_some() || s.current != running {
+        return None;
+    }
+    match s.way_back(running) {
+        install::WayBack::Open { days } if !days.contains(&today.to_string()) => Some(today),
+        _ => None,
+    }
+}
+
+/// B46: the date to wake the helper for now ([`day_to_count`]), at most once an hour for the same
+/// date: `last` is the date it was last woken for, and how long ago. A new date wakes it at once.
+pub fn day_wake_due(state: Option<&UpdateState>, running: &str, today: Option<time::Date>, last: Option<(time::Date, Duration)>) -> Option<time::Date> {
+    let date = day_to_count(state, running, today)?;
+    last.is_none_or(|(d, ago)| d != date || ago >= WAKE_EVERY).then_some(date)
+}
+
+/// What the loop does with the version on offer, at one look ([`offer_step`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OfferStep<'a> {
+    Nothing,
+    /// Wake the helper for it.
+    Wake(&'a str),
+    /// A window a till kept it out of: counted against the tills.
+    Count(&'a str),
+}
+
+/// What the loop does with `candidate`: `held` (a version a package installed waits for its start, or
+/// B46's way back is open) does nothing with any offer, nor counts a window against the tills; a
+/// SUPTO version that waits neither; an open gate wakes the helper, at most once an hour for one
+/// version (`last_wake`: the version last woken for, and how long ago); a till that keeps the gate
+/// closed counts the window.
+pub fn offer_step<'a>(candidate: Option<&'a Candidate>, gate: &Gate, held: bool, last_wake: Option<(&str, Duration)>) -> OfferStep<'a> {
+    match (candidate, gate) {
+        _ if held => OfferStep::Nothing,
+        // FR-20.50: not before its declaration, whatever the gate says; nothing is counted.
+        (None, _) | (Some(Candidate { supto_waiting: Some(_), .. }), _) => OfferStep::Nothing,
+        (Some(Candidate { version: v, .. }), Gate::Open) => {
+            if last_wake.is_none_or(|(w, ago)| w != v || ago >= WAKE_EVERY) {
+                OfferStep::Wake(v)
+            } else {
+                OfferStep::Nothing
+            }
+        }
+        (Some(Candidate { version: v, .. }), Gate::Closed { busy: true, .. }) => OfferStep::Count(v),
+        (Some(_), Gate::Closed { .. }) => OfferStep::Nothing,
+    }
+}
+
+/// B46-W3 N3: what one look of the loop ([`Updates::run`]) makes of the update state as it loaded
+/// (`loaded`; None where nothing is versioned).
+struct Held<'a> {
+    /// The state, when it could be read.
+    state: Option<UpdateState>,
+    /// #1062: a version a package installed, waiting for the service's next start.
+    waiting: Option<String>,
+    /// B46: the way back the status reports, a missing state's own ([`missing_way_back`]) included.
+    way_back: serde_json::Value,
+    /// What is done with the offer: nothing while a version waits or the way back is open
+    /// ([`offer_step`]).
+    step: OfferStep<'a>,
+}
+
+/// [`Held`], from what one look of the loop read: the state, the version that runs, today, the
+/// offer, the gate, and the version the helper was last woken for and how long ago.
+fn held_look<'a>(loaded: Option<Result<UpdateState>>, running: &str, today: Option<time::Date>, candidate: Option<&'a Candidate>, gate: &Gate, last_wake: Option<(&str, Duration)>) -> Held<'a> {
+    let missing = matches!(&loaded, Some(Err(e)) if UpdateState::is_missing(e));
+    let state = loaded.and_then(Result::ok);
+    let waiting = installed_by_package_waiting(state.as_ref(), running);
+    // B46-W2 F2: a state missing on a versioned root is held, and the status says so.
+    let way_back = if missing { missing_way_back(running) } else { way_back_of(state.as_ref(), running, today) };
+    let open = open_reason(&way_back).is_some();
+    let step = offer_step(candidate, gate, waiting.is_some() || open, last_wake);
+    Held { state, waiting, way_back, step }
+}
+
+/// B46-W2 F2: what the status says while the update state is missing on a root with versions on disk
+/// (`install::StateMissing`): held, why, and how it ends.
+pub fn missing_way_back(running: &str) -> serde_json::Value {
+    serde_json::json!({ "version": running, "confirmed": false, "settled": false, "stateMissing": true, "reason": install::STATE_MISSING_REASON })
+}
+
+/// B46: the day the way back closes at the earliest, if the version runs every day from `today` on.
+pub fn open_until(days: &[String], today: time::Date) -> time::Date {
+    let left = install::SETTLE_DAYS.saturating_sub(days.len()).max(1);
+    let ahead = if days.contains(&today.to_string()) { left } else { left - 1 };
+    today.checked_add(time::Duration::days(ahead as i64)).unwrap_or(today)
+}
+
+/// B46: what the status says of the way back from the version that runs (`wayBack`): whether it is
+/// confirmed and settled, and while it is open, the days counted and until when. Null where there is
+/// no update state (an install nothing versions, or a state that cannot be read).
+pub fn way_back_of(state: Option<&UpdateState>, running: &str, today: Option<time::Date>) -> serde_json::Value {
+    let Some(s) = state else { return serde_json::Value::Null };
+    let mut v = way_back_alone(s, running, today);
+    // B47 (FR-20.126): a way back a person asked, while it is watched; the return, said loudly; and
+    // how many ways back the state recorded (row 91).
+    if let Some(m) = &s.going_back {
+        v["goingBack"] = serde_json::json!({ "left": m.left, "to": m.to, "at": rfc3339(m.at), "by": m.by, "reason": m.reason, "ask": m.ask });
+    }
+    // B47 mend 3 (F-F, row 73): with the return's own verdict: being made, made, or failed too.
+    // B47 mend 4 (findings 2, 3): only a record that has not ended, and what runs while it is made.
+    if let Some(r) = s.return_live() {
+        v["returned"] = serde_json::json!({
+            "version": r.version,
+            "from": r.from,
+            "at": rfc3339(r.at),
+            "reason": r.reason,
+            "ran": r.verdict.as_ref().map(|v| v.ran),
+            "returnReason": r.verdict.as_ref().filter(|v| !v.ran).map(|v| v.reason.clone()),
+            "personNeeded": r.person_needed(),
+            "restarts": r.restarts,
+            "seen": (!r.seen.is_empty() && r.verdict.is_none()).then(|| r.seen.clone()),
+            "said": if r.person_needed() { format!("the way back and the return both failed: {}", r.said()) } else { format!("the way back failed: {}", r.said()) },
+        });
+    }
+    if s.ways_back > 0 {
+        v["waysBack"] = s.ways_back.into();
+    }
+    v
+}
+
+/// B46: [`way_back_of`], of the version that runs alone.
+fn way_back_alone(s: &UpdateState, running: &str, today: Option<time::Date>) -> serde_json::Value {
+    let c = s.confirmation.as_ref().filter(|c| c.version == running);
+    match s.way_back(running) {
+        install::WayBack::NotConfirmed(_) => serde_json::json!({ "version": running, "confirmed": false, "settled": false }),
+        install::WayBack::Settled => serde_json::json!({
+            "version": running,
+            "confirmed": true,
+            "settled": true,
+            "settledAt": c.and_then(|c| c.settled_at).and_then(rfc3339),
+            "settledBy": c.and_then(|c| c.settled_by.clone()),
+            // B46-W3: settled from a missing state, with no watch that confirmed it.
+            "unproven": c.is_some_and(|c| c.unproven),
+        }),
+        install::WayBack::Open { days } => serde_json::json!({
+            "version": running,
+            "confirmed": true,
+            "settled": false,
+            "to": s.previous,
+            "confirmedAt": c.and_then(|c| rfc3339(c.at)),
+            "daysCounted": days.len(),
+            "daysNeeded": install::SETTLE_DAYS,
+            "until": today.map(|t| open_until(&days, t).to_string()),
+        }),
+    }
+}
+
+/// B46: the reason the status gives while the way back is open: short enough for what global keeps
+/// of it (160 characters).
+fn open_reason(way_back: &serde_json::Value) -> Option<String> {
+    if way_back["stateMissing"] == true {
+        return Some(install::STATE_MISSING_REASON.to_string());
+    }
+    if way_back["confirmed"] != true || way_back["settled"] != false {
+        return None;
+    }
+    let to = way_back["to"].as_str().filter(|t| !t.is_empty()).unwrap_or("the version before");
+    Some(match way_back["until"].as_str() {
+        Some(until) => format!("the way back to {to} stays open until {until}: `lgr-server update settle` ends it sooner"),
+        None => format!("the way back to {to} stays open: `lgr-server update settle` ends it sooner"),
+    })
+}
+
 /// What one look found, for the status.
 pub struct Look<'a> {
     pub running: &'a str,
@@ -320,10 +763,21 @@ pub struct Look<'a> {
     /// Unix seconds (`next_try`).
     pub next_try: Option<i64>,
     pub checked_at: &'a str,
+    /// B46: [`way_back_of`].
+    pub way_back: &'a serde_json::Value,
 }
 
-/// The update status (`update` in the supervisor's status, and the health frame global keeps).
+/// The update status (`update` in the supervisor's status, and the health frame global keeps), with
+/// the way back from the version that runs (B46, `wayBack`) whatever else it says.
 pub fn status_of(l: &Look) -> serde_json::Value {
+    let mut v = update_status(l);
+    if !l.way_back.is_null() {
+        v["wayBack"] = l.way_back.clone();
+    }
+    v
+}
+
+fn update_status(l: &Look) -> serde_json::Value {
     // #1062: an update that waits, in the words every reader of the status knows (global keeps no
     // state it does not know). Never `installing`: nothing installs before that start, and the night
     // restart would wait for it in vain (`holds_night_restart`).
@@ -339,10 +793,28 @@ pub fn status_of(l: &Look) -> serde_json::Value {
             "checkedAt": l.checked_at,
         });
     }
+    let open = open_reason(l.way_back);
     let Some(c) = l.candidate else {
-        return serde_json::json!({ "state": "up-to-date", "running": l.running, "supto": l.supto, "auto": l.auto, "checkedAt": l.checked_at });
+        let mut v = serde_json::json!({ "state": "up-to-date", "running": l.running, "supto": l.supto, "auto": l.auto, "checkedAt": l.checked_at });
+        if let Some(reason) = open {
+            v["reason"] = reason.into();
+        }
+        return v;
     };
     let v = &c.version;
+    // B46: no newer version while the way back is open, and nothing counted against the tills.
+    if let Some(reason) = open {
+        return serde_json::json!({
+            "state": "deferred",
+            "running": l.running,
+            "supto": l.supto,
+            "available": v,
+            "reason": reason,
+            "blockedWindows": 0,
+            "alarm": false,
+            "checkedAt": l.checked_at,
+        });
+    }
     // FR-20.20: the windows open tills kept it out, counted whatever else is said.
     let blocked = if l.deferrals.version == *v { l.deferrals.windows.len() } else { 0 };
     let reason = match l.gate {
@@ -432,19 +904,21 @@ pub struct Updates {
     pub registrar: Arc<Registrar>,
     pub settings: Settings,
     pub egress: (u16, String),
-    pub running: String,
-    /// FR-20.50: the SUPTO version that runs (this build's).
-    pub supto: String,
+    /// Whose version is the one that runs, and its SUPTO version with it (FR-20.50): read at each look, never kept.
+    pub serving: Arc<Serving>,
     pub root: Option<Root>,
     deferrals_file: PathBuf,
+    /// B47: [`KeptLine`]'s file.
+    desktop_file: PathBuf,
     network: Mutex<(Vec<std::net::IpAddr>, Option<Instant>)>,
     pub status: Arc<Mutex<serde_json::Value>>,
 }
 
 impl Updates {
-    pub fn new(registrar: Arc<Registrar>, settings: Settings, egress: (u16, String), running: String, root: Option<Root>) -> Self {
+    pub fn new(registrar: Arc<Registrar>, settings: Settings, egress: (u16, String), serving: Arc<Serving>, root: Option<Root>) -> Self {
         let deferrals_file = registrar.data.join("state").join("update-deferrals.json");
-        Self { registrar, settings, egress, running, supto: crate::supto::this_build(), root, deferrals_file, network: Mutex::new((crate::certs::lan_addresses(), None)), status: Arc::new(Mutex::new(serde_json::Value::Null)) }
+        let desktop_file = registrar.data.join("state").join("update-desktop-need.json");
+        Self { registrar, settings, egress, serving, root, deferrals_file, desktop_file, network: Mutex::new((crate::certs::lan_addresses(), None)), status: Arc::new(Mutex::new(serde_json::Value::Null)) }
     }
 
     fn network_changed_secs_ago(&self) -> Option<u64> {
@@ -457,8 +931,30 @@ impl Updates {
         n.1.map(|t| t.elapsed().as_secs())
     }
 
-    /// The gate as it is now: the clock, the settings, the network, and the API's tills.
-    pub async fn gate_now(&self, api: ApiControl) -> (Gate, Option<time::Date>) {
+    /// B47: the desktop app the version to install needs ([`desktop_line`]), kept for the offer, and the
+    /// tills that run below it by the API's status.
+    fn desktop_need(&self, api: &serde_json::Value, candidate: Option<&str>) -> Option<std::result::Result<DesktopNeed, String>> {
+        let root = self.root.as_ref()?;
+        let failed: Vec<String> = UpdateState::load(root).map(|s| s.failed.into_iter().map(|f| f.version).collect()).unwrap_or_default();
+        let kept: Option<KeptLine> = std::fs::read_to_string(&self.desktop_file).ok().and_then(|t| serde_json::from_str(&t).ok());
+        let line = match desktop_line(root, &self.serving.version(), &failed, kept.as_ref(), candidate)? {
+            Ok(line) => line,
+            Err(why) => return Some(Err(why)),
+        };
+        if kept.as_ref() != Some(&line) {
+            if let Some(dir) = self.desktop_file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&self.desktop_file, serde_json::to_string(&line).unwrap_or_default());
+        }
+        let need = line.need?;
+        let below = tills_from(api).map(|t| tills_below(&t, &need));
+        Some(Ok(DesktopNeed { release: line.version, need, below }))
+    }
+
+    /// The gate as it is now: the clock, the settings, the network, and the API's tills; B47: and the
+    /// desktop app the version to install needs (`candidate`: the offer, when the loop asks).
+    pub async fn gate_now(&self, api: ApiControl, candidate: Option<&str>) -> (Gate, Option<time::Date>) {
         let local = local_now();
         let in_window = local.map(|(_, m)| in_window(m, self.settings.window)).unwrap_or(false);
         // The API's own account of its tills; none (not started, no answer in 2 s) is a busy till.
@@ -475,6 +971,8 @@ impl Updates {
             network_changed_secs_ago: self.network_changed_secs_ago(),
             pos_open: api["posOpen"].as_u64(),
             fiscal_in_flight: api["fiscalInFlight"].as_u64(),
+            desktop: self.desktop_need(&api, candidate),
+            till_turn: till_turn_from(&api),
         };
         (gate(&facts), local.and_then(|(d, m)| window_day(d, m, self.settings.window)))
     }
@@ -485,7 +983,7 @@ impl Updates {
         let Some(reg) = crate::register::current(&self.registrar.data) else {
             return crate::ipc::Response::error("this server is not registered with lgrai.app");
         };
-        let (gate, _) = self.gate_now(api).await;
+        let (gate, _) = self.gate_now(api, None).await;
         let token = match crate::node_key::NodeKey::load_or_create(&self.registrar.data) {
             Ok(key) => crate::register::fetch_token(&reg.server, &reg.node_id, &key, &self.registrar.client).await,
             Err(e) => Err(e),
@@ -505,7 +1003,7 @@ impl Updates {
     /// The gate alone (`update-gate`, #1069): what the helper asks right before a switch. No node
     /// token, so no network call: a network that fails after a two-hour backup closes nothing.
     pub async fn gate_answer(&self, api: ApiControl) -> crate::ipc::Response {
-        let (gate, _) = self.gate_now(api).await;
+        let (gate, _) = self.gate_now(api, None).await;
         crate::ipc::Response::status(serde_json::json!({ "gate": gate_json(&gate) }))
     }
 
@@ -531,27 +1029,35 @@ impl Updates {
             anyhow::bail!("global answered {status} for the server release");
         }
         let v = offer["version"].as_str().unwrap_or_default().to_string();
-        if offer["targets"][install::this_target()].is_null() || !version::is_upgrade(&self.running, &v) || self.failed(&v) {
+        if offer["targets"][install::this_target()].is_null() || !version::is_upgrade(&self.serving.version(), &v) || self.failed(&v) {
             return Ok(None);
         }
-        let supto_waiting = crate::supto::waits(&offer, Some(&self.supto));
+        let supto_waiting = crate::supto::waits(&offer, Some(&self.serving.supto()));
         Ok(Some(Candidate { version: v, supto_waiting }))
     }
 
     /// For as long as the supervisor runs.
     pub async fn run(self: Arc<Self>, sup: Arc<Supervisor>) {
+        self.run_from(sup, Elsewhere::here(), None).await
+    }
+
+    /// [`Updates::run`], with what installs elsewhere and an offer read before passed in.
+    async fn run_from(self: Arc<Self>, sup: Arc<Supervisor>, elsewhere: Option<Elsewhere>, mut candidate: Option<Candidate>) {
         if self.root.is_none() {
             self.set(serde_json::json!({ "state": "not-versioned", "note": "this home was not installed by a package: it updates with its package" }));
             return;
         }
-        let elsewhere = Elsewhere::here();
+        // B47 (row 21): the helper is woken whenever the update state marks a watch and none runs:
+        // by the supervisor's own start (`spawn_wake`, B47 mend F6), not here.
         let mut deferrals: Deferrals = std::fs::read_to_string(&self.deferrals_file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let (mut last_offer, mut candidate): (Option<Instant>, Option<Candidate>) = (None, None);
+        let mut last_offer: Option<Instant> = None;
         // The version, when (to space the wakes), and when by the wall clock (to compare with the
         // helper's last attempt, #952).
         let mut last_wake: Option<(String, Instant, i64)> = None;
         // The failed attempt last logged: once each, not every five minutes.
         let mut last_failure_said: Option<(String, i64)> = None;
+        // B46: the date the helper was last woken to count, and when.
+        let mut last_day_wake: Option<(time::Date, Instant)> = None;
         // A minute after start: the API first, and a crash loop never asks global on every start.
         tokio::time::sleep(Duration::from_secs(60)).await;
         loop {
@@ -564,33 +1070,49 @@ impl Updates {
                     Err(e) => tracing::warn!(error = %format!("{e:#}"), "the server release could not be checked"),
                 }
             }
+            let (running, supto) = (self.serving.version(), self.serving.supto());
+            // B52: what was handed over to since the offer was read is no offer any more.
+            candidate = candidate.filter(|c| version::is_upgrade(&running, &c.version));
             let now = time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default();
             // FR-20.12: nothing here installs (an image, updated by its tag): say what is offered, and
             // never wake a helper that is not there, nor count windows it could not have used.
             if let Some(elsewhere) = &elsewhere {
-                self.set(elsewhere.status(&self.running, &self.supto, self.settings.auto, candidate.as_ref().map(|c| c.version.as_str()), &now));
+                self.set(elsewhere.status(&running, &supto, self.settings.auto, candidate.as_ref().map(|c| c.version.as_str()), &now));
                 tokio::time::sleep(TICK).await;
                 continue;
             }
-            let (gate, day) = self.gate_now(sup.api_control()).await;
+            let (gate, day) = self.gate_now(sup.api_control(), candidate.as_ref().map(|c| c.version.as_str())).await;
             // #1062: a version a package installed, waiting for the service's next start. The helper
             // is not woken for it, nor for anything newer, and no window is counted against the tills.
-            let waiting = installed_by_package_waiting(self.root.as_ref().and_then(|r| UpdateState::load(r).ok()).as_ref(), &self.running);
-            match (&candidate, &gate) {
-                _ if waiting.is_some() => {}
-                // FR-20.50: not before its declaration, whatever the gate says; nothing is counted.
-                (None, _) | (Some(Candidate { supto_waiting: Some(_), .. }), _) => {}
-                (Some(Candidate { version: v, .. }), Gate::Open) => {
-                    let due = last_wake.as_ref().is_none_or(|(w, at, _)| w != v || at.elapsed() >= WAKE_EVERY);
-                    if due {
-                        tracing::info!(version = %v, "an update is available and nothing is in its way: waking the update helper");
-                        match crate::pointer::wake_helper(&self.registrar.data) {
-                            Ok(()) => last_wake = Some((v.clone(), Instant::now(), install::now_secs())),
-                            Err(e) => tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken"),
-                        }
+            // B46: the way back from the version that runs. While it is open the helper is woken once
+            // for each date not yet counted, and never for a newer version.
+            let today = local_now().map(|(d, _)| d);
+            let held = held_look(
+                self.root.as_ref().map(UpdateState::load),
+                &running,
+                today,
+                candidate.as_ref(),
+                &gate,
+                last_wake.as_ref().map(|(w, at, _)| (w.as_str(), at.elapsed())),
+            );
+            let Held { state, waiting, way_back, step } = held;
+            if let Some(date) = day_wake_due(state.as_ref(), &running, today, last_day_wake.map(|(d, at)| (d, at.elapsed()))) {
+                tracing::info!(version = %running, %date, "a day the confirmed version runs on, not yet counted: waking the update helper");
+                match crate::pointer::wake_helper(&self.registrar.data) {
+                    Ok(()) => last_day_wake = Some((date, Instant::now())),
+                    Err(e) => tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken"),
+                }
+            }
+            match step {
+                OfferStep::Nothing => {}
+                OfferStep::Wake(v) => {
+                    tracing::info!(version = %v, "an update is available and nothing is in its way: waking the update helper");
+                    match crate::pointer::wake_helper(&self.registrar.data) {
+                        Ok(()) => last_wake = Some((v.to_string(), Instant::now(), install::now_secs())),
+                        Err(e) => tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken"),
                     }
                 }
-                (Some(Candidate { version: v, .. }), Gate::Closed { busy: true, .. }) => {
+                OfferStep::Count(v) => {
                     if let Some(day) = day {
                         let blocked = deferrals.record(v, day);
                         if let Some(dir) = self.deferrals_file.parent() {
@@ -602,7 +1124,6 @@ impl Updates {
                         }
                     }
                 }
-                (Some(_), Gate::Closed { .. }) => {}
             }
             // #952: what the helper made of its last attempt, for this candidate.
             let last = self.root.as_ref().and_then(LastAttempt::load);
@@ -619,8 +1140,8 @@ impl Updates {
                 _ => None,
             };
             self.set(status_of(&Look {
-                running: &self.running,
-                supto: &self.supto,
+                running: &running,
+                supto: &supto,
                 auto: self.settings.auto,
                 waiting: waiting.as_deref(),
                 candidate: candidate.as_ref(),
@@ -629,6 +1150,7 @@ impl Updates {
                 failure,
                 next_try: next,
                 checked_at: &now,
+                way_back: &way_back,
             }));
             tokio::time::sleep(TICK).await;
         }
@@ -668,7 +1190,28 @@ mod tests {
     }
 
     fn facts() -> GateFacts {
-        GateFacts { auto: true, in_window: true, network_changed_secs_ago: None, pos_open: Some(0), fiscal_in_flight: Some(0) }
+        GateFacts { auto: true, in_window: true, network_changed_secs_ago: None, pos_open: Some(0), fiscal_in_flight: Some(0), desktop: None, till_turn: Some(TillTurn { held: false, install_secs_ago: None }) }
+    }
+
+    #[test]
+    fn the_gate_waits_for_a_till_in_its_turn_fifteen_minutes_from_its_install() {
+        // B56 (#1287, row 84), on doubles of the API's answer.
+        let turn = |held, ago| GateFacts { till_turn: Some(TillTurn { held, install_secs_ago: ago }), ..facts() };
+        let busy = |g: Gate| matches!(g, Gate::Closed { busy: true, .. });
+        assert!(busy(gate(&turn(true, None))), "held, its install not begun: shut");
+        assert!(busy(gate(&turn(true, Some(0)))), "held, installing now: shut");
+        assert!(busy(gate(&turn(true, Some(15 * 60 - 1)))), "held, inside the 15 minutes: shut");
+        assert_eq!(gate(&turn(true, Some(15 * 60))), Gate::Open, "15 minutes from that install: open");
+        assert_eq!(gate(&turn(false, None)), Gate::Open, "no till holds the turn: open");
+        assert!(busy(gate(&GateFacts { till_turn: None, ..facts() })), "the API cannot say: shut, as busy");
+        // What the API says, read: no `tillTurn` (an API that cannot read it) is cannot say.
+        assert_eq!(till_turn_from(&serde_json::json!({ "tillTurn": null })), None);
+        assert_eq!(till_turn_from(&serde_json::json!({})), None);
+        assert_eq!(
+            till_turn_from(&serde_json::json!({ "tillTurn": { "held": true, "installSince": "2026-12-20T10:00:00.000Z", "installSecsAgo": 61 } })),
+            Some(TillTurn { held: true, install_secs_ago: Some(61) })
+        );
+        assert_eq!(till_turn_from(&serde_json::json!({ "tillTurn": { "held": true, "installSince": null, "installSecsAgo": null } })), Some(TillTurn { held: true, install_secs_ago: None }));
     }
 
     #[test]
@@ -711,7 +1254,7 @@ mod tests {
     }
 
     fn look<'a>(c: Option<&'a Candidate>, gate: &'a Gate, deferrals: &'a Deferrals, failure: Option<&'a LastAttempt>, next_try: Option<i64>) -> Look<'a> {
-        Look { running: "0.1.912", supto: "1", auto: true, waiting: None, candidate: c, gate, deferrals, failure, next_try, checked_at: "t" }
+        Look { running: "0.1.912", supto: "1", auto: true, waiting: None, candidate: c, gate, deferrals, failure, next_try, checked_at: "t", way_back: &serde_json::Value::Null }
     }
 
     /// #1062: a version a package installed and the service does not run yet waits, with or without
@@ -837,6 +1380,151 @@ mod tests {
         assert_eq!((s["state"].as_str(), s["suptoWaiting"].as_str()), (Some("deferred"), Some("2")));
     }
 
+    /// B46: 0.1.913 confirmed over 0.1.912, with `days` of December 2026 counted.
+    fn confirmed_with(days: &[u8]) -> UpdateState {
+        let good = UpdateState { current: "0.1.912".into(), last_known_good: "0.1.912".into(), ..Default::default() };
+        let applied = install::apply(&good, "0.1.913", &install::Plan::Attempt { from: "0.1.912".into() }, "helper");
+        let mut s = install::confirmed(&applied, applied.attempting.as_ref().unwrap());
+        for d in days {
+            s.count_day("0.1.913", date(2026, 12, *d), 10);
+        }
+        s
+    }
+
+    /// B46-W2 F5: the loop's wake for a day: at once for a date not woken for, again for the same date
+    /// only after an hour (a helper run that did not count it), never for a date counted.
+    #[test]
+    fn the_loop_wakes_the_helper_for_a_day_at_most_hourly() {
+        let s = confirmed_with(&[1, 2]);
+        let today = Some(date(2026, 12, 3));
+        assert_eq!(day_wake_due(Some(&s), "0.1.913", today, None), Some(date(2026, 12, 3)));
+        // Woken for it a minute ago: not again; an hour ago: again.
+        assert_eq!(day_wake_due(Some(&s), "0.1.913", today, Some((date(2026, 12, 3), Duration::from_secs(60)))), None);
+        assert_eq!(day_wake_due(Some(&s), "0.1.913", today, Some((date(2026, 12, 3), WAKE_EVERY))), Some(date(2026, 12, 3)));
+        // Woken a minute ago for yesterday: today wakes it at once.
+        assert_eq!(day_wake_due(Some(&s), "0.1.913", today, Some((date(2026, 12, 2), Duration::from_secs(60)))), Some(date(2026, 12, 3)));
+        // A date counted: never.
+        assert_eq!(day_wake_due(Some(&s), "0.1.913", Some(date(2026, 12, 2)), None), None);
+    }
+
+    /// B46-W2 F5: while the way back is open (or a package's version waits) a newer offer is skipped:
+    /// the helper is not woken for it, at an open gate, and no window is counted against the tills.
+    #[test]
+    fn a_newer_offer_is_skipped_while_the_way_back_is_open() {
+        let c = candidate("0.1.914");
+        let busy = Gate::Closed { reason: "a till is open".into(), busy: true };
+        assert_eq!(offer_step(Some(&c), &Gate::Open, true, None), OfferStep::Nothing);
+        assert_eq!(offer_step(Some(&c), &busy, true, None), OfferStep::Nothing);
+        // Not held: woken at an open gate, at most hourly for one version; a till's window is counted.
+        assert_eq!(offer_step(Some(&c), &Gate::Open, false, None), OfferStep::Wake("0.1.914"));
+        assert_eq!(offer_step(Some(&c), &Gate::Open, false, Some(("0.1.914", Duration::from_secs(60)))), OfferStep::Nothing);
+        assert_eq!(offer_step(Some(&c), &Gate::Open, false, Some(("0.1.914", WAKE_EVERY))), OfferStep::Wake("0.1.914"));
+        assert_eq!(offer_step(Some(&c), &Gate::Open, false, Some(("0.1.913", Duration::from_secs(60)))), OfferStep::Wake("0.1.914"));
+        assert_eq!(offer_step(Some(&c), &busy, false, None), OfferStep::Count("0.1.914"));
+        assert_eq!(offer_step(Some(&c), &Gate::closed("the clock"), false, None), OfferStep::Nothing);
+        assert_eq!(offer_step(None, &Gate::Open, false, None), OfferStep::Nothing);
+        // What the loop passes as held: the way back's reason, from the status it builds.
+        let open = way_back_of(Some(&confirmed_with(&[1])), "0.1.913", Some(date(2026, 12, 1)));
+        assert!(open_reason(&open).is_some());
+        let mut settled = confirmed_with(&[1]);
+        settled.settle(20, "person:goran").unwrap();
+        assert!(open_reason(&way_back_of(Some(&settled), "0.1.913", Some(date(2026, 12, 1)))).is_none());
+    }
+
+    /// B46-W3 N3: the loop's look ([`held_look`]): an offer is held while a package's version waits OR
+    /// the way back is open, and a missing state reports its own way back, which holds too.
+    #[test]
+    fn the_look_holds_the_offer_while_a_version_waits_or_the_way_back_is_open_or_the_state_is_missing() {
+        let c = candidate("0.1.914");
+        let today = Some(date(2026, 12, 2));
+        let look = |loaded: Result<UpdateState>| held_look(Some(loaded), "0.1.913", today, Some(&c), &Gate::Open, None);
+        let mut settled = confirmed_with(&[1]);
+        settled.settle(20, "person:goran").unwrap();
+        // Settled, nothing waiting: woken for the offer.
+        assert_eq!(look(Ok(settled.clone())).step, OfferStep::Wake("0.1.914"));
+        // The way back open, nothing waiting: held.
+        let open = look(Ok(confirmed_with(&[1])));
+        assert_eq!((open.step, open.waiting), (OfferStep::Nothing, None));
+        // Settled, and a version a package installed waits for the next start: held.
+        let mut waits = settled.clone();
+        waits.attempting = Some(install::Attempt { version: "0.1.914".into(), from: "0.1.913".into(), at: 1, by: "package".into() });
+        let waiting = look(Ok(waits));
+        assert_eq!((waiting.step, waiting.waiting.as_deref()), (OfferStep::Nothing, Some("0.1.914")));
+        // Missing: its own way back, held.
+        let missing = look(Err(anyhow::Error::new(install::StateMissing { file: "state.json".into(), on_disk: vec!["0.1.913".into()] })));
+        assert_eq!((missing.way_back["stateMissing"].as_bool(), missing.step, missing.state), (Some(true), OfferStep::Nothing, None));
+        // Another error is no missing state: no way back to report (the helper it wakes refuses at its load, `held_back`).
+        let unreadable = look(Err(anyhow::anyhow!("damaged")));
+        assert_eq!((unreadable.way_back.is_null(), unreadable.step), (true, OfferStep::Wake("0.1.914")));
+    }
+
+    /// B46-W2 F2: a state missing on a versioned root: the status says it is held, why, and how it ends,
+    /// within what global keeps of a reason, and a newer offer is deferred.
+    #[test]
+    fn the_status_says_a_missing_state_holds_and_how_it_ends() {
+        let w = missing_way_back("0.1.913");
+        let reason = open_reason(&w).unwrap();
+        assert!(reason.contains("missing") && reason.contains("update settle"), "{reason}");
+        assert!(reason.chars().count() <= 160);
+        let (c, d) = (candidate("0.1.914"), Deferrals::default());
+        let s = status_of(&Look { way_back: &w, running: "0.1.913", ..look(Some(&c), &Gate::Open, &d, None, None) });
+        assert_eq!((s["state"].as_str(), s["reason"].as_str(), s["wayBack"]["stateMissing"].as_bool()), (Some("deferred"), Some(reason.as_str()), Some(true)));
+    }
+
+    #[test]
+    fn the_helper_is_woken_for_each_day_not_yet_counted_while_the_way_back_is_open() {
+        let s = confirmed_with(&[1, 2]);
+        assert_eq!(day_to_count(Some(&s), "0.1.913", Some(date(2026, 12, 3))), Some(date(2026, 12, 3)));
+        // Counted already, no clock, another version running, an attempt in flight: not woken.
+        assert_eq!(day_to_count(Some(&s), "0.1.913", Some(date(2026, 12, 2))), None);
+        assert_eq!(day_to_count(Some(&s), "0.1.913", None), None);
+        assert_eq!(day_to_count(Some(&s), "0.1.912", Some(date(2026, 12, 3))), None);
+        let watched = UpdateState { attempting: Some(install::Attempt { version: "0.1.914".into(), from: "0.1.913".into(), at: 1, by: "package".into() }), ..s.clone() };
+        assert_eq!(day_to_count(Some(&watched), "0.1.913", Some(date(2026, 12, 3))), None);
+        // Settled, or a state from before B46: never woken for a day.
+        let mut settled = s.clone();
+        settled.settle(20, "person:goran").unwrap();
+        assert_eq!(day_to_count(Some(&settled), "0.1.913", Some(date(2026, 12, 3))), None);
+        let old = UpdateState { current: "0.1.913".into(), last_known_good: "0.1.913".into(), ..Default::default() };
+        assert_eq!(day_to_count(Some(&old), "0.1.913", Some(date(2026, 12, 3))), None);
+    }
+
+    #[test]
+    fn the_status_says_until_when_the_way_back_stays_open() {
+        // Confirmed today, today counted: the seventh day from today, at the earliest.
+        assert_eq!(open_until(&["2026-12-01".into()], date(2026, 12, 1)), date(2026, 12, 7));
+        // Two days counted, today not yet: five more, today the first of them.
+        assert_eq!(open_until(&["2026-12-01".into(), "2026-12-02".into()], date(2026, 12, 4)), date(2026, 12, 8));
+        let s = confirmed_with(&[1, 2, 3, 4, 5, 6]);
+        let w = way_back_of(Some(&s), "0.1.913", Some(date(2026, 12, 6)));
+        assert_eq!((w["confirmed"].as_bool(), w["settled"].as_bool(), w["daysCounted"].as_u64(), w["daysNeeded"].as_u64()), (Some(true), Some(false), Some(6), Some(7)));
+        assert_eq!((w["to"].as_str(), w["until"].as_str()), (Some("0.1.912"), Some("2026-12-07")));
+        // A newer version on offer, the gate open: deferred, never installing, nothing counted against
+        // the tills, and the reason says until when, within what global keeps of it.
+        let (c, d) = (candidate("0.1.914"), Deferrals::default());
+        let s2 = status_of(&Look { way_back: &w, running: "0.1.913", ..look(Some(&c), &Gate::Open, &d, None, None) });
+        assert_eq!((s2["state"].as_str(), s2["blockedWindows"].as_u64()), (Some("deferred"), Some(0)));
+        let reason = s2["reason"].as_str().unwrap();
+        assert_eq!(reason, "the way back to 0.1.912 stays open until 2026-12-07: `lgr-server update settle` ends it sooner");
+        assert!(reason.chars().count() <= 160);
+        assert_eq!(s2["wayBack"], w);
+        assert!(!holds_night_restart(&s2));
+        // Nothing on offer: up to date, and it says so all the same.
+        let s3 = status_of(&Look { way_back: &w, ..look(None, &Gate::Open, &d, None, None) });
+        assert_eq!((s3["state"].as_str(), s3["reason"].as_str()), (Some("up-to-date"), Some(reason)));
+        // Settled: the way back says so, and a newer version installs at an open gate.
+        let mut settled = s.clone();
+        settled.settle(1_764_100_000, "person:goran").unwrap();
+        let w = way_back_of(Some(&settled), "0.1.913", Some(date(2026, 12, 6)));
+        assert_eq!((w["settled"].as_bool(), w["settledBy"].as_str(), w["settledAt"].as_str(), w["unproven"].as_bool()), (Some(true), Some("person:goran"), Some("2025-11-25T19:46:40Z"), Some(false)));
+        let s4 = status_of(&Look { way_back: &w, ..look(Some(&c), &Gate::Open, &d, None, None) });
+        assert_eq!(s4["state"], "installing");
+        // Watched, or nothing versioned.
+        let watched = install::apply(&settled, "0.1.914", &install::Plan::Attempt { from: "0.1.913".into() }, "helper");
+        assert_eq!(way_back_of(Some(&watched), "0.1.914", None), serde_json::json!({ "version": "0.1.914", "confirmed": false, "settled": false }));
+        assert!(way_back_of(None, "0.1.913", None).is_null());
+    }
+
     #[test]
     fn the_next_try_is_the_next_wake_or_the_next_window() {
         let s = Settings::default();
@@ -868,5 +1556,249 @@ mod tests {
         let s = Elsewhere::NoSystemd.status("0.1.5", "1", true, Some("0.1.6"), "t");
         assert_eq!(s["state"], "manual");
         assert!(s["reason"].as_str().unwrap().contains("no systemd"), "{s}");
+    }
+
+    /// B47 (FR-20.126, row 30): the gate reads the fifth line of the version to install: a till
+    /// registered to the server and not revoked below it, or one whose desktop app is not known, or an
+    /// API that cannot say, closes it as a till does (busy: it counts toward the alarm), and the reason
+    /// names the till. Every till at or above the line, or no line: the gate opens.
+    #[test]
+    fn the_gate_holds_an_update_while_a_till_runs_below_the_desktop_app_it_needs_naming_the_till() {
+        let api = serde_json::json!({ "desktopApps": [
+            { "name": "Каса 3", "version": null },
+            { "name": "Каса 2", "version": "0.1.9" },
+            { "name": "Каса 1", "version": "0.2.1" },
+        ] });
+        let tills = tills_from(&api).unwrap();
+        assert_eq!(tills_below(&tills, "0.2.0"), ["Каса 3 (desktop app not known)", "Каса 2 (desktop app 0.1.9)"]);
+        assert!(tills_below(&tills[2..], "0.2.0").is_empty());
+        // An API from before B47 names none: it cannot say.
+        assert_eq!(tills_from(&serde_json::json!({ "posOpen": 0 })), None);
+        let need = |below: Option<Vec<String>>| GateFacts { desktop: Some(Ok(DesktopNeed { release: "0.1.17".into(), need: "0.2.0".into(), below })), ..facts() };
+        let closed = gate(&need(Some(tills_below(&tills, "0.2.0"))));
+        assert_eq!(
+            closed,
+            Gate::Closed {
+                reason: "0.1.17 needs desktop app 0.2.0 or newer, and the tills Каса 3 (desktop app not known), Каса 2 (desktop app 0.1.9) run(s) older: update the desktop app there, or revoke a till that is gone".into(),
+                busy: true
+            }
+        );
+        assert!(matches!(gate(&need(None)), Gate::Closed { busy: true, reason } if reason.contains("cannot say which desktop app each till runs")));
+        assert_eq!(gate(&need(Some(vec![]))), Gate::Open);
+        assert_eq!(gate(&GateFacts { desktop: None, ..facts() }), Gate::Open);
+        // Each such closure counts toward the alarm, the till named in the status's reason.
+        let c = candidate("0.1.17");
+        let d = Deferrals { version: "0.1.17".into(), windows: (1..=7).map(|n| format!("2026-12-{n:02}")).collect() };
+        assert!(matches!(offer_step(Some(&c), &closed, false, None), OfferStep::Count(v) if v == "0.1.17"));
+        let st = status_of(&look(Some(&c), &closed, &d, None, None));
+        assert_eq!((st["state"].as_str(), st["alarm"].as_bool(), st["blockedWindows"].as_u64()), (Some("deferred"), Some(true), Some(7)));
+        assert!(st["reason"].as_str().unwrap().contains("Каса 2 (desktop app 0.1.9)"), "{st}");
+        assert_eq!(named(&["a".into(), "b".into(), "c".into(), "d".into(), "e".into()]), "the tills a, b, c and 2 more");
+    }
+
+    /// B47: the status lists the steps of a version gone back from that changed what data means.
+    #[test]
+    fn the_status_lists_the_steps_a_version_gone_back_from_applied() {
+        let api = serde_json::json!({ "misread": [
+            { "id": "0030-line-totals", "description": "line totals carry VAT", "appVersion": "0.1.17" },
+            { "id": "0031-x", "description": null, "appVersion": "0.1.17" },
+        ] });
+        assert_eq!(misread_lines(&api), ["0030-line-totals (applied by 0.1.17): line totals carry VAT", "0031-x (applied by 0.1.17)"]);
+        assert!(misread_lines(&serde_json::json!({ "misread": null })).is_empty());
+        assert!(misread_lines(&serde_json::json!({})).is_empty());
+    }
+
+    /// B47: the line the gate reads is the newest version on disk above the one that runs and not
+    /// failed, from its signed HOME.json (the helper installs it before it asks the gate the last time),
+    /// and after the helper removed it, what was kept for the same offer. A home from before B47 says
+    /// none; a line kept for another offer, or for a version not newer, is not read.
+    #[test]
+    fn the_gate_reads_the_fifth_line_of_the_version_on_disk_and_keeps_it_for_its_offer() {
+        let t = tempfile::tempdir().unwrap();
+        let root = Root(t.path().to_path_buf());
+        let home = |v: &str, extra: &str| {
+            std::fs::create_dir_all(root.version_dir(v)).unwrap();
+            std::fs::write(root.version_dir(v).join(install::MANIFEST), format!(r#"{{"name":"lgr-server","version":"{v}","target":"x","files":1,"bytes":0{extra}}}"#)).unwrap();
+        };
+        home("0.1.16", "");
+        assert_eq!(desktop_line(&root, "0.1.16", &[], None, None), None);
+        home("0.1.17", r#","oldestDesktop":"0.2.0""#);
+        let line = KeptLine { version: "0.1.17".into(), need: Some("0.2.0".into()) };
+        assert_eq!(desktop_line(&root, "0.1.16", &[], None, None), Some(Ok(line.clone())));
+        // A failed version on disk (one a person went back from) is no version to install.
+        assert_eq!(desktop_line(&root, "0.1.16", &["0.1.17".into()], None, None), None);
+        home("0.1.18", "");
+        assert_eq!(desktop_line(&root, "0.1.16", &[], None, None), Some(Ok(KeptLine { version: "0.1.18".into(), need: None })));
+        // B47 mend 3 (F-E): a HOME.json whose lines cannot be read closes the gate as busy, naming the
+        // file: not the line kept for the offer, and not none.
+        home("0.1.18", r#","oldestDesktop":5"#);
+        let why = desktop_line(&root, "0.1.16", &[], Some(&line), Some("0.1.18")).unwrap().unwrap_err();
+        assert!(why.contains("HOME.json") && why.contains("0.1.18"), "{why}");
+        let shut = gate(&GateFacts { desktop: Some(Err(why)), ..facts() });
+        assert!(matches!(&shut, Gate::Closed { busy: true, reason } if reason.contains("is not known") && reason.contains("HOME.json")), "{shut:?}");
+        // Removed from disk: the kept line holds for its own offer only.
+        std::fs::remove_dir_all(root.versions()).unwrap();
+        assert_eq!(desktop_line(&root, "0.1.16", &[], Some(&line), Some("0.1.17")), Some(Ok(line.clone())));
+        assert_eq!(desktop_line(&root, "0.1.16", &[], Some(&line), Some("0.1.18")), None);
+        assert_eq!(desktop_line(&root, "0.1.17", &[], Some(&line), Some("0.1.17")), None);
+    }
+
+    /// B47 (row 21): the supervisor wakes the helper whenever the update state marks a watch and none
+    /// runs, a minute apart at most: a way back a person asked, an attempt of the version this
+    /// supervisor runs, and a way back the helper marked and has not made. Not for an attempt a package
+    /// marked that waits for the service's next start, and not with nothing marked.
+    #[test]
+    fn the_helper_is_woken_while_a_mark_stands() {
+        // B47 mend 5 (F1): the run of the supervisor that asks.
+        let me = install::SupervisorRun { pid: 4100, started: Some(1_000) };
+        let good = UpdateState { current: "0.1.16".into(), last_known_good: "0.1.16".into(), ..Default::default() };
+        assert!(!mark_wake_due(Some(&good), "0.1.16", &me, None));
+        assert!(!mark_wake_due(None, "0.1.16", &me, None));
+        let attempt = install::apply(&good, "0.1.17", &install::Plan::Attempt { from: "0.1.16".into() }, "helper");
+        assert!(mark_wake_due(Some(&attempt), "0.1.17", &me, None));
+        assert!(!mark_wake_due(Some(&attempt), "0.1.16", &me, None), "a package's attempt waits for the next start");
+        assert!(!mark_wake_due(Some(&attempt), "0.1.17", &me, Some(Duration::from_secs(30))));
+        assert!(mark_wake_due(Some(&attempt), "0.1.17", &me, Some(MARK_WAKE_EVERY)));
+        let marked = install::rolled_back(&attempt, attempt.attempting.as_ref().unwrap(), "it did not run");
+        assert!(mark_wake_due(Some(&marked), "0.1.17", &me, None), "a way back marked and not made");
+        assert!(!mark_wake_due(Some(&marked), "0.1.16", &me, None), "a way back made");
+        let open = install::confirmed(&attempt, attempt.attempting.as_ref().unwrap());
+        let mark = install::GoingBack { left: "0.1.17".into(), to: "0.1.16".into(), at: 1, by: "person:goran".into(), reason: "r".into(), ask: None };
+        let back = open.going_back_marked(mark.clone());
+        assert!(mark_wake_due(Some(&back), "0.1.16", &me, None) && mark_wake_due(Some(&back), "0.1.17", &me, None));
+        // The status says the way back watched, then the return, loudly, and the count.
+        let w = way_back_of(Some(&back), "0.1.16", None);
+        assert_eq!((w["goingBack"]["left"].as_str(), w["goingBack"]["to"].as_str(), w["waysBack"].as_u64()), (Some("0.1.17"), Some("0.1.16"), Some(1)));
+        let returned = back.returned_to_left(&mark, "its API exited 3 times within 10 minutes", 2);
+        // B47 mend 3 (F-A): until its start is judged, the return is taken up by every run: woken while
+        // the version returned to runs too (a helper ended inside the return's watch).
+        assert!(mark_wake_due(Some(&returned), "0.1.17", &me, None), "the return not yet judged");
+        // B47 mend (F4): the return saved and not made (the helper ended in its wait or its stop): the
+        // version gone back to still runs, on no failed list, and the helper is woken to make it.
+        assert!(!returned.failed.iter().any(|f| f.version == "0.1.16"));
+        assert!(mark_wake_due(Some(&returned), "0.1.16", &me, None), "the return saved and not made");
+        let w = way_back_of(Some(&returned), "0.1.17", None);
+        assert!(w["goingBack"].is_null());
+        assert!(w["returned"]["said"].as_str().unwrap().starts_with("the way back failed: 0.1.16 did not run (its API exited 3 times within 10 minutes): the server is returning to 0.1.17"), "{w}");
+        assert!(w["returned"]["ran"].is_null() && w["returned"]["personNeeded"] == false);
+        // Its start confirmed: nothing more to wake for while it runs; said as made.
+        let ran = returned.return_judged(2, Ok(()), 3);
+        assert!(!mark_wake_due(Some(&ran), "0.1.17", &me, None), "the return judged ends it");
+        let w = way_back_of(Some(&ran), "0.1.17", None);
+        assert!(w["returned"]["said"].as_str().unwrap().ends_with("the server returned to 0.1.17, and runs it with the fault it was left for"), "{w}");
+        assert_eq!(w["returned"]["ran"], true);
+        // B47 mend 3 (F-F, row 73): the return failed too: both said to have failed, a person needed,
+        // and no wake while the version gone back to still runs, since a run has nothing to do.
+        // B47 mend 5 (F1): judged under the supervisor that ran 0.1.17 then (`judged`), which runs on.
+        let judged = install::SupervisorRun { pid: 4200, started: Some(900) };
+        let both = returned.return_judged(2, Err("its API exited 3 times within 10 minutes".into()), 3).return_judged_by(2, Some(judged.clone()));
+        let w = way_back_of(Some(&both), "0.1.16", None);
+        let said = w["returned"]["said"].as_str().unwrap();
+        assert!(said.starts_with("the way back and the return both failed: 0.1.16 did not run") && said.contains("and 0.1.17, returned to, did not run either") && said.ends_with("a person must act at the machine"), "{said}");
+        assert_eq!((w["returned"]["ran"].as_bool(), w["returned"]["personNeeded"].as_bool()), (Some(false), Some(true)));
+        assert!(!mark_wake_due(Some(&both), "0.1.16", &me, None));
+        // B47 mend 5 (F1): never by the supervisor that was judged, which runs on with its API
+        // restarted forever (a crash loop that serves between its crashes, or never serves): not now,
+        // not a minute or a day later. The same run told by its start within a minute counts as it.
+        for since in [None, Some(MARK_WAKE_EVERY), Some(Duration::from_secs(86_400))] {
+            assert!(!mark_wake_due(Some(&both), "0.1.17", &judged, since), "the supervisor judged wakes nobody");
+        }
+        assert!(!mark_wake_due(Some(&both), "0.1.17", &install::SupervisorRun { pid: 4200, started: Some(960) }, None));
+        assert!(!mark_wake_due(Some(&both), "0.1.17", &install::SupervisorRun { pid: 4200, started: None }, None), "named by the service manager alone");
+        // A start after the verdict (another process; the same process id on another boot): woken, so
+        // the helper watches it by the full numbers and ends the record only if it runs clean.
+        assert!(mark_wake_due(Some(&both), "0.1.17", &me, None));
+        assert!(mark_wake_due(Some(&both), "0.1.17", &install::SupervisorRun { pid: 4200, started: Some(5_000) }, None));
+        // A verdict with no supervisor running (nothing ran): any start is after it.
+        let none_ran = returned.return_judged(2, Err("it has not been running for 180 seconds".into()), 3);
+        assert!(mark_wake_due(Some(&none_ran), "0.1.17", &judged, None));
+        // That start failed the watch too: the verdict names it, and it wakes nobody more.
+        let again = both.return_failed_again(2, "its API exited 3 times within 10 minutes", 700, Some(me.clone()));
+        assert!(again.return_live().is_some_and(install::Returned::person_needed));
+        assert!(!mark_wake_due(Some(&again), "0.1.17", &me, None));
+        // A start that ran clean ends the record: nothing is woken for after that.
+        let ended = both.return_served("0.1.17", 4).expect("ran clean");
+        assert!(!mark_wake_due(Some(&ended), "0.1.17", &me, None) && way_back_of(Some(&ended), "0.1.17", None)["returned"].is_null());
+    }
+
+    /// #1414 (F2): `update apply`'s switch, marked and not made, is woken for a minute apart while the
+    /// service still names the version that runs; never once it names the attempt's version (its
+    /// restart lost: each run would take `restart_lost`'s backup), nor when the pointer cannot be read,
+    /// for a package's or the helper's own attempt, nor while a pointing fault stands. The wake loop asks it.
+    #[test]
+    fn update_applys_switch_not_made_is_woken_for_and_never_once_it_is_made() {
+        let attempt = |by: &str| UpdateState {
+            current: "0.1.18".into(),
+            last_known_good: "0.1.17".into(),
+            attempting: Some(crate::install::Attempt { version: "0.1.18".into(), from: "0.1.17".into(), at: 1, by: by.into() }),
+            ..Default::default()
+        };
+        let names = |v: &'static str| move || Some(v.to_string());
+        let s = attempt("operator");
+        assert!(apply_wake_due(Some(&s), "0.1.17", &names("0.1.17"), None));
+        assert!(apply_wake_due(Some(&s), "0.1.17", &names("0.1.17"), Some(MARK_WAKE_EVERY)));
+        assert!(!apply_wake_due(Some(&s), "0.1.17", &names("0.1.17"), Some(Duration::from_secs(59))), "a minute apart");
+        assert!(!apply_wake_due(Some(&s), "0.1.17", &names("0.1.18"), None), "made: its restart lost is restart_lost's");
+        assert!(!apply_wake_due(Some(&s), "0.1.17", &|| None, None), "the pointer unread");
+        assert!(!apply_wake_due(Some(&s), "0.1.18", &names("0.1.18"), None), "the attempt's version runs: mark_wake_due's");
+        assert!(!apply_wake_due(Some(&attempt("package")), "0.1.17", &names("0.1.17"), None));
+        assert!(!apply_wake_due(Some(&attempt("helper")), "0.1.17", &names("0.1.17"), None));
+        let pointing = UpdateState { serving: Some(crate::install::ServingFault { pointing: Some(crate::install::Tries { times: 1, error: "denied".into(), at: 1, until: None }), ..Default::default() }), ..s.clone() };
+        assert!(!apply_wake_due(Some(&pointing), "0.1.17", &names("0.1.17"), None));
+        assert!(!apply_wake_due(None, "0.1.17", &names("0.1.17"), None));
+        let src = include_str!("updates.rs").replace("\r\n", "\n");
+        assert!(src.contains("|| apply_wake_due(state.as_ref(), &running, &|| crate::pointer::service_version(&root), since_last)"), "the wake loop asks it");
+    }
+
+    /// B52: each look goes by the version whose API serves at that look, and an offer read before a handover to that very
+    /// version is an offer no more.
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_ends_once_its_version_was_handed_over_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() }.save(&root).unwrap();
+        let client = crate::https::Https::with_roots(rustls::RootCertStore::empty(), Arc::new(crate::egress::Rules::through("127.0.0.1", 9, None))).unwrap();
+        let registrar = Arc::new(Registrar { data: dir.path().join("data"), client, wake: tokio::sync::Notify::new() });
+        let sup = Arc::new(Supervisor::new(Default::default()));
+        sup.set_home("1.0.0".into(), Some(root.clone()));
+        // Off: no look asks global, and no helper is woken.
+        let settings = Settings { auto: false, ..Settings::default() };
+        for elsewhere in [None, Some(Elsewhere::NoSystemd)] {
+            let dir = dir.path().join(if elsewhere.is_some() { "elsewhere" } else { "here" });
+            sup.serving().started(crate::serving::Api::double("1.0.0", "nowhere".into(), "secret".into()));
+            let u = Arc::new(Updates::new(registrar.clone(), settings, (0, String::new()), sup.serving(), Some(root.clone())));
+            let task = tokio::spawn(u.clone().run_from(sup.clone(), elsewhere, Some(Candidate { version: "2.0.0".into(), supto_waiting: None })));
+            let said = || {
+                let s = u.status.lock().unwrap().clone();
+                [s["running"].clone(), s["supto"].clone(), s["available"].clone()]
+            };
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            assert_eq!(said(), ["1.0.0".into(), crate::supto::this_build().into(), serde_json::json!("2.0.0")]);
+            sup.serving().double_handed_over(&dir, "2.0.0", "9.9.9");
+            tokio::time::sleep(TICK).await;
+            assert_eq!(said(), [serde_json::json!("2.0.0"), "9.9.9".into(), serde_json::Value::Null]);
+            task.abort();
+            sup.serving().forget();
+        }
+    }
+
+    /// B47 mend (F6): the wake is spawned by the supervisor's own start, in the block that starts the
+    /// API, and not by the automatic updates (`Updates::run`), which start only with the HTTPS client,
+    /// the boot nonce and valid update settings: a way back is made and watched with none of them.
+    #[test]
+    fn the_wake_starts_with_the_supervisor_whatever_the_update_settings() {
+        let indent = |src: &str, needle: &str| {
+            let at = src.find(needle).unwrap_or_else(|| panic!("{needle} is not in main.rs"));
+            let line = &src[src[..at].rfind('\n').map_or(0, |i| i + 1)..at];
+            line.len() - line.trim_start().len()
+        };
+        let main = include_str!("main.rs");
+        assert_eq!(indent(main, "updates::spawn_wake("), indent(main, "sup.add(api);"), "in the block that starts the API, in no branch of the update settings");
+        // B47 mend 3 (F-B): before the database's bootstrap, which loops while mongod does not come up.
+        let wake = main.find("updates::spawn_wake(").unwrap();
+        assert!(wake < main.find("mongod::bootstrap(").unwrap() && wake < main.find("sup.add(api);").unwrap(), "spawned before the database");
+        let src = include_str!("updates.rs");
+        let run = &src[src.find("pub async fn run(self: Arc<Self>").unwrap()..src.find("mod tests {").unwrap()];
+        assert!(!run.contains("wake_while_marked("), "Updates::run does not start the wake");
     }
 }

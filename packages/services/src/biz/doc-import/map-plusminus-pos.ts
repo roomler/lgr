@@ -28,7 +28,7 @@
  * Anything outside that (another document type, status, discount type or VAT rate, a receipt that does
  * not add up) throws instead of being guessed: the importer would otherwise book wrong revenue silently.
  */
-import type { TillAggregate, TillRow } from './map-plusminus-till.js'
+import { addCost, type TillAggregate, type TillRow } from './map-plusminus-till.js'
 
 export interface PosReceiptLine {
   item?: unknown
@@ -72,7 +72,7 @@ export function posReceiptDay(r: PosReceipt): string | null {
  * caller's mistake and is refused.
  */
 export function aggregatePosDay(receipts: PosReceipt[], day?: string): TillAggregate {
-  const byName = new Map<string, { qty: number; value: number }>()
+  const byName = new Map<string, { qty: number; value: number; cost?: number }>()
   const vatRates = new Set<string>()
   let totalValueGross = 0
 
@@ -105,6 +105,8 @@ export function aggregatePosDay(receipts: PosReceipt[], day?: string): TillAggre
       const row = byName.get(name) ?? { qty: 0, value: 0 }
       row.qty += num(l.quantity)
       row.value += num(l.sum) * factor // absent → 0 (a giveaway), never guessed from price × quantity
+      // #1321: a returned receipt's quantities carry their own sign, so its cost comes back with them.
+      row.cost = addCost(row.cost, l)
       byName.set(name, row)
     }
 
@@ -124,7 +126,7 @@ export function aggregatePosDay(receipts: PosReceipt[], day?: string): TillAggre
     const qty = round3(r.qty)
     const value = round2(r.value)
     if (qty === 0 && value === 0) continue
-    rows.push({ name, qty, value })
+    rows.push({ name, qty, value, ...(r.cost === undefined || Number.isNaN(r.cost) ? {} : { cost: Math.round(r.cost * 10000) / 10000 }) })
   }
   return {
     rows,

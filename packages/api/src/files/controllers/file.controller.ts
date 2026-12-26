@@ -15,11 +15,13 @@ import {
 import { analyzeDocFile, commitDocFile, analyzeDocFilesBatch, commitDocFilesBatch, ocrDocFilesBatch, storedAnalyses } from 'services/biz/files/doc-pipeline.service'
 import { deleteDocFiles } from 'services/biz/files/doc-delete.service'
 import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
+import { bookedFor, reviewFor } from 'services/biz/doc-import/cost-view'
+import { filesAuditFor, filesListFor } from 'services/biz/files/doc-audit-view'
 import { booksRefusal, compareRefusal } from 'services/biz/files/doc-access'
 import { queryAuditLogs } from 'services/biz/audit-log.service'
 import { startJob, updateProgress, completeJob, failJob } from 'services/background/task.service'
-import { taskStore } from 'services/background/task.store'
-import { BackgroundTask, ArchiveUnit } from 'db/models'
+import { jobAnswer } from 'services/background/job-answer'
+import { ArchiveUnit } from 'db/models'
 import { MirrorFileMissing } from 'services/biz/replication/mirror-blobs'
 import { t } from 'elysia'
 
@@ -44,6 +46,20 @@ function gate(user: any, status: any) {
     return status(403, { message: 'Administrator access required' })
   }
   return null
+}
+
+/** The jobs this controller starts: the only ones its `/task/:taskId` answers. */
+const FILES_JOBS = ['files-ocr-batch', 'files-analyze-batch', 'files-commit-batch', 'files-delete-batch', 'files-analyze', 'files-commit', 'files-reconcile', 'archive-pack']
+
+/** A job's result as the person who reads it may read it (`reviewFor`). */
+const resultFor = (user: any) => (type: string, result: any) => {
+  if (type === 'files-analyze') return reviewFor(user, result)
+  // What it asks of the costs quotes the lines' prices.
+  if (type === 'files-reconcile') return reviewFor(user, result, 'movement')
+  if (type === 'files-commit') return bookedFor(user, result)
+  if (type === 'files-commit-batch' && Array.isArray(result.results)) return { ...result, results: result.results.map((r: any) => bookedFor(user, r)) }
+  if (type === 'files-analyze-batch' && Array.isArray(result.results)) return { ...result, results: result.results.map((r: any) => reviewFor(user, r)) }
+  return result
 }
 
 /**
@@ -119,7 +135,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const compareBy: Record<string, any> = {}
       for (const r of results) {
         if (r.docFile.docType === 'store_availability' && !r.duplicate) {
-          if (compareDenied) { compareBy[String(r.docFile._id)] = { error: compareDenied.message }; continue }
+          if (compareDenied) { compareBy[String(r.docFile._id)] = { error: compareDenied.message, code: compareDenied.code }; continue }
           try { compareBy[String(r.docFile._id)] = (await runCompareForSnapshot(orgId, user!.id, String(r.docFile._id))).summary }
           catch (e) { compareBy[String(r.docFile._id)] = { error: (e as Error).message } }
         }
@@ -173,10 +189,11 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
     '/',
     async ({ params: { orgId }, query, user, status }) => {
       const denied = gate(user, status); if (denied) return denied
-      return listDocuments(orgId, {
+      const list = await listDocuments(orgId, {
         docType: query.docType, docDate: query.docDate, status: query.status, search: query.search,
         page: query.page ? Number(query.page) : 0, size: query.size ? Number(query.size) : 50,
       })
+      return { ...list, docFiles: (await filesListFor(user!, orgId, list.docFiles)).map((d: any) => (d.analysis ? { ...d, analysis: reviewFor(user!, d.analysis) } : d)) }
     },
     { isSignIn: true },
   )
@@ -227,14 +244,14 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-commit-batch', { count: ids.length })
       void (async () => {
         try {
-          const results = await commitDocFilesBatch(orgId, user!.id, ids, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate },
+          const results = await commitDocFilesBatch(orgId, user!, ids, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
           await completeJob(task.id, { results })
         } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
       })()
       return { taskId: task.id }
     },
-    { isSignIn: true, body: t.Object({ docFileIds: t.Array(t.String()), convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()) }) },
+    { isSignIn: true, body: t.Object({ docFileIds: t.Array(t.String()), convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Array(t.String())) }) },
   )
 
   // ── Read back the stored review rows for a selection or a whole date. Runs NO engine: opening
@@ -246,7 +263,8 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const b: any = body || {}
       const ids: string[] = Array.isArray(b.docFileIds) ? b.docFileIds : []
       if (!ids.length && !b.docDate) return status(400, { message: 'docFileIds or docDate required' })
-      return { results: await storedAnalyses(orgId, { docFileIds: ids, docDate: b.docDate, docType: b.docType, status: b.status }) }
+      const results = await storedAnalyses(orgId, { docFileIds: ids, docDate: b.docDate, docType: b.docType, status: b.status }, user!)
+      return { results: results.map(r => reviewFor(user!, r)) }
     },
     {
       isSignIn: true,
@@ -378,10 +396,11 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-analyze', { docFileId: id })
       void (async () => {
         try {
-          const { target, analyzed } = await analyzeDocFile(orgId, user!.id, id)
+          const { target, analyzed, readFrom, noTotal } = await analyzeDocFile(orgId, user!.id, id)
           await completeJob(task.id, {
             target, docKind: analyzed.docKind, direction: (analyzed as any).direction, uncertain: (analyzed as any).uncertain,
             duplicate: analyzed.duplicate, validation: (analyzed as any).validation,
+            arithmetic: analyzed.arithmetic ?? [], readFrom, noTotal,
             lines: analyzed.diagnostics?.perLine || [], warnings: analyzed.diagnostics?.warnings || [],
             error: (analyzed as any).error, mapped: analyzed.mapped, extraMovements: (analyzed as any).extraMovements,
           })
@@ -402,13 +421,13 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-commit', { docFileId: id })
       void (async () => {
         try {
-          const result = await commitDocFile(orgId, user!.id, id, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate })
+          const result = await commitDocFile(orgId, user!, id, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts })
           await completeJob(task.id, result)
         } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
       })()
       return { taskId: task.id }
     },
-    { isSignIn: true, body: t.Optional(t.Object({ convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()) })) },
+    { isSignIn: true, body: t.Optional(t.Object({ convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Boolean()) })) },
   )
 
   // ── Idempotent create/update/DELETE reconcile of a re-uploaded MOVEMENT doc. DRY-RUN unless
@@ -421,10 +440,12 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       // Overrides the unmatched-line guard. Only for an operator who has read the paper document and
       // knows those lines really are gone — never a default, and never set by the UI's own button.
       const force = query.force === 'true'
+      // #1602: a person takes the costs the average did not take unasked.
+      const takeStatedCosts = query.takeStatedCosts === 'true'
       const refused = await booksRefusal(orgId, user!, [id], { kind: 'reconcile' }); if (refused) return status(403, refused)
-      const task = await startJob(orgId, user!.id, 'files-reconcile', { docFileId: id, execute, force })
+      const task = await startJob(orgId, user!.id, 'files-reconcile', { docFileId: id, execute, force, takeStatedCosts })
       void (async () => {
-        try { await completeJob(task.id, await reconcileDocFile(orgId, user!.id, id, { execute, force })) }
+        try { await completeJob(task.id, await reconcileDocFile(orgId, user!, id, { execute, force, takeStatedCosts })) }
         catch (e: any) { await failJob(task.id, String(e?.message || e)) }
       })()
       return { taskId: task.id }
@@ -437,13 +458,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
     '/task/:taskId',
     async ({ params: { orgId, taskId }, user, status }) => {
       const denied = gate(user, status); if (denied) return denied
-      const live = taskStore.get(taskId)
-      if (live && String(live.orgId) === String(orgId)) {
-        return { status: live.status, progress: live.progress, logs: live.logs.slice(-20), result: live.result, error: live.error }
-      }
-      const doc: any = await BackgroundTask.findOne({ _id: taskId, orgId } as any).lean()
-      if (!doc) return status(404, { message: 'Task not found' })
-      return { status: doc.status, progress: doc.progress, logs: (doc.logs || []).slice(-20), result: doc.result, error: doc.error }
+      return await jobAnswer(user!, orgId, taskId, FILES_JOBS, resultFor(user)) ?? status(404, { message: 'Task not found' })
     },
     { isSignIn: true },
   )
@@ -453,12 +468,12 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
     '/audit',
     async ({ params: { orgId }, query, user, status }) => {
       const denied = gate(user, status); if (denied) return denied
-      return queryAuditLogs(orgId, {
+      return filesAuditFor(user!, orgId, await queryAuditLogs(orgId, {
         viewer: grantOf(user as any),
         module: 'files', action: query.action, entityType: query.entityType,
         dateFrom: query.dateFrom, dateTo: query.dateTo,
         page: query.page ? Number(query.page) : 0, size: query.size ? Number(query.size) : 50,
-      })
+      }))
     },
     { isSignIn: true },
   )

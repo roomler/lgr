@@ -3,7 +3,9 @@ import { computePosTotals, roundCents, tillLineAmounts } from 'config/pos-totals
 import {
   apportion, deviceTaxTotal, deviceTotals, documentText, fiscalUnitPrice, grossByRate, lineShares, linesOnDevice, movesPrintedMoney, paymentText, printsExactly, receiptBody, receiptedByRate, refundText, splitByRate,
 } from 'services/biz/cash-register/receipt-lines'
-import { receiptRefusalKey, receiptRefusalMessage, receiptRefusalParams, isFailedPrint } from 'ui-shared/cash-register/receipt-refusal'
+import {
+  receiptRefusalKey, receiptRefusalMessage, receiptRefusalParams, saleReceiptMessage, isFailedPrint, refundGoesByBank, bringsForeignReceipt, foreignReceiptRefusalKey, unpInNotes, UNP_FORMAT,
+} from 'ui-shared/cash-register/receipt-refusal'
 import { kindColor } from 'ui-shared/cash-register/journal-kind'
 import { issuedReceiptNotice, joinedSaleReceipt } from '../../../web/src/modules/invoicing/composables/document-issue'
 import { isImportedDocument, printsAtCounter } from 'services/biz/cash-register/payment-receipt.service'
@@ -166,6 +168,25 @@ describe('what a device is given for a document (D2)', () => {
     }
   })
 
+  // #1254: a document's line keeps eight decimals of quantity, and a device prints three.
+  it('a quantity of more decimals than a device prints goes as one amount, and how it sold says the quantity as it is', () => {
+    // 0.12345678 kg at 10.00 net and 20 %: 1.48. Given 0.123 kg, the device would come to 1.48 as well, and print 0.123.
+    const doc = sold([{ description: 'Тел', quantity: 0.12345678, unitPrice: 10, taxRate: 20, lineTotal: 1.48 }], 1.48)
+    expect(printsExactly(doc, grossByRate(doc)!)).toBe(false)
+    expect(linesOnDevice(doc, 'Продажба № 1', { texts: true })).toEqual([
+      expect.objectContaining({ description: 'Тел', quantity: 1, taxRate: 20, lineTotal: 1.48, note: '0.12345678 x 12.00' }),
+    ])
+    // A device with no text inside a fiscal receipt: the quantity in front of the name.
+    expect(linesOnDevice(doc, 'Продажба № 1')[0]).toMatchObject({ description: '0.12345678x Тел', quantity: 1, lineTotal: 1.48 })
+  })
+
+  it('how it sold says a price to its eighth decimal; a crumb of arithmetic in a quantity is no decimal', () => {
+    const chip = sold([{ description: 'Чип', quantity: 10000, unitPrice: 0.00012345, taxRate: 20, lineTotal: 1.48 }], 1.48)
+    expect(linesOnDevice(chip, 'n', { texts: true })[0]).toMatchObject({ description: 'Чип', quantity: 1, lineTotal: 1.48, note: '10000 x 0.00014814' })
+    const crumb = [{ description: 'Болт', quantity: 0.1 + 0.2, unitPrice: 10, taxRate: 20, lineTotal: 3.6 }]
+    expect(linesOnDevice(sold(crumb, 3.6), 'x')).toEqual(crumb)
+  })
+
   it('two rates: each line under its own name, and one the device adds up right stays as it is', () => {
     const lines = [
       { description: 'Винт', quantity: 1000, unitPrice: 0.0533, taxRate: 20, lineTotal: 63.96 },
@@ -237,13 +258,38 @@ describe('what a device is given for a document (D2)', () => {
 
 describe('what each line is worth on its receipt', () => {
   type Cart = { name?: string; quantity: number; unitPrice: number; taxRate: number; discount?: number }[]
-  /** A till sale as it is stored: each line the terminal's net and rounded VAT, summed and rounded (`fromPosTransaction`); its total `computePosTotals`'. */
+  /**
+   * A till sale as it was stored before #1368: each line the terminal's net and its VAT rounded to the cent, summed and
+   * rounded; its total `computePosTotals`'. Those sales keep that cent, so the share rule still has to carry it.
+   */
   const tillSale = (cart: Cart) => ({
     type: 'cash_sale', invoiceNumber: 'CS-2026-00001', total: computePosTotals(cart).total, discountTotal: 0,
     lines: cart.map((c, i) => {
-      const { taxAmount, lineTotal } = tillLineAmounts(c)
+      const { lineTotal } = tillLineAmounts(c)
+      const taxAmount = Math.round(lineTotal * (c.taxRate / 100) * 100) / 100
       return { description: c.name ?? `Артикул ${i + 1}`, quantity: c.quantity, unitPrice: c.unitPrice, discount: c.discount ?? 0, taxRate: c.taxRate, taxAmount, lineTotal: Math.round((lineTotal + taxAmount) * 100) / 100 }
     }),
+  })
+  /** A till sale as it is stored since #1368: each line at full precision (`tillLineAmounts`, `fromPosTransaction`). */
+  const tillSaleNow = (cart: Cart) => ({
+    ...tillSale(cart),
+    lines: cart.map((c, i) => {
+      const { taxAmount, lineTotal } = tillLineAmounts(c)
+      return { description: c.name ?? `Артикул ${i + 1}`, quantity: c.quantity, unitPrice: c.unitPrice, discount: c.discount ?? 0, taxRate: c.taxRate, taxAmount, lineTotal: lineTotal + taxAmount }
+    }),
+  })
+
+  it('a line keeps its precision (#1368): 1 × 20.513 at 20 % is worth 24.62 on its receipt, as the sale\'s total is', () => {
+    // regal-sf CS-2026-00140: stored before as 20.513 + 4.10 = 24.61 under a total of 24.62.
+    const before = tillSale([{ quantity: 1, unitPrice: 20.513, taxRate: 20 }])
+    expect([before.lines[0].lineTotal, before.total]).toEqual([24.61, 24.62])
+    const now = tillSaleNow([{ quantity: 1, unitPrice: 20.513, taxRate: 20 }])
+    expect(now.lines[0].lineTotal).toBeCloseTo(24.6156, 10)
+    expect(roundCents(now.lines[0].lineTotal)).toBe(now.total)
+    expect(lineShares(now)).toEqual([2462])
+    // The washers: 5 × 0.0072 at 20 % is 0.0432, four cents, as the sale is; before, the line said five.
+    const washers = tillSaleNow([{ quantity: 5, unitPrice: 0.0072, taxRate: 20 }])
+    expect([roundCents(washers.lines[0].lineTotal), washers.total]).toEqual([0.04, 0.04])
   })
   const cents = (n: number | undefined) => Math.round((n || 0) * 100)
   const perRate = (lines: { taxRate?: number }[], worth: (i: number) => number) => {
@@ -327,34 +373,37 @@ describe('what each line is worth on its receipt', () => {
         unitPrice: +(0.002 + rnd() * (rnd() < 0.5 ? 0.3 : 40)).toFixed(rnd() < 0.6 ? 4 : 2),
         taxRate: [20, 20, 20, 9, 0][Math.floor(rnd() * 5)],
       }))
-      const sale = tillSale(cart)
-      const gross = grossByRate(sale)
-      const shares = lineShares(sale)
-      // A sale under half a cent a line has nothing to weigh its rates by, and one that comes to nothing no money.
-      if (!gross?.some(g => g.gross > 0)) continue
-      expect(shares, JSON.stringify(cart)).not.toBeNull()
-      expect(shares!.every(c => c >= 0)).toBe(true)
-      expect(perRate(sale.lines, k => shares![k])).toEqual(gross.map(g => [g.rate, cents(g.gross)]))
+      // A sale stored before #1368 (each line rounded) and one stored since (full precision).
+      for (const sale of [tillSale(cart), tillSaleNow(cart)]) {
+        const gross = grossByRate(sale)
+        const shares = lineShares(sale)
+        // A sale under half a cent a line has nothing to weigh its rates by, and one that comes to nothing no money.
+        if (!gross?.some(g => g.gross > 0)) continue
+        expect(shares, JSON.stringify(cart)).not.toBeNull()
+        expect(shares!.every(c => c >= 0)).toBe(true)
+        expect(perRate(sale.lines, k => shares![k])).toEqual(gross.map(g => [g.rate, cents(g.gross)]))
 
-      const out = linesOnDevice(sale, 'Продажба № 1', { texts: true })
-      const exact = printsExactly(sale, gross)
-      // Every line worth money prints, in the sale's order and under its article's name.
-      expect(out.map(l => l.description)).toEqual(exact ? sale.lines.map(l => l.description) : sale.lines.filter((_, k) => shares![k] > 0).map(l => l.description))
-      // What the device makes of each: its rounded price times the quantity. Per rate, the sale's money.
-      const device = perRate(out, k => Math.round(fiscalUnitPrice(out[k].unitPrice!, out[k].taxRate) * out[k].quantity! * 100))
-      expect(device.filter(([, c]) => c > 0)).toEqual(gross.filter(g => g.gross > 0).map(g => [g.rate, cents(g.gross)]))
-      for (const l of out) {
-        if (!l.note) continue
-        asAmounts++
-        expect(l.quantity).toBe(1)
-        expect(l.note).toMatch(/^\d+(\.\d{1,3})? x \d+\.\d{2,6}$/)
+        const out = linesOnDevice(sale, 'Продажба № 1', { texts: true })
+        const exact = printsExactly(sale, gross)
+        // Every line worth money prints, in the sale's order and under its article's name.
+        expect(out.map(l => l.description)).toEqual(exact ? sale.lines.map(l => l.description) : sale.lines.filter((_, k) => shares![k] > 0).map(l => l.description))
+        // What the device makes of each: its rounded price times the quantity. Per rate, the sale's money.
+        const device = perRate(out, k => Math.round(fiscalUnitPrice(out[k].unitPrice!, out[k].taxRate) * out[k].quantity! * 100))
+        expect(device.filter(([, c]) => c > 0)).toEqual(gross.filter(g => g.gross > 0).map(g => [g.rate, cents(g.gross)]))
+        for (const l of out) {
+          if (!l.note) continue
+          asAmounts++
+          expect(l.quantity).toBe(1)
+          expect(l.note).toMatch(/^\d+(\.\d{1,3})? x \d+\.\d{2,6}$/)
+        }
+        if (!exact && sale.lines.some((l, k) => cents(l.lineTotal) !== shares![k])) moved++
       }
-      if (!exact && sale.lines.some((l, k) => cents(l.lineTotal) !== shares![k])) moved++
     }
     // Both cases turn up in the sample, or the loop proves nothing.
     expect(asAmounts).toBeGreaterThan(100)
     expect(moved).toBeGreaterThan(10)
-  })
+    // Six thousand sales, the two stored forms of three thousand carts: over bun's five seconds on a loaded runner.
+  }, 60_000)
 })
 
 describe('a receipt\'s body', () => {
@@ -677,6 +726,27 @@ describe('issued, and the receipt did not print', () => {
 })
 
 describe('the refusal, in words', () => {
+  it('a slip\'s time that cannot be: both times, in Bulgarian time wherever the browser is (#1583)', () => {
+    const data = { code: 'receipt_moment_before_sale', slipAt: '2026-12-23T07:05:00.000Z', otherAt: '2026-12-23T22:30:00.000Z' }
+    expect(receiptRefusalKey(data)).toBe('cashRegister.byHand.refused.momentBeforeSale')
+    expect(receiptRefusalKey({ code: 'receipt_moment_in_future' })).toBe('cashRegister.byHand.refused.momentInFuture')
+    const { slipAt, otherAt } = receiptRefusalParams(data)
+    expect([slipAt, otherAt].map(at => at.replaceAll('/', '.'))).toEqual(['23.12.2026 09:05', '24.12.2026 00:30'])
+    expect(receiptRefusalKey({ code: 'seller_no_operator' })).toBe('cashRegister.receipt.printNoOperator')
+  })
+  it('a number said to be reversed: of a sale it names the device its slip has to be of, twice, in every language (#1636)', () => {
+    const [sale, other] = [{ code: 'receipt_number_reversed', deviceNumbers: ['ED123456'] }, { code: 'receipt_number_reversed' }]
+    expect(receiptRefusalKey(sale)).toBe('cashRegister.receipt.numberReversedDevice')
+    expect(receiptRefusalKey(other)).toBe('cashRegister.receipt.numberReversed')
+    for (const words of [en, bg, de, mk]) {
+      const said = receiptRefusalMessage((key, params) => {
+        const text = key.split('.').reduce((at: any, k) => at[k], words) as string
+        return text.replace(/\{(\w+)\}/g, (_, name) => String(params?.[name] ?? `{${name}}`))
+      }, { response: { data: sale } }, '')
+      expect(said.split('ED123456')).toHaveLength(3)
+      expect(said).not.toContain('{')
+    }
+  })
   it('says what to do about a session and a device', () => {
     expect(receiptRefusalKey({ code: 'fiscal_device_not_connected', noSession: true })).toBe('cashRegister.receipt.noSession')
     expect(receiptRefusalKey({ code: 'fiscal_device_not_connected', deviceConfigured: true })).toBe('pos.printerRequired.notConnected')
@@ -697,6 +767,19 @@ describe('the refusal, in words', () => {
     expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'none' })).toBe('cashRegister.receipt.noReceiptToStorno')
     expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'no_number' })).toBe('cashRegister.receipt.noReceiptNumber')
     expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'other_kind' })).toBe('cashRegister.receipt.noReceiptOfKind')
+    // #1247: with no receipt in LGR, what the invoice says of its money, and the invoice by its number.
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'unpaid' })).toBe('cashRegister.receipt.noReceiptUnpaid')
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'bank' })).toBe('cashRegister.receipt.noReceiptByBank')
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'imported' })).toBe('cashRegister.receipt.noReceiptImported')
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'no_invoice' })).toBe('cashRegister.receipt.noReceiptNoInvoice')
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'sale_no_receipt' })).toBe('cashRegister.receipt.noReceiptOfSale')
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'a_reason_from_a_newer_server' })).toBe('cashRegister.receipt.noReceiptToStorno')
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno' })).toBe('cashRegister.receipt.noReceiptToStorno')
+    expect(receiptRefusalParams({ invoice: { number: 'INV-3000102125' } }).invoice).toBe('INV-3000102125')
+    expect(receiptRefusalParams({}).invoice).toBe('')
+    expect(refundGoesByBank({ code: 'no_receipt_to_storno' })).toBe(true)
+    expect(refundGoesByBank({ code: 'receipt_in_doubt' })).toBe(false)
+    expect(refundGoesByBank(null)).toBe(false)
     expect(receiptRefusalKey({ code: 'fiscally_paid', document: 'CN-1' })).toBe('cashRegister.receipt.fiscallyPaidUnderNote')
     expect(receiptRefusalParams({ code: 'fiscally_paid', document: 'CN-1' } as any).number).toBe('CN-1')
     // #724: the lines a price refusal names, as the form numbers them.
@@ -706,11 +789,49 @@ describe('the refusal, in words', () => {
     expect(receiptRefusalKey({ code: 'refund_exceeds_paid', atIssue: true })).toBe('cashRegister.receipt.refundExceedsPaidAtIssue')
   })
 
+  it('#1248: an imported invoice\'s refusal offers its receipt, brought off the slip; that door\'s refusals read in four languages', () => {
+    // Only `imported` is a receipt another system printed; every other case's money goes back by bank alone.
+    expect(bringsForeignReceipt({ code: 'no_receipt_to_storno', reason: 'imported' })).toBe(true)
+    for (const reason of ['unpaid', 'bank', 'none', 'sale_no_receipt', 'no_invoice', 'no_number', 'other_kind', undefined]) {
+      expect(bringsForeignReceipt({ code: 'no_receipt_to_storno', reason }), String(reason)).toBe(false)
+    }
+    expect(bringsForeignReceipt({ code: 'receipt_in_doubt', reason: 'imported' })).toBe(false)
+    expect(bringsForeignReceipt(null)).toBe(false)
+    expect(receiptRefusalKey({ code: 'foreign_receipt_changed' })).toBe('cashRegister.receipt.foreignReceiptChanged')
+
+    // The УНП an imported invoice's notes carry, as the real imports wrote it; most carry none.
+    expect(unpInNotes('УНП: ED338085-1111-0082884')).toBe('ED338085-1111-0082884')
+    expect(unpInNotes('Плащане в брой. УНП: ed338085-1111-0082884, каса 1')).toBe('ED338085-1111-0082884')
+    expect(unpInNotes('Словом : осем евро и шестдесет и два цента, Данъчна основа 7.18 €')).toBe('')
+    expect(unpInNotes(undefined)).toBe('')
+    expect(UNP_FORMAT.test('ED338085-1111-0082884')).toBe(true)
+    expect(UNP_FORMAT.test('ED338085-11A1-0082884')).toBe(false)
+
+    const locales = { en, bg, de, mk } as Record<string, any>
+    const keys = [
+      ...['not_imported', 'not_at_counter', 'unp', 'number', 'date', 'device', 'taken'].map(reason => foreignReceiptRefusalKey({ code: 'foreign_receipt_refused', reason })),
+      foreignReceiptRefusalKey({ code: 'foreign_receipt_cited' }),
+      'cashRegister.receipt.bringReceipt', 'cashRegister.receipt.foreignReceiptChanged',
+      ...['title', 'intro', 'unp', 'unpHint', 'receiptNumber', 'receiptNumberHint', 'date', 'time', 'saveAndIssue', 'saveAndRefund'].map(k => `cashRegister.foreignReceipt.${k}`),
+    ]
+    for (const key of keys) {
+      expect(key).toBeTruthy()
+      for (const [name, messages] of Object.entries(locales)) {
+        const text = key!.split('.').reduce((at: any, part) => at?.[part], messages)
+        expect(typeof text, `${name}: ${key}`).toBe('string')
+        expect(text.length, `${name}: ${key}`).toBeGreaterThan(0)
+      }
+    }
+    // A reason a newer server sends that this does not know: the server's own words.
+    expect(foreignReceiptRefusalKey({ code: 'foreign_receipt_refused', reason: 'a_reason_from_a_newer_server' })).toBeNull()
+    expect(foreignReceiptRefusalKey({ code: 'no_receipt_to_storno' })).toBeNull()
+  })
+
   it('every refusal a door answers reads in all four languages: a missing key renders literally', () => {
     const codes = [
       'payment_in_progress', 'document_claimed', 'document_changed', 'issue_in_progress', 'fiscally_paid', 'receipt_currency', 'receipt_not_printable', 'document_not_issued',
-      'no_receipt_owed', 'receipt_in_doubt', 'storno_in_doubt', 'receipt_open_on_device', 'receipt_device_away', 'device_busy', 'fiscal_holder_unreachable', 'fiscal_holder_moved', 'storno_in_progress', 'sale_receipt_in_doubt', 'sale_in_progress', 'session_closing',
-      'receipt_number_required', 'receipt_number_taken', 'receipt_number_off_device', 'receipt_number_cited', 'delivery_receipt_owed', 'receipts_unfinished', 'close_interrupted',
+      'no_receipt_owed', 'receipt_in_doubt', 'storno_in_doubt', 'receipt_open_on_device', 'receipt_device_away', 'receipt_is_printed', 'receipt_number_unchecked', 'device_busy', 'fiscal_holder_unreachable', 'fiscal_holder_moved', 'storno_in_progress', 'sale_receipt_in_doubt', 'sale_in_progress', 'sale_receipt_printing', 'receipt_not_now', 'session_closing',
+      'storno_device_away', 'receipt_number_required', 'receipt_number_taken', 'receipt_number_off_device', 'receipt_number_cited', 'delivery_receipt_owed', 'receipts_unfinished', 'close_interrupted', 'close_taken_over',
       'refund_exceeds_paid',
       'storno_exceeds_left', 'storno_exceeds_budget', 'storno_refund_mismatch', 'storno_line_unknown', 'storno_quantity_invalid', 'storno_not_splittable', 'storno_refund_not_positive',
       // #724: a line price the role may not type, refused by the document routes and the till.
@@ -728,10 +849,23 @@ describe('the refusal, in words', () => {
     }
   })
 
+  it('a receipt that does not print now says why: the printer only when it is the printer (#1553)', () => {
+    const said = (why?: string) => receiptRefusalKey({ code: 'receipt_not_now', why })
+    expect([said(), said('fiscal_device_not_connected'), said('till_updating'), said('device_busy')]).toEqual(Array(4).fill('cashRegister.receipt.printNotNow'))
+    // #1566: its till's update is past its time: only a person ends that wait, and the words say who.
+    const waits = (w: boolean) => receiptRefusalKey({ code: 'receipt_not_now', why: 'till_updating', waits: w })
+    expect(waits(false)).toBe('cashRegister.receipt.printNotNow')
+    const keys = [...['sale_in_progress', 'receipt_printing', 'number_not_drawn', 'seller_no_operator'].map(said), waits(true)]
+    expect(new Set([...keys, said()]).size).toBe(6)
+    for (const [name, messages] of Object.entries({ en, bg, de, mk } as Record<string, any>)) {
+      for (const key of keys) expect(typeof key!.split('.').reduce((at: any, part) => at?.[part], messages), `${name}: ${key}`).toBe('string')
+    }
+  })
+
   it('what the close dialog and the sessions page say reads in all four languages too', () => {
     const locales = { en, bg, de, mk } as Record<string, any>
     for (const key of [
-      'pos.close.deadSales', 'pos.close.deadSalesBooked', 'pos.close.deadDocuments', 'pos.close.interruptedTitle', 'pos.close.closeAgain', 'pos.sessions.states.closing_control',
+      'pos.close.deadSales', 'pos.close.deadSalesBooked', 'pos.close.deadSalesUnsent', 'pos.close.deadDocuments', 'pos.close.interruptedTitle', 'pos.close.closeAgain', 'pos.sessions.states.closing_control',
       'cashRegister.receipt.correctNumber', 'cashRegister.receipt.correctNumberConfirm', 'cashRegister.receipt.numberCorrected',
       'cashRegister.receipt.slipSaysThisNumber',
       'cashRegister.receipt.issuedChanged', 'cashRegister.receipt.issuedChangedDelivery', 'cashRegister.receipt.issuedChangedRefund',
@@ -739,11 +873,29 @@ describe('the refusal, in words', () => {
       'cashRegister.receipt.fiscallyPaidUnderNote', 'cashRegister.receipt.noReceiptNumber', 'cashRegister.receipt.noReceiptOfKind',
       'cashRegister.receipt.bringNumber', 'cashRegister.receipt.bringNumberConfirm', 'cashRegister.receipt.refundExceedsAtIssue', 'cashRegister.receipt.fiscallyPaidNote',
       'cashRegister.receipt.listReceipts', 'cashRegister.receipt.listStornos',
+      'cashRegister.receipt.noReceiptUnpaid', 'cashRegister.receipt.noReceiptByBank', 'cashRegister.receipt.noReceiptImported',
+      'cashRegister.receipt.noReceiptNoInvoice', 'cashRegister.receipt.noReceiptOfSale', 'cashRegister.receipt.issueByBank',
+      'cashRegister.receipt.notSentTillWaits', 'cashRegister.receipt.stillAtWork', 'pos.receiptUnknown', 'pos.receiptUnknownSlip', 'pos.receiptPrintedCheck', 'pos.receiptNotPrinted',
     ]) {
       for (const [name, messages] of Object.entries(locales)) {
         const text = key.split('.').reduce((at: any, part) => at?.[part], messages)
         expect(typeof text, `${name}: ${key}`).toBe('string')
       }
+    }
+  })
+
+  it('#1566: of a receipt nobody knows of, a person is told that, and never that it did not print', () => {
+    const t = (k: string, p?: Record<string, unknown>) => (p?.reason ? `${k}: ${p.reason}` : k)
+    expect(saleReceiptMessage(t, { state: 'unknown', isFiscal: true }, 'NOT printed')).toBe('pos.receiptUnknown')
+    expect(saleReceiptMessage(t, { state: 'unknown', isFiscal: false }, 'NOT printed')).toBe('pos.receiptUnknownSlip')
+    expect(saleReceiptMessage(t, { state: 'printed', isFiscal: true }, 'the paper is low')).toBe('pos.receiptPrintedCheck: the paper is low')
+    expect(saleReceiptMessage(t, { state: 'failed', isFiscal: true }, 'no paper')).toBe('pos.receiptNotPrinted: no paper')
+    // An answer without its document (an older server's): the server's own reason, as before.
+    expect(saleReceiptMessage(t, undefined, 'no paper')).toBe('pos.receiptNotPrinted: no paper')
+    // Only a fiscal sale has the settle door the words send a person to.
+    for (const [name, m] of Object.entries({ en, bg, de, mk } as Record<string, any>)) {
+      expect(m.pos.receiptUnknown.startsWith(m.pos.receiptUnknownSlip.slice(0, 12)), name).toBe(true)
+      expect(m.pos.receiptUnknown, name).not.toContain('{reason}')
     }
   })
 

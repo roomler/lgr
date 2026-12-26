@@ -243,7 +243,7 @@ Prefix: `/api/org/:orgId/warehouse/product`
 | `POST` | `/` | any | Create product |
 | `GET` | `/:id` | any | Get product |
 | `PUT` | `/:id` | any | Update product |
-| `DELETE` | `/:id` | any | Deactivate product (sets `isActive: false`) |
+| `DELETE` | `/:id` | any | Delete product: for good when nothing uses it and it has no stock (`deleted: true`), else deactivate (`isActive: false`, `deleted: false`) |
 
 ### Warehouse
 

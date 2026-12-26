@@ -1,5 +1,6 @@
 import { InventoryCount } from 'db/models'
 import { ensureSequenceAtLeast, getNextNumber } from './sequence.service.js'
+import { numberYear } from './org-day.js'
 
 /**
  * An inventory count's number: `IC-<year>-NNNNN`, from the org's `IC` counter.
@@ -17,8 +18,9 @@ import { ensureSequenceAtLeast, getNextNumber } from './sequence.service.js'
  */
 export const COUNT_SERIES = 'IC'
 
-export async function nextCountNumber(orgId: string): Promise<string> {
-  const year = new Date().getFullYear()
+/** Its year is the count's date's in the org's zone (`day`), the org's day's when it has none (#1402). */
+export async function nextCountNumber(orgId: string, day?: unknown): Promise<string> {
+  const year = await numberYear(orgId, day)
   const prefix = `${COUNT_SERIES}-${year}-`
   const numbered: any[] = await InventoryCount
     .find({ orgId, countNumber: { $regex: `^${prefix}[0-9]+$` } } as any, { countNumber: 1, _id: 0 })

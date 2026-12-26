@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
+import { orgYearNow, createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
@@ -29,7 +29,7 @@ const NODE = 'master-serieslocktest00'
 const saved = { role: config.node.role, id: (config.node as any).id, tokenFile: config.outbox.tokenFile, upload: config.upload.dir }
 let root = ''
 let n = 0
-const year = new Date().getFullYear()
+const year = orgYearNow()
 
 beforeAll(async () => {
   await setupTestDB()

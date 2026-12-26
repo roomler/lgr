@@ -55,7 +55,7 @@ describe('OCR invoice import (PlusMinus migration)', () => {
     expect(c.type).toBe('customer')
     expect(c.companyName).toContain('ПРИМЕРОВ')
     // ЕИК in both fields (the form's "Tax Number (EIK)" reads taxNumber) + structured address
-    expect(c.taxId).toBe('999000214')
+    expect(c.taxNumber).toBe('999000214')
     expect(c.taxNumber).toBe('999000214')
     expect(c.addresses?.[0]?.street).toContain('Примерна')
     expect(c.addresses?.[0]?.country).toBe('BG')
@@ -82,7 +82,7 @@ describe('OCR invoice import (PlusMinus migration)', () => {
     const sl: any = await StockLevel.findOne({ orgId: org._id, productId: product._id, warehouseId: wh._id }).lean()
     expect(sl.quantity).toBe(-30) // 10 - 40 dispatch (negative allowed for migration)
 
-    const seq = await getCurrentNumber(String(org._id), 'SALES_DOC', new Date().getFullYear())
+    const seq = await getCurrentNumber(String(org._id), 'SALES_DOC', 2026) // the year of the imported document's date, in any year (#1442)
     expect(seq).toBeGreaterThanOrEqual(2000725757) // counter bumped past the migrated number
   })
 
@@ -115,10 +115,10 @@ describe('OCR invoice import (PlusMinus migration)', () => {
     const org = await createTestOrg({ taxNumber: ORG_EIK } as any)
     const user = await createTestUser(org._id)
     const wh = await createTestWarehouse(org._id)
-    // pre-existing seeded contact: taxId set, but no taxNumber / structured address
+    // pre-existing contact: its VAT number, but no taxNumber / structured address
     await Contact.create({
       orgId: org._id, type: 'customer', companyName: 'ТЕСТ-КОРЕКТ - ЕООД',
-      taxId: '999000138', vatNumber: 'BG999000138',
+      vatNumber: 'BG999000138',
       notes: 'Адрес: ул.Тестова №5\nГрад: гр.ТЕСТОГРАД', isActive: true,
     } as any)
 

@@ -59,12 +59,10 @@ describe('Contact Tax Fields', () => {
     const contact = await createTestContact(org._id, {
       taxNumber: '999000106',
       vatNumber: 'BG999000106',
-      taxId: 'legacy-id',
     })
 
     const fetched = await Contact.findById(contact._id)
     expect(fetched!.taxNumber).toBe('999000106')
     expect(fetched!.vatNumber).toBe('BG999000106')
-    expect(fetched!.taxId).toBe('legacy-id')
   })
 })

@@ -2,9 +2,10 @@
  * FR-31.22 (#796, slice B5) — jump to a document by its number: what the lookup answers.
  *
  * `GET /api/org/:orgId/lookup/documents?number=…` (`services/biz/document-lookup.service.ts`) matches the number
- * exactly, then as a prefix, over the invoices of every type, supplier orders, customer orders, reservations and stock
- * movements, and finds an issued document by the draft number it had. The top bar's field
- * (`ui-shell/components/DocumentJump.vue`) opens the one match, or lists several.
+ * exactly, then anywhere inside a number (owner, 2026-12-13: the numbers that begin with it first), over the invoices
+ * of every type, supplier orders, customer orders, reservations and stock movements, and finds an issued document by
+ * the draft number it had. The top bar's field (`ui-shell/components/DocumentJump.vue`) lists the matches as the
+ * person types, and Enter opens the one match.
  *
  * Import-pure: the server and the browser read the same shapes.
  */
@@ -37,15 +38,18 @@ export interface LookupMatch {
 export interface LookupAnswer {
   /** The number asked for, trimmed. */
   number: string
-  /** The matches are exact (the number, or a draft number); otherwise they begin with it. */
+  /**
+   * The matches are exact (the number, or a draft number). Otherwise they contain it: those that begin with it first,
+   * then the rest, each newest first (the match's date, then the higher number).
+   */
   exact: boolean
   matches: LookupMatch[]
-  /** More documents begin with it than are listed. */
+  /** More documents match than are listed (owner, 2026-12-13: the field asks for more of the number). */
   more: boolean
 }
 
-/** At most this many matches are listed. */
-export const LOOKUP_LIMIT = 20
+/** At most this many matches are listed (owner, 2026-12-13). */
+export const LOOKUP_LIMIT = 10
 
 /** The longest number the field sends: every series of the app is far shorter. */
 export const LOOKUP_MAX_LENGTH = 64
@@ -65,7 +69,24 @@ export function lookupSpellings(number: string): string[] {
   return upper === number ? [number] : [number, upper]
 }
 
+/** The text as itself inside a pattern: a dot is a dot, a bracket a bracket. */
+const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
 /** A spelling as the start of a number: an anchored, escaped pattern, which an index reads as a range. */
 export function prefixPattern(spelling: string): RegExp {
-  return new RegExp(`^${spelling.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)
+  return new RegExp(`^${literal(spelling)}`)
+}
+
+/**
+ * The number as a part of one, anywhere, in any case (owner, 2026-12-13). Unanchored, it is no range of an index: the
+ * query names the org (and an invoice's side), so the database reads that stretch of the number index and matches the
+ * pattern on its keys, fetching only the documents that match (`integration/document-lookup.flow`, its explain).
+ */
+export function containsPattern(number: string): RegExp {
+  return new RegExp(literal(number), 'i')
+}
+
+/** Whether a number begins with what was asked, in any case: those come first. */
+export function beginsWith(number: string, asked: string): boolean {
+  return number.toLowerCase().startsWith(asked.toLowerCase())
 }

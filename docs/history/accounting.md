@@ -19,7 +19,8 @@ wrapped by `PERSONAL_DATA_KEK`, which is in no database and no backup. Runbook:
   person, which needs `payroll.personal` and writes its audit row before answering.
 - ⚠ **A value opens only on the document and field it was sealed for.** That is what stops someone with
   database write access copying their own sealed IBAN onto a colleague's row. It also means a remapped
-  restore must re-seal: a new sealed model joins `SEALED_PATHS` in `personal-data/restore.ts`.
+  restore must re-seal: a new sealed model joins `SEALED_PATHS` in `personal-data/sealed-paths.ts` (which
+  `restore.ts` re-exports), and so becomes what a store's server refuses (#1387).
 - ⚠ **Routes send `employeeView`, an allow-list.** A new `Employee` field stays out of every response until
   someone adds it. Forms keep sealed values apart from their own state, which `usePendingChanges` writes to
   browser storage (`useEmployeePersonal`).
@@ -50,7 +51,7 @@ import-pure.
   the contract (`runItemPath`), so swapping two people's lines does not open. It holds no id: a restore
   rewrites ids and must not have to look inside. Totals stay in clear, as `ЗАП` carries them anyway.
   `items` stays empty on such a run.
-- A new sealed place joins `SEALED_PATHS` in `personal-data/restore.ts` and `views.ts`, which is an allow-list:
+- A new sealed place joins `SEALED_PATHS` (in `personal-data/sealed-paths.ts` since #1387) and `views.ts`, which is an allow-list:
   no route sends a model as it is. A person's amounts come out through `POST …/reveal`, which writes its
   audit row first.
 - **Import** (§5.1): `scripts/import-payroll.ts` opens the sealed files in memory and posts to
@@ -424,3 +425,314 @@ off); `scripts/post-shadow-sales.ts --org <slug> --nightly [--execute]` is the s
 - **Tests:** `integration/shadow-sales.flow.test.ts` (its hour and once a day, no shadow started by it, what changed
   anywhere in the window, the audit rows, a held night and the bound, a refusal while another org runs, the script's
   `--nightly`).
+
+## Personal data stays off a store's server, at every border (2026-12-19, FR-25 §3.11, #1387 S1)
+
+The owner's ruling of 2026-11-20 stands: payroll and employees' personal data are kept on lgrai.app, never on a
+store's on-prem master. Until now only a move's `not_books` check held it, and a master that met personal data failed
+on a missing key (`personal_data_locked`, with the KEK's words). Now each border refuses it by name.
+
+- **On a master** (`nodeRole()`), `forOrg` refuses first (`PersonalDataOffMasterError`, 409
+  `personal_data_on_lgrai_only`, answered by `spaErrorHandler`, the shell's words in en/bg/de/mk under
+  `home.personalDataOnLgraiOnly`): no key row, seal or reveal. The org settings route refuses `settings.payroll.engine`,
+  and the payroll import refuses (since the second round below, by the guard on every payroll write).
+- **A move's preflight** refuses an org of any mode holding a key row or any document of the sealed models
+  (`personal_data_stays`, `personal-data/sealed-paths.ts#personalDataHeldIn`), and **the master's import** refuses a
+  copy carrying one (`move-bundle.ts#PersonalDataStaysError`). **A restore on a master** refuses a bundle with one
+  (`restore.ts#planPersonalDataRestore`), before anything is written.
+- ⚠ **`forOrg` never makes a fresh key row for an org that already holds sealed values.** Its row was lost or set
+  aside, and a new key would orphan every value sealed under the old one: the org is locked by name
+  (`PersonalDataLockedError` naming the org and the model) until the row is restored.
+- ⚠ **A master holds no `PERSONAL_DATA_KEK`, and its supervisor makes none** (`config.rs#api_secrets`). The custody
+  design (a KEK per node, keys sealed across a move) and the review that set it aside are in #1387's comments: if the
+  owner ever lets a master hold personal data, the recovery key (S2) comes first.
+- **The second round (the fresh review).** The vault's refusal was not enough: an employee with no personal field
+  stored its salary in clear on a master, and a generic run's calculate wrote gross and net into its items. So:
+  - ⚠ **On a master every write route of the payroll API is refused before anything else** (`api/src/payroll/stays-on-lgrai.ts`,
+    a transform hook each payroll controller uses after `AppAuthService`; 409 `personal_data_on_lgrai_only`). The vault's
+    refusal is not enough: an employee with no personal field stores its salary in clear, and a generic run's calculate
+    writes gross and net. A new payroll controller uses it too, or the route-table walk of
+    `personal-data-on-master.flow.test.ts` fails. Reads stay allowed.
+  - ⚠ **The border is ONE list, `PERSONAL_DATA_MODELS`** (`personal-data/sealed-paths.ts`): the key row, §3.11's models,
+    `LeaveBalance` and `Timesheet`. A model of personal data joins it, and so the preflight, a move's first import and a
+    restore on a master refuse it. Its words for a person are `PERSONAL_DATA_WORDS`: a detail never names a model.
+  - ⚠ **A person never reads a `PersonalDataLockedError`'s reason**: it may name the org, a model, the KEK or the
+    runbook. `lockedAnswer` and `spaErrorHandler` answer `personalDataLockedBody` (words, a `ref`), and log the reason
+    under that ref.
+  - ⚠ **A read never makes a key row.** A search by ЕГН asks `existingVault`, null with no row; only a write goes through
+    `forOrg`, which makes the first one. And `forOrg` reads the row again before it calls an org with sealed values and
+    no row locked: another process may have just made it.
+- Not yet: the web app on a master still offers the payroll pages; a person meets the refusal's words there.
+- Tests: `integration/personal-data-on-master.flow.test.ts` (15), each seen red against the refusal taken out.
+- **The third round (the second fresh review).** Payroll's audit entries carried values in clear: a payslip's update
+  its gross and net, an employee's its old and new name and email, a contract's create its position. Production held
+  none such (its reveal entries carry field names and fixed words only, and no payroll `update` entry existed), so no
+  migration.
+  - ⚠ **An audit entry of payroll keeps field names only** (FR-25 §3.11, #1387): `audit-log.service.ts#storedChanges`,
+    where every entry is stored, writes each change's old and new values as `[REDACTED]` for `module: 'payroll'` or a
+    payroll entity type, a create's looked-up values included. It keeps only an id (a `…Id` field holding one), a status
+    word, the employee number and a reveal's reason (`PAYROLL_REVEAL_REASONS`, which `REVEAL_REASON` is built from). A
+    field that is provably not a person's joins `plainPayrollValue` there, never a caller's own diff: a caller cannot
+    opt out.
+  - A take-over refused for personal data says `personal_data_stays` in its first report and each later one; a passing
+    `personal_data_stays` check carries no text; a foreign org's URL on a master's payroll route still gets the tenant
+    guard's 403, and no session a 401, before the 409. Each has its test, seen red.
+- **The fourth round (the third review).** The employee number is kept in clear in every payroll entry and names each
+  employee entry, but it was free text; a run's entries were named by its `name`, which a person types. Production held
+  no employee number of ten digits and no payroll entry but a reveal with changes, so no migration.
+  - **The employee number is never an ЕГН**: `payroll/employee-number.ts#employeeNumberIsNationalId` is refused, 422
+    `employee_number_is_national_id` (the shell's words in en/bg/de/mk, `payroll.employeeNumberNationalId`), on a
+    create, an update (which now takes `employeeNumber`: the form sent it and the server dropped it) and every import,
+    whose numbers are checked before anything is written. `plainPayrollValue` withholds one from before the rule.
+  - **A payroll entry's `entityName` is never free text**: a run's is `runAuditName` (its period and kind).
+  - The 401/403-before-409 test walks a write of each of the eight guarded controllers; the flow test reads every entry
+    of payroll by module and by its eight entity types, changes a timesheet and an absence, and writes one payroll
+    entry under another module. Each seen red: the check off on each path, a run named by its name, the rule matching
+    the module only, the guard ahead of the auth plugin in the payslip controller.
+
+## A closed period refuses a post and a void; a books period never crosses an opening with entries before it (2026-12-21, #1459)
+
+The follow-ups of #1454's second review. Production held 30 moment-dated entries of 55 409, all in the demo org, so the
+entries made before #1452 are not re-periodised: the trial balance of a period reads its days instead.
+
+- **Tests that fail when wrong** for four bounds of #1454 that could go back to UTC unseen: the document journal's
+  window and row day, the analytic trial balance's reading and the year `closingOfYear` asks about
+  (`integration/report-org-day.flow`, the entry of 00:20 on 1 January in Sofia).
+- **The trial balance of a fiscal period or year** (`getTrialBalance` with `fiscalPeriodId` / `fiscalYearId`,
+  `GET /accounting/report/trial-balance`) read the entries by the `fiscalPeriodId` they carry, so an entry of 00:20 on
+  1 January in Sofia made before #1452 was December's there and January's everywhere else. It reads the periods' days
+  in the org's zone now (`trialBalanceLines`; a period's stored date is read as its day by `fiscal-range.ts#fiscalDayOf`).
+  - ⚠ **The trial balance of a fiscal period or year reads the periods' days in the org's zone, never an entry's
+    `fiscalPeriodId`** (`accounting.service.ts#trialBalanceLines`): an entry made before #1452 carries the UTC month's
+    period, and every other report counts it in the org's month.
+- **A closed period refuses a post.** `ensureFiscalPeriod` returns a period whatever its status, and only the books
+  import and the shadow sales checked it: a post by hand and every automatic posting went into closed books.
+  - ⚠ **A closed or locked fiscal period, or year, refuses a post and a void** (`accounting.service.ts#closedPeriodReason`,
+    409 `period_closed`, the period or year named). Only the period and year of the entry's DAY are read, and a draft
+    whose date moves goes to its new day's period (`PUT`, mend 1 below). A draft may still be made in a closed period: it
+    moves nothing and no report reads it. The books import and the shadow sales keep their own refusals.
+  - ⚠ **An automatic posting into a closed period waits as a draft, never fails** (`auto-journal.service.ts#heldIfClosed`):
+    the invoice, payment, movement or till close it is for stands, its entry is a draft with `heldBack` (why), and the
+    journal's banner lists it (`GET /journal/postings`, `held`, `heldEntries`). Posting it by hand clears `heldBack`. A new
+    automatic posting goes through `createPostingEntry`, or it posts into closed books.
+  - Why a draft and not a refusal: a refused posting is thrown, so its job retried eight times and then showed as
+    failed, with a driver-like reason, and the entry the document owes was nowhere. A draft holds it, with its number,
+    for the accountant to post once the period is open, or to date into an open one.
+- **Openings across a period.** A period that held an imported opening left it out: its opening column was what stood
+  at the period's first day, and the opening, being no turnover, was nowhere (an empty column for a period across
+  December - January, a full year whose books start in July without its opening, a period across 31 December -
+  1 January without the new year's). And an entry of the opening's own day dated before its instant (00:20 on 1 January
+  in Sofia) was in January's turnover but not in February's opening column, nor in the balance sheet.
+  - A period that holds an imported opening, with nothing booked before it, starts at it: the opening is the opening
+    column, the turnover what moved from its day on. Never the opening as a movement: it is no turnover. With anything
+    booked before it, the period is refused since mend 1 (below).
+  - The lines after an opening start at 00:00 of its day in the org's zone (`accounting-books/opening.ts#openingStart`,
+    the repository's `startsAt`, which replaces `openingAt`), in the books, the balance sheet and the trial balance as
+    of a day.
+  - Calendar-dated books (every live shop's) move only in a period that spans an opening: review 2's probe of #1454,
+    run on master and here, differs in those periods alone (mend 1 below: those are refused now).
+- Tests: `integration/report-org-day.flow` (the four bounds, and the trial balance of a period and a year),
+  `integration/books-opening-across-periods.flow` (4), `integration/period-closed-posting.flow` (5: by hand, a locked
+  year, a draft whose date moved, an issued invoice through its posting job, a payment, a valuation, a reversal and a
+  till's close). Eighteen mutations, each turning one of them red: the four bounds back to UTC, the period's trial
+  balance by `fiscalPeriodIds` or on UTC days, the post unchecked, the year ignored, only the period carried, the
+  automatic posting not held, the 409 dropped, `heldBack` kept, the banner empty, the reading from the period's first
+  day, the opening looked up at that day, the lines after an opening from its instant, the balance sheet without
+  `startsAt`, the main book's counters from the period's first day.
+- **Review 1 of #1461 (mend 1).** Four of the first cut's rules were wrong or short:
+  - **A books period across an opening dropped what was booked before it.** The first cut started such a period at the
+    opening, so a December - January period showed January alone, December gone unsaid. A trial balance is drawn
+    inside one financial year: such a period is refused now (422 `period_crosses_opening`, "The period crosses the
+    opening of 2026: read 2025 and 2026 apart."), in every book and route, and the reports page says so as a message.
+    Only a period with nothing booked before the opening (the first year of books) still starts at it.
+    - ⚠ **A books period that crosses an imported opening with anything posted before it is refused**
+      (`books-ledger.ts#readingOf`, `PeriodCrossesOpeningError`).
+  - **A held original's reversal was a plain draft**, listed nowhere: the original posted once its period reopened,
+    and nothing undid it. Now it is held too (`original_held`, naming it), listed after it, and posted only after it.
+    - ⚠ **An entry is undone by a reversal, never by a void, once its period is closed**
+      (`auto-journal.service.ts#createReversalEntry`).
+  - **A draft's date change kept its period**, and the post read both periods, so a draft made in a closed November
+    and moved to 5 December was refused. Now `PUT` moves it to the new day's period, and only the day's period and year
+    are read.
+  - **A void went into a closed period**, by hand and by the cash settlement's retire. A void by hand is refused
+    (409 `period_closed`); the retire posts a reversal dated today instead, once per entry, held if today's period is
+    closed.
+  - Also: the banner shows the org's day and posts a held entry; `postingHealth` counts held drafts (`held`); the
+    journal entry's server-owned fields are listed (`server-owned.ts#DECLARED_SERVER_OWNED`, its controller declares
+    its bodies, so no guard is needed and a body schema that names one fails `unit/server-owned`).
+  - The test of an opening in the middle of a year is dropped: the books import writes one opening a year, dated
+    1 January, so production cannot hold one.
+  - Review 2's master-vs-head probe again: of 432 readings 405 equal master, 18 are now refused (Dec - Jan and
+    31 Dec - 1 Jan, in both of its orgs), and 9 differ, all in its synthetic org whose first opening is 1 July with
+    nothing before it (the full year and 30 Jun - 1 Jul read that opening as their opening column, the rule above).
+  - Tests: `integration/books-opening-across-periods.flow` (4: refused across December - January in every book and
+    route, the first year of books read from December, refused across 31 December - 1 January, the Sofia moment of the
+    opening's day), `integration/period-closed-posting.flow` (10: P1, a period named in the body, a closed year typed
+    by hand, a void by hand, the retire's reversal, the held original and its reversal). Sixteen mutations, each turning
+    one of them red: the refusal dropped, the document journal unguarded, the books routes answering 500, a refusal
+    with nothing before the opening, the reversal of a held entry left plain, posted before its original, the banner
+    newest first or on the UTC day, `PUT` keeping the period, the carried period read too, no year of a day without
+    periods, the void unchecked, its 409 dropped, the retire throwing or reversing twice, `postingHealth` without `held`.
+
+## #1461's follow-ups: a withdrawn payment's reversal, a held reversal that follows its original, the document journal across an opening (2026-12-21, #1465)
+
+Review 2 of #1461 reasoned five holes from the code; each has a test now, written first where the review gave a
+sequence.
+
+- **A payment taken back in a closed period refused its invoice's attach for ever.** The cash settlement's retire keeps
+  such a payment's entry posted and undoes it by a reversal dated today, naming the invoice (`postingKey`
+  `retired:<id>`). `ownEntriesOf` took both for the invoice's own posting: the attach to a cash sale was refused ("void
+  its journal entry first") while the void was 409 `period_closed`. And an attach whose own retire found today closed
+  voided the held reversal as an own draft, leaving the payment in the books undone by nothing.
+  - ⚠ **A withdrawn payment's entry and its `retired:` reversal are the payment's, never the invoice's own posting**
+    (`cash-sale-invoice.service.ts#ownEntriesOf`, `cash-settlement.service.ts#RETIRED`): an entry keyed `retired:*` and
+    the entry its key names are left out, whatever state the reversal is in.
+- **A reversal held for its original (`original_held`) was stuck when the original went.** Its original deleted, or
+  voided (a draft by the retire or the attach, a posted entry by hand), posting it was refused for ever and the banner
+  listed it for ever. It goes the way its original goes now, in the same transaction: deleted with a deleted draft,
+  voided with a voided entry (a voided original stays as a trail, and so does its reversal, with its number).
+  - ⚠ **A draft entry is voided or deleted through `voidDraftEntry` / `deleteDraftEntry` (`accounting.service.ts`),
+    never a bare update or delete**: a reversal held for it goes with it, in one transaction. `voidJournalEntry` does the
+    same for a posted entry.
+- **A held reversal posted before its re-dated original.** The order guard read only that the original was posted. An
+  original dated again after its reversal is refused now, in our words: 409 `reversal_before_original`, "This entry
+  reverses JE-…, dated 2026-12-10, after this entry's 2026-12-05: date this entry 2026-12-10 or later, then post it."
+  Days in the org's zone; the same day posts.
+- **The document journal reads a span across an imported opening.** It has no opening column and adds nothing up, so
+  the refusal of #1459 guarded nothing there; the trial balances, the main book and the chronology keep it.
+- **`POST /journal` stored a body-named `fiscalPeriodId`** while the close check read the day and the list filtered by
+  the stored one. It takes the period of the entry's day now, as `PUT` does since #1461; the body schema no longer names
+  it, and `server-owned.ts#DECLARED_SERVER_OWNED` lists it, so a schema that names it again fails `unit/server-owned`.
+- **An undo that throws inside `retireAll` is only logged** (pre-existing, not changed): see the PR of #1465. The
+  payment's row is already gone from the document when its entry's undo runs, so a throw there leaves the entry in the
+  books with nothing listing it; in the attach the throw is not caught, and the attach answers 500 after the invoice is
+  attached. A held draft that records it needs a code of its own, and the write that records it can fail as the undo did.
+  #1467 moved the undo into the write's transaction instead (below).
+- Tests: `integration/cash-sale-attach.flow` (the review's sequence: October closed, the payment taken back, the
+  invoice offered and attached; today closed too, the held reversal stays held), `integration/period-closed-posting.flow`
+  (16: a draft by hand takes its day's period whatever its body names, and the list of that period holds it; the held
+  reversal deleted with its draft, voided with it by the retire, voided with it posted and voided by hand, left held by
+  another entry's delete; refused before its re-dated original, posted once dated on its day),
+  `integration/books-opening-across-periods.flow` (the document journal and its report read December - January).
+  Fifteen mutations, each turning one of them red: `retired:` entries not left out, the original they name counted, the
+  reversal counted, the held reversal voided as an own draft; the reversal left behind by a delete, a draft's void and
+  a posted entry's void, any original's reversal matched, the delete route and the retire back to a bare write; the
+  order unchecked, its 409 dropped; the document journal refused; `POST` honouring a body's period, a body schema
+  naming it.
+
+## An entry undone once, and its undo in its document's write (2026-12-21, #1467)
+
+The builder of #1465 left one hole open for a ruling (an undo that throws inside `retireAll`), and the fresh review of
+#1466 found three more in the same code: a reversal could undo its original a second time, a held reversal could be
+deleted by hand, and two checks had no test that would notice them broken.
+
+- **The undo moved into the document write's transaction.** In the cash settlement the payment's row left the document
+  first and its entry's undo ran after; a throw there was only logged, and the entry stood in the books with nothing
+  listing it. In the attach to a cash sale the throw was not caught: a bare 500, the invoice already attached, its own
+  drafts not voided, no audit entry. Both now run the write and the undo (a void, a reversal, a held reversal) in one
+  transaction (`cash-settlement.service.ts#writeWithUndo`), and the reversal is made in it (`PostingOptions.session`:
+  the key's entry is looked for first, as a duplicate key inside a transaction aborts it).
+  - The first cut's rule: **a withdrawn payment's entry is undone inside the transaction of the write that withdraws it, never after it nor
+    before it** (`cash-settlement.service.ts#writeWithUndo`; `retireAutomaticPayments(payments, session)`): the cash
+    settlement of an edit, an issue or an import, and an invoice attached to a cash sale. The undo (a void, a reversal, a
+    held reversal) commits with the document write or neither does. A failed undo answers 409 `entry_undo_failed` in our
+    words (`EntryUndoError`, `spa-fallback.ts`); a refusal of ours is quoted whole. An attach that fails so stays claimed,
+    its lease let go, and the next attach resumes it. Before, the settlement only logged the throw (the row gone, the entry
+    standing, nothing listing it), and the attach answered a bare 500 with the invoice attached.
+  - The edit that asked for the settlement is saved before it, as before: a method changed to a transfer stands, and its
+    cash row stays until an undo succeeds (the next edit or issue runs the settlement again).
+  - A posted entry is voided with its balances in the same transaction now (`voidPostedIn`), by hand too.
+- **A reversal undid its original twice.** The review's probes: a held movement reversal posted after its original,
+  then the original voided by hand, took the inventory from 0 to −10; a withdrawn payment's `retired:` reversal posted,
+  the payment's period reopened and its entry voided, took the cash to −12. And a `retired:` reversal held
+  `period_closed` was not voided with its original.
+  - The first cut's rule, replaced by mend 1 (below): **an entry is never undone twice** (`accounting.service.ts#voidPostedIn`, `reversalsOf`): its void is refused
+    while a reversal of it stands posted (409 `reversal_posted`, "JE-… is undone by its reversal JE-…, which is posted:
+    void JE-… first, then JE-…"), and a reversal held for it of either kind (`original_held`, a withdrawn payment's
+    `retired:` one held `period_closed`) is voided with it, in one transaction. Every reversal `createReversalEntry` makes
+    names its original in `reverses`. One held before #1467 is linked by `heldBack.originalId` alone, and `postJournalEntry`
+    copies that to `reverses` as it posts it; a withdrawn payment's is linked by its key too. A posted `original_held`
+    reversal made before #1467 carries no link (its post cleared `heldBack`): its original's void is not refused.
+  - `reverses` is on every reversal, a reverted movement's too: an original reverted in an open period refuses its void
+    the same way.
+- **A held reversal could be deleted by hand** (`DELETE /journal/:id`), leaving its original, once posted, undone by
+  nothing.
+  - The first cut's rule: **a held reversal is not deleted while its original stands** (`deleteDraftEntry`, 409 `reversal_follows_original`):
+    it is posted after its original, or goes with it. Deleted alone, the original, once posted, stood undone by nothing.
+- **Two checks had no test that would notice them broken**: the order of a held reversal and its original near midnight
+  in the org's zone (read as UTC days, it still passed), and the org in the filter of the held reversals (without it,
+  another org's entry naming the same id would go too).
+- Read, not changed: the other code that voids or deletes a journal entry by id. The books import deletes an imported
+  entry its month no longer holds (`accounting-books/import.service.ts`, `deleteOne` in its `bulkWrite`); imported
+  entries are reversed by nothing. `PUT /journal/:id` edits a held reversal's lines and date (the order check holds its date).
+- Tests: `integration/period-closed-posting.flow` (23: the held reversal posted after its original refuses its void in
+  our words and inventory stays 0, voided first it voids; one linked by `heldBack.originalId` alone keeps the link once
+  posted; a `retired:` reversal posted refuses the payment's void and cash stays 0, linked by its key alone too, held it is
+  voided with it; a reverted movement's reversal posted beside its original in an open period refuses it the same way; a held
+  reversal of either kind refused a delete, deleted with its original; another org's entry naming one by every link left
+  alone; the order near midnight in Sofia, one day in Sofia and two in UTC posting, one UTC day and two in Sofia refused),
+  `integration/cash-sale-attach.flow` (the undo refused: 409 in our words, the invoice as it was, claimed with its lease
+  let go; the undo failing in the machinery's words: 409 in ours; mended, the attach resumes),
+  `integration/cash-settlement.flow` (the undo refused: the edit's settlement not made, the payment and its entry as they
+  were; the reversal voided first, the next edit withdraws both), `integration/cash-invoice-receipts.flow` (its test of
+  the old rule, "the row is gone, and it is logged", now: 409 in our words, the row and its entry kept, the next edit
+  withdraws both). Fifteen mutations, each turning one of them red: the
+  undo after the commit (settlement, attach), the machinery's or a refusal's own words passed on, its 409 mapping
+  dropped, the lease kept on a failure; the posted reversal not refused, its 409 dropped, a reversal naming nothing, a
+  post dropping the held link, the `retired:` key not a link, a posted void leaving a held reversal; a held reversal
+  deletable, its 409 dropped; the order by UTC day, the held reversals' filter without the org.
+
+**Mend 1 (the fresh review blocked; the coordinator's rulings, one rule: a reversal never stands without its original).**
+- **The edit and its undo commit together.** The edit of an issued document was saved, then its settlement's undo
+  failed: the answer said the invoice "was left as it was" while its new method stood (the probe: `bank_transfer`,
+  `paid`, the cash row still there). The edit's write and the settlement are one transaction now
+  (`update-document.service.ts#writeIssued`, `cash-settlement.service.ts#withEntryUndo`, `settleWithin`); the
+  settlement's audit entry and event run after the commit (`Settled.after`). An issue's or an import's settlement, whose
+  document committed before it, says so ("is saved, and its payments were left as they were"), and an attach "is not
+  attached yet".
+- **A reversal never stands alone.** The two-step 409 `reversal_posted` went: voiding an original voids its posted
+  reversals with it, balances and all, when both periods are open, and is refused (`period_closed`, naming both) when
+  either is closed; voiding a reversal alone while its original is posted is refused (`reversal_follows_original`). The
+  review's probe T1 (a closed-period retire, its `retired:` reversal voided alone: cash back to 12) is a test.
+- **No reversal before its original, by any link.** A plain draft reversal (auto-post off) could be posted before its
+  original, and the draft original then deleted (probe T2: inventory −10). Posting any linked reversal waits for its
+  original; a draft reversal is not deleted alone while its original stands; a draft original is not deleted under a
+  posted reversal (`reversal_stands`).
+- **A reversal's lines are not edited** (`PUT /journal/:id`, 409 `reversal_lines`; probe T5); its date still is.
+- **An aborted undo moves no balance** (probe T6, a retire of two entries whose second is refused): a test now, red
+  with `{ session }` dropped from the void's balance write.
+- **The attach refuses inside its transaction** when its own issue draft is no draft any more
+  (`accounting.service.ts#voidDraftOrRefuse`; its own entries read in the session), instead of skipping it.
+- **Migration `0035-movement-reversal-names-its-original`**: a reverted movement's reversal made before #1467 names its
+  original, read from the movements (`journalEntryId`, `reversalOf`, the valuation's posting key), with totals checked;
+  a dry run prints the count. Also closes the first cut's open question (a posted `original_held` reversal made before
+  #1467 named nothing).
+- JE number gaps from an aborted transaction: accepted (FR-22:312), unchanged.
+- Tests: `period-closed-posting.flow` (26), `cash-settlement.flow`, `cash-sale-attach.flow` (16, the item-6 race among
+  them), `movement-reversal-names-its-original.migration` (2), `cash-invoice-receipts.flow` (294: four tests of the
+  second review's finding 5 forced a payment or a hold into the gap between the edit's commit and the settlement's;
+  that gap is gone, so what arrives there now waits for the one commit and lands after it, `alongside`).
+
+## A posted entry balances, and a document's discount reaches its lines (2026-12-22, #1535)
+
+- ⚠ **No entry whose debits and credits differ is posted, in its currency or the base one, on any path.** One rule,
+  `services/biz/journal-balance` (`balanceProblem`, `settleRounding`): an automatic posting that does not balance waits as
+  a draft (`heldBack.code: 'unbalanced'`, on the journal's banner), its document stands; by hand it is refused (400), read
+  from the LINES, never from a body's totals; a books opening past a cent is refused whole (422 `opening_unbalanced`). A new
+  writer of a posted entry asks it: `unit/journal-balance.test.ts` lists them.
+- ⚠ **Only a difference rounding explains is settled, onto the revenue or expense line**, never the counterparty (it owes
+  the total) or the VAT (`settlingLineOf`), and it is logged. The bound of an invoice is `documentBound`: a cent a line and
+  one more, or half a cent a sum where its lines carry no rounding (`roundsLines`, or a line past two decimals). A wider bound hides
+  a wrong figure.
+- ⚠ **A draft from before #1535 balances in the base currency alone** (`settleDraft`): its own amounts can be off by units at
+  a small rate. A base that balances is what lets it post.
+- ⚠ **A save of the journal form replaces every line**: a field a line has and the form or the `PUT` schema does not name is
+  lost (`journal-entry-lines.ts`). A test of it runs the app compiled: `aot: false` drops nothing.
+- ⚠ **A hold goes only when a person posts the entry**: corrected, it is `ready`, still on the banner. The banner speaks from
+  `code`, never `reason` (English). A new code: the enum, the `dal` type, `heldEntries` (counts each), `OwedPostings.vue`.
+- Post on the journal form saves unsaved edits first, kept ones put back too (`isDirty` misses those).
+- An entry's `totalDebit` and `totalCredit` are in the base currency: the journal's list shows them so.
+- ⚠ **A discount is spread over an imported document's lines only where the document gives it**
+  (`doc-import/document-discount.ts`): stated, or a whole percent the figures show, and only when its own net, VAT and total
+  agree. Any other gap stays, for a person to see. The whole percent is a guess (`guessedDiscount`): its warning says VERIFY,
+  which keeps the document out of the pre-selection.

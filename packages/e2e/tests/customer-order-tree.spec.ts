@@ -283,9 +283,9 @@ test.describe('The customer order is a tree (FR-28.44)', () => {
     await open(page, ordi)
 
     const link = page.getByTestId('order-tree').getByRole('link', { name: supply.order.orderNumber })
-    await expect(link).toHaveAttribute('href', new RegExp(`/invoicing/orders/${supply.order._id}/edit\\?line=${supply.supplierLine._id}&allocation=${supply.allocation._id}$`))
+    await expect(link).toHaveAttribute('href', new RegExp(`/orders/supplier-orders/${supply.order._id}/edit\\?line=${supply.supplierLine._id}&allocation=${supply.allocation._id}$`))
     await link.click()
-    await page.waitForURL(new RegExp(`/invoicing/orders/${supply.order._id}/edit`))
+    await page.waitForURL(new RegExp(`/orders/supplier-orders/${supply.order._id}/edit`))
     // FR-28.46 on the supplier order: the warehouse the goods come into is marked.
     await expect(page.locator(`tr.order-tree__row--hit[data-node-id="a:${supply.allocation._id}"]`)).toHaveCount(1)
   })

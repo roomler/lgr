@@ -12,10 +12,16 @@
  * (`register.stornoState: 'partial'` or `'full'`). Other back-office and imported cash sales keep today's rules;
  * FR-20.51 owns those.
  *
- * One thing of a payment receipt or a payment storno does change: its party (`contactId`). It follows its document's
- * when the document moves to another contact (owner, 2026-12-08, `document/movement-party.ts#carryPartyToReceipts`),
- * each change audit-logged. The slip prints no contact and SUPTO reads none from it, so what was printed and what is
- * exported stay as they were; only whom our record says it was for moves with the invoice or note it pays or refunds.
+ * One thing of them does change: the party (`contactId`). The slip prints no contact and SUPTO reads none from it, so
+ * what was printed and what is exported stay as they were; only whom our record says it was for moves, each change
+ * audit-logged.
+ * - A till sale, a back-office sale joined to a session and a stornoed sale take a new party by themselves (#1391,
+ *   owner 2026-12-19): a `PUT /invoices/:id` whose body is the party alone (`contactId`, and `billingAddress` beside it:
+ *   `document/party-change.ts#isPartyOnlyBody`) goes through `changeDocumentParty`, which carries it to the sale's
+ *   movement, its stornos and its invoices (`partyMovesAlone`). Any other field in the body is still refused.
+ * - A `cash_storno`, a `payment_receipt` and a `payment_storno` never move by themselves, a party-only body included:
+ *   each follows its document (owner, 2026-12-08: a receipt by `document/movement-party.ts#carryPartyToReceipts`; a
+ *   till storno by its sale, `changeDocumentParty`).
  *
  * ⚠ A back-office sale can be stornoed from the journal since R2. Its storno already returned the
  * goods and counts its total negative, so a void (which reverses the dispatch) or a delete on top
@@ -33,4 +39,9 @@ export function isImmutableRegisterDocument(
   doc: { type?: string; register?: { origin?: string; stornoState?: string } } | null | undefined,
 ): boolean {
   return !!doc && (doc.type === 'cash_storno' || doc.type === 'payment_receipt' || doc.type === 'payment_storno' || doc.register?.origin === 'pos' || doc.register?.stornoState === 'full' || doc.register?.stornoState === 'partial')
+}
+
+/** An immutable register document that still takes a new party by itself (#1391): a sale, never what follows one. */
+export function partyMovesAlone(doc: { type?: string } | null | undefined): boolean {
+  return !!doc && doc.type !== 'cash_storno' && doc.type !== 'payment_receipt' && doc.type !== 'payment_storno'
 }

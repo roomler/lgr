@@ -62,7 +62,7 @@
           </template>
           <!-- A unit price shows four decimals, the line's total two (FR-31 D-5). -->
           <template #item.unitPrice="{ item }">{{ item.unitPrice == null ? '' : formatPrice(item.unitPrice, null, { grouping: false }) }}</template>
-          <template #item.lineTotal="{ item }">{{ item.lineTotal?.toFixed(2) }}</template>
+          <template #item.lineTotal="{ item }">{{ formatNumber(item.lineTotal, { decimals: 2, grouping: false }) }}</template>
           <template #no-data>
             <EmptyState
               icon="mdi-text-box-search-outline"
@@ -117,7 +117,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDate, formatPrice, intlLocale } from 'ui-shared/format'
+import { formatDate, formatNumber, formatPrice, intlLocale } from 'ui-shared/format'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '../store/app.store'

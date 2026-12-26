@@ -84,7 +84,6 @@ interface Contact {
   type: 'customer' | 'supplier' | 'both'
   email?: string
   phone?: string
-  taxId?: string
   paymentTermsDays?: number
   isActive?: boolean
 }

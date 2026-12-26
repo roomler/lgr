@@ -43,6 +43,12 @@ export interface Migration {
    * file never changes). Held while an update is watched, applied once it is confirmed.
    */
   contract?: boolean
+  /**
+   * B51: marked as safe beside the version before (the registry's `BESIDE`, attached like `contract`). It adds and
+   * never changes what the version before reads, so an API that stands by beside that version runs it, and runs it
+   * once more as it begins to serve, over what was written since: `MigrationContext.since`.
+   */
+  beside?: boolean
 }
 
 export interface MigrationContext {
@@ -62,6 +68,21 @@ export interface MigrationContext {
    * narrows it to the orgs whose home is this node, so a master never rewrites mirrored data.
    */
   orgFilter: Record<string, unknown>
+  /**
+   * B51: set only for a step marked `beside` that has run before: the time from which the documents it treats were
+   * written, its last run's beginning less the runner's margin (`runner.ts#WRITE_LAG_MS`). The step finds them by an
+   * index that holds a time field, from this time on, and never by a scan of the collection: the second run, in the
+   * handover's hold, takes seconds however long the first took. Unset: the whole collection, as at a first run.
+   */
+  since?: Date
+  /**
+   * B51: set with `since`: the filter of what was written since, to merge into the step's own: the time field the step
+   * names (`updatedAt` when it names none) from `since` on, OR an `_id` built from `since` on. The second catches an
+   * insert of the version before that stamped no time field (a raw driver insert): its `ObjectId` was stamped as the
+   * document was built (a string `_id` carries no time, and is not caught). Both are indexed, so the database takes each
+   * by its index. An update that stamps nothing is caught by neither: see `runner.ts#WRITE_LAG_MS`.
+   */
+  sinceFilter?: (field?: string) => Record<string, unknown>
 }
 
 /** A row of `_migrations`. `_id` is the migration id. */
@@ -77,4 +98,18 @@ export interface MigrationRecord {
    * which then failed its confirmation, and when it did.
    */
   earlier?: Array<{ appVersion: string; appliedAt: Date }>
+  /**
+   * B51: when the last run of a step marked `beside` began, which the next one is bounded by (`MigrationContext.since`).
+   * Written by a standby's run (`RunOptions.standby`), and by any run that takes an unfinished record again.
+   */
+  ranFrom?: Date
+  /**
+   * B51: the FINISH mark of a step marked `beside`: an API carrying it began to serve (`runner.ts#finishMarked`, after
+   * its word), or a normal run applied it, whose API serves next. A record with `ranFrom` and none is unfinished, and any
+   * later run takes it again from `ranFrom` (`runner.ts#unfinished`); one with it is never run again (but by #980's
+   * `failedVersions`). ⚠ Expand-then-contract: a version from before B51 does not know `ranFrom` or this field, and
+   * reads a record by its id, checksum and `appVersion` alone: it never runs a step it does not know, and a marked step
+   * it does know (released before it) it reads as applied, as it reads every record.
+   */
+  finishedAt?: Date
 }

@@ -7,10 +7,15 @@
  * - POS session close → the session's revenue, VAT and money (FR-21.2)
  */
 import { getRepos } from '../context.js'
-import { ensureFiscalPeriod } from './accounting.service.js'
-import { getNextNumber } from './sequence.service.js'
+import { closedPeriodReason, ensureFiscalPeriod } from './accounting.service.js'
+import { nextJournalEntryNumber } from './journal-number.js'
+import { HALF_CENT, balanceProblem, baseTotals, documentBound, settledDifference, settleRounding, type BalanceLine } from './journal-balance.js'
+import { roundMoney } from 'config/pos-totals'
+import { documentRate } from 'config/document-rate'
 import { keptByMethod, posRowSign, type MethodTotals } from './cash-register/counting.js'
 import { logger } from '../logger/logger.js'
+import { returnLeavesWarehouse } from 'config/movement-warehouses'
+import type { ClientSession } from 'mongoose'
 import type { RepositoryRegistry } from 'dal'
 import type { IJournalEntry } from 'dal/entities'
 
@@ -41,6 +46,11 @@ interface JournalRef {
  */
 export interface PostingOptions {
   postingKey?: string
+  /**
+   * #1467: made inside the caller's transaction (a withdrawn payment's reversal, in the write that withdraws it). The
+   * key's entry is looked for first: a duplicate key inside a transaction aborts it, and `inTransaction` runs it again.
+   */
+  session?: ClientSession
 }
 
 /** The duplicate key of `{ orgId, postingKey }`: the driver's, or the repository's `DuplicateError`. */
@@ -52,13 +62,56 @@ function isPostingKeyTaken(e: unknown): boolean {
   return /postingKey/.test(String(err.message ?? ''))
 }
 
-/** The entry, made once per posting key (see `PostingOptions`). */
-async function createPostingEntry(repos: RepositoryRegistry, orgId: string, data: Record<string, unknown>, opts: PostingOptions): Promise<any> {
-  const { postingKey } = opts
+/**
+ * #1459: an entry that would be posted into a closed or locked fiscal period or year waits as a draft instead, with why
+ * (`heldBack`). Refusing it would fail the posting job eight times over, and the document it is for (an invoice, a
+ * payment, a till's close) is the person's and stands: the books are what is closed. The accountant sees it on the
+ * journal's banner (`GET /journal/postings`, `held`) and posts it by hand once the period is open, or dates it into an
+ * open one; posted by hand while the period is still closed, it is refused (`postJournalEntry`).
+ */
+async function heldIfClosed(repos: RepositoryRegistry, orgId: string, data: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (data.status !== 'posted') return data
+  const reason = await closedPeriodReason(orgId, data.date as Date, repos)
+  if (!reason) return data
+  logger.warn({ orgId, sourceModule: data.sourceModule, sourceId: data.sourceId, reason }, 'Automatic posting held as a draft: its period is closed')
+  const { postedBy: _by, postedAt: _at, ...rest } = data
+  return { ...rest, status: 'draft', heldBack: { code: 'period_closed', reason, at: new Date() } }
+}
+
+/**
+ * #1535: an entry whose debits and credits differ is never posted. It waits as a draft, with why, as one into a closed
+ * period does (`heldIfClosed`): the invoice, the payment or the till's close it is for stands, and the journal's banner
+ * lists it. Its lines are corrected on the entry, then it is posted by hand, which asks the same (`postJournalEntry`).
+ */
+function heldIfUnbalanced(orgId: string, data: Record<string, unknown>): Record<string, unknown> {
+  if (data.status !== 'posted') return data
+  const problem = balanceProblem(data.lines as BalanceLine[])
+  if (!problem) return data
+  const reason = data.reverses
+    ? `${problem} It reverses an entry that does not balance either: void that one instead.`
+    : `${problem} The document's lines do not add up to its total: check the document, correct this entry's lines, then post it.`
+  logger.warn({ orgId, sourceModule: data.sourceModule, sourceId: data.sourceId, reason }, 'Automatic posting held as a draft: it does not balance')
+  const { postedBy: _by, postedAt: _at, ...rest } = data
+  return { ...rest, status: 'draft', heldBack: { code: 'unbalanced', reason, at: new Date() } }
+}
+
+/** What rounding left and one line took (#1535), in the document's currency and the base one, and the bound it was within. */
+interface Settled { document: number; base: number; bound: number }
+
+/** The entry, made once per posting key (see `PostingOptions`). `settled` is logged with it. */
+async function createPostingEntry(repos: RepositoryRegistry, orgId: string, posted: Record<string, unknown>, opts: PostingOptions, settled?: Settled | null): Promise<any> {
+  const { postingKey, session } = opts
+  if (session && postingKey) {
+    const made = await repos.journalEntries.findOne({ orgId, postingKey }, { session })
+    if (made) return made
+  }
+  const data = await heldIfClosed(repos, orgId, heldIfUnbalanced(orgId, posted))
   try {
-    return await repos.journalEntries.create({ ...data, ...(postingKey ? { postingKey } : {}) } as any)
+    const made = await repos.journalEntries.create({ ...data, ...(postingKey ? { postingKey } : {}) } as any, { session })
+    if (settled) logger.info({ orgId, entryId: made.id, entryNumber: data.entryNumber, sourceModule: data.sourceModule, sourceId: data.sourceId, ...settled }, 'Automatic posting: a rounding difference settled onto one line')
+    return made
   } catch (e) {
-    if (postingKey && isPostingKeyTaken(e)) {
+    if (postingKey && !session && isPostingKeyTaken(e)) {
       const made = await repos.journalEntries.findOne({ orgId, postingKey })
       if (made) return made
     }
@@ -82,43 +135,28 @@ function buildLine(accountId: string, description: string, debit: number, credit
   return {
     accountId,
     description,
-    debit,
-    credit,
+    debit: roundMoney(debit),
+    credit: roundMoney(credit),
     currency,
     exchangeRate,
-    baseDebit: Math.round(debit * exchangeRate * 100) / 100,
-    baseCredit: Math.round(credit * exchangeRate * 100) / 100,
+    baseDebit: roundMoney(roundMoney(debit) * exchangeRate),
+    baseCredit: roundMoney(roundMoney(credit) * exchangeRate),
     contactId,
   }
 }
 
-/**
- * Fix floating-point rounding so totalDebit === totalCredit.
- * Adjusts the largest line by the difference (max 0.01).
- */
-function balanceLines(lines: JELine[]): { lines: JELine[]; totalDebit: number; totalCredit: number } {
-  let totalDebit = lines.reduce((s, l) => s + l.baseDebit, 0)
-  let totalCredit = lines.reduce((s, l) => s + l.baseCredit, 0)
-  totalDebit = Math.round(totalDebit * 100) / 100
-  totalCredit = Math.round(totalCredit * 100) / 100
+/** A rounding difference onto one line, and the totals (`journal-balance.ts`). `bound`: what the figures summed can leave. */
+function balanceLines(lines: JELine[], opts: { bound?: number; onto?: number } = {}): { lines: JELine[]; totalDebit: number; totalCredit: number; settled: Settled | null } {
+  const balanced = settleRounding(lines, opts)
+  const difference = settledDifference(lines, balanced)
+  return { lines: balanced, ...baseTotals(balanced), settled: difference && { ...difference, bound: opts.bound ?? 0 } }
+}
 
-  const diff = Math.round((totalDebit - totalCredit) * 100) / 100
-  if (diff !== 0 && Math.abs(diff) <= 0.01) {
-    // Adjust the largest debit or credit line
-    if (diff > 0) {
-      const largest = lines.reduce((max, l) => l.baseDebit > max.baseDebit ? l : max, lines[0])
-      largest.baseDebit = Math.round((largest.baseDebit - diff) * 100) / 100
-      largest.debit = Math.round((largest.debit - diff / (largest.exchangeRate || 1)) * 100) / 100
-    } else {
-      const largest = lines.reduce((max, l) => l.baseCredit > max.baseCredit ? l : max, lines[0])
-      largest.baseCredit = Math.round((largest.baseCredit + diff) * 100) / 100
-      largest.credit = Math.round((largest.credit + diff / (largest.exchangeRate || 1)) * 100) / 100
-    }
-    totalDebit = Math.round(lines.reduce((s, l) => s + l.baseDebit, 0) * 100) / 100
-    totalCredit = Math.round(lines.reduce((s, l) => s + l.baseCredit, 0) * 100) / 100
-  }
-
-  return { lines, totalDebit, totalCredit }
+/** What a document's lines are posted in, and one unit of it in the org's currency (`documentRate`). */
+async function moneyOf(orgId: string, doc: { currency?: string; exchangeRate?: number }, repos: RepositoryRegistry): Promise<{ currency: string; rate: number }> {
+  const org = await repos.orgs.findOne({ id: orgId })
+  const base = org?.settings?.baseCurrency || 'EUR'
+  return { currency: doc.currency || base, rate: documentRate(doc, base) }
 }
 
 // ── Invoice Posted ──
@@ -147,8 +185,7 @@ export async function createInvoiceJournalEntry(
 
   const taxAccountId = (isOutgoing ? accounts.outputVatAccountId : accounts.inputVatAccountId) || revenueAccountId
 
-  const currency = invoice.currency || 'EUR'
-  const rate = invoice.exchangeRate || 1
+  const { currency, rate } = await moneyOf(orgId, invoice, repos)
   const lines: JELine[] = []
 
   // Revenue/expense lines from invoice lines. A line's `lineTotal` is gross on every document, imported ones
@@ -168,13 +205,13 @@ export async function createInvoiceJournalEntry(
     // Outgoing: DR Receivable / CR Revenue + CR Tax
     lines.push(buildLine(counterpartAccountId, `Receivable: ${invoice.invoiceNumber}`, sign * invoice.total, 0, currency, rate, invoice.contactId))
     lines.push(buildLine(revenueAccountId, `Revenue: ${invoice.invoiceNumber}`, 0, sign * totalRevenue, currency, rate))
-    if (totalTax > 0) {
+    if (roundMoney(totalTax)) {
       lines.push(buildLine(taxAccountId, `Tax: ${invoice.invoiceNumber}`, 0, sign * totalTax, currency, rate))
     }
   } else {
     // Incoming: DR Expense / CR Payable + DR Tax
     lines.push(buildLine(revenueAccountId, `Expense: ${invoice.invoiceNumber}`, sign * totalRevenue, 0, currency, rate))
-    if (totalTax > 0) {
+    if (roundMoney(totalTax)) {
       lines.push(buildLine(taxAccountId, `Tax: ${invoice.invoiceNumber}`, sign * totalTax, 0, currency, rate))
     }
     lines.push(buildLine(counterpartAccountId, `Payable: ${invoice.invoiceNumber}`, 0, sign * invoice.total, currency, rate, invoice.contactId))
@@ -186,17 +223,22 @@ export async function createInvoiceJournalEntry(
     if (line.credit < 0) { line.debit = -line.credit; line.credit = 0; line.baseDebit = -line.baseCredit; line.baseCredit = 0 }
   }
 
-  const { lines: balanced, totalDebit, totalCredit } = balanceLines(lines)
+  // #1535: what rounding can leave between the lines and the total (`documentBound`). It goes onto the revenue or expense
+  // line: the counterparty owes the total, and the VAT is the lines'.
+  const bound = documentBound(invoice)
+  const { lines: balanced, totalDebit, totalCredit, settled } = balanceLines(lines, { bound, onto: isOutgoing ? 1 : 0 })
 
   try {
-    const fiscalPeriodId = await ensureFiscalPeriod(orgId, invoice.issueDate || new Date(), repos)
-    const entryNumber = await getNextNumber(orgId, 'JE', 5)
+    const entryDate = invoice.issueDate || new Date()
+    const fiscalPeriodId = await ensureFiscalPeriod(orgId, entryDate, repos)
+    // An entry's number is of its date's year in the org's zone (#1402).
+    const entryNumber = await nextJournalEntryNumber(orgId, entryDate)
 
     const je = await createPostingEntry(repos, orgId, {
       orgId,
       journalId: journal.journalId,
       entryNumber,
-      date: invoice.issueDate || new Date(),
+      date: entryDate,
       fiscalPeriodId,
       description: `${isOutgoing ? 'Sales' : 'Purchase'} ${isCreditNote ? 'credit note' : 'invoice'}: ${invoice.invoiceNumber}`,
       type: 'standard',
@@ -208,7 +250,7 @@ export async function createInvoiceJournalEntry(
       sourceId: invoice.id,
       createdBy: invoice.createdBy || orgId,
       ...(autoPost ? { postedBy: invoice.createdBy || orgId, postedAt: new Date() } : {}),
-    }, opts)
+    }, opts, settled)
 
     return je
   } catch (err: any) {
@@ -247,8 +289,7 @@ export async function createPaymentJournalEntry(
     return null
   }
 
-  const currency = invoice.currency || 'EUR'
-  const rate = invoice.exchangeRate || 1
+  const { currency, rate } = await moneyOf(orgId, invoice, repos)
   const payDate = payment.date ? new Date(payment.date) : new Date()
   const lines: JELine[] = []
 
@@ -267,7 +308,7 @@ export async function createPaymentJournalEntry(
 
   try {
     const fiscalPeriodId = await ensureFiscalPeriod(orgId, payDate, repos)
-    const entryNumber = await getNextNumber(orgId, 'JE', 5)
+    const entryNumber = await nextJournalEntryNumber(orgId, payDate)
 
     const je = await createPostingEntry(repos, orgId, {
       orgId,
@@ -364,7 +405,8 @@ export async function createMovementValuationEntry(
   const isReceipt = ['receipt', 'production_in', 'return'].includes(movement.type)
   if (!isDispatch && !isReceipt) return null
 
-  // A supplier's goods and a return to a supplier carry what we paid: that price IS their cost.
+  // A supplier's goods carry what we paid: that price IS their cost. A return to a supplier carries the cost it left
+  // the stock at, once booked (`resolvedUnitCost`); the note's price only when none was resolved.
   const pricedAtSale = isDispatch || (movement.type === 'return' && !movement.fromWarehouseId)
   let totalCost = 0
   if (pricedAtSale) {
@@ -380,9 +422,19 @@ export async function createMovementValuationEntry(
     return null
   }
 
+  // Goods sent back to a supplier leave the stock (#1378): the receipt's entry the other way round, at the cost they
+  // left the stock at (a booked line's `resolvedUnitCost`: the level's average under WAC, the layers it consumed under
+  // FIFO; the note's price only when none was resolved). A `return` is goods in only when it enters a warehouse
+  // (`returnLeavesWarehouse`), as the stock engine books it.
+  const leaves = returnLeavesWarehouse(movement)
   const jeLines: JELine[] = isDispatch
     ? [
         buildLine(cogsAccountId, `COGS: ${movement.movementNumber}`, totalCost, 0, 'EUR', 1),
+        buildLine(inventoryAccountId, `Inventory out: ${movement.movementNumber}`, 0, totalCost, 'EUR', 1),
+      ]
+    : leaves
+    ? [
+        buildLine(cogsAccountId, `Purchase return: ${movement.movementNumber}`, totalCost, 0, 'EUR', 1),
         buildLine(inventoryAccountId, `Inventory out: ${movement.movementNumber}`, 0, totalCost, 'EUR', 1),
       ]
     : [
@@ -395,7 +447,7 @@ export async function createMovementValuationEntry(
 
   try {
     const fiscalPeriodId = await ensureFiscalPeriod(orgId, date, repos)
-    const entryNumber = await getNextNumber(orgId, 'JE', 5)
+    const entryNumber = await nextJournalEntryNumber(orgId, date)
 
     const je = await createPostingEntry(repos, orgId, {
       orgId,
@@ -403,7 +455,7 @@ export async function createMovementValuationEntry(
       entryNumber,
       date,
       fiscalPeriodId,
-      description: `Inventory ${isDispatch ? 'COGS' : 'receipt'}: ${movement.movementNumber}`,
+      description: `Inventory ${isDispatch ? 'COGS' : leaves ? 'purchase return' : 'receipt'}: ${movement.movementNumber}`,
       type: 'standard',
       status: autoPost ? 'posted' : 'draft',
       lines: balanced,
@@ -427,10 +479,79 @@ export async function createMovementValuationEntry(
 }
 
 /**
- * A reverted movement's entry undone (owner, 2026-12-07, `movement-revert.service`): the original entry's lines with
- * debit and credit swapped, in its journal, and posted if it is posted. Undoing what the original posted, line for
- * line, is the one way the two net to nothing whatever the original's type: a reversal's own type would value it
- * from scratch, and a return out to a supplier is valued as goods coming in. Null when there is nothing to undo.
+ * An entry undone by its mirror (#1459): its lines with debit and credit swapped, in its journal, dated `date`. Undoing
+ * what the original posted, line for line, is the one way the two net to nothing whatever the original's type. Null when
+ * there is nothing to undo.
+ *
+ * What it is in follows the original:
+ * - posted: posted, or held as a draft if `date`'s period is closed (`heldIfClosed`);
+ * - held itself (`heldBack`): held too, naming it (`original_held`), so the banner lists it and it is posted after it
+ *   (`postJournalEntry` refuses it before). A plain draft would be lost: nothing lists it, and the original, once posted,
+ *   stands undone by nothing;
+ * - a plain draft: a plain draft, posted by hand with it.
+ */
+export async function createReversalEntry(
+  orgId: string,
+  entry: IJournalEntry,
+  reversal: { date: Date; description: string; sourceModule: string; sourceId?: string; createdBy: string },
+  r?: RepositoryRegistry,
+  opts: PostingOptions = {},
+): Promise<IJournalEntry | null> {
+  const repos = r ?? getRepos()
+  if (entry.status === 'voided' || !entry.lines?.length) return null
+  // The base amounts as stored, never converted again: a rounding settled on one of them would come back (#1535).
+  const swapped = entry.lines.map(l => ({
+    ...buildLine(
+      l.accountId,
+      `Reversal of ${entry.entryNumber}: ${l.description ?? ''}`.trim(),
+      Number(l.credit) || 0,
+      Number(l.debit) || 0,
+      l.currency || 'EUR',
+      Number(l.exchangeRate) || 1,
+      l.contactId,
+    ),
+    baseDebit: Number(l.baseCredit) || 0,
+    baseCredit: Number(l.baseDebit) || 0,
+  }))
+  const { totalDebit, totalCredit } = baseTotals(swapped)
+  const { date } = reversal
+  const posted = entry.status === 'posted'
+  const held = !posted && entry.heldBack
+    ? {
+        heldBack: {
+          code: 'original_held',
+          reason: `It reverses ${entry.entryNumber}, which is held itself: post ${entry.entryNumber} first, then this one.`,
+          at: new Date(),
+          originalId: entry.id,
+        },
+      }
+    : {}
+  return createPostingEntry(repos, orgId, {
+    orgId,
+    ...(entry.journalId ? { journalId: entry.journalId } : {}),
+    entryNumber: await nextJournalEntryNumber(orgId, date),
+    date,
+    fiscalPeriodId: await ensureFiscalPeriod(orgId, date, repos),
+    description: reversal.description,
+    type: 'standard',
+    status: posted ? 'posted' : 'draft',
+    lines: swapped,
+    totalDebit,
+    totalCredit,
+    sourceModule: reversal.sourceModule,
+    ...(reversal.sourceId ? { sourceId: reversal.sourceId } : {}),
+    createdBy: reversal.createdBy,
+    ...(posted ? { postedBy: reversal.createdBy, postedAt: new Date() } : {}),
+    ...held,
+    // #1467: whatever it is in, it names what it reverses: posted, it refuses its original's void; held, it goes with it.
+    reverses: entry.id,
+  }, opts)
+}
+
+/**
+ * A reverted movement's entry undone (owner, 2026-12-07, `movement-revert.service`): `createReversalEntry`, dated the
+ * reversal's day. A reversal's own type would value it from scratch, and a return out to a supplier is valued as goods
+ * coming in. Null when there is nothing to undo.
  */
 export async function createMovementReversalEntry(
   orgId: string,
@@ -440,37 +561,15 @@ export async function createMovementReversalEntry(
   opts: PostingOptions = {},
 ): Promise<IJournalEntry | null> {
   const repos = r ?? getRepos()
-  if (entry.status === 'voided' || !entry.lines?.length) return null
-  const swapped = entry.lines.map(l => buildLine(
-    l.accountId,
-    `Reversal of ${entry.entryNumber}: ${l.description ?? ''}`.trim(),
-    Number(l.credit) || 0,
-    Number(l.debit) || 0,
-    l.currency || 'EUR',
-    Number(l.exchangeRate) || 1,
-    l.contactId,
-  ))
-  const { lines: balanced, totalDebit, totalCredit } = balanceLines(swapped)
-  const date = reversal.date ?? new Date()
-  const posted = entry.status === 'posted'
   try {
-    const je: IJournalEntry = await createPostingEntry(repos, orgId, {
-      orgId,
-      ...(entry.journalId ? { journalId: entry.journalId } : {}),
-      entryNumber: await getNextNumber(orgId, 'JE', 5),
-      date,
-      fiscalPeriodId: await ensureFiscalPeriod(orgId, date, repos),
+    const je = await createReversalEntry(orgId, entry, {
+      date: reversal.date ?? new Date(),
       description: `Reversal of ${entry.entryNumber}: ${reversal.movementNumber}`,
-      type: 'standard',
-      status: posted ? 'posted' : 'draft',
-      lines: balanced,
-      totalDebit,
-      totalCredit,
       sourceModule: 'warehouse',
       sourceId: reversal.id,
       createdBy: reversal.createdBy,
-      ...(posted ? { postedBy: reversal.createdBy, postedAt: new Date() } : {}),
-    }, opts)
+    }, repos, opts)
+    if (!je) return null
     await repos.stockMovements.update(reversal.id, { journalEntryId: je.id })
     return je
   } catch (err) {
@@ -577,17 +676,21 @@ export async function createPOSSessionJournalEntry(
     return null
   }
 
-  const { lines: balanced, totalDebit, totalCredit } = balanceLines(jeLines)
+  // #1535: each of these figures is rounded once, half a cent at most.
+  const revenueAt = jeLines.findIndex(l => l.description.startsWith('POS Revenue:'))
+  const { lines: balanced, totalDebit, totalCredit, settled } = balanceLines(jeLines, { bound: HALF_CENT * jeLines.length, onto: revenueAt })
 
   try {
-    const fiscalPeriodId = await ensureFiscalPeriod(orgId, new Date(), repos)
-    const entryNumber = await getNextNumber(orgId, 'JE', 5)
+    // One moment dates the entry and gives its number its year (#1402).
+    const at = new Date()
+    const fiscalPeriodId = await ensureFiscalPeriod(orgId, at, repos)
+    const entryNumber = await nextJournalEntryNumber(orgId, at)
 
     const je = await createPostingEntry(repos, orgId, {
       orgId,
       journalId: journal.journalId,
       entryNumber,
-      date: new Date(),
+      date: at,
       fiscalPeriodId,
       description: `POS session ${session.sessionNumber} closing`,
       type: 'standard',
@@ -599,7 +702,7 @@ export async function createPOSSessionJournalEntry(
       sourceId: session.id,
       createdBy: session.cashierId,
       ...(autoPost ? { postedBy: session.cashierId, postedAt: new Date() } : {}),
-    }, opts)
+    }, opts, settled)
 
     // Update session with references
     await repos.posSessions.update(session.id, { journalEntryId: je.id } as any)

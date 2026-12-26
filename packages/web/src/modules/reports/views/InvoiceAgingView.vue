@@ -116,14 +116,15 @@ const directionOptions = computed(() => [
   { title: t('invoicing.aging.payable'), value: 'incoming' },
 ])
 
+// Owner, 2026-12-12: every column sorts (the table holds every row, so on the page), and the contact keeps one line.
 const headers = computed(() => [
-  { title: t('invoicing.aging.contact'), key: 'contactName', sortable: true },
-  { title: t('invoicing.aging.current'), key: 'current', align: 'end' as const },
-  { title: t('invoicing.aging.days1to30'), key: 'd1_30', align: 'end' as const },
-  { title: t('invoicing.aging.days31to60'), key: 'd31_60', align: 'end' as const },
-  { title: t('invoicing.aging.days61to90'), key: 'd61_90', align: 'end' as const },
-  { title: t('invoicing.aging.days90plus'), key: 'd90plus', align: 'end' as const },
-  { title: t('invoicing.aging.totalOutstanding'), key: 'totalOutstanding', align: 'end' as const },
+  { title: t('invoicing.aging.contact'), key: 'contactName', sortable: true, nowrap: true },
+  { title: t('invoicing.aging.current'), key: 'current', sortable: true, align: 'end' as const },
+  { title: t('invoicing.aging.days1to30'), key: 'd1_30', sortable: true, align: 'end' as const },
+  { title: t('invoicing.aging.days31to60'), key: 'd31_60', sortable: true, align: 'end' as const },
+  { title: t('invoicing.aging.days61to90'), key: 'd61_90', sortable: true, align: 'end' as const },
+  { title: t('invoicing.aging.days90plus'), key: 'd90plus', sortable: true, align: 'end' as const },
+  { title: t('invoicing.aging.totalOutstanding'), key: 'totalOutstanding', sortable: true, align: 'end' as const },
 ])
 
 const totals = computed(() => {

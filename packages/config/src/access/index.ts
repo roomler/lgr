@@ -3,6 +3,7 @@
  * Import-pure: the SPA bundles it.
  */
 export * from './catalogue'
+export * from './report-caps'
 export * from './grant'
 export * from './legacy'
 export * from './routes'

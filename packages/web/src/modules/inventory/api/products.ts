@@ -1,4 +1,5 @@
 import type { PRODUCT_TYPES } from 'config/constants'
+import type { ProductImportOptions, ProductImportSummary } from 'config/product-import'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { orgPath, type ListPage } from './org-path'
 
@@ -77,7 +78,7 @@ export interface Product {
 
 /** The body of `POST /`, as its schema declares it. The arrays of prices are objects the model judges (`AnObject`). */
 export interface ProductCreateBody {
-  /** Absent or blank: the server gives the article the next SKU of the org's series (`peekNextSku` shows it). */
+  /** Absent or blank: the server gives the article the next SKU of the org's series (the form's `useNextSku` shows it). */
   sku?: string
   barcode?: string
   name: string
@@ -162,15 +163,6 @@ export async function lookupProductCode(code: string): Promise<{ product: Produc
   return data
 }
 
-/**
- * The SKU the next article created without one gets (`GET /next-sku`), the org's series as the sequences page
- * configures it. A look: it draws nothing, so the article saved may get a later one if another was made meanwhile.
- */
-export async function peekNextSku(): Promise<{ next: string; prefix: string; pad: number; counter: number }> {
-  const { data } = await httpClient.get(orgPath(`${BASE}/next-sku`))
-  return data
-}
-
 /** `id` is put in the path as given: encode one that did not come from a record. */
 export async function getProduct(id: string): Promise<{ product: Product }> {
   const { data } = await httpClient.get(orgPath(`${BASE}/${id}`))
@@ -187,8 +179,22 @@ export async function updateProduct(id: string, body: ProductUpdateBody): Promis
   return data
 }
 
-/** Deactivates it (the route keeps the record). */
-export async function deleteProduct(id: string): Promise<{ message: string }> {
+/** Removes it for good when nothing uses it (`deleted`), else deactivates it (#1564). */
+export async function deleteProduct(id: string): Promise<{ message: string; deleted: boolean }> {
   const { data } = await httpClient.delete(orgPath(`${BASE}/${id}`))
+  return data
+}
+
+/**
+ * The Products page's Import (#1225, `config/product-import`): the Export's Excel file back. With `options.dryRun` the
+ * answer is what it would change and nothing is written; without it the ticked fields are saved. The form is multipart
+ * (`file`, and `options` as JSON), so the route has no body schema (`unit/write-route-bodies`).
+ */
+export async function importProductsFile(file: File, options: ProductImportOptions): Promise<ProductImportSummary> {
+  const fd = new FormData()
+  fd.append('file', file)
+  fd.append('options', JSON.stringify(options))
+  // The browser sets the multipart boundary itself: the client's JSON content type is taken off.
+  const { data } = await httpClient.post(orgPath(`${BASE}/import`), fd, { headers: { 'Content-Type': undefined } })
   return data
 }

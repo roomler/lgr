@@ -107,8 +107,21 @@ export async function updateInternalOrder(id: string, body: InternalOrderBody): 
   return data
 }
 
-export async function peekNextInternalOrderNumber(): Promise<{ next: string; counter: number; prefix: string }> {
-  const { data } = await httpClient.get(orgPath(`${BASE}/peek-next`))
+/**
+ * #1391: the client alone, in any status (a delivered, completed or cancelled order too). Its reservations and the
+ * documents it made follow on the server; `kept` names a document that could not.
+ */
+export async function changeInternalOrderContact(id: string, contactId: string): Promise<{
+  internalOrder: InternalOrder
+  changed: { kept: Array<{ id: string; number: string; message: string }> }
+}> {
+  const { data } = await httpClient.put(orgPath(`${BASE}/${id}/contact`), { contactId })
+  return data
+}
+
+/** The number a new internal order dated `issueDate` (`YYYY-MM-DD`) would take, from its year's series (#1402). */
+export async function peekNextInternalOrderNumber(issueDate?: string): Promise<{ next: string; counter: number; prefix: string }> {
+  const { data } = await httpClient.get(orgPath(`${BASE}/peek-next`), { params: issueDate ? { issueDate } : {} })
   return data
 }
 

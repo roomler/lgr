@@ -8,6 +8,8 @@ import { QUOTE_TYPES } from 'config/constants'
 import { getInvoiceSummary } from 'services/biz/invoice-summary.service'
 import { getRepos } from 'services/context'
 import { Invoice, JournalEntry, POSTED_BOOKS } from 'db/models'
+import { orgTimeZone } from 'services/biz/org-day'
+import { yearSoFar } from 'services/utils/report-day'
 
 const AGING_BUCKETS = ['current', '1-30', '31-60', '61-90', '90+'] as const
 
@@ -90,11 +92,13 @@ export const dashboardController = new Elysia({ prefix: '/org/:orgId/dashboard' 
     if (!user) return status(401, { message: 'Unauthorized' })
 
     const now = new Date()
-    const ytdStart = new Date(now.getFullYear(), 0, 1)
+    // #1452: the org's year so far, in its zone, never the server's (UTC) year: on 1 January from 00:00 to 02:00 Sofia
+    // time that was the year before, and an entry of the org's today (00:00 UTC of it) lay after "now".
+    const year = yearSoFar(await orgTimeZone(orgId), now)
     const r = getRepos()
 
     const [pl, invSummary, stock, empPage, recent, aging] = await Promise.all([
-      plTotals(orgId, ytdStart, now).catch(() => ({ totalRevenue: 0, totalExpenses: 0, netIncome: 0 })),
+      plTotals(orgId, year.start, year.end).catch(() => ({ totalRevenue: 0, totalExpenses: 0, netIncome: 0 })),
       // The customer side only, as the receivables aging beside these cards: the summary covers
       // both directions when asked for none, and supplier bills were being added to what
       // customers owe and paid.
@@ -117,8 +121,8 @@ export const dashboardController = new Elysia({ prefix: '/org/:orgId/dashboard' 
         totalRevenue: pl.totalRevenue || 0,
         totalExpenses: pl.totalExpenses || 0,
         netIncome: pl.netIncome || 0,
-        periodStart: ytdStart.toISOString(),
-        periodEnd: now.toISOString(),
+        periodStart: year.start.toISOString(),
+        periodEnd: year.end.toISOString(),
       },
       invoices: invSummary,
       // FR-27.11.C.2: the stock value is quantity × average cost, a cost figure: absent without the costs.

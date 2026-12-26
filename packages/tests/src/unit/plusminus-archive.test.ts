@@ -15,7 +15,7 @@ import {
   type ArchiveBooks,
   type RawRecord,
 } from 'services/biz/accounting-books/plusminus-archive'
-import { assertWholeJournal } from 'services/biz/accounting-books/plusminus-exports'
+import { assertWholeJournal, journalRequests } from 'services/biz/accounting-books/plusminus-exports'
 import { personnelOfArchive, readArchivePayroll, sheetsOfArchive } from '../../../../scripts/lib/payroll-archive'
 import { captureRejection, expectRejection } from '../helpers/capture-rejection'
 
@@ -326,6 +326,18 @@ describe('the books', () => {
     expect([y2026.currency, y2026.period]).toEqual(['EUR', { from: '2026-01-01', to: '2026-11-05' }])
     expect(y2026.counts).toEqual({ documents: 1, operations: 1 })
     expect(() => assertWholeJournal(y2026)).not.toThrow() // a 3-without-header journal is the importer's to judge, not this one
+  })
+
+  it('covers a document booked ahead of the archive\'s day, so its month is not refused', () => {
+    const dep = (date: string): RawRecord => ({ date, seq: '00000001', f: { 'ДЕБИТ': '603', 'КРЕДИТ': '2414', 'СУМА': '10' } })
+    const books = (...dates: string[]): ArchiveBooks => ({ company: 'ТЕСТ ООД', eik: '999999999', records: dates.map(dep), span: null, accounts: null, analytics: null })
+    const ahead = journalOfYear(books('20261222', '20261231'), 2026, '2026-12-23')
+    expect(ahead.period).toEqual({ from: '2026-01-01', to: '2026-12-31' })
+    for (const r of journalRequests(ahead)) for (const d of r.documents) expect(d.date >= r.coverage.from && d.date <= r.coverage.to).toBe(true)
+    // nothing booked ahead: the archive's day, as before; and a year never reaches into the next one
+    expect(journalOfYear(books('20261222'), 2026, '2026-12-23').period.to).toBe('2026-12-23')
+    expect(journalOfYear(books('20261222', '20270115'), 2026, '2026-12-23').period.to).toBe('2026-12-23')
+    expect(journalOfYear(books('20261222', '20270115'), 2027, '2026-12-23').period.to).toBe('2027-01-15')
   })
 
   it('reads the chart as „Сметкоплан" exports it: codes trimmed, the year\'s stored opening', async () => {

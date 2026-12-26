@@ -88,7 +88,8 @@ describe('the route table: only listed GETs write', () => {
 describe('on a mirror (AC 4)', () => {
   it('printing a companion with no number yet is refused 409, and allocates nothing', async () => {
     const contact = await createTestContact((await Org.findById(orgId))!._id)
-    const inv = await createTestInvoice(contact.orgId as any, contact._id, { status: 'sent' } as any)
+    // A proforma: a sales invoice's companions are its deliveries' since FR-35, and this print issues none for it.
+    const inv = await createTestInvoice(contact.orgId as any, contact._id, { status: 'sent', type: 'proforma', invoiceNumber: `PRF-${Date.now()}` } as any)
     await moveAway()
 
     const res = await get(`/api/org/${orgId}/invoicing/export/${inv._id}?format=xlsx&doc=certificate`)

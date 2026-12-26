@@ -31,7 +31,7 @@ export interface OrderFormSpec {
   /** The order's routes: `api/orders#supplierOrderRoutes` or `api/internal-orders#customerOrderRoutes`. */
   routes: OrderRoutes
   /** The list the form goes back to after a delete. */
-  listRoute: 'invoicing.orders' | 'invoicing.internalOrders'
+  listRoute: 'orders.supplier' | 'orders.customer'
   /** Which order this is, for what Cancel and Complete release (`cascadeSummary`). */
   side: 'supplier' | 'client'
   deleteConfirmKey: string
@@ -92,12 +92,15 @@ export interface OrderFormBase extends FormFeedback {
   fetchContacts: (pool: ContactPool, search?: string) => Promise<void>
   withKnown: (list: any[], pool: ContactPool) => any[]
   adoptContact: (c: Contact, pool: ContactPool) => string | null
+  refreshContact: (c: Pick<Contact, '_id' | 'companyName' | 'firstName' | 'lastName'>) => void
   warehouses: Ref<Warehouse[]>
   fetchWarehouses: () => Promise<void>
   warehouseName: (id: string) => string
   createAttempt: IdempotentAction
-  fetchPeekedNumber: () => Promise<void>
+  /** The next number for the form's issue date (`YYYY-MM-DD`), as the save will draw it (#1402). */
+  fetchPeekedNumber: (issueDate?: string) => Promise<void>
   deleteOrder: () => Promise<void>
+  backToList: () => Promise<void>
   doAction: (path: string, successKey: string, opts?: { onError?: (message: string) => void }) => Promise<boolean>
   cascade: CascadeState
   cascadeNow: ComputedRef<CascadeSummary>
@@ -203,6 +206,18 @@ export function useOrderFormBase(spec: OrderFormSpec): OrderFormBase {
     return id
   }
 
+  /**
+   * A contact edited from the form (`ContactEditButton`, owner 2026-12-13): its new name wherever the form shows it,
+   * in both pools. The order keeps the contact, and copies nothing else from it.
+   */
+  function refreshContact(c: Pick<Contact, '_id' | 'companyName' | 'firstName' | 'lastName'>) {
+    const name = contactName(c)
+    contactNames.value[c._id] = name
+    for (const options of [supplierOptions, clientOptions]) {
+      if (options.value.some((o) => o._id === c._id)) options.value = options.value.map((o) => (o._id === c._id ? { ...o, ...c, companyName: name } : o))
+    }
+  }
+
   async function fetchWarehouses() {
     try {
       warehouses.value = (await listWarehouses({ size: 1000 })).warehouses
@@ -216,9 +231,9 @@ export function useOrderFormBase(spec: OrderFormSpec): OrderFormBase {
    */
   const createAttempt = createIdempotentAction()
 
-  async function fetchPeekedNumber() {
+  async function fetchPeekedNumber(issueDate?: string) {
     try {
-      peekedNumber.value = (await spec.routes.peekNext()).next
+      peekedNumber.value = (await spec.routes.peekNext(issueDate)).next
     } catch { /* A preview only: the number is drawn on save. */ }
   }
 
@@ -231,6 +246,14 @@ export function useOrderFormBase(spec: OrderFormSpec): OrderFormBase {
     } catch (e: any) {
       showError(reservationErrorMessage(e, t))
     }
+  }
+
+  /**
+   * #1264 (owner, 2026-12-15; it reverses FR-22.16): „Запази", and Send or Confirm (which save first), return to the
+   * list once they went through. The list comes back as it was left (`list-query-memory`); the form was saved.
+   */
+  async function backToList() {
+    await router.push({ name: spec.listRoute })
   }
 
   /** True when it went through; a refusal goes to `onError` (the cascade dialog) or the snackbar. */
@@ -283,8 +306,8 @@ export function useOrderFormBase(spec: OrderFormSpec): OrderFormBase {
     baseCurrency, localeCode, rules, orgUrl, fmtCurrency,
     reservations, activeReservations, linkedInvoices, linkedOrderNumbers, resStatusColor,
     clientOptions, supplierOptions, loadingContacts, contactNames, knownProducts, knownOf,
-    onContactSearch, fetchContacts, withKnown, adoptContact, warehouses, fetchWarehouses, warehouseName,
-    createAttempt, fetchPeekedNumber, deleteOrder, doAction,
+    onContactSearch, fetchContacts, withKnown, adoptContact, refreshContact, warehouses, fetchWarehouses, warehouseName,
+    createAttempt, fetchPeekedNumber, deleteOrder, backToList, doAction,
     cascade, cascadeNow, cancelOrder, completeOrder, confirmCascade,
   }
 }

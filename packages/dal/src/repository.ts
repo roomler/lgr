@@ -21,6 +21,12 @@ export interface IRepository<T extends BaseEntity> {
   /** Find all entities matching the filter (no pagination) */
   findMany(filter: Filter<T>, sort?: SortSpec, opts?: ReadOptions): Promise<T[]>
 
+  /**
+   * #1296: at most `limit` entities matching the filter, from `skip`, in `sort`, and nothing counted: one part of a page
+   * that is read in parts (`services/biz/drafts-first`). The planner chooses the index, as for `findAll` without one.
+   */
+  findRange(filter: Filter<T>, range: { sort: SortSpec; skip: number; limit: number }, opts?: Pick<ReadOptions, 'select' | 'session'>): Promise<T[]>
+
   /** Create a new entity (id, createdAt, updatedAt are auto-generated) */
   create(data: Omit<T, 'id' | 'createdAt' | 'updatedAt'>, opts?: SessionOptions): Promise<T>
 
@@ -97,6 +103,15 @@ export interface JournalLineTotalsQuery {
    * included, and the lines since. Instead of `from`, `to` and `fiscalPeriodIds`.
    */
   before?: Date
+  /**
+   * With `before`, or with `to` alone (a balance): the imported opening the reading starts from, as the caller found it
+   * (`importedOpening`), and where the lines after it start: 00:00 of the opening's day in the org's zone
+   * (`accounting-books/opening.ts#openingStart`, #1459). An opening keeps a calendar date (00:00 UTC of its day), and a
+   * moment of that day before it (00:20 on 1 January in Sofia, 22:20 UTC on the 31st) is that day's turnover, after the
+   * opening, never before it. `null`: there is none, every line counts. Unset: the last one at or before the moment, and
+   * its lines from its own instant.
+   */
+  startsAt?: { openingId: string; from: Date } | null
   /** Leave imported openings out: they restate a balance, and nothing moved it. */
   turnoverOnly?: boolean
   /** The amounts as booked, in their lines' currency, not in base. For a reading inside one currency. */
@@ -133,6 +148,12 @@ export interface IJournalEntryRepository extends IBatchRepository<IJournalEntry>
 
   /** The same reading per analytic, for the lines that name one. `byContact` means nothing here. */
   sumPostedAnalytics(query: JournalLineTotalsQuery, opts?: SessionOptions): Promise<JournalAnalyticTotals[]>
+
+  /**
+   * The imported opening a balance at `at` starts from (the last one dated at or before it; with no `at`, the last
+   * there is), or null. A store keeping a share of split books (FR-25 R7) starts from its home's.
+   */
+  importedOpening(orgId: string, at?: Date, opts?: SessionOptions): Promise<{ id: string; date: Date } | null>
 }
 
 export interface IAccountRepository extends IBatchRepository<IAccount> {

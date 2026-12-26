@@ -1,12 +1,13 @@
 import { Elysia, t } from 'elysia'
 import { AnObject } from 'services/http/body-schemas'
 import { AppAuthService } from '../auth/app-auth.service.js'
+import { payrollStaysOnLgrai } from '../stays-on-lgrai.js'
 import { getRepos } from 'services/context'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { can } from 'services/biz/access/evaluate'
 import { importContracts, importEmployees, importMonth } from 'services/biz/payroll/bg/import.service'
 import { isEmplRow } from 'services/biz/payroll/bg/files/empl2021'
-import { lockedAnswer, PERSONAL_REFUSAL } from './answers.js'
+import { lockedAnswer, PERSONAL_REFUSAL, payrollAnswer } from './answers.js'
 
 /**
  * FR-25 §5.1: payroll as filed, from `scripts/import-payroll.ts`, which opens the sealed files in
@@ -36,6 +37,8 @@ async function importRefusal(orgId: string) {
 
 export const payrollImportController = new Elysia({ prefix: '/org/:orgId/payroll/import' })
   .use(AppAuthService)
+  // FR-25 §3.11 (#1387): on a store's server every write here is refused, before anything else.
+  .use(payrollStaysOnLgrai())
   .post(
     '/employees',
     async ({ params: { orgId }, body, user, status }) => {
@@ -48,7 +51,8 @@ export const payrollImportController = new Elysia({ prefix: '/org/:orgId/payroll
         if (!dry(body)) createAuditEntry({ orgId, userId: user.id, action: 'import', module: 'payroll', entityType: 'employee', entityId: orgId, entityName: `${report.create} new, ${report.update} changed` })
         return report
       } catch (e) {
-        return lockedAnswer(status, e)
+        // A number it would give that is an ЕГН is a 422 by its code (FR-25 §3.11, #1387), before anything is written.
+        return payrollAnswer(status, e)
       }
     },
     {

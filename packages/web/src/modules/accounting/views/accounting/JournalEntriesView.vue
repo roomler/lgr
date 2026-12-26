@@ -299,6 +299,7 @@ import {
   registerDocTypeKey,
 } from 'config/journal-header'
 import { useAppStore } from '../../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { useAccountingStore, type JournalEntry } from '../../store/accounting.store'
 import { formatCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
@@ -383,7 +384,7 @@ interface LineForm {
 }
 
 const emptyForm = () => ({
-  date: new Date().toISOString().split('T')[0],
+  date: useOrgDay().today(), // the org's day, never the UTC one (#1402)
   description: '',
   lines: [
     { accountId: '', description: '', debit: 0, credit: 0, currency: '', exchangeRate: 1 },

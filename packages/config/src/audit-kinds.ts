@@ -69,7 +69,7 @@ export const AUDIT_JOURNAL_ENTITY = 'journal_entry'
  * every invoicing document, of any kind: a document deleted since is no kind any more, and is found there.
  */
 export const AUDIT_PLAIN_TYPES: Readonly<Record<AuditApp, readonly string[]>> = {
-  invoicing: ['invoice', 'reservation', 'contact', 'payment_order', 'cash_order', 'sequence'],
+  invoicing: ['invoice', 'reservation', 'delivery', 'delivery_certificate', 'contact', 'payment_order', 'cash_order', 'sequence'],
   inventory: ['product', 'warehouse', 'stock_movement', 'inventory_count', 'price_list', 'product_category', 'stock_location', 'stock_lot', 'operation_type'],
   accounting: [
     'account', 'posting_rule', 'product_group_map', 'fiscal_year', 'fiscal_period', 'accounting_import', 'bank_account', 'accounting_analytic',

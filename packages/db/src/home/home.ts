@@ -22,6 +22,12 @@ export interface OrgHomeInfo {
   state: OrgHomeState
   /** Why the state was derived rather than read, when it was. */
   reason?: 'row_missing_after_move' | 'epoch_disagrees'
+  /**
+   * Since when the record says what it says (ms): its last change (`since`, which a move, a freeze and a thaw set), or
+   * the release of a hold (`released.at`), whichever is later. None without a row. #1286 holds an org's tills for a
+   * while after it becomes writable here again.
+   */
+  since?: number
 }
 
 /** Five seconds: a move freezes the org first, so a stale "active" can only outlive the freeze by this. */
@@ -38,6 +44,7 @@ export function forgetAllHomes(): void {
   cache.clear()
   awayCache = undefined
   scopeCache = undefined
+  hubScopeCache = undefined
 }
 
 /**
@@ -50,7 +57,7 @@ export async function homeOf(orgId: unknown, { fresh = false }: { fresh?: boolea
   if (!fresh && hit && Date.now() - hit.at < HOME_CACHE_MS) return hit.info
 
   const [row, org] = await Promise.all([
-    OrgHome.findOne({ orgId: key }, { home: 1, epoch: 1, state: 1 }).lean().exec(),
+    OrgHome.findOne({ orgId: key }, { home: 1, epoch: 1, state: 1, since: 1, 'released.at': 1 }).lean().exec(),
     Org.findById(key, { homeEpochHighWater: 1 }).lean().exec(),
   ])
   const highWater = (org as any)?.homeEpochHighWater as number | undefined
@@ -62,7 +69,8 @@ export async function homeOf(orgId: unknown, { fresh = false }: { fresh?: boolea
       : { home: 'global', epoch: 0, state: 'active' }
   } else {
     const r = row as any
-    info = { home: r.home, epoch: r.epoch ?? 0, state: r.state }
+    const since = Math.max(...[r.since, r.released?.at].map(d => (d ? new Date(d).getTime() : Number.NaN)).filter(Number.isFinite))
+    info = { home: r.home, epoch: r.epoch ?? 0, state: r.state, ...(Number.isFinite(since) ? { since } : {}) }
     // Global keeps the second record; it must agree with the row.
     if (nodeRole() === 'global' && highWater !== undefined && highWater !== info.epoch) {
       info = { ...info, state: 'hold', reason: 'epoch_disagrees' }
@@ -161,24 +169,45 @@ let scopeCache: { at: number; cond: Record<string, unknown> | null } | undefined
  * still checks each document through the write guard.
  */
 export async function homeScope(field = 'orgId'): Promise<Record<string, unknown>> {
-  if (!scopeCache || Date.now() - scopeCache.at >= HOME_CACHE_MS) scopeCache = { at: Date.now(), cond: await scopeCondition() }
+  if (!scopeCache || Date.now() - scopeCache.at >= HOME_CACHE_MS) scopeCache = { at: Date.now(), cond: await scopeCondition(['active']) }
   return scopeCache.cond ? { [field]: scopeCache.cond } : {}
 }
 
-async function scopeCondition(): Promise<Record<string, unknown> | null> {
+let hubScopeCache: typeof scopeCache
+
+/**
+ * #1287 (B56): a filter fragment for a READ of the orgs whose tills this node is the hub of: `homeScope`'s, and those
+ * `freezing` here for a move, which it leaves out because nothing of them may be written. Their tills are still this
+ * hub's until the move flips, and a move called off leaves them here: what waits for a till (the gate of the server's own
+ * update and restart, by a till's turn and the open sessions) must see them, or it opens under a till that installs.
+ * Not `frozen`: a copy coming in, or one being replaced, which no till of this hub sells on.
+ * ⚠ Both states are asked in ONE query: asked in two, an org that starts to freeze between them is in neither.
+ *
+ * ⚠ Never for a write, nor for a sweep that ends in one: that is `homeScope`.
+ */
+export async function hubScope(field = 'orgId'): Promise<Record<string, unknown>> {
+  if (!hubScopeCache || Date.now() - hubScopeCache.at >= HOME_CACHE_MS) hubScopeCache = { at: Date.now(), cond: await scopeCondition(['active', 'freezing']) }
+  return hubScopeCache.cond ? { [field]: hubScopeCache.cond } : {}
+}
+
+/** The orgs whose home is this node, in one of `states`. */
+async function scopeCondition(states: OrgHomeState[]): Promise<Record<string, unknown> | null> {
   if (nodeRole() === 'master') {
-    const mine = await OrgHome.distinct('orgId', { home: thisNode(), state: 'active' }).exec()
+    const mine = await OrgHome.distinct('orgId', { home: thisNode(), state: { $in: states } }).exec()
     return { $in: mine }
   } else if (!(await anyOrgAwayFromHome())) {
     return null
   } else {
     const [away, moved] = await Promise.all([
-      OrgHome.distinct('orgId', { $or: [{ home: { $ne: 'global' } }, { state: { $ne: 'active' } }] }).exec(),
+      OrgHome.distinct('orgId', { $or: [{ home: { $ne: 'global' } }, { state: { $nin: states } }] }).exec(),
       Org.distinct('_id', { homeEpochHighWater: { $exists: true } }).exec(),
     ])
-    // A moved org is out unless its record says, consistently, that it is back and active here.
+    // A moved org is out unless its record says, consistently, that it is back here and in one of the states.
     const held: unknown[] = []
-    for (const id of moved) if (!(await isHomeHere(id))) held.push(id)
+    for (const id of moved) {
+      const info = await homeOf(id)
+      if (info.home !== 'global' || !states.includes(info.state)) held.push(id)
+    }
     // An org can be both: one entry each.
     const out = new Map<string, unknown>()
     for (const id of [...away, ...held]) out.set(String(id), id)

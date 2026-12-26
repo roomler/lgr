@@ -41,7 +41,9 @@
  */
 
 import { NOT_UNPROVED_STORNO, headerIsNoMoney, printsHere } from '../sale-counting.js'
+import { paidByReceiptsOf } from '../cash-register/receipts-of-run.js'
 import { Invoice } from 'db/models'
+import { periodRange, reportZone } from './report-zone.js'
 import {
   rowCapFor,
   type ReportColumn,
@@ -71,9 +73,6 @@ const STATUS_OPTIONS = [
 function oid(v: unknown) {
   return new Invoice.base.Types.ObjectId(String(v))
 }
-
-function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
-function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
 
 /** Onto cents, and never a negative zero: that prints as „-0,00". */
 function cents(n: number): number {
@@ -136,8 +135,10 @@ function salesColumn(method: unknown): SalesMethodKey {
  *
  * Tender beyond the total — the payment endpoint does not refuse an overpayment — is not part
  * of the document, so it is left out rather than pushed into a column as a negative.
+ *
+ * The invoicing list export's summary splits a sales document the same way (#1357, `export-rows.ts`).
  */
-function splitTotal(
+export function splitTotal(
   doc: { docType?: string; paymentMethod?: string; amountPaid?: number; payments?: { method?: string; amount?: number }[] },
   total: number,
   prints: boolean,
@@ -211,12 +212,13 @@ function paidByMethod(doc: {
 }
 
 const COL = {
-  date:        { key: 'date',        labelKey: 'reports.columns.date',        type: 'date' },
-  number:      { key: 'number',      labelKey: 'reports.columns.document' },
+  // A day's documents in number order, both ways (`config/report-sort`).
+  date:        { key: 'date',        labelKey: 'reports.columns.date',        type: 'date', sortWith: ['number'] },
+  number:      { key: 'number',      labelKey: 'reports.columns.document', nowrap: true },
   docType:     { key: 'docType',     labelKey: 'reports.columns.docType' },
   // #171: the cash sale an invoice was issued for. That sale is already in the cash register
   // report, so whoever adds the two registers up must take these out once.
-  cashSale:    { key: 'cashSale',    labelKey: 'reports.columns.cashSale' },
+  cashSale:    { key: 'cashSale',    labelKey: 'reports.columns.cashSale', nowrap: true },
   contactName: { key: 'contactName', labelKey: 'reports.columns.contact' },
   status:      { key: 'status',      labelKey: 'common.status', type: 'status' },
   currency:    { key: 'currency',    labelKey: 'common.currency' },
@@ -279,12 +281,10 @@ export function makeDocumentsReport(kind: DocumentKind) {
 
     const match: Record<string, any> = { orgId: oid(ctx.orgId), ...KIND_FILTER[kind], ...NOT_UNPROVED_STORNO }
 
-    if (period.from || period.to) {
-      match.issueDate = {
-        ...(period.from ? { $gte: dayStart(period.from) } : {}),
-        ...(period.to ? { $lte: dayEnd(period.to) } : {}),
-      }
-    }
+    // #1452: the period's days are the org's, and so is the day a row names.
+    const zone = await reportZone(ctx)
+    const range = periodRange(period, zone)
+    if (range) match.issueDate = range
     if (ctx.params.contactId) match.contactId = oid(ctx.params.contactId)
     if (ctx.params.currency) match.currency = String(ctx.params.currency)
 
@@ -309,10 +309,14 @@ export function makeDocumentsReport(kind: DocumentKind) {
         $project: {
           _id: 0,
           invoiceId: { $toString: '$_id' },
-          date: { $dateToString: { format: '%Y-%m-%d', date: '$issueDate' } },
+          date: { $dateToString: { format: '%Y-%m-%d', date: '$issueDate', timezone: zone } },
           number: '$invoiceNumber',
           docType: '$type',
-          cashSale: { $ifNull: ['$cashSaleRef.number', ''] },
+          // #171: the cash sale an invoice was issued for. The „Cash sale" cell adds the till receipts that paid it (below).
+          cashSaleNumber: { $ifNull: ['$cashSaleRef.number', ''] },
+          // The pages the number, the cash sale and the contact open (the registry's `links`); no column prints them.
+          cashSaleId: { $toString: '$cashSaleRef.cashSaleId' },
+          contactId: { $toString: '$contactId' },
           contactName: {
             $ifNull: [
               '$contact.companyName',
@@ -343,6 +347,9 @@ export function makeDocumentsReport(kind: DocumentKind) {
     const raw = truncated ? rows.slice(0, cap) : rows
     const split = SPLIT[kind]
     const prints = split === 'total' && await printsHere(ctx.orgId)
+    // Owner, 2026-12-12: the sales register's „Cash sale" names the till receipts that paid each document (FR-23), the
+    // ones its form lists, each to its own page (`receiptRefs`, the registry's `links`), read for the whole run at once.
+    const receipts = kind === 'outgoing' ? await paidByReceiptsOf(ctx.orgId, raw.map(r => r.invoiceId)) : new Map()
 
     // Split each document across the four method columns (see the file head for what is
     // split where). In the paid split, tender under an unmapped method (`other`, or a
@@ -350,6 +357,9 @@ export function makeDocumentsReport(kind: DocumentKind) {
     let unattributedPaid = 0
     const page = raw.map(r => {
       const { paymentMethod: _pm, payments: _pay, ...rest } = r
+      const paidBy = (receipts.get(r.invoiceId) ?? []).map(({ id, number }: { id: string; number: string }) => ({ id, number }))
+      rest.cashSale = [r.cashSaleNumber, ...paidBy.map((p: { number: string }) => p.number)].filter(Boolean).join(', ')
+      if (paidBy.length) rest.receiptRefs = paidBy
       for (const k of MONEY_FIELDS) rest[k] = signed(r.docType, rest[k])
       if (split === 'total') return { ...rest, ...splitTotal(r, rest.total, prints) }
 
@@ -390,13 +400,15 @@ export function makeDocumentsReport(kind: DocumentKind) {
         grandTotalKey: 'total',
         /**
          * #171: the invoices in this page that were issued for a cash sale. Their money is the
-         * cash register's: the cash register report counts it already.
+         * cash register's: the cash register report counts it already. An invoice a till receipt
+         * paid is not one (owner, 2026-12-12): read `cashSaleNumber`, never the cell, which names
+         * its receipts too.
          */
         ...(kind === 'outgoing'
           ? {
               forCashSales: {
-                count: page.filter(r => r.cashSale).length,
-                total: cents(page.filter(r => r.cashSale).reduce((s, r) => s + (r.total || 0), 0)),
+                count: page.filter(r => r.cashSaleNumber).length,
+                total: cents(page.filter(r => r.cashSaleNumber).reduce((s, r) => s + (r.total || 0), 0)),
               },
             }
           : {}),

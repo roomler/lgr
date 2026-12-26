@@ -9,12 +9,12 @@ import zlib from 'node:zlib'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact } from '../helpers/factories'
+import { orgYearNow, createTestContact } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { LOCAL_PASSWORD, type Shop, copying, db, member, orgDir, recorded, shop, shopWithCopy, socket, sockets, verifiedCopy } from '../helpers/move-fixtures'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuditLog, Identity, LocalCredential, NodeState, Org, OrgHome, OrgMove, ServerNode, User } from 'db/models'
+import { AuditLog, Identity, LocalCredential, NodeState, OnpremCredential, Org, OrgHome, OrgMove, ServerNode, User } from 'db/models'
 import { HOME_CACHE_MS, forgetAllHomes, homeOf } from 'db/home/home'
 import { openSealed } from 'services/biz/crypto/node-seal'
 import { credentialAad } from 'services/biz/identity/onprem-credentials.service'
@@ -175,6 +175,14 @@ describe('preflight (FR-20.79 step 1)', () => {
     await ServerNode.updateOne({ _id: s.nodeId }, { $set: { linkLevel: 'control', 'health.at': new Date(Date.now() - 10 * 60_000) }, $unset: { sealKey: 1 } })
     await db().collection('node_presence').updateMany({ nodeId: s.nodeId }, { $set: { heartbeatAt: new Date(Date.now() - 5 * 60_000) } })
     expect((await check()).failed.sort()).toEqual(['connected', 'full', 'healthy', 'no_job_running', 'no_till_open', 'seal_key'].sort())
+  }, 60_000)
+
+  it('a person whose local credential was removed (its tombstone, B39) is missing one', async () => {
+    const s = await shop()
+    const missing = async () => (await preflightMove(String(s.orgId), s.nodeId, s.allow)).missingCredentials.map(m => m.identityId).sort()
+    expect(await missing()).toEqual([String(s.boris.person._id)])
+    await OnpremCredential.updateMany({ identityId: s.ana.person._id }, { $set: { removedAt: new Date() }, $unset: { verifier: 1 } })
+    expect(await missing()).toEqual([String(s.ana.person._id), String(s.boris.person._id)].sort())
   }, 60_000)
 
   // #453: a master older than what the org holds would read it by older rules.
@@ -474,10 +482,10 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
    * Global builds a move's copy; its files are kept outside the upload tree, and then this database
    * becomes the master's: empty, with the node's id and seal key and a node token for lgrai.app.
    */
-  async function onTheMaster(prepare?: (s: Shop, copy: { bundle: string; files: string }) => Promise<void>, onLgrai?: (s: Shop) => Promise<void>) {
+  async function onTheMaster(prepare?: (s: Shop, copy: { bundle: string; files: string }) => Promise<void>, onLgrai?: (s: Shop) => Promise<void>, pastPreflight?: (s: Shop) => Promise<void>) {
     const s = await shop()
     await onLgrai?.(s)
-    const built = await copying(s)
+    const built = await copying(s, pastPreflight)
     const [view] = await movesForNode(s.nodeId)
     const paths = await copyFor(s.nodeId, String(built._id))
     const bundle = join(scratch, `copy-${n}.ndjson.zst`)
@@ -631,8 +639,8 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
    * home row is lgrai.app's at the move back's epoch, and this server's record of that move back keeps the digests
    * it left with. lgrai.app's next move here carries what it verified at that move back.
    */
-  /** `onLgrai` runs on lgrai.app before it builds the copy. */
-  async function onTheMasterAgain(onLgrai?: (s: Shop) => Promise<void>) {
+  /** `onLgrai` runs on lgrai.app before it builds the copy; `pastPreflight` after its preflight (`copying`). */
+  async function onTheMasterAgain(onLgrai?: (s: Shop) => Promise<void>, pastPreflight?: (s: Shop) => Promise<void>) {
     const back = String(new mongoose.Types.ObjectId())
     let kept: Record<string, { count: number; sha256: string }> = {}
     const m = await onTheMaster(async (s, copy) => {
@@ -640,7 +648,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       kept = await homeDigests(db(), s.orgId)
       await OrgHome.create({ orgId: s.orgId, home: 'global', epoch: 2, state: 'active', since: new Date() } as any)
       await NodeState.create({ _id: `move:${back}`, value: { phase: 'left', at: new Date(), digests: kept } } as any)
-    }, onLgrai)
+    }, onLgrai, pastPreflight)
     Object.assign(m.lgrai.moves[0], { epochFrom: 2, epochTo: 3, takeOver: { moveBackId: back, epoch: 2, digests: kept, lineVersion: HOME_LINE_VERSION } })
     forgetAllHomes()
     const phase = async () => ((await NodeState.findById(`move:${m.moveId}`).lean()) as any)?.value
@@ -1048,6 +1056,26 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
     }, 120_000)
 
+    it('#1387: a take-over whose copy carries personal data fails past its licence, and says `personal_data_stays` in its first report and each later one', async () => {
+      // A timesheet past lgrai.app's preflight: the old copy here holds it too (imported without the border, as a
+      // re-seed would), so both proofs pass; the take-over's import, a move's first into this server, refuses it.
+      const m = await onTheMasterAgain(undefined, async s => {
+        await db().collection('timesheets').insertOne({ orgId: s.orgId, employeeId: new mongoose.Types.ObjectId(), date: new Date('2026-11-10'), hoursWorked: 8 })
+      })
+      expect(m.kept.timesheets?.count).toBe(1)
+      expect(await m.tick()).toBe(1)
+      await emptied(m)
+      const [first] = m.reported('/failed')
+      expect(first?.body.code).toBe('personal_data_stays')
+      expect(first?.body.reason).toContain('the copy carries timesheets')
+      expect(first?.body.reason).toContain(NO_COPY)
+      expect(await m.phase()).toMatchObject({ phase: 'failed', code: 'personal_data_stays', licence: { at: expect.any(Date) } })
+      // Until lgrai.app ends the move it hears the same again, the code with it (`endedPastTheLicence`).
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed').map(c => c.body)).toEqual([first!.body, first!.body])
+      expect(m.reported('/copied')).toHaveLength(0)
+    }, 120_000)
+
     /**
      * What a stop of a plain move mid-import leaves, as the move writes it: its phase with no take-over and with the row
      * as it was before the freeze (K3: `rowBefore`, when there was one), then the row frozen for it, some documents in.
@@ -1174,7 +1202,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       const series = (await legalSeriesOf(orgId)).map(s => ({ ...s, last: s.prefix === 'SALES_DOC' ? 900 : s.last }))
       await recordLastNumbers(orgId, { id: String(m.ana.user._id) }, series)
       expect(await lockOf()).toBeUndefined()
-      expect(await getNextNumber(orgId, 'SALES_DOC')).toBe(`SALES_DOC-${new Date().getFullYear()}-00901`)
+      expect(await getNextNumber(orgId, 'SALES_DOC')).toBe(`SALES_DOC-${orgYearNow()}-00901`)
     }, 90_000)
 
     // K9: both ids name the downloads' folder and files here, and the move's address on lgrai.app.
@@ -1452,7 +1480,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       const series = (await legalSeriesOf(orgId)).map(s => ({ ...s, last: s.prefix === 'SALES_DOC' ? 900 : s.last }))
       await recordLastNumbers(orgId, { id: String(m.ana.user._id) }, series)
       expect(await frozen()).toBeUndefined()
-      expect(await getNextNumber(orgId, 'SALES_DOC')).toBe(`SALES_DOC-${new Date().getFullYear()}-00901`)
+      expect(await getNextNumber(orgId, 'SALES_DOC')).toBe(`SALES_DOC-${orgYearNow()}-00901`)
     }, 90_000)
 
     // R3: a file the move back left behind is on this server only. A take-over deletes no file from its disk.

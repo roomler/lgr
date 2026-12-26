@@ -1,5 +1,6 @@
 import type { ClientSession } from 'mongoose'
 import { OrgHome, Sequence, User } from 'db/models'
+import { orgYear } from './org-day.js'
 
 /**
  * A number drawn inside a transaction (FR-29.11): the counter's write is the transaction's, so an
@@ -85,7 +86,7 @@ export async function getNextNumber(
   year?: number,
   opts?: SequenceOptions,
 ): Promise<string> {
-  const yr = year ?? new Date().getFullYear()
+  const yr = year ?? await orgYear(orgId)
   if (isLegalSeries(prefix)) await assertSeriesOpen(orgId)
 
   const doc = await Sequence.findOneAndUpdate(
@@ -148,7 +149,7 @@ export async function highestCounter(orgId: string, prefix: string, opts?: Seque
  *     holds as it does for a yearly series, and a series switched back to yearly goes on above.
  */
 export async function getNextContinuousNumber(orgId: string, prefix: string, floor: number = 0, year?: number, opts?: SequenceOptions): Promise<number> {
-  const yr = year ?? new Date().getFullYear()
+  const yr = year ?? await orgYear(orgId)
   if (isLegalSeries(prefix)) await assertSeriesOpen(orgId)
 
   await ensureSequenceAtLeast(orgId, prefix, 0, Math.max(floor, await highestCounter(orgId, prefix, opts)), opts)
@@ -167,7 +168,7 @@ export async function getNextContinuousNumber(orgId: string, prefix: string, flo
  * Same format as `getNextNumber`, and as race-safe.
  */
 export async function reserveNumbers(orgId: string, prefix: string, count: number, padLength: number = 5, year?: number): Promise<string[]> {
-  const yr = year ?? new Date().getFullYear()
+  const yr = year ?? await orgYear(orgId)
   if (isLegalSeries(prefix)) await assertSeriesOpen(orgId)
 
   const doc = await Sequence.findOneAndUpdate(
@@ -232,11 +233,14 @@ export async function allocateOperatorCode(orgId: string, opts?: SequenceOptions
  *   new counter is raised to the highest old one, and after, the old ones are raised to the new
  *   number. A rolled-back binary, which still counts per operator, then continues above every
  *   number the new one issued; and re-upgrading after it continues above what it issued.
+ *
+ * With `opts.session` it is drawn in that transaction, as a document's number is: a write that aborts draws none (#1583).
  */
 export async function generateUNP(
   orgId: string,
   fiscalDeviceNumber: string,
   operatorCode: string,
+  opts?: SequenceOptions,
 ): Promise<string> {
   if (fiscalDeviceNumber.length !== 8) {
     throw new Error(`Fiscal device number must be 8 characters, got: ${fiscalDeviceNumber}`)
@@ -250,28 +254,28 @@ export async function generateUNP(
   const legacy = { orgId, year: 0, prefix: { $regex: `^${prefix}-\\d{4}$` } }
 
   // Upserting would create the counter at 1 — exactly the re-issue the migration prevents.
-  const exists = await Sequence.exists({ orgId, prefix, year: 0 }).exec()
-  if (!exists && await Sequence.exists(legacy).exec()) {
+  const exists = await Sequence.exists({ orgId, prefix, year: 0 }).session(opts?.session ?? null).exec()
+  if (!exists && await Sequence.exists(legacy).session(opts?.session ?? null).exec()) {
     throw new Error(
       `The УНП counter of fiscal device ${fiscalDeviceNumber} has not been migrated to one counter per device. ` +
       'Run `bun run migrate` (migration 0001-unp-per-device) before selling on it.',
     )
   }
 
-  const highestLegacy = await Sequence.findOne(legacy, { lastNumber: 1 }).sort({ lastNumber: -1 }).lean().exec()
+  const highestLegacy = await Sequence.findOne(legacy, { lastNumber: 1 }, inSession(opts)).sort({ lastNumber: -1 }).lean().exec()
   if (highestLegacy) {
-    await Sequence.updateOne({ orgId, prefix, year: 0 }, { $max: { lastNumber: highestLegacy.lastNumber } }).exec()
+    await Sequence.updateOne({ orgId, prefix, year: 0 }, { $max: { lastNumber: highestLegacy.lastNumber } }, inSession(opts)).exec()
   }
 
   const doc = await Sequence.findOneAndUpdate(
     { orgId, prefix, year: 0 }, // year=0: УНП counters are not year-scoped per Appendix 29
     { $inc: { lastNumber: 1 } },
-    { upsert: true, returnDocument: 'after' },
+    { upsert: true, returnDocument: 'after', ...inSession(opts) },
   ).exec()
   const n = doc!.lastNumber
 
   // Rollback safety (FR-20.45), for one release: the previous binary counts per operator.
-  await Sequence.updateMany(legacy, { $max: { lastNumber: n } }).exec()
+  await Sequence.updateMany(legacy, { $max: { lastNumber: n } }, inSession(opts)).exec()
 
   if (n > 9999999) {
     throw new Error(`UNP sequence overflow for device ${fiscalDeviceNumber}: max 9,999,999`)
@@ -284,7 +288,7 @@ export async function generateUNP(
  * Useful for display or debugging.
  */
 export async function getCurrentNumber(orgId: string, prefix: string, year?: number): Promise<number> {
-  const yr = year ?? new Date().getFullYear()
+  const yr = year ?? await orgYear(orgId)
   const doc = await Sequence.findOne({ orgId, prefix, year: yr }).exec()
   return doc?.lastNumber ?? 0
 }

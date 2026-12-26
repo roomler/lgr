@@ -124,8 +124,9 @@ test('a completed dispatch makes its invoice: the customer\'s price, linked, and
   await expect(sale).toBeVisible({ timeout: 15000 })
   await expect(sale.getByTestId('dispatch-sale-link')).toHaveText(invoice.invoiceNumber)
   await expect(page.getByRole('button', { name: 'Sales invoice' })).toHaveCount(0)
-  await page.goto(`/inventory/movements?productId=${w.productId}`)
-  const listed = page.locator('.v-data-table tbody tr').filter({ hasText: w.noteNumber })
+  // Found by its number: the list reads no `productId` from its address, and it puts every draft first (#1296).
+  await page.goto(`/inventory/movements?q=${encodeURIComponent(w.noteNumber)}`)
+  const listed = rowOf(page, w.noteNumber)
   await expect(listed.getByTestId('movement-invoiced')).toHaveAttribute('href', new RegExp(`/invoicing/invoices/${id}/edit$`), { timeout: 15000 })
 })
 
@@ -181,7 +182,10 @@ test('an invoice typed for the same goods is asked first: linked, it keeps its p
   const invoice = await invoiceOf(w, typed.id)
   expect(invoice.lines.map((l: any) => [l.quantity, l.unitPrice])).toEqual([[3, 1.9]])
   expect(invoice.stockSource.marker).toBe(`dispatch:${w.noteId}`)
-  await expect(page.getByTestId('invoice-dispatches')).toContainText(w.noteNumber)
+  // Issued, the invoices list (#1264, owner 2026-12-15); opened again, it names its note.
+  await page.waitForURL(/\/invoicing\/invoices(\?|$)/)
+  await page.goto(`/invoicing/invoices/${typed.id}/edit`)
+  await expect(page.getByTestId('invoice-dispatches')).toContainText(w.noteNumber, { timeout: 15000 })
   expect((await noteOf(w)).sale).toMatchObject({ id: typed.id })
 })
 

@@ -71,6 +71,8 @@ export {
 export { Order, type IOrder, type IOrderSupplierGroup, type IOrderLine, type IOrderAllocation, type IOrderReservation } from './order.model.js'
 export { InternalOrder, type IInternalOrder, type IInternalOrderLine } from './internal-order.model.js'
 export { Reservation, type IReservation } from './reservation.model.js'
+export { Delivery, type IDelivery, type IDeliveryLine } from './delivery.model.js'
+export { DeliveryCertificate, type IDeliveryCertificate } from './delivery-certificate.model.js'
 export { SupplierProductAlias, normalizeAlias, type ISupplierProductAlias } from './supplier-product-alias.model.js'
 export { PaymentOrder, type IPaymentOrder } from './payment-order.model.js'
 export { CashOrder, type ICashOrder } from './cash-order.model.js'
@@ -83,6 +85,7 @@ export { StockLevel, type IStockLevel } from './stock-level.model.js'
 export { StockMovement, type IStockMovement } from './stock-movement.model.js'
 export { InventoryCount, type IInventoryCount } from './inventory-count.model.js'
 export { PriceList, type IPriceList } from './price-list.model.js'
+export { PriceUpdateRun, type IPriceUpdateRun } from './price-update-run.model.js'
 export { CostLayer, type ICostLayer } from './cost-layer.model.js'
 export { ProductCategory, type IProductCategory } from './product-category.model.js'
 export { StockLocation, type IStockLocation } from './stock-location.model.js'
@@ -112,7 +115,9 @@ export { FiscalDevice, type IFiscalDevice } from './fiscal-device.model.js'
 export { Workstation, type IWorkstation } from './workstation.model.js'
 
 // Desktop clients (FR-14). Desktop, never Device: "device" means fiscal device everywhere else.
-export { Desktop, type IDesktop, type IDesktopUpdateRecovery } from './desktop.model.js'
+export { Desktop, type IDesktop, type IDesktopUpdateRecovery, type ITillWord } from './desktop.model.js'
+// #1287, "The turn": the rollout of a desktop version in an org, and who holds the turn.
+export { DesktopRollout, type IDesktopRollout, type IRolloutCheck, type IRolloutCheckResult, type IRolloutCrash, type IRolloutTurn, type IRolloutYes, type TurnStep } from './desktop-rollout.model.js'
 export { LocalCredential, type ILocalCredential, type LocalCredentialKind } from './local-credential.model.js'
 export { OnpremCredential, type IOnpremCredential, type OnpremCredentialKind } from './onprem-credential.model.js'
 export {
@@ -136,6 +141,8 @@ export { NodeTraffic, type INodeTraffic, TRAFFIC_CHANNELS, TRAFFIC_CARRIES, type
 export { FiscalPresence, type IFiscalPresence, FISCAL_HOLDER_KINDS, type FiscalHolderKind } from './fiscal-presence.model.js'
 // A pilot licence a sys-admin issued for an org on a master (FR-20.55). Global only.
 export { OrgLicence, type IOrgLicence } from './org-licence.model.js'
+// What global last signed for an org's linked servers, and the day its grace mail went (FR-20.55, B38). Global only.
+export { LicenceGrace, GRACE_HOME_MAX_ADMINS, GRACE_MAIL_SOURCES, type GraceMailSource, type ILicenceGrace } from './licence-grace.model.js'
 export { OrgAddress, type IOrgAddress, type OrgAddressState } from './org-address.model.js'
 // A master's queued outbound work, and global's receipts for what it relayed (FR-20.59, FR-20.86).
 export { Outbox, type IOutbox, OUTBOX_KINDS, OUTBOX_STATES, type OutboxJoin, type OutboxKind, type OutboxState } from './outbox.model.js'
@@ -146,7 +153,7 @@ export { IdpCode, type IIdpCode } from './idp-code.model.js'
 // A master's own records about itself (the identity feed's cursor, FR-20.43).
 export { NodeState, type INodeState } from './node-state.model.js'
 export { ReplJournal, ReplOrg, ReplEngine, type IReplJournal, type IReplOrg, type IReplEngine } from './repl.model.js'
-export { MirrorState, type IMirrorState, type IMirrorAlarm } from './mirror-state.model.js'
+export { MirrorState, type IMirrorState, type IMirrorAlarm, type IMirrorFilesSweep, MIRROR_SWEEP_HOLDS, type MirrorSweepHold } from './mirror-state.model.js'
 export { MirrorDeadLetter, type IMirrorDeadLetter } from './mirror-dead-letter.model.js'
 export { MirrorBlob, MIRROR_BLOB_STATES, type IMirrorBlob, type MirrorBlobState } from './mirror-blob.model.js'
 export { NodeInstance, type INodeInstance } from './node-instance.model.js'

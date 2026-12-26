@@ -54,7 +54,27 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   call `carryDocumentParty` too: a completed movement and a printed receipt cannot be edited, so a
   missed carry leaves their pages and every report naming a contact the document no longer names, and
   keeps that contact from being deleted for good (a regal-pz dispatch and receipt named a deleted
-  contact, 2026-12-08). ⚠ A release
+  contact, 2026-12-08). ⚠ **A change of party carries DOWN to what the document made** (#1391, owner
+  2026-12-19, `document/party-change.ts#changeDocumentParty`, called by `updateDocument` when `contactId` moves): a
+  quote's proforma or invoice (`convertedInvoiceId`, `offerId`, `proformaId`), an invoice's or note's notes and a
+  sale's till stornos (`relatedInvoiceId`), a cash sale's invoices (`cashSaleRef.cashSaleId`, `cashSaleRef.contactId`
+  kept in step), an invoice's number-clash re-issue (`numberClash.correction.reissueId`), each with its movements and
+  receipts, every status, voided too, each write conditional and audited (`correlationId` the document that started
+  it). Never UP: the source stays. ⚠ **A document made from another follows ONLY if it named that one's OLD party**
+  (the owner's ruling for a cash sale's invoice on #1395, made general on #1397): a quote's invoice re-pointed to a
+  third party since, a cash sale's invoice made out to another buyer, or one naming nobody where its parent named
+  someone, keeps its party (a cash sale's invoice still takes `cashSaleRef.contactId`); a sale that named nobody is
+  followed by its till storno, which named nobody too. Notes always name their invoice's party. ⚠ A document whose compare-and-set lost (another write moved it) keeps its
+  party and is not walked further: what it holds and made are not carried. `updateDocument` passes `rootSaved`: the
+  root is never written by the walk, and one moved since stops it. ⚠ **A later save does NOT repair a walk left half
+  done**: a save with the same contact runs only `carryDocumentParty` (the document's own movements and receipts); a
+  document the walk left (logged `party-change:`) keeps its old party until it is changed itself (another
+  change of the root passes it by: it no longer names the root's old party), except a till storno, which never moves
+  alone and so always follows its sale (`partyMovesAlone`). A note alone still may not leave its invoice's contact (`validateRelatedInvoiceRef`). What it made
+  takes the root's `billingAddress` too; lines, totals and fiscal fields never move. The orders builder calls the same
+  function for what an order made. A completed
+  hand-made movement takes a party alone through `PUT warehouse/movement/:id` (`movement-party-change.ts`); one a
+  document holds is refused there (`movement_party_follows_document`) and follows its document. ⚠ A release
   (void, delete) takes off only a party the claim GAVE (`supplierGivenTo` / `customerGivenTo`): a
   receipt that named its own supplier keeps the one the bill carried last. To put another back, make
   a bill from it and change that bill's supplier.
@@ -140,6 +160,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   form is sent the receipts' costs, its edit is refused in a bill's words). The paths that read
   `stockSource.movementIds` (the ledgers, the org move, `movesNoStock`, a rollback's guard) serve both.
 
+- ⚠ **Two kinds of invoice claim a stock note** (#1621): one made from it here (`dispatch:`) and an imported one
+  PlusMinus converted from it (`sklrazp:`, `sklisk:`, `doc-import/conversion.ts#linkStockSource`). What gives a claim
+  back or asks whether it still stands reads `claimedNoteIds` / `claimLeftByVoid`, never `isDispatchLinked`, which says
+  only how the invoice's form and edit behave. ⚠ A note that was reverted converts into no invoice: the import's search
+  leaves it out, or the goods would never leave.
+
 - ⚠ **A note carries costs, an invoice charges prices.** Lines take `resolvePrice` for that customer,
   with the trail; a note's `unitCost` never reaches an invoice, and the picker sends no amount at all.
 
@@ -166,3 +192,24 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   weighted over the invoice's lines of it), on the note's own day; read at its own figures, a sale
   through a note had no sale value and no profit. A note nobody has invoiced, or one a draft holds,
   keeps its own figures. FR-08 reads documents and needed nothing.
+
+## An issued document's stock follows an edit of its lines (2026-12-18, #1365)
+
+- ⚠ **An edit of an issued document's lines re-books the movements it booked itself** (`document/document-stock.ts`,
+  from `updateDocument`), in place under their own numbers: `editBookedMovement` with `forDocument`, which lifts the
+  holder refusal and the posted one (its valuation entry stays as posted, as the document's own entry does after an
+  edit). A warehouse the document names no more gets its movement reverted (`revertMovement`, `forDocument`), one it
+  names for the first time gets a movement booked. A dispatch or a return is compared by its quantities per article, a
+  receipt by its costs too: a price changed on an invoice books nothing again.
+- ⚠ **Only a document whose own movements are its booking and nothing else** follows: every movement with its id of
+  the type its issue books (`stockKindOf`), booked, no reversal, no import's marker, one per warehouse. A draft, a voided
+  document, one that moves no stock (`movesNoStock`: a quote, an invoice made from notes or for a till sale), the
+  PlusMinus import's documents and one that booked nothing are edited alone, as before.
+- ⚠ **A received bill is the exception: with no movement standing, its goods are booked by its next save** (#1510,
+  `awaitsItsFirstGoods`): received with a line of text, its article put on the line later, it had no stock and no
+  „Print Stock Movement". Without a warehouse that edit is refused (`stock_line_without_warehouse`). Not booked: goods an
+  unclaimed receipt already brought in (`receiptsOverlapping`), and a migrated bill, which LGR never received (no `issue.completedAt`).
+- ⚠ **What could refuse is refused before the document is written** (`documentStockRefusal`, 422): lines the booking
+  would refuse, and, where the org allows no negative stock, goods a warehouse does not hold (`edit_short_stock`). A
+  failure after the write is logged (`document-stock:`), and the next save of the lines puts it right. A document
+  edited before this is followed by `scripts/follow-document-stock.ts` (dry run first).

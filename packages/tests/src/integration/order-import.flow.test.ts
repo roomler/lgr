@@ -53,7 +53,7 @@ async function buildFixture() {
   const user = await createTestUser(org._id)
   const wh1 = await createTestWarehouse(org._id, { isDefault: true })
   const wh2 = await createTestWarehouse(org._id)
-  const supplier = await createTestContact(org._id, { type: 'supplier', companyName: 'Beispiel Schrauben GmbH', taxId: SUPPLIER_EIK } as any)
+  const supplier = await createTestContact(org._id, { type: 'supplier', companyName: 'Beispiel Schrauben GmbH', taxNumber: SUPPLIER_EIK } as any)
   const client = await createTestContact(org._id, { companyName: 'Клиент Едно' })
   const product = await createTestProduct(org._id, { name: 'ВИНТ М4Х70 - DIN 963' } as any)
 
@@ -233,7 +233,7 @@ describe('ORD-aware purchase invoice import', () => {
 
   it('without a matching supplier group the draft stays unlinked and is tagged', async () => {
     const fx = await buildFixture()
-    const otherSupplier = await createTestContact(fx.org._id, { type: 'supplier', companyName: 'Muster Schrauben GmbH', taxId: '131222333' } as any)
+    const otherSupplier = await createTestContact(fx.org._id, { type: 'supplier', companyName: 'Muster Schrauben GmbH', taxNumber: '131222333' } as any)
 
     const draft: DraftResult = {
       ...billDraft([{ description: 'Something', quantity: 1, unit: 'pcs', unit_price: 1, vat_rate: 20, total: 1 }]),

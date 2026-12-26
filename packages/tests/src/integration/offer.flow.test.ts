@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact, createTestProduct, createTestWarehouse, createTestStockLevel } from '../helpers/factories'
+import { orgTodayNow, orgDayAfter, orgYearNow, allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact, createTestProduct, createTestWarehouse, createTestStockLevel } from '../helpers/factories'
 import ExcelJS from 'exceljs'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
 import { invoiceExportController } from 'api/src/invoicing/controllers/invoice-export.controller'
@@ -61,7 +61,9 @@ async function tokenFor(u: { id: string; orgId: string }) {
   })
 }
 
-const YEAR = new Date().getFullYear()
+const YEAR = orgYearNow()
+const TODAY = orgTodayNow()
+const IN_30_DAYS = orgDayAfter(30)
 
 async function world() {
   const org = await createTestOrg()
@@ -100,7 +102,8 @@ async function world() {
   async function make(docType: 'offer' | 'proforma' | 'invoice', extra: Record<string, any> = {}): Promise<string> {
     const res = await call('POST', '', {
       ...buildPayload({
-        contactId, issueDate: '2026-10-26', validUntil: '2026-11-25', dueDate: '2026-11-25',
+        // Today and 30 days on: every document of a test in the org's year, whose series a preview (no date) draws from (#1442).
+        contactId, issueDate: TODAY, validUntil: IN_30_DAYS, dueDate: IN_30_DAYS,
         paymentMethod: docType === 'invoice' ? 'bank_transfer' : 'card', currency: 'EUR', exchangeRate: 1,
         notes: 'Оферта за ремонта', terms: 'Валидна 30 дни', tags: ['ремонт'], placeOfTransaction: 'Пловдив',
         lines: [line()],
@@ -150,7 +153,7 @@ describe('an offer has a series of its own: DRF-OFR, then OFR', () => {
       expect({ other, at: await getCurrentNumber(w.orgId, other, YEAR) }).toEqual({ other, at: 0 })
     }
     // Its validity is kept as its dueDate, as a proforma's is (B-11).
-    expect(new Date(doc.dueDate).toISOString().slice(0, 10)).toBe('2026-11-25')
+    expect(new Date(doc.dueDate).toISOString().slice(0, 10)).toBe(IN_30_DAYS)
   })
 
   it('issued, it takes the next OFR number; the proforma and sales series stay where they are', async () => {
@@ -261,7 +264,7 @@ describe('an offer is no sale (FR-22.22)', () => {
     const id = await w.offer()
     await w.issued(id)
 
-    const paid = await w.call('POST', `/${id}/payments`, { date: '2026-10-26', amount: 10, method: 'bank_transfer' })
+    const paid = await w.call('POST', `/${id}/payments`, { date: TODAY, amount: 10, method: 'bank_transfer' })
 
     expect(paid.status).toBe(422)
     expect(paid.json.code).toBe('quote_takes_no_payment')
@@ -329,7 +332,7 @@ describe('an offer is converted, once, into a proforma or an invoice', () => {
     expect(inv.invoiceNumber).toStartWith(`DRF-INV-${YEAR}-`)
     expect(String(inv.offerId)).toBe(id)
     expect(inv.proformaId).toBeUndefined()
-    expect(new Date(inv.dueDate).toISOString().slice(0, 10)).toBe('2026-11-25')
+    expect(new Date(inv.dueDate).toISOString().slice(0, 10)).toBe(IN_30_DAYS)
     expect(inv.lines.map((l: any) => [l.quantity, l.unitPrice, l.discount])).toEqual(offer.lines.map((l: any) => [l.quantity, l.unitPrice, l.discount]))
     const after = await w.load(id)
     expect(after.status).toBe('converted')
@@ -359,7 +362,7 @@ describe('an offer is converted, once, into a proforma or an invoice', () => {
     expect(prf).toMatchObject({ type: 'proforma', direction: 'outgoing', status: 'draft', paymentMethod: 'card', placeOfTransaction: 'Пловдив', tags: ['ремонт'] })
     expect(prf.invoiceNumber).toStartWith(`DRF-PRF-${YEAR}-`)
     expect(String(prf.offerId)).toBe(id)
-    expect(new Date(prf.dueDate).toISOString().slice(0, 10)).toBe('2026-11-25')
+    expect(new Date(prf.dueDate).toISOString().slice(0, 10)).toBe(IN_30_DAYS)
     expect((await w.load(id)).status).toBe('converted')
     expect(await getCurrentNumber(w.orgId, 'PROFORMA', YEAR)).toBe(0)
 

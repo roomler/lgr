@@ -3,6 +3,8 @@
        that may not gets a select of the same prices, which takes no text at all (`typed`). -->
   <component
     :is="typed ? VCombobox : VSelect"
+    ref="field"
+    v-model:menu="menu"
     :model-value="currentDisplay"
     :items="comboItems"
     item-title="title"
@@ -13,7 +15,7 @@
     hide-details
     variant="underlined"
     style="min-width: 130px"
-    class="one-line-value"
+    class="one-line-value price-combobox"
     :class="{ 'one-line-value--typing': typing }"
     :placeholder="$t('invoicing.unitPrice')"
     data-testid="price-combobox"
@@ -29,8 +31,18 @@
          appears only in the open dropdown items (#item below). min-width fits 4 decimals + arrow.
          ⚠ A `#selection` slot is what made the field grow a second line on focus: `one-line-value`
          (ui-shared/styles/line-grid.css) keeps it on one, and a typed price takes the number's place. -->
+    <!-- The figure can be selected with the mouse and copied (owner, 2026-12-12). Vuetify cancels the default action
+         of a mouse-down anywhere off its <input>, and that action is what starts a selection; the combobox's empty
+         input also lay over the figure. The figure takes its own mouse-down and lies on top, so a drag or a
+         double-click selects it, and a plain click opens the prices as before (`onValueClick`). -->
     <template #selection>
-      <span class="text-truncate">{{ displayNumber }}</span>
+      <span
+        class="text-truncate price-combobox__value"
+        data-testid="price-value"
+        @mousedown.stop="onValueMousedown"
+        @click.stop="onValueClick"
+        @dblclick.stop="menu = false"
+      >{{ displayNumber }}</span>
     </template>
     <template #item="{ item, props: itemProps }">
       <v-list-item v-bind="itemProps">
@@ -50,7 +62,7 @@ import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { VCombobox, VSelect } from 'vuetify/components'
 import { fetchPriceOptions, formatPriceItem, priceOptionLabel, type PriceOption } from '../composables/usePriceOptions'
-import { PRICE_DECIMALS, parseTypedPrice } from '../composables/price-precision'
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, parseTypedPrice, roundPrice } from '../composables/price-precision'
 import { latestOnly } from '../composables/latest-only'
 import { PRICE_LOOKUP_DELAY_MS, waitingPriceLookup } from '../composables/price-lookups'
 
@@ -114,12 +126,13 @@ const currentDisplay = computed(() => {
   return match || (props.modelValue != null ? String(props.modelValue) : '')
 })
 
-// Closed-state text: the price only, no name, to four decimals like every price (FR-31 D-5: `12.5000`).
+// Closed-state text: the price only, no name, like every price: four decimals at least, eight at most (FR-31 D-5:
+// `12.5000`, `0.00012345`).
 const displayNumber = computed(() => {
   if (props.modelValue == null || props.modelValue === ('' as any)) return ''
   const n = Number(props.modelValue)
   if (Number.isNaN(n)) return String(props.modelValue)
-  return formatNumber(n, { decimals: PRICE_DECIMALS, grouping: false })
+  return formatNumber(n, { minDecimals: PRICE_MIN_DECIMALS, maxDecimals: PRICE_DECIMALS, grouping: false })
 })
 
 function typeIcon(type?: string) {
@@ -258,7 +271,9 @@ function onValueChange(val: any) {
     // Free text is a price only for a role that may type one (FR-27 `sales-docs.manual-price`).
     if (!props.typed) return
     // Free-text entry — might be "10.00 — Selling price" or just "42.50". A comma is a decimal point: "12,5" is 12.5.
-    price = parseTypedPrice(val)
+    // Kept to the decimals a price keeps, as a `DecimalField` keeps what is typed into it.
+    const typed = parseTypedPrice(val)
+    price = typed === null ? null : roundPrice(typed)
   }
 
   if (price === null || Number.isNaN(price) || price < 0) return
@@ -281,6 +296,29 @@ function onValueChange(val: any) {
   }
 
   emit('price-selected', selectedOption)
+}
+
+/**
+ * The figure is text to select and copy (owner, 2026-12-12), and a click on it still opens the prices. Its mouse-down
+ * never reaches the field, whose handler would cancel the selection; the click that ends it opens the menu, unless the
+ * mouse selected something (a drag, a double-click), which stays selected for Ctrl+C; a double-click closes what its
+ * first click opened. A click while the menu is open closes it: the mouse-down took the focus off the field.
+ */
+const field = ref<{ focus?: () => void } | null>(null)
+const menu = ref(false)
+let menuWasOpen = false
+function onValueMousedown() {
+  menuWasOpen = menu.value
+}
+function onValueClick() {
+  const selected = window.getSelection()
+  if (selected && !selected.isCollapsed && selected.toString()) return
+  if (menuWasOpen) {
+    menu.value = false
+    return
+  }
+  field.value?.focus?.()
+  menu.value = true
 }
 
 /**
@@ -310,3 +348,26 @@ watch(() => props.autoApplyResolved, (on) => { if (on) void loadOptions() })
 
 onMounted(maybeLoad)
 </script>
+
+<style>
+/* The figure fills the field's value area and lies over the combobox's search <input> (which `.one-line-value` lays
+   over the value, see line-grid.css), and that empty input takes no mouse until something is typed in it: a drag that
+   crossed into it lost the selection. While something is typed the figure is hidden, and the input takes the mouse.
+   The figure keeps its place: its text follows the cell's alignment (`text-end` in a line grid). */
+.price-combobox .v-combobox__selection,
+.price-combobox .v-select__selection {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.price-combobox:not(.one-line-value--typing) .v-field__input > input {
+  pointer-events: none;
+}
+.price-combobox .price-combobox__value {
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: text;
+  user-select: text;
+}
+</style>

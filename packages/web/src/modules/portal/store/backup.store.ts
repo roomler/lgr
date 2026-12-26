@@ -31,6 +31,11 @@ export const useBackupStore = defineStore('backup', () => {
   const canCreate = ref(false)
   /** How many an org admin may make in 24 hours, for the screen to say; null for an operator, who has no limit. */
   const createPerDay = ref<number | null>(null)
+  /**
+   * Whether §5.7 (restore, upload, the restore history) answers this caller: an operator, or since FR-13.26 P2 a role
+   * the org's owner gave `backup.restore`. Presentation only.
+   */
+  const canRestore = ref(false)
   const loading = ref(false)
   const busy = ref(false)
   const error = ref('')
@@ -68,11 +73,13 @@ export const useBackupStore = defineStore('backup', () => {
       configured.value = !!data.configured
       canCreate.value = !!(data.create ?? data.sysAdmin)
       createPerDay.value = Number(data.createPerDay) || null
+      canRestore.value = !!(data.restore ?? data.sysAdmin)
     } catch {
       sysAdmin.value = false
       configured.value = false
       canCreate.value = false
       createPerDay.value = null
+      canRestore.value = false
     }
   }
 
@@ -90,7 +97,7 @@ export const useBackupStore = defineStore('backup', () => {
   }
 
   async function listRestores() {
-    if (!orgId() || !sysAdmin.value) return
+    if (!orgId() || !canRestore.value) return
     try {
       const { data } = await httpClient.get(`${base()}/restores`, { params: { size: 20 } })
       restores.value = data.runs || []
@@ -176,7 +183,7 @@ export const useBackupStore = defineStore('backup', () => {
   }
 
   return {
-    runs, restores, sysAdmin, configured, canCreate, createPerDay, loading, busy, error, errorCode, inspection, lastRestore,
+    runs, restores, sysAdmin, configured, canCreate, createPerDay, canRestore, loading, busy, error, errorCode, inspection, lastRestore,
     checkAccess, listArchives, listRestores, createArchive, taskStatus, download,
     verifyArchive, uploadBundle, inspect, restoreArchive,
   }

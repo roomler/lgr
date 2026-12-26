@@ -42,8 +42,7 @@
         @change="$emit('locale-change', $event)"
       />
 
-      <ThemeToggle :is-dark="isDark" @toggle="$emit('theme-toggle')" />
-
+      <!-- Owner, 2026-12-13: Light / Dark is a switch in the user menu, on a phone too. -->
       <NavFavoritesMenu />
 
       <AppSwitcher :apps="apps" :mobile="mobile" @navigate="$emit('app-navigate', $event)" @navigate-portal="$emit('portal-navigate')" />
@@ -64,7 +63,14 @@
 
       <!-- Avatar only below 1920 px: at 1366 px the name cost the app's own menu its last groups,
            and „+ Нов" needs that room. The name moves into the menu it opens. -->
-      <UserMenu :user="user" :compact="mobile || !xlAndUp" @logout="$emit('logout')" @profile="$emit('profile')" />
+      <UserMenu
+        :user="user"
+        :compact="mobile || !xlAndUp"
+        :is-dark="isDark"
+        @logout="$emit('logout')"
+        @profile="$emit('profile')"
+        @theme-toggle="$emit('theme-toggle')"
+      />
     </v-app-bar>
 
     <v-main>
@@ -96,7 +102,6 @@ import OrgSelector from './OrgSelector.vue'
 import OrgSwitcher from './OrgSwitcher.vue'
 import UserMenu from './UserMenu.vue'
 import NotificationBell from './NotificationBell.vue'
-import ThemeToggle from './ThemeToggle.vue'
 import LocaleSwitcher from './LocaleSwitcher.vue'
 import PendingChangesLeaveDialog from './PendingChangesLeaveDialog.vue'
 import LicenceBanner from './LicenceBanner.vue'

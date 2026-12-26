@@ -129,6 +129,11 @@ export class EltradeSimulator {
   dropAfter: number | null = null
   /** The connection is gone: nothing reaches the device. */
   disconnected = false
+  /**
+   * A Z (45h, not an X) is refused "not allowed now" with no paper or printer state: a refusal that says the Z never ran
+   * (#1349). One refused for no paper may have closed the day before its print failed.
+   */
+  refuseZ = false
   /** 3Ch moves 71h too. The protocol does not say whether it does, and no physical device has shown it. */
   numbersVoided = false
   /** 3Ch is refused this many times with no payment made: what the driver's fallback closes. The protocol does not describe it. */
@@ -168,6 +173,8 @@ export class EltradeSimulator {
   reports: { cmd: number; data: string }[] = []
   /** Every command EXECUTED (replays are not). */
   executed: { cmd: number; data: string }[] = []
+  /** Every command it was asked to run, refused ones included (no paper); replays are not. */
+  asked: { cmd: number; data: string }[] = []
   /** Every frame received, replays and rejected ones included. */
   frames = 0
   /** 66h: operator 1–16 → its name and the password that authenticates the next change. */
@@ -251,11 +258,14 @@ export class EltradeSimulator {
 
   private execute(seq: number, cmd: number, raw: Uint8Array): Uint8Array {
     const text = decodeCp1251(raw)
+    this.asked.push({ cmd, data: text })
     const flags: Flags = { syntax: false, invalid: false, notAllowed: false, noPaper: false, overflow: false, refused: false }
     let out = ''
     const prints = printsSomething(cmd, text)
     if (this.locked && cmd !== 0x4A) {
       flags.notAllowed = true // blocked after three wrong passwords; only the status still answers
+    } else if (this.refuseZ && cmd === 0x45 && (text === '' || text.startsWith('0'))) {
+      flags.notAllowed = true
     } else if (prints && !this.paper) {
       flags.noPaper = true
     } else {

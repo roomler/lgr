@@ -157,8 +157,10 @@ describe('what else the sheet says', () => {
     expect(html().match(/class="sig-rule"/g)).toHaveLength(2)
   })
 
-  it('the issuer line in the page foot', () => {
-    expect(html({ footerText: 'тел.: 000 000' })).toContain('<div class="page-foot"><span>тел.: 000 000</span>')
+  it('the issuer line in the page foot, printed in the bottom margin and not in the body (#1256)', () => {
+    const { html: page, foot } = buildStockMovementHtml(base({ footerText: 'тел.: 000 000' }))
+    expect(foot).toContain('<span>тел.: 000 000</span>')
+    expect(page).not.toContain('тел.: 000 000')
   })
 })
 

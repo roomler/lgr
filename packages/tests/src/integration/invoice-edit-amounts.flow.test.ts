@@ -58,7 +58,8 @@ describe('a line sent without its amounts', () => {
   })
 
   it('on an issued document too, and on each of eleven lines', async () => {
-    const w = await tillWorld(app, { device: false })
+    // 66 of the article: an issued invoice's stock follows its lines (#1365), and this org sells nothing it does not hold.
+    const w = await tillWorld(app, { device: false, stock: 100 })
     const d = await issuedInvoice(w)
     const lines = Array.from({ length: 11 }, (_, i) => bare(w, i + 1))
     const total = lines.reduce((s, l) => s + l.quantity * 12, 0)
@@ -431,8 +432,8 @@ describe('both doors, one rule', () => {
 
     expect(r.status).toBe(200)
     const doc = await raw(String(r.json.invoice.id))
-    // VAT 0.198: the line stores 0.20, and the header the rounded sum of what the numbers make.
-    expect(doc.lines[0]).toMatchObject({ taxAmount: 0.2, lineTotal: 1.19 })
+    // VAT 0.198: the line keeps it at full precision (#1368), and the header is the rounded sum of what the numbers make.
+    expect(doc.lines[0]).toMatchObject({ taxAmount: 0.198, lineTotal: 1.188 })
     expect(doc).toMatchObject({ taxTotal: 0.2, totalBase: 2.38, amountDue: 1.19 })
   })
 })

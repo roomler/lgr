@@ -249,6 +249,8 @@ describe('forgot and reset', () => {
       purpose: 'password_reset',
       identityId: identity._id,
       tokenHash: createHash('sha256').update(token).digest('hex'),
+      // As `requestPasswordReset` makes it (B40, mend 4): the address it is mailed to, which the link then proves.
+      email: identity.email,
       expiresAt: new Date(Date.now() + 60_000),
     })
 
@@ -310,7 +312,9 @@ describe('a member an administrator switches off', () => {
   }
   async function linkFor(identityId: unknown) {
     const token = randomBytes(32).toString('base64url')
-    await AuthToken.create({ purpose: 'password_reset', identityId, tokenHash: createHash('sha256').update(token).digest('hex'), expiresAt: new Date(Date.now() + 60_000) })
+    // As `requestPasswordReset` makes it (B40, mend 4): with the address it is mailed to.
+    const email = ((await Identity.findById(identityId, { email: 1 }).lean().exec()) as any)?.email
+    await AuthToken.create({ purpose: 'password_reset', identityId, tokenHash: createHash('sha256').update(token).digest('hex'), email, expiresAt: new Date(Date.now() + 60_000) })
     return token
   }
   const stateOf = async (id: unknown) => {
@@ -475,6 +479,9 @@ describe('accepting an invitation while signed in', () => {
   async function invited(email: string, opts: Parameters<typeof person>[2] = {}) {
     const [home, target] = [await org('home'), await org('target')]
     const { identity } = await person(email, [home], opts)
+    // #1411 (mend 3): an address nothing proved is asked a code mailed to it before it takes a pinned invitation
+    // (`address-confirmation.flow.test.ts`); these are about what the acceptance asks of a proven one.
+    await Identity.updateOne({ _id: identity._id }, { $set: { emailVerified: true } }).exec()
     const inviter = await createTestUser(target._id, {} as any)
     const invite = await inviteDao.createInvite({ orgId: target.id, inviterId: String(inviter._id), targetEmail: email.toUpperCase(), assignRoleId: await builtinRoleIdOf(target._id, 'accountant') })
     return { identity, target, invite }

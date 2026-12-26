@@ -45,14 +45,14 @@ export interface InvoiceDocI18n {
     /** The cash sale a storno reverses, and why. */
     stornoOf: string
     reason: string
+    /** A document's terms, printed under its notes (#1253). */
+    terms: string
     recipient: string
     supplier: string
     city: string
     address: string
     taxId: string
     vatId: string
-    /** The МОЛ, the person legally responsible for a party (FR-25a): printed only when a party has one. */
-    representative: string
     subtotal: string
     taxTotal: string
     total: string
@@ -79,7 +79,12 @@ export interface InvoiceDocI18n {
     code: string
     tariffCode: string
     warehouse: string
-    /** The line's GROSS value, the grid's „Общо". `lineTotal` above heads the NET one, the grid's `lineSubtotal`. */
+    /**
+     * The line's NET value as the grid's `lineSubtotal` prints (#1351): the word its column dialog ticks, „Subtotal".
+     * Bulgarian keeps „Стойност", the invoice's own word for it. `lineTotal` above heads the legacy table's NET column.
+     */
+    subtotal: string
+    /** The line's GROSS value, the grid's „Общо". */
     grossTotal: string
   }
   /**
@@ -137,13 +142,13 @@ const bg: InvoiceDocI18n = {
     receiptNo: 'ФБ №',
     stornoOf: 'Сторно на',
     reason: 'Основание',
+    terms: 'Условия',
     recipient: 'ПОЛУЧАТЕЛ',
     supplier: 'ДОСТАВЧИК',
     city: 'Град',
     address: 'Адрес',
     taxId: 'ЕИК',
     vatId: 'ИН по ДДС',
-    representative: 'МОЛ',
     subtotal: 'Междинна сума',
     taxTotal: 'Общо ДДС',
     total: 'Общо',
@@ -170,6 +175,7 @@ const bg: InvoiceDocI18n = {
     code: 'Код',
     tariffCode: 'Тарифен код',
     warehouse: 'Склад',
+    subtotal: 'Стойност',
     grossTotal: 'Общо',
   },
   article: {
@@ -226,13 +232,13 @@ const en: InvoiceDocI18n = {
     receiptNo: 'Receipt No.',
     stornoOf: 'Storno of',
     reason: 'Reason',
+    terms: 'Terms',
     recipient: 'RECIPIENT',
     supplier: 'SUPPLIER',
     city: 'City',
     address: 'Address',
     taxId: 'Reg. No',
     vatId: 'VAT No',
-    representative: 'Representative',
     subtotal: 'Subtotal',
     taxTotal: 'Tax Total',
     total: 'Total',
@@ -258,6 +264,7 @@ const en: InvoiceDocI18n = {
     code: 'Code',
     tariffCode: 'Tariff code',
     warehouse: 'Warehouse',
+    subtotal: 'Subtotal',
     grossTotal: 'Total',
   },
   article: {
@@ -314,13 +321,13 @@ const de: InvoiceDocI18n = {
     receiptNo: 'Beleg-Nr.',
     stornoOf: 'Storno zu',
     reason: 'Grund',
+    terms: 'Bedingungen',
     recipient: 'EMPFÄNGER',
     supplier: 'LIEFERANT',
     city: 'Stadt',
     address: 'Adresse',
     taxId: 'Reg.-Nr.',
     vatId: 'USt-IdNr.',
-    representative: 'Vertreter',
     subtotal: 'Zwischensumme',
     taxTotal: 'Steuer gesamt',
     total: 'Gesamt',
@@ -346,6 +353,7 @@ const de: InvoiceDocI18n = {
     code: 'Code',
     tariffCode: 'Zolltarifnummer',
     warehouse: 'Lager',
+    subtotal: 'Zwischensumme',
     grossTotal: 'Gesamt',
   },
   article: {
@@ -402,13 +410,13 @@ const mk: InvoiceDocI18n = {
     receiptNo: 'Фиск. сметка бр.',
     stornoOf: 'Сторно на',
     reason: 'Основ',
+    terms: 'Услови',
     recipient: 'ПРИМАЧ',
     supplier: 'ДОСТАВУВАЧ',
     city: 'Град',
     address: 'Адреса',
     taxId: 'ЕМБС',
     vatId: 'ЕДБ',
-    representative: 'Застапник',
     subtotal: 'Меѓузбир',
     taxTotal: 'Вкупен ДДВ',
     total: 'Вкупно',
@@ -435,6 +443,7 @@ const mk: InvoiceDocI18n = {
     code: 'Код',
     tariffCode: 'Тарифен код',
     warehouse: 'Магацин',
+    subtotal: 'Меѓузбир',
     grossTotal: 'Вкупно',
   },
   article: {
@@ -476,4 +485,16 @@ export function invoiceDocTitle(type: string | undefined, direction: string | un
 }
 
 /** Matches the "Словом :" prefix written into notes by `config/amount-in-words`, in any locale. */
+/**
+ * The documents handed out in two copies: the ОРИГИНАЛ for the customer and an unmarked copy for the issuer, each on a
+ * page of its own. One rule for the PDF (`pdf/invoice.pdf.ts`) and the Excel (`excel/invoicing-single.excel.ts`), so the
+ * two never disagree; a draft is neither, and prints once as ЧЕРНОВА. #1251 (goran, 2026-12-15): a credit note and a
+ * debit note too, "consistent with other invoices"; until then only a sales invoice printed twice, and the Excel of none.
+ * A received document is the supplier's paper, printed once.
+ */
+const IN_TWO_COPIES = new Set(['invoice', 'credit_note', 'debit_note'])
+export function printsOriginalAndCopy(doc: { type?: string | null; direction?: string | null }): boolean {
+  return IN_TWO_COPIES.has(doc.type || 'invoice') && doc.direction !== 'incoming'
+}
+
 export const AMOUNT_IN_WORDS_RE = /^\s*(Словом|In words|In Worten|Со зборови)\s*:/i

@@ -80,7 +80,7 @@ test.describe('Navigation', () => {
     await expect(drawer).toBeVisible()
   })
 
-  test('should toggle theme between dark and light', async ({ page }) => {
+  test('should toggle theme between dark and light from the user menu, which stays open', async ({ page }) => {
     await loginAsAdmin(page)
 
     // Get the initial theme (use .first() as Vuetify may create multiple .v-application elements)
@@ -88,12 +88,11 @@ test.describe('Navigation', () => {
     const initialClass = await appEl.getAttribute('class')
     const initialIsDark = initialClass?.includes('v-theme--dark')
 
-    // Find the theme toggle button by its icon (mdi-weather-night or mdi-weather-sunny)
-    const themeBtn = page.locator('.v-app-bar').locator('button').filter({
-      has: page.locator('.mdi-weather-night, .mdi-weather-sunny'),
-    })
-    await expect(themeBtn).toBeVisible({ timeout: 5000 })
-    await themeBtn.click()
+    // Owner, 2026-12-13: the theme is a switch in the user menu (the avatar), no longer a top-bar button.
+    await page.locator('.v-app-bar').locator('button').filter({ has: page.locator('.v-avatar') }).click()
+    const themeRow = page.getByTestId('user-menu-theme')
+    await expect(themeRow).toBeVisible({ timeout: 5000 })
+    await themeRow.click()
 
     // Wait for theme class to change on the v-application element
     await page.waitForFunction(
@@ -112,6 +111,9 @@ test.describe('Navigation', () => {
 
     // The theme should have changed
     expect(initialIsDark).not.toBe(afterIsDark)
+    // ...and the menu is still open, its row still there to flip back (past a closing menu's fade).
+    await page.waitForTimeout(600)
+    await expect(themeRow).toBeVisible()
   })
 
   test('should logout from the user menu in the app bar', async ({ page }) => {

@@ -5,22 +5,32 @@
  * single-document path can run without touching the database.
  */
 import { getRepos } from '../../context.js'
-import { Product, SupplierProductAlias, normalizeAlias, Warehouse } from 'db/models'
+import { Org, Product, SupplierProductAlias, normalizeAlias, Warehouse } from 'db/models'
 import { matchProductsExact } from './matching.js'
 import { logger } from '../../logger/logger.js'
 import { createInvoiceStockMovement, unbookableStockLines, unbookableStockMessage } from '../invoicing.service.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { ensureSequenceAtLeast } from '../sequence.service.js'
+import { numberYear } from '../org-day.js'
+import { documentRate } from 'config/document-rate'
+import { isImportedDocument } from '../cash-register/imported-document.js'
+import { lineRuleRefusal } from '../document/line-rules.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { syncCashSettlement } from '../cash-settlement.service.js'
 import { RegisterRefusal, insertRegisterDocument, runSaleSteps } from '../cash-register/register.service.js'
 import {
   getNextDraftInvoiceNumber,
   getNextInvoiceNumber,
+  historyPrefix,
   issuableRefusal,
+  nextHistoryNumber,
   resolveDocPrefix,
   sequenceKeyFor,
 } from '../invoice-numbering.service.js'
+import { orgLocalParts } from '../digest/digest-time.js'
+
+/** The year of a document's day in Sofia, which is the year its number carries. */
+const sofiaYear = (at: Date): number => Number(orgLocalParts(at, 'Europe/Sofia').date.slice(0, 4))
 import { clean } from './detect.js'
 import { findDuplicateInvoice } from './dedupe.js'
 import type { MappedInvoice } from './types.js'
@@ -91,6 +101,12 @@ async function resolveRelatedInvoice(orgId: string, mapped: MappedInvoice): Prom
   return hit.id
 }
 
+/** An analysis kept from before #1587 carries the lev's rate beside a document in the org's own currency. */
+async function rateOf(orgId: string, mapped: MappedInvoice): Promise<number> {
+  const org = await Org.findById(orgId, { 'settings.baseCurrency': 1 }).lean()
+  return documentRate(mapped, org?.settings?.baseCurrency)
+}
+
 export async function persistInvoiceDraft(
   orgId: string,
   userId: string,
@@ -99,8 +115,10 @@ export async function persistInvoiceDraft(
   const r = getRepos()
   await matchLinesCreatedSinceAnalysis(orgId, mapped)
   const relatedInvoiceId = await resolveRelatedInvoice(orgId, mapped)
-  const draftNumber = await getNextDraftInvoiceNumber(orgId, mapped.direction, mapped.type)
+  const exchangeRate = await rateOf(orgId, mapped)
   const issueDate = mapped.issueDate ? new Date(mapped.issueDate) : new Date()
+  // The draft number's year is its issue date's (#1402).
+  const draftNumber = await getNextDraftInvoiceNumber(orgId, mapped.direction, mapped.type, issueDate)
   const dueDate = mapped.dueDate ? new Date(mapped.dueDate) : new Date(issueDate.getTime() + 30 * 86_400_000)
 
   return r.invoices.create({
@@ -115,13 +133,13 @@ export async function persistInvoiceDraft(
     ...(relatedInvoiceId ? { relatedInvoiceId } : {}),
     issueDate, dueDate,
     currency: mapped.currency,
-    exchangeRate: mapped.exchangeRate,
+    exchangeRate,
     lines: mapped.lines,
     subtotal: mapped.subtotal,
     discountTotal: 0,
     taxTotal: mapped.taxTotal,
     total: mapped.total,
-    totalBase: +(mapped.total * mapped.exchangeRate).toFixed(2),
+    totalBase: +(mapped.total * exchangeRate).toFixed(2),
     amountDue: mapped.total,
     amountPaid: 0,
     paymentMethod: mapped.paymentMethod,
@@ -156,12 +174,14 @@ export async function persistCashSale(
   orgId: string,
   userId: string,
   mapped: MappedInvoice,
-  opts: { adjustStock?: boolean } = {},
+  /** `history` (#1321): a till day of the past. Its own number series, and no stock. */
+  opts: { adjustStock?: boolean; history?: boolean } = {},
 ): Promise<any> {
   // A cash sale has no draft step, so it needs the same late match the draft path gets.
   await matchLinesCreatedSinceAnalysis(orgId, mapped)
   const issueDate = mapped.issueDate ? new Date(mapped.issueDate) : new Date()
 
+  const exchangeRate = await rateOf(orgId, mapped)
   // FR-21 (D-4): a till day is a cash-register document (origin `import`), written by the one
   // service: numbered from CASH_SALE, its stock dispatched through the invoice path — below zero
   // if need be, since the export can name goods the warehouse has not booked yet — and taken back
@@ -175,13 +195,13 @@ export async function persistCashSale(
     issueDate,
     dueDate: issueDate,
     currency: mapped.currency,
-    exchangeRate: mapped.exchangeRate,
+    exchangeRate,
     lines: mapped.lines,
     subtotal: mapped.subtotal,
     discountTotal: 0,
     taxTotal: mapped.taxTotal,
     total: mapped.total,
-    totalBase: +(mapped.total * mapped.exchangeRate).toFixed(2),
+    totalBase: +(mapped.total * exchangeRate).toFixed(2),
     amountPaid: mapped.total,
     amountDue: 0,
     paidAt: new Date(),
@@ -197,13 +217,16 @@ export async function persistCashSale(
     register: { origin: 'import' },
   }
   try {
-    const outcome = await insertRegisterDocument(orgId, fields)
+    const history = opts.history === true
+    const outcome = await insertRegisterDocument(orgId, fields, undefined, history
+      ? { number: () => nextHistoryNumber(orgId, 'cash_sale', 'outgoing', sofiaYear(issueDate)) }
+      : {})
     if (!('inserted' in outcome)) throw new Error('A keyless insert cannot meet an existing document')
     return await runSaleSteps({
       orgId,
       user: { id: userId },
       allowNegative: true,
-      skipStock: opts.adjustStock === false,
+      skipStock: history || opts.adjustStock === false,
       audit: { module: 'invoicing', entityType: 'invoice' },
     }, String(outcome.inserted._id))
   } catch (e: any) {
@@ -255,8 +278,15 @@ export async function convertDraftInvoice(
   orgId: string,
   invoiceId: string,
   userId: string,
-  opts?: { adjustStock?: boolean },
-): Promise<{ ok: boolean; invoiceNumber?: string; direction?: string; error?: string }> {
+  /**
+   * `history` (#1321): a document of the past. It moves no stock and no counter: a sales document keeps its own
+   * number (`<prefix>-<number>`, below the series' current one), a bill takes the source's receipt number in the
+   * history series (`<prefix>H-<number>`), since a supplier's or a receipt's number is no number of ours.
+   */
+  opts?: { adjustStock?: boolean; history?: boolean },
+): Promise<{ ok: boolean; invoiceNumber?: string; direction?: string; error?: string; code?: string; lines?: Array<{ line: number; problem: string }> }> {
+  const history = opts?.history === true
+  if (history) opts = { ...opts, adjustStock: false }
   const r = getRepos()
   const invoice: any = await r.invoices.findOne({ id: invoiceId, orgId } as any)
   if (!invoice) return { ok: false, error: 'not found' }
@@ -267,6 +297,14 @@ export async function convertDraftInvoice(
   if (!invoice.contactId && (invoice.tags || []).includes('needs-contact')) {
     const side = invoice.direction === 'incoming' ? 'supplier' : 'customer'
     return { ok: false, error: `several contacts match the ${side}'s name: choose the ${side}, then issue it` }
+  }
+  // #1485: a draft a person made (the form, stock notes, an order) is issued here as `/send` issues it: no line at 0 on
+  // a document we issue, and none without an article where the org allows none (`document/line-rules`). A draft the
+  // import wrote (its first status says so, `isImportedDocument`) carries another system's lines as they were printed,
+  // and is not asked, as the import itself is not.
+  if (!isImportedDocument(invoice)) {
+    const lineRule = await lineRuleRefusal(orgId, invoice, invoice.lines)
+    if (lineRule) return { ok: false, code: lineRule.code, lines: lineRule.lines, error: lineRule.message }
   }
 
   /**
@@ -297,16 +335,23 @@ export async function convertDraftInvoice(
   const direction = invoice.direction as string
   const type = invoice.type as string
   const draftNumber = invoice.invoiceNumber
-  const year = new Date().getFullYear()
+  // The year of its issue date in the org's zone, never the clock's: a document of 31 December imported on 1 January
+  // takes, and writes its own number to, the old year's series (#1402).
+  const year = await numberYear(orgId, invoice.issueDate)
 
   const orig = clean(invoice.reference)
   let issuedNumber: string
-  if (/^\d+$/.test(orig)) {
+  if (history && direction === 'incoming') {
+    if (!/^\d+$/.test(orig)) return { ok: false, error: `a bill of the past is numbered by its source's number, and "${orig}" is none` }
+    issuedNumber = `${await historyPrefix(orgId, type, direction)}-${orig}`
+  } else if (/^\d+$/.test(orig)) {
     const display = await resolveDocPrefix(orgId, type, direction, 'issued')
     issuedNumber = `${display}-${orig}`
-    await ensureSequenceAtLeast(orgId, sequenceKeyFor(type, direction), year, Number(orig))
+    if (!history) await ensureSequenceAtLeast(orgId, sequenceKeyFor(type, direction), year, Number(orig))
+  } else if (history) {
+    return { ok: false, error: `a document of the past keeps its own number, and "${orig}" is none` }
   } else {
-    issuedNumber = await getNextInvoiceNumber(orgId, direction, type)
+    issuedNumber = await getNextInvoiceNumber(orgId, direction, type, { day: invoice.issueDate })
   }
 
   const newStatus = direction === 'outgoing' ? 'sent' : 'received'

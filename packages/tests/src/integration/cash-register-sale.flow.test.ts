@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import {
+import { orgTodayNow, orgYearNow,
   allowSalesWithoutPrinter,
   createTestOrg,
   createTestUser,
@@ -295,7 +295,7 @@ describe('FR-21.15 — a till sale is a cash-register document', () => {
     expect(res.json.receiptError).toBeUndefined()
     expect(res.json.stockError).toBeUndefined()
     const doc: any = await Invoice.findById(res.json.transaction.id).lean()
-    const year = new Date().getFullYear()
+    const year = orgYearNow()
     expect(doc).toMatchObject({
       type: 'cash_sale', direction: 'outgoing', status: 'paid', invoiceNumber: `CS-${year}-00001`,
       currency: 'EUR', exchangeRate: 1, subtotal: 20, taxTotal: 4, total: 24, amountPaid: 24, amountDue: 0,
@@ -375,7 +375,7 @@ describe('FR-21.15 — a till sale is a cash-register document', () => {
 
   it('a session number comes from the registry, under the org\'s own prefix', async () => {
     const w = await tillWorld(app, { device: false })
-    const year = new Date().getFullYear()
+    const year = orgYearNow()
     expect(w.session.sessionNumber).toBe(`POS-${year}-000001`)
 
     await w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 100 } })
@@ -499,7 +499,8 @@ describe('FR-21.15 — the back office and the import go through the same servic
     const w = await tillWorld(app, { device: false })
     // The till's sale rings into a session: its receipt needs the number, so it is drawn first.
     const till = await w.sell(1, { text: true })
-    const backOffice = await w.backOfficeSale(1)
+    // Dated today, as the till's sale: one yearly series for both, at the turn of a year too (#1442).
+    const backOffice = await w.backOfficeSale(1, { issueDate: orgTodayNow() })
     expect([till.status, backOffice.status]).toEqual([200, 200])
 
     const numbers = [till.json.transaction.transactionNumber, backOffice.json.invoice.invoiceNumber]

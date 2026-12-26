@@ -239,7 +239,7 @@ calendar-exact, `createdAt`/`timestamp`-based ones accept the ≤3 h server-vs-S
   Effective-date rule as FR-07: invoice-linked movements window on the invoice's
   `issueDate`, others on `movement.date`.
 - **FR-11.8 (MUST) — Наличности.** Count + capped list (30 rows + „и още N") of stock
-  levels with `quantity <= 0` (product name/SKU via post-match `$lookup`, per-warehouse
+  levels with `quantity <= 0` of products that are not deactivated (#1559) (product name/SKU via post-match `$lookup`, per-warehouse
   row) — the „актуалното количество е 0" line. SHOULD: low-stock (below
   `Product.minStockLevel`) via the existing — currently caller-less — batched
   `productDao.findLowStock` (note: `CLAUDE.md`'s "N+1 in findBelowMinStock" known-issue

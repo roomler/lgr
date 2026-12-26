@@ -27,6 +27,7 @@ import { headerIsNoMoney, printsHere, saleScopeFilter } from '../sale-counting.j
 import { invoicingByCashSale } from '../cash-sale-invoice.service.js'
 import { keptByMethod, posRowSign } from '../cash-register/counting.js'
 import { loadPosRows } from '../cash-register/pos-union.js'
+import { dayIn, periodBounds, reportZone } from './report-zone.js'
 
 /** Methods the summary always reports, even at zero — an absent line reads as "not checked". */
 export const REPORTED_METHODS = ['cash', 'card'] as const
@@ -77,15 +78,19 @@ export function effectiveMethods(doc: {
   return []
 }
 
+/**
+ * The date orders by the whole moment, the time and then the number breaking a day's ties; the numbers sit on one line
+ * and the contact's name may take two, in a narrower column (owner, 2026-12-12).
+ */
 const COLUMNS: ReportColumn[] = [
-  { key: 'date', labelKey: 'reports.columns.date', type: 'date' },
-  { key: 'time', labelKey: 'reports.columns.time' },
+  { key: 'date', labelKey: 'reports.columns.date', type: 'date', sortWith: ['time', 'number'] },
+  { key: 'time', labelKey: 'reports.columns.time', nowrap: true },
   { key: 'register', labelKey: 'reports.columns.register' },
   { key: 'userName', labelKey: 'reports.columns.user' },
-  { key: 'number', labelKey: 'reports.columns.operationNumber' },
-  { key: 'contactName', labelKey: 'reports.columns.contact' },
+  { key: 'number', labelKey: 'reports.columns.operationNumber', nowrap: true },
+  { key: 'contactName', labelKey: 'reports.columns.contact', maxWidth: 200 },
   { key: 'status', labelKey: 'common.status', type: 'status' },
-  { key: 'invoiceNumber', labelKey: 'reports.columns.invoiceNumber' },
+  { key: 'invoiceNumber', labelKey: 'reports.columns.invoiceNumber', nowrap: true },
   { key: 'total', labelKey: 'reports.columns.value', type: 'money', align: 'end' },
   { key: 'paymentLabel', labelKey: 'reports.columns.payment' },
 ]
@@ -93,19 +98,12 @@ const COLUMNS: ReportColumn[] = [
 function oid(v: unknown) {
   return new Invoice.base.Types.ObjectId(String(v))
 }
-function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
-function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
-function hhmm(d: Date | undefined | null): string {
+/** The time of day `d` shows on the org's clock (#1452: the server's clock is UTC, two or three hours behind Sofia). */
+function hhmm(d: Date | undefined | null, zone: string): string {
   if (!d) return ''
   const dt = d instanceof Date ? d : new Date(d)
   if (Number.isNaN(dt.getTime())) return ''
-  return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}:${String(dt.getSeconds()).padStart(2, '0')}`
-}
-function isoDay(d: Date | undefined | null): string {
-  if (!d) return ''
-  const dt = d instanceof Date ? d : new Date(d)
-  if (Number.isNaN(dt.getTime())) return ''
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+  return new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(dt)
 }
 
 function contactLabel(c: any): string {
@@ -122,8 +120,10 @@ export async function runSalesHistory(ctx: ReportHandlerContext): Promise<Report
   const orgObjectId = oid(ctx.orgId)
 
   const period = (ctx.params.period || {}) as { from?: string; to?: string }
-  const from = period.from ? dayStart(period.from) : undefined
-  const to = period.to ? dayEnd(period.to) : undefined
+  // #1452: the period's days are the org's (a till's sale at 00:30 Sofia time is on the day it was rung), and so are
+  // the day and the time a row shows.
+  const zone = await reportZone(ctx)
+  const { from, to } = periodBounds(period, zone)
 
   const source = ctx.params.source || 'all'
   const wanted: string[] = Array.isArray(ctx.params.paymentMethods) && ctx.params.paymentMethods.length
@@ -191,8 +191,8 @@ export async function runSalesHistory(ctx: ReportHandlerContext): Promise<Report
         docType: d.type,
         _sortAt: new Date(d.issueDate || d.createdAt).getTime(),
         invoiceId: String(d._id),
-        date: isoDay(d.issueDate),
-        time: imported ? '' : hhmm(d.createdAt),
+        date: dayIn(d.issueDate, zone),
+        time: imported ? '' : hhmm(d.createdAt, zone),
         registerWarehouseId: d.lines?.find((l: any) => l.warehouseId)?.warehouseId ?? null,
         userId: d.createdBy ?? null,
         number: d.invoiceNumber,
@@ -202,6 +202,10 @@ export async function runSalesHistory(ctx: ReportHandlerContext): Promise<Report
         invoiceNumber: d.type === 'invoice'
           ? d.invoiceNumber
           : d.type === 'cash_sale' ? (invoicedAs.get(String(d._id))?.invoices || []).map((i: any) => i.number).join(', ') : '',
+        // …each of a cash sale's invoices opening on its own page (the registry's `links`).
+        invoiceRefs: d.type === 'cash_sale'
+          ? (invoicedAs.get(String(d._id))?.invoices || []).map((i: any) => ({ id: String(i.id), number: String(i.number) }))
+          : [],
         total: +((Number(d.total) || 0) * sign).toFixed(2),
         currency: d.currency || 'EUR',
         methods: methods.map(m => ({ method: m.method, amount: +(m.amount * sign).toFixed(2) })),
@@ -249,8 +253,8 @@ export async function runSalesHistory(ctx: ReportHandlerContext): Promise<Report
         rowType: 'pos',
         _sortAt: new Date(t.createdAt).getTime(),
         posId: String(t._id),
-        date: isoDay(t.createdAt),
-        time: hhmm(t.createdAt),
+        date: dayIn(t.createdAt, zone),
+        time: hhmm(t.createdAt, zone),
         register: t.fiscalDeviceNumber || '',
         userId: t.createdBy ?? null,
         number: t.transactionNumber,
@@ -316,6 +320,8 @@ export async function runSalesHistory(ctx: ReportHandlerContext): Promise<Report
     const { _sortAt, methods, contactId, userId, registerWarehouseId, ...rest } = r
     return {
       ...rest,
+      // The page the contact's name opens (the registry's `links`); no column prints it.
+      contactId: contactId ? String(contactId) : null,
       contactName: contactLabel(contactMap.get(String(contactId))),
       userName: userLabel(userMap.get(String(userId))),
       // A document has no register identity; the dominant line warehouse is the best proxy.

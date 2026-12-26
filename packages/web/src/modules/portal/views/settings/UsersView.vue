@@ -27,6 +27,9 @@
       <!-- Multi-org sign-in: a person who also works in another org. Their name, email and
            password are theirs, not this org's, so the edit dialog locks those fields: all but the
            name on the admin's own row. -->
+      <template #item.firstName="{ item }">
+        <span data-testid="user-name">{{ [item.firstName, item.middleName, item.lastName].filter(Boolean).join(' ') }}</span>
+      </template>
       <template #item.email="{ item }">
         {{ item.email }}
         <v-tooltip v-if="item.multiOrg" :text="$t('settings.multiOrgBadge')" location="top">
@@ -47,6 +50,21 @@
       </template>
       <template #item.actions="{ item }">
         <v-btn icon="mdi-pencil" size="small" variant="text" @click="openDialog(item)" />
+        <!-- FR-20 B40: on a linked server, a member it made before invitations gets their lgrai.app account by one. -->
+        <v-tooltip v-if="viaCloud" :text="$t('settings.memberInvite.action')" location="top">
+          <template #activator="{ props: tip }">
+            <v-btn
+              v-cap="'invites.manage'"
+              v-bind="tip"
+              icon="mdi-email-plus"
+              size="small"
+              variant="text"
+              :loading="memberInviting === String(item._id)"
+              data-testid="member-invite"
+              @click="inviteMember(item)"
+            />
+          </template>
+        </v-tooltip>
       </template>
     </v-data-table-server>
 
@@ -65,12 +83,38 @@
           <v-alert v-else-if="identityLocked" type="info" variant="tonal" density="compact" class="mb-4">
             {{ $t('settings.multiOrgHint') }}
           </v-alert>
+          <!-- #1411 (mend 5): a person who confirmed their email sets their own password, and their address is theirs:
+               in place of those fields, the administrator mails them a reset link (`credentials_are_theirs`). -->
+          <!-- #1426: the admin's own address is changed on their account page (a code goes to the new one), never here. -->
+          <v-alert v-if="ownAddressLocked" type="info" variant="tonal" density="compact" class="mb-4" data-testid="user-own-address">
+            {{ $t('settings.ownAddressHint') }}
+            <div class="mt-2">
+              <v-btn size="small" color="primary" variant="tonal" :to="{ name: 'account' }" data-testid="user-own-address-account">{{ $t('identity.toAccount') }}</v-btn>
+            </div>
+          </v-alert>
+          <v-alert v-else-if="provenLocked" type="info" variant="tonal" density="compact" class="mb-4" data-testid="user-address-proven">
+            {{ $t('settings.addressProvenHint') }}
+            <div class="mt-2">
+              <v-btn
+                v-cap="'users.edit'"
+                size="small"
+                color="primary"
+                variant="tonal"
+                :loading="sendingReset"
+                :disabled="resetSent"
+                data-testid="user-send-reset-link"
+                @click="sendResetLink"
+              >
+                {{ $t('settings.sendResetLink') }}
+              </v-btn>
+            </div>
+          </v-alert>
           <v-row>
             <v-col cols="4"><v-text-field v-model="form.firstName" :label="$t('common.firstName')" :disabled="nameLocked" /></v-col>
             <v-col cols="4"><v-text-field v-model="form.middleName" :label="$t('common.middleName')" :disabled="nameLocked" /></v-col>
             <v-col cols="4"><v-text-field v-model="form.lastName" :label="$t('common.lastName')" :disabled="nameLocked" /></v-col>
           </v-row>
-          <v-text-field v-model="form.email" :label="$t('common.email')" type="email" class="mb-2" :disabled="identityLocked" />
+          <v-text-field v-model="form.email" :label="$t('common.email')" type="email" class="mb-2" :disabled="identityLocked || provenLocked || (editing && isSelf)" />
           <v-text-field v-model="form.username" :label="$t('auth.username')" class="mb-2" />
           <v-text-field v-if="!editing" v-model="form.password" :label="$t('auth.password')" type="password" :rules="[passwordRule]" class="mb-2" />
           <!-- The address already belongs to a person: an org admin never takes over their account (rule 2). -->
@@ -114,12 +158,13 @@
       </v-card>
     </v-dialog>
 
-    <!-- Invite User Dialog -->
-    <v-dialog v-model="inviteDialog" max-width="400" persistent>
+    <!-- Invite User Dialog. Owner, 2026-12-13: it also adds at once someone who already works with the
+         administrator in another organization (add-member-view.ts); anyone else is offered the invitation. -->
+    <v-dialog v-model="inviteDialog" max-width="480" persistent>
       <v-card>
         <v-card-title>{{ $t('settings.inviteUser') }}</v-card-title>
         <v-card-text>
-          <v-text-field v-model="inviteEmail" :label="$t('common.email')" type="email" class="mb-2" />
+          <v-text-field v-model="inviteEmail" :label="$t('common.email')" type="email" class="mb-2" @update:model-value="addRefusal = null" />
           <v-select
             v-model="inviteRoleId"
             :label="$t('access.ui.role')"
@@ -128,10 +173,27 @@
             item-value="value"
             data-testid="invite-role-select"
           />
+          <p class="text-body-2 text-medium-emphasis">{{ $t('settings.addPerson.hint') }}</p>
+          <v-alert
+            v-if="addRefusal"
+            :type="addRefusal.offerInvite ? 'info' : 'error'"
+            variant="tonal"
+            density="compact"
+            class="mt-3"
+            data-testid="add-person-refusal"
+          >
+            {{ addRefusal.text }}
+            <div v-if="addRefusal.offerInvite" class="mt-2">
+              <v-btn size="small" color="primary" variant="tonal" :loading="inviting" data-testid="add-person-invite" @click="sendInvite">
+                {{ $t('settings.inviteInstead') }}
+              </v-btn>
+            </div>
+          </v-alert>
         </v-card-text>
         <v-card-actions>
           <v-spacer />
           <v-btn @click="inviteDialog = false">{{ $t('common.cancel') }}</v-btn>
+          <v-btn variant="tonal" :loading="adding" :disabled="!inviteEmail.trim()" data-testid="add-person" @click="addPerson">{{ $t('settings.addPerson.add') }}</v-btn>
           <v-btn color="primary" :loading="inviting" :disabled="!inviteEmail.trim()" @click="sendInvite">{{ $t('settings.sendInvite') }}</v-btn>
         </v-card-actions>
       </v-card>
@@ -159,7 +221,8 @@ import { can, grantOfRole, summarize } from 'config/access'
 import InviteResultDialog, { type InviteResult } from './InviteResultDialog.vue'
 import LinkedInviteDialog from './LinkedInviteDialog.vue'
 import { inviteErrorText } from './invite-errors'
-import { userFormRefusalKey, usersPageButtons, viaCloudOf, type InviteOutcome } from './invite-admin-view'
+import { codeOf, outcomeOfAnswer, userFormRefusalKey, usersPageButtons, viaCloudOf, type InviteOutcome } from './invite-admin-view'
+import { addBody, addRefusalOf, addedKey, type AddRefusal } from './add-member-view'
 
 const { t, te } = useI18n()
 const store = useSettingsStore()
@@ -181,7 +244,29 @@ const linkedInvite = ref(false)
 const inviteOutcome = ref<InviteOutcome | null>(null)
 function openInvite() {
   if (buttons.value.invite === 'linkedInvite') linkedInvite.value = true
-  else inviteDialog.value = true
+  else {
+    addRefusal.value = null
+    inviteDialog.value = true
+  }
+}
+/** FR-20 B40: the refusals of a member's invitation that the route makes itself, each with words of this page. */
+const MEMBER_INVITE_CODES = ['member_not_found', 'member_address', 'member_invited', 'member_invite_linked_only', 'member_keeps_role', 'administrator_only', 'beyond_your_role', 'role_not_found']
+const memberInviting = ref<string | null>(null)
+/**
+ * FR-20 B40: invite a member this linked server made before invitations, at the address it holds for them, so that
+ * they get their lgrai.app account and keep this membership. lgrai.app refuses one it knows already.
+ */
+async function inviteMember(item: { _id: unknown }) {
+  memberInviting.value = String(item._id)
+  try {
+    const { data } = await httpClient.post(`${appStore.orgUrl()}/invite`, { memberId: String(item._id) })
+    inviteOutcome.value = outcomeOfAnswer(data)
+  } catch (e) {
+    const code = codeOf(e)
+    showError(code && MEMBER_INVITE_CODES.includes(code) ? t(`settings.memberInvite.errors.${code}`) : inviteErrorText(e, t))
+  } finally {
+    memberInviting.value = null
+  }
 }
 function openAdd() {
   if (buttons.value.add === 'linkedInvite') linkedInvite.value = true
@@ -195,6 +280,9 @@ const saving = ref(false)
 const inviting = ref(false)
 const inviteEmail = ref('')
 const inviteRoleId = ref<string>('')
+const adding = ref(false)
+/** What the add answered when it added no one; `offerInvite` when no one by that address can be added. */
+const addRefusal = ref<AddRefusal | null>(null)
 
 /**
  * FR-27.4, P3-3 (#529): the org's roles, the one thing this screen gives a person. Read with `roles.view`; without it
@@ -224,6 +312,12 @@ const inviteResult = ref<InviteResult | null>(null)
  */
 const editingMultiOrg = ref(false)
 const identityLocked = computed(() => editing.value && editingMultiOrg.value)
+/** #1411 (mend 5): the person confirmed their email (`addressProven`): their address and password are theirs alone. */
+const editingProven = ref(false)
+const provenLocked = computed(() => editing.value && editingProven.value)
+const sendingReset = ref(false)
+/** The reset link went out from this dialog: not sent twice from it. */
+const resetSent = ref(false)
 /** Set when creating a user whose address already has an account: invite that person instead. */
 const existingPerson = ref('')
 
@@ -245,6 +339,11 @@ const isSelf = computed(() => {
 })
 const canEditRole = computed(() => isAdmin.value && !isSelf.value)
 /**
+ * #1426: on their own row the admin's address is changed on the account page (`change_on_account`), whoever they are; a
+ * shared admin's row already says so (`multiOrgSelfHint`).
+ */
+const ownAddressLocked = computed(() => editing.value && isSelf.value && !identityLocked.value)
+/**
  * Their name stays locked for someone who also works elsewhere, except on the admin's own row: a
  * person's own name is theirs to change wherever they work (the server allows it from that row).
  */
@@ -257,7 +356,9 @@ const roleHint = computed(() => {
 })
 
 const headers = computed(() => [
-  { title: t('common.name'), key: 'fullName' },
+  // The person's name: a membership stores its parts (`firstName`, `middleName`, `lastName`), no `fullName`, so the
+  // column was empty; `#item.firstName` shows them whole, and the server sorts by the first name.
+  { title: t('common.name'), key: 'firstName' },
   { title: t('common.email'), key: 'email' },
   { title: t('auth.username'), key: 'username' },
   { title: t('settings.role'), key: 'role' },
@@ -292,6 +393,8 @@ const roleSummary = computed(() => {
 function openDialog(item?: any) {
   existingPerson.value = ''
   editingMultiOrg.value = !!item?.multiOrg
+  editingProven.value = !!item?.addressProven
+  resetSent.value = false
   if (item) {
     editing.value = true
     // Only the fields the form owns. The row also carries `roleHistory`, `operatorCode` and
@@ -359,6 +462,20 @@ async function save() {
   }
 }
 
+/** #1411 (mend 5): mail the person a link to choose a new password, in place of setting one for them. */
+async function sendResetLink() {
+  sendingReset.value = true
+  try {
+    await httpClient.post(`${appStore.orgUrl()}/user/${form._id}/reset-link`)
+    resetSent.value = true
+    showSuccess(t('settings.resetLinkSent'))
+  } catch (e: any) {
+    showError(e?.response?.data?.message || t('common.operationFailed'))
+  } finally {
+    sendingReset.value = false
+  }
+}
+
 /** Invite the person who already has this address, with the role chosen in the form. */
 async function inviteInstead() {
   inviting.value = true
@@ -373,11 +490,35 @@ async function inviteInstead() {
   }
 }
 
+/**
+ * Owner, 2026-12-13: add the person at once, without an invitation, when they already work with this administrator in
+ * another organization. On success they are in the list straight away; otherwise the dialog says why, and offers the
+ * invitation with the same address and role when no one by that address can be added.
+ */
+async function addPerson() {
+  adding.value = true
+  addRefusal.value = null
+  try {
+    const { data } = await httpClient.post(`${appStore.orgUrl()}/user/add-existing`, addBody(inviteEmail.value, inviteRoleId.value))
+    inviteDialog.value = false
+    inviteEmail.value = ''
+    inviteRoleId.value = defaultRoleId.value
+    const name = `${data.user?.firstName ?? ''} ${data.user?.lastName ?? ''}`.trim() || data.user?.email || ''
+    showSuccess(t(addedKey(data), { name }))
+    await fetchItems()
+  } catch (e: unknown) {
+    addRefusal.value = addRefusalOf(e, t)
+  } finally {
+    adding.value = false
+  }
+}
+
 async function sendInvite() {
   inviting.value = true
   try {
     const data = await store.inviteUser(inviteEmail.value.trim(), inviteRoleId.value || undefined)
     inviteDialog.value = false
+    addRefusal.value = null
     inviteEmail.value = ''
     inviteRoleId.value = defaultRoleId.value
     // #510: it used to say "Saved successfully" and nothing was sent. Now it says what happened.

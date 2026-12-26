@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB } from '../setup'
@@ -9,7 +9,10 @@ import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuditLog, Employee, PersonalDataKey } from 'db/models'
+import { AuditLog, Employee, Org, PayrollRun, PersonalDataKey } from 'db/models'
+import { employeeNumberIsNationalId } from 'services/biz/payroll/employee-number'
+import { logger } from 'services/logger'
+import { recordAuditEntry, storedChanges } from 'services/biz/audit-log.service'
 import { clearVaultCache, checkPersonalDataKeys, forOrg, keyRowOpens, rewrapKeyRows } from 'services/biz/personal-data/personal-data.service'
 import { openEmployeePersonal, sealPlainEmployees } from 'services/biz/personal-data/employee-personal'
 import { planPersonalDataRestore } from 'services/biz/personal-data/restore'
@@ -26,6 +29,19 @@ import { generateKey, isSealed } from 'services/biz/personal-data/crypto'
  */
 const FAKE_EGN = '7513020014'
 const FAKE_IBAN = 'BG80BNBG96611020345678'
+/** The entity types of payroll (FR-25 §3.11): an entry about one is payroll's whatever module it names. */
+const PAYROLL_ENTITY_TYPES = ['employee', 'employment_contract', 'absence', 'leave_balance', 'timesheet', 'payroll_run', 'payroll_month', 'payslip']
+
+/**
+ * What a search for a person's values must not read as one: an ObjectId (24 hex digits), a time as JSON writes it
+ * (`…T22:41:05.251Z` holds "5.25") and a log line's epoch milliseconds (`"time":1797713131…` holds "3131"). CI of
+ * 12-19 failed on a `createdAt` that held the timesheet's 5.25 hours (#1387).
+ */
+const masked = (v: unknown): string =>
+  JSON.stringify(v)
+    .replace(/\b[0-9a-f]{24}\b/g, '<id>')
+    .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z/g, '<at>')
+    .replace(/\b\d{13}\b/g, '<ms>')
 
 const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
 const realKek = config.personalData.kek
@@ -45,6 +61,15 @@ async function tokenFor(_user: any, role: string, permissions: string[], org: st
 
 function call(method: string, path: string, token: string, body?: unknown) {
   return app.handle(new Request(`http://localhost/api/org/${orgId}/payroll/employee${path}`, {
+    method,
+    headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  }))
+}
+
+/** Any payroll route of the org (`/contract`, `/run/…`, `/payslip/…`). */
+function payroll(method: string, path: string, token: string, body?: unknown) {
+  return app.handle(new Request(`http://localhost/api/org/${orgId}/payroll${path}`, {
     method,
     headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
@@ -163,8 +188,137 @@ describe('reading a value', () => {
     expect(rows.length).toBeGreaterThan(0)
     // The ids masked first: an ObjectId is 24 hex digits, and one that holds 2222 is not the salary
     // (CI on 11-28: `…b81122225807` failed this test).
-    const text = JSON.stringify(rows).replace(/\b[0-9a-f]{24}\b/g, '<id>')
+    const text = masked(rows)
     for (const secret of [FAKE_EGN, FAKE_IBAN, 'BG80BNBG96611020300000', '2222', 'pd1.', 'Example']) expect(text).not.toContain(secret)
+  })
+
+  it('no payroll entry and no log line carries a person\'s values: an employee, a contract, a run, a payslip, a timesheet and an absence, changed (#1387)', async () => {
+    const levels = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'] as const
+    const spies = levels.map(level => spyOn(logger, level))
+    try {
+      const employee = await createSealed()
+      const id = String(employee._id ?? employee.id)
+      // An employee update: the name, the email and the salary.
+      const update = { firstName: 'Ivanka', lastName: 'Primerova', email: 'ivanka.primerova@example.test', salary: { baseSalary: 3131, currency: 'EUR', frequency: 'monthly' } }
+      expect((await call('PUT', `/${id}`, adminToken, update)).status).toBe(200)
+      // A contract made and updated: its pay.
+      const contract = await payroll('POST', '/contract', hrToken, { employeeId: id, date: '2026-01-01', number: 'C-1387', position: 'Cashier', salaries: [{ effectiveFrom: '2026-01-01', amount: 2727, currency: 'EUR' }] })
+      expect(contract.status).toBe(200)
+      const contractId = String((await contract.json()).contract._id)
+      expect((await payroll('PUT', `/contract/${contractId}`, hrToken, { position: 'Senior cashier', salaries: [{ effectiveFrom: '2026-01-01', amount: 2828, currency: 'EUR' }] })).status).toBe(200)
+      // A run made and calculated: the generic engine writes the person's gross and net into its lines.
+      // Named after a person, as a run may be: its entries are named by its period, never by what was typed (#1387).
+      const run = await payroll('POST', '/run', adminToken, { name: 'Ivanka Primerova, December', period: { from: '2026-12-01', to: '2026-12-31' }, currency: 'EUR' })
+      expect(run.status).toBe(200)
+      const runId = String((await run.json()).payrollRun._id)
+      expect((await payroll('POST', `/run/${runId}/calculate`, adminToken, {})).status).toBe(200)
+      const line: any = ((await PayrollRun.findById(runId).lean()) as any).items.find((i: any) => String(i.employeeId) === id)
+      expect(line.grossPay).toBe(3131)
+      expect((await payroll('PUT', `/run/${runId}`, adminToken, { name: 'Ivanka Primerova, December again' })).status).toBe(200)
+      // A payslip made and updated: its gross and net.
+      const slipBody = { payrollRunId: runId, employeeId: id, period: { from: '2026-12-01', to: '2026-12-31' }, grossPay: 4747, totalDeductions: 909, netPay: 3838, paymentMethod: 'bank_transfer', earnings: [], deductions: [] }
+      const slip = await payroll('POST', '/payslip', adminToken, slipBody)
+      expect(slip.status).toBe(200)
+      const slipId = String((await slip.json()).payslip._id)
+      expect((await payroll('PUT', `/payslip/${slipId}`, adminToken, { grossPay: 4848, totalDeductions: 909, netPay: 3939 })).status).toBe(200)
+      // A timesheet made and updated: its hours and what it says.
+      const sheet = await payroll('POST', '/timesheet', adminToken, { employeeId: id, date: '2026-12-10', hoursWorked: 6.75, overtimeHours: 0, type: 'regular', status: 'submitted', description: 'Primerova at the clinic' })
+      expect(sheet.status).toBe(200)
+      const sheetId = String((await sheet.json()).timesheet._id)
+      expect((await payroll('PUT', `/timesheet/${sheetId}`, adminToken, { hoursWorked: 5.25, description: 'Primerova, a half day' })).status).toBe(200)
+      // An absence made and taken back: its days and its document.
+      const absence = await payroll('POST', '/absence', hrToken, { employeeId: id, from: '2026-12-14', to: '2026-12-16', workingDays: 3, code: 'incapacity', document: 'БЛ Primerova 1387' })
+      expect(absence.status).toBe(200)
+      const absenceId = String((await absence.json()).absence._id)
+      expect((await payroll('DELETE', `/absence/${absenceId}`, hrToken)).status).toBe(200)
+      // A payroll write logged under another module, as one written elsewhere would be: its entity type makes it payroll's.
+      expect(await recordAuditEntry({ orgId, action: 'update', module: 'hr', entityType: 'employee', entityId: id, entityName: employee.employeeNumber, actor: { kind: 'system', name: 'hr.sync' }, changes: [{ field: 'lastName', oldValue: 'Primerova', newValue: 'Example' }] })).toBe(true)
+      await Bun.sleep(200) // the entries are fire-and-forget
+
+      // Every entry of payroll: by its module, and by its entity type whatever module it names.
+      const rows: any[] = await AuditLog.find({ orgId, $or: [{ module: 'payroll' }, { entityType: { $in: PAYROLL_ENTITY_TYPES } }] }).lean()
+      expect(rows.some(r => r.module === 'hr')).toBe(true)
+      expect(rows.filter(r => r.entityType === 'timesheet').map(r => r.action).sort()).toEqual(['create', 'update'])
+      expect(rows.filter(r => r.entityType === 'absence').map(r => r.action).sort()).toEqual(['create', 'delete'])
+      // A run's entries are named by its period, never by its name.
+      expect([...new Set(rows.filter(r => String(r.entityId) === runId).map(r => r.entityName))]).toEqual(['2026-12-01..2026-12-31'])
+      const updates = rows.filter(r => r.action === 'update' && r.module === 'payroll' && [id, contractId, runId, slipId].includes(String(r.entityId)))
+      expect(updates.map(r => r.entityType).sort()).toEqual(['employee', 'employment_contract', 'payroll_run', 'payslip'])
+      // What changed is kept, by name.
+      const fields = (type: string) => updates.find(r => r.entityType === type)!.changes.map((c: any) => c.field)
+      expect(fields('employee')).toEqual(expect.arrayContaining(['firstName', 'lastName', 'email', 'salary']))
+      expect(fields('payslip')).toEqual(expect.arrayContaining(['grossPay', 'netPay']))
+      // The ids masked first: an ObjectId is 24 hex digits, and one may hold a figure's digits.
+      const audited = masked(rows)
+      const logged = masked(spies.flatMap(s => s.mock.calls))
+      const values = [FAKE_EGN, FAKE_IBAN, 'Jane', 'Example', 'Ivanka', 'Primerova', 'ivanka.primerova', 'Cashier', '3131', '2727', '2828', String(line.netPay), '4747', '4848', '3838', '3939', '6.75', '5.25', 'clinic', 'half day', 'БЛ']
+      expect(values.filter(v => audited.includes(v))).toEqual([])
+      expect(values.filter(v => logged.includes(v))).toEqual([])
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+    }
+  }, 30_000)
+})
+
+describe('an employee number is never an ЕГН (FR-25 §3.11, #1387)', () => {
+  // It is kept in clear in every payroll entry, and it names each employee entry (`entityName`).
+  const refusal = { code: 'employee_number_is_national_id', message: "An employee number must not be a national ID (ЕГН): give the person a number of the firm's own, such as E-0001." }
+
+  it('is told apart: ten digits whose checksum holds, as written or inside the number; other numbers pass', () => {
+    for (const n of [FAKE_EGN, '751 302 0014', '7513-020014', 'E-7513020014']) expect({ n, refused: employeeNumberIsNationalId(n) }).toEqual({ n, refused: true })
+    for (const n of ['7513020013', 'E-0001', '0012', 'E-75130200145']) expect({ n, refused: employeeNumberIsNationalId(n) }).toEqual({ n, refused: false })
+    // One from before the rule is withheld in an entry, as any value of a person is.
+    expect(storedChanges({ action: 'update', module: 'payroll', entityType: 'employee' }, [{ field: 'employeeNumber', oldValue: FAKE_EGN, newValue: 'E-0001' }]))
+      .toEqual([{ field: 'employeeNumber', oldValue: '[REDACTED]', newValue: 'E-0001' }])
+  })
+
+  it('a create is refused with its code and words, and nothing is made', async () => {
+    const before = await Employee.countDocuments({ orgId })
+    for (const employeeNumber of [FAKE_EGN, 'E-7513020014']) {
+      const res = await call('POST', '/', hrToken, newEmployee({ employeeNumber }))
+      expect(res.status).toBe(422)
+      expect(await res.json()).toEqual(refusal)
+    }
+    expect(await Employee.countDocuments({ orgId })).toBe(before)
+    // Ten digits whose checksum fails are a number like any other.
+    expect((await call('POST', '/', hrToken, newEmployee({ employeeNumber: '7513020013' }))).status).toBe(200)
+  })
+
+  it('an update is refused with its code, and the number stays; another number is taken', async () => {
+    const created = await call('POST', '/', hrToken, newEmployee())
+    const employee = (await created.json()).employee
+    const id = String(employee._id ?? employee.id)
+    const res = await call('PUT', `/${id}`, hrToken, { employeeNumber: FAKE_EGN, firstName: 'Renamed' })
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual(refusal)
+    expect(await Employee.findById(id).lean()).toMatchObject({ employeeNumber: employee.employeeNumber, firstName: 'Jane' })
+    const renumbered = `E-R${Math.random().toString(36).slice(2, 8)}`
+    expect((await call('PUT', `/${id}`, hrToken, { employeeNumber: renumbered })).status).toBe(200)
+    expect(((await Employee.findById(id).lean()) as any).employeeNumber).toBe(renumbered)
+  })
+
+  it('an import is refused before anything is written when a number it would give holds an ЕГН, a dry run too', async () => {
+    const org = await createTestOrg()
+    await Org.collection.updateOne({ _id: org._id }, { $set: { 'settings.payroll.engine': 'bg' } })
+    const token = await tokenFor(null, 'admin', [], String(org._id))
+    // The last number given is E-7513020013, so the next is E-7513020014: ten digits that are an ЕГН.
+    await Employee.collection.insertOne({ orgId: org._id, employeeNumber: 'E-7513020013', firstName: 'Earlier', lastName: 'Person' } as any)
+    const people = [{ personId: '8001010008', personIdKind: 0, firstName: 'New', lastName: 'Person', active: true, knownFrom: '2026-01-01' }]
+    for (const dryRun of [false, true]) {
+      const res = await app.handle(new Request(`http://localhost/api/org/${String(org._id)}/payroll/import/employees`, {
+        method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ dryRun, people }),
+      }))
+      expect({ dryRun, status: res.status }).toEqual({ dryRun, status: 422 })
+      expect(await res.json()).toEqual(refusal)
+    }
+    expect(await Employee.countDocuments({ orgId: org._id })).toBe(1)
+    // With a number that is none, the same import makes the person.
+    await Employee.collection.updateOne({ orgId: org._id }, { $set: { employeeNumber: 'E-0041' } })
+    const res = await app.handle(new Request(`http://localhost/api/org/${String(org._id)}/payroll/import/employees`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ dryRun: false, people }),
+    }))
+    expect(res.status).toBe(200)
+    expect(((await Employee.findOne({ orgId: org._id, firstName: 'New' }).lean()) as any)?.employeeNumber).toBe('E-0042')
   })
 })
 

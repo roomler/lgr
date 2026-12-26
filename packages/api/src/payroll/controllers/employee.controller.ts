@@ -1,5 +1,6 @@
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
+import { payrollStaysOnLgrai } from '../stays-on-lgrai.js'
 import { getRepos } from 'services/context'
 import { createAuditEntry, diffChanges, recordAuditEntry } from 'services/biz/audit-log.service'
 import { employeeListFilter, listSort } from 'services/biz/payroll/list-export'
@@ -14,6 +15,7 @@ import {
 } from 'services/biz/personal-data/employee-personal'
 import { lockedAnswer, PERSONAL_REFUSAL, RECORD_REFUSAL, REVEAL_REASON } from './answers.js'
 import { EXPORT_FAILED, listExport } from './list-export.js'
+import { EMPLOYEE_NUMBER_IS_NATIONAL_ID, employeeNumberIsNationalId } from 'services/biz/payroll/employee-number'
 
 /** FR-25 §3.11: a write is about one person whatever it changes. The route rule has already asked for `payroll.write`. */
 const personalRefusal = (status: any) => status(403, PERSONAL_REFUSAL)
@@ -63,6 +65,8 @@ const PersonalBody = t.Object({
 
 export const employeeController = new Elysia({ prefix: '/org/:orgId/payroll/employee' })
   .use(AppAuthService)
+  // FR-25 §3.11 (#1387): on a store's server every write here is refused, before anything else.
+  .use(payrollStaysOnLgrai())
   .get('/', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()
@@ -87,6 +91,8 @@ export const employeeController = new Elysia({ prefix: '/org/:orgId/payroll/empl
     async ({ params: { orgId }, body, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!can(user, 'payroll-people.view')) return personalRefusal(status)
+      // FR-25 §3.11 (#1387): the number is kept in clear in every payroll entry, so it is never an ЕГН.
+      if (employeeNumberIsNationalId(body.employeeNumber)) return status(422, EMPLOYEE_NUMBER_IS_NATIONAL_ID)
       const r = getRepos()
 
       const { personal, ...plain } = body
@@ -199,6 +205,7 @@ export const employeeController = new Elysia({ prefix: '/org/:orgId/payroll/empl
     async ({ params: { orgId, id }, body, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!can(user, 'payroll-people.view')) return personalRefusal(status)
+      if (employeeNumberIsNationalId(body.employeeNumber)) return status(422, EMPLOYEE_NUMBER_IS_NATIONAL_ID)
       const r = getRepos()
 
       const existing: any = await r.employees.findOne({ id, orgId } as any)
@@ -231,6 +238,8 @@ export const employeeController = new Elysia({ prefix: '/org/:orgId/payroll/empl
     {
       isSignIn: true,
       body: t.Object({
+        // The form sends it on an edit too: a person renumbers here, and it is checked as on a create.
+        employeeNumber: t.Optional(t.String({ minLength: 1 })),
         firstName: t.Optional(t.String()),
         middleName: t.Optional(t.String()),
         lastName: t.Optional(t.String()),

@@ -19,6 +19,9 @@ import { ocrExtract, ocrDraft } from 'services/biz/doc-import/ocr-client'
 import { toStored } from 'services/biz/files/stored-path'
 import { createDraftInvoice, convertDraftInvoice } from '../lib/bill-import.js'
 import { containedJoin, stampedUploadPath } from 'services/biz/files/safe-path'
+import { documentRefusal, mayRead } from 'services/biz/doc-import/target-access'
+import { orderLinkRefusal } from 'services/biz/document/document-checks'
+import { getRepos } from 'services/context'
 import { mkdirSync, writeFileSync } from 'node:fs'
 
 export const billImportController = new Elysia({ prefix: '/org/:orgId/bills/import' })
@@ -82,6 +85,9 @@ export const billImportController = new Elysia({ prefix: '/org/:orgId/bills/impo
     '/draft',
     async ({ params: { orgId }, body, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
+      // Before the job: its answer says which lines the order has.
+      const noOrders = orderLinkRefusal(user, { orderId: body.orderId })
+      if (noOrders) return status(403, noOrders)
       const uid = user.id
       const items = body.items
       const warehouseId = body.warehouseId
@@ -96,7 +102,7 @@ export const billImportController = new Elysia({ prefix: '/org/:orgId/bills/impo
             await updateProgress(task.id, Math.round((i / items.length) * 100), `Drafting bill ${i + 1}/${items.length}`)
             try {
               const draft = await ocrDraft(it.text, undefined, { orgId })
-              const { invoice, contact, perLine, direction, uncertain, orderGroupMatched } = await createDraftInvoice(orgId, uid, draft, warehouseId, batchId, it.text, { orderId: body.orderId })
+              const { invoice, contact, perLine, direction, uncertain, orderGroupMatched } = await createDraftInvoice(orgId, uid, draft, warehouseId, batchId, it.text, { orderId: body.orderId, by: user })
               created.push({
                 fileId: it.fileId,
                 invoiceId: invoice.id,
@@ -142,6 +148,17 @@ export const billImportController = new Elysia({ prefix: '/org/:orgId/bills/impo
       const results: any[] = []
       for (const id of body.invoiceIds) {
         try {
+          // #1551: an id names any draft, so the draft says which right issuing it takes.
+          const draft = await getRepos().invoices.findOne({ id, orgId })
+          if (draft && !mayRead(user, draft)) {
+            results.push({ invoiceId: id, ok: false, error: 'not found' })
+            continue
+          }
+          const refused = draft && documentRefusal(user, 'bill', { ...draft, reference: draft.reference || draft.invoiceNumber })
+          if (refused) {
+            results.push({ invoiceId: id, ok: false, ...refused })
+            continue
+          }
           results.push({ invoiceId: id, ...(await convertDraftInvoice(orgId, id, user.id, { adjustStock: body.adjustStock !== false })) })
         } catch (e: any) {
           results.push({ invoiceId: id, ok: false, error: String(e?.message || e) })

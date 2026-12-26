@@ -72,6 +72,68 @@
         >
           <template #item.status="{ item }">
             <StatusPipeline :steps="[$t('pos.sessions.states.open'), $t('pos.sessions.states.closed')]" :current="$t(`pos.sessions.states.${item.status}`)" />
+            <!-- FR-9.11/9.12 (#1349): what a manager sees the next morning: closed by itself, nobody counted, and a Z still owed. -->
+            <div v-if="item.autoClosedAt || item.fiscalStatus === 'owed' || (item.status === 'open' && (item.autoCloseLeft || item.closeNotRecorded))" class="d-flex flex-wrap ga-1 mt-1">
+              <v-chip
+                v-if="item.autoClosedAt"
+                size="x-small"
+                color="info"
+                variant="tonal"
+                prepend-icon="mdi-clock-outline"
+                :title="$t('pos.sessions.autoClosedTitle', { at: formatDateTime(item.autoClosedAt) })"
+                data-testid="session-auto-closed"
+              >
+                {{ $t('pos.sessions.autoClosed') }}
+              </v-chip>
+              <v-chip
+                v-if="item.fiscalStatus === 'owed'"
+                size="x-small"
+                color="warning"
+                variant="tonal"
+                prepend-icon="mdi-printer-alert"
+                :title="item.zOwed?.state === 'unknown' ? $t('pos.sessions.zOwedUnknownTitle') : $t('pos.sessions.zOwedTitle', { error: item.zOwed?.error || '-' })"
+                data-testid="session-z-owed"
+              >
+                {{ $t('pos.sessions.zOwed') }}
+              </v-chip>
+              <!-- #1646: closed by itself on the device of its sales; another one has a storno of it and no Z since. -->
+              <v-chip
+                v-for="d in item.otherDevices"
+                :key="d.deviceNumber ?? d.name"
+                size="x-small"
+                color="warning"
+                variant="tonal"
+                prepend-icon="mdi-printer-alert"
+                :title="d.gone || d.sessionOpen ? otherDevicesOwing(t, [d])[0] : $t('pos.sessions.otherDeviceZTitle', { device: d.deviceNumber ? `${d.name} (${d.deviceNumber})` : d.name })"
+                data-testid="session-other-device-z"
+              >
+                {{ $t('pos.sessions.otherDeviceZ', { device: d.name }) }}
+              </v-chip>
+              <!-- #1349 (fourth, fifth review): the automatic close left it open for a person: the device refused its Z (device_refused), or it never ran on a device that is online (z_not_run). #1646: or its sales are not on one device (device_ambiguous). -->
+              <v-chip
+                v-if="item.status === 'open' && item.autoCloseLeft"
+                size="x-small"
+                color="warning"
+                variant="tonal"
+                prepend-icon="mdi-printer-alert"
+                :title="$t(AUTO_CLOSE_LEFT[item.autoCloseLeft.reason] ?? 'pos.sessions.autoCloseLeftTitle', { error: item.autoCloseLeft.error || '-' })"
+                data-testid="session-auto-close-left"
+              >
+                {{ $t('pos.sessions.autoCloseLeft') }}
+              </v-chip>
+              <!-- #1349 (seventh to ninth reviews): a close could not be recorded: the session is open, a person's (the automatic close leaves it). Its title says what happened and how to close again: a Z LGR printed (on the first failure too), a manager's close without a fiscal report, the Z by hand with the printer gate off (its cashier closes again), or no device. No raw error. -->
+              <v-chip
+                v-if="item.status === 'open' && item.closeNotRecorded"
+                size="x-small"
+                color="warning"
+                variant="tonal"
+                prepend-icon="mdi-alert-circle-outline"
+                :title="$t(item.closeNotRecorded.zPrinted ? 'pos.sessions.closeNotRecordedZPrintedTitle' : item.closeNotRecorded.withoutFiscal ? 'pos.sessions.closeNotRecordedWithoutFiscalTitle' : item.closeNotRecorded.zOnDevice ? 'pos.sessions.closeNotRecordedZOnDeviceTitle' : 'pos.sessions.closeNotRecordedTitle')"
+                data-testid="session-close-not-recorded"
+              >
+                {{ $t('pos.sessions.closeNotRecorded') }}
+              </v-chip>
+            </div>
           </template>
           <template #item.openingBalance="{ item }">
             {{ fmtCurrency(item.openingBalance) }}
@@ -122,6 +184,21 @@
                 data-testid="session-close-again"
                 @click="closeAgain(item)"
               />
+              <!-- FR-9.12: the Z a session closed by itself owes its device, printed by a manager, in case the device came
+                   back while nobody sells, or recorded as printed on the device by hand (its device gone too). One that
+                   may have printed asks the manager's word instead. -->
+              <v-btn
+                v-if="item.fiscalStatus === 'owed' && canSkipFiscal"
+                icon="mdi-printer-check"
+                size="small"
+                variant="text"
+                color="warning"
+                :loading="owedPrinting === item._id"
+                :title="$t('pos.sessions.printOwedZ')"
+                :aria-label="$t('pos.sessions.printOwedZ')"
+                data-testid="session-print-owed-z"
+                @click="onPrintOwedZ(item)"
+              />
               <!-- The device's own reports, for whoever runs the devices. No Z: it runs only through
                    a session's close, and one printed here would make that close print zeros. -->
               <v-menu v-if="runsDevices" @update:model-value="(open: boolean) => open && loadReportDevice(item)">
@@ -163,13 +240,36 @@
       </v-card-text>
     </v-card>
 
+    <!-- FR-9.12: the owed Z. Printed now, or the manager's word: an attempt that may have printed did or did not, or
+         the Z was printed on the device by hand (or the device is gone). Only a person looking at the device can say. -->
+    <v-dialog :model-value="!!owedAsk" max-width="480" @update:model-value="(v: boolean) => { if (!v) owedAsk = null }">
+      <v-card v-if="owedAsk" data-testid="owed-z-ask">
+        <v-card-title>{{ $t('pos.sessions.printOwedZ') }}</v-card-title>
+        <v-card-text>{{ $t(owedAsk.zOwed?.state === 'unknown' ? 'pos.sessions.zOwedUnknownAsk' : 'pos.sessions.zOwedAsk', { number: owedAsk.sessionNumber }) }}</v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="owedAsk = null">{{ $t('common.cancel') }}</v-btn>
+          <v-btn variant="text" data-testid="owed-z-not-printed" @click="onPrintOwedZ(owedAsk, owedAsk.zOwed?.state === 'unknown' ? false : undefined)">
+            {{ $t(owedAsk.zOwed?.state === 'unknown' ? 'pos.sessions.zOwedNotPrinted' : 'pos.sessions.zOwedPrintNow') }}
+          </v-btn>
+          <v-btn color="primary" variant="flat" data-testid="owed-z-printed" @click="onPrintOwedZ(owedAsk, true)">
+            {{ $t(owedAsk.zOwed?.state === 'unknown' ? 'pos.sessions.zOwedWasPrinted' : 'pos.sessions.zOwedSettleByHand') }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
     <v-dialog v-model="reportOpen" max-width="520">
       <v-card>
         <v-card-title>{{ $t('pos.sessionReport.title') }}</v-card-title>
         <v-card-text>
           <v-progress-linear v-if="reportLoading" indeterminate class="mb-2" />
           <v-alert v-if="reportError" type="warning" variant="tonal" density="compact" class="mb-2">
-            {{ $t('pos.sessionReport.notPrinted', { error: reportError }) }}
+            {{ reportError }}
+          </v-alert>
+          <!-- #1646: another device this session printed on, whose Z its close did not print. -->
+          <v-alert v-for="line in otherDevicesOwing(t, reportOtherDevices)" :key="line" type="warning" variant="tonal" density="compact" class="mb-2" data-testid="session-other-device">
+            {{ line }}
           </v-alert>
           <SessionReportCard v-if="report" :report="report" />
         </v-card-text>
@@ -241,6 +341,8 @@
 import { dayInZone, formatDateTime as dateTime, intlLocale } from 'ui-shared/format'
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { receiptRefusalMessage, sessionReportError, zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
+import { otherDevicesOwing, type OtherDevice } from 'ui-shared/cash-register/other-devices'
 import { useAppStore } from '../../store/app.store'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
@@ -248,7 +350,7 @@ import { useListQueryState } from 'ui-shared/composables/useListQueryState'
 import ChartView from 'ui-shared/components/ChartView.vue'
 import EntityLink from 'ui-shared/components/EntityLink'
 import {
-  getSessionDeviceReport, getSessionReport, printSessionDeviceReport, printSessionReport, type SessionDeviceReportBody,
+  getSessionDeviceReport, getSessionReport, printOwedZ, printSessionDeviceReport, printSessionReport, type SessionDeviceReportBody,
 } from '../../api/pos'
 import { listFiscalDevices } from '../../api/fiscal-devices'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -272,6 +374,12 @@ const dateTo = ref<string | null>(null)
 
 const statusOptions = computed(() => ['open', 'closed'].map(value => ({ title: t(`pos.sessions.states.${value}`), value })))
 
+/** What the chip of a session the automatic close left says, by its reason; else the device refused its Z. */
+const AUTO_CLOSE_LEFT: Record<string, string> = {
+  z_not_run: 'pos.sessions.autoCloseLeftNotRunTitle',
+  device_ambiguous: 'pos.sessions.autoCloseLeftDeviceTitle',
+}
+
 // A session whose close died in its Z: the dialog asks the server, which puts it back and says what to do.
 const closing = ref<any>(null)
 const closeOpen = ref(false)
@@ -282,6 +390,29 @@ const closeDied = (item: any) => item.status === 'closing_control' && (!item.clo
 function closeAgain(item: any) {
   closing.value = item
   closeOpen.value = true
+}
+// FR-9.12: the owed Z by hand. An attempt that may have printed: the manager looked at the device, and says.
+const owedPrinting = ref('')
+const owedAsk = ref<any>(null)
+async function onPrintOwedZ(item: any, printed?: boolean) {
+  // The button asks first; the dialog's answer comes back here with the item it asked about.
+  if (owedAsk.value !== item) {
+    owedAsk.value = item
+    return
+  }
+  owedAsk.value = null
+  owedPrinting.value = item._id
+  try {
+    const { found } = await printOwedZ(item._id, printed)
+    showSuccess(found
+      ? t('pos.device.reports.zOwedFound', { sessions: item.sessionNumber })
+      : t(printed ? 'pos.sessions.owedZSettled' : 'pos.sessions.owedZPrinted'))
+    void fetchItems()
+  } catch (e: any) {
+    showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
+  } finally {
+    owedPrinting.value = ''
+  }
 }
 function onClosedAgain() {
   closing.value = null
@@ -329,17 +460,20 @@ const reportPrinting = ref(false)
 const report = ref<SessionReportData | null>(null)
 const reportError = ref('')
 const reportSessionId = ref('')
+const reportOtherDevices = ref<OtherDevice[] | undefined>()
 
 async function openReport(item: any) {
   reportSessionId.value = item._id
   report.value = null
   reportError.value = ''
+  reportOtherDevices.value = undefined
   reportOpen.value = true
   reportLoading.value = true
   try {
     const data = await getSessionReport(reportSessionId.value)
     report.value = data.report
-    reportError.value = data.error || ''
+    reportOtherDevices.value = data.otherDevices
+    reportError.value = sessionReportError(t, data.error, data.errorCode, data.errorRef) ?? ''
   } catch (e: any) {
     showError(e?.response?.data?.message || t('common.operationFailed'))
   } finally {
@@ -354,7 +488,7 @@ async function printReport() {
     reportError.value = ''
     showSuccess(t('pos.sessionReport.printed'))
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    showError(zOwedMessage(t, e) ?? receiptRefusalMessage(t, e, t('common.operationFailed')))
   } finally {
     reportPrinting.value = false
   }
@@ -474,7 +608,7 @@ async function printDeviceReport() {
     paramsOpen.value = false
     showSuccess(t('pos.deviceReport.printed'))
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    showError(zOwedMessage(t, e) ?? (e?.response?.data?.message || t('common.operationFailed')))
   } finally {
     deviceReportPrinting.value = false
   }

@@ -15,7 +15,7 @@
  *   - A partner WITH a number is found by its numbers alone (`numbersOf`): their digits, so `BG`, spaces,
  *     dashes and dots do not count, and fewer than 5 digits or a number typed to fill the box
  *     (`000000000`) is no number. Its ЕИК is looked up first, then its VAT number, against every number a
- *     contact holds (`taxId`, `taxNumber`, `vatNumber`). Any type is found: the partner's own type first,
+ *     contact holds (`taxNumber`, `vatNumber`). Any type is found: the partner's own type first,
  *     then a `both`, then the other type (a company the shop buys from is the same company when the books
  *     sell to it), and among equals the OLDEST contact, so a re-run links the same one.
  *   - A partner with NO number is found by its name, as before: its own type, else a `both` (a partner:
@@ -33,8 +33,7 @@
 
 export interface ContactIdentity {
   type: string
-  taxId?: string
-  /** The contact form keeps the ЕИК here ("Tax Number (EIK)"); the importers write both. */
+  /** The ЕИК ("Tax Number (EIK)" on the contact form). */
   taxNumber?: string
   vatNumber?: string
   companyName?: string
@@ -58,14 +57,14 @@ export function numberOf(value: unknown): string | undefined {
 }
 
 /** Every number a contact is found by in a split, each once, in the order a partner is looked up by them: ЕИК, then VAT number. */
-export function numbersOf(c: Pick<ContactIdentity, 'taxId' | 'taxNumber' | 'vatNumber'>): string[] {
-  return [...new Set([c.taxId, c.taxNumber, c.vatNumber].map(numberOf).filter((n): n is string => !!n))]
+export function numbersOf(c: Pick<ContactIdentity, 'taxNumber' | 'vatNumber'>): string[] {
+  return [...new Set([c.taxNumber, c.vatNumber].map(numberOf).filter((n): n is string => !!n))]
 }
 
 /** A books org of its own: the identifiers a contact is found by, as written, in the order a partner is looked up by them. */
 function identifiers(c: Omit<ContactIdentity, 'type'>): string[] {
   return [
-    ...(c.taxId ? [`id|${c.taxId}`] : []),
+    ...(c.taxNumber ? [`id|${c.taxNumber}`] : []),
     ...(c.vatNumber ? [`vat|${c.vatNumber}`] : []),
     ...(c.companyName ? [`name|${c.companyName}`] : []),
   ]

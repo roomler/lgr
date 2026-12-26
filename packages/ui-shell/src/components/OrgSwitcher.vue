@@ -12,6 +12,8 @@
         <v-icon :start="!mobile">mdi-domain</v-icon>
         <template v-if="!mobile">
           <span class="org-switcher__name">{{ org?.name }}</span>
+          <!-- Owner, 2026-12-13: two orgs of one company carry one name; the shop's own warehouse tells them apart. -->
+          <WarehouseBadge :warehouse="org?.warehouse" size="small" class="ml-2" />
           <EnvBadge :environment="org?.environment" class="ml-2" />
           <v-icon end size="small">mdi-chevron-down</v-icon>
         </template>
@@ -38,7 +40,7 @@
           @click="switches && !o.keptOnServer && choose(o)"
         >
           <template #prepend>
-            <span class="org-initials mr-3">{{ initials(o.name) }}</span>
+            <span class="org-initials mr-3" :class="tint(o.warehouse?.color)">{{ initials(o.name) }}</span>
           </template>
           <v-list-item-title>
             <span class="org-switcher__row-name">{{ o.name }}</span>
@@ -46,7 +48,11 @@
           </v-list-item-title>
           <!-- FR-20 B29: a membership its server keeps is shown, never entered: the person signs in at that server. -->
           <v-list-item-subtitle v-if="o.keptOnServer">{{ o.slug }} · {{ $t('orgPicker.keptOnServer') }}</v-list-item-subtitle>
-          <v-list-item-subtitle v-else>{{ o.slug }} · {{ roleLabel(o.role) }}</v-list-item-subtitle>
+          <!-- Owner, 2026-12-13: the org's own warehouse names the row; the role is the user menu's. -->
+          <v-list-item-subtitle v-else-if="o.warehouse" class="org-switcher__row-badge">
+            <WarehouseBadge :warehouse="o.warehouse" />
+          </v-list-item-subtitle>
+          <v-list-item-subtitle v-else>{{ o.slug }}</v-list-item-subtitle>
           <template #append>
             <a v-if="o.keptOnServer" :href="accountHref" class="text-caption" data-testid="org-switcher-local-credentials" @click.stop>
               {{ $t('orgPicker.localCredentials') }}
@@ -56,15 +62,16 @@
           </template>
         </v-list-item>
 
-        <template v-if="switches && invitations.length">
+        <template v-if="switches && invitations.some(x => x.code)">
           <v-divider class="my-1" />
           <v-list-subheader>{{ $t('orgSwitcher.invitations') }}</v-list-subheader>
-          <v-list-item v-for="i in invitations" :key="i.code" :disabled="!!busy && busy !== i.code">
+          <!-- #1411 (mend 4): an invitation that asks the address confirmed first comes without its code: the picker mails it. -->
+          <v-list-item v-for="i in invitations.filter(x => x.code)" :key="i.code" :disabled="!!busy && busy !== i.code">
             <template #prepend>
-              <span class="org-initials org-initials--invite mr-3">{{ initials(i.name) }}</span>
+              <span class="org-initials org-initials--invite mr-3">{{ initials(i.name ?? '') }}</span>
             </template>
             <v-list-item-title>{{ i.name }}</v-list-item-title>
-            <v-list-item-subtitle>{{ roleLabel(i.role) }}</v-list-item-subtitle>
+            <v-list-item-subtitle>{{ roleLabel(i.role ?? '') }}</v-list-item-subtitle>
             <template #append>
               <v-btn size="small" variant="tonal" color="primary" :loading="busy === i.code" @click.stop="join(i)">
                 {{ $t('orgSwitcher.join') }}
@@ -132,8 +139,11 @@ import {
 import { hasUnsavedWork, switchBlockedBy } from 'ui-shared/session/switch-guards'
 import { portalHref } from 'ui-shared/nav/navigate'
 import { useAccess } from 'ui-shared/access/useAccess'
+import { useTheme } from 'vuetify'
+import { warehouseInk } from 'config/warehouse-colors'
 import EnvBadge from './EnvBadge.vue'
 import NewOrgDialog from './NewOrgDialog.vue'
+import WarehouseBadge from './WarehouseBadge.vue'
 import type { ShellOrg } from './types'
 
 /**
@@ -165,8 +175,8 @@ const confirmOpen = ref(false)
 let pending: (() => void) | null = null
 
 /** #493 item 4: a Seller and a Sales Consultant see their org, and change nothing from here (FR-27, `org.switch`). */
-const switches = useAccess().can('org.switch')
-const shown = computed(() => (switches ? orgs.value : orgs.value.filter(o => o.current)))
+const switches = computed(() => useAccess().can('org.switch'))
+const shown = computed(() => (switches.value ? orgs.value : orgs.value.filter(o => o.current)))
 
 const allOrgsHref = computed(() => portalHref('/orgs'))
 const accountHref = computed(() => portalHref('/account'))
@@ -192,6 +202,13 @@ watch(open, async isOpen => {
 function initials(name: string): string {
   const letters = name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]!.toUpperCase())
   return letters.join('') || '?'
+}
+
+const theme = useTheme()
+/** The initials square in the warehouse's colour (a tint of it, as the plain square is of the theme's primary). */
+function tint(color?: string): string {
+  const ink = warehouseInk(color, theme.current.value.dark)
+  return ink ? `org-initials--tint text-${ink}` : ''
 }
 
 function roleLabel(role: string): string {
@@ -253,14 +270,16 @@ function choose(o: OrgChoice) {
 }
 
 function join(i: Invitation) {
+  if (!i.code) return
+  const code = i.code
   guarded(async () => {
-    busy.value = i.code
+    busy.value = code
     try {
-      const answer = await acceptInvite(i.code)
+      const answer = await acceptInvite(code)
       if (isPendingJoin(answer)) {
         // FR-20 B29: a server's invitation. The tab stays where it is; its server adds the person later.
-        invitations.value = invitations.value.filter(x => x.code !== i.code)
-        accepted.value = answer.org?.name || i.name
+        invitations.value = invitations.value.filter(x => x.code !== code)
+        accepted.value = answer.org?.name || i.name || ''
         busy.value = ''
         return
       }
@@ -317,6 +336,22 @@ async function go() {
 .org-initials--invite {
   background: rgba(var(--v-theme-secondary), 0.12);
   color: rgb(var(--v-theme-secondary));
+}
+/* The warehouse's colour comes as a `text-<shade>` class: the tint is that colour, 14 % under the letters. */
+.org-initials--tint {
+  position: relative;
+  background: transparent;
+}
+.org-initials--tint::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  opacity: 0.14;
+}
+.org-switcher__row-badge {
+  opacity: 1;
 }
 /* Same box as the org badges, so every row's text starts in one column. */
 .org-initials--action {

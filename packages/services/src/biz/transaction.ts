@@ -13,6 +13,25 @@ export const isDuplicateKey = (e: any): boolean =>
   e instanceof DuplicateError || e?.code === 11000 || e?.code === 11001 || e?.code === 'DUPLICATE'
 
 /**
+ * The driver gave up: for two minutes each run met another change of the same records (300 lines of a removal while the till
+ * sells one of their articles every 50 ms). All of it was undone. ⚠ In our words: the driver's own reached a person.
+ */
+export class TransactionContendedError extends Error {
+  readonly code = 'transaction_contended'
+  readonly errorLabels = ['TransientTransactionError']
+  constructor(cause?: unknown) {
+    super('The same records were changed by others all the while. Nothing was saved: try again', { cause })
+  }
+}
+
+/** `LockTimeout`, `WriteConflict`, and `NoSuchTransaction`: the server had already aborted it. A connection that broke is none of them. */
+const CONFLICTS = new Set([24, 112, 251])
+
+/** Every run was aborted, and none may have been committed (`UnknownTransactionCommitResult`: that nobody knows). */
+const contended = (e: any): boolean => !(e instanceof TransactionContendedError)
+  && e?.hasErrorLabel?.('TransientTransactionError') === true && e.hasErrorLabel('UnknownTransactionCommitResult') !== true && CONFLICTS.has(e.code)
+
+/**
  * Runs `fn` in a transaction of its own and returns what it returns (FR-29.1, FR-29.8).
  *
  * `withTransaction` runs `fn` again on a write conflict or a lost commit. A duplicate key aborts the
@@ -35,7 +54,7 @@ export async function inTransaction<T>(fn: (session: ClientSession) => Promise<T
       return out
     } catch (e) {
       if (attempt < attempts && isDuplicateKey(e)) continue
-      throw e
+      throw contended(e) ? new TransactionContendedError(e) : e
     } finally {
       await session.endSession()
     }

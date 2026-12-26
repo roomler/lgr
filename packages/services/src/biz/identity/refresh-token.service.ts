@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'crypto'
+import type { ClientSession } from 'mongoose'
 import { mongoose } from 'db/connection'
 import { Identity, RefreshToken, User, type IIdentity, type IUser, type RefreshRevokeReason } from 'db/models'
 import { DesktopError, loadActiveDesktop } from '../desktop/desktop.service.js'
@@ -281,6 +282,6 @@ export async function revokeRefreshFamilyOf(token: string, signingOut?: string |
 }
 
 /** A password change or reset: every family of the person ends. The session that changed it is given a new one. */
-export function revokeRefreshTokensOf(identityId: unknown, reason: RefreshRevokeReason = 'password'): Promise<void> {
-  return endRefreshFamilies({ identityId }, reason)
+export function revokeRefreshTokensOf(identityId: unknown, reason: RefreshRevokeReason = 'password', session?: ClientSession): Promise<void> {
+  return endRefreshFamilies({ identityId }, reason, session)
 }

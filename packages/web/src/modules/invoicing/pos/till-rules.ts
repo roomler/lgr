@@ -83,7 +83,7 @@ export interface TillSession {
  *    till page: the person who wrote it may hold no `pos.*`;
  *  - with no org session, on one of the till's pages, where the server offers a PIN: the PIN pad.
  *    Every other page keeps the portal's sign-in;
- *  - someone on a page of this module they cannot use: where the till starts for them. A till page
+ *  - someone on a page of this module, or of Orders & Deliveries, they cannot use: where the till starts for them. A till page
  *    asks `canOpenPage`. Any other page is refused to a till-only session and to nobody else: an
  *    invoicing page this person lacks a right on is the server's to answer, as it always was. The
  *    app's home is the exception, being where its tile leads: someone with the till who cannot read
@@ -96,7 +96,8 @@ export async function tillRedirect(
 ): Promise<RouteLocationRaw | null> {
   if (to.name === 'invoicing.cash-sales.new' && to.query.restore) return { name: 'invoicing.cash-sales.draft', query: to.query }
   if (!tab.hasOrg) return to.meta.till && (await tab.pinOffered()) ? { name: 'pos.pin', query: { to: to.fullPath } } : null
-  if (!to.matched.some(r => r.meta.module === 'invoicing')) return null
+  // FR-35: the orders moved out of Invoicing into their own app, and a till-only session is kept from them there too.
+  if (!to.matched.some(r => r.meta.module === 'invoicing' || r.meta.module === 'orders')) return null
   // Lower case as the registry's paths are: the router matched this address without regard to case.
   const page = to.meta.till ? matchPage(to.path.toLowerCase()) : null
   const home = to.name === 'invoicing.sales'

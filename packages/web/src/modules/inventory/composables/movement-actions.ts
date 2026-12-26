@@ -15,6 +15,7 @@ import type { MovementDocumentRef, StockMovementDetail } from '../api/movements'
  * - A completed movement no document holds and no import made: Edit (owner, 2026-12-08, `editsBooked`). While it is
  *   edited, its page offers that edit's Save and Cancel only.
  * - A completed movement that is no reversal, was not reverted and is no record: Revert (owner, 2026-12-07).
+ * - A completed movement no document holds, whose partner was changed on its page: „Запази контрагента" (#1391).
  * - Any saved one: „Print Stock Movement" on its page. A list row prints from its own printer button, the ONE print of a
  *   movement (owner, 2026-12-10), so its menu does not repeat it.
  * A transfer-only session (FR-26.7) makes no bill and no invoice. Edit and Revert go by their own capabilities.
@@ -25,7 +26,7 @@ export type MovementActionKey =
   | 'save-and-confirm' | 'save' | 'import'
   | 'incoming-invoice' | 'sales-invoice'
   | 'edit-booked' | 'booked-save' | 'booked-cancel'
-  | 'revert' | 'print'
+  | 'revert' | 'print' | 'party-save'
 
 /** Who asks: a transfer-only session (`isTransferOnly`), and what its role may do (`useAccess().can`). */
 export interface MovementViewer {
@@ -67,6 +68,25 @@ export function editsBooked(
 }
 
 /**
+ * #1391 (owner, 2026-12-19): a completed movement made by hand (no document holds it) changes its partner alone, without
+ * Edit: the field stays open, and its save sends `{ contactId }` and nothing else (`PUT /warehouse/movement/:id`). A
+ * movement a document holds follows its document's party (`partyFollowsDocument`): it changes there. The server has
+ * the last word, and opens it to the same three capabilities: a party alone is no booked edit, so a body of the
+ * `contactId` alone is taken with `movements.edit-booked`, `movements.create` or `movements.edit`
+ * (`movement.controller.ts#PARTY_WORK`; any of them else 403 `edit_booked_forbidden`).
+ */
+const PARTY_WORK = ['movements.edit-booked', 'movements.create', 'movements.edit'] as const
+export function movesParty(m: Pick<StockMovementDetail, 'status' | 'invoiceId' | 'type'>, who: MovementViewer): boolean {
+  return m.status === 'completed' && !m.invoiceId && (!who.transferOnly || m.type === 'transfer')
+    && PARTY_WORK.some(c => who.can(c))
+}
+
+/** #1391: a completed movement a document holds names that document's party, and changes with it. */
+export function partyFollowsDocument(m: Pick<StockMovementDetail, 'status' | 'invoiceId'>): boolean {
+  return m.status === 'completed' && !!m.invoiceId
+}
+
+/**
  * FR-26.7: a saved movement whose form is open to changes, and which may be confirmed or deleted: a draft, of a type
  * this session writes. A transfer-only session writes transfers only, as the server allows (`transferRefusal`).
  */
@@ -88,12 +108,15 @@ export interface MovementFacts {
   editsBooked: boolean
   /** It is being edited, on its page. */
   bookedEditing?: boolean
+  /** #1391: its partner was changed on its page, and may be saved alone (`movesParty`). */
+  partyChanged?: boolean
 }
 
 /** What a movement offers, in the order its page shows the buttons. */
 export function movementActionKeys(m: MovementFacts, who: MovementViewer): MovementActionKey[] {
   if (m.bookedEditing) return ['booked-save', 'booked-cancel']
-  const keys: MovementActionKey[] = []
+  // #1391: a partner changed on a completed movement's page is saved first, and alone.
+  const keys: MovementActionKey[] = m.saved && m.partyChanged ? ['party-save'] : []
   // A new movement's form offers the types the session writes: a transfer-only session's, transfers.
   if (m.saved ? writesDraft(m, who.transferOnly) : !who.transferOnly || m.type === 'transfer') {
     keys.push('save-and-confirm', 'save')
@@ -162,6 +185,8 @@ interface ActionLook {
   titleKey?: string
   /** Ctrl+Enter runs it (FR-22.52). */
   primary?: boolean
+  /** Ctrl+S runs it (FR-22.52): an action that saves under another word than „Запази" („Запази контрагента"). */
+  save?: boolean
 }
 
 export const MOVEMENT_ACTION_LOOKS: Record<MovementActionKey, ActionLook> = {
@@ -178,6 +203,7 @@ export const MOVEMENT_ACTION_LOOKS: Record<MovementActionKey, ActionLook> = {
   'booked-cancel': { labelKey: 'common.cancel', icon: 'mdi-close', color: '', variant: 'outlined', key: 'booked-cancel', testId: 'movement-booked-cancel' },
   'revert': { labelKey: 'warehouse.revert.action', icon: 'mdi-undo-variant', color: 'error', variant: 'outlined', key: 'revert', testId: 'movement-revert' },
   'print': { labelKey: 'warehouse.printMovement', icon: 'mdi-printer', color: '', variant: 'outlined', key: 'print', testId: 'movement-print' },
+  'party-save': { labelKey: 'warehouse.partyEdit.save', icon: 'mdi-content-save', color: 'primary', key: 'party-save', testId: 'movement-party-save', primary: true, save: true },
 }
 
 type Translate = (key: string) => string

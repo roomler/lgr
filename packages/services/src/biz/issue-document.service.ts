@@ -109,7 +109,7 @@ export async function issueDocument(req: IssueRequest): Promise<IssueResult> {
       const movements = await createInvoiceStockMovement(invoice, userId, r, { session, resume: true, allowNegative: req.allowNegative })
 
       phase = 'number'
-      const issuedNumber = await getNextInvoiceNumber(orgId, invoice.direction as string, invoice.type as string, { session })
+      const issuedNumber = await getNextInvoiceNumber(orgId, invoice.direction as string, invoice.type as string, { session, day: invoice.issueDate })
       const statusHistory = [...((invoice as any).statusHistory || []), statusEntry(status, invoice.status, userId)]
       const numberHistory = [...((invoice as any).numberHistory || []), { number: issuedNumber, allocatedAt: new Date(), status }]
       const written = await r.invoices.updateInOrg(id, orgId, {

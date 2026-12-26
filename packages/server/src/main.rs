@@ -16,9 +16,11 @@ mod desktop_releases;
 mod egress;
 mod fcv;
 mod front;
+mod handover;
 mod helper;
 mod https;
 mod ingress;
+mod instance;
 mod lan_clone;
 mod install;
 mod ipc;
@@ -40,12 +42,17 @@ mod register;
 mod replication;
 mod service;
 mod service_env;
+mod serving;
 mod setup;
 mod signatures;
 mod status_file;
+mod stop_limit;
+mod standby;
 mod supervisor;
 mod supto;
 mod tunnel;
+#[cfg(feature = "two-real")]
+mod two_real;
 mod updates;
 mod uplink;
 mod version;
@@ -183,6 +190,19 @@ enum UpdateAction {
     /// Windows Installer's install is final. Not for people.
     #[command(hide = true)]
     Commit,
+    /// B46: end the way back from the version that runs now, sooner than its seven days. Refused
+    /// while it is not confirmed.
+    Settle,
+    /// B47: go back to the version before, after its confirmation and while its way back is open, by
+    /// a restart. Says what it will do and asks for a yes; refused, with the reason, where it cannot be.
+    Back {
+        /// Answer yes to its questions (a script's run).
+        #[arg(long)]
+        yes: bool,
+        /// Why, in your words: kept in the update state and the log.
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// The version that runs, the last known good one, what is kept and what failed.
     Status {
         #[arg(long)]
@@ -427,7 +447,9 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
         let night_settings = night_restart::Settings::from_operator(&operator);
         supervisor::run(ipc::default_endpoint(), backoff::Policy::default(), shutdown, move |sup| async move {
             // #1062: the version this home is, which the update helper confirms an update by.
-            sup.set_home(running.clone(), install::Root::here());
+            sup.set_home(running, install::Root::here());
+            // B52: the version whose API this round starts, its own but after a handover.
+            let api_paths = sup.serving().begin(&paths);
             // This start's nonce: the uplink says hello with it, and the LAN advert carries it, which is
             // how a clone of this server is told from this server (FR-20.51).
             let boot = match uplink::boot_nonce() {
@@ -473,7 +495,7 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                             let h = (ch == "interactive").then(|| health.clone());
                             let t = (ch == "interactive").then(|| tunnel_up.clone());
                             // FR-20.64: the bulk socket carries the mirror's pages, which the API builds.
-                            let p = (ch == "bulk").then(|| std::sync::Arc::new(replication::ApiPages::new(front.socket.clone(), front.secret.clone(), pacer.clone())) as std::sync::Arc<dyn replication::PageSource>);
+                            let p = (ch == "bulk").then(|| std::sync::Arc::new(replication::ApiPages::new(sup.serving(), pacer.clone())) as std::sync::Arc<dyn replication::PageSource>);
                             sup.add_service(tokio::spawn(uplink::run(r.clone(), ch, nonce.clone(), sup.uplink_status(), uplink::Timing::default(), h, p, pacer.clone(), t)));
                         }
                         // FR-20.56: the tills' desktop release, kept here so they update offline.
@@ -484,7 +506,7 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                         match update_settings {
                             Ok(settings) => {
                                 let egress = (front.egress_port, front.egress_secret.clone());
-                                let u = std::sync::Arc::new(updates::Updates::new(r.clone(), settings, egress, running, install::Root::here()));
+                                let u = std::sync::Arc::new(updates::Updates::new(r.clone(), settings, egress, sup.serving(), install::Root::here()));
                                 sup.set_updates(u.clone());
                                 sup.add_service(tokio::spawn(u.run(sup.clone())));
                             }
@@ -496,12 +518,24 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             }
             // FR-20.98 (P3-8b): the supervisor's account, for the API's status page, every 30 s: whether
             // the uplink is up or not, since offline is when it is read most.
-            sup.add_service(tokio::spawn(status_file::run(sup.clone(), paths.data.join("state").join("status.json"), paths.data.clone(), oplog.clone(), install::Root::here(), updates::running_version(&paths), status_file::EVERY)));
+            sup.add_service(tokio::spawn(status_file::run(sup.clone(), paths.data.join("state").join("status.json"), paths.data.clone(), oplog.clone(), install::Root::here(), status_file::EVERY)));
             // #370: registered or not, a master takes the libraries a security update replaced, at night.
             #[cfg(target_os = "linux")]
             match night_settings {
                 Ok(settings) => sup.add_service(tokio::spawn(night_restart::run(sup.clone(), settings, install::Root::here(), paths.data.join("state").join("night-restart.json")))),
                 Err(e) => tracing::error!(error = %format!("{e:#}"), "no night restart: its settings are wrong"),
+            }
+            // B44 W6: the unit's stop limit from the first start of a version that writes it, not
+            // from its helper's first run: the helper is woken for it once this version is the known
+            // good. W6m: only under systemd (no unit and no helper in the image, `stop_limit::wanted`).
+            #[cfg(target_os = "linux")]
+            if let Some(root) = stop_limit::wanted(pointer::has_systemd(), install::Root::here()) {
+                sup.add_service(tokio::spawn(stop_limit::run(root, updates::running_version(&paths), paths.data.clone())));
+            }
+            // B47 mend (F6): the helper woken while the update state marks a watch, whatever the update
+            // settings; B47 mend 3 (F-B): before the database, which may never come up (row 65).
+            if let Some(wake) = updates::spawn_wake(install::Root::here(), sup.serving(), paths.data.clone()) {
+                sup.add_service(wake);
             }
             // #356 (RFC 5227): another machine claiming this server's LAN address, on Linux. With the
             // LAN ingress open or not: a copy of this disk at this address is a second home either way.
@@ -565,6 +599,8 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                             }
                         }
                     };
+                    // FR-20.127: its port was free and it is ours, so no API of before has a connection to it.
+                    instance::known_from(&paths.data);
                     // FR-20 P1-2: the data's compatibility version, read from now on, and raised to the
                     // binaries' only once this version is the one every later update would go back to
                     // and this start has run cleanly for as long as an update is watched.
@@ -578,23 +614,28 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                     Some(uri)
                 }
             };
-            let api = config::api_spec(&paths, mongo_uri.as_deref(), Some(&front)).map_err(config_error)?;
+            let mut api = config::api_spec(&api_paths, mongo_uri.as_deref(), Some(&front)).map_err(config_error)?;
+            #[cfg(feature = "two-real")]
+            sup.add_service(tokio::spawn(two_real::run(sup.clone(), paths.data.clone(), mongo_uri.clone())));
             held.extend(api.log.clone());
-            // #980: a start the update helper watches holds the contract migrations, until it is confirmed.
-            let holds = migration_hold::held_by(&api.env);
+            let root = install::Root::here();
+            let first = sup.serving().first(&front, &mut api.env, root.as_ref().map(install::UpdateState::load).as_ref());
+            // #1642: both before its first start, which says it here when it finds its port taken.
+            let upstream = std::sync::Arc::new(ingress::Upstream { port: front.port, secret: front.secret.clone() });
+            sup.set_way(upstream.way());
+            sup.serving().started(first);
             sup.add(api);
-            sup.set_api_control(front.socket.clone(), front.secret.clone());
-            if let (Some(version), Some(root)) = (holds, install::Root::here()) {
-                sup.add_service(tokio::spawn(migration_hold::run(sup.clone(), root, version)));
+            if let Some(root) = root {
+                // #980: a start the update helper watches holds the contract migrations, until it is confirmed.
+                sup.add_service(tokio::spawn(migration_hold::run(sup.clone(), root)));
+                // B47 mend (F1): a start that applies a return's steps again, recorded once its API serves.
+                sup.add_service(tokio::spawn(migration_hold::record_again(sup.serving(), migration_hold::again_file(&paths.data), migration_hold::EVERY)));
             }
             sup.add_service(tokio::spawn(logs::run(held, mongod_plan, log_limits, logs::EVERY)));
 
             // The ingresses last (FR-20.11): the console only while setup is not complete.
-            let upstream = std::sync::Arc::new(ingress::Upstream { port: front.port, secret: front.secret.clone() });
             let console = !front::setup_complete(&paths.data);
             sup.set_front_info(serde_json::json!({
-                "apiPort": front.port,
-                "controlSocket": front.socket,
                 "hosts": front.hosts,
                 "console": console.then_some(front.setup_port),
                 "lan": lan.as_ref().map(|(port, id)| serde_json::json!({ "port": port, "caFingerprint": id.fingerprint, "names": id.names })),
@@ -920,7 +961,14 @@ fn real_main(cli: Cli) -> Result<i32> {
                 }
                 // #1062: installed by a package that restarted nothing. Watched from the next start.
                 if let Some(next) = status["waitsForRestart"].as_str() {
-                    println!("  update   {next} is installed and waits for a restart: this is {}, and the update helper watches {next} from the service's next start", status["homeVersion"].as_str().unwrap_or("?"));
+                    println!("  update   {next} is installed and waits for a restart: this is {}, and the update helper watches {next} from the service's next start", serving::handed_over_to(&status).or(status["homeVersion"].as_str()).unwrap_or("?"));
+                }
+                if let Some(version) = serving::handed_over_to(&status) {
+                    println!("  api      version {version} serves, handed over to by this server of version {}", status["homeVersion"].as_str().unwrap_or("?"));
+                }
+                // B44: the API's exits and time not served since the switch, and whether it is still under watch.
+                if let Some(line) = supervisor::api_watch_line(&status) {
+                    println!("{line}");
                 }
                 // #370: a library the server runs on was replaced, and the restart that runs the new one.
                 let night = &status["nightRestart"];
@@ -1144,6 +1192,8 @@ fn real_main(cli: Cli) -> Result<i32> {
         }
         Command::Update { action: UpdateAction::Undo } => helper::undo(),
         Command::Update { action: UpdateAction::Commit } => helper::commit(),
+        Command::Update { action: UpdateAction::Settle } => helper::settle(),
+        Command::Update { action: UpdateAction::Back { yes, reason } } => helper::back(yes, reason),
         Command::Update { action: UpdateAction::Status { json } } => helper::status(json),
         Command::UpdateHelper => helper::entry(),
     }

@@ -151,3 +151,14 @@ export function movementQuantityRefusal(m: MovementQuantities): MovementQuantity
   }
   return null
 }
+
+/**
+ * A `return` that takes goods OUT of a warehouse (#1378). Its type says only that goods go back, not which way:
+ * a customer's come back into To, and goods sent back to a supplier leave From, as does the revert of a receipt
+ * (`movement-revert.service#reversalShape` books one naming From alone). The stock engine reads the sides alone, so
+ * every reader that signs a movement does too: naming From and no To, it is goods out. Any other return (To, or
+ * both sides) stays goods in, as these readers have always read it.
+ */
+export function returnLeavesWarehouse(m: { type?: unknown; fromWarehouseId?: unknown; toWarehouseId?: unknown }): boolean {
+  return m.type === 'return' && !!m.fromWarehouseId && !m.toWarehouseId
+}

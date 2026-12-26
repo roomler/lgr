@@ -43,6 +43,9 @@ The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go throug
 
 - ⚠ Redirects in a manifest go by NAME: a path names a router's base (the products redirect broke in the
   one SPA). `unit/module-manifests.test.ts` refuses a path redirect.
+  ⚠ **A home that depends on the person is a view, never a `redirect`** (`ui-shell/module#homeRoute`, FR-35):
+  vue-router runs a redirect before `router.beforeEach`, where a fresh load learns the grant (`whenAccessSettled`),
+  so there every `canOpenPage` is false (`/orders/` sent a warehouse manager to the customer orders, "Not available").
 
 - **A move that fails has one rule, `stale.ts#installChunkRecovery`.** A deploy takes the files of every page
   a tab has not opened, and only a page load brings the new build, so it loads the page: for a chunk that did not
@@ -60,7 +63,8 @@ The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go throug
 
 - ⚠ **Two shells trade places in one document** in the one SPA: the portal's layout and `ModuleLayout`. The new
   one renders before the old one's unmount runs, so a shell-wide slot is set by a setter that returns its own
-  undo, never cleared with `null` (`setRefusalTranslator`).
+  undo, never cleared with `null`. What must be there before any shell is set in `main.ts`: the words of a refusal
+  (`refusal-words.ts`, #1628), as a page load's first request may be refused.
 
 - Budget (FR-24.15, FR-30.25): `bun run check:web` (CI and the Dockerfile): first-load JS ≤ 360 KB gzipped, styles
   ≤ 60 KB gzipped, fonts ≤ 40 KB, 450 KB in all; no view in the entry, the fiscal bridge in one chunk. Read the
@@ -79,6 +83,15 @@ The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go throug
 `ui-shared/composables/useInvoiceLineColumns(docType, { userId, orgId })` exposes an 11-column catalog (description anchor, code, tariffCode, qty, unit, unitPrice, discount, taxRate, warehouse, **lineSubtotal** = qty×unitPrice net, lineTotal); per-doc-type localStorage key `lgr:line-grid-cols:<userId>:<orgId>:<docType>` → `{v:2, order, hidden, shown}` since 2026-12-07 (a default-on column is shown unless `hidden` names it, a default-off one only when `shown` does); its first load starts from the two old dialogs' keys, `lgr:invoice-line-cols:<userId>:<orgId>:<docType>` and the bill's `lgr:gr-columns:<userId>:<orgId>` (each with its legacy `anon` fallback), and stores the result at once, so a reset sticks. The old keys are read, never written: a rollback finds them as they were; Discount `defaultOn:false`; `discount` only on `invoice` + `proforma`. **Since 2026-07-26**: `lineSubtotal` defaultOn, `taxRate`/`warehouse`/`lineTotal` default OFF — the form shows doc-level single-value controls instead (TaxRateCombobox + WH autocomplete above the table, apply-to-all + seed for new lines; WH pin button persists a per-user default at `lgr:default-wh:<userId>:<orgId>`, init priority: loaded uniform → user default → org isDefault). Totals card shows "Tax Total (X%)" (`invoicing.taxTotalWithRate`) when all filled lines share one rate. Contact pickers in all 6 forms search server-side (debounced `search` + `size:20`; `contact.controller` `type` filter is `$in [type,'both']` so both-typed contacts appear as customer AND supplier). `LineColumnPickerDialog.vue` is the line grid's ONE column dialog (2026-12-07): every column of the mode the grid is in, a checkbox each, reorderable by drag or by its up/down buttons, with Select all / Clear / Reset Defaults (each reaching only the columns listed). On a supplier bill with „With product update" on, the product-update columns are in it (`PRODUCT_UPDATE_COLUMNS`, keyed `gr:<key>`, drawn by `GRProductUpdateCell`) and in the grid in the order chosen; with the mode off they are not listed and keep their place and their tick. The bill's second dialog („Configure columns", `GRColumnPickerDialog`) is gone, and so is the movement form's `GRColumnPicker` (2026-12-07): the inventory movement form has ONE column choice too, in every mode (`ui-shared/composables/useMovementLineColumns`, `lgr:line-grid-cols:<userId>:<orgId>:movement`), which starts once from `lgr:gr-columns` — nothing writes that key any more. Every line grid (the invoicing documents, the movement form, the ORDO/ORDI trees: `…:order` / `…:internal_order`, the article and the two codes) offers **Code** and **Tariff Code** (`PRODUCT_CODE_COLUMNS`, after the article, off by default, read only): the article's CURRENT values via `ui-shared/composables/line-product-codes.ts`, one batched `?ids=` read, and only while a code column is shown; except that while a bill or a receipt updates its products („With product update" on) the **Tariff Code** cell is a text field writing the article's code through the product update (owner, 2026-12-07: `tariffCode` is a staged field of `gr-product-update.ts`, seeded from the article, sent only when changed, an emptied one CLEARS the article's — the one field where blank is not "no change"; the server takes text only, trimmed, ≤ `PRODUCT_TARIFF_CODE_MAX`). A tariff code is never searchable (owner's rule: no search mirror, no index); the Code stays read only; an old `{order, hidden}` turns on only the columns its dialog knew (`LEGACY_LINE_KEYS`), so the codes start off. Cog button next to "+ Add line" on all 6 invoice form views drives `activeColumns` for thead/tbody. ⚠ A line's cells are rendered in that order too (`DocumentLineTable#lineCells`, 2026-11-15): they used to keep a fixed order of their own (subtotal before tax rate and warehouse), so with one of those two on a heading stood over another column's cells, and an order dragged in the picker moved only the headings. `usePaymentMethods()` in ui-shared returns translated `[{ value, text }]` from `pos.cash/card/bankTransfer/check`; v-selects use `item-title="text" item-value="value" persistent-placeholder` so labels render and placeholder stays visible. `StatusChip.vue` translates via `invoicing.status.<status>` with `te()` fallback to raw string. Status filter dropdowns (Sales/Purchase/Proforma/CreditNotes/DebitNotes/PaymentOrders) and kanban column titles migrated from raw string arrays / `statusDraft`-style flat keys to nested `invoicing.status.draft|sent|received|partially_paid|paid|overdue|voided|cancelled|completed|converted|issued|applied|approved|executed|accepted|expired` (16 keys × 4 locales).
 
 - ⚠ A single-value select / combobox that draws its value through a **`#selection` slot** carries **`one-line-value`**, and `one-line-value--typing` while its `update:search` is non-empty (`PriceCombobox`, `TaxRateCombobox`, `LineUnitSelect`: the unit of a line, on every such table). Without it Vuetify puts the search input BESIDE the value and gives it 64 px on focus: in a narrow cell it wraps, the field grows from 32 to 60 px and the row jumps.
+
+- ⚠ **A value drawn through a `#selection` slot cannot be selected with the mouse unless it takes its own mouse-down**
+  (owner, 2026-12-12: a line's unit price could not be selected and copied). Vuetify cancels the default action of
+  every mouse-down off the field's `<input>` (`VTextField#onControlMousedown`), and that action is what starts a
+  selection; `.one-line-value` also lays the combobox's empty search input over the value, and a drag that crossed
+  into it lost the selection. `PriceCombobox` draws its figure in a span that fills the value area above the input,
+  stops its mouse-down, and opens the prices on a click that selected nothing (a drag or a double-click leaves the
+  figure selected for Ctrl+C); the empty input takes no mouse until something is typed. A test clicks the figure
+  (`price-value`), never the input under it: Playwright's click on that input fails, as covered.
 
 ## Lists sort as they declare (FR-30 slice A, #795, 2026-11-16)
 
@@ -105,8 +118,17 @@ The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go throug
   `{ orgId, movementNumber }` read backwards; ORDO, ORDI, RES and the payment and cash orders on their unique number
   index. Their grids ask for it (`usePaginatedTable({ defaultSortBy: 'number' })`), and a column the user sorts by
   wins. A list of one `type` and no direction (Proforma, Offers, the register's documents) is read through
-  `{ orgId, type, issueDate }` and sorted in memory, as before. The number is text: a `DRF-…` draft and a series'
-  other prefixes sort where their letters fall. The cash-register journal and the ledgers stay in time order.
+  `{ orgId, type, issueDate }` and sorted in memory, as before. The number is text: a series' other prefixes sort
+  where their letters fall, but not a draft (below). The cash-register journal and the ledgers stay in time order.
+
+- ⚠ **Under the number, in either order, a list puts its drafts first** (owner, 2026-12-15, #1296): the documents and
+  their list exports, ORDO, ORDI, the payment orders and the stock movements (`config/list-sorts#DRAFTS_FIRST`;
+  reservations and cash orders have no draft). A page is read in two parts (`services/biz/drafts-first`): the drafts
+  off the partial index `drafts_by_number` (`partialFilterExpression: { status: 'draft' }`, an equality: a partial
+  index takes no `$ne`), the rest (`status: { $ne: 'draft' }`) off the number's index. The drafts' count places the
+  page's window; the total is the filter's own count. A sort on another column places no draft. A new list with a
+  draft status and a number joins `DRAFTS_FIRST` and declares the index: `unit/list-sorts` and
+  `integration/list-plans.flow` hold both.
 
 - ⚠ **Products, stock levels and contacts open by name, A to Z** (owner, 2026-12-08), when the request or the grid
   names no sort: `{ orgId, name }` and `{ orgId, companyName }`, and a column the user sorts by wins. A stock level
@@ -114,6 +136,15 @@ The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go throug
   levels off `{ orgId, productId, warehouseId }`, a page at a time. Never order it by a `$lookup` (`findPageSortedBy`):
   that reads every level for every page, 1.1 s at shop size. The document party picker (`prefer=`) keeps recent use
   first only for the list the empty box opens on; a typed search lists the document's side by name.
+
+- ⚠ **Every column of a document list sorts across its pages** (owner, 2026-12-12: the Export page's three tabs, and
+  the Sales and Purchases lists through `sortableHeaders`). The contact sorts by its name as the row prints it
+  (`contactName`, an `aggregate` key of `invoices`: `document-list#findListPage` orders it with `findPageSortedBy`), and
+  a key no index serves breaks its ties by the id (`config/list-sorts#tieBreakOf`): sorted in memory, rows with equal
+  keys (every document in EUR) could come in another order for another skip, so a page repeated a row and left another
+  out. The list exports read the same table (`invoice-export.controller#exportedInvoices`): a grid sorted by the
+  contact, the currency or the tax answered 400 „Invalid sortBy" there. The Export page's file opens on the grid's
+  columns, in their order (`ExportDialog :initial-columns`).
 
 - **A list answer carries at most 1 000 rows** (FR-30.8, `config/list-rows.ts#LIST_CEILING`): `findAll`,
   `paginateQuery` and the sorted-page helpers read "All" (`size <= 0`) and any larger size as the ceiling, and a cut
@@ -155,7 +186,7 @@ their next write or the backfill, whose config declares the parts, puts them bac
 
 ## Generic grid column picker + price-select + Словом + perf (2026-07-26)
 
-- **Per-user grid columns** (visibility + reorder) on EVERY `ListScaffold` grid: `ui-shared/composables/useGridColumns.ts` (localStorage `lgr:grid-cols:<userId>:<orgId>:<gridId>`, gridId = route name) + `GridColumnPickerDialog.vue`; a cog in the results header opens it. userId read from the JWT in localStorage (no app-store coupling). Grids NOT on ListScaffold (e.g. `StockLevelsView`) don't get it yet. ⚠ A saved order exists only after a MOVE and then wins, so a new default order reaches only users who never reordered; a column the saved order has never seen goes right after its catalog predecessor (`orderColumnKeys`, FR-22.46).
+- **Per-user grid columns** (visibility + reorder) on EVERY `ListScaffold` grid: `ui-shared/composables/useGridColumns.ts` (localStorage `lgr:grid-cols:<userId>:<orgId>:<gridId>`, gridId = route name) + `GridColumnPickerDialog.vue`; a cog in the results header opens it. userId read from the JWT in localStorage (no app-store coupling). Grids NOT on ListScaffold don't get it yet. ⚠ A saved order exists only after a MOVE and then wins, so a new default order reaches only users who never reordered; a column the saved order has never seen goes right after its catalog predecessor (`orderColumnKeys`, FR-22.46).
 
 - **Price-select icon** (`ui-shared/PriceSelectButton.vue`) left of every invoice-line Unit Price: lists selling + all named tiers via `GET /pricing/options?...&all=true` (new `all` mode in `listPriceOptions` offers filterless Цена slots too); `onLinePriceSelected` sets price + base→chosen explanation.
   The same icon stands before every line's price on the **customer order** (`InternalOrderFormView`, new and saved;
@@ -177,7 +208,8 @@ their next write or the backfill, whose config declares the parts, puts them bac
   stored order and the reload after them dropped the edit, so "pick a price, press Convert" invoiced the client's
   price. The picker stands only while the order can still be saved, and by this person (draft or confirmed, the Save
   button's capability; else both buttons act on the stored order as before). The form's clean state is taken when
-  its load resolves, never on a timer (FR-31.2), so a browser test may edit as soon as the order shows. ⚠ There it is `density="comfortable"` (20 px,
+  its load resolves, never on a timer (FR-31.2), and it takes input from then on (#1260), so a browser test may edit
+  as soon as the order shows and the field is enabled. ⚠ There it is `density="comfortable"` (20 px,
   the till's and the invoice's is 32 px) inside `.order-tree__num-group`, and the price column is 108 px to hold it:
   the tree's number columns are budgeted to the pixel, and `customer-order-tree.spec` measures the field, the button
   and the sideways scroll at 1366 px and 1920 px.
@@ -228,11 +260,48 @@ their next write or the backfill, whose config declares the parts, puts them bac
   function it imports from a `src/api/` module whose body sends one of those. The write functions are
   read from the modules, so a new module needs no list; but a write function must send its request in
   its own body (a module function that only calls another helper that writes is not seen). Such a view
-  must consult access (`v-cap`, a form action's `cap`, …) like any other: the bulk price adjustment
-  and the opening-stock import pass by their `v-cap`. ⚠ `web/src/modules/invoicing/api/issue.ts` hands the
+  must consult access (`v-cap`, a form action's `cap`, …) like any other: a `v-cap` on the control that
+  writes passes it. ⚠ `web/src/modules/invoicing/api/issue.ts` hands the
   client to `composables/document-issue.ts` (whose functions the integration tests drive with
   theirs): its functions are not seen as writes. A view issues through `useDocumentIssue`, never by
   importing them.
+
+## The top bar's document search (FR-31.22; owner, 2026-12-13)
+
+- The field (`ui-shell/components/DocumentJump.vue`) asks as the person types: from 2 characters, 250 ms after the
+  last key, an answer to an older question dropped. A single match found while typing is only listed; Enter opens the
+  chosen row or the one match (`document-route.ts#enterStep`, held by `unit/document-jump`).
+- ⚠ **A field inside a `v-menu` with `close-on-content-click="false"` stops its own Enter** (`.stop`): Vuetify's
+  `VMenu` takes Enter in its content as Tab, focusing the next control, and with none after the field closes the
+  panel, before the answer can show.
+- ⚠ The lookup's part-of-a-number query (`document-lookup.service.ts`) names only the number index's fields (org, an
+  invoice's side, the number), so the pattern is matched on the index keys and a document is read only to be returned.
+  A condition on another field (an invoice's `type`, for a role of some of them) fetches every document whose number
+  matches to check it. The explain test of `integration/document-lookup.flow` counts the documents read.
+
+## The org menu's warehouse badge, and the user menu (owner, 2026-12-13)
+
+- Two orgs of one company carry one name; the org menu tells them apart by the org's own warehouse: its `isDefault`
+  warehouse that is active and not external, of several the oldest (`session.service#orgWarehouses`, ONE `$in` query
+  for all the person's orgs; none: no key). `/auth/orgs`, every sign-in or switch answer's `org` and `/auth/me`'s carry
+  `warehouse: { name, color? }`; a membership kept on its server (B29) never does. The rows show the badge where they
+  showed `slug · role`; the role is the user menu's third line (`access.role.display`, `live-grant#liveRoleDisplay`).
+- `Warehouse.color` is a key of `config/warehouse-colors` (never a hex; `''` in a body clears it, anything else 422). A
+  badge is filled with the key's dark shade (`warehouseFill`), so its white text reads in both themes.
+- ⚠ **A row of a `v-menu` that must leave it open stops its own click** (`@click.stop`, the user menu's „Dark mode"):
+  the menu closes on any click that reaches its content (`close-on-content-click`). The switch in the row is display
+  only (`pointer-events: none`): a click on it is the row's, so the theme flips once.
+
+## A hovered grid row is orange (owner, 2026-12-15, #1265)
+
+- One rule for every grid, `ui-shared/styles/row-hover.css` (loaded by `plugins/vuetify.ts`): a hovered row of a
+  `hover` table takes the theme's `row-hover` (orange) at `row-hover-opacity` over its cells, and a 3 px strip of it at
+  its start. Every data table hovers (the defaults); a line grid turns it on with `hover` (a document's lines, a
+  movement's lines, the order trees). A new grid of rows does the same, never a hover style of its own.
+- A row that is already amber or orange carries `row-warm` and hovers in the primary colour (an order tree's flagged or
+  found line, the count's found line).
+- ⚠ **The selectors repeat `.v-table--hover`.** Vuetify's own rule has the same selector, and its CSS comes with each
+  view's chunk, after the shell's: without the extra class its 4 % grey wins wherever a view loads later.
 
 ## Frontend Conventions
 
@@ -240,10 +309,49 @@ their next write or the backfill, whose config declares the parts, puts them bac
 - **Vuetify i18n**: `$vuetify.*` keys merged into i18n messages from `vuetify/lib/locale/`
 - **Views** make direct `httpClient` calls or use Pinia store actions — URLs must match controller prefixes exactly
 - **Organization interface** uses `id` (not `_id`): `appStore.currentOrg?.id`
+- ⚠ **The HTTP client never sends an address that names a missing value** (#1474): a path segment `undefined`,
+  `null`, `NaN` or `[object Object]` (`ui-shared/composables/missing-id.ts`, the request interceptor of
+  `useHttpClient`) is answered at once as a 404 `record_id_missing`, which a form shows as „not found" with Back
+  (`loadFailureOf`). A link built as a string from a missing id (`` `/invoicing/invoices/${row.id}/edit` ``) opens an
+  edit form whose `:id` is the text "undefined"; a link by name cannot, since vue-router refuses a missing param.
+  So build a link by name, or give none when its id is missing. `unit/missing-record-id.test.ts` holds the way.
 - Each module (`web/src/modules/<id>`) imports `ui-shell` for the shared app shell (top bar, app switcher, org selector, user menu)
 - Each module imports `ui-shared` for composables, Vuetify/i18n plugins
 - Each module declares its routes in its manifest; `web` composes them into the one router
 - Each module has its own Pinia stores
+- **No menu, select or autocomplete opens on hover** (owner, 2026-12-13; FR-05's hover-open withdrawn): a `v-menu`
+  keeps Vuetify's click-only default, never `open-on-hover`, and nothing opens on `mouseenter`. A person resting the
+  pointer on a menu means to click it, and the click closed what the hover had opened. Tooltips stay on hover.
+- ⚠ **A `v-checkbox-btn` in a `d-flex` row grows from no width** (`.v-selection-control { flex: 1 0 }`): its box takes
+  half the row, the text beside it lands in the middle, and a click on the row misses the box; with `flex-grow-0`
+  alone its label breaks at every letter. Give it `class="flex-0-0"` and its words as `label`, so a click on them
+  ticks too (the Products import's fields, #1225, found by its e2e).
+- ⚠ **An edit form takes no input until it holds its record** (#1260): a figure typed while the record loaded ended as
+  another (`0.12345678` stored as 0.12003457). `usePendingChanges#recordLoadPending` is true from setup on an edit
+  form, and again when the view moves from one stored record onto another, but only on a view that sets
+  `reloadsOnIdChange` (JournalEntryFormView and MovementFormView), which load the new id in place where the same view
+  stays across the move. Under a shell such a move mounts the view afresh (#1274, the next bullet), and it waits from
+  setup. Set it on a view that does not load a new id in place, and a move that keeps that view on another record
+  locks the form for good. It ends with `markLoaded`,
+  `markClean`, the returned `snapshot`, `markSaved` or a restore, and only when they succeed. `EntityFormShell` reads
+  it (`RECORD_LOAD_PENDING`): a progress line, the paper's fieldset `disabled` and `inert`, the actions disabled. So:
+  a view's load must end in one of those or in `loadFailed` (the error card), and nothing it awaits before may throw
+  (`Promise.allSettled` for reference data), or the form stays locked for good. A form without the shell builds it by
+  hand (`EmployeeFormView`). A presence attribute is bound as `:inert="x || undefined"`: `inert="false"` is still
+  inert. `inert` is needed beside `disabled`: a select or autocomplete opens its menu on a press on the field around
+  its input, which a disabled fieldset does not stop. A browser test types once the field is enabled: `fill` and
+  `click` wait for that, `focus()`, `press` and `pressSequentially` do not (`typing-during-load.spec`).
+- ⚠ **A view moved from one stored record onto another is mounted afresh** (#1274): the `<router-view>` of `ModuleLayout`
+  and of the portal's `DefaultLayout` is keyed by `ui-shared/nav/record-view-key#useRecordViewKey`, which changes only
+  when the same route record moves its `:id` from one stored id to another (`new` and no id are not stored). Unkeyed,
+  Vue Router kept the view, and a form that reads its record on mount went on showing article A under B's address (a
+  restore from the Pending Changes panel moved it so); its Save wrote A into B. So a new edit view reads its record on
+  mount and needs no watcher on `route.params.id`. The key stays for a create moving onto its own edit route (FR-22.16:
+  `useDocumentRouteKey#adopt`, `MovementFormView#showSaved`, a document's issue), for a change of tab or query
+  (`?restore=`, `?line=`), and for a move onto another route record. Two records that show the same component with a
+  stored id on each are NOT remounted between them, and a move from a stored record onto `new` is the view's own
+  (`useDocumentRouteKey`, `openPage`'s `viewKey`): give an edit view one record. `usePendingChanges` puts its leave
+  guard on the record's `updateGuards` too, so such a move asks about unsaved edits, or keeps them, as a leave does.
 
 ### App Hub (Portal UI)
 

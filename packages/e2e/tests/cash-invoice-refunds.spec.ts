@@ -207,10 +207,22 @@ test.describe('FR-23 R2 — a storno for a refund on a credit note', () => {
     await expect(dialog.getByTestId('payment-prints')).toContainText('storno')
     await expect(dialog.getByTestId('refund-holds')).toBeVisible()
 
+    // #1566: another run is printing it: the dialog stays, and the next press is the same request.
+    const keys: string[] = []
+    page.on('request', r => { if (r.method() === 'POST' && /\/invoices\/[^/]+\/payments$/.test(r.url())) keys.push(r.headers()['idempotency-key'] ?? '') })
+    await page.route('**/invoices/*/payments', route => (route.request().method() === 'POST' ? route.fulfill({ status: 409, json: { code: 'idempotency_in_progress', message: 'x' } }) : route.fallback()))
+    await dialog.getByTestId('payment-save').click()
+    await expect(page.getByText('This is still being done. Wait a moment, then press the same button again: nothing is done twice.').first()).toBeVisible()
+    await expect(dialog.getByTestId('payment-save')).toBeEnabled()
+    await page.unroute('**/invoices/*/payments')
+
     const answer = paying(page)
     await dialog.getByTestId('payment-save').click()
     expect((await answer).status()).toBe(200)
     await expect(dialog).toBeHidden()
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
 
     const printed = (await device()).receipts.slice(before)
     expect(printed).toHaveLength(1)
@@ -225,6 +237,7 @@ test.describe('FR-23 R2 — a storno for a refund on a credit note', () => {
   test('no receipt to storno: refused in words the person can act on, the draft a draft, and the bank takes it', async ({ page }) => {
     const inv = await draft('bank_transfer', 1)
     await ok(cashier, 'POST', `/invoices/${inv.id}/send`, {})
+    const { invoiceNumber } = (await ok(cashier, 'GET', `/invoices/${inv.id}`)).invoice
     const note = await creditNote(inv.id, 'cash', 1)
     const before = (await device()).receipts.length
 
@@ -234,8 +247,10 @@ test.describe('FR-23 R2 — a storno for a refund on a credit note', () => {
     await page.getByRole('button', { name: 'Issue', exact: true }).first().click()
     const refused = await sending
     expect(refused.status()).toBe(409)
-    expect((await refused.json()).code).toBe('no_receipt_to_storno')
-    await expect(page.getByText(/Refund it by bank/).first()).toBeVisible()
+    expect(await refused.json()).toMatchObject({ code: 'no_receipt_to_storno', reason: 'unpaid' })
+    // #1247: the refusal names its own case, here an invoice nobody paid, and the invoice; the form offers the bank.
+    await expect(page.getByText(new RegExp(`Invoice ${invoiceNumber} has no payment in LGR, so this credit note has nothing to give back`)).first()).toBeVisible()
+    await expect(page.getByTestId('issue-by-bank')).toBeVisible()
 
     expect((await ok(cashier, 'GET', `/invoices/${note.id}`)).invoice.status).toBe('draft')
     expect((await device()).receipts).toHaveLength(before)
@@ -309,7 +324,7 @@ test.describe('FR-23 R2 — a storno for a refund on a credit note', () => {
     const receiptId = receipt.id
     await page.route(`**/cash-register/documents/${receiptId}`, async (route) => {
       const { json } = await call(cashier, 'GET', `/cash-register/documents/${receiptId}`)
-      json.row.fiscal.inDoubt = true
+      Object.assign(json.row.fiscal, { state: 'unknown', inDoubt: true })
       return route.fulfill({ json })
     })
     const said: unknown[] = []

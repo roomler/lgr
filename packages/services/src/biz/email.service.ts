@@ -56,6 +56,23 @@ export interface SendEmailOptions {
   outboxId?: string
   /** False: no EmailLog row. Global relaying a master's mail keeps a receipt instead. */
   log?: boolean
+  /**
+   * #1411 (mend 3): the body the EmailLog row keeps instead of `html`, for a mail that carries a one-time credential (an
+   * activation, reset or invitation link): its text with the link withheld (`withoutLink`). A one-time code is never
+   * stored readable, and an org's EmailLog rows are in its backup bundle, which its administrator downloads.
+   */
+  logBody?: string
+}
+
+/**
+ * #1411 (mend 3): `html` with every copy of `link` (as written, and HTML-escaped) replaced by a note that it was withheld:
+ * what a mail carrying a one-time credential leaves in the mail log (`SendEmailOptions.logBody`).
+ */
+export function withoutLink(html: string, link: string): string {
+  const escaped = link.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+  let out = html
+  for (const form of new Set([link, escaped, link.replace(/&/g, '&amp;')])) if (form) out = out.split(form).join('[one-time link withheld]')
+  return out
 }
 
 /**
@@ -70,7 +87,13 @@ export interface SendEmailOptions {
  */
 export type SendEmailResult =
   | { ok: true; queued?: true }
-  | { ok: false; reason: 'not_configured' | 'provider_error'; detail?: string }
+  | {
+    ok: false
+    reason: 'not_configured' | 'provider_error'
+    detail?: string
+    /** The HTTP status the provider answered with. Absent on a network error or the timeout: the mail may have gone. */
+    httpStatus?: number
+  }
 
 /** SendGrid rejects messages over 30 MB encoded; stay well under it. */
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -114,7 +137,7 @@ async function logEmail(
         from: config.email.fromEmail,
         to: opts.to,
         subject: opts.subject,
-        body: opts.html,
+        body: opts.logBody ?? opts.html,
         status,
         error,
         entityType: e.entityType,
@@ -130,8 +153,8 @@ async function logEmail(
       from: config.email.fromEmail,
       to: opts.to,
       subject: opts.subject,
-      // Attachment CONTENT is never logged — only its name.
-      body: opts.html,
+      // Attachment CONTENT is never logged — only its name. #1411 (mend 3): nor a one-time link (`logBody`).
+      body: opts.logBody ?? opts.html,
       status,
       error,
       entityType: opts.entityType,
@@ -246,7 +269,7 @@ export async function sendEmail(opts: SendEmailOptions): Promise<SendEmailResult
     const detail = `SendGrid ${response.status}: ${body.slice(0, 500)}`
     console.warn(detail)
     await logEmail(opts, 'failed', detail)
-    return { ok: false, reason: 'provider_error', detail }
+    return { ok: false, reason: 'provider_error', detail, httpStatus: response.status }
   }
 
   await logEmail(opts, 'sent')

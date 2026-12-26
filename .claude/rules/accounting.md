@@ -36,7 +36,8 @@ Why each one exists, and what was built around it: [`docs/history/accounting.md`
 
 - ⚠ **A value opens only on the document and field it was sealed for.** That is what stops someone with
   database write access copying their own sealed IBAN onto a colleague's row. It also means a remapped
-  restore must re-seal: a new sealed model joins `SEALED_PATHS` in `personal-data/restore.ts`.
+  restore must re-seal: a new sealed model joins `SEALED_PATHS` in `personal-data/sealed-paths.ts` (which
+  `restore.ts` re-exports), and so becomes what a store's server refuses (#1387).
 
 - ⚠ **Routes send `employeeView`, an allow-list.** A new `Employee` field stays out of every response until
   someone adds it. Forms keep sealed values apart from their own state, which `usePendingChanges` writes to
@@ -44,6 +45,23 @@ Why each one exists, and what was built around it: [`docs/history/accounting.md`
 
 - A missing or wrong key is `PersonalDataLockedError`, a 503 named `personal_data_locked`: never a blank,
   and never a value stored in clear. Everything else keeps working.
+
+- ⚠ **An audit entry of payroll keeps field names only** (FR-25 §3.11, #1387): `audit-log.service.ts#storedChanges`,
+  where every entry is stored, writes each change's old and new values as `[REDACTED]` for `module: 'payroll'` or a
+  payroll entity type, a create's looked-up values included. It keeps exactly an id (a `…Id` field holding one), a
+  status word, the employee number and a reveal's reason from its closed set (`PAYROLL_REVEAL_REASONS`, which
+  `REVEAL_REASON` is built from). A field that is not a person's joins `plainPayrollValue` there, never a caller's own
+  diff: a caller cannot opt out.
+
+- ⚠ **The employee number is never an ЕГН** (#1387): it is kept in clear in every payroll entry and names each
+  employee entry. `payroll/employee-number.ts#employeeNumberIsNationalId` (ten digits whose checksum holds, with or
+  without separators, or as a run inside the number) is refused, 422 `employee_number_is_national_id`, on the
+  employee's create and update and in every import, before anything is written (the import checks each number it
+  would give first). A new path that writes `employeeNumber` asks it too.
+
+- ⚠ **A payroll entry's `entityName` is never free text** (#1387): the record's number (an employee's) or a label the
+  code makes (a run's `runAuditName`: its period and kind, never its `name`; an import's counts or month). A field a
+  person typed (a run's name, a contract's number, a timesheet's description) never names an entry.
 
 ## Bulgarian payroll (FR-25 P1, P2)
 
@@ -119,6 +137,12 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 
 - ⚠ **An imported opening restates the year before.** Adding lines across two imported years counts
   it twice, so a balance starts at the last one (`sumPostedLines`, `before`, `turnoverOnly`).
+
+- ⚠ **The books bound a period in the org's zone** (`books-ledger.ts#daysOf`, #1452), as every accounting report
+  does: a journal entry's `date` is not always a calendar date (a till sale's entry keeps its moment). An imported
+  opening keeps 00:00 UTC of its day, after the zone's 00:00 east of UTC, so the lines after it start at 00:00 of its
+  day in the zone (`accounting-books/opening.ts#openingStart`, `startsAt`, #1459), and an entry's fiscal period is the
+  org's month (`ensureFiscalPeriod`). The rule in full: [`reporting.md`](reporting.md), „A report's today …".
 
 - ⚠ **`contactId` belongs on a line whose analytic has a Contact.** The balance sheet splits 411 and
   401 by it; without it a debtor and a customer who paid in advance are netted, and the sheet still
@@ -326,8 +350,8 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
   amount; a receipt has no field for the supplier's invoice number.
 
 - ⚠ **A receipt is net, and worth its lines' unit cost.** Compare it with a row's base (`03-31` + `03-32`) and count a
-  match to the gross apart. Only a receipt booked by the API import carries the supplier's prices; a PDF receipt of an
-  existing article and the negative half of a разписка are at average cost.
+  match to the gross apart. Only a receipt booked by the API import carries the supplier's prices; a PDF receipt
+  carries them since #1602 (2026-12-23); one before that, of an existing article, and the negative half of a разписка are at average cost.
 
 - ⚠ **A receipt whose `invoiceId` names an outgoing document is a sale taken back**, never a purchase: leave it out.
 
@@ -370,3 +394,132 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 
 - **By hand:** `scripts/post-shadow-sales.ts --org <slug> --nightly [--execute]` is the same night, its window and its
   bound: a dry run says whether the bound would hold it, and `--execute` exits 3 when it does.
+
+## Personal data stays off a store's server (2026-12-19, FR-25 §3.11, #1387 S1)
+
+- ⚠ **`forOrg` never makes a fresh key row for an org that already holds sealed values.** Its row was lost or set
+  aside, and a new key would orphan every value sealed under the old one: the org is locked by name
+  (`PersonalDataLockedError` naming the org and the model) until the row is restored.
+- ⚠ **A master holds no `PERSONAL_DATA_KEK`, and its supervisor makes none** (`config.rs#api_secrets`). The custody
+  design (a KEK per node, keys sealed across a move) and the review that set it aside are in #1387's comments: if the
+  owner ever lets a master hold personal data, the recovery key (S2) comes first.
+- On a master `forOrg` refuses first, 409 `personal_data_on_lgrai_only` (`PersonalDataOffMasterError`), never the
+  KEK's words; a move's preflight (`personal_data_stays`), the master's import and a restore on a master refuse
+  personal data too (`personal-data/sealed-paths.ts`).
+- ⚠ **On a master every write route of the payroll API is refused before anything else** (`api/src/payroll/stays-on-lgrai.ts`,
+  a transform hook each payroll controller uses after `AppAuthService`; 409 `personal_data_on_lgrai_only`). The vault's
+  refusal is not enough: an employee with no personal field stores its salary in clear, and a generic run's calculate
+  writes gross and net. A new payroll controller uses it too, or the route-table walk of
+  `personal-data-on-master.flow.test.ts` fails. Reads stay allowed.
+- ⚠ **The border is ONE list, `PERSONAL_DATA_MODELS`** (`personal-data/sealed-paths.ts`): the key row, §3.11's models,
+  `LeaveBalance` and `Timesheet`. A model of personal data joins it, and so the preflight, a move's first import and a
+  restore on a master refuse it. Its words for a person are `PERSONAL_DATA_WORDS`: a detail never names a model.
+- ⚠ **A person never reads a `PersonalDataLockedError`'s reason**: it may name the org, a model, the KEK or the
+  runbook. `lockedAnswer` and `spaErrorHandler` answer `personalDataLockedBody` (words, a `ref`), and log the reason
+  under that ref.
+- ⚠ **A read never makes a key row.** A search by ЕГН asks `existingVault`, null with no row; only a write goes through
+  `forOrg`, which makes the first one. And `forOrg` reads the row again before it calls an org with sealed values and
+  no row locked: another process may have just made it.
+
+## A closed period refuses a post and a void; a books period never crosses an opening with entries before it (2026-12-21, #1459)
+
+- ⚠ **A closed or locked fiscal period, or year, refuses a post and a void** (`accounting.service.ts#closedPeriodReason`,
+  409 `period_closed`, the period or year named). Only the period and year of the entry's DAY in the org's zone are
+  read, never the `fiscalPeriodId` it carries, and a draft takes its day's period when it is made (`POST`, whatever its
+  body names, #1465) and when its date moves (`PUT`). A draft may still be made in a closed period: it moves nothing and
+  no report reads it. The books import and the shadow sales keep their own refusals.
+
+- ⚠ **An automatic posting into a closed period waits as a draft, never fails** (`auto-journal.service.ts#heldIfClosed`):
+  the invoice, payment, movement or till close it is for stands, its entry is a draft with `heldBack` (why), and the
+  journal's banner lists it (`GET /journal/postings`, `held`, `heldEntries`, by day, on the org's day, with Post), as
+  does the node's `postingHealth` (`held`). Posting it by hand clears `heldBack`. A new automatic posting goes through
+  `createPostingEntry`, or it posts into closed books.
+
+- ⚠ **An entry is undone by a reversal, never by a void, once its period is closed**
+  (`auto-journal.service.ts#createReversalEntry`). The reversal of a HELD entry is held too (`original_held`, naming
+  it): a plain draft would be lost, listed nowhere, and the original, once posted, undone by nothing. It posts only after
+  its original (409 `original_held`) and on or after its day (409 `reversal_before_original`, #1465), and goes the way
+  its original goes: deleted with its deleted draft, voided with it voided (#1465, below), never deleted alone (#1467). The cash settlement's retire voids a payment's entry in an open period and, in a
+  closed one, posts a reversal dated today, once per entry (`postingKey` `retired:<id>`), held if today's period is
+  closed.
+
+- ⚠ **A books period that crosses an imported opening with anything posted before it is refused**
+  (`books-ledger.ts#readingOf`, `PeriodCrossesOpeningError`, 422 `period_crosses_opening`: "The period crosses the
+  opening of 2026: read 2025 and 2026 apart."), in every book that adds up: the trial balances, the main book and the
+  chronology, through the reports and `/accounting/books/*`. The document journal adds nothing up and has no opening
+  column: it reads such a period (#1465). A trial balance is drawn inside one financial year,
+  and the opening restates the year before: read from its first day such a period counts December twice, read from the
+  opening it drops December unsaid. With nothing posted before the opening (the first year of books) the period starts
+  at it: the opening is its opening column, the turnover what moved from its day on. Never the opening as a movement:
+  it is no turnover. The reports page shows the refusal as a message (`reports.runner.periodCrossesOpening`).
+
+- ⚠ **The trial balance of a fiscal period or year reads the periods' days in the org's zone, never an entry's
+  `fiscalPeriodId`** (`accounting.service.ts#trialBalanceLines`): an entry made before #1452 carries the UTC month's
+  period, and every other report counts it in the org's month.
+
+## #1461's follow-ups: a withdrawn payment's reversal, a held reversal that follows its original (2026-12-21, #1465)
+
+- ⚠ **A withdrawn payment's entry and its `retired:` reversal are the payment's, never the invoice's own posting**
+  (`cash-sale-invoice.service.ts#ownEntriesOf`, `cash-settlement.service.ts#RETIRED`): an entry keyed `retired:*` and
+  the entry its key names are left out, whatever state the reversal is in. Taken for the invoice's own, they refused its
+  attach to a cash sale for ever (the original cannot be voided in its closed period), and the attach voided a held
+  reversal as an own draft, leaving the payment undone by nothing. They are left out even when the reversal is voided:
+  a reversal is voided only with its original (#1467, below), so then both are.
+
+- ⚠ **A draft entry is voided or deleted through `voidDraftEntry` / `deleteDraftEntry` (`accounting.service.ts`),
+  never a bare update or delete**: a reversal held for it goes with it, in one transaction. `voidJournalEntry` does the
+  same for a posted entry. Left behind, the reversal was refused for ever and listed on the banner for ever. Inside a
+  caller's transaction (#1467), the same is `voidDraftIn` / `voidPostedIn`.
+
+## An entry undone once, and its undo in its document's write (2026-12-21, #1467)
+
+- ⚠ **A document write and the undo of the journal entries it takes back are ONE transaction**
+  (`cash-settlement.service.ts#withEntryUndo`, `retireAutomaticPayments(payments, session)`): an edit of an issued
+  document with the cash settlement it asks for (`update-document.service.ts`, `settleWithin`: the edit's own write is
+  in it), an issue's or an import's settlement, an invoice attached to a cash sale. A failed undo answers 409
+  `entry_undo_failed` in our words (`EntryUndoError`, `spa-fallback.ts`), a refusal of ours quoted whole, and says what
+  stands: an edit "was left as it was"; an issue or import "is saved, and its payments were left as they were"; an attach
+  "is not attached yet" (claimed, its lease let go, its goods back already). The settlement's audit entry and event run
+  after the commit (`Settled.after`). Before mend 1 the edit was saved first, and kept beside a 409 saying it was not.
+  The attach voids its own issue draft in that transaction or refuses (`voidDraftOrRefuse`): one posted meanwhile,
+  skipped, left the sale in the books twice.
+
+- ⚠ **A reversal never stands without its original** (`accounting.service.ts`; any link: `reverses`,
+  `heldBack.originalId`, a `retired:<id>` key, `reversedIdOf` / `reversalsOf`):
+  - an original's void takes every reversal of it, in one transaction (`voidPostedIn`, `voidDraftIn`,
+    `reversalsGoWithIn`): a draft voided, a posted one voided with its balances, the whole refused (409 `period_closed`,
+    naming both) while either's books are closed;
+  - a reversal is not voided alone while its original is posted, nor deleted alone while it stands (409
+    `reversal_follows_original`), not posted before it nor dated before its day (409 `original_held`,
+    `reversal_before_original`), and its lines are not edited (`PUT /journal/:id`, 409 `reversal_lines`; its date is);
+  - a draft original is not deleted under a posted reversal (409 `reversal_stands`).
+  #1467's first cut refused the original's void until its posted reversal was voided by hand: between the two steps,
+  or stopped after the first, the original stood undone by nothing (cash back to 12). JE number gaps from an aborted
+  transaction are accepted (FR-22:312).
+
+- ⚠ **A reverted movement's reversal made before #1467 named nothing** (a held one lost `heldBack` when posted): migration
+  `0035-movement-reversal-names-its-original` links it from the movements (the reversal movement's `journalEntryId`;
+  its `reversalOf` movement's `journalEntryId` or `stock.movement.confirmed:<id>` entry), never from a description. A
+  withdrawn payment's is linked by its key. So every reversal LGR made is linked.
+
+## A posted entry balances, and a document's discount reaches its lines (2026-12-22, #1535)
+
+- ⚠ **No entry whose debits and credits differ is posted, in its currency or the base one, on any path.** One rule,
+  `services/biz/journal-balance` (`balanceProblem`, `settleRounding`): an automatic posting that does not balance waits as
+  a draft (`heldBack.code: 'unbalanced'`, on the journal's banner), its document stands; by hand it is refused (400), read
+  from the LINES, never from a body's totals; a books opening past a cent is refused whole (422 `opening_unbalanced`). A new
+  writer of a posted entry asks it: `unit/journal-balance.test.ts` lists them.
+- ⚠ **Only a difference rounding explains is settled, onto the revenue or expense line**, never the counterparty (it owes
+  the total) or the VAT (`settlingLineOf`), and it is logged. The bound of an invoice is `documentBound`: a cent a line and
+  one more, or half a cent a sum where its lines carry no rounding (`roundsLines`, or a line past two decimals). A wider bound hides
+  a wrong figure.
+- ⚠ **A draft from before #1535 balances in the base currency alone** (`settleDraft`): its own amounts can be off by units at
+  a small rate. A base that balances is what lets it post.
+- ⚠ **A save of the journal form replaces every line**: a field a line has and the form or the `PUT` schema does not name is
+  lost (`journal-entry-lines.ts`). A test of it runs the app compiled: `aot: false` drops nothing.
+- ⚠ **A hold goes only when a person posts the entry**: corrected, it is `ready`, still on the banner. The banner speaks from
+  `code`, never `reason` (English). A new code: the enum, the `dal` type, `heldEntries` (counts each), `OwedPostings.vue`.
+- ⚠ **A discount is spread over an imported document's lines only where the document gives it**
+  (`doc-import/document-discount.ts`): stated, or a whole percent the figures show, and only when its own net, VAT and total
+  agree. Any other gap stays, for a person to see. The whole percent is a guess (`guessedDiscount`): its warning says VERIFY,
+  which keeps the document out of the pre-selection.

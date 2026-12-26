@@ -923,7 +923,7 @@ describe('a price per unit is a price column, an amount stays money', () => {
     })
   }
 
-  it('the sheet writes a price as a number to four decimals, an amount to two', async () => {
+  it('the sheet writes a price as a number to four decimals at least, up to eight, an amount to two', async () => {
     const { generateReportExcel } = await import('reporting/excel/report.excel')
     const buffer = await generateReportExcel({
       title: 'Stock levels',
@@ -941,9 +941,9 @@ describe('a price per unit is a price column, an amount stays money', () => {
     let row: any
     wb.worksheets[0].eachRow(r => { if (r.getCell(1).value === 'Bolt') row = r })
     expect(row, 'the data row').toBeTruthy()
-    // A number, so the sheet still sorts and sums it; only the format says four.
+    // A number, so the sheet still sorts and sums it; only the format says four at least, up to eight (#1254).
     expect(row.getCell(2).value).toBe(0.0472)
-    expect(row.getCell(2).numFmt).toBe('#,##0.0000')
+    expect(row.getCell(2).numFmt).toBe('#,##0.0000####')
     expect(row.getCell(3).numFmt).toBe('#,##0.00')
   })
 })

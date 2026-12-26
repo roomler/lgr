@@ -73,7 +73,11 @@ jobs:
     # 40 minutes, and on jupiter one holds the suite's runner for half an hour (28 min there, 40 on
     # a mars runner, 2026-11-20..12-04).
     runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && vars.LGR_E2E_RUNNER || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
-    timeout-minutes: 60
+    # Measured on the hosted 2-core runner (#1220): the suite took 44 to 51 minutes on the nights of 2026-12-15 to
+    # 12-20, and about 52 without one retry on 12-22 (1065 tests, the unfinished tail estimated). The build and the
+    # install take 2, the master and node projects 3 to 4. At 60 two nights were cut with no result. 90 leaves half an
+    # hour for a slow runner and for retries (up to three minutes for a walk that times out on all three tries).
+    timeout-minutes: 90
     # For the `report` job. Empty when this job ended before its `findings` step.
     outputs:
       failed: ${{ steps.findings.outputs.failed }}

@@ -1,10 +1,14 @@
 import { Elysia, t } from 'elysia'
 import { can } from 'services/biz/access/evaluate'
+import { nodeRole } from 'config'
+import { PERSONAL_DATA_ON_LGRAI_ONLY } from 'services/biz/personal-data/personal-data.service'
 import { AuthService } from '../auth/auth.service.js'
 import { orgDao } from 'services/dao/org.dao'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { orgSettingsUpdate } from 'services/biz/org-settings-update'
+import { knownTimeZone } from 'services/biz/local-day'
 import { orgForClient, type IOrg } from 'db/models'
+import { PAYMENT_METHOD_KEYS } from 'config/deliveries'
 import {
   ACTIVITY_CODE_PATTERN, MAX_ACTIVITY_CODE_LENGTH, MAX_PLACE_OF_ISSUE_LENGTH, MAX_REPRESENTATIVE_LENGTH,
   ORG_IDENTITY_FIELDS, orgIdentityUpdate,
@@ -48,6 +52,12 @@ export const orgController = new Elysia({ prefix: '/org/:orgId' })
       // does not show: the default VAT rate, the accounts stock entries post to, the digest's Backups
       // section, and payroll's `engine`, without which a Bulgarian org's next run is the generic one.
       const { settings, ...given } = body as any
+      // FR-25 §3.11 (#1387): the engine that seals payroll is never chosen on a store's server.
+      if (settings?.payroll?.engine !== undefined && nodeRole() === 'master') return status(409, PERSONAL_DATA_ON_LGRAI_ONLY)
+      // #1402: a zone this runtime does not know is refused, never stored: every day and number of the org is counted in it.
+      if (settings?.timezone !== undefined && !knownTimeZone(settings.timezone)) {
+        return status(422, { code: 'unknown_time_zone', message: `"${String(settings.timezone).slice(0, 64)}" is not a time zone this server knows. Choose one such as Europe/Sofia.` })
+      }
       const written = orgSettingsUpdate(settings)
       // FR-25a: the company's three fields are stored trimmed, and one sent empty is cleared, so the company reads
       // exactly like one that never set it (its documents print as before). One not sent keeps what is stored.
@@ -124,10 +134,24 @@ export const orgController = new Elysia({ prefix: '/org/:orgId' })
             defaultCostingMethod: t.Optional(t.String()),
             allowNegativeStock: t.Optional(t.Boolean()),
           })),
-          // The cash register: selling below zero (FR-21.16) and selling with no printer connected.
+          // The cash register: selling below zero (FR-21.16), selling with no printer connected, and the close of a
+          // session somebody forgot (FR-9.11): on or off, at a time of the org's own day.
           cashRegister: t.Optional(t.Object({
             allowNegativeStock: t.Optional(t.Boolean()),
             requireConnectedDevice: t.Optional(t.Boolean()),
+            autoClose: t.Optional(t.Object({
+              enabled: t.Optional(t.Boolean()),
+              time: t.Optional(t.String({ pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' })),
+            })),
+          })),
+          // FR-35 (R6): the payment methods whose documents must be delivered. A list is a value: the one sent replaces the
+          // stored one, `[]` names none; never sent, the org reads the default (`config/deliveries`).
+          invoicing: t.Optional(t.Object({
+            deliveryRequiredPaymentMethods: t.Optional(t.Array(t.Union(PAYMENT_METHOD_KEYS.map(k => t.Literal(k))), { maxItems: PAYMENT_METHOD_KEYS.length })),
+            // #1485: a line without an article on a sales document; unset is allowed (`config/zero-lines`).
+            allowTypedLines: t.Optional(t.Boolean()),
+            // #1537: each line to the cent before the sum, on new documents; unset is no (`config/line-rounding`).
+            roundLines: t.Optional(t.Boolean()),
           })),
           payroll: t.Optional(t.Object({
             payFrequency: t.Optional(t.String()),

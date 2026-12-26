@@ -5,6 +5,7 @@ import { APP_IDS } from 'config/constants'
 import { logger } from 'services/logger'
 import { posRedirect } from './lib/pos-redirect.js'
 import { errorRef, schemaRejection, serverErrorMessage } from './lib/server-error.js'
+import { personalDataLockedBody } from './lib/personal-data-answer.js'
 import { isQueryTimeout } from 'db/plugins/query-time-limit'
 
 /**
@@ -240,15 +241,37 @@ export function spaErrorHandler(given?: OneSpaShell | Record<string, never> | nu
       set.status = 422
       return err.toBody()
     }
+    // #1467: a document write whose journal entries' undo failed, and so was not made (`cash-settlement.service.ts`,
+    // `withEntryUndo`): the cash settlement of an edit (with the edit) or an issue, and an invoice attached to a cash sale.
+    if (err?.name === 'EntryUndoError') {
+      set.status = 409
+      return { code: 'entry_undo_failed', message: err.message }
+    }
     // FR-20.81 (P3-6d): a legal number asked for while the series wait for the site's last numbers.
     if (err?.name === 'SeriesFrozenError') {
       set.status = 409
       return { code: 'series_frozen', message: err.message }
     }
+    // FR-25 §3.11 (#1387): personal data on a store's server, wherever a route reached the vault or a restore met it.
+    if (err?.name === 'PersonalDataOffMasterError') {
+      set.status = 409
+      return { code: err.code, message: err.message }
+    }
+    // FR-25 §3.12 (#1387): the org's personal data locked here, wherever a route let it through: a person's words and
+    // a reference; the reason (an org id, a model, a runbook) goes to the log only.
+    if (err?.name === 'PersonalDataLockedError') {
+      set.status = 503
+      return personalDataLockedBody(err, { method: request.method, path: pathOf(request) })
+    }
     // FR-29.23: the session could not be checked (its lookup failed): try again, never a sign-out (a 401 would be).
     if (err?.name === 'SessionCheckUnavailableError') {
       set.status = 503
       return { code: 'session_check_unavailable', message: err.message }
+    }
+    // #1628: the person's role could not be read: try again, never "no role" (a 403).
+    if (err?.name === 'RoleCheckUnavailableError') {
+      set.status = 503
+      return { code: 'role_check_unavailable', message: err.message }
     }
     // FR-29.26: a query that ran past the request's time limit (`db/plugins/query-time-limit.ts`). Logged with the route and the
     // shape of what it asked, never its values.

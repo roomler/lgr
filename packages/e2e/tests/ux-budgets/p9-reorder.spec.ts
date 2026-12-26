@@ -95,7 +95,7 @@ test('P9 reorder: below minimum, select all that match, create a supplier order,
 
   // ── 5. Create: the new draft opens ──
   await walk.click(dialog.getByTestId('order-create'), 'press „Create supplier order"')
-  await page.waitForURL(/\/invoicing\/orders\/[0-9a-f]{24}\/edit$/, { timeout: 15000 })
+  await page.waitForURL(/\/orders\/supplier-orders\/[0-9a-f]{24}\/edit$/, { timeout: 15000 })
   const id = page.url().match(/orders\/([0-9a-f]{24})\/edit/)![1]
   created.orders.push(id)
 

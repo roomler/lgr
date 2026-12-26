@@ -22,9 +22,9 @@ use crate::uplink::now_iso;
 pub const EVERY: Duration = Duration::from_secs(30);
 
 /// Write `state/status.json` every `every`, for as long as the supervisor runs. `root` is the
-/// versioned install, if this is one, and `running` the version that runs: the update helper's last
-/// attempt is read from the first and measured against the second.
-pub async fn run(sup: Arc<Supervisor>, file: PathBuf, data: PathBuf, oplog: Option<Arc<OplogWindow>>, root: Option<Root>, running: String, every: Duration) {
+/// versioned install, if this is one: the update helper's last attempt is read from it and measured
+/// against the version whose API serves.
+pub async fn run(sup: Arc<Supervisor>, file: PathBuf, data: PathBuf, oplog: Option<Arc<OplogWindow>>, root: Option<Root>, every: Duration) {
     let mut failing = false;
     loop {
         let oplog_window_secs = match &oplog {
@@ -33,7 +33,7 @@ pub async fn run(sup: Arc<Supervisor>, file: PathBuf, data: PathBuf, oplog: Opti
         };
         // FR-20 P1-2: read at every write, so a refusal shows within half a minute of the package
         // or the `update apply` that met it, and goes within half a minute of the next attempt.
-        let refused = crate::updates::refused_of(&running, root.as_ref().and_then(LastAttempt::load).as_ref());
+        let refused = crate::updates::refused_of(&sup.serving().version(), root.as_ref().and_then(LastAttempt::load).as_ref());
         let status = account(sup.status(), crate::preflight::disk_space(&data), oplog_window_secs, refused);
         match write(&file, &status) {
             Ok(()) => failing = false,
@@ -96,6 +96,36 @@ mod tests {
         let again: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!((again["version"].as_str(), again["oplogWindowSecs"].as_u64()), (Some("1.2.4"), Some(9)));
         assert!(!file.with_extension("json.tmp").exists());
+    }
+
+    /// B52: a refusal is measured against the version whose API serves, never the supervisor's own: handed over to, the
+    /// version refused once is no longer refused.
+    #[tokio::test]
+    async fn a_refusal_is_said_until_the_version_refused_is_the_one_that_serves() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, file) = (Root(dir.path().to_path_buf()), dir.path().join("status.json"));
+        LastAttempt::refused("2.0.0", "its database would not open the data").save(&root).unwrap();
+        let sup = Arc::new(Supervisor::new(Default::default()));
+        sup.set_home("1.0.0".into(), Some(root.clone()));
+        sup.serving().started(crate::serving::Api::double("1.0.0", "nowhere".into(), "secret".into()));
+        let task = tokio::spawn(run(sup.clone(), file.clone(), dir.path().to_path_buf(), None, Some(root), Duration::from_millis(10)));
+        let says = |refused: serde_json::Value| {
+            let file = file.clone();
+            async move {
+                for _ in 0..500 {
+                    let said = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+                    if said.is_some_and(|s| s["updateRefused"]["version"] == refused) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("the status never said {refused}");
+            }
+        };
+        says("2.0.0".into()).await;
+        sup.serving().double_handed_over(dir.path(), "2.0.0", "9.9.9");
+        says(serde_json::Value::Null).await;
+        task.abort();
     }
 
     /// FR-20 P1-2: a version the helper refused is said beside `database`, from the helper's own

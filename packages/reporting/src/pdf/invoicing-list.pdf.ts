@@ -1,3 +1,5 @@
+import { fullPrecision } from 'config/pos-totals'
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, formatQtyText } from 'config/price-precision'
 import { markdownToPdf, escHtml as esc, fmtDate, flattenHtml } from './base.pdf.js'
 import {
   HOUSE_CSS,
@@ -10,6 +12,7 @@ import {
 import type { InvoiceExportRow, ExportMode } from '../excel/invoicing-list.excel.js'
 import { computeAggregates, summaryLines, MONEY_COLUMN_KEYS, type MoneyColumnKey } from '../excel/invoicing-list.excel.js'
 import { exportI18n, statusLabel, paymentMethodLabel, docTypeLabel, type ExportLocale } from '../i18n.js'
+import { printLineColumns, type PrintLineSpec } from '../print-line-columns.js'
 
 interface ListOptions {
   title: string
@@ -24,6 +27,11 @@ interface ListOptions {
   logo?: string
   /** Issuer line printed in the page foot (org name / contacts). */
   footerText?: string
+  /**
+   * Detailed mode's line table with the line grid's columns (`lineColumns`, #1348), as a document's print takes them.
+   * The rows then carry their documents' whole lines. Left out, the legacy line columns.
+   */
+  lineSpec?: PrintLineSpec
 }
 
 type LineRow = NonNullable<InvoiceExportRow['lines']>[number]
@@ -31,6 +39,8 @@ type LineRow = NonNullable<InvoiceExportRow['lines']>[number]
 interface PdfColumnDef {
   key: string
   headerKey: keyof ReturnType<typeof exportI18n>['header']
+  /** The heading itself, for a column the export dictionary does not head (a line grid's column). */
+  heading?: string
   align?: 'left' | 'right'
   /** Relative column width. Actual percentages are computed from the picked set, so any
    *  column selection fills the page instead of squeezing the text columns to nothing. */
@@ -49,29 +59,30 @@ const NUMBER_LOCALE: Record<string, string> = { en: 'en-US', bg: 'bg-BG', de: 'd
  * Grouped, two-decimal amount in the reader's locale ("1 234,56" / "1,234.56"). Falls back to
  * a plain fixed-point string if the runtime lacks the locale data.
  */
-function money(n: number | undefined | null, locale?: string, decimals = 2): string {
+function money(n: number | undefined | null, locale?: string, decimals = 2, maxDecimals = decimals): string {
   if (n === null || n === undefined) return ''
   const value = Number(n)
   if (Number.isNaN(value)) return ''
   const tag = NUMBER_LOCALE[(locale || 'en').toLowerCase().split('-')[0]] || 'en-US'
   try {
-    return new Intl.NumberFormat(tag, { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(value)
+    return new Intl.NumberFormat(tag, { minimumFractionDigits: decimals, maximumFractionDigits: maxDecimals }).format(fullPrecision(value)) // #1373: the decimal value, not its float noise
   } catch {
     return value.toFixed(decimals)
   }
 }
 
-/** A unit price: as an amount, to four decimals („12.5000"), as every screen shows one (owner, 2026-12-07). */
+/**
+ * A unit price: as an amount, to four decimals at least („12.5000"), as every screen shows one (owner, 2026-12-07), and
+ * up to the eight a price keeps („0.00012345", #1254).
+ */
 function price(n: number | undefined | null, locale?: string): string {
-  return money(n, locale, 4)
+  return money(n, locale, PRICE_MIN_DECIMALS, PRICE_DECIMALS)
 }
 
-/** Quantities print without trailing zeros ("16", "2.5"), as on the invoice form. */
+/** Quantities print without trailing zeros ("16", "2.5"), as on the invoice form, up to eight decimals. */
 function qty(v: number | undefined | null): string {
   if (v === null || v === undefined) return ''
-  const n = Number(v)
-  if (Number.isNaN(n)) return ''
-  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3)))
+  return formatQtyText(v)
 }
 
 // Kept in lockstep with COLUMN_DEFS in invoicing-list.excel.ts and the UI catalog.
@@ -81,18 +92,19 @@ const COLUMN_DEFS: Record<string, PdfColumnDef> = {
   number:       { key: 'number',       headerKey: 'number',       weight: 16, modes: ['compact','detailed'], cell: (r) => esc(r.invoiceNumber) },
   type:         { key: 'type',         headerKey: 'docType',      weight: 12, modes: ['compact','detailed'], cell: (r, _l, _i, locale) => esc(docTypeLabel(r.type, locale)) },
   issueDate:    { key: 'issueDate',    headerKey: 'issueDate',    weight: 10, nowrap: true, modes: ['compact','detailed'], cell: (r) => fmtDate(r.issueDate) },
-  dueDate:      { key: 'dueDate',      headerKey: 'dueDate',      weight: 10, nowrap: true, modes: ['compact'],            cell: (r) => fmtDate(r.dueDate) },
+  dueDate:      { key: 'dueDate',      headerKey: 'dueDate',      weight: 10, nowrap: true, modes: ['compact','detailed'], cell: (r) => fmtDate(r.dueDate) },
   contactName:  { key: 'contactName',  headerKey: 'contactName',  weight: 25, modes: ['compact','detailed'], cell: (r) => esc(r.contactName) },
   contactTaxId: { key: 'contactTaxId', headerKey: 'contactTaxId', weight: 12, nowrap: true, modes: ['compact'],            cell: (r) => esc(r.contactTaxId) },
+  contactVatNumber: { key: 'contactVatNumber', headerKey: 'contactVatNumber', weight: 13, nowrap: true, modes: ['compact'], cell: (r) => esc(r.contactVatNumber) },
   status:       { key: 'status',       headerKey: 'status',       weight: 13, modes: ['compact','detailed'], cell: (r, _l, _i, locale) => esc(statusLabel(r.status, locale)) },
   currency:     { key: 'currency',     headerKey: 'currency',     weight: 9,  nowrap: true, modes: ['compact','detailed'], cell: (r) => esc(r.currency) },
-  subtotal:     { key: 'subtotal',     headerKey: 'subtotal',     weight: 11, nowrap: true, align: 'right', modes: ['compact'], cell: (r, _l, _i, locale) => money(r.subtotal, locale) },
-  taxTotal:     { key: 'taxTotal',     headerKey: 'taxTotal',     weight: 10, nowrap: true, align: 'right', modes: ['compact'], cell: (r, _l, _i, locale) => money(r.taxTotal, locale) },
+  subtotal:     { key: 'subtotal',     headerKey: 'subtotal',     weight: 11, nowrap: true, align: 'right', modes: ['compact','detailed'], cell: (r, _l, _i, locale) => money(r.subtotal, locale) },
+  taxTotal:     { key: 'taxTotal',     headerKey: 'taxTotal',     weight: 10, nowrap: true, align: 'right', modes: ['compact','detailed'], cell: (r, _l, _i, locale) => money(r.taxTotal, locale) },
   total:        { key: 'total',        headerKey: 'total',        weight: 11, nowrap: true, align: 'right', modes: ['compact','detailed'], cell: (r, _l, _i, locale) => money(r.total, locale) },
-  amountPaid:   { key: 'amountPaid',   headerKey: 'amountPaid',   weight: 10, nowrap: true, align: 'right', modes: ['compact'], cell: (r, _l, _i, locale) => money(r.amountPaid, locale) },
-  amountDue:    { key: 'amountDue',    headerKey: 'amountDue',    weight: 10, nowrap: true, align: 'right', modes: ['compact'], cell: (r, _l, _i, locale) => money(r.amountDue, locale) },
-  reference:    { key: 'reference',    headerKey: 'reference',    weight: 12, modes: ['compact'],            cell: (r) => esc(r.reference) },
-  paymentMethod:{ key: 'paymentMethod',headerKey: 'paymentMethod',weight: 12, modes: ['compact'],            cell: (r, _l, _i, locale) => esc(paymentMethodLabel(r.paymentMethod, locale)) },
+  amountPaid:   { key: 'amountPaid',   headerKey: 'amountPaid',   weight: 10, nowrap: true, align: 'right', modes: ['compact','detailed'], cell: (r, _l, _i, locale) => money(r.amountPaid, locale) },
+  amountDue:    { key: 'amountDue',    headerKey: 'amountDue',    weight: 10, nowrap: true, align: 'right', modes: ['compact','detailed'], cell: (r, _l, _i, locale) => money(r.amountDue, locale) },
+  reference:    { key: 'reference',    headerKey: 'reference',    weight: 12, modes: ['compact','detailed'], cell: (r) => esc(r.reference) },
+  paymentMethod:{ key: 'paymentMethod',headerKey: 'paymentMethod',weight: 12, modes: ['compact','detailed'], cell: (r, _l, _i, locale) => esc(paymentMethodLabel(r.paymentMethod, locale)) },
   // Line-level (detailed)
   lineNo:       { key: 'lineNo',       headerKey: 'lineNo',       weight: 4,  nowrap: true, modes: ['detailed'], cell: (_r, _l, i) => String(i ?? 0) },
   description:  { key: 'description',  headerKey: 'description',  weight: 30, modes: ['detailed'], cell: (_r, l) => esc(l?.description) },
@@ -111,6 +123,27 @@ const DEFAULT_COLUMNS: Record<ExportMode, string[]> = {
 
 /** Line-item columns; in detailed mode these are the only ones the line table may render. */
 const LINE_LEVEL = new Set(['lineNo','description','quantity','unit','unitPrice','discount','taxRate','lineTotal'])
+
+/**
+ * The line table's columns from the line grid's (#1348), as a document's print lays them out (`printLineColumns`): the
+ * description takes the most room and wraps, a code or a name a capped share and wraps, a figure its own width and never
+ * wraps. The list's table is `table-layout: fixed`, so the weights are its widths.
+ */
+function lineSpecColumns(spec: PrintLineSpec, locale?: string): PdfColumnDef[] {
+  return printLineColumns(spec, locale).map(col => ({
+    key: `line:${col.key}`,
+    headerKey: 'description',
+    heading: col.heading,
+    align: col.align === 'right' ? 'right' : 'left',
+    weight: col.size === 'desc' ? 30 : col.size === 'capped' ? Math.min(col.width, 14) : Math.max(4, Math.round(col.width * 0.8)),
+    nowrap: col.size === 'fit',
+    modes: ['detailed'],
+    cell: (_r, line, lineNo) => esc(line ? col.text(line, (lineNo ?? 1) - 1) : ''),
+  }))
+}
+
+/** Above this many line columns the detailed list turns landscape, as its compact table does above seven. */
+const UPRIGHT_LINE_COLUMNS = 8
 
 function pickColumns(mode: ExportMode, requested?: string[]): PdfColumnDef[] {
   const applicable = (keys: string[]) => keys
@@ -177,7 +210,7 @@ function widths(defs: PdfColumnDef[]): string[] {
 function headRow(defs: PdfColumnDef[], i18n: ReturnType<typeof exportI18n>): string {
   const w = widths(defs)
   const cells = defs.map((d, i) =>
-    `<th class="a-${d.align === 'right' ? 'right' : 'left'}" style="width:${w[i]}">${esc(i18n.header[d.headerKey])}</th>`,
+    `<th class="a-${d.align === 'right' ? 'right' : 'left'}" style="width:${w[i]}">${esc(d.heading ?? i18n.header[d.headerKey])}</th>`,
   ).join('')
   return `<thead><tr>${cells}</tr></thead>`
 }
@@ -298,12 +331,15 @@ export function buildListHtml(opts: ListOptions): { html: string; css: string; l
       : ['issueDate', 'contactName', 'status'])
       .filter(k => k !== 'number' && k !== 'total')
     const headDefs = headKeys.map(k => COLUMN_DEFS[k]).filter(Boolean)
-    const lineDefs = pickColumns('detailed', opts.columns)
+    const lineDefs = opts.lineSpec ? lineSpecColumns(opts.lineSpec, locale) : pickColumns('detailed', opts.columns)
+    landscape = !!opts.lineSpec && lineDefs.length > UPRIGHT_LINE_COLUMNS
 
     body = opts.rows.map(r => {
+      // A field the document leaves empty (a contact with no EIK or VAT number) is left out, never printed as a bare label.
       const meta = headDefs
-        .map(d => `${esc(i18n.header[d.headerKey])}: ${d.cell(r, undefined, undefined, locale)}`)
-        .filter(Boolean)
+        .map(d => ({ label: esc(i18n.header[d.headerKey]), value: d.cell(r, undefined, undefined, locale) }))
+        .filter(f => f.value.trim() !== '')
+        .map(f => `${f.label}: ${f.value}`)
         .join(' &nbsp;·&nbsp; ')
       const head = `
         <table class="doc-head">

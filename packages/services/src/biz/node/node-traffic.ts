@@ -45,6 +45,9 @@ const ROUTE_CARRIES: Readonly<Record<string, TrafficCarries>> = {
   'POST /idp/redeem': 'control',
   'GET /identity-changes': 'control',
   'GET /credential-changes': 'control',
+  // B39: lgrai.app's seal key, and a PIN set at the server sent up sealed to it. Identity, as the feeds are.
+  'GET /credential-seal': 'control',
+  'POST /credentials': 'control',
   'GET /moves': 'control',
   'GET /legal-series': 'control',
   // B42: where an org lives, asked before a server removes its old copy: an answer about the org, none of its data.
@@ -64,6 +67,8 @@ const ROUTE_CARRIES: Readonly<Record<string, TrafficCarries>> = {
   'POST /moves/:id/drained': 'move',
   'POST /moves/:id/failed': 'move',
   'GET /reconcile/ids': 'mirror',
+  'GET /reconcile/asked': 'mirror',
+  'POST /reconcile/start': 'mirror',
   'POST /reconcile/done': 'mirror',
   'POST /reconcile/kept-sales': 'mirror',
   // FR-20.42 (B29): a person joins an org by invitation. Identity, which a server linked at Control sends too.

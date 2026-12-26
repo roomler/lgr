@@ -37,6 +37,7 @@
     v-else-if="col.tierName"
     :model-value="tierPriceOf(priceTiers, col.tierName)"
     :decimals="PRICE_DECIMALS"
+    :min-decimals="PRICE_MIN_DECIMALS"
     density="compact"
     hide-details
     variant="underlined"
@@ -48,6 +49,7 @@
     v-else-if="PRICE_FIELDS.has(col.productField || '')"
     :model-value="productUpdate[col.productField!]"
     :decimals="PRICE_DECIMALS"
+    :min-decimals="PRICE_MIN_DECIMALS"
     density="compact"
     hide-details
     variant="underlined"
@@ -70,7 +72,7 @@
 import type { GRColumn } from '../composables/useGRColumns'
 import { tierPriceOf, type GRTier } from '../composables/gr-product-update'
 import { useProductTypes } from '../composables/useProductTypes'
-import { PRICE_DECIMALS } from '../composables/price-precision'
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS } from '../composables/price-precision'
 import DecimalField from './DecimalField.vue'
 
 // Presentational cell for one goods-receipt product-update column: a supplier bill's product columns and a goods

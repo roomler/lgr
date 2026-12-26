@@ -1,5 +1,5 @@
 import { FiscalDevice } from 'db/models'
-import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
+import { POD_ID, isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import { logger } from 'services/logger'
 import { getPrinter, isDeviceConnected, lostHereAt, printerRegistered } from './fiscal-device.service.js'
 import type { IFiscalPrinter } from './types.js'
@@ -52,11 +52,11 @@ export function justLost(at: Date | number | null | undefined, now = Date.now())
 
 /**
  * Held by another process right now: a live presence row that is neither this process's (one being registered here is
- * waited for, not "elsewhere") nor one an earlier run of it left at its own address (lgr#555).
+ * waited for, not "elsewhere") nor one of a process that is gone (`isOurs`).
  */
 async function heldElsewhere(t: BridgeTarget, self: string | null): Promise<boolean> {
   const row = await livePresence({ orgId: t.orgId, deviceNumber: t.deviceNumber })
-  return !!row && row.podId !== POD_ID && !(!!self && row.podAddr === self)
+  return !!row && !isOurs(row, self)
 }
 
 /** When the device's bridge was last lost anywhere, as the device row says. */
@@ -97,8 +97,11 @@ export async function holdForBridge(t: BridgeTarget, opts: { self?: string | nul
   if (isDeviceConnected(t.deviceId)) return null
   try {
     // This process's own stamp first: it is written the moment the socket closes, before the row is.
-    const lost = justLost(lostHereAt(t.deviceId)) || justLost(t.lostAt ?? (await storedLostAt(t)))
-    if (!lost || (await heldElsewhere(t, opts.self ?? null))) return null
+    const row = await livePresence({ orgId: t.orgId, deviceNumber: t.deviceNumber })
+    if (row && !isOurs(row, opts.self)) return null
+    // A row that still counts as live, of a process that is gone: it was ended hard with the bridge, and stamped no loss.
+    const leftBehind = !!row && row.podId !== POD_ID
+    if (!leftBehind && !justLost(lostHereAt(t.deviceId)) && !justLost(t.lostAt ?? (await storedLostAt(t)))) return null
   } catch (e: any) {
     logger.warn({ deviceNumber: t.deviceNumber, error: e?.message }, 'Fiscal bridge hold: could not read the device; not waiting')
     return null

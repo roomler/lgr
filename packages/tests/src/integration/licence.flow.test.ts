@@ -339,7 +339,10 @@ describe('a master enforces it', () => {
       const refused = await sale(t, sessionId)
 
       expect(refused.status).toBe(402)
-      expect(await refused.json()).toMatchObject({ code: 'licence_expired', action: 'a new till sale' })
+      const said = await refused.json()
+      expect(said).toMatchObject({ code: 'licence_expired', action: 'a new till sale' })
+      // #1455: renewing on lgrai.app is not all: the server must receive the licence, over its link or as a file.
+      expect(said.message).toContain('An administrator renews the licence on lgrai.app, and this server receives it over its link to lgrai.app, or as a licence file.')
       expect(t.sim.receipts).toHaveLength(0)
       expect(t.sim.executed.some(c => c.cmd === 0x90)).toBe(false)
       expect(await Invoice.countDocuments({ orgId: t.oid })).toBe(0)

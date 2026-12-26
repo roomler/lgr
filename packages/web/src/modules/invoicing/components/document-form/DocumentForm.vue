@@ -31,7 +31,7 @@
               <!-- Every document type can create its party here, a bill its supplier: a contact made from
                    this picker starts as the form's party role. -->
               <ContactAutocompleteWithCreate
-                ref="contactCreateRef"
+                ref="partyRef"
                 v-model="form.contactId"
                 :contacts="contacts"
                 :label="$t(config.partyLabelKey)"
@@ -44,6 +44,7 @@
                 @update:model-value="onContactChange"
                 @update:search="onContactSearch"
                 @contact-created="onContactCreated"
+                @contact-updated="onContactUpdated"
               />
               <v-btn
                 icon="mdi-magnify-expand"
@@ -65,7 +66,22 @@
                 :title="$t('invoicing.createContact')"
                 :aria-label="$t('invoicing.createContact')"
                 data-testid="create-contact-btn"
-                @click="contactCreateRef?.openCreateDialog()"
+                @click="partyRef?.openCreateDialog()"
+              />
+              <!-- The chosen party, edited in the same dialog (owner, 2026-12-13), by a person who may edit
+                   contacts. A draft re-takes its billing address; an issued document keeps what it was issued
+                   with (`parts/party.ts#onContactUpdated`). -->
+              <v-btn
+                v-if="form.contactId"
+                v-cap="'contacts.edit'"
+                icon="mdi-account-edit"
+                size="small"
+                variant="text"
+                color="primary"
+                :title="$t('invoicing.editContact')"
+                :aria-label="$t('invoicing.editContact')"
+                data-testid="edit-contact-btn"
+                @click="partyRef?.openEditDialog()"
               />
               <v-btn
                 v-if="form.contactId"
@@ -103,6 +119,35 @@
     <!-- No row of buttons here: what a document offers (save, issue, print, e-mail, the stock receipt…) is
          ONE list, `barActions`, that the shell draws under the title and again at the foot of the form. -->
 
+    <!-- #1580: an imported bill, or a copy of one, whose document prints no price for some goods: what they will come in at. -->
+    <v-alert v-if="unpriced && isDraftDoc" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="price-unstated">
+      {{ $t('invoicing.priceUnstated', { items: unpriced }) }}
+    </v-alert>
+
+    <!-- FR-35: a save refused because the document changed meanwhile (409 `document_changed`: a delivery, a payment, a
+         draft taken): the refusal above says it in the server's words; this reads the document as it is now (the edits
+         are dropped). Deliveries are named only on a document that has them. -->
+    <v-alert v-if="doc.documentChanged.value" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="document-changed">
+      <div class="d-flex align-center flex-wrap ga-2">
+        <span>{{ $t(deliveryScoped ? 'orders.deliveries.documentChanged' : 'orders.deliveries.documentChangedAny') }}</span>
+        <v-spacer />
+        <v-btn size="small" variant="outlined" prepend-icon="mdi-refresh" data-testid="document-changed-reload" @click="reloadChanged">
+          {{ $t('orders.deliveries.reloadDocument') }}
+        </v-btn>
+      </div>
+    </v-alert>
+
+    <VoidUnfinishedAlert
+      v-if="isEdit"
+      :document-id="(route.params.id as string)"
+      :number="invoiceNumber"
+      :type="config.apiType"
+      :direction="config.direction"
+      :status="invoiceStatus"
+      :state="doc.deliveryState.value"
+      @changed="doc.deliveryState.value = $event"
+    />
+
     <!-- FR-22 §5.2: asked to be issued, and not issued — the draft says why. -->
     <v-alert
       v-if="issueError && isDraftDoc"
@@ -115,6 +160,14 @@
       @click:close="issueError = ''"
     >
       {{ $t('invoicing.issueFlow.notIssued', { reason: issueError }) }}
+      <!-- #1247: nothing at the counter can give this credit note's money back: issue it by bank transfer. #1248: an
+           imported invoice's can, once its receipt is brought off the customer's slip. -->
+      <template v-if="issueByBankOffered || bringReceiptOffered" #append>
+        <div class="d-flex flex-wrap ga-2">
+          <v-btn v-if="bringReceiptOffered" size="small" variant="outlined" :disabled="issuing" data-testid="bring-receipt" @click="showBringReceipt = true">{{ $t('cashRegister.receipt.bringReceipt') }}</v-btn>
+          <v-btn v-if="issueByBankOffered" size="small" variant="outlined" :loading="issuing" data-testid="issue-by-bank" @click="issueByBank">{{ $t('cashRegister.receipt.issueByBank') }}</v-btn>
+        </div>
+      </template>
     </v-alert>
 
     <!-- FR-23: issued, and its receipt did not print. The money is taken again; on delivery it is the
@@ -158,6 +211,7 @@
     </v-card>
 
     <RecordPaymentDialog v-model="paymentDialog" :document="payableDoc" @recorded="onPaymentRecorded" />
+    <BringReceiptDialog v-model="showBringReceipt" :invoice="bringReceiptInvoice" then="issue" @brought="issueWithBroughtReceipt" />
 
     <SendEmailDialog
       v-model="showEmailDialog"
@@ -176,11 +230,33 @@
       :initial-columns="lastPrint.columns"
       :title="$t('common.print')"
       icon="mdi-printer"
-      :companion-docs="companionDocs"
+      :companion-docs="deliveryScoped ? undefined : companionDocs"
       collapsible-columns
       :line-choice="lineChoice"
       :confirm-label="printDialogFor === 'issue' ? $t('invoicing.issueFlow.issueAndPrint') : undefined"
-      @confirm="doc.onPrintDialogConfirm"
+      @confirm="onPrintConfirm"
+    >
+      <!-- FR-35: an invoice's or a note's protocols and certificates are its deliveries': the dialog makes one and
+           prints it with the document, or prints the existing ones again. Other documents keep their two boxes. -->
+      <template v-if="deliveryScoped" #companions>
+        <PrintDeliveryOption
+          ref="printDeliveryOption"
+          v-model="printDelivery"
+          :invoice-id="isEdit ? (route.params.id as string) : null"
+          :open="showExportDialog"
+          :editable="isEdit && printDialogFor !== 'issue' && !isDraft"
+          :deliverable="printDeliverable({ issuing: printDialogFor === 'issue', stored: isEdit, status: invoiceStatus })"
+        />
+      </template>
+    </ExportDialog>
+
+    <!-- FR-35: the document's deliveries and certificates (its Deliveries button). -->
+    <DocumentDeliveriesDialog
+      v-if="deliveryScoped && isEdit"
+      v-model="deliveriesOpen"
+      :invoice-id="route.params.id as string"
+      :document-number="invoiceNumber"
+      @changed="doc.deliveryState.value = $event"
     />
 
     <!-- Owner, 2026-12-10: a bill's „Print Stock Movement" asks which prices to print before it prints anything. -->
@@ -193,7 +269,9 @@
       :proposals="transferProposals"
       :all-resolvable="transferAllResolvable"
       :confirming="transferConfirming"
+      :negative-allowed="transferNegativeAllowed"
       @confirm="confirmTransfers"
+      @issue-without="issueWithoutTransfers"
     />
 
     <IssuePaymentConfirmDialog :ask="paymentConfirm" @answer="answerPayment" />
@@ -223,26 +301,8 @@
             </router-link>
             <div class="text-caption mt-1">{{ $t('invoicing.cashSaleInvoice.linesFromSale') }}</div>
           </v-alert>
-          <v-table density="compact" class="mb-2">
-            <thead>
-              <tr>
-                <th>{{ $t('common.description') }}</th>
-                <th class="text-end">{{ $t('invoicing.qty') }}</th>
-                <th class="text-end">{{ $t('invoicing.unitPrice') }}</th>
-                <th class="text-end">{{ $t('invoicing.taxRate') }}</th>
-                <th class="text-end">{{ $t('common.total') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(line, i) in form.lines.filter((l: any) => l.productId || l.description)" :key="i">
-                <td>{{ line.description }}</td>
-                <td class="text-end text-no-wrap">{{ line.quantity }} {{ line.unit }}</td>
-                <td class="text-end">{{ doc.fmtPrice(line.unitPrice) }}</td>
-                <td class="text-end">{{ line.taxRate }}%</td>
-                <td class="text-end">{{ doc.fmtCurrency(line.lineTotal) }}</td>
-              </tr>
-            </tbody>
-          </v-table>
+          <!-- #1351: in the invoice grid's columns (Subtotal by default), with its column dialog, still read only. -->
+          <CashSaleInvoiceLines :doc="doc" />
         </template>
         <template v-else>
           <!-- FR-22.31: a bill made from goods receipts. They booked the goods, so it moves none. -->
@@ -532,6 +592,7 @@ import AttachToCashSaleDialog from '../AttachToCashSaleDialog.vue'
 import ReceiptOverlapDialog from '../ReceiptOverlapDialog.vue'
 import DispatchOverlapDialog from '../DispatchOverlapDialog.vue'
 import RecordPaymentDialog from '../RecordPaymentDialog.vue'
+import BringReceiptDialog from '../BringReceiptDialog.vue'
 import StockTransferDialog from 'ui-shared/components/StockTransferDialog.vue'
 import IssuePaymentConfirmDialog from '../IssuePaymentConfirmDialog.vue'
 import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
@@ -543,13 +604,21 @@ import DateField from 'ui-shared/components/DateField.vue'
 import DocumentBanner from './DocumentBanner.vue'
 import DocumentUpperSection from './DocumentUpperSection.vue'
 import DocumentLineTable from './DocumentLineTable.vue'
+import CashSaleInvoiceLines from './CashSaleInvoiceLines.vue'
 import DocumentTotalsCard from './DocumentTotalsCard.vue'
+import { unpricedGoods } from '../../composables/document-form/document-payload'
 import { useDocumentForm, type UseDocumentFormOptions } from '../../composables/document-form/useDocumentForm'
 import { useBillReceipts } from '../../composables/document-form/useBillReceipts'
 import { useInvoiceDispatches } from '../../composables/document-form/useInvoiceDispatches'
 import type { DocumentTypeConfig } from '../../composables/document-form/types'
 import { COLLAPSE, withOutputActions } from '../../composables/document-form/form-actions'
 import { withoutProductColumns } from '../../composables/print-line-columns'
+import { inDeliveryScope } from 'config/deliveries'
+import type { PrintChoice, PrintDeliveryChoice } from '../../composables/document-form/types'
+import { printDeliverable, useDeliveryRequired } from '../../composables/deliveries'
+import PrintDeliveryOption from '../deliveries/PrintDeliveryOption.vue'
+import DocumentDeliveriesDialog from '../deliveries/DocumentDeliveriesDialog.vue'
+import VoidUnfinishedAlert from '../deliveries/VoidUnfinishedAlert.vue'
 
 const props = defineProps<{
   config: DocumentTypeConfig
@@ -567,8 +636,6 @@ const doc = useDocumentForm(props.config, { onBeforeCreate: props.onBeforeCreate
 const billReceipts = useBillReceipts(doc)
 // FR-22.61/.62: a sales invoice and the stock notes that delivered its goods.
 const invoiceDispatches = useInvoiceDispatches(doc)
-
-const contactCreateRef = ref<InstanceType<typeof ContactAutocompleteWithCreate> | null>(null)
 
 /** Same cap the print layout enforces, so the counter matches what will actually print. */
 const HEADER_NOTE_MAX = 300
@@ -625,6 +692,7 @@ const {
   smartButtons,
   formRef,
   issueDateRef,
+  partyRef,
   loading,
   form,
   contacts,
@@ -632,6 +700,7 @@ const {
   rules,
   onContactChange,
   onContactCreated,
+  onContactUpdated,
   onContactSearch,
   contactPickerOpen,
   onContactPicked,
@@ -664,6 +733,13 @@ const {
   lastPrint,
   lineChoice,
   issueError,
+  issueByBankOffered,
+  issueByBank,
+  bringReceiptOffered,
+  bringReceiptInvoice,
+  showBringReceipt,
+  issueWithBroughtReceipt,
+  issuing,
   loadError,
   refusal,
   dismissRefusal,
@@ -680,6 +756,7 @@ const {
   onPaymentRecorded,
   isDraftDoc,
   confirmTransfers,
+  issueWithoutTransfers,
   paymentConfirm,
   answerPayment,
   dispatchOverlap,
@@ -699,6 +776,7 @@ const {
   shortfalls: transferShortfalls,
   proposals: transferProposals,
   allResolvable: transferAllResolvable,
+  negativeAllowed: transferNegativeAllowed,
   confirming: transferConfirming,
 } = doc.transfer
 
@@ -714,6 +792,7 @@ const lastEmailedTo = ref('')
 
 /** A draft carries a DRF- number; sending one to a customer would be a real mistake. */
 const isDraft = computed(() => invoiceStatus.value === 'draft')
+const unpriced = computed(() => unpricedGoods(form.lines))
 
 const contactEmail = computed(() => (selectedContact.value as any)?.email || '')
 
@@ -772,6 +851,58 @@ watch(
   { immediate: true },
 )
 
+// ── FR-35: deliveries ─────────────────────────────────────────────────────
+
+/** An invoice, a credit or a debit note (R2): its protocols and certificates are its deliveries'. */
+const deliveryScoped = computed(() => inDeliveryScope({ type: props.config.apiType, direction: props.config.direction }))
+const deliveriesOpen = ref(false)
+/** What the Print dialog chose of the deliveries (`PrintDeliveryOption`), read when it confirms. */
+const printDelivery = ref<PrintDeliveryChoice>({ create: false, quantities: null, withCertificate: false, reprintDeliveries: [], reprintCertificates: [] })
+const deliveryRequiredOf = useDeliveryRequired()
+
+async function reloadChanged() {
+  doc.documentChanged.value = false
+  await doc.loadDocument()
+}
+
+const printDeliveryOption = ref<{ reload: () => Promise<void> } | null>(null)
+
+async function onPrintConfirm(o: PrintChoice) {
+  const done = await doc.onPrintDialogConfirm(deliveryScoped.value ? { ...o, delivery: { ...printDelivery.value } } : o)
+  // A print refused with the dialog still open (an over-delivery since it opened, a role that makes none): what
+  // remains is read again, so the dialog shows the document as it is now.
+  if (done === false && showExportDialog.value) void printDeliveryOption.value?.reload()
+  return done
+}
+
+/**
+ * „Доставки (n)" beside Print: an issued invoice's or note's deliveries and certificates, counted, in a dialog (list,
+ * view, create, storno). Warning-coloured while its payment method requires delivery (R6) and it is not fully delivered.
+ */
+const deliveriesAction = computed<FormAction | null>(() => {
+  if (!deliveryScoped.value || !isEdit.value || isDraft.value) return null
+  const state = doc.deliveryState.value
+  const count = (state?.deliveryCount || 0) + (state?.certificateCount || 0)
+  const required = deliveryRequiredOf({
+    type: props.config.apiType,
+    direction: props.config.direction,
+    status: invoiceStatus.value,
+    paymentMethod: doc.form.paymentMethod,
+    deliveryStatus: state?.deliveryStatus,
+  })
+  return {
+    key: 'deliveries',
+    label: `${t('orders.deliveries.button')} (${count})`,
+    color: required ? 'warning' : '',
+    variant: 'outlined',
+    icon: required ? 'mdi-truck-alert-outline' : 'mdi-truck-delivery-outline',
+    handler: () => { deliveriesOpen.value = true },
+    testId: 'document-deliveries',
+    title: required ? t('orders.deliveries.requiredTooltip') : undefined,
+    collapse: COLLAPSE.deliveries,
+  }
+})
+
 /**
  * „Изпрати по имейл" in the action bars (FR-10.8): a saved outgoing document. A draft is blocked, and the
  * button says why: a DRF- number in a customer's inbox is worse than no e-mail at all. FR-10.9: once it has
@@ -807,7 +938,7 @@ const emailAction = computed<FormAction | null>(() => (isEdit.value && props.con
  * e-mail and print sat in a third row inside the document.
  */
 const barActions = computed<FormAction[]>(() =>
-  withOutputActions(formActions.value, [emailAction.value, printAction.value, stockReceiptAction.value]),
+  withOutputActions(formActions.value, [emailAction.value, printAction.value, deliveriesAction.value, stockReceiptAction.value]),
 )
 
 /**

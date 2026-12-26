@@ -23,6 +23,15 @@ Every ⚠ and every never/always rule of this area's history, copied whole with 
 Why each one exists, and what was built around it: [`docs/history/access.md`](../../docs/history/access.md).
 `unit/claude-md.test.ts` fails when a ⚠ of that history is in neither this file nor `CLAUDE.md`.
 
+## Parts
+
+Each sub-area's rules are in a part of their own, so a session loads the sub-area it works on and not the whole area. A part loads by itself when a session reads or edits a file it names, inside the folder the session started in. **Working anywhere else (another worktree), read the part before you change its sub-area.**
+
+| Part | What is in it | Loads with |
+|---|---|---|
+| [`access/address-proof.md`](access/address-proof.md) | a proof or a change of a person's address (`addressTurns`), activation, reset and invitation codes, codes as credentials, restores of people, a proven address's credentials, a person's change of their own address, the reset-link, "Add now" and IdP code limits (#1411, #1426), the code an on-prem credential takes without a password (#1444) | `packages/services/src/biz/identity/**`, `packages/services/src/biz/auth.service.ts`, `packages/api/src/controllers/auth.controller.ts`, … (12 in all) |
+| [`access/linked-member-invitations.md`](access/linked-member-invitations.md) | a member a linked server made before invitations (B40): its invitation under the membership's id, its acceptance, confirmation and join, its renewal (#1412), and each invitation named on the wire (`offerId`, `replacesOfferId`, #1464, #1484) | `packages/services/src/biz/relay/invite-*`, `packages/services/src/biz/identity/member-*`, `packages/db/src/models/invite.model.ts`, … (12 in all) |
+
 ## People and their orgs (multi-org sign-in, 2026-10)
 
 - ⚠ A linked membership signs in with its **person's** password, never its legacy per-org
@@ -39,13 +48,27 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   (`identity_shared`), and never creates a user at an address that is already someone's
   (`identity_exists`: they invite instead). A person's NAME is still theirs to change: on their
   account page (`PUT /auth/profile`), and as an admin on their own row (the session's `iid`), never
-  their own email or password there.
+  their own email or password there (their address: `POST /auth/email`, #1426, in
+  [`access/address-proof.md`](access/address-proof.md)).
 
 - **Backups carry the people.** Each org bundle has an `Identity` section with the persons its
   users point at, password hash included (`backup-bundle.service.ts#PEOPLE_MODEL`). ⚠ A restore
   only ever INSERTS a missing person. It never updates, deletes or remaps one, in either mode,
   because the person is shared with other orgs and the live row holds the current password and
   `tokenVersion`. A rollback removes only the people that restore added.
+
+## Adding someone who already has an account (owner, 2026-12-13)
+
+- `POST /org/:orgId/user/add-existing { email, roleId? }` (`account.service#addExistingMember`, the Users page's
+  invitation dialog, "Add now") makes a membership without an invitation. Whoever may invite (`invites.manage`, the
+  route's floor; `users.edit` is not asked) gives a role within reach (`assertAssignable`), the join's steps follow,
+  and a switched-off membership here is switched on again with that role, never a second one.
+- ⚠ **Only someone the actor already works with**: an ACTIVE member of another org where the actor is active too
+  (`worksWith`). No account and a stranger get ONE answer, 422 `invite_instead`, same status and body: never answer
+  "no such account" or "not shared" apart, or the route tells who has an account. The role is decided before the
+  person is looked up, for the same reason.
+- No seat limit (an accepted invitation applies none) and no rule 3 (the person does not act; the owner's staff hold
+  passwords an administrator set). A linked server refuses it as its Add user (`invite_only`).
 
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 
@@ -55,6 +78,14 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   keys. A tab's session is in `sessionStorage`; `localStorage` only holds what a NEW tab starts in
   (adopted once, never read live). A tab reading localStorage directly would act in whichever
   org another tab switched to last, with a valid token: requests succeed, in the wrong org.
+
+- ⚠ **A link may name its org** (`?orgId=<id>`, #1447), on the pages `ui-shared/session/org-link.ts#ORG_LINK_PAGES`
+  lists (billing only: the grace mail's pay link). The router follows it before any page: it moves the tab into that
+  org only when `/auth/orgs` says `administrator` there (the role's `all`, never `role`, which is display only);
+  anyone else stays, and the page says why (`?orgLink=<reason>`, one warning per reason, #1455). ⚠ `administrator`
+  counts a role only in the membership's own org (`administratorMembers` reads `Role {_id, orgId, all}`, as
+  `administratorFilter` does, #1455): a `roleId` naming another org's Administrator role is no Administrator. Never `?org=`: the old dev handoff's, which
+  `safeReturnPath` drops, so a sign-in would lose the link.
 
 - **Downloads go through the session, never a plain link** (`useSessionDownload.ts`): an
   `<a href="/api/…">` carries only the session cookie (`__Host-auth`), which names the org this
@@ -172,6 +203,8 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   (`config/access/levels.ts`). A level is never stored: Save sends capabilities, and the server adds the helpers their
   forms read (`withImplied`). `summarize(grant)` gives the three lines under a role, in the editor and the Users
   dialog. Users and Invites show one Role select once the org has roles, the legacy controls until then.
+  ⚠ A box of the editor reads the GRANT (`can(grant, c)`, `levelOf(f, grant)`), never `selected`: an `all` role's
+  `caps` hold only the owner-granted ones, so the Administrator's extras read unticked until #1242.
 
 - ⚠ Permission sets stay reachable (the empty Roles page links there) while an org has no roles, and hold the roles'
   projections. Phase 3 removes them.
@@ -188,6 +221,13 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   which are what the goods cost). ⚠ A new report column that carries a cost says so.
   A report that is nothing but costs (`inventory-valuation`) carries `fieldGroup: 'costs'` itself: not listed, and
   404 to run, for a role without them (`canAccessReport`).
+
+- **A report is the role's per report** (FR-34.30 to .37, #1324): its own capability (`reports-<category>.<id>`,
+  `config/access/report-ids.ts`), the app, its data and its costs, by one rule (`report-caps.ts#opensReport`) that the
+  server's gate and the report pages read. ⚠ A new report needs its id in `report-ids.ts` and its line in
+  `REPORT_NEEDS` (`unit/access-report-types.test.ts` fails otherwise), and a NEW migration giving its capability to
+  every role holding `reports.view`, as `0031-report-capabilities` did (the templates get it from `REPORT_CAPS`).
+  ⚠ `reports.view` is no tick of the editor: a report or `supto.view` implies it (`withImplied`).
 
 - ⚠ Legacy grants every level with any product read (`PRICE_LEVEL_CAPS`, `LEGACY_CANNOT_WITHHOLD`): enforced only
   on `roles`, and a role hiding one is `needsRelease`. What sells implies the selling price; what writes prices
@@ -213,12 +253,46 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   a form gains a new way to put a price on a line: a price the form offers and the route refuses blocks the Seller's
   sale.
 
+- **Owner-granted capabilities** (owner, 2026-12-13; FR-13.26 P2): `config/access/catalogue.ts#OWNER_GRANTED`, today
+  `backup.restore` only. ⚠ `all` does NOT hold one (`grant.ts#can`): the Administrator holds it only when the org's
+  owner (the membership `Org.ownerId`) gives it, stored in `caps` beside `all: true`; an unedited built-in role keeps
+  its template and adds it (`roles.ts#grantOfRole`, never `edited`). No template ships one, the editor shows it as a
+  switch (never a level: `EDITOR_FEATURES` leaves it out), and `/auth/me` answers it in an Administrator's `caps`.
+  `role.service`: only the owner adds or removes one, on create, update and copy (403 `owner_only_capability`); the
+  owner's switch is `PUT /roles/:id { ownerCaps }`, alone in its body, allowed on the Administrator and on the owner's
+  own role, never on the NRA Auditor; a script's `setRoleCapsBySystem` keeps the ones a role holds. ⚠ A new
+  owner-granted capability: no `anyOf` route rule may name it (`accessRefusal` lets `all` through every rule).
+
 - **The SPA follows the role live** (`ui-shared/access/live-grant.ts`): `/auth/me` and every sign-in answer `access`
   (`{ all, caps, role }`, null for a person with no role). `sessionViewer()` carries it as `grant`, the only grant it has
   (FR-27 P3-5: the token carries no claims, and a viewer without its grant holds nothing), so every page gate and
   `useAccess()` follow it, reactively. ⚠ A page load or a new tab learns it before the router's first decision
   (`web/src/router.ts` awaits `whenAccessSettled`, one `/auth/me`). A response whose `x-access-version` is not the one held asks `/auth/me`
   again, once (`followAccessVersion`, from `useHttpClient`). The grant belongs to one membership (`id@orgId`).
+
+## A role that could not be read (2026-12-25, #1628)
+
+- ⚠ **A role read has three outcomes: a role, no role (403 `no_role`), and not read (503 `role_check_unavailable`).**
+  `access/live.ts` throws `RoleCheckUnavailableError` for the third, where the role is ASKED for: reading `user.access`
+  throws, so the guard, `can`, `grantOf` and `/auth/me` answer 503 with no line of their own, and a door that asks for no
+  role (a sign-out) stays open. Never catch a role read into null, false or "no": `mayAssign` is the yes-or-no of
+  `assertAssignable`, and a socket sends the code and closes.
+- ⚠ **Ask for the role before the step that cannot be undone** (a refresh token traded, a password, an address, a name):
+  a 503 after it says "try again" for something that is done.
+- ⚠ **A new membership is written WITH its role** (`startingRoleFields`), and that role is read (`startingRoleOf`) before
+  anything else is written: an invitation accepted, confirmed, registered by or signed in by a provider, a user an admin
+  makes. What fails after the join is never "try again" (asked again it is `already_member`): `enterJoined` signs the
+  person in as themselves, and they pick the org.
+- A till's own row not read is `desktop_check_unavailable`, a server's `server_check_unavailable` (uplink close 4503):
+  never `unauthenticated`, 4401 or 4403, on which each gives up or signs in anew. A master's LAN gate says it too.
+- ⚠ **In the SPA only a refusal (a 4xx but 401, 408 and 429) of `/auth/me` settles the grant** (`live-grant.ts`). A 5xx, a
+  gateway's too, a 401 the tab stays signed in after, or no answer leaves it unknown, and it is asked again by itself, quietly, at most 6 s apart.
+- ⚠ **Every page of an org waits until the grant is known** (`usePageAccess`), one no rule covers too, but a route marked
+  `meta.public` or `meta.person`. What runs outside a page asks for itself: a guard `accessSettled()` before it moves a
+  person, what a layout loads once `untilAccessSettled()` (`whenAccessSettled` waits for one answer, which may be none).
+- **A role, a person and a membership are remembered for 60 s, whatever the clock is set to**: `utils/moment.ts` takes the
+  greater age of the steady clock and the wall clock. ⚠ The steady clock does not count sleep on Linux; the wall clock does.
+  Only a machine that slept AND had its clock set back by as long serves an older entry.
 
 ## Test copies of real orgs, and the PROD / DEV badge (2026-11-09)
 

@@ -109,11 +109,23 @@ describe('rule 1 on a sales document: the Seller saves a price the form could ha
     expect(r.json.invoice.lines.map((l: any) => l.unitPrice)).toEqual([10, 8, 5])
   })
 
-  it('a price rounded on its way (under half the fourth decimal) is the same price; one beyond it is not', async () => {
+  // #1254: a price keeps eight decimals, so what rounding on its way may move is under half the eighth (the fourth until
+  // then, when 8.00004 was the same price as 8).
+  it('a price rounded on its way (under half the eighth decimal) is the same price; one beyond it is not', async () => {
     const contactId = await customer(shop)
-    expect((await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ productId: bolt, unitPrice: 8.00004 }]))).status).toBe(200)
-    const off = await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ productId: bolt, unitPrice: 8.0002 }]))
-    expect({ status: off.status, code: off.json?.code }).toEqual({ status: 403, code: 'price_not_offered' })
+    expect((await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ productId: bolt, unitPrice: 8.000000004 }]))).status).toBe(200)
+    for (const unitPrice of [8.00000002, 8.00004]) {
+      const off = await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ productId: bolt, unitPrice }]))
+      expect({ unitPrice, status: off.status, code: off.json?.code }).toEqual({ unitPrice, status: 403, code: 'price_not_offered' })
+    }
+  })
+
+  it('an offered price and a quantity of eight decimals are saved as they are (#1254)', async () => {
+    const contactId = await customer(shop)
+    const chip = String((await createTestProduct(shop._id, { name: 'Chip', sellingPrice: 0.00012345, unit: 'pcs', taxRate: 20 } as any))._id)
+    const r = await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ productId: chip, unitPrice: 0.00012345, quantity: 0.12345678 }]))
+    expect(r.status).toBe(200)
+    expect(r.json.invoice.lines.map((l: any) => [l.quantity, l.unitPrice])).toEqual([[0.12345678, 0.00012345]])
   })
 
   it('the Sales Consultant and the Administrator type what they like', async () => {
@@ -172,9 +184,11 @@ describe('rule 1 on a sales document: the Seller saves a price the form could ha
     expect(stored.lines.map((l: any) => [l.unitPrice, l.unit])).toEqual([[6.6, 'box']])
   })
 
-  it('a typed line (no article) is offered nothing: 0 goes through, a figure does not', async () => {
+  it('a typed line (no article) is offered nothing: a figure is refused, and so is 0 since #1485', async () => {
     const contactId = await customer(shop)
-    expect((await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ description: 'Delivery', unitPrice: 0, unit: 'pcs' }]))).status).toBe(200)
+    // #1485 (owner, 2026-12-21): no line of a sales document at unit price 0, whoever saves it.
+    const zero = await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ description: 'Delivery', unitPrice: 0, unit: 'pcs' }]))
+    expect({ status: zero.status, code: zero.json?.code }).toEqual({ status: 422, code: 'line_zero_value' })
     const r = await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ description: 'Delivery', unitPrice: 15, unit: 'pcs' }]))
     expect({ status: r.status, code: r.json?.code, lines: r.json?.lines }).toEqual({ status: 403, code: 'price_not_offered', lines: [{ line: 1, unitPrice: 15 }] })
   })
@@ -336,5 +350,49 @@ describe('at the till: no price is typed there, so a figure none of its prices i
     })
     expect(r.json?.code).not.toBe('price_not_offered')
     expect(r.status).toBe(200)
+  })
+})
+
+/**
+ * #1485 (owner, 2026-12-21): "Line item without article should be a per org config, and for pz and sf off (not allowed
+ * any more). For orgs where it is allowed, they should have a role with manual-price permission." The switch is
+ * `settings.invoicing.allowTypedLines`: unset or on, rule 1 holds for a typed line as before, and no line is at 0; off,
+ * a typed line is refused for every role before its price is asked.
+ */
+describe('#1485: a line without an article is the org\'s to allow', () => {
+  it('allowed (unset, then on): a typed figure is manual-price\'s, and no role saves one at 0', async () => {
+    for (const setting of [undefined, true]) {
+      if (setting !== undefined) await Org.updateOne({ _id: shop._id }, { $set: { 'settings.invoicing.allowTypedLines': setting } }).exec()
+      const contactId = await customer(shop)
+      const typed = (unitPrice: number) => invoiceBody(contactId, [{ productId: bolt, unitPrice: 10 }, { description: 'Delivery', unitPrice, unit: 'pcs' }])
+      const seller = await call(shopId, 'POST', '/invoices', tokens.seller, typed(15))
+      expect({ setting, status: seller.status, code: seller.json?.code, lines: seller.json?.lines }).toEqual({ setting, status: 403, code: 'price_not_offered', lines: [{ line: 2, unitPrice: 15 }] })
+      for (const role of ['seller', 'sales_consultant', 'admin']) {
+        const zero = await call(shopId, 'POST', '/invoices', tokens[role], typed(0))
+        expect({ setting, role, status: zero.status, code: zero.json?.code }).toEqual({ setting, role, status: 422, code: 'line_zero_value' })
+      }
+      for (const role of ['sales_consultant', 'admin']) {
+        const r = await call(shopId, 'POST', '/invoices', tokens[role], typed(15))
+        expect({ setting, role, status: r.status }).toEqual({ setting, role, status: 200 })
+      }
+    }
+    await Org.updateOne({ _id: shop._id }, { $unset: { 'settings.invoicing.allowTypedLines': 1 } }).exec()
+  })
+
+  it('off: refused for every role, the Administrator too, before its price is asked; article lines go through', async () => {
+    const off = await createTestOrg({ slug: 'lines-1485-off' } as any)
+    const offId = String(off._id)
+    await Org.updateOne({ _id: off._id }, { $set: { 'settings.invoicing.allowTypedLines': false } }).exec()
+    const article = String((await createTestProduct(off._id, { name: 'Bolt', sellingPrice: 10, unit: 'pcs', taxRate: 20 } as any))._id)
+    const contactId = await customer(off)
+    const before = await Invoice.countDocuments({ orgId: offId })
+    for (const role of ['seller', 'sales_consultant', 'admin']) {
+      const { token } = await member(off, role)
+      const r = await call(offId, 'POST', '/invoices', token, invoiceBody(contactId, [{ productId: article, unitPrice: 10 }, { description: 'Delivery', unitPrice: 15, unit: 'pcs' }]))
+      expect({ role, status: r.status, code: r.json?.code, lines: r.json?.lines }).toEqual({ role, status: 422, code: 'line_without_article', lines: [{ line: 2, problem: 'no_article' }] })
+      const ok = await call(offId, 'POST', '/invoices', token, invoiceBody(contactId, [{ productId: article, unitPrice: 10 }]))
+      expect({ role, status: ok.status }).toEqual({ role, status: 200 })
+    }
+    expect(await Invoice.countDocuments({ orgId: offId })).toBe(before + 3)
   })
 })

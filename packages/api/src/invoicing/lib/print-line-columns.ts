@@ -77,10 +77,22 @@ const ARTICLE_FIELDS = { code: 1, tariffCode: 1, type: 1, category: 1, categoryI
  *   reads them.
  */
 export async function printLineSpec(orgId: string, invoice: any, keys: readonly string[] | undefined, grant: Grant | null | undefined): Promise<PrintLineSpec | undefined> {
+  return lineSpecOf(orgId, invoice?.lines || [], keys, grant, invoice?.direction === 'incoming')
+}
+
+/**
+ * A list export's line table (`POST /invoicing/export/list`, #1348): `printLineSpec` over every document of the list at
+ * once, so the articles, their categories and the warehouses are read once for the whole list. A `gr:` column prints
+ * only when every document is incoming, as on a single document.
+ */
+export async function listLineSpec(orgId: string, invoices: readonly any[], keys: readonly string[] | undefined, grant: Grant | null | undefined): Promise<PrintLineSpec | undefined> {
+  const lines = invoices.flatMap((inv) => inv?.lines || [])
+  return lineSpecOf(orgId, lines, keys, grant, invoices.length > 0 && invoices.every((inv) => inv?.direction === 'incoming'))
+}
+
+async function lineSpecOf(orgId: string, lines: readonly any[], keys: readonly string[] | undefined, grant: Grant | null | undefined, productColumns: boolean): Promise<PrintLineSpec | undefined> {
   if (!keys) return undefined
-  const productColumns = invoice?.direction === 'incoming'
   const shown = visibleLineColumns(grant, keys).filter((k) => productColumns || !k.startsWith(PRODUCT_COLUMN_PREFIX))
-  const lines: any[] = invoice?.lines || []
   const idsOf = (field: string) => [...new Set(lines.map((l) => l?.[field]).filter(Boolean).map(String))]
   const readsArticles = shown.some((k) => k === 'code' || k === 'tariffCode' || k.startsWith(PRODUCT_COLUMN_PREFIX))
   const productIds = readsArticles ? idsOf('productId') : []

@@ -79,7 +79,7 @@ export async function pairPurchasesOf(orgId: string, period: string): Promise<Pu
 
   const contactIds = [...new Set(docs.map(d => d.contactId).filter(Boolean).map(String))]
   const contacts = new Map((await Contact.find({ orgId: { $in: billOrgs.map(o => oid(o.id)) }, _id: { $in: contactIds.map(oid) } })
-    .select('vatNumber taxId').lean<{ _id: unknown; vatNumber?: string; taxId?: string }[]>()).map(c => [String(c._id), c]))
+    .select('vatNumber taxNumber').lean<{ _id: unknown; vatNumber?: string; taxNumber?: string }[]>()).map(c => [String(c._id), c]))
 
   const bills: LgrBill[] = docs.map(d => {
     const c = d.contactId ? contacts.get(String(d.contactId)) : undefined
@@ -92,7 +92,7 @@ export async function pairPurchasesOf(orgId: string, period: string): Promise<Pu
       ...(d.taxEventDate ? { taxEventDate: d.taxEventDate } : {}),
       ...(d.vatPeriod ? { vatPeriod: String(d.vatPeriod) } : {}),
       currency: d.currency, total: d.total, taxTotal: d.taxTotal,
-      partnerIds: [c?.vatNumber, c?.taxId].filter((v): v is string => !!v),
+      partnerIds: [c?.vatNumber, c?.taxNumber].filter((v): v is string => !!v),
       ocr: markedImported(d),
     }
   })

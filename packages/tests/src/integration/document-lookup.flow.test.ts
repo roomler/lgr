@@ -100,14 +100,28 @@ beforeAll(async () => {
   const reservation = { _id: oid(), orgId: org._id, reservationNumber: 'RES-2026-00001', status: 'active', contactId: contact, source: 'stock', quantity: 1, createdAt: day(10) }
   await Reservation.collection.insertMany([reservation] as any[])
   ids.reservation = String(reservation._id)
-  // More movements than the lookup lists, one of them sharing a supplier order's number.
-  const movements = Array.from({ length: LOOKUP_LIMIT + 5 }, (_, i) => ({
+  // More movements than the lookup lists (twenty-five, as when it listed twenty), one sharing a supplier order's number.
+  const movements = Array.from({ length: 25 }, (_, i) => ({
     _id: oid(), orgId: org._id, movementNumber: `SM-2026-${String(i + 1).padStart(5, '0')}`, type: 'receipt', status: 'confirmed', date: day(11), lines: [],
   }))
   const sharedMovement = { _id: oid(), orgId: org._id, movementNumber: 'SHARED-1', type: 'transfer', status: 'confirmed', date: day(12), lines: [] }
   await StockMovement.collection.insertMany([...movements, sharedMovement] as any[])
   ids.movement = String(movements[0]!._id)
   ids.sharedMovement = String(sharedMovement._id)
+
+  // Owner, 2026-12-13: a part of a number finds it anywhere. QX7 begins two numbers and sits inside two, over three
+  // families and four dates; „imp-Qx8-1" is written in small letters; DOT.1 and DOTX1 differ only by a dot.
+  const movement = (number: string, d: number) => ({ _id: oid(), orgId: org._id, movementNumber: number, type: 'receipt', status: 'confirmed', date: day(d), lines: [] })
+  await StockMovement.collection.insertMany([movement('QX7-0001', 3), movement('B-QX7-0001', 2), movement('imp-Qx8-1', 4)] as any[])
+  await Order.collection.insertMany([{ _id: oid(), orgId: org._id, orderNumber: 'QX7-0002', status: 'sent', issueDate: day(9), supplierGroups: [] }] as any[])
+  await Invoice.collection.insertMany([invoice('A-QX7-0003', { issueDate: day(15) }), invoice('DOT.1'), invoice('DOTX1')] as any[])
+  // Ten numbers carry MANY- and an eleventh MANY: ten match one, eleven the other, and no family holds eleven.
+  await StockMovement.collection.insertMany(Array.from({ length: 6 }, (_, i) => movement(`MANY-0${i + 1}`, 1)) as any[])
+  await Invoice.collection.insertMany([
+    invoice('X-MANY-07', { issueDate: day(20) }), invoice('X-MANY-08', { issueDate: day(21) }),
+    invoice('X-MANY-09', { issueDate: day(22) }), invoice('X-MANY-10', { issueDate: day(19) }),
+  ] as any[])
+  await Order.collection.insertMany([{ _id: oid(), orgId: org._id, orderNumber: 'MANYX11', status: 'sent', issueDate: day(2), supplierGroups: [] }] as any[])
 
   await rolesFromSets.up({ db: db() as any, log: () => {}, orgFilter: {} })
   await Org.updateOne({ _id: org._id }, { $set: { 'settings.access.model': 'roles' } }).exec()
@@ -176,17 +190,53 @@ describe('FR-31.22: a number finds its document', () => {
     expect(r.matches.find(m => m.family === 'supplierOrder')?.contactName).toBe('Demo Customer Ltd')
   })
 
-  it('as a prefix when nothing matches exactly, at most the limit, saying there are more', async () => {
+  it('when nothing matches exactly, the numbers that begin with it, then those that contain it, each newest first', async () => {
+    // A draft's own number carries INV-2026-0000 inside: it comes after the three that begin with it (one day, so the
+    // higher number first).
     const few = (await lookup('inv-2026-0000')).json
     expect(few.exact).toBe(false)
-    expect(numbers(few)).toEqual(['INV-2026-00001', 'INV-2026-00002', 'INV-2026-00003'])
+    expect(numbers(few)).toEqual(['INV-2026-00003', 'INV-2026-00002', 'INV-2026-00001', 'DRF-INV-2026-00008'])
+    // Over the families, by the date of each: a newer number that only contains it still comes after.
+    expect(numbers((await lookup('qx7')).json)).toEqual(['QX7-0002', 'QX7-0001', 'A-QX7-0003', 'B-QX7-0001'])
+    expect(numbers((await lookup('X7-000')).json)).toEqual(['A-QX7-0003', 'QX7-0002', 'QX7-0001', 'B-QX7-0001'])
+  })
+
+  it('a tail of a number finds it, in any case, and a pattern\'s characters are only characters', async () => {
+    expect((await lookup('qx7-0003')).json).toMatchObject({ exact: false, more: false, matches: [{ family: 'sales', number: 'A-QX7-0003' }] })
+    expect(numbers((await lookup('QX8')).json)).toEqual(['imp-Qx8-1'])
+    expect(numbers((await lookup('IMP-QX8-1')).json)).toEqual(['imp-Qx8-1'])
+    // A dot is a dot, not any character; an unclosed bracket is a bracket, not an error.
+    expect(numbers((await lookup('t.1')).json)).toEqual(['DOT.1'])
+    expect((await lookup('SM-.*')).json.matches).toEqual([])
+    const bracket = await lookup('X7-000)')
+    expect(bracket.status).toBe(200)
+    expect(bracket.json.matches).toEqual([])
+  })
+
+  it('an exact number still wins over the numbers that contain it', async () => {
+    const r = (await lookup('QX7-0001')).json
+    expect(r.exact).toBe(true)
+    expect(numbers(r)).toEqual(['QX7-0001'])
+  })
+
+  it('at most ten, and "more" only when more than ten match over every family', async () => {
+    expect(LOOKUP_LIMIT).toBe(10)
+    const ten = (await lookup('many-')).json
+    expect(ten.matches).toHaveLength(10)
+    expect(ten.more).toBe(false)
+    // Eleven, none of the families holding more than six: the seven that begin with it, then the newest three of the
+    // four that contain it.
+    const eleven = (await lookup('many')).json
+    expect(eleven.more).toBe(true)
+    expect(numbers(eleven)).toEqual([
+      'MANYX11', 'MANY-06', 'MANY-05', 'MANY-04', 'MANY-03', 'MANY-02', 'MANY-01', 'X-MANY-09', 'X-MANY-08', 'X-MANY-07',
+    ])
+    // Twenty-five of one family, one day: the ten highest numbers.
     const many = (await lookup('SM-2026')).json
     expect(many.exact).toBe(false)
     expect(many.matches).toHaveLength(LOOKUP_LIMIT)
     expect(many.more).toBe(true)
-    expect(numbers(many)[0]).toBe('SM-2026-00001')
-    // A pattern's own characters are only characters.
-    expect((await lookup('SM-.*')).json.matches).toEqual([])
+    expect(numbers(many)).toEqual(Array.from({ length: 10 }, (_, i) => `SM-2026-000${25 - i}`))
   })
 
   it('a number nothing carries, an empty one, and another org\'s', async () => {
@@ -212,6 +262,14 @@ describe('FR-31.22: a document the caller may not open is not found', () => {
     expect((await lookup('INV', 'storekeeper')).json.matches).toEqual([])
   })
 
+  it('a part of a number finds only what the role reads, and "more" counts only that', async () => {
+    expect(numbers((await lookup('qx7', 'seller')).json)).toEqual(['A-QX7-0003'])
+    expect(numbers((await lookup('qx7', 'storekeeper')).json)).toEqual(['QX7-0001', 'B-QX7-0001'])
+    const sales = (await lookup('many', 'seller')).json
+    expect(numbers(sales)).toEqual(['X-MANY-09', 'X-MANY-08', 'X-MANY-07', 'X-MANY-10'])
+    expect(sales.more).toBe(false)
+  })
+
   it('an anonymous caller is refused', async () => {
     const res = await app.handle(new Request(`http://localhost/api/org/${orgId}/lookup/documents?number=INV`))
     expect(res.status).toBe(401)
@@ -225,9 +283,11 @@ describe('FR-31.22: the lookup reads through the numbers\' indexes', () => {
     await db().collection('system.profile').drop().catch(() => { /* none yet */ })
     await db().command({ profile: 2 })
     try {
-      // Exact, by a draft number, several, a prefix, none, and for a role of one family.
-      for (const n of ['INV-2026-00001', 'DRF-INV-2026-00007', 'SHARED-1', 'inv-2026-0000', 'SM-2026', 'NOPE-1']) await lookup(n)
+      // Exact, by a draft number, several, a prefix, none, a part inside the number (owner, 2026-12-13), and for a
+      // role of one family.
+      for (const n of ['INV-2026-00001', 'DRF-INV-2026-00007', 'SHARED-1', 'inv-2026-0000', 'SM-2026', 'NOPE-1', 'qx7', 'X7-000', 't.1', 'many']) await lookup(n)
       await lookup('INV-2026', 'seller')
+      await lookup('qx7', 'seller')
     } finally {
       await db().command({ profile: 0 })
     }
@@ -240,5 +300,13 @@ describe('FR-31.22: the lookup reads through the numbers\' indexes', () => {
     expect(scans).toEqual([])
     // The draft numbers went through their own index.
     expect(ops.some(o => /IXSCAN \{ orgId: 1, draftNumber: 1 \}/.test(o.planSummary ?? ''))).toBe(true)
+    // A part inside the number is matched on the number index's keys: every family was asked so, and a document is
+    // read only when it is returned (no condition of those queries waits for the document itself).
+    const NUMBER_FIELDS = ['invoiceNumber', 'orderNumber', 'reservationNumber', 'movementNumber']
+    const inside = ops.filter(o => NUMBER_FIELDS.some(f => o.command?.filter?.[f] instanceof RegExp && !String(o.command.filter[f].source).startsWith('^')))
+    expect(new Set(inside.map(o => String(o.ns).split('.').slice(1).join('.')))).toEqual(new Set(collections.filter(c => c !== Contact.collection.collectionName)))
+    expect(inside.filter(o => !/^IXSCAN \{ orgId: 1, (direction: 1, )?(invoiceNumber|orderNumber|reservationNumber|movementNumber): 1 \}$/.test(o.planSummary ?? '')).map(o => `${o.ns}: ${o.planSummary}`)).toEqual([])
+    const fetchedMore = inside.filter(o => !o.command.filter.type && o.docsExamined > o.nreturned).map(o => `${o.ns}: ${o.docsExamined} read, ${o.nreturned} returned`)
+    expect(fetchedMore).toEqual([])
   })
 })

@@ -43,6 +43,10 @@ export interface Desktop {
   appVersion?: string
   capabilities?: { fiscalBridge?: boolean; serialPorts?: string[] }
   fiscalDeviceIds: string[]
+  /** Taken off this till and still held by it: let go once nothing prints there. */
+  leavingDeviceIds?: string[]
+  /** Held by one PC while another, connected as this same till, asks for them. */
+  twoPcsDeviceIds?: string[]
   startPath?: string
   lastSeenAt?: string
   clockSkewMs?: number
@@ -52,6 +56,8 @@ export interface Desktop {
   revokeReason?: string
   presence: DesktopPresence
   updateRecovery?: DesktopUpdateRecovery
+  /** #1287: since when a fetched version waits for a free moment on it. */
+  updateWait?: { version?: string; since?: string; busyUntil?: string }
 }
 
 export interface MintedCode {

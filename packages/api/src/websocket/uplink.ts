@@ -7,10 +7,11 @@ import { BSON, decodePage, type Page } from 'services/biz/replication/pages'
 import { BlobFrameError, decodeBlobChunk, isBlobFrame, type BlobChunk } from 'services/biz/replication/blob-frame'
 import { acceptChunk, blobUnavailable, wantBlobs } from 'services/biz/replication/mirror-blobs'
 import { config } from 'config'
-import { loadActiveNode, NodeError, sanitizeHealth, verifyNodeToken, type NodeTokenClaims } from 'services/biz/node/node.service'
+import { loadActiveNode, NODE_UNREAD, NodeError, sanitizeHealth, verifyNodeToken, type NodeTokenClaims } from 'services/biz/node/node.service'
 import { countTraffic } from 'services/biz/node/node-traffic'
 import { meetsMinimum } from 'services/biz/desktop/version'
 import { issueLicences, licenceTerms } from 'services/biz/licence/licence-issue.service'
+import { recordHomeFacts } from 'services/biz/licence/grace-admins'
 import { logger } from 'services/logger'
 import { isTunFrame } from 'services/biz/tunnel/tunnel-frame'
 import { setTunnelSocketLookup } from '../tunnel/sockets.js'
@@ -47,7 +48,8 @@ import { podAddr } from '../tunnel/pod.js'
  * link level changed), 4411 refused while another boot holds this server's place.
  *
  * Control (FR-20.57, FR-20.58, plan step P2-3a): the master's `health` every 60 s on the interactive
- * socket is kept on its node; a master older than `NODE_MIN_MASTER_VERSION` is answered
+ * socket is kept on its node (#1445: its `orgAdmins`, the admins' identity ids of each org homed there, on each org's
+ * `LicenceGrace` row instead, for the grace mail); a master older than `NODE_MIN_MASTER_VERSION` is answered
  * `master_outdated`, and is not trusted for pages or the tunnel while it stays connected for updates.
  *
  * Licences (FR-20.55, plan step P2-3b), on the interactive socket only: one per entitled org in
@@ -73,7 +75,7 @@ export const DEAD_AFTER_MS = 75_000
 export const CONTEST_GRACE_MS = 10_000
 /** A contest older than this proves nothing any more: a master retries within five minutes at the latest. */
 export const CONTEST_OPEN_MS = 10 * 60_000
-export const CLOSE = { badRequest: 4400, unauthenticated: 4401, revoked: 4403, timeout: 4408, replaced: 4409, homeChanged: 4410, contested: 4411 } as const
+export const CLOSE = { badRequest: 4400, unauthenticated: 4401, revoked: 4403, timeout: 4408, replaced: 4409, homeChanged: 4410, contested: 4411, tryAgain: 4503 } as const
 /** One health frame per this long per socket is kept; the rest are dropped. */
 export const HEALTH_EVERY_MS = 20_000
 /** How often a connection's licences are re-checked, and resent even when nothing changed. */
@@ -241,6 +243,13 @@ export async function handleUplinkMessage(ws: any, raw: any): Promise<void> {
     if (conn.ch !== 'interactive' || conn.suspended || Date.now() - conn.lastHealthAt < HEALTH_EVERY_MS) return
     conn.lastHealthAt = Date.now()
     await ServerNode.updateOne({ _id: conn.nodeId, status: 'active' }, { $set: { health: sanitizeHealth(msg) } })
+    // #1445: the orgs homed on it, for the grace mail: their admins' identity ids, and their name, language and zone.
+    // Kept apart from `health` (never in it), on each org's `LicenceGrace` row. A failure here costs the list, never
+    // the frame: the supervisor sends it again within the hour.
+    if (msg.orgAdmins !== undefined) {
+      await recordHomeFacts(conn.nodeId, msg.orgAdmins)
+        .catch(e => logger.warn({ err: String(e), nodeId: conn.nodeId }, 'The org admins a server sent were not kept'))
+    }
     return
   }
   if (msg.t.startsWith('tun-')) {
@@ -279,8 +288,9 @@ function frameBytes(raw: any, bytes: Uint8Array | null): number {
 
 /**
  * One mirror page from an authenticated master, on its bulk socket (FR-20.64–20.66): applied, and
- * answered with where the mirror stands. ⚠ The node is the one the token proved at `hello`, never what
- * the page says; a socket under a clone alarm, or of a master global no longer talks to, sends none.
+ * answered with where the mirror stands (a refusal says it only to a master registered for the org, #1262).
+ * ⚠ The node is the one the token proved at `hello`, never what the page says; a socket under a clone
+ * alarm, or of a master global no longer talks to, sends none.
  */
 async function pageFrame(ws: any, conn: Conn, bytes: Uint8Array): Promise<void> {
   if (conn.ch !== 'bulk') {
@@ -310,7 +320,8 @@ async function pageFrame(ws: any, conn: Conn, bytes: Uint8Array): Promise<void> 
         resend: r.resend.map(x => ({ coll: x.coll, ids: BSON.EJSON.serialize(x.ids, { relaxed: false }) })),
       })
     } else {
-      send(ws, { t: 'page-refused', ...base, reason: r.refused, ...(r.detail ? { detail: r.detail } : {}), watermark: r.watermark, chainHash: r.chainHash })
+      // Where the mirror stands only when the result says it: never before the sender is proven registered for the org (#1262).
+      send(ws, { t: 'page-refused', ...base, reason: r.refused, ...(r.detail ? { detail: r.detail } : {}), ...(r.watermark === undefined ? {} : { watermark: r.watermark, chainHash: r.chainHash }) })
     }
   } catch (e) {
     logger.error({ nodeId: conn.nodeId, ...base, err: e instanceof Error ? e.message : String(e) }, 'Mirror: a page could not be applied')
@@ -369,6 +380,15 @@ async function blobFrame(ws: any, conn: Conn, bytes: Uint8Array): Promise<void> 
   }
 }
 
+/**
+ * #1628: the node's row could not be read. Closed, since nobody stays in on an unread row, and with a code the
+ * supervisor comes back after by itself: neither 4401 (a new token) nor 4403 (its registration is gone).
+ */
+function unread(ws: any): void {
+  send(ws, { t: 'error', ...NODE_UNREAD })
+  close(ws, CLOSE.tryAgain, NODE_UNREAD.code)
+}
+
 async function hello(ws: any, conn: Conn, msg: any): Promise<void> {
   if (msg.v !== 1 || msg.ch !== conn.ch || typeof msg.bootNonce !== 'string' || msg.bootNonce.length < 8 || msg.bootNonce.length > 64) {
     send(ws, { t: 'error', code: 'bad_hello', message: 'hello needs v 1, the URL\'s ch, and a bootNonce.' })
@@ -385,8 +405,9 @@ async function hello(ws: any, conn: Conn, msg: any): Promise<void> {
   try {
     node = await loadActiveNode(claims)
   } catch (e) {
-    const revoked = e instanceof NodeError && e.code === 'node_revoked'
-    send(ws, { t: 'error', code: e instanceof NodeError ? e.code : 'unauthenticated', message: e instanceof Error ? e.message : 'Refused.' })
+    if (!(e instanceof NodeError)) return unread(ws)
+    const revoked = e.code === 'node_revoked'
+    send(ws, { t: 'error', code: e.code, message: e.message })
     close(ws, revoked ? CLOSE.revoked : CLOSE.unauthenticated, revoked ? 'node_revoked' : 'unauthenticated')
     return
   }
@@ -605,8 +626,9 @@ export async function tickConn(ws: any, now = Date.now()): Promise<void> {
   try {
     node = await loadActiveNode(conn.claims)
   } catch (e) {
-    const revoked = e instanceof NodeError && e.code === 'node_revoked'
-    send(ws, { t: revoked ? 'revoked' : 'error', code: e instanceof NodeError ? e.code : 'unauthenticated', message: e instanceof Error ? e.message : 'Refused.' })
+    if (!(e instanceof NodeError)) return unread(ws)
+    const revoked = e.code === 'node_revoked'
+    send(ws, { t: revoked ? 'revoked' : 'error', code: e.code, message: e.message })
     close(ws, revoked ? CLOSE.revoked : CLOSE.unauthenticated, revoked ? 'node_revoked' : 'key_rotated')
     return
   }
@@ -798,8 +820,9 @@ export function isTrusted(ws: any): boolean {
 export function setupUplinkWS(app: any): void {
   app.ws(UPLINK_PATH, {
     open(ws: any) { handleUplinkOpen(ws, ws.data?.query?.ch) },
-    message(ws: any, message: any) { void handleUplinkMessage(ws, message) },
-    close(ws: any) { void handleUplinkClose(ws) },
+    // ⚠ Caught: a rejection let go here ends the API process, every socket with it (#1222).
+    message(ws: any, message: any) { handleUplinkMessage(ws, message).catch((err: unknown) => logger.error({ err }, 'uplink socket: a message failed')) },
+    close(ws: any) { handleUplinkClose(ws).catch((err: unknown) => logger.error({ err }, 'uplink socket: a close failed')) },
   })
   logger.info(`Uplink WebSocket endpoint registered at ${UPLINK_PATH}`)
 }

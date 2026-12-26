@@ -19,6 +19,8 @@
 import { ref, computed } from 'vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
 import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
+import { bringsForeignReceipt, refundGoesByBank } from 'ui-shared/cash-register/receipt-refusal'
+import { useAccess } from 'ui-shared/access/useAccess'
 import { stockReceiptLevelsQuery } from 'config/stock-receipt-price'
 import type { PrintSettings } from '../print-settings'
 import type { DocumentTypeConfig, PrintChoice, UseDocumentFormOptions } from './types'
@@ -33,6 +35,7 @@ import { useFormParty } from './parts/party'
 import { useFormLoad } from './parts/load'
 import { useFormStatus } from './parts/status'
 import { useFormPrint } from './parts/print'
+import { useFormLineChecks } from './parts/line-checks'
 import { useFormSaving } from './parts/saving'
 import { useFormIssue } from './parts/issue'
 
@@ -44,16 +47,16 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
   const state = useFormState(config)
   const {
     t, route, router, appStore, showError, feedback, vatRates, defaultVatRate, baseCurrency, localeCode, isEdit,
-    formRef, issueDateRef, loading, loadingContacts, contacts, warehouses, invoices, invoiceStatus, invoiceNumber,
+    formRef, issueDateRef, partyRef, loading, loadingContacts, contacts, warehouses, invoices, invoiceStatus, invoiceNumber,
     invoiceData, ledgerDialog, productPickerOpen, productPickerRowIdx, productPickerText, importDialogOpen,
     columnPickerOpen, selectedCols, availableLineColumns, activeLineColumns, lineColumnEntries, toggleCol, moveCol,
     reorderCol, selectAllCols, selectNoCols, resetColDefaults, isColActive, lineChoice, codeOf, uomOptions, withProductUpdate,
     onWithProductUpdateChange, foreignBillCurrency, productUpdateOffered, grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, form, selectedContact, paymentMethods, notesModel, markSaved, rules, orgUrl,
-    printNote, companionNote, companionNumbers, isDirtyNow,
+    printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow,
   } = state
   const totals = useFormTotals(state)
-  const { subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtPrice } = totals
+  const { subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtAmount, fmtPrice } = totals
   const lines = useFormLines(state)
   const {
     uniformTaxRate, onDocTaxRateChange, onDocWarehouseChange, showPlaceOfDeal, isPinnedDefaultWarehouse,
@@ -73,7 +76,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     onProductPicked,
   } = products
   const party = useFormParty(state, lines, pricing, gr, products)
-  const { onContactChange, onContactCreated, onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch } = party
+  const { onContactChange, onContactCreated, onContactUpdated, onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch } = party
   const load = useFormLoad(state, lines, gr, party)
   const { applyImportedDocument, loadDocument } = load
   const {
@@ -130,15 +133,20 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
       }
     : null))
 
+  // #1485: no line at 0 and no blank row on a document we issue, marked on its row; saving, issuing and converting ask.
+  const lineChecks = useFormLineChecks(state)
+  const { lineProblemOf, linesFit } = lineChecks
   const {
-    buildPayload, validate, saveIfNeeded, onSave, submitCreate, onSaveAndReceive, receiving, receiptOverlap, onConvert,
-    converting, convertingTo,
-  } = useFormSaving(state, totals, lines, load, opts)
+    buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onSave, onSaveParty, submitCreate, onSaveAndReceive, receiving,
+    receiptOverlap, onConvert, converting, convertingTo,
+  } = useFormSaving(state, totals, lines, load, opts, lineChecks)
   const {
-    issuer, issuing, issuingWithPrint, issueError, receiptError, lineRefusalOf, receiptTakesPayment, paymentDialog,
+    issuer, issuing, issuingWithPrint, issueError, receiptError, lineRefusalOf: issueRefusalOf, receiptTakesPayment, paymentDialog,
     payableDoc, onPaymentRecorded, deliveryReceiptDue, receiptInDoubt, paymentReceipts, printingReceipt,
-    printDeliveryReceipt,
-  } = useFormIssue(state, load)
+    printDeliveryReceipt, showRefusedIssue, dialogAnswers,
+  } = useFormIssue(state, load, lineChecks)
+  /** What a row is marked with: a line at 0 or a blank row first (#1485), else why the last issue was refused (FR-31.8). */
+  const lineRefusalOf = (line: any): string => lineProblemOf(line) || issueRefusalOf(line)
 
   // ── actions ──
   /**
@@ -166,6 +174,10 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
    */
   const savesIssued = config.docType !== 'cash_sale'
 
+  /** #1263: what an issue or a receive asks for first, said on its button while the party is missing. */
+  const partyHint = computed(() => (form.contactId ? undefined
+    : t(config.partyRole === 'supplier' ? 'invoicing.contactRequired.chooseSupplier' : 'invoicing.contactRequired.chooseCustomer')))
+
   const formActions = computed<FormAction[]>(() => {
     const save: FormAction = { key: 'save', label: t('common.save'), color: 'primary', handler: onSave, loading: loading.value, save: true }
     const outlinedSave: FormAction = { ...save, variant: 'outlined' }
@@ -182,7 +194,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     // primary one, so it comes first; plain Save keeps a draft.
     if (config.saveAndReceive && isDraftDoc.value) {
       const receive: FormAction = {
-        key: 'receive', label: t('invoicing.saveAndReceive'), color: 'primary', icon: 'mdi-package-down', handler: onSaveAndReceive, loading: receiving.value, primary: true,
+        key: 'receive', label: t('invoicing.saveAndReceive'), color: 'primary', icon: 'mdi-package-down', handler: onSaveAndReceive, loading: receiving.value, primary: true, title: partyHint.value,
       }
       return [receive, outlinedSave, importAction]
     }
@@ -204,8 +216,8 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     if (issuable && isDraftDoc.value) {
       const busy = issuing.value
       return [
-        { key: 'issue-print', label: t('invoicing.issueFlow.issueAndPrint'), color: 'primary', icon: 'mdi-printer-check', handler: onIssueAndPrint, loading: busy && issuingWithPrint.value, disabled: busy && !issuingWithPrint.value, primary: true, testId: 'issue-and-print' },
-        { key: 'issue', label: t(isDirtyNow.value ? 'invoicing.issueFlow.saveAndIssue' : 'invoicing.issueFlow.issue'), color: 'primary', variant: 'outlined', icon: 'mdi-send-check', handler: () => issueFromForm(null), loading: busy && !issuingWithPrint.value, disabled: busy && issuingWithPrint.value },
+        { key: 'issue-print', label: t('invoicing.issueFlow.issueAndPrint'), color: 'primary', icon: 'mdi-printer-check', handler: onIssueAndPrint, loading: busy && issuingWithPrint.value, disabled: busy && !issuingWithPrint.value, primary: true, testId: 'issue-and-print', title: partyHint.value },
+        { key: 'issue', label: t(isDirtyNow.value ? 'invoicing.issueFlow.saveAndIssue' : 'invoicing.issueFlow.issue'), color: 'primary', variant: 'outlined', icon: 'mdi-send-check', handler: () => issueFromForm(null), loading: busy && !issuingWithPrint.value, disabled: busy && issuingWithPrint.value, title: partyHint.value },
         outlinedSave,
         // A quote not issued yet is rarely converted next: where the bar is narrow these show as their icons.
         ...converts.map((c) => ({ ...c, collapse: COLLAPSE.followUp })),
@@ -260,12 +272,13 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
    * that go with it and the columns. Nothing has happened yet: closing the dialog saves nothing, issues
    * nothing and prints nothing. Its confirmation is what issues the document (`onPrintDialogConfirm`).
    *
-   * A form that cannot be saved says so here, before it asks anything: an answer given to a dialog should not
-   * be thrown away over a missing date. (What only the server can refuse — a draft with no customer is saved,
-   * and not issued — is still said after the dialog, on the draft: `issueError`.)
+   * A form that cannot be saved, or issued, says so here, before it asks anything: an answer given to a dialog
+   * should not be thrown away over a missing date, nor a missing customer (#1263: `partyChosen`). What only the
+   * server can refuse is still said after the dialog, on the draft: `issueError`.
    */
   async function onIssueAndPrint() {
     if (issuing.value) return
+    if (!partyChosen()) return
     if (isDirtyNow.value && !(await validate())) return
     printDialogFor.value = 'issue'
     showExportDialog.value = true
@@ -301,10 +314,15 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
    * the transfer dialog when a warehouse is short, `/send`. With `print` (what the Print dialog
    * chose), the issued document is printed that way, with the documents ticked to go with it; a print
    * that worked is where the next one starts. Nothing prints unless it was issued: a document that
-   * could not be issued stays a draft, and the form says why.
+   * could not be issued stays a draft, and the form says why. Without its party nothing is saved or
+   * asked (#1263). Issued — and printed, when that was asked — with nothing left to answer on the form,
+   * it returns to the document's list (#1264); the print is handed to the browser before the page changes.
    */
   async function issueFromForm(print: PrintChoice | null) {
     if (issuing.value) return
+    if (!partyChosen()) return
+    // #1485: a draft stored with a line at 0 is not issued (the server refuses it too); a dirty one is asked as it saves.
+    if (!(await linesFit()) || issuing.value) return
     issuing.value = true
     issuingWithPrint.value = !!print
     issueError.value = ''
@@ -312,16 +330,46 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
       const id = await saveIfNeeded()
       if (!id) return
       const outcome = await issuer.issue({ _id: id, type: config.apiType }, async () => {
-        await loadDocument()
-        if (print) await onExportSingle(print)
+        const read = await loadDocument()
+        let printed = true
+        if (print) printed = await onExportSingle(print)
+        if (read && printed && !waitsOnForm()) await leaveToList()
       })
       // Refused: the draft as stored, with the reason on it. ('transfer': the dialog is open, and
       // confirming it issues — and prints — the document.)
-      if (outcome === 'failed') await loadDocument()
+      if (outcome === 'failed') await showRefusedIssue()
     } finally {
       issuing.value = false
       issuingWithPrint.value = false
     }
+  }
+
+  /** FR-23: what an issued document still asks of the person on its form: a receipt that failed or is in doubt, or one due. */
+  const waitsOnForm = () => !!receiptError.value || deliveryReceiptDue.value || !!receiptInDoubt.value
+
+  /**
+   * #1247: a credit note refused because nothing at the counter can give its money back (its invoice was not paid
+   * there, or its receipt is another system's) is issued by bank transfer in one press: the method changes, the
+   * draft is saved and issued, as the refusal says to do by hand.
+   */
+  const issueByBankOffered = computed(() => config.apiType === 'credit_note' && config.direction === 'outgoing'
+    && refundGoesByBank(issuer.lastRefusal.value) && form.paymentMethod !== 'bank_transfer')
+  async function issueByBank() {
+    form.paymentMethod = 'bank_transfer'
+    await issueFromForm(null)
+  }
+
+  /**
+   * #1248: a credit note on an IMPORTED invoice paid at the counter can give its money back there after all: the receipt
+   * the other system printed is brought off the customer's slip (`BringReceiptDialog.vue`), and the note is issued
+   * again, its storno citing that receipt. Offered to whoever may storno a sale, as the route's rule asks.
+   */
+  const bringReceiptOffered = computed(() => config.apiType === 'credit_note' && config.direction === 'outgoing'
+    && bringsForeignReceipt(issuer.lastRefusal.value) && !!issuer.lastRefusal.value?.invoice?.id && useAccess().can('cash-sales.storno'))
+  const bringReceiptInvoice = computed(() => issuer.lastRefusal.value?.invoice ?? null)
+  const showBringReceipt = ref(false)
+  async function issueWithBroughtReceipt() {
+    await issueFromForm(null)
   }
 
   /** FR-22.21: a credit or debit note for this invoice — its form opens on the invoice's customer and lines. */
@@ -346,7 +394,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     // collections
     contacts, warehouses, invoices, loadingContacts, selectedContact,
     // refs
-    formRef, issueDateRef, loading, rules, ledgerDialog, productPickerOpen, productPickerRowIdx, productPickerText,
+    formRef, issueDateRef, partyRef, loading, rules, ledgerDialog, productPickerOpen, productPickerRowIdx, productPickerText,
     existingProductIds, columnPickerOpen, importDialogOpen, applyImportedDocument,
     // form
     form, notesModel,
@@ -361,10 +409,10 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     withProductUpdate, onWithProductUpdateChange, productUpdateOffered, foreignBillCurrency,
     grColumnsVisible, grCategories, setGRField, setGRTierPrice, uomOptions, paymentMethods, vatRates, defaultVatRate,
     // totals / format
-    subtotal, discountTotal, taxBase, taxTotal, documentTotal, computeLineTotal, computeLineSubtotal, uniformTaxRate,
+    roundsLines: state.roundsLines, subtotal, discountTotal, taxBase, taxTotal, documentTotal, computeLineTotal, computeLineSubtotal, uniformTaxRate,
     // doc-level single-value controls
     docTaxRate, docWarehouseId, onDocTaxRateChange, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
-    fmtCurrency, fmtPrice, baseCurrency, localeCode,
+    fmtCurrency, fmtAmount, fmtPrice, baseCurrency, localeCode,
     // actions / line ops
     formActions, smartButtons, addLine, removeLine, onAddLedgerLines, onProductSelected, onProductCleared,
     openProductPicker, onProductPicked, onProductsPicked, resolvePriceForLine, onLinePriceChange, onLinePriceManualChange,
@@ -372,10 +420,10 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     // one price for the whole document
     docPriceEnabled, docPriceKey, docPriceItems, docPriceLoading, hasPricedLines, loadDocPriceChoices, applyDocPrice,
     // #145: the customer's last price
-    lastPriceEnabled, useLastPrice, lastPriceLoading, onUseLastPriceChange, onContactChange, onContactCreated,
+    lastPriceEnabled, useLastPrice, lastPriceLoading, onUseLastPriceChange, onContactChange, onContactCreated, onContactUpdated,
     onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch,
     // export
-    showExportDialog, printNote, companionNote, companionNumbers, exportLoading, onExportSingle,
+    showExportDialog, printNote, companionNote, companionNumbers, deliveryState, documentChanged, exportLoading, onExportSingle,
     // FR-22.20: one click, the user's last settings; the options one click further
     lastPrint, onPrint, onPrintOptions,
     // the Print dialog: what it was opened to finish, and its answer („Издай и печатай" asks it first)
@@ -383,13 +431,15 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     // a supplier bill's „Складова разписка": the action opens the price dialog, the dialog prints
     stockReceipts, stockReceiptLoading, stockReceiptDialog, onPrintStockReceipt, printStockReceipt, stockReceiptAction,
     // persistence
-    buildPayload, onSave, submitCreate, isDirtyNow,
-    // FR-22.33: save and receive; and what a linker needs to reload the bill it changed
-    onSaveAndReceive, receiving, receiptOverlap, saveIfNeeded, loadDocument, markSaved,
+    buildPayload, onSave, onSaveParty, submitCreate, isDirtyNow,
+    // FR-22.33: save and receive; and what a linker needs to reload the bill it changed; #1264: the way back to the list
+    onSaveAndReceive, receiving, receiptOverlap, saveIfNeeded, loadDocument, markSaved, leaveToList,
     /** A linker that made this new document itself tells the view it is the same document (FR-22.16). */
     adoptCreated: (id: string) => opts.onCreated?.(id),
     // FR-22.17/.18: issue from the form, and the stock check in front of it
-    issuable, isDraftDoc, issuing, issueFromForm, issueError, lineRefusalOf,
+    issuable, isDraftDoc, issuing, issueFromForm, issueError, lineRefusalOf, issueByBankOffered, issueByBank,
+    // #1248: the receipt another system printed for an imported invoice, brought off the slip, and the issue again
+    bringReceiptOffered, bringReceiptInvoice, showBringReceipt, issueWithBroughtReceipt,
     // FR-31.6 / .8: what the shell says of a failed load (with Retry: `loadDocument`) and of a refused save.
     loadError: feedback.loadError,
     refusal: feedback.refusal,
@@ -397,14 +447,13 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     receiptError, receiptTakesPayment, deliveryReceiptDue, receiptInDoubt, paymentReceipts, printingReceipt,
     printDeliveryReceipt, paymentDialog, payableDoc, onPaymentRecorded,
     transfer: issuer.transfer,
-    confirmTransfers: issuer.confirmTransfers,
+    // The dialogs' answers issue the document too (`parts/issue.ts`): the transfers', and the stock notes' question.
+    ...dialogAnswers,
     // Owner, 2026-11-12: the payment method an outgoing invoice is issued with, confirmed first.
     paymentConfirm: issuer.paymentConfirm,
     answerPayment: issuer.answerPayment,
     // FR-22.61b: the question before an invoice dispatches goods a stock note already delivered, and its answers.
     dispatchOverlap: issuer.dispatchOverlap,
-    issueDespiteOverlap: issuer.issueDespiteOverlap,
-    overlapLinked: issuer.overlapLinked,
     // FR-22.27: place of deal
     showPlaceOfDeal,
     // FR-22.21 / FR-22.22

@@ -2,7 +2,7 @@ import { httpClient } from './useHttpClient'
 import { formatPrice } from '../format/format'
 
 /**
- * FR-28.24 — ONE result row for the two inline product searches (`ProductSearch`, the movement and price-list
+ * FR-28.24 — ONE result row for the two inline product searches (`ProductSearch`, the movement and count
  * field; `ProductLineDescription`, a document line's description). They stay two FIELDS, because they do two
  * jobs (a movement line must name an article; a document line is a description that may stay free text, with a
  * chip once an article is picked), but they stop being two SEARCHES: the same request, the same ten hits, the
@@ -49,6 +49,9 @@ export function hitStockText(stock: HitStock | undefined, ctx: HitTextContext): 
  * The price a hit shows: the one the line will start with (the selling price on a sales document, the purchase
  * price on a bill, a receipt or a supplier order). A price that is not in the answer — a role may not see it, FR-27
  * — is not in the hit either.
+ *
+ * ⚠ `currency` is the org's, never the article's own (#1587): an article is priced in the org's currency, and nearly every
+ * article of a live shop still says "BGN" beside a price in euro.
  */
 export function hitPriceText(
   product: Record<string, any>,
@@ -60,7 +63,7 @@ export function hitPriceText(
   const value = product[priceField]
   if (value === undefined || value === null || value === '') return ''
   // Four decimals, as the line's price field shows the price it starts with (FR-31 D-5).
-  return formatPrice(Number(value) || 0, product.currency || currency, { lang: locale })
+  return formatPrice(Number(value) || 0, currency, { lang: locale })
 }
 
 /** `SKU · unit · stock · price`, with whatever is not known left out. */

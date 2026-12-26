@@ -97,7 +97,7 @@ test('P4-storno: reverse a till sale, starting at the terminal', async ({ page }
   const tillTexts = await page.locator('.v-main').innerText()
   if (!/сторно|рекламац|върн/i.test(tillTexts)) walk.note('The till itself offers no return or storno: the cashier leaves the terminal for the transactions journal.')
 
-  // The top menus open on hover (FR-05): pointing at „Изходящи документи“ costs no click.
+  // The top menus open on a click only (owner, 2026-12-13): „Изходящи документи“ costs a click.
   await walk.menu('Изходящи документи', 'Касови продажби')
   await page.waitForURL(/\/invoicing\/cash-sales(\?|$)/)
 
@@ -135,7 +135,7 @@ test('P4-storno: reverse a till sale, starting at the terminal', async ({ page }
   await walk.shot('reversed')
   const rowAfter = (await row.innerText()).replace(/\s+/g, ' ').trim()
   const topAfter = (await rows.first().innerText()).replace(/\s+/g, ' ').trim()
-  walk.note(`After the storno: “${snackText}”; the sale’s row reads “${rowAfter}”, the storno’s “${topAfter}”. Nothing was printed (no fiscal device) and nothing says so. Back to the till is one more click (hover „Каса“ → „Терминал“), not counted.`)
+  walk.note(`After the storno: “${snackText}”; the sale’s row reads “${rowAfter}”, the storno’s “${topAfter}”. Nothing was printed (no fiscal device) and nothing says so. Back to the till is two more clicks („Каса“ → „Терминал“), not counted.`)
 
   const english = englishOnly(await page.evaluate(leafTexts, '.v-main, .v-snackbar'))
   if (english.length) walk.note(`English text in the journal: ${english.map(t => `“${t}”`).join(', ')}.`)

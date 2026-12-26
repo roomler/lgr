@@ -69,8 +69,8 @@ describe('the price part of a hit', () => {
     expect(hitPriceText({ sellingPrice: 0 }, 'sellingPrice', 'EUR', 'en-US')).toBe('€0.0000')
   })
 
-  it('uses the article\'s own currency, else the organization\'s', () => {
-    expect(hitPriceText({ sellingPrice: 5, currency: 'USD' }, 'sellingPrice', 'EUR', 'en-US')).toBe('$5.0000')
+  it('is in the organization\'s currency, whatever the article says: nearly every article of a live shop says "BGN" beside a price in euro (#1587)', () => {
+    expect(hitPriceText({ sellingPrice: 5, currency: 'BGN' }, 'sellingPrice', 'EUR', 'en-US')).toBe('€5.0000')
     expect(hitPriceText({ sellingPrice: 5 }, 'sellingPrice', 'EUR', 'en-US')).toBe('€5.0000')
   })
 })

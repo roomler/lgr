@@ -1,3 +1,5 @@
+import { QTY_DECIMALS, roundTo } from './price-precision'
+
 /**
  * FR-28 D-9 — how much to order of an article. Import-pure: the Products list's „To order" column
  * (`useProductList.toOrder`) and the order dialog's preview (`services/biz/orders-from-products.service.ts`)
@@ -17,9 +19,9 @@ export interface ReorderArticle {
 
 const num = (v: unknown): number => Number(v) || 0
 
-/** Where an article stands: on hand − reserved + on order. Rounded to what a quantity can hold (3 decimals). */
+/** Where an article stands: on hand − reserved + on order. Rounded to what a quantity can hold (`QTY_DECIMALS`). */
 export function reorderPosition(onHand: number, reserved: number, onOrder: number): number {
-  return +(num(onHand) - num(reserved) + num(onOrder)).toFixed(3)
+  return roundTo(num(onHand) - num(reserved) + num(onOrder), QTY_DECIMALS)
 }
 
 /** True when there is no minimum or maximum to order up to, or the article is a service. */
@@ -50,5 +52,5 @@ export function toOrderQuantity(article: ReorderArticle, position: number): numb
 export function suggestedOrderQuantity(article: ReorderArticle, position: number): number {
   if (hasNoReorderLevels(article)) return 1
   const target = num(article.maxStockLevel) > 0 ? num(article.maxStockLevel) : num(article.minStockLevel)
-  return Math.max(1, +(target - position).toFixed(3))
+  return Math.max(1, roundTo(target - position, QTY_DECIMALS))
 }

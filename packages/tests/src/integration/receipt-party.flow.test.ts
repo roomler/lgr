@@ -93,12 +93,10 @@ describe('a register receipt names its document\'s party (owner, 2026-12-08)', (
     const note = await refundedNote(w, inv)
     const to = await someoneElse(w)
 
+    // #1391: the note is made from the invoice and follows it, and its storno follows the note.
     expect((await moveTo(w, inv.id, to)).status).toBe(200)
-    // The invoice's receipt is the invoice's: the note's storno waits for the note.
     expect(await partyOf(inv.receipt._id)).toBe(String(to._id))
-    expect(await partyOf(note.storno._id)).toBe(inv.contactId)
-
-    expect((await moveTo(w, note.id, to)).status).toBe(200)
+    expect(await partyOf(note.id)).toBe(String(to._id))
     expect(await partyOf(note.storno._id)).toBe(String(to._id))
     const audit = await auditRow({ orgId: w.org._id, entityId: note.storno._id, action: 'update', 'changes.field': 'contactId' })
     expect(String(audit?.correlationId)).toBe(note.id)

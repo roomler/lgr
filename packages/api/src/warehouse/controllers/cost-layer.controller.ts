@@ -1,7 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
-import { getInventoryValuation, initializeCostLayers } from 'services/biz/costing.service'
+import { initializeCostLayers } from 'services/biz/costing.service'
 import { can } from 'services/biz/access/evaluate'
 
 /** FR-27.6 (A.4 note 8): a product's cost layers are its cost figures; a role without `products.costs` is refused. */
@@ -29,10 +29,6 @@ export const costLayerController = new Elysia({ prefix: '/org/:orgId/warehouse/c
 
     const result = await r.costLayers.findAll(filter, { page, size, sort: { [sortBy]: sortOrder } })
     return { costLayers: result.items, ...result }
-  }, { isSignIn: true })
-  .get('/valuation', async ({ params: { orgId }, query, user, status }) => {
-    if (!user) return status(401, { message: 'Unauthorized' })
-    return getInventoryValuation(orgId, query.warehouseId as string, query.productId as string)
   }, { isSignIn: true })
   .get('/product/:productId', async ({ params: { orgId, productId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })

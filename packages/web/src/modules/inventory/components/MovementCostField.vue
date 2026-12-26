@@ -17,6 +17,7 @@
     <DecimalField
       :model-value="modelValue"
       :decimals="PRICE_DECIMALS"
+      :min-decimals="PRICE_MIN_DECIMALS"
       density="compact"
       hide-details
       variant="underlined"
@@ -42,7 +43,7 @@
 import { useI18n } from 'vue-i18n'
 import PriceSelectButton from 'ui-shared/components/PriceSelectButton.vue'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
-import { PRICE_DECIMALS } from 'ui-shared/composables/price-precision'
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS } from 'ui-shared/composables/price-precision'
 import type { PriceOption } from 'ui-shared/composables/usePriceOptions'
 import { listStockLevels } from '../api/stock-levels'
 import { getProduct } from '../api/products'

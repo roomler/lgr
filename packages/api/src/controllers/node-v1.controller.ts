@@ -1,5 +1,6 @@
 import { Elysia, t } from 'elysia'
 import { config } from 'config'
+import { logger } from 'services/logger'
 import { NODE_LINK_LEVELS, ServerNode } from 'db/models'
 import { NodeAuth } from '../auth/node-auth.service.js'
 import { clientIp } from '../auth/client-ip.js'
@@ -10,10 +11,10 @@ import { documentJob, startDocumentJob } from 'services/biz/relay/documents-rela
 import { relayVatLookup } from 'services/biz/relay/vat-relay.service'
 import { proposeInvite, revokeInvite } from 'services/biz/relay/invite-relay.service'
 import { acknowledgeJoins, memberJoinsFor } from 'services/biz/identity/member-join.service'
-import { ServerReleaseError, openServerBundle, serverReleaseOffer } from 'services/biz/node/server-release.service'
+import { ServerReleaseError, offeredTo, openServerBundle, serverReleaseOffer } from 'services/biz/node/server-release.service'
 import { IdpError, redeem as redeemIdpCode } from 'services/biz/idp/idp.service'
 import { identityChangesFor } from 'services/biz/identity/identity-feed.service'
-import { OnpremCredentialError, credentialChangesFor } from 'services/biz/identity/onprem-credentials.service'
+import { OnpremCredentialError, cloudSealStatement, credentialChangesFor, receiveCredentials } from 'services/biz/identity/onprem-credentials.service'
 import { MoveError, copied, copyFailed, copyFor, movesForNode } from 'services/biz/move/move.service'
 import { orgHomeForNode, recordOldCopyRemoval } from 'services/biz/move/old-copy.service'
 import { drained } from 'services/biz/move/move-back.service'
@@ -21,7 +22,7 @@ import { keptSalesFor } from 'services/biz/move/kept-sales.service'
 import { SALE_COLLECTIONS, SALE_IDS_MAX } from 'services/biz/move/sale-ids'
 import { legalSeriesOf } from 'services/biz/move/promote.service'
 import { FENCED_CHUNK, fencedExportStatus, receiveFencedChunk } from 'services/biz/move/fenced-export.service'
-import { ReconcileRefused, mirrorIdsFor, reconcileReported } from 'services/biz/replication/reconcile'
+import { ReconcileRefused, asksFor, mirrorIdsFor, reconcileReported, reconcileStarted } from 'services/biz/replication/reconcile'
 import { BSON } from 'services/biz/replication/pages'
 import { countTraffic, nodeRouteName } from 'services/biz/node/node-traffic'
 import { relinkNode, rewelcomeNode } from '../websocket/uplink.js'
@@ -31,6 +32,7 @@ import {
   UPDATER_INSTALLERS,
   classifyDesktopAsset,
   desktopDownloadsConfigured,
+  desktopWayBacks,
   findDesktopRelease,
   updaterManifest,
 } from 'services/biz/desktop/release-download'
@@ -145,6 +147,8 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
    * ⚠ The master fetches the bytes from the public download endpoint, so the GitHub token never
    * leaves global. Nothing here is a trust boundary: each till verifies the updater signature
    * against a key pinned in its own binary, whoever served the file. 204: nothing to keep.
+   * `wayBack` (#1471): the published releases before it whose installers the master keeps too, for a till that
+   * fetches the version it runs as its way back.
    */
   .get('/desktop-release', async ({ set, status }: any) => {
     const release = configuredRelease('stable')
@@ -160,7 +164,13 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
         const m = await updaterManifest(release.version, platform)
         if (m) updater[platform] = { file: decodeURIComponent(m.url.slice(m.url.lastIndexOf('/') + 1)), signature: m.signature }
       }
-      return { version: release.version, notes: release.notes ?? null, minVersion: config.desktop.minVersion || null, files, updater }
+      // #1471 (item 2): the ways back its tills may fetch by version. Left out (not empty) when GitHub could not be
+      // asked: the master then keeps the ways back it has, and an empty list would drop them.
+      const wayBack = await desktopWayBacks(release.version).catch((e: unknown) => {
+        logger.warn({ version: release.version, err: e instanceof Error ? e.message : String(e) }, 'the desktop ways back could not be listed')
+        return undefined
+      })
+      return { version: release.version, notes: release.notes ?? null, minVersion: config.desktop.minVersion || null, files, updater, ...(wayBack ? { wayBack } : {}) }
     } catch (e) {
       if (e instanceof DesktopDownloadError) return status(e.statusCode === 404 ? 502 : e.statusCode, { code: e.code })
       throw e
@@ -173,10 +183,11 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
    * the digest beside it. 204: nothing offered. ⚠ Not a trust boundary: the master checks every byte
    * against keys built into its own package, and never takes a version older than its own.
    */
-  .get('/server-release', async ({ set, status }: any) => {
+  .get('/server-release', async ({ set, status, request }: any) => {
     const version = config.serverRelease.version
     try {
-      const offer = version ? await serverReleaseOffer(version) : null
+      // FR-20.126 (B47): a release that needs a desktop app, only to a master that reads that line.
+      const offer = version && offeredTo(request.headers.get('user-agent')) ? await serverReleaseOffer(version) : null
       if (offer) return offer
       set.status = 204
       return ''
@@ -296,6 +307,14 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
         assignRoleId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
         roleLabel: t.Optional(t.String({ maxLength: 120 })),
         expiresInHours: t.Optional(t.Integer({ minimum: 1, maximum: 720 })),
+        // B40: the id is a membership the server holds already, made there before B29 (`invite-relay.service.ts`).
+        existingMember: t.Optional(t.Boolean()),
+        // B40: the person that membership names on the server, which global refuses when it knows them.
+        memberIid: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+        // #1464: the invitation's own id, minted by the server; absent from a server before #1464.
+        offerId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+        // #1464 mend 1 (F2): a member's renewal names the invitation it renews (that one's `offerId`); absent, as before.
+        replacesOfferId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
       }),
     },
   )
@@ -311,6 +330,10 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
         proposalId: t.String({ pattern: '^[0-9a-f]{24}$' }),
         orgId: t.String({ pattern: '^[0-9a-f]{24}$' }),
         byIid: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        // #1464: the invitation it withdraws (route 1's `offerId`); absent, it is revoked by `proposalId` as before.
+        offerId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+        // #1484: the invitation the withdrawn one renews (route 1's `replacesOfferId`), a stray the cloud may hold live; absent, as before.
+        replacesOfferId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
       }),
     },
   )
@@ -387,6 +410,52 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
       throw e
     }
   })
+  /**
+   * B39 (FR-20.40): lgrai.app's seal key, signed by its identity key for this server: what a PIN set at the server is
+   * sealed to before it goes up. ⚠ Never 404 of its own: a 404 tells the server that this cloud does not have the route.
+   */
+  .get('/credential-seal', ({ node, status }: any) => {
+    try {
+      return { statement: cloudSealStatement(node) }
+    } catch (e) {
+      if (e instanceof OnpremCredentialError) return status(e.statusCode, { code: e.code, message: e.message })
+      throw e
+    }
+  })
+  /**
+   * B39 (FR-20.40): PINs set at this server (and removed there), each sealed to lgrai.app's seal key, kept as the account
+   * page keeps one; one result per item, in the order sent. ⚠ Only a PIN: a password is refused (`password_from_cloud`),
+   * so `kind` is any word here, to reach that refusal. ⚠ Never 404 of its own, as above. Mend 2 (ruling 2): `now` is the
+   * server's clock as it sent them; more than five minutes off lgrai.app's, 409 `clock_skew` with `skew` (`ahead`/`behind`). Mend 3 (ruling 2): a removal
+   * names the PIN it removes (`pinSetAt`, `pinClock`).
+   */
+  .post(
+    '/credentials',
+    async ({ node, body, status }: any) => {
+      try {
+        return await receiveCredentials(node, body.items, body.now)
+      } catch (e) {
+        if (e instanceof OnpremCredentialError) return status(e.statusCode, { code: e.code, message: e.message, ...e.extra })
+        throw e
+      }
+    },
+    {
+      body: t.Object({
+        now: t.String({ maxLength: 40 }),
+        items: t.Array(t.Object({
+          iid: t.String({ pattern: '^[0-9a-f]{24}$' }),
+          org: t.String({ pattern: '^[0-9a-f]{24}$' }),
+          kind: t.String({ maxLength: 20 }),
+          tv: t.Integer({ minimum: 0 }),
+          setAt: t.String({ maxLength: 40 }),
+          sealed: t.Union([t.String({ maxLength: 4096 }), t.Null()]),
+          // Mend 3 (ruling 2): a removal names the PIN it removes.
+          pinSetAt: t.Optional(t.String({ maxLength: 40 })),
+          pinClock: t.Optional(t.Union([t.Literal('lgrai'), t.Literal('here')])),
+        }), { maxItems: 500 }),
+      }),
+    },
+  )
 
   /**
    * FR-20.79 (plan step P3-6a): the moves of an org to this server, live or ended in the last
@@ -514,13 +583,14 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
     async ({ node, params, body, status }: any) => {
       if (!OBJECT_ID.test(params.id)) return status(404, { code: 'not_found' })
       try {
-        await copyFailed(node._id, params.id, body.reason)
+        await copyFailed(node._id, params.id, body.reason, body.code)
         return { ok: true }
       } catch (e) {
         return failMove(status, e)
       }
     },
-    { body: t.Object({ reason: t.String({ maxLength: 500 }) }) },
+    // #1387: `code`, why the server refused the copy (`personal_data_stays`); global keeps only the codes it words.
+    { body: t.Object({ reason: t.String({ maxLength: 500 }), code: t.Optional(t.String({ maxLength: 64, pattern: '^[a-z_]+$' })) }) },
   )
 
   /**
@@ -603,18 +673,33 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
     }
   })
 
-  /** The home journaled every id again; its journal stood at `head`. The copy is reconciled once its watermark gets there. */
+  /** B32: the reconciles the administrators of this server's orgs asked for by hand, and the start of one. */
+  .get('/reconcile/asked', async ({ node }: any) => ({ asks: await asksFor(node) }))
   .post(
-    '/reconcile/done',
+    '/reconcile/start',
     async ({ node, body, status }: any) => {
       try {
-        return await reconcileReported(node, body.orgId, { journalEpoch: body.journalEpoch, head: body.head, asked: body.asked })
+        return await reconcileStarted(node, body.orgId, { ask: body.ask, journalEpoch: body.journalEpoch })
       } catch (e) {
         if (e instanceof ReconcileRefused) return status(e.status, { code: e.code, message: e.message })
         throw e
       }
     },
-    { body: t.Object({ orgId: t.String({ maxLength: 24 }), journalEpoch: t.Integer({ minimum: 1 }), head: t.Integer({ minimum: 0 }), asked: t.Integer({ minimum: 0 }) }) },
+    { body: t.Object({ orgId: t.String({ maxLength: 24 }), ask: t.String({ maxLength: 64 }), journalEpoch: t.Integer({ minimum: 1 }) }) },
+  )
+
+  /** The home journaled every id again; its journal stood at `head`. The copy is reconciled once its watermark gets there. */
+  .post(
+    '/reconcile/done',
+    async ({ node, body, status }: any) => {
+      try {
+        return await reconcileReported(node, body.orgId, { journalEpoch: body.journalEpoch, head: body.head, asked: body.asked, ...(body.ask !== undefined ? { ask: body.ask } : {}) })
+      } catch (e) {
+        if (e instanceof ReconcileRefused) return status(e.status, { code: e.code, message: e.message })
+        throw e
+      }
+    },
+    { body: t.Object({ orgId: t.String({ maxLength: 24 }), journalEpoch: t.Integer({ minimum: 1 }), head: t.Integer({ minimum: 0 }), asked: t.Integer({ minimum: 0 }), ask: t.Optional(t.String({ maxLength: 64 })) }) },
   )
 
   /**

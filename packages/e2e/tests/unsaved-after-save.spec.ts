@@ -4,6 +4,8 @@ import { loginForApp } from './helpers/login'
 /**
  * FR-31.1 (#796): saving does not switch the unsaved-edits guard off. On the eight forms that stay open after a save,
  * an edit made after it was dropped on leaving without a word: the form had said "saved" once, and never asked again.
+ * Six are left: the owner took the price list's away (#1223), and the movement form returns to its list once saved
+ * (#1264).
  *
  * Each case: edit, Save, edit again, leave — the leave asks. And on the warehouse and the movement form, the two the
  * field test walks (§8): a form left untouched, and one left right after its save, never ask.
@@ -69,15 +71,6 @@ const cases: FormCase[] = [
     },
     field: { role: 'textbox', label: 'Name' },
     values: ['E2E Категория saved', 'E2E Категория edited after the save'],
-  },
-  {
-    name: 'price list',
-    open: async (api) => {
-      const { priceList } = await api.call('POST', '/warehouse/price-list', { name: `E2E Ценова листа ${stamp()}`, currency: 'EUR', items: [] })
-      return `/inventory/price-lists/${idOf(priceList)}/edit`
-    },
-    field: { role: 'textbox', label: 'Name' },
-    values: ['E2E Ценова листа saved', 'E2E Ценова листа edited after the save'],
   },
   {
     name: 'inventory count',
@@ -157,22 +150,50 @@ async function save(page: any) {
   await expect(saveButton(page)).not.toHaveClass(/v-btn--loading/)
 }
 
+/** Edit, Save, edit again, leave: the leave asks. */
+async function editSaveEditLeave(page: any, c: FormCase) {
+  const url = await c.open(await session())
+  const input = await openLoaded(page, url, c.field)
+  await input.fill(c.values[0])
+  await save(page)
+  await input.fill(c.values[1])
+  await page.getByTestId('form-back').click()
+  await expect(leaveDialog(page)).toHaveCount(1)
+}
+
+/** The stock movement returns to its list once saved (#1264): there is no form left to edit again. */
+const staysOpen = cases.filter((c) => c.name !== 'stock movement')
+
 test.describe('an edit after a save is asked about on leaving (FR-31.1)', () => {
-  for (const c of cases) {
+  // The smoke's „edit a form, save it, edit again and leave" (FR-32 §2.4): a form that stays open after its save. It
+  // was the client order's until #1264 sent that form back to its list.
+  test('warehouse: edit, save, edit, leave', { tag: '@smoke' }, async ({ page }) => {
+    await editSaveEditLeave(page, cases.find((c) => c.name === 'warehouse')!)
+  })
+  for (const c of staysOpen.filter((x) => x.name !== 'warehouse')) {
     test(`${c.name}: edit, save, edit, leave`, async ({ page }) => {
-      const url = await c.open(await session())
-      const input = await openLoaded(page, url, c.field)
-      await input.fill(c.values[0])
-      await save(page)
-      await input.fill(c.values[1])
-      await page.getByTestId('form-back').click()
-      await expect(leaveDialog(page)).toHaveCount(1)
+      await editSaveEditLeave(page, c)
     })
   }
 })
 
 test.describe('no question where nothing is lost (FR-31.1, FR-31.2)', () => {
-  for (const c of cases.filter((x) => x.name === 'warehouse' || x.name === 'stock movement')) {
+  test('stock movement: left untouched asks nothing, and its save returns to the movements asking nothing (#1264)', async ({ page }) => {
+    const c = cases.find((x) => x.name === 'stock movement')!
+    const url = await c.open(await session())
+    await openLoaded(page, url, c.field)
+    await page.getByTestId('form-back').click()
+    await expect(page).not.toHaveURL(url)
+    await expect(leaveDialog(page)).toHaveCount(0)
+
+    const input = await openLoaded(page, url, c.field, false)
+    await input.fill(c.values[0])
+    await saveButton(page).click()
+    await page.waitForURL(/\/inventory\/movements(\?|$)/)
+    await expect(leaveDialog(page)).toHaveCount(0)
+  })
+
+  for (const c of cases.filter((x) => x.name === 'warehouse')) {
     test(`${c.name}: left untouched, and left right after a save`, async ({ page }) => {
       const url = await c.open(await session())
       await openLoaded(page, url, c.field)

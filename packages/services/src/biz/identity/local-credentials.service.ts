@@ -16,8 +16,10 @@
  * - **Invalidated by the person's `tokenVersion`.** A password change or a sign-out everywhere bumps
  *   it, and the next sign-in at the till must then use the password and set a PIN again.
  */
-import { Identity, LocalCredential, User, type IIdentity, type IUser } from 'db/models'
+import { mongoose } from 'db/connection'
+import { Identity, LocalCredential, NodeState, User, type IIdentity, type IUser } from 'db/models'
 import { nodeRole } from 'config'
+import { isLinkedMaster } from '../node/link.js'
 import { endPinFamiliesOf } from './refresh-scope.js'
 import { verifyPassword } from './session.service.js'
 
@@ -110,6 +112,11 @@ function decoy(): Promise<string> {
  *
  * Every till's PIN session of the person stops refreshing (2026-12): their PIN families end here, and
  * a family begun on the old PIN would be refused anyway (`hasPin` with its `pinSetAt`).
+ *
+ * B39 (FR-20.40): on a linked server it goes up to lgrai.app at the next round, sealed
+ * (`onprem-credentials.service.ts#credentialUpPass`): no `source` and no `upAt` is what says so. ⚠ Only a PIN is set
+ * here. A local PASSWORD on a linked server is lgrai.app's to set and its feed's to write; no route here sets one, and
+ * lgrai.app refuses one sent up (`password_from_cloud`).
  */
 export async function setPin(identityId: string, password: string, pin: string): Promise<void> {
   requireMaster()
@@ -131,17 +138,143 @@ export async function setPin(identityId: string, password: string, pin: string):
   await LocalCredential.updateOne(
     { identityId: identity._id, kind: 'pin' },
     // ⚠ Set HERE now, even over one lgrai.app delivered: the credential feed must never remove it.
-    { $set: { verifier, tvAtSet: identity.tokenVersion ?? 0, failures: 0, setAt: new Date() }, $unset: { nextAttemptAt: 1, source: 1, forOrgId: 1 } },
+    // Over a tombstone too (mend 3): its removal still goes up, and this PIN, newer, wins over it there.
+    { $set: { verifier, tvAtSet: identity.tokenVersion ?? 0, failures: 0, setAt: new Date() }, $unset: { nextAttemptAt: 1, source: 1, forOrgId: 1, upAt: 1, upRefused: 1, removedAt: 1, holdUntil: 1 } },
     { upsert: true },
   ).exec()
+  // Mend 2 (ruling 3): a PIN set here again is no longer one lgrai.app removed.
+  await forgetRemovedThere(identity._id)
   await endPinFamiliesOf(identity._id)
 }
 
-/** Remove the person's PIN here. Their tills' PIN sessions stop refreshing, as `setPin` says. */
+/**
+ * Remove the person's PIN here. Their tills' PIN sessions stop refreshing, as `setPin` says. B39: on a linked server it
+ * is removed on lgrai.app too, at the next round (`onprem-credentials.service.ts#credentialUpPass`), or its feed would
+ * deliver it back; until then the feed does not apply it (`applyCredentialChanges`).
+ *
+ * ⚠ Mend 1 (ruling 1a): ALWAYS while linked, not only for a PIN lgrai.app is known to hold. One whose answer was lost on
+ * the way (lgrai.app took it, `upAt` never came) would otherwise come back with the next feed pass. A removal of a PIN
+ * lgrai.app never held costs it nothing (`kept_newer`).
+ *
+ * ⚠ Mend 2 (ruling 4): the PIN is removed and its removal queued in ONE transaction: a removal made here and never
+ * queued would come back with the feed's next full pass.
+ *
+ * ⚠ Mend 3: while linked the PIN stays a TOMBSTONE until lgrai.app has answered its removal (`removedAt`, `holdUntil`,
+ * no verifier): the credential feed's write refuses, in its own filter, a PIN at or before `holdUntil`, so a page applied
+ * while this removal is made cannot bring the PIN back. The removal names the PIN it removes (`setAt`, and `clock:
+ * 'lgrai'` when that `setAt` is lgrai.app's own: a PIN it delivered, or one whose time it answered).
+ */
 export async function removePin(identityId: string): Promise<void> {
   requireMaster()
-  await LocalCredential.deleteOne({ identityId, kind: 'pin' }).exec()
+  const linked = isLinkedMaster()
+  const session = await mongoose.startSession()
+  try {
+    await session.withTransaction(async () => {
+      const gone: any = await LocalCredential.findOne({ identityId, kind: 'pin', removedAt: { $exists: false } }, { setAt: 1, source: 1, upAt: 1, upRefused: 1 }, { session }).lean().exec()
+      if (!gone) return
+      if (!linked) {
+        await LocalCredential.deleteOne({ _id: gone._id }, { session }).exec()
+        return
+      }
+      const at = new Date()
+      const setAt = new Date(gone.setAt)
+      const onLgraiClock = gone.source === 'lgrai' || (!gone.upRefused && !!gone.upAt && new Date(gone.upAt).getTime() === setAt.getTime())
+      await LocalCredential.updateOne(
+        { _id: gone._id, setAt: gone.setAt, removedAt: { $exists: false } },
+        {
+          $set: { removedAt: at, holdUntil: new Date(Math.max(setAt.getTime(), at.getTime()) + UP_HOLD_MS), failures: 0 },
+          $unset: { verifier: 1, source: 1, forOrgId: 1, upAt: 1, upRefused: 1, nextAttemptAt: 1 },
+        },
+        { session },
+      ).exec()
+      await queueRemoval({ iid: String(identityId), setAt: setAt.toISOString(), at: at.toISOString(), ...(onLgraiClock ? { clock: 'lgrai' as const } : {}) }, session)
+    })
+  } finally {
+    await session.endSession()
+  }
+  await forgetRemovedThere(identityId)
   await endPinFamiliesOf(identityId)
+}
+
+/**
+ * Mend 2 (ruling 5): the removal queue keeps ONE entry per person, the one of the newest PIN (`setAt`; a tie goes to the
+ * later removal), and no cap drops one: it holds at most one entry per person of this server. In one update, so that two
+ * removals at once never leave two entries, nor none.
+ */
+export async function queueRemoval(removal: UpRemoval, session?: mongoose.ClientSession): Promise<void> {
+  const rs = { $ifNull: ['$value.removals', []] }
+  await NodeState.updateOne(
+    { _id: CREDENTIAL_UP_STATE },
+    [{
+      $set: {
+        'value.removals': {
+          $cond: [
+            { $anyElementTrue: [{ $map: { input: rs, as: 'r', in: { $and: [{ $eq: ['$$r.iid', removal.iid] }, { $gt: ['$$r.setAt', removal.setAt] }] } } }] },
+            rs,
+            { $concatArrays: [{ $filter: { input: rs, as: 'r', cond: { $ne: ['$$r.iid', removal.iid] } } }, [{ $literal: removal }]] },
+          ],
+        },
+      },
+    }],
+    { upsert: true, session },
+  ).exec()
+}
+
+/** Mend 2 (ruling 3): the person's PIN set here was removed on lgrai.app by a newer act, which the PIN card says. */
+export async function sayRemovedThere(identityId: unknown, setAt: Date): Promise<void> {
+  await NodeState.updateOne({ _id: CREDENTIAL_UP_STATE }, { $set: { [`value.removedThere.${String(identityId)}`]: setAt } }, { upsert: true }).exec()
+}
+
+async function forgetRemovedThere(identityId: unknown): Promise<void> {
+  await NodeState.updateOne({ _id: CREDENTIAL_UP_STATE }, { $unset: { [`value.removedThere.${String(identityId)}`]: 1 } }).exec()
+}
+
+// ── What lgrai.app holds of it (B39) ────────────────────────────────────────────────────────
+
+/** `NodeState` of the round that sends PINs set here up to lgrai.app: what it last learnt, and the removals to tell. */
+export const CREDENTIAL_UP_STATE = 'credential-up'
+/**
+ * A removal to tell lgrai.app: `setAt`, the PIN's (what the feed's skip compares, `applyCredentialChanges`); `at`, when it
+ * was removed here, by this server's clock: what goes up (mend 2, ruling 2: lgrai.app shifts it by the clocks' offset, and
+ * the newest act wins). An entry queued before mend 2 has no `at`, and its `setAt` stands in. Mend 3 (ruling 2): the
+ * removal NAMES the PIN it removes: its `setAt` goes up beside `at` (`pinSetAt`), with `clock: 'lgrai'` when that time is
+ * lgrai.app's own (a PIN it delivered, or one whose time it answered), so that lgrai.app removes that very PIN whatever
+ * the transit and the clocks did.
+ */
+export interface UpRemoval { iid: string; setAt: string; at?: string; clock?: 'lgrai' }
+
+/**
+ * B39: how far a server's clock may be from lgrai.app's, either way (mend 2, ruling 2; `clock_skew` past it), and the up
+ * request's deadline, which bounds the one-way delay inside the offset lgrai.app measures (mend 3, ruling 4: no NTP).
+ */
+export const UP_CLOCK_SKEW_MS = 5 * 60_000
+export const UP_DEADLINE_MS = 20_000
+/** Mend 3: how long past its PIN (or its own time) a tombstone holds back a PIN lgrai.app delivers, until answered. */
+export const UP_HOLD_MS = UP_CLOCK_SKEW_MS + UP_DEADLINE_MS
+
+/**
+ * Whether lgrai.app holds the person's PIN, so that a replacement server receives it (B39): `held`; `pending` until the
+ * next round; `cloud_too_old` while lgrai.app has no route for it (it works on this server only); `refused` when
+ * lgrai.app would not take it; `not_linked` on a server no lgrai.app links to. Null without a PIN. Mend 1:
+ * `cloud_newer` when lgrai.app holds a newer PIN of the person (ruling 6: the feed brings it, and it replaces this one);
+ * `clock_ahead` when this server's clock was too far ahead of lgrai.app's for it to take the PIN (ruling 3). Mend 2:
+ * `clock_ahead` / `clock_behind` while lgrai.app refuses this server's rounds, its clock more than five minutes off
+ * (ruling 2, `clock_skew`); `removed_on_lgrai`, with no PIN here, when lgrai.app answered that the person removed it there
+ * after this one was set, so that the server removed it too (ruling 3: the newest act wins).
+ */
+export type PinCloud = 'held' | 'pending' | 'cloud_too_old' | 'refused' | 'cloud_newer' | 'clock_ahead' | 'clock_behind' | 'removed_on_lgrai' | 'not_linked'
+const SAID_FOR: Record<string, PinCloud> = { kept_newer: 'cloud_newer', future_set_at: 'clock_ahead', removed: 'removed_on_lgrai' }
+
+export async function pinCloudOf(identityId: string): Promise<PinCloud | null> {
+  requireMaster()
+  const cred: any = await LocalCredential.findOne({ identityId, kind: 'pin', removedAt: { $exists: false } }, { setAt: 1, source: 1, upAt: 1, upRefused: 1 }).lean().exec()
+  const state: any = (await NodeState.findById(CREDENTIAL_UP_STATE, { 'value.cloud': 1, 'value.code': 1, 'value.skew': 1, [`value.removedThere.${String(identityId)}`]: 1 }).lean().exec())?.value
+  if (!cred) return state?.removedThere?.[String(identityId)] && isLinkedMaster() ? SAID_FOR.removed! : null
+  if (!isLinkedMaster()) return 'not_linked'
+  if (cred.source === 'lgrai') return 'held'
+  if (cred.upAt && new Date(cred.upAt).getTime() === new Date(cred.setAt).getTime()) return cred.upRefused ? SAID_FOR[cred.upRefused] ?? 'refused' : 'held'
+  if (state?.cloud === 'refused' && state.code === 'clock_skew') return state.skew === 'ahead' ? 'clock_ahead' : 'clock_behind'
+  return state?.cloud === 'cloud_too_old' ? 'cloud_too_old' : 'pending'
 }
 
 /**
@@ -152,7 +285,7 @@ export async function removePin(identityId: string): Promise<void> {
 export async function hasPin(identityId: string, setAt?: Date): Promise<boolean> {
   requireMaster()
   const [cred, identity] = await Promise.all([
-    LocalCredential.findOne({ identityId, kind: 'pin' }, { tvAtSet: 1, setAt: 1 }).lean().exec(),
+    LocalCredential.findOne({ identityId, kind: 'pin', removedAt: { $exists: false } }, { tvAtSet: 1, setAt: 1 }).lean().exec(),
     Identity.findById(identityId, { tokenVersion: 1 }).lean().exec(),
   ])
   if (!cred || !identity || cred.tvAtSet !== (identity.tokenVersion ?? 0)) return false
@@ -186,7 +319,7 @@ export async function pinSignIn(req: PinSignIn): Promise<{ user: IUser; identity
     : null
   const identity = user?.identityId ? await Identity.findById(user.identityId).exec() : null
   const cred = identity
-    ? await LocalCredential.findOne({ identityId: identity._id, kind: 'pin' }).select('+verifier').exec()
+    ? await LocalCredential.findOne({ identityId: identity._id, kind: 'pin', removedAt: { $exists: false } }).select('+verifier').exec()
     : null
 
   // The person's own streak is checked before the verify, so a waiting attempt costs nothing.

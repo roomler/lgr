@@ -6,8 +6,9 @@ import { buildListHtml, footerTemplate } from 'reporting/pdf/invoicing-list.pdf'
 /**
  * Every generated PDF carries the software credit in its page foot — the LGR counterpart of
  * the line the legacy Bulgarian forms print naming the issuing program. Where it goes differs
- * by document: the invoice form paints its own fixed `.page-foot`, while the list exports
- * hand the credit to the renderer's footer template.
+ * by document: the document forms (`formFootTemplate`, page-foot.ts) and the list exports
+ * (`footerTemplate`, house-style.ts) each hand the renderer a footer template of their own, which
+ * Chrome prints in the bottom margin of every page.
  *
  * These assert the HTML builders directly rather than stubbing the renderer.
  *
@@ -31,8 +32,8 @@ describe('PDF software credit', () => {
     expect(productCredit()).toBe('Software product LGR https://lgrai.app')
   })
 
-  it('the invoice form prints it once in its own page foot', () => {
-    const { html } = buildInvoiceHtml(
+  it('the invoice form prints it once, in its page foot and not in its body', () => {
+    const { html, foot } = buildInvoiceHtml(
       {
         invoiceNumber: 'INV-2026-00001', type: 'invoice', direction: 'outgoing',
         issueDate: new Date('2026-03-21'), currency: 'EUR', subtotal: 100, taxTotal: 20, total: 120,
@@ -44,10 +45,11 @@ describe('PDF software credit', () => {
       { locale: 'bg', footerText: 'Test Org' },
     )
 
-    expect(html).toContain('page-foot')
-    // Exactly once. The form opts out of the renderer's default foot
-    // (`generateInvoicePDF` passes `defaultFooter: false`) precisely so it isn't doubled.
-    expect(html.split(productCredit('bg')).length - 1).toBe(1)
+    // Exactly once: the form's foot (`generateInvoicePDF` hands it over as `footerHtml`) takes
+    // the place of the renderer's default one, so the credit is not doubled.
+    expect(foot.split(productCredit('bg')).length - 1).toBe(1)
+    expect(foot).toContain('<span>Test Org</span>')
+    expect(html).not.toContain(productCredit('bg'))
   })
 
   it('the list export carries it in the page furniture, not the document body', () => {

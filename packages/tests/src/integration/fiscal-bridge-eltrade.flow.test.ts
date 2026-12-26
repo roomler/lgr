@@ -7,7 +7,7 @@ import { createTestOrg, createTestWarehouse, createTestFiscalDevice, createTestP
 import { tokenize } from 'services/biz/auth.service'
 import { mongoose } from 'db/connection'
 import { EltradeSimulator } from '../helpers/eltrade-simulator'
-import { setupFiscalBridgeWS } from '../../../api/src/websocket/fiscal-bridge'
+import { rebindBridgePrinter, setupFiscalBridgeWS } from '../../../api/src/websocket/fiscal-bridge'
 import { fiscalDeviceController } from '../../../api/src/controllers/fiscal-device.controller'
 import { getPrinter, isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
@@ -182,6 +182,19 @@ async function listDevices(orgId: string) {
   const res = await fetch(`http://localhost:${port}/org/${orgId}/fiscal/device?isActive=true&size=0`, { headers: { authorization: `Bearer ${token}` } })
   return res.json() as Promise<any>
 }
+
+it('a Tremol and a Datecs are asked nothing as their bridge registers, nor when their driver is changed under it (#1650)', async () => {
+  for (const [manufacturer, deviceNumber] of [['tremol', 'ZK123456'], ['datecs', 'DT123456']]) {
+    const org = await createTestOrg()
+    const warehouse = await createTestWarehouse(org._id)
+    const device = await createTestFiscalDevice(org._id, warehouse._id, { deviceNumber, manufacturer, connectionType: 'browser' } as any)
+    const asked: number[] = []
+    const { messages } = await connectBrowser(String(org._id), deviceNumber, { exchange: async (f: Uint8Array) => { asked.push(f[3]); return Buffer.from([0x06]) } } as any)
+    expect(rebindBridgePrinter(String(device._id), String(org._id), deviceNumber, manufacturer)).toBe(true)
+    await Bun.sleep(200)
+    expect([asked, messages.filter(m => m.type === 'fiscal:command')]).toEqual([[], []])
+  }
+}, 30_000)
 
 describe('the device list, as the POS terminal reads it', () => {
   it('says a device is connected exactly while a bridge holds it', async () => {

@@ -93,6 +93,9 @@ export const READ_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
   ['invoicing/orders', any('orders.view', 'orders.browse', 'orders.lookup')],
   ['invoicing/internal-orders', any('orders.view')],
   ['invoicing/reservations', any('orders.view')],
+  // FR-35: a sales document's deliveries and certificates, and their prints, are read with the document.
+  ['invoicing/deliveries', any('sales-docs.view')],
+  ['invoicing/delivery-certificates', any('sales-docs.view')],
   ['invoicing/bills', any('bills.view')],
   ['invoicing/payment-order', any('payments.view')],
   ['invoicing/cash-order', any('payments.view')],
@@ -114,12 +117,10 @@ export const READ_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
   ['warehouse/operation-types', reads('warehouses')],
   // A contact's stock movements, opened from the invoicing app.
   ['warehouse/movement', reads('movements', 'sales-docs.view')],
-  // The product page and the transfer form read the levels too: only the page is stock control's.
+  // The product page and the transfer form read the levels; the stock levels report is stock control's (FR-34.50).
   ['warehouse/stock-level', any('stock-levels.lookup')],
-  ['warehouse/cost-layer/valuation', reads('valuation')],
   ['warehouse/cost-layer', reads('products')],
   ['warehouse/inventory-count', reads('inventory-counts')],
-  ['warehouse/opening-stock', reads('opening-stock')],
   ['warehouse/price-list', reads('price-lists')],
   ['warehouse', reads('products')],
 
@@ -143,7 +144,7 @@ export const READ_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
   ['file', any('files.view')],
   ['files', self('the files API: admin, or admin.settings; the archives also for nra_auditor; the diff of a snapshot also takes what reading stock takes (compareRefusal)')],
   ['digest', self('admin role (FR-11): admin.settings deliberately does not suffice')],
-  ['backup', self('the Administrator of this org (guard): its own backups, made, listed, verified and downloaded; restoring, uploading a bundle and the restore history take requireSysAdmin')],
+  ['backup', self('the Administrator of this org (guard): its own backups, made, listed, verified and downloaded; restoring, uploading a bundle and the restore history take requireRestorer: backup.restore, owner-granted, or the sys-admin allow-list')],
   ['desktops', self(ADMIN_OR_SETTINGS)],
   ['nodes', self(`${ADMIN_OR_SETTINGS} (FR-20.2; global only, 404 on a master)`)],
   ['moves', self(`${ADMIN_OR_SETTINGS} (FR-20.79; global only, 404 on a master)`)],
@@ -174,7 +175,13 @@ export const EXACT_READS: ReadonlyMap<string, AccessRule> = new Map([
   // The documents that sum is made of are theirs who read the documents, as the ledger behind the Invoices button
   // is (FR-27.6). The bills among them go by the caller's own partition, in the controller.
   ['invoicing/contact/:id/unpaid', any('sales-docs.view')],
+  // FR-35: only a sales document is delivered; a proforma or a bill role has nothing to read here.
+  ['invoices/:id/deliveries', any('sales-docs.view')],
   ['trade/pos/session/:id/device-report', self('devices.report, as the device page (pos.controller)')],
+  // #1286: whether each till sells, beside its row on the Desktops page: the `desktops` rule, said here by name.
+  ['desktops/till-states', self(ADMIN_OR_SETTINGS)],
+  // #1287, "The turn": the shop's rollout of a desktop version, beside the tills on the Desktops page.
+  ['desktops/rollout', self(ADMIN_OR_SETTINGS)],
   // A filing's files name a person: they go to who files them and who audits them (FR-25 D10).
   ['accounting/vat/:period/file/:name', any('vat.file', 'audit-log.lookup')],
 ])
@@ -205,6 +212,9 @@ export const WRITE_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
   ['invoicing/orders', writes('orders')],
   ['invoicing/internal-orders', writes('orders')],
   ['invoicing/reservations', writes('orders')],
+  // FR-35: a delivery, a certificate and their stornos are work on the sales document (as its companion's first print was).
+  ['invoicing/deliveries', any('sales-docs.create', 'sales-docs.edit')],
+  ['invoicing/delivery-certificates', any('sales-docs.create', 'sales-docs.edit')],
   ['invoicing/bills', writes('bills')],
   ['bills/import', writes('bills')],
   ['invoicing/payment-order', writes('payments')],
@@ -226,7 +236,6 @@ export const WRITE_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
   ['warehouse/lots', writes('warehouses')],
   ['warehouse/operation-types', writes('warehouses')],
   ['warehouse/inventory-count', writes('inventory-counts')],
-  ['warehouse/opening-stock', writes('opening-stock')],
   ['warehouse/price-list', writes('price-lists')],
   ['warehouse/bulk-pricing', writes('bulk-pricing')],
   ['warehouse', writes('products')],
@@ -249,7 +258,7 @@ export const WRITE_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
   ['roles', self('roles.edit, and FR-27.8 in role.service', ['roles.edit'])],
   ['apps', self(ADMIN, ['apps.manage'])],
   ['digest', self(ADMIN, ['digest.manage'])],
-  ['backup', self('the Administrator of this org (guard): its own backups, made, listed, verified and downloaded; restoring, uploading a bundle and the restore history take requireSysAdmin')],
+  ['backup', self('the Administrator of this org (guard): its own backups, made, listed, verified and downloaded; restoring, uploading a bundle and the restore history take requireRestorer: backup.restore, owner-granted, or the sys-admin allow-list')],
   ['desktops', self(ADMIN_OR_SETTINGS)],
   ['nodes', self(`${ADMIN_OR_SETTINGS} (FR-20.2; global only, 404 on a master)`)],
   ['moves', self(`${ADMIN_OR_SETTINGS} (FR-20.79; global only, 404 on a master)`)],
@@ -261,6 +270,15 @@ export const WRITE_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
 ]
 
 export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
+  // #1287, "The turn": the admin's word on a rollout (Stop, Release again, Go on without it, the first till).
+  ['POST desktops/rollout/:version/stop', self(ADMIN_OR_SETTINGS)],
+  ['POST desktops/rollout/:version/release', self(ADMIN_OR_SETTINGS)],
+  ['POST desktops/rollout/:version/go-on', self(ADMIN_OR_SETTINGS)],
+  ['POST desktops/rollout/:version/first', self(ADMIN_OR_SETTINGS)],
+  // B56 mend 3 (F3): "release its devices", for a till gone on without whose printing stays refused.
+  ['POST desktops/rollout/tills/:desktopId/release-devices', self(ADMIN_OR_SETTINGS)],
+  // #1434 mend 2: "End this till's turn", for a till whose turn has had no word for 15 minutes: it may still be installing.
+  ['POST desktops/rollout/tills/:desktopId/end-turn', self('the Administrator role only (every capability): the till may still be installing; audited with the reason')],
   ['POST accounting/journal/:id/post', any('journal.post')],
   ['POST accounting/journal/:id/void', any('journal.post')],
   // FR-25 R2: LGR produces the files and records who filed them.
@@ -296,6 +314,8 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   ['POST reports/:id/run', self("canAccessReport: the report's own permission and roles; 404 for a report the caller may not see")],
   ['POST reports/:id/export', self('canExportReport, on top of canAccessReport')],
   ['POST invoicing/export/list', self('canExport')],
+  // #1431: the documents of a list export, for its „Original / ZIP"; each is then printed by `GET invoicing/export/:id`.
+  ['POST invoicing/export/documents', self('canExport')],
   ['POST invoicing/export/kind/:kind', self('canExport')],
   ['POST invoicing/export/:id/email', self('canWrite, and outgoing issued documents only')],
   // Several documents at once (2026-11-16). The request is refused only when the session may mail none of the
@@ -306,24 +326,43 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   // FR-21.18, FR-23: the journal's storno and its settle. The route also requires a storno role.
   ['POST cash-register/documents/:id/storno', any('till.sell', 'sales-docs.edit')],
   ['POST cash-register/documents/:id/settle', any('till.sell', 'sales-docs.edit')],
+  // #1553: the receipt of a sale nothing was sent of: its cashier's own session, else the settle's right (`print-later.ts`).
+  ['POST cash-register/documents/:id/print-receipt', any('till.sell', 'sales-docs.edit')],
+  // #1286: the sale page's word about what it holds, said by whoever sells or reverses a sale (the storno's right).
+  // It writes no document: the hub keeps it 90 s on the till's row.
+  ['POST trade/pos/till-word', any('till.sell', 'sales-docs.edit')],
+  // #1248: the receipt another system printed for an imported invoice, which a refund's storno cites. Its storno's right.
+  ['POST invoices/:id/foreign-receipt', any('cash-sales.storno')],
   ['POST trade/pos/session/:id/device-report', self('devices.report, as the device page (pos.controller)', ['devices.report'])],
   ['POST doc-import/extract', any('doc-import.extract')],
   ['POST doc-import/analyze', self('PERMISSION_BY_TARGET: the write permission of the surface imported into')],
-  ['POST doc-import/commit', self('PERMISSION_BY_TARGET: the write permission of the surface imported into')],
-  ['POST doc-import/convert', self('PERMISSION_BY_TARGET: the write permission of the surface imported into')],
+  ['POST doc-import/commit', self('PERMISSION_BY_TARGET: the write permission of the surface imported into (targetRefusal), and per document what it is (itemRefusal)')],
+  ['POST doc-import/convert', self('PERMISSION_BY_TARGET: the write permission of the surface imported into (targetRefusal), and per document what it is (documentRefusal)')],
 
   // The Products page's Export (2026-12-10): a read sent as a POST, which `warehouse/product`'s writes would hold to
   // the product work. Each column's own figures are the controller's (`product-export.service`).
   ['POST warehouse/product/export', any('products.export')],
+  // The Products page's Import (#1225): it changes articles that exist, so `products.edit` (`warehouse/product`'s writes
+  // would let a role that may only create articles do it). A quantity, a new category and each price level ask more
+  // of the role in the controller (`product-import.service`).
+  ['POST warehouse/product/import', any('products.edit')],
   // FR-28.9: what a person records about an article's supplier is editing the article. `warehouse/product` would
   // let a role that may only create articles do it.
   ['PUT warehouse/product/:id/suppliers/:supplierId', any('products.edit')],
   ['DELETE warehouse/product/:id/suppliers/:supplierId', any('products.edit')],
+  // #1391: an order's party, alone, in any status, is editing the order; what it made asks its own work in the
+  // controller (`order-party-change#documentsRefusal`, 403).
+  ['PUT invoicing/internal-orders/:id/contact', any('orders.create', 'orders.edit')],
+  ['PUT invoicing/orders/:id/groups/:groupId/supplier', any('orders.create', 'orders.edit')],
 
   // Shared vocabulary on products and contacts.
   ['POST tags', any('tags.edit')],
   ['PUT tags/:id', any('tags.edit')],
   ['DELETE tags/:id', any('tags.edit')],
+
+  // Owner, 2026-12-13: whoever may invite adds someone they already work with, without an invitation. `user`'s rule
+  // (users.edit) would refuse an inviter who may not edit people.
+  ['POST user/add-existing', self('invites.manage, a role within reach (FR-27.8) and only a person the caller works with (account.service#addExistingMember)', ['invites.manage'])],
 
   // What every member does for themselves.
   ['POST audit-logs', member('a note on a record, attributed to its author; the controller accepts action `note` and nothing else')],

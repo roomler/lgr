@@ -31,12 +31,27 @@ import { setupUplinkWS } from './websocket/uplink.js'
 // The master's front, control socket and stop (FR-20.16, FR-20.23)
 import { frontRefusal } from './front/front-guard.js'
 import { tunnelRouter } from './tunnel/router.js'
-import { startControlSocket } from './front/control-socket.js'
-import { gracefulStop, isStopping } from './front/graceful-stop.js'
+import { startControlSocket, type ControlHandlers } from './front/control-socket.js'
+import { fiscalAnswer, gracefulStop, isStopping } from './front/graceful-stop.js'
+import { countHandlers } from './front/handlers-in-flight.js'
+import { atWork } from './front/at-work.js'
+import { databaseAnswers, isStandby, markedStep, serve, standbyPhase, standbyRefusal, standbyStatus, startAs, startingHandlers } from './front/standby.js'
+
+// B51: an API the supervisor starts beside the one that serves, on the same database, stands by until it is told to
+// serve, and writes nothing the version before cannot live with (`front/standby.ts`). Every `standby` below is a part
+// of the start it leaves out. With no word (every start but that one) the start is as it always was.
+const started = startAs(process.env)
+const standby = started.mode === 'standby'
+if (started.unknown) logger.error({ said: started.unknown }, 'LGR_API_MODE says what this version does not know: it stands by, and serves nothing until it is told to')
+
+// B52: a standby's control socket answers from here on, so the supervisor sees its marked steps run and can stop it.
+const early = standby && config.front.controlSocket && config.front.secret ? startingHandlers(() => process.exit(0)) : null
+const earlyControl = early ? startControlSocket(config.front.controlSocket!, config.front.secret!, early) : null
 
 // --- Connect to MongoDB once ---
-await connectDB()
-logger.info('Connected to MongoDB')
+// B51: a standby builds no index and no collection: the version that serves reads them (a unique index binds it too).
+await connectDB({ readOnly: standby })
+logger.info(standby ? 'Connected to MongoDB as a standby: no index or collection is built' : 'Connected to MongoDB')
 
 // --- Versioned migrations (FR-20.19), before anything reads the data ---
 // A failure stops the start: serving a half-migrated database is worse than not serving. On a master
@@ -55,6 +70,13 @@ if (config.migrations.auto) {
     // A master's supervisor says whether to hold, and which versions failed (`config.rs#update_env`);
     // nothing anywhere else.
     env: process.env,
+    // B51: only the steps marked as safe beside the version that serves; what waits for a restart is said.
+    standby,
+    // B52: its status says `steps` while one of them runs, and only then.
+    markedStep,
+    // B51 (left by B46, FR-20.123): once the supervisor releases what this start held, the version is settled, and the
+    // unique indexes that waited for it are built.
+    afterRelease: async () => (await import('db/indexes/verify')).verifyIndexes({ settled: true }),
   })
 }
 
@@ -66,7 +88,10 @@ import { registerEventHandlers } from 'services/events/handlers'
 registerEventHandlers()
 
 // FR-20.51 (P3-7): a master whose database went back in time locks its legal series BEFORE it serves.
-if (config.node.role === 'master') {
+// B51: not a standby, whose serve makes them before its word. Each check may lock a series, a write, and the version
+// that serves makes them each minute.
+async function legalSeriesChecks(): Promise<void> {
+  if (config.node.role !== 'master') return
   const { journalHwmTick, lanCloneTick } = await import('services/biz/home/series-lock.service')
   await journalHwmTick().catch(e => logger.error({ err: e?.message ?? String(e) }, 'Series lock: the journal\'s high-water mark could not be checked'))
   // The legal counters against their own mark, beside the database and on the backup drive (#549):
@@ -76,6 +101,7 @@ if (config.node.role === 'master') {
   // A clone the supervisor saw on the shop's network before this start (AC 50).
   await lanCloneTick().catch(e => logger.error({ err: e?.message ?? String(e) }, 'Series lock: the clone record could not be read'))
 }
+if (!standby) await legalSeriesChecks()
 
 /**
  * Where the built SPA is (FR-24.21: one, `packages/web`). From the repository: `packages/web/dist`,
@@ -92,6 +118,8 @@ if (oneSpa) logger.info({ buildId }, 'Serving the web app (FR-24)')
 else logger.info(`${webDir}/index.html not found: no web app is served`)
 
 const app = new Elysia()
+  // #1283: around everything below, its hooks and its refusals too: the graceful stop waits for what runs here.
+  .wrap(countHandlers)
   // #785: a line per request (method, route pattern, status, ms) with LGR_LOG_REQUESTS=1; off, no hook at all.
   // First, so its clock starts before the other request hooks.
   .use(requestLog())
@@ -104,6 +132,9 @@ const app = new Elysia()
     const refusal = await frontRefusal(request)
     if (refusal) return refusal
   })
+  // B51: a standby answers the supervisor's proof only (the health page, the web app's first page), never a write,
+  // another read or a socket: no fiscal bridge reaches it. Nothing for an API that serves.
+  .onRequest(({ request }) => standbyRefusal(request))
   .use(isolationHeaders()) // FR-20.72: CORP same-origin + Origin-Agent-Cluster on every response
   .use(corsPlugin()) // S-07: an allow-list, not every origin a caller names
   // 422 / SPA shell / 404 / 500. The shell's status needs care: see spa-fallback.ts.
@@ -154,7 +185,9 @@ if (config.supto.mode === 'production') {
   logger.info('SUPTO mode: PRODUCTION — data immutability enforced, fiscal receipts required')
 }
 
-app.listen({ hostname: config.host, port: config.port })
+// #1642: for this process alone. Elysia shares its port by default: a second server on it then starts without an error, and each
+// gets a part of the requests, on Linux and Windows alike. A port that is taken ends this start instead.
+app.listen({ hostname: config.host, port: config.port, reusePort: false })
 
 logger.info(`LGR Unified running at http://${config.host}:${config.port}`)
 if (apiDocsServed()) logger.info(`Swagger docs at http://${config.host}:${config.port}/swagger`)
@@ -192,16 +225,62 @@ const stopNow = (reason: string) => { void gracefulStop(reason, stopDeps) }
 
 if (config.front.controlSocket && config.front.secret) {
   const startedAt = Date.now()
-  const control = startControlSocket(config.front.controlSocket, config.front.secret, {
+  // B51: what a standby's check of itself reads of the migrations: what its run would do now, read only.
+  const migrationsNow = async () => (await import('migrations/start')).besideNow({ db: mongoose.connection.db!, env: process.env })
+  /**
+   * The control socket's asks that write (a backup, the mirror's resends, the release of the held contract steps) or
+   * hand out what this API captured. B51: a standby gives none of them (404): it writes nothing, and captures nothing.
+   * The handlers are read at each ask, so the serve (B51 step 3) adds them with `Object.assign(handlers, serving)`.
+   */
+  const { pauseSchedulers, resumeSchedulers } = await import('services/scheduler/registry')
+  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup' | 'drain' | 'moves'> = {
+    // FR-20.64: the mirror's pages, for the supervisor to send on the bulk socket (P3-2b).
+    replication: {
+      status: async () => (await import('services/biz/replication/control')).replicationStatus(),
+      page: async body => {
+        const c = await import('services/biz/replication/control')
+        return c.pageFor(c.readPageAsk(body))
+      },
+      resend: async text => {
+        const c = await import('services/biz/replication/control')
+        return c.resendFor(c.readResendAsk(text))
+      },
+      // FR-20.69 (P3-3): a chunk of a file global's mirror asked for.
+      blob: async body => {
+        const b = await import('services/biz/replication/blob-source')
+        return b.blobFor(b.readBlobAsk(body))
+      },
+    },
+    // #980: what a watched update held of the migrations, released by the supervisor once it is confirmed.
+    migrations: { release: async () => ({ ...(await import('migrations/start')).releaseHeld() }) },
+    // FR-20.20: what the update helper asks for before it switches versions.
+    backup: async () => {
+      const { backupBeforeUpdate } = await import('services/biz/backup/pre-update-backup.service')
+      const result = await backupBeforeUpdate()
+      logger.info({ ok: result.ok, runs: result.runs.map(r => `${r.slug ?? r.orgId}:${r.status}`) }, 'Backup before an update')
+      return { ...result }
+    },
+    // #1283 (FR-20 B52): a handover's drain pauses the schedulers. A master's alone: global has no supervisor to ask.
+    ...(nodeRole() === 'master' ? {
+      drain: {
+        begin: () => ({ paused: true, leaseMs: pauseSchedulers() }),
+        end: () => ({ paused: false, begun: resumeSchedulers() }),
+      },
+      // FR-20.127: no handover while a move is in work, by the move's own record.
+      moves: async () => ({ inWork: await (await import('services/biz/move/moves-in-work')).movesInWork() }),
+    } : {}),
+  }
+  // B52: over the standby's first ones, in the object its control socket reads.
+  const handlers: ControlHandlers = Object.assign(early ?? {}, {
     status: async () => {
       const { schedulerHealth } = await import('services/scheduler/registry')
       const { fiscalInFlight } = await import('fiscal/in-flight')
       const { clockTrusted, lastClockVerification } = await import('fiscal/clock')
-      const { POSSession } = await import('db/models')
-      const { homeScope } = await import('db/home/home')
+      const { openTillSessions, tillTurnForGate } = await import('services/biz/desktop/till-turn-gate.service')
       // What the updater defers on (FR-20.20): a till mid-session, a receipt mid-print.
-      const posOpen = await POSSession.countDocuments({ status: { $in: ['open', 'closing_control'] }, ...(await homeScope()) })
-        .exec().catch(() => null)
+      const posOpen = await openTillSessions().catch(() => null)
+      // B44: the background tasks this process runs, the count the drain reads, and how long each has run.
+      const taskSecs = (await import('services/background/task.store')).taskStore.runningSecs()
       return {
         ok: !isStopping(),
         stopping: isStopping(),
@@ -210,6 +289,16 @@ if (config.front.controlSocket && config.front.secret) {
         uptimeSecs: Math.round((Date.now() - startedAt) / 1000),
         fiscalInFlight: fiscalInFlight(),
         posOpen,
+        // B47 (FR-20.126): the desktop app each till registered here runs, which the gate holds a release's
+        // fifth line against; null when it cannot be read, which the gate reads as a till that may be below it.
+        desktopApps: await (await import('services/biz/node/desktop-apps')).desktopAppsHere().catch(() => /* read as a till below the line */ null),
+        // B56 (#1287, row 84): whether a till holds its turn, and once its install has begun, since when; every yes the
+        // rollouts keep counts, one with no turn among them. Null when it cannot be read: the gate stays shut, as busy.
+        tillTurn: await tillTurnForGate().catch(() => /* cannot say: shut */ null),
+        // B47: after a way back, the steps of the version gone back from that changed what data means.
+        misread: await (await import('services/biz/node/misread-steps')).stepsMisread().catch(() => /* nothing listed: the status is not withheld for it */ null),
+        backgroundTasks: taskSecs.length,
+        backgroundTaskSecs: taskSecs,
         pendingRequests: app.server?.pendingRequests ?? 0,
         pendingWebSockets: app.server?.pendingWebSockets ?? 0,
         schedulers: schedulerHealth(),
@@ -233,39 +322,57 @@ if (config.front.controlSocket && config.front.secret) {
         })(),
         // FR-20.98–20.101 (P3-8): the last backup, the orgs fenced here, what waits for the internet.
         ...((await (await import('services/biz/node/master-health')).masterHealth().catch(() => null)) ?? {}),
+        // B51: a standby's word, since when, its version and its check of itself, which the supervisor reads before it
+        // tells it to serve. Only on a standby: an API that serves, one told to serve included, says what it said before.
+        // B51 mend 1: and each declared index its serve would build, which has no bound there: none, or a restart.
+        ...(isStandby() ? { standby: await standbyStatus({ migrations: migrationsNow, indexes: async () => (await import('db/indexes/verify')).missingDeclaredIndexes() }) } : {}),
       }
     },
+    // B44: the supervisor's ask each second while the API stops: the count in memory, nothing else.
+    fiscal: fiscalAnswer,
+    // #1283 (FR-20 B52): what is still at work, for a handover's drain.
+    work: () => atWork(app.server),
     stop: stopNow,
-    // FR-20.64: the mirror's pages, for the supervisor to send on the bulk socket (P3-2b).
-    replication: {
-      status: async () => (await import('services/biz/replication/control')).replicationStatus(),
-      page: async body => {
-        const c = await import('services/biz/replication/control')
-        return c.pageFor(c.readPageAsk(body))
-      },
-      resend: async text => {
-        const c = await import('services/biz/replication/control')
-        return c.resendFor(c.readResendAsk(text))
-      },
-      // FR-20.69 (P3-3): a chunk of a file global's mirror asked for.
-      blob: async body => {
-        const b = await import('services/biz/replication/blob-source')
-        return b.blobFor(b.readBlobAsk(body))
-      },
-    },
-    // #980: what a watched update held of the migrations, released by the supervisor once it is confirmed.
-    migrations: { release: async () => ({ ...(await import('migrations/start')).releaseHeld() }) },
     // FR-20.18 (#350): the setup console's view of this server: the orgs homed here, the desktops paired.
     setup: async () => (await import('services/biz/node/setup-facts')).setupFacts(),
-    // FR-20.20: what the update helper asks for before it switches versions.
-    backup: async () => {
-      const { backupBeforeUpdate } = await import('services/biz/backup/pre-update-backup.service')
-      const result = await backupBeforeUpdate()
-      logger.info({ ok: result.ok, runs: result.runs.map(r => `${r.slug ?? r.orgId}:${r.status}`) }, 'Backup before an update')
-      return { ...result }
-    },
-  })
+    // B51 step 3: the supervisor's word to serve (`front/standby.ts#serve`), in the handover's hold. Every part named here.
+    serve: async gone => ({ ...(await serve({
+      database: databaseAnswers,
+      migrate: async () => (config.migrations.auto ? (await import('migrations/start')).runMarkedAgain() : null),
+      // #1448: read again here, before anything is written: the supervisor's status may be 10 s old.
+      indexCheck: async () => (await import('db/indexes/verify')).missingDeclaredIndexes(),
+      // Row 94: once no step waits (a refused serve writes nothing), the devices the server held over TCP are lost until
+      // it opens them after its word.
+      markLost: async () => {
+        if (config.node.role !== 'master') return
+        await (await import('./websocket/fiscal-server-holds.js')).markServerHeldLost()
+          .catch((e: unknown) => logger.warn({ err: e instanceof Error ? e.message : String(e) }, 'The fiscal devices the server held could not be marked as lost'))
+      },
+      checks: legalSeriesChecks,
+      // Its standby built no index, and Mongoose builds a model's once: built now, before it serves.
+      indexes: async () => {
+        ;(await import('db/connection')).buildFromNowOn()
+        const failed = await (await import('db/indexes/verify')).buildDeclaredIndexes()
+        if (failed.length) logger.warn({ failed }, 'Told to serve: some declared indexes did not build (the verification says which)')
+      },
+      handlers: () => { Object.assign(handlers, serving) },
+      atWord: async () => ({
+        schedulers: (await import('services/scheduler/registry')).schedulerHealth().length,
+        devicesOpen: (await import('fiscal/fiscal-device.service')).getActiveDeviceIds().length,
+      }),
+      afterWord: async () => {
+        if (config.migrations.auto) {
+          await (await import('migrations/start')).finishMarkedSteps({ db: mongoose.connection.db! })
+            .catch((e: unknown) => logger.error({ err: e instanceof Error ? e.message : String(e) }, 'The marked migration steps could not be marked finished: the next run takes them again'))
+        }
+        await startTasksAndSchedulers(gone)
+      },
+    }, logger)) }),
+    ...(standby ? {} : serving),
+  } satisfies ControlHandlers)
+  const control = earlyControl ?? startControlSocket(config.front.controlSocket, config.front.secret, handlers)
   stopDeps.closeControl = control.close
+  if (standby) standbyPhase('ready')
   logger.info({ socket: config.front.controlSocket }, 'Control socket listening')
 }
 
@@ -311,7 +418,7 @@ mongoose.connection.on('reconnected', () => {
 // Each runs on its own. They used to share one `try { … } catch { }`: a throw in the data priming,
 // the fiscal reset or the first NTP check silently left every scheduler after it unstarted — no
 // backups, no digest, no retention until the next restart, and nothing in the logs.
-setTimeout(async () => {
+async function startTasksAndSchedulers(gone: string[] = config.front.gone): Promise<void> {
   // A stop asked for in the first 100 ms: nothing starts that the stop has already halted.
   if (isStopping()) return
   const once = async (name: string, run: () => Promise<unknown>) => {
@@ -359,180 +466,24 @@ setTimeout(async () => {
     logger.info({ models: report.models, failures: report.failures.length }, 'Indexes verified')
   })
 
-  /** A scheduler whose module is imported when it starts, so a broken import fails only it. */
-  const lazy = <M>(load: () => Promise<M>, run: (m: M) => Promise<unknown>) => {
-    let mod: M
-    return { load: async () => { mod = await load() }, tick: () => run(mod) }
-  }
-
   const { startSchedulers } = await import('services/scheduler/registry')
-  const owner = await import('services/background/task-owner')
-  await startSchedulers([
-    // FR-24.46: a device marked `online` that no live presence row holds (on any pod) is `offline`.
-    {
-      name: 'fiscal-presence', where: 'every-pod', intervalMs: 10_000, immediate: true,
-      ...lazy(() => import('services/biz/fiscal-presence.service'), m => m.markUnheldDevicesOffline()),
-    },
-    // NTP time verification at start (the immediate tick), then every 6 hours by default.
-    {
-      name: 'fiscal-time-sync', where: 'every-pod', intervalMs: config.supto.timeSyncIntervalMs, immediate: true,
-      ...lazy(() => import('fiscal/time-sync.service'), m => m.runTimeSyncCycle()),
-    },
-    // FR-11.5 (#21) — daily digest. `checkIntervalMs: 0` disables it; .env.test sets that so no
-    // test ever mails. The tick is cheap and decides per org, in the org's own timezone, whether
-    // its hour has come. The immediate pass catches up today after a restart past the hour.
-    {
-      name: 'daily-digest', where: 'every-pod', intervalMs: config.digest.checkIntervalMs, immediate: true,
-      ...lazy(() => import('services/biz/digest/digest-runner.service'), m => m.digestTick()),
-    },
-    // FR-25 R3 — the shadow ledger posted each night after the import (04:00 Sofia), for every org homed here whose
-    // shadow a person started. `one`: it writes, so one process at a time. No immediate pass: the hour decides, and a
-    // night a restart missed is caught up by the next, whose window is the whole shadow.
-    {
-      name: 'shadow-sales', where: 'one', intervalMs: config.shadowSales.checkIntervalMs, immediate: false,
-      ...lazy(() => import('services/biz/accounting-books/shadow-nightly.service'), m => m.shadowNightlyTick()),
-    },
-    // #994 (#929 §7.4) — each night (02:00 Sofia), on global and on every master, the invoices' stored running numbers
-    // held against the numbers themselves, for every org homed here. Reads only; a mismatch is logged, audited, kept for
-    // the health and fails the tick. `one`: its audit rows once. No immediate pass: the hour decides.
-    {
-      name: 'invoice-number-check', where: 'one', intervalMs: config.invoiceNumberCheck.checkIntervalMs, immediate: false,
-      ...lazy(() => import('services/biz/invoice-number-check.service'), m => m.invoiceNumberCheckTick()),
-    },
-    // FR-20.61 (P3-1b, P3-2b) — a master's capture of its own writes: one tailer under a lease, kept
-    // running by this tick, and every org homed here captured. It ticks on every master because it
-    // follows the link (Full: on), which can change while the API runs; LGR_REPLICATION=off stops it
-    // for good, and global never runs it.
-    {
-      name: 'replication-capture', where: 'one', intervalMs: config.node.role === 'master' && config.replication.capture !== false ? 5_000 : 0, immediate: true,
-      ...lazy(() => import('services/biz/replication/engine'), m => m.captureTick()),
-    },
-    // FR-13.10 (#24) — per-org backups. The claim is the unique {orgId, kind, date} on BackupRun.
-    {
-      name: 'backup', where: 'every-pod', intervalMs: config.backup.checkIntervalMs, immediate: true,
-      ...lazy(() => import('services/biz/backup/backup-runner.service'), m => m.backupTick()),
-    },
-    // FR-13.43–13.46 (#24) — retention. Global and bounded by `batchSize`: a row 366 days old is
-    // 366 days old in every timezone.
-    // ⚠ Registered AFTER the backup scheduler on purpose. It is the only scheduled job that
-    // destroys data, and its immediate pass must not run ahead of the backup's.
-    {
-      name: 'retention', where: 'one', intervalMs: config.retention.checkIntervalMs, immediate: true,
-      ...lazy(() => import('services/biz/retention/retention.service'), m => m.retentionTick()),
-    },
-    // FR-14.19 (#57) — reap ephemeral desktops that stopped reporting. ⚠ Only `ephemeral: true`
-    // rows: the field lanes' throwaway VMs, never a till whose shop lost its connection.
-    {
-      name: 'desktop-reaper', where: 'one', intervalMs: config.desktop.reaperIntervalMs, immediate: true,
-      ...lazy(() => import('services/biz/desktop/desktop.service'), m => m.reapEphemeralDesktops()),
-    },
-    // FR-20.2 (P2-1) — on global, reap ephemeral masters silent for 24 h. ⚠ Only `ephemeral: true`
-    // rows: the field lanes' throwaway masters, never a shop's whose internet is down.
-    {
-      name: 'node-reaper', where: 'one', intervalMs: config.node.role === 'global' ? config.node.reaperIntervalMs : 0, immediate: true,
-      ...lazy(() => import('services/biz/node/node.service'), m => m.reapEphemeralNodes()),
-    },
-    // FR-20.43 (P2-5) — on a master, its people's changes on lgrai.app, which end their sessions here.
-    {
-      name: 'identity-feed', where: 'one', intervalMs: config.node.role === 'master' ? config.identityFeed.intervalMs : 0, immediate: true,
-      ...lazy(() => import('services/biz/identity/identity-feed.service'), m => m.identityFeedTick()),
-    },
-    // FR-20.42 (B29) — on a linked master, the joins of its invitations accepted on lgrai.app: the person, then the
-    // membership, then the acknowledgement. People come down at the identity feed's pace (IDENTITY_FEED_INTERVAL_MS).
-    {
-      name: 'member-joins', where: 'one', intervalMs: config.node.role === 'master' ? config.identityFeed.intervalMs : 0, immediate: true,
-      ...lazy(() => import('services/biz/identity/member-join-take.service'), m => m.memberJoinsTick()),
-    },
-    // FR-20.40 (P2-4c) — on a master, its seal key's public half where the supervisor signs it into
-    // its token assertions: before registration too, so the first token already carries it.
-    {
-      name: 'seal-key', where: 'one', intervalMs: config.node.role === 'master' && config.node.sealPubFile ? 10 * 60_000 : 0, immediate: true,
-      ...lazy(() => import('services/biz/node/node-seal-key'), m => m.publishSealKey()),
-    },
-    // FR-20.79 (P3-6a) — moving an org to its master: on global, a frozen move's copy once the home
-    // cache has run out; on a master, its moves on global (take the copy, then the home).
-    {
-      name: 'move-tick', where: 'one', intervalMs: config.node.role === 'global' ? config.move.tickMs : 0, immediate: true,
-      ...lazy(() => import('services/biz/move/move.service'), m => m.moveTick()),
-    },
-    // FR-20.80 (P3-6c) — a move back: on global, a verified one's files put back in place and its
-    // flip, after which the master's bulk socket is welcomed again (it pages the org no more).
-    {
-      name: 'move-back-tick', where: 'one', intervalMs: config.node.role === 'global' ? config.move.tickMs : 0, immediate: true,
-      ...lazy(
-        async () => ({ back: await import('services/biz/move/move-back.service'), uplink: await import('./websocket/uplink.js') }),
-        m => m.back.moveBackTick(new Date(), { flippedBack: nodeId => m.uplink.rewelcomeNode(nodeId) }),
-      ),
-    },
-    // FR-20.51 (P3-7) — on a master: the journal against its mark, the legal counters against theirs
-    // (#549: beside the database and on the backup drive, capture or not), and what lgrai.app says of
-    // this server (a clone alarm, pages refused as a history that went back, how far it holds the
-    // journal). Any of them locks legal numbering. From the start: a reverted disk is caught by the
-    // backup drive's copy, or, linked, by lgrai.app's watermark.
-    {
-      name: 'series-lock-tick', where: 'one', intervalMs: config.node.role === 'master' ? 60_000 : 0, immediate: true,
-      // Then what it says of each org goes to lgrai.app, for the Servers page there.
-      ...lazy(
-        async () => ({ lock: await import('services/biz/home/series-lock.service'), mark: await import('services/biz/home/legal-mark.service') }),
-        async m => {
-          const locked = (await m.lock.journalHwmTick()) + (await m.mark.legalMarkTick()) + (await m.lock.lanCloneTick()) + (await m.lock.linkAlarmsTick())
-          await m.lock.reportOrgState()
-          return locked
-        },
-      ),
-    },
-    // FR-20.70 (P3-7f) — after this master lost the record of its changes, lgrai.app's copy of each
-    // org written here is made equal to it again: the copy's ids asked for and journaled again.
-    {
-      name: 'mirror-reconcile-tick', where: 'one', intervalMs: config.node.role === 'master' ? 60_000 : 0, immediate: true,
-      ...lazy(() => import('services/biz/replication/reconcile'), m => m.mirrorReconcileTick()),
-    },
-    // FR-20.84 (P3-6e) — the audited import of a fenced export a person asked for: one batch a tick,
-    // under a lease, so a crash or another pod repeats nothing.
-    {
-      name: 'fenced-import-tick', where: 'one', intervalMs: config.node.role === 'global' ? config.move.tickMs : 0, immediate: true,
-      ...lazy(() => import('services/biz/move/fenced-import.service'), m => m.fencedImportTick()),
-    },
-    // FR-20.71 (P3-7g) — on a master: what a re-seed kept, brought into the books once a person asks.
-    {
-      name: 'kept-import-tick', where: 'one', intervalMs: config.node.role === 'master' ? config.move.tickMs : 0, immediate: true,
-      ...lazy(() => import('services/biz/move/kept-import.service'), m => m.keptImportTick()),
-    },
-    // B42: on a master, the round decides the requests to remove the old copy an org left here, removes each
-    // confirmed copy under its fence, lifts the fence and reports the removal to lgrai.app.
-    {
-      name: 'old-copy-round', where: 'one', intervalMs: config.node.role === 'master' ? config.move.tickMs : 0, immediate: true,
-      ...lazy(() => import('services/biz/move/old-copy-removal.service'), m => m.oldCopyRound()),
-    },
-    {
-      name: 'move-worker', where: 'one', intervalMs: config.node.role === 'master' ? config.move.workerMs : 0, immediate: true,
-      ...lazy(
-        async () => ({ worker: await import('services/biz/move/move-worker.service'), fiscal: await import('fiscal/in-flight') }),
-        // A move back is refused while a fiscal device of this process prints.
-        m => m.worker.moveWorkerTick(new Date(), fetch, m.fiscal.fiscalInFlight),
-      ),
-    },
-    // FR-20.86 (P2-6) — on a master, the outbox: mail global sends on its behalf. 0 disables it.
-    {
-      name: 'outbox', where: 'one', intervalMs: config.node.role === 'master' ? config.outbox.intervalMs : 0, immediate: true,
-      ...lazy(() => import('services/biz/relay/outbox-worker'), m => m.outboxTick()),
-    },
-    // FR-20.54 (AC 26) — on lgrai.app, every pod writes what it counted of the masters' traffic.
-    {
-      name: 'node-traffic', where: 'every-pod', intervalMs: config.node.role === 'global' ? 30_000 : 0,
-      ...lazy(() => import('services/biz/node/node-traffic'), m => m.flushTraffic()),
-    },
-    // FR-20.23 — background tasks: this process's heartbeat on the tasks it runs, and failing the
-    // tasks whose process stopped (a deploy, a crash), so no screen polls a dead task for a week.
-    { name: 'task-heartbeat', where: 'every-pod', intervalMs: owner.HEARTBEAT_MS, tick: owner.heartbeatOwnedTasks },
-    { name: 'orphaned-task-reaper', where: 'every-pod', intervalMs: 60_000, immediate: true, tick: () => owner.failOrphanedTasks() },
-    // FR-29.16: the journal entries still owed (`postingjobs`), tried again with a growing delay. Every pod may run it.
-    {
-      name: 'postings', where: 'every-pod', intervalMs: config.postings.drainIntervalMs, immediate: true,
-      ...lazy(() => import('services/biz/postings/posting.service'), m => m.drainPostings()),
-    },
-  ])
-}, 100)
+  const { scheduledJobs } = await import('./scheduled-jobs.js')
+  // FR-20.127: first, so that each job's first tick finds its lease free. Nothing but the schedulers waits for it.
+  await (await import('services/scheduler/dead-holders')).takeOverFromGone(gone)
+  // A stop asked for meanwhile has halted them.
+  if (isStopping()) return
+  await startSchedulers(await scheduledJobs())
+  // B51 step 4 (row 94): on a master, beside its schedulers, each fiscal device it held over TCP before its stop, opened
+  // again once no live presence row of another process holds it (20 s at most). At a start, and at a standby's serve
+  // after its word: never before it. Nothing waits for it.
+  if (config.node.role === 'master' && !isStopping()) {
+    void once('fiscal-server-held', async () => (await import('./websocket/fiscal-server-holds.js')).reopenServerHeld())
+  }
+}
+// B51: a standby starts no start-up task and no scheduler: no lease taken, no fiscal device opened (the time sync is
+// one), no index built by the verification, nothing written. Its serve (`front/standby.ts#serve`) starts them only
+// after its word that it serves, so an API ended before that word holds nothing.
+if (!standby) setTimeout(() => { void startTasksAndSchedulers() }, 100)
 
 // Graceful shutdown (FR-20.23): the same stop as the control socket's — the listener closes, an
 // in-flight receipt finishes, the fiscal devices disconnect. `front/graceful-stop.ts`.

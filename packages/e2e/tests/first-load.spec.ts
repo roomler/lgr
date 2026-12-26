@@ -13,7 +13,7 @@ import { loginForApp } from './helpers/login'
 
 const isLocaleChunk = (url: string, lang: string) => new RegExp(`/ui/${lang}-[A-Za-z0-9_-]{8}\\.js$`).test(new URL(url).pathname)
 
-test('the sign-in page loads with no failed request and a clean console', async ({ page }) => {
+test('the sign-in page loads with no failed request and a clean console', async ({ page, baseURL }) => {
   const problems: string[] = []
   // The global analytics tag (`spa-fallback.ts#GLOBAL_ANALYTICS_TAG`) is a third-party script a CI runner cannot
   // reach; it is answered with an empty script, so the page is judged on its own requests (an abort would count as one).
@@ -21,7 +21,11 @@ test('the sign-in page loads with no failed request and a clean console', async 
   page.on('console', (m) => { if (m.type() === 'error') problems.push(`console: ${m.text()}`) })
   page.on('requestfailed', (r) => problems.push(`failed: ${r.url()}`))
   page.on('response', (r) => { if (r.status() >= 400) problems.push(`${r.status()}: ${r.url()}`) })
-  await page.goto('/auth/login')
+  // Opened at `localhost`, as at any address people use: a page at `127.0.0.1`, where the nightly serves the app, takes
+  // itself for a till's window and says its till's word (#1286, `till-word.ts`), refused once (401) where no till is.
+  const address = new URL('/auth/login', baseURL)
+  if (address.hostname === '127.0.0.1') address.hostname = 'localhost'
+  await page.goto(address.href)
   await expect(page.locator('input').first()).toBeVisible()
   await page.waitForLoadState('networkidle')
   expect(problems).toEqual([])

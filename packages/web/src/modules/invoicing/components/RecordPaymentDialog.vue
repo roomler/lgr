@@ -6,7 +6,12 @@
         <!-- FR-23: why the receipt did not print. Nothing was recorded, so saving again is the retry. -->
         <v-alert v-if="refusal" :type="printFailed ? 'error' : 'warning'" variant="tonal" density="compact" class="mb-3" data-testid="payment-refusal">
           {{ refusal }}
+          <!-- #1248: an imported invoice's receipt, brought off the customer's slip, is one a storno can cite. -->
+          <div v-if="bringReceiptOffered" class="mt-2">
+            <v-btn size="small" variant="outlined" :disabled="saving" data-testid="bring-receipt" @click="showBringReceipt = true">{{ $t('cashRegister.receipt.bringReceipt') }}</v-btn>
+          </div>
         </v-alert>
+        <BringReceiptDialog v-model="showBringReceipt" :invoice="refusalData?.invoice" then="refund" @brought="save" />
         <v-form ref="formRef">
           <v-text-field
             v-model.number="form.amount"
@@ -55,14 +60,17 @@ import { intlLocale } from 'ui-shared/format'
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { recordPayment, type PaymentBody } from '../api/documents'
 import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaymentMethods } from 'ui-shared/composables/usePaymentMethods'
 import DateField from 'ui-shared/components/DateField.vue'
-import { isFailedPrint, receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
+import { bringsForeignReceipt, isFailedPrint, receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
+import { useAccess } from 'ui-shared/access/useAccess'
 import { defaultPaymentMethod, outstandingAmount, type PayableDoc } from '../composables/payment-defaults'
+import BringReceiptDialog from './BringReceiptDialog.vue'
 
 const props = defineProps<{
   modelValue: boolean
@@ -79,11 +87,18 @@ const paymentMethods = usePaymentMethods()
 
 const formRef = ref()
 const saving = ref(false)
-const today = () => new Date().toISOString().split('T')[0]
+/** The org's day, never the UTC one (#1402). */
+const { today } = useOrgDay()
 const form = ref({ amount: 0, method: 'bank_transfer', date: today(), reference: '' })
 /** FR-23: why the last attempt did not go through, and whether it was the print that failed. */
 const refusal = ref('')
 const printFailed = ref(false)
+/** The last refusal as the server sent it: #1248 reads its reason and the invoice it names. */
+const refusalData = ref<{ code?: string; reason?: string; invoice?: { id?: string; number?: string } } | null>(null)
+/** #1248: a refund on an imported invoice's note, refused for want of a receipt, goes on once its receipt is brought. */
+const bringReceiptOffered = computed(() => refund.value && bringsForeignReceipt(refusalData.value) && !!refusalData.value?.invoice?.id
+  && useAccess().can('cash-sales.storno'))
+const showBringReceipt = ref(false)
 
 /** FR-23 R2: a credit note's money goes back. */
 const refund = computed(() => props.document?.type === 'credit_note')
@@ -98,6 +113,7 @@ watch(
   (open) => {
     if (!open || !props.document) return
     refusal.value = ''
+    refusalData.value = null
     printFailed.value = false
     form.value = {
       amount: outstanding.value,
@@ -130,6 +146,7 @@ async function save() {
   const id = props.document._id
   saving.value = true
   refusal.value = ''
+  refusalData.value = null
   printFailed.value = false
   try {
     // The dialog offers the org's methods (`usePaymentMethods`), the five the route's schema names.
@@ -147,6 +164,7 @@ async function save() {
     const refunded = Number(e?.response?.data?.refunded) || 0
     refusal.value = refunded ? `${t('cashRegister.receipt.partlyRefunded', { amount: fmt(refunded) })} ${message}` : message
     printFailed.value = isFailedPrint(e?.response?.data)
+    refusalData.value = e?.response?.data ?? null
     showError(message)
     if (refunded) emit('recorded')
   } finally {

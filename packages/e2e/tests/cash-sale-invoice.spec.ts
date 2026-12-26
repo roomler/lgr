@@ -87,6 +87,13 @@ test.describe('Invoice for a cash sale (#171)', () => {
     expect(invoice.total).toBe(24)
     expect(invoice.cashSaleRef.number).toBe(s.cashSale.invoiceNumber)
 
+    // #1351: its lines take the invoice grid's columns, Subtotal by default (2 × 10.00 net), with the column button.
+    const lines = page.getByTestId('cash-sale-invoice-lines')
+    await expect(lines.getByRole('columnheader', { name: 'Subtotal' })).toBeVisible()
+    await expect(lines.getByTestId('line-lineSubtotal').first()).toContainText('20.00')
+    await expect(lines.getByTestId('line-lineTotal')).toHaveCount(0)
+    await expect(lines.getByTestId('line-columns-button')).toBeVisible()
+
     // No second dispatch: the cash sale already moved the two bolts.
     expect(await stockOf(token, orgId, s.productId, s.warehouseId)).toBe(stockAfterSale)
 

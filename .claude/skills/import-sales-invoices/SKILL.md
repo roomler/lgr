@@ -58,8 +58,8 @@ and is the ground truth the pipeline is checked against.
    от ЗСч." no-stamp clause), **notes** = the amount-in-words line ("Словом :
    …", AI's version preferred), **preparedBy** = the "Съставил:" name and
    **placeOfTransaction** = "Място на сделката:" (both shown in the signature
-   footer). Matched/created contacts are enriched: ЕИК lands in both `taxId`
-   and `taxNumber` (the form's "Tax Number (EIK)" field) and the party address
+   footer). Matched/created contacts are enriched: ЕИК lands in
+   `taxNumber` (the form's "Tax Number (EIK)" field) and the party address
    in structured `addresses[]` when missing.
 4. **Summary + gate** — prints a per-invoice table (number, draft #, contact,
    lines, total). A draft is **eligible** only if: `reference` == filename

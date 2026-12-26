@@ -165,7 +165,7 @@ afterAll(async () => { await teardownTestDB() }, 60_000)
 
 describe('S-14: no route hands out a secret', () => {
   it('has secrets to look for: the password, the provider tokens, the credential and code hashes', () => {
-    for (const p of ['User.password', 'User.oauthProviders.refreshToken', 'Identity.password', 'LocalCredential.verifier', 'AuthToken.tokenHash', 'Code.token', 'Org.settings.integrations.googleDrive.refreshToken', 'User.legacyArchive.role', 'Invite.legacyArchive.assignRole']) {
+    for (const p of ['User.password', 'User.oauthProviders.refreshToken', 'Identity.password', 'LocalCredential.verifier', 'AuthToken.tokenHash', 'Code.tokenHash', 'Org.settings.integrations.googleDrive.refreshToken', 'User.legacyArchive.role', 'Invite.legacyArchive.assignRole']) {
       expect(seeded).toContain(p)
     }
   })

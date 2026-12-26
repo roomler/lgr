@@ -2,6 +2,7 @@ import { Elysia, t } from 'elysia'
 import { can } from 'services/biz/access/evaluate'
 import { AuthService } from '../auth/auth.service.js'
 import { cashRegisterRefusal } from 'services/biz/cash-register/freeze-check'
+import { localDayOf } from 'services/biz/local-day'
 import {
   exportSummarizedSales,
   exportPaymentDetails,
@@ -136,7 +137,8 @@ export const suptoExportController = new Elysia({ prefix: '/org/:orgId/supto/exp
         return status(400, { message: 'Invalid table ID' })
     }
 
-    const filename = `supto-${tableId}-${filters.dateFrom.toISOString().split('T')[0]}-${filters.dateTo.toISOString().split('T')[0]}.xlsx`
+    // The days in Bulgarian time, as `suptoPeriod` bounds them (#1452): the UTC date of 00:00 Sofia time is the day before.
+    const filename = `supto-${tableId}-${localDayOf(filters.dateFrom)}-${localDayOf(filters.dateTo)}.xlsx`
 
     set.headers['content-type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     set.headers['content-disposition'] = `attachment; filename="${filename}"`

@@ -48,8 +48,7 @@ const CARVED: ReadonlyArray<readonly [string, readonly Role[]]> = [
   ['warehouse/price-list', []],
   ['warehouse/bulk-pricing', []],
   ['warehouse/inventory-count', []],
-  ['warehouse/opening-stock', []],
-  ['warehouse/cost-layer/valuation', []],
+  // The opening-stock import and the valuation's own route went with their pages (FR-34.52).
 ]
 const carvedOf = (path: string) => {
   const rest = orgRouteRest(path)

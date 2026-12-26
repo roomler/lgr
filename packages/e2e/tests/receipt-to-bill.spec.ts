@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import { signInForUx, uxApi } from './helpers/ux-budget'
 import { chooseOption, openSelect } from './helpers/vuetify'
 import { rowAction, rowOf } from './helpers/row-actions'
+import { bookedAndBack } from './helpers/movement-saved'
 import { deliveryNote, movementMarker } from '../../config/src/movement-notes'
 
 /**
@@ -471,7 +472,8 @@ test.describe('receiving warns before it double-books (FR-22.31c)', () => {
     await dialog.getByTestId('receipt-overlap-receive').click()
     await expect(dialog).toHaveCount(0)
     await expect(snackbar(page)).toContainText('Фактурата е получена')
-    await expect(page.locator('.doc-banner-meta .v-chip')).toHaveText('Получена')
+    // Received as the user said, and the bills list follows (#1264, owner 2026-12-15).
+    await page.waitForURL(/\/invoicing\/bills(\?|$)/)
     expect((await billOf(w, bill.id)).status).toBe('received')
     expect(await stockOf(w)).toBe(stock + 4)
   })
@@ -838,11 +840,10 @@ test.describe('a movement\'s warehouses fit its type (#168)', () => {
     await fillLine(page, w, 4, true)
     const confirmed = page.waitForResponse(r => r.request().method() === 'POST' && r.url().includes('/confirm'))
     await actions(page).getByRole('button', { name: 'Запази и потвърди' }).click()
-    expect((await confirmed).status()).toBe(200)
+    const id = await bookedAndBack(page, await confirmed)
     await expect.poll(() => stockOf(w)).toBe(6)
 
-    await page.waitForURL(/\/inventory\/movements\/[0-9a-f]{24}/)
-    const movement = await movementOf(w, page.url().match(/movements\/([0-9a-f]{24})/)![1])
+    const movement = await movementOf(w, id)
     expect([Boolean(movement.toWarehouseId), movement.fromWarehouseId]).toEqual([false, w.warehouse._id])
     const { inventoryCount } = await w.api.get(`/warehouse/inventory-count/${movement.inventoryCountId}`)
     expect(inventoryCount.lines.map((l: any) => l.variance)).toEqual([-4])

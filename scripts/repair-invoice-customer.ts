@@ -84,7 +84,7 @@ try {
     }
     let done = 0, failed = 0
     for (const p of plans) {
-      const targetId = 'contactId' in p.target ? p.target.contactId : created.get(p.target.create.taxId!)!
+      const targetId = 'contactId' in p.target ? p.target.contactId : created.get(p.target.create.taxNumber!)!
       const wrote = await applyInvoiceCustomer(org._id, p, targetId, by, reason)
       const after: any = await Invoice.findOne({ _id: p.id, type: { $exists: true } }).select('contactId billingAddress').lean().exec()
       const ok = wrote && String(after?.contactId) === targetId && after?.billingAddress?.street === p.billingAddress.street

@@ -231,8 +231,10 @@ impl NotKept {
 pub mod not_kept {
     /// There is no last good version to keep an installer of.
     pub const NO_VERSION: &str = "no_version";
-    /// The hub does not serve it: not a published release there, or a master, which serves only
-    /// the release it keeps.
+    /// The hub does not serve it: not a published release there (a draft or a throwaway build has
+    /// no way back), or on a master a version its `current.json` does not name. A master serves the
+    /// release it offers, the one before it, and the ways back global named (#1471, `wayBack`,
+    /// Windows only), each once the supervisor has kept it whole.
     pub const NOT_SERVED: &str = "not_served";
     pub const FETCH_FAILED: &str = "fetch_failed";
     /// It failed a check an update makes.
@@ -296,7 +298,8 @@ pub fn verified_for_rollback(kept: &Kept, fallback: &str, verify: &dyn Verify) -
 }
 
 /// Where the hub serves the installer of `fallback`: `/api/desktop/download/<version>/<file>` on the
-/// server this desktop is registered with (`release-download.ts`, published releases only), the file
+/// server this desktop is registered with (global: `release-download.ts`, published releases only; a
+/// master: `release-cache.ts#cachedFile`, each version its `current.json` names, #1471), the file
 /// named as the release names it. The name is read off the offered update's own address
 /// (`offered_url`, the manifest's), so a release that renames its files is followed, not guessed.
 pub fn fallback_installer_url(server_url: &str, offered_url: &str, offered: &str, fallback: &str, tail: &str) -> Option<String> {

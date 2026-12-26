@@ -113,12 +113,12 @@ describe('every place that finds documents by their articles offers the category
   /** The lists with `ProductFilterField`: a list that gains the search must gain the category, and be named here. */
   const LISTS = [
     'ui-shared/src/components/cash-register/CashRegisterJournal.vue',
-    'web/src/modules/invoicing/views/InternalOrdersView.vue',
     'web/src/modules/invoicing/views/OffersView.vue',
-    'web/src/modules/invoicing/views/OrdersView.vue',
     'web/src/modules/invoicing/views/ProformaInvoicesView.vue',
     'web/src/modules/invoicing/views/PurchaseInvoicesView.vue',
     'web/src/modules/invoicing/views/SalesInvoicesView.vue',
+    'web/src/modules/orders/views/InternalOrdersView.vue',
+    'web/src/modules/orders/views/OrdersView.vue',
   ]
   const LEDGERS = [
     'ui-shared/src/components/ContactLedgerDialog.vue',

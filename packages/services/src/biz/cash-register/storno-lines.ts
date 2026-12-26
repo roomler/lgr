@@ -25,7 +25,7 @@
  *
  * Import-pure but for `printedByRate`'s module: it reads no database.
  */
-import { partOfLine, roundCents } from 'config/pos-totals'
+import { fullPrecision, partOfLine, roundCents } from 'config/pos-totals'
 import { apportion, lineShares } from './receipt-lines.js'
 import { printedByRate, type ByRate } from './refund-budget.js'
 
@@ -225,7 +225,8 @@ export const isPlanRefusal = (p: StornoPlan | PlanRefusal): p is PlanRefusal => 
 export function stornoLine(sale: any, p: PlannedLine): Record<string, unknown> {
   const { _id, cashSaleLineId, ...line } = sale.lines[p.index]
   const gross = p.cents / 100
-  return { ...line, quantity: p.milli / 1000, lineTotal: gross, taxAmount: roundCents((gross * p.rate) / (100 + p.rate)) }
+  // The VAT in it at full precision, as a line keeps it (#1368).
+  return { ...line, quantity: p.milli / 1000, lineTotal: gross, taxAmount: fullPrecision((gross * p.rate) / (100 + p.rate)) }
 }
 
 export interface MethodLeft {

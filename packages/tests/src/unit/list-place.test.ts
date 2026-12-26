@@ -17,11 +17,10 @@ import { join, relative, resolve } from 'path'
 const PACKAGES = resolve(import.meta.dir, '../../..')
 const read = (rel: string) => readFileSync(join(PACKAGES, rel), 'utf8')
 
-/** §1.9's seventeen lists. */
-const SEVENTEEN = [
+/** §1.9's seventeen lists, but the price lists', whose page the owner took away (#1223). */
+const LISTS_OF_1_9 = [
   'web/src/modules/inventory/views/CategoriesView.vue',
   'web/src/modules/inventory/views/WarehousesView.vue',
-  'web/src/modules/inventory/views/PriceListsView.vue',
   'web/src/modules/accounting/views/accounting/AccountsView.vue',
   'web/src/modules/accounting/views/accounting/BankAccountsView.vue',
   'web/src/modules/accounting/views/accounting/ExchangeRatesView.vue',
@@ -89,7 +88,7 @@ describe('FR-31.18: a list keeps its place in the address', () => {
     for (const rel of Object.keys(NOT_A_LIST)) expect({ rel, table: !!callAt(scriptOf(read(rel)), 'usePaginatedTable') }).toEqual({ rel, table: true })
   })
 
-  for (const rel of SEVENTEEN) {
+  for (const rel of LISTS_OF_1_9) {
     it(`${rel}: synced, and every filter a person can set is in the address, declared before the table`, () => {
       const sfc = read(rel)
       const script = scriptOf(sfc)
@@ -114,17 +113,13 @@ describe('FR-31.18: a list keeps its place in the address', () => {
   }
 })
 
-describe('FR-31.19: Movements, Stock levels and Inventory counts on the shared list shell', () => {
+// The Stock levels list was the third, until the owner took it away (FR-34.50): its route redirects to its report.
+describe('FR-31.19: Movements and Inventory counts on the shared list shell', () => {
   const MOVED: Array<{ rel: string; route: string; keys: string[] }> = [
     {
       rel: 'web/src/modules/inventory/views/MovementsView.vue',
       route: "{ path: 'movements', name: 'inventory.movements', component: () => import('./views/MovementsView.vue') }",
       keys: ['q', 'type', 'status', 'warehouse', 'from', 'to', 'view', 'pq', 'pcategory', 'ptype', 'ptags', 'pstatus'],
-    },
-    {
-      rel: 'web/src/modules/inventory/views/StockLevelsView.vue',
-      route: "{ path: 'stock-levels', name: 'inventory.stock-levels', component: () => import('./views/StockLevelsView.vue') }",
-      keys: ['q', 'warehouse', 'category', 'tags', 'low'],
     },
     {
       rel: 'web/src/modules/inventory/views/InventoryCountView.vue',

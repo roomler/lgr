@@ -386,13 +386,16 @@ describe('the lists say that people come through the cloud (viaCloud)', () => {
   }
 })
 
-/** A person this side holds, who signs in with a provider and is a member of another org here (the accept is Bearer only). */
+/**
+ * A person this side holds, who signs in with a provider and is a member of another org here (the accept is Bearer only).
+ * Their provider proved their address (#1411 mend 4: `/auth/orgs` lists a pinned invitation's code only to a proven one).
+ */
 async function aPerson(side: Side) {
   const home = await createTestOrg({ slug: `home-${randomBytes(3).toString('hex')}` } as any)
   await becomeSide(side, [String(home._id)])
   const link = google(`joiner-${randomBytes(3).toString('hex')}@shop.test`)
   const person = await Identity.create({
-    email: link.email, firstName: 'Joiner', lastName: 'Person', isActive: true,
+    email: link.email, firstName: 'Joiner', lastName: 'Person', isActive: true, emailVerified: true,
     oauthProviders: [{ provider: 'google', providerId: link.providerId, verified: true, linkedAt: new Date() }],
   })
   const member = await createTestUser(home._id, { email: link.email, identityId: person._id } as any)

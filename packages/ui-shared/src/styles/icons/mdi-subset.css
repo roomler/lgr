@@ -38,6 +38,10 @@
   content: "\F1372";
 }
 
+.mdi-account-edit::before {
+  content: "\F06BC";
+}
+
 .mdi-account-edit-outline::before {
   content: "\F0FFB";
 }
@@ -174,10 +178,6 @@
   content: "\F0E80";
 }
 
-.mdi-bank-transfer::before {
-  content: "\F0A27";
-}
-
 .mdi-bell::before {
   content: "\F009A";
 }
@@ -256,6 +256,10 @@
 
 .mdi-cash-register::before {
   content: "\F0CF4";
+}
+
+.mdi-certificate-outline::before {
+  content: "\F1188";
 }
 
 .mdi-chart-areaspline::before {
@@ -440,10 +444,6 @@
 
 .mdi-database-import::before {
   content: "\F095D";
-}
-
-.mdi-database-import-outline::before {
-  content: "\F162D";
 }
 
 .mdi-database-sync::before {
@@ -648,6 +648,10 @@
 
 .mdi-filter-remove-outline::before {
   content: "\F0235";
+}
+
+.mdi-finance::before {
+  content: "\F081F";
 }
 
 .mdi-folder-multiple::before {
@@ -926,10 +930,6 @@
   content: "\F0CB6";
 }
 
-.mdi-percent::before {
-  content: "\F03F0";
-}
-
 .mdi-percent-outline::before {
   content: "\F1278";
 }
@@ -1142,10 +1142,6 @@
   content: "\F1A7A";
 }
 
-.mdi-tag-multiple::before {
-  content: "\F04FB";
-}
-
 .mdi-tag-multiple-outline::before {
   content: "\F12F7";
 }
@@ -1164,6 +1160,10 @@
 
 .mdi-text-recognition::before {
   content: "\F113D";
+}
+
+.mdi-theme-light-dark::before {
+  content: "\F050E";
 }
 
 .mdi-ticket-percent-outline::before {
@@ -1188,6 +1188,10 @@
 
 .mdi-trending-up::before {
   content: "\F0535";
+}
+
+.mdi-truck-alert-outline::before {
+  content: "\F19DF";
 }
 
 .mdi-truck-check-outline::before {
@@ -1276,14 +1280,6 @@
 
 .mdi-warehouse::before {
   content: "\F0F81";
-}
-
-.mdi-weather-night::before {
-  content: "\F0594";
-}
-
-.mdi-weather-sunny::before {
-  content: "\F0599";
 }
 
 .mdi-blank::before {

@@ -31,12 +31,12 @@
           <tbody>
             <tr v-for="res in reservations" :key="res._id">
               <td class="text-no-wrap">
-                <router-link :to="{ name: 'invoicing.reservations.detail', params: { id: String(res._id) } }">{{ res.reservationNumber }}</router-link>
+                <router-link :to="{ name: 'orders.reservations.detail', params: { id: String(res._id) } }">{{ res.reservationNumber }}</router-link>
               </td>
               <td>{{ lineDescription(res.allocationId) }}</td>
               <td>{{ contactNames[res.contactId] || '—' }}</td>
               <td class="text-no-wrap">
-                <router-link v-if="res.internalOrderId" :to="{ name: 'invoicing.internalOrders.edit', params: { id: res.internalOrderId }, query: internalOrderLineQuery(res) }">
+                <router-link v-if="res.internalOrderId" :to="{ name: 'orders.customer.edit', params: { id: res.internalOrderId }, query: internalOrderLineQuery(res) }">
                   {{ internalOrderNumbers[res.internalOrderId] || '…' }}
                 </router-link>
                 <span v-else>—</span>

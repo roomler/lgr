@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { startWalk, uxApi, UxWalk } from '../helpers/ux-budget'
+import { fewDraftsAhead, startWalk, uxApi, UxWalk } from '../helpers/ux-budget'
 import { lineQuantity } from '../helpers/document-form'
 
 /**
@@ -167,6 +167,8 @@ test('P5 credit note: one returned article from an issued invoice', async ({ pag
   const sourceId = String(source._id || source.id)
   const sourceLine = source.lines.find((l: any) => String(l.productId) === products[RETURNED.sku]._id)
   const since = new Date(Date.now() - 1000)
+  // The invoice is the first issued row of the sales list, after its drafts (#1296): a few of them.
+  await fewDraftsAhead(api, 'sales')
 
   const walk = await startWalk(page, testInfo, {
     id: 'P5-credit',
@@ -211,14 +213,14 @@ test('P5 credit note: one returned article from an issued invoice', async ({ pag
   const customerShown = await page.locator('.doc-banner-party').innerText()
   // The unit price is the list price whether or not the discount came along (the discount sits in
   // its own column, hidden by default), so the line's net amount — „Междинна сума", qty × price less
-  // the discount — is what tells.
+  // the discount — is what tells. It is shown with a minus since #1340 (a credit note is money out); the price is not.
   const copied = rows.filter({ hasText: products[RETURNED.sku].name }).first()
   const copiedPrice = Number((await creditUnitPrice(copied).inputValue()).replace(',', '.'))
   const unitCell = (await copied.locator('td').nth(3).innerText()).trim()
   const headers = await page.locator('.line-table thead th').allInnerTexts()
   const netCol = headers.findIndex((h) => h.trim() === 'Междинна сума')
   const copiedNet = netCol < 0 ? NaN : money(await copied.locator('td').nth(netCol).innerText())
-  const discountKept = Math.abs(copiedNet - round2(RETURNED.soldQty * sourceLine.unitPrice * (1 - RETURNED.discount / 100))) < 0.011
+  const discountKept = Math.abs(copiedNet + round2(RETURNED.soldQty * sourceLine.unitPrice * (1 - RETURNED.discount / 100))) < 0.011
   walk.note(`The note opened on ${CUSTOMER}, invoice ${source.invoiceNumber} and its ${source.lines.length} lines: the 10 % discount ${discountKept ? `came along (the line nets ${copiedNet.toFixed(2)} at the list price ${copiedPrice.toFixed(2)})` : 'was DROPPED'}, the unit reads „${unitCell}".`)
 
   // ── 3. Keep only the returned article, one box ──
@@ -234,8 +236,8 @@ test('P5 credit note: one returned article from an issued invoice', async ({ pag
   const issuedMessage = page.locator('.v-snackbar').filter({ hasText: /(Фактурата е изпратена|Кредитното известие е издадено) успешно/ })
   await expect(issuedMessage).toBeVisible()
   const issuedMessageText = (await issuedMessage.locator('.v-snackbar__content').innerText()).trim()
-  await page.waitForURL(/\/invoicing\/invoices\/[0-9a-f]{24}\/edit/)
-  await expect(page.getByRole('heading', { name: 'Редактиране на кредитно известие' })).toBeVisible()
+  // #1264 (owner, 2026-12-15): issued, the sales documents list; the note stayed open on its own form until then.
+  await page.waitForURL(/\/invoicing\/invoices(\?|$)/)
   await walk.shot('credit-note-issued')
 
   // What was issued (uncounted).
@@ -259,7 +261,7 @@ test('P5 credit note: one returned article from an issued invoice', async ({ pag
   expect(relatedShown).toContain(source.invoiceNumber)
   expect(customerShown).toContain(CUSTOMER)
   expect(String(issued.contactId)).toBe(String(customer._id))
-  expect(page.url()).toContain(`/invoices/${issued._id}/edit`)
+  expect(page.url()).toMatch(/\/invoicing\/invoices(\?|$)/)
   expect(issued.lines).toHaveLength(1)
   expect(cl.quantity).toBe(1)
 

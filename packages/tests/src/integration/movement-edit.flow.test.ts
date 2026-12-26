@@ -144,6 +144,21 @@ describe('editing a booked movement (owner, 2026-12-08)', () => {
     expect(await w.level()).toMatchObject({ quantity: 20, avgCost: 5 })
   })
 
+  // #1254: a quantity keeps eight decimals, so a change in the eighth is an edit, booked as one. Compared at four, as
+  // until then, it was no change: the movement would have said one figure and the shelf held another.
+  it('a quantity edited in its eighth decimal is booked again: the level moves by it, to the eighth place', async () => {
+    const w = await world()
+    const fix = await w.booked('adjustment', w.into, [w.line(w.bolt, 2.12345678, 5)])
+    expect(await w.qty()).toBe(2.12345678)
+
+    expect((await w.edit(fix, { lines: [w.line(w.bolt, 2.12345679, 5)], revision: 0 })).status).toBe(200)
+    expect(await w.qty()).toBe(2.12345679)
+    expect(await w.movement(fix)).toMatchObject({ revision: 1, lines: [expect.objectContaining({ quantity: 2.12345679 })] })
+    const audit = await auditRow({ orgId: w.org._id, entityId: new mongoose.Types.ObjectId(fix), action: 'update' })
+    expect(audit.changes.map(({ field, oldValue, newValue }: any) => ({ field, oldValue, newValue })))
+      .toEqual([{ field: 'lines', oldValue: 'PRD-0001 2.12345678 @ 5', newValue: 'PRD-0001 2.12345679 @ 5' }])
+  })
+
   it('a correction\'s inventory count says what the correction now says', async () => {
     const w = await world()
     await w.stocked()
@@ -214,14 +229,15 @@ describe('editing a booked movement (owner, 2026-12-08)', () => {
   it('a save from the page changes nothing it did not change: batches stay, costs rounded on screen are no change', async () => {
     const w = await world()
     await w.stocked()
-    const moved = await w.booked('transfer', { fromWarehouseId: String(w.main._id), toWarehouseId: String(w.second._id) }, [w.line(w.bolt, 4, 5.123456)])
+    // A cost finer than the field's eight decimals (an import's), which the form shows rounded.
+    const moved = await w.booked('transfer', { fromWarehouseId: String(w.main._id), toWarehouseId: String(w.second._id) }, [w.line(w.bolt, 4, 5.1234567891)])
     await StockMovement.updateOne({ _id: moved }, { $set: { 'lines.0.batchNumber': 'B-7' } }).exec()
     const linesBefore = (await w.movement(moved)).lines
     const levelsBefore = await StockLevel.find({ orgId: w.orgId }).sort({ _id: 1 }).lean().exec()
 
     // What the form sends: every line, no batch, the cost as it shows it.
     const res = await w.edit(moved, {
-      notes: 'проверено', fromWarehouseId: String(w.main._id), toWarehouseId: String(w.second._id), lines: [w.line(w.bolt, 4, 5.1235)], revision: 0,
+      notes: 'проверено', fromWarehouseId: String(w.main._id), toWarehouseId: String(w.second._id), lines: [w.line(w.bolt, 4, 5.12345679)], revision: 0,
     })
     expect(res.status).toBe(200)
     expect((await w.movement(moved)).lines).toEqual(linesBefore)

@@ -21,8 +21,10 @@ export const COLLAPSE = {
   debitNote: 3,
   creditNote: 4,
   stockReceipt: 5,
-  email: 6,
-  print: 7,
+  /** FR-35: an invoice's or a note's deliveries, beside Print. */
+  deliveries: 6,
+  email: 7,
+  print: 8,
 } as const
 
 /** The key of the Import action: the output actions go in front of it. */

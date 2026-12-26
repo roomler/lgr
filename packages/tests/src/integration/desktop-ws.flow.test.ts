@@ -392,6 +392,11 @@ describe('a socket held by another pod (#565)', () => {
     await Desktop.updateOne({ _id: desktop._id }, { $set: { updateRequestedAt: at } })
     expect(requestDesktopUpdate(String(desktop._id), at)).toBe(true)
     expect(updates(ws)).toBe(1)
+    // #1287 (B56 mend 2): it says who asked: an admin's request unless the turn's notice says otherwise.
+    expect(ws.sent.find(m => m.type === 'desktop:update')).toEqual({ type: 'desktop:update', by: 'admin' })
+    expect(requestDesktopUpdate(String(desktop._id), new Date(at.getTime() + 1), 'turn')).toBe(true)
+    expect(ws.sent.filter(m => m.type === 'desktop:update').at(-1)).toEqual({ type: 'desktop:update', by: 'turn' })
+    ws.sent.splice(ws.sent.findLastIndex(m => m.type === 'desktop:update'), 1)
 
     await handleDesktopMessage(ws, heartbeat())
     expect(updates(ws)).toBe(1)

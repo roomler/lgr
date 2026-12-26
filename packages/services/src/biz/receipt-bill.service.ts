@@ -1,4 +1,5 @@
 import { isRemovalReversalNote, noteSaysNoDelivery } from 'config/movement-notes'
+import { roundPrice } from 'config/price-precision'
 import { PURCHASE_BASIS_TIER_NAME, purchasePriceFromTier2, tierFinalPrice } from 'config/price-tiers'
 import { mongoose } from 'db/connection'
 import { Contact, Invoice, Org, Product, StockMovement, defaultVatRateOf } from 'db/models'
@@ -6,7 +7,10 @@ import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { getNextDraftInvoiceNumber, getNextInvoiceNumber } from './invoice-numbering.service.js'
+import { orgToday } from './org-day.js'
 import { unclaimedDraft } from './invoice-payment.js'
+import { documentRoundsLines, lineRoundingOf } from 'config/line-rounding'
+import { invoiceTotalsOf, withLineAmounts } from './document-amounts.js'
 
 /**
  * The supplier's bill for goods already received (FR-22.31 / #168, FR-22 D-2).
@@ -99,9 +103,6 @@ function round2(v: number): number {
 }
 function idOf(v: any): string {
   return v === undefined || v === null ? '' : String(v._id ?? v)
-}
-function isoDay(d: Date): string {
-  return d.toISOString().slice(0, 10)
 }
 /** A well-formed id — anything else would throw a CastError (a 500) instead of a 404. */
 function isId(v: unknown): boolean {
@@ -330,10 +331,10 @@ export async function productsOf(orgId: string, ids: string[]): Promise<Map<stri
 
 /**
  * One bill line per received line, at the cost it was received at — the purchase bill's own
- * arithmetic (`document-payload.ts`, no discount): the tax and the line total are rounded per
- * line, as the form rounds them, so the form re-saves the same figures.
+ * arithmetic (`document-payload.ts`, no discount): the tax and the line total as the
+ * form stores them (`withLineAmounts`; `rounds`: #1537), so the form re-saves the same figures.
  */
-export function billLinesFrom(movements: any[], products: Map<string, ProductInfo>, defaultVatRate: number): any[] {
+export function billLinesFrom(movements: any[], products: Map<string, ProductInfo>, defaultVatRate: number, rounds = false): any[] {
   const lines: any[] = []
   for (const m of movements) {
     for (const l of m.lines || []) {
@@ -343,8 +344,7 @@ export function billLinesFrom(movements: any[], products: Map<string, ProductInf
       const p = products.get(idOf(l.productId))
       const unitPrice = num(l.unitCost)
       const taxRate = p?.taxRate ?? defaultVatRate
-      const net = quantity * unitPrice
-      lines.push({
+      lines.push(withLineAmounts({
         productId: l.productId,
         // The model requires a description; an article that no longer exists keeps its line.
         description: p?.name || String(l.productId),
@@ -353,25 +353,17 @@ export function billLinesFrom(movements: any[], products: Map<string, ProductInf
         unitPrice,
         discount: 0,
         taxRate,
-        taxAmount: round2(net * taxRate / 100),
-        lineTotal: round2(net * (1 + taxRate / 100)),
         warehouseId: m.toWarehouseId || undefined,
-      })
+      }, rounds))
     }
   }
   return lines
 }
 
 /** The bill's totals from its lines, as `computeTotals` makes them (components rounded first). */
-export function billTotalsOf(lines: any[]): { subtotal: number; taxTotal: number; total: number } {
-  let subtotal = 0
-  let tax = 0
-  for (const l of lines) {
-    const net = num(l.quantity) * num(l.unitPrice)
-    subtotal += net
-    tax += net * num(l.taxRate) / 100
-  }
-  return { subtotal: round2(subtotal), taxTotal: round2(tax), total: round2(round2(subtotal) + round2(tax)) }
+export function billTotalsOf(lines: any[], rounds = false): { subtotal: number; taxTotal: number; total: number } {
+  const { subtotal, taxTotal, total } = invoiceTotalsOf(lines, rounds)
+  return { subtotal, taxTotal, total }
 }
 
 function stockSourceFor(movements: any[], unnamed: any[]): Record<string, any> {
@@ -420,7 +412,7 @@ async function claimReceipts(orgId: string, billId: unknown, movements: any[], s
   for (const m of sorted) {
     const unnamed = !m.contactId
     const res = await StockMovement.updateOne(
-      { _id: m._id, orgId, type: 'receipt', status: 'completed', invoiceId: m.invoiceId ?? null, ...(unnamed ? { contactId: null } : {}) } as any,
+      { _id: m._id, orgId, type: 'receipt', status: 'completed', reversedBy: null, invoiceId: m.invoiceId ?? null, ...(unnamed ? { contactId: null } : {}) } as any,
       { $set: { invoiceId: billId, ...(unnamed ? { contactId: supplierId } : {}) } },
     ).exec()
     if (res.modifiedCount === 1) {
@@ -484,11 +476,12 @@ export interface BillFromReceiptsInput {
 
 interface Actor { id: string }
 
-export async function orgDefaults(orgId: string): Promise<{ currency: string; vat: number }> {
+export async function orgDefaults(orgId: string): Promise<{ currency: string; vat: number; rounds: boolean }> {
   const org: any = await Org.findById(orgId, { settings: 1, baseCurrency: 1 }).lean().exec()
   return {
     currency: org?.settings?.baseCurrency || org?.baseCurrency || 'EUR',
     vat: defaultVatRateOf(org), // read as stored: an org that never saved a default rate has the model's, not zero
+    rounds: lineRoundingOf(org), // #1537
   }
 }
 
@@ -520,16 +513,17 @@ export async function createBillFromReceipts(orgId: string, actor: Actor, input:
     productsOf(orgId, movements.flatMap(m => (m.lines || []).map((l: any) => idOf(l.productId)))),
   ])
   refuseForeignBill(input.currency, defaults.currency)
-  const lines = billLinesFrom(movements, products, defaults.vat)
+  const lines = billLinesFrom(movements, products, defaults.vat, defaults.rounds)
   if (!lines.length) throw new ReceiptBillError(422, 'nothing_to_bill', 'The receipts carry no quantities to bill')
-  const totals = billTotalsOf(lines)
-  const issueDate = input.issueDate ? new Date(input.issueDate) : new Date(isoDay(new Date()))
+  const totals = billTotalsOf(lines, defaults.rounds)
+  // None given: the org's day, never the UTC one (#1402).
+  const issueDate = input.issueDate ? new Date(input.issueDate) : await orgToday(orgId)
   const numbers = movements.map(m => m.movementNumber).join(', ')
 
   let bill: any = null
   for (let attempt = 0; attempt < 3 && !bill; attempt++) {
-    const invoiceNumber = (await getNextDraftInvoiceNumber(orgId, 'incoming', 'invoice'))
-      || (await getNextInvoiceNumber(orgId, 'incoming', 'invoice'))
+    const invoiceNumber = (await getNextDraftInvoiceNumber(orgId, 'incoming', 'invoice', issueDate))
+      || (await getNextInvoiceNumber(orgId, 'incoming', 'invoice', { day: issueDate }))
     try {
       bill = (await Invoice.create({
         orgId,
@@ -547,7 +541,7 @@ export async function createBillFromReceipts(orgId: string, actor: Actor, input:
         ...(input.reference ? { reference: input.reference } : {}),
         ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
         notes: input.notes || '',
-        lines,
+        lines, ...(defaults.rounds ? { roundsLines: true } : {}),
         subtotal: totals.subtotal,
         discountTotal: 0,
         taxTotal: totals.taxTotal,
@@ -640,9 +634,9 @@ export async function linkReceiptsToBill(orgId: string, actor: Actor, billId: st
   }
   const { supplierId, unnamed } = await settleSupplier(orgId, movements, idOf(bill.contactId) || opts.contactId, false)
   const products = await productsOf(orgId, movements.flatMap(m => (m.lines || []).map((l: any) => idOf(l.productId))))
-  const lines = billLinesFrom(movements, products, defaults.vat)
+  const lines = billLinesFrom(movements, products, defaults.vat, documentRoundsLines(bill))
   if (!lines.length) throw new ReceiptBillError(422, 'nothing_to_bill', 'The receipts carry no quantities to bill')
-  const totals = billTotalsOf(lines)
+  const totals = billTotalsOf(lines, documentRoundsLines(bill))
 
   // Link first, guarded on the bill still being an unlinked draft, then claim. A lost claim
   // puts the bill back the way it was.
@@ -923,13 +917,14 @@ export async function applyLinkedBillPrices(orgId: string, bill: any, userId: st
   for (const l of bill.lines || []) {
     const id = idOf(l.productId)
     if (!id) continue
-    const p = round4(num(l.unitPrice))
+    const p = roundPrice(num(l.unitPrice))
     const seen = billedPrice.get(id)
     billedPrice.set(id, seen === undefined || seen === p ? p : null)
   }
   const updated: string[] = []
   for (const [id, price] of billedPrice) {
-    const receivedAt = [...new Set((cost.get(id) || []).map(round4))]
+    // At the decimals a price keeps (#1254: eight, four before), so a purchase price a receipt set is matched as stored.
+    const receivedAt = [...new Set((cost.get(id) || []).map(roundPrice))]
     if (price === null || !(price > 0) || !receivedAt.length) continue
     let approximated: number | null = null
     if (!receivedAt.includes(price)) {
@@ -957,10 +952,6 @@ export async function applyLinkedBillPrices(orgId: string, bill: any, userId: st
   }
   if (updated.length) logger.info({ orgId, bill: bill.invoiceNumber, products: updated.length }, 'receipt-bill: purchase prices moved to the billed prices')
   return updated
-}
-
-function round4(v: number): number {
-  return +num(v).toFixed(4)
 }
 
 // ── Reading the link ────────────────────────────────────────────────────────────────────────

@@ -245,12 +245,21 @@ describe('printed invoice form', () => {
     // The second copy carries no marker, but keeps the line so both copies lay out alike.
     const marks = html.split('<div class="copy-mark">').slice(1).map(s => s.slice(0, s.indexOf('</div>')))
     expect(marks).toEqual(['ОРИГИНАЛ', '&nbsp;'])
-    // The page foot is page furniture, painted once for the whole document.
-    expect(html.split('page-foot').length - 1).toBe(1)
+    // The page foot is not in the body: Chrome prints it in the bottom margin of every page (#1256).
+    expect(html).not.toContain('page-foot')
+  })
+
+  it('renders a credit note and a debit note twice as well, as a sales invoice (#1251)', () => {
+    for (const type of ['credit_note', 'debit_note']) {
+      const html = build({ type })
+      expect(html.split('copy-break').length - 1, type).toBe(1)
+      const marks = html.split('<div class="copy-mark">').slice(1).map(s => s.slice(0, s.indexOf('</div>')))
+      expect(marks, type).toEqual(['ОРИГИНАЛ', '&nbsp;'])
+    }
   })
 
   it('leaves every other document type as a single original', () => {
-    for (const invoice of [{ type: 'proforma' }, { type: 'offer' }, { type: 'credit_note' }, { type: 'cash_sale' }, { direction: 'incoming' }]) {
+    for (const invoice of [{ type: 'proforma' }, { type: 'offer' }, { type: 'cash_sale' }, { direction: 'incoming' }, { type: 'credit_note', direction: 'incoming' }, { type: 'debit_note', direction: 'incoming' }]) {
       const html = build(invoice)
       expect(html).toContain('ОРИГИНАЛ')
       expect(html).not.toContain('КОПИЕ')
@@ -330,8 +339,22 @@ describe('„Стойност" prints the line\'s net value (#598)', () => {
     expect(table).not.toContain('76.80')
   })
 
-  it('a line stored without its VAT prints what it holds', () => {
-    expect(linesTable(build())).toContain('<td class="a-right fit">120.00</td>')
+  // Owner, 2026-12-12: the line's own figure, as its page shows it, whatever it stores.
+  it('a line stored without its VAT prints its net all the same', () => {
+    expect(linesTable(build())).toContain('<td class="a-right fit">100.00</td>')
+  })
+
+  it('never the stored gross less the stored VAT, each rounded on its own: 1 × 1.2143 is 1.21', () => {
+    const table = linesTable(build({
+      lines: [
+        { description: 'Винт', quantity: 1, unit: 'pcs', unitPrice: 1.2143, taxRate: 20, taxAmount: 0.24, lineTotal: 1.46 },
+        { description: 'Шайба', quantity: 5, unit: 'pcs', unitPrice: 0.7158, taxRate: 20, taxAmount: 0.72, lineTotal: 4.29 },
+        { description: 'Гайка', quantity: 20, unit: 'pcs', unitPrice: 0.0614, taxRate: 20, taxAmount: 0.25, lineTotal: 1.47 },
+      ],
+      subtotal: 6.02, taxTotal: 1.2, total: 7.22,
+    }))
+    const net = [...table.matchAll(/<td class="a-right fit">([0-9.]+)<\/td><\/tr>/g)].map((m) => m[1])
+    expect(net).toEqual(['1.21', '3.58', '1.23'])
   })
 })
 

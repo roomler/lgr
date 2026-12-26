@@ -160,7 +160,7 @@ describe('report PDF layout', () => {
     })
   })
 
-  it('prints a unit price to four decimals and an amount to two (owner, 2026-12-07)', () => {
+  it('prints a unit price to four decimals at least (owner, 2026-12-07) and eight at most (#1254), an amount to two', () => {
     const { html } = buildReportHtml({
       title: 'Наличности',
       orgName: 'Acme Corp',
@@ -170,14 +170,15 @@ describe('report PDF layout', () => {
         { key: 'avgCost', header: 'Средна цена', type: 'price' },
         { key: 'value', header: 'Стойност', type: 'money' },
       ],
-      rows: [{ name: 'Болт', avgCost: 2.4, value: 9.6 }, { name: 'Шайба', avgCost: 0.04723, value: 0.47 }],
+      rows: [{ name: 'Болт', avgCost: 2.4, value: 9.6 }, { name: 'Шайба', avgCost: 0.04723, value: 0.47 }, { name: 'Винт', avgCost: 0.123456789, value: 0 }],
       totals: { value: 10.07 },
       totalsLabel: 'Общо',
     })
     const body = html.slice(html.indexOf('<tbody>'), html.indexOf('grand-row'))
-    // A price is a number: right-aligned and on one line, as an amount is; a stored fifth decimal is shown rounded.
+    // A price is a number: right-aligned and on one line, as an amount is; a fifth decimal shows, a ninth is rounded.
     expect(body).toContain('<td class="a-right nowrap">2,4000</td>')
-    expect(body).toContain('<td class="a-right nowrap">0,0472</td>')
+    expect(body).toContain('<td class="a-right nowrap">0,04723</td>')
+    expect(body).toContain('<td class="a-right nowrap">0,12345679</td>')
     expect(body).toContain('<td class="a-right nowrap">9,60</td>')
     // The box closes on the amount: a price is never the bottom line.
     const box = html.slice(html.indexOf('<table class="tbox">'))

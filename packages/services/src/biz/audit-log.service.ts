@@ -1,3 +1,4 @@
+import type { ClientSession } from 'mongoose'
 import { nodeRole } from 'config'
 import {
   Account, AuditLog, Contact, Desktop, Employee, GlobalAuditEntry, InternalOrder, Invoice, JournalEntry, Order, Org, POSSession, Product, Reservation,
@@ -6,11 +7,13 @@ import {
 import { mongoose } from 'db/connection'
 import { HomeElsewhereError } from 'db/home/home'
 import { currentRequest } from 'db/home/request-context'
+import { countWork } from '../background/work-in-flight.js'
 import { logger } from '../logger/logger.js'
 import { buildSearchFilter } from './search.utils.js'
 import { BULGARIAN_TIME_ZONE, isDateOnly, knownTimeZone, localDayEnd, localDayStart } from './local-day.js'
 import { capCreatedValues, createdRecord } from './audit-create-values.js'
 import { visibleChanges } from './audit-visible.js'
+import { employeeNumberIsNationalId } from './payroll/employee-number.js'
 import { type Grant } from 'config/access'
 import { isRecordId } from 'config/audit-search'
 import { escapeSearchRegex } from 'config/search-text'
@@ -20,6 +23,50 @@ export { visibleChanges }
 const { Types } = mongoose
 
 const SENSITIVE_FIELDS = new Set(['password', 'token', 'secret', 'apiKey', 'creditCard', 'oauthProviders'])
+
+/** The placeholder a value that is not stored reads as: a payroll entry's, a secret's. */
+export const WITHHELD = '[REDACTED]'
+
+/** FR-25 §3.12: why a sealed value is read. A reveal's entry keeps it (its old value), and the value never. */
+export const PAYROLL_REVEAL_REASONS = ['edit', 'declaration', 'employee_request', 'audit'] as const
+
+/** The entity types of payroll (FR-25 §3.11): an entry about one is payroll's whatever module its caller named. */
+const PAYROLL_ENTITY_TYPES: ReadonlySet<string> = new Set([
+  'employee', 'employment_contract', 'absence', 'leave_balance', 'timesheet', 'payroll_run', 'payroll_month', 'payslip',
+])
+
+const isIdValue = (v: unknown): boolean => {
+  if (v instanceof Types.ObjectId) return true
+  return typeof v === 'string' && /^[0-9a-f]{24}$/i.test(v)
+}
+
+/**
+ * A payroll value that is not a person's: an id (a field `…Id` holding one), a record's status (a code word), an
+ * employee NUMBER, which is never an ЕГН (`payroll/employee-number.ts`; one from before that rule is withheld), a
+ * reveal's reason (one of its fixed words, as its old value). Anything else is withheld.
+ */
+function plainPayrollValue(entry: Pick<AuditEntry, 'action'>, field: string, side: 'old' | 'new', v: unknown): boolean {
+  if (v == null) return true
+  if (field === 'employeeNumber') return typeof v === 'string' && !employeeNumberIsNationalId(v)
+  if (field === 'status') return typeof v === 'string' && /^[a-z_]{1,32}$/.test(v)
+  if (/^[A-Za-z]*Id$/.test(field)) return isIdValue(v)
+  return entry.action === 'reveal' && side === 'old' && (PAYROLL_REVEAL_REASONS as readonly unknown[]).includes(v)
+}
+
+/**
+ * FR-25 §3.11 ("never in: … audit payloads"): an entry of payroll never carries a person's values. Each change keeps its
+ * field's name, and its old and new values read `[REDACTED]`, but what is not a person's (`plainPayrollValue`). Every
+ * entry is stored through here (`auditDoc`, and a create's looked-up values), so no caller can say otherwise: a
+ * payslip's gross and net, an employee's name or email, a contract's pay, a run's lines.
+ */
+export function storedChanges(entry: Pick<AuditEntry, 'action' | 'module' | 'entityType'>, changes: AuditChange[] | undefined): AuditChange[] | undefined {
+  if (!changes || (entry.module !== 'payroll' && !PAYROLL_ENTITY_TYPES.has(entry.entityType))) return changes
+  return changes.map(c => ({
+    field: c.field,
+    oldValue: plainPayrollValue(entry, c.field, 'old', c.oldValue) ? (c.oldValue ?? null) : WITHHELD,
+    newValue: plainPayrollValue(entry, c.field, 'new', c.newValue) ? (c.newValue ?? null) : WITHHELD,
+  }))
+}
 
 /** One changed field, as an entry stores it. */
 export interface AuditChange { field: string; oldValue: unknown; newValue: unknown }
@@ -139,7 +186,8 @@ function idOrString(v: unknown): InstanceType<typeof Types.ObjectId> | string | 
  * On global, an entry about an org whose home is elsewhere is kept there (`GlobalAuditEntry`).
  */
 export function createAuditEntry(entry: AuditEntry): void {
-  void writeEntry(entry, true)
+  // Nobody waits for it: counted (#1283), so that neither a stop nor a handover cuts it.
+  void countWork('audit', 'entry', () => writeEntry(entry, true))
 }
 
 /**
@@ -152,6 +200,48 @@ export function createAuditEntry(entry: AuditEntry): void {
  */
 export async function recordAuditEntry(entry: AuditEntry, opts: { keepOnGlobal?: boolean } = {}): Promise<boolean> {
   return (await writeEntry(entry, opts.keepOnGlobal === true)) !== 'failed'
+}
+
+/**
+ * Many entries written together (#1224: Update Prices writes one per changed article, up to a whole catalogue): one
+ * insert per thousand instead of an insert each. Never throws; a failed insert is counted and logged as a failed
+ * entry is. It is a writing route's: the home gate has refused the request already where the org is not home, so no
+ * entry here is one global keeps for itself. Counted as work (#1283): a price run answers without waiting for it.
+ */
+export async function recordAuditEntries(entries: readonly AuditEntry[]): Promise<void> {
+  if (entries.length) await countWork('audit', 'entries', () => insertEntries(entries))
+}
+
+async function insertEntries(entries: readonly AuditEntry[]): Promise<void> {
+  for (let i = 0; i < entries.length; i += 1000) {
+    const batch = entries.slice(i, i + 1000)
+    try {
+      await AuditLog.insertMany(batch.map(auditDoc), { ordered: false })
+    } catch (err) {
+      auditEntriesNotWritten(batch, err)
+    }
+  }
+}
+
+/**
+ * #1231: entries written in the caller's transaction, so that they commit with what they describe, or not at all (an
+ * Update Prices batch: its prices and their entries). Unlike the others it THROWS, as a write in a transaction must for
+ * the transaction to abort. A caller that then goes on without the entries says so with `auditEntriesNotWritten`: the
+ * action still succeeds, and the failure is loud (D-6).
+ */
+export async function insertAuditEntries(entries: readonly AuditEntry[], session: ClientSession): Promise<void> {
+  if (entries.length) await AuditLog.insertMany(entries.map(auditDoc), { session, ordered: true })
+}
+
+/** Entries that could not be written, logged at error level and counted for health as a failed entry is (D-6). */
+export function auditEntriesNotWritten(entries: readonly AuditEntry[], err: unknown): void {
+  if (!entries.length) return
+  failures.count += entries.length
+  failures.lastAt = new Date()
+  logger.error(
+    { module: entries[0]!.module, action: entries[0]!.action, entries: entries.length, error: err instanceof Error ? err.message : String(err) },
+    'Audit log write failed',
+  )
 }
 
 /** The write guard's refusal of an org whose home is not here, as global meets it. */
@@ -169,7 +259,7 @@ async function writeEntry(entry: AuditEntry, keep: boolean): Promise<'trail' | '
   try {
     doc = auditDoc(entry)
     // A create that says nothing of what it made carries the values the record was made with. Never throws.
-    if (entry.action === 'create' && !doc.changes?.length) doc.changes = await createdValues(entry)
+    if (entry.action === 'create' && !doc.changes?.length) doc.changes = storedChanges(entry, await createdValues(entry))
     await AuditLog.create(doc)
     return 'trail'
   } catch (err) {
@@ -223,7 +313,7 @@ function auditDoc(entry: AuditEntry) {
     entityName: entry.entityName,
     unpNumber: entry.unpNumber,
     correlationId: entry.correlationId ? idOrString(entry.correlationId) : undefined,
-    changes: changesOf(entry.changes),
+    changes: storedChanges(entry, changesOf(entry.changes)),
     ipAddress: entry.ipAddress,
     userAgent: entry.userAgent,
     via: viaOf(entry),

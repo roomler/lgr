@@ -131,6 +131,25 @@ export interface DigestStock {
   count: number
 }
 
+/** #1553: a sale of the day whose fiscal receipt is not out, or that nothing can prove. */
+export interface DigestReceiptRow { id: string; number: string; total: number }
+
+/**
+ * #1553: two lists, never one: `rows` have no receipt; nobody knows of `inDoubt`, and a person looks at the device.
+ * #1583: and `byHand`, whose receipt a person printed on the device, so that nobody reads it as LGR's.
+ */
+export interface DigestReceipts {
+  rows: DigestReceiptRow[]
+  more: number
+  inDoubt: DigestReceiptRow[]
+  inDoubtMore: number
+  /** Not on a digest kept from before it. */
+  byHand?: DigestReceiptRow[]
+  byHandMore?: number
+  /** All together. */
+  count: number
+}
+
 export interface DigestCorrectionRow {
   id: string
   movementNumber: string
@@ -393,6 +412,8 @@ export interface DailyDigestData {
   materials?: Section<DigestMaterials>
   stock?: Section<DigestStock>
   corrections?: Section<DigestCorrections>
+  /** #1553. */
+  receipts?: Section<DigestReceipts>
   undocumentedSales?: Section<DigestUndocumented>
   duplicates?: Section<DigestDuplicates>
   editedAfterIssue?: Section<DigestEdited>
@@ -406,11 +427,11 @@ export interface DailyDigestData {
 
 export type DigestSectionKey =
   | 'kpis' | 'documents' | 'materials' | 'stock' | 'corrections'
-  | 'undocumentedSales' | 'duplicates' | 'editedAfterIssue' | 'ops' | 'backups' | 'server'
+  | 'undocumentedSales' | 'duplicates' | 'editedAfterIssue' | 'ops' | 'backups' | 'server' | 'receipts'
 
 export const DIGEST_SECTION_KEYS: DigestSectionKey[] = [
   'kpis', 'documents', 'materials', 'stock', 'corrections',
-  'undocumentedSales', 'duplicates', 'editedAfterIssue', 'ops', 'backups', 'server',
+  'undocumentedSales', 'duplicates', 'editedAfterIssue', 'ops', 'backups', 'server', 'receipts',
 ]
 
 /**
@@ -425,6 +446,7 @@ export const DIGEST_CAPS = {
   materials: 30,
   stock: 30,
   corrections: 30,
+  receipts: 30,
   undocumented: 30,
   duplicates: 20,
   edited: 30,

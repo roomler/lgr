@@ -20,8 +20,9 @@ import { exportProducts, productExportPdfOptions } from 'services/biz/product-ex
 import { getProductsSupplyTotals } from 'services/biz/product-supply.service'
 import { buildReportHtml } from 'reporting/pdf/report.pdf'
 import { generateReportExcel } from 'reporting/excel/report.excel'
-import { readdirSync } from 'fs'
+import { mkdtempSync, readdirSync, rmdirSync } from 'fs'
 import { tmpdir } from 'os'
+import { join } from 'path'
 import { captureRejection } from '../helpers/capture-rejection'
 
 /**
@@ -371,15 +372,28 @@ describe('the count comes first', () => {
   })
 
   it('a batch that fails reaches the caller and leaves no file behind', async () => {
-    const leftovers = () => readdirSync(tmpdir()).filter((f) => f.startsWith('lgr-export-'))
-    const before = new Set(leftovers())
+    // ⚠ A temp folder of its own: CI runs other files beside this one, and their exports in flight lie in the shared one (#1568).
+    const own = mkdtempSync(join(tmpdir(), 'lgr-px-'))
+    const names = ['TMPDIR', 'TMP', 'TEMP'] as const
+    const kept = names.map((n) => process.env[n])
+    const files = () => readdirSync(own).filter((f) => f.startsWith('lgr-export-'))
+    let midway = -1
     async function* failing() {
       yield [{ sku: 'EX-001' }]
+      for (let i = 0; i < 200 && !files().length; i++) await new Promise((r) => setTimeout(r, 10))
+      midway = files().length
       throw new Error('the second batch failed')
     }
-    const err = await captureRejection(generateReportExcel({ title: 'T', orgName: 'O', columns: [{ key: 'sku', header: 'Код' }], rows: failing() }))
-    expect(err?.message).toBe('the second batch failed')
-    expect(leftovers().filter((f) => !before.has(f))).toEqual([])
+    try {
+      for (const n of names) process.env[n] = own
+      const err = await captureRejection(generateReportExcel({ title: 'T', orgName: 'O', columns: [{ key: 'sku', header: 'Код' }], rows: failing() }))
+      expect(err?.message).toBe('the second batch failed')
+      expect(midway).toBe(1)
+      expect(files()).toEqual([])
+    } finally {
+      names.forEach((n, i) => { if (kept[i] === undefined) delete process.env[n]; else process.env[n] = kept[i] })
+      rmdirSync(own)
+    }
   })
 })
 

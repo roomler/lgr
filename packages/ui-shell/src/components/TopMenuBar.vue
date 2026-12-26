@@ -2,20 +2,12 @@
   <!-- Desktop: inline menu buttons (rendered inside v-app-bar) -->
   <div v-if="!mobile" class="d-flex align-center top-menu-inline">
     <template v-for="item in menuItems" :key="item.label">
-      <!-- Item with children: dropdown menu. FR-05 (#12): opens on hover on true-hover
-           desktops (click still works everywhere); mobile keeps its tap accordion below. -->
-      <v-menu
-        v-if="item.children?.length"
-        :close-on-content-click="true"
-        offset-y
-        :open-on-hover="hoverEnabled"
-        :open-on-click="true"
-        :open-delay="openDelay"
-        :close-delay="closeDelay"
-      >
+      <!-- Item with children: dropdown menu. Opens on a click only, a second click closes it
+           (owner, 2026-12-13: hover-open withdrawn); mobile keeps its tap accordion below. -->
+      <v-menu v-if="item.children?.length" :close-on-content-click="true" offset-y>
         <template #activator="{ props }">
           <v-btn
-            v-bind="hoverActivator(props)"
+            v-bind="props"
             variant="text"
             size="small"
             :class="{ 'menu-active': isGroupActive(item) }"
@@ -97,7 +89,6 @@
 import { ref, computed } from 'vue'
 import { useDisplay } from 'vuetify'
 import { useRoute } from 'vue-router'
-import { useHoverMenus } from 'ui-shared/composables/useHoverMenus'
 
 export interface TopMenuItem {
   label: string
@@ -122,7 +113,6 @@ const props = defineProps<{
 const { mobile } = useDisplay()
 const route = useRoute()
 const mobileOpen = ref(false)
-const { hoverEnabled, hoverActivator, openDelay, closeDelay } = useHoverMenus()
 
 const activeLabel = computed(() => {
   for (const item of props.menuItems) {

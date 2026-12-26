@@ -106,6 +106,11 @@ export function lineColumnsParam(keys: readonly string[] | undefined): Record<st
 
 export interface ExportListOpts {
   columns?: string[]
+  /**
+   * Detailed mode's line table: the line grid's keys in its order (`lineColumns`, #1348), as a document's print sends
+   * them. Left out, the lines print as they always did.
+   */
+  lineColumns?: string[]
   sortBy?: string
   sortOrder?: 'asc' | 'desc'
   locale?: string
@@ -125,6 +130,7 @@ export function useInvoicingExport(orgUrl: () => string) {
     try {
       const body: Record<string, any> = { docType, format, mode, ...extraFilters }
       if (opts.columns?.length) body.columns = opts.columns
+      if (mode === 'detailed' && opts.lineColumns?.length) body.lineColumns = opts.lineColumns
       if (opts.sortBy) body.sortBy = opts.sortBy
       if (opts.sortOrder) body.sortOrder = opts.sortOrder
       if (opts.locale) body.locale = opts.locale
@@ -161,12 +167,7 @@ export function useInvoicingExport(orgUrl: () => string) {
   ): Promise<ExportOneResult> {
     loading.value = true
     try {
-      const params = new URLSearchParams({ format, mode })
-      if (columns?.length) params.set('columns', columns.join(','))
-      if (locale) params.set('locale', locale)
-      if (doc) params.set('doc', doc)
-      if (note?.trim()) params.set('note', note.trim())
-      for (const [name, value] of Object.entries(extra ?? {})) params.set(name, value)
+      const params = printParams(format, mode, columns, locale, doc, note, extra)
       const { data, headers } = await httpClient.get(
         `${orgUrl()}/invoicing/export/${invoiceId}?${params.toString()}`,
         { responseType: 'blob' },
@@ -183,5 +184,51 @@ export function useInvoicingExport(orgUrl: () => string) {
     }
   }
 
-  return { loading, exportList, exportOne }
+  /**
+   * #1431: a document's print as `exportOne` makes it, the same request and the same file name, handed back instead of
+   * downloaded: the list Export's „Original / ZIP" bundles them. Says nothing in `loading`; a refusal is thrown with
+   * its message decoded.
+   */
+  async function printedFile(
+    invoiceId: string,
+    invoiceNumber: string,
+    format: ExportFormat,
+    mode: ExportMode,
+    columns?: string[],
+    locale?: string,
+    extra?: Record<string, string>,
+  ): Promise<{ blob: Blob; filename: string }> {
+    try {
+      const params = printParams(format, mode, columns, locale, undefined, undefined, extra)
+      const { data, headers } = await httpClient.get(
+        `${orgUrl()}/invoicing/export/${invoiceId}?${params.toString()}`,
+        { responseType: 'blob' },
+      )
+      const blob = data instanceof Blob ? data : new Blob([data], { type: MIME[format] })
+      return { blob, filename: printedFilename(undefined, headers, invoiceNumber, format) }
+    } catch (e: any) {
+      return await decodeBlobError(e)
+    }
+  }
+
+  return { loading, exportList, exportOne, printedFile }
+}
+
+/** A single print's query: `exportOne` and `printedFile` ask the same. */
+function printParams(
+  format: ExportFormat,
+  mode: ExportMode,
+  columns?: string[],
+  locale?: string,
+  doc?: PrintDoc,
+  note?: string,
+  extra?: Record<string, string>,
+): URLSearchParams {
+  const params = new URLSearchParams({ format, mode })
+  if (columns?.length) params.set('columns', columns.join(','))
+  if (locale) params.set('locale', locale)
+  if (doc) params.set('doc', doc)
+  if (note?.trim()) params.set('note', note.trim())
+  for (const [name, value] of Object.entries(extra ?? {})) params.set(name, value)
+  return params
 }

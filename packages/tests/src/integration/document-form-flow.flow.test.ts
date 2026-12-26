@@ -3,14 +3,14 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { captureRejection } from '../helpers/capture-rejection'
-import {
+import { orgYearNow, orgTodayNow, orgDayAfter,
   allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact, createTestProduct, createTestWarehouse, createTestStockLevel,
 } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
 import { stockAvailabilityController } from 'api/src/invoicing/controllers/stock-availability.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { getCurrentNumber } from 'services/biz/sequence.service'
-import { Invoice, StockLevel } from 'db/models'
+import { Invoice, Org, StockLevel } from 'db/models'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 // The UI's own modules, reached by path (`web/src/modules/invoicing` is not a workspace package): the issue
@@ -58,7 +58,9 @@ async function tokenFor(u: { id: string; orgId: string }) {
   })
 }
 
-const YEAR = new Date().getFullYear()
+const YEAR = orgYearNow()
+const TODAY = orgTodayNow()
+const IN_30_DAYS = orgDayAfter(30)
 
 /** The routes behind an axios-shaped client: a refusal rejects with `{ response: { status, data } }`, as axios does. */
 function clientFor(token: string): IssueClient {
@@ -96,7 +98,8 @@ async function world() {
   /** A document as its form sends it: `quantity` of the stocked article, from the store. */
   async function draft(configKey: keyof typeof DOCUMENT_CONFIGS, quantity: number, extra: Record<string, any> = {}): Promise<string> {
     const { data } = await client.post(`${orgUrl}/invoices`, buildPayload({
-      contactId, issueDate: '2026-10-26', dueDate: '2026-11-25', validUntil: '2026-11-25', paymentMethod: 'bank_transfer',
+      // Today and 30 days on: every document of a test in the org's year, whose series a preview or a later year reads (#1442).
+      contactId, issueDate: TODAY, dueDate: IN_30_DAYS, validUntil: IN_30_DAYS, paymentMethod: 'bank_transfer',
       currency: 'EUR', exchangeRate: 1, notes: '', terms: '', tags: [],
       lines: [{
         productId: String(product._id), description: product.name, quantity, unit: 'pcs',
@@ -109,7 +112,11 @@ async function world() {
 
   const level = async (wh: any) => Number((await StockLevel.findOne({ orgId, productId: product._id, warehouseId: wh._id }).lean().exec() as any).quantity)
   const load = async (id: string) => (await Invoice.findById(id).lean().exec()) as any
-  return { orgId, orgUrl, client, contactId, store, depot, draft, level, load }
+  /** No stock of the article left in `wh`: nothing there to transfer. */
+  const empty = (wh: any) => StockLevel.updateOne({ orgId, productId: product._id, warehouseId: wh._id }, { $set: { quantity: 0, availableQuantity: 0 } }).exec()
+  /** Settings → Organization, „Allow Negative Stock" (#1240). */
+  const allowNegativeStock = () => Org.updateOne({ _id: orgId }, { $set: { 'settings.inventory.allowNegativeStock': true } }).exec()
+  return { orgId, orgUrl, client, contactId, store, depot, draft, level, load, empty, allowNegativeStock }
 }
 
 describe("issuing from the form takes the list's path (FR-22.17)", () => {
@@ -120,7 +127,7 @@ describe("issuing from the form takes the list's path (FR-22.17)", () => {
     const { invoice, check } = await prepareIssue(w.client, w.orgUrl, id)
 
     expect(invoice.status).toBe('draft')
-    expect(check).toMatchObject({ sufficient: false, allResolvable: true })
+    expect(check).toMatchObject({ sufficient: false, allResolvable: true, negativeAllowed: false })
     expect(check!.proposals[0].sources[0]).toMatchObject({ fromWarehouseId: String(w.depot._id), transferQuantity: 3 })
     // Nothing is issued while the transfer is being decided.
     expect((await w.load(id)).status).toBe('draft')
@@ -194,6 +201,79 @@ describe("issuing from the form takes the list's path (FR-22.17)", () => {
   })
 })
 
+describe('an org that allows negative stock issues past it (#1240)', () => {
+  it('nothing to transfer: no dialog holds the issue, and the stock goes below zero', async () => {
+    const w = await world()
+    await w.allowNegativeStock()
+    await w.empty(w.depot)
+    const id = await w.draft('invoice', 5)
+
+    const { check } = await prepareIssue(w.client, w.orgUrl, id)
+    expect(check).toBeNull()
+    const issued = await sendIssue(w.client, w.orgUrl, id)
+
+    expect(issued).toMatchObject({ status: 'sent', invoiceNumber: `INV-${YEAR}-00001` })
+    expect(await w.level(w.store)).toBe(-3)
+  })
+
+  it('a transfer to offer: the dialog offers it, and „Issue without transfer" issues past zero', async () => {
+    const w = await world()
+    await w.allowNegativeStock()
+    const id = await w.draft('invoice', 5)
+
+    const { check } = await prepareIssue(w.client, w.orgUrl, id)
+    expect(check).toMatchObject({ sufficient: false, allResolvable: true, negativeAllowed: true })
+    expect(check!.proposals[0].sources[0]).toMatchObject({ fromWarehouseId: String(w.depot._id), transferQuantity: 3 })
+    // Issued without the transfer: `/send` with none.
+    const issued = await sendIssue(w.client, w.orgUrl, id)
+
+    expect(issued.status).toBe('sent')
+    expect(await w.level(w.store)).toBe(-3)
+    expect(await w.level(w.depot)).toBe(50)
+  })
+
+  it('the switch off, nothing changed: the check holds the issue and `/send` refuses', async () => {
+    const w = await world()
+    await w.empty(w.depot)
+    const id = await w.draft('invoice', 5)
+
+    const { check } = await prepareIssue(w.client, w.orgUrl, id)
+    expect(check).toMatchObject({ sufficient: false, allResolvable: false, negativeAllowed: false })
+    const err = await captureRejection(sendIssue(w.client, w.orgUrl, id))
+
+    expect(err?.response?.status).toBe(400)
+    expect(String(err?.response?.data?.message)).toContain('Insufficient stock')
+    expect((await w.load(id)).status).toBe('draft')
+    expect(await w.level(w.store)).toBe(2)
+  })
+
+  it("a received bill's void takes its goods back out below zero, and only with the switch on", async () => {
+    for (const allowed of [false, true]) {
+      await clearCollections()
+      const w = await world()
+      if (allowed) await w.allowNegativeStock()
+      await w.empty(w.depot)
+      // 10 come in on a bill, and all 12 the store then holds are sold.
+      const billId = await w.draft('purchase_invoice', 10)
+      await w.client.post(`${w.orgUrl}/invoices/${billId}/receive`, {})
+      expect(await w.level(w.store)).toBe(12)
+      await sendIssue(w.client, w.orgUrl, await w.draft('invoice', 12))
+      expect(await w.level(w.store)).toBe(0)
+
+      const err = await captureRejection(w.client.post(`${w.orgUrl}/invoices/${billId}/void`, {}))
+
+      if (allowed) {
+        expect(err).toBeNull()
+        expect(await w.level(w.store)).toBe(-10)
+      } else {
+        expect(err?.response?.status).toBe(400)
+        expect(String(err?.response?.data?.message)).toContain('Insufficient stock')
+        expect(await w.level(w.store)).toBe(0)
+      }
+    }
+  })
+})
+
 describe('a note started from the invoice it corrects (FR-22.21)', () => {
   /** An issued USD invoice: 3 boxes at 10 % off, paid by card. */
   async function issuedInvoice(w: Awaited<ReturnType<typeof world>>) {
@@ -214,7 +294,7 @@ describe('a note started from the invoice it corrects (FR-22.21)', () => {
       const w = await world()
       const invoice = await issuedInvoice(w)
 
-      const start = noteFromInvoice(invoice)
+      const start = noteFromInvoice(invoice, 'EUR')
       expect(start).toMatchObject({
         contactId: w.contactId, relatedInvoiceId: String(invoice.id), currency: 'USD', exchangeRate: 0.92, paymentMethod: 'card',
       })

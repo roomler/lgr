@@ -146,6 +146,34 @@ test.describe('The printer, while the cashier moves around', () => {
 
   })
 
+  // #1598: the page wrote the status itself, on the first device of the organisation, and a cashier's write was refused
+  // (403) at each load. The server knows by itself: the bridge that came, and the one that went.
+  test('the server records the printer by itself, and the till asks for nothing a cashier is refused', async ({ page }) => {
+    const refused: string[] = []
+    const writes: string[] = []
+    page.on('request', (r: any) => { if (r.method() !== 'GET' && /\/fiscal\/device\//.test(r.url())) writes.push(`${r.method()} ${r.url()}`) })
+    page.on('response', (r: any) => { if (r.status() === 403) refused.push(r.url()) })
+    const status = async () => {
+      const { fiscalDevice } = await ok(admin, 'GET', `/fiscal/device/${deviceId}`)
+      return fiscalDevice.status
+    }
+
+    await connectedTill(page)
+    await expect.poll(status, { timeout: 15000 }).toBe('online')
+
+    // Its cable is pulled: the page says so, and the bridge goes with it.
+    await page.evaluate(async () => {
+      const [port] = await (navigator as any).serial.getPorts()
+      port.dispatchEvent(new Event('disconnect'))
+    })
+    await expect(page.getByText(/USB unplugged or powered off/).first()).toBeVisible()
+    await expect.poll(status, { timeout: 15000 }).toBe('offline')
+
+    await page.waitForLoadState('networkidle')
+    expect(writes).toEqual([])
+    expect(refused).toEqual([])
+  })
+
   test('another module keeps the printer too: one document serves them all', async ({ page }) => {
     await connectedTill(page)
     await page.evaluate(() => { (window as any).__walk = 'one document' })

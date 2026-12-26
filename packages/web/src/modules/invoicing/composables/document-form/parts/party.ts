@@ -4,13 +4,15 @@
  * invoices), and what a new document starts as: a copy (`?copyOf=`), a note opened from its invoice
  * (`?relatedInvoiceId=`), or an article (`?productId=`).
  */
+import { documentRoundsLines } from 'config/line-rounding'
 import { ref, watch } from 'vue'
 import { getDocument, listDocuments, type DocumentContact, type DocumentListParams } from '../../../api/documents'
 import { getContact, listContacts } from '../../../api/contacts'
 import { getProduct } from '../../../api/products'
 import { listWarehouses } from '../../../api/warehouses'
 import { reportError } from 'ui-shared/composables/report-error'
-import { linesFromRelatedInvoice, copyOfDocument, noteFromInvoice } from '../document-payload'
+import { copyOfDocument, noteFromInvoice } from '../document-payload'
+import { repricesOnContactChange } from '../contact-change'
 import type { FormState, Line } from './state'
 import type { FormLines } from './lines'
 import type { FormPricing } from './pricing'
@@ -18,13 +20,13 @@ import type { FormProductUpdate } from './product-update'
 import type { FormProducts } from './products'
 
 export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricing, gr: FormProductUpdate, products: FormProducts) {
-  const { config, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine } = s
+  const { config, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus, baseCurrency } = s
   const { syncDocLevelFromLines } = lines
   const { priceOptionsCache, docPriceKey, useLastPrice, reResolveLinePrices } = pricing
   const { seedUnseededLines } = gr
   const { onProductSelected } = products
 
-  // ── contact change (R6: re-resolve for ALL types; invoice also captures billing) ──
+  // ── contact change (R6: re-resolve for ALL types, a new document or a draft only (#1391); invoice also captures billing) ──
   function captureBilling(contactId: string) {
     const contact = contacts.value.find((c: any) => c._id === contactId)
     if (!contact || !contact.addresses || contact.addresses.length === 0) return
@@ -47,7 +49,9 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     if (config.captureBillingAddress && id) captureBilling(id)
     // Tag and contact prices differ per contact: options fetched for the previous one are stale.
     priceOptionsCache.clear()
-    if (config.reResolveOnChange || docPriceKey.value || useLastPrice.value) void reResolveLinePrices()
+    // #1391: only a new document or a draft is priced again; an issued one keeps its lines and its total.
+    const reprices = repricesOnContactChange({ isNew: !isEdit.value, status: invoiceStatus.value, docType: config.docType })
+    if (reprices && (config.reResolveOnChange || docPriceKey.value || useLastPrice.value)) void reResolveLinePrices()
     // Narrow the related-invoice candidates to the newly chosen contact.
     if (config.showRelatedInvoice) void fetchInvoices() // reference data, never rejects
   }
@@ -59,6 +63,21 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     onContactChange(form.contactId)
   }
 
+  /**
+   * The party, edited from the document in the picker's dialog (owner, 2026-12-13): the list shows its new data, and
+   * the document keeps it. A new document or a draft re-takes what it copies from its party (the billing address);
+   * an issued one keeps the party data it was issued with. Not `onContactChange`: prices are not re-resolved, so a
+   * fixed name never reprices a line.
+   */
+  function onContactUpdated(contact: { _id: string }) {
+    const id = contact._id
+    contacts.value = contacts.value.some((c: any) => c._id === id)
+      ? contacts.value.map((c: any) => (c._id === id ? contact : c))
+      : [contact, ...contacts.value]
+    const draft = !isEdit.value || invoiceStatus.value === 'draft'
+    if (id === form.contactId && draft && config.captureBillingAddress) captureBilling(id)
+  }
+
   // ── related-invoice autofill (credit / debit) ──
   /** The invoice `prefillFromInvoice` already copied: the watcher below must not copy it again. */
   let prefilledFrom = ''
@@ -66,6 +85,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     watch(
       () => form.relatedInvoiceId,
       async (newId) => {
+        if (!newId && !isEdit.value) form.sourceRoundsLines = null // #1537: no invoice to follow, so the org's rule
         if (!newId || isEdit.value) return
         if (newId === prefilledFrom) {
           prefilledFrom = ''
@@ -73,11 +93,29 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
         }
         try {
           const { invoice } = await getDocument(newId)
-          if (invoice.lines?.length) {
-            form.lines = linesFromRelatedInvoice(invoice.lines)
+          // The user may have picked another invoice while this one loaded.
+          if (form.relatedInvoiceId !== newId) return
+          const note = noteFromInvoice(invoice, baseCurrency.value)
+          form.sourceRoundsLines = note.sourceRoundsLines
+          if (note.lines.length) {
+            form.lines = note.lines as Line[]
             // The doc-level tax-rate / warehouse controls show what the copied lines carry.
             syncDocLevelFromLines()
           }
+          // #1339: and the invoice's customer, currency and rate, as a note opened from the invoice takes them. Picked
+          // first, the invoice left the customer empty, and picking it then (`onContactChange`) re-priced the copied
+          // lines at today's selling price. Set without `onContactChange`, as `prefillFromInvoice` does; the API
+          // refuses a note for another customer than its invoice's anyway.
+          if (note.contactId && note.contactId !== form.contactId) {
+            form.contactId = note.contactId
+            await ensureSelectedContactLoaded(invoice.contactId)
+            void fetchInvoices() // the related-invoice candidates narrow to this customer
+          }
+          if (note.currency) form.currency = note.currency
+          form.exchangeRate = note.exchangeRate
+          // #1247: and its payment method. A note started in cash kept cash for an invoice paid by bank, and its issue
+          // tried to give back cash nobody took.
+          if (note.paymentMethod) form.paymentMethod = note.paymentMethod
         } catch (e) { reportError(e) }
       },
     )
@@ -93,7 +131,8 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   async function prefillFromInvoice(id: string) {
     try {
       const { invoice } = await getDocument(id)
-      const note = noteFromInvoice(invoice)
+      const note = noteFromInvoice(invoice, baseCurrency.value)
+      form.sourceRoundsLines = note.sourceRoundsLines
       form.contactId = note.contactId
       await ensureSelectedContactLoaded(invoice.contactId)
       if (note.currency) form.currency = note.currency
@@ -121,7 +160,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   async function prefillFromCopy(id: string) {
     try {
       const { invoice: source } = await getDocument(id)
-      const copy = copyOfDocument(source)
+      const copy = copyOfDocument(source, baseCurrency.value)
       form.contactId = copy.contactId
       await ensureSelectedContactLoaded(source.contactId)
       if (copy.currency) form.currency = copy.currency
@@ -134,10 +173,13 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       form.tags = copy.tags
       if (copy.placeOfTransaction) form.placeOfTransaction = copy.placeOfTransaction
       if (config.captureBillingAddress && copy.billingAddress) form.billingAddress = { ...copy.billingAddress } as any
-      form.lines = [...(copy.lines as Line[]), emptyLine()]
+      // #1339: a copied note's lines keep the prices they credit or charge, as its source's did.
+      const copied = (copy.lines as Line[]).map((l) => (config.relatedInvoiceAutofill ? { ...l, chargedPrice: l.unitPrice } : l))
+      form.lines = [...copied, emptyLine()]
       if (config.showRelatedInvoice && copy.relatedInvoiceId) {
         prefilledFrom = copy.relatedInvoiceId
         form.relatedInvoiceId = copy.relatedInvoiceId
+        form.sourceRoundsLines = documentRoundsLines(source) // #1537: the copied note's rule is its invoice's
         await ensureSelectedRelatedInvoiceLoaded(copy.relatedInvoiceId)
       }
       syncDocLevelFromLines()
@@ -274,7 +316,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   }
 
   return {
-    onContactChange, onContactCreated, prefillFromInvoice, prefillFromCopy, prefillFromProduct,
+    onContactChange, onContactCreated, onContactUpdated, prefillFromInvoice, prefillFromCopy, prefillFromProduct,
     fetchContacts, onContactSearch, contactPickerOpen, onContactPicked, ensureSelectedContactLoaded,
     fetchWarehouses, fetchInvoices, onRelatedInvoiceSearch, ensureSelectedRelatedInvoiceLoaded,
   }

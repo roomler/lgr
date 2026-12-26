@@ -20,6 +20,7 @@ import { captureRejection } from '../helpers/capture-rejection'
 import { logger } from 'services/logger'
 import { mongoose } from 'db/connection'
 import { aLinkedServer, aSecondOrgOn, type LinkedServer } from './linked-server'
+import { openMailbox } from '../helpers/mailbox'
 
 /**
  * FR-20.42 (B29, the cloud's half): the invited person opens the link of an invitation that a linked
@@ -56,11 +57,15 @@ async function proposed(s: LinkedServer, email: string) {
   return await Invite.findOne({ proposalId }).lean().exec() as any
 }
 
-/** A person the cloud knows, with a password that is their own unless `setBy` says otherwise. */
-async function aPerson(setBy: 'self' | 'admin' = 'self') {
+/**
+ * A person the cloud knows, with a password that is their own unless `setBy` says otherwise. Their address is proven
+ * unless `proven` is false: #1411 (mend 3) asks a code mailed to an address nothing proved before it takes an invitation
+ * pinned to it (below, and `address-confirmation.flow.test.ts`).
+ */
+async function aPerson(setBy: 'self' | 'admin' = 'self', proven = true) {
   return await Identity.create({
     email: `joiner-${randomBytes(3).toString('hex')}@mail.test`, firstName: 'Joe', lastName: 'Newcomer',
-    password: await Bun.password.hash(PW), passwordSetBy: setBy,
+    password: await Bun.password.hash(PW), passwordSetBy: setBy, emailVerified: proven,
   }) as any
 }
 
@@ -190,6 +195,38 @@ describe('the cloud: the same acceptance twice, and two at once', () => {
   })
 })
 
+describe('#1411 (mend 3): a server\'s invitation to an address nothing proved', () => {
+  it('mails a code to the address and records no join; the code, with the password the reader chooses, proves the address and records it', async () => {
+    const mailbox = openMailbox()
+    try {
+      const s = await aLinkedServer()
+      // An account at the address whose password an administrator set: it proves nothing of the mailbox.
+      const joe = await aPerson('admin', false)
+      const row = await proposed(s, joe.email)
+      const token = await signIn(s, joe)
+      const users = await usersRows()
+
+      const mailed = await accept(s, row.code, token)
+      expect([mailed.status, mailed.body?.joined, mailed.body?.confirms]).toEqual([202, 'confirm', 'address'])
+      await untouched(row._id, users)
+      const code = mailbox.confirmationCode(joe.email)!
+      expect(code).toMatch(/^[A-HJ-NP-Z2-9]{8}$/)
+
+      const chosen = `joe-chose-${randomBytes(6).toString('hex')}`
+      const confirmed = await call(s, 'POST', `/api/invite/${row.code}/confirm`, token, { confirmation: code, newPassword: chosen })
+      expect([confirmed.status, confirmed.body?.joined]).toEqual([202, 'pending'])
+      expect(confirmed.body?.token).toBeTruthy()
+      const after: any = await Invite.findById(row._id).lean().exec()
+      expect([after.useCount, String(after.join?.identityId), after.join?.state]).toEqual([1, String(joe._id), 'accepted'])
+      const person: any = await Identity.findById(joe._id).select('+password').lean().exec()
+      expect([person.emailVerified, person.passwordSetBy, await Bun.password.verify(chosen, person.password)]).toEqual([true, 'self', true])
+      expect(await usersRows()).toBe(users)
+    } finally {
+      mailbox.close()
+    }
+  })
+})
+
 describe('the cloud: what the landing page reads (GET /invite/:code)', () => {
   const info = async (s: LinkedServer, code: string) => {
     const r = await call(s, 'GET', `/api/invite/${code}`)
@@ -304,7 +341,8 @@ describe('the cloud: a new person registers through a server\'s invitation', () 
       expect(res.cookie).toBeNull()
 
       const nia: any = await Identity.findOne({ email }).select('+password').lean().exec()
-      expect([nia.isActive, nia.passwordSetBy, await Bun.password.verify(PW, nia.password)]).toEqual([false, 'self', true])
+      // #1411 (mend 2): the registrant's password, which the link's reader replaces with their own.
+      expect([nia.isActive, nia.passwordSetBy, await Bun.password.verify(PW, nia.password)]).toEqual([false, 'registration', true])
       // No membership, and the invitation untouched: no use claimed, no join.
       await untouched(row._id, users)
       expect((await Invite.findById(row._id).lean().exec() as any).status).toBe('active')
@@ -342,7 +380,9 @@ describe('the cloud: a new person registers through a server\'s invitation', () 
 describe('the cloud: the activation link that names a person', () => {
   const INVALID = 'Invalid or expired activation token'
   const ACTIVATED = 'Account activated successfully. You can now sign in.'
-  const activate = (s: LinkedServer, body: Record<string, string>) => call(s, 'POST', '/api/auth/activate', undefined, body)
+  /** #1411: the password the reader of the mail chooses at the activation, which replaces the one registered. */
+  const CHOSEN = 'chosen at the activation'
+  const activate = (s: LinkedServer, body: Record<string, string>) => call(s, 'POST', '/api/auth/activate', undefined, { newPassword: CHOSEN, ...body })
   const isActive = async (id: string) => ((await Identity.findById(id).lean().exec()) as any).isActive
 
   /** `email` registers through a server's invitation; the link the cloud mailed, as the page posts it. */
@@ -378,7 +418,10 @@ describe('the cloud: the activation link that names a person', () => {
     // Nothing else: no membership, and the invitation still waits for the person to accept it.
     await untouched(row._id, users)
 
-    const login = await call(s, 'POST', '/api/auth/login', undefined, { username: email, password: PW })
+    // #1411: the activating browser is signed in as the person (no org yet), and the password chosen there signs in.
+    expect([res.body.needsOrgChoice, typeof res.body.token]).toEqual([true, 'string'])
+    expect((await call(s, 'POST', '/api/auth/login', undefined, { username: email, password: PW })).status).toBe(401)
+    const login = await call(s, 'POST', '/api/auth/login', undefined, { username: email, password: CHOSEN })
     expect([login.status, login.body.needsOrgChoice, login.body.orgs]).toEqual([200, true, []])
     expect((await accept(s, row.code, login.body.token)).status).toBe(202)
     const after: any = await Invite.findById(row._id).lean().exec()
@@ -559,7 +602,7 @@ describe('the cloud: a person who signs in with a provider', () => {
     }
   })
 
-  it('the account page is told whether the person has a password: one who signs in only with a provider sets a local password without one', async () => {
+  it('the account page is told whether the person has a password: one who signs in only with a provider sets a local password with a mailed code (#1444)', async () => {
     const s = await aLinkedServer()
     const pia = await aProviderPerson(newAddress())
     await aCopyOf(pia, s.oid)
@@ -568,8 +611,22 @@ describe('the cloud: a person who signs in with a provider', () => {
 
     const listed = await call(s, 'GET', '/api/auth/onprem', tab)
     expect([listed.status, listed.body.hasPassword, listed.body.orgs.map((o: any) => o.orgId)]).toEqual([200, false, [s.orgId]])
-    const set = await call(s, 'PUT', `/api/auth/onprem/${s.orgId}/password`, tab, { secret: 'local-password-4567' })
-    expect([set.status, set.body?.set]).toEqual([200, true])
+    // #1444: never with the session alone. An unproven address sets nothing; a proven one takes the code mailed there.
+    const unproven = await call(s, 'PUT', `/api/auth/onprem/${s.orgId}/password`, tab, { secret: 'local-password-4567' })
+    expect([unproven.status, unproven.body?.code]).toEqual([409, 'confirm_current_address'])
+    await Identity.updateOne({ _id: pia._id }, { $set: { emailVerified: true } }).exec()
+    const alone = await call(s, 'PUT', `/api/auth/onprem/${s.orgId}/password`, tab, { secret: 'local-password-4567' })
+    expect([alone.status, alone.body?.code]).toEqual([403, 'code_required'])
+    const mailbox = openMailbox()
+    try {
+      expect((await call(s, 'POST', '/api/auth/onprem/code', tab, { org: s.orgId, kind: 'password' })).status).toBe(200)
+      const code = mailbox.confirmationCode(pia.email)
+      expect(code).toBeTruthy()
+      const set = await call(s, 'PUT', `/api/auth/onprem/${s.orgId}/password`, tab, { secret: 'local-password-4567', code })
+      expect([set.status, set.body?.set]).toEqual([200, true])
+    } finally {
+      mailbox.close()
+    }
 
     // One with a password is told so, and the card asks for it: the rule that checks it is unchanged.
     const joe = await aPerson()

@@ -67,6 +67,7 @@
       "updatesManaged": "Updates for this computer are installed by whoever manages it.",
       "updateStarted": "Installing the update…",
       "updateDeferred": "The till is in use. The update installs by itself once the till is free, or in about 70 minutes if it stays in use.",
+      "updateBusyUntil": "The till counts as in use for ten minutes after its last fiscal command: until {time}, unless another one follows.",
       "updateWaiting": "Waiting to install {version}: it installs by itself once the till is free.",
       "updateWaitingRetry": "The last try did not install it ({error}). It tries again by itself.",
       "updateWithdrawn": "{version} was not installed: {reason}.",
@@ -80,7 +81,10 @@
         "managed": "updates for this computer are installed by whoever manages it"
       },
       "autoUpdateOn": "Automatic updates are on.",
-      "autoUpdateOff": "Automatic updates are off. Updates install only when you press Install."
+      "autoUpdateOff": "Automatic updates are off. Updates install only when you press Install.",
+      "updateWaitsForTurn": "Waiting for its turn to install: another till of the shop is updating, or this till is in use. It installs by itself when its turn comes.",
+      "updateFault": "The update stopped on a fault inside LGR Desktop; the till's log has the details.",
+      "updateFaultShort": "a fault inside LGR Desktop"
     },
     "registration": {
       "label": "Registration",
@@ -229,6 +233,11 @@
     "notInShell": {
       "title": "Opened in a browser",
       "body": "These pages belong to the LGR Desktop app. In a browser they render, but nothing can read this machine's settings, so values are blank."
+    },
+    "notice": {
+      "title": "LGR Desktop is about to update",
+      "body": "LGR Desktop updates to {version} in {seconds} seconds. The till is back in about a minute.",
+      "notNow": "Not now"
     }
   }
 }

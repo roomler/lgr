@@ -1,18 +1,10 @@
 <template>
-  <!-- FR-22.49: „+ Нов" — every daily document one move away, from any app. Opens on hover on a
-       desktop (FR-05), like the menus beside it; a click opens it everywhere. -->
-  <v-menu
-    v-if="groups.length"
-    location="bottom start"
-    :close-on-content-click="true"
-    :open-on-hover="hoverEnabled"
-    :open-on-click="true"
-    :open-delay="openDelay"
-    :close-delay="closeDelay"
-  >
+  <!-- FR-22.49: „+ Нов" — every daily document one move away, from any app. Opens on a click only,
+       like the menus beside it (owner, 2026-12-13: hover-open withdrawn). -->
+  <v-menu v-if="groups.length" location="bottom start" :close-on-content-click="true">
     <template #activator="{ props: menuProps }">
       <v-btn
-        v-bind="hoverActivator(menuProps)"
+        v-bind="menuProps"
         :icon="mobile"
         color="primary"
         :variant="mobile ? 'text' : 'tonal'"
@@ -50,7 +42,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { useHoverMenus } from 'ui-shared/composables/useHoverMenus'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { newDocumentMenu, type PageDef } from 'ui-shared/nav/page-registry'
 import { appHref } from 'ui-shared/nav/navigate'
@@ -59,7 +50,6 @@ import { openPage } from 'ui-shared/nav/open-page'
 defineProps<{ mobile?: boolean }>()
 
 const router = useRouter()
-const { hoverEnabled, hoverActivator, openDelay, closeDelay } = useHoverMenus()
 
 // The session cannot change under a mounted page (a switch or a sign-in reloads it), so the
 // entries are worked out once. Nothing to offer, no button: a read-only role sees none.

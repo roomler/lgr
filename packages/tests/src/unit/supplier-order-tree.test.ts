@@ -117,6 +117,30 @@ describe('an over-allocated line', () => {
   })
 })
 
+describe('a line placed and held in decimals (#1254)', () => {
+  // Summed in binary floating point, 0.1 + 0.2 is 0.30000000000000004: the line read as over-allocated.
+  const t = build(
+    orderOf({ quantity: 0.3, allocations: [{ _id: 'A1', warehouseId: 'main', quantity: 0.1 }, { _id: 'A2', warehouseId: 'second', quantity: 0.2 }] }),
+    { reservations: [res({ _id: 'r1', quantity: 0.1, allocationId: 'A2' }), res({ _id: 'r2', quantity: 0.00000001, contactId: 'c2', allocationId: 'A2' })] },
+  )
+  const line = lineNode(t)
+
+  it('is placed in full, not over, to the places a quantity keeps', () => {
+    expect(line.flags).not.toContain('overAllocated')
+    expect(line.figures).toMatchObject({ quantity: 0.3, reserved: 0.10000001, free: 0 })
+    expect(t.groups[0].figures.allocated).toBe(0.3)
+  })
+
+  it('leaves free what is not held, to the eighth decimal', () => {
+    expect(line.children[1].figures).toMatchObject({ quantity: 0.2, reserved: 0.10000001, free: 0.09999999 })
+  })
+
+  it('still flags a line placed past its quantity by the eighth decimal', () => {
+    const over = lineNode(build(orderOf({ quantity: 0.3, allocations: [{ _id: 'A1', warehouseId: 'main', quantity: 0.1 }, { _id: 'A2', warehouseId: 'second', quantity: 0.20000001 }] })))
+    expect(over.flags).toContain('overAllocated')
+  })
+})
+
 describe('a line with live reservations', () => {
   const reservations = [
     res({ _id: 'r1', quantity: 25, invoicedQuantity: 10, allocationId: 'A1', internalOrderId: 'i1', internalOrderLineId: 'il1' }),

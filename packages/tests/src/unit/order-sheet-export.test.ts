@@ -90,6 +90,6 @@ describe('Order sheet exports', () => {
       const cell = row.getCell(6)
       if (typeof cell.value === 'number') prices.push({ value: cell.value, numFmt: cell.numFmt })
     })
-    expect(prices).toEqual([{ value: 0.05, numFmt: '#,##0.0000' }])
+    expect(prices).toEqual([{ value: 0.05, numFmt: '#,##0.0000####' }])
   })
 })

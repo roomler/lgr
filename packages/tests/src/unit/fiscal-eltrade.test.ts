@@ -6,13 +6,13 @@ import {
   decodeEltradeStatus,
   describeEltradeStatus,
   eltradeRejectionReasons,
-  parseEltradeDiagnostics,
   parseDeviceAmount,
   parsePaymentNameAnswer,
   parseServiceCashAnswer,
   ELTRADE_CMD,
   ELTRADE_PAYMENT_SLOTS,
 } from 'fiscal/eltrade'
+import { parseEltradeDiagnostics } from 'fiscal/eltrade-diagnostics'
 import { splitItemText } from 'fiscal/eltrade-text'
 import { PRINTING_COMMANDS } from 'fiscal/device-turn'
 import { DatecsFiscalPrinter } from 'fiscal/datecs'
@@ -1682,6 +1682,24 @@ describe('cash on delivery (FiscalPaymentType "cash_on_delivery")', () => {
       ))
       expectRejection(e, /no fiscal receipt number on record/)
       expect((e as any).printStage).toBe('refused')
+    }
+    expect(sent).toEqual([])
+  })
+
+  it('so do Datecs\' two: over TCP and over the bridge (#1583)', async () => {
+    const sent: unknown[] = []
+    const tcp = new DatecsFiscalPrinter({ type: 'tcp', tcp: { ip: '127.0.0.1', port: 1 } }, 'd')
+    ;(tcp as any).transport.sendCommand = async (...a: unknown[]) => { sent.push(a); return '' }
+    const bridge = new WebSocketFiscalPrinter(async (frame: Buffer) => { sent.push(frame); return Buffer.alloc(0) }, 'w')
+    for (const driver of [tcp, bridge]) {
+      for (const number of [undefined, '', 'unknown']) {
+        const e = await captureRejection(driver.printStornoReceipt(
+          '0001', 'Op', UNP, number as any, new Date(), UNP, 'customer_return',
+          [{ name: 'A', quantity: 1, price: 10, vatGroup: 'Б' }], { type: 'cash', amount: 10 },
+        ))
+        expectRejection(e, /no fiscal receipt number on record/)
+        expect((e as any).printStage).toBe('refused')
+      }
     }
     expect(sent).toEqual([])
   })

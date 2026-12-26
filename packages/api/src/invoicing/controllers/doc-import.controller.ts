@@ -18,19 +18,26 @@ import { createHash } from 'node:crypto'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { config } from 'config'
 import { startJob, updateProgress, completeJob, failJob } from 'services/background/task.service'
-import { taskStore } from 'services/background/task.store'
-import { BackgroundTask, File as FileModel } from 'db/models'
+import { jobAnswer } from 'services/background/job-answer'
+import { File as FileModel } from 'db/models'
 import { ocrExtract, mapWithConcurrency } from 'services/biz/doc-import/ocr-client'
 import { toStored } from 'services/biz/files/stored-path'
 import { parseSpreadsheet } from 'services/biz/doc-import/xlsx'
 import { analyzeDocuments, type AnalyzeItem } from 'services/biz/doc-import/analyze'
 import { commitDocuments, type CommitItem } from 'services/biz/doc-import/commit'
+import { withLineCostsOf } from 'services/biz/doc-import/history'
+import { grantOf } from 'services/biz/access/evaluate'
+import { seesCosts } from 'config/access'
+import { bookedFor, reviewFor } from 'services/biz/doc-import/cost-view'
+import { ANALYZE_JOB } from 'services/biz/doc-import/withheld-costs'
+import { duplicateResultFor } from 'services/biz/doc-import/duplicate-view'
+import { orderLinkRefusal } from 'services/biz/document/document-checks'
 import { convertDraftInvoice } from 'services/biz/doc-import/persist'
-import { confirmMovement } from 'services/biz/warehouse.service'
+import { MovementClaimedError, confirmMovement } from 'services/biz/warehouse.service'
 import { getRepos } from 'services/context'
 import { movementWarehouseRefusal } from 'config/movement-warehouses'
 import { movementExternalSides } from 'services/biz/external-warehouses'
-import { targetRefusal } from 'services/biz/doc-import/target-access'
+import { documentRefusal, mayRead, mayReadMovements, targetRefusal } from 'services/biz/doc-import/target-access'
 import type { ImportTarget } from 'services/biz/doc-import/types'
 import { containedJoin, stampedUploadPath } from 'services/biz/files/safe-path'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -42,6 +49,9 @@ export const MAX_BATCH_FILES = 40
 
 /** Concurrency for the extract stage only — poppler/tesseract, no model involved. */
 const EXTRACT_CONCURRENCY = 4
+
+/** The jobs of this door, `/bills/import/draft`'s among them: the only ones `/task/:taskId` answers. */
+const IMPORT_JOBS = [ANALYZE_JOB, 'doc-import-commit', 'bill-ocr-draft']
 
 const targetSchema = t.Union(TARGETS.map(v => t.Literal(v)) as any)
 
@@ -166,16 +176,19 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
       const target = body.target as ImportTarget
       const refused = targetRefusal(user, target)
       if (refused) return status(403, refused)
+      // The analysis answers with the order's lines, so it takes the orders, as linking the document to one does.
+      const noOrders = orderLinkRefusal(user, { orderId: body.context?.orderId })
+      if (noOrders) return status(403, noOrders)
       if (body.items.length > MAX_BATCH_FILES) {
         return status(400, { message: `At most ${MAX_BATCH_FILES} documents per batch` })
       }
 
-      const task = await startJob(orgId, user.id, 'doc-import-analyze', { target, count: body.items.length })
+      const task = await startJob(orgId, user.id, ANALYZE_JOB, { target, count: body.items.length })
       const batchId = task.id
 
       void (async () => {
         try {
-          const results = await analyzeDocuments(
+          const analyzed = await analyzeDocuments(
             orgId,
             target,
             body.items as AnalyzeItem[],
@@ -183,7 +196,8 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             { createMissingContact: body.options?.createMissingContact !== false, batchId },
             (done, total, label) => updateProgress(task.id, total ? Math.round((done / total) * 100) : 100, label),
           )
-          await completeJob(task.id, { batchId, target, results })
+          // Kept whole: the commit reads from it what the role was not shown, and `/task/:taskId` says it by the reader (#1536).
+          await completeJob(task.id, { batchId, target, results: analyzed })
         } catch (e: any) {
           await failJob(task.id, String(e?.message || e))
         }
@@ -231,26 +245,8 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
     '/task/:taskId',
     async ({ params: { orgId, taskId }, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
-      const live = taskStore.get(taskId)
-      if (live && String(live.orgId) === String(orgId)) {
-        return {
-          status: live.status,
-          progress: live.progress,
-          logs: live.logs.slice(-20),
-          result: live.result,
-          error: live.error,
-        }
-      }
-      // A pod restart drops the in-memory task; the BackgroundTask document survives it.
-      const doc: any = await BackgroundTask.findOne({ _id: taskId, orgId } as any).lean()
-      if (!doc) return status(404, { message: 'Task not found' })
-      return {
-        status: doc.status,
-        progress: doc.progress,
-        logs: (doc.logs || []).slice(-20),
-        result: doc.result,
-        error: doc.error,
-      }
+      return await jobAnswer(user, orgId, taskId, IMPORT_JOBS, (type, result) => (Array.isArray(result.results)
+        ? { ...result, results: result.results.map((r: any) => (type === ANALYZE_JOB ? reviewFor(user, r, result.target) : bookedFor(user, r))) } : result)) ?? status(404, { message: 'Task not found' })
     },
     { isSignIn: true },
   )
@@ -264,16 +260,21 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
       const refused = targetRefusal(user, target)
       if (refused) return status(403, refused)
 
+      // #1321: an invoice line's cost comes in only with a document of the past, and only from a role that sees costs.
+      // A stock document's `unitCost` is the price it books at, not such a figure: it stays (#1546).
+      const sent = body.items as CommitItem[]
+      const items = target === 'movement' ? sent : withLineCostsOf(sent, seesCosts(grantOf(user)))
       const task = await startJob(orgId, user.id, 'doc-import-commit', { target, count: body.items.length })
       void (async () => {
         try {
-          const results = await commitDocuments(
+          const booked = await commitDocuments(
             orgId,
-            user.id,
+            user,
             target,
-            body.items as CommitItem[],
+            items,
             (done, total, label) => updateProgress(task.id, total ? Math.round((done / total) * 100) : 100, label),
           )
+          const results = booked.map((r, i) => duplicateResultFor(user, target, items[i].mapped, r))
           await completeJob(task.id, {
             target,
             results,
@@ -301,6 +302,9 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             createMissingProducts: t.Optional(t.Boolean()),
             allowDuplicate: t.Optional(t.Boolean()),
             stockSource: t.Optional(t.Object({ marker: t.String(), docNumber: t.String() })),
+            history: t.Optional(t.Boolean()),
+            // #1602: a person takes the costs that are not certain. `commitDocuments` asks the role for costs.
+            takeStatedCosts: t.Optional(t.Boolean()),
           })),
         })),
       }),
@@ -337,12 +341,26 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             }
             // Confirming is what writes stock — the movement equivalent of issuing a draft.
             const m = await confirmMovement(id)
-            results.push({ id, ok: true, invoiceNumber: (m as any)?.movementNumber, status: (m as any)?.status })
+            // #1556: whoever makes stock documents may confirm one; its number goes to who may read it.
+            results.push({ id, ok: true, ...(mayReadMovements(user) ? { invoiceNumber: (m as any)?.movementNumber } : {}), status: (m as any)?.status })
           } else {
+            // #1551: an id names any draft, so the draft says which right issuing it takes.
+            const draft = await getRepos().invoices.findOne({ id, orgId })
+            if (draft && !mayRead(user, draft)) {
+              results.push({ id, ok: false, error: 'not found' })
+              continue
+            }
+            const refusedDraft = draft && documentRefusal(user, target, { ...draft, reference: draft.reference || draft.invoiceNumber })
+            if (refusedDraft) {
+              results.push({ id, ok: false, ...refusedDraft })
+              continue
+            }
             results.push({ id, ...(await convertDraftInvoice(orgId, id, user.id, { adjustStock: body.adjustStock !== false })) })
           }
         } catch (e: any) {
-          results.push({ id, ok: false, error: String(e?.message || e) })
+          // A movement another request holds is refused by its number.
+          const hidden = e instanceof MovementClaimedError && !mayReadMovements(user)
+          results.push({ id, ok: false, error: hidden ? new MovementClaimedError().message : String(e?.message || e) })
         }
       }
       return { results, converted: results.filter(r => r.ok).length }

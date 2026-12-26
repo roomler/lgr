@@ -1,10 +1,13 @@
 import { describe, it, expect, afterEach } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { config } from 'config'
-import { localTools, extractLocally, resetLocalTools } from 'services/biz/doc-import/local-extract'
+import { answersItsVersion, localTools, extractLocally, resetLocalTools } from 'services/biz/doc-import/local-extract'
 import { ocrExtract } from 'services/biz/doc-import/ocr-client'
+import { detectDocKind } from 'services/biz/doc-import/detect'
+import { captureRejection } from '../helpers/capture-rejection.js'
+import { MISREAD_ELSEWHERE, SCANS, differencesFromTheCloud } from '../helpers/scan-reading.js'
 import { extractPdf } from '../../../ocr-server/src/extract.js'
 
 /**
@@ -91,6 +94,41 @@ describe('a master reads its own PDFs (FR-20.88)', () => {
     const r = await extractLocally(t, tinyPdf(TEXT), { forceOcr: true })
     expect(r).toMatchObject({ method: 'tesseract', pages: 1 })
     expect(r.text.replace(/\s+/g, ' ')).toMatch(/2000615345/)
+  })
+
+  // FR-20 B33: what the cloud's own image reads (the release workflow's `cloud-reading` job holds it to the same).
+  // ⚠ One that reads differently is a finding about the tools: never adjust a fixture to it.
+  const fixture = (name: string) => readFileSync(join(import.meta.dir, '..', 'fixtures', 'pdf-reading', name))
+
+  it('reads a PDF with a text layer as the cloud reads it, to the character', async () => {
+    const t = await localTools()
+    if (!t) return
+    const r = await extractLocally(t, fixture('invoice-text.pdf'))
+    expect({ method: r.method, pages: r.pages }).toEqual({ method: 'native', pages: 1 })
+    expect(r.text).toBe(fixture('invoice-text.txt').toString('utf8'))
+  }, 60_000)
+
+  // The owner's rule of 2026-12-22: a scan is held to what the paper says, and each number to the digit. The
+  // `.txt` is the cloud's reading: `unit/scan-reading.test.ts` lists the few figures it misreads itself, and
+  // `MISREAD_ELSEWHERE` the few that another build does.
+  for (const name of Object.keys(SCANS)) {
+    it(`reads every fact of ${name}, its lines too, and as the sidecar's code reads it`, async () => {
+      const t = await localTools()
+      if (!t) return
+      const r = await extractLocally(t, fixture(`${name}.pdf`))
+      console.log(`${name}.pdf is read as:\n${r.text}`)
+      expect({ method: r.method, pages: r.pages, kind: detectDocKind(r.text) }).toEqual({ method: 'tesseract', pages: 1, kind: 'invoice' })
+      const wrong = differencesFromTheCloud(SCANS[name], fixture(`${name}.txt`).toString('utf8'), r.text)
+      expect(wrong.filter(d => !MISREAD_ELSEWHERE[name]?.includes(d))).toEqual([])
+      // The two copies of the reader, on the same tools. Only a master writes Windows' line ends as the others'.
+      expect(extractPdf(join(import.meta.dir, '..', 'fixtures', 'pdf-reading', `${name}.pdf`)).text.replaceAll('\r\n', '\n')).toBe(r.text)
+    }, 120_000)
+  }
+
+  it('a program that starts, fails and names no version is no tool (a library missing on Windows)', async () => {
+    const mute = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'hostname.exe') : 'false'
+    expect(await captureRejection(answersItsVersion(mute))).toBeInstanceOf(Error)
+    expect(await captureRejection(answersItsVersion(join(tmpdir(), 'no-such-program')))).toBeInstanceOf(Error)
   })
 
   it('no tools: the reader answers null, so the master relays', async () => {

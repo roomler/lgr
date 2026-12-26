@@ -28,7 +28,7 @@
     "lgr/no-as-any": 8
   },
   "packages/api/src/accounting/controllers/journal.controller.ts": {
-    "lgr/no-as-any": 22
+    "lgr/no-as-any": 21
   },
   "packages/api/src/accounting/controllers/payment-term.controller.ts": {
     "lgr/no-as-any": 8
@@ -79,7 +79,7 @@
   },
   "packages/api/src/controllers/fiscal-device.controller.ts": {
     "lgr/catch-drops-error": 1,
-    "lgr/no-as-any": 35
+    "lgr/no-as-any": 33
   },
   "packages/api/src/controllers/idp.controller.ts": {
     "lgr/no-as-any": 1
@@ -88,7 +88,7 @@
     "lgr/no-as-any": 4
   },
   "packages/api/src/controllers/invite.controller.ts": {
-    "lgr/no-as-any": 3
+    "lgr/no-as-any": 2
   },
   "packages/api/src/controllers/local-auth.controller.ts": {
     "lgr/no-as-any": 5
@@ -126,7 +126,7 @@
     "lgr/no-as-any": 3
   },
   "packages/api/src/files/controllers/file.controller.ts": {
-    "lgr/no-as-any": 11
+    "lgr/no-as-any": 10
   },
   "packages/api/src/front/control-socket.ts": {
     "lgr/catch-drops-error": 2
@@ -153,13 +153,13 @@
     "lgr/no-as-any": 3
   },
   "packages/api/src/invoicing/controllers/doc-import.controller.ts": {
-    "lgr/no-as-any": 6
+    "lgr/no-as-any": 5
   },
   "packages/api/src/invoicing/controllers/internal-order.controller.ts": {
-    "lgr/no-as-any": 33
+    "lgr/no-as-any": 31
   },
   "packages/api/src/invoicing/controllers/invoice-export.controller.ts": {
-    "lgr/no-as-any": 47
+    "lgr/no-as-any": 40
   },
   "packages/api/src/invoicing/controllers/invoice.controller.ts": {
     "lgr/no-as-any": 34
@@ -168,14 +168,13 @@
     "lgr/no-as-any": 1
   },
   "packages/api/src/invoicing/controllers/order.controller.ts": {
-    "lgr/no-as-any": 44
+    "lgr/no-as-any": 42
   },
   "packages/api/src/invoicing/controllers/payment-order.controller.ts": {
     "lgr/no-as-any": 20
   },
   "packages/api/src/invoicing/controllers/pos.controller.ts": {
-    "lgr/catch-drops-error": 1,
-    "lgr/no-as-any": 30
+    "lgr/no-as-any": 25
   },
   "packages/api/src/invoicing/controllers/product-supply.controller.ts": {
     "lgr/no-as-any": 2
@@ -203,7 +202,7 @@
     "lgr/no-as-any": 9
   },
   "packages/api/src/invoicing/lib/order-sheet.ts": {
-    "lgr/no-as-any": 18
+    "lgr/no-as-any": 17
   },
   "packages/api/src/invoicing/lib/reservation-convert.ts": {
     "lgr/no-as-any": 2
@@ -225,7 +224,7 @@
   },
   "packages/api/src/payroll/controllers/run.controller.ts": {
     "lgr/catch-drops-error": 2,
-    "lgr/no-as-any": 14
+    "lgr/no-as-any": 10
   },
   "packages/api/src/payroll/controllers/timesheet.controller.ts": {
     "lgr/no-as-any": 5
@@ -247,17 +246,13 @@
     "lgr/no-as-any": 9
   },
   "packages/api/src/warehouse/controllers/inventory-count.controller.ts": {
-    "lgr/catch-drops-error": 1,
-    "lgr/no-as-any": 29
+    "lgr/no-as-any": 21
   },
   "packages/api/src/warehouse/controllers/movement-email.controller.ts": {
     "lgr/no-as-any": 2
   },
   "packages/api/src/warehouse/controllers/movement.controller.ts": {
     "lgr/no-as-any": 45
-  },
-  "packages/api/src/warehouse/controllers/opening-stock.controller.ts": {
-    "lgr/no-as-any": 1
   },
   "packages/api/src/warehouse/controllers/operation-type.controller.ts": {
     "lgr/no-as-any": 8
@@ -278,7 +273,7 @@
     "lgr/no-as-any": 1
   },
   "packages/api/src/warehouse/controllers/product.controller.ts": {
-    "lgr/no-as-any": 25
+    "lgr/no-as-any": 16
   },
   "packages/api/src/warehouse/controllers/stock-level.controller.ts": {
     "lgr/no-as-any": 7
@@ -315,7 +310,7 @@
     "lgr/catch-drops-error": 3
   },
   "packages/fiscal/src/eltrade.ts": {
-    "lgr/catch-drops-error": 6
+    "lgr/catch-drops-error": 5
   },
   "packages/migrations/src/cli.ts": {
     "lgr/catch-drops-error": 1
@@ -324,20 +319,16 @@
     "lgr/catch-drops-error": 2
   },
   "packages/services/src/biz/access/role.service.ts": {
-    "lgr/catch-drops-error": 1,
     "lgr/no-as-any": 3
   },
   "packages/services/src/biz/accounting-books/analytics.service.ts": {
     "lgr/no-as-any": 1
   },
-  "packages/services/src/biz/accounting-books/import.service.ts": {
-    "lgr/no-as-any": 4
-  },
   "packages/services/src/biz/accounting-books/plusminus-archive.ts": {
     "lgr/no-as-any": 5
   },
   "packages/services/src/biz/accounting.service.ts": {
-    "lgr/no-as-any": 11
+    "lgr/no-as-any": 10
   },
   "packages/services/src/biz/address/org-address.service.ts": {
     "lgr/no-as-any": 1
@@ -368,7 +359,7 @@
     "lgr/no-as-any": 2
   },
   "packages/services/src/biz/bulk-pricing.service.ts": {
-    "lgr/no-as-any": 5
+    "lgr/no-as-any": 3
   },
   "packages/services/src/biz/cash-register/copy-org.ts": {
     "lgr/no-as-any": 1
@@ -386,17 +377,17 @@
     "lgr/no-as-any": 1
   },
   "packages/services/src/biz/cash-register/register.service.ts": {
-    "lgr/catch-drops-error": 11,
+    "lgr/catch-drops-error": 8,
     "lgr/no-as-any": 2
   },
   "packages/services/src/biz/cash-register/settle.service.ts": {
     "lgr/catch-drops-error": 1
   },
   "packages/services/src/biz/cash-sale-invoice.service.ts": {
-    "lgr/no-as-any": 41
+    "lgr/no-as-any": 40
   },
   "packages/services/src/biz/cash-settlement.service.ts": {
-    "lgr/no-as-any": 4
+    "lgr/no-as-any": 3
   },
   "packages/services/src/biz/cloud-storage.service.ts": {
     "lgr/no-as-any": 1
@@ -503,9 +494,6 @@
   },
   "packages/services/src/biz/files/doc-pipeline.service.ts": {
     "lgr/no-as-any": 18
-  },
-  "packages/services/src/biz/files/doc-reconcile.service.ts": {
-    "lgr/no-as-any": 2
   },
   "packages/services/src/biz/files/doc-store.service.ts": {
     "lgr/no-as-any": 5
@@ -743,9 +731,6 @@
   },
   "packages/services/src/dao/invite.dao.ts": {
     "lgr/no-as-any": 4
-  },
-  "packages/ui-shared/src/access/live-grant.ts": {
-    "lgr/catch-drops-error": 1
   },
   "packages/ui-shared/src/composables/useFiscalBridge.ts": {
     "lgr/catch-drops-error": 2
