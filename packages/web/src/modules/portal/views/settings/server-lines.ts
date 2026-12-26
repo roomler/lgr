@@ -12,6 +12,8 @@ export interface AddressCheck {
   conflict?: { address?: string | null; otherMac?: string | null; firstSeen?: string | null; at?: string | null; probableClone?: boolean | null } | null
   /** Windows' own check, which looks when the computer starts or the address is set (FR-20.130): said as that, never as a watch. */
   byWindows?: boolean | null
+  /** What this Windows does not have for that check to read; the rest is read. */
+  notLookedAt?: string | null
 }
 
 export interface NightRestart {
@@ -32,12 +34,15 @@ const NO_MAC = '00:00:00:00:00:00'
 export function addressLine(a: AddressCheck | null | undefined, t: Translate): string {
   if (!a) return '—'
   const off = a.on ? '' : t('serverStatus.addressOff', { reason: a.reason ?? '' })
+  const part = a.notLookedAt ? ` · ${t('serverStatus.addressPart', { part: a.notLookedAt })}` : ''
   const c = a.conflict
-  if (!c) return off || t(a.byWindows ? 'serverStatus.addressByWindows' : 'serverStatus.addressWatched', { address: a.address ?? '—' })
+  // Windows found nothing out about an address that is not there (the cable is out).
+  if (!c && !off && a.byWindows && !a.address) return t('serverStatus.addressNone')
+  if (!c) return (off || t(a.byWindows ? 'serverStatus.addressByWindows' : 'serverStatus.addressWatched', { address: a.address ?? '—' })) + part
   const mac = c.otherMac && c.otherMac !== NO_MAC ? c.otherMac : t('serverStatus.anotherMachine')
   const what = { address: c.address ?? '—', mac, since: c.firstSeen ? formatDateTime(c.firstSeen) : '—', last: c.at ? formatDateTime(c.at) : '—' }
   const conflict = t(c.probableClone ? 'serverStatus.addressClone' : 'serverStatus.addressConflict', what)
-  return off ? `${off} · ${conflict}` : conflict
+  return (off ? `${off} · ${conflict}` : conflict) + part
 }
 
 export function restartLine(n: NightRestart | null | undefined, t: Translate): string {

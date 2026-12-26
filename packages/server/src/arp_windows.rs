@@ -35,7 +35,9 @@ use std::time::{Duration, SystemTime};
 use crate::advert::Heard;
 use crate::arp::{entry, load, mac_text, Conflict};
 
-/// How often they are read.
+/// How often they are read. ⚠ A lease another machine holds is Duplicate for some 3 s of each turn of about 13.5 s, which this
+/// meets within minutes. At a turn of about half as long as this (15.25 to 15.5 s) the first sighting may take three quarters of
+/// an hour, and the alarm lapse between two.
 #[cfg_attr(not(windows), allow(dead_code))]
 const LOOK: Duration = Duration::from_secs(30);
 /// As on Linux (`arp.rs`): a conflict that goes on is written once a minute, an advert is looked for every

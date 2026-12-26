@@ -51,10 +51,25 @@ describe('a server\'s own status page (FR-20.130)', () => {
       expect(windows).toContain('Windows')
       expect(windows).not.toContain(t('serverStatus.addressWatched', { address: '' }).trim())
       expect(addressLine({ ...quiet, byWindows: false }, t)).toBe(t('serverStatus.addressWatched', { address: '192.0.2.10' }))
-      // Its address is not known for the moment.
-      expect(addressLine({ ...quiet, address: null, byWindows: true }, t)).toContain('—')
+      // No address in use (the cable is out): that, and nothing of what Windows found.
+      const none = addressLine({ ...quiet, address: null, byWindows: true, notLookedAt: 'the log' }, t)
+      expect(none).toBe(t('serverStatus.addressNone'))
+      expect(none).not.toContain('Windows')
+      expect(addressLine({ ...quiet, address: null, byWindows: false }, t)).toBe(t('serverStatus.addressWatched', { address: '—' }))
       // A conflict it found is said in the same words as on Linux.
       expect(addressLine({ ...quiet, conflict: old, byWindows: true }, t)).toBe(addressLine({ ...quiet, conflict: old }, t))
+    }
+  })
+
+  it('says which part Windows does not have to look at, beside what it found', () => {
+    const quiet = { on: true, reason: null, address: '192.0.2.10', conflict: null, byWindows: true }
+    for (const locale of LANGUAGES) {
+      const t = wordsOf(locale)
+      const part = t('serverStatus.addressPart', { part: 'the log' })
+      for (const check of [quiet, { ...quiet, conflict: old }, { ...quiet, on: false, reason: 'shut' }]) {
+        expect(addressLine({ ...check, notLookedAt: 'the log' }, t)).toBe(`${addressLine(check, t)} · ${part}`)
+        expect(addressLine({ ...check, notLookedAt: null }, t)).not.toContain(t('serverStatus.addressPart', { part: '' }).trim())
+      }
     }
   })
 

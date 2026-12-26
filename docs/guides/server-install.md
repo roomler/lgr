@@ -472,9 +472,11 @@ outside its active hours. The server restarts nothing there: it keeps the active
   the hours right after it, and the status says which.
 - `lgr-server status` and the server's status page (Settings → Server status) say what waits, since when,
   and whether the active hours keep the restart in the window. Where they do not, or where Windows holds
-  two settings of them that differ, they name the hours to set in Windows' settings.
+  none, or two settings of them that differ, they name the hours to set in Windows' settings. Two differ
+  after the MSI's first install on a machine whose own hours somebody had set before: set them once more there.
 - **After 7 nights** of the window with a restart waiting, the page and, for a linked server, its row on
-  lgrai.app's Servers page say so: restart the machine at a quiet hour.
+  lgrai.app's Servers page say so: restart the machine at a quiet hour. A restart or an update of the server
+  begins no new count. A night the computer is off all through the window is not counted.
 - `NIGHT_RESTART=off` in `config/api.env` leaves Windows' active hours alone.
 
 ## Setup (FR-20.18)
@@ -568,11 +570,16 @@ Windows checks whether another machine already uses the server's address **when 
 the address is set or leased**. The server reads what Windows found, every 30 seconds, and says it in the same
 places as on Linux: an address that was already in use then, since when, and the other machine's MAC where
 Windows names it (it does for a fixed address). Windows does not use an address it found taken, so the tills do
-not reach the server until one of the two machines has another address.
+not reach the server until one of the two machines has another address. A conflict that is solved stays on the
+page with when it was last seen, no longer in red, as on Linux.
 
 With nothing found, the status page says just that: Windows found no other machine at the address when the
-computer started or the address was set. When Windows' answer cannot be read, the status line reads
-`address  not watched:` and says why.
+computer started or the address was set. With the cable out it says that no LAN address is in use. When Windows'
+answer cannot be read, the status line reads `address  not watched:` and says why. A Windows without the DHCP
+client's log reads `address  not looked at:` for that part, and the rest is looked at.
+
+A server with Wi-Fi and a cable whose cable address was already taken at the start says its Wi-Fi address and
+no conflict.
 
 A copy of a Windows disk on another PC has a MAC of its own, so a router gives it an address of its own,
 and the clone check sees it there.

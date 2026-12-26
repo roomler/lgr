@@ -130,6 +130,7 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
           : null,
         // FR-20.130: Windows' own check, which looks when the address is taken. Its supervisor says so (`arp_windows.rs`).
         byWindows: a.by === 'windows',
+        notLookedAt: a.notLookedAt ?? null,
       }
     : null
   // FR-20.15: whether the oplog keeps its thirty days, and why not, as the supervisor's routine last

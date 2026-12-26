@@ -32,6 +32,9 @@ server restarts nothing. What the server cannot read it says it cannot read.
   (`serverStatus.addressByWindows`, `addressCheck.byWindows`): a claim of an address the server already holds is recorded
   nowhere on Windows, as a Windows 11 guest showed on 2026-12-26. A till that finds another device at the server's address is a
   ticket of its own, on LGR Desktop.
+- After the second review: a virtual card's address taken at a start gives way to the conflict; with no address in use the page says
+  only that; the hours to set are named where Windows holds none; the count of nights outlives a start of the server; a missing
+  DHCP client's log is said as the one part not looked at; "since" of a conflict without a MAC begins anew after 15 minutes without it.
 - Off Windows nothing changed.
 
 ## A way back that somebody asks, the hub's side (2026-12-26, FR-20.128, B57 step 3, #1288)

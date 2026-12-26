@@ -336,12 +336,22 @@ the server: `move-worker.service.ts#reseedHere`.
 - **Only the server's LAN address counts** (`Watch::lan_address`). ⚠ `if_addrs` lists no address Windows does
   not use, so while another machine holds the server's, `certs::lan_ip` gives another card's: the address known
   before stays, and at a start it is the one held on the card that reaches the internet.
+  - ⚠ A look before Windows' check ended, or with the cable out, is told a virtual card's address. So the address known
+    gives way to a Duplicate one on the card that reaches the internet, and to any until a look found it on that
+    card (`Watch::sure`). A second card Windows goes on naming as the way out keeps the server's address, and the
+    conflict on the other is not said: which card `GetBestInterface` names beside a second one was not shown on a guest.
+- **A conflict without a MAC is told from the one before by time alone:** `firstSeen` begins anew once the last sighting is 15
+  minutes old (`given_up`), since every declined lease is recorded with zeros.
+- **A Windows without the DHCP client's log** (error 15007) is `on: true` with `notLookedAt`, which names the part. A log that is there
+  and cannot be read stays `on: false`.
 - ⚠ **A look has a thread of its own, never `spawn_blocking`** (`watching`): dropping the runtime waits for
   every blocking task, so a call of Windows that hangs would hold the service's stop.
 - **The server restarts nothing on Windows** (`night_restart_windows.rs`), neither itself nor the machine.
   It says that a restart waits (two registry keys), and whose active hours Windows holds.
   - ⚠ A marker that cannot be read is `pending: true` with `unread`: the health frame and the page show
     only what is pending, so `false` there would be silence. It counts no night.
+  - The nights are kept with the wait in `state/night-restart.json` (`Waiting::waited`) and end with it: a start of the server, or
+    of a computer that Fast Startup only put to sleep, goes on with them; a restart of the machine that was taken ends both.
 - **Only an elevated install writes the active hours**, never over a policy and never when it cannot tell
   whether there is one (one of its two hours alone is such a case): `service install`, and the MSI's `update
   install-bundle` (`package_sets`: a first install, no record, or a window that changed while the hours are
