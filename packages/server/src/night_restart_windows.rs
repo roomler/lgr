@@ -22,9 +22,12 @@
 //! FR-20.130 (#1103): what a look reads, and what the installer writes, is the registry's ([`Registry`]):
 //! - **A restart waits** while one of [`MARKERS`]' keys exists. ⚠ A key that cannot be read is said
 //!   (`unread`, and the words of `waiting`), never taken for "nothing waits".
-//! - **`service install` alone writes the active hours** ([`keep_hours`]), elevated, and never over a
-//!   policy: not when one sets them, and not when it cannot tell. It records what it wrote beside the
-//!   service ([`RECORD`]), where the service's own account cannot change it.
+//! - **An install alone writes the active hours** ([`keep_hours`]), elevated, and never over a policy: not
+//!   when one sets them, and not when it cannot tell. `service install` always does, the MSI's own when
+//!   [`package_sets`] says so. It records what it wrote beside the service ([`RECORD`]), where the service's
+//!   own account cannot change it.
+//! - ⚠ **Two settings of the hours may stand side by side** ([`CHOICE_START`]). Where they differ, the hours
+//!   are never said to keep the window.
 //! - **The restart that was taken** is recorded in `state/night-restart.json` ([`Kept`]): a start of the
 //!   server that finds the machine started since a restart was seen waiting says when, and whether that was
 //!   in the window (`last`).
@@ -107,6 +110,8 @@ pub struct Seen {
     pub policy: Option<Hours>,
     /// The user setting.
     pub user: Option<Hours>,
+    /// The hours of [`CHOICE_START`] and [`CHOICE_END`], where they are other than the user setting's.
+    pub choice: Option<Hours>,
     /// Windows moves the user setting by use (its smart adjustment is on).
     pub smart: bool,
     /// What the installer recorded that it wrote.
@@ -121,20 +126,23 @@ pub struct Held {
     /// Every hour Windows may restart the machine in is a free hour of the window. Never while
     /// Windows may move the hours.
     pub keeps_window: bool,
+    /// The hours of a second setting beside `hours`: which of the two Windows follows is not certain.
+    pub other: Option<Hours>,
     /// Windows may move the user setting by use: the hours it holds now may not be tonight's.
     pub moved: bool,
 }
 
 /// Whose active hours Windows holds and whether they keep `window`: a policy's when a policy sets
-/// them, otherwise the user setting's. `None` when it holds neither.
+/// them, otherwise the user setting's, in doubt while a second one differs. `None` when it holds none.
 pub fn held(seen: &Seen, window: (u32, u32)) -> Option<Held> {
     if let Some(hours) = seen.policy {
-        return Some(Held { hours, by: By::Policy, keeps_window: keeps_window(hours, window), moved: false });
+        return Some(Held { hours, by: By::Policy, keeps_window: keeps_window(hours, window), other: None, moved: false });
     }
-    let hours = seen.user?;
+    let other = seen.choice;
+    let hours = seen.user.or(other)?;
     let by = if seen.wrote == Some(hours) { By::Server } else { By::User };
     let moved = seen.smart;
-    Some(Held { hours, by, keeps_window: !moved && keeps_window(hours, window), moved })
+    Some(Held { hours, by, keeps_window: !moved && other.is_none() && keeps_window(hours, window), other, moved })
 }
 
 /// What the installer does with the active hours.
@@ -196,15 +204,21 @@ pub fn waiting(look: &Look) -> Option<String> {
     };
     let hours = hours_text(held.hours);
     let want = wanted(look.settings.window);
+    // ⚠ The hours to set, never a command: `service install` on a server that is set up sets the rights of its
+    // whole data directory again.
+    let set = format!("set Windows' active hours to {}", hours_text(want.hours));
     Some(if held.by == By::Policy && !held.keeps_window {
         format!(
             "{WAITS}; the machine's policy sets active hours {hours}, so it may restart outside the \
              maintenance window, {window}"
         )
+    } else if let Some(other) = held.other {
+        let doubt = if other == held.hours { format!("that Windows follows its active hours {hours}") } else { format!("which active hours Windows follows, {hours} or {}", hours_text(other)) };
+        format!("{WAITS}; it is not certain {doubt}, so it may restart outside the maintenance window, {window}: {set}")
     } else if held.moved {
         format!(
             "{WAITS}; Windows moves its active hours by use (now {hours}), so it may restart outside the \
-             maintenance window, {window}: {INSTALL_AGAIN}"
+             maintenance window, {window}: {set}"
         )
     } else if held.keeps_window {
         format!("{WAITS} in the maintenance window, {window} (active hours {hours})")
@@ -217,21 +231,18 @@ pub fn waiting(look: &Look) -> Option<String> {
     } else if held.by == By::Server {
         format!(
             "{WAITS}; the maintenance window changed since active hours {hours} were written, so it may \
-             restart outside it, {window}: {INSTALL_AGAIN}"
+             restart outside it, {window}: {set}"
         )
     } else {
         format!(
             "{WAITS}; its active hours {hours} were set on the machine, so it may restart outside the \
-             maintenance window, {window}: {INSTALL_AGAIN}"
+             maintenance window, {window}: {set}"
         )
     })
 }
 
 /// The words every text of a waiting restart begins with.
 const WAITS: &str = "waits for Windows to restart the machine";
-
-/// What the operator runs so that the installer writes the active hours again.
-const INSTALL_AGAIN: &str = "run lgr-server service install again";
 
 /// The nights the maintenance window was open while a restart of the machine waited: the Windows
 /// counterpart of [`crate::night_restart::Blocked`]. A count and the last night only: bounded however
@@ -297,6 +308,7 @@ pub fn status(
                 By::User => "user",
             },
             "keepsWindow": held.keeps_window,
+            "other": held.other.map(|h| serde_json::json!({ "start": h.start, "end": h.end })),
             "moved": held.moved,
         })
     });
@@ -345,6 +357,10 @@ const DEVICE_POLICY: &str = r"SOFTWARE\Microsoft\PolicyManager\current\device\Up
 pub const RECORD: &str = r"SYSTEM\CurrentControlSet\Services\LGRServer\Parameters";
 const START: &str = "ActiveHoursStart";
 const END: &str = "ActiveHoursEnd";
+/// Hours beside those, which Windows 11's own update handler (`MusUpdateHandlers1.dll`) names too. ⚠ Which of
+/// the two Windows follows is probe P8's to show, so where they differ the status says that it is not certain.
+const CHOICE_START: &str = "UserChoiceActiveHoursStart";
+const CHOICE_END: &str = "UserChoiceActiveHoursEnd";
 /// Whether Windows moves the active hours by use.
 const SMART: &str = "SmartActiveHoursState";
 /// ⚠ [`SMART`] off. Published accounts give 2, some 0, and by others 0 leaves it on: 2 is written, and
@@ -369,19 +385,40 @@ fn hours_at(registry: &dyn Registry, key: &str) -> Result<Option<Hours>, String>
 }
 
 /// The active hours a policy sets, when one does. An `Err` too when it says that it sets them and not
-/// which: they are not the server's to write then.
+/// which, or names one of the two: they are not the server's to write then.
 pub fn read_policy(registry: &dyn Registry) -> Result<Option<Hours>, String> {
     if registry.number(POLICY, "SetActiveHours")? == Some(1) {
-        return hours_at(registry, POLICY)?.map(Some).ok_or_else(|| "the machine's policy sets active hours and does not say which".to_string());
+        return policy_hours(registry, POLICY)?.map(Some).ok_or_else(|| "the machine's policy sets active hours and does not say which".to_string());
     }
-    hours_at(registry, DEVICE_POLICY)
+    policy_hours(registry, DEVICE_POLICY)
+}
+
+fn policy_hours(registry: &dyn Registry, key: &str) -> Result<Option<Hours>, String> {
+    match (registry.number(key, START)?, registry.number(key, END)?) {
+        (None, None) => Ok(None),
+        (Some(start), Some(end)) => Ok(Some(Hours { start, end })),
+        _ => Err("the machine's policy names one of its two active hours".to_string()),
+    }
+}
+
+/// The second setting of the hours ([`CHOICE_START`]), where it is other than `user`, the one beside it. An hour
+/// it does not name is the other's.
+pub fn read_choice(registry: &dyn Registry, user: Option<Hours>) -> Result<Option<Hours>, String> {
+    let (start, end) = (registry.number(USER_HOURS, CHOICE_START)?, registry.number(USER_HOURS, CHOICE_END)?);
+    if start.is_none() && end.is_none() {
+        return Ok(None);
+    }
+    let choice = start.or(user.map(|h| h.start)).zip(end.or(user.map(|h| h.end))).map(|(start, end)| Hours { start, end });
+    Ok(choice.filter(|c| Some(*c) != user))
 }
 
 /// What the machine shows of its active hours.
 pub fn read_hours(registry: &dyn Registry) -> Result<Seen, String> {
+    let user = hours_at(registry, USER_HOURS)?;
     Ok(Seen {
         policy: read_policy(registry)?,
-        user: hours_at(registry, USER_HOURS)?,
+        user,
+        choice: read_choice(registry, user)?,
         smart: registry.number(USER_HOURS, SMART)? != Some(SMART_OFF),
         wrote: hours_at(registry, RECORD)?,
     })
@@ -403,19 +440,36 @@ pub fn keep_hours(registry: &mut dyn Registry, settings: Settings) -> Result<Pla
     Ok(plan)
 }
 
-/// Whether a package's install sets the hours: a first one does, and one on a machine whose server never recorded any (its
-/// version was from before this). ⚠ Not every one: an administrator who changed them since keeps theirs, and the status
-/// page says whose they are. A record that cannot be read is no reason to write.
-pub fn package_sets(registry: &dyn Registry, first: bool) -> bool {
-    first || matches!(hours_at(registry, RECORD), Ok(None))
+/// Whether a package's install sets the hours: a first one does, one on a machine whose server never recorded any
+/// (its version was from before this), and one after `UPDATE_WINDOW` was changed, while the hours are still the
+/// ones the server wrote. ⚠ Never where an administrator changed anything of them since: theirs stay, and the
+/// status page says whose they are. What cannot be read is no reason to write.
+pub fn package_sets(registry: &dyn Registry, settings: Settings, first: bool) -> bool {
+    if first {
+        return true;
+    }
+    match hours_at(registry, RECORD) {
+        Err(_) => false,
+        Ok(None) => true,
+        Ok(Some(wrote)) => {
+            let untouched = |held: Held| held.by == By::Server && !held.moved && held.other.is_none();
+            wrote != wanted(settings.window).hours && read_hours(registry).is_ok_and(|seen| held(&seen, settings.window).is_some_and(untouched))
+        }
+    }
 }
 
-/// What `service install` says it did.
-pub fn plan_text(plan: &Plan, settings: Settings) -> String {
+/// What an install says it did. `other`: the second setting of the hours, where the machine holds one.
+pub fn plan_text(plan: &Plan, settings: Settings, other: Option<Hours>) -> String {
     let window = window_text(settings.window);
     match plan {
         Plan::Off => "NIGHT_RESTART=off: Windows' active hours are left as they are".to_string(),
         Plan::Policy(hours) => format!("The machine's policy sets Windows' active hours, {}: they are left as they are", hours_text(*hours)),
+        Plan::Write(Wanted { hours, .. }) if other.is_some_and(|o| o != *hours) => format!(
+            "Windows' active hours are now {now}, and the machine holds a second setting of them, {}: it is not certain which Windows follows. \
+             Set Windows' active hours to {now} in its own settings",
+            hours_text(other.unwrap_or(*hours)),
+            now = hours_text(*hours)
+        ),
         Plan::Write(Wanted { hours, exposed: None }) => format!("Windows' active hours are now {}, so it restarts the machine in the maintenance window, {window}", hours_text(*hours)),
         Plan::Write(Wanted { hours, exposed: Some(exposed) }) => format!(
             "Windows' active hours are now {}. The maintenance window, {window}, frees fewer than the {MIN_RESTART_HOURS} whole hours Windows needs, so it may also restart the machine in {}",
@@ -639,24 +693,37 @@ mod windows {
         }
     }
 
-    /// `lgr-server service install`, elevated: Windows' active hours for this server's window. An install
-    /// never fails for it: what could not be done is said, and the status page says what holds.
-    pub fn write_at_install() {
+    /// This server's settings, for an install. Wrong ones are said, and nothing is written.
+    fn settings() -> Option<Settings> {
         let settings = crate::config::Paths::resolve().and_then(|paths| crate::config::operator_env(&paths)).and_then(|operator| Settings::from_operator(&operator));
-        let settings = match settings {
-            Ok(settings) => settings,
-            Err(e) => return println!("Windows' active hours are left as they are: the settings of the night restart are wrong ({e:#})."),
-        };
-        match keep_hours(&mut Under(HKEY_LOCAL_MACHINE), settings) {
-            Ok(plan) => println!("{}.", plan_text(&plan, settings)),
-            Err(e) => println!("Windows' active hours could not be set for the maintenance window, {}: {e}.", window_text(settings.window)),
+        settings.inspect_err(|e| println!("Windows' active hours are left as they are: the settings of the night restart are wrong ({e:#}).")).ok()
+    }
+
+    /// Windows' active hours for this server's window. An install never fails for it: what could not be done is
+    /// said, and the status page says what holds.
+    fn write(settings: Settings) {
+        let mut registry = Under(HKEY_LOCAL_MACHINE);
+        let done = keep_hours(&mut registry, settings).and_then(|plan| match &plan {
+            Plan::Write(wanted) => read_choice(&registry, Some(wanted.hours)).map(|other| (plan, other)),
+            _ => Ok((plan, None)),
+        });
+        match done {
+            Ok((plan, other)) => println!("{}.", plan_text(&plan, settings, other)),
+            Err(e) => println!("Windows' active hours could not be set for certain for the maintenance window, {}: {e}.", window_text(settings.window)),
+        }
+    }
+
+    /// `lgr-server service install`, elevated.
+    pub fn write_at_install() {
+        if let Some(settings) = settings() {
+            write(settings);
         }
     }
 
     /// The same by a package's install (the MSI's action, as the system): only where [`package_sets`] says so.
     pub fn write_by_a_package(first: bool) {
-        if package_sets(&Under(HKEY_LOCAL_MACHINE), first) {
-            write_at_install();
+        if let Some(settings) = settings().filter(|s| package_sets(&Under(HKEY_LOCAL_MACHINE), *s, first)) {
+            write(settings);
         }
     }
 
@@ -805,8 +872,8 @@ mod tests {
     fn whose_hours_windows_holds() {
         let window = (hm(22, 0), hm(6, 0));
         let (ours, theirs) = (span(6, 22), span(8, 17));
-        let seen = |policy, user, smart, wrote| Seen { policy, user, smart, wrote };
-        let found = |hours, by, keeps_window, moved| Some(Held { hours, by, keeps_window, moved });
+        let seen = |policy, user, smart, wrote| Seen { policy, user, choice: None, smart, wrote };
+        let found = |hours, by, keeps_window, moved| Some(Held { hours, by, keeps_window, other: None, moved });
         let cases = [
             ("a policy over a user setting and smart", seen(Some(theirs), Some(ours), true, Some(ours)), found(theirs, By::Policy, false, false)),
             ("a policy that keeps the window", seen(Some(ours), Some(theirs), true, None), found(ours, By::Policy, true, false)),
@@ -818,6 +885,13 @@ mod tests {
         ];
         for (name, seen, want) in cases {
             assert_eq!(held(&seen, window), want, "{name}");
+        }
+        // A second setting beside them: never "keeps the window", whichever of the two would. A policy is over both.
+        for (user, choice) in [(Some(ours), theirs), (Some(theirs), ours), (None, ours)] {
+            let shown = Seen { choice: Some(choice), ..seen(None, user, false, user) };
+            let by = if user.is_some() { By::Server } else { By::User };
+            assert_eq!(held(&shown, window), Some(Held { hours: user.unwrap_or(choice), by, keeps_window: false, other: Some(choice), moved: false }), "{user:?} beside {choice:?}");
+            assert_eq!(held(&Seen { policy: Some(ours), ..shown }, window), found(ours, By::Policy, true, false), "a policy over both");
         }
     }
 
@@ -874,7 +948,7 @@ mod tests {
     /// What the machine shows: the policy's hours, the user setting, smart adjustment, what was written.
     fn seen(policy: Option<(u32, u32)>, user: Option<(u32, u32)>, smart: bool, wrote: Option<(u32, u32)>) -> Seen {
         let hours = |h: Option<(u32, u32)>| h.map(|(start, end)| span(start, end));
-        Seen { policy: hours(policy), user: hours(user), smart, wrote: hours(wrote) }
+        Seen { policy: hours(policy), user: hours(user), choice: None, smart, wrote: hours(wrote) }
     }
 
     /// A look with the night restart on or off, on `window`, through what `held` makes of `shown`.
@@ -899,9 +973,9 @@ mod tests {
             ("a policy that keeps the window, smart adjustment on", default, seen(Some((5, 22)), None, true, None),
              "waits for Windows to restart the machine in the maintenance window, 22:00-06:00 (active hours 05:00-22:00)"),
             ("hours Windows moves", default, seen(None, Some((6, 22)), true, Some((6, 22))),
-             "waits for Windows to restart the machine; Windows moves its active hours by use (now 06:00-22:00), so it may restart outside the maintenance window, 22:00-06:00: run lgr-server service install again"),
+             "waits for Windows to restart the machine; Windows moves its active hours by use (now 06:00-22:00), so it may restart outside the maintenance window, 22:00-06:00: set Windows' active hours to 06:00-22:00"),
             ("the wanted hours, moved", short, seen(None, Some((5, 23)), true, Some((5, 23))),
-             "waits for Windows to restart the machine; Windows moves its active hours by use (now 05:00-23:00), so it may restart outside the maintenance window, 23:00-04:59: run lgr-server service install again"),
+             "waits for Windows to restart the machine; Windows moves its active hours by use (now 05:00-23:00), so it may restart outside the maintenance window, 23:00-04:59: set Windows' active hours to 05:00-23:00"),
             ("the server's hours that keep the window", default, seen(None, Some((6, 22)), false, Some((6, 22))),
              "waits for Windows to restart the machine in the maintenance window, 22:00-06:00 (active hours 06:00-22:00)"),
             ("the user's hours that keep the window", default, seen(None, Some((5, 22)), false, None),
@@ -911,11 +985,15 @@ mod tests {
             ("fewer than six free hours, the user's", short, seen(None, Some((5, 23)), false, None),
              "waits for Windows to restart the machine; the maintenance window, 23:00-04:59, frees fewer than the 6 whole hours Windows needs, so it may also restart in 04:00-05:00"),
             ("the server's hours for another window", default, seen(None, Some((8, 2)), false, Some((8, 2))),
-             "waits for Windows to restart the machine; the maintenance window changed since active hours 08:00-02:00 were written, so it may restart outside it, 22:00-06:00: run lgr-server service install again"),
+             "waits for Windows to restart the machine; the maintenance window changed since active hours 08:00-02:00 were written, so it may restart outside it, 22:00-06:00: set Windows' active hours to 06:00-22:00"),
             ("the same hours not recorded as written", default, seen(None, Some((8, 2)), false, Some((6, 22))),
-             "waits for Windows to restart the machine; its active hours 08:00-02:00 were set on the machine, so it may restart outside the maintenance window, 22:00-06:00: run lgr-server service install again"),
+             "waits for Windows to restart the machine; its active hours 08:00-02:00 were set on the machine, so it may restart outside the maintenance window, 22:00-06:00: set Windows' active hours to 06:00-22:00"),
+            ("a second setting beside the server's", default, Seen { choice: Some(span(8, 17)), ..seen(None, Some((6, 22)), false, Some((6, 22))) },
+             "waits for Windows to restart the machine; it is not certain which active hours Windows follows, 06:00-22:00 or 08:00-17:00, so it may restart outside the maintenance window, 22:00-06:00: set Windows' active hours to 06:00-22:00"),
+            ("a second setting alone", default, Seen { choice: Some(span(6, 22)), ..seen(None, None, false, None) },
+             "waits for Windows to restart the machine; it is not certain that Windows follows its active hours 06:00-22:00, so it may restart outside the maintenance window, 22:00-06:00: set Windows' active hours to 06:00-22:00"),
             ("the user's hours in a short window", short, seen(None, Some((8, 2)), false, None),
-             "waits for Windows to restart the machine; its active hours 08:00-02:00 were set on the machine, so it may restart outside the maintenance window, 23:00-04:59: run lgr-server service install again"),
+             "waits for Windows to restart the machine; its active hours 08:00-02:00 were set on the machine, so it may restart outside the maintenance window, 23:00-04:59: set Windows' active hours to 05:00-23:00"),
         ];
         for (case, window, shown, words) in cases {
             assert_eq!(waiting(&look(true, window, &marked, &shown, None)).as_deref(), Some(words), "{case}");
@@ -998,7 +1076,7 @@ mod tests {
                 "alarm": false,
                 "last": { "at": "2026-11-30T02:00:00Z", "ok": true },
                 "checkedAt": "2026-12-03T07:00:00Z",
-                "activeHours": { "start": 6, "end": 22, "by": "server", "keepsWindow": true, "moved": false },
+                "activeHours": { "start": 6, "end": 22, "by": "server", "keepsWindow": true, "other": null, "moved": false },
             }),
             "a waiting look"
         );
@@ -1016,7 +1094,7 @@ mod tests {
                 "alarm": false,
                 "last": null,
                 "checkedAt": "2026-12-03T07:00:00Z",
-                "activeHours": { "start": 6, "end": 22, "by": "server", "keepsWindow": true, "moved": false },
+                "activeHours": { "start": 6, "end": 22, "by": "server", "keepsWindow": true, "other": null, "moved": false },
             }),
             "a quiet look"
         );
@@ -1035,10 +1113,12 @@ mod tests {
         for (case, shown, (start, end, by, keeps, moved)) in cases {
             assert_eq!(
                 of(&shown, &waited)["activeHours"],
-                serde_json::json!({ "start": start, "end": end, "by": by, "keepsWindow": keeps, "moved": moved }),
+                serde_json::json!({ "start": start, "end": end, "by": by, "keepsWindow": keeps, "other": null, "moved": moved }),
                 "{case}"
             );
         }
+        let doubt = of(&Seen { choice: Some(span(8, 17)), ..server }, &waited);
+        assert_eq!(doubt["activeHours"], serde_json::json!({ "start": 6, "end": 22, "by": "server", "keepsWindow": false, "other": { "start": 8, "end": 17 }, "moved": false }), "a second setting");
         for night in ["2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"] {
             waited.note(&look(true, window, &marked, &server, Some(night)));
         }
@@ -1091,32 +1171,81 @@ mod tests {
         assert_eq!(hive.writes, ["user SmartActiveHoursState=2", "user ActiveHoursStart=6", "user ActiveHoursEnd=22", "record ActiveHoursStart=6", "record ActiveHoursEnd=22"]);
         // What it wrote reads back as the server's, and keeps the window.
         let seen = read_hours(&hive).unwrap();
-        assert_eq!(held(&seen, ON.window), Some(Held { hours: span(6, 22), by: By::Server, keeps_window: true, moved: false }));
-        assert_eq!(plan_text(&plan, ON), "Windows' active hours are now 06:00-22:00, so it restarts the machine in the maintenance window, 22:00-06:00");
+        assert_eq!(held(&seen, ON.window), Some(Held { hours: span(6, 22), by: By::Server, keeps_window: true, other: None, moved: false }));
+        assert_eq!(plan_text(&plan, ON, None), "Windows' active hours are now 06:00-22:00, so it restarts the machine in the maintenance window, 22:00-06:00");
+        assert_eq!(
+            plan_text(&plan, ON, Some(span(8, 17))),
+            "Windows' active hours are now 06:00-22:00, and the machine holds a second setting of them, 08:00-17:00: it is not certain which Windows follows. \
+             Set Windows' active hours to 06:00-22:00 in its own settings"
+        );
     }
 
-    /// The MSI never runs `service install`: its own install sets them, and a later one leaves an administrator's alone.
+    /// The second setting is read, and said where it differs from the one beside it, by either of its hours.
     #[test]
-    fn a_package_sets_the_hours_once() {
+    fn a_second_setting_of_the_hours_is_read() {
+        let cases = [
+            ("none", vec![], None),
+            ("the same", vec![(CHOICE_START, 6), (CHOICE_END, 22)], None),
+            ("another", vec![(CHOICE_START, 8), (CHOICE_END, 17)], Some(span(8, 17))),
+            ("another start alone", vec![(CHOICE_START, 8)], Some(span(8, 22))),
+            ("another end alone", vec![(CHOICE_END, 17)], Some(span(6, 17))),
+        ];
+        for (case, choice, other) in cases {
+            let mut hive = Hive::default();
+            keep_hours(&mut hive, ON).unwrap();
+            for (value, n) in &choice {
+                hive.numbers.insert((USER_HOURS.into(), value.to_string()), *n);
+            }
+            let held = held(&read_hours(&hive).unwrap(), ON.window).unwrap();
+            assert_eq!((held.hours, held.other, held.keeps_window), (span(6, 22), other, other.is_none()), "{case}");
+        }
+        let hive = Hive::with(&[(USER_HOURS, CHOICE_START, 6), (USER_HOURS, CHOICE_END, 22)]);
+        assert_eq!(read_hours(&hive).unwrap().choice, Some(span(6, 22)), "alone");
+    }
+
+    /// The MSI never runs `service install`: its own install sets the hours, a later one writes them anew when the window
+    /// changed since, and neither touches what an administrator changed.
+    #[test]
+    fn a_package_sets_the_hours_and_follows_the_window() {
+        const EARLY: Settings = Settings { enabled: true, window: (60, 7 * 60) };
         let mut hive = Hive::default();
-        assert!(package_sets(&hive, true), "a first install");
-        assert!(package_sets(&hive, false), "an update of a server from before this");
+        assert!(package_sets(&hive, ON, true), "a first install");
+        assert!(package_sets(&hive, ON, false), "an update of a server from before this");
         keep_hours(&mut hive, ON).unwrap();
-        assert!(!package_sets(&hive, false), "set before");
-        hive.numbers.insert((USER_HOURS.to_string(), START.to_string()), 9);
-        assert!(!package_sets(&hive, false), "changed by an administrator since");
-        assert!(package_sets(&hive, true), "installed anew");
-        assert!(!package_sets(&Hive { shut: vec![RECORD], ..Hive::default() }, false), "a record that cannot be read");
+        assert!(!package_sets(&hive, ON, false), "set before, and the window is the same");
+        assert!(package_sets(&hive, EARLY, false), "the window changed since");
+        keep_hours(&mut hive, EARLY).unwrap();
+        assert_eq!(read_hours(&hive).unwrap().user, Some(span(7, 1)));
+        assert!(!package_sets(&hive, EARLY, false), "written anew");
+        // What an administrator changed since stays, whatever the window wants.
+        for (case, value, n) in [("the hours", START, 9), ("Windows moves them", SMART, 1), ("a second setting", CHOICE_START, 9)] {
+            let mut hive = Hive::default();
+            keep_hours(&mut hive, ON).unwrap();
+            hive.numbers.insert((USER_HOURS.to_string(), value.to_string()), n);
+            assert!(!package_sets(&hive, EARLY, false), "{case}, changed since");
+            assert!(package_sets(&hive, EARLY, true), "{case}: installed anew");
+        }
+        let mut policy = Hive::default();
+        keep_hours(&mut policy, ON).unwrap();
+        policy.numbers.extend([((DEVICE_POLICY.into(), START.into()), 8), ((DEVICE_POLICY.into(), END.into()), 17)]);
+        assert!(!package_sets(&policy, EARLY, false), "a policy sets them now");
+        assert!(!package_sets(&Hive { shut: vec![RECORD], ..Hive::default() }, ON, false), "a record that cannot be read");
+        hive.shut = vec![USER_HOURS];
+        assert!(!package_sets(&hive, ON, false), "hours that cannot be read");
     }
 
     /// Never over a policy, and never where it cannot be told whether there is one.
     #[test]
     fn the_installer_never_writes_over_a_policy() {
         let set = (POLICY, "SetActiveHours", 1);
-        let cases: [(&str, Hive, Result<Plan, ()>); 5] = [
+        let cases: [(&str, Hive, Result<Plan, ()>); 9] = [
             ("the machine's policy", Hive::with(&[set, (POLICY, START, 8), (POLICY, END, 17)]), Ok(Plan::Policy(span(8, 17)))),
             ("a device management policy", Hive::with(&[(DEVICE_POLICY, START, 7), (DEVICE_POLICY, END, 19)]), Ok(Plan::Policy(span(7, 19)))),
             ("a policy that names no hours", Hive::with(&[set]), Err(())),
+            ("a policy that names its start alone", Hive::with(&[set, (POLICY, START, 8)]), Err(())),
+            ("a policy that names its end alone", Hive::with(&[set, (POLICY, END, 17)]), Err(())),
+            ("a device policy that names its start alone", Hive::with(&[(DEVICE_POLICY, START, 7)]), Err(())),
+            ("a device policy that names its end alone", Hive::with(&[(DEVICE_POLICY, END, 19)]), Err(())),
             ("a policy that cannot be read", Hive { shut: vec![POLICY], ..Hive::default() }, Err(())),
             ("a device policy that cannot be read", Hive { shut: vec![DEVICE_POLICY], ..Hive::default() }, Err(())),
         ];

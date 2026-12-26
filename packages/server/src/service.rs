@@ -263,8 +263,8 @@ pub mod platform {
         Ok(())
     }
 
-    /// Start the service. One that runs already is started: `service install` again on a running server
-    /// writes the active hours again, which the status page asks a person to do.
+    /// Start the service. One that runs already is started: `service install` again on a running server is no
+    /// error.
     fn start_service() -> Result<()> {
         let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
         match manager.open_service(NAME, ServiceAccess::START).and_then(|s| s.start::<&str>(&[])) {

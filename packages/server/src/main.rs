@@ -973,33 +973,10 @@ fn real_main(cli: Cli) -> Result<i32> {
                 if let Some(line) = supervisor::api_watch_line(&status) {
                     println!("{line}");
                 }
-                // #370: a library the server runs on was replaced, and the restart that runs the new one.
-                let night = &status["nightRestart"];
-                if night["pending"].as_bool() == Some(true) {
-                    let libraries: Vec<&str> = night["libraries"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(|l| l.rsplit('/').next().unwrap_or(l)).collect();
-                    let alarm = if night["alarm"].as_bool() == Some(true) {
-                        format!("  ALARM: kept out by open tills through {} nights", night["blockedNights"].as_u64().unwrap_or(0))
-                    } else {
-                        String::new()
-                    };
-                    println!("  restart  pending: {} replaced; {}{alarm}", libraries.join(", "), night["waiting"].as_str().unwrap_or("looking again shortly"));
-                }
-                // #356: another machine claiming this server's LAN address.
-                if let Some(check) = status["addressCheck"].as_object() {
-                    match check.get("conflict").filter(|c| c.is_object()) {
-                        Some(c) => println!(
-                            "  address  {} claimed by {} since {} (last {}){}",
-                            c["address"].as_str().unwrap_or("?"),
-                            c["otherMac"].as_str().unwrap_or("?"),
-                            c["firstSeen"].as_str().unwrap_or("?"),
-                            c["at"].as_str().unwrap_or("?"),
-                            if c["probableClone"].as_bool() == Some(true) { "  PROBABLY A CLONE" } else { "" }
-                        ),
-                        None if check.get("on").and_then(|v| v.as_bool()) == Some(false) => {
-                            println!("  address  not watched: {}", check.get("reason").and_then(|v| v.as_str()).unwrap_or("?"))
-                        }
-                        None => {}
-                    }
+                // #370: a library the server runs on was replaced, and the restart that runs the new one. #356: another
+                // machine claiming this server's LAN address.
+                for line in [night_restart::status_line(&status["nightRestart"]), arp::status_line(&status["addressCheck"])].into_iter().flatten() {
+                    println!("{line}");
                 }
                 for c in status["children"].as_array().into_iter().flatten() {
                     println!(

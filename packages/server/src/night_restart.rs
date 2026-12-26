@@ -327,6 +327,24 @@ pub fn run_or_reexec(mut run: impl FnMut() -> i32) -> i32 {
     }
 }
 
+/// What `lgr-server status` prints of it, while something waits. On Windows (its `activeHours`) that is the
+/// machine, for Windows to restart it: no library of the server's was replaced, and no till keeps it out.
+pub fn status_line(night: &serde_json::Value) -> Option<String> {
+    if night["pending"].as_bool() != Some(true) {
+        return None;
+    }
+    let waiting = night["waiting"].as_str().unwrap_or("looking again shortly");
+    let nights = night["blockedNights"].as_u64().unwrap_or(0);
+    let alarm = night["alarm"].as_bool() == Some(true);
+    if night.get("activeHours").is_some() {
+        let alarm = if alarm { format!("  ALARM: for {nights} nights") } else { String::new() };
+        return Some(format!("  restart  {waiting}{alarm}"));
+    }
+    let libraries: Vec<&str> = night["libraries"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(|l| l.rsplit('/').next().unwrap_or(l)).collect();
+    let alarm = if alarm { format!("  ALARM: kept out by open tills through {nights} nights") } else { String::new() };
+    Some(format!("  restart  pending: {} replaced; {waiting}{alarm}", libraries.join(", ")))
+}
+
 #[cfg(target_os = "linux")]
 pub use linux::run;
 /// FR-20.130: on Windows the machine restarts, never the server (`night_restart_windows.rs`).
@@ -546,6 +564,15 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_status_command_prints_of_it() {
+        assert_eq!(status_line(&serde_json::json!({ "pending": false })), None);
+        let linux = serde_json::json!({ "pending": true, "libraries": ["/usr/lib/libssl.so.3"], "waiting": "waits", "blockedNights": 7, "alarm": true });
+        assert_eq!(status_line(&linux).as_deref(), Some("  restart  pending: libssl.so.3 replaced; waits  ALARM: kept out by open tills through 7 nights"));
+        let windows = serde_json::json!({ "pending": true, "libraries": [], "waiting": "waits for Windows", "blockedNights": 7, "alarm": true, "activeHours": null });
+        assert_eq!(status_line(&windows).as_deref(), Some("  restart  waits for Windows  ALARM: for 7 nights"));
+    }
 
     fn op(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()

@@ -214,6 +214,11 @@ describe('a master\'s status page (P3-8b)', () => {
       const s: any = await serverStatus(aId, now)
       expect(s.supervisor.nightRestart).toEqual({ since: '2026-12-20T21:00:00Z', waiting, blockedNights: 2, alarm: false, byWindows: true })
     }
+    // It cannot tell whether one waits, and knew of one before: nothing is said to wait since then.
+    const cannot = 'this server cannot tell whether Windows waits to restart the machine: the key is shut'
+    writeStatus(now, licences, { nightRestart: { enabled: true, window: '22:00-06:00', pending: true, libraries: [], processes: [], since: '2026-12-20T21:00:00Z', waiting: cannot, blockedNights: 2, alarm: false, last: null, activeHours: null, unread: 'the key is shut' } })
+    const s: any = await serverStatus(aId, now)
+    expect(s.supervisor.nightRestart).toEqual({ since: null, waiting: cannot, blockedNights: 2, alarm: false, byWindows: true })
   }, 60_000)
 
   it('a version the server refused to switch to, with or without an offer for it (P1-2)', async () => {

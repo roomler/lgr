@@ -142,9 +142,12 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
     : null
   // #370/#373: replaced system libraries the night restart waits to load, and its alarm.
   const n = sup?.nightRestart
+  // FR-20.130: a supervisor that could not read whether one waits says `pending` too, with no library named and
+  // why in `unread`. Since when is not known then, whatever it knew of before.
+  const unsure = !!n?.unread && !n.libraries?.length
   const nightRestart = n && typeof n === 'object' && n.pending === true
     ? {
-        since: n.since ?? null, waiting: n.waiting ?? null, blockedNights: n.blockedNights ?? 0, alarm: !!n.alarm,
+        since: unsure ? null : n.since ?? null, waiting: n.waiting ?? null, blockedNights: n.blockedNights ?? 0, alarm: !!n.alarm,
         // FR-20.130: on Windows it is the machine that waits to be restarted, by Windows itself. Only that
         // supervisor says the active hours (`night_restart_windows.rs`).
         byWindows: 'activeHours' in n,

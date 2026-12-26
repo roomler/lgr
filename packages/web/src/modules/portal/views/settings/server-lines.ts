@@ -1,0 +1,48 @@
+/**
+ * #356, #373, FR-20.130: two lines of a server's own status page: whether another machine uses its LAN address, and
+ * what the night restart waits for.
+ */
+import type { useI18n } from 'vue-i18n'
+import { formatDateTime } from 'ui-shared/format'
+
+export interface AddressCheck {
+  on?: boolean | null
+  reason?: string | null
+  address?: string | null
+  conflict?: { address?: string | null; otherMac?: string | null; firstSeen?: string | null; at?: string | null; probableClone?: boolean | null } | null
+}
+
+export interface NightRestart {
+  since?: string | null
+  waiting?: string | null
+  blockedNights?: number | null
+  alarm?: boolean | null
+  /** The machine waits, for Windows to restart it (FR-20.130), not the server for its own restart. */
+  byWindows?: boolean | null
+}
+
+type Translate = ReturnType<typeof useI18n>['t']
+
+/** Windows says of some conflicts that there is one, and not with whom: the supervisor then records zeros. */
+const NO_MAC = '00:00:00:00:00:00'
+
+/** The last conflict recorded, and whether the address is watched now: a record outlives its conflict, and says neither. */
+export function addressLine(a: AddressCheck | null | undefined, t: Translate): string {
+  if (!a) return '—'
+  const off = a.on ? '' : t('serverStatus.addressOff', { reason: a.reason ?? '' })
+  const c = a.conflict
+  if (!c) return off || t('serverStatus.addressWatched', { address: a.address ?? '—' })
+  const mac = c.otherMac && c.otherMac !== NO_MAC ? c.otherMac : t('serverStatus.anotherMachine')
+  const what = { address: c.address ?? '—', mac, since: c.firstSeen ? formatDateTime(c.firstSeen) : '—', last: c.at ? formatDateTime(c.at) : '—' }
+  const conflict = t(c.probableClone ? 'serverStatus.addressClone' : 'serverStatus.addressConflict', what)
+  return off ? `${off} · ${conflict}` : conflict
+}
+
+export function restartLine(n: NightRestart | null | undefined, t: Translate): string {
+  if (!n) return ''
+  // Without a time nothing is known to wait: the server says that it cannot tell, and why.
+  const what = { since: n.since ? formatDateTime(n.since) : '', reason: n.waiting ?? '' }
+  const waits = !n.since ? what.reason : n.byWindows ? t('serverStatus.restartWaitsWindows', what) : t('serverStatus.restartWaits', what)
+  if (!n.alarm) return waits
+  return `${waits} · ${n.byWindows ? t('servers.restartAlarmWindows', { n: n.blockedNights }) : t('servers.restartAlarm', { n: n.blockedNights })}`
+}

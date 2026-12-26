@@ -6704,6 +6704,7 @@
     "addressOff": "не се следи: {reason}",
     "addressConflict": "{address} ја користи и {mac} од {since} (последно {last})",
     "addressClone": "Веројатно копија на овој сервер: {address} ја користи и {mac}, која се претставува како овој сервер, од {since} (последно {last}). Нумерацијата не се заклучува: пронајдете ја таа машина.",
+    "anotherMachine": "друга машина",
     "restart": "Ноќен рестарт",
     "restartWaits": "заменети системски библиотеки чекаат од {since}: {reason}",
     "restartWaitsWindows": "рестартирање на машината од Windows чека од {since}: {reason}",

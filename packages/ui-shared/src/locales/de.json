@@ -6704,6 +6704,7 @@
     "addressOff": "nicht überwacht: {reason}",
     "addressConflict": "{address} wird seit {since} auch von {mac} verwendet (zuletzt {last})",
     "addressClone": "Wahrscheinlich eine Kopie dieses Servers: {address} wird seit {since} auch von {mac} verwendet, der sich als dieser Server ausgibt (zuletzt {last}). Die Nummerierung wird nicht gesperrt: Finden Sie diesen Rechner.",
+    "anotherMachine": "einem anderen Rechner",
     "restart": "Nächtlicher Neustart",
     "restartWaits": "ersetzte Systembibliotheken warten seit {since}: {reason}",
     "restartWaitsWindows": "ein Neustart des Rechners durch Windows steht seit {since} aus: {reason}",

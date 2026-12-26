@@ -7,12 +7,16 @@
 //! - **The address table** ([`Stack::rows`]): an address of this machine in the state "Duplicate" is held
 //!   by another machine, and Windows does not use it. This server came second. It holds for as long as
 //!   the state does, so its record is renewed.
-//! - **The System log** ([`Stack::events`]): the conflicts Windows records there, with the other machine's
-//!   MAC. Read back to this boot (Windows looks at an address before this service starts), then as they
-//!   come. An event is recorded at its own time.
-//! - ⚠ **What cannot be read is said, never taken for "no conflict"**: the watch is `on` only while both
-//!   answer and every conflict event could be read, else the status says which could not and why. What the
-//!   other source finds is recorded all the same, and each look tries again.
+//! - **Two logs** ([`Stack::events`], [`Log`]): the conflicts Windows records in its System log, with the other
+//!   machine's MAC, and a leased address given up for one in the DHCP client's own log. Read back to this boot
+//!   (Windows looks at an address before this service starts), then as they come. An event is recorded at its
+//!   own time, and one dated ahead of the clock once, at the time it was first read ([`Watch::ahead`]).
+//! - **Only the server's LAN address counts** ([`Watch::lan_address`]), as on Linux: what the tills are told.
+//! - ⚠ **What cannot be read is said, never taken for "no conflict"**: the watch is `on` only while the table
+//!   and both logs answer and every conflict event could be read, else the status says which could not and why.
+//!   What the others find is recorded all the same, and each look tries again.
+//! - ⚠ **A look may hang, and nothing waits for it** ([`watching`]): it has a thread of its own, never one of
+//!   the runtime's, which the supervisor's stop would wait for. One that is overdue is said.
 //! - ⚠ **Every fact of Windows stands behind one small function**, each named where it is: the events' form
 //!   ([`claim_of_event`]), the query ([`conflict_query`]), and in `sys` the state's number and the calls.
 //! - **A probable clone** as on Linux: after a conflict, an advert naming this node from another start at
@@ -20,15 +24,15 @@
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use crate::advert::Heard;
-use crate::arp::{load, mac_text, record, Conflict};
+use crate::arp::{entry, load, mac_text, Conflict};
 
-/// How often both are read.
+/// How often they are read.
 #[cfg_attr(not(windows), allow(dead_code))]
 const LOOK: Duration = Duration::from_secs(30);
 /// As on Linux (`arp.rs`): a conflict that goes on is written once a minute, an advert is looked for every
@@ -36,6 +40,15 @@ const LOOK: Duration = Duration::from_secs(30);
 const WRITE_EVERY: Duration = Duration::from_secs(60);
 const CLONE_LOOK_EVERY: Duration = Duration::from_secs(300);
 const WARN_EVERY: Duration = Duration::from_secs(3600);
+
+/// A look that has not ended by now is said to be overdue. A slow one stays under it: a log is waited for ten
+/// seconds, an advert a few.
+#[cfg_attr(not(windows), allow(dead_code))]
+const OVERDUE: Duration = Duration::from_secs(60);
+/// The most events dated ahead of the clock that are kept in mind, more than one look reads, and how many of
+/// them outlive this start.
+const AHEAD: usize = 2048;
+const AHEAD_KEPT: usize = 32;
 
 /// The other machine's MAC when Windows names none: no machine has it (`arp::claims` refuses it too).
 pub const UNKNOWN_MAC: [u8; 6] = [0; 6];
@@ -47,9 +60,11 @@ pub struct Row {
     pub interface: String,
     /// Windows found another machine at it, and does not use it.
     pub duplicate: bool,
+    /// It is on the card this machine reaches the internet by.
+    pub internet: bool,
 }
 
-/// A conflict Windows recorded in its System log.
+/// A conflict Windows recorded in one of its logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claim {
     pub at: SystemTime,
@@ -58,46 +73,96 @@ pub struct Claim {
     pub other: Option<[u8; 6]>,
 }
 
+/// What an event says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Told {
+    Claim(Claim),
+    /// It names 0.0.0.0: a machine that asked for an address, and holds none.
+    Nobody,
+    Unreadable,
+}
+
+/// The logs Windows records an address conflict in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Log {
+    System,
+    DhcpClient,
+}
+
+impl Log {
+    pub const ALL: [Log; 2] = [Log::System, Log::DhcpClient];
+
+    pub fn channel(self) -> &'static str {
+        match self {
+            Log::System => "System",
+            Log::DhcpClient => "Microsoft-Windows-Dhcp-Client/Admin",
+        }
+    }
+
+    /// As the status names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Log::System => "System log",
+            Log::DhcpClient => "DHCP client's log",
+        }
+    }
+
+    /// The events of a conflict in it, as a condition on an event's `System`.
+    fn conflicts(self) -> &'static str {
+        match self {
+            Log::System => "Provider[@Name='Tcpip'] and (EventID=4198 or EventID=4199)",
+            Log::DhcpClient => "Provider[@Name='Microsoft-Windows-Dhcp-Client'] and EventID=1005",
+        }
+    }
+}
+
 /// What the watch asks of Windows. An `Err` says in words what could not be read.
 pub trait Stack {
     /// Every IPv4 address of this machine.
     fn rows(&mut self) -> Result<Vec<Row>, String>;
     /// Every MAC of this machine.
     fn macs(&mut self) -> Result<Vec<[u8; 6]>, String>;
-    /// The conflict events of this boot, as XML, oldest first: all at first, then the new ones. One may
-    /// come again.
-    fn events(&mut self) -> Result<Vec<String>, String>;
+    /// The conflict events of this boot in one log, as XML, oldest first: all at first, then the new ones. One
+    /// may come again.
+    fn events(&mut self, log: Log) -> Result<Vec<String>, String>;
     /// The LAN address the tills are told.
     fn here(&mut self) -> Option<Ipv4Addr>;
     /// The adverts of LGR servers heard now. It listens for a moment.
     fn adverts(&mut self) -> Vec<Heard>;
 }
 
-/// The events Windows records an address conflict with, since `since`.
+/// The events `log` records an address conflict with, since `since`.
 ///
-/// ⚠ From Microsoft's documentation, not yet seen on a guest (probes P1 and P2 of #1103): the TCP/IP
-/// driver's 4198 and 4199, and the DHCP client's 1005, a leased address that another machine uses.
-pub fn conflict_query(since: SystemTime) -> String {
-    let since = rfc3339(since);
-    format!(
-        "*[System[((Provider[@Name='Tcpip'] and (EventID=4198 or EventID=4199)) or \
-         (Provider[@Name='Microsoft-Windows-Dhcp-Client'] and EventID=1005)) and TimeCreated[@SystemTime>='{since}']]]"
-    )
+/// The TCP/IP driver's 4198 and 4199 are the messages of Windows 11's `netevent.dll`, and the DHCP client's
+/// 1005, a leased address that another machine uses, goes to that client's own log by its manifest. ⚠ None has
+/// been seen on a guest yet (probes P1 and P2 of #1103).
+pub fn conflict_query(log: Log, since: SystemTime) -> String {
+    format!("*[System[{} and TimeCreated[@SystemTime>='{}']]]", log.conflicts(), rfc3339(since))
 }
 
-/// The conflict an event of [`conflict_query`] tells, or `None` when it names no time or no address.
+/// What an event of [`conflict_query`] tells: unreadable when it names no time or no address.
 ///
-/// The address is the first of its data that reads as one, and so is the MAC, whatever their order. ⚠
-/// The DHCP client's event names this machine's OWN card, so its MAC is left out: whose the other is, it
-/// does not say. The form is probe P2's to show.
-pub fn claim_of_event(xml: &str) -> Option<Claim> {
-    let at = attribute(xml, "TimeCreated", "SystemTime")?;
-    let at = time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).ok()?;
+/// - **The driver** writes its data without names, as text: the address is the first that reads as one, and so
+///   is the MAC. An address of 0.0.0.0 is [`Told::Nobody`]'s.
+/// - **The DHCP client** names each, and writes `Address` as a number whose lowest octet is the first. ⚠ Its
+///   MAC is this machine's OWN card's, so it is left out: whose the other is, it does not say.
+pub fn claim_of_event(xml: &str) -> Told {
     let data = data_of(xml);
-    let address = data.iter().find_map(|d| d.parse::<Ipv4Addr>().ok().filter(|a| !a.is_unspecified()))?;
-    let names_the_other = attribute(xml, "Provider", "Name")?.eq_ignore_ascii_case("Tcpip");
-    let other = data.iter().find_map(|d| event_mac(d)).filter(|_| names_the_other);
-    Some(Claim { at: at.into(), address, other })
+    let driver = attribute(xml, "Provider", "Name").is_some_and(|p| p.eq_ignore_ascii_case("Tcpip"));
+    let address = if driver {
+        data.iter().find_map(|(_, text)| text.parse::<Ipv4Addr>().ok())
+    } else {
+        data.iter().find(|(name, _)| *name == Some("Address")).and_then(|(_, text)| text.parse::<u32>().map(|n| n.to_le_bytes().into()).or_else(|_| text.parse::<Ipv4Addr>()).ok())
+    };
+    let at = attribute(xml, "TimeCreated", "SystemTime").and_then(parsed);
+    match (address, at) {
+        (Some(address), _) if address.is_unspecified() => Told::Nobody,
+        (Some(address), Some(at)) => {
+            let other = data.iter().find_map(|(_, text)| event_mac(text)).filter(|_| driver);
+            Told::Claim(Claim { at, address, other })
+        }
+        _ => Told::Unreadable,
+    }
 }
 
 /// `02-00-00-AB-CD-EF`, or with colons. Never one no machine has: zeros, or a group address.
@@ -109,26 +174,34 @@ fn event_mac(s: &str) -> Option<[u8; 6]> {
 fn attribute<'a>(xml: &'a str, element: &str, name: &str) -> Option<&'a str> {
     let open = format!("<{element} ");
     let tag = &xml[xml.find(&open)? + open.len()..];
-    let tag = &tag[..tag.find('>')?];
+    value_of(&tag[..tag.find('>')?], name)
+}
+
+/// The value of the attribute `name` in the text of a tag.
+fn value_of<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let value = &tag[tag.find(&format!("{name}="))? + name.len() + 1..];
     let quote = value.chars().next().filter(|q| ['\'', '"'].contains(q))?;
     value[1..].split(quote).next()
 }
 
-/// The text of every `<Data>` of an event's XML.
-fn data_of(xml: &str) -> Vec<&str> {
+/// The name, when it has one, and the text of every `<Data>` of an event's XML.
+fn data_of(xml: &str) -> Vec<(Option<&str>, &str)> {
     xml.split("<Data")
         .skip(1)
         .filter_map(|d| {
             let (tag, rest) = d.split_once('>')?;
             // `<Data/>` holds nothing.
-            (!tag.ends_with('/')).then(|| rest.split('<').next().unwrap_or_default().trim())
+            (!tag.ends_with('/')).then(|| (value_of(tag, "Name"), rest.split('<').next().unwrap_or_default().trim()))
         })
         .collect()
 }
 
 fn rfc3339(at: SystemTime) -> String {
     time::OffsetDateTime::from(at).format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+}
+
+fn parsed(at: &str) -> Option<SystemTime> {
+    time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).ok().map(SystemTime::from)
 }
 
 /// Whether `every` has passed since `last`. A clock set back never holds anything up.
@@ -151,6 +224,11 @@ pub struct Watch<S> {
     looked: Option<SystemTime>,
     /// A conflict event that could not be read: there was a conflict, and this start cannot say which.
     unreadable: bool,
+    /// The server's LAN address, as the last look knew it.
+    known: Option<Ipv4Addr>,
+    /// The times of the events that were ahead of the clock when they were read: each is dealt with once. The
+    /// newest are kept beside the record, for the next start, which reads the log back.
+    ahead: BTreeSet<SystemTime>,
     /// What the log said last of what cannot be read, so each reason is logged once.
     told: Option<String>,
 }
@@ -158,25 +236,32 @@ pub struct Watch<S> {
 impl<S: Stack> Watch<S> {
     pub fn new(stack: S, node: Option<String>, boot: Option<String>, file: PathBuf) -> Self {
         let shown = load(&file);
-        Self { stack, node, boot, file, shown, last: None, named: HashMap::new(), warned: HashMap::new(), written: None, looked: None, unreadable: false, told: None }
+        let ahead = shown.iter().flat_map(|v| v["ahead"].as_array()).flatten().filter_map(|t| parsed(t.as_str()?)).collect();
+        Self { stack, node, boot, file, shown, last: None, named: HashMap::new(), warned: HashMap::new(), written: None, looked: None, unreadable: false, known: None, ahead, told: None }
     }
 
-    /// One look at both, and what the status says after it. Blocking.
+    /// One look at them all, and what the status says after it. Blocking.
     pub fn look(&mut self, now: SystemTime) -> serde_json::Value {
         let mut unread: Vec<String> = vec![];
         let mut keep = |e: String| unread.push(e);
         let rows = self.stack.rows().map_err(&mut keep).unwrap_or_default();
         let ours = self.stack.macs().map_err(&mut keep).unwrap_or_default();
-        let events = self.stack.events().map_err(&mut keep).unwrap_or_default();
-        let here = self.stack.here();
+        let events: Vec<String> = Log::ALL.into_iter().flat_map(|log| self.stack.events(log).map_err(&mut keep).unwrap_or_default()).collect();
+        let told = self.stack.here();
+        // An event may be of the address the last look knew: a lease given up for it is gone by now.
+        let before = self.known;
+        let here = self.lan_address(&rows, told);
+        // While Windows says no address of the card that reaches the internet, what is told may be another
+        // card's: a claim of an address that is on no card may then be the server's, and is said.
+        let certain = rows.iter().any(|r| r.internet && !r.duplicate && Some(r.address) == here) || here.is_some_and(|h| before == Some(h));
+        let servers = |a: Ipv4Addr| Some(a) == here || Some(a) == before || (!certain && !rows.iter().any(|r| r.address == a));
 
-        let newest = self.newest_claim(&events, &ours, now);
+        let newest = self.newest_claim(&events, &ours, &servers, now);
         if self.unreadable {
-            unread.push("Windows recorded an address conflict in its System log that this server cannot read".into());
+            unread.push("Windows recorded an address conflict that this server cannot read".into());
         }
         let interface = |address: Ipv4Addr| rows.iter().find(|r| r.address == address).or_else(|| rows.iter().find(|r| Some(r.address) == here)).map(|r| r.interface.clone()).unwrap_or_default();
-        // The tills' address first, when several are held by others.
-        let duplicate = rows.iter().filter(|r| r.duplicate).max_by_key(|r| Some(r.address) == here);
+        let duplicate = rows.iter().find(|r| r.duplicate && Some(r.address) == here);
         if let Some(row) = duplicate {
             let other = self.named.get(&row.address).copied().unwrap_or(UNKNOWN_MAC);
             self.claimed(Conflict { address: row.address, other_mac: other, interface: row.interface.clone(), probable_clone: false }, now, now, true);
@@ -190,29 +275,50 @@ impl<S: Stack> Watch<S> {
         if self.told != reason {
             match &reason {
                 Some(why) => tracing::warn!("{why}: this server cannot tell for certain when another machine takes its LAN address"),
-                None => tracing::info!("Windows' address table and System log are read again: watching for another machine that claims this server's address"),
+                None => tracing::info!("Windows' address table and logs are read again: watching for another machine that claims this server's address"),
             }
             self.told = reason.clone();
         }
         match reason {
             Some(reason) => serde_json::json!({ "on": false, "reason": reason, "conflict": self.shown }),
             None => {
-                let address = here.or(duplicate.map(|r| r.address));
-                serde_json::json!({ "on": true, "address": address.map(|a| a.to_string()), "interface": address.map(interface).filter(|i| !i.is_empty()), "conflict": self.shown })
+                serde_json::json!({ "on": true, "address": here.map(|a| a.to_string()), "interface": here.map(interface).filter(|i| !i.is_empty()), "conflict": self.shown })
             }
         }
     }
 
-    /// The newest conflict of `events` that is not recorded yet. An event that names one of this
-    /// machine's own MACs (two cards on one network) is none.
-    fn newest_claim(&mut self, events: &[String], ours: &[[u8; 6]], now: SystemTime) -> Option<Claim> {
-        // ⚠ A record from the future (the clock was set back since) holds nothing back.
-        let recorded = self.shown.as_ref().and_then(|v| v["at"].as_str()).and_then(|s| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()).map(SystemTime::from).filter(|t| *t <= now);
+    /// The server's LAN address: `told`, what the tills are told ([`Stack::here`]).
+    ///
+    /// ⚠ Windows does not use an address that another machine holds, so `told` is then none, or another card's.
+    /// The one known before stays for as long as another machine holds it. At a start there is none known: then it
+    /// is the one held by another machine, on the card that reaches the internet if Windows says which, unless
+    /// that card has an address in use.
+    fn lan_address(&mut self, rows: &[Row], told: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+        let held = |a: Ipv4Addr| rows.iter().any(|r| r.duplicate && r.address == a);
+        if self.known.is_some_and(held) {
+            return self.known;
+        }
+        let in_use = told.is_some() && (told == self.known || rows.iter().any(|r| r.internet && !r.duplicate && Some(r.address) == told));
+        let taken = || rows.iter().filter(|r| r.duplicate && !r.address.is_link_local()).max_by_key(|r| r.internet).map(|r| r.address);
+        self.known = if in_use { told } else { taken().or(told) };
+        self.known
+    }
+
+    /// The newest conflict of `events` at an address of the server (`servers`) that is not recorded yet. An event
+    /// that names one of this machine's own MACs (two cards on one network) is none.
+    fn newest_claim(&mut self, events: &[String], ours: &[[u8; 6]], servers: &dyn Fn(Ipv4Addr) -> bool, now: SystemTime) -> Option<Claim> {
+        let shown = self.shown.as_ref().and_then(|v| parsed(v["at"].as_str()?));
+        // ⚠ A record from the future (the clock was set back since) holds nothing back but its own event.
+        let recorded = shown.filter(|t| *t <= now);
         let mut newest: Option<Claim> = None;
         for xml in events {
-            let Some(claim) = claim_of_event(xml) else {
-                self.unreadable = true;
-                continue;
+            let claim = match claim_of_event(xml) {
+                Told::Claim(claim) => claim,
+                Told::Nobody => continue,
+                Told::Unreadable => {
+                    self.unreadable = true;
+                    continue;
+                }
             };
             if let Some(mac) = claim.other {
                 if ours.contains(&mac) {
@@ -223,7 +329,16 @@ impl<S: Stack> Watch<S> {
                 }
                 self.named.insert(claim.address, mac);
             }
-            if recorded.is_some_and(|t| claim.at <= t) || newest.as_ref().is_some_and(|n| claim.at < n.at) {
+            if !servers(claim.address) || self.ahead.contains(&claim.at) {
+                continue;
+            }
+            if claim.at > now {
+                self.ahead.insert(claim.at);
+                if self.ahead.len() > AHEAD {
+                    self.ahead.pop_first();
+                }
+            }
+            if shown == Some(claim.at) || recorded.is_some_and(|t| claim.at <= t) || newest.as_ref().is_some_and(|n| claim.at < n.at) {
                 continue;
             }
             newest = Some(claim);
@@ -257,7 +372,14 @@ impl<S: Stack> Watch<S> {
 
     fn write(&mut self, at: SystemTime, now: SystemTime) {
         let Some(c) = &self.last else { return };
-        match record(&self.file, c, at) {
+        let written = entry(&self.file, c, at).and_then(|mut v| {
+            if !self.ahead.is_empty() {
+                v["ahead"] = self.ahead.iter().rev().take(AHEAD_KEPT).map(|t| rfc3339(*t)).collect();
+            }
+            crate::config::write_durable(&self.file, v.to_string().as_bytes(), 0o644)?;
+            Ok(v)
+        });
+        match written {
             Ok(v) => {
                 self.written = Some(now);
                 self.shown = Some(v);
@@ -289,27 +411,54 @@ impl<S: Stack> Watch<S> {
     }
 }
 
-/// The watch, for as long as the supervisor runs. Each look blocks (the log, an advert listened for), so it
-/// has a thread of its own.
+/// The watch, for as long as the supervisor runs.
 #[cfg(windows)]
 pub async fn run(node: Option<String>, boot: Option<String>, file: PathBuf) {
-    let mut watch = Watch::new(sys::Windows::default(), node, boot, file.clone());
-    loop {
-        let looked = tokio::task::spawn_blocking(move || {
-            let said = watch.look(SystemTime::now());
-            (watch, said)
-        });
-        match looked.await {
-            Ok((w, said)) => {
-                watch = w;
-                crate::arp::set_status(said);
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "the address watch failed: no address conflict detection until the next start");
-                return crate::arp::set_status(serde_json::json!({ "on": false, "reason": "the address watch failed: see the server's log", "conflict": load(&file) }));
+    watching(Watch::new(sys::Windows::default(), node, boot, file), LOOK, OVERDUE, crate::arp::set_status).await;
+}
+
+/// A look every `every`, and each status of it to `say`. One that has not ended after `overdue` is said, with
+/// when it began.
+///
+/// ⚠ The looks have a thread of their own, never `spawn_blocking`: a call of Windows may hang, and the
+/// runtime's end waits for every blocking task, so the service's stop would wait for Windows. This thread ends
+/// with the process, or once its look answers and nobody asks for another.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) async fn watching<S: Stack + Send + 'static>(mut watch: Watch<S>, every: Duration, overdue: Duration, say: impl Fn(serde_json::Value)) {
+    let file = watch.file.clone();
+    let off = |reason: String| say(serde_json::json!({ "on": false, "reason": reason, "conflict": load(&file) }));
+    let (ask, asked) = std::sync::mpsc::channel::<SystemTime>();
+    let (answer, mut answers) = tokio::sync::mpsc::unbounded_channel();
+    let thread = std::thread::Builder::new().name("address-watch".into()).spawn(move || {
+        while let Ok(now) = asked.recv() {
+            if answer.send(watch.look(now)).is_err() {
+                return;
             }
         }
-        tokio::time::sleep(LOOK).await;
+    });
+    if let Err(e) = thread {
+        tracing::error!(error = %e, "the address watch has no thread: no address conflict detection until the next start");
+        return off(format!("the address watch could not start: {e}"));
+    }
+    loop {
+        let began = SystemTime::now();
+        // A thread that is gone is found below: it answers nothing.
+        let _ = ask.send(began);
+        let said = match tokio::time::timeout(overdue, answers.recv()).await {
+            Ok(said) => said,
+            Err(_) => {
+                let since = rfc3339(began);
+                tracing::warn!(%since, "Windows has not answered the address watch: this server cannot tell when another machine takes its LAN address");
+                off(format!("Windows has not answered this server's look at its address, asked at {since}"));
+                answers.recv().await
+            }
+        };
+        let Some(said) = said else {
+            tracing::error!("the address watch failed: no address conflict detection until the next start");
+            return off("the address watch failed: see the server's log".into());
+        };
+        say(said);
+        tokio::time::sleep(every).await;
     }
 }
 
@@ -321,7 +470,7 @@ pub use sys::boot_time;
 mod sys {
     use super::*;
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, NO_ERROR};
-    use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, GetUnicastIpAddressTable, MIB_IF_TABLE2, MIB_UNICASTIPADDRESS_TABLE};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetBestInterface, GetIfTable2, GetUnicastIpAddressTable, MIB_IF_TABLE2, MIB_UNICASTIPADDRESS_TABLE};
     use windows_sys::Win32::Networking::WinSock::{IpDadStateDuplicate, AF_INET, NL_DAD_STATE};
     use windows_sys::Win32::System::EventLog::{EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml, EVT_HANDLE};
     use windows_sys::Win32::System::SystemInformation::GetTickCount64;
@@ -336,8 +485,8 @@ mod sys {
 
     #[derive(Default)]
     pub struct Windows {
-        /// When the log was last read.
-        read: Option<SystemTime>,
+        /// When each log was last read.
+        read: HashMap<&'static str, SystemTime>,
         /// The interfaces' names by their numbers, as the last table of them said.
         names: HashMap<u32, String>,
     }
@@ -351,6 +500,16 @@ mod sys {
     pub fn boot_time() -> SystemTime {
         // SAFETY: takes nothing and cannot fail.
         SystemTime::now() - Duration::from_millis(unsafe { GetTickCount64() })
+    }
+
+    /// The card this machine reaches the internet by, as `certs::default_route_v4` asks of its address. Nothing
+    /// is sent. `None` while there is no way out. ⚠ That it still answers while another machine holds that card's
+    /// only address is probe P1's to show.
+    fn internet() -> Option<u32> {
+        let mut index = 0u32;
+        // SAFETY: the address is a number, in the order it goes over the wire, and the index is written once.
+        let rc = unsafe { GetBestInterface(u32::from_ne_bytes([1, 1, 1, 1]), &mut index) };
+        (rc == NO_ERROR).then_some(index)
     }
 
     struct Interface {
@@ -405,20 +564,21 @@ mod sys {
             if let Ok(all) = interfaces() {
                 self.names = all.into_iter().map(|i| (i.index, i.name)).collect();
             }
-            Ok(rows.into_iter().map(|(address, index, duplicate)| Row { address, interface: self.names.get(&index).cloned().unwrap_or_else(|| format!("interface {index}")), duplicate }).collect())
+            let internet = internet();
+            Ok(rows.into_iter().map(|(address, index, duplicate)| Row { address, interface: self.names.get(&index).cloned().unwrap_or_else(|| format!("interface {index}")), duplicate, internet: internet == Some(index) }).collect())
         }
 
         fn macs(&mut self) -> Result<Vec<[u8; 6]>, String> {
             Ok(interfaces()?.into_iter().filter_map(|i| i.mac).collect())
         }
 
-        fn events(&mut self) -> Result<Vec<String>, String> {
+        fn events(&mut self, log: Log) -> Result<Vec<String>, String> {
             let now = SystemTime::now();
             // Never past now: after a clock set back, what is recorded now is looked for too.
-            let since = self.read.map_or_else(boot_time, |read| read.min(now) - OVERLAP);
-            let events = system_log(&conflict_query(since))?;
+            let since = self.read.get(log.channel()).map_or_else(boot_time, |read| *read.min(&now) - OVERLAP);
+            let events = read(log, &conflict_query(log, since))?;
             // Only a read that answered moves on: what an unread log holds is asked for again.
-            self.read = Some(now);
+            self.read.insert(log.channel(), now);
             Ok(events)
         }
 
@@ -441,19 +601,19 @@ mod sys {
         }
     }
 
-    /// The System log's events of `query` as XML, oldest first, the newest [`MOST`] of them. Asked anew each
-    /// time, never a subscription: a log that stopped answering is an error at once, where a
-    /// subscription left behind would only stay quiet.
+    /// The events of `query` in a log as XML, oldest first, the newest [`MOST`] of them. Asked anew each time,
+    /// never a subscription: a log that stopped answering is an error at once, where a subscription left behind
+    /// would only stay quiet.
     ///
-    /// ⚠ Whether the service's account may read the System log is probe P5's to show: where it may not, this
-    /// fails, and the status says so.
-    fn system_log(query: &str) -> Result<Vec<String>, String> {
+    /// ⚠ Whether the service's account may read each is probe P5's to show: where it may not, this fails, and the
+    /// status says so.
+    fn read(log: Log, query: &str) -> Result<Vec<String>, String> {
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        let (channel, query) = (wide("System"), wide(query));
+        let (channel, query) = (wide(log.channel()), wide(query));
         // SAFETY: both strings are NUL-terminated and outlive the call; 0 is this machine.
         let found = unsafe { EvtQuery(0, channel.as_ptr(), query.as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
         if found == 0 {
-            return Err(unreadable("asked"));
+            return Err(unreadable(log, "asked"));
         }
         let found = Handle(found);
         let mut out = vec![];
@@ -466,22 +626,22 @@ mod sys {
                 if unsafe { GetLastError() } == ERROR_NO_MORE_ITEMS {
                     break;
                 }
-                return Err(unreadable("read"));
+                return Err(unreadable(log, "read"));
             }
-            out.push(render(&Handle(event))?);
+            out.push(render(log, &Handle(event))?);
         }
         out.reverse();
         Ok(out)
     }
 
-    /// What could not be done with the System log, with this thread's last error.
-    fn unreadable(what: &str) -> String {
+    /// What could not be done with a log, with this thread's last error.
+    fn unreadable(log: Log, what: &str) -> String {
         // SAFETY: reads this thread's last error.
-        format!("Windows' System log cannot be {what} (error {})", unsafe { GetLastError() })
+        format!("Windows' {} cannot be {what} (error {})", log.name(), unsafe { GetLastError() })
     }
 
     /// An event as XML.
-    fn render(event: &Handle) -> Result<String, String> {
+    fn render(log: Log, event: &Handle) -> Result<String, String> {
         let mut buf = vec![0u16; 2048];
         loop {
             let (mut used, mut properties) = (0u32, 0u32);
@@ -493,7 +653,7 @@ mod sys {
             }
             // SAFETY: reads this thread's last error.
             if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER || used as usize <= buf.len() * 2 {
-                return Err(unreadable("rendered"));
+                return Err(unreadable(log, "rendered"));
             }
             buf = vec![0u16; (used as usize).div_ceil(2)];
         }
@@ -509,23 +669,27 @@ mod sys {
             let mut w = Windows::default();
             let rows = w.rows().expect("the address table");
             let loopback = rows.iter().find(|r| r.address == Ipv4Addr::LOCALHOST).expect("127.0.0.1 is on every machine");
-            assert!(!loopback.duplicate && !loopback.interface.is_empty());
+            assert!(!loopback.duplicate && !loopback.internet && !loopback.interface.is_empty());
             w.macs().expect("the interfaces");
         }
 
-        /// A question no event answers is read as empty, which is not "unread"; a wrong one is said.
+        /// A question no event answers is read as empty, which is not "unread"; a wrong one is said, with the log.
         #[test]
-        fn a_quiet_system_log_is_read_as_empty() {
-            assert_eq!(system_log("*[System[Provider[@Name='lgr-no-such-provider'] and EventID=4199]]"), Ok(vec![]));
-            assert!(system_log("*[System[").is_err());
+        fn a_quiet_log_is_read_as_empty() {
+            for log in Log::ALL {
+                assert_eq!(read(log, "*[System[Provider[@Name='lgr-no-such-provider'] and EventID=4199]]"), Ok(vec![]));
+                assert!(read(log, "*[System[").unwrap_err().contains(log.name()));
+            }
         }
 
         /// Windows takes the conflicts' own query, and gives an event in the form its reader takes apart. Any
         /// event stands in for one: a machine that runs has some.
         #[test]
         fn the_conflict_query_is_taken_and_an_event_reads() {
-            system_log(&conflict_query(SystemTime::now())).expect("the conflicts' query");
-            let events = system_log("*[System[EventID>0]]").expect("any event");
+            for log in Log::ALL {
+                read(log, &conflict_query(log, SystemTime::now())).expect("the conflicts' query");
+            }
+            let events = read(Log::System, "*[System[EventID>0]]").expect("any event");
             assert!(!events.is_empty() && events.len() <= MOST);
             let times: Vec<_> = events
                 .iter()
@@ -541,11 +705,13 @@ mod sys {
         #[test]
         fn the_log_is_read_look_after_look() {
             let mut w = Windows::default();
-            assert_eq!(w.read, None);
-            w.events().expect("back to the boot");
-            let first = w.read.expect("read");
-            w.events().expect("again");
-            assert!(w.read.unwrap() >= first);
+            for log in Log::ALL {
+                assert!(!w.read.contains_key(log.channel()));
+                w.events(log).expect("back to the boot");
+                let first = w.read[log.channel()];
+                w.events(log).expect("again");
+                assert!(w.read[log.channel()] >= first);
+            }
         }
     }
 }
@@ -564,6 +730,9 @@ mod tests {
         rows: Result<Vec<Row>, String>,
         macs: Result<Vec<[u8; 6]>, String>,
         events: VecDeque<Result<Vec<String>, String>>,
+        dhcp: VecDeque<Result<Vec<String>, String>>,
+        /// When set, a look waits here for a word before it reads anything.
+        gate: Option<std::sync::mpsc::Receiver<()>>,
         here: Option<Ipv4Addr>,
         adverts: Vec<Heard>,
         browsed: usize,
@@ -571,13 +740,17 @@ mod tests {
 
     impl Stack for Fake {
         fn rows(&mut self) -> Result<Vec<Row>, String> {
+            if let Some(gate) = &self.gate {
+                let _ = gate.recv();
+            }
             self.rows.clone()
         }
         fn macs(&mut self) -> Result<Vec<[u8; 6]>, String> {
             self.macs.clone()
         }
-        fn events(&mut self) -> Result<Vec<String>, String> {
-            self.events.pop_front().unwrap_or_else(|| Ok(vec![]))
+        fn events(&mut self, log: Log) -> Result<Vec<String>, String> {
+            let events = if log == Log::System { &mut self.events } else { &mut self.dhcp };
+            events.pop_front().unwrap_or_else(|| Ok(vec![]))
         }
         fn here(&mut self) -> Option<Ipv4Addr> {
             self.here
@@ -589,11 +762,11 @@ mod tests {
     }
 
     fn row(duplicate: bool) -> Row {
-        Row { address: LAN, interface: "Ethernet".into(), duplicate }
+        Row { address: LAN, interface: "Ethernet".into(), duplicate, internet: true }
     }
 
     fn fake(duplicate: bool, events: Vec<Result<Vec<String>, String>>) -> Fake {
-        Fake { rows: Ok(vec![row(duplicate)]), macs: Ok(vec![OURS]), events: events.into(), here: Some(LAN), adverts: vec![], browsed: 0 }
+        Fake { rows: Ok(vec![row(duplicate)]), macs: Ok(vec![OURS]), events: events.into(), dhcp: VecDeque::new(), gate: None, here: Some(LAN), adverts: vec![], browsed: 0 }
     }
 
     /// Midnight UTC of 2027-01-15, and `secs` more.
@@ -601,21 +774,30 @@ mod tests {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_799_971_200 + secs)
     }
 
-    /// The TCP/IP driver's event: its device first, then the address and the other machine's MAC.
+    /// The TCP/IP driver's event. Its frame is a real event of that driver (4207, Windows 11 build 26300), and its data
+    /// what the message of 4199 in `netevent.dll` names: the device, `%2` the address, `%3` the other machine's MAC.
     fn tcpip(time: &str, address: &str, mac: &str) -> String {
         format!(
             "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Tcpip'/><EventID Qualifiers='49152'>4199</EventID>\
-             <TimeCreated SystemTime='{time}'/><EventRecordID>7</EventRecordID><Channel>System</Channel></System>\
+             <Version>0</Version><Level>2</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x80000000000000</Keywords><TimeCreated SystemTime='{time}'/>\
+             <EventRecordID>7</EventRecordID><Correlation/><Execution ProcessID='4' ThreadID='300'/><Channel>System</Channel><Computer>x</Computer><Security/></System>\
              <EventData><Data></Data><Data>{address}</Data><Data>{mac}</Data><Binary>0000</Binary></EventData></Event>"
         )
     }
 
+    /// The DHCP client's 1005. Its frame, and an address as a number, are a real event of that client (1002, Windows 11 build
+    /// 26300), and its data's names and order the template of 1005 in the client's own manifest there.
     fn dhcp(time: &str, address: &str) -> String {
         format!(
-            "<Event><System><Provider Name=\"Microsoft-Windows-Dhcp-Client\" Guid=\"{{x}}\"/><EventID>1005</EventID><TimeCreated SystemTime=\"{time}\"/></System>\
-             <EventData><Data Name=\"HWLength\">6</Data><Data Name=\"HWAddress\">02-00-00-00-00-01</Data><Data Name=\"Address1\">{address}</Data><Data/></EventData></Event>"
+            "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Dhcp-Client' Guid='{{15a7a4f8-0072-4eab-abad-f98a4d666aed}}'/>\
+             <EventID>1005</EventID><Version>0</Version><Level>2</Level><Task>3</Task><Opcode>76</Opcode><Keywords>0x4000000000000001</Keywords><TimeCreated SystemTime='{time}'/>\
+             <EventRecordID>38</EventRecordID><Correlation/><Execution ProcessID='3328' ThreadID='69712'/><Channel>Microsoft-Windows-Dhcp-Client/Admin</Channel><Computer>x</Computer><Security /></System>\
+             <EventData><Data Name='Address'>{address}</Data><Data Name='HWLength'>6</Data><Data Name='HWAddress'>020000000001</Data></EventData></Event>"
         )
     }
+
+    /// 192.0.2.10 as that event writes it: its four octets, the first the lowest.
+    const LAN_NUMBER: &str = "167903424";
 
     fn watch(dir: &tempfile::TempDir, stack: Fake) -> Watch<Fake> {
         Watch::new(stack, Some("master-abc".into()), Some("this-start".into()), dir.path().join("state").join("address-conflict.json"))
@@ -628,31 +810,206 @@ mod tests {
 
     #[test]
     fn a_conflict_event_names_the_address_and_the_other_machine() {
-        let c = claim_of_event(&tcpip("2027-01-15T00:00:05.1234567Z", "192.0.2.10", "02-00-00-AB-CD-EF")).unwrap();
+        let read = |xml: &str| match claim_of_event(xml) {
+            Told::Claim(c) => c,
+            told => panic!("{told:?}: {xml}"),
+        };
+        let c = read(&tcpip("2027-01-15T00:00:05.1234567Z", "192.0.2.10", "02-00-00-AB-CD-EF"));
         assert_eq!((c.address, c.other), (LAN, Some(THEIRS)));
         assert!(c.at > at(5) && c.at < at(6));
-        // The DHCP client names this machine's own card: the address alone is told.
-        let c = claim_of_event(&dhcp("2027-01-15T00:00:05Z", "192.0.2.10")).unwrap();
-        assert_eq!(c, Claim { at: at(5), address: LAN, other: None });
+        // The DHCP client writes the address as a number, and names this machine's own card: the address alone is told.
+        for (case, address) in [("a number", LAN_NUMBER), ("dotted", "192.0.2.10")] {
+            assert_eq!(read(&dhcp("2027-01-15T00:00:05Z", address)), Claim { at: at(5), address: LAN, other: None }, "{case}");
+        }
         for (case, xml) in [
             ("no address", tcpip("2027-01-15T00:00:05Z", "", "02-00-00-AB-CD-EF")),
-            ("0.0.0.0", tcpip("2027-01-15T00:00:05Z", "0.0.0.0", "02-00-00-AB-CD-EF")),
+            // A number is an address where the DHCP client's `Address` holds it, and nowhere else.
+            ("a number in the driver's", tcpip("2027-01-15T00:00:05Z", LAN_NUMBER, "02-00-00-AB-CD-EF")),
+            ("no address in the DHCP client's", dhcp("2027-01-15T00:00:05Z", "")),
             ("no time", tcpip("", "192.0.2.10", "02-00-00-AB-CD-EF")),
             ("nothing", String::new()),
         ] {
-            assert_eq!(claim_of_event(&xml), None, "{case}");
+            assert_eq!(claim_of_event(&xml), Told::Unreadable, "{case}");
         }
         for (case, mac) in [("none", ""), ("zeros", "00-00-00-00-00-00"), ("a group address", "01-00-5E-00-00-01")] {
-            assert_eq!(claim_of_event(&tcpip("2027-01-15T00:00:05Z", "192.0.2.10", mac)).unwrap().other, None, "{case}");
+            assert_eq!(read(&tcpip("2027-01-15T00:00:05Z", "192.0.2.10", mac)).other, None, "{case}");
         }
     }
 
     #[test]
-    fn the_query_asks_for_the_conflicts_since_this_boot() {
-        let q = conflict_query(at(0));
-        for part in ["Provider[@Name='Tcpip']", "EventID=4198", "EventID=4199", "Provider[@Name='Microsoft-Windows-Dhcp-Client']", "EventID=1005", "TimeCreated[@SystemTime>='2027-01-15T00:00:00Z']"] {
-            assert!(q.contains(part), "{part} in {q}");
+    fn each_log_is_asked_for_its_conflicts_since_this_boot() {
+        let since = "TimeCreated[@SystemTime>='2027-01-15T00:00:00Z']";
+        for (log, parts) in [
+            (Log::System, ["Provider[@Name='Tcpip']", "EventID=4198", "EventID=4199", since]),
+            (Log::DhcpClient, ["Provider[@Name='Microsoft-Windows-Dhcp-Client']", "EventID=1005", since, since]),
+        ] {
+            let q = conflict_query(log, at(0));
+            for part in parts {
+                assert!(q.contains(part), "{part} in {q}");
+            }
         }
+        assert!(!conflict_query(Log::DhcpClient, at(0)).contains("Tcpip"));
+    }
+
+    /// The DHCP client's own log is read beside the System log, and one unread leaves the other read.
+    #[test]
+    fn a_leased_address_another_machine_uses_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut stack = fake(false, vec![]);
+        stack.dhcp = vec![Ok(vec![dhcp("2027-01-15T00:00:05Z", LAN_NUMBER)])].into();
+        let said = watch(&dir, stack).look(at(60));
+        assert_eq!((said["on"].as_bool(), said["conflict"]["address"].as_str(), said["conflict"]["at"].as_str()), (Some(true), Some("192.0.2.10"), Some("2027-01-15T00:00:05Z")));
+
+        let claim = || Ok(vec![tcpip("2027-01-15T00:00:05Z", "192.0.2.10", "02-00-00-AB-CD-EF")]);
+        let leased = || Ok(vec![dhcp("2027-01-15T00:00:05Z", LAN_NUMBER)]);
+        for (case, system, client, mac) in [
+            ("the DHCP client's log is shut", claim(), Err("the DHCP client's log is shut".to_string()), "02:00:00:ab:cd:ef"),
+            ("the System log is shut", Err("the System log is shut".to_string()), leased(), "00:00:00:00:00:00"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut stack = fake(false, vec![system]);
+            stack.dhcp = vec![client].into();
+            let said = watch(&dir, stack).look(at(60));
+            assert_eq!((said["on"].as_bool(), said["reason"].as_str(), said["conflict"]["otherMac"].as_str()), (Some(false), Some(case), Some(mac)));
+        }
+    }
+
+    /// 4199 with 0.0.0.0: a machine that asked for an address and holds none. Nobody claims anything.
+    #[test]
+    fn an_event_that_names_no_address_of_anyone_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let nobody = tcpip("2027-01-15T00:00:05Z", "0.0.0.0", "02-00-00-AB-CD-EF");
+        assert_eq!(claim_of_event(&nobody), Told::Nobody);
+        assert_eq!(claim_of_event(&dhcp("2027-01-15T00:00:05Z", "0")), Told::Nobody);
+        let real = tcpip("2027-01-15T00:01:05Z", "192.0.2.10", "02-00-00-AB-CD-EF");
+        let mut w = watch(&dir, fake(false, vec![Ok(vec![nobody.clone()]), Ok(vec![nobody, real])]));
+        let said = w.look(at(60));
+        assert_eq!((said["on"].as_bool(), said["conflict"].is_null()), (Some(true), true), "{said}");
+        let said = w.look(at(90));
+        assert_eq!((said["on"].as_bool(), said["conflict"]["at"].as_str()), (Some(true), Some("2027-01-15T00:01:05Z")), "a claim beside it is read");
+    }
+
+    /// An event from before the clock was put right: once, however often it is read, and it holds no real one back.
+    #[test]
+    fn an_event_ahead_of_the_clock_is_recorded_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let ahead = tcpip("2027-01-15T03:00:00Z", "192.0.2.10", "02-00-00-AB-CD-EF");
+        let mut w = watch(&dir, fake(false, vec![]));
+        let look = |w: &mut Watch<Fake>, minutes: u64, events: &[&String]| {
+            w.stack.events.push_back(Ok(events.iter().map(|e| e.to_string()).collect()));
+            w.look(at(minutes * 60))["conflict"]["at"].as_str().unwrap_or_default().to_string()
+        };
+        for minutes in [1, 2, 30, 170] {
+            assert_eq!(look(&mut w, minutes, &[&ahead]), "2027-01-15T00:01:00Z", "{minutes} min");
+        }
+        // The next start of the supervisor reads the log back to the same boot.
+        let mut w = watch(&dir, fake(false, vec![]));
+        assert_eq!(look(&mut w, 171, &[&ahead]), "2027-01-15T00:01:00Z", "the next start");
+        let real = tcpip("2027-01-15T02:56:00Z", "192.0.2.10", "02-00-00-AB-CD-EF");
+        assert_eq!(look(&mut w, 177, &[&real, &ahead]), "2027-01-15T02:56:00Z", "a real one beside it");
+        assert_eq!(look(&mut w, 200, &[&real, &ahead]), "2027-01-15T02:56:00Z", "the clock has passed it");
+        let mut w = watch(&dir, fake(false, vec![]));
+        assert_eq!(look(&mut w, 201, &[&real, &ahead]), "2027-01-15T02:56:00Z", "and a start after that");
+        // Recorded at its own time, then the clock was set back behind it.
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = watch(&dir, fake(false, vec![]));
+        assert_eq!(look(&mut w, 181, &[&ahead]), "2027-01-15T03:00:00Z");
+        assert_eq!(look(&mut w, 60, &[&ahead]), "2027-01-15T03:00:00Z", "the clock set back");
+    }
+
+    fn other_card(address: Ipv4Addr, duplicate: bool) -> Row {
+        Row { address, interface: "Virtual".into(), duplicate, internet: false }
+    }
+
+    /// As on Linux: the address the tills are told, and no other of this machine's.
+    #[test]
+    fn only_the_servers_own_address_raises_the_alarm() {
+        const VIRTUAL: Ipv4Addr = Ipv4Addr::new(192, 168, 56, 1);
+        let claim = |address: &str| tcpip("2027-01-15T00:00:05Z", address, "02-00-00-AB-CD-EF");
+        // An address this machine does not hold, and a second one of the same card.
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = watch(&dir, fake(false, vec![Ok(vec![claim("172.20.0.9"), claim("192.168.56.1")])]));
+        w.stack.rows = Ok(vec![row(false), other_card(VIRTUAL, false), Row { address: Ipv4Addr::new(192, 0, 2, 77), ..row(true) }]);
+        let said = w.look(at(60));
+        assert_eq!((said["on"].as_bool(), said["address"].as_str(), &said["conflict"]), (Some(true), Some("192.0.2.10"), &serde_json::Value::Null));
+        // Another card's address is held by another machine, and this server's is claimed: the server's is said.
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = watch(&dir, fake(false, vec![Ok(vec![]), Ok(vec![claim("192.0.2.10")])]));
+        w.stack.rows = Ok(vec![other_card(VIRTUAL, true), row(false)]);
+        assert!(w.look(at(60))["conflict"].is_null());
+        assert_eq!(w.look(at(90))["conflict"]["address"], "192.0.2.10");
+    }
+
+    /// Windows does not use an address another machine holds, so what the tills are told falls to another card's.
+    #[test]
+    fn the_servers_address_is_known_while_another_machine_holds_it() {
+        const VIRTUAL: Ipv4Addr = Ipv4Addr::new(192, 168, 56, 1);
+        // (case, looks before the conflict, whether Windows still says which card reaches the internet)
+        for (case, before, internet) in [("from the start", 0, true), ("while it runs", 1, true), ("while it runs, with no way out", 1, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut w = watch(&dir, fake(false, vec![]));
+            w.stack.rows = Ok(vec![other_card(VIRTUAL, false), row(false)]);
+            for i in 0..before {
+                assert!(w.look(at(30 * i))["conflict"].is_null(), "{case}");
+            }
+            w.stack.rows = Ok(vec![other_card(VIRTUAL, false), Row { internet, ..row(true) }]);
+            w.stack.here = Some(VIRTUAL);
+            for secs in [60, 90] {
+                let said = w.look(at(secs));
+                assert_eq!((said["address"].as_str(), said["conflict"]["address"].as_str()), (Some("192.0.2.10"), Some("192.0.2.10")), "{case}");
+            }
+        }
+        // A lease given up for a conflict is gone from the table by the next look: its event is this server's still.
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = watch(&dir, fake(false, vec![]));
+        w.look(at(0));
+        w.stack.rows = Ok(vec![other_card(VIRTUAL, false)]);
+        w.stack.here = Some(VIRTUAL);
+        w.stack.dhcp = vec![Ok(vec![dhcp("2027-01-15T00:00:35Z", LAN_NUMBER)])].into();
+        assert_eq!(w.look(at(60))["conflict"]["address"], "192.0.2.10");
+        // One given up at the boot, for the address the server has now: over.
+        let dir = tempfile::tempdir().unwrap();
+        let mut stack = fake(false, vec![]);
+        stack.dhcp = vec![Ok(vec![dhcp("2027-01-15T00:00:35Z", "151126208")])].into();
+        assert!(watch(&dir, stack).look(at(60))["conflict"].is_null(), "192.0.2.9");
+    }
+
+    /// A look that hangs: said, since when, and the supervisor's stop never waits for it.
+    #[test]
+    fn a_look_that_hangs_is_said_and_holds_no_stop() {
+        use std::sync::mpsc::channel;
+        let dir = tempfile::tempdir().unwrap();
+        let (word, gate) = channel();
+        let mut stack = fake(false, vec![]);
+        stack.gate = Some(gate);
+        let w = watch(&dir, stack);
+        let (say, said) = channel();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        // Dropped before the runtime if this fails: the look then ends, whatever thread it is on.
+        let word = word;
+        runtime.spawn(watching(w, Duration::from_millis(10), Duration::from_millis(300), move |v| {
+            let _ = say.send(v);
+        }));
+        let next = || said.recv_timeout(Duration::from_secs(10)).expect("the status is said");
+        word.send(()).unwrap();
+        assert_eq!(next()["on"], true, "a look that answers");
+        let overdue = next();
+        assert_eq!(overdue["on"], false, "{overdue}");
+        let reason = overdue["reason"].as_str().unwrap();
+        let since = reason.rsplit(' ').next().unwrap();
+        assert!(time::OffsetDateTime::parse(since, &time::format_description::well_known::Rfc3339).is_ok(), "{reason}");
+        word.send(()).unwrap();
+        assert_eq!(next()["on"], true, "it answered after all");
+        assert_eq!(next()["on"], false, "and hangs again");
+        // The stop: main drops the runtime.
+        let (stopped, stop) = channel();
+        std::thread::spawn(move || {
+            drop(runtime);
+            let _ = stopped.send(());
+        });
+        assert!(stop.recv_timeout(Duration::from_secs(5)).is_ok(), "the stop waits for a look that hangs");
+        // Its thread goes once Windows answers.
+        drop(word);
     }
 
     #[test]

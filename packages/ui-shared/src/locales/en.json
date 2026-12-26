@@ -6704,6 +6704,7 @@
     "addressOff": "not watched: {reason}",
     "addressConflict": "{address} is also used by {mac}, since {since} (last seen {last})",
     "addressClone": "Probably a copy of this server: {address} is also used by {mac}, which names itself as this server, since {since} (last seen {last}). Numbering does not lock: find that machine.",
+    "anotherMachine": "another machine",
     "restart": "Night restart",
     "restartWaits": "replaced system libraries wait since {since}: {reason}",
     "restartWaitsWindows": "a restart of the machine by Windows waits since {since}: {reason}",
