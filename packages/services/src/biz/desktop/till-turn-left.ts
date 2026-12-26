@@ -23,8 +23,9 @@ export function leftVersion(
   r: Pick<IDesktopRollout, 'checks' | 'failed'>, desktopId: unknown, reason: string, now: number, turn?: string,
 ): { set: Record<string, unknown>; push: Record<string, unknown>; pull: Record<string, unknown> } {
   const its = (x: { desktopId: unknown }) => String(x.desktopId) === String(desktopId)
+  const open = (c: { desktopId: unknown; outcome: string; goneOn?: boolean }) => its(c) && (c.outcome === 'held' || c.outcome === 'printer_owed') && !c.goneOn
   return {
-    set: r.checks?.some(c => its(c) && c.outcome === 'held' && !c.goneOn) ? { checks: r.checks.map(c => (its(c) && c.outcome === 'held' ? { ...c, goneOn: true } : c)) } : {},
+    set: r.checks?.some(open) ? { checks: r.checks.map(c => (open(c) ? { ...c, goneOn: true } : c)) } : {},
     push: r.failed.some(its) ? {} : { failed: { desktopId, at: new Date(now), reason, ...(turn ? { turn } : {}) } },
     pull: { passed: { desktopId }, waiting: { desktopId } },
   }
@@ -55,4 +56,10 @@ export async function backAfterItsTurn(orgId: string, desktopId: unknown, word: 
     )
     if (res.matchedCount) return
   }
+}
+
+/** A till revoked, or gone, takes the asks to send it back with it that nobody answered: the page would show them for ever. */
+export async function dropBackAsks(orgId: string, desktopId: unknown): Promise<void> {
+  const open = { desktopId, endedAt: null }
+  await DesktopRollout.updateMany({ orgId, backAsks: { $elemMatch: open } }, { $pull: { backAsks: open }, $inc: { rev: 1 } })
 }

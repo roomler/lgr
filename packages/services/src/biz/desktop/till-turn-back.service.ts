@@ -226,7 +226,7 @@ export async function noteLeft(orgId: string, till: Till, said: LeftReport, offe
   const rows = await DesktopRollout.find({
     orgId,
     $or: [
-      { backAsks: { $elemMatch: { ...its, endedAt: null } } }, { 'passed.desktopId': till._id }, { checks: { $elemMatch: { ...its, outcome: { $ne: 'back' }, goneOn: { $ne: true } } } },
+      { backAsks: { $elemMatch: { ...its, endedAt: null } } }, { 'passed.desktopId': till._id }, { checks: { $elemMatch: { ...its, outcome: { $in: ['held', 'printer_owed'] }, goneOn: { $ne: true } } } },
       ...(movedFrom ? [{ version: movedFrom }] : []),
     ],
   }).sort({ createdAt: -1 }).limit(10).lean<IDesktopRollout[]>()
@@ -238,7 +238,8 @@ export async function noteLeft(orgId: string, till: Till, said: LeftReport, offe
       const back = older(said.runs, r.version)
       const ask = openAsk(r, till._id)
       const t = r.turn && same(r.turn.desktopId, till._id) ? r.turn : null
-      const owes = !!t && !turnFree(t, now) && !t.legacy && !(t.back && t.step === 'asked')
+      const idle = !!t && (!!t.legacy || (!!t.back && t.step === 'asked'))
+      const owes = !!t && !turnFree(t, now) && !idle
       const left = back && !owes && (listed(r, till._id) || (movedFrom !== undefined && sameVersion(r.version, movedFrom)))
       if (!ask && !left) break
       const set: Record<string, unknown> = ask ? { backAsks: r.backAsks!.map(a => (a.id === ask.id ? { ...a, endedAt: new Date(now), ended: back ? 'back' : 'moved' } : a)) } : {}
@@ -246,14 +247,14 @@ export async function noteLeft(orgId: string, till: Till, said: LeftReport, offe
       const by = ask ? 'admin' : 'unsaid'
       if (left) {
         const gone = leftVersion(r, till._id, `back_${by}`, now)
-        Object.assign(set, gone.set, said.crashed ? {} : stopForBack(r, by, till._id, ask?.who, now), t ? { turn: null } : {})
+        Object.assign(set, gone.set, said.crashed ? {} : stopForBack(r, by, till._id, ask?.who, now), idle ? { turn: null } : {})
         more = operators(gone.push, gone.pull)
       }
       if (await writeIf(r, set, more)) {
         if (left) {
           await dropDeviceProof({ _id: r._id, orgId: r.orgId, 'printerProof.desktopId': till._id, 'passed.desktopId': { $ne: till._id } })
           logger.warn({ orgId, desktopId: String(till._id), version: r.version, runs: said.runs, by }, 'The turn: a till runs the version before again; the rollout of the one it left is stopped')
-          if (t) tell.push(...(await waitersOf(r.orgId, till._id)))
+          if (idle) tell.push(...(await waitersOf(r.orgId, till._id)))
         }
         break
       }
@@ -265,4 +266,4 @@ export async function noteLeft(orgId: string, till: Till, said: LeftReport, offe
 
 /** Whether the record still counts the till as one that runs its version: passed, or with a check that nobody settled. */
 const listed = (r: IDesktopRollout, id: unknown): boolean =>
-  r.passed.some(p => same(p.desktopId, id)) || !!r.checks?.some(c => same(c.desktopId, id) && c.outcome !== 'back' && !c.goneOn)
+  r.passed.some(p => same(p.desktopId, id)) || !!r.checks?.some(c => same(c.desktopId, id) && (c.outcome === 'held' || c.outcome === 'printer_owed') && !c.goneOn)

@@ -5,6 +5,7 @@ import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 import { AuditLog, Desktop, DesktopRollout } from 'db/models'
 import { confirmTurn } from 'services/biz/desktop/till-turn-confirm.service'
+import { revokeDesktop } from 'services/biz/desktop/desktop.service'
 import { askBackTurn, askTillBack } from 'services/biz/desktop/till-turn-back.service'
 import { TAKE_BACK_MS, deviceRefusedBy } from 'services/biz/desktop/till-turn.service'
 import { endTillTurn, goOnWithout, releaseAgain, rolloutsOf } from 'services/biz/desktop/till-turn-page.service'
@@ -322,6 +323,13 @@ describe('an administrator\'s ask (row 92)', () => {
     expect((await w.report(w.a, { appVersion: V, wayBackAsk: { id: 7 } })).body).toMatchObject({ ok: true })
   })
 
+  it('goes with a till that is revoked', async () => {
+    const w = await shop()
+    await w.asked(w.a)
+    await revokeDesktop(w.orgId, w.a.id, String(w.a.id), 'gone')
+    expect((await w.view()).backAsks).toEqual([])
+  })
+
   it('is refused for a till with nothing to go back to, on another version, asked already, or under the minimum', async () => {
     const w = await shop()
     const code = (p: Promise<unknown>) => p.then(() => 'asked', (e: any) => e.code)
@@ -377,6 +385,21 @@ describe('a till that went back alone, its server not answering (row 88)', () =>
     await releaseAgain(w.orgId, V, (await w.record()).rev)
     await w.report(w.a, { appVersion: X, seq: 10 })
     expect((await w.record()).state).toBe('open')
+  })
+
+  it('one proven, or that owes its printer, counts no more either, and stops it once', async () => {
+    for (const outcome of ['proven', 'printer_owed']) {
+      const w = await shop()
+      const turn = await w.installed(w.a)
+      if (outcome === 'proven') await w.word(w.a, { step: 'verdict', turn, verdict: 'passed' })
+      await w.said(w.a, check(outcome, { turn }))
+      await w.report(w.a, { appVersion: X, seq: 9 })
+      expect({ outcome, ...(await w.record()) }).toMatchObject({ outcome, state: 'stopped', passed: [] })
+      await releaseAgain(w.orgId, V, (await w.record()).rev)
+      await w.report(w.a, { appVersion: X, seq: 10 })
+      expect({ outcome, state: (await w.record()).state }).toEqual({ outcome, state: 'open' })
+      await clearCollections()
+    }
   })
 
   it('with no record of that version at all, as on the cloud: one is made, stopped, of the version offered only', async () => {

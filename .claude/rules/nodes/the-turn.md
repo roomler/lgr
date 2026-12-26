@@ -17,7 +17,7 @@ paths:
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: The turn
 
 Part of [`nodes.md`](../nodes.md), the rule of its area: the turn (B56), one till of a shop installs at a time
-A way back that somebody asks: [`way-back-asked.md`](way-back-asked.md). Every section stands here as it stood there. Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md).
+Every section stands here as it stood there. Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md).
 
 ## The turn (B56, #1287)
 
@@ -163,7 +163,7 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
 - ⚠ **A till at `printer_owed` is never put in `passed`** (`owesPrinter`): its device's proof would count for the next till.
 - ⚠ **Every word of the holder is matched by the turn's name, and its version** (`takeTurnWord`): a word of an
   earlier turn, or of a version the turn has left, is acknowledged and acted on in nothing (row 90), but a verdict,
-  which is kept under the version it names, and a `back` heard for the first time stops that rollout (`backAfterItsTurn`). `installing` is acknowledged (`ack: true`) only to the holder of the turn
+  which is kept under the version it names. `installing` is acknowledged (`ack: true`) only to the holder of the turn
   it names, while that turn is not taken back: the shell starts its installer on nothing else.
 - ⚠ From that yes until `started`, or until the turn comes back, nothing prints on the till's devices: at the device's
   turn, and sooner at the doors of a sale, a storno, a counter receipt and a counter refund, before anything is written,

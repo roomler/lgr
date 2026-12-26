@@ -19,6 +19,7 @@ import { isUpgrade, meetsMinimum, parseVersion } from './version.js'
 import { marksOfAnotherVersion, seenNow, takeReport } from './till-sells.service.js'
 import { fingerprintWords } from './fingerprint-words.js'
 import { liveTurnOf, releaseSilentRefused } from './till-turn.service.js'
+import { dropBackAsks } from './till-turn-left.js'
 import {
   generateEnrollmentCode,
   generateEnrollmentKey,
@@ -769,6 +770,7 @@ export async function revokeDesktop(
     await endDesktopFamilies(String(desktop._id))
     // #1287 (B56 mend 3, F3): a till gone on without keeps its devices refused no more once it is gone.
     await releaseSilentRefused(orgId, String(desktop._id), undefined, true)
+    await dropBackAsks(orgId, desktop._id)
     return desktop
   }
 
@@ -779,6 +781,7 @@ export async function revokeDesktop(
   await desktop.save()
   // #1287 (B56 mend 3, F3): revoked, it will never speak again: its devices print again on the till they go to.
   await releaseSilentRefused(orgId, String(desktop._id), undefined, true)
+  await dropBackAsks(orgId, desktop._id)
   // The sign-ins redeemed on it and its till's PIN sessions stop refreshing. A refresh re-reads the
   // row anyway (`loadActiveDesktop`); ending them here makes it show at once, with its reason.
   await endDesktopFamilies(String(desktop._id))

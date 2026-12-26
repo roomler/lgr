@@ -26,6 +26,8 @@ The wire: [`the-turn-protocol.md`](../../../docs/architecture/the-turn-protocol.
   stop: the cloud orders no installs, so nothing else keeps a second till from that version.
 - ⚠ **A till that runs an older version again, with no word**, stops the rollout of the one it left (`noteLeft`): from its row's
   version before this report, or a record that counts it still. Never while it holds a turn past `asked`: that word is owed.
+- ⚠ **A `verdict: back` of a turn the hub has ended changes no turn (row 90), and stops the rollout**, heard for the first time
+  (`backAfterItsTurn`, by `keepVerdict`): a person went back at a till that was gone on without.
 - ⚠ **Its administrator's ask is an Administrator's alone** (`grantOf(user).all`, a reason, audited), and lies on the rollout's record
   of the version the till leaves, written with the stop (`backAsks`). It ends by the till's report of another version
   (`noteLeft`) or its shell's answer, never by an age.
