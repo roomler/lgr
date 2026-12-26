@@ -101,8 +101,8 @@ export interface IRolloutBack {
   inCheck?: boolean
 }
 
-/** FR-20.128 (section 7): a way back whose installer did not start, or ended without replacing the version; the newest of each till. */
-export interface IRolloutBackNotMade { desktopId: Types.ObjectId; turn: string; at: Date; reason?: string; to?: string }
+/** FR-20.128 (section 7): a way back whose installer did not start, or ended without replacing the version; the newest of each till. `over`: *Release again*, so the page shows it no more. */
+export interface IRolloutBackNotMade { desktopId: Types.ObjectId; turn: string; at: Date; reason?: string; to?: string; over?: Date }
 
 /** FR-20.128: a person's press at a till, as the hub first heard it. */
 export interface IRolloutPress { id: string; desktopId: Types.ObjectId; at: Date }
@@ -414,7 +414,7 @@ const desktopRolloutSchema = new Schema<IDesktopRollout>(
       default: undefined,
     },
     backNotMade: {
-      type: [new Schema<IRolloutBackNotMade>({ desktopId: { type: Schema.Types.ObjectId, required: true }, turn: { type: String, required: true }, at: { type: Date, required: true }, reason: String, to: String }, { _id: false })],
+      type: [new Schema<IRolloutBackNotMade>({ desktopId: { type: Schema.Types.ObjectId, required: true }, turn: { type: String, required: true }, at: { type: Date, required: true }, reason: String, to: String, over: Date }, { _id: false })],
       default: undefined,
     },
     firstTillId: Schema.Types.ObjectId,

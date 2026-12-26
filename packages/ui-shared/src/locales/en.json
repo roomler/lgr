@@ -7073,7 +7073,7 @@
           "back": "{name}: {who} asked it to go back on {time} ({reason}). Done.",
           "moved": "{name}: {who} asked it to go back on {time} ({reason}). Over: the till runs a newer version.",
           "other_version": "{name}: {who} asked it to go back on {time} ({reason}). Over: the till runs another version.",
-          "cannot": "{name}: {who} asked it to go back on {time} ({reason}). It cannot: the version before is not kept on it, or cannot be used. Install that version on it by hand.",
+          "cannot": "{name}: {who} asked it to go back on {time} ({reason}). It did not go back. {why}",
           "withdrawn": "{name}: {who} asked it to go back on {time} ({reason}). Withdrawn by {by}.",
           "released": "{name}: {who} asked it to go back on {time} ({reason}). Over: the version was released again."
         },
@@ -7081,7 +7081,18 @@
         "action": "Go back to {version}",
         "withdraw": "Withdraw",
         "pressed": "{name}: a person at the till asked to go back, the last time on {time}. Presses in the last 24 hours: {times}.",
-        "notMade": "{name} was to go back to {to} on {time}, but its installer did not do it ({reason}). The till works on version {version} still, and does not try again by itself. Install {to} on it by hand, or try again from the till.",
+        "notMade": "{name} was to go back to {to} on {time}, and did not. {why} The till still works on version {version}, and does not try again by itself.",
+        "notMadeNoVersion": "{name} was to go back to the version before on {time}, and did not. {why} The till still works on version {version}, and does not try again by itself.",
+        "why": {
+          "installer_ended": "The installer ran, but did not replace the version. Install the version before on the till by hand, or try again from the till.",
+          "installer_did_not_start": "The installer did not start. Install the version before on the till by hand, or try again from the till.",
+          "kept_installer_invalid": "The installer kept on the till is damaged. Install the version before on it by hand.",
+          "no_rollback_kept": "The till no longer keeps the version before. Install it on the till by hand.",
+          "back_below_min": "This server no longer accepts the version before.",
+          "turn_not_kept": "The till could not write to its disk. Look at its free space, then try again from the till.",
+          "called_off": "It was called off before it began.",
+          "other": "The till could not do it. Install the version before on it by hand, or try again from the till."
+        },
         "releaseTitle": "Release version {version} again",
         "releaseWarning": "These tills are still asked to go back: {names}. Release again ends that ask: they stay on version {version}, and the other tills may take it. A till that is going back at this moment still goes.",
         "title": "Send {name} back to the version before",

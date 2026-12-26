@@ -31,6 +31,11 @@ The wire: [`the-turn-protocol.md`](../../../docs/architecture/the-turn-protocol.
   held for ever and every other till at `turn_held`.
 - ⚠ **`back_not_made` is said only to a hub whose yes said `notMade`**: an unknown step costs the whole report. What brought that way
   back must not bring the next by itself (`notMade` on the check, the ask ended).
+- ⚠ **A way back not made stays on the record after *Release again*** (`backNotMade.over`: hidden, not unset): the check of that turn,
+  passed later, counts only by it, or every till with a device hears `printer_unproven` with no way on.
+- ⚠ **A word at a `going_back` that is not sealed is not acknowledged** (but `back` and `started`): the yes may still be undone, and an
+  acknowledged word is never said again.
+- ⚠ **What a shell says as a reason is never shown raw**: `rollout-back.ts` (`WHY`) has the words, a new code needs its own there.
 - ⚠ **An ask ended by a hand** (*Withdraw*, *Release again*) stays on the record until its shell says it dropped it (`undropped`).
 - ⚠ **What a report's older version means is written in the report's own write** (`lastPresence.leftVersion`), and taken off by
   `noteLeft`, last: a process that stops between loses no stop. A copy that came late decides nothing, the next report does.

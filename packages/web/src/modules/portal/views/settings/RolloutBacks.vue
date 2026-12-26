@@ -10,8 +10,8 @@
     <div v-for="p in rollout.backPresses ?? []" :key="p.desktopId" data-testid="rollout-back-press">
       {{ $t('desktops.rollout.back.pressed', { name: nameOf(p.desktopId), time: formatDateTime(p.at), times: p.times }) }}
     </div>
-    <div v-for="m in rollout.backNotMade ?? []" :key="m.desktopId" class="text-warning" data-testid="rollout-back-not-made">
-      {{ $t('desktops.rollout.back.notMade', { name: nameOf(m.desktopId), to: m.to ?? '—', version: rollout.version, time: formatDateTime(m.at), reason: m.reason ?? '—' }) }}
+    <div v-for="m in rollout.backNotMade ?? []" :key="m.desktopId" :class="m.reason === 'called_off' ? undefined : 'text-warning'" data-testid="rollout-back-not-made">
+      {{ notMadeText(t, m, rollout.version, nameOf) }}
     </div>
 
     <v-dialog v-model="releaseShown" max-width="520">
@@ -37,7 +37,7 @@ import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { formatDateTime } from 'ui-shared/format'
 import { grantOfViewer } from 'ui-shared/nav/page-registry'
 import { useAppStore } from '../../store/app.store'
-import { backAskText } from './rollout-back'
+import { backAskText, notMadeText } from './rollout-back'
 import type { BackAsk, Rollout } from './rollout.types'
 
 /** FR-20.128: what a rollout's card says of its tills that go back, and what *Release again* does to those an administrator asked. */

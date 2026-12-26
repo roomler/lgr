@@ -126,7 +126,7 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
   const crashing = await Desktop.find({ orgId, status: 'active', 'updateRecovery.kind': 'crash_loop' }, { name: 1, updateRecovery: 1 }).lean()
   const holding = await DesktopRollout.find({
     orgId,
-    $or: [{ 'turn.name': { $exists: true } }, { 'silentRefused.0': { $exists: true } }, { backAsks: { $elemMatch: { endedAt: null } } }, { 'backNotMade.0': { $exists: true } }, { version: { $in: [...crashing.map(d => d.updateRecovery!.version), ...(offered ? [offered] : [])] } }],
+    $or: [{ 'turn.name': { $exists: true } }, { 'silentRefused.0': { $exists: true } }, { backAsks: { $elemMatch: { endedAt: null } } }, { backNotMade: { $elemMatch: { over: null } } }, { version: { $in: [...crashing.map(d => d.updateRecovery!.version), ...(offered ? [offered] : [])] } }],
   }).lean<IDesktopRollout[]>()
   const rows = [...newest, ...holding.filter(h => !newest.some(n => same(n._id, h._id)))]
   const heard = new Map<string, HeardRow>()
@@ -150,7 +150,7 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
         ended: a.ended ?? null, endedBy: a.endedBy ?? null, why: a.why ?? null,
       })),
       backPresses: pressesOf(r, now),
-      backNotMade: (r.backNotMade ?? []).map(x => ({ desktopId: String(x.desktopId), at: iso(x.at)!, reason: x.reason ?? null, to: x.to ?? null })),
+      backNotMade: (r.backNotMade ?? []).filter(x => !x.over).map(x => ({ desktopId: String(x.desktopId), at: iso(x.at)!, reason: x.reason ?? null, to: x.to ?? null })),
       firstTillId: r.firstTillId ? String(r.firstTillId) : null,
       turn: t
         ? {

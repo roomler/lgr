@@ -249,7 +249,7 @@ It is given whatever the rollout's state is, on the cloud too, and at any moment
 | Answer | What the shell does |
 |---|---|
 | `yes` + `turn`, `version` = Y | It holds a turn to go back in, at `asked`. The notice of 10 seconds (*Not now* = `give_back`), then the second question within 2 minutes. |
-| `turn_held`, `server_on_trial`, `home_elsewhere` (60), `sells` (60, + `why`), `busy` (0 or 10) | It waits and sells on Y, its page says what it waits for, and it asks again after `retryAfterSec`, or at once on `desktop:update` with `by: "turn"`. `busy` (10) also until the hub has its first report under Y. |
+| `turn_held`, `server_on_trial`, `home_elsewhere` (60, asked before anything else), `sells` (60, + `why`), `busy` (0 or 10) | It waits and sells on Y, its page says what it waits for, and it asks again after `retryAfterSec`, or at once on `desktop:update` with `by: "turn"`. `busy` (10) also until the hub has its first report under Y. |
 | `back_not_due` (60) | The hub knows no open ask of an administrator, or no failed check of this till, by that `id`. `admin`: it drops the ask. `check`: it says the `updateCheck` again once, then asks; a second `back_not_due` for the same check, and it asks no more: the till stays on Y and a person decides. Never said to a person. |
 | `back_below_min` (60) | X is under the hub's minimum: it could not sign in. The till does not go back, and the person is told. |
 | `stale` | `runs` is not `version`, or `to` is no version. |
@@ -290,7 +290,11 @@ turn, until it is acknowledged.
 A shell starts no way back that no open press, ask or failed check stands for: it looks right before the second question, after its
 answer, and after the notice. **A check that passes while the till's own turn is at `failed` by a press alone** counts as at `started`:
 `verdict: passed`, or an `updateCheck` that is `proven`, ends the turn, and the press asks again from the first question. One that
-fails keeps the turn for the way back, as after any failed check.
+fails keeps the turn for the way back, as after any failed check; so does one that had failed before the press.
+
+**While the yes to a way back's second question is being made** (it takes seconds, and is not said yet), `verdict: passed` and `failed`,
+`give_back` and `back_not_made` of that turn get `ack: false`, and nothing is done: the shell says them again, and the hub takes them by
+what came of the yes. `verdict: back`, and `started` under X, are taken at once.
 
 **A way back that could not be made.** The yes to a way back's second question, after a failed check too, carries `"notMade": true`:
 this hub knows the word below. To a hub that does not say so it is never said (an unknown step costs the whole report): the shell
@@ -305,7 +309,7 @@ goes on refusing, its page says why, and an administrator ends the turn. In this
 
 The hub, at `going_back` of that turn: the turn and its refusal end, the tills that wait are told, the rollout of Y stays as it was,
 and the Desktops page says that this till's way back was not made, and why, until it runs another version or *Release again*
-(`acted: true`). At any other step, or of a turn it ended: `ack: true`, `acted: false`. What brought it does not try again by
+(`acted: true`). At any other step, or of a turn it ended: `ack: true`, `acted: false`. After *Release again* the page says it no more. What brought it does not try again by
 itself: an administrator's ask ends as `cannot` with the reason, the failed check gets `back_not_due`. A person may press again. The
 check of a till that was asked inside it still passes it.
 

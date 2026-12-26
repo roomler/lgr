@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Desktop, DesktopRollout, type BackBy, type IDesktopRollout, type IRolloutBackAsk } from 'db/models'
 import { mongoose } from 'db/connection'
+import { assertHomeIsHere } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { sameVersion } from './till-turn-crash.service.js'
 import { leftVersion, operators, stopForBack, whySells } from './till-turn-left.js'
@@ -59,6 +60,8 @@ export async function askBackTurn(orgId: string, till: Till, input: BackAskInput
 async function askedBack(orgId: string, till: Till, input: BackAskInput, ctx: TurnCtx): Promise<TurnAnswer> {
   const now = ctx.now ?? Date.now()
   const { version, back } = input
+  // First of all: a till whose reports land nowhere here would hear `busy` for ever, and never where its home is.
+  await assertHomeIsHere(orgId)
   if (!sameVersion(input.runs, version) || !parseVersion(back.to)) return no('stale')
   // Its row names another version: its first report under this one is on its way, or it does not run it. No record is made of it.
   if (till.appVersion && !sameVersion(till.appVersion, version)) {
@@ -97,8 +100,9 @@ async function askedBack(orgId: string, till: Till, input: BackAskInput, ctx: Tu
       if (inside(r)) {
         if (live.step === 'failed') return { answer: 'yes', turn: live.name, version: r.version }
         // Its check is under way, and somebody does not wait for it: the same turn, as after a verdict that failed.
-        // `inCheck`: *Not now* returns it to that check.
-        const failed = { 'turn.step': 'failed', 'turn.failedAt': new Date(now), 'turn.lastWordAt': new Date(now), 'turn.refusing': false, 'turn.backTo': back.to, 'turn.back': { id: back.id, by: back.by, inCheck: true } }
+        // `inCheck`: *Not now* returns it to that check; not where it has failed already, its verdict on the way.
+        const checkFailed = r.checks?.some(c => same(c.desktopId, till._id) && c.outcome === 'back' && c.turn === live.name)
+        const failed = { 'turn.step': 'failed', 'turn.failedAt': new Date(now), 'turn.lastWordAt': new Date(now), 'turn.refusing': false, 'turn.backTo': back.to, 'turn.back': { id: back.id, by: back.by, ...(checkFailed ? {} : { inCheck: true }) } }
         if (await writeIf(r, failed, {}, { 'turn.name': live.name, 'turn.step': 'started' })) return { answer: 'yes', turn: live.name, version: r.version }
         continue
       }

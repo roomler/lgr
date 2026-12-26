@@ -777,6 +777,8 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
     let notify: string[] | undefined
     // #1476 mend 1 (ruling 1): a till that goes back takes its device's proof of the version with it.
     let wentBack = false
+    // A way back's yes still being made, sealed or undone in a moment: said again after, it counts. `back` and `started` say what is done.
+    if (t.step === 'going_back' && t.sealed === false && word.step !== 'started' && word.verdict !== 'back') return answer(false, false)
     switch (word.step) {
       case 'installing': {
         if (!ofVersion || freeNow) return answer(false, false)

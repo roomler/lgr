@@ -35,6 +35,10 @@ install does, one till at a time and never one that sells, and its rollout stops
 - One press stopped the rollout again each time it was given its turn. It stops it once; the page says at which till and when.
 - A turn to go back that ran out left the till's check unacknowledged for ever; a process that stopped between the report and what it
   meant lost the stop; a report that came late, of a shell that numbers none, made one; a press given up waited on the page for ever.
+- After its second review: *Release again* between a way back not made and the check that passed left every other till with a printer
+  waiting; a verdict said while a yes was being made was acknowledged and lost; a till whose org had moved to another server heard
+  `busy` for ever; the page showed the shell's codes. A turn an administrator ended at `started`, its check passed later, still counts
+  for nobody, as ruled in #1476.
 
 ## The hub hears the check after an update (2026-12-26, FR-20.128, B57, #1288)
 

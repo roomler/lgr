@@ -3,7 +3,8 @@ import { Elysia } from 'elysia'
 import { jwt } from '@elysiajs/jwt'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
-import { AuditLog, Desktop, DesktopRollout } from 'db/models'
+import { forgetAllHomes } from 'db/home/home'
+import { AuditLog, Desktop, DesktopRollout, OrgHome } from 'db/models'
 import { TAKE_BACK_MS, askTurn, deviceRefusedBy } from 'services/biz/desktop/till-turn.service'
 import { releaseAgain, rolloutsOf } from 'services/biz/desktop/till-turn-page.service'
 import { handleDesktopClose } from '../../../api/src/websocket/desktop.js'
@@ -21,9 +22,10 @@ const signer = (new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret })
 let app: any
 let n = 0
 const savedVersion = config.desktop.releaseVersion
+const savedNode = { ...config.node }
 beforeAll(async () => { await setupTestDB(); app = createApiApp() }, 60_000)
 afterAll(async () => { await teardownTestDB() }, 60_000)
-afterEach(async () => { config.desktop.releaseVersion = savedVersion; await clearCollections() }, 30_000)
+afterEach(async () => { config.desktop.releaseVersion = savedVersion; Object.assign(config.node, savedNode); forgetAllHomes(); await clearCollections() }, 30_000)
 
 async function shop() {
   const w = await backShop(app)
@@ -371,5 +373,107 @@ describe('the review\'s smaller findings', () => {
     await w.word(w.a, { step: 'give_back', turn })
     await w.word(w.a, { step: 'verdict', turn, verdict: 'passed', printerAnswered: true })
     expect((await askTurn(w.orgId, await w.row(w.c), { version: Z, wayBack: true, runs: X }, { ...w.ctx, offer: { version: Z, minVersion: null } })).answer).toBe('yes')
+  })
+})
+
+describe('the last mends, before the merge', () => {
+  it('F1: *Release again* after a way back not made hides it on the page, and the check that passes then still counts', async () => {
+    const w = await shop()
+    await Desktop.updateMany({ orgId: w.orgId, _id: { $in: [w.b.id, w.c.id] } }, { $set: { appVersion: X } })
+    const turn = await w.installed(w.a)
+    await w.back(w.a)
+    await w.confirm(w.a, turn)
+    await w.word(w.a, { step: 'back_not_made', turn, reason: 'called_off' })
+    expect((await w.view()).backNotMade).toHaveLength(1)
+    await w.release()
+    expect((await w.view()).backNotMade).toEqual([])
+    expect(await w.install(w.b)).toBe('printer_unproven')
+    expect((await w.said(w.a, check('proven', { turn }))).received).toBe(true)
+    expect((await w.record()).passed).toHaveLength(1)
+    expect(await w.install(w.b)).toBe('yes')
+    // The next way back not made is told again.
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $set: { turn: null } })
+    const next = await w.back(w.a)
+    await w.confirm(w.a, next.turn)
+    await w.word(w.a, { step: 'back_not_made', turn: next.turn, reason: 'installer_ended' })
+    expect((await w.view()).backNotMade).toMatchObject([{ reason: 'installer_ended' }])
+  })
+
+  it('F1: of a version no longer offered, a released one keeps no card on the page', async () => {
+    const w = await shop()
+    const { turn } = await w.back(w.a)
+    await w.confirm(w.a, turn)
+    await w.word(w.a, { step: 'back_not_made', turn })
+    for (const v of ['1.2.5', '1.2.6', '1.2.7', '1.2.8', '1.2.9', '1.2.10']) await DesktopRollout.create({ orgId: w.orgId, version: v })
+    expect(await w.view()).toBeDefined()
+    await w.release()
+    expect(await w.view()).toBeUndefined()
+  })
+
+  it('F2: while a yes is being made no word but `back` is acknowledged; the yes undone, it counts', async () => {
+    const w = await shop()
+    const turn = await w.installed(w.a)
+    await w.back(w.a)
+    // As the second question's first write leaves it: kept, not sealed.
+    const making = { 'turn.step': 'going_back', 'turn.sealed': false, 'turn.confirmId': 'c', 'turn.refusing': true }
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $set: making })
+    const words = [{ step: 'verdict', verdict: 'passed', printerAnswered: true }, { step: 'verdict', verdict: 'failed' }, { step: 'give_back' }, { step: 'back_not_made' }]
+    for (const word of words) expect({ word, ...(await w.word(w.a, { ...word, turn })) }).toMatchObject({ word, ack: false, acted: false })
+    expect(await w.record()).toMatchObject({ verdicts: [], turn: { name: turn, step: 'going_back' } })
+    // The yes undone, as its confirm does it.
+    expect((await w.confirm(w.a, turn)).reason).toBe('busy')
+    expect((await w.record()).turn).toMatchObject({ step: 'failed', back: { inCheck: true } })
+    expect(await w.word(w.a, { ...words[0], turn })).toMatchObject({ ack: true, acted: true })
+    expect(await w.record()).toMatchObject({ turn: null, passed: [{}] })
+
+    const gone = await shop()
+    const its = (await gone.back(gone.a)).turn
+    await DesktopRollout.updateOne({ orgId: gone.orgId }, { $set: making })
+    expect(await gone.word(gone.a, { step: 'verdict', turn: its, verdict: 'back', reason: 'back_person' })).toMatchObject({ ack: true, acted: true })
+  })
+
+  it('a late `give_back` ends no yes that was said', async () => {
+    for (const own of [true, false]) {
+      const w = await shop()
+      if (own) await w.installed(w.a)
+      const { turn } = await w.back(w.a)
+      await w.confirm(w.a, turn)
+      expect({ own, ...(await w.word(w.a, { step: 'give_back', turn })) }).toMatchObject({ own, ack: true, acted: false })
+      expect((await w.record()).turn).toMatchObject({ name: turn, step: 'going_back', sealed: true })
+      expect(await deviceRefusedBy(w.a.deviceId)).toBe(turn)
+    }
+  })
+
+  it('F3: a check that FAILED before the press leaves nothing to go on with', async () => {
+    const w = await shop()
+    const turn = await w.installed(w.a)
+    await w.said(w.a, check('back', { turn }))
+    expect((await w.back(w.a)).turn).toBe(turn)
+    const t = (await w.record()).turn
+    expect([t.step, t.back.by, t.back.inCheck]).toEqual(['failed', 'person', undefined])
+    expect(await w.word(w.a, { step: 'give_back', turn })).toMatchObject({ ack: true, acted: false })
+    await w.said(w.a, check('proven', { turn }))
+    expect(await w.word(w.a, { step: 'verdict', turn, verdict: 'passed' })).toMatchObject({ acted: false })
+    expect(await w.record()).toMatchObject({ passed: [], turn: { name: turn, step: 'failed' } })
+    // A failed check of an EARLIER turn says nothing of this one.
+    const s = await shop()
+    const first = await s.installed(s.a)
+    await s.said(s.a, check('back', { turn: 'an-earlier-turn' }))
+    await DesktopRollout.updateOne({ orgId: s.orgId }, { $set: { checks: [{ ...check('back', { turn: 'an-earlier-turn' }), desktopId: s.a.id, at: new Date() }] } })
+    await s.back(s.a)
+    expect((await s.record()).turn).toMatchObject({ name: first, back: { inCheck: true } })
+  })
+
+  it('F4: a till whose row names another version hears that its home is elsewhere, never `busy` for ever', async () => {
+    const w = await shop()
+    await Desktop.updateOne({ _id: w.a.id }, { $set: { appVersion: X } })
+    Object.assign(config.node, { role: 'master', id: 'node-this-master' })
+    await OrgHome.collection.insertOne({ orgId: (await w.row(w.a)).orgId, home: 'node-another', epoch: 1, state: 'active', since: new Date(Date.now() - 60 * MIN) } as any)
+    forgetAllHomes()
+    const res = await app.handle(new Request('http://localhost/api/desktop/v1/turn', {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${w.a.token}` },
+      body: JSON.stringify({ step: 'ask', version: V, runs: V, seq: 1, back: { id: 'p', by: 'person', to: X } }),
+    }))
+    expect({ status: res.status, body: await res.json() }).toMatchObject({ status: 200, body: { answer: 'no', reason: 'home_elsewhere', retryAfterSec: 60 } })
   })
 })

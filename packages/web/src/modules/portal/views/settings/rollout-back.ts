@@ -17,9 +17,18 @@ export function backStopText(t: T, r: Pick<Rollout, 'stopReason' | 'stoppedTill'
   })
 }
 
+/** What a shell says of a way back that did not come to be. Anything else (a system's own text) is `other`. */
+const WHY = ['installer_ended', 'installer_did_not_start', 'kept_installer_invalid', 'no_rollback_kept', 'back_below_min', 'turn_not_kept', 'called_off']
+const whyText = (t: T, why: string | null): string => t(`desktops.rollout.back.why.${why && WHY.includes(why) ? why : 'other'}`, {})
+
+/** A till that had its yes to go back and did not: its installer did not do it, or it was called off before. */
+export function notMadeText(t: T, m: NonNullable<Rollout['backNotMade']>[number], version: string, nameOf: NameOf): string {
+  return t(`desktops.rollout.back.${m.to ? 'notMade' : 'notMadeNoVersion'}`, { name: nameOf(m.desktopId), to: m.to, version, time: formatDateTime(m.at), why: whyText(t, m.reason) })
+}
+
 /** An administrator's ask, where it stands. */
 export function backAskText(t: T, a: BackAsk, nameOf: NameOf): string {
   return t(`desktops.rollout.back.ask.${a.state === 'ended' ? a.ended ?? 'back' : a.state}`, {
-    name: nameOf(a.desktopId), who: a.who || t('desktops.rollout.back.someone', {}), time: formatDateTime(a.at), reason: a.reason, by: a.endedBy || t('desktops.rollout.back.someone', {}),
+    name: nameOf(a.desktopId), who: a.who || t('desktops.rollout.back.someone', {}), time: formatDateTime(a.at), reason: a.reason, by: a.endedBy || t('desktops.rollout.back.someone', {}), ...(a.ended === 'cannot' ? { why: whyText(t, a.why) } : {}),
   })
 }

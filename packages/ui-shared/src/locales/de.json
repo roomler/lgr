@@ -7073,7 +7073,7 @@
           "back": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Erledigt.",
           "moved": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Vorbei: die Kasse läuft mit einer neueren Version.",
           "other_version": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Vorbei: die Kasse läuft mit einer anderen Version.",
-          "cannot": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Es geht nicht: die vorherige Version ist auf der Kasse nicht vorhanden oder nicht verwendbar. Installieren Sie sie dort von Hand.",
+          "cannot": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Die Kasse ist nicht zurückgekehrt. {why}",
           "withdrawn": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Zurückgezogen von {by}.",
           "released": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Vorbei: die Version wurde erneut freigegeben."
         },
@@ -7081,7 +7081,18 @@
         "action": "Zurück zu {version}",
         "withdraw": "Zurückziehen",
         "pressed": "{name}: eine Person an der Kasse wollte zurück, zuletzt am {time}. Tastendrücke in den letzten 24 Stunden: {times}.",
-        "notMade": "{name} sollte am {time} zu {to} zurückkehren, aber das Installationsprogramm hat es nicht getan ({reason}). Die Kasse arbeitet weiter mit Version {version} und versucht es nicht von selbst erneut. Installieren Sie {to} dort von Hand oder versuchen Sie es an der Kasse noch einmal.",
+        "notMade": "{name} sollte am {time} zu {to} zurückkehren und hat es nicht getan. {why} Die Kasse arbeitet weiter mit Version {version} und versucht es nicht von selbst erneut.",
+        "notMadeNoVersion": "{name} sollte am {time} zur vorherigen Version zurückkehren und hat es nicht getan. {why} Die Kasse arbeitet weiter mit Version {version} und versucht es nicht von selbst erneut.",
+        "why": {
+          "installer_ended": "Das Installationsprogramm lief, hat die Version aber nicht ersetzt. Installieren Sie die vorherige Version dort von Hand oder versuchen Sie es an der Kasse noch einmal.",
+          "installer_did_not_start": "Das Installationsprogramm ist nicht gestartet. Installieren Sie die vorherige Version dort von Hand oder versuchen Sie es an der Kasse noch einmal.",
+          "kept_installer_invalid": "Das auf der Kasse aufbewahrte Installationsprogramm ist beschädigt. Installieren Sie die vorherige Version dort von Hand.",
+          "no_rollback_kept": "Die vorherige Version ist auf der Kasse nicht mehr vorhanden. Installieren Sie sie dort von Hand.",
+          "back_below_min": "Dieser Server nimmt die vorherige Version nicht mehr an.",
+          "turn_not_kept": "Die Kasse konnte nicht auf ihre Festplatte schreiben. Prüfen Sie den freien Speicher und versuchen Sie es an der Kasse noch einmal.",
+          "called_off": "Die Rückkehr wurde abgebrochen, bevor sie begann.",
+          "other": "Die Kasse konnte es nicht ausführen. Installieren Sie die vorherige Version dort von Hand oder versuchen Sie es an der Kasse noch einmal."
+        },
         "releaseTitle": "Version {version} erneut freigeben",
         "releaseWarning": "Für diese Kassen ist die Rückkehr noch verlangt: {names}. „Erneut freigeben“ beendet das: sie bleiben bei Version {version}, und die anderen Kassen dürfen sie übernehmen. Eine Kasse, die gerade zurückkehrt, kehrt trotzdem zurück.",
         "title": "{name} zur vorherigen Version zurückschicken",
