@@ -166,6 +166,14 @@ describe('the web catalogue (FR-22.11)', () => {
     expect(form.includes("t('warehouse.countType.cycle')")).toBe(true)
   })
 
+  it('says every reason that LGR Desktop gives for a check it could not make (FR-20.128)', () => {
+    const shell = readFileSync(join(PACKAGES, 'desktop', 'src-tauri', 'src', 'check.rs'), 'utf8')
+    const words = [...shell.matchAll(/^ {4}pub const [A-Z_]+: &str = "([a-z_]+)";/gm)].map(m => m[1]!)
+    expect(words).toContain('server_away')
+    const missing = LOCALES.flatMap(l => words.filter(w => !valueAt(catalogues[l], `desktops.rollout.check.reason.${w}`)).map(w => `${l}: ${w}`))
+    expect(missing).toEqual([])
+  })
+
   it('no app closes its message bar with a hard-coded English „Close"', () => {
     // Every SPA's App.vue had `<v-btn …>Close</v-btn>` under every snackbar (B-14).
     const roots = [join(PACKAGES, 'web', 'src', 'modules'), ...readdirSync(PACKAGES).filter(p => p.endsWith('-ui') || p === 'ui-shared' || p === 'ui-shell').map(p => join(PACKAGES, p, 'src'))]
