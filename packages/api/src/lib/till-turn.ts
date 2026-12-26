@@ -1,7 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { FiscalDevice, FiscalPresence } from 'db/models'
 import { atRequestEnd, currentRequest } from 'db/home/request-context'
-import { documentOnItsWay, giveYesPart, setTurnRefusal, takeYesPartBack, type TurnRefusal } from 'fiscal/device-turn'
+import { documentOnItsWay, giveYesPart, pageYesHolds, setTurnRefusal, takeYesPartBack, type TurnRefusal } from 'fiscal/device-turn'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { fiscalForwarding } from 'fiscal/fiscal-route'
 import { receiptLeftOpen } from 'fiscal/receipt-left'
@@ -67,6 +67,8 @@ export async function assertTillNotUpdating(orgId: string, deviceId: string | un
   const over = deviceId ? documentOnItsWay(deviceId) : () => {}
   let refused: string | null = 'unread'
   try {
+    // FR-20.129: the yes to a page that reloads is this process's own, as the device is.
+    if (deviceId && pageYesHolds(deviceId)) throw new RegisterRefusal(409, { ...TILL_UPDATING })
     refused = await tillRefusedBy(orgId, { deviceId, desktopId })
   } finally {
     // Outside a request nothing would take the mark off.

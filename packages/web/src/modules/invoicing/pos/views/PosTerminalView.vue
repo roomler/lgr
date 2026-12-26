@@ -216,6 +216,14 @@
       </v-card>
     </v-dialog>
 
+    <!-- FR-20.129: the page is being loaded in the build served. Nothing is rung up into a page that goes. -->
+    <v-overlay :model-value="takingBuild" persistent class="align-center justify-center" data-testid="taking-build">
+      <v-card class="d-flex align-center ga-4 pa-6">
+        <v-progress-circular indeterminate color="primary" />
+        <span>{{ $t('pos.takingBuild') }}</span>
+      </v-card>
+    </v-overlay>
+
     <!-- FR-09 (#18): the real end-of-day close — expected vs counted per method, then the
          fiscal Z-report. Replaces a single-number dialog that never touched the device. -->
     <CloseSessionDialog
@@ -254,6 +262,7 @@ import RegisterTerminal from 'ui-shared/components/cash-register/RegisterTermina
 import { fetchPriceOptions, priceOptionLabel, type PriceOption } from 'ui-shared/composables/usePriceOptions'
 import CloseSessionDialog from '../components/CloseSessionDialog.vue'
 import UnsentSales from '../components/UnsentSales.vue'
+import { useTakeBuild } from '../use-take-build'
 import { receiptRefusalKey, receiptRefusalMessage, saleReceiptMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { saleHoldOfPage } from 'ui-shared/cash-register/till-word'
 import { useTillWordHold } from 'ui-shared/cash-register/use-till-word-hold'
@@ -349,7 +358,7 @@ const discountOn = computed(() => selectedCols.value.includes('discount'))
 const showDiscount = computed(() => discountOn.value || totals.value.discountTotal > 0)
 
 function addToCart(p: CatalogProduct) {
-  if (basketFrozen.value) return
+  if (basketFrozen.value || takingBuild.value) return
   // The next customer's first article: the last sale's result has been seen.
   lastSale.value = null
   const existing = cart.value.find(c => c.productId === p.productId)
@@ -691,7 +700,10 @@ async function completeSale() {
       tone: warnings.length ? 'warning' : 'success',
     }
     if (warnings.length) showSnackbar(warnings.join(' · '), 'warning', 15000)
-    else showSuccess(t('pos.saleCompleted'))
+    else {
+      showSuccess(t('pos.saleCompleted'))
+      saleDone()
+    }
   } catch (e: any) {
     // The notice over the button says it (`sale-unknown`) and goes with the answer. An error toast would stay after it.
     if (e?.outcomeUnknown) return
@@ -716,6 +728,22 @@ async function completeSale() {
 
 /** A cart with something in it, or a sale on its way to the server. */
 const saleInHand = () => cart.value.length > 0 || loading.value
+
+// FR-20.129: between two sales this page takes the build served. The last sale stays on screen across the load (FR-22.54).
+const LAST_SALE_KEY = 'lgr_last_sale'
+const { takingBuild, saleDone } = useTakeBuild({
+  inHand: () => saleInHand() || answerLost.value || openSessionDialog.value || closeSessionDialog.value || deviceChooserOpen.value,
+  leaving: () => {
+    if (lastSale.value) sessionStorage.setItem(LAST_SALE_KEY, JSON.stringify({ sessionId: activeSession.value?._id, at: Date.now(), sale: lastSale.value }))
+  },
+})
+function bringLastSaleBack() {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(LAST_SALE_KEY) || 'null')
+    sessionStorage.removeItem(LAST_SALE_KEY)
+    if (kept?.sale && kept.sessionId === activeSession.value?._id && Date.now() - kept.at < 60_000 && !cart.value.length) lastSale.value = kept.sale
+  } catch { /* no storage, or not ours: the card stays empty, as at any load */ }
+}
 
 // Nobody loses a cart without being asked, and whoever means to leave can, except from a sale on
 // its way: that stays until it has answered, and the person sees how it ended.
@@ -798,6 +826,7 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibilityChange)
   connectedElsewhereTimer = setInterval(refreshConnectedElsewhere, 15000)
   await Promise.all([fetchSessions(), fetchWarehouses()])
+  bringLastSaleBack()
 })
 
 onUnmounted(() => {

@@ -108,6 +108,7 @@ import { filesController } from './files/controllers/file.controller.js'
 
 // Fiscal / SUPTO controllers
 import { fiscalDeviceController, workstationController } from './controllers/fiscal-device.controller.js'
+import { pageReloadController } from './controllers/page-reload.controller.js'
 import { suptoExportController } from './controllers/supto-export.controller.js'
 import { desktopController } from './controllers/desktop.controller.js'
 import { desktopTillsController } from './controllers/desktop-tills.controller.js'
@@ -345,7 +346,8 @@ export function createApiApp() {
     // #1286: whether each till sells: a page's word (a person's, and a till window's own), the Desktops page's read,
     // and the question a pod asks of the pod that holds a device (a fiscal hop only). In one `.use` with the
     // desktops' own: the chain is as long as the type checker follows.
-    .use(new Elysia().use(desktopController).use(tillWordController).use(tillWindowWordController).use(desktopTillsController).use(desktopRolloutController).use(fiscalHopController).use(turnHopController).use(tillTwinHopController))
+    // FR-20.129: with them, for the same reason, the question of a sale page that holds a port and is about to reload.
+    .use(new Elysia().use(desktopController).use(pageReloadController).use(tillWordController).use(tillWindowWordController).use(desktopTillsController).use(desktopRolloutController).use(fiscalHopController).use(turnHopController).use(tillTwinHopController))
     .use(desktopV1Controller)
     // The installers, streamed from the private repo's releases (public: see public-routes.ts).
     .use(desktopDownloadController)
