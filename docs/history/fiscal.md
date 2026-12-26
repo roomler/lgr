@@ -1809,7 +1809,17 @@ asked an Eltrade already, around the counted printer, so a handover's drain did 
   answers carry the number of their question, until #1651, and its answer is handed to nobody. For a till with one of the others the check after an update waits for a command
   that its printer answers: #1526's, or a person's first one.
 - **Never under a yes**: not an update's, given here or kept by the rollout's record, and not a page's reload's (FR-20.129).
-@@TABLE@@
+- **What it costs a document**, on the driver's double with the shell's budgets, pressed at the worst moment of the read, in seconds over
+  what the document takes alone:
+
+  | The device | Pressed | Before: sale, storno, Z | Now: sale, storno, Z |
+  |---|---|---|---|
+  | silent | in the first read | 7.5, 7.5, 7.5 | 7.5, 7.5, 7.5 |
+  | silent | in a later read of a till (3 minutes, five reads at most) | no such read | 7.5, 7.5, 7.5 |
+  | slow (1 s a command) | in the read | 6, 6, 2 | 3, 3, 2 |
+
+  A document on a silent device fails either way, after 15 s and not 7.5. Handing the read's answer on saved a sale, a storno and a Z nothing (the
+  read gives way to them after one part), and a person's status check 3 s on a slow device: it was taken out.
 - **The mark is on whatever the hub begins by itself**, for the shell counts towards a till's way back only what a person asked:
   the reads above, the clocks' cycle with the memory's number, the automatic close with its Z, an owed Z printed as its device
   comes back, and the empty frame that asks whether a till's other computer is there. The commands of a document among them (the
