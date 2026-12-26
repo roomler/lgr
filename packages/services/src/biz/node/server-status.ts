@@ -143,7 +143,12 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
   // #370/#373: replaced system libraries the night restart waits to load, and its alarm.
   const n = sup?.nightRestart
   const nightRestart = n && typeof n === 'object' && n.pending === true
-    ? { since: n.since ?? null, waiting: n.waiting ?? null, blockedNights: n.blockedNights ?? 0, alarm: !!n.alarm }
+    ? {
+        since: n.since ?? null, waiting: n.waiting ?? null, blockedNights: n.blockedNights ?? 0, alarm: !!n.alarm,
+        // FR-20.130: on Windows it is the machine that waits to be restarted, by Windows itself. Only that
+        // supervisor says the active hours (`night_restart_windows.rs`).
+        byWindows: 'activeHours' in n,
+      }
     : null
   // FR-20 P1-2: what the database says of itself, as the supervisor's routine reads it: mongod's
   // version, what its data is compatible with, and where the raise of that version stands.

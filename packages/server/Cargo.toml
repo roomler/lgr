@@ -90,6 +90,11 @@ windows-sys = { version = "0.59", features = [
   # FR-20.28 — the master's DNS-SD advert through Windows' own mDNS (`advert.rs`), which already has
   # the firewall's leave to answer the LAN; a socket of our own would not.
   "Win32_NetworkManagement_Dns",
+  # FR-20.130, #1103: another machine at this server's address, by Windows' own detection: the address
+  # table's state (its rows need Ndis) and the System log's events (`arp_windows.rs`).
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_System_EventLog",
   # FR-20.13, AC 14 — the MSI's machine check speaks through the installer (`msi.rs`).
   "Win32_System_ApplicationInstallationAndServicing",
 ] }

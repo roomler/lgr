@@ -18,8 +18,20 @@
 //! and puts both into the status object, with the fields the Linux loop writes and the active hours
 //! Windows holds ([`status`]).
 
-// The Windows reader of the night restart and the installer will call this rule.
-#![allow(dead_code)]
+//!
+//! FR-20.130 (#1103): what a look reads, and what the installer writes, is the registry's ([`Registry`]):
+//! - **A restart waits** while one of [`MARKERS`]' keys exists. ⚠ A key that cannot be read is said
+//!   (`unread`, and the words of `waiting`), never taken for "nothing waits".
+//! - **`service install` alone writes the active hours** ([`keep_hours`]), elevated, and never over a
+//!   policy: not when one sets them, and not when it cannot tell. It records what it wrote beside the
+//!   service ([`RECORD`]), where the service's own account cannot change it.
+//! - **The restart that was taken** is recorded in `state/night-restart.json` ([`Kept`]): a start of the
+//!   server that finds the machine started since a restart was seen waiting says when, and whether that was
+//!   in the window (`last`).
+
+#![cfg_attr(not(windows), allow(dead_code))]
+
+use std::path::PathBuf;
 
 use crate::night_restart::{window_text, Settings, ALARM_NIGHTS};
 
@@ -304,6 +316,388 @@ pub fn status(
     })
 }
 
+/// What is asked of the registry's `HKEY_LOCAL_MACHINE`. An `Err` says in words what failed.
+pub trait Registry {
+    fn has_key(&self, key: &str) -> Result<bool, String>;
+    /// A number, or `None` when the key or the value is not there.
+    fn number(&self, key: &str, value: &str) -> Result<Option<u32>, String>;
+    /// Write a number, its key made if it is missing.
+    fn write(&mut self, key: &str, value: &str, number: u32) -> Result<(), String>;
+}
+
+/// The keys that exist while a restart of the machine waits, with the name each is said by.
+///
+/// ⚠ A convention every management tool reads, not a documented contract: probe P7 of #1103 shows the
+/// second on a guest. The first is Windows Update's, the second the servicing stack's. Never
+/// `PendingFileRenameOperations`: installers leave entries there, and it would wait for ever.
+pub const MARKERS: [(&str, &str); 2] = [
+    ("RebootRequired", r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired"),
+    ("RebootPending", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending"),
+];
+/// The active hours a person sets, or this installer (probe P8).
+const USER_HOURS: &str = r"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings";
+/// The machine's policy, in force while `SetActiveHours` is 1.
+const POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
+/// The policy of a device management service (MDM), in force while it names the hours.
+const DEVICE_POLICY: &str = r"SOFTWARE\Microsoft\PolicyManager\current\device\Update";
+/// What the installer wrote: beside the service, whose key only an administrator changes, and which goes
+/// with the service.
+pub const RECORD: &str = r"SYSTEM\CurrentControlSet\Services\LGRServer\Parameters";
+const START: &str = "ActiveHoursStart";
+const END: &str = "ActiveHoursEnd";
+/// Whether Windows moves the active hours by use.
+const SMART: &str = "SmartActiveHoursState";
+/// ⚠ [`SMART`] off. Published accounts give 2, some 0, and by others 0 leaves it on: 2 is written, and
+/// anything else is read as on, so a doubt says "Windows may move them" (probe P8).
+const SMART_OFF: u32 = 2;
+
+/// The restart markers: the names of those that exist, and why one could not be read.
+pub fn read_markers(registry: &dyn Registry) -> (Vec<String>, Option<String>) {
+    let (mut found, mut unread) = (vec![], None);
+    for (name, key) in MARKERS {
+        match registry.has_key(key) {
+            Ok(true) => found.push(name.to_string()),
+            Ok(false) => {}
+            Err(e) => unread = Some(e),
+        }
+    }
+    (found, unread)
+}
+
+fn hours_at(registry: &dyn Registry, key: &str) -> Result<Option<Hours>, String> {
+    Ok(registry.number(key, START)?.zip(registry.number(key, END)?).map(|(start, end)| Hours { start, end }))
+}
+
+/// The active hours a policy sets, when one does. An `Err` too when it says that it sets them and not
+/// which: they are not the server's to write then.
+pub fn read_policy(registry: &dyn Registry) -> Result<Option<Hours>, String> {
+    if registry.number(POLICY, "SetActiveHours")? == Some(1) {
+        return hours_at(registry, POLICY)?.map(Some).ok_or_else(|| "the machine's policy sets active hours and does not say which".to_string());
+    }
+    hours_at(registry, DEVICE_POLICY)
+}
+
+/// What the machine shows of its active hours.
+pub fn read_hours(registry: &dyn Registry) -> Result<Seen, String> {
+    Ok(Seen {
+        policy: read_policy(registry)?,
+        user: hours_at(registry, USER_HOURS)?,
+        smart: registry.number(USER_HOURS, SMART)? != Some(SMART_OFF),
+        wrote: hours_at(registry, RECORD)?,
+    })
+}
+
+/// What the installer does: [`plan`], from what the registry says of a policy, written and recorded.
+/// The record last: hours half written are never taken for the server's.
+pub fn keep_hours(registry: &mut dyn Registry, settings: Settings) -> Result<Plan, String> {
+    // Nothing is even asked of a machine whose operator turned it off.
+    let policy = if settings.enabled { read_policy(registry)? } else { None };
+    let plan = plan(settings, policy);
+    if let Plan::Write(Wanted { hours, .. }) = plan {
+        registry.write(USER_HOURS, SMART, SMART_OFF)?;
+        for key in [USER_HOURS, RECORD] {
+            registry.write(key, START, hours.start)?;
+            registry.write(key, END, hours.end)?;
+        }
+    }
+    Ok(plan)
+}
+
+/// What `service install` says it did.
+pub fn plan_text(plan: &Plan, settings: Settings) -> String {
+    let window = window_text(settings.window);
+    match plan {
+        Plan::Off => "NIGHT_RESTART=off: Windows' active hours are left as they are".to_string(),
+        Plan::Policy(hours) => format!("The machine's policy sets Windows' active hours, {}: they are left as they are", hours_text(*hours)),
+        Plan::Write(Wanted { hours, exposed: None }) => format!("Windows' active hours are now {}, so it restarts the machine in the maintenance window, {window}", hours_text(*hours)),
+        Plan::Write(Wanted { hours, exposed: Some(exposed) }) => format!(
+            "Windows' active hours are now {}. The maintenance window, {window}, frees fewer than the {MIN_RESTART_HOURS} whole hours Windows needs, so it may also restart the machine in {}",
+            hours_text(*hours),
+            hours_text(*exposed)
+        ),
+    }
+}
+
+/// What the server keeps of the machine's restarts, in `state/night-restart.json`.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Kept {
+    /// A restart that was seen waiting.
+    pub waiting: Option<Waiting>,
+    /// The last restart of the machine that one waited for.
+    pub last: Option<Restarted>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Waiting {
+    /// RFC 3339, UTC: first seen.
+    pub since: String,
+    pub libraries: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Restarted {
+    /// The night of the maintenance window it fell in, empty outside it.
+    pub night: String,
+    /// RFC 3339, UTC: when the machine started.
+    pub at: String,
+    pub in_window: bool,
+    pub libraries: Vec<String>,
+}
+
+/// The clock of a look: now, when the machine started, and the local date and minutes since midnight.
+#[derive(Debug, Clone, Copy)]
+pub struct Moment {
+    pub now: time::OffsetDateTime,
+    pub started: time::OffsetDateTime,
+    pub local: Option<(time::Date, u32)>,
+}
+
+impl Moment {
+    /// The night of `window` the machine started in, by the zone's offset of now.
+    fn night_started(&self, window: (u32, u32)) -> Option<time::Date> {
+        let (date, minutes) = self.local?;
+        let local = time::PrimitiveDateTime::new(date, time::Time::from_hms(u8::try_from(minutes / 60).ok()?, u8::try_from(minutes % 60).ok()?, 0).ok()?);
+        let then = local - (self.now - self.started);
+        crate::updates::window_day(then.date(), u32::from(then.hour()) * 60 + u32::from(then.minute()), window)
+    }
+}
+
+fn rfc3339(at: time::OffsetDateTime) -> String {
+    at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+}
+
+/// The looks of one start of the server.
+pub struct Nights {
+    settings: Settings,
+    file: PathBuf,
+    kept: Kept,
+    waited: Waited,
+    /// Only a start of the server can follow one of the machine.
+    first: bool,
+    told: Option<String>,
+}
+
+impl Nights {
+    pub fn new(settings: Settings, file: PathBuf) -> Self {
+        let kept = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        Self { settings, file, kept, waited: Waited::default(), first: true, told: None }
+    }
+
+    /// One look at the registry, and the status after it.
+    pub fn look(&mut self, registry: &dyn Registry, moment: &Moment) -> serde_json::Value {
+        let (markers, mut unread) = read_markers(registry);
+        // A marker found is a restart that waits, whatever became of the other. None found and one unread
+        // is no answer: nothing is concluded, counted or forgotten.
+        let unknown = if markers.is_empty() { unread.clone() } else { None };
+        let (held, hours_unread) = match read_hours(registry) {
+            Ok(seen) => (held(&seen, self.settings.window), None),
+            Err(e) => (None, Some(e)),
+        };
+        let before = self.kept.clone();
+        if std::mem::take(&mut self.first) {
+            self.restarted_since(moment);
+        }
+        let tonight = moment.local.and_then(|(date, minutes)| crate::updates::window_day(date, minutes, self.settings.window)).map(|d| d.to_string());
+        let look = Look { settings: self.settings, markers: &markers, held, tonight: tonight.as_deref() };
+        if unknown.is_none() {
+            if markers.is_empty() {
+                self.kept.waiting = None;
+            } else {
+                let waiting = self.kept.waiting.get_or_insert_with(|| {
+                    tracing::warn!(markers = ?markers, window = %window_text(self.settings.window), "a restart of this machine waits: Windows takes it, never the server");
+                    Waiting { since: rfc3339(moment.now), libraries: vec![] }
+                });
+                waiting.libraries = markers.clone();
+            }
+            if self.waited.note(&look) {
+                tracing::warn!("{}", alarm_text());
+            }
+        }
+        if self.kept != before {
+            let written = serde_json::to_vec_pretty(&self.kept).map_err(anyhow::Error::from).and_then(|bytes| crate::config::write_durable(&self.file, &bytes, 0o644));
+            if let Err(e) = written {
+                tracing::error!(error = %format!("{e:#}"), file = %self.file.display(), "what this server knows of the machine's restarts could not be recorded");
+            }
+        }
+        let since = self.kept.waiting.as_ref().map(|w| w.since.clone());
+        let last = serde_json::to_value(&self.kept.last).unwrap_or_default();
+        let mut said = status(&look, &self.waited, since.as_deref(), last, &rfc3339(moment.now));
+        if let Some(why) = &unknown {
+            // ⚠ `pending`, though it is not known: the health frame and the status page say nothing of a
+            // restart that is not, and an unread look must not pass for a quiet one. `unread` tells them apart.
+            said["pending"] = true.into();
+            said["waiting"] = format!("this server cannot tell whether Windows waits to restart the machine: {why}").into();
+        } else if let Some(why) = hours_unread.as_ref().filter(|_| !markers.is_empty() && self.settings.enabled) {
+            said["waiting"] = format!("{WAITS}; its active hours cannot be read, so it may restart outside the maintenance window, {}: {why}", window_text(self.settings.window)).into();
+        }
+        if let Some(why) = hours_unread {
+            unread = Some(unread.map_or(why.clone(), |u| format!("{u}; {why}")));
+        }
+        said["unread"] = unread.clone().into();
+        if self.told != unread {
+            match &unread {
+                Some(why) => tracing::warn!("{why}: what this server says of a restart of the machine is not certain"),
+                None => tracing::info!("what Windows says of a restart of the machine is read again"),
+            }
+            self.told = unread;
+        }
+        said
+    }
+
+    /// The machine started since a restart was seen waiting: that restart was taken, whoever took it.
+    fn restarted_since(&mut self, moment: &Moment) {
+        let Some(waiting) = &self.kept.waiting else { return };
+        let since = time::OffsetDateTime::parse(&waiting.since, &time::format_description::well_known::Rfc3339);
+        if !since.is_ok_and(|since| moment.started > since) {
+            return;
+        }
+        let night = moment.night_started(self.settings.window);
+        let last = Restarted { night: night.map(|d| d.to_string()).unwrap_or_default(), at: rfc3339(moment.started), in_window: night.is_some(), libraries: waiting.libraries.clone() };
+        tracing::info!(at = %last.at, in_window = last.in_window, "the machine restarted since a restart waited");
+        self.kept = Kept { waiting: None, last: Some(last) };
+    }
+}
+
+#[cfg(windows)]
+pub use windows::{run, write_at_install};
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, RRF_RT_REG_DWORD};
+
+    /// As on Linux: the first look once the children have started, then every ten minutes.
+    const FIRST_LOOK: Duration = Duration::from_secs(2 * 60);
+    const EVERY: Duration = Duration::from_secs(10 * 60);
+
+    /// The registry under `root`.
+    pub struct Under(pub HKEY);
+
+    // SAFETY: a predefined key, or a test's, which any thread may use.
+    unsafe impl Send for Under {}
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    impl Registry for Under {
+        fn has_key(&self, key: &str) -> Result<bool, String> {
+            let mut opened: HKEY = std::ptr::null_mut();
+            // SAFETY: the name is NUL-terminated and outlives the call; what it opens is closed at once.
+            match unsafe { RegOpenKeyExW(self.0, wide(key).as_ptr(), 0, KEY_QUERY_VALUE, &mut opened) } {
+                ERROR_SUCCESS => {
+                    // SAFETY: opened above, and not used after.
+                    unsafe { RegCloseKey(opened) };
+                    Ok(true)
+                }
+                // A key on the way to it is missing too: the same answer.
+                ERROR_FILE_NOT_FOUND => Ok(false),
+                rc => Err(format!(r"the registry's {key} cannot be read (error {rc})")),
+            }
+        }
+
+        fn number(&self, key: &str, value: &str) -> Result<Option<u32>, String> {
+            let (mut number, mut size) = (0u32, 4u32);
+            // SAFETY: both names are NUL-terminated and outlive the call, and `size` is the number's own.
+            match unsafe { RegGetValueW(self.0, wide(key).as_ptr(), wide(value).as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut number as *mut u32).cast(), &mut size) } {
+                ERROR_SUCCESS => Ok(Some(number)),
+                ERROR_FILE_NOT_FOUND => Ok(None),
+                rc => Err(format!(r"the registry's {key}\{value} cannot be read (error {rc})")),
+            }
+        }
+
+        fn write(&mut self, key: &str, value: &str, number: u32) -> Result<(), String> {
+            let mut opened: HKEY = std::ptr::null_mut();
+            // SAFETY: the name is NUL-terminated and outlives the call; no class, no attributes.
+            let rc = unsafe { RegCreateKeyExW(self.0, wide(key).as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, std::ptr::null(), &mut opened, std::ptr::null_mut()) };
+            if rc != ERROR_SUCCESS {
+                return Err(format!(r"the registry's {key} cannot be written (error {rc})"));
+            }
+            // SAFETY: the key opened above, closed after; the data is the number's four bytes.
+            let rc = unsafe {
+                let rc = RegSetValueExW(opened, wide(value).as_ptr(), 0, REG_DWORD, (&number as *const u32).cast(), 4);
+                RegCloseKey(opened);
+                rc
+            };
+            if rc != ERROR_SUCCESS {
+                return Err(format!(r"the registry's {key}\{value} cannot be written (error {rc})"));
+            }
+            Ok(())
+        }
+    }
+
+    /// `lgr-server service install`, elevated: Windows' active hours for this server's window. An install
+    /// never fails for it: what could not be done is said, and the status page says what holds.
+    pub fn write_at_install() {
+        let settings = crate::config::Paths::resolve().and_then(|paths| crate::config::operator_env(&paths)).and_then(|operator| Settings::from_operator(&operator));
+        let settings = match settings {
+            Ok(settings) => settings,
+            Err(e) => return println!("Windows' active hours are left as they are: the settings of the night restart are wrong ({e:#})."),
+        };
+        match keep_hours(&mut Under(HKEY_LOCAL_MACHINE), settings) {
+            Ok(plan) => println!("{}.", plan_text(&plan, settings)),
+            Err(e) => println!("Windows' active hours could not be set for the maintenance window, {}: {e}.", window_text(settings.window)),
+        }
+    }
+
+    /// Look every ten minutes for as long as the supervisor runs, and keep the status current. It restarts
+    /// nothing: neither the server nor the machine.
+    pub async fn run(sup: Arc<crate::supervisor::Supervisor>, settings: Settings, _root: Option<crate::install::Root>, file: PathBuf) {
+        let status = sup.night_restart_status();
+        let mut nights = Nights::new(settings, file);
+        tokio::time::sleep(FIRST_LOOK).await;
+        loop {
+            let moment = Moment { now: time::OffsetDateTime::now_utc(), started: crate::arp_windows::boot_time().into(), local: crate::updates::local_now() };
+            let said = nights.look(&Under(HKEY_LOCAL_MACHINE), &moment);
+            *status.lock().unwrap_or_else(|p| p.into_inner()) = said;
+            tokio::time::sleep(EVERY).await;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows_sys::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
+
+        /// The real calls on what every Windows has, and on what none has. They read only.
+        #[test]
+        fn the_registry_is_read() {
+            let reg = Under(HKEY_LOCAL_MACHINE);
+            assert_eq!(reg.has_key(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), Ok(true));
+            assert_eq!(reg.has_key(r"SOFTWARE\lgr-no-such-key\at-all"), Ok(false));
+            assert_eq!(reg.number(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentMajorVersionNumber"), Ok(Some(10)));
+            assert_eq!(reg.number(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "lgr-no-such-value"), Ok(None));
+            assert_eq!(reg.number(r"SOFTWARE\lgr-no-such-key", "x"), Ok(None));
+            // Not a number: said, never "not there".
+            assert!(reg.number(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName").is_err());
+        }
+
+        /// ⚠ It writes, under the user's own key, so on a CI runner alone: never on a person's machine.
+        #[test]
+        fn the_registry_is_written() {
+            if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
+                return eprintln!("not a CI runner: nothing is written to this machine's registry");
+            }
+            let scratch = format!(r"Software\lgr-server-test-{}", std::process::id());
+            let mut reg = Under(HKEY_CURRENT_USER);
+            let key = format!(r"{scratch}\a\b");
+            for n in [7, 22] {
+                reg.write(&key, START, n).unwrap();
+                assert_eq!(reg.number(&key, START), Ok(Some(n)));
+            }
+            // SAFETY: this test's own key, by a NUL-terminated name.
+            unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(&scratch).as_ptr()) };
+            assert_eq!(reg.has_key(&scratch), Ok(false));
+        }
+    }
+}
+
 /// The fewest hours a day Windows may restart the machine in: the day less the most it takes active.
 const MIN_RESTART_HOURS: u32 = 24 - MAX_ACTIVE_HOURS;
 
@@ -333,7 +727,6 @@ impl Free {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::night_restart::window_text;
     use crate::updates::in_window;
 
     fn hm(h: u32, m: u32) -> u32 {
@@ -637,5 +1030,188 @@ mod tests {
         }
         let alarmed = of(&server, &waited);
         assert_eq!((&alarmed["blockedNights"], &alarmed["alarm"]), (&serde_json::json!(7), &serde_json::json!(true)), "seven nights");
+    }
+
+    /// A registry in memory. What `shut` names cannot be read, and nothing in it written.
+    #[derive(Default)]
+    struct Hive {
+        keys: Vec<String>,
+        numbers: std::collections::BTreeMap<(String, String), u32>,
+        shut: Vec<&'static str>,
+        writes: Vec<String>,
+    }
+
+    impl Hive {
+        fn with(numbers: &[(&str, &str, u32)]) -> Self {
+            Self { numbers: numbers.iter().map(|(k, v, n)| ((k.to_string(), v.to_string()), *n)).collect(), ..Self::default() }
+        }
+        fn open(&self, key: &str) -> Result<(), String> {
+            if self.shut.contains(&key) { Err(format!("{key} is shut")) } else { Ok(()) }
+        }
+    }
+
+    impl Registry for Hive {
+        fn has_key(&self, key: &str) -> Result<bool, String> {
+            self.open(key).map(|()| self.keys.iter().any(|k| k == key))
+        }
+        fn number(&self, key: &str, value: &str) -> Result<Option<u32>, String> {
+            self.open(key).map(|()| self.numbers.get(&(key.to_string(), value.to_string())).copied())
+        }
+        fn write(&mut self, key: &str, value: &str, number: u32) -> Result<(), String> {
+            self.open(key)?;
+            self.writes.push(format!("{} {value}={number}", if key == RECORD { "record" } else { "user" }));
+            self.numbers.insert((key.to_string(), value.to_string()), number);
+            Ok(())
+        }
+    }
+
+    const UPDATE: &str = MARKERS[0].1;
+    const SERVICING: &str = MARKERS[1].1;
+    const ON: Settings = Settings { enabled: true, window: (22 * 60, 6 * 60) };
+
+    #[test]
+    fn the_installer_writes_the_hours_and_records_them_last() {
+        let mut hive = Hive::with(&[(USER_HOURS, START, 8), (USER_HOURS, END, 17), (USER_HOURS, SMART, 1)]);
+        let plan = keep_hours(&mut hive, ON).unwrap();
+        assert_eq!(plan, Plan::Write(Wanted { hours: span(6, 22), exposed: None }));
+        assert_eq!(hive.writes, ["user SmartActiveHoursState=2", "user ActiveHoursStart=6", "user ActiveHoursEnd=22", "record ActiveHoursStart=6", "record ActiveHoursEnd=22"]);
+        // What it wrote reads back as the server's, and keeps the window.
+        let seen = read_hours(&hive).unwrap();
+        assert_eq!(held(&seen, ON.window), Some(Held { hours: span(6, 22), by: By::Server, keeps_window: true, moved: false }));
+        assert_eq!(plan_text(&plan, ON), "Windows' active hours are now 06:00-22:00, so it restarts the machine in the maintenance window, 22:00-06:00");
+    }
+
+    /// Never over a policy, and never where it cannot be told whether there is one.
+    #[test]
+    fn the_installer_never_writes_over_a_policy() {
+        let set = (POLICY, "SetActiveHours", 1);
+        let cases: [(&str, Hive, Result<Plan, ()>); 5] = [
+            ("the machine's policy", Hive::with(&[set, (POLICY, START, 8), (POLICY, END, 17)]), Ok(Plan::Policy(span(8, 17)))),
+            ("a device management policy", Hive::with(&[(DEVICE_POLICY, START, 7), (DEVICE_POLICY, END, 19)]), Ok(Plan::Policy(span(7, 19)))),
+            ("a policy that names no hours", Hive::with(&[set]), Err(())),
+            ("a policy that cannot be read", Hive { shut: vec![POLICY], ..Hive::default() }, Err(())),
+            ("a device policy that cannot be read", Hive { shut: vec![DEVICE_POLICY], ..Hive::default() }, Err(())),
+        ];
+        for (case, mut hive, want) in cases {
+            assert_eq!(keep_hours(&mut hive, ON).map_err(|_| ()), want, "{case}");
+            assert!(hive.writes.is_empty(), "{case}: {:?}", hive.writes);
+        }
+        // A policy switched off sets nothing, whatever hours it still names.
+        let mut hive = Hive::with(&[(POLICY, "SetActiveHours", 0), (POLICY, START, 8), (POLICY, END, 17)]);
+        assert!(matches!(keep_hours(&mut hive, ON), Ok(Plan::Write(_))));
+        let mut hive = Hive::default();
+        assert_eq!(keep_hours(&mut hive, Settings { enabled: false, ..ON }), Ok(Plan::Off));
+        assert!(hive.writes.is_empty(), "off");
+        // Hours that could not be written are not recorded as the server's.
+        let mut hive = Hive { shut: vec![USER_HOURS], ..Hive::default() };
+        assert!(keep_hours(&mut hive, ON).is_err());
+        assert!(hive.writes.is_empty());
+    }
+
+    #[test]
+    fn hours_windows_may_move_are_said_to_move() {
+        for (smart, moved) in [(None, true), (Some(0), true), (Some(1), true), (Some(2), false)] {
+            let mut hive = Hive::with(&[(USER_HOURS, START, 6), (USER_HOURS, END, 22)]);
+            if let Some(n) = smart {
+                hive.numbers.insert((USER_HOURS.into(), SMART.into()), n);
+            }
+            assert_eq!(read_hours(&hive).unwrap().smart, moved, "{smart:?}");
+        }
+    }
+
+    /// 2027-01-14 23:00 UTC, on a machine two hours ahead of it, `hours` later; started `up` minutes before.
+    fn moment(hours: i64, up: i64) -> Moment {
+        let now = time::OffsetDateTime::from_unix_timestamp(1_799_971_200 - 3600 + hours * 3600).unwrap();
+        let local = now + time::Duration::hours(2);
+        Moment { now, started: now - time::Duration::minutes(up), local: Some((local.date(), u32::from(local.hour()) * 60 + u32::from(local.minute()))) }
+    }
+
+    fn nights(dir: &tempfile::TempDir) -> Nights {
+        Nights::new(ON, dir.path().join("state").join("night-restart.json"))
+    }
+
+    #[test]
+    fn a_waiting_restart_is_said_by_either_marker_until_it_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut n = nights(&dir);
+        let mut hive = Hive::default();
+        keep_hours(&mut hive, ON).unwrap();
+        let quiet = n.look(&hive, &moment(0, 600));
+        assert_eq!((&quiet["pending"], &quiet["waiting"], &quiet["unread"], &quiet["last"]), (&false.into(), &serde_json::Value::Null, &serde_json::Value::Null, &serde_json::Value::Null));
+        assert!(!n.file.exists(), "nothing to keep");
+        for (key, name) in [(UPDATE, "RebootRequired"), (SERVICING, "RebootPending")] {
+            hive.keys = vec![key.into()];
+            let said = n.look(&hive, &moment(1, 660));
+            assert_eq!((&said["pending"], &said["libraries"], &said["since"]), (&true.into(), &serde_json::json!([name]), &"2027-01-15T00:00:00Z".into()));
+            assert_eq!(said["waiting"], "waits for Windows to restart the machine in the maintenance window, 22:00-06:00 (active hours 06:00-22:00)");
+            assert_eq!(said["blockedNights"], 1);
+        }
+        hive.keys.clear();
+        let gone = n.look(&hive, &moment(2, 720));
+        assert_eq!((&gone["pending"], &gone["since"], &gone["last"]), (&false.into(), &serde_json::Value::Null, &serde_json::Value::Null), "gone without a restart of the machine");
+    }
+
+    /// A key that cannot be read is said, never "nothing waits", and nothing is counted or forgotten by it.
+    #[test]
+    fn a_marker_that_cannot_be_read_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut n = nights(&dir);
+        let mut hive = Hive { keys: vec![UPDATE.into()], ..Hive::default() };
+        n.look(&hive, &moment(0, 600));
+        let kept = n.kept.clone();
+        for shut in [UPDATE, SERVICING] {
+            hive.keys.clear();
+            hive.shut = vec![shut];
+            let said = n.look(&hive, &moment(24, 2040));
+            assert_eq!((&said["pending"], &said["libraries"], &said["blockedNights"]), (&true.into(), &serde_json::json!([]), &1.into()), "{shut}");
+            assert_eq!(said["waiting"], format!("this server cannot tell whether Windows waits to restart the machine: {shut} is shut"));
+            assert_eq!(said["unread"], format!("{shut} is shut"));
+            assert_eq!(n.kept, kept, "{shut}: the wait it knew of is not forgotten");
+        }
+        // The other marker says enough.
+        hive.keys = vec![UPDATE.into()];
+        let said = n.look(&hive, &moment(25, 2100));
+        assert_eq!((&said["libraries"], &said["blockedNights"]), (&serde_json::json!(["RebootRequired"]), &2.into()));
+        assert!(said["waiting"].as_str().unwrap().starts_with("waits for Windows") && said["unread"].is_string());
+    }
+
+    #[test]
+    fn active_hours_that_cannot_be_read_are_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let hive = Hive { keys: vec![UPDATE.into()], shut: vec![USER_HOURS], ..Hive::default() };
+        let said = nights(&dir).look(&hive, &moment(0, 600));
+        assert!(said["activeHours"].is_null());
+        assert_eq!(said["waiting"], format!("waits for Windows to restart the machine; its active hours cannot be read, so it may restart outside the maintenance window, 22:00-06:00: {USER_HOURS} is shut"));
+        assert_eq!(said["unread"], format!("{USER_HOURS} is shut"));
+    }
+
+    /// The machine started after a restart was seen waiting: when, and whether that was in the window.
+    #[test]
+    fn a_restart_that_was_taken_is_recorded() {
+        let marked = Hive { keys: vec![SERVICING.into()], ..Hive::default() };
+        // (case, the next start's look and its uptime in minutes, the night, in the window). 01:00 local at 0.
+        let cases = [
+            ("at 03:58 local", (3, 2), "2027-01-14", true),
+            ("at 12:50 local", (12, 10), "", false),
+            ("at 22:30 local, looked at 30 minutes later", (22, 30), "2027-01-15", true),
+        ];
+        for (case, (hours, up), night, in_window) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            nights(&dir).look(&marked, &moment(0, 600));
+            let at = moment(hours, up);
+            let mut next = nights(&dir);
+            let said = next.look(&Hive::default(), &at);
+            assert_eq!(said["last"], serde_json::json!({ "night": night, "at": rfc3339(at.started), "inWindow": in_window, "libraries": ["RebootPending"] }), "{case}");
+            assert_eq!((&said["pending"], &said["since"]), (&false.into(), &serde_json::Value::Null), "{case}");
+            assert_eq!(nights(&dir).look(&Hive::default(), &moment(hours + 1, up + 60))["last"], said["last"], "{case}: kept");
+        }
+        // The server alone started again: the restart still waits, since when it did.
+        let dir = tempfile::tempdir().unwrap();
+        nights(&dir).look(&marked, &moment(0, 600));
+        let said = nights(&dir).look(&marked, &moment(5, 900));
+        assert_eq!((&said["last"], &said["since"]), (&serde_json::Value::Null, &"2027-01-14T23:00:00Z".into()));
+        // The machine restarted, and one waits again: a new wait.
+        let said = nights(&dir).look(&marked, &moment(6, 10));
+        assert_eq!((said["last"]["inWindow"].as_bool(), said["since"].as_str()), (Some(false), Some("2027-01-15T05:00:00Z")));
     }
 }

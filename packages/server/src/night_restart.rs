@@ -329,6 +329,9 @@ pub fn run_or_reexec(mut run: impl FnMut() -> i32) -> i32 {
 
 #[cfg(target_os = "linux")]
 pub use linux::run;
+/// FR-20.130: on Windows the machine restarts, never the server (`night_restart_windows.rs`).
+#[cfg(windows)]
+pub use crate::night_restart_windows::run;
 
 #[cfg(target_os = "linux")]
 mod linux {

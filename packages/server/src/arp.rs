@@ -1,5 +1,6 @@
 //! #356 (FR-20.51, AC 50): another machine claiming this server's LAN address. RFC 5227 address
-//! conflict detection, on Linux.
+//! conflict detection, on Linux. On Windows `arp_windows.rs` reads Windows' own detection, and records
+//! and says what it finds as this does.
 //!
 //! - **The clone `lan_clone` cannot see.** A copy of an Ubuntu master's disk keeps `/etc/machine-id`;
 //!   systemd-networkd derives its DHCP client id from it, and a router that leases by client id
@@ -210,14 +211,14 @@ pub fn load(file: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
 }
 
-/// What `Supervisor::status` says of the watch: null where it never runs (Windows, macOS).
+/// What `Supervisor::status` says of the watch: null where it never runs (macOS).
 static STATUS: Mutex<serde_json::Value> = Mutex::new(serde_json::Value::Null);
 
 pub fn status() -> serde_json::Value {
     STATUS.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
-fn set_status(v: serde_json::Value) {
+pub(crate) fn set_status(v: serde_json::Value) {
     *STATUS.lock().unwrap_or_else(|p| p.into_inner()) = v;
 }
 
@@ -277,7 +278,10 @@ pub fn open_before_threads() {
 pub async fn run(node: Option<String>, boot: Option<String>, file: PathBuf) {
     #[cfg(target_os = "linux")]
     linux::watch_with(linux::socket(), linux::mdns_socket(), node, boot, file, linux::here_now).await;
-    #[cfg(not(target_os = "linux"))]
+    // FR-20.130: Windows' own detection of a conflict, read (`arp_windows.rs`).
+    #[cfg(windows)]
+    crate::arp_windows::run(node, boot, file).await;
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = (node, boot, file);
 }
 

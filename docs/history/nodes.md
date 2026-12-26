@@ -7,6 +7,24 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A Windows server says who takes its address, and that a restart waits (2026-12-26, FR-20.130, B34, #1103)
+
+**The requirement (FR-20.130):** a Windows server says what an Ubuntu one says: that another machine claims its LAN address, and
+that a fix to the system waits for a restart. Windows restarts the machine at night, inside the maintenance window, and the
+server restarts nothing. What the server cannot read it says it cannot read.
+
+- **The address watch** (`arp_windows.rs`) reads Windows' own detection every 30 s: an address in the state Duplicate, and the
+  System log's conflict events since the boot. It fills the same `state/address-conflict.json`, status, health frame and alarm as
+  the Linux watch, and looks for an advert that makes the other machine a probable copy (`lan_clone::at_my_address`).
+- **The night restart** (`night_restart_windows.rs`) says that a restart waits while Windows Update's or the servicing stack's key
+  exists, since when, and whether the active hours Windows holds keep it in the window. Seven nights raise the alarm. A
+  start that finds the machine restarted since records when, and whether that was in the window (`last`).
+- **`lgr-server service install` writes Windows' active hours** as the hours outside `UPDATE_WINDOW`, 18 at most, and turns off
+  Windows' moving of them by use. Never over a policy; `NIGHT_RESTART=off` leaves them alone. On a server that runs already
+  it no longer ends in an error.
+- The Server status page, the Servers page and the Nodes page say it in words of their own on Windows, in the four languages.
+- Off Windows nothing changed. What Windows 11 really records is to be shown on a guest before the lanes judge it.
+
 ## The hub hears the check after an update (2026-12-26, FR-20.128, B57, #1288)
 
 **The requirement (FR-20.128):** after its update a till's shell checks its page, its device's link and its printer, and says

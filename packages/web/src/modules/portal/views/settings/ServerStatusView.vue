@@ -479,8 +479,11 @@ const addressText = computed(() => {
 const restartText = computed(() => {
   const n = s.value?.supervisor?.nightRestart
   if (!n) return ''
-  const waits = t('serverStatus.restartWaits', { since: n.since ? when(n.since) : '—', reason: n.waiting ?? '' })
-  return n.alarm ? `${waits} · ${t('servers.restartAlarm', { n: n.blockedNights })}` : waits
+  // FR-20.130: on Windows it is the machine that waits, for Windows to restart it: no till keeps that out.
+  const what = { since: n.since ? when(n.since) : '—', reason: n.waiting ?? '' }
+  const waits = n.byWindows ? t('serverStatus.restartWaitsWindows', what) : t('serverStatus.restartWaits', what)
+  if (!n.alarm) return waits
+  return `${waits} · ${n.byWindows ? t('servers.restartAlarmWindows', { n: n.blockedNights }) : t('servers.restartAlarm', { n: n.blockedNights })}`
 })
 const pacingText = computed(() => {
   const p = s.value?.supervisor?.uplink?.pacing

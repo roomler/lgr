@@ -6,6 +6,7 @@
 
 mod advert;
 mod arp;
+mod arp_windows;
 mod backoff;
 mod build_kind;
 mod child;
@@ -443,7 +444,8 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
         let update_settings = updates::Settings::from_operator(&operator);
         let running = updates::running_version(&paths);
         // #370: when a library a security update replaced is taken, by a restart in place.
-        #[cfg(target_os = "linux")]
+        // FR-20.130: on Windows, what is said of a restart of the machine that waits.
+        #[cfg(any(target_os = "linux", windows))]
         let night_settings = night_restart::Settings::from_operator(&operator);
         supervisor::run(ipc::default_endpoint(), backoff::Policy::default(), shutdown, move |sup| async move {
             // #1062: the version this home is, which the update helper confirms an update by.
@@ -520,7 +522,8 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             // the uplink is up or not, since offline is when it is read most.
             sup.add_service(tokio::spawn(status_file::run(sup.clone(), paths.data.join("state").join("status.json"), paths.data.clone(), oplog.clone(), install::Root::here(), status_file::EVERY)));
             // #370: registered or not, a master takes the libraries a security update replaced, at night.
-            #[cfg(target_os = "linux")]
+            // FR-20.130: on Windows it restarts nothing, and says when Windows waits to restart the machine.
+            #[cfg(any(target_os = "linux", windows))]
             match night_settings {
                 Ok(settings) => sup.add_service(tokio::spawn(night_restart::run(sup.clone(), settings, install::Root::here(), paths.data.join("state").join("night-restart.json")))),
                 Err(e) => tracing::error!(error = %format!("{e:#}"), "no night restart: its settings are wrong"),
@@ -537,7 +540,7 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             if let Some(wake) = updates::spawn_wake(install::Root::here(), sup.serving(), paths.data.clone()) {
                 sup.add_service(wake);
             }
-            // #356 (RFC 5227): another machine claiming this server's LAN address, on Linux. With the
+            // #356 (RFC 5227): another machine claiming this server's LAN address, on Linux and Windows. With the
             // LAN ingress open or not: a copy of this disk at this address is a second home either way.
             let conflicts = paths.data.join("state").join("address-conflict.json");
             sup.add_ingress(tokio::spawn(arp::run(front::node_id(&paths.data).ok(), boot.clone(), conflicts)));

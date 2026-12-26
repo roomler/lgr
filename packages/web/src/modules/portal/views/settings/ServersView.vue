@@ -255,7 +255,7 @@
             <!-- FR-20.20, #952: an update that installs, waits (the alarm after seven nights kept out) or fails (its next try). -->
             <span v-if="updateLine(item.health.update, t)" :class="updateAlarmed(item.health.update) ? 'text-error' : undefined" data-test="update-line"> · {{ updateLine(item.health.update, t) }}</span>
             <!-- #373: replaced libraries the night restart waits to load, once open tills kept it out seven nights. -->
-            <span v-if="item.health.nightRestart?.alarm" class="text-error" data-test="restart-alarm"> · {{ $t('servers.restartAlarm', { n: item.health.nightRestart.blockedNights }) }}</span>
+            <span v-if="item.health.nightRestart?.alarm" class="text-error" data-test="restart-alarm"> · {{ $t(item.os?.platform === 'windows' ? 'servers.restartAlarmWindows' : 'servers.restartAlarm', { n: item.health.nightRestart.blockedNights }) }}</span>
           </span>
           <span v-else class="text-medium-emphasis">—</span>
         </template>

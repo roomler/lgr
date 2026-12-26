@@ -9,7 +9,7 @@ paths:
   - "packages/services/src/biz/replication/pages.ts"
   - "packages/db/src/models/{invoice,org-home,org-move,repl,fenced-export,fenced-import-item,restore-run}.model.ts"
   - "packages/migrations/**"
-  - "packages/server/src/{lan_clone,advert,arp,mdns_wire}.rs"
+  - "packages/server/src/{lan_clone,advert,arp,arp_windows,mdns_wire,night_restart,night_restart_windows}.rs"
   - "packages/api/src/controllers/numbering.controller.ts"
   - "packages/api/src/invoicing/controllers/number-clash.controller.ts"
   - "packages/web/src/modules/portal/views/settings/LastNumbersCard.vue"
@@ -304,3 +304,24 @@ the server: `move-worker.service.ts#reseedHere`.
 - The Sales invoices list shows the banner and the dialog (`NumberClashBanner.vue`, ×4).
 - Rollout: `bun run migrate` on prod after the deploy. Until it runs, the old key refuses the
   pair and the imports leave it `number_taken`, as before.
+
+## What a Windows server says of its address and of a waiting restart (2026-12-26, FR-20.130, B34, #1103)
+
+- **The address watch reads Windows' own detection and sends nothing** (`arp_windows.rs`): the address
+  table's Duplicate state and the System log's conflict events, into the same record and status as on
+  Linux. ⚠ Never `SendARP` for our own address: it can only announce it, which the tills would follow.
+- ⚠ **`on` means both were read.** A table, a log or one event that cannot be read is `on: false` with
+  its reason, never "no conflict". An event is recorded at ITS time, not at the look's: a start reads the
+  log back to the boot, and an old conflict must not raise today's alarm.
+- **The server restarts nothing on Windows** (`night_restart_windows.rs`), neither itself nor the machine.
+  It says that a restart waits (two registry keys), and whose active hours Windows holds.
+  - ⚠ A marker that cannot be read is `pending: true` with `unread`: the health frame and the page show
+    only what is pending, so `false` there would be silence. It counts no night.
+- **Only `lgr-server service install` writes the active hours**, never over a policy and never when it
+  cannot tell whether there is one. The update helper does not. ⚠ The MSI does not run that command (it
+  runs `update install-bundle`), so on an MSI home an administrator runs it once.
+- What it wrote is recorded in the registry beside the service, never in the data directory: the service
+  account may change that one, and an elevated process does not write where it can lead it elsewhere.
+- ⚠ **Each fact of Windows stands behind one small function until a guest has shown it**: `conflict_query`,
+  `claim_of_event`, `is_duplicate`, `Subscription`, `MARKERS`, `USER_HOURS`, `SMART_OFF`. No CI of a pull
+  request compiles them: run `cargo test` on Windows.
