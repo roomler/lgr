@@ -93,7 +93,7 @@
           {{ item.status === 'active' ? $t('common.active') : $t('servers.revoked') }}
         </v-chip>
       </template>
-      <template #item.health="{ item }">{{ healthText(item.health) }}</template>
+      <template #item.health="{ item }">{{ healthText(item.health, item.os) }}</template>
       <template #item.backup="{ item }">{{ item.health?.lastBackupAt ? t('adminNodes.backupAgo', { age: duration((Date.now() - new Date(item.health.lastBackupAt).getTime()) / 1000) }) : '—' }}</template>
       <!-- FR-20.99/101 (P3-8): what needs a sys-admin's eye. -->
       <template #item.alarms="{ item }">
@@ -209,7 +209,7 @@ const ConnectedChips = defineComponent({
   },
 })
 
-function healthText(health: any): string {
+function healthText(health: any, os?: { platform?: string }): string {
   if (!health) return '—'
   const parts = [health.appVersion ? `v${health.appVersion}` : null]
   if (typeof health.diskFreeBytes === 'number') parts.push(t('servers.diskFree', { gb: (health.diskFreeBytes / 2 ** 30).toFixed(1) }))
@@ -217,7 +217,7 @@ function healthText(health: any): string {
   // FR-20.20, #952: an update that installs, waits (the alarm after seven nights kept out) or fails (its next try).
   parts.push(updateLine(health.update, t))
   // #373: replaced libraries the night restart waits to load, kept out by open tills.
-  if (health.nightRestart?.alarm) parts.push(t('servers.restartAlarm', { n: health.nightRestart.blockedNights ?? 0 }))
+  if (health.nightRestart?.alarm) parts.push(t(os?.platform === 'windows' ? 'servers.restartAlarmWindows' : 'servers.restartAlarm', { n: health.nightRestart.blockedNights ?? 0 }))
   return parts.filter(Boolean).join(' · ') || '—'
 }
 

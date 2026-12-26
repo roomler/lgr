@@ -114,7 +114,7 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
         error: u.error ?? null, failedAt: u.failedAt ?? null, nextTryAt: u.nextTryAt ?? null,
       }
     : null
-  // #356/#380: the address watch (Linux), and another machine claiming this server's LAN address as it
+  // #356/#380: the address watch, and another machine claiming this server's LAN address as it
   // last recorded one. The record outlives the conflict, so `current` says whether it was seen in the
   // last 15 minutes (`node-alarms.ts`'s window).
   const a = sup?.addressCheck
@@ -128,6 +128,9 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
         conflict: c && typeof c === 'object'
           ? { address: c.address ?? null, otherMac: c.otherMac ?? null, firstSeen: c.firstSeen ?? null, at: c.at ?? null, probableClone: !!c.probableClone, current: Number.isFinite(seenAt) && now.getTime() - seenAt <= ALARM_AT.conflictSecs * 1000 }
           : null,
+        // FR-20.130: Windows' own check, which looks when the address is taken. Its supervisor says so (`arp_windows.rs`).
+        byWindows: a.by === 'windows',
+        notLookedAt: a.notLookedAt ?? null,
       }
     : null
   // FR-20.15: whether the oplog keeps its thirty days, and why not, as the supervisor's routine last
@@ -142,8 +145,16 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
     : null
   // #370/#373: replaced system libraries the night restart waits to load, and its alarm.
   const n = sup?.nightRestart
+  // FR-20.130: a supervisor that could not read whether one waits says `pending` too, with no library named and
+  // why in `unread`. Since when is not known then, whatever it knew of before.
+  const unsure = !!n?.unread && !n.libraries?.length
   const nightRestart = n && typeof n === 'object' && n.pending === true
-    ? { since: n.since ?? null, waiting: n.waiting ?? null, blockedNights: n.blockedNights ?? 0, alarm: !!n.alarm }
+    ? {
+        since: unsure ? null : n.since ?? null, waiting: n.waiting ?? null, blockedNights: n.blockedNights ?? 0, alarm: !!n.alarm,
+        // FR-20.130: on Windows it is the machine that waits to be restarted, by Windows itself. Only that
+        // supervisor says the active hours (`night_restart_windows.rs`).
+        byWindows: 'activeHours' in n,
+      }
     : null
   // FR-20 P1-2: what the database says of itself, as the supervisor's routine reads it: mongod's
   // version, what its data is compatible with, and where the raise of that version stands.

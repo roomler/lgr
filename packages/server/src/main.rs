@@ -6,6 +6,7 @@
 
 mod advert;
 mod arp;
+mod arp_windows;
 mod backoff;
 mod build_kind;
 mod child;
@@ -30,6 +31,7 @@ mod mdns_wire;
 mod migration_hold;
 mod mongod;
 mod night_restart;
+mod night_restart_windows;
 mod node_key;
 mod node_token;
 mod oplog_retention;
@@ -442,7 +444,8 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
         let update_settings = updates::Settings::from_operator(&operator);
         let running = updates::running_version(&paths);
         // #370: when a library a security update replaced is taken, by a restart in place.
-        #[cfg(target_os = "linux")]
+        // FR-20.130: on Windows, what is said of a restart of the machine that waits.
+        #[cfg(any(target_os = "linux", windows))]
         let night_settings = night_restart::Settings::from_operator(&operator);
         supervisor::run(ipc::default_endpoint(), backoff::Policy::default(), shutdown, move |sup| async move {
             // #1062: the version this home is, which the update helper confirms an update by.
@@ -519,7 +522,8 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             // the uplink is up or not, since offline is when it is read most.
             sup.add_service(tokio::spawn(status_file::run(sup.clone(), paths.data.join("state").join("status.json"), paths.data.clone(), oplog.clone(), install::Root::here(), status_file::EVERY)));
             // #370: registered or not, a master takes the libraries a security update replaced, at night.
-            #[cfg(target_os = "linux")]
+            // FR-20.130: on Windows it restarts nothing, and says when Windows waits to restart the machine.
+            #[cfg(any(target_os = "linux", windows))]
             match night_settings {
                 Ok(settings) => sup.add_service(tokio::spawn(night_restart::run(sup.clone(), settings, install::Root::here(), paths.data.join("state").join("night-restart.json")))),
                 Err(e) => tracing::error!(error = %format!("{e:#}"), "no night restart: its settings are wrong"),
@@ -536,7 +540,7 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             if let Some(wake) = updates::spawn_wake(install::Root::here(), sup.serving(), paths.data.clone()) {
                 sup.add_service(wake);
             }
-            // #356 (RFC 5227): another machine claiming this server's LAN address, on Linux. With the
+            // #356 (RFC 5227): another machine claiming this server's LAN address, on Linux and Windows. With the
             // LAN ingress open or not: a copy of this disk at this address is a second home either way.
             let conflicts = paths.data.join("state").join("address-conflict.json");
             sup.add_ingress(tokio::spawn(arp::run(front::node_id(&paths.data).ok(), boot.clone(), conflicts)));
@@ -969,33 +973,10 @@ fn real_main(cli: Cli) -> Result<i32> {
                 if let Some(line) = supervisor::api_watch_line(&status) {
                     println!("{line}");
                 }
-                // #370: a library the server runs on was replaced, and the restart that runs the new one.
-                let night = &status["nightRestart"];
-                if night["pending"].as_bool() == Some(true) {
-                    let libraries: Vec<&str> = night["libraries"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(|l| l.rsplit('/').next().unwrap_or(l)).collect();
-                    let alarm = if night["alarm"].as_bool() == Some(true) {
-                        format!("  ALARM: kept out by open tills through {} nights", night["blockedNights"].as_u64().unwrap_or(0))
-                    } else {
-                        String::new()
-                    };
-                    println!("  restart  pending: {} replaced; {}{alarm}", libraries.join(", "), night["waiting"].as_str().unwrap_or("looking again shortly"));
-                }
-                // #356: another machine claiming this server's LAN address.
-                if let Some(check) = status["addressCheck"].as_object() {
-                    match check.get("conflict").filter(|c| c.is_object()) {
-                        Some(c) => println!(
-                            "  address  {} claimed by {} since {} (last {}){}",
-                            c["address"].as_str().unwrap_or("?"),
-                            c["otherMac"].as_str().unwrap_or("?"),
-                            c["firstSeen"].as_str().unwrap_or("?"),
-                            c["at"].as_str().unwrap_or("?"),
-                            if c["probableClone"].as_bool() == Some(true) { "  PROBABLY A CLONE" } else { "" }
-                        ),
-                        None if check.get("on").and_then(|v| v.as_bool()) == Some(false) => {
-                            println!("  address  not watched: {}", check.get("reason").and_then(|v| v.as_str()).unwrap_or("?"))
-                        }
-                        None => {}
-                    }
+                // #370: a library the server runs on was replaced, and the restart that runs the new one. #356: another
+                // machine claiming this server's LAN address.
+                for line in [night_restart::status_line(&status["nightRestart"]), arp::status_line(&status["addressCheck"])].into_iter().flatten() {
+                    println!("{line}");
                 }
                 for c in status["children"].as_array().into_iter().flatten() {
                     println!(

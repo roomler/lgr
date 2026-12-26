@@ -359,6 +359,7 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
 import { updateAlarmed, updateLine } from './update-line'
+import { addressLine, restartLine } from './server-lines'
 import { keptCloudLeft, keptCloudRefusal, keptCloudRun, type KeptCloudRun } from './kept-cloud'
 import { oldCopyDocuments, oldCopyLastTry, oldCopyLine, oldCopyNameMatches, oldCopyRefusal, oldCopyShown, type OldCopy } from './old-copy-card'
 
@@ -466,22 +467,8 @@ const updateText = computed(() => {
   if (u.state === 'not-versioned') return t('serverStatus.updateNotVersioned')
   return t('serverStatus.updateUpToDate', { running: u.running ?? '—' })
 })
-const addressText = computed(() => {
-  const a = s.value?.supervisor?.addressCheck
-  if (!a) return '—'
-  const c = a.conflict
-  if (c) {
-    const what = { address: c.address ?? '—', mac: c.otherMac ?? '—', since: c.firstSeen ? when(c.firstSeen) : '—', last: c.at ? when(c.at) : '—' }
-    return t(c.probableClone ? 'serverStatus.addressClone' : 'serverStatus.addressConflict', what)
-  }
-  return a.on ? t('serverStatus.addressWatched', { address: a.address ?? '—' }) : t('serverStatus.addressOff', { reason: a.reason ?? '' })
-})
-const restartText = computed(() => {
-  const n = s.value?.supervisor?.nightRestart
-  if (!n) return ''
-  const waits = t('serverStatus.restartWaits', { since: n.since ? when(n.since) : '—', reason: n.waiting ?? '' })
-  return n.alarm ? `${waits} · ${t('servers.restartAlarm', { n: n.blockedNights })}` : waits
-})
+const addressText = computed(() => addressLine(s.value?.supervisor?.addressCheck, t))
+const restartText = computed(() => restartLine(s.value?.supervisor?.nightRestart, t))
 const pacingText = computed(() => {
   const p = s.value?.supervisor?.uplink?.pacing
   if (!p) return '—'

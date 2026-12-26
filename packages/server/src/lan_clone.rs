@@ -98,7 +98,7 @@ pub fn candidates(me: &Me, heard: &[Heard]) -> Vec<Candidate> {
 /// skips, since this machine's own record from before a restart looks exactly like it. Proof of
 /// nothing alone. Beside another machine claiming that address over ARP (`arp.rs`, #356), a probable
 /// clone there: a copy of this disk that DHCP gave the same address.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub fn at_my_address(me: &Me, heard: &[Heard]) -> bool {
     me.ip.is_some_and(|mine| heard.iter().any(|h| other_start(me, h).is_some_and(|(_, ip)| ip == mine)))
 }

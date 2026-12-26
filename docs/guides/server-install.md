@@ -92,10 +92,17 @@ The MSI:
   `licences\pdf-tools\`;
 - opens the firewall for the version's `lgr-server.exe` on the Domain, Private and Public
   profiles, from the local subnet only (Windows marks a new network Public);
+- sets Windows' **active hours** to the hours outside the maintenance window (06:00–22:00 for the default
+  `UPDATE_WINDOW`, 22:00–06:00) and turns off their adjustment by use, so that Windows restarts the
+  machine for its own updates inside the window: see
+  [A restart of the machine](#a-restart-of-the-machine-windows);
 - refuses to downgrade. A newer MSI installs its version beside the running one and switches to it.
 
 Uninstalling (Settings, or `msiexec /x`) removes both services, the firewall rule and every
-version, and **keeps the data**.
+version. Two things stay:
+- **the data**;
+- **Windows' active hours**, as they are then. They are yours to change in Windows' settings: Windows
+  Update, Advanced options, Active hours.
 
 Commands run through the installer's copy, which hands them to the version that runs:
 `& "C:\Program Files\LGR Server\installer\lgr-server.exe" status`.
@@ -410,7 +417,7 @@ The packages install a version beside the others and point the service at it (FR
   It refuses a bundle whose signatures do not check out, an older version, and a version that
   failed here before.
 - ⚠ **Linux, 0.1.5 installed by 0.1.4** (`update apply` by hand, or 0.1.4's automatic update): its
-  [address check](#another-machine-with-this-servers-address-linux) stays off, because 0.1.4 does
+  [address check](#another-machine-with-this-servers-address) stays off, because 0.1.4 does
   not know to give a new version its file capability. `lgr-server status` reads
   `address  not watched: this binary carries no CAP_NET_RAW file capability …`. To turn it on now,
   apply the same bundle again with the same command: 0.1.5's own `update apply` gives the version
@@ -449,6 +456,28 @@ The server restarts itself instead, at night:
 - To watch it happen without waiting for the night, set a window around now
   (`UPDATE_WINDOW=00:00-23:59`) and restart the service once. ⚠ That window lets an automatic
   update install at any hour too: put it back afterwards.
+
+## A restart of the machine (Windows)
+
+Windows takes some of its updates only when the machine restarts, and it restarts the machine by itself
+outside its active hours. The server restarts nothing there: it keeps the active hours around
+`UPDATE_WINDOW`, and says when a restart waits.
+
+- **Who sets the hours:** the MSI, the first time it installs a version that does, and `lgr-server service install`. A newer MSI sets them
+  again when `UPDATE_WINDOW` was changed since and they are still the ones the server set. Hours
+  somebody changed on the machine stay as they are, and so do those of a policy of the machine.
+- **Who may change them:** anybody who signs in to the machine, in Windows' settings. With *Automatically* chosen
+  there Windows moves them by use, and the status says so.
+- Windows wants at least six whole hours a day to restart in. With a shorter window it may also restart in
+  the hours right after it, and the status says which.
+- `lgr-server status` and the server's status page (Settings → Server status) say what waits, since when,
+  and whether the active hours keep the restart in the window. Where they do not, or where Windows holds
+  none, or two settings of them that differ, they name the hours to set in Windows' settings. Two differ
+  after the MSI's first install on a machine whose own hours somebody had set before: set them once more there.
+- **After 7 nights** of the window with a restart waiting, the page and, for a linked server, its row on
+  lgrai.app's Servers page say so: restart the machine at a quiet hour. A restart or an update of the server
+  begins no new count. A night the computer is off all through the window is not counted.
+- `NIGHT_RESTART=off` in `config/api.env` leaves Windows' active hours alone.
 
 ## Setup (FR-20.18)
 
@@ -489,9 +518,9 @@ link (the old one stops working) and reopens the page with what was chosen befor
   24 hours without contact.
 - `lgr-server licence import <file>`: an air-gapped server's licence.
 
-## Another machine with this server's address (Linux)
+## Another machine with this server's address
 
-The server watches its LAN address (RFC 5227): now and then it asks the network who holds the
+On Linux the server watches its LAN address (RFC 5227): now and then it asks the network who holds the
 address, and it reads every ARP packet on that interface. If another machine answers for it,
 `lgr-server status` says so:
 
@@ -534,8 +563,26 @@ other.
     - a container or unit that drops `CAP_NET_RAW`.
 
     The server runs either way.
-- Windows needs none of this: a copy of a Windows disk keeps its MAC-based DHCP client id, gets an
-  address of its own, and the clone check sees it.
+
+### On Windows
+
+Windows checks whether another machine already uses the server's address **when the computer starts, and when
+the address is set or leased**. The server reads what Windows found, every 30 seconds, and says it in the same
+places as on Linux: an address that was already in use then, since when, and the other machine's MAC where
+Windows names it (it does for a fixed address). Windows does not use an address it found taken, so the tills do
+not reach the server until one of the two machines has another address. A conflict that is solved stays on the
+page with when it was last seen, no longer in red, as on Linux.
+
+With nothing found, the status page says just that: Windows found no other machine at the address when the
+computer started or the address was set. With the cable out it says that no LAN address is in use. When Windows'
+answer cannot be read, the status line reads `address  not watched:` and says why. A Windows without the DHCP
+client's log reads `address  not looked at:` for that part, and the rest is looked at.
+
+A server with Wi-Fi and a cable whose cable address was already taken at the start says its Wi-Fi address and
+no conflict.
+
+A copy of a Windows disk on another PC has a MAC of its own, so a router gives it an address of its own,
+and the clone check sees it there.
 
 ## Restored from a disk image or a snapshot
 
@@ -610,7 +657,7 @@ always wins, and setup never edits this file. Set something here only to change 
 | `INVOICE_NUMBER_CHECK_HOUR` | The hour of the nightly check that every invoice's stored running number still matches its number, 0 to 23, Sofia time (default 2, before the backup). It covers every organisation homed on this server and only reads: one that does not match gets an error line in the API's log under `logs/` and an audit row under `invoice-number-check`, and nothing is repaired. Not in 0.1.14 or earlier (roomler/lgr#994). |
 | `INVOICE_NUMBER_CHECK_INTERVAL_MS` | How often the server looks whether that check is due, in milliseconds (default 600000, ten minutes). `0` turns the check off. |
 | `UPDATE_WINDOW`, `UPDATE_AUTO` | The nightly update window: see [Versions and updates](#versions-and-updates). |
-| `NIGHT_RESTART` | Linux: `off` stops the server restarting itself at night for a library a security update replaced. See [Security updates](#security-updates-on-ubuntu-and-debian). |
+| `NIGHT_RESTART` | Linux: `off` stops the server restarting itself at night for a library a security update replaced. See [Security updates](#security-updates-on-ubuntu-and-debian). Windows: `off` leaves Windows' active hours alone. See [A restart of the machine](#a-restart-of-the-machine-windows). |
 | `PDF_CHROME_NO_SANDBOX` | `1` runs the PDF browser without its sandbox, for a machine that refuses it one: an Ubuntu 24.04 without the package's AppArmor profile (see [Ubuntu and Debian](#ubuntu-and-debian)). Set it only where the start check in `logs/lgr-server.log` says the browser does not print for its sandbox. Only `1` turns the sandbox off. **In the container image it is `1` unless set**, and `0` keeps the sandbox where the host grants the container a user namespace (see [PDFs in a container](#pdfs-in-a-container-the-browsers-sandbox)). |
 
 ## Behind a TLS-inspecting proxy

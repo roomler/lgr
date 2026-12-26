@@ -253,7 +253,26 @@ pub mod platform {
     }
 
     pub fn install(data: &Path, start: bool) -> Result<()> {
-        install_at(&std::env::current_exe()?, data, start, true)
+        install_at(&std::env::current_exe()?, data, false, true)?;
+        // FR-20.130: before the start, which may fail. What it could not write it says, and an install
+        // never fails for it.
+        crate::night_restart_windows::write_at_install();
+        if start {
+            start_service()?;
+        }
+        Ok(())
+    }
+
+    /// Start the service. One that runs already is started: `service install` again on a running server is no
+    /// error.
+    fn start_service() -> Result<()> {
+        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+        match manager.open_service(NAME, ServiceAccess::START).and_then(|s| s.start::<&str>(&[])) {
+            Ok(()) => Ok(()),
+            // ERROR_SERVICE_ALREADY_RUNNING
+            Err(windows_service::Error::Winapi(e)) if e.raw_os_error() == Some(1056) => Ok(()),
+            Err(e) => Err(anyhow::Error::from(e).context("starting the service")),
+        }
     }
 
     /// Register the service, or point it, at `exe`. `secure_data`: set the data directory's ACL too

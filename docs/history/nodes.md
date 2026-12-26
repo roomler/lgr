@@ -7,6 +7,36 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A Windows server says who takes its address, and that a restart waits (2026-12-26, FR-20.130, B34, #1103)
+
+**The requirement (FR-20.130):** a Windows server says that another machine had its LAN address when the computer started or the
+address was set, as Windows' own check finds it, and that a fix to the system waits for a restart. Windows restarts the machine at night, inside the maintenance window, and the
+server restarts nothing. What the server cannot read it says it cannot read.
+
+- **The address watch** (`arp_windows.rs`) reads Windows' own detection every 30 s: the server's LAN address in the state
+  Duplicate, and the conflict events of the System log and of the DHCP client's log since the boot. A look that hangs holds no
+  stop of the service, and one that is overdue is said with when it began. A leased address that comes and goes while another
+  machine holds it is one conflict, at the server's address throughout. It fills the same `state/address-conflict.json`, status, health frame and alarm as
+  the Linux watch, and looks for an advert that makes the other machine a probable copy (`lan_clone::at_my_address`).
+- **The night restart** (`night_restart_windows.rs`) says that a restart waits while Windows Update's or the servicing stack's key
+  exists, since when, and whether the active hours Windows holds keep it in the window. Seven nights raise the alarm. A
+  start that finds the machine restarted since records when, and whether that was in the window (`last`).
+- **The MSI's first install and `lgr-server service install` write Windows' active hours** as the hours outside `UPDATE_WINDOW`, 18 at most, and turn off
+  Windows' moving of them by use, as the Settings page's *Manually* does. A later MSI writes them anew when the window changed and they are still the server's own.
+  Where Windows holds two settings of them that differ, the status says that it is not certain which it follows. Never over a policy; `NIGHT_RESTART=off` leaves them alone. On a server that runs already
+  it no longer ends in an error.
+- The Server status page, the Servers page and the Nodes page say it in words of their own on Windows, in the four languages. The
+  Server status page and `lgr-server status` say that the address is not watched beside an old conflict too, and "another
+  machine" where Windows names no MAC (`server-lines.ts`, `arp::status_line`).
+- The Server status page says on Windows what Windows looked for and when, never that the address is watched
+  (`serverStatus.addressByWindows`, `addressCheck.byWindows`): a claim of an address the server already holds is recorded
+  nowhere on Windows, as a Windows 11 guest showed on 2026-12-26. A till that finds another device at the server's address is a
+  ticket of its own, on LGR Desktop.
+- After the second review: a virtual card's address taken at a start gives way to the conflict; with no address in use the page says
+  only that; the hours to set are named where Windows holds none; the count of nights outlives a start of the server; a missing
+  DHCP client's log is said as the one part not looked at; "since" of a conflict without a MAC begins anew after 15 minutes without it.
+- Off Windows nothing changed.
+
 ## A way back that somebody asks, the hub's side (2026-12-26, FR-20.128, B57 step 3, #1288)
 
 **The requirement (FR-20.128, its third part):** a till goes back to the version before because a person at it, or an administrator on the

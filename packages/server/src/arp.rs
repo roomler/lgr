@@ -1,5 +1,6 @@
 //! #356 (FR-20.51, AC 50): another machine claiming this server's LAN address. RFC 5227 address
-//! conflict detection, on Linux.
+//! conflict detection, on Linux. On Windows `arp_windows.rs` reads Windows' own detection, and records
+//! and says what it finds as this does.
 //!
 //! - **The clone `lan_clone` cannot see.** A copy of an Ubuntu master's disk keeps `/etc/machine-id`;
 //!   systemd-networkd derives its DHCP client id from it, and a router that leases by client id
@@ -195,30 +196,56 @@ pub struct Conflict {
 /// Write `state/address-conflict.json` and say what it holds. The first sighting of the same machine
 /// at the same address stays (when it began is what a person asks first), and so does "probable
 /// clone": the advert that made it one is not heard at every look.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn record(file: &Path, c: &Conflict, now: SystemTime) -> Result<serde_json::Value> {
-    let at = time::OffsetDateTime::from(now).format(&time::format_description::well_known::Rfc3339)?;
-    let (address, other) = (c.address.to_string(), mac_text(&c.other_mac));
-    let before = load(file).filter(|v| v["address"].as_str() == Some(address.as_str()) && v["otherMac"].as_str() == Some(other.as_str()));
-    let first = before.as_ref().and_then(|v| v["firstSeen"].as_str().map(str::to_string)).unwrap_or_else(|| at.clone());
-    let probable = c.probable_clone || before.as_ref().and_then(|v| v["probableClone"].as_bool()) == Some(true);
-    let v = serde_json::json!({ "at": at, "firstSeen": first, "address": address, "otherMac": other, "interface": c.interface, "probableClone": probable });
+    let v = entry(file, c, now)?;
     crate::config::write_durable(file, v.to_string().as_bytes(), 0o644)?;
     Ok(v)
+}
+
+/// What [`record`] writes for `c`, beside what `file` holds. A conflict without a MAC, which Windows' watch alone
+/// records, goes on only while the one before was not given up.
+pub fn entry(file: &Path, c: &Conflict, now: SystemTime) -> Result<serde_json::Value> {
+    let at = time::OffsetDateTime::from(now).format(&time::format_description::well_known::Rfc3339)?;
+    let (address, other) = (c.address.to_string(), mac_text(&c.other_mac));
+    let before = load(file)
+        .filter(|v| v["address"].as_str() == Some(address.as_str()) && v["otherMac"].as_str() == Some(other.as_str()))
+        .filter(|v| c.other_mac != crate::arp_windows::UNKNOWN_MAC || !crate::arp_windows::given_up(v, now));
+    let first = before.as_ref().and_then(|v| v["firstSeen"].as_str().map(str::to_string)).unwrap_or_else(|| at.clone());
+    let probable = c.probable_clone || before.as_ref().and_then(|v| v["probableClone"].as_bool()) == Some(true);
+    Ok(serde_json::json!({ "at": at, "firstSeen": first, "address": address, "otherMac": other, "interface": c.interface, "probableClone": probable }))
 }
 
 pub fn load(file: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
 }
 
-/// What `Supervisor::status` says of the watch: null where it never runs (Windows, macOS).
+/// What `Supervisor::status` says of the watch: null where it never runs (macOS).
 static STATUS: Mutex<serde_json::Value> = Mutex::new(serde_json::Value::Null);
 
 pub fn status() -> serde_json::Value {
     STATUS.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
-fn set_status(v: serde_json::Value) {
+pub(crate) fn set_status(v: serde_json::Value) {
     *STATUS.lock().unwrap_or_else(|p| p.into_inner()) = v;
+}
+
+/// What `lgr-server status` prints of the watch: that it is off, whatever it recorded before, the last
+/// conflict, and the part it does not look at. Nothing while it is on and has recorded none.
+pub fn status_line(check: &serde_json::Value) -> Option<String> {
+    let off = (check["on"].as_bool() == Some(false)).then(|| format!("not watched: {}", check["reason"].as_str().unwrap_or("?")));
+    let c = &check["conflict"];
+    let conflict = c.is_object().then(|| {
+        let said = |key: &str| c[key].as_str().unwrap_or("?").to_string();
+        // Windows does not always say whose the other is.
+        let other = Some(said("otherMac")).filter(|m| *m != mac_text(&[0; 6])).unwrap_or_else(|| "another machine".into());
+        let clone = if c["probableClone"].as_bool() == Some(true) { "  PROBABLY A CLONE" } else { "" };
+        format!("{} claimed by {other} since {} (last {}){clone}", said("address"), said("firstSeen"), said("at"))
+    });
+    let part = check["notLookedAt"].as_str().map(|part| format!("not looked at: {part}"));
+    let said: Vec<String> = [off, conflict, part].into_iter().flatten().collect();
+    (!said.is_empty()).then(|| format!("  address  {}", said.join("; ")))
 }
 
 /// CAP_NET_RAW, as the kernel numbers it.
@@ -277,7 +304,10 @@ pub fn open_before_threads() {
 pub async fn run(node: Option<String>, boot: Option<String>, file: PathBuf) {
     #[cfg(target_os = "linux")]
     linux::watch_with(linux::socket(), linux::mdns_socket(), node, boot, file, linux::here_now).await;
-    #[cfg(not(target_os = "linux"))]
+    // FR-20.130: Windows' own detection of a conflict, read (`arp_windows.rs`).
+    #[cfg(windows)]
+    crate::arp_windows::run(node, boot, file).await;
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = (node, boot, file);
 }
 
@@ -1137,6 +1167,20 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_status_command_prints_of_the_watch() {
+        let line = |v: serde_json::Value| status_line(&v);
+        let conflict = |mac: &str, clone: bool| serde_json::json!({ "address": "192.0.2.10", "otherMac": mac, "firstSeen": "A", "at": "B", "probableClone": clone });
+        assert_eq!(line(serde_json::Value::Null), None);
+        assert_eq!(line(serde_json::json!({ "on": true, "conflict": null })), None);
+        assert_eq!(line(serde_json::json!({ "on": false, "reason": "shut", "conflict": null })).as_deref(), Some("  address  not watched: shut"));
+        let named = conflict("02:00:00:ab:cd:ef", true);
+        assert_eq!(line(serde_json::json!({ "on": true, "conflict": named })).as_deref(), Some("  address  192.0.2.10 claimed by 02:00:00:ab:cd:ef since A (last B)  PROBABLY A CLONE"));
+        let unnamed = conflict("00:00:00:00:00:00", false);
+        assert_eq!(line(serde_json::json!({ "on": false, "reason": "shut", "conflict": unnamed })).as_deref(), Some("  address  not watched: shut; 192.0.2.10 claimed by another machine since A (last B)"));
+        assert_eq!(line(serde_json::json!({ "on": true, "conflict": null, "notLookedAt": "the log" })).as_deref(), Some("  address  not looked at: the log"));
+    }
 
     const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
     const THEIRS: [u8; 6] = [0x52, 0x54, 0x00, 0xab, 0xcd, 0xef];

@@ -134,8 +134,8 @@ describe('a master\'s status page (P3-8b)', () => {
       children: [{ name: 'mongod', state: 'running', failures: 0 }, { name: 'api', state: 'running', failures: 1 }],
       uplink: { interactive: 'connected', bulk: 'connected', pacing: { rateBytesPerSec: 65536, delayMs: 12 } },
       update: { state: 'deferred', running: '0.9.0', available: '0.9.1', reason: 'a till is open', blockedWindows: 2, alarm: false, supto: '1', suptoWaiting: null },
-      addressCheck: { on: true, reason: null, address: '10.0.0.5', conflict: { address: '10.0.0.5', otherMac: '52:54:00:ab:cd:ef', probableClone: true, current: true } },
-      nightRestart: { since: '2026-10-22T07:00:00Z', waiting: 'waits: 2 POS session(s) open', blockedNights: 7, alarm: true },
+      addressCheck: { on: true, reason: null, address: '10.0.0.5', conflict: { address: '10.0.0.5', otherMac: '52:54:00:ab:cd:ef', probableClone: true, current: true }, byWindows: false, notLookedAt: null },
+      nightRestart: { since: '2026-10-22T07:00:00Z', waiting: 'waits: 2 POS session(s) open', blockedNights: 7, alarm: true, byWindows: false },
       disk: { freeBytes: 40 * 2 ** 30, totalBytes: 100 * 2 ** 30 },
       // A new server: its oplog has not wrapped. And a supervisor from before the routine says
       // nothing of the database.
@@ -202,6 +202,36 @@ describe('a master\'s status page (P3-8b)', () => {
     // A supervisor from before the routine says nothing of it.
     writeStatus(now, licences, { database: null })
     expect((await read()).database).toBeNull()
+  }, 60_000)
+
+  it('on Windows, that its address check is Windows\' own (FR-20.130)', async () => {
+    const { aId, licences } = await twoOrgs()
+    const now = new Date()
+    // As `arp_windows.rs` publishes it.
+    writeStatus(now, licences, { addressCheck: { on: true, by: 'windows', address: '192.0.2.10', interface: 'Ethernet', conflict: null } })
+    const s: any = await serverStatus(aId, now)
+    expect(s.supervisor.addressCheck).toEqual({ on: true, reason: null, address: '192.0.2.10', conflict: null, byWindows: true, notLookedAt: null })
+    // A Windows without the DHCP client's log: which part is not looked at, the rest is.
+    const notLookedAt = 'the DHCP client\'s log, which this Windows does not have'
+    writeStatus(now, licences, { addressCheck: { on: true, by: 'windows', address: '192.0.2.10', interface: 'Ethernet', conflict: null, notLookedAt } })
+    expect((await serverStatus(aId, now) as any).supervisor.addressCheck).toEqual({ on: true, reason: null, address: '192.0.2.10', conflict: null, byWindows: true, notLookedAt })
+  }, 60_000)
+
+  it('on Windows, that the machine waits to be restarted by Windows itself (FR-20.130)', async () => {
+    const { aId, licences } = await twoOrgs()
+    const now = new Date()
+    const waiting = 'waits for Windows to restart the machine in the maintenance window, 22:00-06:00 (active hours 06:00-22:00)'
+    // As `night_restart_windows.rs` publishes it; the active hours null when it cannot read them.
+    for (const activeHours of [{ start: 6, end: 22, by: 'server', keepsWindow: true, moved: false }, null]) {
+      writeStatus(now, licences, { nightRestart: { enabled: true, window: '22:00-06:00', pending: true, libraries: ['RebootPending'], processes: [], since: '2026-12-20T21:00:00Z', waiting, blockedNights: 2, alarm: false, last: null, activeHours, unread: null } })
+      const s: any = await serverStatus(aId, now)
+      expect(s.supervisor.nightRestart).toEqual({ since: '2026-12-20T21:00:00Z', waiting, blockedNights: 2, alarm: false, byWindows: true })
+    }
+    // It cannot tell whether one waits, and knew of one before: nothing is said to wait since then.
+    const cannot = 'this server cannot tell whether Windows waits to restart the machine: the key is shut'
+    writeStatus(now, licences, { nightRestart: { enabled: true, window: '22:00-06:00', pending: true, libraries: [], processes: [], since: '2026-12-20T21:00:00Z', waiting: cannot, blockedNights: 2, alarm: false, last: null, activeHours: null, unread: 'the key is shut' } })
+    const s: any = await serverStatus(aId, now)
+    expect(s.supervisor.nightRestart).toEqual({ since: null, waiting: cannot, blockedNights: 2, alarm: false, byWindows: true })
   }, 60_000)
 
   it('a version the server refused to switch to, with or without an offer for it (P1-2)', async () => {
