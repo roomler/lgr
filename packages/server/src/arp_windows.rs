@@ -266,6 +266,8 @@ pub struct Watch<S> {
     unreadable: bool,
     /// The server's LAN address, as the last look knew it.
     known: Option<Ipv4Addr>,
+    /// A look found `known` in use on the card that reaches the internet: it is no other card's by chance.
+    sure: bool,
     taken: Option<Taken>,
     /// The times of the events that were ahead of the clock when they were read: each is dealt with once. The
     /// newest are kept beside the record, for the next start, which reads the log back.
@@ -278,7 +280,7 @@ impl<S: Stack> Watch<S> {
     pub fn new(stack: S, node: Option<String>, boot: Option<String>, file: PathBuf) -> Self {
         let shown = load(&file);
         let ahead = shown.iter().flat_map(|v| v["ahead"].as_array()).flatten().filter_map(|t| parsed(t.as_str()?)).collect();
-        Self { stack, node, boot, file, shown, last: None, named: HashMap::new(), warned: HashMap::new(), written: None, looked: None, unreadable: false, known: None, taken: None, ahead, told: None }
+        Self { stack, node, boot, file, shown, last: None, named: HashMap::new(), warned: HashMap::new(), written: None, looked: None, unreadable: false, known: None, sure: false, taken: None, ahead, told: None }
     }
 
     /// One look at them all, and what the status says after it. Blocking.
@@ -335,6 +337,13 @@ impl<S: Stack> Watch<S> {
     /// The one known before stays for as long as another machine holds it. At a start there is none known: then it
     /// is the one held by another machine, on the card that reaches the internet if Windows says which, unless
     /// that card has an address in use. One that comes and goes is still held ([`Taken`]).
+    ///
+    /// ⚠ A look that finds no LAN address in use yet (a start before Windows' check ended, the cable out) is told another
+    /// card's, a virtual one's, say. So the address known gives way to a Duplicate one on the card that reaches the
+    /// internet, and to any while no look found it on that card itself.
+    ///
+    /// Not said, by design: with Wi-Fi beside the cable, a start that finds the cable's address taken has the
+    /// Wi-Fi's for the server's. So it is with any other card for as long as Windows names that one as the way out.
     fn lan_address(&mut self, rows: &[Row], told: Option<Ipv4Addr>, now: SystemTime) -> Option<Ipv4Addr> {
         if self.taken.as_mut().is_some_and(|t| !t.holds(rows, now)) {
             (self.taken, self.known) = (None, None);
@@ -348,14 +357,17 @@ impl<S: Stack> Watch<S> {
         self.known
     }
 
-    fn told_or_held(&self, rows: &[Row], told: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+    fn told_or_held(&mut self, rows: &[Row], told: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
         let held = |a: Ipv4Addr| rows.iter().any(|r| r.duplicate && r.address == a);
         if self.known.is_some_and(held) {
             return self.known;
         }
-        let in_use = told.is_some() && (told == self.known || rows.iter().any(|r| r.internet && !r.duplicate && Some(r.address) == told));
+        let way_out = rows.iter().any(|r| r.internet && !r.duplicate && Some(r.address) == told);
+        let as_before = told == self.known && self.sure && !rows.iter().any(|r| r.duplicate && r.internet);
         let taken = || rows.iter().filter(|r| r.duplicate && !r.address.is_link_local()).max_by_key(|r| r.internet).map(|r| r.address);
-        if in_use { told } else { taken().or(told) }
+        let here = if way_out || as_before { told } else { taken().or(told) };
+        self.sure = way_out || (self.sure && here == self.known);
+        here
     }
 
     /// The newest conflict of `events` at an address of the server (`servers`) that is not recorded yet. An event
@@ -993,6 +1005,15 @@ mod tests {
         w.stack.rows = Ok(vec![other_card(VIRTUAL, true), row(false)]);
         assert!(w.look(at(60))["conflict"].is_null());
         assert_eq!(w.look(at(90))["conflict"]["address"], "192.0.2.10");
+        // The internet is gone since: what was found on its card stays the server's, and another card's conflict its own.
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = watch(&dir, fake(false, vec![]));
+        w.look(at(60));
+        w.stack.rows = Ok(vec![other_card(VIRTUAL, true), Row { internet: false, ..row(false) }]);
+        for secs in [90, 120] {
+            let said = w.look(at(secs));
+            assert_eq!((said["address"].as_str(), &said["conflict"]), (Some("192.0.2.10"), &serde_json::Value::Null));
+        }
     }
 
     /// Windows does not use an address another machine holds, so what the tills are told falls to another card's.
@@ -1061,6 +1082,83 @@ mod tests {
                 let said = look(&phases[i % phases.len()], 60 + 30 * i as u64);
                 assert_eq!((said["on"].as_bool(), said["address"].as_str(), said["interface"].as_str()), (Some(true), Some("192.0.2.10"), Some("Ethernet")), "{case}, look {i}");
                 assert_eq!((said["conflict"]["address"].as_str(), said["conflict"]["firstSeen"].as_str()), (Some("192.0.2.10"), Some("2027-01-15T00:00:30Z")), "{case}, look {i}");
+            }
+        }
+    }
+
+    /// The turns of that guest over 67.5 s, as read there: when, and the states of the leased address and of 169.254.
+    const TURNS: [(f64, &str); 21] = [
+        (0.0, "duplicate"),
+        (3.05, "none"),
+        (6.13, "tentative"),
+        (10.71, "own"),
+        (13.79, "duplicate"),
+        (16.85, "none"),
+        (19.91, "tentative"),
+        (22.97, "own"),
+        (26.04, "in use"),
+        (27.58, "duplicate"),
+        (29.12, "none"),
+        (33.7, "tentative"),
+        (36.77, "own"),
+        (39.85, "duplicate"),
+        (42.93, "none"),
+        (47.53, "tentative"),
+        (50.59, "own"),
+        (53.66, "duplicate"),
+        (56.74, "none"),
+        (59.8, "tentative"),
+        (64.44, "own"),
+    ];
+    const TURNS_END: f64 = 67.53;
+
+    /// A start whose first looks find no LAN address in use takes a virtual card's as the server's. The conflict is said
+    /// all the same, whenever in the turns of a lease the server starts, and for a fixed address whose check had not
+    /// ended yet. Windows may name that card at first as the one the internet is reached by, or none.
+    #[test]
+    fn a_second_cards_address_taken_at_a_start_gives_way_to_the_conflict() {
+        const VIRTUAL: Ipv4Addr = Ipv4Addr::new(172, 20, 16, 1);
+        let own = Row { address: Ipv4Addr::new(169, 254, 192, 200), ..row(false) };
+        let rows = |state: &str| match state {
+            "duplicate" => vec![row(true)],
+            "in use" => vec![row(false)],
+            "tentative" | "own" => vec![own.clone()],
+            _ => vec![],
+        };
+        // (which card Windows names, whether it is the server's after so many seconds; the latest the conflict may be said)
+        for (named, server_after, said_by) in [("the server's", Some(0.0), 420.0), ("the other at first", Some(600.0), 1020.0), ("none", None, 420.0)] {
+            for fixed in [true, false] {
+                let mut missed = vec![];
+                for start in 0..60 {
+                    let dir = tempfile::tempdir().unwrap();
+                    let mut w = watch(&dir, fake(false, vec![]));
+                    let mut found = None;
+                    let mut secs = 0.0;
+                    while secs < 3600.0 {
+                        let turn = (secs + f64::from(start) * TURNS_END / 60.0) % TURNS_END;
+                        let state = match fixed {
+                            true if secs <= f64::from(start) => "none",
+                            true => "duplicate",
+                            false => TURNS.iter().rev().find(|(from, _)| *from <= turn).unwrap().1,
+                        };
+                        let server_named = server_after.is_some_and(|after| secs >= after);
+                        let mut now: Vec<Row> = rows(state).into_iter().map(|r| Row { internet: server_named, ..r }).collect();
+                        now.push(Row { internet: server_after.is_some() && !server_named, ..other_card(VIRTUAL, false) });
+                        w.stack.here = Some(if now.contains(&Row { internet: server_named, ..row(false) }) && (server_named || server_after.is_none()) { LAN } else { VIRTUAL });
+                        w.stack.rows = Ok(now);
+                        let said = w.look(at(0) + Duration::from_secs_f64(secs));
+                        if !said["conflict"].is_null() {
+                            assert_eq!((said["address"].as_str(), said["conflict"]["address"].as_str()), (Some("192.0.2.10"), Some("192.0.2.10")), "{named}, fixed {fixed}, start {start}");
+                            found = Some(secs);
+                            break;
+                        }
+                        secs += 30.1;
+                    }
+                    if found.is_none_or(|secs| secs > said_by) {
+                        missed.push((start, found));
+                    }
+                }
+                assert!(missed.is_empty(), "named: {named}, fixed {fixed}: {} of 60 starts missed: {missed:?}", missed.len());
             }
         }
     }
