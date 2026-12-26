@@ -160,7 +160,7 @@ impl TurnState {
     /// The way back to make now: a person's first, then an administrator's, then a check's.
     pub fn back_due(&self, running: &str, now: i64) -> Option<AskedBack> {
         // ⚠ A second question with no answer is asked again first, whoever still asks (a restart too).
-        let open = self.held.as_ref().filter(|h| h.asks_again()).and_then(|h| h.asked_back.clone());
+        let open = self.held.as_ref().filter(|h| h.asks_again()).and_then(|h| h.back_ask().cloned());
         let of = |by: BackBy| self.backs.iter().find(|b| b.by == by && same_version(&b.from, running));
         if let Some(open) = open {
             // ⚠ For the person where one waits: what comes of it is their answer, or none lets them go alone.
