@@ -873,7 +873,8 @@ pub static HERE: Process = Process::new();
 
 /// Section 7: why the way back of the turn kept was not made, once that is certain: its yes was had and its
 /// installer never began in this run, or one was about to start, none runs, and Y still does. ⚠ Only for a hub
-/// that knows the word: else as built, an administrator ends the turn.
+/// that knows the word: else as built, an administrator ends the turn. Two holes are left open, both unlikely: an
+/// installer's grandchild still at work once both its parents ended, and a child of one whose process id was not kept.
 pub fn not_made_due(h: &HeldTurn, running: &str, stuck: Option<&Stuck>, no_installer: impl Fn(&HeldTurn) -> bool) -> Option<String> {
     if h.not_made.is_some() || h.hub_ended || h.word.is_some() || h.alone.is_some() || !same_version(running, &h.version) {
         return None;

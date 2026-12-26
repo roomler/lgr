@@ -225,6 +225,26 @@ fn mine(step: HeldStep) -> HeldTurn {
     HeldTurn { step, ..HeldTurn::confirmed("T1", Y, T0) }
 }
 
+/// A `no` to the second question of the till's own turn: a press alone leaves it where its check had it.
+#[test]
+fn a_turn_that_is_stale_goes_on_with_its_check_where_a_press_alone_had_it() {
+    let pressed = || HeldTurn { pressed: Some(asked(BackBy::Person)), confirm_sent: true, ui: true, ..mine(HeldStep::Failed) };
+    let after = |h: HeldTurn, stale: bool| {
+        let mut s = TurnState { held: Some(h), ..Default::default() };
+        s.second_refused("T0", stale);
+        assert!(s.held.as_ref().unwrap().confirm_sent, "another turn's");
+        s.second_refused("T1", stale);
+        let h = s.held.unwrap();
+        assert!(!h.confirm_sent && h.ui, "its verdict stands");
+        (h.step, h.pressed.is_some(), h.hub_ended)
+    };
+    assert_eq!(after(pressed(), true), (HeldStep::Started, false, false));
+    assert_eq!(after(pressed(), false), (HeldStep::Failed, true, false));
+    // Its check failed, or the hub gave the turn back with the check's verdict: it is over.
+    assert_eq!(after(HeldTurn { check_failed: true, ..pressed() }, true), (HeldStep::Failed, true, true));
+    assert_eq!(after(HeldTurn { check_over: true, ..pressed() }, true), (HeldStep::Failed, true, true));
+}
+
 #[test]
 fn a_way_back_that_is_asked_goes_by_the_question_the_notice_and_the_hubs_second_yes() {
     let t = till();

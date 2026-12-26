@@ -551,6 +551,9 @@ impl Desk for Run<'_> {
         self.in_hand.get()
     }
     fn set_window(&self, open: bool) -> bool {
+        // ⚠ The loop that asks runs beside this one: nothing is woken before the state it says.
+        let woken = change(self, |t| t.backs.iter().any(|b| b.waits.as_deref() == Some(WINDOW_OPEN) && b.after.is_none()));
+        assert!(!woken, "asked again before its window is said to be closed");
         self.w.said_open.replace(Some(open)) != Some(open)
     }
     fn reload_page(&self) {
@@ -967,14 +970,16 @@ fn a_verdict_not_acknowledged_beside_a_way_back_is_said_again_and_counts_for_not
 #[test]
 fn a_yes_the_till_never_heard_is_asked_for_again_at_once() {
     let steps = |w: &World| w.hub.borrow().asked.iter().map(|q| q.step).collect::<Vec<_>>();
-    for step in [HeldStep::Started, HeldStep::Failed, HeldStep::Asked] {
+    // (one the shell took to be ended is given again too: the hub names it as its own)
+    let kept = [(HeldStep::Started, false), (HeldStep::Started, true), (HeldStep::Failed, false), (HeldStep::Failed, true), (HeldStep::Asked, false)];
+    for (step, ended) in kept {
         let unheard = |fault, at| {
             let w = world(fault, at);
             w.own_turn();
             w.hub.borrow_mut().turn.as_mut().unwrap().at = At::GoingBack;
             let b = AskedBack::new("p1", BackBy::Person, Y, X);
             let mut held = w.state().held.unwrap();
-            held.step = step;
+            (held.step, held.hub_ended) = (step, ended);
             if step == HeldStep::Asked {
                 held = HeldTurn::asked_back("T1", &b, false, 0);
             }
