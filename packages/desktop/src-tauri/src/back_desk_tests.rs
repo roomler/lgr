@@ -149,6 +149,8 @@ enum Fault {
     DiskFull,
     /// X's installer proves itself no more.
     Damaged,
+    /// The hub ends its turn.
+    TurnEnds,
 }
 
 struct World {
@@ -252,6 +254,7 @@ impl Run<'_> {
             Fault::CalledOff => w.off.set(call_off(self) && w.spawned.get() == 0),
             Fault::ServerGone => w.hub.borrow_mut().away = true,
             Fault::DiskFull => w.disk(true),
+            Fault::TurnEnds => w.hub.borrow_mut().turn = None,
             Fault::Damaged => w.valid.set(false),
             Fault::Restart => std::panic::resume_unwind(Box::new(Ends)),
         }
@@ -684,6 +687,77 @@ fn an_administrators_ask_is_answered_goes_and_is_not_tried_twice() {
     assert_eq!((answer(&r).as_deref(), w.state().backs.len(), w.notices.get()), (Some("cannot"), 0, 1));
 }
 
+/// A withdrawal and the next ask come together, in either order: each is answered by its own id.
+#[test]
+fn a_withdrawal_and_a_new_ask_are_both_answered() {
+    for withdrawn_first in [true, false] {
+        let w = world(Fault::None, 0);
+        let r = w.run(Y);
+        admin_says(&r, &admin("a1"));
+        let mut said = vec![AdminSays::Withdrawn { id: "a1".into() }, admin("a2")];
+        if !withdrawn_first {
+            said.reverse();
+        }
+        said.iter().for_each(|x| admin_says(&r, x));
+        assert_eq!(w.state().backs.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["a2"]);
+        let mut answers = vec![];
+        for _ in 0..3 {
+            let mut report = ReportExtras::default();
+            on_report(&r, &mut report);
+            let Some(a) = report.back_answer.clone() else { break };
+            heard(&r, &report, &SelfReported { back: Some(a.id.clone()), ..Default::default() });
+            answers.push((a.id, serde_json::to_value(a.answer).unwrap().as_str().unwrap().to_string()));
+        }
+        assert_eq!(answers, [("a1".to_string(), "withdrawn".to_string()), ("a2".into(), "taken".into())]);
+    }
+    // The withdrawn ask said again, late, is not taken.
+    let w = world(Fault::None, 0);
+    let r = w.run(Y);
+    for x in [admin("a1"), AdminSays::Withdrawn { id: "a1".into() }, admin("a1")] {
+        admin_says(&r, &x);
+    }
+    assert_eq!((w.state().backs.len(), answer(&r).as_deref()), (0, Some("withdrawn")));
+}
+
+/// Section 10: at `going_back` the hub acknowledges no verdict but `back`: it is no hub from before the check.
+#[test]
+fn a_verdict_not_acknowledged_beside_a_way_back_is_said_again_and_counts_for_nothing() {
+    let unheard = |step: HeldStep| {
+        let w = world(Fault::None, 0);
+        check_failed(&w);
+        let r = w.run(Y);
+        change(&r, |t| t.held = Some(HeldTurn { step, ..HeldTurn::confirmed("T1", Y, 0) }));
+        let sent = w.check.borrow().report.clone();
+        for _ in 0..9 {
+            heard(&r, &ReportExtras { check: sent.clone(), ..Default::default() }, &SelfReported::default());
+        }
+        let (n, owed) = (w.check.borrow().unheard, w.check.borrow().report.is_some());
+        (n, owed)
+    };
+    assert_eq!((unheard(HeldStep::GoingBack), unheard(HeldStep::Started)), ((0, true), (9, true)));
+}
+
+/// `stale`: the hub ended its turn (its check passed, *Release again*). The press that still stands asks anew.
+#[test]
+fn a_stale_second_question_starts_from_the_first_again() {
+    for own in [false, true] {
+        let w = world(Fault::None, 0);
+        if own {
+            w.own_turn();
+        }
+        w.hub.borrow_mut().admin_asks.push("a1".into());
+        let r = w.run(Y);
+        press(&r, X).unwrap();
+        // Its first question is answered, and the turn is gone before the second.
+        w.fault.set(Fault::TurnEnds);
+        w.fault_at.set(4);
+        let r = lives(&w, r, |r| r.round(), 1);
+        assert_eq!((r.version, w.spawned.get(), r.sells()), (Y, 0, true));
+        let r = lives(&w, r, |r| r.round(), 5);
+        assert_eq!((r.version, w.state().held, w.hub.borrow().turn.clone()), (X, None, None), "own={own}");
+    }
+}
+
 #[test]
 fn a_withdrawn_ask_goes_nowhere_and_says_so() {
     // Before it is due, and while its first question is on its way.
@@ -880,6 +954,7 @@ fn what_sells_is_named_and_a_server_that_cannot_tell_leaves_it_to_the_person() {
     assert_eq!(see(vec![no("sells", &[PAGE_UNHEARD]); 13]), ("alone", "cannot_tell".into(), 1));
     let minutes = (UNTOLD_SECS / 61) as usize;
     assert_eq!(see(vec![no("home_elsewhere", &[]); minutes]).0, "waits");
+    assert_eq!(see(vec![no("sells", &["unknown"]); minutes + 2]).0, "alone", "a hub that could not read it");
     assert_eq!(see(vec![no("home_elsewhere", &[]); minutes + 2]).0, "alone");
     assert_eq!(see(vec![no("turn_held", &[]); minutes + 2]).0, "waits", "another till installs");
     let mut broken = vec![no("server_on_trial", &[]); minutes + 2];

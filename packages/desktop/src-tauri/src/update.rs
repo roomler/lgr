@@ -2538,6 +2538,9 @@ pub struct TurnState {
     /// Row 92: the answer to the administrator's last ask, kept before it is said.
     #[serde(default)]
     pub back_answer: Option<crate::way_back::KeptAnswer>,
+    /// Withdrawals of an administrator the hub does not know to be answered yet, by id.
+    #[serde(default)]
+    pub withdrawn: Vec<String>,
     /// The version a failed check sends back no more by itself: its way back was not made, or the hub does not
     /// know its verdict. A person decides.
     #[serde(default)]

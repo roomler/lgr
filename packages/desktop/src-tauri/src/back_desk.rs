@@ -324,7 +324,14 @@ pub fn heard(d: &dyn Desk, said: &ReportExtras, answer: &crate::enroll::SelfRepo
         heard_check(d, sent, answer.check.as_deref());
     }
     if let (Some(sent), Some(id)) = (&said.back_answer, &answer.back) {
-        change(d, |t| t.back_answer_heard(sent, id));
+        let more = change(d, |t| {
+            t.back_answer_heard(sent, id);
+            t.back_answer_to_say().is_some_and(|next| next != *sent)
+        });
+        if more {
+            // Another ask's: a report carries one.
+            update::say_now();
+        }
     }
 }
 
@@ -363,6 +370,12 @@ pub fn heard_word(d: &dyn Desk, word: &update::TurnWord, ack: &update::WordAck) 
 
 /// B57: the answer to a report that carried the verdict `sent` (`ack`: the id the hub stored).
 fn heard_check(d: &dyn Desk, sent: &crate::check::UpdateCheck, ack: Option<&str>) {
+    // Section 10: from the yes of a way back until that is over the hub acknowledges no verdict but `back`. It is
+    // no hub from before the check for that: the verdict is said again, and nothing is counted.
+    let goes_back = |h: &HeldTurn| h.step == HeldStep::GoingBack || h.asks_again();
+    if ack.is_none() && change(d, |t| t.held.as_ref().is_some_and(goes_back)) {
+        return;
+    }
     let (mut had, mut passes) = (None, None);
     d.check(&mut |c| {
         had = c.heard(sent, ack);

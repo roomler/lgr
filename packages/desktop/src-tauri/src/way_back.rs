@@ -363,14 +363,18 @@ impl TurnState {
         self.back_answer = Some(KeptAnswer { said, heard: false });
     }
 
-    /// Section 8: the administrator withdrew the ask `id`: dropped, and said so. ⚠ An answer the hub has not
-    /// heard to another ask is not overwritten: the withdrawal comes again on the next socket.
+    /// Section 8: the administrator withdrew the ask `id`: dropped, and answered. ⚠ Beside the answer to another
+    /// ask, which may come with it: each is answered by its own id (section 10).
     pub fn admin_withdraws(&mut self, id: &str) {
         self.back_over(id);
         self.unasked();
-        if self.back_answer.as_ref().is_none_or(|k| k.heard || k.said.id == id) {
-            let said = BackAnswer { id: id.to_string(), answer: BackTaken::Withdrawn, reason: None };
-            self.back_answer = Some(KeptAnswer { said, heard: false });
+        let said = BackAnswer { id: id.to_string(), answer: BackTaken::Withdrawn, reason: None };
+        if let Some(k) = self.back_answer.as_mut().filter(|k| k.said.id == id) {
+            // The same ask said again is answered so too, and not taken.
+            *k = KeptAnswer { said, heard: true };
+        }
+        if !self.withdrawn.iter().any(|w| w == id) {
+            self.withdrawn.push(id.to_string());
         }
     }
 
@@ -382,12 +386,19 @@ impl TurnState {
     }
 
     pub fn back_answer_to_say(&self) -> Option<BackAnswer> {
-        self.back_answer.as_ref().filter(|k| !k.heard).map(|k| k.said.clone())
+        let withdrawn = self.withdrawn.first().map(|id| BackAnswer { id: id.clone(), answer: BackTaken::Withdrawn, reason: None });
+        withdrawn.or_else(|| self.back_answer.as_ref().filter(|k| !k.heard).map(|k| k.said.clone()))
     }
 
     /// The hub has `sent`. ⚠ Only that very answer: `taken` acknowledged is not `cannot` acknowledged.
     pub fn back_answer_heard(&mut self, sent: &BackAnswer, id: &str) {
-        if let Some(k) = self.back_answer.as_mut().filter(|k| k.said == *sent && k.said.id == id) {
+        if sent.id != id {
+            return;
+        }
+        if sent.answer == BackTaken::Withdrawn {
+            self.withdrawn.retain(|w| w != id);
+        }
+        if let Some(k) = self.back_answer.as_mut().filter(|k| k.said == *sent) {
             k.heard = true;
         }
     }
