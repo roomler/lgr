@@ -189,6 +189,51 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await expect(page.getByTestId('rollout-state')).not.toContainText('rolled_back')
   })
 
+  test('each till\'s check after its update is shown with its reasons; one that came to nothing holds the rollout, with Go on without it and Stop (FR-20.128)', async ({ page }) => {
+    await loginAsAdmin(page)
+    const passed = { result: 'passed' }
+    const none = { turn: null, firstTillId: null, waiting: [] }
+    const at = new Date().toISOString()
+    const held = { desktopId: TILL_A, at, outcome: 'held', holds: true, page: { result: 'not_made', reason: 'server_changed' }, bridge: passed, printer: { result: 'not_made', reason: 'moon_phase' } }
+    const owed = { desktopId: TILL_B, at, outcome: 'printer_owed', holds: false, page: passed, bridge: passed, printer: { result: 'not_made', reason: 'silent_before' } }
+    const state: Parameters<typeof stub>[1] = { rollout: rollout({ ...none, checks: [held, owed] }) }
+    state.act = () => {
+      state.rollout = rollout({ ...none, skipped: [TILL_A], checks: [{ ...held, holds: false }, owed] })
+      return { json: { ok: true } }
+    }
+    const sent = await stub(page, state)
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    const of = (till: string) => page.locator(`[data-testid="rollout-check"][data-till="${till}"]`)
+    await expect(page.getByTestId('rollout-state')).toHaveText(/On hold/)
+    await expect(page.getByTestId('rollout-holds')).toContainText('The check of TILL-A after its update could not be finished')
+    await expect(of(TILL_A)).toContainText('TILL-A: its check could not be finished')
+    // A reason the page has no words for stands as it came.
+    await expect(of(TILL_A)).toContainText('Page: not checked (the server was updated meanwhile) · Link to the fiscal device: passed · Printer: not checked (moon_phase)')
+    await expect(of(TILL_B)).toContainText('its printer has not answered yet')
+    await expect(of(TILL_B)).toContainText('Printer: not checked (it did not answer before the update either)')
+    await expect(page.getByTestId('rollout-stop')).toBeVisible()
+    await page.getByTestId('desktops-rollout').screenshot({ path: test.info().outputPath('held-card.png') })
+
+    await page.getByTestId('rollout-go-on').click()
+    await expect.poll(() => sent).toEqual(['POST /1.2.3/go-on {}'])
+    // Gone on without: its check stays shown, and holds nothing.
+    await expect(page.getByTestId('rollout-holds')).toHaveCount(0)
+    await expect(page.getByTestId('rollout-go-on')).toHaveCount(0)
+    await expect(page.getByTestId('rollout-state')).toHaveText(/Tills take it one at a time/)
+    await expect(of(TILL_A)).toBeVisible()
+  })
+
+  test('a stop by a failed check says which one, in words (FR-20.128)', async ({ page }) => {
+    await loginAsAdmin(page)
+    const checks = [{ desktopId: TILL_A, at: new Date().toISOString(), outcome: 'back', holds: false, page: { result: 'passed' }, bridge: { result: 'failed' }, printer: { result: 'not_made' } }]
+    await stub(page, { rollout: rollout({ state: 'stopped', stoppedBy: 'failure', stopReason: 'check_bridge', turn: null, firstTillId: null, waiting: [], failed: [{ desktopId: TILL_A, reason: 'check_bridge' }], checks }) })
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+    await expect(page.getByTestId('rollout-state')).toContainText('the link to the fiscal device did not come back')
+    await expect(page.getByTestId('rollout-check')).toContainText('Link to the fiscal device: failed · Printer: not checked')
+    await expect(page.getByTestId('rollout-go-on')).toHaveCount(0)
+  })
+
   test('a till that has waited a day for a free moment is marked; after three days it is listed with the advice', async ({ page }) => {
     await loginAsAdmin(page)
     await stub(page, { rollout: rollout() })
