@@ -1544,6 +1544,10 @@ pub struct ReportExtras {
     pub check: Option<crate::check::UpdateCheck>,
     /// B57: the version that runs is on trial, with no verdict yet.
     pub trial: Option<crate::check::UpdateTrial>,
+    /// B57: the version the till can go back to (`null` said too: none).
+    pub way_back_to: Option<String>,
+    /// B57, row 92: the answer to an administrator's ask, until the hub has it.
+    pub back_answer: Option<crate::way_back::BackAnswer>,
 }
 
 impl ReportExtras {
@@ -1562,6 +1566,10 @@ impl ReportExtras {
         }
         if let Some(t) = &self.trial {
             body["updateTrial"] = serde_json::json!(t);
+        }
+        body["wayBackTo"] = serde_json::json!(self.way_back_to);
+        if let Some(a) = &self.back_answer {
+            body["wayBackAsk"] = serde_json::json!(a);
         }
     }
 }
@@ -1669,6 +1677,16 @@ pub struct HeldTurn {
     /// turn; the first question, slowly, learns the turn's state (#1418 mend 2, ruling 1).
     #[serde(default)]
     pub way_back_stuck: bool,
+    /// B57 step 3: a turn given for a way back that was asked, and by whom. ⚠ It brought no version here.
+    #[serde(default)]
+    pub asked_back: Option<crate::way_back::AskedBack>,
+    /// Its second question went out: a yes may stand on the hub, which no `give_back` ends.
+    #[serde(default)]
+    pub confirm_sent: bool,
+    /// Row 88: gone back alone by a person's yes, from this step. ⚠ The step itself is `going_back` then, never
+    /// one of its own: the version before may not know it, and would read no state at all.
+    #[serde(default)]
+    pub alone: Option<HeldStep>,
 }
 
 impl HeldTurn {
@@ -1692,7 +1710,26 @@ impl HeldTurn {
             word_since: None,
             way_back_after: None,
             way_back_stuck: false,
+            asked_back: None,
+            confirm_sent: false,
+            alone: None,
         }
+    }
+
+    /// B57 step 3: the first question's yes to a way back; `confirm_sent` right before its second question.
+    pub fn asked_back(turn: &str, b: &crate::way_back::AskedBack, confirm_sent: bool, now: i64) -> Self {
+        Self { back_to: Some(b.to.clone()), asked_back: Some(b.clone()), confirm_sent, ..Self::new(turn, &b.from, HeldStep::Asked, now) }
+    }
+
+    /// A way back's second question had no answer: that very question again.
+    pub fn asks_again(&self) -> bool {
+        self.step == HeldStep::Asked && self.asked_back.is_some() && self.confirm_sent && !self.hub_ended && self.word.is_none()
+    }
+
+    /// Row 88: as it goes back alone.
+    pub fn gone_alone(&self, to: &str) -> Self {
+        let from = self.alone.unwrap_or(self.step);
+        Self { step: HeldStep::GoingBack, alone: Some(from), back_to: Some(to.to_string()), word: None, word_since: None, ..self.clone() }
     }
 
     /// A first question's yes: put off (*Not now*), or about to ask its second question (#1540). Kept so,
@@ -1739,6 +1776,18 @@ impl HeldTurn {
         if self.legacy {
             // (never `mine`: an ask whose `runs` is the hold's version ends it on the hub)
             return if no_installer(self) { Say(TurnWord::give_back(t)) } else { Nothing };
+        }
+        // B57, row 88: alone. (Still `mine` with no installer left: it did not take, `TurnState::decide`.)
+        if self.alone.is_some() {
+            return if mine || !no_installer(self) { Nothing } else { Say(TurnWord::went_back(t, v, running, crate::way_back::BACK_PERSON)) };
+        }
+        if self.asks_again() {
+            // Another version runs: it went back by hand, maybe under a yes nobody heard.
+            return match mine {
+                true => WayBack,
+                false if no_installer(self) => Say(TurnWord::went_back(t, v, running, "rolled_back")),
+                false => Nothing,
+            };
         }
         // ⚠ A `confirmed` with an installer's file or process kept on it (one that did not start, the
         // start guard's) is read as `installing`: its word waits for the look (#1418 mend 1, ruling 1).
@@ -1939,6 +1988,8 @@ pub struct Question {
     pub seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowWord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub back: Option<crate::way_back::BackWord>,
 }
 
 impl Question {
@@ -1955,7 +2006,14 @@ impl Question {
             start_install: Some(false),
             seq: None,
             window,
+            back: None,
         }
+    }
+
+    /// B57 step 3: the first question of a way back that is asked. ⚠ Never `wayBack`, `atStart` or
+    /// `startInstall` with it, and `version` is the one that runs: no hub from before reads a yes in it.
+    pub fn back(runs: &str, back: crate::way_back::BackWord, window: Option<WindowWord>) -> Self {
+        Self { way_back: None, at_start: None, start_install: None, back: Some(back), ..Self::ask(runs, runs, false, window) }
     }
 
     /// The second question: an install's, after the notice, or a way back's (section 3).
@@ -1970,6 +2028,7 @@ impl Question {
             start_install: None,
             seq: None,
             window,
+            back: None,
         }
     }
 }
@@ -2031,6 +2090,14 @@ pub trait TurnTill {
     /// Whether the first question may be asked now to learn `turn`'s state, at most once every
     /// `LEARN_SECS` (process-local); when it may, the next is counted from now.
     fn learn_due(&self, turn: &str) -> bool;
+    /// B57 step 3: a way back is asked here, so no install begins.
+    fn back_waits(&self) -> bool {
+        false
+    }
+    /// A person at the till pressed "Go back": a question that gets no answer leaves the loop to them.
+    fn person_waits(&self) -> bool {
+        false
+    }
 }
 
 /// What came of the turn.
@@ -2068,6 +2135,9 @@ pub const TURN_NOT_KEPT: &str = "turn_not_kept";
 pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Result<TurnOutcome, String> {
     if till.held().is_some() {
         return Ok(waits("turn_kept", SAY_AGAIN_SECS));
+    }
+    if till.back_waits() {
+        return Ok(waits("way_back_asked", SAY_AGAIN_SECS));
     }
     let runs = till.runs();
     // Set once a second question went unanswered (or `busy` 0): the turn stays kept at `asked` until the
@@ -2267,22 +2337,27 @@ pub fn take_way_back(hub: &dyn TurnHub, till: &dyn TurnTill, h: &HeldTurn, back_
             // `busy` 0, no answer, any other answer: the second question again at once (a sealed yes
             // asked again is answered `yes`).
             _ => {
-                if !till.pause(if first { 0 } else { NO_ANSWER_ASK_SECS }) {
+                if till.person_waits() || !till.pause(if first { 0 } else { NO_ANSWER_ASK_SECS }) {
                     return WayBack::Later;
                 }
                 first = false;
             }
         }
     }
+    go_back_under_yes(till, &h.turn, h.step == HeldStep::Failed, back_to)
+}
+
+/// From the way back's yes to X's installer. `failed`: the turn was at `failed` when it was asked.
+pub fn go_back_under_yes<T: TurnTill + ?Sized>(till: &T, turn: &str, failed: bool, back_to: &str) -> WayBack {
     // The way back's yes: kept before it starts. From here the till refuses for it (section 4), and a
     // command in flight puts it off but never gives it back: the hub's yes lets no new document begin.
     // ⚠ Fail closed (mend 1, ruling 1): not on disk, no way back; the hub's refusal holds. Mend 2: a yes
     // that cannot act is never asked for again (stuck, ruling 1); at `failed` the notice waits too
     // (`way_back_after`, ruling 5), though the second question is not asked after it either.
-    if let Err(e) = till.going_back(&h.turn) {
-        till.way_back_stuck(&h.turn);
-        if h.step == HeldStep::Failed {
-            till.way_back_later(&h.turn, ASK_AGAIN_SECS);
+    if let Err(e) = till.going_back(turn) {
+        till.way_back_stuck(turn);
+        if failed {
+            till.way_back_later(turn, ASK_AGAIN_SECS);
         }
         return WayBack::NotKept(e);
     }
@@ -2292,28 +2367,12 @@ pub fn take_way_back(hub: &dyn TurnHub, till: &dyn TurnTill, h: &HeldTurn, back_
             return WayBack::Later;
         }
     }
-    match till.go_back(&h.turn, back_to) {
+    match till.go_back(turn, back_to) {
         Ok(()) => WayBack::Gone,
         Err(e) => {
-            till.way_back_stuck(&h.turn);
+            till.way_back_stuck(turn);
             WayBack::Failed(e)
         }
-    }
-}
-
-/// B57, row 71: the hub has the verdict `back` of the version that runs, and the shell keeps no turn. The
-/// first question, asked as `learn_turn` asks it (never a yes): `own_turn` at `failed` is the hold the hub
-/// kept as a turn for the way back. True: it is kept, and the way back follows. `None`: no answer yet.
-pub fn learn_way_back(hub: &dyn TurnHub, till: &dyn TurnTill, back_to: &str) -> Option<bool> {
-    let runs = till.runs();
-    match hub.ask(&Question::ask(&runs, &runs, false, till.window())) {
-        Ok(TurnAnswer::OwnTurn { turn, version, step: step @ (HeldStep::Failed | HeldStep::GoingBack), legacy: false, back_to: to }) if same_version(&version, &runs) => {
-            let to = to.unwrap_or_else(|| back_to.to_string());
-            till.keep_turn(HeldTurn::own_turn(&turn, &version, step, false, Some(to), now_unix())).ok().map(|()| true)
-        }
-        Ok(TurnAnswer::No { reason, .. }) if reason == RUNS_VERSION || reason == "not_offered" => Some(false),
-        Ok(TurnAnswer::NoTurn) => Some(false),
-        _ => None,
     }
 }
 
@@ -2376,6 +2435,12 @@ pub struct TurnState {
     /// Since when a fetched version waits for a free moment.
     #[serde(default)]
     pub wait: Option<UpdateWait>,
+    /// B57 step 3: the ways back asked and not made yet (`way_back.rs`).
+    #[serde(default)]
+    pub backs: Vec<crate::way_back::AskedBack>,
+    /// Row 92: the answer to the administrator's last ask, kept before it is said.
+    #[serde(default)]
+    pub back_answer: Option<crate::way_back::KeptAnswer>,
 }
 
 /// What an acknowledgement did to the turn kept.
@@ -2422,6 +2487,14 @@ impl TurnState {
         if let Some(w) = &h.word {
             return Next::Say(w.clone());
         }
+        // Row 88: X's installer did not take, and none runs: the turn is as it was before.
+        if let Some(before) = h.alone.filter(|_| same_version(running, &h.version)) {
+            if !no_installer(h) {
+                return Next::Nothing;
+            }
+            h.step = before;
+            h.alone = None;
+        }
         let next = h.next(running, refused, no_installer);
         if let Next::Say(w) = &next {
             h.word = Some(w.clone());
@@ -2466,7 +2539,7 @@ impl TurnState {
     /// refuses the till's devices until it hears it, so a word is dropped only by its acknowledgement
     /// (`heard`), never by age. A PC off from Saturday to Monday says it at its first report.
     pub fn report(&mut self, window: Option<WindowWord>, promised: Option<&str>) -> ReportExtras {
-        ReportExtras { seq: self.next_seq(), window, turn: self.word_to_say().cloned(), update_wait: self.wait_now(promised), check: None, trial: None }
+        ReportExtras { seq: self.next_seq(), window, turn: self.word_to_say().cloned(), update_wait: self.wait_now(promised), check: None, trial: None, way_back_to: None, back_answer: self.back_answer_to_say() }
     }
 
     /// `held` in the place of the turn kept. #1540: at a yes, `bridge` is told when it opens its printer by
@@ -2488,12 +2561,13 @@ impl TurnState {
         if self.wait.as_ref().is_some_and(|w| !is_upgrade(running, &w.version)) {
             self.wait = None;
         }
+        self.backs_at_start(running);
     }
 
     /// The running version is proven: the verdict `passed` of its turn is due. By its check (B57), or at
     /// its UI where it was on trial no more; `printer` as `TurnWord::passed` says it.
     pub fn proven(&mut self, running: &str, printer: bool) {
-        if let Some(h) = self.held.as_mut().filter(|h| same_version(running, &h.version)) {
+        if let Some(h) = self.held.as_mut().filter(|h| same_version(running, &h.version) && h.asked_back.is_none()) {
             h.ui = true;
             h.printer_answered |= printer;
         }
@@ -2502,7 +2576,7 @@ impl TurnState {
     /// B57: a check of the running version failed: the verdict `failed` of its turn is due, and then the
     /// way back to `back_to`. False: no turn is kept to go back under.
     pub fn check_failed(&mut self, running: &str, back_to: &str) -> bool {
-        let Some(h) = self.held.as_mut().filter(|h| same_version(running, &h.version) && !h.hub_ended && !h.legacy) else { return false };
+        let Some(h) = self.held.as_mut().filter(|h| same_version(running, &h.version) && !h.hub_ended && !h.legacy && h.asked_back.is_none()) else { return false };
         h.check_failed = true;
         h.back_to = Some(back_to.to_string());
         true
@@ -2510,7 +2584,7 @@ impl TurnState {
 
     /// The turn that brought `running`, while it is kept.
     pub fn turn_of(&self, running: &str) -> Option<String> {
-        self.held.as_ref().filter(|h| same_version(running, &h.version)).map(|h| h.turn.clone())
+        self.held.as_ref().filter(|h| same_version(running, &h.version) && h.asked_back.is_none()).map(|h| h.turn.clone())
     }
 
     /// The turn kept whose `started` the hub has not acknowledged: no verdict of it goes before that.
@@ -2742,6 +2816,17 @@ pub fn take_check_now() -> Option<UpdateBy> {
 }
 
 /// A word was kept just now: the turn's reporter says it at once, not at its next 15 seconds.
+/// B57 step 3: a person asked for a way back: the update loop's next tick is now.
+static BACK_NOW: AtomicBool = AtomicBool::new(false);
+
+pub fn back_now() {
+    BACK_NOW.store(true, Ordering::SeqCst);
+}
+
+pub fn take_back_now() -> bool {
+    BACK_NOW.swap(false, Ordering::SeqCst)
+}
+
 static SAY_NOW: AtomicBool = AtomicBool::new(false);
 
 pub fn say_now() {
@@ -2752,22 +2837,29 @@ pub fn take_say_now() -> bool {
     SAY_NOW.swap(false, Ordering::SeqCst)
 }
 
+/// What the notice says: the version, and whether the till goes back to it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct NoticeUp {
+    pub version: String,
+    pub back: bool,
+}
+
 /// The notice on the shell's own window, and its *Not now*.
 pub struct Notice {
-    shown: Mutex<Option<String>>,
+    shown: Mutex<Option<NoticeUp>>,
     not_now: AtomicBool,
 }
 
 pub static NOTICE: Notice = Notice { shown: Mutex::new(None), not_now: AtomicBool::new(false) };
 
 impl Notice {
-    pub fn show(&self, version: &str) {
+    pub fn show(&self, version: &str, back: bool) {
         self.not_now.store(false, Ordering::SeqCst);
-        *self.shown.lock().unwrap_or_else(|p| p.into_inner()) = Some(version.to_string());
+        *self.shown.lock().unwrap_or_else(|p| p.into_inner()) = Some(NoticeUp { version: version.to_string(), back });
     }
 
     /// The version the notice is up for, if it is.
-    pub fn shown(&self) -> Option<String> {
+    pub fn shown(&self) -> Option<NoticeUp> {
         self.shown.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
@@ -4632,36 +4724,6 @@ mod turn_tests {
         Ok(TurnAnswer::OwnTurn { turn: "T1".into(), version: "1.2.3".into(), step, legacy: false, back_to: Some("1.2.2".into()) })
     }
 
-    /// B57, row 71: a failed check with no turn kept learns the one the hub kept for its way back.
-    #[test]
-    fn the_hubs_own_hold_at_failed_is_kept_for_the_way_back_and_no_other_answer_is() {
-        let ask = |answer: Result<TurnAnswer, String>| {
-            let t = till();
-            *t.held.borrow_mut() = None;
-            let hub = t.with_hub(scripted(vec![answer], vec![], Some(true)));
-            let out = learn_way_back(&hub, &t, "1.2.0");
-            let q = hub.questions.borrow()[0].clone();
-            assert_eq!((q.version.as_str(), q.runs.as_deref(), hub.count("confirm")), ("1.2.2", Some("1.2.2"), 0), "never a yes");
-            (out, t.held())
-        };
-        let own = |version: &str, step, legacy, back_to: Option<&str>| {
-            Ok(TurnAnswer::OwnTurn { turn: "T1".into(), version: version.into(), step, legacy, back_to: back_to.map(str::to_string) })
-        };
-        for (step, to, want) in [(HeldStep::Failed, Some("1.2.1"), "1.2.1"), (HeldStep::Failed, None, "1.2.0"), (HeldStep::GoingBack, None, "1.2.0")] {
-            let (out, held) = ask(own("1.2.2", step, false, to));
-            let h = held.expect("kept");
-            assert_eq!((out, h.step, h.back_to.as_deref()), (Some(true), step, Some(want)));
-            assert_eq!(h.next("1.2.2", "", |_| true), Next::WayBack);
-        }
-        // Not a hold for a way back: another version's, a legacy hold (its word gives it back), another step.
-        for other in [own("1.2.3", HeldStep::Failed, false, None), own("1.2.2", HeldStep::Failed, true, None), own("1.2.2", HeldStep::Started, false, None), Err("no answer".into())] {
-            assert_eq!(ask(other), (None, None));
-        }
-        for none in [no(RUNS_VERSION, 60), no("not_offered", 60), Ok(TurnAnswer::NoTurn)] {
-            assert_eq!(ask(none), (Some(false), None));
-        }
-    }
-
     /// #1418 mend 2, ruling 1: a way back that cannot be made (row 44) NEVER asks its second question:
     /// at `failed` (before any yes) no notice either, at `going_back` (after it) no repeat. The FIRST
     /// question, asked with the version it runs (never a yes), learns the turn's state, slowly.
@@ -5009,7 +5071,7 @@ mod turn_tests {
     #[test]
     fn every_report_carries_its_number_the_window_the_word_and_the_wait() {
         let mut body = serde_json::json!({ "appVersion": "1.2.2" });
-        ReportExtras { seq: 7, window: None, turn: None, update_wait: None, check: None, trial: None }.apply(&mut body);
+        ReportExtras { seq: 7, ..Default::default() }.apply(&mut body);
         assert_eq!((body["seq"].as_u64(), body["updateWait"].is_null()), (Some(7), true));
         assert!(body.get("turn").is_none() && body.get("window").is_none());
         let extras = ReportExtras {
@@ -5018,7 +5080,7 @@ mod turn_tests {
             turn: Some(TurnWord::give_back("T1")),
             update_wait: Some(UpdateWait { version: "1.2.3".into(), since: "2026-12-19T10:00:00Z".into(), busy_secs: Some(420) }),
             check: None,
-            trial: None,
+            ..Default::default()
         };
         extras.apply(&mut body);
         assert_eq!(body["window"], serde_json::json!({ "open": false, "since": "2026-12-20T10:00:00Z" }));
@@ -5087,12 +5149,12 @@ mod turn_tests {
     fn not_now_ends_the_notice_at_once() {
         let n = Notice { shown: Mutex::new(None), not_now: AtomicBool::new(false) };
         assert!(!n.press_not_now(), "no notice up");
-        n.show("1.2.3");
-        assert_eq!(n.shown().as_deref(), Some("1.2.3"));
+        n.show("1.2.3", false);
+        assert_eq!(n.shown().map(|n| n.version).as_deref(), Some("1.2.3"));
         assert!(n.press_not_now());
         assert!(!n.wait(NOTICE_SECS));
         assert_eq!(n.shown(), None);
-        n.show("1.2.3");
+        n.show("1.2.3", false);
         assert!(n.wait(0), "ran out: the install goes on");
     }
 

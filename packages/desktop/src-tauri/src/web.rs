@@ -41,6 +41,8 @@ pub enum NavDecision {
 pub enum ShellAction {
     RetryNow,
     Diagnostics,
+    /// Row 88: "Go back to X". ⚠ It only opens the question on the shell's own page: the yes is given there.
+    GoBack,
 }
 
 /// The scheme the bundled page uses to talk back.
@@ -207,6 +209,7 @@ pub fn decide_navigation(origin: &str, url: &Url) -> NavDecision {
         return match what.as_str() {
             "retry" => NavDecision::Shell(ShellAction::RetryNow),
             "diagnostics" => NavDecision::Shell(ShellAction::Diagnostics),
+            "go-back" => NavDecision::Shell(ShellAction::GoBack),
             _ => NavDecision::Block,
         };
     }
@@ -309,11 +312,16 @@ fn prepare_storage(app: &AppHandle, window: &tauri::WebviewWindow, server_url: &
 
 /// Where the bundled unreachable page lives inside the app bundle. For a master it names the server
 /// and, if the outage lasts, the paper book (FR-20.33).
-fn unreachable_url(wait_secs: u64, lang: &str, master: Option<&str>) -> WebviewUrl {
+/// `back`: the version the till can go back to, while the check of the one that runs is not made (row 88).
+fn unreachable_url(wait_secs: u64, lang: &str, master: Option<&str>, back: Option<&str>) -> WebviewUrl {
     let mut page = format!("unreachable.html?wait={wait_secs}&lang={lang}");
     if let Some(server) = master {
         let server: String = url::form_urlencoded::byte_serialize(server.as_bytes()).collect();
         page.push_str(&format!("&kind=master&server={server}"));
+    }
+    if let Some(back) = back {
+        let back: String = url::form_urlencoded::byte_serialize(back.as_bytes()).collect();
+        page.push_str(&format!("&back={back}"));
     }
     WebviewUrl::App(page.into())
 }
@@ -505,7 +513,7 @@ fn open_unreachable(app: &AppHandle, server_url: &str, start_path: Option<&str>)
             None => server_url.to_string(),
         };
         let nav_app = app.clone();
-        let window = WebviewWindowBuilder::new(app, WEB_LABEL, unreachable_url(1, &lang, master_name(server_url).as_deref()))
+        let window = WebviewWindowBuilder::new(app, WEB_LABEL, unreachable_url(1, &lang, master_name(server_url).as_deref(), crate::back_while_unchecked(app).as_deref()))
             .title("LGR")
             .inner_size(1280.0, 800.0)
             .min_inner_size(900.0, 600.0)
@@ -769,6 +777,10 @@ fn act_on_shell_request(app: &AppHandle, action: ShellAction) {
             // #767: every loop that waits for the server, the window's probe, presence and the
             // bridge, not whichever of them happened to look first.
             app.state::<crate::AppState>().wake.ring();
+        }
+        ShellAction::GoBack => {
+            log(app, "lgr-web: go-back-requested");
+            crate::ask_to_go_back(app);
         }
         ShellAction::Diagnostics => {
             log(app, "lgr-web: diagnostics-requested");

@@ -630,6 +630,7 @@ pub fn install(
         app,
         version,
         way_back: rollback_tail().is_some() && unkept.is_none(),
+        back_to: None,
         handover: std::cell::RefCell::new(Some((update, bytes, unkept))),
         log,
     };
@@ -718,6 +719,8 @@ impl crate::update::TurnHub for HubHere<'_> {
             update_wait: None,
             check: None,
             trial: crate::check::trial_word_in(&self.dir, self.version, crate::update::now_unix()),
+            way_back_to: crate::way_back::offered_in(&self.dir, self.version).ok(),
+            back_answer: crate::update::read_turn(&crate::update::turn_path(&self.dir)).back_answer_to_say(),
         };
         // The word's own 10 seconds after a credential minted as built (20 s, twice at most): 50 in all.
         let put = within.saturating_sub(std::time::Duration::from_secs(40)).max(std::time::Duration::from_secs(1));
@@ -735,20 +738,45 @@ pub struct TillHere<'a> {
     pub app: &'a tauri::AppHandle,
     pub version: &'a str,
     way_back: bool,
+    /// The version a way back goes to, for the notice.
+    back_to: Option<&'a str>,
     handover: std::cell::RefCell<Option<Handover>>,
     pub log: &'static str,
 }
 
 impl<'a> TillHere<'a> {
     /// The till for a way back (section 3): nothing to hand over but the kept installer.
-    pub fn for_way_back(app: &'a tauri::AppHandle, version: &'a str) -> Self {
-        Self { app, version, way_back: true, handover: std::cell::RefCell::new(None), log: "update" }
+    pub fn for_way_back(app: &'a tauri::AppHandle, version: &'a str, back_to: &'a str) -> Self {
+        Self { app, version, way_back: true, back_to: Some(back_to), handover: std::cell::RefCell::new(None), log: "update" }
     }
 
     /// Change the turn `turn` kept. `Err` when it is not kept, or the change is not on disk.
     fn change_held(&self, turn: &str, change: impl FnOnce(&mut crate::update::HeldTurn)) -> Result<(), String> {
         let dir = crate::paths::local_dir(self.app)?;
         crate::update::change_held_at(&crate::update::turn_path(&dir), turn, change).inspect_err(|e| self.warn(&format!("turn {turn}: {e}; nothing acts on it")))
+    }
+
+    /// Start the installer of `back_to` and exit for it.
+    fn go(&self, turn: Option<&str>, back_to: &str) -> Result<(), String> {
+        let (installer, _) = way_back_installer(self.app, back_to)?;
+        let dir = crate::paths::local_dir(self.app)?;
+        // B57: the version it goes back from is not installed here again until a newer one appears, as
+        // after a crash loop. Kept before the installer, which ends this process.
+        // ⚠ Its trial stands, with its verdict, until the version before has started: were it over here, an
+        // installer that did not take would let this one be proven, and the way back deleted.
+        let from = crate::update::TurnTill::runs(self);
+        crate::update::change_state(self.app, |s| s.refused = from);
+        crate::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
+        match spawn_installer(&dir, turn, &installer, &|m| self.warn(m)) {
+            Ok(run) => {
+                self.info(&format!("the installer of {back_to} runs (pid {}), {}: exiting for it", run.pid, turn.map_or("with no turn".into(), |t| format!("turn {t}"))));
+                std::process::exit(0);
+            }
+            Err(e) => {
+                crate::RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
+                Err(e)
+            }
+        }
     }
 
     fn warn(&self, msg: &str) {
@@ -779,8 +807,10 @@ impl crate::update::TurnTill for TillHere<'_> {
 
     fn notice(&self, version: &str) -> bool {
         use tauri::Emitter;
-        crate::update::NOTICE.show(version);
-        let _ = self.app.emit_to("main", "shell:update-notice", serde_json::json!({ "version": version, "seconds": crate::update::NOTICE_SECS }));
+        // A way back's says where it goes, whichever version its turn is of.
+        let version = self.back_to.unwrap_or(version);
+        crate::update::NOTICE.show(version, self.back_to.is_some());
+        let _ = self.app.emit_to("main", "shell:update-notice", serde_json::json!({ "version": version, "seconds": crate::update::NOTICE_SECS, "back": self.back_to.is_some() }));
         // Over the till's window: the shell's own, brought to the front.
         if let Some(w) = self.app.get_webview_window("main") {
             let _ = w.show();
@@ -858,10 +888,19 @@ impl crate::update::TurnTill for TillHere<'_> {
         !stop.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    fn back_waits(&self) -> bool {
+        BACK_IN_HAND.load(std::sync::atomic::Ordering::SeqCst) || crate::update::change_turn(self.app, |t| t.back_waits())
+    }
+
+    fn person_waits(&self) -> bool {
+        crate::update::change_turn(self.app, |t| t.person_waits())
+    }
+
     fn can_go_back(&self, back_to: &str) -> bool {
         match way_back_installer(self.app, back_to) {
             Ok(_) => true,
             Err(e) => {
+                crate::way_back::found_invalid(back_to);
                 // Once, not at every tick that asks the second question again (ruling 2).
                 if CANNOT_GO_BACK.first(&format!("{back_to} {e}")) {
                     self.warn(&format!(
@@ -887,25 +926,7 @@ impl crate::update::TurnTill for TillHere<'_> {
     }
 
     fn go_back(&self, turn: &str, back_to: &str) -> Result<(), String> {
-        let (installer, _) = way_back_installer(self.app, back_to)?;
-        // B57: the version it goes back from is not installed here again until a newer one appears, as
-        // after a crash loop. Kept before the installer, which ends this process.
-        // ⚠ Its trial stands, with its verdict, until the version before has started: were it over here, an
-        // installer that did not take would let this one be proven, and the way back deleted.
-        let from = self.runs();
-        crate::update::change_state(self.app, |s| s.refused = from);
-        crate::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
-        let dir = crate::paths::local_dir(self.app)?;
-        match spawn_installer(&dir, Some(turn), &installer, &|m| self.warn(m)) {
-            Ok(run) => {
-                self.info(&format!("the installer of {back_to} runs (pid {}) for turn {turn}: exiting for it", run.pid));
-                std::process::exit(0);
-            }
-            Err(e) => {
-                crate::RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
-                Err(e)
-            }
-        }
+        self.go(Some(turn), back_to)
     }
 
     fn hub_ended(&self, turn: &str) {
@@ -943,6 +964,25 @@ impl crate::update::TurnTill for TillHere<'_> {
         due
     }
 }
+
+impl crate::way_back::BackTill for TillHere<'_> {
+    fn no_installer(&self, h: &crate::update::HeldTurn) -> bool {
+        let suffixes = crate::update::installer_suffixes(h, platform().and_then(artifact_tail));
+        crate::update::no_installer_runs(h, &procs::Here, procs::uninstaller().as_deref(), &suffixes)
+    }
+
+    fn release(&self) {
+        self.app.state::<crate::AppState>().bridge.release_hold();
+        self.info("the way back is off: the till carries fiscal commands again");
+    }
+
+    fn go_alone(&self, turn: Option<&str>, to: &str) -> Result<(), String> {
+        self.go(turn, to)
+    }
+}
+
+/// A way back that is asked is in hand (its questions, its notice): no install asks for a turn beside it.
+pub static BACK_IN_HAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The way back that cannot be made, logged once per version and reason (ruling 2).
 static CANNOT_GO_BACK: crate::update::Once = crate::update::Once::new();

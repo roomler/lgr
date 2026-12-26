@@ -243,7 +243,44 @@
     "notice": {
       "title": "LGR Desktop is about to update",
       "body": "LGR Desktop updates to {version} in {seconds} seconds. The till is back in about a minute.",
-      "notNow": "Not now"
+      "notNow": "Not now",
+      "backTitle": "LGR Desktop is about to go back",
+      "backBody": "LGR Desktop goes back to {version} in {seconds} seconds. The till is back in about a minute."
+    },
+    "goBack": {
+      "title": "The version before",
+      "button": "Go back to {to}",
+      "aloneButton": "Go back without the server",
+      "callOff": "Call it off",
+      "costTitle": "Go back to {to}?",
+      "cost": "LGR Desktop {from} is replaced by {to}. The LGR window closes and the fiscal printer is away for the seconds of the install. A cart that is not finished is lost: finish it or write it down first. {from} is not installed on this till again.",
+      "no": "No, stay",
+      "yes": "Go back to {to}",
+      "aloneTitle": "Go back to {to} without the server?",
+      "aloneCost": "The server did not answer, so nobody was asked whether another till is updating now or whether a receipt is printing on this till's printer. A receipt that the office is printing here can be cut off and has to be voided and issued again. Go on only if no receipt is printing.",
+      "aloneYes": "No receipt is printing: go back",
+      "state": {
+        "offered": "{to} is still kept on this till. Go back to it if {from} does not work here.",
+        "asking": "Asking the server whether this till may go back to {to} now.",
+        "alone": "The server does not answer, or cannot order a way back. This till keeps asking. You can also go back to {to} without the server.",
+        "going": "This till is going back to {to}. New receipts are refused until it is done.",
+        "stuck": "The server agreed, but the installer of {to} did not start, and the server keeps this till's printer closed. An administrator has to end this till's turn on the Desktops page.",
+        "ordered": "An administrator asked this till to go back to {to}. It goes when the till is free."
+      },
+      "waits": {
+        "turn_held": "Waiting to go back to {to}: another till is updating now. This till goes after it.",
+        "sells": "Waiting to go back to {to}: a sale or a storno is open on this till. Finish it.",
+        "receipt_open": "Waiting to go back to {to}: a receipt is open on this till's printer.",
+        "server_on_trial": "Waiting to go back to {to}: the shop's server was just updated and is still being checked.",
+        "command_runs": "Waiting to go back to {to}: the printer is still answering a command.",
+        "installer_runs": "Waiting to go back to {to}: another installer is still running on this computer.",
+        "other": "Waiting to go back to {to}. The till sells meanwhile and asks again by itself."
+      },
+      "failed": {
+        "kept_installer_invalid": "The till did not go back: the kept installer is damaged. Install the version before from the server's download page.",
+        "back_below_min": "The till did not go back: the server no longer accepts the version before.",
+        "other": "The till did not go back: the installer did not start. The till sells on {from}."
+      }
     }
   }
 }

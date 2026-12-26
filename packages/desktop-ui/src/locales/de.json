@@ -243,7 +243,44 @@
     "notice": {
       "title": "LGR Desktop wird gleich aktualisiert",
       "body": "LGR Desktop wird in {seconds} Sekunden auf {version} aktualisiert. Die Kasse ist in etwa einer Minute wieder bereit.",
-      "notNow": "Nicht jetzt"
+      "notNow": "Nicht jetzt",
+      "backTitle": "LGR Desktop kehrt zur vorherigen Version zurück",
+      "backBody": "LGR Desktop kehrt in {seconds} Sekunden zu {version} zurück. Die Kasse ist in etwa einer Minute wieder da."
+    },
+    "goBack": {
+      "title": "Die vorherige Version",
+      "button": "Zurück zu {to}",
+      "aloneButton": "Ohne den Server zurück",
+      "callOff": "Abbrechen",
+      "costTitle": "Zurück zu {to}?",
+      "cost": "LGR Desktop {from} wird durch {to} ersetzt. Das LGR-Fenster schließt sich, und der Fiskaldrucker ist für die Sekunden der Installation nicht da. Ein nicht abgeschlossener Warenkorb geht verloren: Schließen Sie ihn vorher ab oder notieren Sie ihn. {from} wird auf dieser Kasse nicht wieder installiert.",
+      "no": "Nein, bleiben",
+      "yes": "Zurück zu {to}",
+      "aloneTitle": "Ohne den Server zurück zu {to}?",
+      "aloneCost": "Der Server hat nicht geantwortet. Daher wurde niemand gefragt, ob gerade eine andere Kasse aktualisiert wird oder ob auf dem Drucker dieser Kasse ein Beleg gedruckt wird. Ein Beleg, den das Büro hier druckt, kann abgeschnitten werden und muss storniert und neu ausgestellt werden. Fahren Sie nur fort, wenn kein Beleg gedruckt wird.",
+      "aloneYes": "Es wird kein Beleg gedruckt: zurück",
+      "state": {
+        "offered": "{to} ist auf dieser Kasse noch vorhanden. Kehren Sie dazu zurück, wenn {from} hier nicht funktioniert.",
+        "asking": "Der Server wird gefragt, ob diese Kasse jetzt zu {to} zurückkehren darf.",
+        "alone": "Der Server antwortet nicht oder kann keine Rückkehr anordnen. Diese Kasse fragt weiter. Sie können auch ohne den Server zu {to} zurückkehren.",
+        "going": "Diese Kasse kehrt zu {to} zurück. Neue Belege werden bis dahin abgelehnt.",
+        "stuck": "Der Server hat zugestimmt, aber das Installationsprogramm von {to} ist nicht gestartet, und der Server hält den Drucker dieser Kasse geschlossen. Ein Administrator muss den Zug dieser Kasse auf der Seite „Desktops“ beenden.",
+        "ordered": "Ein Administrator hat diese Kasse gebeten, zu {to} zurückzukehren. Das geschieht, sobald die Kasse frei ist."
+      },
+      "waits": {
+        "turn_held": "Wartet auf die Rückkehr zu {to}: Gerade wird eine andere Kasse aktualisiert. Diese Kasse folgt danach.",
+        "sells": "Wartet auf die Rückkehr zu {to}: Auf dieser Kasse ist ein Verkauf oder ein Storno offen. Schließen Sie ihn ab.",
+        "receipt_open": "Wartet auf die Rückkehr zu {to}: Auf dem Drucker dieser Kasse ist ein Beleg offen.",
+        "server_on_trial": "Wartet auf die Rückkehr zu {to}: Der Server des Geschäfts wurde gerade aktualisiert und wird noch geprüft.",
+        "command_runs": "Wartet auf die Rückkehr zu {to}: Der Drucker beantwortet noch einen Befehl.",
+        "installer_runs": "Wartet auf die Rückkehr zu {to}: Auf diesem Computer läuft noch ein anderes Installationsprogramm.",
+        "other": "Wartet auf die Rückkehr zu {to}. Die Kasse verkauft inzwischen weiter und fragt von selbst erneut."
+      },
+      "failed": {
+        "kept_installer_invalid": "Die Kasse ist nicht zurückgekehrt: Das aufbewahrte Installationsprogramm ist beschädigt. Installieren Sie die vorherige Version von der Download-Seite des Servers.",
+        "back_below_min": "Die Kasse ist nicht zurückgekehrt: Der Server akzeptiert die vorherige Version nicht mehr.",
+        "other": "Die Kasse ist nicht zurückgekehrt: Das Installationsprogramm ist nicht gestartet. Die Kasse verkauft mit {from} weiter."
+      }
     }
   }
 }

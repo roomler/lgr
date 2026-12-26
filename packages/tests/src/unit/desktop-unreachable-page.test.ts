@@ -54,6 +54,13 @@ describe('the bundled unreachable page', () => {
     expect(html).not.toMatch(/\binvoke\s*\(/)
   })
 
+  it('offers "Go back to X" only when the shell names a version, and asks nothing itself (FR-20.128, row 88)', () => {
+    expect(html).toMatch(/<a class="btn" id="go-back" hidden href="lgr-shell:\/\/go-back">/)
+    expect(html).toMatch(/var back = params\.get\('back'\);\s+if \(back\) \{/)
+    expect(html).toContain('.btn[hidden] { display: none; }')
+    expect(html).not.toContain('innerHTML')
+  })
+
   it('carries every string in all four locales (FR-14.33)', () => {
     // The page cannot import the catalogue — it is a plain file outside the Vue app — so its
     // strings live inline and still have to exist in all four languages.
@@ -61,9 +68,9 @@ describe('the bundled unreachable page', () => {
     // ⚠ Parsed per locale block rather than counted across the file: `offline:` also occurs in
     // the English prose ("Nothing works offline: …"), and a substring count quietly turns a
     // real coverage check into an assertion about punctuation.
-    const keys = ['title', 'body', 'offline', 'next', 'retry', 'diagnostics']
+    const keys = ['title', 'body', 'offline', 'next', 'retry', 'diagnostics', 'goBack']
 
-    for (const key of keys) {
+    for (const key of keys.filter(k => k !== 'goBack')) {
       // English is the markup itself, via the anchor the script replaces.
       expect(html).toContain(`data-i18n="${key}"`)
     }

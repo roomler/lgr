@@ -201,6 +201,8 @@
           </v-btn>
         </v-card-actions>
       </v-card>
+
+      <GoBackCard />
     </v-container>
   </ShellFrame>
 </template>
@@ -213,6 +215,7 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import ShellFrame from '../components/ShellFrame.vue'
 import ShellBanners from '../components/ShellBanners.vue'
 import { useShellState } from '../composables/useShellState'
+import GoBackCard from '../components/GoBackCard.vue'
 import { openLgr, checkForUpdates, installUpdate, onUpdateChecked, type UpdateCheck } from '../shell'
 
 const { status, settings, inShell, load } = useShellState()

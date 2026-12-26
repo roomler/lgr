@@ -331,6 +331,8 @@ export async function installUpdate(version: string): Promise<string> {
 export interface UpdateNotice {
   version: string
   seconds: number
+  /** FR-20.128: the till goes back to `version`. */
+  back?: boolean
 }
 
 /** B56: the notice going up, and coming down (`true`: the install goes on; `false`: put off). */
@@ -345,9 +347,46 @@ export function onUpdateChecked(changed: () => void): void {
   if (inShell) void listen('shell:update-check', () => changed())
 }
 
-/** B56: the version a notice is up for now, for a page that loads while it is. */
-export async function updateNotice(): Promise<string | null> {
-  return inShell ? invoke<string | null>('update_notice') : null
+/** B56: the notice that is up now, for a page that loads while it is. */
+export async function updateNotice(): Promise<{ version: string; back: boolean } | null> {
+  return inShell ? invoke<{ version: string; back: boolean } | null>('update_notice') : null
+}
+
+/** FR-20.128: a way back that is asked, as the shell has it. */
+export interface WayBackView {
+  from: string
+  /** The version kept to go back to; `null`, and nothing is offered. */
+  to: string | null
+  state: 'none' | 'offered' | 'asking' | 'waits' | 'alone' | 'going' | 'stuck' | 'ordered'
+  /** What it waits for, in the hub's word. */
+  reason: string | null
+  mayCallOff: boolean
+  /** Why the last press came to nothing. */
+  failed: string | null
+  /** The page for a server it cannot reach sent the person here to be asked. */
+  ask: boolean
+}
+
+export async function wayBack(): Promise<WayBackView | null> {
+  return inShell ? invoke<WayBackView>('way_back') : null
+}
+
+/** "Go back to `to`", after the yes to what it costs. */
+export async function goBack(to: string): Promise<void> {
+  await invoke('go_back', { to })
+}
+
+/** The second yes, with no server to ask. `false`: it answered meanwhile. */
+export async function goBackAlone(): Promise<boolean> {
+  return invoke<boolean>('go_back_alone')
+}
+
+export async function goBackCallOff(): Promise<boolean> {
+  return invoke<boolean>('go_back_call_off')
+}
+
+export function onWayBack(changed: () => void): void {
+  if (inShell) void listen('shell:way-back', () => changed())
 }
 
 /** B56: *Not now* on the notice: the install is put off, as for a till in use. */
