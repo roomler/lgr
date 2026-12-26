@@ -7,6 +7,25 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A way back that somebody asks, the hub's side (2026-12-26, FR-20.128, B57 step 3, #1288)
+
+**The requirement (FR-20.128, its third part):** a till goes back to the version before because a person at it, or an administrator on the
+Desktops page, asks for it, and so does a till whose printer failed its check after its turn was given back. It takes a turn as an
+install does, one till at a time and never one that sells, and its rollout stops in the shop with the words of who asked. Built in
+`till-turn-back.service.ts`; the wire is [the turn's protocol](../architecture/the-turn-protocol.md), "A way back that is asked".
+
+- The turn is given at `asked`, not at `failed` as after a failed check: a `no` ends it, so of three tills sent back together one that
+  begins to sell does not hold up the other two.
+- The administrator's ask lies on the rollout's record of the version it goes back from, in the write that stops it, and not on the
+  till's row: the ask and the stop can never come apart, and it stays on the server whose tills it is for.
+- The page offers it only where the shell says what it can go back to (`wayBackTo`), which no shell says yet: nothing changes in a
+  shop until the shell's side is out.
+- A till that ran an older version again without a word (its server did not answer, and a person sent it back alone) was heard as
+  nothing: it stayed among those that passed, and the next till took the version. So was `verdict: back` of a turn that an administrator
+  had ended meanwhile. Both stop the rollout now.
+- Not built: an administrator's ask taken back, and the hub cannot see a till go back alone from a version that never reached it, to
+  a shell from before the turn.
+
 ## The hub hears the check after an update (2026-12-26, FR-20.128, B57, #1288)
 
 **The requirement (FR-20.128):** after its update a till's shell checks its page, its device's link and its printer, and says

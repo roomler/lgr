@@ -319,4 +319,35 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await card.getByTestId('rollout-release-devices').click()
     await expect.poll(() => sent.map(s => s.split(' ').slice(0, 2).join(' '))).toEqual([`POST /tills/${TILL_B}/release-devices`])
   })
+
+  test('FR-20.128: sends a till back with a reason, only where one is kept, and says who asked and where it stands', async ({ page }) => {
+    await loginAsAdmin(page)
+    const state = {
+      rollout: rollout({
+        turn: null, state: 'stopped', stoppedBy: 'back', stopReason: 'back_admin', stoppedTill: TILL_B, stoppedWho: 'Maria Petrova',
+        backAsks: [{ desktopId: TILL_B, who: 'Maria Petrova', reason: 'slow page', at: new Date().toISOString(), state: 'asked', ended: null, why: null }],
+      }),
+    }
+    const sent = await stub(page, state)
+    await page.route(/\/api\/org\/[^/]+\/desktops(\?.*)?$/, route => route.fulfill({
+      json: { desktops: [{ ...desktop(TILL_A, 'TILL-A', null), wayBackTo: '0.1.9' }, desktop(TILL_B, 'TILL-B', null)], total: 2, page: 0, size: 25 },
+    }))
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    await expect(page.getByTestId('rollout-state')).toContainText('Maria Petrova')
+    await expect(page.getByTestId('rollout-state')).toContainText('TILL-B')
+    await expect(page.getByTestId('rollout-back-ask')).toContainText('slow page')
+
+    const menuOf = (name: string) => page.locator('tr', { hasText: name }).locator('button').last()
+    await menuOf('TILL-B').click()
+    await expect(page.getByTestId('desktop-go-back')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await menuOf('TILL-A').click()
+    await page.getByTestId('desktop-go-back').click()
+    await expect(page.getByTestId('go-back-dialog')).toContainText('0.1.9')
+    await expect(page.getByTestId('go-back-confirm')).toBeDisabled()
+    await page.getByTestId('go-back-reason').locator('input').fill('the page is slow')
+    await page.getByTestId('go-back-confirm').click()
+    await expect.poll(() => sent).toContain(`POST /tills/${TILL_A}/go-back {"version":"0.2.0","reason":"the page is slow"}`)
+  })
 })

@@ -2,7 +2,7 @@
 
 **Status:** built, the hub's side (FR-20 B56, #1287: #1416, #1427, #1434; the printer proven by the hub's read of the
 device, #1476; a crash loop stops the rollout, #1488; a stop holds the version back on the cloud too, #1501, and before anything failed, #1506;
-the check after an update, #1288, whose shell's side is not built yet). **This page is the protocol**: the one
+the check after an update, #1288; a way back that is asked, #1288, whose shell's side is not built yet). **This page is the protocol**: the one
 text the shell (`packages/desktop/src-tauri`, #1418) aligns to. The design it serves is
 [Updates without a gap](updates-without-a-gap.md), "When a till installs", "One till at a time" and "The check after an
 update" (its verdict *Back*), and its rows of "What can go wrong" (36, 37, 39, 41, 42, 67, 71, 78, 84, 88, 89, 90). A
@@ -13,7 +13,7 @@ The hub's code: `packages/services/src/biz/desktop/till-turn.service.ts` (the fi
 printer's proof by the device), `till-turn-stop.ts` (whether a rollout is stopped, as the cloud reads it),
 `till-turn-confirm.service.ts` (the second question, of an install and of a way back), `till-turn-page.service.ts` (the
 Desktops page's actions), `till-turn-crash.service.ts` (a reported crash loop), `till-turn-check.service.ts` (the check after an update),
-`till-turn-went-back.service.ts` (a way back to a shell that says no word of its turn), `packages/api/src/controllers/desktop-v1.controller.ts` (the shell's routes),
+`till-turn-went-back.service.ts` (a way back to a shell that says no word of its turn), `till-turn-back.service.ts` (a way back that is asked, and a till that runs the version before again), `packages/api/src/controllers/desktop-v1.controller.ts` (the shell's routes),
 `desktop-rollout.controller.ts` (the page's routes), `packages/api/src/lib/till-turn.ts` (the refusal and the parts of a
 yes).
 
@@ -223,6 +223,70 @@ hand, and the built wait for a command in flight, its own look), after the notic
   `stale` for the till's own turn at `going_back`. Once an Administrator ended it or it was gone on without, its
   printing was refused, so the answer is `turn_ended` naming it (#1434 mend 4; section 6, "A kept turn the hub has
   ended").
+
+### A way back that is asked (FR-20.128, #1288)
+
+A person at the till, or an administrator on the Desktops page, sends a till back from the version it runs (`Y`) to the one it
+keeps (`X`), with no failed check. The same first question serves a till whose check failed after its turn was given back
+(`printer_owed`, `held`), or that had none (the cloud). It is a turn like an install's: one till at a time, never one that sells.
+
+**What the till can go back to**: `wayBackTo: string(<=40) | null` on every report: X while its installer is kept, valid and not
+refused, else null. Not said is null: a shell from before this is never offered a way back. A hub from before it drops the field.
+
+**The first question**: `POST /turn` with `back`, and never `wayBack`, `atStart` or `startInstall`:
+
+```json
+{ "step": "ask", "version": "Y", "runs": "Y", "seq": 41, "back": { "id": "…", "by": "person", "to": "X" } }
+```
+
+`by` is `person`, `admin` or `check`. `id` (at most 64 characters) is drawn once for each press and kept over every repeat of the
+question; the id of the administrator's ask; or the id of the failed `updateCheck`, which the hub must have acknowledged first.
+
+| Answer | What the shell does |
+|---|---|
+| `yes` + `turn`, `version` = Y | It holds a turn to go back in, at `asked`. The notice (*Not now* = `give_back`), then the second question within 2 minutes. |
+| `turn_held`, `sells`, `server_on_trial`, `home_elsewhere` (60), `busy` | It waits and sells on Y, and asks again after `retryAfterSec`, or at once on `desktop:update` with `by: "turn"`. |
+| `back_not_due` (60) | The hub knows no open ask of an administrator, or no failed check of this till, by that `id`. Never said to a person. |
+| `back_below_min` (60) | X is under the hub's minimum: it could not sign in. The till does not go back. |
+| `stale` | `runs` is not `version`, or `to` is no version. |
+| `own_turn`, `turn_ended` | As at any ask. But its own turn of Y at `started` or `failed` is answered `yes` by its name: it goes back inside that one, at `failed`. |
+
+It is given whatever the rollout's state is, on the cloud too, and at any moment, not only at the shell's start. **A hub from
+before this** reads an ask of the version the till runs: `runs_version`, `not_offered`, or `no_turn` on the cloud, never a yes; this
+hub never says those three to a question with `back`, so a shell knows by them that nobody orders its way back.
+
+**The second question** is the way back's, above, and its yes the same: `going_back`, sealed, never given back, said again when
+asked again, nothing printed until `started` under X. One thing differs, for a turn given at `asked`: **a `no` ends it**
+(`taken_back` too), so that the next till goes, and the shell asks again from the first question with the same `back.id`. No answer,
+or `busy` with 0: the second question again at once; `stale` then means that the turn ended.
+
+**The rollout of Y stops** (`stoppedBy: back`; the page names the till and who asked): as an administrator asks; as the hub hears a
+person's press, whatever it answers, once for each `id`, so *Release again* holds against a press that waits; and in the write that
+gives the turn. While that turn is held no till takes Y, released or not. *Stop*, *Go on without it* and *End this till's turn* work
+as after a failed check. At `started` under X the till counts as failed on Y, and as passed no more.
+
+**The administrator's ask** (row 92). `{ "type": "desktop:go-back", "id", "from": "Y" }` on the presence socket: at once, at each
+sign-in, or at the next heartbeat where another process holds the socket; once on each socket until it is acknowledged. It never
+says to what. The shell keeps it on disk, then says with every report until the answer has `wayBackAsk: "received"`,
+`wayBackAskId`:
+
+`wayBackAsk: { "id", "answer": "taken" | "other_version" | "cannot", "reason"?: string(<=40) }`
+
+`other_version`: it runs another version than `from`, and does nothing. `cannot`: X is not there or cannot be used
+(`no_rollback_kept`, `kept_installer_invalid`, `back_below_min`); it may follow a `taken`. `taken`: it goes when it is free, with
+automatic updates off too. An `id` the hub does not know is acknowledged. The ask ends when the till reports another version than Y,
+acknowledged or not. It is offered to an Administrator alone, with a reason, audited, and only for a till that said a `wayBackTo`.
+
+**Alone** (row 88). No answer within 10 seconds to either question, or a hub from before this: the person is told, and after a yes
+the till goes with no yes of the hub, so under no refusal, after the built wait for a command in flight. X then says of a turn it
+keeps, at whatever step: `verdict: back` with `version: Y` and `reason: "back_person"`. What the hub makes of that till's reports:
+
+| X reports | The hub |
+|---|---|
+| `verdict: back` of the turn it holds, a turn to go back at `asked` included | The turn ends, the refusal with it, and the rollout of Y stops. |
+| `verdict: back` of a turn the hub has ended | `acted: false`: its devices are freed, no turn changes, and **the rollout of Y stops**, once for that turn. |
+| No word, and no turn past its first question; the hub knew it on Y (its last report, `passed`, a check) | The rollout of Y stops (`back_unsaid`). It counts as passed no more, its check holds the rollout no more, and a hold of a shell from before the turn ends, never as passed. |
+| No word, and it holds a turn at `installing` or later | Nothing by that report: the word is owed (section 8 says when a silent one counts at `going_back`). |
 
 ## 4. The holder's words
 
@@ -590,8 +654,7 @@ other answer). An ended turn is not replaced by a new one (#1434 mend 4). The sh
 
 - **KEEPS the ended turn on disk**: its name, its version, the step it had reached and its installer's identity (the
   process id and start time, or the lock, above), across a restart. It never installs nor goes back under it, and never
-  says `installing` for it. It never installs or goes back without a turn: a way back a person asks for is not built
-  (below);
+  says `installing` for it. It never installs or goes back without a turn, but for a person's way back alone (section 3);
 - **asks no new turn while it holds one**: a `turn_ended` to an ask it made anyway changes nothing;
 - **once it knows that no installer of that turn runs or can still start** (above), says the word the table above gives
   for its kept step and the version it runs, naming that turn (`started`, `give_back` or `verdict: back`; at a kept
@@ -610,10 +673,9 @@ naming that turn (acknowledged, `acted: false`), or by the admin's "Release the 
 a device moved off it: that device only). No word of a later turn frees it: while it is kept the till gets no turn
 (`turn_ended`).
 
-**Not built** (#1434 mend 2): a way back that a person asks for at the till (the shell's "Go back to X") or an admin
-asks for from the Desktops page, which the design describes ("The way back, build by build"). The way backs built are
-the start guard's after a crash loop (it asks no question: `verdict: back`, or `started` under the version before) and
-the way back after a verdict `failed`, through its second question (section 3).
+**The ways back**: the start guard's after a crash loop (it asks no question: `verdict: back`, or `started` under the version
+before); the one after a verdict `failed`, through its second question; and the one that is asked (section 3), whose shell's side is
+not built yet.
 
 ## 7. The hub's notice: `desktop:update`
 
@@ -621,6 +683,7 @@ On the shell's socket: `{ "type": "desktop:update", "by": "admin" | "turn" }`.
 
 - `admin`: an admin's *Update now* or *Update all*: check now and install even where automatic updates are off, still
   asking for the turn and waiting for it.
+- On the same socket, an administrator's ask to go back: `desktop:go-back` (section 3, "A way back that is asked").
 - `turn`: the turn is free. A till that waits for its turn (or holds an admin's request it could not take yet) asks
   again at once; any other does nothing.
 - No `by` (a hub from before #1416's mend 2): take it as `admin`.
@@ -676,7 +739,7 @@ under it on a till that passed it: a device's proof counts only while its till i
 skipped, ended, failed or gone back holds it still, dropped or not: section 4, "A printer answered under the version";
 #1476 and its mends 1 and 2), `server_on_trial`, `sells` (+`why`), `cloud_at_start`, `home_elsewhere`, `busy`
 (out of tries, 10), `runs_version`, `own_turn` (+`turn`, `version`, `step`, `legacy`?, `backTo`? at `failed` and
-`going_back`; 0), `turn_ended` (+`turn`, `version`: a turn of its own the hub ended while it refused; #1434 mend 4); on
+`going_back`; 0), `turn_ended` (+`turn`, `version`: a turn of its own the hub ended while it refused; #1434 mend 4); `back_not_due` and `back_below_min` (a way back that is asked, section 3); on
 the cloud, `no_turn` (an answer of its own, not a refusal), and since #1501 `stopped` and `busy` (10), since #1287's mends
 `home_elsewhere` too, at any ask, not only
 at the shell's start.
@@ -813,6 +876,8 @@ again (#1434 mend 3).
   does not know them ignores them.
 - **A check that comes after its hold of 5 minutes ran out** (FR-20.128) finds the till passed, and
   perhaps another till begun. It takes the till out of `passed`, and the rollout holds or stops; the other till finishes.
-- **A check that fails after `held` or `printer_owed` gave the turn back** stops the rollout, but the till holds no turn to go
-  back in: the way back's second question naming that turn is answered `stale`. The same till's `verdict: back` naming it is a
-  word of an earlier turn, so its hold on the rollout stays until a person goes on without it.
+- **A check that fails after `held` or `printer_owed` gave the turn back** stops the rollout, and the till holds no turn to go
+  back in: it asks one with `back`, `by: "check"` (section 3). A shell from before that stays on the version until a person acts.
+- **A person's way back alone, from a version that never once reached the hub, to a shell from before the turn** (row 88) is not
+  seen: that shell reports the version the hub knew it on, and says no word. Its hold ends after 20 minutes, and the next till may
+  take the version.
