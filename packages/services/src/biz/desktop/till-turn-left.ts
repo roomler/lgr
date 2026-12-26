@@ -1,4 +1,5 @@
-import { DesktopRollout, type BackBy, type IDesktopRollout } from 'db/models'
+import { DesktopRollout, type BackBy, type IDesktopRollout, type IRolloutBackAsk, type IRolloutTurn } from 'db/models'
+import type { TillSells } from './till-sells.service.js'
 import { stopFor } from './till-turn-crashes.js'
 
 /**
@@ -58,8 +59,67 @@ export async function backAfterItsTurn(orgId: string, desktopId: unknown, word: 
   }
 }
 
-/** A till revoked, or gone, takes the asks to send it back with it that nobody answered: the page would show them for ever. */
+/** A till revoked, or gone, takes with it what the page would show for ever: an ask nobody answered, a way back not made. */
 export async function dropBackAsks(orgId: string, desktopId: unknown): Promise<void> {
   const open = { desktopId, endedAt: null }
   await DesktopRollout.updateMany({ orgId, backAsks: { $elemMatch: open } }, { $pull: { backAsks: open }, $inc: { rev: 1 } })
+  await DesktopRollout.updateMany({ orgId, 'backNotMade.desktopId': desktopId }, { $pull: { backNotMade: { desktopId } }, $inc: { rev: 1 } })
+}
+
+const same = (a: unknown, b: unknown): boolean => String(a) === String(b)
+
+// ── A till's own turn, asked to go back inside its check ───────────────────────────────────────
+
+/** Its way back was asked while its check was under way, and it has not gone: that check still counts. */
+export const checkGoesOn = (t: IRolloutTurn | null | undefined): boolean => !!t?.back?.inCheck && t.step === 'failed'
+
+/** Such a turn as it was: at `started`, its check going on. The rest of what the way back wrote is taken off. */
+export const givenBack = (now: number): { set: Record<string, unknown>; more: Record<string, unknown> } => ({
+  set: { 'turn.step': 'started', 'turn.refusing': false, 'turn.lastWordAt': new Date(now) },
+  more: { $unset: { 'turn.back': '', 'turn.backTo': '', 'turn.failedAt': '', 'turn.wayBackAt': '', 'turn.confirmId': '', 'turn.sealed': '', 'turn.parts': '' } },
+})
+
+/** Why a till that would go back sells, never without a word (section 9): `unknown` where this hub could not read it at all. */
+export const whySells = (s: TillSells | null): (TillSells['why'][number] | 'unknown')[] => (s?.why.length ? s.why : ['unknown'])
+
+// ── A way back that could not be made (section 7) ──────────────────────────────────────────────
+
+/**
+ * `back_not_made`: the turn and its refusal end, and the till sells on under the version. What brought it does not try again
+ * by itself: an administrator's ask ends as `cannot`, a failed check gives no turn any more (`notMade`). A person may press again.
+ */
+export function notMade(r: IDesktopRollout, t: IRolloutTurn, reason: string | undefined, now: number): Record<string, unknown> {
+  const mine = (x: { desktopId: unknown }) => same(x.desktopId, t.desktopId)
+  const why = reason?.slice(0, 40)
+  const failed = (c: { desktopId: unknown; outcome: string; id: string; turn?: string }) => mine(c) && c.outcome === 'back' && (c.id === t.back?.id || c.turn === t.name)
+  return {
+    turn: null,
+    backNotMade: [...(r.backNotMade ?? []).filter(x => !mine(x)), { desktopId: t.desktopId, turn: t.name, at: new Date(now), ...(why ? { reason: why } : {}), ...(t.backTo ? { to: t.backTo } : {}) }],
+    ...(r.checks?.some(failed) ? { checks: r.checks.map(c => (failed(c) ? { ...c, notMade: true } : c)) } : {}),
+    ...(r.backAsks?.some(a => a.id === t.back?.id && !a.endedAt)
+      ? { backAsks: r.backAsks.map(a => (a.id === t.back?.id && !a.endedAt ? { ...a, endedAt: new Date(now), ended: 'cannot' as const, ...(why ? { why } : {}) } : a)) }
+      : {}),
+  }
+}
+
+// ── Release again ──────────────────────────────────────────────────────────────────────────────
+
+/** An ask its till is carrying out: its yes was said, and it cannot be taken back. It ends by what that till says next. */
+const goes = (t: IRolloutTurn | null | undefined, a: IRolloutBackAsk): boolean => t?.back?.id === a.id && t.step === 'going_back' && t.sealed !== false
+
+/**
+ * *Release again*: the shop wants the version, so every open ask to go back from it ends, and with it the turn that one was
+ * given and has not gone in: a till in its check goes on with that, and one whose check failed keeps its turn. The rest of the write is `releaseAgain`'s own.
+ */
+export function releasedAsks(r: IDesktopRollout, now: number): { set: Record<string, unknown>; unset: Record<string, unknown> } {
+  const over = (r.backAsks ?? []).filter(a => !a.endedAt && !goes(r.turn, a))
+  const t = r.turn && over.some(a => a.id === r.turn!.back?.id) ? r.turn : null
+  const back = t?.back?.inCheck ? givenBack(now) : null
+  return {
+    set: {
+      ...(over.length ? { backAsks: r.backAsks!.map(a => (over.includes(a) ? { ...a, endedAt: new Date(now), ended: 'released' as const } : a)) } : {}),
+      ...(back ? back.set : t && !t.failedAt ? { turn: null } : {}),
+    },
+    unset: { backNotMade: '', ...(back ? (back.more.$unset as object) : {}) },
+  }
 }

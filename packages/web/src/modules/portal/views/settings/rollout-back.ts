@@ -20,6 +20,6 @@ export function backStopText(t: T, r: Pick<Rollout, 'stopReason' | 'stoppedTill'
 /** An administrator's ask, where it stands. */
 export function backAskText(t: T, a: BackAsk, nameOf: NameOf): string {
   return t(`desktops.rollout.back.ask.${a.state === 'ended' ? a.ended ?? 'back' : a.state}`, {
-    name: nameOf(a.desktopId), who: a.who || t('desktops.rollout.back.someone', {}), time: formatDateTime(a.at), reason: a.reason,
+    name: nameOf(a.desktopId), who: a.who || t('desktops.rollout.back.someone', {}), time: formatDateTime(a.at), reason: a.reason, by: a.endedBy || t('desktops.rollout.back.someone', {}),
   })
 }

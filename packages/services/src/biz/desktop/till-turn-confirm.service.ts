@@ -9,6 +9,7 @@ import {
   TRIES, YES_BUDGET_MS, busyNo, endTurn, endedTurnOf, no, same, turnFree, writeIf, type BusyPath, type Till, type TurnAnswer, type TurnCtx,
 } from './till-turn.service.js'
 import { keepShut } from './till-turn-shut'
+import { whySells } from './till-turn-left'
 import { isHeld } from './till-turn-stop'
 
 export { TurnDeadlineError, within }
@@ -255,7 +256,7 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
             { _id: r._id, orgId: r.orgId, 'turn.name': t.name, 'turn.step': 'going_back', 'turn.sealed': true },
             { $max: { 'turn.wayBackAt': new Date(now), 'turn.lastWordAt': new Date(now) }, $inc: { rev: 1 } },
           ).maxTimeMS(cut(answerLeft)).exec())
-          if (moved.matchedCount) return { answer: 'yes', turn: t.name, version: r.version }
+          if (moved.matchedCount) return { answer: 'yes', turn: t.name, version: r.version, notMade: true }
           continue
         }
         // One that was asked ends (`turn.failedAt` is unset: no verdict and no check brought it).
@@ -280,7 +281,7 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       const sells = await bounded(ctx.sells(signal))
       if (!sells || sells.sells) {
         if (!stays) await ending(endTurn(r, t.name))
-        return no('sells', { why: sells?.why ?? [], turn: input.turn })
+        return no('sells', { why: wayBack ? whySells(sells) : sells?.why ?? [], turn: input.turn })
       }
       if ((await bounded(ctx.serverOnTrial())) !== false) {
         if (!stays) await ending(endTurn(r, t.name))
@@ -355,7 +356,8 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       ).maxTimeMS(cut(answerLeft)).exec())
       // The record refuses from now on (or the yes was ended): the parts are given back, not waited for.
       giveBack(part)
-      return sealed.matchedCount ? { answer: 'yes', turn: t.name, version: r.version } : busy('ended_meanwhile')
+      // `notMade` (FR-20.128, section 7): this hub knows the word `back_not_made`; a shell says it to no other.
+      return sealed.matchedCount ? { answer: 'yes', turn: t.name, version: r.version, ...(wayBack ? { notMade: true as const } : {}) } : busy('ended_meanwhile')
     }
     return busy('out_of_tries', held ? await ending(undo(held)) : true)
   } catch (e: unknown) {

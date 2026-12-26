@@ -10,7 +10,7 @@ import {
 } from 'services/biz/desktop/desktop.service'
 import { movedFor, type Moved } from 'services/biz/desktop/repoint.service'
 import { connectionSince, marksOfAnotherVersion, seenNow, takeWindowWord } from 'services/biz/desktop/till-sells.service'
-import { unheardBackAsk } from 'services/biz/desktop/till-turn-back.service'
+import { unheardBackAsks } from 'services/biz/desktop/till-turn-back.service'
 import { logger } from 'services/logger'
 import { goneWhileAway } from './fiscal-bridge-device.js'
 
@@ -34,6 +34,8 @@ import { goneWhileAway } from './fiscal-bridge-device.js'
  *     { type: 'desktop:go-back', id, from }        an administrator asks it to go back from the version
  *                                                  `from` (FR-20.128): once on each socket until its report
  *                                                  acknowledges it (`wayBackAsk`). It never says to what
+ *     { type: 'desktop:go-back-withdrawn', id }    an administrator took back an ask the shell had taken
+ *                                                  (FR-20.128): it drops it, and says so (`withdrawn`)
  *     { type: 'desktop:revoked', message }         stop the bridge, delete the key
  *     { type: 'desktop:tick', serverTime }         every 15 s, so a shell blocked on its read
  *                                                  sends the heartbeat that is due
@@ -117,8 +119,9 @@ interface SocketState {
   connId?: string
   /** The newest `updateRequestedAt` this socket has had, delivered or too old to deliver. */
   updateSeen?: number
-  /** FR-20.128: the ask to go back this socket was sent. */
+  /** FR-20.128: the ask to go back this socket was sent, and the withdrawals. */
   backAsked?: string
+  backWithdrawn?: Set<string>
   /** Told its org moved: the row here is the mirror now, and nothing of it is written. */
   retired?: boolean
 }
@@ -174,14 +177,21 @@ function deliverPendingUpdate(ws: any, requestedAt: Date | string | undefined, b
 }
 
 /**
- * FR-20.128 (row 92): the ask to go back that its shell has not acknowledged, once on this socket. ⚠ What fails is logged,
+ * FR-20.128 (row 92): the ask to go back that its shell has not acknowledged, once on this socket; before it, those it took
+ * that an administrator ended since (`desktop:go-back-withdrawn`), each once on this socket too. ⚠ What fails is logged,
  * never thrown: the socket's own answer never waits for an ask that the next heartbeat brings.
  */
 async function deliverBackAsk(ws: any): Promise<void> {
   const st = state.get(socketKey(ws))
   if (!st?.desktopId || !st.orgId || st.retired) return
   try {
-    const ask = await unheardBackAsk(st.orgId, st.desktopId)
+    const { ask, withdrawn } = await unheardBackAsks(st.orgId, st.desktopId)
+    const told = (st.backWithdrawn ??= new Set())
+    for (const id of withdrawn) {
+      if (told.has(id)) continue
+      told.add(id)
+      send(ws, { type: 'desktop:go-back-withdrawn', id })
+    }
     if (!ask || st.backAsked === ask.id) return
     st.backAsked = ask.id
     send(ws, { type: 'desktop:go-back', ...ask })
@@ -190,7 +200,7 @@ async function deliverBackAsk(ws: any): Promise<void> {
   }
 }
 
-/** An ask just made, said at once on the sockets this process holds; another process says it at the next heartbeat. */
+/** An ask just made, or ended, said at once on the sockets this process holds; another process says it at the next heartbeat. */
 export async function requestDesktopBack(desktopId: string): Promise<boolean> {
   const set = sockets.get(desktopId)
   if (!set?.size) return false

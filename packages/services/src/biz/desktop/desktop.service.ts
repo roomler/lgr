@@ -15,7 +15,7 @@ import { HomeElsewhereError } from 'db/home/home'
 import { config, nodeRole } from 'config'
 import { logger } from '../../logger/logger.js'
 import { endDesktopFamilies } from '../identity/refresh-scope.js'
-import { isUpgrade, meetsMinimum, parseVersion } from './version.js'
+import { isUpgrade, meetsMinimum, olderVersion, parseVersion } from './version.js'
 import { marksOfAnotherVersion, seenNow, takeReport } from './till-sells.service.js'
 import { fingerprintWords } from './fingerprint-words.js'
 import { liveTurnOf, releaseSilentRefused } from './till-turn.service.js'
@@ -692,6 +692,9 @@ export async function reportSelf(
   const unset: Record<string, ''> = { ...marksOfAnotherVersion(desktop) }
   const versionSet: Record<string, unknown> = {}
   if (input.appVersion) versionSet.appVersion = input.appVersion
+  // FR-20.128, row 88: in the one write that names the older version, so that a process that stops here loses nothing.
+  const leaves = desktop.lastPresence?.leftVersion ?? desktop.appVersion
+  if (olderVersion(input.appVersion, leaves)) versionSet['lastPresence.leftVersion'] = leaves
   if (input.hostname) versionSet.hostname = input.hostname
   if (input.os) versionSet.os = { platform: input.os.platform ?? '', version: input.os.version ?? '', arch: input.os.arch ?? '' }
   if (input.capabilities) versionSet.capabilities = input.capabilities
@@ -717,6 +720,8 @@ export async function reportSelf(
 
   if (newer && input.wayBackTo && parseVersion(input.wayBackTo)) set['lastPresence.wayBackTo'] = input.wayBackTo
   else if (newer) unset['lastPresence.wayBackTo'] = ''
+  // It runs that version after all: the older one was a report that came late.
+  if (newer && desktop.lastPresence?.leftVersion && input.appVersion && !olderVersion(input.appVersion, desktop.lastPresence.leftVersion)) unset['lastPresence.leftVersion'] = ''
 
   // lgr#999 — sent once by the desktop and kept until the hub says it has it. A report the version
   // it arrives with has already made moot is taken (so the desktop forgets it) and not shown.

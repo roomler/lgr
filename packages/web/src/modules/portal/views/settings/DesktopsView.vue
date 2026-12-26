@@ -80,8 +80,7 @@
           <div v-if="s.reason && te(`desktops.recovery.reason.${s.reason}`)">{{ $t(`desktops.recovery.reason.${s.reason}`) }}</div>
           <div>{{ $t('desktops.rollout.stuckAdvice', { fallback: s.fallback || '—' }) }}</div>
         </v-alert>
-        <!-- FR-20.128: a till an administrator sent back: asked, taken, ended. -->
-        <div v-for="a in rollout.backAsks ?? []" :key="a.desktopId" data-testid="rollout-back-ask" :data-state="a.state">{{ backAskText(t, a, tillName) }}</div>
+        <RolloutBacks :ref="(c) => { backsOf[rollout.version] = c as InstanceType<typeof RolloutBacks> | null }" :rollout="rollout" :name-of="tillName" @done="loadRollout" @release="rolloutAction(rollout, 'release')" />
         <div v-if="rollout.firstTillId" data-testid="rollout-first">{{ $t('desktops.rollout.first', { name: tillName(rollout.firstTillId) }) }}</div>
         <!-- #1507: on the cloud a till installs without a turn, so none is counted however many updated: a 0 says nothing there. -->
         <div v-if="rollout.behind === undefined && (!onCloud || rollout.passed.length)">{{ $t('desktops.rollout.passed', { count: rollout.passed.length }) }}</div>
@@ -150,7 +149,7 @@
         <v-btn v-if="rollout.state === 'open'" v-cap="'desktops.manage'" variant="text" color="error" data-testid="rollout-stop" @click="rolloutAction(rollout, 'stop')">
           {{ $t('desktops.rollout.stop') }}
         </v-btn>
-        <v-btn v-else v-cap="'desktops.manage'" variant="text" color="primary" data-testid="rollout-release" @click="rolloutAction(rollout, 'release')">
+        <v-btn v-else v-cap="'desktops.manage'" variant="text" color="primary" data-testid="rollout-release" @click="backsOf[rollout.version]?.release()">
           {{ $t('desktops.rollout.releaseAgain') }}
         </v-btn>
       </v-card-actions>
@@ -537,7 +536,8 @@ import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { grantOfViewer } from 'ui-shared/nav/page-registry'
 import { useAppStore } from '../../store/app.store'
 import TillGoBackDialog from './TillGoBackDialog.vue'
-import { backAskText, backStopText } from './rollout-back'
+import RolloutBacks from './RolloutBacks.vue'
+import { backStopText } from './rollout-back'
 import type { CheckResult, Rollout } from './rollout.types'
 import { useDesktopStore, type Desktop, type DesktopUpdateRecovery, type MintedCode } from '../../store/desktop.store'
 
@@ -623,7 +623,7 @@ const rollouts = ref<Rollout[]>([])
 const shownRollouts = computed(() => {
   const main = rollouts.value.find(r => r.version === offered.value) ?? rollouts.value[0] ?? null
   const held = rollouts.value.find(r => r.turn) ?? null
-  const refusing = rollouts.value.filter(r => r.silentRefused?.length || r.stuck?.length || r.backAsks?.some(a => a.state !== 'ended'))
+  const refusing = rollouts.value.filter(r => r.silentRefused?.length || r.stuck?.length || r.backAsks?.some(a => a.state !== 'ended') || r.backNotMade?.length)
   return [held, main, ...refusing].filter((r, i, all): r is Rollout => !!r && all.indexOf(r) === i)
 })
 /** The first till named has neither passed nor been gone on without, and holds no turn: the others wait for it. */
@@ -691,6 +691,8 @@ async function releaseDevices(desktopId: string) {
 const isAdministrator = computed(() => grantOfViewer(sessionViewer()).all === true)
 const endTurnTarget = ref<{ desktopId: string; version: string } | null>(null)
 const endTurnReason = ref('')
+/** Each card's part that asks before *Release again* ends an ask to go back. */
+const backsOf: Record<string, InstanceType<typeof RolloutBacks> | null> = {}
 const goBackDialog = ref<InstanceType<typeof TillGoBackDialog> | null>(null)
 function openEndTurn(r: Rollout) {
   if (!r.turn) return

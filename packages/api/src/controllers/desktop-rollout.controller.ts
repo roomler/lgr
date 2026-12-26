@@ -4,7 +4,7 @@ import { createAuditEntry } from 'services/biz/audit-log.service'
 import {
   RolloutError, endTillTurn, goOnWithout, nameFirstTill, releaseAgain, releaseTillDevices, rolloutPage, stopRollout,
 } from 'services/biz/desktop/till-turn-page.service'
-import { askTillBack } from 'services/biz/desktop/till-turn-back.service'
+import { askTillBack, toldToDrop, withdrawBackAsk } from 'services/biz/desktop/till-turn-back.service'
 import { HomeElsewhereError } from 'db/home/home'
 import { nodeRole } from 'config'
 import { AuthService } from '../auth/auth.service.js'
@@ -34,6 +34,8 @@ import { offerNow, tellTills } from './desktop-v1.controller.js'
  * - `POST …/rollout/tills/:desktopId/go-back` (FR-20.128): sends the till back from `version`, which the page showed it
  *   running, to the version before that it keeps. The Administrator's ONLY too, with a reason, audited; the rollout of
  *   `version` stops with it. 409 `till_moved`, `no_way_back`, `back_below_min`, `already_asked`, `rollout_changed`.
+ * - `POST …/rollout/tills/:desktopId/go-back/withdraw` (FR-20.128): takes that ask back, by its `id`, until its turn is given.
+ *   The Administrator's ONLY, audited. 409 `ask_over`, `back_turn_given`, `rollout_changed`.
  *
  * Under the `desktops` rule (`config/access/routes.ts`, each named). "Update now" and "Update all" stay where they were
  * (`desktop.controller.ts`): they make the tills ask, and each still waits for its turn.
@@ -87,6 +89,7 @@ export const desktopRolloutController = new Elysia({ prefix: '/org/:orgId/deskto
       if (!can(user, 'desktops.manage')) return status(403, { message: 'Forbidden' })
       try {
         await tellTills(orgId, await releaseAgain(orgId, v, body?.rev))
+        for (const id of await toldToDrop(orgId, v)) await requestDesktopBack(id)
       } catch (e) {
         return refused(status, e)
       }
@@ -183,4 +186,25 @@ export const desktopRolloutController = new Elysia({ prefix: '/org/:orgId/deskto
       return { ok: true, to: asked.to, delivered }
     },
     { isSignIn: true, params: tillParams, body: t.Object({ version: t.String({ minLength: 1, maxLength: 40 }), reason: t.String({ minLength: 1, maxLength: 500, pattern: '\\S' }) }, { additionalProperties: false }) },
+  )
+  .post(
+    '/tills/:desktopId/go-back/withdraw',
+    async ({ params: { orgId, desktopId }, body, user, status }: any) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!grantOf(user).all) return status(403, { message: 'Only an Administrator withdraws an ask to send a till back.' })
+      const who = [user.firstName, user.lastName].filter(Boolean).join(' ') || user.username
+      let withdrawn: Awaited<ReturnType<typeof withdrawBackAsk>>
+      try {
+        withdrawn = await withdrawBackAsk(orgId, desktopId, { id: body.id, who })
+      } catch (e) {
+        return refused(status, e)
+      }
+      createAuditEntry({
+        orgId, userId: user.id, operatorCode: user.operatorCode, action: 'update', module: 'admin', entityType: 'desktop', entityId: desktopId, entityName: `rollout ${withdrawn.version}`,
+        changes: [{ field: 'goBack', oldValue: withdrawn.version, newValue: 'withdrawn' }],
+      })
+      await requestDesktopBack(desktopId)
+      return { ok: true }
+    },
+    { isSignIn: true, params: tillParams, body: t.Object({ id: t.String({ minLength: 1, maxLength: 64 }) }, { additionalProperties: false }) },
   )

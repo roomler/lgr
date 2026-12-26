@@ -6,6 +6,7 @@ import {
   type HeardRow, printerProven,
 } from './till-turn.service.js'
 import { sameVersion } from './till-turn-crash.service.js'
+import { releasedAsks } from './till-turn-left.js'
 import { checksOf, holdsRollout, silentCheck } from './till-turn-stop.js'
 import { compareVersions, parseVersion } from './version.js'
 
@@ -53,7 +54,11 @@ export interface RolloutView {
   stoppedTill?: string | null
   stoppedWho?: string | null
   /** FR-20.128: the administrators' asks to go back from this version. */
-  backAsks?: Array<{ desktopId: string; who: string | null; reason: string; at: string; state: 'asked' | 'taken' | 'ended'; ended: string | null; why: string | null }>
+  backAsks?: Array<{ id: string; desktopId: string; who: string | null; reason: string; at: string; state: 'asked' | 'taken' | 'ended'; ended: string | null; endedBy: string | null; why: string | null }>
+  /** FR-20.128: the last 24 hours' presses at each till, by a person there: how many, and when the last. */
+  backPresses?: Array<{ desktopId: string; at: string; times: number }>
+  /** FR-20.128: the tills whose way back could not be made: they run this version still. */
+  backNotMade?: Array<{ desktopId: string; at: string; reason: string | null; to: string | null }>
   firstTillId: string | null
   turn: null | {
     desktopId: string; step: string; since: string; installingAt: string | null; refusing: boolean; legacy: boolean
@@ -81,6 +86,22 @@ export interface RolloutView {
   printerAwaited: string[]
 }
 
+/** A till that waits to go BACK asks again every minute: one silent this long has given it up. */
+const GIVEN_UP_MS = 5 * 60_000
+const stillWaits = (w: IDesktopRollout['waiting'][number], now: number): boolean => !w.back || now - ms(w.since) < GIVEN_UP_MS
+const PRESSES_SHOWN_MS = 24 * 60 * 60_000
+
+/** Each till's presses, the last hours', as one line. */
+function pressesOf(r: IDesktopRollout, now: number): NonNullable<RolloutView['backPresses']> {
+  const by = new Map<string, { desktopId: string; at: string; times: number }>()
+  for (const p of r.backPresses ?? []) {
+    if (now - ms(p.at) > PRESSES_SHOWN_MS) continue
+    const id = String(p.desktopId)
+    by.set(id, { desktopId: id, at: iso(p.at)!, times: (by.get(id)?.times ?? 0) + 1 })
+  }
+  return [...by.values()]
+}
+
 const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : null)
 
 /** The holder's own row, as `holderHeard` reads it. */
@@ -105,7 +126,7 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
   const crashing = await Desktop.find({ orgId, status: 'active', 'updateRecovery.kind': 'crash_loop' }, { name: 1, updateRecovery: 1 }).lean()
   const holding = await DesktopRollout.find({
     orgId,
-    $or: [{ 'turn.name': { $exists: true } }, { 'silentRefused.0': { $exists: true } }, { backAsks: { $elemMatch: { endedAt: null } } }, { version: { $in: [...crashing.map(d => d.updateRecovery!.version), ...(offered ? [offered] : [])] } }],
+    $or: [{ 'turn.name': { $exists: true } }, { 'silentRefused.0': { $exists: true } }, { backAsks: { $elemMatch: { endedAt: null } } }, { 'backNotMade.0': { $exists: true } }, { version: { $in: [...crashing.map(d => d.updateRecovery!.version), ...(offered ? [offered] : [])] } }],
   }).lean<IDesktopRollout[]>()
   const rows = [...newest, ...holding.filter(h => !newest.some(n => same(n._id, h._id)))]
   const heard = new Map<string, HeardRow>()
@@ -123,10 +144,13 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
       stoppedAt: iso(r.stoppedAt),
       stoppedTill: r.stoppedTill ? String(r.stoppedTill) : null,
       stoppedWho: r.stoppedWho ?? null,
-      backAsks: (r.backAsks ?? []).map(a => ({
-        desktopId: String(a.desktopId), who: a.who ?? null, reason: a.reason, at: iso(a.at)!, state: a.endedAt ? 'ended' as const : a.takenAt ? 'taken' as const : 'asked' as const,
-        ended: a.ended ?? null, why: a.why ?? null,
+      // The newest of each till.
+      backAsks: (r.backAsks ?? []).filter((a, i, all) => !all.slice(i + 1).some(b => same(b.desktopId, a.desktopId))).map(a => ({
+        id: a.id, desktopId: String(a.desktopId), who: a.who ?? null, reason: a.reason, at: iso(a.at)!, state: a.endedAt ? 'ended' as const : a.takenAt ? 'taken' as const : 'asked' as const,
+        ended: a.ended ?? null, endedBy: a.endedBy ?? null, why: a.why ?? null,
       })),
+      backPresses: pressesOf(r, now),
+      backNotMade: (r.backNotMade ?? []).map(x => ({ desktopId: String(x.desktopId), at: iso(x.at)!, reason: x.reason ?? null, to: x.to ?? null })),
       firstTillId: r.firstTillId ? String(r.firstTillId) : null,
       turn: t
         ? {
@@ -144,7 +168,7 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
         .map(d => ({ desktopId: String(d._id), name: d.name, fallback: d.updateRecovery!.fallback ?? null, reason: d.updateRecovery!.reason ?? null })),
       // #1540: a yes taken back and not heard of since refuses too.
       silentRefused: [...(r.silentRefused ?? []).map(s => String(s.desktopId)), ...(!t && r.turn && turnRefuses(r.turn, now) ? [String(r.turn.desktopId)] : [])],
-      waiting: r.waiting.map(w => ({ desktopId: String(w.desktopId), since: iso(w.since)!, reason: w.reason })),
+      waiting: r.waiting.filter(w => stillWaits(w, now)).map(w => ({ desktopId: String(w.desktopId), since: iso(w.since)!, reason: w.reason })),
       checks: checksOf(r, now).map(c => ({
         desktopId: String(c.desktopId), at: iso(c.at)!, outcome: c.outcome, page: c.page, bridge: c.bridge, printer: c.printer,
         ...(c.devices?.length ? { devices: c.devices } : {}), holds: holdsRollout(c),
@@ -228,17 +252,20 @@ export async function stopRollout(orgId: string, version: string, offered: strin
  * #1494: `seen` is the `rev` the admin's page read, and the one write wins only on it: a till's crash loop recorded since,
  * under the stop that stood, is never cleared unread (409 `rollout_changed`). A page from before it sends none, and is
  * refused too (409 `rollout_page_outdated`): what it showed cannot be known.
+ *
+ * FR-20.128: every administrator's ask to go back from this version ends with it (`releasedAsks`): the shop wants the version.
  */
-export async function releaseAgain(orgId: string, version: string, seen: number | undefined): Promise<string[]> {
+export async function releaseAgain(orgId: string, version: string, seen: number | undefined, now = Date.now()): Promise<string[]> {
   const r = await existing(orgId, version)
   if (seen === undefined) {
     throw new RolloutError(409, 'rollout_page_outdated', 'Nothing was released: this page is from before an update of LGR. Reload it, look at the rollout, and release it again.')
   }
   const unproven = r.printerProof?.by === 'device_status' && !listed(r.passed, r.printerProof.desktopId)
+  const asks = releasedAsks(r, now)
   const released = r.rev === seen && await writeIf(
     r,
-    { state: 'open', failed: [], ...(unproven ? { printerAnswered: false } : {}) },
-    { $unset: { stoppedAt: '', stoppedBy: '', stopReason: '', stoppedTill: '', stoppedWho: '', ...(unproven ? { printerProof: '' } : {}) } },
+    { state: 'open', failed: [], ...asks.set, ...(unproven ? { printerAnswered: false } : {}) },
+    { $unset: { stoppedAt: '', stoppedBy: '', stopReason: '', stoppedTill: '', stoppedWho: '', ...asks.unset, ...(unproven ? { printerProof: '' } : {}) } },
   )
   if (!released) throw new RolloutError(409, 'rollout_changed', 'Nothing was released: the rollout has changed since this page read it. Look at it again.')
   return waitersOf(orgId)

@@ -31,9 +31,14 @@ export interface Rollout {
   stoppedWho?: string | null
   /** The administrators' asks to send a till back from this version. */
   backAsks?: BackAsk[]
+  /** The last 24 hours' presses at each till, by a person there. */
+  backPresses?: { desktopId: string; at: string; times: number }[]
+  /** The tills whose way back could not be made. */
+  backNotMade?: { desktopId: string; at: string; reason: string | null; to: string | null }[]
 }
 /** FR-20.128: an administrator's ask to send a till back: asked, taken by its shell, or ended (`ended` says how). */
 export interface BackAsk {
+  id: string
   desktopId: string; who: string | null; reason: string; at: string
-  state: 'asked' | 'taken' | 'ended'; ended: string | null; why: string | null
+  state: 'asked' | 'taken' | 'ended'; ended: string | null; endedBy?: string | null; why: string | null
 }

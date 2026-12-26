@@ -164,6 +164,8 @@ export interface IDesktop extends Document {
     updateWait?: { version?: string; since?: Date; busyUntil?: Date }
     /** FR-20.128: the version it can go back to from the one it runs, as its last report said. Unset: none kept, or a shell that does not say. */
     wayBackTo?: string
+    /** FR-20.128: the version an older one took the place of, kept with that report until the rollout knows (`noteLeft`): a process may stop between. */
+    leftVersion?: string
     /**
      * This till's own page, from its last word that carried the till's credential: its build and load, when the hub took
      * that load (`takenAt`, row 93), when it last spoke, whichever load spoke (`at`), and the loads it replaced (`left`),
@@ -250,6 +252,7 @@ const desktopSchema = new Schema<IDesktop>(
       report: { seq: Number, clientTime: Date, takenAt: Date },
       updateWait: { version: String, since: Date, busyUntil: Date },
       wayBackTo: String,
+      leftVersion: String,
       page: { load: String, build: String, loadedAt: Date, takenAt: Date, at: Date, left: { type: [String], default: undefined } },
       words: { type: [tillWordSchema], default: undefined },
       wordsRev: Number,

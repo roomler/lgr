@@ -4,16 +4,16 @@ import { jwt } from '@elysiajs/jwt'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 import { AuditLog, Desktop, DesktopRollout } from 'db/models'
-import { confirmTurn } from 'services/biz/desktop/till-turn-confirm.service'
 import { revokeDesktop } from 'services/biz/desktop/desktop.service'
-import { askBackTurn, askTillBack } from 'services/biz/desktop/till-turn-back.service'
+import { askTillBack } from 'services/biz/desktop/till-turn-back.service'
 import { TAKE_BACK_MS, deviceRefusedBy } from 'services/biz/desktop/till-turn.service'
-import { endTillTurn, goOnWithout, releaseAgain, rolloutsOf } from 'services/biz/desktop/till-turn-page.service'
+import { endTillTurn, goOnWithout, releaseAgain } from 'services/biz/desktop/till-turn-page.service'
 import { readStop } from 'services/biz/desktop/till-turn-stop'
-import { handleDesktopClose, handleDesktopMessage, handleDesktopOpen } from '../../../api/src/websocket/desktop.js'
+import { handleDesktopClose } from '../../../api/src/websocket/desktop.js'
 import { createApiApp } from '../../../api/src/api.js'
 import { createTestUser } from '../helpers/factories.js'
-import { V, check, tillCheckShop } from '../helpers/till-check-shop.js'
+import { SELLS, X, asks, backShop, beat, connect, parts } from '../helpers/till-back-shop.js'
+import { V, check } from '../helpers/till-check-shop.js'
 import { clearCollections, setupTestDB, teardownTestDB } from '../setup.js'
 
 /**
@@ -21,7 +21,6 @@ import { clearCollections, setupTestDB, teardownTestDB } from '../setup.js'
  * turn was given back (`docs/architecture/the-turn-protocol.md`, "A way back that is asked"; rows 38, 67, 88 and 92).
  */
 
-const X = '1.2.2'
 const Z = '1.2.4'
 const MIN = 60_000
 const signer = (new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret })) as any).decorator.jwt
@@ -35,28 +34,8 @@ afterEach(async () => {
   await clearCollections()
 }, 30_000)
 
-const parts = { give: async () => ({ ok: true }), takeBack: async () => {} } as any
 let n = 0
-
-/** The shop of the check's tests, its three tills on V, each with the version before kept. */
-async function shop() {
-  const w = await tillCheckShop(app)
-  const { orgId } = w
-  await Desktop.updateMany({ orgId }, { $set: { appVersion: V, 'lastPresence.wayBackTo': X } })
-  const back = async (t: { id: string }, by = 'person', id = `press-${++n}`, over: any = {}, ctx: any = {}) =>
-    askBackTurn(orgId, await w.row(t), { version: V, runs: V, back: { id, by, to: X }, ...over } as any, { ...w.ctx, ...ctx }) as Promise<any>
-  const confirm = async (t: { id: string }, turn: string, ctx: any = {}) =>
-    confirmTurn(orgId, await w.row(t), { version: V, turn }, { ...w.ctx, parts, arrived: performance.now(), ...ctx }) as Promise<any>
-  /** Until it runs the version before: its yes, and its first report there. */
-  const goes = async (t: { id: string; token: string }, turn: string) => {
-    expect(await confirm(t, turn)).toMatchObject({ answer: 'yes', turn })
-    return w.report(t, { appVersion: X, turn: { step: 'started', turn, version: X } })
-  }
-  const asked = (t: { id: string }, version = V) => askTillBack(orgId, t.id, { version, reason: 'the till page is slow', userId: 'u1', who: 'Maria Petrova' })
-  const install = async (t: { id: string }) => (await w.ask(t)).reason ?? 'yes'
-  return { ...w, back, confirm, goes, asked, install, view: async () => (await rolloutsOf(orgId)).find(r => r.version === V)! }
-}
-const SELLS = { sells: async () => ({ sells: true, why: ['sale'] }) as any }
+const shop = () => backShop(app)
 
 describe('a turn to go back that nobody\'s failed check began', () => {
   it('three tills asked back together go one after the other, each when the one before has given its turn back', async () => {
@@ -78,7 +57,7 @@ describe('a turn to go back that nobody\'s failed check began', () => {
 
   it('never on a till that sells, nor while the server is on trial', async () => {
     const w = await shop()
-    expect(await w.back(w.a, 'person', 'p', {}, SELLS)).toMatchObject({ reason: 'sells', why: ['sale'] })
+    expect(await w.back(w.a, 'person', 'p', {}, SELLS)).toMatchObject({ reason: 'sells', why: ['sale_in_hand'] })
     expect((await w.back(w.a, 'person', 'p', {}, { serverOnTrial: async () => null })).reason).toBe('server_on_trial')
     expect((await w.record()).turn).toBeNull()
   })
@@ -215,9 +194,8 @@ describe('the rollout of the version it leaves', () => {
     await w.back(w.a, 'person', 'p1', {}, SELLS)
     await releaseAgain(w.orgId, V, (await w.record()).rev)
     const { turn } = await w.back(w.a, 'person', 'p1')
-    expect((await w.record()).state).toBe('stopped')
-    expect(await w.install(w.c)).toBe('stopped')
-    await releaseAgain(w.orgId, V, (await w.record()).rev)
+    // The press stopped it once; released, its turn holds the others back, and nothing else.
+    expect((await w.record()).state).toBe('open')
     expect(await w.install(w.c)).toBe('turn_held')
     expect(await readStop(w.orgId, V)).toBe('stopped')
     await w.confirm(w.a, turn)
@@ -253,16 +231,6 @@ describe('the rollout of the version it leaves', () => {
 })
 
 describe('an administrator\'s ask (row 92)', () => {
-  const fakeWs = () => { const sent: any[] = []; const ws: any = { sent, send: (s: string) => sent.push(JSON.parse(s)), close: () => {} }; ws.raw = ws; return ws }
-  const connect = async (t: { token: string }) => {
-    const ws = fakeWs()
-    handleDesktopOpen(ws)
-    await handleDesktopMessage(ws, JSON.stringify({ type: 'desktop:auth', token: t.token }))
-    return ws
-  }
-  const asks = (ws: any) => ws.sent.filter((m: any) => m.type === 'desktop:go-back')
-  const beat = (ws: any) => handleDesktopMessage(ws, JSON.stringify({ type: 'desktop:heartbeat', clientTime: new Date().toISOString() }))
-
   it('is said at each connection, once on each, until the shell acknowledges it; and names the version it goes back from', async () => {
     const w = await shop()
     const first = await connect(w.a)

@@ -15,9 +15,10 @@ import { cachedRelease } from 'services/biz/desktop/release-cache'
 import { currentLan } from 'services/biz/desktop/desktop.service'
 import { takeWindowWord } from 'services/biz/desktop/till-sells.service'
 import {
-  BUSY_AGAIN_SEC, askTurn, legacyManifestTurn, markUpdateRequested, noteReportedVersion, takeTurnWord,
+  BUSY_AGAIN_SEC, askTurn, legacyManifestTurn, noteReportedVersion, takeTurnWord,
   type TurnCtx, type TurnOffer, type WordTaken,
 } from 'services/biz/desktop/till-turn.service'
+import { markUpdateRequested } from 'services/biz/desktop/till-turn-tell.service'
 import { readStop } from 'services/biz/desktop/till-turn-stop'
 import { sameVersion, saysCrashLoop, takeCrashReport } from 'services/biz/desktop/till-turn-crash.service'
 import { normalizeUpdateCheck, saysChecking, takeUpdateCheck } from 'services/biz/desktop/till-turn-check.service'
@@ -255,8 +256,10 @@ async function takeAsked(desktop: any, heard: ReturnType<typeof normalizeBackAsk
     if (heard) await takeBackAskHeard(orgId, desktop, heard)
     if (report?.appVersion) {
       const before = desktop.lastPresence?.report
-      const late = report.seq < before?.seq && Date.parse(report.clientTime) < new Date(before?.clientTime).getTime()
-      await tellTills(orgId, await noteLeft(orgId, desktop, { runs: report.appVersion, was: desktop.appVersion, late, ...about }, offerNow()))
+      const numbered = Number.isInteger(report.seq) && Number.isInteger(before?.seq)
+      const late = (!numbered || report.seq < before.seq) && Date.parse(report.clientTime) < new Date(before?.clientTime).getTime()
+      // One that came late decides nothing: what it left is kept on the row, for the next report.
+      if (!late) await tellTills(orgId, await noteLeft(orgId, desktop, { runs: report.appVersion, was: desktop.lastPresence?.leftVersion ?? desktop.appVersion, ...about }, offerNow()))
     }
     return true
   } catch (e) {
@@ -269,7 +272,7 @@ async function takeAsked(desktop: any, heard: ReturnType<typeof normalizeBackAsk
 onGiveBack(takeWord)
 
 const turnWordBody = t.Object({
-  step: t.Union([t.Literal('installing'), t.Literal('started'), t.Literal('verdict'), t.Literal('give_back')]),
+  step: t.Union([t.Literal('installing'), t.Literal('started'), t.Literal('verdict'), t.Literal('give_back'), t.Literal('back_not_made')]),
   turn: t.String({ minLength: 1, maxLength: 64 }),
   version: t.Optional(t.String({ maxLength: 40 })),
   verdict: t.Optional(t.Union([t.Literal('passed'), t.Literal('failed'), t.Literal('back')])),

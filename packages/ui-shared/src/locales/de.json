@@ -7055,7 +7055,9 @@
         "till_moved": "Diese Kasse läuft jetzt mit einer anderen Version. Sehen Sie sich die Liste erneut an.",
         "no_way_back": "Auf dieser Kasse ist keine Version für die Rückkehr vorhanden. Installieren Sie die gewünschte Version dort von Hand.",
         "back_below_min": "Die auf der Kasse vorhandene Version ist älter als die älteste, die der Server annimmt: sie könnte sich damit nicht anmelden.",
-        "already_asked": "Die Rückkehr dieser Kasse wurde schon verlangt. Sie kehrt zurück, sobald sie frei ist."
+        "already_asked": "Die Rückkehr dieser Kasse wurde schon verlangt. Sie kehrt zurück, sobald sie frei ist.",
+        "ask_over": "Für diese Kasse ist keine Rückkehr mehr verlangt. Sehen Sie sich die Verteilung erneut an.",
+        "back_turn_given": "Die Kasse ist mit der Rückkehr schon an der Reihe, daher kann sie nicht mehr zurückgezogen werden."
       },
       "back": {
         "stopped": {
@@ -7071,12 +7073,19 @@
           "back": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Erledigt.",
           "moved": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Vorbei: die Kasse läuft mit einer neueren Version.",
           "other_version": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Vorbei: die Kasse läuft mit einer anderen Version.",
-          "cannot": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Es geht nicht: die vorherige Version ist auf der Kasse nicht vorhanden oder nicht verwendbar. Installieren Sie sie dort von Hand."
+          "cannot": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Es geht nicht: die vorherige Version ist auf der Kasse nicht vorhanden oder nicht verwendbar. Installieren Sie sie dort von Hand.",
+          "withdrawn": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Zurückgezogen von {by}.",
+          "released": "{name}: {who} hat am {time} die Rückkehr verlangt ({reason}). Vorbei: die Version wurde erneut freigegeben."
         },
         "someone": "ein Administrator",
         "action": "Zurück zu {version}",
+        "withdraw": "Zurückziehen",
+        "pressed": "{name}: eine Person an der Kasse wollte zurück, zuletzt am {time}. Tastendrücke in den letzten 24 Stunden: {times}.",
+        "notMade": "{name} sollte am {time} zu {to} zurückkehren, aber das Installationsprogramm hat es nicht getan ({reason}). Die Kasse arbeitet weiter mit Version {version} und versucht es nicht von selbst erneut. Installieren Sie {to} dort von Hand oder versuchen Sie es an der Kasse noch einmal.",
+        "releaseTitle": "Version {version} erneut freigeben",
+        "releaseWarning": "Für diese Kassen ist die Rückkehr noch verlangt: {names}. „Erneut freigeben“ beendet das: sie bleiben bei Version {version}, und die anderen Kassen dürfen sie übernehmen. Eine Kasse, die gerade zurückkehrt, kehrt trotzdem zurück.",
         "title": "{name} zur vorherigen Version zurückschicken",
-        "warning": "Die Kasse kehrt von {from} zu {to} zurück, sobald sie frei ist, eine Kasse nach der anderen. Sie ist kurz nicht verfügbar und druckt nichts, bis sie zurück ist. Keine andere Kasse hier übernimmt {from}, bis Sie die Version wieder freigeben."
+        "warning": "Die Kasse kehrt von {from} zu {to} zurück, sobald sie frei ist, eine Kasse nach der anderen. Sie ist kurz nicht verfügbar und druckt nichts, bis sie zurück ist. Keine andere Kasse hier übernimmt {from}, bis Sie auf „Erneut freigeben“ drücken."
       },
       "first": "Erste Kasse: {name}",
       "passed": "Bestanden: {count}",

@@ -24,7 +24,7 @@ import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
 import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import {
   TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, HEARD_MS, YES_BUDGET_MS, BUSY_AGAIN_SEC, ASK_AGAIN_SEC, askTurn, busyWait,
-  deviceRefusedBy, dropDeviceProof, endedTurnOf, legacyManifestTurn, markUpdateRequested, noteReportedVersion, printerProven, takeTurnWord,
+  deviceRefusedBy, dropDeviceProof, endedTurnOf, legacyManifestTurn, noteReportedVersion, printerProven, takeTurnWord,
   tillRefusedBy, turnFree, turnQuiet, type TurnCtx,
 } from 'services/biz/desktop/till-turn.service'
 import { tillTurnForGate } from 'services/biz/desktop/till-turn-gate.service'
@@ -32,6 +32,7 @@ import { refusalWaits } from 'services/biz/desktop/till-turn-shut'
 import { PROOF_EVERY_MS, healthyAnswer, printerAsk, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
 import { CRASH_LOOP, CRASH_LOOP_STUCK, takeCrashReport } from 'services/biz/desktop/till-turn-crash.service'
 import { CRASHES_KEPT } from 'services/biz/desktop/till-turn-crashes'
+import { markUpdateRequested } from 'services/biz/desktop/till-turn-tell.service'
 import { STOP_READ_MS, readStop } from 'services/biz/desktop/till-turn-stop'
 import {
   END_TURN_AFTER_MS, RolloutError, endTillTurn, goOnFrom, goOnWithout, releaseAgain as releaseAsRead, releaseTillDevices, rolloutsOf, stopRollout,
