@@ -492,22 +492,19 @@ pub struct SelfReported {
 /// `true` when the hub has it. A hub from before #999 drops the field it does not know and answers
 /// without the acknowledgement, and the report is then kept for presence to send again.
 ///
-/// B56: `seq`, the report's number, kept across starts (row 93), as every report carries it.
+/// B56: `seq`, the report's number, kept across starts (row 93), as every report carries it. B57:
+/// `trial`, likewise on every report under a version on trial.
 pub fn report_recovery(
     server_url: &str,
     app_version: &str,
     report: &crate::update::RecoveryReport,
     seq: u64,
+    trial: Option<&crate::check::UpdateTrial>,
     timeout: Duration,
 ) -> Result<bool, EnrollError> {
     let token = mint_token_within(server_url, timeout)?;
     let url = format!("{}/api/desktop/v1/self", server_url.trim_end_matches('/'));
-    let body = serde_json::json!({
-        "appVersion": app_version,
-        "clientTime": chrono::Utc::now().to_rfc3339(),
-        "updateRecovery": report,
-        "seq": seq,
-    });
+    let body = recovery_body(app_version, report, seq, trial);
     let res = crate::trust::desktop_headers(client_within(server_url, timeout)?.put(&url), server_url, &token)
         .json(&body)
         .send()?;
@@ -515,6 +512,19 @@ pub fn report_recovery(
         return Err(EnrollError("report_failed".into()));
     }
     Ok(res.json::<SelfResponse>().is_ok_and(|r| r.recovery_received()))
+}
+
+fn recovery_body(app_version: &str, report: &crate::update::RecoveryReport, seq: u64, trial: Option<&crate::check::UpdateTrial>) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "appVersion": app_version,
+        "clientTime": chrono::Utc::now().to_rfc3339(),
+        "updateRecovery": report,
+        "seq": seq,
+    });
+    if let Some(trial) = trial {
+        body["updateTrial"] = serde_json::json!(trial);
+    }
+    body
 }
 
 /// What `PUT /self` answers (#328, lgr#999).
@@ -852,6 +862,12 @@ mod tests {
         assert!(crate::update::TurnWord::started("T1", "1.2.3").acknowledged_by(&ack));
         let older: SelfResponse = serde_json::from_str(r#"{"ok":true}"#).unwrap();
         assert!(older.turn.is_none(), "a hub from before the turn answers no word");
+        // B57: a crash loop's report says the trial too, and none where there is none.
+        let report = crate::update::RecoveryReport::no_rollback_kept("1.2.3", "1.2.2", "x", 1);
+        let trial = crate::check::UpdateTrial { version: "1.2.3".into(), since: "s".into(), turn: None };
+        let said = recovery_body("1.2.3", &report, 7, Some(&trial));
+        assert_eq!((&said["updateTrial"], said["seq"].as_u64()), (&serde_json::json!({ "version": "1.2.3", "since": "s" }), Some(7)));
+        assert!(recovery_body("1.2.3", &report, 7, None).get("updateTrial").is_none());
         // B57: the check's acknowledgement is the id the hub stored, and only as "received".
         let id = |t: &str| serde_json::from_str::<SelfResponse>(t).unwrap().check_received();
         assert_eq!(id(r#"{"updateCheck":"received","updateCheckId":"c1"}"#).as_deref(), Some("c1"));

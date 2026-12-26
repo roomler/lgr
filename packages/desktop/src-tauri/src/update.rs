@@ -833,8 +833,20 @@ pub enum KeptError {
 }
 
 impl UpdateState {
-    /// Call before handing a new version to its installer.
+    /// Call before trying to install `candidate`: it may still wait for its turn, or fail to come.
+    ///
+    /// ⚠ B57: nothing of a running version on trial ends here. A version that never reaches its page still
+    /// finds a newer one, and each try would start the count of its own starts over: it never went back.
+    /// Its installer ends it (`handed_over`).
     pub fn begin_attempt(&mut self, running: &str, candidate: &str) {
+        if !self.on_trial(running) {
+            self.handed_over(running, candidate);
+        }
+    }
+
+    /// `candidate` goes to its installer now: from here the trial is its. What was, for `not_handed_over`.
+    pub fn handed_over(&mut self, running: &str, candidate: &str) -> Self {
+        let was = self.clone();
         // Only record a GOOD version: one that reached the UI. Recording the candidate would make
         // the thing we are rolling back from the thing we roll back to.
         //
@@ -855,6 +867,13 @@ impl UpdateState {
         if is_upgrade(&self.refused, candidate) {
             self.refused.clear();
         }
+        was
+    }
+
+    /// The installer of `handed_over` did not start: the trial is again whose it was. The report owed to
+    /// the hub is not this one's to put back.
+    pub fn not_handed_over(&mut self, was: Self) {
+        *self = Self { report: self.report.take(), ..was };
     }
 
     /// The running version is good: its UI reported ready (C08's `shell_ready`) and, on trial, its check
@@ -881,11 +900,9 @@ impl UpdateState {
 
     /// B57: `running` reached its UI on trial. The count of starts without the page ends here; the trial
     /// does not, so `last_known_good` stays the version before, and so does its kept installer.
-    pub fn reached_ui(&mut self, running: &str) {
+    pub fn reached_ui(&mut self) {
         self.consecutive_failed_starts = 0;
         self.rollback_handed_over = false;
-        // An update of it that waits for its turn took the name (`begin_attempt`): on trial still.
-        self.attempting = running.to_string();
     }
 
     /// lgr#999 — is `offered` the build a crash loop rolled back from? Never offered or installed
@@ -1279,6 +1296,14 @@ fn attempt(
     if !kind.may_self_install() {
         // ⚠ Managed. Check, notify, report — never elevate (decided 2026-09-29).
         return Err("managed".into());
+    }
+
+    // B57: not while the running version's own check is under way, before anything of the attempt.
+    if crate::check::holds_an_update(crate::page_is_up(), crate::on_trial_undecided(app).is_some()) {
+        pending.waits(candidate, origin, now_unix(), ASK_AGAIN_SECS);
+        change_turn(app, |t| t.waiting(candidate, &now_iso()));
+        log_info(app, &format!("{}: {candidate} waits for the check of {running}; tried again in {ASK_AGAIN_SECS} s", origin.log_prefix()));
+        return Ok(UpdateAction::Wait);
     }
 
     match decide(till, in_flight, pending.deferrals.count()) {
@@ -3547,8 +3572,9 @@ mod tests {
         let mut s = trying_1_1_0();
         s.on_start("1.1.0", PER_USER, never_asked, T0);
         s.begin_attempt("1.1.0", "1.2.0");
-        assert_eq!(s.last_known_good, "1.0.0");
-        assert_eq!(s.attempting, "1.2.0");
+        assert_eq!((s.last_known_good.as_str(), s.attempting.as_str()), ("1.0.0", "1.1.0"), "it may still wait: 1.1.0's trial goes on");
+        s.handed_over("1.1.0", "1.2.0");
+        assert_eq!((s.last_known_good.as_str(), s.attempting.as_str()), ("1.0.0", "1.2.0"));
     }
 
     #[test]
@@ -4621,10 +4647,10 @@ mod turn_tests {
         let own = |version: &str, step, legacy, back_to: Option<&str>| {
             Ok(TurnAnswer::OwnTurn { turn: "T1".into(), version: version.into(), step, legacy, back_to: back_to.map(str::to_string) })
         };
-        for (to, want) in [(Some("1.2.1"), "1.2.1"), (None, "1.2.0")] {
-            let (out, held) = ask(own("1.2.2", HeldStep::Failed, false, to));
+        for (step, to, want) in [(HeldStep::Failed, Some("1.2.1"), "1.2.1"), (HeldStep::Failed, None, "1.2.0"), (HeldStep::GoingBack, None, "1.2.0")] {
+            let (out, held) = ask(own("1.2.2", step, false, to));
             let h = held.expect("kept");
-            assert_eq!((out, h.step, h.back_to.as_deref()), (Some(true), HeldStep::Failed, Some(want)));
+            assert_eq!((out, h.step, h.back_to.as_deref()), (Some(true), step, Some(want)));
             assert_eq!(h.next("1.2.2", "", |_| true), Next::WayBack);
         }
         // Not a hold for a way back: another version's, a legacy hold (its word gives it back), another step.

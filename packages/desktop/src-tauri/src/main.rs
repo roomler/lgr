@@ -312,7 +312,7 @@ fn shell_ready(app: AppHandle, route: Option<String>) {
     let trial = update::change_state(&app, |s| {
         let trial = registered && s.on_trial(&running);
         if trial {
-            s.reached_ui(&running);
+            s.reached_ui();
         } else {
             s.mark_started(&running);
         }
@@ -613,6 +613,11 @@ fn report_extras(app: &AppHandle) -> update::ReportExtras {
     extras
 }
 
+/// B57: this start's page came up, so the running version's check is under way or done.
+pub(crate) fn page_is_up() -> bool {
+    UI_UP.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// B57: the running version, while it is on trial with no verdict.
 pub(crate) fn on_trial_undecided(app: &AppHandle) -> Option<check::UpdateTrial> {
     static STARTED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
@@ -714,7 +719,7 @@ fn look_at_page(app: &AppHandle, server_url: &str, whole: bool, within: std::tim
     if !whole {
         return look;
     }
-    look.window = web::page_loaded(app);
+    look.window = web::window_look(app);
     let (client, base, cookie) = match proxy_route(app, server_url, "/") {
         Ok(None) => (client, base.to_string(), None),
         Ok(Some((origin, _))) => {
@@ -755,7 +760,7 @@ pub(crate) fn keep_snapshot(app: &AppHandle, turn: Option<&str>, to: &str) {
         taken: this_moment(),
         server_build: page.build,
         page: page.through,
-        window: page.window == Some(true),
+        window: page.window == check::Window::Loaded,
         devices: devices
             .into_iter()
             .map(|(d, answered_secs_ago)| check::DeviceBefore { id: d.id, registered: d.registered, port_shown: d.port_shown, answered_secs_ago })
@@ -2972,6 +2977,8 @@ fn start_guard_inner() {
     };
     let verify = install::Pinned { scratch: dir.clone() };
     let mut to_run: Option<rollback::KeptInstaller> = None;
+    // ⚠ Read before this start writes it. The name goes only when a version is proven here.
+    let anew = update::read_state(&state_path).attempting.is_empty();
     let guard = update::change_state_at(&state_path, |s| {
         s.on_start(
             running,
@@ -2990,6 +2997,11 @@ fn start_guard_inner() {
     }
 
     let logger = logs::Logger::new(log_dir_without_app(&dir));
+    if anew {
+        if let Err(e) = check::begins_anew(&dir) {
+            logger.warn(&format!("update: {e}; what an earlier trial of {running} left stands"));
+        }
+    }
     match guard {
         update::Guard::Proven => {}
         update::Guard::Trial(n) => logger.info(&format!(
@@ -3062,12 +3074,13 @@ fn report_early(dir: &std::path::Path, state_path: &std::path::Path, running: &s
     if let Some(m) = s.master.as_ref() {
         pin_master(m);
     }
+    let trial = check::trial_word_in(dir, running, update::now_unix());
     let (server, version, path) = (s.server_url, running.to_string(), state_path.to_path_buf());
     // B56 (row 93): every report carries its number, kept beside the state.
     let seq = update::next_seq_at(state_path.parent().unwrap_or(dir));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let sent = enroll::report_recovery(&server, &version, &report, seq, EARLY_REPORT_TIMEOUT);
+        let sent = enroll::report_recovery(&server, &version, &report, seq, trial.as_ref(), EARLY_REPORT_TIMEOUT);
         if matches!(sent, Ok(true)) {
             update::change_state_at(&path, |st| st.report_delivered(&report));
         }

@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use tungstenite::Message;
 
+use crate::check::reason;
 use crate::framing::{Collect, HeuristicCollector, IslCollector};
 use crate::socket::HubSocket;
 use crate::wake::{Wake, Woke};
@@ -200,6 +201,28 @@ struct DeviceInner {
     /// ⚠ That an answer came, never what it says: this module reads no frame.
     last_answer: Option<Instant>,
     silent: u32,
+    /// The asks of a person among them, and when the last command of one ended.
+    asks: u32,
+    last_ask: Option<Instant>,
+    /// The hub of this registration marks what it asks by itself. ⚠ Only then is a command with no mark
+    /// known to be a person's: today's hub marks none.
+    hub_marks: bool,
+}
+
+/// What a command says of who asked for it (the contract's rules 8, 10 and 14).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Mark {
+    /// The hub asked by itself: its silence is never held against the version.
+    pub probe: bool,
+    /// It belongs to a document, whoever asked (an automatic Z).
+    pub prints: bool,
+}
+
+impl Mark {
+    /// Is it the till's use (`BUSY_WINDOW_SECS`)? All but a bare status read of the hub's own.
+    fn is_use(self) -> bool {
+        !self.probe || self.prints
+    }
 }
 
 /// B57: why a device is not this till's to bridge, for the check after an update.
@@ -213,6 +236,8 @@ enum Gap {
     PortTaken,
     /// The hub says that it is not this till's.
     Unassigned,
+    /// The hub refused it for a reason of its own (rule 11), as the check says it.
+    Refused(&'static str),
 }
 
 impl Gap {
@@ -220,6 +245,9 @@ impl Gap {
         match code {
             "bridge_in_use" | "bridged_by_desktop" => Gap::Elsewhere,
             "device_not_assigned" | "device_not_found" => Gap::Unassigned,
+            "registration_failed" => Gap::Refused(reason::REGISTRATION_FAILED),
+            "org_home_elsewhere" => Gap::Refused(reason::ORG_HOME_ELSEWHERE),
+            "device_taken_off" => Gap::Refused(reason::DEVICE_TAKEN_OFF),
             _ => Gap::None,
         }
     }
@@ -484,7 +512,18 @@ impl BridgeState {
         if let Ok(mut devices) = self.devices.lock() {
             let link = if device.port.is_some() { DeviceLink::Opening } else { DeviceLink::NoPort };
             devices.retain(|d| d.device.id != device.id);
-            devices.push(DeviceInner { device, link, last_command: None, last_error: None, gap: Gap::None, last_answer: None, silent: 0 });
+            devices.push(DeviceInner {
+                device,
+                link,
+                last_command: None,
+                last_error: None,
+                gap: Gap::None,
+                last_answer: None,
+                silent: 0,
+                asks: 0,
+                last_ask: None,
+                hub_marks: false,
+            });
         }
     }
 
@@ -507,14 +546,6 @@ impl BridgeState {
         }
     }
 
-    fn mark_command_done(&self, device_id: &str) {
-        if let Ok(mut devices) = self.devices.lock() {
-            if let Some(d) = devices.iter_mut().find(|d| d.device.id == device_id) {
-                d.last_command = Some(Instant::now());
-            }
-        }
-    }
-
     fn set_gap(&self, device_id: &str, gap: Gap) {
         if let Ok(mut devices) = self.devices.lock() {
             if let Some(d) = devices.iter_mut().find(|d| d.device.id == device_id) {
@@ -523,13 +554,61 @@ impl BridgeState {
         }
     }
 
-    /// B57: a command was carried to the device: whether an answer came.
-    fn mark_carried(&self, device_id: &str, answered: bool) {
+    /// The hub took the bridge. ⚠ B57: whether it marks what it asks by itself is learned anew, from its
+    /// first mark: the server may have gone back to a release that marks nothing.
+    fn registered(&self, device_id: &str) {
+        self.set_link(device_id, DeviceLink::Idle, None);
         if let Ok(mut devices) = self.devices.lock() {
             if let Some(d) = devices.iter_mut().find(|d| d.device.id == device_id) {
-                d.silent = if answered { 0 } else { d.silent.saturating_add(1) };
+                d.hub_marks = false;
+            }
+        }
+    }
+
+    /// No credential for the bridge, `why` in `enroll`'s words. ⚠ B57: the hub refuses it for its own
+    /// reasons too (an org that moves), and what it said of the bridge before stands otherwise.
+    fn no_credential(&self, device_id: &str, for_good: bool, why: String) {
+        if let gap @ Gap::Refused(_) = Gap::of_refusal(&why) {
+            self.set_gap(device_id, gap);
+        }
+        self.set_link(device_id, if for_good { DeviceLink::Error } else { DeviceLink::Offline }, Some(why));
+    }
+
+    /// The hub refused the bridge.
+    fn refused(&self, device_id: &str, code: &str) {
+        // ⚠ Three distinct states, because an operator reads them and they mean different
+        // things to do: `in_use` = close the other tab; `unassigned` = an admin must
+        // assign the device; `error` = something else, look in the log.
+        let link = match code {
+            "bridge_in_use" => DeviceLink::InUse,
+            "device_not_assigned" | "device_not_found" | "bridged_by_desktop" => DeviceLink::Unassigned,
+            _ => DeviceLink::Error,
+        };
+        self.set_link(device_id, link, Some(code.to_string()));
+        self.set_gap(device_id, Gap::of_refusal(code));
+    }
+
+    /// A command was carried to the device, from `begun` to `ended`: whether an answer came, and who
+    /// asked for it.
+    ///
+    /// ⚠ The till's use is recorded even on failure: C13 must not install an update over a till that is
+    /// being used but failing, and "the last command was 10 seconds ago" is true either way.
+    fn mark_carried(&self, device_id: &str, mark: Mark, begun: Instant, ended: Instant, answered: bool) {
+        if let Ok(mut devices) = self.devices.lock() {
+            if let Some(d) = devices.iter_mut().find(|d| d.device.id == device_id) {
+                d.hub_marks |= mark.probe;
+                if mark.is_use() {
+                    d.last_command = Some(ended);
+                }
                 if answered {
-                    d.last_answer = Some(Instant::now());
+                    (d.silent, d.asks, d.last_ask, d.last_answer) = (0, 0, None, Some(ended));
+                    return;
+                }
+                d.silent = d.silent.saturating_add(1);
+                if d.hub_marks && !mark.probe {
+                    let one_more = d.last_ask.is_none_or(|t| begun.saturating_duration_since(t).as_secs() >= crate::check::ONE_ASK_SECS);
+                    d.asks = d.asks.saturating_add(u32::from(one_more));
+                    d.last_ask = Some(ended);
                 }
             }
         }
@@ -557,8 +636,10 @@ impl BridgeState {
                 registered: d.is_some_and(|d| matches!(d.link, DeviceLink::Idle | DeviceLink::Printing)),
                 elsewhere: gap == Gap::Elsewhere || (gap == Gap::PortTaken && port_shown),
                 unassigned: gap == Gap::Unassigned,
+                refused: if let Gap::Refused(why) = gap { Some(why) } else { None },
                 answered: last.is_some(),
                 silent: d.map_or(0, |d| d.silent),
+                asks: d.map_or(0, |d| d.asks),
                 id,
             };
             (look, last)
@@ -570,6 +651,27 @@ impl BridgeState {
     pub fn clear(&self) {
         if let Ok(mut devices) = self.devices.lock() {
             devices.clear();
+        }
+    }
+}
+
+/// For the check's tests (`check_tests.rs`): a till's bridge as the hub's own frames move it.
+#[cfg(test)]
+impl BridgeState {
+    pub fn with_device(d: &AssignedDevice) -> Self {
+        let s = Self::default();
+        s.set_assigned(std::slice::from_ref(d));
+        s.register_device(d.clone());
+        s
+    }
+
+    /// The frame `text` for the device `id`; a command is carried from `begun` to `ended`.
+    pub fn frame(&self, id: &str, text: &str, begun: Instant, ended: Instant, answered: bool) {
+        match classify(text) {
+            Some(Incoming::Registered) => self.registered(id),
+            Some(Incoming::Error(code)) => self.refused(id, &code),
+            Some(Incoming::Command { mark, .. }) => self.mark_carried(id, mark, begun, ended, answered),
+            other => panic!("{other:?}"),
         }
     }
 }
@@ -729,7 +831,7 @@ pub enum Incoming {
     /// Refused; the `String` is the machine-readable code.
     Error(String),
     Evicted,
-    Command { id: String, frame: String, isl: bool, timeout_ms: Option<u64> },
+    Command { id: String, frame: String, isl: bool, timeout_ms: Option<u64>, mark: Mark },
     Info,
     Pong,
 }
@@ -749,6 +851,7 @@ pub fn classify(text: &str) -> Option<Incoming> {
             frame: v.get("frame")?.as_str()?.to_string(),
             isl: v.get("protocol").and_then(|p| p.as_str()) == Some("isl"),
             timeout_ms: v.get("timeoutMs").and_then(|t| t.as_u64()),
+            mark: Mark { probe: v.get("probe") == Some(&true.into()), prints: v.get("prints") == Some(&true.into()) },
         }),
         _ => None,
     }
@@ -911,8 +1014,7 @@ fn connect_once(
         Err(e) => {
             let msg = e.to_string();
             let outcome = classify_mint_error(&msg);
-            let link = if matches!(outcome, Outcome::Fatal(_)) { DeviceLink::Error } else { DeviceLink::Offline };
-            state.set_link(&device.id, link, Some(msg));
+            state.no_credential(&device.id, matches!(outcome, Outcome::Fatal(_)), msg);
             return outcome;
         }
     };
@@ -1021,23 +1123,12 @@ fn connect_once(
         match classify(&text) {
             Some(Incoming::Registered) => {
                 registered = true;
-                state.set_link(&device.id, DeviceLink::Idle, None);
+                state.registered(&device.id);
                 on_event(Event::Registered(device.id.clone()));
             }
             Some(Incoming::Error(code)) => {
                 let fatal = is_fatal(&code);
-                // ⚠ Three distinct states, because an operator reads them and they mean different
-                // things to do: `in_use` = close the other tab; `unassigned` = an admin must
-                // assign the device; `error` = something else, look in the log.
-                let link = match code.as_str() {
-                    "bridge_in_use" => DeviceLink::InUse,
-                    "device_not_assigned" | "device_not_found" | "bridged_by_desktop" => {
-                        DeviceLink::Unassigned
-                    }
-                    _ => DeviceLink::Error,
-                };
-                state.set_link(&device.id, link, Some(code.clone()));
-                state.set_gap(&device.id, Gap::of_refusal(&code));
+                state.refused(&device.id, &code);
                 socket.close();
                 return if fatal {
                     Outcome::Fatal(code)
@@ -1053,8 +1144,8 @@ fn connect_once(
                 socket.close();
                 return Outcome::Fatal("evicted".into());
             }
-            Some(Incoming::Command { id, frame, isl, timeout_ms }) => {
-                if let Err(e) = relay(&mut socket, &mut *serial, state, device, &id, &frame, isl, timeout_ms) {
+            Some(Incoming::Command { id, frame, isl, timeout_ms, mark }) => {
+                if let Err(e) = relay(&mut socket, &mut *serial, state, device, &id, &frame, isl, timeout_ms, mark) {
                     // The device has done what it was told, and the hub will not hear of it on this
                     // socket: it learns of the close, and the next connection starts clean.
                     state.set_link(&device.id, DeviceLink::Offline, None);
@@ -1086,6 +1177,7 @@ fn relay(
     frame_b64: &str,
     isl: bool,
     timeout_ms: Option<u64>,
+    mark: Mark,
 ) -> Result<(), String> {
     let engine = base64::engine::general_purpose::STANDARD;
     let Ok(frame) = engine.decode(frame_b64) else {
@@ -1101,13 +1193,11 @@ fn relay(
     }
     state.set_link(&device.id, DeviceLink::Printing, None);
 
+    let begun = Instant::now();
     let result = exchange(serial, &frame, isl, timeout_ms);
 
     state.inflight.fetch_sub(1, Ordering::SeqCst);
-    // ⚠ Recorded even on failure: C13 must not install an update over a till that is being used
-    // but failing, and "the last command was 10 seconds ago" is true either way.
-    state.mark_command_done(&device.id);
-    state.mark_carried(&device.id, result.is_ok());
+    state.mark_carried(&device.id, mark, begun, Instant::now(), result.is_ok());
 
     match result {
         Ok(bytes) => {
@@ -1287,7 +1377,6 @@ mod tests {
         assert!(!s.begin_command_at(Some(5_000)));
     }
 
-    /// #1540: a built wait whose true answer comes only after the yes's own end holds nothing.
     /// B57: what the check after an update sees of a device, and that no frame is read for it.
     #[test]
     fn a_device_is_seen_registered_answering_or_whose_it_is_instead() {
@@ -1301,15 +1390,15 @@ mod tests {
         s.register_device(d);
         s.set_link("d1", DeviceLink::Idle, None);
         assert!(look(&port).registered && look(&port).port_shown && !look(&[]).port_shown);
-        s.mark_carried("d1", false);
-        s.mark_carried("d1", false);
+        let t = Instant::now();
+        s.mark_carried("d1", Mark::default(), t, t, false);
+        s.mark_carried("d1", Mark::default(), t, t, false);
         assert_eq!((look(&port).answered, look(&port).silent), (false, 2));
-        s.mark_carried("d1", true);
+        s.mark_carried("d1", Mark::default(), t, t, true);
         assert_eq!((look(&port).answered, look(&port).silent), (true, 0));
         // Refused: another's, or no more this till's, while it tries again; and its own once it registers.
         for (code, elsewhere, unassigned) in [("bridge_in_use", true, false), ("bridged_by_desktop", true, false), ("device_not_assigned", false, true), ("token_failed", false, false)] {
-            s.set_link("d1", DeviceLink::Error, None);
-            s.set_gap("d1", Gap::of_refusal(code));
+            s.refused("d1", code);
             s.set_link("d1", DeviceLink::Opening, None);
             assert_eq!((look(&port).elsewhere, look(&port).unassigned), (elsewhere, unassigned), "{code}");
         }
@@ -1318,8 +1407,119 @@ mod tests {
         assert!(look(&port).elsewhere && !look(&[]).elsewhere);
         s.set_link("d1", DeviceLink::Idle, None);
         assert!(!look(&port).elsewhere);
+        // The hub's own reasons (rule 11), each by its word, until it registers.
+        for code in ["registration_failed", "org_home_elsewhere", "device_taken_off"] {
+            s.refused("d1", code);
+            s.set_link("d1", DeviceLink::Opening, None);
+            assert_eq!((look(&port).refused, look(&port).elsewhere, look(&port).unassigned), (Some(code), false, false));
+            s.registered("d1");
+            assert_eq!(look(&port).refused, None);
+        }
+        assert_eq!((s.report()[0].state, Gap::of_refusal("something_new")), ("idle", Gap::None));
+        // Said of the credential already: the same; any other failure of it changes nothing of whose it is.
+        s.no_credential("d1", false, "org_home_elsewhere".into());
+        s.no_credential("d1", false, "token_failed".into());
+        assert_eq!((look(&port).refused, s.report()[0].state), (Some("org_home_elsewhere"), "offline"));
     }
 
+    /// The marks as the hub sends them, and nothing else read as one.
+    #[test]
+    fn a_command_says_who_asked_for_it() {
+        let of = |marks: &str| match classify(&format!(r#"{{"type":"fiscal:command","commandId":"c1","frame":"AQ=="{marks}}}"#)) {
+            Some(Incoming::Command { mark, .. }) => mark,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(of(""), Mark { probe: false, prints: false });
+        assert_eq!(of(r#","probe":true"#), Mark { probe: true, prints: false });
+        assert_eq!(of(r#","probe":true,"prints":true"#), Mark { probe: true, prints: true });
+        assert_eq!(of(r#","probe":false,"prints":"true""#), Mark::default());
+    }
+
+    /// The contract's rule 10: what a person asked is counted, a press as one, on a hub that marks its own.
+    #[test]
+    fn only_what_a_person_asked_counts_and_one_press_is_one_ask() {
+        let probe = Mark { probe: true, prints: false };
+        let z = Mark { probe: true, prints: true };
+        let base = Instant::now();
+        let new = || {
+            let s = BridgeState::default();
+            s.set_assigned(&[dev()]);
+            s.register_device(dev());
+            s.registered("d1");
+            s
+        };
+        // A command at `at` seconds that takes `took`, unanswered.
+        let silent = |s: &BridgeState, mark, at: u64, took: u64| s.mark_carried("d1", mark, base + Duration::from_secs(at), base + Duration::from_secs(at + took), false);
+        let asks = |s: &BridgeState| {
+            let l = s.looks(&[]).unwrap().remove(0).0;
+            (l.asks, l.silent)
+        };
+        // The hub's own, an automatic Z among them, never.
+        let s = new();
+        for i in 0..20 {
+            silent(&s, if i % 2 == 0 { probe } else { z }, i * 60, 5);
+        }
+        assert_eq!(asks(&s), (0, 20));
+        // A press is several commands; 30 s of a command that waits its answer out part nothing.
+        silent(&s, Mark::default(), 2000, 30);
+        silent(&s, Mark::default(), 2031, 5);
+        silent(&s, probe, 2040, 5);
+        silent(&s, Mark::default(), 2036 + 29, 5);
+        assert_eq!(asks(&s).0, 1);
+        silent(&s, Mark::default(), 2070 + 30, 5);
+        silent(&s, Mark::default(), 2400, 5);
+        assert_eq!(asks(&s).0, 3);
+        // One answer, whoever asked, and it begins again.
+        s.mark_carried("d1", probe, base, base, true);
+        assert_eq!(asks(&s), (0, 0));
+        // A hub that has marked nothing: no command is known to be a person's; and so again at each registration.
+        let s = new();
+        silent(&s, Mark::default(), 0, 5);
+        silent(&s, Mark::default(), 100, 5);
+        assert_eq!(asks(&s), (0, 2));
+        silent(&s, probe, 200, 5);
+        silent(&s, Mark::default(), 300, 5);
+        assert_eq!(asks(&s).0, 1);
+        s.registered("d1");
+        silent(&s, Mark::default(), 400, 5);
+        assert_eq!(asks(&s).0, 1);
+    }
+
+    /// Rules 8 and 14: a bare read of the hub's is waited for and is no use of the till; an automatic Z is
+    /// its use from its first command to `BUSY_WINDOW_SECS` after its last, so no install begins within it.
+    #[test]
+    fn an_install_waits_for_an_automatic_z_and_only_out_the_hubs_own_read() {
+        use crate::update::{request_step, InstallRequest, Origin, RequestStep, START_COOLDOWN_SECS};
+        let s = BridgeState::default();
+        s.register_device(dev());
+        s.registered("d1");
+        let waiting = InstallRequest::new("1.2.3", Origin::Auto, 1_000);
+        let step = || request_step(&waiting, 1_060, START_COOLDOWN_SECS, s.till_state(), s.is_busy(), true, false);
+        let run = |mark: Mark, answered: bool| {
+            assert!(s.begin_command());
+            assert_eq!(step(), RequestStep::Wait, "in flight");
+            s.inflight.fetch_sub(1, Ordering::SeqCst);
+            s.mark_carried("d1", mark, Instant::now(), Instant::now(), answered);
+        };
+        assert_eq!(step(), RequestStep::Attempt);
+        for answered in [true, false] {
+            run(Mark { probe: true, prints: false }, answered);
+            assert_eq!((step(), s.busy_secs_left(), s.report()[0].last_command_secs_ago), (RequestStep::Attempt, None, None));
+        }
+        // The Z: its commands, a read of the hub's own between two of them, one left unanswered.
+        for (prints, answered) in [(true, true), (true, false), (false, true), (true, true)] {
+            run(Mark { probe: true, prints }, answered);
+            assert_eq!((step(), s.till_state()), (RequestStep::Wait, crate::update::TillState::Busy));
+        }
+        assert!(s.busy_secs_left().is_some_and(|left| left > crate::update::BUSY_WINDOW_SECS - 5));
+        // A person's command is the till's use, with an answer or without.
+        let s2 = BridgeState::default();
+        s2.register_device(dev());
+        s2.mark_carried("d1", Mark::default(), Instant::now(), Instant::now(), false);
+        assert_eq!(s2.till_state(), crate::update::TillState::Busy);
+    }
+
+    /// #1540: a built wait whose true answer comes only after the yes's own end holds nothing.
     #[test]
     fn a_hold_that_begins_after_the_yes_ran_out_opens_at_the_next_command() {
         let s = BridgeState::default();
@@ -1413,7 +1613,8 @@ mod tests {
                 id: "c1".into(),
                 frame: "AQID".into(),
                 isl: true,
-                timeout_ms: Some(9000)
+                timeout_ms: Some(9000),
+                mark: Mark::default(),
             })
         );
     }
@@ -1822,7 +2023,7 @@ mod tests {
     fn a_recent_command_keeps_the_till_busy_for_the_window() {
         let s = BridgeState::default();
         s.register_device(dev());
-        s.mark_command_done("d1");
+        s.mark_carried("d1", Mark::default(), Instant::now(), Instant::now(), true);
 
         assert!(!s.is_busy(), "nothing is in flight");
         assert_eq!(

@@ -331,6 +331,12 @@ fn master_name(server_url: &str) -> Option<String> {
 /// system webview feels like, with no retry and no diagnostics. FR-14.17 exists because that is
 /// what a till operator would otherwise be looking at.
 pub fn open(app: &AppHandle, server_url: &str, start_path: Option<&str>) -> Result<(), String> {
+    let opened = make_or_focus(app, server_url, start_path);
+    NOT_MADE.store(opened.is_err(), std::sync::atomic::Ordering::SeqCst);
+    opened
+}
+
+fn make_or_focus(app: &AppHandle, server_url: &str, start_path: Option<&str>) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window(WEB_LABEL) {
         // Already open: focus it rather than stacking a second copy of the till's screen.
         let _ = existing.show();
@@ -429,10 +435,23 @@ fn note_page_load(_w: tauri::WebviewWindow, load: tauri::webview::PageLoadPayloa
     PAGE_LOADED.store(served && done, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// B57: the till's window for the check after an update: `None` while it is not open.
-pub fn page_loaded(app: &AppHandle) -> Option<bool> {
-    app.get_webview_window(WEB_LABEL)?;
-    Some(PAGE_LOADED.load(std::sync::atomic::Ordering::SeqCst))
+/// B57: the last try to open the till's window made none.
+static NOT_MADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// B57: the till's window for the check after an update.
+pub fn window_look(app: &AppHandle) -> crate::check::Window {
+    use std::sync::atomic::Ordering::SeqCst;
+    window_seen(app.get_webview_window(WEB_LABEL).is_some(), PAGE_LOADED.load(SeqCst), NOT_MADE.load(SeqCst))
+}
+
+fn window_seen(open: bool, loaded: bool, not_made: bool) -> crate::check::Window {
+    use crate::check::Window;
+    match (open, loaded, not_made) {
+        (true, true, _) => Window::Loaded,
+        (true, false, _) => Window::Loading,
+        (false, _, true) => Window::NotMade,
+        (false, _, false) => Window::Absent,
+    }
 }
 
 /// Ask the OS where to put a download, defaulting to the suggested file name.
@@ -783,6 +802,16 @@ mod tests {
 
     fn decide(raw: &str) -> NavDecision {
         decide_navigation(ORIGIN, &Url::parse(raw).unwrap())
+    }
+
+    #[test]
+    fn the_tills_window_is_seen_open_loaded_not_there_or_not_made() {
+        use crate::check::Window;
+        // (open, loaded, the last try made none): a window that is there says itself, whatever came before.
+        assert_eq!([window_seen(true, true, true), window_seen(true, false, true)], [Window::Loaded, Window::Loading]);
+        assert_eq!([window_seen(false, true, false), window_seen(false, true, true)], [Window::Absent, Window::NotMade]);
+        let src = include_str!("web.rs").replace("\r\n", "\n");
+        assert!(src.contains("let opened = make_or_focus(app, server_url, start_path);\n    NOT_MADE.store(opened.is_err(),"));
     }
 
     #[test]

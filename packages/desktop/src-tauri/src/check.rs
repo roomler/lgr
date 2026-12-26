@@ -25,8 +25,11 @@ pub const WINDOW_SECS: i64 = 180;
 pub const HOLD_SECS: i64 = 15 * 60;
 /// A device "answered under X" when it did in the hour before the installer.
 pub const ANSWERED_SECS: i64 = 60 * 60;
-/// So many commands in a row the printer leaves unanswered, its port open, before its silence counts.
-pub const SILENT_COMMANDS: u32 = 3;
+/// A person asked the printer so many times in a row, and it answered none, before its silence counts
+/// (row 38; the contract's rule 10).
+pub const SILENT_ASKS: u32 = 3;
+/// Commands less than this apart are one ask: a press sends several.
+pub const ONE_ASK_SECS: u64 = 30;
 /// Two looks further apart than this saw no "whole window" (the machine slept): the watch starts over.
 pub const GAP_SECS: i64 = 60;
 /// Answered reports in a row that carried a verdict nobody acknowledged: a hub from before B57.
@@ -47,6 +50,14 @@ pub mod reason {
     /// No command reached the printer yet (a hub that asks no status after a registration): its
     /// silence says nothing.
     pub const NOT_ASKED: &str = "not_asked";
+    /// It leaves what reached it unanswered, and that cannot be held against this version.
+    pub const UNANSWERED: &str = "unanswered";
+    /// The till's window was open under X and is not now: a person closed it, or opened none yet.
+    pub const WINDOW_CLOSED: &str = "window_closed";
+    /// The hub's own refusals of a bridge (rule 11): never the version's fault.
+    pub const REGISTRATION_FAILED: &str = "registration_failed";
+    pub const ORG_HOME_ELSEWHERE: &str = "org_home_elsewhere";
+    pub const DEVICE_TAKEN_OFF: &str = "device_taken_off";
 }
 
 /// A moment: the wall clock (Unix seconds) and the machine's uptime.
@@ -67,11 +78,11 @@ pub fn elapsed(then: Moment, now: Moment, booted: bool) -> i64 {
     }
 }
 
-/// Whether `then` was minutes ago. ⚠ Across a boot only a wall clock that says so counts: a clock set
-/// back is no proof.
-fn minutes_ago(then: Moment, now: Moment, booted: bool) -> bool {
+/// Whether `then` was less than `secs` ago. ⚠ Across a boot only a wall clock that says so counts: a
+/// clock set back is no proof.
+fn within(secs: i64, then: Moment, now: Moment, booted: bool) -> bool {
     let crossed = booted || matches!((then.uptime, now.uptime), (Some(a), Some(b)) if b < a) || then.uptime.is_none() || now.uptime.is_none();
-    (!crossed || now.at >= then.at) && elapsed(then, now, booted) <= HOLD_SECS
+    (!crossed || now.at >= then.at) && elapsed(then, now, booted) < secs
 }
 
 /// One device under X, right before the installer.
@@ -111,8 +122,20 @@ pub struct PageLook {
     /// The app's page and the API's health come along the window's path.
     pub through: bool,
     pub build: Option<String>,
-    /// The till's window, where it is open: its page has finished loading.
-    pub window: Option<bool>,
+    pub window: Window,
+}
+
+/// The till's window at a look.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Window {
+    /// Not open: a person closed it, or nothing opened it in this run.
+    #[default]
+    Absent,
+    /// The last try to open it made none.
+    NotMade,
+    /// Open, its page not loaded.
+    Loading,
+    Loaded,
 }
 
 /// One device now.
@@ -127,10 +150,14 @@ pub struct DeviceLook {
     pub elsewhere: bool,
     /// The hub says that it is not this till's any more.
     pub unassigned: bool,
+    /// The hub refused its bridge for a reason of its own: the reason's word.
+    pub refused: Option<&'static str>,
     /// It answered a command under this version.
     pub answered: bool,
-    /// Commands in a row it left unanswered since it last answered.
+    /// Commands in a row it left unanswered since it last answered, whoever asked.
     pub silent: u32,
+    /// The asks of a person among them (`ONE_ASK_SECS`), on a hub that marks its own.
+    pub asks: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -318,7 +345,7 @@ enum Class {
 fn class(why: &str) -> Class {
     match why {
         reason::NO_DEVICE | reason::NO_PORT => Class::ForGood,
-        reason::PORT_GONE | reason::SILENT_BEFORE | reason::NOT_ASKED => Class::Printer,
+        reason::PORT_GONE | reason::SILENT_BEFORE | reason::NOT_ASKED | reason::UNANSWERED => Class::Printer,
         _ => Class::AskedAgain,
     }
 }
@@ -337,8 +364,10 @@ pub fn judge(trial: &mut Trial, watch: &mut Watch, looks: &Looks, now: Moment, m
     let since = trial.before.as_ref().map_or(trial.began, |b| b.taken);
     let past = elapsed(since, now, trial.booted) >= HOLD_SECS;
     // What worked under X, only while that was minutes ago.
-    let recent = minutes_ago(since, now, trial.booted);
+    let recent = within(HOLD_SECS, since, now, trial.booted);
     let before = trial.before.clone().filter(|_| recent);
+    // The printer's own hour from the install: a printer switched off for the night did not fail under Y.
+    let this_hour = within(ANSWERED_SECS, since, now, trial.booted);
 
     let page = page_answer(trial, watch, &looks.page, before.as_ref(), mono);
     let away = !looks.page.direct && !looks.page.through;
@@ -354,10 +383,8 @@ pub fn judge(trial: &mut Trial, watch: &mut Watch, looks: &Looks, now: Moment, m
     for d in &listed {
         let had = before.as_ref().and_then(|b| b.devices.iter().find(|b| b.id == d.id));
         let bridge = bridge_answer(trial, watch, d, had, away, mono);
-        // ⚠ Its hour is counted from the snapshot, and a boot since ends it: a printer switched off
-        // with the till overnight did not fail under Y.
-        let answered = trial.before.as_ref().filter(|_| !trial.booted).and_then(|b| b.devices.iter().find(|b| b.id == d.id)).cloned();
-        let printer = printer_answer(trial, watch, d, answered.as_ref(), bridge, mono);
+        let under_x = trial.before.as_ref().and_then(|b| b.devices.iter().find(|b| b.id == d.id)).cloned();
+        let printer = printer_answer(trial, watch, d, under_x.as_ref(), this_hour, bridge, mono);
         each.push((d.id.clone(), bridge, printer));
     }
     let bridge = if looks.devices.is_none() && each.is_empty() {
@@ -431,9 +458,15 @@ fn page_answer(trial: &mut Trial, watch: &mut Watch, look: &PageLook, before: Op
     if trial.before.as_ref().is_some_and(|b| b.server_build.is_some() && b.server_build != look.build) {
         return watch.not_made(KEY, reason::SERVER_CHANGED);
     }
-    if look.through && look.window != Some(false) {
-        trial.page = true;
-        return watch.passed(KEY);
+    // By the snapshot itself here too: past its minutes a window still not open has shown no page either.
+    let was_open = trial.before.as_ref().is_some_and(|b| b.window);
+    match look.window {
+        Window::Absent if look.through && was_open => return watch.not_made(KEY, reason::WINDOW_CLOSED),
+        Window::Absent | Window::Loaded if look.through => {
+            trial.page = true;
+            return watch.passed(KEY);
+        }
+        _ => {}
     }
     if !look.direct {
         return watch.not_made(KEY, reason::SERVER_AWAY);
@@ -465,6 +498,8 @@ fn bridge_answer(trial: &mut Trial, watch: &mut Watch, d: &DeviceLook, had: Opti
         reason::PORT_GONE
     } else if away {
         reason::SERVER_AWAY
+    } else if let Some(refused) = d.refused {
+        refused
     } else if !was {
         reason::NOT_BEFORE
     } else {
@@ -473,7 +508,8 @@ fn bridge_answer(trial: &mut Trial, watch: &mut Watch, d: &DeviceLook, had: Opti
     watch.not_made(&key, why)
 }
 
-fn printer_answer(trial: &mut Trial, watch: &mut Watch, d: &DeviceLook, had: Option<&DeviceBefore>, bridge: Answer, mono: i64) -> Answer {
+/// `had`: the device under X; `this_hour`: X's snapshot is less than an hour old.
+fn printer_answer(trial: &mut Trial, watch: &mut Watch, d: &DeviceLook, had: Option<&DeviceBefore>, this_hour: bool, bridge: Answer, mono: i64) -> Answer {
     let key = format!("printer {}", d.id);
     if d.answered && !trial.printers.contains(&d.id) {
         trial.printers.push(d.id.clone());
@@ -495,17 +531,25 @@ fn printer_answer(trial: &mut Trial, watch: &mut Watch, d: &DeviceLook, had: Opt
     if !d.registered {
         return watch.not_made(&key, if d.port_shown { reason::NOT_ASKED } else { reason::PORT_GONE });
     }
-    // ⚠ A device silent under X never sends a till back, however many commands it leaves unanswered:
-    // it is off, and the hub's own status reads would send every such till back.
-    if !had.is_some_and(|h| h.answered_secs_ago.is_some_and(|s| s <= ANSWERED_SECS)) {
+    // The port went after the registration (a printer on USB switched off): what fails now is its cable.
+    if !d.port_shown && had.is_some_and(|h| h.port_shown) {
+        return watch.not_made(&key, reason::PORT_GONE);
+    }
+    // ⚠ A device silent under X never sends a till back, however often it is asked: it is off.
+    if !had.is_some_and(|h| h.answered_secs_ago.is_some_and(|s| s < ANSWERED_SECS)) {
         return watch.not_made(&key, reason::SILENT_BEFORE);
     }
     if d.silent == 0 {
         return watch.not_made(&key, reason::NOT_ASKED);
     }
+    // ⚠ Rule 10: only what a person asked counts, and only within the hour. The hub asks by itself after
+    // every registration, and a printer switched off after the day's report answers none of it.
+    if d.asks == 0 || !this_hour {
+        return watch.not_made(&key, reason::UNANSWERED);
+    }
     match watch.fails(&key, mono) {
-        // The whole window, but too few commands to call it silent.
-        Answer::Failed if d.silent < SILENT_COMMANDS => Answer::Watched,
+        // The whole window, but too few asks to call it silent.
+        Answer::Failed if d.asks < SILENT_ASKS => Answer::Watched,
         a => a,
     }
 }
@@ -526,7 +570,7 @@ impl CheckState {
     /// now or gone on with. ⚠ A snapshot of another version, or one that is not minutes old, is none.
     pub fn begin(&mut self, running: &str, from: &str, turn: Option<&str>, now: Moment) -> &mut Trial {
         if !self.trial.as_ref().is_some_and(|t| same_version(&t.version, running)) {
-            let before = self.snapshot.take().filter(|s| same_version(&s.to, running) && minutes_ago(s.taken, now, false));
+            let before = self.snapshot.take().filter(|s| same_version(&s.to, running) && within(HOLD_SECS, s.taken, now, false));
             self.trial = Some(Trial {
                 version: running.to_string(),
                 from: from.to_string(),
@@ -547,9 +591,9 @@ impl CheckState {
         t
     }
 
-    /// No trial of `running` any more (it is proven, or the till went back to it).
-    pub fn over(&mut self) {
-        self.trial = None;
+    /// No trial any more: the version is proven, or the till goes back from it. The one there was.
+    pub fn over(&mut self) -> Option<Trial> {
+        self.trial.take()
     }
 
     /// A look's verdict, if it is a new one: kept, and owed to the hub under an id of its own.
@@ -629,6 +673,35 @@ impl CheckState {
         let every = if self.unheard < OLD_HUB_REPORTS * 2 { crate::update::SAY_AGAIN_SECS } else { SLOW_AGAIN_SECS };
         self.report.is_some() && secs.is_none_or(|s| s >= every)
     }
+}
+
+/// Whether a newer version waits for the running one's check: an ask that says what the till runs would
+/// pass that version before it. ⚠ Only once its page is up: without it no check is made and no verdict
+/// comes, and the newer version may be its fix.
+pub fn holds_an_update(page_up: bool, undecided: bool) -> bool {
+    page_up && undecided
+}
+
+/// `CheckState::trial_word` from the files in `dir`, for a report made without the app: the start
+/// guard's, and the word before an installer.
+pub fn trial_word_in(dir: &Path, running: &str, now: i64) -> Option<UpdateTrial> {
+    if !crate::update::read_state(&crate::update::state_path(dir)).on_trial(running) {
+        return None;
+    }
+    let turn = crate::update::read_turn(&crate::update::turn_path(dir)).turn_of(running);
+    read(&path_in(dir)).trial_word(running, turn.as_deref(), now)
+}
+
+/// The start guard found `running` put on trial anew: another version was proven here since, so what an
+/// earlier trial of it left is not this one's (a till gone back, and the version installed again by hand).
+/// ⚠ Before the app starts: it reads the file once (`HERE`).
+pub fn begins_anew(dir: &Path) -> Result<(), String> {
+    let path = path_in(dir);
+    let mut s = read(&path);
+    if s.over().is_some() {
+        save(&path, &s)?;
+    }
+    Ok(())
 }
 
 /// The id of one saying of a verdict.

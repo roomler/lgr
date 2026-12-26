@@ -24,7 +24,7 @@ fn good() -> Snapshot {
 }
 
 fn page() -> PageLook {
-    PageLook { direct: true, through: true, build: Some("b1".into()), window: Some(true) }
+    PageLook { direct: true, through: true, build: Some("b1".into()), window: Window::Loaded }
 }
 
 fn device() -> DeviceLook {
@@ -42,17 +42,19 @@ struct Till {
     t: i64,
     /// The wall clock's own step.
     clock: i64,
+    /// The machine's last boot, if it booted in the trial.
+    boot: Option<i64>,
 }
 
 impl Till {
     fn after(snapshot: Option<Snapshot>) -> Self {
         let mut c = CheckState { snapshot, ..Default::default() };
         c.begin("1.1.0", "1.0.0", None, at(30));
-        Self { c, w: Watch::default(), t: 30, clock: 0 }
+        Self { c, w: Watch::default(), t: 30, clock: 0, boot: None }
     }
 
     fn now(&self) -> Moment {
-        Moment { at: T0 + self.t + self.clock, uptime: Some(UP + self.t) }
+        Moment { at: T0 + self.t + self.clock, uptime: Some(self.boot.map_or(UP + self.t, |b| 40 + self.t - b)) }
     }
 
     fn look(&mut self, l: &Looks) -> Judged {
@@ -78,7 +80,10 @@ impl Till {
         let kept = serde_json::to_string(&self.c).unwrap();
         self.c = serde_json::from_str(&kept).unwrap();
         self.w = Watch::default();
-        let now = if boot { Moment { uptime: Some(40), ..self.now() } } else { self.now() };
+        if boot {
+            self.boot = Some(self.t);
+        }
+        let now = self.now();
         self.c.begin("1.1.0", "1.0.0", None, now);
     }
 }
@@ -102,25 +107,36 @@ fn everything_that_worked_works_and_the_version_is_proven_at_once() {
 #[test]
 fn the_page_cell_by_cell() {
     let through = |through, window| PageLook { through, window, ..page() };
-    let away = PageLook { window: Some(false), ..Default::default() };
+    let away = PageLook { window: Window::Loading, ..Default::default() };
     let changed = PageLook { build: Some("b2".into()), ..page() };
     let not = |s: Snapshot, l: PageLook| {
         let mut t = Till::after(Some(s));
         let j = t.look(&looks(l.clone(), &[device()]));
         (j.checks.page.reason, t.run(&looks(l, &[device()]), HOUR))
     };
-    // Passed, with the window open and loaded, or not open.
-    assert_eq!(not(good(), through(true, None)).1, Some((Outcome::Proven, 0)));
+    let no_window = Snapshot { window: false, ..good() };
+    // Passed, with the window open and loaded, or not open as under X.
+    assert_eq!(not(no_window.clone(), through(true, Window::Absent)).1, Some((Outcome::Proven, 0)));
     // Failed: the server answers, and the page did not come for the whole window; or the window's
     // own page, open under X, did not finish loading.
-    assert_eq!(not(good(), through(false, None)).1, Some((Outcome::Back, 180)));
-    assert_eq!(not(good(), through(true, Some(false))).1, Some((Outcome::Back, 180)));
+    assert_eq!(not(good(), through(false, Window::Absent)).1, Some((Outcome::Back, 180)));
+    assert_eq!(not(good(), through(true, Window::Loading)).1, Some((Outcome::Back, 180)));
+    // The window that was open under X could not be made.
+    assert_eq!(not(good(), through(true, Window::NotMade)).1, Some((Outcome::Back, 180)));
     // Not made, and never failed: held 15 minutes from the install (870 s after its page).
     let held = Some((Outcome::Held, 870));
     assert_eq!(not(good(), away), (Some("server_away".into()), held));
     assert_eq!(not(good(), changed), (Some("server_changed".into()), held));
-    assert_eq!(not(Snapshot { page: false, ..good() }, through(false, None)), (Some("not_before".into()), held));
-    assert_eq!(not(Snapshot { window: false, ..good() }, through(true, Some(false))), (Some("not_before".into()), held));
+    assert_eq!(not(Snapshot { page: false, ..good() }, through(false, Window::Absent)), (Some("not_before".into()), held));
+    for w in [Window::Loading, Window::NotMade] {
+        assert_eq!(not(no_window.clone(), through(true, w)), (Some("not_before".into()), held));
+    }
+    // Closed by a person: asked again, never failed, and passed once it is open again.
+    assert_eq!(not(good(), through(true, Window::Absent)), (Some("window_closed".into()), held));
+    let mut t = Till::after(Some(good()));
+    assert_eq!(t.run(&looks(through(true, Window::Absent), &[device()]), 5 * HOUR).map(|(o, _)| o), Some(Outcome::Held));
+    assert_eq!(t.run(&looks(through(true, Window::Absent), &[device()]), 5 * HOUR), None, "it has still shown no page");
+    assert_eq!(t.run(&looks(page(), &[device()]), 60).map(|(o, _)| o), Some(Outcome::Proven));
 }
 
 /// The bridge's row, and what each reason does to the verdict.
@@ -146,6 +162,14 @@ fn the_bridge_cell_by_cell() {
     never.devices[0].registered = false;
     assert_eq!(run(never, page(), vec![off.clone()]), (Some("not_before".into()), held));
     assert_eq!(run(good(), PageLook::default(), vec![off.clone()]), (Some("server_away".into()), held));
+    // The hub's own refusals (rule 11): never watched as failing, however long they stand.
+    for why in ["registration_failed", "org_home_elsewhere", "device_taken_off"] {
+        let refused = DeviceLook { refused: Some(why), ..off.clone() };
+        assert_eq!(run(good(), page(), vec![refused.clone()]), (Some(why.into()), held));
+        let mut t = Till::after(Some(good()));
+        assert_eq!(t.run(&looks(page(), &[refused]), 400), None);
+        assert_eq!(t.run(&looks(page(), &[device()]), 60).map(|(o, _)| o), Some(Outcome::Proven), "{why}");
+    }
     // Unplugged: proven but for the printer, once the window gave the port its time.
     assert_eq!(run(good(), page(), vec![DeviceLook { port_shown: false, ..off.clone() }]), (Some("port_gone".into()), Some((Outcome::PrinterOwed, 180))));
     // A port that worked under X without being listed is no port gone.
@@ -157,7 +181,9 @@ fn the_bridge_cell_by_cell() {
 /// The printer's row.
 #[test]
 fn the_printer_cell_by_cell() {
-    let silent = |n| DeviceLook { answered: false, silent: n, ..device() };
+    // `n` asks of a person's, or of the hub alone.
+    let silent = |n| DeviceLook { answered: false, silent: n, asks: n, ..device() };
+    let probed = |n| DeviceLook { asks: 0, ..silent(n) };
     let run = |s: Snapshot, d: DeviceLook| {
         let mut t = Till::after(Some(s));
         let l = looks(page(), &[d]);
@@ -165,6 +191,14 @@ fn the_printer_cell_by_cell() {
         (j.checks.printer.reason, t.run(&l, HOUR))
     };
     assert_eq!(run(good(), silent(3)).1, Some((Outcome::Back, 180)));
+    assert_eq!(run(good(), silent(2)).1, Some((Outcome::PrinterOwed, 870)), "a person asks: the turn waits for the third");
+    assert_eq!(run(good(), probed(500)), (Some("unanswered".into()), Some((Outcome::PrinterOwed, 180))), "the hub's own asks count for nothing");
+    // Its port gone since it registered (USB): the cable, whatever was asked. Not where X never saw it listed.
+    let gone = DeviceLook { port_shown: false, ..silent(3) };
+    assert_eq!(run(good(), gone.clone()), (Some("port_gone".into()), Some((Outcome::PrinterOwed, 180))));
+    let mut by_link = good();
+    by_link.devices[0].port_shown = false;
+    assert_eq!(run(by_link, gone).1, Some((Outcome::Back, 180)));
     assert_eq!(run(good(), silent(0)), (Some("not_asked".into()), Some((Outcome::PrinterOwed, 180))), "nobody asked it: its silence says nothing");
     let ago = |s| {
         let mut g = good();
@@ -173,8 +207,8 @@ fn the_printer_cell_by_cell() {
     };
     let owed = (Some("silent_before".into()), Some((Outcome::PrinterOwed, 180)));
     assert_eq!(run(ago(None), silent(30)), owed);
-    assert_eq!(run(ago(Some(ANSWERED_SECS + 1)), silent(30)), owed);
-    assert_eq!(run(ago(Some(ANSWERED_SECS)), silent(30)).1, Some((Outcome::Back, 180)));
+    assert_eq!(run(ago(Some(ANSWERED_SECS)), silent(30)), owed);
+    assert_eq!(run(ago(Some(ANSWERED_SECS - 1)), silent(30)).1, Some((Outcome::Back, 180)));
     // The bridge's check was not made: neither is the printer's.
     let mut t = Till::after(Some(good()));
     let j = t.look(&looks(page(), &[DeviceLook { registered: false, elsewhere: true, answered: false, ..device() }]));
@@ -232,7 +266,7 @@ fn held_never_fails_and_ends_at_the_first_look_that_passes() {
 }
 
 #[test]
-fn a_printer_owed_answers_or_leaves_three_commands_unanswered() {
+fn a_printer_owed_answers_or_leaves_three_asks_unanswered_within_the_hour() {
     let gone = DeviceLook { registered: false, port_shown: false, answered: false, ..device() };
     let owed = || {
         let mut t = Till::after(Some(good()));
@@ -241,11 +275,27 @@ fn a_printer_owed_answers_or_leaves_three_commands_unanswered() {
     };
     let mut t = owed();
     assert_eq!(t.run(&looks(page(), &[device()]), 60).map(|(o, _)| o), Some(Outcome::Proven));
-    // Plugged in again: two commands unanswered are not enough, three over a whole window are.
-    let silent = |n| looks(page(), &[DeviceLook { answered: false, silent: n, ..device() }]);
+    // Plugged in again: two asks unanswered are not enough, three over a whole window are.
+    let silent = |n| looks(page(), &[DeviceLook { answered: false, silent: n, asks: n, ..device() }]);
     let mut t = owed();
     assert_eq!(t.run(&silent(2), 600), None);
     assert_eq!(t.run(&silent(3), 600).map(|(o, _)| o), Some(Outcome::Back));
+    // The hour from the install is over: it stays owed until it answers.
+    for (at, want) in [(ANSWERED_SECS - 300, Some(Outcome::Back)), (ANSWERED_SECS - 100, None), (10 * HOUR, None)] {
+        let mut t = owed();
+        t.t = at;
+        assert_eq!(t.run(&silent(3), 2 * HOUR).map(|(o, _)| o), want, "{at}");
+        if want.is_none() {
+            assert_eq!(t.run(&looks(page(), &[device()]), 60).map(|(o, _)| o), Some(Outcome::Proven));
+        }
+    }
+    // Across a boot the hour is the wall clock's.
+    for (off_for, want) in [(600, Some(Outcome::Back)), (10 * HOUR, None)] {
+        let mut t = owed();
+        t.t += off_for;
+        t.restart(true);
+        assert_eq!(t.run(&silent(3), 600).map(|(o, _)| o), want, "{off_for}");
+    }
     // Off since before the update: the hub's own status reads never send it back.
     let mut s = good();
     s.devices[0].answered_secs_ago = None;
@@ -270,8 +320,10 @@ fn the_clock_moved_changes_no_verdict() {
     let then = at(0);
     assert_eq!(elapsed(then, Moment { at: T0 + 500, uptime: Some(40) }, true), 500);
     assert_eq!(elapsed(then, Moment { at: T0 - 9000, uptime: Some(40) }, true), 40);
-    assert!(!minutes_ago(then, Moment { at: T0 - 9000, uptime: Some(40) }, true));
-    assert!(!minutes_ago(then, Moment { at: T0 + 9000, uptime: Some(UP + 9) }, true), "an uptime grown past the kept one");
+    let minutes_ago = |now| within(HOLD_SECS, then, now, true);
+    assert!(minutes_ago(Moment { at: T0 + 500, uptime: Some(40) }));
+    assert!(!minutes_ago(Moment { at: T0 - 9000, uptime: Some(40) }));
+    assert!(!minutes_ago(Moment { at: T0 + 9000, uptime: Some(UP + 9) }), "an uptime grown past the kept one");
 }
 
 #[test]
@@ -298,7 +350,7 @@ fn a_start_again_goes_on_with_the_trial() {
     t.look(&looks(PageLook::default(), &[DeviceLook { registered: false, answered: false, ..device() }]));
     t.t += 10 * HOUR;
     t.restart(true);
-    assert_eq!(t.run(&looks(page(), &[DeviceLook { answered: false, silent: 90, ..device() }]), HOUR).map(|(o, _)| o), Some(Outcome::PrinterOwed));
+    assert_eq!(t.run(&looks(page(), &[DeviceLook { answered: false, silent: 90, asks: 30, ..device() }]), HOUR).map(|(o, _)| o), Some(Outcome::PrinterOwed));
     // `held` waits for this start's own window, however long the night was.
     let mut t = Till::after(Some(good()));
     t.t += 10 * HOUR;
@@ -329,6 +381,15 @@ fn devices_weigh_together_and_go_at_most_sixteen_on_the_report() {
     };
     assert_eq!(two(DeviceLook { registered: false, answered: false, ..device() }), Some((Outcome::Back, 180)));
     assert_eq!(two(DeviceLook { port: false, registered: false, answered: false, ..device() }), Some((Outcome::Proven, 0)));
+    // One printer answered and one is owed: the check of the two is not made, for the owed one's reason.
+    let mut s = good();
+    s.devices.push(DeviceBefore { id: "d2".into(), ..s.devices[0].clone() });
+    let mut t = Till::after(Some(s));
+    let owed = DeviceLook { id: "d2".into(), answered: false, silent: 3, ..device() };
+    assert_eq!(t.run(&looks(page(), &[device(), owed]), HOUR), Some((Outcome::PrinterOwed, 180)));
+    let r = t.c.report.clone().unwrap();
+    assert_eq!(said(&r.checks.printer), (Said::NotMade, Some("unanswered")));
+    assert_eq!((said(&r.devices[0].printer), said(&r.devices[1].printer)), ((Said::Passed, None), (Said::NotMade, Some("unanswered"))));
     let many: Vec<DeviceLook> = (0..20).map(|i| DeviceLook { id: format!("m{i}"), ..device() }).collect();
     let mut t = Till::after(Some(good()));
     assert_eq!(t.run(&looks(page(), &many), 60), Some((Outcome::Proven, 0)));
@@ -372,6 +433,11 @@ fn an_older_hub_hears_passed_of_a_printer_owed_and_nothing_of_held() {
         c.heard(&r, None);
     }
     assert_eq!(c.passes_on_old_hub().as_deref(), Some("T1"));
+    // A verdict that changes is a new saying: that hub, updated since, has it before anything is concluded.
+    c.trial.as_mut().unwrap().outcome = Some(Outcome::Held);
+    let now = judge(c.trial.as_mut().unwrap(), &mut Watch::default(), &looks(page(), &[device()]), at(60), 60);
+    assert_eq!(c.take(&now, None, "next".into(), "now".into()), Some(Outcome::Proven));
+    assert_eq!((c.unheard, c.report.as_ref().unwrap().id.as_str()), (0, "next"));
     for o in [Outcome::Held, Outcome::Back, Outcome::Proven] {
         let mut c = state(o);
         c.unheard = 99;
@@ -419,7 +485,7 @@ fn the_state_is_kept_whole_and_an_unreadable_one_is_empty() {
 
 // ── The updater's and the turn's side (`update.rs`) ─────────────────────────────────────────────
 
-use crate::update::{HeldStep, HeldTurn, Heard, Next, StartEnv, TurnState, TurnWord, UpdateState, WordAck, WordStep, CRASH_LOOP_LIMIT};
+use crate::update::{Guard, HeldStep, HeldTurn, Heard, Next, StartEnv, TurnState, TurnWord, UpdateState, WordAck, WordStep, CRASH_LOOP_LIMIT};
 
 fn ack(step: WordStep) -> WordAck {
     WordAck { step, turn: "T1".into(), ack: true, acted: true }
@@ -437,7 +503,7 @@ fn the_version_before_stays_the_way_back_until_the_verdict() {
     let mut s = UpdateState { last_known_good: "1.0.0".into(), ..Default::default() };
     s.begin_attempt("1.0.0", "1.1.0");
     s.on_start("1.1.0", env, |_| Ok(()), T0);
-    s.reached_ui("1.1.0");
+    s.reached_ui();
     assert_eq!((s.last_known_good.as_str(), s.consecutive_failed_starts), ("1.0.0", 0));
     assert!(s.on_trial("1.1.0"));
     // 1.2.0 is offered in the middle of the trial, waits for its turn, and is tried again.
@@ -482,6 +548,12 @@ fn the_turn_says_the_checks_verdict_and_not_the_pages() {
     assert_eq!(s.held.as_ref().unwrap().step, HeldStep::Failed);
     assert!(!s.refuses(), "it sells until its way back's yes");
     assert_eq!(next(&s), Next::WayBack);
+    // Unless the hub ended the turn meanwhile: nothing to go back under, and the word was its last.
+    let mut ended = started();
+    assert!(ended.check_failed("1.1.0", "1.0.0"));
+    let Next::Say(late) = ended.decide("1.1.0", "", |_| true, T0) else { panic!("no word") };
+    ended.held.as_mut().unwrap().hub_ended = true;
+    assert_eq!((ended.heard(&late, &ack(WordStep::Verdict)), ended.held), (Heard::Done, None));
     // Under X again: `started` of X ends it.
     assert_eq!(s.held.as_ref().unwrap().next("1.0.0", "1.1.0", |_| true), Next::Say(TurnWord::started_back("T1", "1.0.0")));
 
@@ -567,7 +639,24 @@ fn the_glue_keeps_the_way_back_until_the_verdict() {
     let over = body(&install, "hand_over");
     assert!(over.find("keep_snapshot(").unwrap() < over.find("start_installer(").unwrap());
     let back = &install[install.find("fn go_back(").unwrap()..];
-    assert!(back.find("s.refused = from").unwrap() < back.find("spawn_installer(").unwrap(), "refused before its way back's installer");
+    let spawn = back.find("spawn_installer(").unwrap();
+    assert!(back.find("s.refused = from").unwrap() < spawn, "refused before its way back's installer");
+    assert!(back.find("|c| c.over()").unwrap() < spawn, "and its trial over");
+    assert!(back[spawn..].find("|c| c.trial = trial").unwrap() < back[spawn..].find("fn hub_ended").unwrap(), "put back where it did not start");
+    // S3: the newer version's trial begins at its installer, and is taken back where that did not start.
+    let start = over.find("start_installer(").unwrap();
+    assert!(over.find("s.handed_over(").unwrap() < start && over.find("s.not_handed_over(was)").unwrap() > start);
+    let update = include_str!("update.rs").replace("\r\n", "\n");
+    let attempt = body(&update, "attempt");
+    let gate = attempt.find("if crate::check::holds_an_update(crate::page_is_up(), crate::on_trial_undecided(app).is_some()) {").unwrap();
+    assert!(gate < attempt.find("s.begin_attempt(").unwrap() && gate < attempt.find("match decide(").unwrap(), "waiting for the check is no deferral");
+    // The start guard: an earlier trial's end is read before this start writes the state.
+    let guard = body(&main, "start_guard_inner");
+    assert!(guard.find("let anew = update::read_state(&state_path).attempting.is_empty();").unwrap() < guard.find("s.on_start(").unwrap());
+    assert!(guard.contains("if anew {\n        if let Err(e) = check::begins_anew(&dir) {"));
+    // Every report under a version on trial says it: the crash report and the word before an installer too.
+    assert!(body(&main, "report_early").contains("let trial = check::trial_word_in(dir, running,"));
+    assert!(install.contains("trial: crate::check::trial_word_in(&self.dir, self.version,"));
 }
 
 /// The contract's rule 6: on every report from the first under Y until the verdict, then absent.
@@ -613,4 +702,217 @@ fn the_hubs_turn_for_a_way_back_is_asked_only_once_it_has_the_verdict() {
     assert!(!t.c.asks_for_the_way_back("1.1.0", true) && !t.c.asks_for_the_way_back("1.0.0", false));
     t.c.trial.as_mut().unwrap().outcome = Some(Outcome::Held);
     assert!(!t.c.asks_for_the_way_back("1.1.0", false));
+}
+
+// ── The mend of B57's review ────────────────────────────────────────────────────────────────────
+
+/// A shop's till with the shell's own bridge state and the hub's own frames, in seconds from the last
+/// receipt under X. `answers`: the printer is on.
+struct Shop {
+    till: Till,
+    bridge: crate::bridge::BridgeState,
+    base: std::time::Instant,
+    /// The install's second.
+    installed: i64,
+}
+
+const PROBE: &str = r#"{"type":"fiscal:command","commandId":"c","frame":"AQ==","probe":true}"#;
+const ASKED: &str = r#"{"type":"fiscal:command","commandId":"c","frame":"AQ=="}"#;
+const REGISTERED: &str = r#"{"type":"fiscal:bridge:registered"}"#;
+
+impl Shop {
+    /// The installer ran `installed` s after the last answer under X; Y's page and bridge are up 30 s later.
+    fn updated(installed: i64) -> Self {
+        let mut s = good();
+        s.devices[0].answered_secs_ago = Some(installed);
+        let d: crate::bridge::AssignedDevice = serde_json::from_str(r#"{"id":"d1","deviceNumber":"N1","port":"COM4"}"#).unwrap();
+        let shop = Self { till: Till::after(Some(s)), bridge: crate::bridge::BridgeState::with_device(&d), base: std::time::Instant::now(), installed };
+        shop.frame(REGISTERED, 0, true);
+        shop
+    }
+
+    /// A frame of the hub's, `took` seconds in hand.
+    fn frame(&self, text: &str, took: u64, answers: bool) {
+        let begun = self.base + std::time::Duration::from_secs(self.till.t as u64);
+        self.bridge.frame("d1", text, begun, begun + std::time::Duration::from_secs(took), answers);
+    }
+
+    /// One status read of the hub's own: three commands (`rv5-silent`: an Eltrade that is off).
+    fn hub_reads(&self, answers: bool) {
+        for _ in 0..3 {
+            self.frame(PROBE, 5, answers);
+        }
+    }
+
+    /// A sale: its status, then its receipt where the status was answered.
+    fn sale(&self, answers: bool) {
+        for _ in 0..3 {
+            self.frame(ASKED, 5, answers);
+        }
+    }
+
+    /// Looks for `secs`: the new verdicts, in order.
+    fn look_for(&mut self, secs: i64) -> Vec<Outcome> {
+        let until = self.till.t + secs;
+        let mut out = Vec::new();
+        while self.till.t < until {
+            let devices: Vec<DeviceLook> = self.bridge.looks(&["COM4".to_string()]).unwrap().into_iter().map(|(l, _)| l).collect();
+            out.extend(self.till.run(&looks(page(), &devices), 3).map(|(o, _)| o));
+        }
+        out
+    }
+}
+
+/// S1: the evening of a shop whose version is good, from the last receipt to the next day's first sale.
+#[test]
+fn a_shops_evening_and_the_morning_after_send_no_good_version_back() {
+    // The last receipt, the evening report, the printer off; the till is free 10 minutes later and installs.
+    let mut s = Shop::updated(11 * 60);
+    // The hub's reads after the registration: after 3, 6, 12 s and so on, within 3 minutes.
+    let mut seen = Vec::new();
+    for wait in [3, 6, 12, 24, 48, 96] {
+        s.hub_reads(false);
+        seen.extend(s.look_for(wait));
+    }
+    seen.extend(s.look_for(HOUR));
+    assert_eq!(seen, [Outcome::PrinterOwed]);
+    let r = s.till.c.report.clone().unwrap();
+    assert_eq!(said(&r.checks.printer), (Said::NotMade, Some("unanswered")));
+    // The night, the hub's clocks among it, the till on or asleep; and a link that came back.
+    for _ in 0..12 {
+        s.hub_reads(false);
+        assert_eq!(s.look_for(HOUR), []);
+        s.frame(REGISTERED, 0, true);
+    }
+    // 8:00, and somebody rings up before the printer is on, three times and more.
+    for _ in 0..4 {
+        s.sale(false);
+        assert_eq!(s.look_for(240), [], "the hour is over");
+    }
+    // The printer on, the first sale: proven, and no way back.
+    s.sale(true);
+    assert_eq!(s.look_for(60), [Outcome::Proven]);
+    assert!(s.installed < ANSWERED_SECS, "it had answered in the hour before the install");
+}
+
+/// S1, the other way: the printer is on, and the version cannot reach it.
+#[test]
+fn three_sales_unanswered_within_the_hour_send_a_bad_version_back() {
+    let mut s = Shop::updated(11 * 60);
+    s.hub_reads(false);
+    assert_eq!(s.look_for(200), [Outcome::PrinterOwed]);
+    for n in 1..=3 {
+        s.sale(false);
+        let seen = s.look_for(240);
+        assert_eq!(seen, if n == 3 { vec![Outcome::Back] } else { vec![] }, "sale {n}");
+    }
+    assert_eq!(s.till.c.report.as_ref().unwrap().checks.printer.result, Said::Failed);
+    // An answered read of the hub's own proves the printer as any answer does.
+    let mut s = Shop::updated(11 * 60);
+    s.hub_reads(true);
+    assert_eq!(s.look_for(60), [Outcome::Proven]);
+    // On a hub that marks nothing no unanswered command is known to be a person's.
+    let mut s = Shop::updated(11 * 60);
+    for _ in 0..6 {
+        s.sale(false);
+        s.look_for(120);
+    }
+    assert_eq!(s.till.c.trial.as_ref().unwrap().outcome, Some(Outcome::PrinterOwed));
+}
+
+/// S3: a version that never reaches its page keeps the count of its own starts, whatever is offered.
+#[test]
+fn a_version_without_its_page_goes_back_at_its_third_start_with_a_newer_one_waiting() {
+    let env = StartEnv { may_self_install: true, can_roll_back: true };
+    let tried = || {
+        let mut s = UpdateState { last_known_good: "1.0.0".into(), ..Default::default() };
+        s.begin_attempt("1.0.0", "1.1.0");
+        s
+    };
+    let mut s = tried();
+    for n in 1..CRASH_LOOP_LIMIT {
+        assert_eq!(s.on_start("1.1.0", env, |_| Ok(()), T0), Guard::Trial(n));
+        // 1.2.0 is offered, and waits for its turn, at every start and every minute of it.
+        for _ in 0..3 {
+            s.begin_attempt("1.1.0", "1.2.0");
+        }
+    }
+    assert!(matches!(s.on_start("1.1.0", env, |_| Ok(()), T0), Guard::RollBack { fallback, .. } if fallback == "1.0.0"));
+    // Its turn comes before that: 1.2.0 goes to its installer, held against 1.0.0, and 1.1.0 waits for nothing.
+    assert!(!holds_an_update(false, true), "no page, no check to wait for");
+    assert!(holds_an_update(true, true) && !holds_an_update(true, false));
+    let mut s = tried();
+    s.on_start("1.1.0", env, |_| Ok(()), T0);
+    s.on_start("1.1.0", env, |_| Ok(()), T0);
+    let kept = s.clone();
+    let was = s.handed_over("1.1.0", "1.2.0");
+    assert_eq!((s.attempting.as_str(), s.last_known_good.as_str(), s.consecutive_failed_starts), ("1.2.0", "1.0.0", 0));
+    // Its installer did not start: 1.1.0's count goes on, and a report made meanwhile stays.
+    let report = crate::update::RecoveryReport::no_rollback_kept("1.2.0", "1.0.0", "x", T0);
+    s.report = Some(report.clone());
+    s.not_handed_over(was);
+    assert_eq!(s, UpdateState { report: Some(report), ..kept });
+    assert!(matches!(s.on_start("1.1.0", env, |_| Ok(()), T0), Guard::RollBack { .. }));
+}
+
+/// S4: gone back from, and installed again by hand later: checked as a new version.
+#[test]
+fn a_version_installed_again_after_a_way_back_is_checked_anew() {
+    let bad = looks(page(), &[DeviceLook { registered: false, answered: false, ..device() }]);
+    let again = |mut t: Till| {
+        t.t += 24 * HOUR;
+        t.restart(true);
+        assert!(!t.c.asks_for_the_way_back("1.1.0", false));
+        t.run(&looks(page(), &[device()]), HOUR).map(|(o, _)| o)
+    };
+    let gone_back = || {
+        let mut t = Till::after(Some(good()));
+        assert_eq!(t.run(&bad, HOUR).map(|(o, _)| o), Some(Outcome::Back));
+        let r = t.c.report.clone().unwrap();
+        t.c.heard(&r, Some(&r.id));
+        t
+    };
+    // The shell ended it at its way back.
+    let mut t = gone_back();
+    assert_eq!(t.c.over().and_then(|t| t.outcome), Some(Outcome::Back));
+    assert_eq!(again(t), Some(Outcome::Proven));
+    // A person put the version before back by hand: the start guard sees that it was proven here since.
+    let dir = std::env::temp_dir().join(format!("lgr-anew-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    begins_anew(&dir).unwrap();
+    assert!(!path_in(&dir).exists(), "nothing kept, nothing written");
+    let mut t = gone_back();
+    t.c.report = Some(UpdateCheck { id: "owed".into(), ..{ let mut o = Till::after(None); o.run(&looks(page(), &[]), 60); o.c.report.unwrap() } });
+    save(&path_in(&dir), &t.c).unwrap();
+    begins_anew(&dir).unwrap();
+    t.c = read(&path_in(&dir));
+    assert!(t.c.trial.is_none() && t.c.report.as_ref().is_some_and(|r| r.id == "owed"), "what the hub is owed stays");
+    t.c.report = None;
+    assert_eq!(again(t), Some(Outcome::Proven));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `updateTrial` on the reports made without the app, from the files.
+#[test]
+fn a_report_made_without_the_app_says_the_trial_too() {
+    let dir = std::env::temp_dir().join(format!("lgr-trial-word-{}", new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let say = |running: &str| trial_word_in(&dir, running, T0 + 9);
+    assert_eq!(say("1.1.0"), None, "not on trial");
+    crate::update::change_state_at(&crate::update::state_path(&dir), |s| {
+        s.begin_attempt("1.0.0", "1.1.0");
+    });
+    let at = |secs| chrono::DateTime::from_timestamp(secs, 0).unwrap().to_rfc3339();
+    let word = |secs, turn: Option<&str>| Some(UpdateTrial { version: "1.1.0".into(), since: at(secs), turn: turn.map(str::to_string) });
+    assert_eq!((say("1.1.0"), say("1.0.0")), (word(T0 + 9, None), None));
+    save(&path_in(&dir), &CheckState { snapshot: Some(Snapshot { turn: None, ..good() }), ..Default::default() }).unwrap();
+    let (_, saved) = crate::update::change_turn_at(&crate::update::turn_path(&dir), |t| t.held = started().held);
+    saved.unwrap();
+    assert_eq!(say("1.1.0"), word(T0, Some("T1")));
+    // Its verdict taken: never after.
+    let mut t = Till::after(Some(good()));
+    t.run(&looks(page(), &[]), 60);
+    save(&path_in(&dir), &t.c).unwrap();
+    assert_eq!(say("1.1.0"), None);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
