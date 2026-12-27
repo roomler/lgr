@@ -307,6 +307,14 @@ describe('#1672: a shell from before the turn, and a record from before this', (
     const w = await shop()
     expect(await manifest(w, w.b, Date.now() - 25 * MIN)).toBe('serve')
     await Desktop.updateOne({ _id: w.b.id }, { $set: { lastSeenAt: new Date(Date.now() - 24 * MIN) } })
+    expect((await w.record()).deviceTook).toBeUndefined()
+    expect(await w.says(w.d)).toBe('yes')
+  })
+
+  it('one with no printer that was given the version and is off holds nobody', async () => {
+    const w = await released()
+    expect(await manifest(w, w.c, Date.now() - 25 * MIN)).toBe('serve')
+    await Desktop.updateOne({ _id: w.c.id }, { $set: { lastSeenAt: new Date(Date.now() - 24 * MIN) } })
     expect(await w.says(w.d)).toBe('yes')
   })
 
