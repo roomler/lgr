@@ -445,7 +445,7 @@
     "lgr/no-as-any": 4
   },
   "packages/services/src/biz/doc-import/dedupe.ts": {
-    "lgr/no-as-any": 3
+    "lgr/no-as-any": 1
   },
   "packages/services/src/biz/doc-import/local-extract.ts": {
     "lgr/catch-drops-error": 1
