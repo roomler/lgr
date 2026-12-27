@@ -47,6 +47,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   a process that died holds the lease for 15 s. Who needs all of it asks `journalLacks(…, at)`, which also asks how far
   the stream was read (`reachedAt`, a resume token's own time). An empty read of the stream is no proof of that.
 
+- ⚠ **`repl_engine.failing` is read through `failingNow`**: a note not said again for five minutes is from before a stop.
+  Read raw, yesterday's failure is an alarm at every start.
+
 - ⚠ An alarm about one org (`NodeAlarm.orgId`) is shown to that org only: both filters go by `orgId`, not by kind.
 
 - ⚠ The master continues only from a page it built itself (`ReplOrg.pages`, the last 32). Global

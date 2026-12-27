@@ -7,6 +7,25 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A fenced server's export with the capture off, over a night, and as its reviewer reads it (2026-12-27, FR-20.61, FR-20.70, FR-20.84, #1681)
+
+What the second review of the change below left, before the first shop moves.
+
+- **With the capture off** (the link at Control, or switched off by hand) the export went at once, as the journal was: a sale made after the
+  capture went off was not in it, and nothing said so. A replaced server registered again starts at Control, so it is the likely case. The export
+  now asks the journal first (`move/export-wait.ts`), and takes every document when it lacks anything. It does not wait: nothing more will
+  be journaled. A journal that holds everything still gives the usual, small export.
+- **The half an hour counts only while the server runs.** It was the clock's time since the first round that waited, so a server switched off in the
+  evening gave up at its first round in the morning, before the capture had read anything. Each round adds the time since the one before,
+  a minute at most (`waiting.waitedMs`). The banner still says since when it waits. A clock set back takes nothing off either.
+- **The reviewer is told.** `everything` stood in the export's header, which lgrai.app dropped after reading. It is kept on the export's row
+  (`fenced_exports.everything`), and the card on the Servers page says that every document was sent and that a deletion may be missing.
+- **A failure noted before a stop** showed as an alarm for up to a minute after the next start, until the stream was read past it. A note counts for
+  five minutes after it was last said (`capture.ts#failingNow`): a tailer that fails says it again at every tick, or when a transaction gives
+  up after two minutes. One that fails again keeps its first `since`.
+
+Proven by `replication-fence-arrival.flow` and `fenced-export.flow`.
+
 ## An organisation whose first journaling is cut is journaled by the next tick (2026-12-27, FR-20.61, FR-20.70, #1681)
 
 A server journals an organisation in two steps: its row in `repl_orgs`, then every document it has. Only the tick that had just made the
