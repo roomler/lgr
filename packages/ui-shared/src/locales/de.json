@@ -5436,7 +5436,16 @@
       "duplicateDraft": "Bereits als Entwurf importiert ({number})",
       "duplicateIssued": "Bereits ausgestellt ({number})",
       "duplicateDay": "Dieser Tag ist bereits importiert ({number})",
-      "duplicateBooked": "Bereits gebucht ({number})"
+      "duplicateBooked": "Bereits gebucht ({number})",
+      "partDraft": "Als Entwurf importiert, die Ware wurde nicht gebucht ({number}). Öffnen Sie ihn unter Lagerbewegungen: bestätigen Sie ihn, oder löschen Sie ihn und importieren Sie den Beleg erneut",
+      "partMovement": "Teilweise gebucht ({number}): Die Ware in der Gegenrichtung wurde nicht bewegt. Erfassen Sie ihre Bewegung unter Lagerbewegungen",
+      "partNoGoods": "Ausgestellt, aber die Ware wurde nicht bewegt ({number}). Öffnen Sie den Beleg und prüfen Sie seine Lagerbewegung",
+      "partNoPayment": "Ausgestellt, aber die Zahlung ist nicht erfasst ({number}). Öffnen Sie den Beleg und erfassen Sie sie",
+      "partChanged": "Teilweise importiert ({number}) und nicht mehr gleich mit diesem Beleg. Öffnen Sie ihn in der Liste der Barverkäufe",
+      "partHere": "Dieser Beleg ist im System, aber nicht vollständig. Bitten Sie jemanden, dessen Rolle solche Belege sieht, ihn zu prüfen",
+      "importFinishes": "Der Import dieses Belegs wurde unterbrochen. Wenn Sie ihn jetzt importieren, wird {number} fertiggestellt",
+      "importBusy": "{document} wird gerade importiert, oder sein Import wurde eben unterbrochen. Importieren Sie den Beleg ab {time} erneut",
+      "importClaimLost": "{document}: Der Import hat zu lange gedauert, es wurde nichts gebucht. Importieren Sie den Beleg erneut"
     }
   },
   "files": {

@@ -10,10 +10,13 @@ import { movementWarehouseRefusal } from 'config/movement-warehouses'
 import { seesCosts } from 'config/access'
 import { grantOf } from '../access/evaluate.js'
 import { movementExternalSides } from '../external-warehouses.js'
-import { File as FileModel } from 'db/models'
-import { persistInvoiceDraft, persistCashSale, convertDraftInvoice } from './persist.js'
-import { persistMovement } from './persist-movement.js'
-import { findDuplicateCashSale, findDuplicateInvoice, findDuplicateMovement } from './dedupe.js'
+import { getRepos } from '../../context.js'
+import { inTransaction } from '../transaction.js'
+import { syncOrderForInvoice } from '../reservation.service.js'
+import { convertDraftIn, draftOf, finishCashSale, linkFile, persistCashSale } from './persist.js'
+import { bookMovements, prepareMovement, type PreparedMovement } from './persist-movement.js'
+import { ImportBusyError, comeBackAt, importKey, withImportClaim, type Hold } from './import-claim.js'
+import { sideOf, standingOf, type Standing } from './standing.js'
 import { HIDDEN_CONVERSION, conversionWarning, findStockNoteConversion, linkNamedStockSource, linkStockSource } from './conversion.js'
 import { settleMappedContact } from './matching.js'
 import { stockKindOf } from '../invoicing.service.js'
@@ -72,6 +75,8 @@ export interface CommitResult {
   createdProductIds?: string[]
   /** Refused because the document is already in the system; `id`/`number` name the one that is. */
   duplicate?: boolean
+  /** #1563: with `duplicate`: what is in the system is not whole, and an import cannot finish it. `error` says what is missing. */
+  unfinished?: boolean
   /** Set when the document was recognised as a складова-разписка conversion and moved no stock. ⚠ It holds the note's number: only to a role that reads stock documents. */
   stockSource?: string
   /** Why it was refused, when a person can be told in their language. */
@@ -90,16 +95,8 @@ export interface CommitResult {
 /** The person of a session, or the id itself. */
 export const userIdOf = (by: string | ImportActor): string => (typeof by === 'string' ? by : String(by.id))
 
-/** Attach the uploaded source file to the document it produced, so the PDF stays reachable. */
-async function linkFile(orgId: string, fileId: string | undefined, entityType: string, entityId: string): Promise<void> {
-  if (!fileId) return
-  try {
-    // ⚠ The id is the body's: a file of another org is never written.
-    await FileModel.updateOne({ _id: fileId, orgId } as any, { $set: { entityType, entityId } })
-  } catch {
-    // A missing/renamed File row must not fail a committed document.
-  }
-}
+/** What one document is booked with: its claim, held in the transaction that books it, and what an import that was cut left of it. */
+interface Booking { hold: Hold; half?: Extract<Standing, { is: 'half' }> }
 
 /**
  * Re-check for a duplicate at commit time.
@@ -108,23 +105,21 @@ async function linkFile(orgId: string, fileId: string | undefined, entityType: s
  * override, and the API can be called directly. Without this the second import creates a
  * draft, then dies on the unique index while issuing — leaving an orphan draft and a raw
  * Mongo error where a sentence would do.
+ *
+ * ⚠ Under the document's claim (#1563). What it finds half made is finished, or named with what is missing of it: only a
+ * whole document is one that is here already.
  */
-async function duplicateGuard(orgId: string, target: ImportTarget, item: CommitItem): Promise<CommitResult | null> {
-  if (item.options?.allowDuplicate) return null
-  const mapped = item.mapped as any
-
-  // The marker is a stock document's own: read on a purchase, it would answer with a stock note's id and number.
-  const hit = target === 'movement'
-    ? await findDuplicateMovement(orgId, mapped?.marker || '')
-    : mapped?.type === 'cash_sale'
-      ? await findDuplicateCashSale(orgId, mapped.reference || '')
-      : await findDuplicateInvoice(orgId, mapped?.reference || '', mapped?.type || 'invoice', mapped?.direction || 'outgoing')
-
-  return hit
-    // Flagged, not just worded: a caller has to tell "this document is already in the system"
-    // apart from a real failure without matching on the message.
-    ? { fileId: item.fileId, ok: false, duplicate: true, id: hit.id, number: hit.number, error: `${hit.reason} — ${hit.number}` }
-    : null
+async function lookBefore(orgId: string, userId: string, target: ImportTarget, item: CommitItem): Promise<{ refused: CommitResult } | Pick<Booking, 'half'>> {
+  const found = await standingOf(orgId, target, item.mapped, item.extraMovements)
+  if (!found) return {}
+  if (found.is === 'half') return { half: found }
+  if (found.is === 'live') throw new ImportBusyError(importKey(target, item.mapped)!.split(':').pop()!, await comeBackAt(orgId, found.until))
+  // Its order's figures follow its commit, and may have been cut: worked out anew, which changes nothing where they were not.
+  if (found.is === 'whole' && found.invoice) await syncOrderForInvoice(orgId, found.invoice, userId)
+  const { hit, ids } = found
+  // Flagged, not just worded: a caller has to tell "this document is already in the system"
+  // apart from a real failure without matching on the message.
+  return { refused: { fileId: item.fileId, ok: false, duplicate: true, id: hit.id, ids, number: hit.number, error: `${hit.reason} — ${hit.number}`, ...(found.is === 'unfinished' ? { unfinished: true, code: 'import_unfinished' } : {}) } }
 }
 
 async function commitInvoice(
@@ -132,43 +127,51 @@ async function commitInvoice(
   userId: string,
   item: CommitItem,
   readsNotes: boolean,
+  { hold, half }: Booking,
 ): Promise<CommitResult> {
   const mapped = item.mapped as MappedInvoice
 
   // Cash sales skip the draft/convert dance entirely — they are issued and paid on
   // creation, so `convert` has nothing to do and `adjustStock` applies at creation time.
   if (mapped.type === 'cash_sale') {
-    const cs: any = await persistCashSale(orgId, userId, mapped, { adjustStock: item.options?.adjustStock !== false, history: item.options?.history === true })
+    const opts = { adjustStock: item.options?.adjustStock !== false, history: item.options?.history === true, hold, fileId: item.fileId }
+    const cs: any = half?.sale
+      ? await finishCashSale(orgId, userId, half.sale, { ...opts, adjustStock: opts.adjustStock && !opts.history })
+      : await persistCashSale(orgId, userId, mapped, opts)
     const csId = String(cs.id || cs._id)
-    await linkFile(orgId, item.fileId, 'invoice', csId)
     return { fileId: item.fileId, ok: true, id: csId, number: cs.invoiceNumber, issuedNumber: cs.invoiceNumber }
   }
 
   // #1580: a line whose article was made since the analysis: the review could not ask what its goods cost.
   const unmatched = stockKindOf(mapped).type === 'receipt' && item.options?.adjustStock !== false && !item.options?.history ? mapped.lines.filter(l => !l.productId) : []
-  const invoice: any = await persistInvoiceDraft(orgId, userId, mapped)
-  const id = String(invoice.id || invoice._id)
-  await linkFile(orgId, item.fileId, 'invoice', id)
+  const draft = await draftOf(orgId, userId, mapped)
 
   // Re-checked here rather than trusted from the analysis: the складова разписка this invoice
   // was converted from is very often committed in the SAME batch, moments earlier, so at
   // analysis time its movements did not exist yet.
   const named = item.options?.stockSource
   const conversion = item.options?.adjustStock === false || item.options?.history || named ? null : await findStockNoteConversion(orgId, mapped)
-  if (conversion) await linkStockSource(orgId, id, conversion)
-  if (named) await linkNamedStockSource(orgId, id, named)
-
-  const result: CommitResult = { fileId: item.fileId, ok: true, id, number: invoice.invoiceNumber }
-  if (conversion && readsNotes) result.stockSource = conversion.marker
-  if (item.options?.convert) {
+  // The draft, what moved its goods, its file and its conversion: all of it or nothing (#1563).
+  const { id, conv } = await inTransaction(async (session) => {
+    await hold(session)
+    const invoice: any = await getRepos().invoices.create({ ...draft } as any, { session })
+    const id = String(invoice.id || invoice._id)
+    await linkFile(orgId, item.fileId, 'invoice', id, session)
+    if (conversion) await linkStockSource(orgId, id, conversion, 'lines', session)
+    if (named) await linkNamedStockSource(orgId, id, named, session)
+    if (!item.options?.convert) return { id, conv: null }
     // A conversion's goods left on the разписка — issuing must not dispatch them again.
     const adjustStock = item.options.adjustStock !== false && !conversion && !named
-    const conv = await convertDraftInvoice(orgId, id, userId, { adjustStock, history: item.options.history === true })
-    if (conv.ok) result.issuedNumber = conv.invoiceNumber
-    // A draft that failed to convert still exists and is still useful — report the reason
-    // and let the user retry from the list rather than deleting their work.
-    else result.error = `created, but convert failed: ${conv.error}`
-  }
+    return { id, conv: await convertDraftIn(orgId, id, userId, { adjustStock, history: item.options.history === true }, session) }
+  })
+  await conv?.after?.()
+
+  const result: CommitResult = { fileId: item.fileId, ok: true, id, number: draft.invoiceNumber }
+  if (conversion && readsNotes) result.stockSource = conversion.marker
+  if (conv?.ok) result.issuedNumber = conv.invoiceNumber
+  // A draft that failed to convert still exists and is still useful — report the reason
+  // and let the user retry from the list rather than deleting their work.
+  else if (conv) result.error = `created, but convert failed: ${conv.error}`
   // Same channel `commitMovement` uses for "created, but…": not a failure, but the operator has
   // to see that this document deliberately moved no stock.
   const uncosted = await billCostWarnings(orgId, unmatched, !!result.issuedNumber)
@@ -182,6 +185,7 @@ async function commitMovement(
   userId: string,
   item: CommitItem,
   seesCosts: boolean,
+  { hold, half }: Booking,
 ): Promise<CommitResult> {
   const mapped = item.mapped as MappedMovement
   // A correction books two movements from one document; both must land or neither is useful.
@@ -195,19 +199,28 @@ async function commitMovement(
   const numbers: string[] = []
   const allIds: string[] = []
   const createdProductIds: string[] = []
-  let firstId: string | undefined
   const notes: string[] = [], warnings: string[] = []
 
+  const prepared: PreparedMovement[] = []
   for (const m of all) {
-    const res = await persistMovement(orgId, userId, m, {
+    // What an import that was cut has booked of it stands.
+    if (half?.booked.has(sideOf(m))) continue
+    prepared.push({ ...await prepareMovement(orgId, userId, m, {
       createMissingProducts: item.options?.createMissingProducts === true,
       // Confirming is what writes stock; `adjustStock: false` books the draft only.
       confirm: item.options?.adjustStock !== false,
       takeStatedCosts: seesCosts && item.options?.takeStatedCosts === true,
-    })
+    }), draft: half?.drafts.get(sideOf(m)) })
+  }
+  const standing = [...(half?.booked.values() ?? [])]
+  for (const m of standing) { allIds.push(String(m._id)); numbers.push(m.movementNumber) }
+  const booked = await bookMovements(orgId, prepared, {
+    before: hold,
+    after: (ids, session) => linkFile(orgId, item.fileId, 'stock_movement', allIds[0] ?? ids[0]!, session),
+  })
+  for (const res of booked) {
     warnings.push(...(seesCosts ? res.warnings : res.warnings.map(withoutAmounts)))
-    firstId ??= res.id
-    if (res.id) allIds.push(res.id)
+    allIds.push(res.id)
     numbers.push(res.movementNumber)
     if (res.createdProducts.some(p => p.created)) {
       notes.push(`${res.createdProducts.filter(p => p.created).length} new product(s) created`)
@@ -218,11 +231,10 @@ async function commitMovement(
     }
   }
 
-  await linkFile(orgId, item.fileId, 'stock_movement', firstId!)
   return {
     fileId: item.fileId,
     ok: true,
-    id: firstId,
+    id: allIds[0],
     ids: allIds,
     number: numbers.join(', '),
     issuedNumber: numbers.join(', '),
@@ -241,6 +253,31 @@ async function refusalOf(orgId: string, by: ImportActor, target: ImportTarget, i
   return guessed ? guessedRefusal(refused) : refused
 }
 
+/** One document, under its claim: looked for, and made or finished. */
+async function commitOne(orgId: string, by: string | ImportActor, target: ImportTarget, sent: CommitItem, costs: boolean, hold: Hold): Promise<CommitResult> {
+  const userId = userIdOf(by)
+  let item = sent
+  const before = item.options?.allowDuplicate ? {} : await lookBefore(orgId, userId, target, item)
+  if ('refused' in before) return before.refused
+  if (target === 'movement') {
+    // #1536: what the role was not shown of the analysis it sends back.
+    const whole = await withWithheldCosts(orgId, userId, item, costs)
+    if ('refused' in whole) return { fileId: item.fileId, ok: false, ...whole.refused }
+    item = whole.item
+  } else {
+    // #1556: a reservation is used up by a sales invoice alone, and no further than it reserves, as `POST /invoices` has it.
+    const misfit = await validateReservationLineRefs(orgId, item.mapped as MappedInvoice)
+    if (misfit) return { fileId: item.fileId, ok: false, error: misfit }
+  }
+  // #484: the contact the analysis only described, created or filled now, before the document names it.
+  await settleMappedContact(orgId, item.mapped as any, userId)
+  for (const extra of (item.extraMovements || []) as any[]) await settleMappedContact(orgId, extra, userId)
+  const booking: Booking = { hold, half: before.half }
+  return target === 'movement'
+    ? commitMovement(orgId, userId, item, costs, booking)
+    : commitInvoice(orgId, userId, item, typeof by === 'string' || mayReadMovements(by), booking)
+}
+
 /**
  * `by` is the session that commits: each item is held to the right of what it is (`itemRefusal`, #1551), and one the
  * role may not import is refused by name while the others are saved. ⚠ A route passes its `user`; a bare user id is a
@@ -252,38 +289,23 @@ export async function commitDocuments(
   target: ImportTarget,
   items: CommitItem[],
   onProgress?: (done: number, total: number, label: string) => Promise<void> | void,
+  /** What else has to hold in the transaction that books: the claim of a document of Files (`files/doc-claim`). */
+  alsoHeld?: Hold,
 ): Promise<CommitResult[]> {
-  const userId = userIdOf(by), costs = typeof by === 'string' || seesCosts(grantOf(by))
+  const costs = typeof by === 'string' || seesCosts(grantOf(by))
   const out: CommitResult[] = []
   for (let i = 0; i < items.length; i++) {
     await onProgress?.(i, items.length, `Committing ${i + 1}/${items.length}`)
     try {
       // Before the duplicate check, which names a document the role may not read, and before a contact is made.
-      let item = items[i]
+      const item = items[i]
       const refused = typeof by === 'string' ? null : await refusalOf(orgId, by, target, item)
       if (refused) { out.push({ fileId: items[i].fileId, ok: false, ...refused }); continue }
-      const dup = await duplicateGuard(orgId, target, item)
-      if (dup) { out.push(dup); continue }
-      if (target === 'movement') {
-        // #1536: what the role was not shown of the analysis it sends back.
-        const whole = await withWithheldCosts(orgId, userId, item, costs)
-        if ('refused' in whole) { out.push({ fileId: item.fileId, ok: false, ...whole.refused }); continue }
-        item = whole.item
-      } else {
-        // #1556: a reservation is used up by a sales invoice alone, and no further than it reserves, as `POST /invoices` has it.
-        const misfit = await validateReservationLineRefs(orgId, item.mapped as MappedInvoice)
-        if (misfit) { out.push({ fileId: item.fileId, ok: false, error: misfit }); continue }
-      }
-      // #484: the contact the analysis only described, created or filled now, before the document names it.
-      await settleMappedContact(orgId, item.mapped as any, userId)
-      for (const extra of (item.extraMovements || []) as any[]) await settleMappedContact(orgId, extra, userId)
-      if (target === 'movement') {
-        out.push(await commitMovement(orgId, userId, item, costs))
-      } else {
-        out.push(await commitInvoice(orgId, userId, item, typeof by === 'string' || mayReadMovements(by)))
-      }
+      const key = item.options?.allowDuplicate ? null : importKey(target, item.mapped)
+      const run = (hold?: Hold) => commitOne(orgId, by, target, item, costs, async (session) => { await hold?.(session); await alsoHeld?.(session) })
+      out.push(key ? await withImportClaim(orgId, key, run) : await run())
     } catch (e: any) {
-      out.push({ fileId: items[i].fileId, ok: false, error: String(e?.message || e) })
+      out.push({ fileId: items[i].fileId, ok: false, ...(e instanceof ImportBusyError ? { code: e.code } : {}), error: String(e?.message || e) })
     }
   }
   await onProgress?.(items.length, items.length, 'Commit complete')

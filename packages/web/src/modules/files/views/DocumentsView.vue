@@ -181,7 +181,7 @@
                   <span v-else :class="r.unmatched ? 'text-error font-weight-medium' : 'text-success'">{{ r.matched }}/{{ r.total }}</span>
                 </td>
                 <td v-if="!xs" class="text-caption">
-                  <div v-if="r.error" class="text-error">{{ r.error }}</div>
+                  <div v-if="r.error" class="text-error">{{ warningText(r.error, t) }}</div>
                   <v-chip size="x-small" :color="statusColor(r.status)" label class="mr-1 mb-1">{{ stateText(r.status, t) }}</v-chip>
                   <v-chip v-if="(r.booked || []).length" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ (r.booked || []).join(', ') }}</v-chip>
                   <v-chip v-if="r.bookedHidden" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ $t('files.review.bookedHidden') }}</v-chip>
@@ -201,7 +201,7 @@
               <!-- A phone has no room for that column: what a person must see before the commit goes under the row. -->
               <tr v-if="xs">
                 <td colspan="4" class="text-caption py-1">
-                  <div v-if="r.error" class="text-error">{{ r.error }}</div>
+                  <div v-if="r.error" class="text-error">{{ warningText(r.error, t) }}</div>
                   <v-chip size="x-small" :color="statusColor(r.status)" label class="mr-1 mb-1">{{ stateText(r.status, t) }}</v-chip>
                   <v-chip v-if="(r.booked || []).length" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ (r.booked || []).join(', ') }}</v-chip>
                   <v-chip v-if="r.bookedHidden" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ $t('files.review.bookedHidden') }}</v-chip>

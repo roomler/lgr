@@ -7,6 +7,8 @@ import { mayRead, mayReadMovements, type ImportActor } from './target-access.js'
 
 /** `dedupe.ts` says more; `docWarningText` has a sentence for this one too. */
 export const ALREADY_HERE = 'already in the system'
+/** #1563: the same of a document that is not whole there: to a role that may not read it, whom to ask. */
+export const PART_HERE = 'in the system, but not whole — ask somebody whose role reads this kind of document to look at it'
 
 /** The duplicate is of the document's own kind: `dedupe.ts` looks for the same type and direction. */
 function readsDuplicate(user: ImportActor, target: unknown, mapped: any): boolean {
@@ -25,10 +27,11 @@ export function duplicateFor<T extends Record<string, any>>(user: ImportActor, a
 }
 
 /** A commit's answer for one document, the same. */
-export function duplicateResultFor<T extends { duplicate?: boolean; id?: string; number?: string }>(user: ImportActor, target: unknown, mapped: any, r: T): T {
+export function duplicateResultFor<T extends { duplicate?: boolean; unfinished?: boolean; id?: string; ids?: string[]; number?: string }>(user: ImportActor, target: unknown, mapped: any, r: T): T {
   if (!r?.duplicate || readsDuplicate(user, target, mapped)) return r
-  const said: T & { error?: string } = { ...r, error: ALREADY_HERE }
+  const said: T & { error?: string } = { ...r, error: r.unfinished ? PART_HERE : ALREADY_HERE }
   delete said.id
+  delete said.ids
   delete said.number
   return said
 }
