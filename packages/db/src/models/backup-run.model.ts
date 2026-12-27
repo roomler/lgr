@@ -93,6 +93,12 @@ export interface IBackupRun extends Document {
    */
   claimKey?: string
   /**
+   * #1684: which forced run this row is, new with each `force`. A forced run takes the day's row over, and this is what
+   * tells its mail from the mail of the run before it; a run that was cut keeps it, and its mail's id with it. Absent on
+   * a row no one forced.
+   */
+  forcedKey?: string
+  /**
    * FR-13.29 — `data` is Mongo rows only; `full` also carries the org's `docs/` bytes in a
    * sidecar artifact. Absent means `data`, which is what every run before this field was.
    */
@@ -161,6 +167,7 @@ const backupRunSchema = new Schema<IBackupRun>(
     kind: { type: String, required: true, enum: ['full', 'delta'], default: 'full' },
     source: { type: String, enum: ['scheduled', 'manual'] },
     claimKey: { type: String, default: 'scheduled' },
+    forcedKey: String,
     variant: { type: String, enum: ['data', 'full'] },
     filesFilename: String,
     filesBytes: Number,

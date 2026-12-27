@@ -91,8 +91,8 @@ export async function sendDigestTo(
       html,
       orgId,
       entityType: 'digest',
-      // FR-20.86: on a master the day's digest has one outbox id per recipient, so a re-run (the
-      // stale-claim takeover) queues nothing twice. A test send is its own mail.
+      // FR-20.86, #1684: the day's digest has one id per recipient, so a re-run (the stale-claim takeover)
+      // sends nothing twice, on a master and on lgrai.app. A test send is its own mail.
       outboxId: test ? undefined : `digest:${orgId}:${localDate}:${r.userId ?? createHash('sha256').update(r.email).digest('hex').slice(0, 24)}`,
     })
     if (res.ok) {

@@ -13,6 +13,9 @@ import { replicate } from '../replication/declare.js'
  * it, so the master's retry goes out. One still `sending` after 10 minutes is a send whose outcome
  * nobody knows (a crash mid-call): it answers as sent, uncertain, rather than risk a second copy.
  *
+ * #1684: lgrai.app keeps one, as the node `global`, for a mail of its own that has an id (a backup's, a digest's):
+ * `email.service.ts#sendOnce`.
+ *
  * ⚠ NODE STATE (`home/node-state.ts`), never the org's data.
  */
 export interface IRelayReceipt extends Omit<Document, '_id'> {

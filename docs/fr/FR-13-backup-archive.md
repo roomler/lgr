@@ -566,7 +566,9 @@ on these controllers, and that check is load-bearing.
 
 **FR-13.16** The daily email **MUST** always carry the **manifest** (a few KB: checksums,
 counts, destinations reached) so the operator can prove what should exist even when the payload
-is too large to send.
+is too large to send. One backup **MUST** send one mail, wherever its run was cut and tried again
+(#1684, 2026-12-27); a mail that failed is tried again with the run, and a backup a person starts or
+forces has a mail of its own.
 
 **FR-13.17** The **delta MUST** be attached (30–430 KB, viable indefinitely).
 

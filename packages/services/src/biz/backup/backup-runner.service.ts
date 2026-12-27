@@ -19,6 +19,7 @@ import { sendEmail, MAX_ATTACHMENT_BYTES } from '../email.service.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { orgLocalParts, digestHourReached } from '../digest/digest-time.js'
 import { zoneOrBulgarian } from '../local-day.js'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { buildBundle, bundleDir, pruneBundles, readBundleManifest, verifyBundle } from './backup-bundle.service.js'
 import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.js'
@@ -98,7 +99,7 @@ function isDuplicateKey(e: any): boolean {
  * it that org silently loses its backup forever, because the claim row blocks every retry.
  * The conditional `completedAt: null` keeps two live runners from both taking over.
  */
-async function claimDay(orgId: string, kind: 'full' | 'delta', date: string): Promise<{ _id: any } | null> {
+async function claimDay(orgId: string, kind: 'full' | 'delta', date: string): Promise<{ _id: any; forcedKey?: string } | null> {
   try {
     const doc = await BackupRun.create({
       orgId, kind, date, claimKey: SCHEDULED_CLAIM, status: 'running', startedAt: new Date(), attempts: 1,
@@ -135,9 +136,20 @@ async function claimDay(orgId: string, kind: 'full' | 'delta', date: string): Pr
       { orgId, kind, date, attempts: t.attempts, previous: t.reason },
       'Backup: retrying a failed or stale claim',
     )
-    return { _id: t._id }
+    // #1684: a forced run that was cut is taken over as that run: its mail is the forced one's.
+    return { _id: t._id, forcedKey: t.forcedKey }
   }
   return null
+}
+
+/**
+ * #1684: the id of the mail of one backup, the same on every try of it, so that a run cut after its mail sends no second
+ * one (`SendEmailOptions.outboxId`). The claim tells the night from a bundle a person asked for, and `forcedKey` a
+ * forced run from the one whose row it took over. ⚠ Nothing a second try may find changed belongs in it: not the
+ * recipient, not the bundle's checksum.
+ */
+function backupMailId(orgId: string, date: string, kind: string, claimKey: string, forcedKey?: string): string {
+  return ['backup', orgId, date, kind, claimKey, ...(forcedKey ? [forcedKey] : [])].join(':')
 }
 
 /** A few KB of counts and checksums — what proves WHAT SHOULD EXIST even when the payload cannot be sent. */
@@ -239,7 +251,9 @@ export async function runBackupForOrg(
   const claimKey = opts.claimKey || SCHEDULED_CLAIM
 
   let claimId: any
+  let forcedKey: string | undefined
   if (opts.force) {
+    forcedKey = randomUUID()
     // An explicit forced run takes its claim over even from a live builder. ⚠ It is
     // deliberately NOT the default for `POST /run` any more: two builders writing the same
     // filename for the same org/kind/date race, and the row's recorded sha256 can end up
@@ -251,7 +265,7 @@ export async function runBackupForOrg(
     const doc = await BackupRun.findOneAndUpdate(
       { orgId, kind, date, claimKey },
       {
-        $set: { status: 'running', startedAt: new Date(), completedAt: null },
+        $set: { status: 'running', startedAt: new Date(), completedAt: null, forcedKey },
         $inc: { attempts: 1 },
       },
       { new: true, upsert: true },
@@ -261,6 +275,7 @@ export async function runBackupForOrg(
     const claim = await claimDay(orgId, kind, date)
     if (!claim) return null
     claimId = claim._id
+    forcedKey = claim.forcedKey
   }
 
   const started = Date.now()
@@ -347,7 +362,7 @@ export async function runBackupForOrg(
     // with no copy off this server. The run fails, and comes again whole.
     if (callCut() && destinations.some(d => d.status === 'failed')) throw new RunPausedError()
 
-    const mail = opts.mail === false ? { emailed: false, skippedReason: 'not_mailed' } : await mailBundle(orgId, built, opts.email)
+    const mail = opts.mail === false ? { emailed: false, skippedReason: 'not_mailed' } : await mailBundle(orgId, built, opts.email, backupMailId(orgId, date, kind, claimKey, forcedKey))
 
     // Prune AFTER the new bundle is written and verified, never before: the retention rule
     // must never be able to remove an old copy on a night that then fails to produce a new one.
@@ -468,6 +483,8 @@ async function mailBundle(
   orgId: string,
   built: { filename: string; bytes: number; sha256: string; absolutePath: string; manifest: BackupBundleManifest },
   explicitTo?: string,
+  /** #1684: `backupMailId`. Absent, the mail is one of its own (a test mail). */
+  outboxId?: string,
 ): Promise<{ emailed: boolean; skippedReason?: string }> {
   let to = explicitTo
   if (!to) {
@@ -539,6 +556,7 @@ async function mailBundle(
     html: renderManifestEmail(m, built.sha256, built.bytes, note),
     orgId,
     entityType: 'backup',
+    outboxId,
     attachments: !attach ? undefined : [{
       filename: payloadName,
       content: payload!,
@@ -547,6 +565,8 @@ async function mailBundle(
   })
 
   if (!res.ok) return { emailed: false, skippedReason: res.reason }
+  // #1684: an earlier try was cut while the provider had it. Neither sent again, nor said to be sent.
+  if (res.uncertain) return { emailed: false, skippedReason: 'mail_may_have_gone' }
   const skippedReason = !attachAllowed
     ? 'attachment_disabled_manifest_sent'
     : !recipientKey

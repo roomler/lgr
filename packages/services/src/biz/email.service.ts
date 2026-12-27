@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { config, nodeRole } from 'config'
-import { EmailLog, Outbox } from 'db/models'
+import { EmailLog, Outbox, RelayReceipt } from 'db/models'
 import { fetchWithTimeout } from './outbound-fetch.js'
 
 /** FR-20.53: SendGrid gets 60 s — an email may carry up to 20 MB of attachments. */
@@ -52,6 +52,8 @@ export interface SendEmailOptions {
   /**
    * FR-20.86: on a master, the outbox id of this mail. Deterministic where the work has one
    * (`digest:<orgId>:<date>:<userId>`), so queueing the same work twice keeps one mail.
+   * #1684: on lgrai.app, which sends by itself, the same id keeps one mail too (`sendOnce`; needs `orgId`). A scheduled
+   * job that may run its work a second time gives one. A mail that failed is tried again under it, on both.
    */
   outboxId?: string
   /** False: no EmailLog row. Global relaying a master's mail keeps a receipt instead. */
@@ -86,7 +88,12 @@ export function withoutLink(html: string, link: string): string {
  * The two existing auth callers ignore the result and keep working unchanged.
  */
 export type SendEmailResult =
-  | { ok: true; queued?: true }
+  | {
+    ok: true
+    queued?: true
+    /** #1684: not sent now. An earlier try with this `outboxId` was cut while the provider had it: it may have gone. */
+    uncertain?: true
+  }
   | {
     ok: false
     reason: 'not_configured' | 'provider_error'
@@ -188,26 +195,43 @@ async function queueMail(opts: SendEmailOptions): Promise<SendEmailResult> {
     return { ok: false, reason: 'provider_error', detail }
   }
   const id = opts.outboxId ?? `mail:${opts.orgId}:${randomUUID()}`
+  const payload = {
+    to: opts.to, subject: opts.subject, html: opts.html, attachments, entityType: opts.entityType, entityId: opts.entityId,
+    // Every document the mail carries: the worker settles each one's send history when the mail has gone.
+    ...(opts.entities?.length ? { entities: opts.entities } : {}),
+  }
   try {
     await Outbox.create({
       _id: id,
       orgId: opts.orgId,
       kind: 'mail',
-      payload: {
-        to: opts.to, subject: opts.subject, html: opts.html, attachments, entityType: opts.entityType, entityId: opts.entityId,
-        // Every document the mail carries: the worker settles each one's send history when the mail has gone.
-        ...(opts.entities?.length ? { entities: opts.entities } : {}),
-      },
+      payload,
       state: 'queued',
       nextAt: new Date(),
     })
   } catch (e: any) {
     // The same work queued already (a deterministic id): one mail, not two.
-    if (e?.code === 11000) return { ok: true, queued: true }
-    throw e
+    if (e?.code !== 11000) throw e
+    await queueAgainIfFailed(id, opts, payload)
+    return { ok: true, queued: true }
   }
   await logEmail(opts, 'queued', undefined, id)
   return { ok: true, queued: true }
+}
+
+/**
+ * #1684: the same work comes again, and its mail had failed for good (lgrai.app refused it): the item is queued once more
+ * as the work gives it now, to the recipient of now. One that waits, is being sent or has gone is not touched. Under the
+ * same id, so lgrai.app's receipt still holds back a copy it may have sent.
+ */
+async function queueAgainIfFailed(id: string, opts: SendEmailOptions, payload: Record<string, unknown>): Promise<void> {
+  const again = await Outbox.updateOne(
+    { _id: id, kind: 'mail', state: 'failed' },
+    { $set: { payload, state: 'queued', nextAt: new Date(), attempts: 0 }, $unset: { doneAt: 1, lastError: 1, leaseUntil: 1 } },
+  )
+  if (!again.modifiedCount) return
+  // Its log row says what the item does: one mail, one row.
+  await EmailLog.updateMany({ outboxId: id }, { $set: { status: 'queued', to: opts.to, subject: opts.subject, body: opts.logBody ?? opts.html }, $unset: { error: 1 } })
 }
 
 /**
@@ -216,6 +240,36 @@ async function queueMail(opts: SendEmailOptions): Promise<SendEmailResult> {
  */
 export function mailConfigured(): boolean {
   return nodeRole() === 'master' || !!config.email.sendgridApiKey
+}
+
+/** The connection was never made, so no mail can have gone. */
+const NEVER_REACHED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ConnectionRefused', 'FailedToOpenSocket'])
+
+/** What a mail with an id finds when its turn comes: send it (and say how it went), or an earlier try's outcome. */
+type Turn = { answer: SendEmailResult } | { answer?: undefined; sent: () => Promise<void>; notSent: () => Promise<void> }
+
+/**
+ * #1684: a mail with an id leaves lgrai.app once. A master's outbox and the relay's receipt do this for a master's mail;
+ * lgrai.app sends its own directly, so it keeps the same receipt (`RelayReceipt`, node `global`): written before the
+ * send, `sent` after it, and gone when the mail certainly did not leave, so the next try sends it. One still `sending`
+ * belongs to a send that was cut or never answered: it may have gone, and is not sent again (`uncertain`).
+ */
+async function sendOnce(opts: SendEmailOptions): Promise<Turn> {
+  if (!opts.outboxId || !opts.orgId) return { sent: async () => {}, notSent: async () => {} }
+  const _id = `global:${opts.outboxId}`
+  try {
+    await RelayReceipt.create({ _id, nodeId: 'global', orgId: opts.orgId, kind: 'mail', state: 'sending', at: new Date() })
+  } catch (e: any) {
+    if (e?.code !== 11000) throw e
+    const had: any = await RelayReceipt.findById(_id, { state: 1 }).lean()
+    return { answer: had?.state === 'sent' ? { ok: true } : { ok: true, uncertain: true } }
+  }
+  // A receipt that could not be written stays `sending`, which sends nothing again: the outcome of this send is not lost for it.
+  const kept = (e: unknown) => { console.warn('RelayReceipt write failed', e) }
+  return {
+    sent: async () => { await RelayReceipt.updateOne({ _id }, { $set: { state: 'sent' } }).exec().catch(kept) },
+    notSent: async () => { await RelayReceipt.deleteOne({ _id, state: 'sending' }).exec().catch(kept) },
+  }
 }
 
 export async function sendEmail(opts: SendEmailOptions): Promise<SendEmailResult> {
@@ -240,6 +294,9 @@ export async function sendEmail(opts: SendEmailOptions): Promise<SendEmailResult
     return { ok: false, reason: 'provider_error', detail }
   }
 
+  const turn = await sendOnce(opts)
+  if (turn.answer) return turn.answer
+
   let response: Response
   try {
     response = await sendgridFetch('https://api.sendgrid.com/v3/mail/send', {
@@ -259,12 +316,14 @@ export async function sendEmail(opts: SendEmailOptions): Promise<SendEmailResult
     })
   } catch (e: any) {
     // Network-level failure — DNS, TLS, timeout.
+    if (NEVER_REACHED.has(e?.code)) await turn.notSent()
     const detail = e?.message || 'Network error contacting the mail provider'
     await logEmail(opts, 'failed', detail)
     return { ok: false, reason: 'provider_error', detail }
   }
 
   if (!response.ok) {
+    await turn.notSent()
     const body = await response.text()
     const detail = `SendGrid ${response.status}: ${body.slice(0, 500)}`
     console.warn(detail)
@@ -272,6 +331,7 @@ export async function sendEmail(opts: SendEmailOptions): Promise<SendEmailResult
     return { ok: false, reason: 'provider_error', detail, httpStatus: response.status }
   }
 
+  await turn.sent()
   await logEmail(opts, 'sent')
   return { ok: true }
 }

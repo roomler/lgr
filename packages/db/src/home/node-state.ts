@@ -17,7 +17,8 @@
  *   granted: restoring an old bundle must not rewrite it, and a master has no use for it.
  * - `Outbox`: a master's queued outbound work (FR-20.86, P2-6). Restored on another node, a queued
  *   mail would leave twice.
- * - `RelayReceipt`: global's record of what it relayed for a master (P2-6), its dedupe.
+ * - `RelayReceipt`: global's record of what it relayed for a master (P2-6), its dedupe, and of its own mails that have an
+ *   id (#1684).
  * - `RelayJob`: a document a master asked global to read for it (P2-6b): global's job, never the
  *   org's data.
  * - `IdpCode`: a "Sign in with LGR" code a master redeems (FR-20.39, P2-4), 60 seconds long.
