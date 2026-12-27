@@ -24,6 +24,11 @@ did not say so. Found by the review of the lab lane `till-check`.
 - The Desktops page says which till holds the others and what ends it, and which tills went back and do not take the version
   again by themselves, in the four languages.
 - *Go on without it*, on a till silent at `started`, changes nothing here: that till runs the version, unproven.
+- Its review's mends. The new first may be a till with a shell from before the turn, which says nothing when it installs: switched off
+  before it reported, it held nobody after 20 minutes, and two tills could run the version unproven. Its hold counts now as an install
+  begun. The same for a till whose turn was ended and that connects before it reports: its socket no longer counts as its report. A
+  till below the oldest version accepted that went back holds the others no more. The page names a till that keeps no way back
+  (`way_back_needed`), no longer names one that runs a newer version since, and says when to press *Release again*.
 
 ## A Windows server says who takes its address, and that a restart waits (2026-12-26, FR-20.130, B34, #1103)
 

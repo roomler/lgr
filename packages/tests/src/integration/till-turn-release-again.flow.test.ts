@@ -1,6 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { Desktop, DesktopRollout } from 'db/models'
 import { revokeDesktop } from 'services/biz/desktop/desktop.service'
+import { askTillBack } from 'services/biz/desktop/till-turn-back.service'
+import { takeCrashReport } from 'services/biz/desktop/till-turn-crash.service'
 import { LEGACY_PASS_MS, TAKE_BACK_MS, askTurn, legacyManifestTurn, takeTurnWord } from 'services/biz/desktop/till-turn.service'
 import { endTillTurn, goOnWithout, nameFirstTill, releaseAgain, rolloutsOf, stopRollout } from 'services/biz/desktop/till-turn-page.service'
 import { createTestFiscalDevice, createTestWarehouse } from '../helpers/factories.js'
@@ -253,6 +255,61 @@ describe('#1672: a shell from before the turn, and a record from before this', (
     expect(await w.says(w.d)).toBe('printer_unproven')
   })
 
+  /** B was given the version by its manifest `ago` minutes ago, and was last seen `seen` minutes ago, on the version before. */
+  const servedThenOff = async (ago: number, seen: number) => {
+    const w = await released()
+    expect(await manifest(w, w.b, Date.now() - ago * MIN)).toBe('serve')
+    await Desktop.updateOne({ _id: w.b.id }, { $set: { lastSeenAt: new Date(Date.now() - seen * MIN) } })
+    return w
+  }
+
+  it('given the version and not heard of since, its 20 minutes over: it may have installed it, so the others wait, and the page names it', async () => {
+    for (const how of ['comes back on it', 'comes back without it', 'revoked'] as const) {
+      const w = await servedThenOff(25, 24)
+      expect({ how, d: await w.says(w.d) }).toEqual({ how, d: 'printer_unproven' })
+      expect((await w.page()).printerHeld).toEqual([{ desktopId: w.b.id, why: 'unheard' }])
+      if (how === 'comes back on it') await w.report(w.b as Till, { appVersion: V, seq: 1 })
+      else if (how === 'comes back without it') await w.report(w.b as Till, { appVersion: X, seq: 1 })
+      else await revokeDesktop(w.orgId, w.b.id, w.a.id)
+      expect({ how, d: await w.says(w.d) }).toEqual({ how, d: how === 'comes back on it' ? 'turn_held' : 'yes' })
+      if (how === 'comes back on it') {
+        await DesktopRollout.updateOne({ orgId: w.orgId }, { $set: { 'turn.startedAt': new Date(Date.now() - LEGACY_PASS_MS - 1000) } })
+        expect(await w.says(w.d)).toBe('printer_unproven')
+      }
+      await clearCollections()
+    }
+  })
+
+  it('it may begin to install to the end of its hold: seen before that end says nothing, seen after it does; each request moves the end', async () => {
+    const w = await servedThenOff(25, 7)
+    expect(await w.says(w.d)).toBe('printer_unproven')
+    await Desktop.updateOne({ _id: w.b.id }, { $set: { lastSeenAt: new Date(Date.now() - 4 * MIN) } })
+    expect(await w.says(w.d)).toBe('yes')
+    await clearCollections()
+
+    const x = await servedThenOff(40, 21)
+    expect(await manifest(x, x.b, Date.now() - 22 * MIN)).toBe('serve')
+    expect((await x.record()).deviceTook.filter((b: any) => String(b.desktopId) === x.b.id)).toHaveLength(1)
+    await Desktop.updateOne({ _id: x.b.id }, { $set: { lastSeenAt: new Date(Date.now() - 3 * MIN) } })
+    expect(await x.says(x.d)).toBe('printer_unproven')
+  })
+
+  it('it crash-looped inside its hold and went back: stopped, and after *Release again* the next one goes at once', async () => {
+    const w = await released()
+    expect(await manifest(w, w.b)).toBe('serve')
+    await takeCrashReport(w.orgId, await w.row(w.b), { kind: 'rolled_back', version: V, fallback: X, reportedAt: new Date() }, w.ctx.offer)
+    expect((await w.record()).state).toBe('stopped')
+    await w.release()
+    expect(await w.says(w.d)).toBe('yes')
+  })
+
+  it('with no *Release again* a hold that ran out holds nobody, as before (a known limit)', async () => {
+    const w = await shop()
+    expect(await manifest(w, w.b, Date.now() - 25 * MIN)).toBe('serve')
+    await Desktop.updateOne({ _id: w.b.id }, { $set: { lastSeenAt: new Date(Date.now() - 24 * MIN) } })
+    expect(await w.says(w.d)).toBe('yes')
+  })
+
   it('with a printer of its own it waits for the new first\'s as the others do; with none it goes', async () => {
     const w = await released()
     await w.passed(w.b, await w.installed(w.b))
@@ -288,6 +345,50 @@ describe('#1672: a shell from before the turn, and a record from before this', (
   })
 })
 
+describe('#1672 mend: a till is heard by its report, not by its socket', () => {
+  it('its turn ended at `installing`, it connects before it says what it runs: the others wait for that report', async () => {
+    for (const runs of [V, X]) {
+      const w = await shop()
+      const turn = await w.installed(w.a, 'installing')
+      await w.runs(w.a, X)
+      await endTillTurn(w.orgId, w.a.id, Date.now() + 16 * MIN)
+      await DesktopRollout.updateOne({ orgId: w.orgId, 'deviceTook.turn': turn }, { $set: { 'deviceTook.$.at': new Date(Date.now() - 40 * MIN) } })
+      const now = new Date()
+      // What `desktop:auth` writes (`websocket/desktop.ts`): the version in the row is still the one before.
+      await Desktop.updateOne({ _id: w.a.id }, { $set: { lastSeenAt: now, 'lastPresence.connectedAt': now, 'lastPresence.report': { seq: 1, takenAt: new Date(Date.now() - 41 * MIN) } } })
+      expect({ runs, b: await w.says(w.b) }).toEqual({ runs, b: 'printer_unproven' })
+      await w.report(w.a, { appVersion: runs, seq: 2 })
+      expect({ runs, b: await w.says(w.b) }).toEqual({ runs, b: runs === V ? 'printer_unproven' : 'yes' })
+      await clearCollections()
+    }
+  })
+})
+
+describe('#1672 mend: a till below the oldest version accepted', () => {
+  const MIN_V = '1.2.1'
+  it('that went back holds nobody once released, and *Go on without it* finds nothing to go on without; one that did not try yet holds them', async () => {
+    const w = await shop()
+    const says = async (t: { id: string }) => { const a: any = await askTurn(w.orgId, await w.row(t), { version: V, wayBack: true, runs: X }, { ...w.ctx, offer: { version: V, minVersion: MIN_V } }); return a.reason ?? a.answer }
+    await w.runs(w.a, '1.2.0')
+    expect(await says(w.b)).toBe('below_min_first')
+    const turn = await w.installed(w.a)
+    await w.wentBack(w.a, turn)
+    await w.runs(w.a, '1.2.0')
+    // Released by a hub that keeps only `failed`, then by this one.
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $set: { state: 'open' } })
+    expect(await says(w.c)).toBe('yes')
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $set: { turn: null }, $inc: { rev: 1 } })
+    await w.release()
+    expect((await captureRejection(goOnWithout(w.orgId, V)) as any).code).toBe('nothing_to_skip')
+    expect(await says(w.b)).toBe('yes')
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $set: { turn: null }, $inc: { rev: 1 } })
+    // Another one below it, that has not tried: it goes first still.
+    await w.runs(w.d, '1.2.0')
+    expect(await says(w.b)).toBe('below_min_first')
+    expect(await says(w.d)).toBe('yes')
+  })
+})
+
 describe('#1672: the Desktops page says why nothing moves', () => {
   it('a till that ran it and does not now is `left`; after *Release again* nobody holds, and the tills that went back are named', async () => {
     const w = await shop()
@@ -318,6 +419,67 @@ describe('#1672: the Desktops page says why nothing moves', () => {
     expect((await w.page()).wentBack).toEqual([w.a.id])
     await revokeDesktop(w.orgId, w.a.id, w.b.id)
     expect((await w.page()).wentBack).toEqual([])
+  })
+
+  it('*Release again* pressed before the till is back ends the ask, and the page says what to do again; sold, it is revoked', async () => {
+    const w = await shop()
+    await w.installed(w.a)
+    await endTillTurn(w.orgId, w.a.id, Date.now() + 16 * MIN)
+    await Desktop.updateOne({ _id: w.a.id }, { $set: { 'lastPresence.wayBackTo': X } })
+    const ask = () => askTillBack(w.orgId, w.a.id, { version: V, reason: 'printing', userId: w.a.id })
+    await ask()
+    expect((await w.record()).state).toBe('stopped')
+    await w.release()
+    expect((await w.page()).backAsks).toMatchObject([{ state: 'ended', ended: 'released' }])
+    expect(await w.says(w.b)).toBe('printer_unproven')
+    expect((await w.page()).printerHeld).toEqual([{ desktopId: w.a.id, why: 'runs' }])
+    // Pressed once it runs the version before, as the page says.
+    await ask()
+    await w.runs(w.a, X)
+    await w.release()
+    expect(await w.says(w.b)).toBe('yes')
+    await clearCollections()
+
+    // Never released, and revoked: the line of the till that ran it, whose two buttons end it.
+    const x = await shop()
+    await x.installed(x.a)
+    await endTillTurn(x.orgId, x.a.id, Date.now() + 16 * MIN)
+    await revokeDesktop(x.orgId, x.a.id, x.b.id)
+    expect(await x.says(x.b)).toBe('printer_unproven')
+    expect((await x.page()).printerHeld).toEqual([{ desktopId: x.a.id, why: 'left' }])
+    await stopRollout(x.orgId, V)
+    await x.release()
+    expect(await x.says(x.b)).toBe('yes')
+  })
+
+  it('a till that went back and runs a newer version since is not named; one whose version cannot be read is', async () => {
+    const w = await released()
+    await w.runs(w.a, '1.2.4')
+    expect((await w.page()).wentBack).toEqual([])
+    await w.runs(w.a, 'dev')
+    expect((await w.page()).wentBack).toEqual([w.a.id])
+  })
+
+  it('a till that keeps no version to go back to waits, and the page names it until it may go, runs the version, or the rollout stops', async () => {
+    const w = await released()
+    const ask = async (t: { id: string }) => { const a: any = await askTurn(w.orgId, await w.row(t), { version: V, wayBack: false, runs: X }, w.ctx); return a.reason ?? a.answer }
+    expect([await ask(w.b), await ask(w.c)]).toEqual(['way_back_needed', 'way_back_needed'])
+    expect((await w.record()).waiting).toMatchObject([{ reason: 'way_back_needed' }, { reason: 'way_back_needed' }])
+    expect((await w.page()).noWayBack!.sort()).toEqual([w.b.id, w.c.id].sort())
+    // C, with no printer, passed: B, with one, is still to be the first of those.
+    await w.runs(w.c, V)
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $push: { passed: { desktopId: w.c.id, at: new Date() } }, $inc: { rev: 1 } })
+    expect(await ask(w.b)).toBe('way_back_needed')
+    expect((await w.page()).noWayBack).toEqual([w.b.id])
+    await stopRollout(w.orgId, V)
+    expect((await w.page()).noWayBack).toEqual([])
+    await w.release()
+    // D keeps one, takes the turn, passes and its printer answers: B goes.
+    const d = await w.installed(w.d)
+    expect((await w.page()).noWayBack).toEqual([])
+    await w.passed(w.d, d, { printerAnswered: true })
+    expect(await ask(w.b)).toBe('yes')
+    expect((await w.record()).waiting.map((x: any) => String(x.desktopId))).not.toContain(w.b.id)
   })
 
   it('a refused *Release again* changes nothing', async () => {

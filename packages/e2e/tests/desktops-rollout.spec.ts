@@ -129,17 +129,19 @@ test.describe('the Desktops page: the rollout of a version', () => {
   test('says why the tills with a printer wait and what ends it, and which till went back (#1672)', async ({ page }) => {
     await loginAsAdmin(page)
     const open = { turn: null, firstTillId: null, waiting: [{ desktopId: TILL_C, since: new Date().toISOString(), reason: 'printer_unproven' }] }
-    const state: Parameters<typeof stub>[1] = { rollout: rollout({ ...open, printerHeld: [{ desktopId: TILL_A, why: 'left' }], wentBack: [TILL_B] }) }
+    const state: Parameters<typeof stub>[1] = { rollout: rollout({ ...open, printerHeld: [{ desktopId: TILL_A, why: 'left' }], wentBack: [TILL_B], noWayBack: [TILL_C] }) }
     await stub(page, state)
     await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
     await expect(page.getByTestId('rollout-printer-held')).toHaveText(/TILL-A ran this version.*press Stop, then Release again/)
     await expect(page.getByTestId('rollout-went-back')).toHaveText(/TILL-B went back from this version/)
+    await expect(page.getByTestId('rollout-no-way-back')).toHaveText(/TILL-C keeps no version to go back to/)
     // A server from before it says neither.
     state.rollout = rollout(open)
     await page.reload({ waitUntil: 'networkidle' })
     await expect(page.getByTestId('desktops-rollout')).toContainText('TILL-C')
     await expect(page.getByTestId('rollout-printer-held')).toHaveCount(0)
     await expect(page.getByTestId('rollout-went-back')).toHaveCount(0)
+    await expect(page.getByTestId('rollout-no-way-back')).toHaveCount(0)
   })
 
   test('Release again sends the rollout as the page read it; refused on another, it says so and reads again (#1494)', async ({ page }) => {

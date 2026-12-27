@@ -41,7 +41,9 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   nothing installed goes through `tookAfter`/`tookAfterEnd`; where nobody can say, it counts as installed.
 - ⚠ **Release again begins the order afresh** (#1672, `orderAfresh`, `tookBefore`): a turn taken before it (`tookBeforeRelease`)
   counts only while its till may still run the version. Never clear `deviceTook` there: a till that runs it unproven would get a
-  second one beside it. A new cause to hold the tills with a printer says on the page what ends it (`printerHeld`).
+  second one beside it. ⚠ From that press on, a write that gives or prolongs a legacy hold merges `legacyTook`: that shell says no
+  `installing`. ⚠ `lastSeenAt` proves no `appVersion`: a socket comes before its report (`saidItsVersion`). A new cause to hold the
+  tills says on the page what ends it (`printerHeld`).
 - ⚠ **One turn per org, whatever its version** (mend 2): the turn lives on its version's record, and the unique
   `one_turn_per_org` (`{orgId: -1}`, partial on `turn.name`) lets one record of an org keep one. Every way to take a
   turn (`askTurn`, `legacyManifestTurn`, the cloud's at its start) refuses while another record keeps a turn not
@@ -174,8 +176,7 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   `started` under the version gone back to too; never at `failed` (#1434 mend 2, replacing mend 1's F6).
 - ⚠ A turn is taken back after 2 minutes without a word, only while `installing` is not acknowledged; `installing` is
   acknowledged only to the holder, and written only while `turn.lastWordAt` is within the 2 minutes by a clock read
-  for that write (mend 2, N1). A word of an earlier turn or of a version the turn has left is acknowledged and acted
-  on in nothing; a verdict of one is kept under its version (row 90).
+  for that write (mend 2, N1).
 - ⚠ `sells`, `server_on_trial` and `receipt_open` at an install's second question END the turn: the till asks again
   from the first question. The confirm is never repeated after a no. At a way back's (`failed`) they end nothing.
 - ⚠ A verdict `back` (the shell already went back, a crash loop's way back included) is acted on from `installing`,

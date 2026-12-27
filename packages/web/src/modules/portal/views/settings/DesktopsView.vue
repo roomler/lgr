@@ -112,6 +112,7 @@
         <!-- #1672: why no other till with a printer takes the version, and what ends it; then the tills that take it no more. -->
         <div v-for="text in printerHeldTexts(t, rollout.printerHeld, tillName)" :key="text" class="text-warning" data-testid="rollout-printer-held">{{ text }}</div>
         <div v-if="rollout.wentBack?.length" data-testid="rollout-went-back">{{ $t('desktops.rollout.wentBack', { names: rollout.wentBack.map(tillName).join(', ') }) }}</div>
+        <div v-if="rollout.noWayBack?.length" class="text-warning" data-testid="rollout-no-way-back">{{ $t('desktops.rollout.noWayBack', { names: rollout.noWayBack.map(tillName).join(', ') }) }}</div>
         <div v-if="rollout.silentRefused?.length" class="text-warning" data-testid="rollout-silent-refused">
           {{ $t('desktops.rollout.silentRefused', { names: rollout.silentRefused.map(tillName).join(', ') }) }}
           <!-- B56 mend 3 (F3): an admin's word releases a till that will not speak again; the server refuses it otherwise. -->

@@ -1,4 +1,4 @@
-import { Desktop, DesktopRollout, type IDesktopRollout, type IRolloutTurn } from 'db/models'
+import { Desktop, DesktopRollout, type IDesktop, type IDesktopRollout, type IRolloutTurn } from 'db/models'
 
 /**
  * #1540: **the hub sells on no till whose printer it has reason to believe shut.** A yes the hub sealed may have been
@@ -66,6 +66,9 @@ export async function refusalWaits(orgId: string, who: { deviceId?: string; desk
 /** A turn begun this long ago and over: its till, heard since on another version, installed nothing under it. */
 const LONG_AGO_MS = 15 * 60_000
 const id = (x: unknown) => String(x)
+/** Whether the till reported since its newest connection. A row that keeps no connection says nothing against it. */
+const saidItsVersion = (p: IDesktop['lastPresence']): boolean =>
+  !p?.connectedAt || (!!p.report?.takenAt && new Date(p.report.takenAt).getTime() >= new Date(p.connectedAt).getTime())
 
 /**
  * #1541: whether a till with a device took the version, so that the next one waits for a printer that answered under it.
@@ -73,7 +76,8 @@ const id = (x: unknown) => String(x)
  *
  * `deviceTook` keeps each till that began (`installing` acknowledged); its `give_back` takes it off, its `started` or
  * its verdict marks it `ran`. One that is neither counts while its turn is held, and after it unless its row says that
- * nothing was installed: revoked, or heard since on another version. Not heard since, nobody can say: it counts.
+ * nothing was installed: revoked, or heard since on another version. Not heard since, nobody can say: it counts. ⚠ Heard is
+ * its REPORT: a shell connects before it says what it runs, so a row seen by its newest connection alone names the version before.
  * A record from before the list has the flag alone: it counts when a till with a device passed, failed, was gone on
  * without or said a verdict, or runs the version now. So a rollout stuck before this update frees itself.
  *
@@ -83,7 +87,7 @@ const id = (x: unknown) => String(x)
  * active holds nobody then either: a person has looked.
  *
  * Each till that counts, and why, for the Desktops page too: `turn`: its turn is held; `runs`: it runs the version now;
- * `unheard`: it may have installed it, and was not heard since; `left`: it ran it and does not now, which only a *Release
+ * `unheard`: it may have installed it, and was not heard since (a shell from before the turn too: `legacyTook`); `left`: it ran it and does not now, which only a *Release
  * again* ends.
  */
 export type TookWhy = 'turn' | 'runs' | 'unheard' | 'left'
@@ -96,13 +100,14 @@ export async function tookBefore(r: IDesktopRollout): Promise<Array<{ desktopId:
   const said = new Set(released ? [] : [...r.passed, ...r.failed, ...r.skipped, ...(r.verdicts ?? [])].map(x => id(x.desktopId)))
   const rows = await Desktop.find(
     { orgId: r.orgId, $or: [{ _id: { $in: [...said, ...began.map(b => id(b.desktopId))] } }, { status: 'active', appVersion: r.version }] },
-    { status: 1, appVersion: 1, lastSeenAt: 1, fiscalDeviceIds: 1 },
+    { status: 1, appVersion: 1, lastSeenAt: 1, fiscalDeviceIds: 1, 'lastPresence.connectedAt': 1, 'lastPresence.report.takenAt': 1 },
   ).lean()
   const row = new Map(rows.map(d => [id(d._id), d]))
   const why = (desktopId: string): TookWhy | null => {
     const d = row.get(desktopId)
     const mine = began.filter(b => id(b.desktopId) === desktopId)
-    if (mine.some(b => b.turn === r.turn?.name)) return 'turn'
+    // Asked only while no turn is held: a shell from before the turn still named there is one whose hold ran out.
+    if (mine.some(b => b.turn === r.turn?.name && !r.turn.legacy)) return 'turn'
     const active = d?.status === 'active'
     const runs = d?.appVersion === r.version && (d.fiscalDeviceIds ?? []).length > 0 && !without.has(desktopId)
     if (runs && active) return 'runs'
@@ -110,7 +115,7 @@ export async function tookBefore(r: IDesktopRollout): Promise<Array<{ desktopId:
     if (!d || without.has(desktopId)) return null
     if (runs && !released) return 'left'
     if (!mine.length) return said.has(desktopId) && (d.fiscalDeviceIds ?? []).length > 0 ? 'left' : null
-    const heardSince = (at: Date) => !!d.lastSeenAt && new Date(d.lastSeenAt).getTime() > new Date(at).getTime() + LONG_AGO_MS
+    const heardSince = (at: Date) => saidItsVersion(d.lastPresence) && !!d.lastSeenAt && new Date(d.lastSeenAt).getTime() > new Date(at).getTime() + LONG_AGO_MS
     return active && mine.some(b => !b.ran && !heardSince(b.at)) ? 'unheard' : null
   }
   return [...new Set([...began.map(b => id(b.desktopId)), ...row.keys()])].flatMap(desktopId => {
@@ -135,6 +140,17 @@ export function orderAfresh(r: IDesktopRollout): { set: Record<string, unknown>;
     unset: r.firstTillId && r.failed.some(f => id(f.desktopId) === id(r.firstTillId)) ? { firstTillId: '' } : {},
   }
 }
+
+/**
+ * #1672 mend: a shell from before the turn never says `installing`, so once the version was released again its hold itself
+ * counts as an install begun, at the latest at the hold's end (`until`): seen after that on another version, it installed
+ * nothing. Written with the hold, and again with each request that prolongs it. Before any *Release again* it is not kept (Known
+ * limits of the protocol's page).
+ */
+export const legacyTook = (r: Pick<IDesktopRollout, 'deviceTook' | 'tookBeforeRelease'>, till: { _id: unknown; fiscalDeviceIds?: unknown[] }, turn: string, until: number): Record<string, unknown> =>
+  r.tookBeforeRelease && till.fiscalDeviceIds?.length
+    ? { deviceTook: [...(r.deviceTook ?? []).filter(b => b.turn !== turn), { desktopId: till._id, turn, at: new Date(until - LONG_AGO_MS) }] }
+    : {}
 
 /** A word of a till about its turn: `give_back` says nothing was installed under it, any other that it was. */
 export const tookAfter = (r: Pick<IDesktopRollout, 'deviceTook'>, turn: string, installed: boolean): Record<string, unknown> =>

@@ -42,8 +42,12 @@ describe('why a till did not go back', () => {
       expect(lines[0]).toContain('TILL-B')
       expect(lines[1]).toContain('TILL-D')
       expect(lines[2]).toContain('TILL-A, TILL-C')
-      for (const text of [...lines, t('desktops.rollout.wentBack', { names: 'TILL-A' })]) expect(text).not.toMatch(/[{}]/)
+      const others = ['wentBack', 'noWayBack'].map(k => t(`desktops.rollout.${k}`, { names: 'TILL-A' }))
+      for (const text of [...lines, ...others]) expect(text).not.toMatch(/[{}]/)
+      for (const text of others) expect(text).toContain('TILL-A')
       const { stop, releaseAgain } = LOCALES[l].desktops.rollout
+      // Released before the till is back, its way back is off: the line says when to press it.
+      expect(lines[0]).toContain(releaseAgain)
       expect(lines[2]).toContain(stop)
       expect(lines[2]).toContain(releaseAgain)
       expect(words.printerHeldTexts(t, undefined, name)).toEqual([])

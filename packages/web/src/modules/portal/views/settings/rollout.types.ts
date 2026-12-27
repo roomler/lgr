@@ -24,6 +24,8 @@ export interface Rollout {
   printerHeld?: { desktopId: string; why: 'runs' | 'unheard' | 'left' }[]
   /** #1672: the tills that went back from this version: they take it by themselves no more. */
   wentBack?: string[]
+  /** #1672: the tills that would be the first to take it and keep no version to go back to. */
+  noWayBack?: string[]
   /** Tills gone on without whose printing stays refused until each says a word naming that turn, or its devices are released. */
   silentRefused?: string[]
   /** #1488: tills that crash-loop on this version with no way back. */

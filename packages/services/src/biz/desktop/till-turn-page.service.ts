@@ -9,7 +9,7 @@ import { sameVersion } from './till-turn-crash.service.js'
 import { releasedAsks } from './till-turn-left.js'
 import { orderAfresh, tookBefore, type TookWhy } from './till-turn-shut.js'
 import { checksOf, holdsRollout, isHeld, silentCheck } from './till-turn-stop.js'
-import { compareVersions, parseVersion } from './version.js'
+import { compareVersions, parseVersion, type SemVer } from './version.js'
 
 /**
  * #1287, "The turn" (FR-20 B56): the Desktops page's side of the turn, the shop's rollout as an admin sees it and the
@@ -90,8 +90,10 @@ export interface RolloutView {
    * and why (`till-turn-shut.ts#tookBefore`): `left` ends by *Stop* and *Release again*, the others by what becomes of that till.
    */
   printerHeld?: Array<{ desktopId: string; why: Exclude<TookWhy, 'turn'> }>
-  /** #1672: the tills that went back from this version and run another: their shells take it by themselves no more. */
+  /** #1672: the tills that went back from this version and run an older one: their shells take it by themselves no more. */
   wentBack?: string[]
+  /** #1672: the tills that would be the first to take it and keep no version to go back to (`way_back_needed`). */
+  noWayBack?: string[]
 }
 
 /** A till that waits to go BACK asks again every minute: one silent this long has given it up. */
@@ -129,11 +131,21 @@ async function printerHolders(r: IDesktopRollout, awaited: string[], now: number
   return (await tookBefore(r)).flatMap(({ desktopId, why }) => (why === 'turn' || awaited.includes(desktopId) ? [] : [{ desktopId, why }]))
 }
 
-/** #1672: an open rollout's tills that went back from it, by their own rows. */
-async function tillsBack(orgId: string, r: IDesktopRollout): Promise<string[]> {
-  const ids = [...(r.failedBeforeRelease ?? []), ...r.failed.map(f => f.desktopId)].filter(x => !same(x, r.turn?.desktopId))
-  if (r.state !== 'open' || !ids.length) return []
-  return (await Desktop.find({ orgId, _id: { $in: ids }, status: 'active', appVersion: { $ne: r.version } }, { _id: 1 }).lean()).map(d => String(d._id))
+/** Whether a till that runs `runs` still has `offered` before it. One whose version cannot be read counts as one that has. */
+const before = (runs: unknown, offered: SemVer | null): boolean => {
+  const its = parseVersion(runs)
+  return !its || !offered || compareVersions(its, offered) < 0
+}
+
+/** #1672: an open rollout's tills that went back from it, and those that keep no way back, by their own rows: neither runs it, or a newer one. */
+async function tillsBack(orgId: string, r: IDesktopRollout, now: number): Promise<{ wentBack: string[]; noWayBack: string[] }> {
+  const back = [...(r.failedBeforeRelease ?? []), ...r.failed.map(f => f.desktopId)].filter(x => !same(x, r.turn?.desktopId))
+  const none = turnFree(r.turn, now) && !isHeld(r, now) ? r.waiting.filter(w => w.reason === 'way_back_needed').map(w => w.desktopId) : []
+  if (r.state !== 'open' || !(back.length || none.length)) return { wentBack: [], noWayBack: [] }
+  const rows = await Desktop.find({ orgId, _id: { $in: [...back, ...none] }, status: 'active' }, { appVersion: 1 }).lean()
+  const offered = parseVersion(r.version)
+  const of = (ids: unknown[]) => rows.filter(d => ids.some(x => same(x, d._id)) && before(d.appVersion, offered)).map(d => String(d._id))
+  return { wentBack: of(back), noWayBack: of(none) }
 }
 
 /**
@@ -197,7 +209,7 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
       })),
       printerAwaited,
       printerHeld: await printerHolders(r, printerAwaited, now),
-      wentBack: await tillsBack(orgId, r),
+      ...(await tillsBack(orgId, r, now)),
     }
   }))
 }
@@ -213,10 +225,7 @@ async function offeredCard(orgId: string, version: string): Promise<RolloutView 
   const offered = parseVersion(version)
   if (!offered || !(await isHomeHere(orgId))) return null
   const tills = await Desktop.find({ orgId, status: 'active' }, { appVersion: 1 }).lean()
-  const behind = tills.filter(d => {
-    const runs = parseVersion(d.appVersion)
-    return !runs || compareVersions(runs, offered) < 0
-  }).length
+  const behind = tills.filter(d => before(d.appVersion, offered)).length
   if (!behind) return null
   return {
     version, rev: null, behind, state: 'open', stoppedBy: null, stopReason: null, stoppedAt: null, firstTillId: null, turn: null,
