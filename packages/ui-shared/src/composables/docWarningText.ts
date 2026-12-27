@@ -133,6 +133,7 @@ export const asksSupplier = (warnings: string[] | null | undefined): boolean => 
 const DIFFERS: Record<string, string> = {
   'supplier guessed': 'supplierGuessed', 'supplier not read': 'supplierNotRead', 'supplier not on file': 'supplierNotOnFile', 'no supplier in the system': 'noSupplierHere',
   'supplier name': 'supplierName', 'company number': 'companyNumber', 'the supplier twice on file': 'supplierTwice', 'no supplier number in the system': 'noNumberHere',
+  'the number in the system is another': 'numberChanged',
   'number as written': 'zeros', date: 'date', total: 'total', goods: 'goods',
 }
 export const DIFFERS_WORDS = DIFFERS

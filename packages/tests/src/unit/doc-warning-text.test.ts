@@ -50,7 +50,7 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
 
   it('#1700: whose document it is, asked with what differs, in every language; „Allow duplicates" only where it names somebody else', () => {
     // Every word `dedupe.ts` can put behind the question (and a status of a query, which is none).
-    const text = source('services/src/biz/doc-import/dedupe.ts'), said = new Set([...text.matchAll(/, '([a-z ]+)'\]|&& '([a-z ]+)'|\? '(no supplier number[a-z ]+)'/g)].map(m => m[1] ?? m[2] ?? m[3]))
+    const text = source('services/src/biz/doc-import/dedupe.ts'), said = new Set([...text.matchAll(/, '([a-z ]+)'\]|&& '([a-z ]+)'|\? '((?:no supplier|the) number[a-z ]+)'/g)].map(m => m[1] ?? m[2] ?? m[3]))
     expect([...said].filter(w => w !== 'cancelled').sort()).toEqual(Object.keys(DIFFERS_WORDS).sort())
     for (const [q, key] of [[PAPER_UNSURE, 'paperUnsure'], [SUPPLIER_UNSURE, 'supplierUnsure']]) for (const said of [`${q}: supplier name, total (BILL-7)`, `${q}: supplier name, total — BILL-7`]) {
       expect(warningKey(said)).toEqual({ key, params: { number: 'BILL-7', differs: 'supplier name, total' } })

@@ -417,6 +417,12 @@ apart a person is asked, and the file stays in the list until its document is bo
     another. Numbers of our own (what we issue, the stock notes) are compared as they are written, as before. In a continuous series our own bill
     number looks like a supplier's: it no longer answers for a bill that keeps its supplier's number.
   - The question says what differs, and names „Allow duplicates" only where the paper names somebody else and nothing else is alike.
+- **After its second review:** a person corrected the supplier or the number of a booked document, and the same paper, imported again, was
+  booked a second time with nobody told. Both are asked about now, also as a new scan in its own row of Files:
+  - Its supplier: two contacts were two suppliers wherever both ЕИК were sound, also with the same total (a delivery: the same day and
+    goods). The price, accepted: two real suppliers with one number and one total are asked about too.
+  - Its number: found by the number we gave it (`BILL-1001`) and by the trail of a person's edits, which has the number it had before; each only
+    with the paper's total. A copy of an org has no trail, so there only the number we gave says it. A delivery's number cannot be changed.
 - Production had lost none (read 2026-12-27): neither shop had imported a bill yet, they key them by hand.
 - Named, not mended: Files keeps one row for a type and number, taken from the file's name, so a second supplier's file of the same
   name is stored as a new version of the first one's. Its document is booked; the row then names that one.

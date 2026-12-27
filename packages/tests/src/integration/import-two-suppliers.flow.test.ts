@@ -13,23 +13,24 @@ import { setupTestDB, teardownTestDB } from '../setup'
 /**
  * #1700 (FR-20.133): two suppliers number their documents alike. A document received is looked for by its number AND its
  * sender: another supplier's is another document and is booked, the same supplier's is here already, and where the two
- * cannot be told apart a person is asked: neither the same paper twice, nor a bill nobody sees again.
+ * cannot be told apart a person is asked: neither the same paper twice, nor a bill nobody sees again. ⚠ The second
+ * supplier's papers have another total here: with one number AND one total they are asked about (`import-corrected-by-hand`).
  */
 beforeAll(setupTestDB)
 afterAll(teardownTestDB)
 
 describe('two suppliers, one number', () => {
-  const KINDS: Array<[string, string, (w: World, n: string, from: Record<string, unknown>) => any]> = [
-    ['a bill', 'bill', (w, n, from) => paper(w, n, from)],
-    ['a credit note received', 'bill', (w, n, from) => paper(w, n, from, { type: 'credit_note' })],
-    ['a debit note received', 'bill', (w, n, from) => paper(w, n, from, { type: 'debit_note' })],
-    ['a delivery received', 'movement', (w, n, from) => delivery(w, n, from)],
+  const KINDS: Array<[string, string, (w: World, n: string, from: Record<string, unknown>, quantity?: number) => any]> = [
+    ['a bill', 'bill', (w, n, from, q) => paper(w, n, from, {}, q)],
+    ['a credit note received', 'bill', (w, n, from, q) => paper(w, n, from, { type: 'credit_note' }, q)],
+    ['a debit note received', 'bill', (w, n, from, q) => paper(w, n, from, { type: 'debit_note' }, q)],
+    ['a delivery received', 'movement', delivery],
   ]
   for (const [name, target, make] of KINDS) {
     for (const order of ['A first', 'B first']) {
       it(`${name}, ${order}: each is booked, and each is found again as its own`, async () => {
         const w = await world(), n = next(), ids = order === 'A first' ? [w.a, w.b] : [w.b, w.a]
-        const one = make(w, n, { contactId: ids[0] }), two = make(w, n, { contactId: ids[1] })
+        const one = make(w, n, { contactId: ids[0] }), two = make(w, n, { contactId: ids[1] }, 7)
         const first = await send(w, target, one)
         expect(first.ok).toBe(true)
         expect(await alreadyHere(w.orgId, target as any, two)).toEqual({})
@@ -47,25 +48,25 @@ describe('two suppliers, one number', () => {
 
   it('a draft of one and a document of the other: the draft is named to its own supplier only', async () => {
     const w = await world(), n = next()
-    const draft = await send(w, 'bill', paper(w, n, { contactId: w.b }), { convert: false })
+    const draft = await send(w, 'bill', paper(w, n, { contactId: w.b }, {}, 7), { convert: false })
     expect((await send(w, 'bill', paper(w, n, { contactId: w.a }))).ok).toBe(true)
-    const r = await send(w, 'bill', paper(w, n, { contactId: w.b }))
+    const r = await send(w, 'bill', paper(w, n, { contactId: w.b }, {}, 7))
     expect([r.id, r.code]).toEqual([draft.id, 'import_draft'])
   })
 
   it('the second takes the next number of our bills and keeps its own as the reference', async () => {
     const w = await world(), n = next()
-    const [a, b] = [await send(w, 'bill', paper(w, n, { contactId: w.a })), await send(w, 'bill', paper(w, n, { contactId: w.b }))]
+    const [a, b] = [await send(w, 'bill', paper(w, n, { contactId: w.a })), await send(w, 'bill', paper(w, n, { contactId: w.b }, {}, 7))]
     expect(a.issuedNumber).toBe(`BILL-${n}`)
     expect(b.issuedNumber).toMatch(/^BILL-2026-\d+$/)
     const rows: any[] = await Invoice.find({ orgId: w.orgId }).sort({ _id: 1 }).lean()
     expect(rows.map(r => [r.reference, r.status, String(r.contactId)])).toEqual([[n, 'received', w.a], [n, 'received', w.b]])
-    expect(await w.level()).toEqual([110, 2.7273])
+    expect(await w.level()).toEqual([112, 2.8571])
   })
 
   it('of the past: the second takes a number of the history series', async () => {
     const w = await world(), n = next(), history = { history: true }
-    const [a, b] = [await send(w, 'bill', paper(w, n, { contactId: w.a }), history), await send(w, 'bill', paper(w, n, { contactId: w.b }), history)]
+    const [a, b] = [await send(w, 'bill', paper(w, n, { contactId: w.a }), history), await send(w, 'bill', paper(w, n, { contactId: w.b }, {}, 7), history)]
     expect([a.issuedNumber, b.issuedNumber]).toEqual([`BILLH-${n}`, 'BILLH-2026-00001'])
   })
 
@@ -73,12 +74,12 @@ describe('two suppliers, one number', () => {
     const w = await world(), n = next()
     await Invoice.create({ ...paper(w, n, { contactId: w.a }), orgId: w.orgId, invoiceNumber: 'BILL-2026-00900', status: 'received', dueDate: new Date(), createdBy: w.uid, amountDue: 60, totalBase: 60 } as any)
     expect(said(await send(w, 'bill', paper(w, n, { contactId: w.a })))).toEqual(HERE)
-    expect((await send(w, 'bill', paper(w, n, { contactId: w.b }))).ok).toBe(true)
+    expect((await send(w, 'bill', paper(w, n, { contactId: w.b }, {}, 7))).ok).toBe(true)
   })
 
   it('a credit note names the invoice of its own supplier', async () => {
     const w = await world(), n = next()
-    const [a, b] = [await send(w, 'bill', paper(w, n, { contactId: w.a })), await send(w, 'bill', paper(w, n, { contactId: w.b }))]
+    const [a, b] = [await send(w, 'bill', paper(w, n, { contactId: w.a })), await send(w, 'bill', paper(w, n, { contactId: w.b }, {}, 7))]
     for (const [from, id] of [[w.a, a.id], [w.b, b.id]]) {
       const r = await send(w, 'bill', paper(w, next(), { contactId: from }, { type: 'credit_note', relatedReference: n }))
       expect(String((await Invoice.findById(r.id).lean() as any).relatedInvoiceId)).toBe(id!)

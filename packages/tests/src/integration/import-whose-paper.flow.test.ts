@@ -74,8 +74,8 @@ describe('a draft whose paper is booked from another copy (B2)', () => {
 
   it('another supplier\'s document, or a number of our own series, is not in its way; one that cannot be told is', async () => {
     const w = await world(), n = next(), other = next()
-    await send(w, 'bill', paper(w, n, { contactId: w.b }))
-    await Invoice.create({ ...paper(w, 'X-1', { contactId: w.a }), orgId: w.orgId, invoiceNumber: `BILL-${other}`, status: 'received', dueDate: new Date(), createdBy: w.uid, amountDue: 60, totalBase: 60 } as any)
+    await send(w, 'bill', paper(w, n, { contactId: w.b }, {}, 7))
+    await Invoice.create({ ...paper(w, 'X-1', { contactId: w.a }, {}, 7), orgId: w.orgId, invoiceNumber: `BILL-${other}`, status: 'received', dueDate: new Date(), createdBy: w.uid, amountDue: 84, totalBase: 84 } as any)
     for (const number of [n, other]) {
       const r = await convertDraftInvoice(w.orgId, (await send(w, 'bill', paper(w, number, { contactId: w.a }), { convert: false })).id!, w.uid)
       expect([r.ok, /^BILL-2026-\d+$/.test(r.invoiceNumber ?? '')]).toEqual([true, true])
@@ -186,7 +186,7 @@ describe('the zeros before a number', () => {
       expect([said(again), again.id]).toEqual([HERE_AS(target), first.id])
       const unread = await send(w, target, make(w, two, {}))
       expect([said(unread), differs(unread)?.includes('number as written')]).toEqual([ASKED, true])
-      expect((await send(w, target, make(w, two, { contactId: w.b }))).ok).toBe(true)
+      expect((await send(w, target, make(w, two, { contactId: w.b }, 7))).ok).toBe(true)
       expect(await documents(w)).toBe(2)
     })
   }
@@ -209,10 +209,12 @@ describe('the zeros before a number', () => {
     const ours: any = await Invoice.findOne({ orgId: w.orgId, reference: 'Ф-1' }).lean(), number = ours.invoiceNumber.replace('BILL-', '')
     expect(number).toMatch(/^\d{10}$/)
     for (const n of [number, String(Number(number))]) {
-      const mapped = paper(w, n, { contactId: w.a })
+      const mapped = paper(w, n, { contactId: w.a }, {}, 7)
       expect([n, await alreadyHere(w.orgId, 'bill', mapped)]).toEqual([n, {}])
     }
-    const r = await send(w, 'bill', paper(w, number, { contactId: w.a }))
+    // With our bill's total too it may be the one whose number a person corrected (C2 of the second review): asked.
+    expect(differs(await send(w, 'bill', paper(w, number, { contactId: w.a })))).toBe('the number in the system is another')
+    const r = await send(w, 'bill', paper(w, number, { contactId: w.a }, {}, 7))
     expect([r.ok, !!r.issuedNumber, r.issuedNumber === ours.invoiceNumber]).toEqual([true, true, false])
     // One that keeps no number of the supplier's cannot say it.
     await Invoice.updateOne({ _id: ours._id }, { $unset: { reference: 1 } })

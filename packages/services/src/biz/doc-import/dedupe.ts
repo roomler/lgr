@@ -19,7 +19,7 @@
  * by its number and its supplier (`senders`). Another supplier's is another document; one whose supplier cannot be told
  * from this one's is asked about (`asksWhose`), since either guess loses a bill or books one twice.
  */
-import { Contact, File as FileModel, Invoice, StockMovement } from 'db/models'
+import { AuditLog, Contact, File as FileModel, Invoice, StockMovement } from 'db/models'
 import { MOVEMENT_MARKER_PREFIX } from 'config/movement-notes'
 import { resolveDocPrefix } from '../invoice-numbering.service.js'
 import { clean, digits } from './detect.js'
@@ -67,7 +67,7 @@ interface Likeness {
   alike: boolean
   /** So much alike that it is the same paper where nothing says who sent it. */
   settles?: boolean
-  /** No supplier's number is kept of it: the one it was found by may be ours. */
+  /** It does not carry the paper's number now: it keeps none of a supplier's, or a person corrected the one it had. */
   numberless?: boolean
   differs: string[]
 }
@@ -75,8 +75,8 @@ interface Likeness {
 /**
  * Whose a stored document is, beside the paper in hand:
  *   same     the paper's own file booked it; or one contact, or one company number on both.
- *   other    two names that differ, where a contact or a number says who sent it, and the document is not alike; or alike,
- *            and both are contacts with an ЕИК that is sound.
+ *   other    two names that differ, where a contact or a number says who sent it, and the document is not alike. ⚠ Alike,
+ *            it is asked about, however sound both ЕИК are: a person may have corrected the supplier of this very paper.
  *   unsure   the rest: nothing says who sent one of the two, or it may be one supplier read or entered twice: its name
  *            again under another number or none, or the document itself again under another name. `asks`: the question.
  * `apart`: two contacts, each with a company number of its own.
@@ -102,9 +102,10 @@ async function senders(orgId: string, paper: Paper, stored: any[], own: Own = {}
     const strange = !!from && !one && !namesAlike(name, from.companyName)
     const is = ((): Verdict['is'] => {
       if (file?.entityId && String(file.entityId) === String(doc._id)) return 'same'
-      if (strange && known && (!alike || (apart && [...numbers, ...itsNumbers].every(sound)))) return 'other'
-      // ⚠ Never before the line above: Files keeps one row for a type and number, so another supplier's paper can be a version of this one's.
-      if (booked.has(String(doc._id)) && (alike || !strange)) return 'same'
+      if (strange && known && !alike) return 'other'
+      // ⚠ Files keeps one row for a type and number, so another supplier's paper can be a version of this one's: never two
+      // sound company numbers, whatever else is alike.
+      if (booked.has(String(doc._id)) && (!strange || (alike && !(apart && [...numbers, ...itsNumbers].every(sound))))) return 'same'
       if (one) return numberless ? 'unsure' : 'same'
       return settles && !strange && !(known && from) ? 'same' : 'unsure'
     })()
@@ -135,12 +136,28 @@ const waysOf = (number: string): string[] => {
 const sameDay = (a: unknown, b: unknown): boolean => Math.abs(new Date(a as string).getTime() - new Date(b as string).getTime()) < 86_400_000
 const byAge = (a: any, b: any): number => (String(a._id) < String(b._id) ? -1 : 1)
 
+const HIT_FIELDS = { invoiceNumber: 1, status: 1, reference: 1, contactId: 1, total: 1, issueDate: 1 }
+
+/**
+ * Those of `held` that had the paper's number until a person corrected it, by the trail of their edits. ⚠ Only with the
+ * paper's total: any other is a paper of its own under a number that was read wrong before. A copy of an org has no trail;
+ * there only the number we gave (`BILL-<its number>`) still says it.
+ */
+async function numberedBefore(held: Record<string, unknown>, ways: string[], total: number | undefined, found: unknown[]): Promise<any[]> {
+  if (!Number.isFinite(total)) return []
+  const rows: any[] = await Invoice.find({ ...held, total: { $gte: total! - 0.01, $lte: total! + 0.01 }, _id: { $nin: found } }, HIT_FIELDS).lean()
+  if (!rows.length) return []
+  const had = await AuditLog.distinct('entityId', { orgId: held.orgId, entityType: 'invoice', entityId: { $in: rows.map(h => h._id) }, changes: { $elemMatch: { field: 'reference', oldValue: { $in: ways } } } })
+  return rows.filter(h => had.some(id => String(id) === String(h._id)))
+}
+
 /**
  * An invoice/bill carrying this legacy document number, if one exists.
  * Matches drafts (by `reference`) and issued documents (by `<configuredPrefix>-<number>`).
  *
  * ⚠ A document of ours goes by its number as it is written. Of one received, `reference` is the sender's number, and its
- * `invoiceNumber` may be of our own series: that one says something only of a document that keeps no number of the sender's.
+ * `invoiceNumber` may be of our own series: that one says something only of a document that keeps no number of the sender's,
+ * or that has the paper's total (a person may have corrected its number since: `numberedBefore`).
  */
 export async function findDuplicateInvoice(
   orgId: string,
@@ -161,10 +178,11 @@ export async function findDuplicateInvoice(
   if (prefix && /^\d+$/.test(ref)) or.push({ invoiceNumber: `${prefix}-${ref}` })
 
   // Every one of them, however many suppliers use the number: no limit.
-  const hits: any[] = (await Invoice.find(
-    { orgId, type, direction, status: { $nin: ['voided', 'cancelled', ...(own.issuing ? ['draft'] : [])] }, $or: or } as any,
-    { invoiceNumber: 1, status: 1, reference: 1, contactId: 1, total: 1, issueDate: 1 },
-  ).lean()).filter(h => String(h._id) !== own.issuing && (!received || !clean(h.reference) || ways.includes(clean(h.reference)))).sort(byAge)
+  const held: any = { orgId, type, direction, status: { $nin: ['voided', 'cancelled', ...(own.issuing ? ['draft'] : [])] } }
+  const alikeIn = (h: any): boolean => Math.abs(Number(h.total) - Number(paper.total)) < 0.01
+  const numbered: any[] = await Invoice.find({ ...held, $or: or }, HIT_FIELDS).lean()
+  const before = received ? await numberedBefore(held, ways, paper.total, numbered.map(h => h._id)) : []
+  const hits = [...numbered, ...before].filter(h => String(h._id) !== own.issuing && (!received || !clean(h.reference) || ways.includes(clean(h.reference)) || alikeIn(h))).sort(byAge)
   if (!hits.length) return null
 
   const answer = (hit: any, reason: string): DuplicateHit => ({ id: String(hit._id), number: hit.invoiceNumber, status: hit.status, reason })
@@ -174,9 +192,9 @@ export async function findDuplicateInvoice(
   if (received) {
     const whose = await senders(orgId, paper, hits, own)
     const said = hits.map((h) => {
-      const alike = Math.abs(Number(h.total) - Number(paper.total)) < 0.01, written = clean(h.reference)
-      const differs = [!written ? 'no supplier number in the system' : written !== ref && 'number as written', paper.issueDate && !sameDay(paper.issueDate, h.issueDate) && 'date', !alike && 'total']
-      return { h, ...whose(h, { alike, numberless: !written, differs: differs.filter(d => typeof d === 'string') }) }
+      const alike = alikeIn(h), written = clean(h.reference), its = ways.includes(written)
+      const differs = [!written ? 'no supplier number in the system' : !its ? 'the number in the system is another' : written !== ref && 'number as written', paper.issueDate && !sameDay(paper.issueDate, h.issueDate) && 'date', !alike && 'total']
+      return { h, ...whose(h, { alike, numberless: !its, differs: differs.filter(d => typeof d === 'string') }) }
     })
     found = said.filter(s => s.is === 'same').map(s => s.h)
     if (!found.length) {
