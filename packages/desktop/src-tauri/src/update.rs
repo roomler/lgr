@@ -1361,7 +1361,7 @@ fn attempt(
                     pending.waits(candidate, origin, now_unix(), retry_after_secs);
                     change_turn(app, |t| t.waiting(candidate, &now_iso()));
                     log_info(app, &format!("{}: {candidate} waits for its turn ({reason}); asked again in {retry_after_secs} s", origin.log_prefix()));
-                    Ok(if reason == CLOUD_AT_START { UpdateAction::WaitForStart } else { UpdateAction::Wait })
+                    Ok(waits_as(&reason))
                 }
                 Err(e) => {
                     pending.not_handed_over(candidate);
@@ -2219,6 +2219,11 @@ pub enum TurnOutcome {
     NotNow,
     /// Waits for its turn: neither a deferral nor a failure.
     Waits { reason: String, retry_after_secs: u64 },
+}
+
+/// What a wait of the turn is, for whoever pressed Install.
+fn waits_as(reason: &str) -> UpdateAction {
+    if reason == CLOUD_AT_START { UpdateAction::WaitForStart } else { UpdateAction::Wait }
 }
 
 fn waits(reason: &str, retry_after_secs: u64) -> TurnOutcome {
@@ -4092,6 +4097,9 @@ mod turn_tests {
         fn way_back(&self) -> bool {
             true
         }
+        fn installs_at_start(&self, version: &str) -> bool {
+            version == "1.3.0"
+        }
         fn notice(&self, _: &str) -> bool {
             self.note("notice");
             self.go
@@ -5347,5 +5355,42 @@ mod turn_tests {
     fn the_waits_are_the_pages() {
         assert_eq!((QUESTION_SECS, NO_ANSWER_ASK_SECS, INSTALLING_ACK_SECS, SAY_AGAIN_SECS, ASK_AGAIN_SECS, NOTICE_SECS), (10, 10, 50, 15, 60, 10));
         assert_eq!(TILL_UPDATING, "till_updating");
+    }
+
+    /// FR-20.131: a till says with every ask whether it takes the version at its next start, and one that the
+    /// cloud sends there waits for it: no question a minute, each with its installer proven again.
+    #[test]
+    fn a_till_that_installs_at_its_start_says_so_and_waits_for_it() {
+        struct Cloud(RefCell<Vec<Question>>);
+        impl TurnHub for Cloud {
+            fn ask(&self, q: &Question) -> Result<TurnAnswer, String> {
+                self.0.borrow_mut().push(q.clone());
+                no(if q.start_install == Some(true) { CLOUD_AT_START } else { "stopped" }, 60)
+            }
+            fn confirm(&self, _: &Question) -> Result<TurnAnswer, String> {
+                unreachable!()
+            }
+            fn say(&self, _: &TurnWord, _: std::time::Duration) -> Result<Option<WordAck>, String> {
+                unreachable!()
+            }
+        }
+        let h = Cloud(RefCell::default());
+        assert_eq!(take_turn(&h, &till(), "1.3.0"), Ok(TurnOutcome::Waits { reason: CLOUD_AT_START.into(), retry_after_secs: CHECK_INTERVAL_SECS }));
+        assert_eq!(take_turn(&h, &till(), "1.2.3"), Ok(TurnOutcome::Waits { reason: "stopped".into(), retry_after_secs: 60 }));
+        assert!(h.0.borrow().iter().all(|q| q.at_start == Some(false)), "it is open");
+        assert_eq!((waits_as(CLOUD_AT_START), waits_as("turn_held")), (UpdateAction::WaitForStart, UpdateAction::Wait));
+    }
+
+    /// The installer of a start runs before the promise is loaded: the next start still counts it.
+    #[test]
+    fn an_install_at_the_start_that_did_not_take_counts_as_a_failure_of_the_promise() {
+        let path = std::env::temp_dir().join(format!("lgr-b58-req-{}.json", std::process::id()));
+        save_request(&path, Some(&InstallRequest::new("1.3.0", Origin::Auto, T0)));
+        hand_over_request(&path, "1.4.0");
+        assert!(!load_request(&path).unwrap().handed_over, "another version's promise");
+        hand_over_request(&path, "1.3.0");
+        let next = reconcile_at_start(load_request(&path).unwrap(), "1.2.3", T0 + 60).unwrap();
+        assert_eq!((next.failures, next.did_not_take()), (1, true));
+        let _ = std::fs::remove_file(&path);
     }
 }
