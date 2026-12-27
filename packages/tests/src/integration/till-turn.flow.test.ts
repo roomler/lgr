@@ -1187,14 +1187,18 @@ describe('#1540: no sale on a till whose shell may still keep its printer shut; 
     }
   })
 
-  it('a till that ran it and failed still asks for the proof, after *Release again* too', async () => {
+  it('a till that ran it and failed asks for the proof until *Release again* and its own report of the version before (#1672)', async () => {
     const w = await world()
     const c = await deviceTillC(w)
     const turn = await installing(w, w.tillA)
     await word(w, w.tillA, { step: 'started', turn, version: V })
     await word(w, w.tillA, { step: 'verdict', turn, version: V, verdict: 'back' })
-    await releaseAgain(w.orgId, V)
+    // Released by a hub from before #1672, which keeps nothing of it: as it was.
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $set: { state: 'open', failed: [] } })
     expect(await ask(w, c)).toMatchObject({ reason: 'printer_unproven' })
+    // Until #1672 the proof was asked for after *Release again* too, for ever: the till that went back can give none.
+    await releaseAgain(w.orgId, V)
+    await newFirst(w, c)
   })
 
   it('a rollout stuck before this update frees itself; one that a till with a device passed does not', async () => {
@@ -2985,12 +2989,12 @@ describe('#1434 mend 5: a way back\'s yes said again is a word of the turn for "
 // ── #1476: the hub lifts `printer_unproven` from what the till's own device answers ──────────────
 
 /** #1476: a third till, C, with a device of its own: the next device till, held `printer_unproven`. */
-async function deviceTillC(w: World) {
+async function deviceTillC(w: World, name = 'C') {
   const device = await createTestFiscalDevice(w.org._id, w.wh._id, {
-    name: 'Eltrade C', deviceNumber: 'ED654321', manufacturer: 'eltrade', connectionType: 'desktop', status: 'online',
+    name: `Eltrade ${name}`, deviceNumber: name === 'C' ? 'ED654321' : `ED-${name}`, manufacturer: 'eltrade', connectionType: 'desktop', status: 'online',
   } as any)
   const d = await Desktop.create({
-    orgId: w.org._id, name: 'TILL-C', installationId: `inst-C-${Math.random()}`, machineId: 'm-C', publicKey: 'x'.repeat(60),
+    orgId: w.org._id, name: `TILL-${name}`, installationId: `inst-${name}-${Math.random()}`, machineId: `m-${name}`, publicKey: 'x'.repeat(60),
     status: 'active', appVersion: '0.2.0', fiscalDeviceIds: [device._id], lastSeenAt: new Date(),
   })
   return { id: String(d._id), deviceId: String(device._id) }
@@ -3009,6 +3013,23 @@ async function passA(w: World, more: Record<string, unknown> = {}): Promise<stri
   expect(await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'passed', ...more })).toMatchObject({ acted: true })
   return t
 }
+
+/**
+ * #1672: after *Release again* C is the first with a device again, and the proof is asked for of C's own printer: D waits
+ * while C holds the turn, and `printer_unproven` once C passed with no word of its printer.
+ */
+async function newFirst(w: World, c: { id: string }): Promise<void> {
+  const d = await deviceTillC(w, 'D')
+  const t = await yes(w, c)
+  await word(w, c, { step: 'installing', turn: t, version: OFFER.version })
+  await Desktop.updateOne({ _id: c.id }, { $set: { appVersion: OFFER.version } })
+  await word(w, c, { step: 'started', turn: t, version: OFFER.version })
+  expect(await askOf(w, d)).toMatchObject({ reason: 'turn_held' })
+  await word(w, c, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'passed' })
+  expect(await askOf(w, d)).toMatchObject({ answer: 'no', reason: 'printer_unproven' })
+}
+/** A's report under the version it went back to: its row runs that one again. */
+const reportsBack = (w: World) => Desktop.updateOne({ _id: w.tillA.id }, { $set: { appVersion: '0.2.0' } })
 
 /** A printer A's own bridge registered here: it names its till, as `fiscal-bridge.ts#register` does. */
 function heldByA(w: World, printer: any): void {
@@ -3265,7 +3286,7 @@ const fiscalGet = async (w: World, path: string) => {
 }
 
 describe('#1476 mend 1: a device\'s proof from a till that went back is dropped; the status read proves; the proof is no request\'s', () => {
-  it('ruling 1 (RVP1): A\'s device answered at `started`, then A said `verdict: back`: the proof is dropped, and after *Release again* C waits `printer_unproven`', async () => {
+  it('ruling 1 (RVP1): A\'s device answered at `started`, then A said `verdict: back`: the proof is dropped, and after *Release again* it lets nobody go: C is the first again (#1672)', async () => {
     const w = await world()
     const c = await deviceTillC(w)
     await startA(w)
@@ -3283,6 +3304,10 @@ describe('#1476 mend 1: a device\'s proof from a till that went back is dropped;
     // A's device answering again (its row still says 1.2.3) proves nothing: A neither holds `started` nor passed.
     expect(await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId, Date.now() + PROOF_EVERY_MS + 1)).toEqual([])
     expect((await rollout(w)).printerAnswered).toBe(false)
+    // C waited above while A's row still ran 1.2.3. Once A reports the version before, C goes, not on A's proof but as the
+    // first again (until #1672 it waited for ever), and D waits for C's.
+    await reportsBack(w)
+    await newFirst(w, c)
 
     // The control: the same without A's device answering.
     const w2 = await world()
@@ -3291,6 +3316,8 @@ describe('#1476 mend 1: a device\'s proof from a till that went back is dropped;
     await word(w2, w2.tillA, { step: 'verdict', turn: t2, version: OFFER.version, verdict: 'back' })
     await releaseAgain(w2.orgId, OFFER.version)
     expect(await askOf(w2, c2)).toMatchObject({ answer: 'no', reason: 'printer_unproven' })
+    await reportsBack(w2)
+    await newFirst(w2, c2)
   })
 
   it('ruling 1 (RVP2): `verdict: failed` drops it too; a proof that landed at `failed` goes with `started` under the version gone back to', async () => {
@@ -3313,7 +3340,8 @@ describe('#1476 mend 1: a device\'s proof from a till that went back is dropped;
     expect(ended.printerAnswered).toBe(false)
     expect(ended.printerProof ?? null).toBeNull()
     await releaseAgain(w.orgId, OFFER.version)
-    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven' })
+    // #1672: A is back, so C is the first again; the proof A left lets nobody else go.
+    await newFirst(w, c)
   })
 
   it('ruling 1: *Release again* drops a device\'s proof of a till not in `passed` left on the record; it keeps one of a till that passed, and the shell\'s', async () => {
@@ -3328,6 +3356,8 @@ describe('#1476 mend 1: a device\'s proof from a till that went back is dropped;
     expect(released).toMatchObject({ state: 'open', printerAnswered: false })
     expect(released.printerProof ?? null).toBeNull()
     expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven' })
+    await reportsBack(w)
+    await newFirst(w, c)
 
     // A passed and its device proved the printer; C then took the turn and went back: A's proof stays through C's `back`
     // and through *Release again*, and C gets its turn again on it.

@@ -2,6 +2,7 @@ import { DesktopRollout, type IDesktopRollout, type IDesktopUpdateRecovery, type
 import { logger } from '../../logger/logger.js'
 import { compareVersions, parseVersion } from './version.js'
 import { keepCrash, sameEvent, stopFor } from './till-turn-crashes.js'
+import { tookAfter } from './till-turn-shut.js'
 import { TRIES, dropDeviceProof, listed, recordOf, same, waitersOf, writeIf, type Till, type TurnOffer } from './till-turn.service.js'
 
 /**
@@ -83,7 +84,7 @@ export async function takeCrashReport(
     const set = {
       crashes: said < 0 ? keepCrash(crashes, crash) : crashes.map((c, n) => (n === said && at ? { ...c, at } : c)),
       ...stopFor(r, reason, now),
-      ...(mine?.legacy ? { turn: null } : {}),
+      ...(mine?.legacy ? { turn: null, ...tookAfter(r, mine.name, true) } : {}),
     }
     const failed = { desktopId: till._id, at: new Date(now), reason, ...(mine ? { turn: mine.name } : {}) }
     // A till that passed at its first report and then crash-looped did not pass.

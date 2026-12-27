@@ -109,6 +109,10 @@
         <div v-if="rollout.printerAwaited?.length" class="text-warning" data-testid="rollout-printer-awaited">
           {{ $t('desktops.rollout.printerAwaited', { names: rollout.printerAwaited.map(tillName).join(', ') }) }}
         </div>
+        <!-- #1672: why no other till with a printer takes the version, and what ends it; then the tills that take it no more. -->
+        <div v-for="text in printerHeldTexts(t, rollout.printerHeld, tillName)" :key="text" class="text-warning" data-testid="rollout-printer-held">{{ text }}</div>
+        <div v-if="rollout.wentBack?.length" data-testid="rollout-went-back">{{ $t('desktops.rollout.wentBack', { names: rollout.wentBack.map(tillName).join(', ') }) }}</div>
+        <div v-if="rollout.noWayBack?.length" class="text-warning" data-testid="rollout-no-way-back">{{ $t('desktops.rollout.noWayBack', { names: rollout.noWayBack.map(tillName).join(', ') }) }}</div>
         <div v-if="rollout.silentRefused?.length" class="text-warning" data-testid="rollout-silent-refused">
           {{ $t('desktops.rollout.silentRefused', { names: rollout.silentRefused.map(tillName).join(', ') }) }}
           <!-- B56 mend 3 (F3): an admin's word releases a till that will not speak again; the server refuses it otherwise. -->
@@ -537,7 +541,7 @@ import { grantOfViewer } from 'ui-shared/nav/page-registry'
 import { useAppStore } from '../../store/app.store'
 import TillGoBackDialog from './TillGoBackDialog.vue'
 import RolloutBacks from './RolloutBacks.vue'
-import { backStopText } from './rollout-back'
+import { backStopText, printerHeldTexts } from './rollout-back'
 import type { CheckResult, Rollout } from './rollout.types'
 import { useDesktopStore, type Desktop, type DesktopUpdateRecovery, type MintedCode } from '../../store/desktop.store'
 

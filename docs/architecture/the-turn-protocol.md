@@ -457,7 +457,10 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
   `device_status` proof carries the next till only while its till is in the version's `passed` (a legacy hold at
   `started` run out after its till reported the version counts as a pass), whatever the record says. The hub reads it
   so at every ask, so no way of ending a turn (*Go on without it*, *End this till's turn*, `back`, `failed`, a crash)
-  lets a till that did not pass carry another; the drops below only keep the record honest.
+  lets a till that did not pass carry another; the drops below only keep the record honest. While a till waits so and no
+  printer's answer is awaited, the Desktops page names the till that holds it and what ends it (#1672, `printerHeld`): it
+  runs the version and did not pass it (it goes back, or is revoked), it was to install it and has not reported since (it is switched on, or
+  revoked), or it ran the version and does not now (*Stop*, then *Release again*).
 
   **What the stored `printerAnswered` means** (#1476 mend 3): a printer proof that COUNTS, never more. A
   `device_status` proof sets it only when it counts at its own write (its till in `passed`, or holding a legacy turn
@@ -626,7 +629,8 @@ updateTrial: { version: string(<=40), since: string(<=40), turn?: string(<=64) }
   acknowledged (`deviceTook`); its `give_back` takes it off, also after its turn was ended, and its `started` or verdict
   keeps it for good. Neither said and the turn over (ended by an admin, gone on without), it counts unless its row says
   that nothing was installed: revoked, or heard from more than 15 minutes after its `installing`, and never on the
-  version. A record from before the list counts a till with a device that passed, failed, was gone on without, said a
+  version. Heard from is by its report: a shell connects before it says what it runs, so while its newest connection has
+  brought no report yet, the row still names the version before, and the till counts (#1672). A record from before the list counts a till with a device that passed, failed, was gone on without, said a
   verdict or runs the version: a rollout stuck before the update frees itself.
 - **Go on without it** (the Desktops page; not the shell's): only for a silent holder: at `installing` 15 minutes from
   its install, at `failed` 15 minutes from its verdict `failed`, at `going_back` 15 minutes from its way back's yes
@@ -671,6 +675,19 @@ updateTrial: { version: string(<=40), since: string(<=40), turn?: string(<=64) }
   carries the record's `rev` as the page read it (#1494) and wins only on that: a crash loop recorded since, under the stop
   that stood, is never cleared unread. Another `rev` is refused (409 `rollout_changed`) and the page reads the rollout
   again; none, from a page open since before #1494, is refused too (409 `rollout_page_outdated`), with the words to reload.
+  **The order begins afresh** (PROTOCOL CHANGED in #1672): ONE other till with a device may take the version as the first
+  did, its way back kept (`way_back_needed` otherwise, also where tills without a device passed already), and every other
+  one waits for its turn, then for its printer (`printer_unproven`). If it goes back too, the version is stopped again. So a till
+  that took the version before the press holds the others only while it may still run it: it reports the version, or it
+  began to install and was not heard from since. Pressed while a till holds its turn, or pressed twice, it lets nobody go
+  beside that one. A till no longer active holds nobody then. A device's proof of a till that went back still counts for
+  nobody (section 4). A first till named that failed is the first no more. The till that went back may ask again; its
+  shell does not by itself (it refuses the version it left until a newer one, or until somebody installs it by hand). Before, every
+  other till with a device waited for good. A shell from before the turn may be that first till. It never says `installing`, so its
+  hold (section 8) counts as an install begun, at the latest at the hold's end: over with no report of the version, the others wait
+  until the till is heard from after that end on another version, or is revoked. A till below the oldest version accepted that went
+  back is waited for no more (`below_min_first`), before the press too. A till told `way_back_needed` waits as any other: it is told
+  when the turn is free, and the page names it. A rollout released by a hub from before this waits until it is stopped and released again.
 - **A kept word is said until it is acknowledged, however old it is** (#1540): the hub refuses the till's devices until it
   hears that word, so a till that was off from Saturday to Monday says it at its first report. A shell from before that
   gives a word up after a day by the clock; its till then prints again at its next first question, or once an
@@ -797,7 +814,8 @@ minutes); a turn's notice never replaces an admin's request still being delivere
   Without a check by then the hold ends and the rollout holds (`silent`, section 4): never a pass. Of a
   till that never says so, it ends 5 minutes after that report, as a pass. Until FR-20.128 a
   report with `seq` ended it at once, so another till could take a version whose check then failed. A stopped rollout, and one that holds
-  (`held`), answers the manifest 204 too.
+  (`held`), answers the manifest 204 too, and so does a printer not proven yet, to a till with a device (`printer_unproven`,
+  #1672): it is told as the others are when that printer answers.
 - **A way back to a shell that says no word of its turn** (FR-20.128): one from before the turn, or one that lost the turn's
   name. At `going_back`, its yes sealed, the holder's report of a version other than the turn's counts as its `started` under that
   version: the refusal ends, and the turn with it. Only a report made after that yes: by its `seq` against the yes's question's, or, with no
@@ -961,7 +979,12 @@ again (#1434 mend 3).
 - **A device till that did not pass holds the next device till** (#1476 mend 2, as for a failed one before it): skipped
   by *Go on without it* or its turn ended by *End this till's turn*, its device's proof counts for nobody, and the next
   till with a device waits `printer_unproven` until a printer answers on a till in `passed`, or a shell says
-  `printerAnswered` (B57). The tills without a device go on.
+  `printerAnswered` (B57), or that till runs another version and the rollout is released again (#1672, section 5). The
+  tills without a device go on.
+- **Before any *Release again*, a shell from before the turn that was given the version and is off past its 20 minutes holds
+  nobody** (#1672): it may come back on the version, unproven, beside the next till that took it. Counting its hold there too would
+  be a new rule for a shop whose shells are all from before the turn: no till waits for a printer there today, and one till switched
+  off after its manifest would stop the shop's update until somebody went to it. After *Release again* it counts (section 5).
 - **What B57 still adds to the printer's proof** (#1288): the shell's own `printerAnswered` and `updateCheck`, judged on every
   device the till carries (a shell from before FR-20.128 says neither). The hub's own status read after every registration, through the
   counted printer, is built for an Eltrade alone (FR-20.128): a Tremol, a Datecs and a Daisy get #1526's ask after an update and no
