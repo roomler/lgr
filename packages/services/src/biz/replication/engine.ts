@@ -4,7 +4,7 @@
  * with the other schedulers (`schedulerHealth()`, the control socket's status).
  *
  * Every 5 s: if this process tails, it renews nothing here (the tailer renews its own lease) and only
- * enables orgs newly homed here; if it does not, it tries the lease, and on it starts the stream FROM
+ * captures the orgs homed here, seeding each whose journal is not whole (#1681); if it does not, it tries the lease, and on it starts the stream FROM
  * a saved point before it seeds anything (`establishToken`).
  *
  * ⚠ It follows the link, read from the supervisor's registration (`LGR_REGISTRATION_FILE`) every few
@@ -16,7 +16,7 @@
 import { readFileSync } from 'node:fs'
 import { config, nodeRole } from 'config'
 import { logger } from '../../logger/logger.js'
-import { enableOrgs, ensureCapturable, establishToken, holderId, LeaseLostError, releaseLease, tail, takeLease } from './capture.js'
+import { enableOrgs, engineDoc, ensureCapturable, establishToken, holderId, LeaseLostError, releaseLease, tail, takeLease } from './capture.js'
 
 const me = holderId()
 let running: Promise<void> | null = null
@@ -57,10 +57,14 @@ async function handles() {
   return { db, client: mongoose.connection.getClient() as any }
 }
 
+/** An org's home states in which its journal is kept here: a move back (`freezing`) waits until the mirror holds all of it. */
+export const JOURNALED_STATES: readonly string[] = ['active', 'freezing']
+
+/** The orgs written here, and those freezing for a move back: lost history is journaled again for them too. */
 async function homeOrgIds(): Promise<unknown[]> {
-  const { Org } = await import('db/models')
-  const { homeScope } = await import('db/home/home')
-  return Org.distinct('_id', await homeScope('_id')).exec()
+  const { Org, OrgHome } = await import('db/models')
+  const { thisNode } = await import('db/home/home')
+  return Org.distinct('_id', { _id: { $in: await OrgHome.distinct('orgId', { home: thisNode(), state: { $in: JOURNALED_STATES } }) } }).exec()
 }
 
 /** One tick: the tailer kept running, and the orgs homed here captured. Never throws for a held lease. */
@@ -90,8 +94,12 @@ export async function captureTick(): Promise<{ tailing: boolean; enabled: number
         abort = null
       })
   }
-  // Seeded after the stream's starting point is saved: a write during the seed is in the stream.
-  const fresh = await enableOrgs(db, await homeOrgIds())
+  // Seeded after the stream's starting point is saved: a write during the seed is in the stream. ⚠ The epoch and the
+  // starting point are read together: lost history takes the point away with the epoch it raises, and until the tailer
+  // has saved a new one, a write made behind the seeding would be in neither (#1681). The next tick seeds.
+  const { journalEpoch, resumeToken } = await engineDoc(db)
+  if (!resumeToken) return { tailing: true, enabled: 0 }
+  const fresh = await enableOrgs(db, await homeOrgIds(), journalEpoch)
   return { tailing: true, enabled: fresh.length }
 }
 

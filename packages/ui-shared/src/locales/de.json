@@ -6629,6 +6629,7 @@
     },
     "alarm": {
       "mirror_lag": "Kopie auf lgrai.app hinkt {age} hinterher",
+      "mirror_unseeded": "Kopie auf lgrai.app wartet ({age}): Der Server hat noch nicht alle Dokumente erfasst",
       "backup_stale": "Letzte Sicherung ist {age} her",
       "backup_none": "Noch keine Sicherung",
       "disk_low": "Datenträger {pct}% frei",
@@ -6727,6 +6728,7 @@
     "mirrorUnknown": "Seit dem Start des Servers nichts von lgrai.app gehört",
     "mirrorBehind": "{n} Änderungen zurück, zuletzt empfangen {when}",
     "mirrorCurrent": "Aktuell, zuletzt empfangen {when}",
+    "mirrorWaits": "Wartet seit {when}: Der Server hat noch nicht alle Dokumente erfasst und versucht es von selbst weiter",
     "outbox": "Wartet auf das Internet",
     "org": "Diese Organisation",
     "home": "Wo sie geschrieben wird",

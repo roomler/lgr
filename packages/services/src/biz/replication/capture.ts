@@ -13,13 +13,15 @@
  *   token saved, together. A batch is cut only where the commit time changes, so a transaction's
  *   writes are never split across two.
  * - **One tailer per master**: a lease on `repl_engine`, renewed every 5 s and gone after 15.
- * - **Seeding** an org journals every document it already has, with `$setOnInsert`: a live change
- *   that got there first keeps its row.
+ * - **Seeding** an org journals every document it already has that has no row of the current journal
+ *   epoch: a live change that got there first keeps its row. ⚠ Every tick seeds each org whose journal
+ *   is not whole, by its row and never by who wrote it (#1681): one that was cut is begun again, and
+ *   goes over what the cut one reached without writing it.
  * - ⚠ **Lost history is a full re-send, never a quiet continue.** On `ChangeStreamHistoryLost`, a
  *   resume token the server no longer knows, or an invalidate, the journal epoch goes up by one, the
- *   stream restarts at now, and every document of every captured org is journaled again by UPSERT,
- *   with a fresh seq: `$setOnInsert` would keep stale rows at or below the watermark, and the changes
- *   made in the gap would never be sent. What was DELETED in the gap is in no row: the reconcile
+ *   stream restarts at now, and the next tick journals every document of every captured org again, with
+ *   a fresh seq: a row of an earlier epoch kept as it is would stand at or below the watermark, and the
+ *   changes made in the gap would never be sent. What was DELETED in the gap is in no row: the reconcile
  *   (FR-20.70, `reconcile.ts`) journals again every id lgrai.app's copy holds, so each comes as it is
  *   here or as gone.
  * - **A document with no org is never journaled** (an `ExchangeRate` with `orgId: null`), nor one of
@@ -132,7 +134,7 @@ export async function releaseLease(db: Db, me: string): Promise<void> {
   await db.collection<any>(ENGINE).updateOne({ _id: ENGINE_ID, holder: me }, { $unset: { holder: '', heartbeatAt: '' } })
 }
 
-async function engineDoc(db: Db): Promise<{ journalEpoch: number; resumeToken?: unknown }> {
+export async function engineDoc(db: Db): Promise<{ journalEpoch: number; resumeToken?: unknown }> {
   const e = await db.collection<any>(ENGINE).findOne({ _id: ENGINE_ID })
   return { journalEpoch: e?.journalEpoch ?? 1, resumeToken: e?.resumeToken ?? undefined }
 }
@@ -257,12 +259,69 @@ export class LeaseLostError extends Error {
   }
 }
 
+/** Whether the org's journal holds every document it has at `journalEpoch`: only then is a page of it built. */
+export function journalWhole(row: { seededAt?: unknown; seededEpoch?: number } | null | undefined, journalEpoch: number): boolean {
+  return !!row?.seededAt && row.seededEpoch === journalEpoch
+}
+
 /**
- * Journal every document `orgId` has in the captured collections. `upsert`: after lost history,
- * every row is rewritten with a fresh seq; otherwise `$setOnInsert`, so a live change keeps its row.
+ * #1681: since when the journal of an org written here is not whole, or null when it is: since its row was made at a
+ * first seeding, since the history was lost after it, and never from before the org's home came here.
  */
-export async function seedOrg(db: Db, orgId: unknown, mode: 'insert-only' | 'upsert'): Promise<number> {
-  const { journalEpoch } = await engineDoc(db)
+export function unseededSince(row: any, engine: any, homeSince?: Date | string | null): Date | null {
+  if (journalWhole(row, engine?.journalEpoch ?? 1)) return null
+  const at = row?.seededAt ? engine?.epochAt ?? row.seededAt : row?._id?.getTimestamp?.()
+  const times = [at, homeSince].filter(Boolean).map(t => new Date(t).getTime()).filter(Number.isFinite)
+  return new Date(times.length ? Math.max(...times) : Date.now())
+}
+
+const docKey = (id: unknown) => `${typeof id}|${String(id)}`
+
+/**
+ * Journal those of `ids` that have no row of `journalEpoch` yet, in one transaction with their seqs, like a tailer
+ * batch: no seq is drawn without its row, and none becomes visible below one already seen. False once the org is no
+ * longer captured. ⚠ Both writes of an org's journal advance its row, so a batch of the tailer, or another process
+ * seeding the same org, that commits in between makes this one read again (a write conflict).
+ */
+async function seedPage(db: Db, orgId: unknown, coll: string, ids: unknown[], journalEpoch: number): Promise<boolean> {
+  const session = db.client.startSession()
+  try {
+    return await session.withTransaction(async () => {
+      const kept = await db.collection<any>(JOURNAL).find({ orgId, coll, docId: { $in: ids }, journalEpoch: { $gte: journalEpoch } }, { session, projection: { docId: 1 } }).toArray()
+      const has = new Set(kept.map(k => docKey(k.docId)))
+      const missing = ids.filter(id => !has.has(docKey(id)))
+      if (!missing.length) return true
+      const now = new Date()
+      const r = await db.collection<any>(ORGS).findOneAndUpdate({ orgId, enabled: true }, { $inc: { seq: missing.length }, $set: { updatedAt: now } }, { session, returnDocument: 'after' })
+      if (!r) return false
+      const first = r.seq - missing.length + 1
+      await db.collection(JOURNAL).bulkWrite(
+        missing.map((docId, i) => ({
+          updateOne: {
+            filter: { orgId, coll, docId },
+            update: { $set: { seq: first + i, op: 'upsert', changedFields: [], clusterTime: now, journalEpoch, updatedAt: now } },
+            upsert: true,
+          },
+        })) as any[],
+        { session, ordered: true },
+      )
+      return true
+    })
+  } finally {
+    await session.endSession()
+  }
+}
+
+/**
+ * Journal every document `orgId` has in the captured collections that has no row of `journalEpoch`, and say that its
+ * journal is whole at it. Returns how many documents it went over.
+ *
+ * ⚠ Cut anywhere, it is begun again and ends the same (#1681). A row of this epoch is kept: a page carries the document
+ * as it is when the page is built, so a document changed since needs no other row, one deleted since goes as gone, and
+ * the tailer journals each change made meanwhile. Two at once do no harm: each writes only what the other has not, and
+ * one of an epoch that is over neither writes over the rows of the new one nor says the org is whole at it.
+ */
+export async function seedOrg(db: Db, orgId: unknown, journalEpoch: number): Promise<number> {
   let total = 0
   for (const c of capturedCollections().values()) {
     const filter = c.orgPath === '_id' ? { _id: orgId } : { orgId }
@@ -270,48 +329,47 @@ export async function seedOrg(db: Db, orgId: unknown, mode: 'insert-only' | 'ups
     for (;;) {
       const page = await db.collection<any>(c.coll).find(after === undefined ? filter : { $and: [filter, { _id: { $gt: after } }] }, { projection: { _id: 1 } }).sort({ _id: 1 }).limit(SEED_PAGE).toArray()
       if (!page.length) break
-      const r = await db.collection<any>(ORGS).findOneAndUpdate({ orgId }, { $inc: { seq: page.length } }, { returnDocument: 'after' })
-      if (!r) return total
-      let seq = r.seq - page.length
-      const now = new Date()
-      const ops = page.map(d => {
-        seq++
-        const row = { seq, op: 'upsert', changedFields: [], clusterTime: now, journalEpoch, updatedAt: now }
-        return {
-          updateOne: {
-            filter: { orgId, coll: c.coll, docId: d._id },
-            update: mode === 'upsert' ? { $set: row } : { $setOnInsert: row },
-            upsert: true,
-          },
-        }
-      })
-      await db.collection(JOURNAL).bulkWrite(ops, { ordered: false })
+      if (!(await seedPage(db, orgId, c.coll, page.map(d => d._id), journalEpoch))) return total
       total += page.length
       after = page[page.length - 1]._id
     }
   }
-  // FR-20.70 (P3-7f): a first seeding starts a copy from nothing, so there is nothing on lgrai.app to
-  // reconcile at this epoch. After lost history (`upsert`) the epoch has moved past it, and it waits.
-  const reconciled = mode === 'insert-only' ? { reconciledEpoch: journalEpoch } : {}
-  await db.collection<any>(ORGS).updateOne({ orgId }, { $set: { seededAt: new Date(), seededEpoch: journalEpoch, ...reconciled } })
+  await db.collection<any>(ORGS).updateOne({ orgId, seededEpoch: { $not: { $gt: journalEpoch } } }, { $set: { seededAt: new Date(), seededEpoch: journalEpoch } })
   return total
 }
 
-/** Capture `orgIds` from now on: rows made for the new ones, and those seeded. Returns the newly seeded. */
-export async function enableOrgs(db: Db, orgIds: unknown[]): Promise<unknown[]> {
-  const fresh: unknown[] = []
+/**
+ * Capture `orgIds` from now on: a row made for each new one, and every one whose journal is not whole seeded, whoever
+ * made its row and whatever cut it before (#1681). Returns those seeded. One that fails keeps no other from its
+ * journal; then it throws, so that the job says it, and the next tick begins that one again.
+ *
+ * `epoch`: the journal epoch the caller read together with the stream's starting point (`captureTick`).
+ */
+export async function enableOrgs(db: Db, orgIds: unknown[], epoch?: number): Promise<unknown[]> {
+  const journalEpoch = epoch ?? (await engineDoc(db)).journalEpoch
   for (const orgId of orgIds) {
-    const r = await db.collection<any>(ORGS).updateOne({ orgId }, { $setOnInsert: { orgId, enabled: true, seq: 0 } }, { upsert: true })
-    if (r.upsertedCount) fresh.push(orgId)
+    // FR-20.70 (P3-7f): the first pages of an org start its copy, so at the epoch it is first captured at there is
+    // nothing to reconcile. Said here and not when it is seeded: with history lost in between, what was deleted in the
+    // gap may be in no row, and the reconcile has to run.
+    await db.collection<any>(ORGS).updateOne({ orgId }, { $setOnInsert: { orgId, enabled: true, seq: 0, reconciledEpoch: journalEpoch } }, { upsert: true })
   }
-  for (const orgId of fresh) {
-    const n = await seedOrg(db, orgId, 'insert-only')
-    logger.info({ orgId: String(orgId), documents: n }, 'Replication: an org is captured, its documents journaled')
+  const rows = await db.collection<any>(ORGS).find({ orgId: { $in: orgIds }, enabled: true }, { projection: { orgId: 1, seededAt: 1, seededEpoch: 1 } }).toArray()
+  const seeded: unknown[] = []
+  const failed: string[] = []
+  for (const { orgId } of rows.filter(r => !journalWhole(r, journalEpoch))) {
+    try {
+      const n = await seedOrg(db, orgId, journalEpoch)
+      seeded.push(orgId)
+      logger.info({ orgId: String(orgId), documents: n }, 'Replication: an org is captured, its documents journaled')
+    } catch (e: any) {
+      failed.push(`${String(orgId)} (${e?.message ?? e})`)
+    }
   }
-  return fresh
+  if (failed.length) throw new Error(`not journaled, begun again at the next tick: ${failed.join('; ')}`)
+  return seeded
 }
 
-/** Lost history (FR-20.61): the epoch up by one, the stream from now, every captured org again by upsert. */
+/** Lost history (FR-20.61): the epoch up by one and the stream from now; the next tick finds no org whole and seeds each again. */
 export async function historyLost(db: Db, me: string, reason: string): Promise<number> {
   const r = await db.collection<any>(ENGINE).findOneAndUpdate(
     { _id: ENGINE_ID, holder: me },
@@ -321,12 +379,6 @@ export async function historyLost(db: Db, me: string, reason: string): Promise<n
   if (!r) throw new LeaseLostError()
   logger.error({ journalEpoch: r.journalEpoch, reason }, 'Replication: the change history was lost; the journal epoch goes up and every document is journaled again')
   return r.journalEpoch
-}
-
-async function reseedAll(db: Db): Promise<void> {
-  for (const row of await db.collection<any>(ORGS).find({ enabled: true }, { projection: { orgId: 1 } }).toArray()) {
-    await seedOrg(db, row.orgId, 'upsert')
-  }
 }
 
 /**
@@ -437,8 +489,8 @@ export async function tail(o: TailerOptions): Promise<void> {
       o.signal?.removeEventListener('abort', close)
       await stream.close().catch(() => {})
     }
-    // A new stream from now, then every document again: a write during the re-seed is in the stream.
+    // A new stream from now. The tick journals every document again, after it: a write during that is in the stream, and
+    // the lease is renewed meanwhile. ⚠ Never here: a stop in the middle left the orgs unseeded for good (#1681).
     await establishToken(db, me)
-    await reseedAll(db)
   }
 }

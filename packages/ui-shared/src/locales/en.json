@@ -6629,6 +6629,7 @@
     },
     "alarm": {
       "mirror_lag": "lgrai.app's copy {age} behind",
+      "mirror_unseeded": "lgrai.app's copy waits {age} for the server to go through the documents",
       "backup_stale": "Last backup {age} ago",
       "backup_none": "No backup yet",
       "disk_low": "Disk {pct}% free",
@@ -6727,6 +6728,7 @@
     "mirrorUnknown": "Not heard from lgrai.app since the server started",
     "mirrorBehind": "{n} changes behind, last received {when}",
     "mirrorCurrent": "Up to date, last received {when}",
+    "mirrorWaits": "Waits since {when}: the server has not gone through all documents yet, and tries again by itself",
     "outbox": "Waiting for the internet",
     "org": "This organization",
     "home": "Where it is written",

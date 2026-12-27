@@ -20,11 +20,12 @@ import { hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { config, nodeRole } from 'config'
 import { mongoose } from 'db/connection'
-import { BackupRun, Desktop, FiscalDevice, OrgHome, Outbox, ReplOrg } from 'db/models'
+import { BackupRun, Desktop, FiscalDevice, OrgHome, Outbox, ReplEngine, ReplOrg } from 'db/models'
 import { thisNode } from 'db/home/home'
 import { currentLan } from '../desktop/desktop.service.js'
 import { lastSelfAnswer } from '../home/series-lock.service.js'
-import { captureOn } from '../replication/engine.js'
+import { ENGINE_ID, unseededSince } from '../replication/capture.js'
+import { JOURNALED_STATES, captureOn } from '../replication/engine.js'
 import { inspectionOf, inspectionView, type TunnelReach } from './inspection.service.js'
 import { ALARM_AT } from './node-alarms.js'
 
@@ -89,9 +90,10 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
   const sup = await readSupervisor()
   const writtenAt = sup?.writtenAt ? new Date(sup.writtenAt) : null
   const org = oid(orgId)
-  const [home, repl, backup, outboxQueued, devices, desktops, inspection]: [any, any, any, number, any[], any[], Awaited<ReturnType<typeof inspectionOf>>] = await Promise.all([
-    OrgHome.findOne({ orgId: org }, { home: 1, epoch: 1, state: 1, seriesFrozen: 1 }).lean(),
-    ReplOrg.findOne({ orgId: org }, { seq: 1, reconciledEpoch: 1 }).lean(),
+  const [home, repl, engine, backup, outboxQueued, devices, desktops, inspection]: [any, any, any, any, number, any[], any[], Awaited<ReturnType<typeof inspectionOf>>] = await Promise.all([
+    OrgHome.findOne({ orgId: org }, { home: 1, epoch: 1, state: 1, seriesFrozen: 1, since: 1 }).lean(),
+    ReplOrg.findOne({ orgId: org }, { seq: 1, seededAt: 1, seededEpoch: 1 }).lean(),
+    ReplEngine.findById(ENGINE_ID, { journalEpoch: 1, epochAt: 1 }).lean(),
     BackupRun.findOne({ orgId: org, status: 'completed', completedAt: { $exists: true } }, { completedAt: 1 }).sort({ completedAt: -1 }).lean(),
     Outbox.countDocuments({ orgId: org, state: { $in: ['queued', 'sending'] } }),
     FiscalDevice.find({ orgId: org, isActive: { $ne: false } }, { name: 1, deviceNumber: 1, manufacturer: 1, connectionType: 1, status: 1 }).lean(),
@@ -208,6 +210,8 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
       home: home ? { here: home.home === thisNode(), state: home.state, epoch: home.epoch, numberingLocked: !!home.seriesFrozen?.since } : null,
       capture: captureOn(),
       journalHead: head,
+      // #1681: since when this server has not journaled all of the org's documents: until it has, its copy gets nothing.
+      unseededSince: engine && captureOn() && home?.home === thisNode() && JOURNALED_STATES.includes(home.state) ? unseededSince(repl, engine, home.since) : null,
       // As lgrai.app last said it: null when it has not been heard from this start.
       mirror: mirror ? { watermark, behind: Math.max(0, head - (watermark ?? 0)), lastPageAt: mirror.lastPageAt ?? null, heardAt: self!.at } : null,
       lastBackupAt: backup?.completedAt ?? null,

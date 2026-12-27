@@ -486,6 +486,8 @@ const licenceText = computed(() => {
   return t('serverStatus.licenceText', { plan: l.plan ?? '—', through: l.paidThrough ?? '—' })
 })
 const mirrorText = computed(() => {
+  // #1681: the server has not journaled all documents: nothing is sent, whatever lgrai.app last said.
+  if (s.value?.org?.unseededSince) return t('serverStatus.mirrorWaits', { when: when(s.value.org.unseededSince) })
   const m = s.value?.org?.mirror
   if (!m) return t('serverStatus.mirrorUnknown')
   return m.behind ? t('serverStatus.mirrorBehind', { n: m.behind, when: m.lastPageAt ? when(m.lastPageAt) : '—' }) : t('serverStatus.mirrorCurrent', { when: m.lastPageAt ? when(m.lastPageAt) : '—' })
