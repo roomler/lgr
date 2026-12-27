@@ -21,6 +21,13 @@ import { analyticTrialBalance, trialBalance } from './books-ledger.js'
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 
+/**
+ * Parts that may differ and stop nothing, and are said: the chart and the analytic tree of a store imported for months
+ * keep what the accountant has since taken out of hers, and a fresh import never had it. Whatever an entry books on is
+ * proven with the entry, which names it by its code and its path.
+ */
+export const MAY_DIFFER: readonly string[] = ['chart', 'analytics']
+
 /** What two imports of one file write differently, in every model and in one. */
 const EVERYWHERE = ['_id', '__v', 'orgId', 'createdAt', 'updatedAt']
 const IGNORED: Readonly<Record<string, readonly string[]>> = {
@@ -40,7 +47,9 @@ const IGNORED: Readonly<Record<string, readonly string[]>> = {
 type Names = ReadonlyMap<string, string>
 
 /** A value as text: keys in order, dates as ISO, an id as what it stands for. */
-function textOf(value: unknown, names: Names, ignored: ReadonlySet<string>): string {
+const textOf = (value: unknown, names: Names, ignored: ReadonlySet<string>): string => JSON.stringify(plainOf(value, names, ignored))
+
+function plainOf(value: unknown, names: Names, ignored: ReadonlySet<string>): any {
   const plain = (v: any): unknown => {
     if (v === null || v === undefined) return null
     if (v instanceof Date) return v.toISOString()
@@ -49,7 +58,7 @@ function textOf(value: unknown, names: Names, ignored: ReadonlySet<string>): str
     if (typeof v !== 'object') return v
     return Object.fromEntries(Object.keys(v).filter(k => !ignored.has(k) && v[k] !== undefined && v[k] !== null).sort().map(k => [k, plain(v[k])]))
   }
-  return JSON.stringify(plain(value))
+  return plain(value)
 }
 
 /** One part of the books: for each bucket (a month, a root), the hash of each row. */
@@ -63,12 +72,22 @@ const put = (part: Part, bucket: string, hash: string) => {
   else part.set(bucket, [hash])
 }
 
+/** What an entry can point at, by what it stands for. */
+async function namesOf(orgId: string, storeId: string): Promise<Map<string, string>> {
+  const names = new Map<string, string>([[orgId, 'own'], [storeId, 'own']])
+  for (const a of await Account.find({ orgId }, { code: 1 }).lean<any[]>()) names.set(String(a._id), `account ${a.code}`)
+  for (const a of await AccountingAnalytic.find({ orgId }, { path: 1 }).lean<any[]>()) names.set(String(a._id), `analytic ${a.path}`)
+  for (const b of await BankAccount.find({ orgId }, { accountNumber: 1 }).lean<any[]>()) names.set(String(b._id), `bank account ${b.accountNumber}`)
+  for (const f of await FixedAsset.find({ orgId }, { importKey: 1 }).lean<any[]>()) if (f.importKey) names.set(String(f._id), `asset ${f.importKey}`)
+  return names
+}
+
 /**
  * The share `orgId` holds. `storeId` is the store it is the share of: its id and the holder's own are one name, since an
  * entry no series names carries the id of the org that holds it.
  */
 export async function booksContentOf(orgId: string, storeId: string): Promise<BooksContent> {
-  const names = new Map<string, string>([[orgId, 'own'], [storeId, 'own']])
+  const names = await namesOf(orgId, storeId)
   const content: BooksContent = new Map()
   const read = async (part: string, model: any, name: string, filter: Record<string, unknown>, bucketOf: (row: any) => string, more?: (row: any) => unknown) => {
     const ignored = new Set([...EVERYWHERE, ...(IGNORED[name] ?? [])])
@@ -81,10 +100,6 @@ export async function booksContentOf(orgId: string, storeId: string): Promise<Bo
     }
     content.set(part, out)
   }
-
-  // Everything an entry can point at is named first.
-  for (const a of await Account.find({ orgId }, { code: 1 }).lean<any[]>()) names.set(String(a._id), `account ${a.code}`)
-  for (const a of await AccountingAnalytic.find({ orgId }, { path: 1 }).lean<any[]>()) names.set(String(a._id), `analytic ${a.path}`)
 
   await read('chart', Account, 'Account', {}, () => 'chart')
   await read('analytics', AccountingAnalytic, 'AccountingAnalytic', {}, a => a.root)
@@ -208,4 +223,34 @@ export async function compareDeclarations(storeId: string, homeId: string): Prom
   }
   for (const month of home.keys()) if (!store.has(month)) differs.push(month)
   return { months: store.size, differs }
+}
+
+/**
+ * Why entries of `months` are not the same: the FIELDS that differ, by name, and in how many entries both orgs hold under
+ * one key. Never a value. Read only once the proof has failed, to tell an old import's wording from a changed amount.
+ */
+export async function fieldsThatDiffer(storeId: string, homeId: string, months: readonly string[]): Promise<Record<string, number>> {
+  const ignored = new Set([...EVERYWHERE, ...IGNORED.JournalEntry])
+  const range = months.map(m => { const [y, n] = m.slice(0, 7).split('-').map(Number); return { date: { $gte: new Date(Date.UTC(y, n - 1, 1)), $lt: new Date(Date.UTC(y, n, 1)) } } })
+  const out: Record<string, number> = {}
+  if (!range.length) return out
+  const read = async (orgId: string) => {
+    const names = await namesOf(orgId, storeId)
+    const rows = new Map<string, Record<string, string>>()
+    for await (const e of JournalEntry.find({ orgId, sourceModule: BOOKS_IMPORT, $or: range } as any).lean<any>().cursor()) {
+      const { lines = [], ...head } = plainOf(e, names, ignored)
+      const fields: Record<string, string> = { 'lines (how many)': String(lines.length) }
+      for (const [k, v] of Object.entries(head)) fields[k] = JSON.stringify(v)
+      lines.forEach((l: any) => { for (const [k, v] of Object.entries(l)) fields[`lines.${k}`] = `${fields[`lines.${k}`] ?? ''}${JSON.stringify(v)};` })
+      rows.set(`${e.date.toISOString()}|${e.type}|${e.importKey ?? ''}`, fields)
+    }
+    return rows
+  }
+  const [a, b] = [await read(storeId), await read(homeId)]
+  for (const [key, fields] of a) {
+    const other = b.get(key)
+    if (!other) continue
+    for (const k of new Set([...Object.keys(fields), ...Object.keys(other)])) if (fields[k] !== other[k]) out[k] = (out[k] ?? 0) + 1
+  }
+  return out
 }

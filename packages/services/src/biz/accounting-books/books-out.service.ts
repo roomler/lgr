@@ -33,7 +33,7 @@ import { bundleContents, digest } from '../org-drop/org-drop.service.js'
 import { BOOKS_NEVER_CLONED } from '../org-clone/policy.js'
 import { clearVaultCache } from '../personal-data/personal-data.service.js'
 import { KEY_MODEL } from '../personal-data/sealed-paths.js'
-import { compareBooks, compareDeclarations, compareTrialBalances, booksContentOf, digestOf, type ProvenPart } from './books-proof.js'
+import { MAY_DIFFER, compareBooks, compareDeclarations, compareTrialBalances, booksContentOf, digestOf, fieldsThatDiffer, type ProvenPart } from './books-proof.js'
 import { isImportedAsset } from './fixed-asset-register.js'
 import { SALES_POSTING_RULES } from './posting-rule-seed.js'
 import { postingRulesOf } from './posting-rule.service.js'
@@ -88,7 +88,7 @@ export interface BooksOutPlan {
   shadow: { entries: number; vatRows: number }
   /** What stands in the way, all of it: empty, and only then, an execute writes. */
   refusals: { code: string; detail: string }[]
-  proof?: { parts: ProvenPart[]; trialBalance: { years: number[]; differs: string[] }; declarations: { months: number; differs: string[] } }
+  proof?: { parts: ProvenPart[]; trialBalance: { years: number[]; differs: string[] }; declarations: { months: number; differs: string[] }; /** When entries differ: which fields, in how many. */ fields?: Record<string, number> }
   /** A run that stopped part way: what it had listed, and how much of it is left. */
   resumes?: { startedAt: string; listed: number; left: number }
   backup?: { date: string; completedAt: string }
@@ -338,7 +338,9 @@ async function planned(request: BooksOutRequest): Promise<Planned> {
     const [parts, balances, declarations] = [compareBooks(await booksContentOf(storeId, storeId), homeContent), await compareTrialBalances(storeId, homeId), await compareDeclarations(storeId, homeId)]
     plan.proof = { parts, trialBalance: balances, declarations }
     if (!total) refuse('nothing_to_take', `${store.slug} holds no books`)
-    for (const p of parts) if (p.differs.length) refuse('not_the_same', `${p.part}: ${p.differs.slice(0, 12).map(d => `${d.bucket} (${d.onlyStore} only in ${store.slug}, ${d.onlyHome} only in ${home.slug})`).join(', ')}${p.differs.length > 12 ? ` and ${p.differs.length - 12} more` : ''}`)
+    for (const p of parts) if (p.differs.length && !MAY_DIFFER.includes(p.part)) refuse('not_the_same', `${p.part}: ${p.differs.slice(0, 12).map(d => `${d.bucket} (${d.onlyStore} only in ${store.slug}, ${d.onlyHome} only in ${home.slug})`).join(', ')}${p.differs.length > 12 ? ` and ${p.differs.length - 12} more` : ''}`)
+    const entries = parts.find(p => p.part === 'entries')!.differs
+    if (entries.length) plan.proof.fields = await fieldsThatDiffer(storeId, homeId, entries.map(d => d.bucket))
     if (balances.differs.length) refuse('trial_balance_differs', balances.differs.join(', '))
     if (declarations.differs.length) refuse('declarations_differ', declarations.differs.join(', '))
     for (const made of await personMade(storeId)) refuse('made_by_a_person', made)

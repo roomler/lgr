@@ -23,6 +23,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { connectDB, disconnectDB } from '../packages/db/src/connection.js'
 import { assertScriptHome } from './lib/home-guard.js'
+import { MAY_DIFFER } from '../packages/services/src/biz/accounting-books/books-proof.js'
 import { BooksOutError, NOT_REBUILT, booksOut, defaultBundlePath, sealedStoreBundle } from '../packages/services/src/biz/accounting-books/books-out.service.js'
 
 const argv = process.argv.slice(2)
@@ -67,7 +68,8 @@ async function main(): Promise<number> {
   if (report.shadow.entries || report.shadow.vatRows) console.log(`  of them ${report.shadow.entries} entries and ${report.shadow.vatRows} register rows not in the new home: ${NOT_REBUILT.shadow}`)
   if (report.resumes) console.log(`a run of ${report.resumes.startedAt} stopped part way: it listed ${report.resumes.listed} rows, ${report.resumes.left} were left`)
   if (report.proof) {
-    for (const p of report.proof.parts) console.log(`  ${p.part}: ${p.store} here, ${p.home} there: ${p.differs.length ? `DIFFERS in ${p.differs.length}` : 'the same'}`)
+    for (const p of report.proof.parts) console.log(`  ${p.part}: ${p.store} here, ${p.home} there: ${p.differs.length ? `DIFFERS in ${p.differs.length}` : 'the same'}${p.differs.length && MAY_DIFFER.includes(p.part) ? ' (stops nothing: what an entry books on is proven with the entry)' : ''}`)
+    if (report.proof.fields) console.log(`  entries that both hold and that differ, by field: ${Object.entries(report.proof.fields).map(([k, n]) => `${k} ${n}`).join(', ') || 'none'}`)
     const { trialBalance: t, declarations: d } = report.proof
     console.log(`  trial balance ${t.years.join(', ') || 'of no year'}: ${t.differs.length ? 'DIFFERS' : 'the same'}\n  declarations of ${d.months} payroll months: ${d.differs.length ? 'DIFFER' : 'the same'}`)
   }
