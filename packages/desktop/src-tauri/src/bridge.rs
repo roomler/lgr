@@ -1281,14 +1281,12 @@ fn relay(
     match result {
         Ok(bytes) => {
             state.set_link(&device.id, DeviceLink::Idle, None);
-            socket.send(Message::Text(
-                serde_json::json!({
-                    "type": "fiscal:response",
-                    "commandId": command_id,
-                    "frame": engine.encode(&bytes),
-                })
-                .to_string(),
-            ))
+            let answer = serde_json::json!({
+                "type": "fiscal:response",
+                "commandId": command_id,
+                "frame": engine.encode(&bytes),
+            });
+            socket.send(Message::Text(with_dropped(answer, &line.dropped)))
         }
         Err(e) => {
             // ⚠ An ANSWER, never a dropped command. Saying nothing makes the hub wait out its
@@ -1299,20 +1297,30 @@ fn relay(
             // ⚠ And NOT a device `error` status: an `error` device makes the hub 503 every sale
             // once no bridge holds it. This is a per-command failure, reported as one.
             state.set_link(&device.id, DeviceLink::Idle, Some(e.clone()));
-            answer_error(socket, command_id, &e)
+            socket.send(Message::Text(with_dropped(error_answer(command_id, &e), &line.dropped)))
         }
     }
 }
 
 fn answer_error(socket: &mut HubSocket, command_id: &str, error: &str) -> Result<(), String> {
-    socket.send(Message::Text(
-        serde_json::json!({
-            "type": "fiscal:response:error",
-            "commandId": command_id,
-            "error": error,
-        })
-        .to_string(),
-    ))
+    socket.send(Message::Text(error_answer(command_id, error).to_string()))
+}
+
+fn error_answer(command_id: &str, error: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "fiscal:response:error",
+        "commandId": command_id,
+        "error": error,
+    })
+}
+
+/// #1664: the message for the hub, with what was dropped on the way to this answer, which stands in no
+/// other line of its log. Without a dropped one the message is as it was.
+fn with_dropped(mut answer: serde_json::Value, dropped: &[String]) -> String {
+    if !dropped.is_empty() {
+        answer["dropped"] = dropped.into();
+    }
+    answer.to_string()
 }
 
 /// #1664 — what one device's line has to remember from one command to the next.
@@ -1322,6 +1330,8 @@ struct Line {
     given_up: Option<Vec<u8>>,
     /// Of a Tremol, a Datecs or a Daisy. An Eltrade's driver has its own check.
     numbers: DeviceNumbers,
+    /// What the last command dropped (`HeuristicCollector::dropped`).
+    dropped: Vec<String>,
 }
 
 impl Line {
@@ -1348,6 +1358,7 @@ fn exchange(
         // that cannot be emptied goes on: `DeviceNumbers` still looks at whose answer it is.
         let _ = serial.clear(serialport::ClearBuffer::Input);
     }
+    line.dropped.clear();
     let result = if isl {
         write_frame(serial, frame).and_then(|()| read_isl(serial, frame, timeout_ms))
     } else {
@@ -1357,6 +1368,7 @@ fn exchange(
         if result.is_err() {
             collector.gave_up();
         }
+        line.dropped = collector.dropped().to_vec();
         result
     };
     line.given_up = result.is_err().then(|| frame.to_vec());
@@ -1579,8 +1591,11 @@ mod tests {
         let mut port = Port::new(vec![vec![(400, status(0x21))], vec![(200, refused(0x22))]]);
         let mut line = Line::default();
         assert_eq!(port.asks(&status(0x21), &mut line), Err("the device did not answer within 300 ms".into()));
+        assert!(line.dropped.is_empty());
         assert_eq!(port.asks(&z(0x22), &mut line), Ok(refused(0x22)), "its own refusal, inside its own budget");
-        assert!(line.given_up.is_none(), "answered: what came before it is over");
+        assert_eq!(line.dropped, ["21 20"], "said to the hub, by number and command alone");
+        assert!(port.asks(&z(0x23), &mut line).is_err());
+        assert!(line.dropped.is_empty(), "of the last command only");
     }
 
     #[test]
@@ -1649,6 +1664,15 @@ mod tests {
                 assert_eq!(port.asks(&z(n), &mut line).ok(), heard.map(refused));
             }
         }
+    }
+
+    #[test]
+    fn what_was_dropped_stands_beside_the_answer_and_only_then() {
+        let error = || error_answer("c1", "no answer");
+        assert_eq!(with_dropped(error(), &[]), error().to_string());
+        let said: serde_json::Value = serde_json::from_str(&with_dropped(error(), &["21 20".into(), "?".into()])).unwrap();
+        assert_eq!(said["dropped"], serde_json::json!(["21 20", "?"]));
+        assert_eq!(said["error"], "no answer");
     }
 
     #[test]

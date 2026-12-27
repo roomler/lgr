@@ -797,6 +797,7 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
   let readTimeout: ReturnType<typeof setTimeout> | undefined
   let collector: HeuristicCollector | undefined
   let whole = false
+  const dropped = () => (collector?.dropped().length ? { dropped: collector.dropped() } : {})
 
   try {
     const frame = Uint8Array.from(atob(frameBase64), c => c.charCodeAt(0))
@@ -826,6 +827,7 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
           type: 'fiscal:response:error',
           commandId,
           error: 'Serial read timeout (30s)',
+          ...dropped(),
         }))
       }
       return
@@ -833,7 +835,7 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
 
     if (!whole) {
       // The stream ended under us. ⚠ Never handed over as an answer: a Tremol's driver reads an empty one as accepted.
-      ws.send(JSON.stringify({ type: 'fiscal:response:error', commandId, error: 'Serial port closed while reading the answer — device disconnected' }))
+      ws.send(JSON.stringify({ type: 'fiscal:response:error', commandId, error: 'Serial port closed while reading the answer — device disconnected', ...dropped() }))
       return
     }
 
@@ -841,6 +843,7 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
       type: 'fiscal:response',
       commandId,
       frame: btoa(String.fromCharCode(...collector.bytes())),
+      ...dropped(),
     }))
     lineAnswered()
   } catch (e: any) {
@@ -849,6 +852,7 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
         type: 'fiscal:response:error',
         commandId,
         error: e.message,
+        ...dropped(),
       }))
     }
     // #1523: the line is open again, so the printer is held as before. One that only fails is said, as a dead one is.

@@ -262,7 +262,9 @@ struct Asked<'a> {
     strict: bool,
     /// The commands whose answer may still come, and whether it came in this one's time.
     late: Vec<(GivenUp, bool)>,
-    dropped: bool,
+    /// What was dropped, for the hub's log: a frame's number and command, in hex ("24 20", an ACK frame
+    /// "24"), or "?" for what names nobody. Never what it said.
+    dropped: Vec<String>,
 }
 
 impl<'a> Asked<'a> {
@@ -277,7 +279,7 @@ impl<'a> Asked<'a> {
             strict: !late.is_empty() && numbers.right.contains(&Right::Counts),
             numbers,
             late,
-            dropped: false,
+            dropped: Vec::new(),
         }
     }
 
@@ -285,10 +287,20 @@ impl<'a> Asked<'a> {
     fn take(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
         let frames = named(&self.request, bytes);
         let all = frames.len();
-        let left: Vec<Named> = frames.into_iter().filter(|f| !self.anothers(f)).collect();
+        let mut left = Vec::new();
+        for frame in frames {
+            if self.anothers(&frame) {
+                let command = frame.command.map(|c| format!(" {c:02x}")).unwrap_or_default();
+                self.drops(format!("{:02x}{command}", frame.number));
+            } else {
+                left.push(frame);
+            }
+        }
         self.strict |= left.len() < all;
         if self.strict && left.is_empty() {
-            self.dropped = true;
+            if all == 0 {
+                self.drops("?".into());
+            }
             return None;
         }
         // The device does one command after the other, so whatever came before this one is over.
@@ -296,6 +308,13 @@ impl<'a> Asked<'a> {
         self.numbers.missed = 0;
         self.numbers.answered = Some((self.number, self.command));
         Some(if self.strict { left.into_iter().flat_map(|f| bytes[f.at].to_vec()).collect() } else { bytes.to_vec() })
+    }
+
+    fn drops(&mut self, what: String) {
+        // The bytes are looked at again with each piece that comes.
+        if !self.dropped.contains(&what) {
+            self.dropped.push(what);
+        }
     }
 
     /// Whether this frame is another command's. Notes what it says of the device's numbers.
@@ -337,7 +356,7 @@ impl<'a> Asked<'a> {
         let numbers = &mut *self.numbers;
         numbers.given_up = self.late.iter().filter(|(_, came)| !came).map(|(c, _)| c.clone()).collect();
         numbers.given_up.push(GivenUp { number: self.number, command: self.command, at: Instant::now() });
-        if self.dropped {
+        if !self.dropped.is_empty() {
             numbers.missed += 1;
             if numbers.missed == 2 {
                 numbers.all(Right::NotOurs);
@@ -370,6 +389,11 @@ impl<'a> HeuristicCollector<'a> {
     /// The budget is over, or the line failed.
     pub fn gave_up(&mut self) {
         self.asked.gave_up();
+    }
+
+    /// What was dropped (`Asked::dropped`), for the hub's log: nobody else hears of it.
+    pub fn dropped(&self) -> &[String] {
+        &self.asked.dropped
     }
 
     pub fn push(&mut self, chunk: &[u8]) -> Collect {
@@ -725,6 +749,7 @@ mod tests {
         let refused = ack(0x25, 0x32);
         assert_eq!(c.push(&refused[..3]), Collect::More);
         assert_eq!(c.push(&refused[3..]), Collect::Frame);
+        assert_eq!(c.dropped(), ["24 20"], "once, however often the bytes were looked at");
         assert_eq!(c.bytes(), refused);
     }
 

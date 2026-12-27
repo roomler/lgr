@@ -106,7 +106,8 @@ export class Asked {
   private strict: boolean
   private readonly late: GivenUp[]
   private readonly came = new Set<GivenUp>()
-  private dropped = false
+  /** What was dropped: a frame's number and command, in hex ("24 20", an ACK frame "24"), or "?" for what names nobody. Never what it said. */
+  readonly dropped = new Set<string>()
 
   constructor(private readonly request: Uint8Array, private readonly numbers: DeviceNumbers) {
     this.late = numbers.late()
@@ -116,10 +117,14 @@ export class Asked {
   /** What of `bytes` is this command's answer, or null: dropped, and the wait goes on. */
   take(bytes: Uint8Array): Uint8Array | null {
     const frames = named(this.request, bytes)
-    const left = frames.filter(f => !this.anothers(f))
+    const left = frames.filter((f) => {
+      const its = !this.anothers(f)
+      if (!its) this.dropped.add([f.number, f.command].flatMap(b => b?.toString(16).padStart(2, '0') ?? []).join(' '))
+      return its
+    })
     this.strict ||= left.length < frames.length
     if (this.strict && !left.length) {
-      this.dropped = true
+      if (!frames.length) this.dropped.add('?')
       return null
     }
     // The device does one command after the other, so whatever came before this one is over.
@@ -158,7 +163,7 @@ export class Asked {
     // An answer comes once: said again, that number is the device's habit.
     unanswered.list = unanswered.list.filter(c => !this.came.has(c))
     unanswered.list.push({ number: this.request[2], command: this.request[3], at: Date.now() })
-    if (this.dropped && ++this.numbers.missed === 2) this.numbers.all(NOT_OURS)
+    if (this.dropped.size && ++this.numbers.missed === 2) this.numbers.all(NOT_OURS)
   }
 }
 
@@ -185,6 +190,11 @@ export class HeuristicCollector {
 
   bytes(): Uint8Array {
     return this.answer ?? new Uint8Array(0)
+  }
+
+  /** What was dropped (`Asked.dropped`), for the server's log: nobody else hears of it. */
+  dropped(): string[] {
+    return [...this.asked.dropped]
   }
 
   /** The budget is over, or the line failed. */

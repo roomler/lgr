@@ -129,7 +129,8 @@ export class Asked {
   private strict: boolean
   private readonly late: GivenUp[]
   private readonly came = new Set<GivenUp>()
-  private dropped = false
+  /** What was dropped: a frame's number and command, in hex ("24 20", an ACK frame "24"), or "?" for what names nobody. Never what it said. */
+  readonly dropped = new Set<string>()
 
   constructor(private readonly request: Uint8Array, private readonly numbers: DeviceNumbers) {
     this.late = numbers.late()
@@ -139,10 +140,14 @@ export class Asked {
   /** What of `bytes` is this command's answer, or null: dropped, and the wait goes on. */
   take(bytes: Uint8Array): Uint8Array | null {
     const frames = named(this.request, bytes)
-    const left = frames.filter(f => !this.anothers(f))
+    const left = frames.filter((f) => {
+      const its = !this.anothers(f)
+      if (!its) this.dropped.add([f.number, f.command].flatMap(b => b?.toString(16).padStart(2, '0') ?? []).join(' '))
+      return its
+    })
     this.strict ||= left.length < frames.length
     if (this.strict && !left.length) {
-      this.dropped = true
+      if (!frames.length) this.dropped.add('?')
       return null
     }
     // The device does one command after the other, so whatever came before this one is over.
@@ -181,7 +186,7 @@ export class Asked {
     // An answer comes once: said again, that number is the device's habit.
     unanswered.list = unanswered.list.filter(c => !this.came.has(c))
     unanswered.list.push({ number: this.request[2], command: this.request[3], at: Date.now() })
-    if (this.dropped && ++this.numbers.missed === 2) this.numbers.all(NOT_OURS)
+    if (this.dropped.size && ++this.numbers.missed === 2) this.numbers.all(NOT_OURS)
   }
 }
 
@@ -191,6 +196,18 @@ export class LateAnswerError extends Error {
     super('Fiscal device timeout: what came may be the answer to an earlier command, so nobody knows whether the device did this one')
     this.name = 'LateAnswerError'
   }
+}
+
+/** How `Asked.dropped` says one: ⚠ a till's word is checked against it, so nothing of an answer gets into the log. */
+const DROPPED = /^(\?|[0-9a-f]{2}( [0-9a-f]{2})?)$/
+
+/**
+ * One line in the log for each command that dropped something. ⚠ Whether a device gives our number back is seen from the
+ * answers in the log, and one that was dropped here, in the page or in the till's shell stands in no other line.
+ */
+export function noteDropped(deviceId: string | undefined, request: Uint8Array, by: 'server' | 'till', said: Iterable<unknown>): void {
+  const dropped = [...said].filter(s => typeof s === 'string' && DROPPED.test(s)).slice(0, 8)
+  if (dropped.length) logger.warn({ deviceId, by, command: toHex(request.subarray(2, 4)), dropped }, 'Fiscal answer of another command dropped')
 }
 
 /**
@@ -209,7 +226,7 @@ function unansweredOf(deviceId: string): Unanswered {
 export class CommandNumbers extends DeviceNumbers {
   private seq: number | null = null
 
-  constructor(deviceId: string, private readonly span: number) {
+  constructor(readonly deviceId: string, private readonly span: number) {
     super(unansweredOf(deviceId))
   }
 
@@ -226,7 +243,7 @@ export class OwnAnswer {
   private chunks: Uint8Array[] = []
   private readonly asked: Asked
 
-  constructor(private readonly request: Uint8Array, numbers: CommandNumbers) {
+  constructor(private readonly request: Uint8Array, private readonly numbers: CommandNumbers) {
     this.asked = new Asked(request, numbers)
   }
 
@@ -237,15 +254,15 @@ export class OwnAnswer {
 
   /** The answer, or null: nothing of it so far, and the wait goes on. ⚠ The bytes are kept: the start of the answer may stand behind what was dropped. */
   take(): Buffer | null {
-    const bytes = Buffer.concat(this.chunks)
-    const own = this.asked.take(bytes)
-    if (own) return Buffer.from(own)
-    logger.warn({ request: toHex(this.request.subarray(0, 4)), answer: toHex(bytes.subarray(0, 96)) }, 'Fiscal answer of an earlier command dropped')
-    return null
+    const own = this.asked.take(Buffer.concat(this.chunks))
+    if (!own) return null
+    noteDropped(this.numbers.deviceId, this.request, 'server', this.asked.dropped)
+    return Buffer.from(own)
   }
 
   /** The budget is over. */
   gaveUp(): void {
+    noteDropped(this.numbers.deviceId, this.request, 'server', this.asked.dropped)
     this.asked.gaveUp()
   }
 }
@@ -292,8 +309,8 @@ export class BridgedCommands {
       throw e
     }
     const own = asked.take(bytes)
+    noteDropped(this.numbers.deviceId, frame, 'server', asked.dropped)
     if (own) return Buffer.from(own)
-    logger.warn({ request: toHex(frame.subarray(0, 4)), answer: toHex(bytes.subarray(0, 96)) }, 'Fiscal answer of an earlier command: this one is in doubt')
     this.behind = true
     asked.gaveUp()
     throw new LateAnswerError()

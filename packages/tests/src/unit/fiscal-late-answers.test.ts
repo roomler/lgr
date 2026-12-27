@@ -6,7 +6,7 @@
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { createServer, type Server, type Socket } from 'node:net'
 import { CMD, DatecsFiscalPrinter, buildFrame } from 'fiscal/datecs'
 import { fiscalFailure } from 'fiscal/errors'
@@ -16,6 +16,7 @@ import * as server from 'fiscal/late-answers'
 import { TREMOL_CMD, TremolFiscalPrinter, buildTremolFrame } from 'fiscal/tremol'
 import { WebSocketFiscalPrinter } from 'fiscal/ws-fiscal-printer'
 import { WsTremolFiscalPrinter } from 'fiscal/ws-tremol-printer'
+import { logger } from 'services/logger'
 import * as thePage from '../../../ui-shared/src/composables/fiscalWhoseAnswer'
 import { zMayHavePrinted } from '../../../api/src/invoicing/lib/owed-z'
 import { captureRejection } from '../helpers/capture-rejection'
@@ -359,8 +360,11 @@ class HubSocket {
   onopen: any; onmessage: any; onclose: any; onerror: any
   waiting = new Map<string, { resolve: (b: Buffer) => void; reject: (e: Error) => void }>()
   constructor() { hub = this; realSetTimeout(() => this.onopen?.(), 0) }
+  /** What the page said was dropped, one entry for each command that dropped something. */
+  dropped: unknown[] = []
   send(raw: string) {
     const m = JSON.parse(raw)
+    if ('dropped' in m) this.dropped.push(m.dropped)
     if (m.type === 'fiscal:bridge:register') realSetTimeout(() => this.say({ type: 'fiscal:bridge:registered', manufacturer: 'tremol' }), 0)
     const w = this.waiting.get(m.commandId)
     if (m.type === 'fiscal:response') w?.resolve(Buffer.from(m.frame, 'base64'))
@@ -488,6 +492,32 @@ for (const [name, make, way] of [
     })
   })
 }
+
+describe('what was dropped is said', () => {
+  /** The third command, a status, is given up and its answer comes as the fourth one waits. The fifth is given up too, and the sixth hears a NAK alone. */
+  const late: Does = (f, n) => (n === 3 ? null : n === 4 ? [at(1, tremolSays(statusNo(3), 'x')), at(20, ack(f[2]))] : n === 5 ? null : n === 6 ? [at(1, NAK)] : [at(1, ack(f[2]))])
+  const run = async (driver: any) => { for (let n = 1; n <= 6; n++) await (n === 3 ? driver.getStatus() : driver.closeNonFiscalReceipt().catch(() => {})) }
+
+  it('by the page, beside its answer or its error, by number and command alone', async () => {
+    const line = page()
+    const { driver } = await line.open('tremol', late)
+    await run(driver)
+    expect(hub.dropped).toEqual([['23 20'], ['?']])
+    await line.close()
+  })
+
+  it('by the server, in its log, once for each command', async () => {
+    const line = tcp()
+    const { driver } = await line.open('tremol', late)
+    const warned = spyOn(logger, 'warn')
+    try {
+      await run(driver)
+      const said = warned.mock.calls.map(c => c[0] as any).filter(c => c.dropped)
+      expect(said.map(c => [c.by, c.deviceId.startsWith('late-'), c.dropped])).toEqual([['server', true, ['23 20']], ['server', true, ['?']]])
+    } finally { warned.mockRestore() }
+    await line.close()
+  })
+})
 
 describe('the page', () => {
   it('another printer picked: its numbers have to be proven anew', async () => {
