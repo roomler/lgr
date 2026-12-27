@@ -284,6 +284,7 @@ export class TillBridge {
   readonly closed: Array<{ at: number; code: number }> = []
   private ws: WebSocket | null = null
   private over = false
+  private away = false
 
   constructor(private server: Supervised, private orgId: string, private token: string, serial: string) {
     this.sim.serial = serial
@@ -316,9 +317,19 @@ export class TillBridge {
       if (this.over) return
       // 1012, a server that starts again: at once (FR-24.44).
       const next = answered ? 0 : attempt + 1
-      setTimeout(() => { if (!this.over) this.connect(next) }, e.code === 1012 ? 0 : Math.min(1000 * 2 ** next, 30_000))
+      setTimeout(() => { if (!this.over && !this.away) this.connect(next) }, e.code === 1012 ? 0 : Math.min(1000 * 2 ** next, 30_000))
     }
     ws.onerror = () => undefined // its close follows
+  }
+
+  /** From its next close on it does not come back, until {@link comesBack}. */
+  staysAway(): void {
+    this.away = true
+  }
+
+  comesBack(): void {
+    this.away = false
+    this.connect(0)
   }
 
   close(): void {

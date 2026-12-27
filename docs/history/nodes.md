@@ -4445,6 +4445,40 @@ arrives, or calls it off, and the version before serves on. Nothing asks for it 
   writes down. The device of a bridge that registers in a drain (row 9) is left unprobed since B57 (#1662), and an Eltrade is asked
   for its status after it: by the same API when the handover is called off, else by the next one, where its bridge registers.
 
+## An API that starts by itself frees the devices of the one before (2026-12-27, FR-20.136, B50, #1281)
+
+An API told to serve frees the presence rows of one that was ended hard; one that started by itself after a crash freed none. While
+the dead row counted, 20 s from its last heartbeat, a sale waited on it. A start later than that (a hang, several crashes in a row, a
+power cut) refused the sale at once, though the till was 2 s away; in an organisation that sells with no printer connected it was
+booked without its receipt.
+
+- A master's API does the same at its own start now, before its port opens: the devices of a process that the system says is gone are
+  marked lost, and its rows go. The row of a process that still runs stays, with its device.
+- A printer the server held over TCP is marked lost there too, so a sale in the first second waits until the start has opened it. After
+  a graceful stop as well: until now such a sale was refused.
+- Held by tests that nothing held before: a serve that is refused leaves the row and the device as they were, the rows are gone at the
+  word, and an API ended between the freeing and its word costs no sale at the next one.
+- Proven by `integration/device-wait-handover.flow.test.ts`, with real API processes. No till with a real printer was behind it.
+
+## A sale waits for its device after an API that was ended hard too (2026-12-27, FR-20.136, B50 step 3, #1281)
+
+A sale that reaches the next API before the till's printer does waits up to 5 s for it, when the API before was stopped: that one
+marks each bridge it closes as lost (#869, #1520). Measured first, on two real API processes that hand over: with the bridge back 2 s
+after the sale, one sale and one receipt; back 6 s after it, a refusal with nothing written, and the next press sells. Nothing had to
+change for that. Nor for the automatic close, whose 2 minutes for a till to come back count from the word to serve.
+
+- After an API that was ended hard nothing was marked. The sale waited only while the presence row of the dead process still counted,
+  20 s from its last heartbeat. A stop that hangs and a word to serve that takes its time are longer than that together: the sale was
+  refused after 53 ms, though its printer was back 2 s later.
+- The API told to serve now does what that stop would have, before its word: it marks the devices of the rows a dead process left as
+  lost, and frees the rows. Only on a master, and only rows whose process the system says is gone.
+- A row freed also lets another page take the device at once, which was refused until the row lapsed.
+- In an organisation that sells with no printer connected, a sale whose printer is not back in those 5 s is booked without a
+  receipt, as after any stop. While the dead row stood it was refused.
+- An API that started by itself after a crash still freed nothing: "An API that starts by itself frees the devices of the one before".
+- Proven by `integration/device-wait-handover.flow.test.ts`, and under the real supervisor by `two-real/handover-late.test.ts` (a word
+  after 26 s) and `handover-switch.test.ts` (ended in the drain). No till with a real printer was behind either: the lane is owed.
+
 ## A till goes back because somebody asks, the shell's side (2026-12-26, FR-20.128, B57 step 3, #1288)
 
 Before it a shell went back by itself after a crash loop or a failed check whose turn it still held, and nobody could ask for it.

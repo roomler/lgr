@@ -3,12 +3,15 @@
  * it by its id and number; a role that does not read documents of that kind is told only that it is here. The document
  * still counts as a duplicate, so it stays out of the pre-selection and is not booked twice.
  */
+import { SUPPLIER_UNSURE, asksWhose } from './dedupe.js'
 import { mayRead, mayReadMovements, type ImportActor } from './target-access.js'
 
 /** `dedupe.ts` says more; `docWarningText` has a sentence for this one too. */
 export const ALREADY_HERE = 'already in the system'
 /** #1563: the code of an invoice that is here as a draft: a cut left it, or a person keeps it, and nobody can tell which. */
 export const DRAFT_HERE = 'import_draft'
+/** #1700: the code of one whose supplier cannot be told from the document's in the system: a person compares the two. */
+export const UNSURE_HERE = 'import_supplier_unsure'
 /** #1563: the same of a document that is not whole there: to a role that may not read it, whom to ask. */
 export const PART_HERE = 'in the system, but not whole — ask somebody whose role reads this kind of document to look at it'
 
@@ -24,14 +27,16 @@ function readsDuplicate(user: ImportActor, target: unknown, mapped: any): boolea
  * out: the analysis's own direction then says a purchase from a sale, and a reader makes no quote.
  */
 export function duplicateFor<T extends Record<string, any>>(user: ImportActor, a: T, target: unknown = a?.target): T {
-  if (!a?.duplicate || typeof a.duplicate !== 'object' || readsDuplicate(user, target, a.mapped ?? { direction: a.direction })) return a
-  return { ...a, duplicate: { reason: ALREADY_HERE } }
+  if (!a?.duplicate || readsDuplicate(user, target, a.mapped ?? { direction: a.direction })) return a
+  // A row of Files says of the duplicate only that there is one, and asks among its warnings.
+  if (typeof a.duplicate !== 'object') return Array.isArray(a.warnings) ? { ...a, warnings: a.warnings.map((w: string) => (asksWhose(w) ? SUPPLIER_UNSURE : w)) } : a
+  return { ...a, duplicate: { reason: asksWhose(a.duplicate.reason) ? SUPPLIER_UNSURE : ALREADY_HERE } }
 }
 
 /** A commit's answer for one document, the same. */
 export function duplicateResultFor<T extends { duplicate?: boolean; unfinished?: boolean; code?: string; id?: string; ids?: string[]; number?: string }>(user: ImportActor, target: unknown, mapped: any, r: T): T {
   if (!r?.duplicate || readsDuplicate(user, target, mapped)) return r
-  const said: T & { error?: string } = { ...r, error: r.unfinished && r.code !== DRAFT_HERE ? PART_HERE : ALREADY_HERE }
+  const said: T & { error?: string } = { ...r, error: r.code === UNSURE_HERE ? SUPPLIER_UNSURE : r.unfinished && r.code !== DRAFT_HERE ? PART_HERE : ALREADY_HERE }
   if (r.code === DRAFT_HERE) { delete said.code; delete said.unfinished }
   delete said.id
   delete said.ids
