@@ -5,7 +5,7 @@ import { buildConnectionConfig, connectDevice, disconnectDevice, isDeviceConnect
 import { deviceTurn } from 'fiscal/device-turn'
 import { FiscalTargetError } from 'fiscal/tcp-target'
 import { getRepos } from 'services/context'
-import { DEAD_MS, claimPresence, heartbeatPresence, holderIsGone, releasePresence } from 'services/biz/fiscal-presence.service'
+import { DEAD_MS, claimPresence, freeRowsOfTheGone, heartbeatPresence, holderIsGone, releasePresence } from 'services/biz/fiscal-presence.service'
 import { logger } from 'services/logger'
 import { FISCAL_STOP_WAIT_MS, isStopping } from '../front/graceful-stop.js'
 import { podAddr } from '../tunnel/pod.js'
@@ -94,6 +94,20 @@ export async function markServerHeldLost(now = new Date()): Promise<number> {
     { $set: { bridgeLostAt: now } },
   ).exec()
   return res.modifiedCount
+}
+
+/**
+ * FR-20.136: what the API before left behind, before this one takes a request: the devices the server held over TCP are
+ * lost until they are opened again, and those of the bridges that an API ended hard still held are lost too, its rows freed
+ * (`freeRowsOfTheGone`, which asks of each row whether its process is known to be gone). At a start before the port opens,
+ * and at a standby's serve before its word. On a master alone (the caller asks). Never throws: what fails lapses by itself.
+ */
+export async function devicesOfTheGoneAreLost(): Promise<void> {
+  await markServerHeldLost()
+    .catch((e: unknown) => logger.warn({ err: e instanceof Error ? e.message : String(e) }, 'The fiscal devices the server held could not be marked as lost'))
+  await freeRowsOfTheGone()
+    .then(freed => { if (freed) logger.info({ freed }, 'The fiscal devices of an API that is gone are lost, and its presence rows freed') })
+    .catch((e: unknown) => logger.warn({ err: e instanceof Error ? e.message : String(e) }, 'The presence rows of an API that is gone could not be freed: they lapse by themselves'))
 }
 
 /** What became of each device {@link reopenServerHeld} found marked. */
