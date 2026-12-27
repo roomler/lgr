@@ -134,7 +134,7 @@
                 </tr>
               </tbody>
             </v-table>
-            <div v-if="ex.summary.legalTruncated" class="text-caption text-medium-emphasis mt-1">{{ $t('servers.fenced.truncated', { total: ex.summary.byColl?.invoices ?? '' }) }}</div>
+            <div v-if="ex.summary.legalTruncated" class="text-caption text-medium-emphasis mt-1">{{ $t('servers.fenced.truncated', { total: formatNumber(ex.summary.byColl?.invoices) }) }}</div>
           </template>
         </v-card-text>
       </v-card>
@@ -556,7 +556,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDate, formatDateTime } from 'ui-shared/format'
+import { formatDate, formatDateTime, formatNumber } from 'ui-shared/format'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useNodeAlarms } from 'ui-shared/composables/useNodeAlarms'
