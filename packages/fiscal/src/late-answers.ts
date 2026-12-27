@@ -16,7 +16,9 @@
  *
  * The rule, the same here, in the shell (`desktop/src-tauri/src/framing.rs`) and in the page (`ui-shared/composables/fiscalWhoseAnswer.ts`):
  *  1. A number COUNTS once the device gave two commands their own, no wrong one between. Until then its answer is taken, whatever it says.
- *  2. An intact frame whose number counts and names another command is dropped, and the wait goes on inside the same budget.
+ *  2. An intact frame whose number counts and names another command is dropped, and the wait goes on inside the same budget: but only while a
+ *     command given up is remembered, or where it says the last answer again. ⚠ Else no other answer can be on its way: the number is wrong,
+ *     the answer is this command's, and the proof begins anew. A device wrong on its CLOSE alone would else wait out every sale's budget.
  *  3. So is one that names a command given up in the last `DOUBT_MS`, before the number counts too, unless the device has said a wrong
  *     one: a late answer is itself the number given back. Taken once: said again, it is the device's habit.
  *     And one with data that names the command answered just before, where this is another command: a device may say its ACK frame first.
@@ -158,9 +160,11 @@ export class Asked {
     const late = own || kind.right === NOT_OURS ? undefined : this.late.find(c => names(c.number, c.command))
     // ⚠ Told by its command too: a device that always says one number says the command it was asked.
     const last = this.numbers.answered
-    const rest = kind.right !== NOT_OURS && !!last && f.command !== null && f.command !== this.request[3] && names(last.number, last.command)
+    const again = !!last && names(last.number, last.command)
+    const rest = kind.right !== NOT_OURS && again && f.command !== null && f.command !== this.request[3]
     if (!own && !late && !rest) {
-      if (kind.right === COUNTS) return true
+      // Another's answer is one that was given up on, or the last one said again. Where it can be neither, the number is not ours after all.
+      if (kind.right === COUNTS && (this.late.length > 0 || again)) return true
       kind.right = NOT_OURS
       return false
     }

@@ -137,9 +137,11 @@ export class Asked {
     const late = own || kind.right === NOT_OURS ? undefined : this.late.find(c => names(c.number, c.command))
     // ⚠ Told by its command too: a device that always says one number says the command it was asked.
     const last = this.numbers.answered
-    const rest = kind.right !== NOT_OURS && !!last && f.command !== null && f.command !== this.request[3] && names(last.number, last.command)
+    const again = !!last && names(last.number, last.command)
+    const rest = kind.right !== NOT_OURS && again && f.command !== null && f.command !== this.request[3]
     if (!own && !late && !rest) {
-      if (kind.right === COUNTS) return true
+      // Another's answer is one that was given up on, or the last one said again. Where it can be neither, the number is not ours after all.
+      if (kind.right === COUNTS && (this.late.length > 0 || again)) return true
       kind.right = NOT_OURS
       return false
     }

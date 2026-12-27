@@ -41,34 +41,33 @@ const DZ = buildFrame(5, CMD.DAILY_Z_REPORT)
 const DSTATUS = buildFrame(4, CMD.GET_STATUS)
 const own = ack(0x25)
 const spoilt = (b: Buffer) => { const c = Buffer.from(b); c[c.length - 2] ^= 1; return c }
-/** From a device whose numbers count: what came, the request, whether the one before was given up, and what of it is the answer (null: none, the wait goes on). */
-const TABLE: [string, Buffer, Buffer, boolean, Buffer | null][] = [
-  ['its own ACK', Z, own, false, own],
-  ['its own ACK, in doubt', Z, own, true, own],
-  ['its own refusal, in doubt', Z, ack(0x25, 0x31), true, ack(0x25, 0x31)],
-  ['its own data', STATUS, tremolSays(STATUS, 'x'), true, tremolSays(STATUS, 'x')],
-  ['its own ACK right before its data', STATUS, join([0x06], tremolSays(STATUS, 'x')), true, join([0x06], tremolSays(STATUS, 'x'))],
-  ['its own ACK frame and its data', STATUS, join(ack(0x24), tremolSays(STATUS, 'x')), true, join(ack(0x24), tremolSays(STATUS, 'x'))],
-  ['the ACK of another number', Z, ack(0x24), false, null],
-  ['the data of another number', Z, tremolSays(STATUS, 'x'), false, null],
-  ['the data of another number behind a lone ACK', Z, join([0x06], tremolSays(STATUS, 'x')), false, null],
-  ['the data of another command under its number', Z, buildTremolFrame(5, TREMOL_CMD.STATUS, 'x'), false, null],
-  ['another one\'s, then its own', Z, join(tremolSays(STATUS, 'x'), own), false, own],
-  ['the end of another one\'s, then its own', Z, join([0x30, 0x32, 0x31, 0x0A], ack(0x25, 0x31)), true, ack(0x25, 0x31)],
-  ['the end of another one\'s', Z, Buffer.from([0x30, 0x32, 0x31, 0x0A]), true, null],
-  ['a lone ACK', Z, Buffer.from([0x06]), false, Buffer.from([0x06])],
-  ['a lone ACK, in doubt', Z, Buffer.from([0x06]), true, null],
-  ['a NAK', Z, Buffer.from([0x15]), false, Buffer.from([0x15])],
-  ['a NAK, in doubt', Z, Buffer.from([0x15]), true, null],
-  ['an ACK whose checksum is wrong', Z, spoilt(ack(0x24)), false, spoilt(ack(0x24))],
-  ['an ACK whose checksum is wrong, in doubt', Z, spoilt(own), true, null],
-  ['nothing', Z, Buffer.alloc(0), false, Buffer.alloc(0)],
-  ['a Datecs\'s own', DZ, datecsSays(DZ, '12'), true, datecsSays(DZ, '12')],
-  ['a Datecs\'s of another number', DZ, datecsSays(DSTATUS, '12'), false, null],
-  ['a Datecs\'s of another command under its number', DZ, buildFrame(5, CMD.GET_STATUS, '12'), false, null],
-  ['a Datecs\'s of another number, then its own', DZ, join(datecsSays(DSTATUS, '12'), datecsSays(DZ, '7')), false, datecsSays(DZ, '7')],
-  ['a Datecs\'s NAK, in doubt', DZ, Buffer.from([0x15]), true, null],
-  ['a Datecs\'s whose checksum is wrong, in doubt', DZ, spoilt(datecsSays(DZ, '12')), true, null],
+/**
+ * What came, the request, and what of it is the answer (null: none, the wait goes on), from a device whose numbers count and which was given up on
+ * a command before. ⚠ Without either of the two, whatever comes is taken as it came.
+ */
+const TABLE: [string, Buffer, Buffer, Buffer | null][] = [
+  ['its own ACK', Z, own, own],
+  ['its own refusal', Z, ack(0x25, 0x31), ack(0x25, 0x31)],
+  ['its own data', STATUS, tremolSays(STATUS, 'x'), tremolSays(STATUS, 'x')],
+  ['its own ACK right before its data', STATUS, join([0x06], tremolSays(STATUS, 'x')), join([0x06], tremolSays(STATUS, 'x'))],
+  ['its own ACK frame and its data', STATUS, join(ack(0x24), tremolSays(STATUS, 'x')), join(ack(0x24), tremolSays(STATUS, 'x'))],
+  ['the ACK of another number', Z, ack(0x24), null],
+  ['the data of another number', Z, tremolSays(STATUS, 'x'), null],
+  ['the data of another number behind a lone ACK', Z, join([0x06], tremolSays(STATUS, 'x')), null],
+  ['the data of another command under its number', Z, buildTremolFrame(5, TREMOL_CMD.STATUS, 'x'), null],
+  ['another one\'s, then its own', Z, join(tremolSays(STATUS, 'x'), own), own],
+  ['the end of another one\'s, then its own', Z, join([0x30, 0x32, 0x31, 0x0A], ack(0x25, 0x31)), ack(0x25, 0x31)],
+  ['the end of another one\'s', Z, Buffer.from([0x30, 0x32, 0x31, 0x0A]), null],
+  ['a lone ACK', Z, Buffer.from([0x06]), null],
+  ['a NAK', Z, Buffer.from([0x15]), null],
+  ['an ACK whose checksum is wrong', Z, spoilt(own), null],
+  ['nothing', Z, Buffer.alloc(0), null],
+  ['a Datecs\'s own', DZ, datecsSays(DZ, '12'), datecsSays(DZ, '12')],
+  ['a Datecs\'s of another number', DZ, datecsSays(DSTATUS, '12'), null],
+  ['a Datecs\'s of another command under its number', DZ, buildFrame(5, CMD.GET_STATUS, '12'), null],
+  ['a Datecs\'s of another number, then its own', DZ, join(datecsSays(DSTATUS, '12'), datecsSays(DZ, '7')), datecsSays(DZ, '7')],
+  ['a Datecs\'s NAK', DZ, Buffer.from([0x15]), null],
+  ['a Datecs\'s whose checksum is wrong', DZ, spoilt(datecsSays(DZ, '12')), null],
 ]
 
 const BOTH = [server, thePage]
@@ -99,16 +98,14 @@ function proven(at: (typeof BOTH)[number], ...makes: ('ack' | 'data' | 'datecs')
 }
 
 describe('whose answer it is (#1664)', () => {
-  for (const [name, request, came, inDoubt, answer] of TABLE) {
+  for (const [name, request, came, answer] of TABLE) {
     it(name, () => {
       for (const at of BOTH) {
-        const known = request[0] === 1 ? proven(at, 'datecs') : proven(at, 'ack', 'data')
-        if (inDoubt) ask(at, known, zNo(99))
-        expect(ask(at, known, request, came)).toBe(answer && answer.toString('hex'))
-        // The same from a device that has proven nothing is taken as it came, behind a silence too.
-        const unknown = new at.DeviceNumbers()
-        if (inDoubt) ask(at, unknown, zNo(99))
-        expect(ask(at, unknown, request, came)).toBe(came.toString('hex'))
+        for (const counts of [true, false]) for (const silent of [true, false]) {
+          const numbers = !counts ? new at.DeviceNumbers() : request[0] === 1 ? proven(at, 'datecs') : proven(at, 'ack', 'data')
+          if (silent) ask(at, numbers, zNo(99))
+          expect([counts, silent, ask(at, numbers, request, came)]).toEqual([counts, silent, counts && silent ? answer && answer.toString('hex') : came.toString('hex')])
+        }
       }
     })
   }
@@ -132,14 +129,17 @@ const DEVICES: [string, Step[]][] = [
   ['right twice under one number is right once', [right(1), right(1), [zNo(2), [ackNo(1)], 0]]],
   ['a wrong one between two right ones', [right(1), [zNo(2), [ackNo(9)], 0], right(3), [zNo(4), [ackNo(9)], 0]]],
   ['a wrong one, then a silence: the silent one\'s number is chance', [[zNo(1), [ackNo(9)], 0], silence(2), [zNo(3), [ackNo(2)], 0]]],
-  ['ACK frames count, frames with data do not', [...COUNTS, [statusNo(3), [tremolSays(statusNo(0), 'x')], 0], [zNo(4), [ackNo(9), ackNo(4)], 1], silence(5), [statusNo(6), [tremolSays(statusNo(0), 'x')], 0]]],
+  ['ACK frames count, frames with data do not', [...COUNTS, [statusNo(3), [tremolSays(statusNo(0), 'x')], 0], silence(4), [zNo(5), [ackNo(9), ackNo(5)], 1], silence(6), [statusNo(7), [tremolSays(statusNo(0), 'x')], 0]]],
   ['a NAK behind a silence, where nothing counts', [silence(1), [zNo(2), [NAK], 0]]],
   ['a NAK behind a silence, where the numbers count: twice nobody\'s, then read as before', [...COUNTS, silence(3), [zNo(4), [NAK], -1], [zNo(5), [NAK], -1], [zNo(6), [NAK], 0]]],
   ['an answer between them starts that count again', [...COUNTS, silence(3), [zNo(4), [NAK], -1], right(5), silence(6), [zNo(7), [NAK], -1], [zNo(8), [NAK], -1], [zNo(9), [NAK], 0]]],
   ['an answered command ends the doubt', [...COUNTS, silence(3), right(4), [zNo(5), [NAK], 0]]],
   ['2 minutes end the doubt', [...COUNTS, silence(3), '2 minutes go by', [zNo(4), [NAK], 0]]],
   ['a printer that gives no number back in the place of one that did', [...COUNTS, 'another device may be on the line', [zNo(3), [ackNo(9)], 0]]],
-  ['the same without the port opened anew: two commands in doubt, no more', [...COUNTS, [zNo(3), [ackNo(9)], -1], [zNo(4), [ackNo(9)], -1], [zNo(5), [ackNo(9)], 0]]],
+  ['the same without the port opened anew: nobody was given up on, so whose else would it be', [...COUNTS, [zNo(3), [ackNo(9)], 0], [zNo(4), [ackNo(9)], 0]]],
+  ['the same behind a silence: two commands in doubt, no more', [...COUNTS, silence(3), [zNo(4), [ackNo(9)], -1], [zNo(5), [ackNo(9)], -1], [zNo(6), [ackNo(9)], 0]]],
+  ['a wrong number on one command, and it has to be proven anew', [...COUNTS, [zNo(3), [ackNo(0)], 0], right(4), silence(5), [zNo(6), [NAK], 0]]],
+  ['the last answer said again, and nothing else: two commands in doubt, no more', [...COUNTS, [zNo(3), [ackNo(2)], -1], [zNo(4), [ackNo(2)], -1], [zNo(5), [ackNo(2)], 0]]],
   ['a late answer through a port that was opened anew', [...COUNTS, silence(3), 'another device may be on the line', [zNo(4), [ackNo(3), ackNo(4)], 1]]],
 ]
 
@@ -273,6 +273,16 @@ describe('the numbers on the wire', () => {
     const printer = new Printer(f => [at(0, ack(0x21)), at(20, ack(f[2], 0x31))])
     const e = await captureRejection(bridged('tremol', id, oldShell(printer)).closeFiscalReceipt())
     expect(printer.frames[0][2]).toBe(0x22)
+    expect(e.name).toBe('LateAnswerError')
+  })
+
+  it('go on from the last of two, so the second one\'s late ACK is not the next connection\'s either', async () => {
+    const id = freshId()
+    const before = bridged('tremol', id, oldShell(new Printer(() => null)))
+    for (let i = 0; i < 2; i++) await captureRejection(before.closeFiscalReceipt())
+    const printer = new Printer(f => [at(0, ack(0x22)), at(20, ack(f[2], 0x31))])
+    const e = await captureRejection(bridged('tremol', id, oldShell(printer)).closeFiscalReceipt())
+    expect(printer.frames[0][2]).toBe(0x23)
     expect(e.name).toBe('LateAnswerError')
   })
 })
@@ -569,6 +579,31 @@ for (const [where, way] of [['the page', page], ['the server\'s own connection',
     })
   })
 }
+
+describe('the right number in every answer but one command\'s', () => {
+  for (const [where, way] of [['the page', page], ['the server\'s own connection', tcp], ['a till\'s shell from before #1664', oldWay]] as [string, () => Way][]) {
+    for (const [name, wrong] of [['the CLOSE (38h)', TREMOL_CMD.CLOSE_RECEIPT], ['the X and the Z (7Ch)', TREMOL_CMD.DAILY_REPORT]] as [string, number][]) {
+      it(`${where}, ${name}: six sales, each done at once`, async () => {
+        const line = way()
+        const { driver } = await line.open('tremol', f =>
+          [at(1, f[3] === TREMOL_CMD.STATUS ? tremolSays(f, 'x') : ack(f[3] === wrong ? 0x20 : f[2]))])
+        const waited: number[] = []
+        for (let i = 0; i < 6; i++) {
+          expect((await driver.getStatus()).connected).toBe(true)
+          await driver.openFiscalReceipt('1', 'A', 'T1-0001-0000001')
+          await driver.printSaleLine('Bolt', 1, 2, 'Б')
+          await driver.printPayment('cash', 2)
+          const began = Date.now()
+          await driver.closeFiscalReceipt()
+          await driver.printDailyXReport()
+          waited.push(Date.now() - began)
+        }
+        expect(Math.max(...waited)).toBeLessThan(BUDGET - 50)
+        await line.close()
+      }, 15_000)
+    }
+  }
+})
 
 describe('one number in every answer, and the very first command, silent, had it', () => {
   // The driver judges behind the page too, and does not know what the page has dropped.

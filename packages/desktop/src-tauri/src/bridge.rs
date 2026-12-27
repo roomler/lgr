@@ -1652,6 +1652,20 @@ mod tests {
     }
 
     #[test]
+    fn a_device_that_is_wrong_on_the_close_alone_is_answered_at_once() {
+        // Six sales of a status, three commands and a CLOSE, whose ACK frame says a number that is not its own.
+        let (mut port, mut line, mut n) = (Port::new(vec![]), Line::default(), 0x21);
+        for _ in 0..6 {
+            port.says.extend([vec![(1, status(n))], vec![(1, refused(n + 1))], vec![(1, refused(n + 2))], vec![(1, refused(n + 3))], vec![(1, refused(0x20))]]);
+            for k in 0..5 {
+                let (asked, said) = if k == 0 { (status(n), status(n)) } else { (z(n + k), refused(if k == 4 { 0x20 } else { n + k })) };
+                assert_eq!(port.asks(&asked, &mut line), Ok(said));
+            }
+            n += 5;
+        }
+    }
+
+    #[test]
     fn what_a_line_remembers_outlives_a_link_that_drops_but_not_the_proof_of_the_numbers() {
         let state = BridgeState::default();
         let device = dev();

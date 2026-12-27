@@ -308,11 +308,12 @@ impl<'a> Asked<'a> {
             self.late.iter_mut().find(|(c, _)| frame.names(c.number, c.command))
         };
         // ⚠ Told by its command too: a device that always says one number says the command it was asked.
-        let rest = *right != Right::NotOurs
-            && frame.command.is_some_and(|c| c != self.command)
-            && self.numbers.answered.is_some_and(|(n, c)| frame.names(n, c));
+        let again = self.numbers.answered.is_some_and(|(n, c)| frame.names(n, c));
+        let rest = *right != Right::NotOurs && again && frame.command.is_some_and(|c| c != self.command);
         if !own && late.is_none() && !rest {
-            if *right == Right::Counts {
+            // Another's answer is one that was given up on, or the last one said again. Where it can be
+            // neither, the number is not ours after all.
+            if *right == Right::Counts && (!self.late.is_empty() || again) {
                 return true;
             }
             *right = Right::NotOurs;
@@ -570,46 +571,43 @@ mod tests {
         let dz = datecs(0x25, 0x65, false);
         let own = ack(0x25, 0x30);
         let lone = |f: Vec<u8>| [vec![ACK], f].concat();
-        // The request, what came, whether the one before was given up, and the answer (`None`: dropped).
-        type Row<'a> = (&'a str, &'a [u8], Vec<u8>, bool, Option<Vec<u8>>);
+        // The request, what came, and what of it is the answer (`None`: dropped), from a device whose numbers
+        // count and which was given up on a command before. ⚠ Without either, whatever comes is taken as it came.
+        type Row<'a> = (&'a str, &'a [u8], Vec<u8>, Option<Vec<u8>>);
         let table: Vec<Row> = vec![
-            ("its own ACK", &z, own.clone(), false, Some(own.clone())),
-            ("its own ACK, in doubt", &z, own.clone(), true, Some(own.clone())),
-            ("its own refusal, in doubt", &z, ack(0x25, 0x32), true, Some(ack(0x25, 0x32))),
-            ("its own data", &status, data(0x24, 0x20), true, Some(data(0x24, 0x20))),
-            ("its own ACK right before its data", &status, lone(data(0x24, 0x20)), true, Some(lone(data(0x24, 0x20)))),
-            ("its own ACK frame and its data", &status, [ack(0x24, 0x30), data(0x24, 0x20)].concat(), true, Some([ack(0x24, 0x30), data(0x24, 0x20)].concat())),
-            ("the ACK of another number", &z, ack(0x24, 0x30), false, None),
-            ("the data of another number", &z, data(0x24, 0x20), false, None),
-            ("the data of another number behind a lone ACK", &z, lone(data(0x24, 0x20)), false, None),
-            ("the data of another command under its number", &z, data(0x25, 0x20), false, None),
-            ("another one's, then its own", &z, [data(0x24, 0x20), own.clone()].concat(), false, Some(own.clone())),
-            ("the end of another one's, then its own", &z, [vec![0x30, 0x32, 0x31, 0x0a], own.clone()].concat(), true, Some(own.clone())),
-            ("the end of another one's", &z, vec![0x30, 0x32, 0x31, 0x0a], true, None),
-            ("a lone ACK", &z, vec![ACK], false, Some(vec![ACK])),
-            ("a lone ACK, in doubt", &z, vec![ACK], true, None),
-            ("a NAK", &z, vec![NAK], false, Some(vec![NAK])),
-            ("a NAK, in doubt", &z, vec![NAK], true, None),
-            ("an ACK whose checksum is wrong", &z, spoilt(ack(0x24, 0x30)), false, Some(spoilt(ack(0x24, 0x30)))),
-            ("an ACK whose checksum is wrong, in doubt", &z, spoilt(own.clone()), true, None),
-            ("a Datecs's own", &dz, datecs(0x25, 0x65, true), true, Some(datecs(0x25, 0x65, true))),
-            ("a Datecs's of another number", &dz, datecs(0x24, 0x6a, true), false, None),
-            ("a Datecs's of another command under its number", &dz, datecs(0x25, 0x6a, true), false, None),
-            ("a Datecs's of another number, then its own", &dz, [datecs(0x24, 0x6a, true), datecs(0x25, 0x65, true)].concat(), false, Some(datecs(0x25, 0x65, true))),
-            ("a Datecs's NAK, in doubt", &dz, vec![NAK], true, None),
-            ("a Datecs's whose checksum is wrong, in doubt", &dz, spoilt(datecs(0x25, 0x65, true)), true, None),
-            ("a request too short to have a number", &[0x02], own.clone(), false, Some(own.clone())),
+            ("its own ACK", &z, own.clone(), Some(own.clone())),
+            ("its own refusal", &z, ack(0x25, 0x32), Some(ack(0x25, 0x32))),
+            ("its own data", &status, data(0x24, 0x20), Some(data(0x24, 0x20))),
+            ("its own ACK right before its data", &status, lone(data(0x24, 0x20)), Some(lone(data(0x24, 0x20)))),
+            ("its own ACK frame and its data", &status, [ack(0x24, 0x30), data(0x24, 0x20)].concat(), Some([ack(0x24, 0x30), data(0x24, 0x20)].concat())),
+            ("the ACK of another number", &z, ack(0x24, 0x30), None),
+            ("the data of another number", &z, data(0x24, 0x20), None),
+            ("the data of another number behind a lone ACK", &z, lone(data(0x24, 0x20)), None),
+            ("the data of another command under its number", &z, data(0x25, 0x20), None),
+            ("another one's, then its own", &z, [data(0x24, 0x20), own.clone()].concat(), Some(own.clone())),
+            ("the end of another one's, then its own", &z, [vec![0x30, 0x32, 0x31, 0x0a], own.clone()].concat(), Some(own.clone())),
+            ("the end of another one's", &z, vec![0x30, 0x32, 0x31, 0x0a], None),
+            ("a lone ACK", &z, vec![ACK], None),
+            ("a NAK", &z, vec![NAK], None),
+            ("an ACK whose checksum is wrong", &z, spoilt(own.clone()), None),
+            ("a Datecs's own", &dz, datecs(0x25, 0x65, true), Some(datecs(0x25, 0x65, true))),
+            ("a Datecs's of another number", &dz, datecs(0x24, 0x6a, true), None),
+            ("a Datecs's of another command under its number", &dz, datecs(0x25, 0x6a, true), None),
+            ("a Datecs's of another number, then its own", &dz, [datecs(0x24, 0x6a, true), datecs(0x25, 0x65, true)].concat(), Some(datecs(0x25, 0x65, true))),
+            ("a Datecs's NAK", &dz, vec![NAK], None),
+            ("a Datecs's whose checksum is wrong", &dz, spoilt(datecs(0x25, 0x65, true)), None),
+            ("a request too short to have a number", &[0x02], own.clone(), None),
         ];
-        for (name, request, came, in_doubt, answer) in table {
-            let mut known = proven(request[0] == PREAMBLE);
-            let mut unknown = DeviceNumbers::default();
-            if in_doubt {
-                ask(&mut known, &data(0x7e, 0x7c), &[]);
-                ask(&mut unknown, &data(0x7e, 0x7c), &[]);
+        for (name, request, came, answer) in table {
+            for (counts, silent) in [(true, true), (true, false), (false, true), (false, false)] {
+                let mut numbers = if counts { proven(request[0] == PREAMBLE) } else { DeviceNumbers::default() };
+                if silent {
+                    ask(&mut numbers, &data(0x7e, 0x7c), &[]);
+                }
+                let expected = if counts && silent { answer.clone() } else { Some(came.clone()) };
+                let got = ask(&mut numbers, request, std::slice::from_ref(&came));
+                assert_eq!(got, expected, "{name}: counts {counts}, behind a silence {silent}");
             }
-            assert_eq!(ask(&mut known, request, std::slice::from_ref(&came)), answer, "{name}");
-            // The same from a device that has proven nothing is taken as it came, behind a silence too.
-            assert_eq!(ask(&mut unknown, request, std::slice::from_ref(&came)), Some(came), "unproven: {name}");
         }
     }
 
@@ -673,9 +671,10 @@ mod tests {
                 right(1),
                 right(2),
                 Ask(status(3), vec![status(0)], Some(0)),
-                Ask(z(4), vec![ok(9), ok(4)], Some(1)),
-                silence(5),
-                Ask(status(6), vec![status(0)], Some(0)),
+                silence(4),
+                Ask(z(5), vec![ok(9), ok(5)], Some(1)),
+                silence(6),
+                Ask(status(7), vec![status(0)], Some(0)),
             ]),
             ("a NAK behind a silence, where nothing counts", vec![silence(1), hears(2, nak(), true)]),
             ("a NAK behind a silence, where the numbers count: twice nobody's, then read as before", vec![
@@ -688,8 +687,17 @@ mod tests {
             ("an answered command ends the doubt", vec![right(1), right(2), silence(3), right(4), hears(5, nak(), true)]),
             ("2 minutes end the doubt", vec![right(1), right(2), silence(3), Later, hears(4, nak(), true)]),
             ("a printer that gives no number back in the place of one that did", vec![right(1), right(2), Opened, hears(3, ok(9), true)]),
-            ("the same without the port opened anew: two commands in doubt, no more", vec![
-                right(1), right(2), hears(3, ok(9), false), hears(4, ok(9), false), hears(5, ok(9), true),
+            ("the same without the port opened anew: nobody was given up on, so whose else would it be", vec![
+                right(1), right(2), hears(3, ok(9), true), hears(4, ok(9), true),
+            ]),
+            ("the same behind a silence: two commands in doubt, no more", vec![
+                right(1), right(2), silence(3), hears(4, ok(9), false), hears(5, ok(9), false), hears(6, ok(9), true),
+            ]),
+            ("a wrong number on one command, and it has to be proven anew", vec![
+                right(1), right(2), hears(3, ok(0), true), right(4), silence(5), hears(6, nak(), true),
+            ]),
+            ("the last answer said again, and nothing else: two commands in doubt, no more", vec![
+                right(1), right(2), hears(3, ok(2), false), hears(4, ok(2), false), hears(5, ok(2), true),
             ]),
             ("a late answer through a port that was opened anew", vec![right(1), right(2), silence(3), Opened, Ask(z(4), vec![ok(3), ok(4)], Some(1))]),
         ];
@@ -710,6 +718,7 @@ mod tests {
     #[test]
     fn the_reading_goes_on_past_an_earlier_commands_answer() {
         let mut numbers = proven(false);
+        assert_eq!(ask(&mut numbers, &data(0x24, 0x20), &[]), None);
         let mut c = HeuristicCollector::new(&data(0x25, 0x7c), &mut numbers);
         assert_eq!(c.push(&data(0x24, 0x20)), Collect::More, "a status that came late is no answer to a Z");
         assert_eq!(c.push(&[NAK]), Collect::More, "and behind it a NAK may be anybody's");
