@@ -239,6 +239,20 @@ fn a_page_that_lived_and_then_hangs_is_silent_from_then_on() {
 }
 
 #[test]
+fn a_question_read_for_long_leaves_the_page_its_time_after_it() {
+    // Answered after a minute: the question is gone, and its script comes back two looks later.
+    let c = Closing::new();
+    let t = Till::new(&c, Page::Cart).then(600, |t| t.question.set(false)).then(602, |t| {
+        t.question.set(true);
+        t.answer(false);
+    });
+    // (between the two the page runs nothing more)
+    let t = t.then(600, |t| t.page.set(Page::Hangs));
+    t.press(What::Lgr);
+    assert_eq!((t.count("shell asks"), t.end().0), (0, None));
+}
+
+#[test]
 fn an_error_page_that_neither_asks_nor_leaves_is_the_shells_to_ask_about() {
     let c = Closing::new();
     let t = Till::new(&c, Page::Error);
@@ -396,7 +410,7 @@ fn the_app_only_calls() {
     let handler = &handler[..handler.find(".build(tauri::generate_context!())").unwrap()];
     assert!(handler.contains("api.prevent_close();\n                if !web::person_closes(app, what) {\n                    person_closed(app, what);"));
     assert!(!handler.contains("web::close("), "no window goes unasked for a person");
-    once(&main, "if !web::person_closes(app, closing::What::Quit) {\n                    quit(app);", 1);
+    once(&main, "\"quit\" if !web::person_closes(app, closing::What::Quit) => quit(app),", 1);
     // ⚠ Whatever ends without a person asks nobody: a signal's quit, the installers, a re-point.
     once(&main, "person_closes(", 2);
     for alone in [include_str!("install.rs"), include_str!("rollback.rs"), include_str!("update.rs"), include_str!("presence.rs")] {

@@ -2808,11 +2808,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
             // (with nothing open it quits right here, as a signal does; `quit` itself asks nobody)
-            "quit" => {
-                if !web::person_closes(app, closing::What::Quit) {
-                    quit(app);
-                }
-            }
+            "quit" if !web::person_closes(app, closing::What::Quit) => quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {

@@ -944,7 +944,7 @@ fn focus_question(w: &tauri::WebviewWindow) -> bool {
     // SAFETY: both take any window handle, one that is gone too.
     unsafe {
         let over = GetWindow(h.0 as _, GW_ENABLEDPOPUP);
-        !over.is_null() && over != h.0 as _ && SetForegroundWindow(over) != 0
+        !over.is_null() && !std::ptr::eq(over, h.0) && SetForegroundWindow(over) != 0
     }
 }
 #[cfg(not(windows))]
