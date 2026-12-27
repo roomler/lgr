@@ -31,6 +31,8 @@ async function importRefusal(orgId: string) {
   const org: any = await getRepos().orgs.findById(orgId)
   if (org?.settings?.payroll?.engine !== 'bg') return NOT_A_PAYROLL_ORG
   const books = org.settings?.accounting?.books
+  // A store whose books another org keeps takes no payroll either (#1718).
+  if (books?.mode === 'branch') return NOT_THE_HOME
   if (books?.mode === 'books' && books.split?.homeOrgId && String(books.split.homeOrgId) !== String(orgId)) return NOT_THE_HOME
   return null
 }

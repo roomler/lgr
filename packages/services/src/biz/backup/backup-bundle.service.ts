@@ -30,8 +30,11 @@
  */
 
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { mkdir, open, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
+import { Readable, Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
@@ -207,6 +210,15 @@ export interface BuildBundleOptions {
    * an explicit manual re-run) need to distinguish themselves within a day.
    */
   filenameSuffix?: string
+  /**
+   * #1718: an absolute folder of the CALLER'S own to write into, in place of `<UPLOAD_DIR>/<orgId>/backups/`: for a
+   * script in a pod that has the uploads read-only. It must exist. The bundle is then put together on that disk and
+   * never whole in memory ({@link writeInParts}): the same lines, in the same order, in the same format.
+   *
+   * ⚠ A script's option, never a request's: it is not held inside the org's folder, and nothing prunes it. While it runs
+   * the folder holds the org's data in the clear, so the caller makes it for itself alone (0700).
+   */
+  workDir?: string
   /** FR-20.126 (B47 mend): written into the manifest: `pre-update` for the backup before an update (`restore-newer.ts`). */
   reason?: 'pre-update'
 }
@@ -299,9 +311,12 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
   if (!org) throw new Error(`org ${orgId} not found`)
 
   const sections: BackupCollectionSection[] = []
-  /** The plaintext, section by section. Index 0 is reserved for the header line. */
-  const parts: Buffer[] = [Buffer.alloc(0)]
+  /** The plaintext, section by section. Index 0 is reserved for the header line. With `workDir`, a section's documents are a range of the spool. */
+  const parts: (Buffer | SpoolRange)[] = [Buffer.alloc(0)]
   let documentCount = 0
+  const spoolPath = opts.workDir ? join(opts.workDir, `spool-${process.pid}-${Date.now()}.ndjson`) : undefined
+  const spool = spoolPath ? await open(spoolPath, 'wx', 0o600) : undefined
+  let spooled = 0
 
   /** Write one section from a cursor of lean documents. Nothing is written for an empty one. */
   async function appendSection(modelName: string, cursor: AsyncIterable<unknown>): Promise<void> {
@@ -322,17 +337,28 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
     // previous implementation produced — the section hashes in every existing bundle, and the
     // tests asserting them, are the proof.
     const hash = createHash('sha256')
-    const lines: Buffer[] = []
+    let lines: Buffer[] = []
     let count = 0
     let bytes = 0
+    let held = 0
+    const start = spooled
+    const toSpool = async () => {
+      await spool!.appendFile(Buffer.concat(lines))
+      spooled += held
+      held = 0
+      lines = []
+    }
 
     for await (const doc of cursor) {
       const line = Buffer.from(JSON.stringify(doc) + '\n', 'utf8')
       hash.update(line)
       lines.push(line)
       bytes += line.length
+      held += line.length
       count++
+      if (spool && held > SPOOL_CHUNK) await toSpool()
     }
+    if (spool && held) await toSpool()
     if (!count) return
 
     const section: BackupCollectionSection = {
@@ -351,77 +377,113 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
     ))
     // ⚠ `Buffer.concat(lines)`, never `parts.push(...lines)`: spreading an array of hundreds
     // of thousands of elements into a call overflows the stack.
-    parts.push(Buffer.concat(lines))
+    parts.push(spoolPath ? { path: spoolPath, start, end: spooled - 1 } : Buffer.concat(lines))
   }
 
-  for (const modelName of tenantCollections()) {
-    const cursor = mongoose.models[modelName].find({ orgId }).lean().cursor()
-    await appendSection(modelName, modelName === 'Invite' ? withoutInviteCodes(cursor) : modelName === 'EmailLog' ? withoutMailedLinks(cursor) : cursor)
-  }
+  try {
+    for (const modelName of tenantCollections()) {
+      const cursor = mongoose.models[modelName].find({ orgId }).lean().cursor()
+      await appendSection(modelName, modelName === 'Invite' ? withoutInviteCodes(cursor) : modelName === 'EmailLog' ? withoutMailedLinks(cursor) : cursor)
+    }
 
-  // The people behind the memberships (see PEOPLE_MODEL). ⚠ `+password`: it is `select: false`
-  // on the model, and a backup that quietly left it out would restore people who cannot sign in.
-  const people = (await User.distinct('identityId', { orgId, identityId: { $ne: null } }).exec()).filter(Boolean)
-  if (people.length) {
-    await appendSection(
-      PEOPLE_MODEL,
-      Identity.find({ _id: { $in: people } }).select('+password').sort({ _id: 1 }).lean().cursor(),
+    // The people behind the memberships (see PEOPLE_MODEL). ⚠ `+password`: it is `select: false`
+    // on the model, and a backup that quietly left it out would restore people who cannot sign in.
+    const people = (await User.distinct('identityId', { orgId, identityId: { $ne: null } }).exec()).filter(Boolean)
+    if (people.length) {
+      await appendSection(
+        PEOPLE_MODEL,
+        Identity.find({ _id: { $in: people } }).select('+password').sort({ _id: 1 }).lean().cursor(),
+      )
+    }
+
+    const manifest: BackupBundleManifest = {
+      format: BUNDLE_FORMAT,
+      orgId: String(orgId),
+      orgSlug: org.slug || '',
+      orgName: org.name || '',
+      kind,
+      date: opts.date,
+      startedAt,
+      createdAt: new Date().toISOString(),
+      ...(opts.reason ? { reason: opts.reason } : {}),
+      coversFrom: opts.coversFrom?.toISOString(),
+      coversTo: opts.coversTo?.toISOString(),
+      schemaVersion: BUNDLE_FORMAT,
+      // What produced it. A bundle newer than the running code must be refused on restore
+      // (FR-13.31), and that comparison needs this recorded at write time.
+      appImageTag: process.env.LGR_IMAGE_TAG || process.env.IMAGE_TAG || 'unknown',
+      documentCount,
+      collections: sections,
+    }
+    parts[0] = Buffer.from(JSON.stringify({ format: BUNDLE_FORMAT, manifest }) + '\n', 'utf8')
+
+    const dir = opts.workDir ?? (opts.subdir ? join(bundleDir(orgId), opts.subdir) : bundleDir(orgId))
+    if (!opts.workDir) await mkdir(dir, { recursive: true })
+    // The slug is org-controlled text and also lands in a path, so it is reduced to a safe
+    // alphabet rather than trusted. Retention sorts these names lexically, so the shape
+    // `lgr-<slug>-<kind>-<date>` must stay stable — only the characters are constrained.
+    const safeSlug = String(org.slug || orgId).replace(/[^A-Za-z0-9._-]/g, '-')
+    // The suffix is constrained to the same alphabet for the same reason the slug is: it ends
+    // up in a path, and `assertInsideBundleDir` below is the last line of defence, not the first.
+    const suffix = opts.filenameSuffix
+      ? `-${String(opts.filenameSuffix).replace(/[^A-Za-z0-9._-]/g, '-')}`
+      : ''
+    const filename = `lgr-${safeSlug}-${kind}-${opts.date}${suffix}.ndjson.zst`
+    const absolutePath = join(dir, filename)
+    let written: { bytes: number; sha256: string }
+    if (opts.workDir) {
+      written = await writeInParts(parts, absolutePath, kind)
+    } else {
+      assertInsideBundleDir(orgId, absolutePath)
+      const artifact = await compress(Buffer.concat(parts as Buffer[]), kind)
+      await writeFile(absolutePath, artifact)
+      written = { bytes: artifact.length, sha256: sha256(artifact) }
+    }
+
+    logger.info(
+      { orgId: String(orgId), kind, collections: sections.length, documentCount, bytes: written.bytes },
+      'Backup bundle written',
     )
+
+    return {
+      filename,
+      path: opts.workDir ? absolutePath : join(String(orgId), 'backups', opts.subdir || '', filename),
+      absolutePath,
+      ...written,
+      manifest,
+    }
+  } finally {
+    await spool?.close()
+    if (spoolPath) await rm(spoolPath, { force: true })
   }
+}
 
-  const manifest: BackupBundleManifest = {
-    format: BUNDLE_FORMAT,
-    orgId: String(orgId),
-    orgSlug: org.slug || '',
-    orgName: org.name || '',
-    kind,
-    date: opts.date,
-    startedAt,
-    createdAt: new Date().toISOString(),
-    ...(opts.reason ? { reason: opts.reason } : {}),
-    coversFrom: opts.coversFrom?.toISOString(),
-    coversTo: opts.coversTo?.toISOString(),
-    schemaVersion: BUNDLE_FORMAT,
-    // What produced it. A bundle newer than the running code must be refused on restore
-    // (FR-13.31), and that comparison needs this recorded at write time.
-    appImageTag: process.env.LGR_IMAGE_TAG || process.env.IMAGE_TAG || 'unknown',
-    documentCount,
-    collections: sections,
-  }
-  parts[0] = Buffer.from(JSON.stringify({ format: BUNDLE_FORMAT, manifest }) + '\n', 'utf8')
+/** Where a section's documents stand in the spool, both ends included. */
+interface SpoolRange { path: string; start: number; end: number }
+const SPOOL_CHUNK = 1024 * 1024
 
-  const plain = Buffer.concat(parts)
-  const artifact = await compress(plain, kind)
-
-  const dir = opts.subdir ? join(bundleDir(orgId), opts.subdir) : bundleDir(orgId)
-  await mkdir(dir, { recursive: true })
-  // The slug is org-controlled text and also lands in a path, so it is reduced to a safe
-  // alphabet rather than trusted. Retention sorts these names lexically, so the shape
-  // `lgr-<slug>-<kind>-<date>` must stay stable — only the characters are constrained.
-  const safeSlug = String(org.slug || orgId).replace(/[^A-Za-z0-9._-]/g, '-')
-  // The suffix is constrained to the same alphabet for the same reason the slug is: it ends
-  // up in a path, and `assertInsideBundleDir` below is the last line of defence, not the first.
-  const suffix = opts.filenameSuffix
-    ? `-${String(opts.filenameSuffix).replace(/[^A-Za-z0-9._-]/g, '-')}`
-    : ''
-  const filename = `lgr-${safeSlug}-${kind}-${opts.date}${suffix}.ndjson.zst`
-  const absolutePath = join(dir, filename)
-  assertInsideBundleDir(orgId, absolutePath)
-  await writeFile(absolutePath, artifact)
-
-  logger.info(
-    { orgId: String(orgId), kind, collections: sections.length, documentCount, bytes: artifact.length },
-    'Backup bundle written',
-  )
-
-  return {
-    filename,
-    path: join(String(orgId), 'backups', opts.subdir || '', filename),
-    absolutePath,
-    bytes: artifact.length,
-    sha256: sha256(artifact),
-    manifest,
-  }
+/** #1718: a bundle whose documents are on disk, compressed straight into its file: never whole in memory. */
+async function writeInParts(parts: (Buffer | SpoolRange)[], absolutePath: string, kind: 'full' | 'delta'): Promise<{ bytes: number; sha256: string }> {
+  const z: any = zlib
+  const hash = createHash('sha256')
+  let bytes = 0
+  const counted = new Transform({ transform(chunk, _encoding, done) { hash.update(chunk); bytes += chunk.length; done(null, chunk) } })
+  await pipeline(
+    Readable.from((async function* () {
+      for (const part of parts) {
+        if (Buffer.isBuffer(part)) yield part
+        else yield* createReadStream(part.path, { start: part.start, end: part.end, highWaterMark: SPOOL_CHUNK })
+      }
+    })()),
+    z.createZstdCompress({ params: { [z.constants.ZSTD_c_compressionLevel]: kind === 'full' ? 19 : 3 } }),
+    counted,
+    createWriteStream(absolutePath, { flags: 'wx', mode: 0o600 }),
+  ).catch(async e => {
+    // Half a bundle is the org's data in the clear, and no bundle. One that was there before is not this run's to take.
+    if (e?.code !== 'EEXIST') await rm(absolutePath, { force: true })
+    throw e
+  })
+  return { bytes, sha256: hash.digest('hex') }
 }
 
 /**
@@ -539,7 +601,6 @@ export async function readBundleManifest(absolutePath: string): Promise<BackupBu
  */
 export async function verifyBundle(absolutePath: string, expectedBundleSha?: string): Promise<BackupVerifyResult> {
   const raw = await readFile(absolutePath)
-  const problems: string[] = []
 
   if (expectedBundleSha && sha256(raw) !== expectedBundleSha) {
     // Checked FIRST and reported alone: if the artifact changed, nothing inside it is evidence
@@ -560,58 +621,101 @@ export async function verifyBundle(absolutePath: string, expectedBundleSha?: str
   // full copy of the bundle in memory on top of the compressed and decompressed ones, at the
   // exact moment a process must not die of memory pressure: `runBackupForOrg` verifies every
   // bundle it builds, and a restore verifies before it writes anything (FR-13.31).
+  const verifier = bundleVerifier()
+  for (const line of iterateBundleLines(plain)) if (!verifier.line(line)) break
+  return verifier.finish()
+}
+
+/**
+ * #1718: {@link verifyBundle} for a script whose memory is small: the artifact is opened a chunk at a time, so neither
+ * its plaintext nor a second copy is ever whole in memory. `onDocument` is told each document's line and its model, in
+ * the one walk that verifies. ⚠ What it was told counts only once the answer is `ok`.
+ */
+export async function verifyBundleInParts(artifact: Buffer, onDocument?: (model: string, line: string) => void): Promise<BackupVerifyResult> {
+  const verifier = bundleVerifier(onDocument)
+  const z: any = zlib
+  const opened = Readable.from([artifact]).pipe(z.createZstdDecompress())
+  let rest: Buffer[] = []
+  for await (const chunk of opened as AsyncIterable<Buffer>) {
+    let start = 0
+    for (let end = chunk.indexOf(0x0a); end !== -1; end = chunk.indexOf(0x0a, start)) {
+      const line = rest.length ? Buffer.concat([...rest, chunk.subarray(start, end)]).toString('utf8') : chunk.toString('utf8', start, end)
+      rest = []
+      start = end + 1
+      if (line && !verifier.line(line)) return verifier.finish()
+    }
+    // A copy: a line cut by the chunk's end must not hold the whole chunk.
+    if (start < chunk.length) rest.push(Buffer.from(chunk.subarray(start)))
+  }
+  if (rest.length) verifier.line(Buffer.concat(rest).toString('utf8'))
+  return verifier.finish()
+}
+
+/** The verification itself, fed one line at a time by whoever reads the bundle. `line` answers false when the rest says nothing. */
+function bundleVerifier(onDocument?: (model: string, line: string) => void) {
+  const problems: string[] = []
   const seen = new Map<string, { count: number; hash: ReturnType<typeof createHash> }>()
   let current: { count: number; hash: ReturnType<typeof createHash> } | null = null
+  let model = ''
   let manifest: BackupBundleManifest | undefined
+  let unknown: string | undefined
   let index = 0
 
-  for (const line of iterateBundleLines(plain)) {
+  function line(text: string): boolean {
     if (index++ === 0) {
-      const header = JSON.parse(line || '{}')
+      const header = JSON.parse(text || '{}')
       if (header?.format !== BUNDLE_FORMAT) {
-        return { ok: false, bundleShaOk: true, collections: [], documentCount: 0, problems: [`unknown format: ${header?.format}`] }
+        unknown = `unknown format: ${header?.format}`
+        return false
       }
       manifest = header.manifest
-      continue
+      return true
     }
-    if (line.startsWith('{"$collection":')) {
+    if (text.startsWith('{"$collection":')) {
       current = { count: 0, hash: createHash('sha256') }
-      seen.set(JSON.parse(line).$collection, current)
-      continue
+      model = JSON.parse(text).$collection
+      seen.set(model, current)
+      return true
     }
     if (!current) {
       problems.push(`document line ${index} precedes any collection marker`)
-      continue
+      return true
     }
     current.count++
     // The section body is the document lines INCLUDING their newlines — the same bytes
     // `buildBundle` hashed, which is why a bundle written by either implementation verifies.
-    current.hash.update(line)
+    current.hash.update(text)
     current.hash.update('\n')
+    onDocument?.(model, text)
+    return true
   }
 
-  if (!manifest) {
-    return { ok: false, bundleShaOk: true, collections: [], documentCount: 0, problems: ['the bundle has no header'] }
-  }
-
-  const collections = manifest.collections.map(c => {
-    const got = seen.get(c.name)
-    if (!got) {
-      problems.push(`${c.name}: declared in the manifest but absent from the bundle`)
-      return { name: c.name, expected: c.count, found: 0, shaOk: false }
+  function finish(): BackupVerifyResult {
+    if (unknown) return { ok: false, bundleShaOk: true, collections: [], documentCount: 0, problems: [unknown] }
+    if (!manifest) {
+      return { ok: false, bundleShaOk: true, collections: [], documentCount: 0, problems: ['the bundle has no header'] }
     }
-    const shaOk = got.hash.digest('hex') === c.sha256
-    if (got.count !== c.count) problems.push(`${c.name}: manifest says ${c.count}, bundle holds ${got.count}`)
-    if (!shaOk) problems.push(`${c.name}: section sha256 mismatch`)
-    return { name: c.name, expected: c.count, found: got.count, shaOk }
-  })
 
-  for (const name of seen.keys()) {
-    if (!manifest.collections.some(c => c.name === name)) {
-      problems.push(`${name}: present in the bundle but absent from the manifest`)
+    const collections = manifest.collections.map(c => {
+      const got = seen.get(c.name)
+      if (!got) {
+        problems.push(`${c.name}: declared in the manifest but absent from the bundle`)
+        return { name: c.name, expected: c.count, found: 0, shaOk: false }
+      }
+      const shaOk = got.hash.digest('hex') === c.sha256
+      if (got.count !== c.count) problems.push(`${c.name}: manifest says ${c.count}, bundle holds ${got.count}`)
+      if (!shaOk) problems.push(`${c.name}: section sha256 mismatch`)
+      return { name: c.name, expected: c.count, found: got.count, shaOk }
+    })
+
+    for (const name of seen.keys()) {
+      if (!manifest.collections.some(c => c.name === name)) {
+        problems.push(`${name}: present in the bundle but absent from the manifest`)
+      }
     }
-  }
 
-  const documentCount = [...seen.values()].reduce((n, s) => n + s.count, 0)
-  return { ok: problems.length === 0, bundleShaOk: true, collections, documentCount, problems, manifest }
+    const documentCount = [...seen.values()].reduce((n, s) => n + s.count, 0)
+    return { ok: problems.length === 0, bundleShaOk: true, collections, documentCount, problems, manifest }
+  }
+  return { line, finish }
 }

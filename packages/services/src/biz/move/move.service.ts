@@ -48,6 +48,7 @@ import { logger } from '../../logger/logger.js'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { buildFilesSidecar } from '../backup/backup-files.service.js'
 import { isSealPublicKey } from '../crypto/node-seal.js'
+import { companyBooksHeldIn } from '../accounting-books/books-held.js'
 import { PERSONAL_DATA_WORDS, personalDataHeldIn } from '../personal-data/sealed-paths.js'
 import { sealedCredentialsForMove } from '../identity/onprem-credentials.service.js'
 import { presenceOfNodes } from '../node/node.service.js'
@@ -115,7 +116,10 @@ export async function preflightMove(
   add('no_move', !(await OrgMove.exists({ orgId: org, state: { $in: [...LIVE_MOVE_STATES] } })), 'another move of this org is under way')
   // FR-25 §3.11: a legal entity's books and payroll stay off the stores' servers.
   const row: any = await Org.findById(org, { 'settings.accounting.books.mode': 1 }).lean()
-  add('not_books', row?.settings?.accounting?.books?.mode !== 'books', 'this organisation holds a company\'s books: they stay on lgrai.app')
+  const booksMode = row?.settings?.accounting?.books?.mode
+  // #1718: a store whose books another org keeps moves as a shop alone: what it still holds of them would go with it.
+  const booksLeft = booksMode === 'branch' ? await companyBooksHeldIn(org) : null
+  add('not_books', booksMode !== 'books' && !booksLeft, booksLeft ? `this organisation still holds ${booksLeft}: a company's books stay on lgrai.app, so they are taken out of it first` : 'this organisation holds a company\'s books: they stay on lgrai.app')
   // FR-25 §3.11 (#1387): and payroll and people's personal data stay too, in an org of any mode: any document of
   // `PERSONAL_DATA_MODELS` (its key row, an employee, a contract, an absence, a leave balance, a timesheet, a run or a
   // payslip). The master's first import refuses them as well (`move-bundle.ts`). The detail says what in words.

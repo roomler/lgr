@@ -18,7 +18,8 @@
  * FR-25 R7, a split (`settings.accounting.books.split`): each org of the group is sent the same files
  * and keeps its share. A store keeps the sales documents of its series; the home keeps everything else,
  * the opening included. Every org keeps the whole chart and the whole analytic tree, and a store makes
- * a partner's Contact only when one of its own entries names the partner.
+ * a partner's Contact only when one of its own entries names the partner. A home may be no store at all, and may keep a
+ * store's share (`branches[].shareAtHome`, #1718): that store is sent nothing, and its documents still carry its id.
  */
 import { balanceProblem, baseTotals, settledDifference, settleRounding } from '../journal-balance.js'
 import { mongoose } from 'db/connection'
@@ -59,7 +60,7 @@ import {
   rootOfPath,
 } from './registry.js'
 import { OPENING_BOUND, lineOn, openingHash, openingLines, signedOpening, type AnalyticMap, type LineContext } from './opening-lines.js'
-import { importHashOf, pathsOf, planMonth, settlesOfOperation, type PlannedEntry } from './journal-plan.js'
+import { importHashOf, pathsOf, planMonth, settlesOfOperation, type BranchSeries, type PlannedEntry } from './journal-plan.js'
 import { ContactIndex } from './contact-match.js'
 import { isImportedAsset, syncFixedAssetRegister } from './fixed-asset-register.js'
 import type {
@@ -100,7 +101,7 @@ const eikOf = (taxNumber: string | undefined) => String(taxNumber ?? '').replace
 
 interface BooksOrg {
   id: string
-  branches: { orgId: string; docSeries?: string[] }[]
+  branches: BranchSeries[]
   /** FR-25 R7: the books are split over a group, and this org keeps its share. */
   split?: { homeOrgId: string; role: SplitRole }
 }
@@ -121,7 +122,7 @@ async function booksOrg(orgId: string, eik: string): Promise<BooksOrg> {
   const home = books.split?.homeOrgId ? String(books.split.homeOrgId) : undefined
   return {
     id,
-    branches: (books.branches ?? []).map((b: any) => ({ orgId: String(b.orgId), docSeries: b.docSeries })),
+    branches: (books.branches ?? []).map((b: any) => ({ orgId: String(b.orgId), docSeries: b.docSeries, ...(b.shareAtHome ? { shareAtHome: true } : {}) })),
     ...(home ? { split: { homeOrgId: home, role: home === id ? 'home' as const : 'member' as const } } : {}),
   }
 }
