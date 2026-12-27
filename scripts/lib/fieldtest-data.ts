@@ -22,19 +22,44 @@ export interface Preset {
   invoices: number
   /** Documents in the Files app, rendered by the product itself. */
   files: number
+  /** Rows of the books, written straight to the database: journal entries of eight lines, and VAT register rows. */
+  books?: { entries: number; vatRows: number }
 }
 
 /**
  * `regal` is regal-pz's shape (FR-20.112): ~23k products, ~2k contacts, ~550 invoices, ~900 stock
  * movements (550 dispatches + 350 receipts), ~1.5k files. `small` is the same shape, for CI.
+ * `shop` is the first shop as counted on 27 December 2026, for the rehearsal of its move (FR-20 B19): what makes a
+ * move long is its rows and its files, and seven of ten rows were the books'. Its movements are the shop's 3,700;
+ * its other 2,700 invoices move no stock there, and are left out.
  */
-export const PRESETS: Record<'small' | 'regal', Preset> = {
+export const PRESETS: Record<'small' | 'regal' | 'shop', Preset> = {
   small: { products: 300, contacts: 60, receipts: 20, invoices: 30, files: 24 },
   regal: { products: 23_000, contacts: 2_000, receipts: 350, invoices: 550, files: 1_500 },
+  shop: { products: 23_500, contacts: 2_900, receipts: 700, invoices: 3_000, files: 2_000, books: { entries: 32_500, vatRows: 79_800 } },
 }
 
 /** The only orgs the generator writes into (FR-20.113): `lgr-fieldtest`, or `lgr-fieldtest-<name>`. */
 export const FIELDTEST_SLUG = /^lgr-fieldtest(-[a-z0-9]+(-[a-z0-9]+)*)?$/
+
+export interface BooksEntry {
+  number: string
+  /** Days before today. */
+  daysAgo: number
+  /** Eight amounts in cents: the first four are debits, the last four credits, and the two halves are equal. */
+  cents: number[]
+}
+
+/** The journal entries of a preset with books: each balances to the cent. */
+export function booksEntries(seed: number, count: number): BooksEntry[] {
+  const r = stream(seed, 'books')
+  return Array.from({ length: count }, (_, i) => {
+    const debits = Array.from({ length: 4 }, () => r.int(100, 200_099))
+    const shift = r.int(0, 99)
+    const credits = [debits[0] - shift, debits[1] + shift, debits[2], debits[3]]
+    return { number: `FT-${String(i + 1).padStart(6, '0')}`, daysAgo: r.int(0, 364), cents: [...debits, ...credits] }
+  })
+}
 
 // ── randomness ─────────────────────────────────────────────────────────────────────────────────
 
