@@ -33,6 +33,21 @@ What the second review of the change below left, before the first shop moves.
 
 Proven by `replication-fence-arrival.flow`, `fenced-export.flow` and `unit/control-promise.test.ts`.
 
+## The shell's own question opens on *Keep it open* (2026-12-27, #1683)
+
+The question of a till that hangs (#1671, below) opened with the keyboard on *Close it all the same*. A barcode scanner ends each code
+with Enter, so a scan in that moment closed the window with its cart.
+
+- It opens on *Keep it open* now, which is the first button and was called *Go back*. Enter, Escape, Alt+F4, the question's X and a
+  scanner's code keep the window. Closing takes the mouse, or Tab and Enter.
+- It is still the system's own box, and not a small window of the shell's: it needs no web view, which can be what is gone, and it was
+  less to change. The dialog plugin could not do it, for it gives Escape and the second button the same answer; the library under it can.
+- The page's question and the shell's stood side by side in one order: the page hangs after it was asked to leave, *no* to the shell, the
+  X again, the page wakes up. The second X joins the first one's asking now.
+- *Open LGR* pressed twice while the server answers slowly tried to make a second window, and a close under way lost its window over it.
+  The window is looked for once more after the server answered, and one is made at a time: a server that was stuck answers both
+  presses together, and there were two windows, the second with an X that did nothing.
+
 ## An organisation whose first journaling is cut is journaled by the next tick (2026-12-27, FR-20.61, FR-20.70, #1681)
 
 A server journals an organisation in two steps: its row in `repl_orgs`, then every document it has. Only the tick that had just made the
