@@ -641,7 +641,8 @@ const { held: keptHere, stays: saleStays, mine: keptMine, others: keptOthers, fi
 /** One of this cashier's that belongs to another session, or that no session could be read for. It says how it ended. */
 async function finishKept(sale: KeptSale) {
   const { data, error, unknown } = await finishSale(sale)
-  if (data) showSnackbar(`${t('pos.saleCompleted')} ${data.transaction.transactionNumber ?? ''}`, data.receiptError || data.stockError ? 'warning' : 'success', 15000)
+  const done = [t('pos.saleCompleted'), data?.transaction.transactionNumber].filter(Boolean).join(' ')
+  if (data) showSnackbar(done, data.receiptError || data.stockError ? 'warning' : 'success', 15000)
   else if (unknown) showSnackbar(t('pos.kept.noAnswer'), 'warning')
   else showError(t('pos.kept.notMade', { reason: receiptRefusalMessage(t, error, t('common.operationFailed')) }))
   await fetchSessions()
