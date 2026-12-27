@@ -200,7 +200,7 @@ export function getPrinter(deviceId: string): IFiscalPrinter {
  * (`IFiscalPrinter.fiscalMemoryNumber`) and every fiscal receipt takes. True when it was asked and it answered.
  *
  * ⚠ **An Eltrade only**: no other driver has the read, and a device of another make is sent nothing by this. A Tremol that
- * ignores 60h holds a sale for 30 s, and its late answer is read as the next command's (#1651, on real devices first).
+ * ignores 60h holds a sale for 30 s (#1651, on real devices first; its late answer is no other command's since #1664).
  *
  * In a turn of its own, and outside the request, which it may outlive. Asked as the server connects a device, every 6 hours
  * (`time-sync.service.ts`) and by the device's page, for a memory replaced while the connection stood. Never throws: a device

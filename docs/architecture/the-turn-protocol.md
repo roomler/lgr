@@ -1047,7 +1047,7 @@ again (#1434 mend 3).
 - **What B57 still adds to the printer's proof** (#1288): the shell's own `printerAnswered` and `updateCheck`, judged on every
   device the till carries (a shell from before FR-20.128 says neither). The hub's own status read after every registration, through the
   counted printer, is built for an Eltrade alone (FR-20.128): a Tremol, a Datecs and a Daisy get #1526's ask after an update and no
-  other, until #1651, since a late answer of theirs is read as the next command's.
+  other, until #1651 on real devices: a late answer of theirs was read as the next command's until #1664.
 - **The hub's marks on a command** (`fiscal:command`; `fiscal/hub-read.ts#hubMarks`): `probe: true` = no person asked for it, so its
   silence never counts towards `back`; `prints: true` beside it = it belongs to a document (an automatic close with its Z, an owed Z
   printed once the device is back), so it is the till's use as any document's command is. No mark = a person's press. A shell that
