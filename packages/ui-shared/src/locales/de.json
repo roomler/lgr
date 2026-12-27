@@ -6535,6 +6535,7 @@
       },
       "counts": "Dokumente: {documents} · gelöscht: {deleted} · Dateien: {files}",
       "missingFiles": "{n} Dateien, die der Server nicht senden konnte",
+      "everything": "Die Aufzeichnung der Änderungen auf dem Server war nicht vollständig, deshalb hat er alle Dokumente der Organisation gesendet. Ein am Standort gelöschtes Dokument kann hier unter den gelöschten fehlen: Fragen Sie dort nach, was gelöscht wurde.",
       "collisions": "Nummern, die lgrai.app inzwischen anderen Dokumenten gegeben hat: {n}. Jede wird durch eine Gutschrift und eine neue Nummer gelöst, nie durch eine Änderung.",
       "legalTitle": "Verkäufe und Rechnungen",
       "noLegal": "Keine Verkäufe oder Rechnungen darin",

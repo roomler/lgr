@@ -9,7 +9,7 @@
  *   too. A document gone since is listed as deleted. The bytes of the files those rows name come in
  *   the same artifact.
  *   ⚠ The journal must hold everything first (`export-wait.ts`, #1681). One that never does gives
- *   way to `everything`: each document the org has, and the deletions the journal knows.
+ *   way to `everything`: each document the org has, and the deletions the journal knows. The review says so.
  * - **Sealed**: one zstd stream (`lgr-fenced/1`) with a header (org, node, promotion, cutoff, epoch,
  *   journal head), then per collection its documents in `_id` order, then the deletions, then the
  *   files, then a trailer with each section's count and sha256. Global checks the whole file against
@@ -72,7 +72,7 @@ export interface FencedHeader {
   /** The org's journal head when the export was made: everything up to it is inside. */
   head: number
   exportedAt: string
-  /** #1681: every document of the org, as its journal never came to hold them all. */
+  /** #1681: every document of the org, as its journal did not hold them all. */
   everything?: true
 }
 
@@ -426,7 +426,7 @@ async function finishFencedExport(id: string): Promise<FencedStatus> {
   const { header, ...rest } = summary
   await FencedExport.updateOne(
     { _id: row._id },
-    { $set: { state: 'received', receivedAt: new Date(), cutoff: header.cutoff, ...(typeof header.journalEpoch === 'number' ? { journalEpoch: header.journalEpoch } : {}), head: header.head, exportedAt: new Date(header.exportedAt), summary: rest } },
+    { $set: { state: 'received', receivedAt: new Date(), cutoff: header.cutoff, ...(typeof header.journalEpoch === 'number' ? { journalEpoch: header.journalEpoch } : {}), head: header.head, exportedAt: new Date(header.exportedAt), ...(header.everything ? { everything: true } : {}), summary: rest } },
   )
   logger.warn({ orgId: String(row.orgId), moveId: String(row.moveId), nodeId: row.nodeId, documents: rest.documents, legal: rest.legal.length }, 'Fenced export: what the replaced server did after the cutoff has arrived, for review')
   return { state: 'received', received: row.size, size: row.size, sha256: row.sha256 }
@@ -509,7 +509,7 @@ export async function fencedExportsOf(orgId: string) {
     out.push({
       id: String(r._id), moveId: String(r.moveId), nodeId: r.nodeId, nodeName: node?.name ?? null, state: r.state, size: r.size, received: r.received,
       import: r.import ? { state: r.import.state, requestedAt: r.import.requestedAt ?? null, doneAt: r.import.doneAt ?? null, counts: r.import.counts ?? null, error: r.import.error ?? null } : null,
-      receivedAt: r.receivedAt ?? null, exportedAt: r.exportedAt ?? null, cutoff: r.cutoff ?? null, head: r.head ?? null, error: r.error ?? null,
+      receivedAt: r.receivedAt ?? null, exportedAt: r.exportedAt ?? null, cutoff: r.cutoff ?? null, head: r.head ?? null, everything: !!r.everything, error: r.error ?? null,
       summary: r.summary ? { documents: r.summary.documents, deleted: r.summary.deleted, files: r.summary.files, missingFiles: r.summary.missingFiles, byColl: r.summary.byColl, legalTruncated: !!r.summary.legalTruncated } : null,
       legal: view,
       collisions: view.filter(v => v.onGlobal === 'collision').length,

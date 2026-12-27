@@ -12,25 +12,28 @@ import { oid, setPhase, type MoveView, type Phase } from './move-worker.service.
 export const EXPORT_WAITS_MS = 30 * 60_000
 /** From the fence: no process here acts on a cached "home is here" any more. */
 const FENCE_SETTLES_MS = 2 * HOME_CACHE_MS
+/** What one round adds to the wait at most: the server was off, or the link down, for the rest of the time since the last one. */
+const ROUND_COUNTS_MS = 60_000
 
 /**
  * #1681: how the export of an org fenced at `fencedAt` is built now: from its `journal` once that holds all the org wrote,
- * `everything` when it never did, null while it waits (said in the phase, for the banner, and once in the log). ⚠ The
+ * `everything` when it never did or never will, null while it waits (said in the phase, for the banner, and once in the log). ⚠ The
  * export is built once and never replaced: what the journal lacks then is in no export.
  */
 export async function exportFrom(db: Parameters<typeof journalLacks>[0], m: MoveView, at: Phase | null, fencedAt: Date, now: Date): Promise<'journal' | 'everything' | null> {
-  // Not linked at Full: nothing is journaled, and nothing will be. It goes as the journal is.
-  if (!captureOn()) return 'journal'
   const detail = await journalLacks(db, oid(m.orgId), new Date(fencedAt.getTime() + FENCE_SETTLES_MS))
   if (!detail) return 'journal'
   const was = typeof at?.waiting === 'object' && at.waiting.on === 'journal' ? at.waiting : null
   const since = was ? new Date(was.since) : now
-  const ids = { orgId: m.orgId, moveId: m.id, since, detail }
-  if (now.getTime() - since.getTime() >= EXPORT_WAITS_MS) {
-    logger.error(ids, 'Fenced export: the journal never came to hold everything; every document of the organisation is exported instead, and a document deleted meanwhile may be in no list')
+  const waitedMs = was ? (was.waitedMs ?? 0) + Math.min(Math.max(now.getTime() - (at?.at ?? now).getTime(), 0), ROUND_COUNTS_MS) : 0
+  const capture = captureOn()
+  const ids = { orgId: m.orgId, moveId: m.id, since, detail, capture }
+  // With the capture off (not linked at Full, or switched off) nothing more is journaled: there is nothing to wait for.
+  if (!capture || waitedMs >= EXPORT_WAITS_MS) {
+    logger.error(ids, 'Fenced export: the journal does not hold everything; every document of the organisation is exported instead, and a document deleted meanwhile may be in no list')
     return 'everything'
   }
   if (!was) logger.warn(ids, 'Fenced export: it waits until the journal holds everything this server wrote')
-  await setPhase(m.id, 'fenced', { orgId: m.orgId, waiting: { on: 'journal', since, detail } })
+  await setPhase(m.id, 'fenced', { orgId: m.orgId, at: now, waiting: { on: 'journal', since, detail, waitedMs } })
   return null
 }

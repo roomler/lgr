@@ -212,6 +212,24 @@ describe('the fenced export (FR-20.84)', () => {
     expect((await captureRejection(receiveFencedChunk(NODE, String(notDone._id), at(0), bytes)))?.code).toBe('not_done')
   }, 60_000)
 
+  it('says to the person who reviews it that it holds every document, so a deletion may be in no list (#1681)', async () => {
+    const s = await site()
+    const send = async (everything: boolean) => {
+      const moveId = String((await promotion(s.oid))._id)
+      const w = await writeFencedExport(db(), { orgId: s.oid, nodeId: NODE, moveId, cutoff: 10, journalEpoch: 2, everything }, fencedExportPath(s.orgId, moveId))
+      const bytes = readFileSync(w.path)
+      ;(config.upload as any).dir = join(root, 'global')
+      await receiveFencedChunk(NODE, moveId, { offset: 0, size: w.size, sha256: w.sha256 }, bytes)
+      ;(config.upload as any).dir = join(root, 'master')
+      return moveId
+    }
+    const whole = await send(true)
+    const usual = await send(false)
+    const told = new Map((await fencedExportsOf(s.orgId)).map(e => [e.moveId, e.everything]))
+    expect(told.get(whole)).toBe(true)
+    expect(told.get(usual)).toBe(false)
+  }, 60_000)
+
   it('refuses, and keeps, an export that is not what it says', async () => {
     const s = await site()
     const move = await promotion(s.oid)
@@ -258,6 +276,9 @@ describe('the fenced export (FR-20.84)', () => {
 
   it('the fenced master exports once, keeps it, and sends it until global has it', async () => {
     const s = await site()
+    // Its journal holds everything the org wrote, read past the fence.
+    await db().collection('repl_orgs').updateOne({ orgId: s.oid }, { $set: { seededAt: new Date(), seededEpoch: 2 } })
+    await db().collection('repl_engine').insertOne({ _id: 'engine', journalEpoch: 2, reachedAt: new Date(Date.now() + 3600_000) })
     const move = await promotion(s.oid)
     const moveId = String(move._id)
     ;(config.node as any).role = 'master'

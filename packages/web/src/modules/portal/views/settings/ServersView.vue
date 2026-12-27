@@ -81,6 +81,7 @@
           <template v-if="ex.summary">
             <div class="text-body-2">{{ $t('servers.fenced.counts', { documents: ex.summary.documents, deleted: ex.summary.deleted, files: ex.summary.files }) }}</div>
             <div v-if="ex.summary.missingFiles" class="text-caption text-warning">{{ $t('servers.fenced.missingFiles', { n: ex.summary.missingFiles }) }}</div>
+            <v-alert v-if="ex.everything" type="warning" variant="tonal" density="compact" class="my-2" data-test="fenced-everything">{{ $t('servers.fenced.everything') }}</v-alert>
             <v-alert v-if="ex.collisions" type="warning" variant="tonal" density="compact" class="my-2" data-test="fenced-collisions">
               {{ $t('servers.fenced.collisions', { n: ex.collisions }) }}
             </v-alert>
@@ -928,6 +929,8 @@ interface FencedExportRow {
   size: number
   received: number
   receivedAt: string | null
+  /** #1681: it holds every document of the org; a deletion may be missing from it. */
+  everything?: boolean
   error: string | null
   summary: { documents: number; deleted: number; files: number; missingFiles: number; legalTruncated: boolean } | null
   legal: FencedLegal[]

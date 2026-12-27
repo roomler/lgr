@@ -142,6 +142,17 @@ interface Failing {
   error: string
 }
 
+/**
+ * A tailer that fails says it again at every tick, or once a transaction has given up (two minutes). An older note is
+ * from before a stop: it says nothing until the tailer fails again, which keeps its `since`.
+ */
+const FAILING_STANDS_MS = 5 * 60_000
+
+/** The engine's `failing`, while it stands (#1681). */
+export function failingNow(failing: Failing | null | undefined, now = Date.now()): Failing | undefined {
+  return failing && now - new Date(failing.at).getTime() < FAILING_STANDS_MS ? failing : undefined
+}
+
 export async function engineDoc(db: Db): Promise<{ journalEpoch: number; resumeToken?: unknown; failing?: Failing }> {
   const e = await db.collection<any>(ENGINE).findOne({ _id: ENGINE_ID })
   return { journalEpoch: e?.journalEpoch ?? 1, resumeToken: e?.resumeToken ?? undefined, failing: e?.failing ?? undefined }
@@ -295,8 +306,9 @@ export function journalWhole(row: { seededAt?: unknown; seededEpoch?: number } |
  */
 export function unseededSince(row: any, engine: any, homeSince?: Date | string | null): Date | null {
   const whole = journalWhole(row, engine?.journalEpoch ?? 1)
-  if (whole && !engine?.failing) return null
-  const at = whole ? engine.failing.since : row?.seededAt ? engine?.epochAt ?? row.seededAt : row?._id?.getTimestamp?.()
+  const failing = failingNow(engine?.failing)
+  if (whole && !failing) return null
+  const at = whole ? failing?.since : row?.seededAt ? engine?.epochAt ?? row.seededAt : row?._id?.getTimestamp?.()
   const times = [at, homeSince].filter(Boolean).map(t => new Date(t).getTime()).filter(Number.isFinite)
   return new Date(times.length ? Math.max(...times) : Date.now())
 }
@@ -309,7 +321,7 @@ export function unseededSince(row: any, engine: any, homeSince?: Date | string |
 export async function journalLacks(db: Db, orgId: unknown, at: Date): Promise<string | null> {
   const engine = await db.collection<any>(ENGINE).findOne({ _id: ENGINE_ID })
   const row = await db.collection<any>(ORGS).findOne({ orgId })
-  if (!engine?.reachedAt || engine.reachedAt <= at) return engine?.failing ? `the last changes cannot be journaled: ${engine.failing.error}` : 'the last changes are not read yet'
+  if (!engine?.reachedAt || engine.reachedAt <= at) return failingNow(engine?.failing) ? `the last changes cannot be journaled: ${engine?.failing.error}` : 'the last changes are not read yet'
   return journalWhole(row, engine.journalEpoch ?? 1) ? null : 'not every document is journaled yet'
 }
 

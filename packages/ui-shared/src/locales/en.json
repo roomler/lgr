@@ -6535,6 +6535,7 @@
       },
       "counts": "Documents: {documents} · deleted: {deleted} · files: {files}",
       "missingFiles": "{n} files the server could not send",
+      "everything": "The server's record of its changes was not complete, so it sent every document of the organization. A document deleted at the site may be missing from the deletions listed here: ask there what was deleted.",
       "collisions": "Numbers lgrai.app has since given to other documents: {n}. Each is resolved by a credit note and a new number, never by an edit.",
       "legalTitle": "Sales and invoices",
       "noLegal": "No sales or invoices in it",
