@@ -307,6 +307,20 @@ describe('a half that a release before this one left', () => {
     expect(await StockMovement.countDocuments({ orgId: w.orgId })).toBe(0)
   }, 60_000)
 
+  it('a till day that has its number is past its goods: none are asked again', async () => {
+    const kind = KINDS['a till day, from two warehouses']!, w = await world(), item = kind.item(w)
+    // Imported without its goods, and cut between its number and its end; the second run asks for goods.
+    const quiet = { ...item, options: { adjustStock: false } }
+    let numbered = 0
+    for (let at = 1; !numbered; at++) {
+      await cut(at, () => run(w, kind, quiet)); await nextStart()
+      numbered = await Invoice.countDocuments({ orgId: w.orgId, invoiceNumber: { $not: /^~pending/ }, completedAt: null })
+    }
+    const r = await run(w, kind, item)
+    const s: any = await Invoice.findOne({ orgId: w.orgId }).lean()
+    expect([r.ok, !!s.completedAt, s.leaseUntil, await StockMovement.countDocuments({ orgId: w.orgId }), await Invoice.countDocuments({ orgId: w.orgId })]).toEqual([true, true, undefined, 0, 1])
+  })
+
   it('an invoice: a draft, one issued with its goods on the shelf, one paid in cash with no payment are named', async () => {
     const w = await world(), kind = KINDS['an invoice paid in cash, from two warehouses']!
     const issue = async (mapped: any, over: Record<string, unknown>) => {

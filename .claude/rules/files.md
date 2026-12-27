@@ -246,6 +246,24 @@ in the scripts pod (`doc-import/history-books-cost.ts`): an invoice takes its ow
 Cr 304), a till day or an invoice the books lack its net × the month's books ratio; the imported cost only weighs the
 lines. For the same reason the receipts are NOT imported as bills: the books' supplier invoices are the purchases.
 
+## An import that is cut (FR-20.133, #1563)
+
+- ⚠ **A document of an import is booked in one transaction**: a stock document's movements and their confirm
+  (`persist-movement.ts#bookMovements`), an invoice's draft, stock source, file and conversion
+  (`commit.ts#commitInvoice`, `persist.ts#convertDraftIn`). A write of its booking put before or after that
+  transaction is a new gap: `import-cut.flow.test.ts` cuts every kind at each of its writes and compares the state after
+  the second run with a run that was not cut. A new kind goes in its table.
+- ⚠ **One import at a time has a document in hand** (`import-claim.ts`): a lease under the document's own key among the
+  scheduler leases, renewed while it works, and held again in the transaction that books (`hold`). Whoever holds it is
+  the only import there is, so a half it finds is nobody's. It lapses after two minutes, or at a master's next start.
+- ⚠ **A till day is still made in steps**, the register's: its goods in one transaction, then its number. `leaseUntil` on
+  the sale says that it is being made; the next import finishes it (`finishCashSale`). A copy of the old register has no
+  `completedAt` either and is whole: never read that field alone.
+- ⚠ **What is half made is finished only where nobody can have meant it** (`standing.ts`): made more than two minutes ago,
+  not saved since, nothing in the trail. Everything else is named with what is missing and where (`unfinished`), never
+  "already booked"; a draft invoice is always named, since its issue draws a legal number. An `unfinished` document does
+  not mark its file `superseded`.
+
 ## Google Drive: one owned root folder (2026-09-09; split 2026-09-15)
 
 ⚠ The SECTION sits above the org. Backups and archives rotate on completely
