@@ -264,7 +264,7 @@ async function linkSplit(spec: LinkBooksSpec, opts: { dryRun: boolean }): Promis
   const slugs = spec.branches.map(b => b.slug)
   if (new Set(slugs).size !== slugs.length) throw new BooksLinkError('duplicate_branch', 'A branch is named twice.')
   if (spec.homeNoStore && slugs.includes(spec.booksSlug)) throw new BooksLinkError('home_is_a_branch', `The home, ${spec.booksSlug}, is named as a branch: then it is a store.`)
-  if (spec.branches.some(b => b.shareAtHome && b.slug === spec.booksSlug)) throw new BooksLinkError('share_at_home', 'The home keeps its own share: name it as any other branch.')
+  if (spec.branches.some(b => b.shareAtHome && b.slug === spec.booksSlug)) throw new BooksLinkError('share_at_home', 'The home keeps its own share: name it like every other branch.')
   if (!spec.homeNoStore && !slugs.includes(spec.booksSlug)) throw new BooksLinkError('home_not_a_branch', `The home, ${spec.booksSlug}, must be one of the branches.`)
 
   const members: Member[] = await Promise.all(spec.branches.map(async b => {

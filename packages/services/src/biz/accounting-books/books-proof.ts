@@ -237,7 +237,7 @@ export async function fieldsThatDiffer(storeId: string, homeId: string, months: 
   const read = async (orgId: string) => {
     const names = await namesOf(orgId, storeId)
     const rows = new Map<string, Record<string, string>>()
-    for await (const e of JournalEntry.find({ orgId, sourceModule: BOOKS_IMPORT, $or: range } as any).lean<any>().cursor()) {
+    for await (const e of JournalEntry.find({ orgId, sourceModule: BOOKS_IMPORT, $or: range }).lean<any>().cursor()) {
       const { lines = [], ...head } = plainOf(e, names, ignored)
       const fields: Record<string, string> = { 'lines (how many)': String(lines.length) }
       for (const [k, v] of Object.entries(head)) fields[k] = JSON.stringify(v)

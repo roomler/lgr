@@ -28,6 +28,12 @@ Every ⚠ and every never/always rule of this area's history, copied whole with 
 Why each one exists, and what was built around it: [`docs/history/accounting.md`](../../docs/history/accounting.md).
 `unit/claude-md.test.ts` fails when a ⚠ of that history is in neither this file nor `CLAUDE.md`.
 
+## Parts
+
+| Part | What is in it | Loads with |
+|---|---|---|
+| [`accounting/books-home.md`](accounting/books-home.md) | a split whose home is no store: a store's share kept by the home, the books taken out of a store, the switch and the way back; payroll in the split's home, and what a books org's test copy leaves out | the payroll import, `org-clone/policy.ts`, `link-books`, `books-out`, `books-proof`, `books-held` |
+
 ## Personal data is sealed (FR-25 §3.12)
 
 - ⚠ **Nothing decrypts by itself.** A repository returns ciphertext. A value comes out through
@@ -251,27 +257,6 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 
 - **The command.** `scripts/compare-books-shadow.ts --org <store slug> --from YYYYMM [--to YYYYMM]`: read-only, counts
   only. Before `post-shadow-sales.ts --execute` has written a month, every books document of it is the books' alone.
-
-## Payroll into the split's home (2026-11-20, FR-25 P1)
-
-- ⚠ **A books org's test copy leaves its payroll out, and only then may it hold a key.** Every model the payroll keeps
-  is in `BOOKS_NEVER_CLONED` (people, contracts, absences, leave, runs, payslips, timesheets, elements), and
-  `refusedSourceModels` stops refusing a books org that holds a `PersonalDataKey`. Any other org holding one is still
-  refused, and so is a books org the day it stops keeping books. A new sealed model (`SEALED_PATHS`) joins that list,
-  or `org-clone.flow.test.ts` fails.
-
-- ⚠ **The copy leaves the books' lines of the audit trail out too (2026-11-29).** Everything an org that keeps books
-  writes to its trail under the `accounting` or `payroll` module (`policy.ts#BOOKS_AUDIT_MODULES`) is the books: an
-  entry corrected by hand names its amounts, a group's cost override the unit cost and the reason, a payroll reveal the
-  reason typed. Taken by module, so a new kind of entry there is left out by default. `org-clone.ts leaks` counts a copy
-  of one, and `org-clone.ts purge-books` takes out what an earlier sync copied (a sync never deletes): a dry run prints
-  the count, an execute takes one pair and that count (`--expect`), and touches only copies, never the test org's own.
-
-- ⚠ **A store of a split never takes payroll:** the import answers 409 `payroll_in_home`, on top of
-  `payroll_engine_not_set`. A store's share would declare part of the company.
-
-- **Who reads it is roles:** in the home, every member whose role holds `payroll-people` does, an Administrator
-  included. A person who should not gets a role without it.
 
 ## The payroll lists export, and a payslip prints (2026-11-23, #830)
 

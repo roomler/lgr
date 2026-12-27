@@ -22,6 +22,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Model } from 'mongoose'
 import { nodeRole } from 'config'
 import { mongoose } from 'db/connection'
 import { assertHomeIsHere, HomeElsewhereError } from 'db/home/home'
@@ -198,7 +199,7 @@ async function twoOrgs(request: BooksOutRequest): Promise<{ store: any; home: an
 
 // ── What a person made, and what points at the books ────────────────────────────────────────────
 
-const model = (name: string) => mongoose.models[name] as any
+const model = (name: string): Model<any> => mongoose.models[name]
 
 /** What of the store's books no import can bring back, in words, with how many. ⚠ Any of it stops the run. */
 async function personMade(storeId: string): Promise<string[]> {
@@ -259,7 +260,7 @@ async function pointedAt(storeId: string, going: ReadonlySet<string>): Promise<s
     const scope = name === 'Org' ? { _id: oid(storeId) } : m.schema.path('orgId') ? { orgId: oid(storeId) } : null
     if (!scope) continue
     for (const path of pathsToBooks(m.schema)) {
-      const named = (await m.distinct(path, scope as any)).filter((v: unknown) => v && going.has(String(v))).length
+      const named = (await m.distinct(path, scope)).filter((v: unknown) => v && going.has(String(v))).length
       if (named) out.push(`${name}.${path}: ${named}`)
     }
   }

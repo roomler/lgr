@@ -94,7 +94,7 @@ copied", with the counts. Before step 4 the store orgs keep no books, and nothin
   `autoPostPaymentEntries` are false or unset in both orgs. On, LGR would post the stores' own
   documents into the same ledger the books import fills, and every sale would be counted twice.
 - **Moves.** Once linked, neither store org can move its home to an on-prem master: a home move
-  refuses an org that keeps books (FR-25 §3.11). Check nothing planned needs that.
+  refuses an org that keeps books (FR-25 §3.11). A store that must move gives its share to a home that is no store (§8).
 - **No books in the store orgs yet.** Count, per store org, its rows of the models a books-holding
   org never copies (`policy.ts#BOOKS_NEVER_CLONED`: accounts, analytics, journal entries, journals,
   bank accounts, reconciliations, fixed assets, VAT returns and registers, and since 2026-11-20 the
@@ -126,6 +126,7 @@ Refused, and why:
 | `linked_elsewhere` | a store is a branch of a books org not named with `--from`, or keeps a share of another split |
 | `branch_is_books` | a store keeps books of its own: a split would cut them down to a share |
 | `no_series` | a store other than the home has no series: it would keep nothing |
+| `still_holds_books` | a store whose share the home keeps (§8) still holds some of the books |
 | `home_not_a_branch`, `split_creates_nothing`, `tax_number_differs`, `series_overlap` | what they say |
 
 ### Step 5: the service account in both orgs
@@ -388,3 +389,79 @@ is `<home>` (FR-25 §9, "P1 into the home"). In order, each write on the owner's
    mode 600). The file also holds the org's operational records and leaves out its cloud-storage tokens. The drop
    deletes only the rows it proved, by id. It deletes the org last, once nothing is left under the id. A run that stopped
    part way can be run again with the same bundle. The people stay: they are global, and the bundle holds a copy of them.
+
+---
+
+## 8. A home that is no store, so that a store can move to its own server (#1718)
+
+A move refuses an org that keeps books or payroll. So the split gets a home that is no store, `<new>`: it keeps `<home>`'s
+share and all of the payroll. `<home>` becomes a shop alone, and `<store>` keeps its share as before. Nothing is moved: the
+new home is filled by the same imports, compared, and only then are the books taken out of `<home>`.
+
+`link-books` and `books-out` write Mongo directly and run on global (§2). `<store id>` below is `<home>`'s id: `books-out`
+wants the slug and the id, and both must match.
+
+### The new home, beside the stores
+
+1. **Make it and link it alone.** The stores are not touched, and the nightly goes on as it is:
+
+   ```bash
+   bun scripts/link-books.ts --split --home-no-store --home <new> --create "<name>" \
+     --at-home <home>:<HOME_CODE> --branch <store>:<STORE_CODE> --from <home> --home-only      # dry run, then --execute
+   ```
+
+   The series and the stores outside LGR come from the split of today. A dry run again says `already`.
+2. **Its people and its backup:** an owner (`seed-user.ts --set-owner`), the service account (step 5), the nightly backup
+   on from the first day, and `settings.payroll.engine: 'bg'` as a `$set` of that one key.
+3. **Fill it:** step 6 for each year, step 8, and the payroll of §7, each into `<new>`, from the same files as `<home>`.
+4. **The proof, a dry run that writes nothing:**
+
+   ```bash
+   bun scripts/books-out.ts out --org <home> --id <store id> --home <new>
+   ```
+
+   Every part says `the same`. What is still `IN THE WAY` is only the backup and the bundle, or something to settle:
+
+| Code | Means, and what to do |
+|---|---|
+| `not_the_same` | a part and its months differ. Import the same folder into both. `entries … by field` names the fields: one that no amount hangs on is an older import's wording, and a re-import of that month into `<home>` does not rewrite an entry whose file did not change |
+| `trial_balance_differs`, `declarations_differ` | what they say, by year and by month |
+| `made_by_a_person` | an entry by hand, a group decided by the accountant, a cost she set, an asset, a payslip…: decide it with her, then make it in `<new>` or take it out by hand |
+| `pointed_at` | a document of the shop names a row that would go |
+| `home_has_no_backup` | `<new>` has no finished full backup that began after the last row of its books was written |
+| `no_bundle`, `bundle_…` | the sealed bundle is missing, does not open, is another org's, or is older than a row |
+
+`chart` and `analytics` may differ and stop nothing: `<home>` keeps partners the accountant has since taken out of hers.
+
+### The switch, in one sitting, while nothing imports
+
+It ends before the night's runs (the shadow posting, the test copies). In this order:
+
+1. The last import of one folder into `<home>`, `<store>` and `<new>`, each dry run after it unchanged.
+2. A backup of `<new>` (its Backups page), finished.
+3. The sealed bundle of `<home>`. It is opened again before the command says so:
+
+   ```bash
+   bun scripts/books-out.ts bundle --org <home> --id <store id> --recipient <public key> --identity <private key file> --out <path>
+   ```
+4. The dry run with `--bundle <path> --identity <private key file>`: `Nothing stands in the way.` Then the same with `--execute`. It ends with
+   `left of the books: 0` and `0 of them missing now`. **Cut short**, it is run again with the same bundle: it goes on from
+   the list it wrote beside the bundle (`….books-out.json`), and a dry run says how much is left.
+5. The link: step 1's command without `--create` and `--home-only`, a dry run, then `--execute`.
+6. The nightly: `BOOKS_NIGHTLY_ORGS=<new>,<store>`, and `nightly.ts --dry --local` (step 9).
+7. The move's preflight, asked again: `not_books` and `personal_data_stays` pass.
+
+What goes and is not in `<new>`: `<home>`'s trial postings (the shadow) and the register rows both stores' shadows wrote
+there, the learned product groups, the posting rules. `<store>`'s next night writes its register rows again, in `<new>`.
+What stays in `<home>`: its documents, its contacts, the fiscal years, the audit trail with one entry more.
+
+### The way back
+
+Before step 4 there is nothing to undo: `<new>` can be dropped (§7, step 5). After it:
+
+```bash
+bun scripts/link-books.ts --split --home <home> --branch <home>:<HOME_CODE> --branch <store>:<STORE_CODE> --from <new>   # then --execute
+```
+
+Then steps 6 and 8 and §7's payroll into `<home>`, and `BOOKS_NIGHTLY_ORGS=<home>,<store>`. `<new>` keeps its copy. ⚠ Never
+restore `<home>`'s bundle for this: it would take the shop's own documents back to that evening.
