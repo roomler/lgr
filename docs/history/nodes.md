@@ -7,6 +7,29 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The mail switch governs a server's invitations too (2026-12-27, FR-20.132, #1674)
+
+**The requirement (FR-20.132):** with an organization's mail through lgrai.app off for a server, lgrai.app mails none of that
+server's invitations. A new person's invitation is made all the same, and whoever invites gets its link to hand over; a member's
+(B40) is refused. Either way they are told why, and that an administrator of the organization turns mail on, on lgrai.app's
+Servers page.
+
+- **Before,** route 1 of the invitation relay asked only for the server's mail budget, so with *Mail* off the invoices stopped
+  and the invitations still went.
+- **Why the link and not a refusal.** An invitation is the only way a linked server gets a new person ("Add user" is refused there,
+  `invite_only`), and mail is off by default at Control. Refused outright, such a shop could take on no cashier. The link was
+  already shown when the mail had failed, so nothing new is given to anybody.
+- **Why not a switch of its own.** It would leave *Mail* saying less than it does, which was the fault.
+- **A member's invitation** is refused `relay_disabled` and recorded nowhere: whoever opens its link takes the membership, so the link is
+  shown to nobody (B40). The member goes on working at the server as before, and is invited again once mail is on.
+- **On the wire** the answer keeps `mail: not_sent` and has `mailReason: relay_disabled` beside it. A server from before this shows
+  what it shows for a mail that failed, with the link; for a member's refusal its general sentence, that nothing was sent. A
+  cloud from before it names no reason, and the server shows the same.
+- **The same proposal again** is answered as it was first, whichever way the switch went since: the row holds `mailOutcome:
+  relay_disabled` from its insert. One that waited on the server while the switch went off is decided when it arrives.
+- **The budget** (100 an hour, 500 a day) counts an invitation that was not mailed as it counted one whose mail failed.
+- The Servers page says it under the switch, and the words of an invitation that waits say that the list shows whether its email went.
+
 ## *Release again* lets one other till with a printer try the version (2026-12-27, FR-20.128, #1672)
 
 In a shop where every till has a fiscal printer, the first till took a version and went back, perhaps only because the power

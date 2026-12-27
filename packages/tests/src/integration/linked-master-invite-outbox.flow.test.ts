@@ -208,8 +208,9 @@ const WORDED = {
     'one_address', 'inviter_unknown', 'invalid_expiry',
     'org_not_on_node', 'invalid_email', 'invalid_role_label', 'already_member', 'already_invited', 'member_id_taken', 'proposal_conflict',
     'cloud_unreachable', 'invite_refused', 'already_accepted', 'unknown_proposal', 'not_home', 'clone_alarm', 'rate_limited',
+    'relay_disabled',
   ],
-  'settings.inviteResult': ['waiting'],
+  'settings.inviteResult': ['waiting', 'emailRelayOff', 'mailRelayOff'],
   'settings.inviteResult.waitReasons': ['cloud_unreachable', 'cloud_too_old', 'rate_limited', 'not_home', 'clone_alarm'],
 }
 
@@ -426,6 +427,52 @@ function theCloudInThisProcess(nodeId: string) {
   globalThis.fetch = impl
   return { asked, mails, impl }
 }
+
+/** FR-20.132 (#1674): the organisation's mail through lgrai.app is off for this server. */
+describe('an invitation the cloud did not mail because the server\'s mail is off', () => {
+  const OFF = { ...RECORDED, mail: 'not_sent', mailReason: 'relay_disabled' }
+
+  it('the route and the list say so, with the link; an answer of a cloud that names no reason has none', async () => {
+    const s = await anOrg('linked', true)
+    const cloud = fakeCloud({ status: 200, body: OFF }, { status: 200, body: { ...RECORDED, mail: 'not_sent' } })
+    globalThis.fetch = cloud.impl
+    const off: any = await (await invite(s, { targetEmail: 'nova@shop.test' })).json()
+    expect(off).toMatchObject({ state: 'recorded', mail: 'not_sent', mailReason: 'relay_disabled', link: RECORDED.link })
+    const older: any = await (await invite(s, { targetEmail: 'ivo@shop.test' })).json()
+    expect([older.mail, 'mailReason' in older]).toEqual(['not_sent', false])
+    // Both read as live: the faked expiry may have passed by this clock.
+    await Outbox.updateMany({ kind: 'invite' }, { $set: { 'answer.expiresAt': later(DAY) } }).exec()
+    const list: any = await (await send(s.app, 'GET', `/api/org/${s.orgId}/invite`, undefined, s.headers)).json()
+    const shown = (id: string) => { const { state, mail, mailReason, link } = list.items.find((i: any) => i.id === id); return { state, mail, mailReason, link } }
+    expect(shown(off.id)).toEqual({ state: 'active', mail: 'not_sent', mailReason: 'relay_disabled', link: RECORDED.link })
+    expect(shown(older.id)).toEqual({ state: 'active', mail: 'not_sent', mailReason: undefined, link: RECORDED.link })
+  })
+
+  it('a member\'s, refused relay_disabled: the code and words reach the administrator, and it is not sent again', async () => {
+    const s = await anInviteItem()
+    const cloud = fakeCloud({ status: 403, body: { code: 'relay_disabled', message: 'off' } })
+    expect(await drainOne(new Date(), cloud.impl)).toBe('failed')
+    expect((await itemOf(s.id)).answer).toMatchObject({ status: 403, code: 'relay_disabled', message: 'off' })
+    expect(await drainOne(later(DAY), cloud.impl)).toBe('idle')
+  })
+
+  it('one that waited here while the switch went off: the cloud records it, mails nothing, and the item keeps the link', async () => {
+    const s = await aLinkedServer()
+    Object.assign(config.node, { role: 'master', id: s.nodeId })
+    Object.assign(config.outbox, { tokenFile: tokenFile(false) })
+    const app = new Elysia().use(createApiApp())
+    const res = await send(app, 'POST', `/api/org/${s.orgId}/invite`, { targetEmail: 'nova@shop.test', assignRoleId: await builtinRoleIdOf(s.oid, 'member') }, await bearer(s.anaMember, s.ana))
+    const { id } = (await res.json()) as any
+    expect(res.status).toBe(202)
+    await ServerNode.updateOne({ _id: s.nodeId }, { $set: { relays: [{ orgId: s.oid, mail: false }] } })
+    Object.assign(config.outbox, { tokenFile: tokenFile(true) })
+    const cloud = theCloudInThisProcess(s.nodeId)
+    expect(await drainOne(later(2 * MINUTE), cloud.impl)).toBe('sent')
+    const row: any = await Invite.findOne({ proposalId: id }).lean().exec()
+    expect((await itemOf(id)).answer).toMatchObject({ mail: 'not_sent', mailReason: 'relay_disabled', link: expect.stringContaining(`/invite/${row.code}`) })
+    expect(cloud.mails).toHaveLength(0)
+  })
+})
 
 describe('the route sends the item at once and tells the administrator what happened', () => {
   /** A linked server whose token is current, the cloud faked as `answers`, and one invitation proposed through the route. */

@@ -251,6 +251,11 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - On a master `sendEmail` QUEUES (`Outbox`, node state) and answers `{ok: true, queued: true}`.
   ⚠ Callers must say "queued", never "sent": the invoice email route answers 202, the digest run
   says `queued`, and an invoice's `emailedTo` changes only when the mail has gone.
+- ⚠ **Whatever lgrai.app mails for a server asks `relayEnabled(node, orgId, 'mail')`** (FR-20.132, #1674), the invitations of
+  `invite-relay.service.ts` too, which have a route of their own. Off, a newcomer's invitation is still recorded, not
+  mailed, and answered with its link and `mailReason: 'relay_disabled'`: never refuse it, since mail is off by default at
+  Control and an invitation is the only way such a server gets a new person. A member's (B40) is refused `relay_disabled`.
+- ⚠ `mail` in that answer stays `sent` or `not_sent`: a server in the field shows no line for a third word. Why goes beside it.
 
 ## A VAT number through lgrai.app (2026-12-08, FR-20.59/86, B37)
 

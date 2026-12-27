@@ -4,7 +4,7 @@ import { normalizeEmail } from '../identity/email.js'
 import { JOIN_WAIT_MS } from '../identity/identity.service.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { ROLE_LABEL } from './invite-relay.service.js'
-import { CLOUD_UNREACHABLE } from './outbox-invite.js'
+import { CLOUD_UNREACHABLE, mailReasonOf } from './outbox-invite.js'
 import { invitationOf } from './outbox-revoke.js'
 import { revokeOne, sendNow } from './outbox-worker.js'
 
@@ -414,7 +414,7 @@ export async function renewSpentItems(now = new Date()): Promise<number> {
 function answerOf(id: string, targetEmail: string, item: { state: string; answer?: Record<string, unknown>; lastError?: string } | null, noToken: boolean, member: boolean): RouteAnswer {
   const { status, link, ...answer } = item?.answer ?? {}
   if (item?.state === 'sent') {
-    return { status: 200, body: { state: 'recorded', id, targetEmail, inviteId: answer.inviteId, expiresAt: answer.expiresAt, mail: answer.mail, ...(member ? {} : { link }) } }
+    return { status: 200, body: { state: 'recorded', id, targetEmail, inviteId: answer.inviteId, expiresAt: answer.expiresAt, mail: answer.mail, ...mailReasonOf(answer), ...(member ? {} : { link }) } }
   }
   if (item?.state === 'failed' && typeof status === 'number') {
     // An answer the cloud gave as a success but this server does not understand is still not an invitation.

@@ -163,6 +163,25 @@ describe('inviting on a linked server (property 4)', () => {
     }
   })
 
+  it('says that the server\'s mail is off, with the link to hand over; without that reason, that the email did not go (#1674)', () => {
+    const answer = { state: 'recorded', targetEmail: 'a@b.test', mail: 'not_sent', link: 'https://lgrai.test/invite/c1' }
+    const shown = { alert: 'warning', email: 'a@b.test', reasonKey: null, link: answer.link }
+    expect(view.resultView(view.outcomeOfAnswer({ ...answer, mailReason: 'relay_disabled' }))).toEqual({ ...shown, textKey: 'settings.inviteResult.emailRelayOff' } as any)
+    for (const mailReason of [undefined, 'other', 1]) {
+      expect(view.resultView(view.outcomeOfAnswer({ ...answer, mailReason }))).toEqual({ ...shown, textKey: 'settings.inviteResult.emailFailed' } as any)
+    }
+    expect(view.outcomeOfRefusal(err({ code: 'relay_disabled', message: 'raw' }, 403))).toEqual({ kind: 'refused', textKey: 'settings.inviteErrors.relay_disabled' })
+  })
+
+  it('names lgrai.app and the Servers page by its own title wherever it says that mail is off, in the four languages (#1674)', () => {
+    for (const { l, json } of LOCALES) {
+      const at = (key: string) => key.split('.').reduce<any>((node, part) => node?.[part], json) as string
+      for (const key of ['settings.inviteErrors.relay_disabled', 'settings.inviteResult.emailRelayOff', 'settings.inviteResult.mailRelayOff']) {
+        expect({ l, key, names: String(at(key)).includes('lgrai.app') && String(at(key)).includes(at('servers.title')) }).toEqual({ l, key, names: true })
+      }
+    }
+  })
+
   it('has the words of every result in the four languages', () => {
     const keys = ['settings.inviteResult.expiresIn', 'settings.inviteResult.refused', 'settings.inviteResult.emailSent', 'settings.inviteResult.emailFailed', 'settings.inviteResult.waiting']
     expect(missingTexts([...keys, ...view.WAIT_REASONS.map(r => `settings.inviteResult.waitReasons.${r}`)])).toEqual([])
@@ -194,6 +213,11 @@ describe('the list of a linked server (property 5)', () => {
       [{ state: 'active', expiresAt: '2026-12-15T00:00:00.000Z', mail: 'sent', link: L },
         { stateKey: S('active'), color: 'success', details: [{ key: R('expiresOn'), params: { date: '[2026-12-15]' } }, { key: R('mailWent') }], link: L }],
       [{ state: 'active', expiresAt: '2026-12-15T00:00:00.000Z', mail: 'not_sent', link: L },
+        { stateKey: S('active'), color: 'success', details: [{ key: R('expiresOn'), params: { date: '[2026-12-15]' } }, { key: R('mailNotWent') }], link: L }],
+      // FR-20.132 (#1674): the server's mail is off; a reason this page does not know keeps the general line.
+      [{ state: 'active', expiresAt: '2026-12-15T00:00:00.000Z', mail: 'not_sent', mailReason: 'relay_disabled', link: L },
+        { stateKey: S('active'), color: 'success', details: [{ key: R('expiresOn'), params: { date: '[2026-12-15]' } }, { key: R('mailRelayOff') }], link: L }],
+      [{ state: 'active', expiresAt: '2026-12-15T00:00:00.000Z', mail: 'not_sent', mailReason: 'other', link: L },
         { stateKey: S('active'), color: 'success', details: [{ key: R('expiresOn'), params: { date: '[2026-12-15]' } }, { key: R('mailNotWent') }], link: L }],
       [{ state: 'expired', expiresAt: '2026-12-15T00:00:00.000Z', mail: 'sent' }, { stateKey: S('expired'), color: 'grey', details: [{ key: R('expiredOn'), params: { date: '[2026-12-15]' } }], link: null }],
       [{ state: 'refused', code: 'already_member' }, { stateKey: S('refused'), color: 'error', details: [{ key: 'settings.inviteErrors.already_member' }], link: null }],

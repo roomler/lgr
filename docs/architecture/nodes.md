@@ -1019,6 +1019,10 @@ A master holds none of the cloud's keys, so global sends its mail.
   that server on the Servers page (unset: on at Full, off at Control), for one of the server's own
   orgs, to one recipient, under 1 MB of body and 8 MB of attachments, within the server's limits
   (100 an hour, 500 a day), from global's own sender with the org's address as the reply-to.
+- **An invitation** (FR-20.42) has a route of its own and asks the same switch and the same limits (FR-20.132, #1674). With mail
+  off a new person's is recorded and not mailed: the answer is `mail: not_sent` with `mailReason: relay_disabled` and the
+  link, which the server shows to whoever invites. A member's (B40), whose link nobody is shown, is refused 403
+  `relay_disabled`. The first answer stands for a repeat (`Invite.mailOutcome`), and both counts are as before.
 - **Once:** a receipt per `(server, outbox id)` is claimed before the send and kept 60 days, longer
   than a master keeps an item (45), so a retry whose answer was lost sends nothing, even after a
   month's outage. A failed send drops its claim, so the retry goes out. Migration 0021 lengthens the
