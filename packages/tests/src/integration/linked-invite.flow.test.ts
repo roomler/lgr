@@ -317,6 +317,99 @@ describe('the cloud: the server\'s mail budget, which invitations share with rel
   })
 })
 
+/**
+ * FR-20.132 (#1674): the switch "Mail" of the Servers page governs a server's invitations too. Off, a newcomer's is
+ * recorded and not mailed, and its link comes back for the administrator to hand over; a member's (B40), whose link
+ * nobody is ever shown, is refused `relay_disabled`.
+ */
+describe('the cloud: an invitation of a server whose mail through lgrai.app is off', () => {
+  const setMail = (s: Server, mail: boolean) => ServerNode.updateOne({ _id: s.nodeId }, { $set: { relays: [{ orgId: s.oid, mail }] } })
+  const OFF = { state: 'recorded', mail: 'not_sent', mailReason: 'relay_disabled' }
+
+  it('is recorded and not mailed, says why, and gives the link; switched on, the next one is mailed', async () => {
+    const s = await aLinkedServer()
+    const sent = fakeSendGrid()
+    await setMail(s, false)
+    const r = await propose(s, proposal(s))
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject(OFF)
+    const [row] = await invitesOf(s.orgId)
+    expect(r.body.link).toBe(`${config.email.appUrl}/invite/${row.code}`)
+    expect([row.status, row.mailOutcome, sent.length]).toEqual(['active', 'relay_disabled', 0])
+
+    await setMail(s, true)
+    const on = await propose(s, proposal(s))
+    expect([on.status, on.body.mail, 'mailReason' in on.body, sent.length]).toEqual([200, 'sent', false, 1])
+  })
+
+  it('never chosen, it follows the link level: off at Control, on at Full; another organisation\'s choice is its own', async () => {
+    const s = await aLinkedServer()
+    const sent = fakeSendGrid()
+    const second = await aSecondOrgOn(s)
+    await ServerNode.updateOne({ _id: s.nodeId }, { $set: { linkLevel: 'control', relays: [{ orgId: new mongoose.Types.ObjectId(second), mail: true }] } })
+    expect((await propose(s, proposal(s))).body).toMatchObject(OFF)
+    expect(sent).toHaveLength(0)
+    expect((await propose(s, proposal(s, { orgId: second }))).body.mail).toBe('sent')
+    await ServerNode.updateOne({ _id: s.nodeId }, { $set: { linkLevel: 'full' } })
+    expect((await propose(s, proposal(s))).body.mail).toBe('sent')
+    expect(sent).toHaveLength(2)
+  })
+
+  it('the same proposal again is answered as it was first, whichever way the switch went since, and never mailed late', async () => {
+    const s = await aLinkedServer()
+    const sent = fakeSendGrid()
+    const mailed = proposal(s)
+    const first = await propose(s, mailed)
+    expect(first.body.mail).toBe('sent')
+    await setMail(s, false)
+    expect(await propose(s, mailed)).toEqual(first)
+    const unmailed = proposal(s)
+    const second = await propose(s, unmailed)
+    expect(second.body).toMatchObject(OFF)
+    await setMail(s, true)
+    expect(await propose(s, unmailed)).toEqual(second)
+    expect(await invitesOf(s.orgId)).toHaveLength(2)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('a member\'s is refused relay_disabled and records nothing; one recorded before the switch went off is answered as it was', async () => {
+    const s = await aLinkedServer()
+    const sent = fakeSendGrid()
+    const before = proposal(s, { proposalId: oid(), existingMember: true })
+    const recorded = await propose(s, before)
+    expect(recorded.body.mail).toBe('sent')
+    await setMail(s, false)
+    expect(await propose(s, before)).toEqual(recorded)
+    const body = proposal(s, { proposalId: oid(), existingMember: true })
+    const r = await propose(s, body)
+    expect([r.status, r.body.code, 'link' in r.body]).toEqual([403, 'relay_disabled', false])
+    expect(await Invite.exists({ proposalId: body.proposalId })).toBeNull()
+    // It spent nothing: only the one mailed before counts.
+    expect([await RelayReceipt.countDocuments({ nodeId: s.nodeId }), sent.length]).toEqual([1, 1])
+    // An earlier check still answers first, and the same proposal goes once mail is on.
+    expect((await propose(s, { ...body, targetEmail: s.ana.email })).body.code).toBe('already_member')
+    await setMail(s, true)
+    expect((await propose(s, body)).body.mail).toBe('sent')
+  })
+
+  it('counts against the server\'s budget all the same, by the hour and by the day', async () => {
+    for (const [cap, wait] of [['mailPerHour', 3600], ['mailPerDay', 6 * 3600]] as const) {
+      const s = await aLinkedServer()
+      const sent = fakeSendGrid()
+      await setMail(s, false)
+      const was = (config.relay as any)[cap]
+      ;(config.relay as any)[cap] = 2
+      expect((await propose(s, proposal(s))).status).toBe(200)
+      expect((await propose(s, proposal(s))).status).toBe(200)
+      const r = await propose(s, proposal(s))
+      ;(config.relay as any)[cap] = was
+      expect({ cap, answer: [r.status, r.body?.code, r.body?.retryAfterSecs] }).toEqual({ cap, answer: [429, 'rate_limited', wait] })
+      expect(await invitesOf(s.orgId)).toHaveLength(2)
+      expect(sent).toHaveLength(0)
+    }
+  })
+})
+
 describe('the cloud: an address that is a member or invited already, and an id that is a membership', () => {
   it('an address that is a member there, in the cloud\'s copy, is already_member, even a member whose membership ended', async () => {
     const s = await aLinkedServer()

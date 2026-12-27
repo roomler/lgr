@@ -35,7 +35,9 @@ The B40 section stands here as it stood in [`access.md`](../access.md) until #14
   server adopts only on `=== true`. ⚠ Never trust a stored `emailVerified` or the secrecy of an invitation code for
   this: "Add user" makes an ACTIVE account at any address, a reset link can outlive the address, and codes leak. Its
   code and link are in no answer, list (cloud, server, the person's `/auth/orgs`) or backup bundle
-  (`backup-bundle.service.ts#withoutInviteCodes`, every invitation's since #1411 mend 3): it goes only by mail.
+  (`backup-bundle.service.ts#withoutInviteCodes`, every invitation's since #1411 mend 3): it goes only by mail. So with
+  the org's mail through lgrai.app off for the server it is refused `relay_disabled` (FR-20.132, #1674), and never
+  answered with its link as a newcomer's is.
 - A person's address change ends every token mailed to the old one (`identity.service.ts#addressTurns`, `change`, from
   the admin edit and the feed's `afterPersonChange`; #1411 mend 4), and a reset or an activation verifies only the
   address on its token (`email`).

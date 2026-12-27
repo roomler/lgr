@@ -2418,6 +2418,7 @@
       "expiresOn": "Läuft am {date} ab.",
       "expiredOn": "Abgelaufen am {date}.",
       "mailWent": "Die E-Mail wurde gesendet.",
+      "mailRelayOff": "Es wurde keine E-Mail gesendet, weil E-Mail über lgrai.app für diesen Server ausgeschaltet war: Geben Sie den Link weiter. Ein Administrator der Organisation schaltet E-Mail auf lgrai.app ein, auf der Seite „Server“.",
       "mailNotWent": "Die E-Mail wurde nicht gesendet: Geben Sie den Link weiter.",
       "withdrawnOn": "Zurückgezogen am {date}.",
       "revokeOwed": "lgrai.app muss es noch erfahren.",
@@ -2435,7 +2436,7 @@
         "revoke_first": "Die vorherige Einladung ist in lgrai.app womöglich noch offen: Die neue geht hinaus, sobald lgrai.app bestätigt, dass die alte zurückgezogen ist.",
         "accepted_first": "Die vorherige Einladung wurde in lgrai.app angenommen, bevor sie zurückgezogen wurde: Die neue geht hinaus, sobald dieser Server diese Annahme abgelehnt und lgrai.app die Ablehnung übernommen hat."
       },
-      "waiting": "Die Einladung an {email} wartet auf diesem Server und geht an lgrai.app, sobald es erreichbar ist. lgrai.app sendet sie dann per E-Mail.",
+      "waiting": "Die Einladung an {email} wartet auf diesem Server und geht an lgrai.app, sobald es erreichbar ist. lgrai.app sendet sie dann per E-Mail, und die Liste der Einladungen zeigt, ob die E-Mail gesendet wurde.",
       "title": "Einladung erstellt",
       "link": "Einladungslink",
       "copy": "Link kopieren",
@@ -2444,6 +2445,7 @@
       "emailSent": "Die Einladung wurde per E-Mail an {email} gesendet.",
       "emailQueued": "Die Einladung an {email} ist in der Warteschlange und wird in Kürze per E-Mail gesendet.",
       "emailNotConfigured": "Auf diesem Server ist keine E-Mail eingerichtet, daher wurde nichts an {email} gesendet. Senden Sie den Link bitte selbst.",
+      "emailRelayOff": "E-Mail über lgrai.app ist für diesen Server ausgeschaltet, daher wurde nichts an {email} gesendet. Senden Sie den Link bitte selbst. Ein Administrator der Organisation schaltet E-Mail auf lgrai.app ein, auf der Seite „Server“.",
       "emailFailed": "Die E-Mail an {email} konnte nicht gesendet werden. Senden Sie den Link bitte selbst."
     },
     "addPerson": {
@@ -2470,6 +2472,7 @@
       "already_accepted": "Die Einladung wurde bereits angenommen und kann nicht zurückgezogen werden. Sobald die Person unter den Benutzern dieser Organisation erscheint, können Sie sie dort deaktivieren.",
       "unknown_proposal": "lgrai.app hat keine solche Einladung dieser Organisation, daher gibt es nichts zurückzuziehen.",
       "invite_not_current": "lgrai.app hat an ihrer Stelle eine andere gültige Einladung, nicht die hier zurückgezogene, und hat daher nichts geändert. Versuchen Sie es später erneut.",
+      "relay_disabled": "E-Mail über lgrai.app ist für diesen Server ausgeschaltet, und die Einladung dieses Mitglieds geht nur per E-Mail, daher wurde sie nicht erstellt. Ein Administrator der Organisation schaltet E-Mail auf lgrai.app ein, auf der Seite „Server“; laden Sie danach erneut ein.",
       "proposal_busy": "lgrai.app hat diese Einladung im selben Moment geändert und daher nichts gespeichert. Versuchen Sie es erneut.",
       "not_home": "lgrai.app sieht diese Organisation gerade nicht auf diesem Server, etwa während sie verschoben wird. Versuchen Sie es später erneut.",
       "clone_alarm": "lgrai.app sieht einen anderen Rechner, der als dieser Server verbunden ist, und nimmt von diesem Server nichts an, bis ein Administrator den echten erneut registriert.",
@@ -6299,7 +6302,7 @@
     "relayMail": "E-Mail",
     "relayDocuments": "Dokumente",
     "relayDefault": "Standard der Verbindungsstufe",
-    "relayWhat": "E-Mail über lgrai.app: Rechnungen, Tagesberichte und andere E-Mails eines Servers sendet lgrai.app in seinem Namen. Empfänger, Betreff, Text und Anhänge jeder E-Mail gehen über lgrai.app an SendGrid. Bei der Verbindungsstufe Control standardmäßig aus.",
+    "relayWhat": "E-Mail über lgrai.app: Rechnungen, Tagesberichte, Einladungen und andere E-Mails eines Servers sendet lgrai.app in seinem Namen. Empfänger, Betreff, Text und Anhänge jeder E-Mail gehen über lgrai.app an SendGrid. Bei der Verbindungsstufe Control standardmäßig aus. Ist E-Mail aus, wird die Einladung einer neuen Person trotzdem erstellt: Wer einlädt, sieht ihren Link und gibt ihn weiter. Ein Mitglied, das der Server schon führt, wird nur per E-Mail eingeladen; dafür muss E-Mail eingeschaltet sein.",
     "relayDocumentsWhat": "Dokumente über lgrai.app: Ein Server hat keinen eigenen Leser, daher werden die PDFs, die Sie dort importieren, an lgrai.app gesendet. lgrai.app entnimmt ihren Text und lässt ein Dokument, das sein Parser nicht lesen kann, von einem KI-Modell erfassen. Das PDF und sein Text gehen über lgrai.app (der Text an das Modell); nur die Antwort wird aufbewahrt, zwei Tage lang. Bei der Verbindungsstufe Control standardmäßig aus.",
     "files": {
       "title": "Dateien auf lgrai.app",

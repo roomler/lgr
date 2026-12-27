@@ -109,9 +109,15 @@ export function waitReasonKey(reason: unknown): string | null {
 /** The general sentence of a refusal whose code has no words, or that carries none. */
 export const REFUSED_KEY = 'settings.inviteResult.refused'
 
+/**
+ * FR-20.132 (#1674): lgrai.app did not mail it because the organisation's mail through lgrai.app is off for this server
+ * (`mailReason`): the page says so, and who turns it on. Any other reason, or none: that the email did not go.
+ */
+const mailIsOff = (reason: unknown) => reason === 'relay_disabled'
+
 /** What became of an invitation the dialog sent. */
 export type InviteOutcome =
-  | { kind: 'recorded'; targetEmail: string; mailSent: boolean; link: string }
+  | { kind: 'recorded'; targetEmail: string; mailSent: boolean; mailOff?: true; link: string }
   | { kind: 'waiting'; targetEmail: string; reasonKey: string | null }
   | { kind: 'refused'; textKey: string }
 
@@ -123,7 +129,7 @@ const text = (v: unknown) => (typeof v === 'string' ? v : '')
  */
 export function outcomeOfAnswer(data: unknown): InviteOutcome {
   const a = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>
-  if (a.state === 'recorded') return { kind: 'recorded', targetEmail: text(a.targetEmail), mailSent: a.mail === 'sent', link: text(a.link) }
+  if (a.state === 'recorded') return { kind: 'recorded', targetEmail: text(a.targetEmail), mailSent: a.mail === 'sent', ...(mailIsOff(a.mailReason) ? { mailOff: true as const } : {}), link: text(a.link) }
   return { kind: 'waiting', targetEmail: text(a.targetEmail), reasonKey: waitReasonKey(a.reason) }
 }
 
@@ -145,7 +151,7 @@ export function resultView(o: InviteOutcome): ResultView {
   if (o.kind === 'recorded') {
     return o.mailSent
       ? { alert: 'success', textKey: 'settings.inviteResult.emailSent', email: o.targetEmail, reasonKey: null, link: null }
-      : { alert: 'warning', textKey: 'settings.inviteResult.emailFailed', email: o.targetEmail, reasonKey: null, link: o.link || null }
+      : { alert: 'warning', textKey: o.mailOff ? 'settings.inviteResult.emailRelayOff' : 'settings.inviteResult.emailFailed', email: o.targetEmail, reasonKey: null, link: o.link || null }
   }
   if (o.kind === 'waiting') return { alert: 'info', textKey: 'settings.inviteResult.waiting', email: o.targetEmail, reasonKey: o.reasonKey, link: null }
   return { alert: 'error', textKey: o.textKey, email: '', reasonKey: null, link: null }
@@ -174,6 +180,8 @@ export interface ListedInvite {
   reason?: string
   expiresAt?: string
   mail?: string
+  /** #1674: why the mail did not go, when lgrai.app says so ({@link mailIsOff}). */
+  mailReason?: string
   link?: string
   code?: string
   withdrawnAt?: string
@@ -257,7 +265,7 @@ function detailsOf(row: ListedInvite, state: string, when: (iso: string) => stri
     case 'active':
       return [
         ...(row.expiresAt ? [{ key: 'settings.inviteResult.expiresOn', params: { date: when(row.expiresAt) } }] : []),
-        ...(row.mail === 'sent' ? [{ key: 'settings.inviteResult.mailWent' }] : row.mail === 'not_sent' ? [{ key: 'settings.inviteResult.mailNotWent' }] : []),
+        ...(row.mail === 'sent' ? [{ key: 'settings.inviteResult.mailWent' }] : row.mail === 'not_sent' ? [{ key: mailIsOff(row.mailReason) ? 'settings.inviteResult.mailRelayOff' : 'settings.inviteResult.mailNotWent' }] : []),
       ]
     case 'expired':
       return row.expiresAt ? [{ key: 'settings.inviteResult.expiredOn', params: { date: when(row.expiresAt) } }] : []
