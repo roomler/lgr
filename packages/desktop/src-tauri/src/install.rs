@@ -505,9 +505,60 @@ pub fn install(
     version: &str,
     origin: crate::update::Origin,
 ) -> Result<crate::update::TurnOutcome, String> {
+    let log = origin.log_prefix();
+    let running = app.package_info().version.to_string();
+    let Some(Fetched { update, bytes, unkept }) = fetch(app, server_url, version, log)? else {
+        return Ok(crate::update::TurnOutcome::Waits { reason: "turn_kept".into(), retry_after_secs: crate::update::SAY_AGAIN_SECS });
+    };
+    let logger = &app.state::<crate::AppState>().logger;
+    let scratch = crate::paths::local_dir(app)?;
+    let unkept_here = unkept.is_some();
+    let till = TillHere {
+        app,
+        version,
+        way_back: rollback_tail().is_some() && unkept.is_none(),
+        back_to: None,
+        handover: std::cell::RefCell::new(Some((update, bytes, unkept))),
+        log,
+    };
+    // The turn's reporter decides no word while the turn is in hand here (`update::TURN_IN_HAND`).
+    let in_hand = crate::update::InHand::take();
+    let outcome = crate::update::take_turn(&HubHere { server_url, version: &running, dir: scratch.clone() }, &till, version)?;
+    drop(in_hand);
+    if outcome != crate::update::TurnOutcome::NoTurn {
+        return Ok(outcome);
+    }
+    // No turn on this hub (one from before the turn, or the cloud asked not at its start): as built.
+    logger.info(&format!("{log}: the hub gives no turn; {version} installs as built{}", if unkept_here { ", with no rollback kept: a crash loop of it is only reported" } else { "" }));
+    // ⚠ lgr#1000 — the bridge's bounded wait, as a quit's (`prepare_exit`), right before the
+    // installer replaces the app. The decision refused a command in flight, but the download took
+    // time, and a sale may have started since. Unlike a quit, an update past the bound does NOT go
+    // ahead: it is never worth a fiscal command cut short. Not a final error, so a promise retries.
+    if !app.state::<crate::AppState>().bridge.wait_until_idle(crate::bridge::EXIT_WAIT) {
+        return Err(crate::update::FISCAL_COMMAND_IN_FLIGHT.into());
+    }
+    let (update, bytes, unkept) = till.handover.take().ok_or("install_in_progress")?;
+    hand_over(app, None, update, bytes, unkept, version, log).map(|()| crate::update::TurnOutcome::Installed)
+}
+
+/// A version on this machine, proven: the plugin's update, its bytes, and what it owes the hub.
+struct Fetched {
+    update: tauri_plugin_updater::Update,
+    bytes: Vec<u8>,
+    unkept: Option<crate::update::RecoveryReport>,
+}
+
+/// FR-20.131: `version` fetched, proven and kept with its way back while the till works, so that a till that
+/// never gets free has it at its next start. `Ok(true)`: it is kept now.
+pub fn fetch_ahead(app: &tauri::AppHandle, server_url: &str, version: &str, log: &'static str) -> Result<bool, String> {
+    Ok(fetch(app, server_url, version, log)?.is_some())
+}
+
+/// Fetch `version` once and keep it, and the way back before it. `None`: a turn is kept, so nothing is
+/// fetched for another.
+fn fetch(app: &tauri::AppHandle, server_url: &str, version: &str, log: &'static str) -> Result<Option<Fetched>, String> {
     use tauri_plugin_updater::UpdaterExt;
 
-    let log = origin.log_prefix();
     let key = pubkey().ok_or("updater_not_configured")?;
     let target = platform().ok_or("updater_unsupported_platform")?;
     let running = app.package_info().version.to_string();
@@ -521,7 +572,7 @@ pub fn install(
 
     // B56 (the protocol's section 6): no new turn while one is kept, so nothing is fetched for one.
     if crate::update::change_turn(app, |t| t.held.is_some()) {
-        return Ok(crate::update::TurnOutcome::Waits { reason: "turn_kept".into(), retry_after_secs: crate::update::SAY_AGAIN_SECS });
+        return Ok(None);
     }
 
     let token = crate::enroll::mint_token(server_url).map_err(|e| e.to_string())?;
@@ -625,33 +676,7 @@ pub fn install(
         }
     }
 
-    let unkept_here = unkept.is_some();
-    let till = TillHere {
-        app,
-        version,
-        way_back: rollback_tail().is_some() && unkept.is_none(),
-        back_to: None,
-        handover: std::cell::RefCell::new(Some((update, bytes, unkept))),
-        log,
-    };
-    // The turn's reporter decides no word while the turn is in hand here (`update::TURN_IN_HAND`).
-    let in_hand = crate::update::InHand::take();
-    let outcome = crate::update::take_turn(&HubHere { server_url, version: &running, dir: scratch.clone() }, &till, version)?;
-    drop(in_hand);
-    if outcome != crate::update::TurnOutcome::NoTurn {
-        return Ok(outcome);
-    }
-    // No turn on this hub (one from before the turn, or the cloud asked not at its start): as built.
-    logger.info(&format!("{log}: the hub gives no turn; {version} installs as built{}", if unkept_here { ", with no rollback kept: a crash loop of it is only reported" } else { "" }));
-    // ⚠ lgr#1000 — the bridge's bounded wait, as a quit's (`prepare_exit`), right before the
-    // installer replaces the app. The decision refused a command in flight, but the download took
-    // time, and a sale may have started since. Unlike a quit, an update past the bound does NOT go
-    // ahead: it is never worth a fiscal command cut short. Not a final error, so a promise retries.
-    if !app.state::<crate::AppState>().bridge.wait_until_idle(crate::bridge::EXIT_WAIT) {
-        return Err(crate::update::FISCAL_COMMAND_IN_FLIGHT.into());
-    }
-    let (update, bytes, unkept) = till.handover.take().ok_or("install_in_progress")?;
-    hand_over(app, None, update, bytes, unkept, version, log).map(|()| crate::update::TurnOutcome::Installed)
+    Ok(Some(Fetched { update, bytes, unkept }))
 }
 
 /// The one way this file waits for the updater plugin's futures: `block_on` on Tauri's runtime.
@@ -803,6 +828,10 @@ impl crate::update::TurnTill for TillHere<'_> {
 
     fn way_back(&self) -> bool {
         self.way_back
+    }
+
+    fn installs_at_start(&self, version: &str) -> bool {
+        crate::update::change_turn(self.app, |t| crate::start_install::installs_at_start(can_install_at_start(), self.way_back, t, version))
     }
 
     fn notice(&self, version: &str) -> bool {
@@ -974,6 +1003,160 @@ impl crate::update::TurnTill for TillHere<'_> {
             *at = Some((turn.to_string(), now + crate::update::LEARN_SECS as i64));
         }
         due
+    }
+}
+
+/// Whether this build installs at its start (FR-20.131): it installs by itself, and a kept installer can put
+/// the version before back. The per-user Windows build alone: macOS replaces its app only with an update
+/// that is asked of the hub again, a per-machine build and Linux install nothing.
+pub fn can_install_at_start() -> bool {
+    rollback_tail().is_some() && crate::update::detect_install_kind_here().may_self_install()
+}
+
+/// The hub at a start: one credential for its question and its word, each within what is left of its wait.
+pub struct StartHub {
+    pub server_url: String,
+    pub version: String,
+    pub dir: std::path::PathBuf,
+    pub token: std::sync::Mutex<Option<String>>,
+}
+
+impl crate::start_install::Hub for StartHub {
+    fn ask(&self, q: &crate::update::Question) -> Result<crate::update::TurnAnswer, String> {
+        let wait = crate::start_install::WAITS.ask;
+        let began = std::time::Instant::now();
+        let token = crate::enroll::mint_token_within(&self.server_url, wait).map_err(|e| e.to_string())?;
+        // ⚠ Nobody waits any more: a yes to a question sent now would only be given back.
+        let left = wait.checked_sub(began.elapsed()).ok_or("server_timeout")?;
+        *self.token.lock().unwrap_or_else(|p| p.into_inner()) = Some(token.clone());
+        let q = crate::update::Question { seq: Some(crate::update::next_seq_at(&self.dir)), ..q.clone() };
+        crate::enroll::turn_question_as(&self.server_url, &token, &q, left)
+            .map(|a| a.unwrap_or(crate::update::TurnAnswer::NoTurn))
+            .map_err(|e| e.to_string())
+    }
+
+    fn installing(&self, word: &crate::update::TurnWord) -> Result<Option<crate::update::WordAck>, String> {
+        let token = self.token.lock().unwrap_or_else(|p| p.into_inner()).clone().ok_or("no_credential")?;
+        let extras = crate::update::ReportExtras {
+            seq: crate::update::next_seq_at(&self.dir),
+            window: crate::presence::window_word(),
+            turn: Some(word.clone()),
+            way_back_to: crate::way_back::offered_in(&self.dir, &self.version).ok(),
+            ..Default::default()
+        };
+        crate::enroll::report_self_as(&self.server_url, &token, &self.version, &crate::bridge::visible_ports(), None, &extras, crate::start_install::WAITS.ack)
+            .map(|r| r.turn)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// The till at a start.
+pub struct StartTill {
+    pub app: tauri::AppHandle,
+    pub dir: std::path::PathBuf,
+    /// Whether this start would have opened the till's window: the next version's does then (`reopen.rs`).
+    pub opens_window: bool,
+    /// The installer, held open from its proof until it has started.
+    pub proven: std::sync::Mutex<Option<(std::path::PathBuf, std::fs::File)>>,
+}
+
+impl crate::start_install::Till for StartTill {
+    fn runs(&self) -> String {
+        self.app.package_info().version.to_string()
+    }
+
+    fn prove(&self, version: &str) -> Result<(), String> {
+        use crate::rollback::{Kept, Role, Verify};
+        let kept = Kept::new(self.dir.clone(), rollback_tail().ok_or("updater_unsupported_platform")?);
+        let of = |role, v: &str| kept.find(role).filter(|k| crate::update::same_version(&k.version, v)).ok_or("installer_not_kept");
+        let signature = |k: &crate::rollback::KeptInstaller| std::fs::read_to_string(&k.signature).map(|s| s.trim().to_string()).map_err(|e| format!("installer_not_kept: {e}"));
+        let checks = Pinned { scratch: self.dir.clone() };
+        // The way back by its signature's hash: its platform's was read when it was kept, and is again if it runs.
+        let back = of(Role::LastGood, &self.runs())?;
+        let bytes = std::fs::read(&back.installer).map_err(|e| format!("installer_not_kept: {e}"))?;
+        checks.signed(&bytes, &signature(&back)?, &back.version)?;
+        let new = of(Role::Candidate, version)?;
+        let pinned = pin_installer(&new.installer)?;
+        checks.file(&new.installer, &signature(&new)?, version)?;
+        *self.proven.lock().unwrap_or_else(|p| p.into_inner()) = Some((new.installer, pinned));
+        Ok(())
+    }
+
+    fn keep(&self, mut held: crate::update::HeldTurn) -> Result<(), String> {
+        held.uptime = procs::uptime();
+        // ⚠ Never over a turn kept meanwhile (a yes that came late): its word goes first.
+        let (kept, saved) = crate::update::change_turn_at(&turn_path_of(&self.dir), |t| {
+            let free = t.held.is_none();
+            if free {
+                t.held = Some(held);
+            }
+            free
+        });
+        crate::update::say_now();
+        if kept { saved } else { Err("another turn is kept".into()) }
+    }
+
+    fn notice(&self, version: &str) {
+        use tauri::Emitter;
+        crate::update::NOTICE.at_start(version);
+        let _ = self.app.emit_to("main", "shell:update-notice", serde_json::json!({ "version": version, "seconds": 0, "back": false, "start": true }));
+        if let Some(w) = self.app.get_webview_window("main") {
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+    }
+
+    fn called_off(&self) -> Option<&'static str> {
+        if self.app.state::<crate::AppState>().stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return Some("the shell is stopping");
+        }
+        let back = crate::way_back::HERE.in_hand() || crate::update::change_turn(&self.app, |t| t.back_waits());
+        back.then_some("way_back_asked")
+    }
+
+    fn begins(&self, turn: &str, version: &str) -> Result<(), String> {
+        let (now, uptime) = (crate::update::now_unix(), procs::uptime());
+        crate::start_install::begins_at(&turn_path_of(&self.dir), turn, version, now, uptime)
+    }
+
+    fn install(&self, turn: &str, version: &str) -> Result<(), String> {
+        let (installer, pinned) = self.proven.lock().unwrap_or_else(|p| p.into_inner()).take().ok_or("installer_not_kept")?;
+        let running = crate::start_install::Till::runs(self);
+        // Nothing is known to work at this start: the check of `version` holds nothing against what was before.
+        let _ = crate::check::change(&self.app, |c| c.snapshot = Some(crate::check::Snapshot { from: running.clone(), to: version.to_string(), turn: Some(turn.to_string()), taken: crate::this_moment(), ..Default::default() }));
+        if let Ok(file) = crate::update::request_file(&self.app) {
+            crate::update::hand_over_request(&file, version);
+        }
+        let shown = crate::reopen::Shown { version: running.clone(), server: crate::settings::load(&self.app).server_url, open: self.opens_window };
+        let _ = crate::reopen::keep(&crate::reopen::path_in(&self.dir), &shown);
+        let was = crate::update::change_state(&self.app, |s| s.handed_over(&running, version));
+        crate::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
+        match spawn_installer(&self.dir, Some(turn), &installer, &|m| self.log(m)) {
+            Ok(run) => {
+                drop(pinned);
+                self.log(&format!("the installer of {version} runs (pid {}), turn {turn}: exiting for it", run.pid));
+                std::process::exit(0);
+            }
+            Err(e) => {
+                crate::RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
+                crate::update::change_state(&self.app, |s| s.not_handed_over(was));
+                Err(e)
+            }
+        }
+    }
+
+    fn not_started(&self, turn: &str) {
+        let _ = crate::update::change_held_at(&turn_path_of(&self.dir), turn, |h| {
+            h.step = crate::update::HeldStep::Confirmed;
+            h.installers.clear();
+            h.installer_paths.clear();
+        });
+        crate::update::say_now();
+    }
+
+    fn log(&self, msg: &str) {
+        self.app.state::<crate::AppState>().logger.info(&format!("update at the start: {msg}"));
     }
 }
 
@@ -1281,6 +1464,12 @@ fn pin_installer(path: &std::path::Path) -> Result<std::fs::File, String> {
         .share_mode(FILE_SHARE_READ)
         .open(path)
         .map_err(|e| format!("installer_not_kept: {e}"))
+}
+
+/// Nothing to hold where no installer's file is run (`can_install_at_start`).
+#[cfg(not(windows))]
+fn pin_installer(path: &std::path::Path) -> Result<std::fs::File, String> {
+    std::fs::File::open(path).map_err(|e| format!("installer_not_kept: {e}"))
 }
 
 #[cfg(not(windows))]

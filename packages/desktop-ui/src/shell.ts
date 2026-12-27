@@ -319,7 +319,7 @@ export async function checkForUpdates(): Promise<UpdateCheck> {
 /**
  * Install a version the hub offered.
  *
- * Answers `"installing"`, `"deferred"` or (B56) `"waits_for_turn"` — a till with a fiscal command in flight is not
+ * Answers `"installing"`, `"deferred"`, (B56) `"waits_for_turn"` or (FR-20.131) `"waits_for_start"` — a till with a fiscal command in flight is not
  * interrupted, and one mid-receipt is never interrupted at all. ⚠ `"deferred"` is a promise the
  * shell keeps (lgr#976): `status.update.request` carries it until the install happens.
  */
@@ -333,6 +333,8 @@ export interface UpdateNotice {
   seconds: number
   /** FR-20.128: the till goes back to `version`. */
   back?: boolean
+  /** FR-20.131: at the shell's start, before the till opens: nothing is counted down or put off. */
+  start?: boolean
 }
 
 /** B56: the notice going up, and coming down (`true`: the install goes on; `false`: put off). */
@@ -348,8 +350,8 @@ export function onUpdateChecked(changed: () => void): void {
 }
 
 /** B56: the notice that is up now, for a page that loads while it is. */
-export async function updateNotice(): Promise<{ version: string; back: boolean } | null> {
-  return inShell ? invoke<{ version: string; back: boolean } | null>('update_notice') : null
+export async function updateNotice(): Promise<Omit<UpdateNotice, 'seconds'> | null> {
+  return inShell ? invoke<Omit<UpdateNotice, 'seconds'> | null>('update_notice') : null
 }
 
 /** FR-20.128: a way back that is asked, as the shell has it. */

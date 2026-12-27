@@ -392,7 +392,7 @@ async function onInstall() {
     // "deferred" is a success, not a failure: the till was busy, and the shell installs the update
     // itself once it is free (lgr#976). The status now carries that promise; the card shows it.
     // B56: "waits_for_turn" is neither: another till of the shop is updating, or this one sells.
-    const said = { deferred: 'shell.overview.updateDeferred', waits_for_turn: 'shell.overview.updateWaitsForTurn' }[outcome]
+    const said = { deferred: 'shell.overview.updateDeferred', waits_for_turn: 'shell.overview.updateWaitsForTurn', waits_for_start: 'shell.overview.updateWaitsForStart' }[outcome]
     showSuccess(t(said ?? 'shell.overview.updateStarted'))
     if (said) await load()
   } catch (e: any) {

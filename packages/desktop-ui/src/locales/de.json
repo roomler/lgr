@@ -83,6 +83,7 @@
       "autoUpdateOn": "Automatische Updates sind aktiviert.",
       "autoUpdateOff": "Automatische Updates sind deaktiviert. Updates werden nur installiert, wenn Sie auf Installieren klicken.",
       "updateWaitsForTurn": "Wartet, bis es an der Reihe ist: Eine andere Kasse des Geschäfts wird aktualisiert, oder diese Kasse wird benutzt. Das Update installiert sich von selbst, sobald es an der Reihe ist.",
+      "updateWaitsForStart": "Es wird beim nächsten Start von LGR Desktop installiert, bevor die Kasse öffnet. Um es jetzt zu installieren, beenden Sie LGR Desktop über das Symbol neben der Uhr und öffnen Sie es wieder.",
       "updateFault": "Das Update wurde durch einen Fehler in LGR Desktop abgebrochen; Einzelheiten stehen im Protokoll der Kasse.",
       "updateFaultShort": "ein Fehler in LGR Desktop",
       "updateCheck": {
@@ -244,6 +245,8 @@
       "title": "LGR Desktop wird gleich aktualisiert",
       "body": "LGR Desktop wird in {seconds} Sekunden auf {version} aktualisiert. Die Kasse ist in etwa einer Minute wieder bereit.",
       "notNow": "Nicht jetzt",
+      "startTitle": "LGR Desktop wird aktualisiert",
+      "startBody": "LGR Desktop wird auf {version} aktualisiert, bevor die Kasse öffnet. Die Kasse öffnet in etwa einer Minute.",
       "backTitle": "LGR Desktop kehrt zur vorherigen Version zurück",
       "backBody": "LGR Desktop kehrt in {seconds} Sekunden zu {version} zurück. Die Kasse ist in etwa einer Minute wieder da."
     },

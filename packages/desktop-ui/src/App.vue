@@ -14,9 +14,10 @@
   <!-- B56 (#1287): the notice of an install in its turn, with Not now. -->
   <v-dialog :model-value="!!notice" persistent max-width="440" data-notice="update">
     <v-card v-if="notice">
-      <v-card-title>{{ $t(notice.back ? 'shell.notice.backTitle' : 'shell.notice.title') }}</v-card-title>
-      <v-card-text>{{ $t(notice.back ? 'shell.notice.backBody' : 'shell.notice.body', { version: notice.version, seconds: left }) }}</v-card-text>
-      <v-card-actions>
+      <v-card-title>{{ $t(notice.start ? 'shell.notice.startTitle' : notice.back ? 'shell.notice.backTitle' : 'shell.notice.title') }}</v-card-title>
+      <v-card-text>{{ $t(notice.start ? 'shell.notice.startBody' : notice.back ? 'shell.notice.backBody' : 'shell.notice.body', { version: notice.version, seconds: left }) }}</v-card-text>
+      <!-- FR-20.131: at the shell's start the till is not open yet, so there is nothing to put off. -->
+      <v-card-actions v-if="!notice.start">
         <v-spacer />
         <v-btn variant="flat" color="primary" data-action="not-now" @click="notNow">{{ $t('shell.notice.notNow') }}</v-btn>
       </v-card-actions>
