@@ -3,7 +3,8 @@ import { expect } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { mongoose } from 'db/connection'
-import { Contact, Invoice, POSSession } from 'db/models'
+import { Contact, FiscalDevice, FiscalPresence, Invoice, POSSession } from 'db/models'
+import { justLost } from 'fiscal/bridge-hold'
 import { tokenize } from 'services/biz/auth.service'
 import { createTestFiscalDevice, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
 import { BEFORE, Supervised, TillBridge, until, type Asked } from './supervised'
@@ -99,6 +100,24 @@ export class Shop {
       .toEqual({ sold: this.sales.length, printed: this.sales.length, cut: 0 })
     expect(new Set(sold.map(s => s.register?.fiscalReceiptNumber)).size).toBe(sold.length)
     expect(this.till.receipts.every(r => r.paid === 12)).toBe(true)
+  }
+
+  /**
+   * FR-20.136: the API that `gone` left its rows to serves, and the till is still away: its row is gone, its device lost, and a
+   * sale sent now waits for the till, which comes back 2 s later.
+   */
+  async sellsBeforeItsTillIsBack(gone: number): Promise<void> {
+    const rows = await FiscalPresence.find().lean().exec() as any[]
+    expect(rows.filter(r => r.podId.endsWith(`#${gone}`))).toEqual([])
+    const device = await FiscalDevice.findOne({ orgId: this.orgId, deviceNumber: 'ED123456' }).lean().exec() as any
+    expect(justLost(device.bridgeLostAt)).toBe(true)
+    const sale = this.sell()
+    await Bun.sleep(2000)
+    this.till.comesBack()
+    const sold = await sale
+    expect(sold).toMatchObject({ status: 200 })
+    expect(sold.ms).toBeGreaterThan(1900)
+    console.log(`B50 the till back 2 s after the sale: sold in ${sold.ms} ms`)
   }
 
   /** The version before serves as it did: `pid`, and it sells and prints. */
