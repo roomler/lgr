@@ -4,6 +4,7 @@ import { analyzeDocuments, profileForKind, type AnalyzeContext } from '../doc-im
 import { commitDocuments, userIdOf } from '../doc-import/commit.js'
 import { mayRead, mayReadMovements, type ImportActor } from '../doc-import/target-access.js'
 import { duplicateResultFor } from '../doc-import/duplicate-view.js'
+import { DRAFT_HERE } from '../doc-import/duplicate-view.js'
 import { applyDeliveredPrices } from '../doc-import/persist-movement.js'
 import { judgeStored, storedComparedWithTotal } from '../doc-import/arithmetic.js'
 import { parseSpreadsheet } from '../doc-import/xlsx.js'
@@ -503,11 +504,11 @@ async function stampSuperseded(orgId: string, userId: string, doc: any, result: 
 export interface CommitDocOptions { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: boolean }
 
 /**
- * #1563: the document is in the system because this very file booked it, and the server stopped before the file was
- * stamped: the file names it (`doc-import/persist#linkFile`), and the row does not.
+ * #1563: what is in the system is this very file's own, and the server stopped before the file was stamped: the file
+ * names it (`doc-import/persist#linkFile`), and the row does not.
  */
 async function ownBooking(orgId: string, doc: any, result: any): Promise<boolean> {
-  if (!result?.duplicate || result.unfinished || !result.ids?.length || doc.committedIds?.length || !doc.fileId) return false
+  if (!result?.duplicate || !result.ids?.length || doc.committedIds?.length || !doc.fileId) return false
   return !!await FileModel.exists({ _id: doc.fileId, orgId, entityId: { $in: result.ids } })
 }
 
@@ -515,13 +516,14 @@ async function ownBooking(orgId: string, doc: any, result: any): Promise<boolean
 async function commitClaimed(orgId: string, by: string | ImportActor, doc: any, opts: CommitDocOptions, claim: DocClaim) {
   const a: any = doc.analysis, userId = userIdOf(by)
   let [result] = await commitDocuments(orgId, by, a.target, [commitItemFor(doc, opts)], undefined, claim.hold)
-  if (await ownBooking(orgId, doc, result)) {
+  const own = await ownBooking(orgId, doc, result)
+  if (own && !result!.unfinished) {
     const { duplicate: _here, error: _said, ...booked } = result!
     result = { ...booked, ok: true, issuedNumber: booked.number }
   }
   if (result?.ok) await stampCommitted(orgId, userId, doc, result)
-  // One that is not whole did not win over this file: the file stays in the list until it is.
-  else if (result?.duplicate && !result.unfinished) await stampSuperseded(orgId, userId, doc, result)
+  // One that is not whole did not win over this file, nor did a draft of its own: it stays in the list. Another file's draft did.
+  else if (result?.duplicate && (!result.unfinished || (result.code === DRAFT_HERE && !own))) await stampSuperseded(orgId, userId, doc, result)
   return result && typeof by !== 'string' ? duplicateResultFor(by, a.target, a.mapped, result) : result
 }
 

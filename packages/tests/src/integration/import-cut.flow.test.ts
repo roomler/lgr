@@ -163,6 +163,30 @@ describe('an import cut between two of its writes, and started again (#1563)', (
     }, 120_000)
   }
 
+  // The lab's finding (B47-L4): an invoice stood as sent with its goods on the shelf, and was refused ever after.
+  for (const name of ['an invoice paid in cash, from two warehouses', 'an invoice whose number is ours', 'a till day, from two warehouses']) {
+    it(`${name}: cut where its goods would move`, async () => {
+      const kind = KINDS[name]!, whole = await world()
+      await run(whole, kind, kind.item(whole))
+      const expected = await state(whole)
+      for (const collection of ['stockmovements', 'stocklevels']) {
+        const w = await world(), item = kind.item(w)
+        let reached = false
+        atWrite = (_n, c) => { if (c === collection && !reached) { reached = true; cutAt = 0; throw new Error('CUT') } }
+        await run(w, kind, item).catch(() => null)
+        await settle(); atWrite = null; cutAt = Infinity
+        const left: any = await Invoice.findOne({ orgId: w.orgId }).lean()
+        expect([collection, reached, left?.status === 'sent', await StockMovement.countDocuments({ orgId: w.orgId, status: 'completed' })]).toEqual([collection, true, false, 0])
+        await nextStart()
+        expect((await run(w, kind, item)).ok).toBe(true)
+        expect(await state(w)).toEqual(expected)
+        // And a third import finds it whole.
+        expect((await run(w, kind, item)).duplicate).toBe(true)
+        expect(await state(w)).toEqual(expected)
+      }
+    }, 60_000)
+  }
+
   it('cut again while it is being finished', async () => {
     const kind = KINDS['a till day, from two warehouses']!, whole = await world()
     await run(whole, kind, kind.item(whole))
@@ -226,7 +250,7 @@ describe('two imports of one document at one moment', () => {
 const older = async (model: any, id: unknown, minutes = 3, touched = 0) => model.collection.updateOne({ _id: id }, { $set: { createdAt: new Date(Date.now() - minutes * 60_000), updatedAt: new Date(Date.now() - (minutes - touched) * 60_000) } })
 
 describe('a half that a release before this one left', () => {
-  const draftOf = async (w: World, m: any, over: Record<string, unknown> = {}) => StockMovement.create({ ...m, orgId: w.orgId, movementNumber: `SM-2026-0000${++seq % 10}`, status: 'draft', createdBy: w.uid, lines: m.lines.map((l: any) => ({ ...l, totalCost: 1 })), ...over } as any)
+  const draftOf = async (w: World, m: any, over: Record<string, unknown> = {}) => StockMovement.create({ ...m, orgId: w.orgId, movementNumber: `SM-2026-${++seq * 10}`, status: 'draft', createdBy: w.uid, lines: m.lines.map((l: any) => ({ ...l, totalCost: 1 })), ...over } as any)
 
   it('a draft movement is confirmed under its number, once', async () => {
     const kind = KINDS['a stock movement with a new article']!, w = await world(), item = noted(w)
@@ -355,11 +379,14 @@ describe('a document of Files', () => {
     }
   })
 
-  it('a document that is not whole does not take its file out of the list', async () => {
+  it('a draft of its own does not take its file out of the list, one of another file does', async () => {
     const w = await world(), item = KINDS['an invoice kept as a draft']!.item(w)
-    await run(w, KINDS['an invoice kept as a draft']!, { ...item, fileId: undefined })
+    await run(w, KINDS['an invoice kept as a draft']!, item)
     const row: any = await DocFile.create({ size: 1, mimeType: 'application/pdf', currentPath: 'd.pdf', docDate: '2026-12-10', orgId: w.orgId, fileId: w.fileId, originalName: 'd.pdf', docNumber: String(++seq), docType: 'sales_invoice', family: 'x', status: 'analyzed', isActive: true, version: 1, currentChecksum: 'c', uploadedBy: w.uid, analysis: { target: 'sales_invoice', mapped: item.mapped } } as any)
     const r: any = await commitDocFile(w.orgId, w.uid, String(row._id))
     expect([r.ok, r.unfinished, (await DocFile.findById(row._id).lean() as any).status]).toEqual([false, true, 'analyzed'])
+    await FileModel.updateOne({ _id: w.fileId }, { $unset: { entityId: 1 } })
+    await commitDocFile(w.orgId, w.uid, String(row._id))
+    expect((await DocFile.findById(row._id).lean() as any).status).toBe('superseded')
   })
 })

@@ -16,6 +16,7 @@ import { syncOrderForInvoice } from '../reservation.service.js'
 import { convertDraftIn, draftOf, finishCashSale, linkFile, persistCashSale } from './persist.js'
 import { bookMovements, prepareMovement, type PreparedMovement } from './persist-movement.js'
 import { ImportBusyError, comeBackAt, importKey, withImportClaim, type Hold } from './import-claim.js'
+import { DRAFT_HERE } from './duplicate-view.js'
 import { sideOf, standingOf, type Standing } from './standing.js'
 import { HIDDEN_CONVERSION, conversionWarning, findStockNoteConversion, linkNamedStockSource, linkStockSource } from './conversion.js'
 import { settleMappedContact } from './matching.js'
@@ -119,7 +120,7 @@ async function lookBefore(orgId: string, userId: string, target: ImportTarget, i
   const { hit, ids } = found
   // Flagged, not just worded: a caller has to tell "this document is already in the system"
   // apart from a real failure without matching on the message.
-  return { refused: { fileId: item.fileId, ok: false, duplicate: true, id: hit.id, ids, number: hit.number, error: `${hit.reason} — ${hit.number}`, ...(found.is === 'unfinished' ? { unfinished: true, code: 'import_unfinished' } : {}) } }
+  return { refused: { fileId: item.fileId, ok: false, duplicate: true, id: hit.id, ids, number: hit.number, error: `${hit.reason} — ${hit.number}`, ...(found.is === 'unfinished' ? { unfinished: true, code: target !== 'movement' && hit.status === 'draft' ? DRAFT_HERE : 'import_unfinished' } : {}) } }
 }
 
 async function commitInvoice(

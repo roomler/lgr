@@ -7,6 +7,8 @@ import { mayRead, mayReadMovements, type ImportActor } from './target-access.js'
 
 /** `dedupe.ts` says more; `docWarningText` has a sentence for this one too. */
 export const ALREADY_HERE = 'already in the system'
+/** #1563: the code of an invoice that is here as a draft: a cut left it, or a person keeps it, and nobody can tell which. */
+export const DRAFT_HERE = 'import_draft'
 /** #1563: the same of a document that is not whole there: to a role that may not read it, whom to ask. */
 export const PART_HERE = 'in the system, but not whole — ask somebody whose role reads this kind of document to look at it'
 
@@ -27,9 +29,10 @@ export function duplicateFor<T extends Record<string, any>>(user: ImportActor, a
 }
 
 /** A commit's answer for one document, the same. */
-export function duplicateResultFor<T extends { duplicate?: boolean; unfinished?: boolean; id?: string; ids?: string[]; number?: string }>(user: ImportActor, target: unknown, mapped: any, r: T): T {
+export function duplicateResultFor<T extends { duplicate?: boolean; unfinished?: boolean; code?: string; id?: string; ids?: string[]; number?: string }>(user: ImportActor, target: unknown, mapped: any, r: T): T {
   if (!r?.duplicate || readsDuplicate(user, target, mapped)) return r
-  const said: T & { error?: string } = { ...r, error: r.unfinished ? PART_HERE : ALREADY_HERE }
+  const said: T & { error?: string } = { ...r, error: r.unfinished && r.code !== DRAFT_HERE ? PART_HERE : ALREADY_HERE }
+  if (r.code === DRAFT_HERE) { delete said.code; delete said.unfinished }
   delete said.id
   delete said.ids
   delete said.number

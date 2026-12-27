@@ -128,13 +128,14 @@ async function saleStanding(orgId: string, mapped: MappedInvoice): Promise<Stand
   return { is: 'half', hit: of, drafts: new Map(), booked: new Map(), sale }
 }
 
-export function standingOf(orgId: string, target: ImportTarget, mapped: any, extra: MappedMovement[] = []): Promise<Standing | null> {
-  if (target === 'movement') return movementStanding(orgId, [mapped, ...extra])
+/** `extra`: a stored analysis has null where the document has no second movement. */
+export function standingOf(orgId: string, target: ImportTarget, mapped: any, extra?: MappedMovement[] | null): Promise<Standing | null> {
+  if (target === 'movement') return movementStanding(orgId, [mapped, ...(extra ?? [])])
   return mapped?.type === 'cash_sale' ? saleStanding(orgId, mapped) : invoiceStanding(orgId, mapped)
 }
 
 /** For an analysis: the document that is in the way of this one, or the sentence that says the import finishes it. */
-export async function alreadyHere(orgId: string, target: ImportTarget, mapped: any, extra: MappedMovement[] = []): Promise<{ duplicate?: DuplicateHit; note?: string }> {
+export async function alreadyHere(orgId: string, target: ImportTarget, mapped: any, extra?: MappedMovement[] | null): Promise<{ duplicate?: DuplicateHit; note?: string }> {
   const found = await standingOf(orgId, target, mapped, extra)
   if (!found) return {}
   return found.is === 'half' ? { note: finishes(found.hit.number) } : { duplicate: found.hit }
