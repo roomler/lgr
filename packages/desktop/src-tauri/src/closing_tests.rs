@@ -179,6 +179,16 @@ fn with_nothing_in_hand_each_way_closes_at_once_and_nothing_flashes_up() {
 }
 
 #[test]
+fn a_page_that_is_a_moment_slow_does_not_flash_up_and_a_later_one_is_shown_once() {
+    for (at, shown) in [(2, 0), (4, 1), (40, 1)] {
+        let c = Closing::new();
+        let t = Till::new(&c, Page::Hangs).then(at, |t| t.page.set(Page::Clean));
+        t.press(What::Main);
+        assert_eq!((t.count("front"), t.end()), (shown, (Some("finish Main".into()), at)));
+    }
+}
+
+#[test]
 fn a_cart_asks_once_and_the_person_rules_however_long_they_read() {
     for what in ALL {
         for (leaves, at) in [(true, 3), (true, 900), (false, 3), (false, 900)] {

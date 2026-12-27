@@ -1,0 +1,32 @@
+---
+paths:
+  - "packages/desktop/src-tauri/src/closing.rs"
+  - "packages/desktop/src-tauri/src/closing_tests.rs"
+  - "packages/desktop/src-tauri/src/web.rs"
+  - "packages/desktop/src-tauri/src/back_desk.rs"
+---
+
+# Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: A person closes a window of the shell
+
+Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/nodes.md`](../../../docs/history/nodes.md), #1671.
+
+- ⚠ **A window a person closes goes through `web::person_closes`**, never `web::close` alone: the X of both windows, the tray's
+  *Quit*, and any new way. `destroy` runs no `beforeunload`, so a cart is gone without a word. Every decision is in `closing.rs`,
+  on doubles; `main.rs` and `web.rs` only call.
+- ⚠ **What ends without a person never goes there**: an update or a way back that has its turn, a re-point, a signal, the end of the
+  Windows session. Nobody would read the question, and the install would hang on it.
+- ⚠ **The page is asked `LIVES` first and `LEAVE` only once it answered.** `LEAVE` sent to a page that hangs would bring its question up
+  later, after the shell's own was answered. A renderer that is gone answers a script too, with `null`: only the right answer counts.
+- ⚠ **"Its question stands" is read off the window on Windows**: WebView2 shows it in a window of its own and disables the LGR
+  window under it (`TillWindow::question`). The script alone cannot tell a question from a page that hangs. Elsewhere it is `Unsure`,
+  and the shell asks only at a second press.
+- ⚠ **Never focus the LGR window while a question stands over it** (`focus_question`): Enter and Escape would reach neither.
+- ⚠ **Every way the window is destroyed says `PAGE_ASK.going()` first.** The window is there for a moment more, and a close that
+  waits would read that as a person who stays: the shell's window would not hide, and *Quit* would not quit.
+- ⚠ **One asking of the page at a time** (`PageAsk`), whoever began it, a person here or a way back (`back_desk::close_window`).
+- ⚠ **A form asks nothing as its page is left: it keeps its edits** under Pending changes (`usePendingChanges`, FR-31), as in a browser.
+  So nothing is asked for a form here either. The page must be LEFT for that, not destroyed.
+- WebKit on macOS asks nothing as a page is left (wry has no such panel), and Cmd+Q there ends the app without coming here.
+- ⚠ **A word of the turn is dropped only for the hub's 422 that names `turn.step`** (`enroll.rs#report_refusal`), and that report goes
+  again at once without it (`main.rs#send_report`). `unit/desktop-word-unknown.test.ts` holds the hub to that answer, which servers in
+  the shops give already. Every other refusal keeps the word.
