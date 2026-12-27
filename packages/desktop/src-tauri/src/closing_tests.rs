@@ -434,6 +434,15 @@ fn what_is_said_about_one_window_is_never_done_to_the_next() {
             assert_eq!((t.end().0, t.window.get()), (None, Some(2)), "{answer:?} {page:?} {what:?}: not closed, nor the app quit over it");
         }
     }
+    // The next one is being asked already, for a way back.
+    let c = Closing::new();
+    let t = Till { answers_after: None, ..Till::new(&c, Page::Hangs) }.then(80, |t| {
+        t.closed_elsewhere();
+        t.window.set(Some(2));
+        t.ask();
+    });
+    t.press(What::Quit);
+    assert_eq!((t.end(), t.window.get()), ((None, 80), Some(2)));
     // A second start alone opens nothing and closes nothing: the question stands, and its answer counts.
     let c = Closing::new();
     let t = Till { answers_after: Some(30), ..Till::new(&c, Page::Hangs) }.then(60, |t| t.front());
@@ -471,6 +480,10 @@ fn the_two_questions_never_stand_side_by_side() {
     let t = Till { answers_after: None, ..Till::new(&c, Page::Hangs) }.then(10, lives_at(10)).then(90, |t| t.page.set(Page::Clean));
     t.press(What::Main);
     assert_eq!((t.count("shell asks"), t.end()), (1, (Some("finish Main".into()), 90)));
+    // Where the screen cannot tell: they answer the page's question, and the shell's goes.
+    let t = Till { blind: true, answers_after: None, ..Till::new(&c, Page::Cart) }.then(60, |t| t.press(What::Lgr)).then(300, |t| t.answer(false));
+    t.press(What::Lgr);
+    assert_eq!((t.count("shell asks"), t.end().0), (1, None));
     // A no to the shell's question ends the asking.
     let t = Till { yes: false, ..Till::new(&c, Page::Hangs) }.then(10, lives_at(10));
     t.press(What::Main);

@@ -247,9 +247,8 @@ enum Said {
     Stops,
 }
 
-/// `kept`: the page was asked to leave by this close, and can still answer that. ⚠ Its question can come without it:
-/// a way back asks the page too, meanwhile.
-fn shell_asks(s: &dyn Shell, window: u64, kept: bool) -> Said {
+/// ⚠ The page can answer meanwhile, also one this close no longer asks: a way back may ask it too.
+fn shell_asks(s: &dyn Shell, window: u64) -> Said {
     let _stands = Stands::new(s);
     loop {
         // ⚠ Before the looks: a close by another way says so first, and only then takes this question off the screen.
@@ -258,7 +257,7 @@ fn shell_asks(s: &dyn Shell, window: u64, kept: bool) -> Said {
             return if s.destroy(window) { Said::Yes } else { Said::Over };
         }
         let look = s.look();
-        if s.window() != Some(window) || matches!(look, Look::Settling | Look::Asks) || (kept && look == Look::Stays) {
+        if s.window() != Some(window) || matches!(look, Look::Settling | Look::Asks) {
             return Said::Over;
         }
         if said == Some(false) {
@@ -349,7 +348,7 @@ fn round(c: &Closing, s: &dyn Shell) -> Round {
                 s.forget();
             }
             s.note(&format!("the page in the LGR window does not leave ({look:?}): the shell asks"));
-            let said = shell_asks(s, window, lives);
+            let said = shell_asks(s, window);
             c.pressed_again();
             match said {
                 Said::Yes => {
