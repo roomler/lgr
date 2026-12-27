@@ -9,32 +9,38 @@
  * - the new home holds the same by content (`books-proof.ts`): each entry of each month, the openings, the VAT months,
  *   the assets, the bank accounts, each person, contract and payroll month; the same trial balance; the same declarations;
  * - a sealed full bundle of the store opens, verifies, and holds every row that goes, as it is now;
- * - the new home has a finished backup of its own, started after the last row of its books was written.
+ * - the new home has a finished backup of its own, started after the last row of its books was written;
+ * - the bundle and the list of what goes were copied off this machine: the checksums of the COPIES are given back.
  *
- * It deletes by the ids it listed, and writes that list beside the bundle before the first of them goes. A run cut
- * short is run again with the same bundle: it asks that the home still holds exactly what was proven, and that what is
- * left is of the list and unchanged, and goes on. The analytic tree goes last, so a store left half done still answers
- * that it holds books (`books-held.ts`), and can neither be linked as a shop alone nor move.
+ * It deletes by the ids it listed (`list`, written beside the bundle), and each row only as the bundle holds it: both
+ * orgs are read once more right before the first row goes, and a row written since stays and is named. A run cut short is
+ * run again with the same bundle and the same list: it asks that the home still holds exactly what was proven, and that
+ * what is left is of the list and unchanged, and goes on. The analytic tree goes last, so a store left half done still
+ * answers that it holds books (`books-held.ts`), and can neither be linked as a shop alone nor move.
+ *
+ * It runs in a pod with 2 GiB that has the uploads read-only: everything it writes is in the folder of the bundle
+ * (`workFolder`), and the store is never whole in memory.
  *
  * What it leaves: the shop's documents, its contacts (the ones the import made too), the calendar of fiscal years, and
  * the audit trail, whole. Each of those rows is read before and after.
  */
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Model } from 'mongoose'
 import { nodeRole } from 'config'
 import { mongoose } from 'db/connection'
 import { assertHomeIsHere, HomeElsewhereError } from 'db/home/home'
-import { BOOKS_IMPORT, BackupRun, Org } from 'db/models'
+import { AuditLog, BOOKS_IMPORT, BackupRun, Org } from 'db/models'
 import { recordAuditEntry, systemActor } from '../audit-log.service.js'
-import { bundledRow, buildBundle, bundleDir, verifyBundle } from '../backup/backup-bundle.service.js'
+import { bundledRow, buildBundle, verifyBundleInParts } from '../backup/backup-bundle.service.js'
 import { sealBundle, unsealBundle } from '../backup/backup-crypto.js'
-import { bundleContents, digest } from '../org-drop/org-drop.service.js'
+import { digest, idOfLine } from '../org-drop/org-drop.service.js'
 import { BOOKS_NEVER_CLONED } from '../org-clone/policy.js'
 import { clearVaultCache } from '../personal-data/personal-data.service.js'
 import { KEY_MODEL } from '../personal-data/sealed-paths.js'
-import { MAY_DIFFER, compareBooks, compareDeclarations, compareTrialBalances, booksContentOf, digestOf, fieldsThatDiffer, type ProvenPart } from './books-proof.js'
+import { MAY_DIFFER, PARTS, compareBooks, compareDeclarations, compareTrialBalances, booksContentOf, digestOf, fieldsThatDiffer, type ProvenPart } from './books-proof.js'
 import { isImportedAsset } from './fixed-asset-register.js'
 import { SALES_POSTING_RULES } from './posting-rule-seed.js'
 import { postingRulesOf } from './posting-rule.service.js'
@@ -81,6 +87,9 @@ export interface BooksOutRequest {
   identity?: string
 }
 
+/** The sha256 of each file as it was READ BACK from its copy off this machine, never as it stands here. */
+export interface CopiedOff { bundle: string; list: string }
+
 export interface BooksOutPlan {
   store: { id: string; slug: string }
   home: { id: string; slug: string }
@@ -89,9 +98,9 @@ export interface BooksOutPlan {
   shadow: { entries: number; vatRows: number }
   /** What stands in the way, all of it: empty, and only then, an execute writes. */
   refusals: { code: string; detail: string }[]
-  proof?: { parts: ProvenPart[]; trialBalance: { years: number[]; differs: string[] }; declarations: { months: number; differs: string[] }; /** When entries differ: which fields, in how many. */ fields?: Record<string, number> }
+  proof?: { parts: ProvenPart[]; trialBalance: { years: number[]; differs: string[] }; declarations: { months: number; differs: string[] }; /** Where a part differs: which fields, in how many rows both hold. */ fields?: Record<string, Record<string, number>> }
   /** A run that stopped part way: what it had listed, and how much of it is left. */
-  resumes?: { startedAt: string; listed: number; left: number }
+  resumes?: { listedAt: string; listed: number; left: number }
   backup?: { date: string; completedAt: string }
 }
 
@@ -99,60 +108,84 @@ export interface BooksOutReport extends BooksOutPlan {
   execute: boolean
   deleted: Record<string, number>
   left: number
+  /** Written by this run: the two files to copy off the machine, by path and sha256. */
+  listed?: { bundle: { path: string; sha256: string }; list: { path: string; sha256: string } }
+  /** Rows that were written after they were proven, while the run deleted: they stay, by model. */
+  kept?: Record<string, number>
+  /** The new home no longer holds what was proven, read again once the last row was gone. */
+  homeChanged?: boolean
   /** The store's other rows: how many were there before, and of them how many are gone, or were written meanwhile. */
   untouched?: { rows: number; missing: number; changed: string[] }
   audited?: boolean
 }
 
+/** What goes, by id, and what was proven of the new home. Written once, before the first row goes, and never after. */
 interface Manifest {
-  format: 'lgr-books-out/1'
+  format: 'lgr-books-out/2'
   storeId: string
   homeId: string
   bundleSha256: string
   homeDigest: string
-  startedAt: string
-  finishedAt?: string
+  listedAt: string
   ids: Record<string, string[]>
 }
 
 export const manifestPath = (bundlePath: string) => `${bundlePath}.books-out.json`
 
-// ── The sealed bundle ───────────────────────────────────────────────────────────────────────────
+// ── The work folder and the sealed bundle ───────────────────────────────────────────────────────
+
+/** Of the bytes themselves, as `sha256sum` prints it for a copy. */
+const fileSha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
+
+/** Where a store's sealed bundle goes when no path is given: a folder of this command alone, and never a name twice. */
+export const defaultBundlePath = (slug: string) => join(tmpdir(), 'lgr-books-out', `${slug}-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}.sealed`)
+
+/**
+ * The folder of the bundle, made and WRITTEN to before anything else is done: the uploads of the pod this runs in are
+ * read-only, and a run that finds that out later has spent the evening. For this user alone: a bundle is in the clear in it for a minute.
+ */
+export async function workFolder(bundlePath: string): Promise<string> {
+  const dir = dirname(bundlePath)
+  const probe = join(dir, `.lgr-books-out-${process.pid}-${Date.now()}`)
+  const text = randomBytes(32).toString('hex')
+  try {
+    if (await mkdir(dir, { recursive: true, mode: 0o700 })) await chmod(dir, 0o700)
+    await writeFile(probe, text, { flag: 'wx', mode: 0o600 })
+    if (await readFile(probe, 'utf8') !== text) throw new Error('what was written does not read back')
+    await rm(probe)
+  } catch (e) {
+    const why = e instanceof Error ? (e as NodeJS.ErrnoException).code ?? e.message : String(e)
+    throw new BooksOutError('work_folder', `nothing can be written in ${dir} (${why}): name a bundle in a folder that can be`)
+  }
+  return dir
+}
 
 /** A full bundle of the store, verified, sealed to `recipient`, opened again with `identity`, and only then kept. */
-export async function sealedStoreBundle(storeId: string, storeSlug: string, recipient: string, identity: string, outPath: string): Promise<{ documentCount: number; bytes: number }> {
+export async function sealedStoreBundle(storeId: string, storeSlug: string, recipient: string, identity: string, outPath: string): Promise<{ documentCount: number; bytes: number; sha256: string }> {
+  const workDir = await workFolder(outPath)
   await storeHere(storeId, storeSlug)
-  const built = await buildBundle(storeId, { kind: 'full', date: new Date().toISOString().slice(0, 10), subdir: 'books-out', filenameSuffix: `books-out-${Date.now()}` })
+  const built = await buildBundle(storeId, { kind: 'full', date: new Date().toISOString().slice(0, 10), workDir, filenameSuffix: `books-out-${Date.now()}` })
   try {
-    const verified = await verifyBundle(built.absolutePath, built.sha256)
-    if (!verified.ok) throw new BooksOutError('bundle_unverified', `the bundle did not verify: ${verified.problems.slice(0, 2).join('; ')}`)
-    const sealed = sealBundle(await readFile(built.absolutePath), recipient)
+    const clear = await readFile(built.absolutePath)
+    if (fileSha(clear) !== built.sha256) throw new BooksOutError('bundle_unverified', 'the bundle does not read back as it was written')
+    const sealed = sealBundle(clear, recipient)
     await writeFile(outPath, sealed, { mode: 0o600, flag: 'wx' })
-    await withOpened(outPath, identity, async clear => {
-      const again = await verifyBundle(clear, built.sha256)
-      if (!again.ok) throw new BooksOutError('bundle_unverified', 'the sealed bundle, opened again, is not the one that was built')
-    })
-    return { documentCount: verified.documentCount, bytes: sealed.length }
+    const verified = await verifyBundleInParts(await opened(outPath, identity))
+    if (!verified.ok || verified.documentCount !== built.manifest.documentCount) {
+      throw new BooksOutError('bundle_unverified', `the sealed bundle, opened again, is not the one that was built: ${verified.problems.slice(0, 2).join('; ')}`)
+    }
+    return { documentCount: verified.documentCount, bytes: sealed.length, sha256: fileSha(sealed) }
   } finally {
     await rm(built.absolutePath, { force: true })
   }
 }
 
-/** The sealed file in the clear for as long as `use` runs, in a folder of its own that goes with it. */
-async function withOpened<T>(sealedPath: string, identity: string, use: (clearPath: string) => Promise<T>): Promise<T> {
-  let plain: Buffer
+/** The sealed file in the clear, in memory only, and still compressed. The seal holds its sha256: a byte changed does not open. */
+async function opened(sealedPath: string, identity: string): Promise<Buffer> {
   try {
-    plain = unsealBundle(await readFile(sealedPath), identity)
+    return unsealBundle(await readFile(sealedPath), identity)
   } catch (e) {
     throw new BooksOutError('bundle_does_not_open', `the sealed bundle does not open: ${e instanceof Error ? e.message : String(e)}`)
-  }
-  const dir = await mkdtemp(join(tmpdir(), 'lgr-books-out-'))
-  try {
-    const clear = join(dir, 'bundle.ndjson.zst')
-    await writeFile(clear, plain, { mode: 0o600 })
-    return await use(clear)
-  } finally {
-    await rm(dir, { recursive: true, force: true })
   }
 }
 
@@ -272,7 +305,7 @@ async function pointedAt(storeId: string, going: ReadonlySet<string>): Promise<s
 async function idsOf(storeId: string): Promise<Record<string, string[]>> {
   const ids: Record<string, string[]> = {}
   for (const name of BOOKS_OUT_MODELS) {
-    ids[name] = (await model(name).find({ orgId: storeId, ...filterOf(name) }, { _id: 1 }).lean()).map((r: any) => String(r._id))
+    ids[name] = (await model(name).find({ orgId: storeId, ...filterOf(name) }, { _id: 1 }).lean()).map((r: any) => String(r._id)).sort()
   }
   return ids
 }
@@ -290,25 +323,39 @@ async function homeBackup(homeId: string): Promise<{ backup?: BooksOutPlan['back
   return { backup: { date: run.date, completedAt: new Date(run.completedAt).toISOString() } }
 }
 
-async function heldManifest(bundlePath: string | undefined): Promise<Manifest | null> {
+interface Listed { manifest: Manifest; sha256: string }
+
+async function heldList(bundlePath: string | undefined): Promise<Listed | null> {
   if (!bundlePath) return null
   const text = await readFile(manifestPath(bundlePath), 'utf8').catch((e: any) => {
     if (e?.code === 'ENOENT') return null
     throw e
   })
-  return text ? JSON.parse(text) : null
+  if (text === null) return null
+  let manifest: Manifest | undefined
+  try { manifest = JSON.parse(text) } catch { /* said below */ }
+  if (!manifest?.ids || manifest.format !== 'lgr-books-out/2') throw new BooksOutError('list_unreadable', `the list beside the bundle (${manifestPath(bundlePath)}) is cut or of another release: put back the copy that was taken off this machine`)
+  return { manifest, sha256: fileSha(text) }
 }
+
+/** The rows of the books' models in the bundle, each by its id and the digest of its line. */
+type Bundled = Map<string, Map<string, string>>
 
 interface Planned {
   plan: BooksOutPlan
   ids: Record<string, string[]>
   homeDigest: string
   bundleSha256?: string
-  manifest: Manifest | null
+  bundled?: Bundled
+  list: Listed | null
+  /** Rows of the list are gone already: a run that was cut, which goes on. */
+  begun: boolean
 }
 
 /** Every guard, read-only, and everything that stands in the way at once. */
 async function planned(request: BooksOutRequest): Promise<Planned> {
+  // Before anything else: the list goes beside the bundle.
+  if (request.bundlePath) await workFolder(request.bundlePath)
   const { store, home } = await twoOrgs(request)
   const [storeId, homeId] = [String(store._id), String(home._id)]
   const refusals: BooksOutPlan['refusals'] = []
@@ -327,58 +374,76 @@ async function planned(request: BooksOutRequest): Promise<Planned> {
 
   const homeContent = await booksContentOf(homeId, storeId)
   const homeDigest = digestOf(homeContent)
-  const manifest = await heldManifest(request.bundlePath)
-  if (manifest) {
-    if (manifest.format !== 'lgr-books-out/1' || manifest.storeId !== storeId || manifest.homeId !== homeId) throw new BooksOutError('other_run', 'the list beside this bundle is of another run: name the bundle and the orgs it was started with')
-    plan.resumes = { startedAt: manifest.startedAt, listed: Object.values(manifest.ids).reduce((n, list) => n + list.length, 0), left: total }
+  const list = await heldList(request.bundlePath)
+  if (list && (list.manifest.storeId !== storeId || list.manifest.homeId !== homeId)) throw new BooksOutError('other_run', 'the list beside this bundle is of another run: name the bundle and the orgs it was started with')
+  const listed = Object.values(list?.manifest.ids ?? {}).flat()
+  const now = new Set(Object.values(ids).flat())
+  const begun = listed.some(id => !now.has(id))
+  if (list && begun) {
+    plan.resumes = { listedAt: list.manifest.listedAt, listed: listed.length, left: total }
     // The store has less than the home by now: what was proven is that the home holds what it held then, and still does.
-    if (homeDigest !== manifest.homeDigest) refuse('home_changed', `${home.slug} does not hold what it held when the run began: import the same files into it again, then go on`)
-    const added = Object.entries(ids).filter(([name, list]) => { const listed = new Set(manifest.ids[name] ?? []); return list.some(id => !listed.has(id)) }).map(([name]) => name)
+    if (homeDigest !== list.manifest.homeDigest) refuse('home_changed', `${home.slug} does not hold what it held when the run began: import the same files into it again, then go on`)
+    const added = Object.entries(ids).filter(([name, of]) => { const was = new Set(list.manifest.ids[name] ?? []); return of.some(id => !was.has(id)) }).map(([name]) => name)
     if (added.length) refuse('rows_added', `${store.slug} got rows since the run began that nothing has proven (${added.join(', ')})`)
   } else {
     const [parts, balances, declarations] = [compareBooks(await booksContentOf(storeId, storeId), homeContent), await compareTrialBalances(storeId, homeId), await compareDeclarations(storeId, homeId)]
     plan.proof = { parts, trialBalance: balances, declarations }
     if (!total) refuse('nothing_to_take', `${store.slug} holds no books`)
+    if (parts.some(p => p.differs.length)) plan.proof.fields = await fieldsThatDiffer(storeId, homeId, parts)
     for (const p of parts) if (p.differs.length && !MAY_DIFFER.includes(p.part)) refuse('not_the_same', `${p.part}: ${p.differs.slice(0, 12).map(d => `${d.bucket} (${d.onlyStore} only in ${store.slug}, ${d.onlyHome} only in ${home.slug})`).join(', ')}${p.differs.length > 12 ? ` and ${p.differs.length - 12} more` : ''}`)
-    const entries = parts.find(p => p.part === 'entries')!.differs
-    if (entries.length) plan.proof.fields = await fieldsThatDiffer(storeId, homeId, entries.map(d => d.bucket))
     if (balances.differs.length) refuse('trial_balance_differs', balances.differs.join(', '))
     if (declarations.differs.length) refuse('declarations_differ', declarations.differs.join(', '))
     for (const made of await personMade(storeId)) refuse('made_by_a_person', made)
+    for (const row of unproven(ids, parts, plan.shadow)) refuse('unproven_rows', row)
   }
-  for (const pointer of await pointedAt(storeId, new Set(Object.values(ids).flat()))) refuse('pointed_at', pointer)
+  for (const pointer of await pointedAt(storeId, now)) refuse('pointed_at', pointer)
 
   const { backup, refusal } = await homeBackup(homeId)
   if (backup) plan.backup = backup
   else refuse('home_has_no_backup', `${home.slug}: ${refusal}`)
 
   let bundleSha256: string | undefined
+  let bundled: Bundled | undefined
   if (!request.bundlePath || !request.identity) refuse('no_bundle', `no sealed bundle of ${store.slug} was named with the key that opens it`)
   else {
-    bundleSha256 = digest((await readFile(request.bundlePath)).toString('base64'))
-    if (manifest && manifest.bundleSha256 !== bundleSha256) throw new BooksOutError('other_run', 'the bundle is not the one the run began with')
-    await withOpened(request.bundlePath, request.identity, clear => provenByBundle(clear, storeId, ids, refuse))
+    bundleSha256 = fileSha(await readFile(request.bundlePath))
+    if (list && list.manifest.bundleSha256 !== bundleSha256) throw new BooksOutError('other_run', 'the bundle is not the one the run began with')
+    bundled = await booksInBundle(await opened(request.bundlePath, request.identity), storeId, refuse)
+    if (bundled) for (const [name, n] of Object.entries(await notAsBundled(storeId, ids, bundled))) refuse('bundle_stale', `${name}: ${n} row(s) that the bundle does not hold as they are now: take a new one`)
   }
-  return { plan, ids, homeDigest, bundleSha256, manifest }
+  return { plan, ids, homeDigest, bundleSha256, bundled, list, begun }
 }
 
-/** Every row that goes is in the bundle, as it is now, read raw. */
-async function provenByBundle(clear: string, storeId: string, ids: Record<string, string[]>, refuse: (code: string, detail: string) => void): Promise<void> {
-  const verified = await verifyBundle(clear)
-  if (!verified.ok || !verified.manifest) return refuse('bundle_unverified', verified.problems.slice(0, 2).join('; '))
-  if (verified.manifest.orgId !== storeId) return refuse('bundle_of_another_org', `the bundle is of ${verified.manifest.orgSlug}`)
-  if (verified.manifest.kind !== 'full') return refuse('bundle_not_full', `the bundle is a ${verified.manifest.kind} one`)
-  const held = await bundleContents(clear)
+/** Models with nothing to compare in the new home: `NOT_REBUILT` says what they are, and the key is each org's own. */
+const NEVER_PROVEN = [KEY_MODEL, 'ProductGroupMap', 'PostingRule', 'Sequence']
+
+/** The rows that would go and that no part of the proof has read: a row of a ledger nobody named, or of a model. */
+function unproven(ids: Record<string, string[]>, parts: readonly ProvenPart[], shadow: BooksOutPlan['shadow']): string[] {
+  const read: Record<string, number> = { JournalEntry: shadow.entries, VatRegisterEntry: shadow.vatRows }
+  for (const { part, model: m } of PARTS) read[m.modelName] = (read[m.modelName] ?? 0) + parts.find(p => p.part === part)!.store
+  return Object.entries(ids).filter(([name, list]) => !NEVER_PROVEN.includes(name) && list.length !== (read[name] ?? 0)).map(([name, list]) => `${name}: ${list.length} would go and ${read[name] ?? 0} were compared or known as trial postings`)
+}
+
+/** The bundle's rows of the books, once it is whole, full and this store's. */
+async function booksInBundle(clear: Buffer, storeId: string, refuse: (code: string, detail: string) => void): Promise<Bundled | undefined> {
+  const bundled: Bundled = new Map(BOOKS_OUT_MODELS.map(name => [name, new Map()]))
+  const verified = await verifyBundleInParts(clear, (name, line) => { bundled.get(name)?.set(idOfLine(line), digest(line)) })
+  if (!verified.ok || !verified.manifest) return void refuse('bundle_unverified', verified.problems.slice(0, 2).join('; '))
+  if (verified.manifest.orgId !== storeId) return void refuse('bundle_of_another_org', `the bundle is of ${verified.manifest.orgSlug}`)
+  if (verified.manifest.kind !== 'full') return void refuse('bundle_not_full', `the bundle is a ${verified.manifest.kind} one`)
+  return bundled
+}
+
+const asBundled = (name: string, doc: any, bundled: Bundled) => bundled.get(name)?.get(JSON.stringify(doc._id)) === digest(JSON.stringify(bundledRow(name, doc)))
+
+/** How many rows of each model are not in the bundle as they are now, read raw. */
+async function notAsBundled(storeId: string, ids: Record<string, string[]>, bundled: Bundled): Promise<Record<string, number>> {
+  const out: Record<string, number> = {}
   for (const [name, list] of Object.entries(ids)) {
     if (!list.length) continue
-    const collection = model(name).collection
-    const bundled = held.get(collection.name)
-    let stale = 0
-    for await (const doc of collection.find({ orgId: oid(storeId), ...filterOf(name) })) {
-      if (bundled?.get(JSON.stringify(doc._id)) !== digest(JSON.stringify(bundledRow(name, doc)))) stale++
-    }
-    if (stale) refuse('bundle_stale', `${name}: ${stale} row(s) that the bundle does not hold as they are now: take a new one`)
+    for await (const doc of model(name).collection.find({ orgId: oid(storeId), ...filterOf(name) })) if (!asBundled(name, doc, bundled)) out[name] = (out[name] ?? 0) + 1
   }
+  return out
 }
 
 export async function planBooksOut(request: BooksOutRequest): Promise<BooksOutPlan> {
@@ -398,46 +463,84 @@ async function othersOf(storeId: string): Promise<Map<string, string>> {
   return out
 }
 
-/** Takes the books out. `log` is told each model as it goes. Throws, having written nothing, when anything stands in the way. */
-export async function booksOut(request: BooksOutRequest & { execute: boolean; log?: (line: string) => void | Promise<void> }): Promise<BooksOutReport> {
-  const { plan, ids, homeDigest, bundleSha256, manifest } = await planned(request)
-  if (!request.execute) return { ...plan, execute: false, deleted: {}, left: Object.values(ids).flat().length }
+/** What `notAsBundled` answers, for a person. */
+const byModel = (rows: Record<string, number>) => Object.entries(rows).map(([name, n]) => `${name} ${n}`).join(', ')
+
+/**
+ * Takes the books out. `list` writes only the list of what goes, beside the bundle, once nothing stands in the way; an
+ * execute asks for the checksums of the copies of both. `log` is told each step. Throws, having deleted nothing, when
+ * anything stands in the way.
+ */
+export async function booksOut(request: BooksOutRequest & { execute: boolean; list?: boolean; copied?: CopiedOff; log?: (line: string) => void | Promise<void> }): Promise<BooksOutReport> {
+  const { plan, ids, homeDigest, bundleSha256, bundled, list, begun } = await planned(request)
+  const total = Object.values(ids).flat().length
+  // Asked for the list while something stands in the way: the dry run, which says all of it.
+  if (!request.execute && (!request.list || plan.refusals.length)) return { ...plan, execute: false, deleted: {}, left: total }
   if (plan.refusals.length) throw new BooksOutError(plan.refusals[0].code, plan.refusals.map(r => `${r.code}: ${r.detail}`).join('\n'))
 
   const storeId = plan.store.id
+  const [bundlePath, listPath] = [request.bundlePath!, manifestPath(request.bundlePath!)]
+  if (!request.execute) {
+    // ⚠ Once a row is gone, the list is the only word of what there was: never written again.
+    if (begun) throw new BooksOutError('already_begun', 'a run with this list has begun: go on with it')
+    const text = JSON.stringify({ format: 'lgr-books-out/2', storeId, homeId: plan.home.id, bundleSha256: bundleSha256!, homeDigest, listedAt: new Date().toISOString(), ids } satisfies Manifest)
+    await writeFile(listPath, text, { mode: 0o600 })
+    return { ...plan, execute: false, deleted: {}, left: total, listed: { bundle: { path: bundlePath, sha256: bundleSha256! }, list: { path: listPath, sha256: fileSha(await readFile(listPath)) } } }
+  }
+
+  if (!list) throw new BooksOutError('no_list', 'there is no list of what goes beside the bundle: write it with --list, and copy both off this machine')
+  if (request.copied?.bundle !== bundleSha256 || request.copied?.list !== list.sha256) {
+    throw new BooksOutError('not_copied', 'the checksums given are not those of the bundle and its list: copy both off this machine, and give the checksums of the copies')
+  }
+  const { manifest } = list
+  if (!begun && (manifest.homeDigest !== homeDigest || JSON.stringify(manifest.ids) !== JSON.stringify(ids))) {
+    throw new BooksOutError('list_stale', 'the books are not what the list was written of: write it again with --list, and copy it off again')
+  }
+
   const before = await othersOf(storeId)
-  const list: Manifest = manifest ?? { format: 'lgr-books-out/1', storeId, homeId: plan.home.id, bundleSha256: bundleSha256!, homeDigest, startedAt: new Date().toISOString(), ids }
-  if (!manifest) await writeFile(manifestPath(request.bundlePath!), JSON.stringify(list), { mode: 0o600, flag: 'wx' })
+  await request.log?.('proven: both are read once more before the first row goes')
+  const late = await notAsBundled(storeId, ids, bundled!)
+  const nowIds = await idsOf(storeId)
+  for (const name of BOOKS_OUT_MODELS) if (!late[name] && nowIds[name].length !== ids[name].length) late[name] = Math.abs(nowIds[name].length - ids[name].length)
+  if (Object.keys(late).length) throw new BooksOutError('store_changed', `${plan.store.slug} was written while it was being compared (${byModel(late)}): take a new bundle once nothing writes`)
+  if (digestOf(await booksContentOf(plan.home.id, storeId)) !== homeDigest) throw new BooksOutError('home_changed', `${plan.home.slug} changed while it was being compared: nothing may write in it. Compare again`)
 
   const deleted: Record<string, number> = {}
+  const kept: Record<string, number> = {}
   for (const name of BOOKS_OUT_MODELS) {
     if (!ids[name].length) continue
     let count = 0
     for (let i = 0; i < ids[name].length; i += 1000) {
-      count += (await model(name).deleteMany({ orgId: storeId, _id: { $in: ids[name].slice(i, i + 1000) } })).deletedCount
+      // Each row only as the bundle holds it: read again, and gone only in the version that was read.
+      const batch = await model(name).collection.find({ orgId: oid(storeId), _id: { $in: ids[name].slice(i, i + 1000).map(oid) } }).toArray()
+      const same = batch.filter(doc => asBundled(name, doc, bundled!))
+      const versions = [...new Map(same.map(doc => [String(doc.updatedAt?.getTime?.()), doc.updatedAt ?? null])).values()]
+      const gone = same.length ? (await model(name).deleteMany({ orgId: storeId, _id: { $in: same.map(doc => doc._id) }, updatedAt: { $in: versions } })).deletedCount : 0
+      count += gone
+      if (batch.length - gone) kept[name] = (kept[name] ?? 0) + batch.length - gone
     }
     deleted[name] = count
-    await request.log?.(`${name}: ${count} deleted`)
+    await request.log?.(`${name}: ${count} deleted${kept[name] ? `, ${kept[name]} KEPT: written since they were proven` : ''}`)
   }
   clearVaultCache(storeId)
 
   const left = Object.values(await idsOf(storeId)).flat().length
+  const homeChanged = digestOf(await booksContentOf(plan.home.id, storeId)) !== homeDigest
   const after = await othersOf(storeId)
   const missing = [...before.keys()].filter(key => !after.has(key)).length
   const changed = [...new Set([...before].filter(([key, hash]) => after.has(key) && after.get(key) !== hash).map(([key]) => key.split(' ')[0]))].sort()
-  const report: BooksOutReport = { ...plan, execute: true, deleted, left, untouched: { rows: before.size, missing, changed } }
-  if (left || list.finishedAt) return report
+  const report: BooksOutReport = { ...plan, execute: true, deleted, left, kept, homeChanged, untouched: { rows: before.size, missing, changed } }
+  if (left) return report
 
+  // One entry of a run, however often it is run: the trail itself says whether it is there.
+  const fields = { module: 'accounting', entityType: 'accounting_import', action: 'delete' } as const
+  if (await AuditLog.exists({ orgId: storeId, ...fields, timestamp: { $gte: new Date(manifest.listedAt) } })) return report
   // ⚠ Counts by model only: never a name, a document or an amount.
   const entry = await recordAuditEntry({
-    orgId: storeId, actor: systemActor('books-out'), via: 'scripts/books-out.ts', action: 'delete', module: 'accounting', entityType: 'accounting_import', entityId: storeId,
+    orgId: storeId, actor: systemActor('books-out'), via: 'scripts/books-out.ts', ...fields, entityId: storeId,
     entityName: `the company's books and payroll taken out: ${plan.home.slug} keeps them`,
-    changes: Object.entries(list.ids).filter(([, l]) => l.length).map(([field, l]) => ({ field, oldValue: l.length, newValue: 0 })),
+    changes: Object.entries(manifest.ids).filter(([, l]) => l.length).map(([field, l]) => ({ field, oldValue: l.length, newValue: 0 })),
   })
   report.audited = !!entry
-  if (entry) await writeFile(manifestPath(request.bundlePath!), JSON.stringify({ ...list, finishedAt: new Date().toISOString() }), { mode: 0o600 })
   return report
 }
-
-/** Where a store's sealed bundle goes when no path is given. */
-export const defaultBundlePath = (storeId: string, slug: string) => join(bundleDir(storeId), 'books-out', `${slug}-${new Date().toISOString().slice(0, 10)}.sealed`)

@@ -10,6 +10,7 @@
  * ⚠ What it answers is counts, months and roots. Sealed values are opened in memory, hashed, and never leave this file.
  */
 import { createHash } from 'node:crypto'
+import type { Model } from 'mongoose'
 import {
   Account, AccountingAnalytic, BOOKS_IMPORT, BankAccount, Employee, EmploymentContract, FixedAsset, JournalEntry, PayrollElement, PayrollRun, TaxReturn,
   VatRegisterEntry,
@@ -27,6 +28,17 @@ const sha = (text: string) => createHash('sha256').update(text).digest('hex')
  * proven with the entry, which names it by its code and its path.
  */
 export const MAY_DIFFER: readonly string[] = ['chart', 'analytics']
+
+/**
+ * The fields of an entry that are wording, by name: a CLOSED list, and any other field stops the run. Entries equal but
+ * for these are counted and said, and stop nothing.
+ *
+ * `lines.unit` is the only field of an entry that is not its document's own: the import takes it from the analytic as it
+ * stands that day, and a document whose file did not change is never written again. So the accountant changing a unit
+ * leaves the old entries with the old word in one org and not in the other, no re-import mends it, and no amount or
+ * quantity hangs on it. Everything else an entry holds is in the import's hash: a changed one is written again.
+ */
+export const WORDING: readonly string[] = ['lines.unit']
 
 /** What two imports of one file write differently, in every model and in one. */
 const EVERYWHERE = ['_id', '__v', 'orgId', 'createdAt', 'updatedAt']
@@ -63,8 +75,11 @@ function plainOf(value: unknown, names: Names, ignored: ReadonlySet<string>): an
 
 /** One part of the books: for each bucket (a month, a root), the hash of each row. */
 type Part = Map<string, string[]>
-/** What an org holds of the books, part by part. */
-export type BooksContent = Map<string, Part>
+/** What an org holds of the books, part by part, and the hash of an entry without its wording (`WORDING`) under its own. */
+export interface BooksContent {
+  parts: Map<string, Part>
+  plain: Map<string, string>
+}
 
 const put = (part: Part, bucket: string, hash: string) => {
   const held = part.get(bucket)
@@ -82,52 +97,84 @@ async function namesOf(orgId: string, storeId: string): Promise<Map<string, stri
   return names
 }
 
+interface PartOf {
+  part: string
+  model: Model<any>
+  /** The rows of the model that are proven. What of them is not, `books-out` refuses to take (`unproven_rows`). */
+  filter: Record<string, unknown>
+  bucketOf: (row: any) => string
+  /** The rows of one bucket, where the database can tell them apart. */
+  within?: (bucket: string) => Record<string, unknown>
+  /** What one row of an org has in common with the same row of the other. Opened values only ever become a hash. */
+  keyOf: (row: any, opened: any, names: Names) => string
+}
+
+const monthOf = (bucket: string) => {
+  const [y, n] = bucket.slice(0, 7).split('-').map(Number)
+  return { date: { $gte: new Date(Date.UTC(y, n - 1, 1)), $lt: new Date(Date.UTC(y, n, 1)) } }
+}
+
+/** Every part of the books, in the order they are read: a person before his contracts, and both before the months. */
+export const PARTS: readonly PartOf[] = [
+  { part: 'chart', model: Account, filter: {}, bucketOf: () => 'chart', keyOf: a => a.code },
+  { part: 'analytics', model: AccountingAnalytic, filter: {}, bucketOf: a => a.root, within: root => ({ root }), keyOf: a => a.path },
+  { part: 'entries', model: JournalEntry, filter: { sourceModule: BOOKS_IMPORT }, bucketOf: e => `${e.date.toISOString().slice(0, 7)}${e.type === 'opening' ? ' opening' : ''}`, within: monthOf, keyOf: e => e.importKey ?? `${e.type} ${e.date.toISOString()}` },
+  { part: 'VAT returns', model: TaxReturn, filter: { kind: { $exists: true } }, bucketOf: r => r.periodCode ?? '', keyOf: r => `${r.kind} ${r.periodCode} ${r.supersedesId ? 'again' : ''}` },
+  { part: 'VAT register rows', model: VatRegisterEntry, filter: { ledger: 'books' }, bucketOf: r => r.period, within: period => ({ period }), keyOf: r => `${r.period} ${r.side} ${r.rowNo}` },
+  { part: 'fixed assets', model: FixedAsset, filter: {}, bucketOf: () => 'assets', keyOf: a => a.importKey ?? a.code },
+  { part: 'bank accounts', model: BankAccount, filter: {}, bucketOf: () => 'accounts', keyOf: b => b.accountNumber },
+  { part: 'payroll elements', model: PayrollElement, filter: {}, bucketOf: () => 'elements', keyOf: e => e.code },
+  { part: 'employees', model: Employee, filter: {}, bucketOf: () => 'people', keyOf: (_, opened) => sha(String(opened.personal?.nationalId ?? '')) },
+  { part: 'employment contracts', model: EmploymentContract, filter: {}, bucketOf: () => 'contracts', keyOf: (c, _, names) => `${names.get(String(c.employeeId))} ${c.date?.toISOString()}` },
+  { part: 'payroll months', model: PayrollRun, filter: {}, bucketOf: r => r.periodCode ?? '', keyOf: r => `${r.periodCode} ${r.kind}` },
+]
+
+const ignoredIn = (model: Model<any>) => new Set([...EVERYWHERE, ...(IGNORED[model.modelName] ?? [])])
+
+/** An entry without the fields of `WORDING`, or the entry itself when it has none of them. */
+function withoutWording(entry: any): any {
+  const fields = WORDING.map(f => f.slice('lines.'.length))
+  if (!(entry.lines ?? []).some((l: any) => fields.some(f => l[f] !== undefined && l[f] !== null))) return entry
+  return { ...entry, lines: entry.lines.map((l: any) => Object.fromEntries(Object.entries(l).filter(([k]) => !fields.includes(k)))) }
+}
+
 /**
  * The share `orgId` holds. `storeId` is the store it is the share of: its id and the holder's own are one name, since an
  * entry no series names carries the id of the org that holds it.
  */
 export async function booksContentOf(orgId: string, storeId: string): Promise<BooksContent> {
   const names = await namesOf(orgId, storeId)
-  const content: BooksContent = new Map()
-  const read = async (part: string, model: any, name: string, filter: Record<string, unknown>, bucketOf: (row: any) => string, more?: (row: any) => unknown) => {
-    const ignored = new Set([...EVERYWHERE, ...(IGNORED[name] ?? [])])
+  const content: BooksContent = { parts: new Map(), plain: new Map() }
+  // ⚠ An org with nothing sealed has no vault, and asking must not make it a key.
+  const vault = await existingVault(orgId)
+  for (const { part, model, filter, bucketOf } of PARTS) {
+    const ignored = ignoredIn(model)
+    const name = model.modelName
     const out: Part = new Map()
     for await (const row of model.find({ orgId, ...filter }).lean().cursor()) {
-      const hash = sha(textOf(row, names, ignored) + (more ? textOf(more(row), names, new Set()) : ''))
+      const hash = sha(textOf(row, names, ignored) + (SEALED_PATHS[name] ? textOf(sealedOf(vault, name, row), names, new Set()) : ''))
+      if (name === 'JournalEntry') {
+        const plain = withoutWording(row)
+        if (plain !== row) content.plain.set(hash, sha(textOf(plain, names, ignored)))
+      }
       if (name === 'Employee') names.set(String(row._id), `person ${hash}`)
       if (name === 'EmploymentContract') names.set(String(row._id), `contract ${hash}`)
       put(out, bucketOf(row), hash)
     }
-    content.set(part, out)
+    content.parts.set(part, out)
   }
-
-  await read('chart', Account, 'Account', {}, () => 'chart')
-  await read('analytics', AccountingAnalytic, 'AccountingAnalytic', {}, a => a.root)
-  await read('entries', JournalEntry, 'JournalEntry', { sourceModule: BOOKS_IMPORT }, e => `${e.date.toISOString().slice(0, 7)}${e.type === 'opening' ? ' opening' : ''}`)
-  await read('VAT returns', TaxReturn, 'TaxReturn', { kind: { $exists: true } }, r => r.periodCode ?? '')
-  await read('VAT register rows', VatRegisterEntry, 'VatRegisterEntry', { ledger: 'books' }, r => r.period)
-  await read('fixed assets', FixedAsset, 'FixedAsset', {}, () => 'assets')
-  await read('bank accounts', BankAccount, 'BankAccount', {}, () => 'accounts')
-
-  // ⚠ An org with nothing sealed has no vault, and asking must not make it a key.
-  const vault = await existingVault(orgId)
-  const opened = (name: string) => (row: any) => sealedOf(vault, name, row)
-  await read('payroll elements', PayrollElement, 'PayrollElement', {}, () => 'elements')
-  await read('employees', Employee, 'Employee', {}, () => 'people', opened('Employee'))
-  await read('employment contracts', EmploymentContract, 'EmploymentContract', {}, () => 'contracts', opened('EmploymentContract'))
-  await read('payroll months', PayrollRun, 'PayrollRun', {}, r => r.periodCode ?? '', opened('PayrollRun'))
   return content
 }
 
-/** What a row has sealed, opened, each entry of a list with the person and the contract it is of. */
-function sealedOf(vault: OrgVault | null, model: string, row: any): unknown {
-  return SEALED_PATHS[model].map(at => {
-    if ('path' in at) return row[at.path] ? must(vault).open(model, String(row._id), at.path, row[at.path]) : null
-    return (row[at.list] ?? []).map((entry: any) => {
+/** What a row has sealed, opened, under the field it is sealed in; each entry of a list with the person and the contract it is of. */
+function sealedOf(vault: OrgVault | null, model: string, row: any): Record<string, unknown> {
+  return Object.fromEntries((SEALED_PATHS[model] ?? []).map(at => {
+    if ('path' in at) return [at.path, row[at.path] ? must(vault).open(model, String(row._id), at.path, row[at.path]) : null]
+    return [at.list, (row[at.list] ?? []).map((entry: any) => {
       const { [at.value]: sealed, _id, ...rest } = entry
       return { ...rest, opened: sealed ? must(vault).open(model, String(row._id), at.pathOf(entry), sealed) : null }
-    })
-  })
+    })]
+  }))
 }
 
 const must = (vault: OrgVault | null): OrgVault => {
@@ -137,7 +184,7 @@ const must = (vault: OrgVault | null): OrgVault => {
 
 /** One hash of everything an org holds of the books: what a run that stopped half way asks of the home again. */
 export function digestOf(content: BooksContent): string {
-  return sha(JSON.stringify([...content].map(([part, buckets]) => [part, [...buckets].sort(([a], [b]) => a.localeCompare(b)).map(([bucket, rows]) => [bucket, [...rows].sort()])])))
+  return sha(JSON.stringify([...content.parts].map(([part, buckets]) => [part, [...buckets].sort(([a], [b]) => a.localeCompare(b)).map(([bucket, rows]) => [bucket, [...rows].sort()])])))
 }
 
 export interface ProvenPart {
@@ -146,26 +193,41 @@ export interface ProvenPart {
   home: number
   /** The buckets that are not the same in both, with how many rows only one of them has. */
   differs: { bucket: string; onlyStore: number; onlyHome: number }[]
+  /** Of the entries: how many are the same but for the wording (`WORDING`). They are in no `differs`. */
+  wording?: number
+}
+
+const counted = (hashes: readonly string[]) => {
+  const out = new Map<string, number>()
+  for (const h of hashes) out.set(h, (out.get(h) ?? 0) + 1)
+  return out
+}
+
+/** What is left of each list once every one that has its equal in the other is taken out. */
+function apart(a: readonly string[], b: readonly string[]): [string[], string[]] {
+  const left = counted(b)
+  const onlyA = a.filter(h => {
+    const n = left.get(h) ?? 0
+    if (n) left.set(h, n - 1)
+    return !n
+  })
+  return [onlyA, [...left].flatMap(([h, n]) => Array.from({ length: n }, () => h))]
 }
 
 export function compareBooks(store: BooksContent, home: BooksContent): ProvenPart[] {
   const total = (part: Part | undefined) => [...(part?.values() ?? [])].reduce((n, rows) => n + rows.length, 0)
-  return [...store.keys()].map(part => {
-    const [a, b] = [store.get(part)!, home.get(part) ?? new Map<string, string[]>()]
+  return [...store.parts.keys()].map(part => {
+    const [a, b] = [store.parts.get(part)!, home.parts.get(part) ?? new Map<string, string[]>()]
     const differs: ProvenPart['differs'] = []
+    let wording = 0
     for (const bucket of [...new Set([...a.keys(), ...b.keys()])].sort()) {
-      const left = new Map<string, number>()
-      for (const h of b.get(bucket) ?? []) left.set(h, (left.get(h) ?? 0) + 1)
-      let onlyStore = 0
-      for (const h of a.get(bucket) ?? []) {
-        const n = left.get(h) ?? 0
-        if (n) left.set(h, n - 1)
-        else onlyStore++
-      }
-      const onlyHome = [...left.values()].reduce((x, y) => x + y, 0)
-      if (onlyStore || onlyHome) differs.push({ bucket, onlyStore, onlyHome })
+      const whole = apart(a.get(bucket) ?? [], b.get(bucket) ?? [])
+      // Compared whole first, and only what is left again without its wording.
+      const [onlyStore, onlyHome] = part === 'entries' ? apart(whole[0].map(h => store.plain.get(h) ?? h), whole[1].map(h => home.plain.get(h) ?? h)) : whole
+      wording += whole[0].length - onlyStore.length
+      if (onlyStore.length || onlyHome.length) differs.push({ bucket, onlyStore: onlyStore.length, onlyHome: onlyHome.length })
     }
-    return { part, store: total(a), home: total(b), differs }
+    return { part, store: total(a), home: total(b), differs, ...(wording ? { wording } : {}) }
   })
 }
 
@@ -226,31 +288,55 @@ export async function compareDeclarations(storeId: string, homeId: string): Prom
 }
 
 /**
- * Why entries of `months` are not the same: the FIELDS that differ, by name, and in how many entries both orgs hold under
- * one key. Never a value. Read only once the proof has failed, to tell an old import's wording from a changed amount.
+ * Why the rows of a part are not the same: the FIELDS that differ, by name, and in how many rows both orgs hold under one
+ * key. Never a value, sealed or not. Read only once the proof has failed. A person and a contract are named here by who
+ * and when, not by all they hold, so a contract that differs is told as the contract's own field, and a payroll month it
+ * alone makes differ has no field of its own (an empty answer).
  */
-export async function fieldsThatDiffer(storeId: string, homeId: string, months: readonly string[]): Promise<Record<string, number>> {
-  const ignored = new Set([...EVERYWHERE, ...IGNORED.JournalEntry])
-  const range = months.map(m => { const [y, n] = m.slice(0, 7).split('-').map(Number); return { date: { $gte: new Date(Date.UTC(y, n - 1, 1)), $lt: new Date(Date.UTC(y, n, 1)) } } })
-  const out: Record<string, number> = {}
-  if (!range.length) return out
-  const read = async (orgId: string) => {
-    const names = await namesOf(orgId, storeId)
-    const rows = new Map<string, Record<string, string>>()
-    for await (const e of JournalEntry.find({ orgId, sourceModule: BOOKS_IMPORT, $or: range }).lean<any>().cursor()) {
-      const { lines = [], ...head } = plainOf(e, names, ignored)
-      const fields: Record<string, string> = { 'lines (how many)': String(lines.length) }
-      for (const [k, v] of Object.entries(head)) fields[k] = JSON.stringify(v)
-      lines.forEach((l: any) => { for (const [k, v] of Object.entries(l)) fields[`lines.${k}`] = `${fields[`lines.${k}`] ?? ''}${JSON.stringify(v)};` })
-      rows.set(`${e.date.toISOString()}|${e.type}|${e.importKey ?? ''}`, fields)
+export async function fieldsThatDiffer(storeId: string, homeId: string, parts: readonly ProvenPart[]): Promise<Record<string, Record<string, number>>> {
+  const out: Record<string, Record<string, number>> = {}
+  const orgs = await Promise.all([storeId, homeId].map(async orgId => ({ orgId, names: await namesOf(orgId, storeId), vault: await existingVault(orgId) })))
+  for (const { part, model, filter, bucketOf, within, keyOf } of PARTS) {
+    const names = model === Employee || model === EmploymentContract
+    const ignored = ignoredIn(model)
+    // A bucket at a time, so that a whole register is never in memory; and only where both have a row the other lacks.
+    const buckets = (parts.find(p => p.part === part)?.differs ?? []).filter(d => d.onlyStore && d.onlyHome).map(d => d.bucket)
+    const read = async (org: (typeof orgs)[number], bucket?: string) => {
+      const rows = new Map<string, Map<string, string>>()
+      for await (const row of model.find({ orgId: org.orgId, ...filter, ...(bucket !== undefined && within ? within(bucket) : {}) }).lean().cursor()) {
+        const opened = sealedOf(org.vault, model.modelName, row)
+        const key = keyOf(row, opened, org.names)
+        if (names) org.names.set(String(row._id), key)
+        if (bucket !== undefined && bucketOf(row) === bucket) rows.set(key, fieldsOf({ ...plainOf(row, org.names, ignored), ...plainOf(opened, org.names, new Set()) }))
+      }
+      return rows
     }
-    return rows
+    if (names) for (const org of orgs) await read(org)
+    if (!buckets.length) continue
+    const fields: Record<string, number> = {}
+    for (const bucket of buckets) {
+      const [a, b] = [await read(orgs[0], bucket), await read(orgs[1], bucket)]
+      for (const [key, mine] of a) {
+        const other = b.get(key)
+        if (other) for (const k of new Set([...mine.keys(), ...other.keys()])) if (mine.get(k) !== other.get(k)) fields[k] = (fields[k] ?? 0) + 1
+      }
+    }
+    out[part] = fields
   }
-  const [a, b] = [await read(storeId), await read(homeId)]
-  for (const [key, fields] of a) {
-    const other = b.get(key)
-    if (!other) continue
-    for (const k of new Set([...Object.keys(fields), ...Object.keys(other)])) if (fields[k] !== other[k]) out[k] = (out[k] ?? 0) + 1
+  return out
+}
+
+/** Each field of a row by its name, a list's by the name they share, three names deep: enough to know what to look at. */
+function fieldsOf(row: Record<string, unknown>): Map<string, string> {
+  const out = new Map<string, string>()
+  const add = (name: string, value: unknown) => out.set(name, `${out.get(name) ?? ''}${JSON.stringify(value)};`)
+  const walk = (name: string, value: unknown, deep: number) => {
+    if (Array.isArray(value)) {
+      add(`${name} (how many)`, value.length)
+      for (const v of value) walk(name, v, deep)
+    } else if (value && typeof value === 'object' && deep < 3) for (const [k, v] of Object.entries(value)) walk(`${name}.${k}`, v, deep + 1)
+    else add(name, value)
   }
+  for (const [k, v] of Object.entries(row)) walk(k, v, 1)
   return out
 }

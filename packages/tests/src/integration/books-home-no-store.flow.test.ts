@@ -1,15 +1,17 @@
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { config } from 'config'
 import {
-  AccountingAnalytic, AuditLog, BankAccount, Contact, Employee, EmploymentContract, FixedAsset, GroupCostOverride, Invoice, JournalEntry, Org, PayrollRun, PersonalDataKey, PostingRule, ProductGroupMap,
+  AccountingAnalytic, AuditLog, BackupRun, BankAccount, Contact, Employee, EmploymentContract, FixedAsset, GroupCostOverride, Invoice, JournalEntry, Org, PayrollElement, PayrollRun, PersonalDataKey, PostingRule, ProductGroupMap,
   Sequence, TaxReturn, VatRegisterEntry,
 } from 'db/models'
 import { importAnalytics, importChart, importJournalMonth, importOpening, finishImport } from 'services/biz/accounting-books/import.service'
 import { linkBooks } from 'services/biz/accounting-books/link-books.service'
 import { BOOKS_OUT_MODELS, booksOut, BooksOutError, manifestPath, planBooksOut, sealedStoreBundle } from 'services/biz/accounting-books/books-out.service'
+import { WORDING } from 'services/biz/accounting-books/books-proof'
 import { companyBooksHeldIn } from 'services/biz/accounting-books/books-held'
 import { loadGroupCosts } from 'services/biz/accounting-books/group-cost.service'
 import { purchaseOrgsOf } from 'services/biz/accounting-books/purchases/pairing.service'
@@ -23,7 +25,8 @@ import { importContracts, importEmployees, importMonth } from 'services/biz/payr
 import { runItemPath } from 'services/biz/personal-data/crypto'
 import { forOrg } from 'services/biz/personal-data/personal-data.service'
 import { PERSONAL_DATA_MODELS, personalDataHeldIn } from 'services/biz/personal-data/sealed-paths'
-import { generateBackupKeyPair } from 'services/biz/backup/backup-crypto'
+import { buildBundle } from 'services/biz/backup/backup-bundle.service'
+import { generateBackupKeyPair, sealBundle } from 'services/biz/backup/backup-crypto'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { BOOKS_NEVER_CLONED } from 'services/biz/org-clone/policy'
 import { preflightMove } from 'services/biz/move/move.service'
@@ -111,6 +114,20 @@ const costOf = async (org: any) => {
   const g = await AccountingAnalytic.findOne({ orgId: org._id, path: G1 }).lean()
   return (await loadGroupCosts(String(org._id), new Date('2026-04-01'), new Date('2026-04-30'))).unitCost(String(g!._id), new Date('2026-04-30'))
 }
+/** What `books-out` is given back: the checksums of the copies, as `sha256sum` prints them. */
+const shaOf = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex')
+const copiedOff = () => {
+  for (const path of [bundle, manifestPath(bundle)]) copyFileSync(path, `${path}.copy`)
+  return { bundle: shaOf(`${bundle}.copy`), list: shaOf(`${manifestPath(bundle)}.copy`) }
+}
+const execute = (over: Record<string, unknown> = {}) => booksOut({ ...request(), execute: true, copied: copiedOff(), ...over })
+/** The command itself, where the uploads cannot be written, as in the ops pod: their folder would be inside a file. */
+async function cli(...args: string[]) {
+  const proc = Bun.spawn(['bun', join(REPO, 'scripts', 'books-out.ts'), ...args], { cwd: REPO, env: { ...process.env, MONGODB_URI: testDbUri(), UPLOAD_DIR: join(dir, 'key', 'uploads') }, stdout: 'pipe', stderr: 'pipe' })
+  const [out, err, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
+  return { exit, out: out + err }
+}
+const cliOut = (...args: string[]) => cli('out', '--org', a.slug, '--id', String(a._id), '--home', home.slug, ...args)
 const newBundle = async (name: string) => {
   bundle = join(dir, name)
   await sealedStoreBundle(String(a._id), a.slug, keys.publicKey, keys.privateKey, bundle)
@@ -121,6 +138,7 @@ beforeAll(async () => {
   await setupTestDB()
   dir = mkdtempSync(join(tmpdir(), 'books-home-'))
   config.upload.dir = join(dir, 'uploads')
+  writeFileSync(join(dir, 'key'), keys.privateKey)
   const org = { taxNumber: EIK, vatNumber: `BG${EIK}` }
   a = await createTestOrg({ slug: 'eve-a', name: 'Тест А', ...org } as any)
   b = await createTestOrg({ slug: 'eve-b', name: 'Тест Б', ...org } as any)
@@ -192,6 +210,8 @@ describe('the evening: a home that is no store takes the books of a store (#1718
   it('3. the proof reads content: one amount, one VAT cell, one sealed pay, one entry too many, each named by its part', async () => {
     const entry: any = await JournalEntry.findOne({ orgId: home._id, docNumber: `${A}00001` }).lean()
     const cases: [string, any, any, Record<string, unknown>, string][] = [
+      ['a partner', JournalEntry, entry, { partnerAnalyticId: null }, 'entries: 2026-03 '],
+      ['a date', JournalEntry, entry, { date: new Date(entry.date.getTime() + 3_600_000) }, 'entries: 2026-03 '],
       ['an amount', JournalEntry, entry, { 'lines.0.debit': 5.1235 }, 'entries: 2026-03 '],
       ['a line\'s analytic', JournalEntry, entry, { 'lines.0.analyticId': null, 'lines.1.analyticId': null }, 'entries: 2026-03 '],
       ['a VAT cell', VatRegisterEntry, await VatRegisterEntry.findOne({ orgId: home._id }).lean(), { cells: {} }, 'VAT register rows: 202605 '],
@@ -202,6 +222,7 @@ describe('the evening: a home that is no store takes the books of a store (#1718
       ['a payroll total', PayrollRun, await PayrollRun.findOne({ orgId: home._id }).lean(), { 'totals.net': 1 }, 'payroll months: 202509 '],
       ['a person', Employee, await Employee.findOne({ orgId: home._id }).lean(), { lastName: 'Друга' }, 'employees'],
     ]
+    expect(entry.partnerAnalyticId).toBeTruthy()
     for (const [what, model, doc, set, named] of cases) {
       await model.collection.updateOne({ _id: doc._id }, { $set: set })
       const details = (await planBooksOut(request())).refusals.map(r => r.detail)
@@ -210,12 +231,17 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     }
     // What differs is told by the field, never by the value.
     await JournalEntry.collection.updateOne({ _id: entry._id }, { $set: { 'lines.0.debit': 5.1235, 'lines.0.unit': 'кг' } })
-    expect((await planBooksOut(request())).proof!.fields).toEqual({ 'lines.debit': 1, 'lines.unit': 1 })
+    expect((await planBooksOut(request())).proof!.fields).toEqual({ entries: { 'lines.debit': 1, 'lines.unit': 1 } })
     await JournalEntry.collection.replaceOne({ _id: entry._id }, entry)
     // Another pay under the seal of the home's own key.
     const contract: any = await EmploymentContract.findOne({ orgId: home._id }).lean()
-    await EmploymentContract.collection.updateOne({ _id: contract._id }, { $set: { pay: (await forOrg(home._id)).seal('EmploymentContract', String(contract._id), 'pay', { monthly: 1 }) } })
-    expect((await planBooksOut(request())).refusals.map(r => r.detail).join()).toContain('employment contracts')
+    const own = await forOrg(home._id)
+    const paid: any = own.open('EmploymentContract', String(contract._id), 'pay', contract.pay)
+    await EmploymentContract.collection.updateOne({ _id: contract._id }, { $set: { pay: own.seal('EmploymentContract', String(contract._id), 'pay', { ...paid, salaries: paid.salaries.map((x: any) => ({ ...x, amount: 1 })) }) } })
+    const pay = await planBooksOut(request())
+    expect(pay.refusals.map(r => r.detail).join()).toContain('employment contracts')
+    // The contract's own field, and the month that names it has none of its own.
+    expect(pay.proof!.fields).toEqual({ 'employment contracts': { 'pay.salaries.amount': 1 }, 'payroll months': {} })
     await EmploymentContract.collection.replaceOne({ _id: contract._id }, contract)
     // A payroll line whose declaration is the same and whose days are not: only the sealed line says so.
     const month: any = await PayrollRun.findOne({ orgId: home._id }).lean()
@@ -238,6 +264,48 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     expect(await codes()).toEqual([])
   }, 60_000)
 
+  it('3a. the wording of a unit is counted and stops nothing; any other field, and the unit with another field, stops', async () => {
+    const entry: any = await JournalEntry.findOne({ orgId: home._id, docNumber: `${A}00001` }).lean()
+    expect(WORDING).toEqual(['lines.unit'])
+    const set = async (fields: Record<string, unknown>) => {
+      await JournalEntry.collection.replaceOne({ _id: entry._id }, entry)
+      await JournalEntry.collection.updateOne({ _id: entry._id }, { $set: fields })
+      const { proof, refusals } = await planBooksOut(request())
+      const { differs, wording } = proof!.parts.find(p => p.part === 'entries')!
+      return { differs: differs.length, wording: wording ?? 0, codes: [...new Set(refusals.map(r => r.code))] }
+    }
+    // As a unit the accountant changed since the store's import: a dry import says unchanged, and no import mends it.
+    expect(entry.lines[1].unit).toBe('бр')
+    expect(await set({ 'lines.1.unit': 'кг' })).toEqual({ differs: 0, wording: 1, codes: [] })
+    expect((await importBooks(String(home._id), true)).map(m => m.unchanged)).toEqual([4, 1])
+    expect(await set({ 'lines.1.unit': 'кг', 'lines.1.quantity': 11 })).toEqual({ differs: 1, wording: 0, codes: ['not_the_same', 'trial_balance_differs'] })
+    expect(await set({ 'lines.1.description': 'друго' })).toEqual({ differs: 1, wording: 0, codes: ['not_the_same'] })
+    await JournalEntry.collection.replaceOne({ _id: entry._id }, entry)
+  }, 60_000)
+
+  it('3b. what differs is told by the names of its fields in every part, and never by a value', async () => {
+    const one = async (model: any) => (await model.findOne({ orgId: home._id }).lean()) as any
+    const cases: [any, Record<string, unknown>, string, Record<string, number>][] = [
+      [VatRegisterEntry, { partnerName: 'ТАЙНА', 'cells.02-10': 7 }, 'VAT register rows', { partnerName: 1, 'cells.02-10': 1 }],
+      [TaxReturn, { firstName: 'ТАЙНА' }, 'VAT returns', { firstName: 1 }],
+      [FixedAsset, { purchasePrice: 1 }, 'fixed assets', { purchasePrice: 1 }],
+      [BankAccount, { bankName: 'ТАЙНА' }, 'bank accounts', { bankName: 1 }],
+      [PayrollElement, { name: 'ТАЙНА' }, 'payroll elements', { name: 1 }],
+      [Employee, { lastName: 'ТАЙНА' }, 'employees', { lastName: 1 }],
+      [EmploymentContract, { classPercent: 3 }, 'employment contracts', { classPercent: 1 }],
+      [PayrollRun, { fileVersion: 'ТАЙНА', 'totals.net': 1 }, 'payroll months', { fileVersion: 1, 'totals.net': 1 }],
+    ]
+    for (const [model, set, part, fields] of cases) {
+      const doc = await one(model)
+      await model.collection.updateOne({ _id: doc._id }, { $set: set })
+      const plan = await planBooksOut(request())
+      expect([part, plan.proof!.fields![part]]).toEqual([part, fields])
+      expect(JSON.stringify(plan)).not.toContain('ТАЙНА')
+      await model.collection.replaceOne({ _id: doc._id }, doc)
+    }
+    expect((await planBooksOut(request())).proof!.fields).toBeUndefined()
+  }, 60_000)
+
   it('4. what a person made in the books, or a shop\'s document that points at them, stops it by name', async () => {
     const raw = (m: any, doc: Record<string, unknown>) => m.collection.insertOne({ orgId: a._id, ...doc })
     const map: any = await ProductGroupMap.findOne({ orgId: a._id }).lean()
@@ -251,16 +319,20 @@ describe('the evening: a home that is no store takes the books of a store (#1718
       ['bank accounts entered by hand', BankAccount, { accountNumber: 'ШОП' }],
       ['VAT returns made or filed in LGR', TaxReturn, { kind: 'vat', source: 'generated', periodCode: '202612' }],
       ['payroll months calculated in LGR', PayrollRun, { source: 'engine', periodCode: '202612' }],
+      // A row no part of the proof reads: it would go with nobody having asked whether the home has it.
+      ['VatRegisterEntry: ', VatRegisterEntry, { period: '202605', side: 'sales', rowNo: 999 }],
     ]
     for (const [words, model, doc] of inserted) {
       const { insertedId } = await raw(model, doc)
-      expect([words, (await planBooksOut(request())).refusals.some(r => r.code === 'made_by_a_person' && r.detail.startsWith(words))]).toEqual([words, true])
+      const code = model === VatRegisterEntry ? 'unproven_rows' : 'made_by_a_person'
+      expect([words, (await planBooksOut(request())).refusals.some(r => r.code === code && r.detail.startsWith(words))]).toEqual([words, true])
       expect((await captureRejection(booksOut({ ...request(), execute: true }))).name).toBe('BooksOutError')
       await model.collection.deleteOne({ _id: insertedId })
     }
     const edited: [string, any, any, Record<string, unknown>, string][] = [
       ['accounting groups of products decided', ProductGroupMap, map, { source: 'accountant' }, 'made_by_a_person'],
       ['accounting groups of products decided', ProductGroupMap, map, { reviewedAt: new Date() }, 'made_by_a_person'],
+      ['entries with a file attached', JournalEntry, entry, { attachments: [{ name: 'x' }] }, 'made_by_a_person'],
       ['posting rules changed', PostingRule, rule, { isActive: false }, 'made_by_a_person'],
       ['Invoice.', Invoice, invoice, { journalEntryId: entry._id }, 'pointed_at'],
     ]
@@ -286,6 +358,23 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     const other = join(dir, 'other.sealed')
     await sealedStoreBundle(String(b._id), b.slug, keys.publicKey, keys.privateKey, other)
     expect(await codes({ bundlePath: other })).toEqual(['bundle_of_another_org'])
+    const delta = await buildBundle(String(a._id), { kind: 'delta', date: '2026-12-30' })
+    writeFileSync(join(dir, 'delta.sealed'), sealBundle(readFileSync(delta.absolutePath), keys.publicKey))
+    expect(await codes({ bundlePath: join(dir, 'delta.sealed') })).toEqual(['bundle_not_full'])
+
+    // Another company as the home, and a store that would go on posting into the ledger it no longer has.
+    const org = async (id: unknown, set: Record<string, unknown>, then: () => Promise<unknown>) => {
+      const was: any = await Org.findById(id).lean()
+      await Org.collection.updateOne({ _id: was._id }, { $set: set })
+      const answer = await then()
+      await Org.collection.replaceOne({ _id: was._id }, was)
+      return answer
+    }
+    expect(await org(home._id, { taxNumber: '999999998' }, () => code({}))).toBe('tax_number_differs')
+    expect(await org(a._id, { 'settings.accounting.autoPostPaymentEntries': true }, () => code({}))).toBe('posts_by_itself')
+    await BackupRun.collection.updateMany({ orgId: home._id }, { $set: { artifactPruned: true } })
+    expect(await codes()).toEqual(['home_has_no_backup'])
+    await BackupRun.collection.updateMany({ orgId: home._id }, { $unset: { artifactPruned: 1 } })
 
     const [mine, theirs]: any[] = [await JournalEntry.findOne({ orgId: a._id, ledger: 'shadow' }).lean(), await JournalEntry.findOne({ orgId: home._id }).lean()]
     await JournalEntry.collection.updateOne({ _id: mine._id }, { $set: { description: 'друго' } })
@@ -305,7 +394,33 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     const contacts = await Contact.find({ orgId: a._id }).lean()
     const invoices = await Invoice.find({ orgId: a._id }).lean()
     const other = await JournalEntry.countDocuments({ orgId: b._id })
-    const cut = await captureRejection(booksOut({ ...request(), execute: true, log: line => { if (line.startsWith('PayrollRun')) throw new Error('cut') } }))
+    const held = await JournalEntry.countDocuments({ orgId: a._id })
+    const refusedWith = async (over: Record<string, unknown> = {}) => {
+      const { code } = await captureRejection(execute(over))
+      expect(await JournalEntry.countDocuments({ orgId: a._id })).toBe(held)
+      return code
+    }
+    // The list first, and both files off this machine: the checksums are the copies'.
+    expect((await captureRejection(booksOut({ ...request(), execute: true, copied: { bundle: shaOf(bundle), list: '' } }))).code).toBe('no_list')
+    const listed = (await booksOut({ ...request(), execute: false, list: true })).listed!
+    expect(listed).toEqual({ bundle: { path: bundle, sha256: shaOf(bundle) }, list: { path: manifestPath(bundle), sha256: shaOf(manifestPath(bundle)) } })
+    expect(await JournalEntry.countDocuments({ orgId: a._id })).toBe(held)
+    expect(await refusedWith({ copied: undefined })).toBe('not_copied')
+    expect(await refusedWith({ copied: { ...copiedOff(), list: shaOf(bundle) } })).toBe('not_copied')
+    expect(await refusedWith({ copied: { ...copiedOff(), bundle: '' } })).toBe('not_copied')
+
+    // Written between the proof and the first row that goes, in the store or in the home: said, and nothing goes.
+    const map: any = await ProductGroupMap.findOne({ orgId: a._id }).lean()
+    const atHome: any = await JournalEntry.findOne({ orgId: home._id, docNumber: `${A}00002` }).lean()
+    const onLine = (start: string, then: () => Promise<unknown>) => async (line: string) => { if (line.startsWith(start)) await then() }
+    expect(await refusedWith({ log: onLine('proven', () => ProductGroupMap.updateOne({ _id: map._id }, { $set: { source: 'accountant' } })) })).toBe('store_changed')
+    await ProductGroupMap.collection.replaceOne({ _id: map._id }, map)
+    expect(await refusedWith({ log: onLine('proven', () => JournalEntry.collection.deleteOne({ _id: atHome._id })) })).toBe('home_changed')
+    await JournalEntry.collection.insertOne(atHome)
+    expect(await refusedWith({ log: onLine('proven', () => JournalEntry.collection.updateOne({ _id: atHome._id }, { $set: { description: 'друго' } })) })).toBe('home_changed')
+    await JournalEntry.collection.replaceOne({ _id: atHome._id }, atHome)
+
+    const cut = await captureRejection(execute({ log: (line: string) => { if (line.startsWith('PayrollRun')) throw new Error('cut') } }))
     expect(cut.message).toBe('cut')
     expect(await JournalEntry.countDocuments({ orgId: a._id })).toBe(0)
     // Half done, it is no shop alone yet: neither linked so nor moved.
@@ -323,17 +438,34 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     expect(await codes()).toEqual(['rows_added', 'bundle_stale'])
     await ProductGroupMap.collection.deleteOne({ _id: insertedId })
 
+    // Not with another bundle, however whole, nor with the list written anew.
+    const second = join(dir, 'second.sealed')
+    copyFileSync(join(dir, 'other.sealed'), second)
+    copyFileSync(manifestPath(bundle), manifestPath(second))
+    expect((await captureRejection(planBooksOut({ ...request(), bundlePath: second }))).code).toBe('other_run')
+    expect((await captureRejection(booksOut({ ...request(), execute: false, list: true }))).code).toBe('already_begun')
+    writeFileSync(manifestPath(second), readFileSync(manifestPath(bundle)).subarray(0, 300))
+    expect((await captureRejection(planBooksOut({ ...request(), bundlePath: second }))).code).toBe('list_unreadable')
+
+    // Written while the rows go: a group decided stays and is named, the home's loss is said, and it does not end as done.
+    const late = await execute({ log: onLine('PostingRule', async () => {
+      await ProductGroupMap.updateOne({ _id: map._id }, { $set: { source: 'accountant' } })
+      await JournalEntry.collection.deleteOne({ _id: atHome._id })
+    }) })
+    expect(late).toMatchObject({ left: 1, kept: { ProductGroupMap: 1 }, homeChanged: true })
+    expect(late.audited).toBeUndefined()
+    expect(await AuditLog.countDocuments({ orgId: a._id })).toBe(trail)
+    expect((await ProductGroupMap.findOne({ orgId: a._id }).lean())!.source).toBe('accountant')
+    await ProductGroupMap.collection.replaceOne({ _id: map._id }, map)
+    await JournalEntry.collection.insertOne(atHome)
+
     // The rest by the command itself.
-    const key = join(dir, 'key')
-    writeFileSync(key, keys.privateKey)
-    const cli = async (...args: string[]) => {
-      const proc = Bun.spawn(['bun', join(REPO, 'scripts', 'books-out.ts'), 'out', '--org', a.slug, '--id', String(a._id), '--home', home.slug, '--bundle', bundle, '--identity', key, ...args], { cwd: REPO, env: { ...process.env, MONGODB_URI: testDbUri(), UPLOAD_DIR: config.upload.dir }, stdout: 'pipe', stderr: 'pipe' })
-      const [out, err, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
-      return { exit, out: out + err }
-    }
-    const dry = await cli()
+    const sums = copiedOff()
+    const withKey = ['--bundle', bundle, '--identity', join(dir, 'key')]
+    const go = [...withKey, '--execute', '--copied-bundle', sums.bundle, '--copied-list', sums.list]
+    const dry = await cliOut(...withKey)
     expect([dry.exit, dry.out.includes('Nothing stands in the way.'), dry.out.includes('stopped part way')]).toEqual([0, true, true])
-    const done = await cli('--execute')
+    const done = await cliOut(...go)
     expect([done.exit, done.out.includes('0 of them missing now, none changed'), done.out.includes('left of the books: 0')]).toEqual([0, true, true])
 
     expect(await companyBooksHeldIn(a._id)).toBeNull()
@@ -349,7 +481,7 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     expect(audit).toMatchObject({ action: 'delete', module: 'accounting' })
     expect(audit.changes.every((c: any) => typeof c.oldValue === 'number' && c.newValue === 0)).toBe(true)
     // Run once more, it takes nothing and writes no second entry.
-    expect((await cli('--execute')).exit).toBe(0)
+    expect((await cliOut(...go)).exit).toBe(0)
     expect(await AuditLog.countDocuments({ orgId: a._id })).toBe(trail + 1)
   }, 120_000)
 
@@ -361,6 +493,16 @@ describe('the evening: a home that is no store takes the books of a store (#1718
   })
 
   it('7. the switch: the comparisons still read the store, the cost has not moved, the other store\'s shadow writes its rows in the new home', async () => {
+    // Cut at its last write, the same command finishes it: the org they leave is written last.
+    const write = Org.updateOne.bind(Org) as any
+    let n = 0
+    const failing = spyOn(Org, 'updateOne').mockImplementation(((...args: any[]) => { if (++n === 3) throw new Error('cut'); return write(...args) }) as any)
+    try {
+      expect((await captureRejection(linkBooks(switchSpec(), { dryRun: false }))).message).toBe('cut')
+    } finally {
+      failing.mockRestore()
+    }
+    expect([(await books(a)).mode, String((await books(b)).split.homeOrgId)]).toEqual(['books', String(home._id)])
     await linkBooks(switchSpec(), { dryRun: false })
     expect(await books(a)).toEqual({ mode: 'branch', booksOrgId: home._id, branchCode: 'A' })
     expect((await books(b)).split.homeOrgId).toEqual(home._id)
@@ -394,4 +536,43 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     // The home's backup is from before the switch, and a new bundle is due: the books themselves are the same.
     expect(refusals.map(r => r.code).sort()).toEqual(['home_has_no_backup', 'no_bundle'])
   }, 60_000)
+
+  it('10. the whole of it by the command, from the first proof to the end, where the uploads cannot be written', async () => {
+    const named = ['--org', a.slug, '--id', String(a._id)]
+    const withKey = ['--identity', join(dir, 'key')]
+    // A folder that cannot be written is said before anything else is done: before the key is read, or the database.
+    const nowhere = await cli('bundle', ...named, '--recipient', keys.publicKey, '--identity', join(dir, 'no-key'), '--out', join(dir, 'key', 'x', 'b.sealed'))
+    expect([nowhere.exit, nowhere.out.includes('Refused (work_folder)')]).toEqual([1, true])
+
+    // The first dry run, as the evening of the 30th asks it: no bundle, no backup.
+    const first = await cliOut()
+    expect(first.out).toContain('trial balance 2026: the same')
+    expect([first.exit, [...first.out.matchAll(/IN THE WAY (\w+)/g)].map(m => m[1])]).toEqual([1, ['home_has_no_backup', 'no_bundle']])
+
+    await runBackupForOrg(String(home._id), '2027-01-08', { source: 'manual', mail: false, offsite: false })
+    const work = join(dir, 'work')
+    const made = await cli('bundle', ...named, '--recipient', keys.publicKey, ...withKey, '--out', join(work, 'eve.sealed'))
+    expect([made.exit, made.out.includes('sealed, opened again and verified')]).toEqual([0, true])
+    bundle = join(work, 'eve.sealed')
+    // Nothing in the clear is left of it.
+    expect(readdirSync(work)).toEqual(['eve.sealed'])
+    expect(made.out).toContain(`sha256: ${shaOf(bundle)}`)
+
+    const dry = await cliOut('--bundle', bundle, ...withKey, '--list')
+    expect([dry.exit, dry.out.includes('Nothing stands in the way.')]).toEqual([0, true])
+    const sums = copiedOff()
+    for (const sum of Object.values(sums)) expect(dry.out).toContain(`sha256 ${sum}`)
+    const go = (list: string) => cliOut('--bundle', bundle, ...withKey, '--execute', '--copied-bundle', sums.bundle, '--copied-list', list)
+    const uncopied = await go(sums.bundle)
+    expect([uncopied.exit, uncopied.out.includes('Refused (not_copied)')]).toEqual([1, true])
+    expect(await companyBooksHeldIn(a._id)).toBeTruthy()
+
+    const trail = await AuditLog.countDocuments({ orgId: a._id })
+    const done = await go(sums.list)
+    expect(done.out).toContain('left of the books: 0')
+    expect(done.out).toContain('0 of them missing now, none changed')
+    expect(done.exit).toBe(0)
+    expect([await companyBooksHeldIn(a._id), await personalDataHeldIn(a._id)]).toEqual([null, null])
+    expect(await AuditLog.countDocuments({ orgId: a._id })).toBe(trail + 1)
+  }, 120_000)
 })

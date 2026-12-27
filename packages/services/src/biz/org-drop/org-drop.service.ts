@@ -171,7 +171,7 @@ async function namedOutside(oid: Types.ObjectId, names: string[], tenants: Map<s
 }
 
 /** A document's id, written the way a bundle line writes it: from the line's start when it can be read there. */
-function idOfLine(line: string): string {
+export function idOfLine(line: string): string {
   const fast = /^\{"_id":("[0-9a-f]{24}")[,}]/.exec(line)
   return fast ? fast[1]! : JSON.stringify(JSON.parse(line)._id)
 }
