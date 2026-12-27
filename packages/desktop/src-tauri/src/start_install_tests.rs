@@ -466,8 +466,14 @@ fn a_version_that_three_starts_missed_waits_for_no_start_any_more() {
     for n in 1..=5u32 {
         let one = Arc::new(FakeTill { path: t.path.clone(), ..Default::default() });
         let end = run(Arc::new(hub((0, Err("dns".into())), (0, true))), one, SHORT, Y);
-        let End::Missed(miss, _) = end else { panic!("{end:?}") };
-        update::change_turn_at(&t.path, |s| s.start_misses(Y, miss)).1.unwrap();
+        let (count, saved) = update::change_turn_at(&t.path, |s| {
+            // Nobody's word counts: a sale, another till's turn, a way back asked meanwhile, or the installer itself.
+            for word in [opens("sells"), opens("turn_held"), opens("way_back_asked"), End::Installing] {
+                counted(s, Y, &word);
+            }
+            counted(s, Y, &end)
+        });
+        assert_eq!((count, saved), ((n, 0), Ok(())));
         let s = t.state();
         assert_eq!(installs_at_start(true, true, &s, Y), n < STARTS_MISSED_MAX, "after {n}: the cloud lets it install once it is free");
         assert_eq!(due_with(|f| f.turn = s.clone()), Ok(Y.into()), "after {n}: a start with the network up still takes it");
@@ -627,6 +633,18 @@ fn a_window_asked_for_meanwhile_opens_with_the_till() {
         g.opens(window, |w| with = Some((w, g.is_shut())));
         assert_eq!(with, Some((opens, false)), "{window} {asked}");
     }
+}
+
+/// What `begin` and the till's own part of it do with the pieces tested above.
+#[test]
+fn a_start_counts_its_end_before_the_till_opens_and_shares_one_first_with_its_installer() {
+    let src = include_str!("start_install.rs").replace("\r\n", "\n");
+    let begin = &src[src.find("\npub fn begin(").unwrap()..src.find("\npub fn await_installer(").unwrap()];
+    assert!(begin.find("counted(t, &version, end)").unwrap() < begin.find("before();").unwrap());
+    assert!(begin.contains("proven: Mutex::new(None), first };") && begin.contains("conclude(&first, WAITS, start, late, leave, said, opens);"));
+    let install = include_str!("install.rs").replace("\r\n", "\n");
+    assert_eq!(install.matches("&|| self.first.is(crate::start_install::Side::Installer)").count(), 1);
+    assert_eq!(install.matches("self.first.till_opened()").count(), 3, "before the notice and `installing`, before the installer, and when it could not be ended");
 }
 
 /// A fetch ahead is one of the installs that go one at a time, and is counted before it begins.

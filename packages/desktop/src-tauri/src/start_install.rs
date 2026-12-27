@@ -487,6 +487,14 @@ pub fn conclude(first: &First, waits: Waits, start: impl FnOnce() -> End + Send 
     open();
 }
 
+/// The starts that missed `version`, and those too slow, with this one's `end` counted.
+fn counted(t: &mut TurnState, version: &str, end: &End) -> (u32, u32) {
+    if let End::Missed(miss, _) = end {
+        t.start_misses(version, *miss);
+    }
+    t.missed(version)
+}
+
 /// `f` within `wait`, and with its panic caught: the till opens after it, whatever becomes of it.
 fn before_it_opens(wait: Duration, f: impl FnOnce() + Send + 'static) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| within(wait, f, |_| {})));
@@ -547,14 +555,8 @@ pub fn begin(app: &tauri::AppHandle, version: String, opens_window: bool, before
         let said = {
             let (app, version) = (app.clone(), version.clone());
             move |end: &End| {
-                log_to(&app, false, format!("update at the start: {end:?}"));
-                if let End::Missed(miss, _) = end {
-                    let (starts, slow) = update::change_turn(&app, |t| {
-                        t.start_misses(&version, *miss);
-                        t.missed(&version)
-                    });
-                    log_to(&app, false, format!("update at the start: {version} was missed by {starts} starts, {slow} of them too slow here"));
-                }
+                let (starts, slow) = update::change_turn(&app, |t| counted(t, &version, end));
+                log_to(&app, false, format!("update at the start: {end:?}; {starts} starts missed {version}, {slow} of them too slow here"));
                 before();
             }
         };
