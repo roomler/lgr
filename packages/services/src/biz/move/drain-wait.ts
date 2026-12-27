@@ -35,6 +35,16 @@ export function drainWaitKept(answer: { wait?: unknown; since?: unknown; detail?
 }
 
 /**
+ * #1681, FR-20.84: since when the export of an org fenced here waits for its journal, for the banner; null when it does
+ * not. The detail stays in the phase and the log: it is for whoever looks after the server.
+ */
+export async function exportWaitOf(orgId: string): Promise<DrainWait | null> {
+  const row = await NodeState.findOne({ _id: /^move:/, 'value.phase': 'fenced', 'value.orgId': orgId, 'value.waiting.on': 'journal' }, { value: 1 }).lean()
+  const since = (row?.value as { waiting?: { since?: Date } } | undefined)?.waiting?.since
+  return since ? { on: 'journal', since: new Date(since).toISOString() } : null
+}
+
+/**
  * The banner's: what the org's move back waits on here, since when and the latest detail; null while none was said.
  * Only the move back that froze the home row now counts: the freeze writes the row's `since` and the phase's `frozenAt`
  * at the same instant (a phase written again after a restart has a later one), and a phase an earlier move back left

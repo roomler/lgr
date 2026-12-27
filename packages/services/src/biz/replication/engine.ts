@@ -5,7 +5,7 @@
  *
  * Every 5 s: if this process tails, it renews nothing here (the tailer renews its own lease) and only
  * captures the orgs homed here, seeding each whose journal is not whole (#1681); if it does not, it tries the lease, and on it starts the stream FROM
- * a saved point before it seeds anything (`establishToken`).
+ * a saved point before it seeds anything (`establishToken`). A tailer that failed fails the tick after it (#1681).
  *
  * ⚠ It follows the link, read from the supervisor's registration (`LGR_REGISTRATION_FILE`) every few
  * seconds: on at Full, off at Control or unregistered, since a master linked at Control sends no
@@ -16,7 +16,7 @@
 import { readFileSync } from 'node:fs'
 import { config, nodeRole } from 'config'
 import { logger } from '../../logger/logger.js'
-import { enableOrgs, engineDoc, ensureCapturable, establishToken, holderId, LeaseLostError, releaseLease, tail, takeLease } from './capture.js'
+import { enableOrgs, engineDoc, ensureCapturable, establishToken, holderId, LeaseLostError, noteFailed, releaseLease, tail, takeLease } from './capture.js'
 
 const me = holderId()
 let running: Promise<void> | null = null
@@ -60,11 +60,14 @@ async function handles() {
 /** An org's home states in which its journal is kept here: a move back (`freezing`) waits until the mirror holds all of it. */
 export const JOURNALED_STATES: readonly string[] = ['active', 'freezing']
 
-/** The orgs written here, and those freezing for a move back: lost history is journaled again for them too. */
+/**
+ * The orgs written here, and those freezing for a move back: lost history is journaled again for them too. And those
+ * fenced here (FR-20.81): what they wrote while no change was recorded is exported from the journal (#1681).
+ */
 async function homeOrgIds(): Promise<unknown[]> {
   const { Org, OrgHome } = await import('db/models')
   const { thisNode } = await import('db/home/home')
-  return Org.distinct('_id', { _id: { $in: await OrgHome.distinct('orgId', { home: thisNode(), state: { $in: JOURNALED_STATES } }) } }).exec()
+  return Org.distinct('_id', { _id: { $in: await OrgHome.distinct('orgId', { $or: [{ home: thisNode(), state: { $in: JOURNALED_STATES } }, { state: 'fenced' }] }) } }).exec()
 }
 
 /** One tick: the tailer kept running, and the orgs homed here captured. Never throws for a held lease. */
@@ -85,9 +88,12 @@ export async function captureTick(): Promise<{ tailing: boolean; enabled: number
     if (!engine?.resumeToken) await establishToken(db, me)
     abort = new AbortController()
     running = tail({ client, db, me, signal: abort.signal })
-      .catch(e => {
-        if (e instanceof LeaseLostError) logger.warn('Replication: the capture lease was lost; another process tails now')
-        else logger.error({ err: e?.message ?? String(e) }, 'Replication: the capture stopped; it restarts at the next tick')
+      .catch(async e => {
+        if (e instanceof LeaseLostError) return logger.warn('Replication: the capture lease was lost; another process tails now')
+        const error = String(e?.message ?? e)
+        logger.error({ err: error }, 'Replication: the capture stopped; it restarts at the next tick')
+        // While the database is away the tick itself fails, and says it.
+        await noteFailed(db, me, error).catch(err => logger.warn({ err: String(err?.message ?? err) }, 'Replication: that the capture stopped could not be recorded'))
       })
       .finally(() => {
         running = null
@@ -97,9 +103,10 @@ export async function captureTick(): Promise<{ tailing: boolean; enabled: number
   // Seeded after the stream's starting point is saved: a write during the seed is in the stream. ⚠ The epoch and the
   // starting point are read together: lost history takes the point away with the epoch it raises, and until the tailer
   // has saved a new one, a write made behind the seeding would be in neither (#1681). The next tick seeds.
-  const { journalEpoch, resumeToken } = await engineDoc(db)
-  if (!resumeToken) return { tailing: true, enabled: 0 }
-  const fresh = await enableOrgs(db, await homeOrgIds(), journalEpoch)
+  const { journalEpoch, resumeToken, failing } = await engineDoc(db)
+  const fresh = resumeToken ? await enableOrgs(db, await homeOrgIds(), journalEpoch) : []
+  // #1681: a tailer that ends with an error at every batch starts again at every tick: the job says that it fails.
+  if (failing) throw new Error(`no change is journaled since ${failing.since.toISOString()}, tried again at every tick: ${failing.error}`)
   return { tailing: true, enabled: fresh.length }
 }
 

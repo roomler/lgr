@@ -7420,7 +7420,8 @@
     "personalDataLocked": "Die personenbezogenen Daten der Mitarbeiter können auf diesem Server gerade nicht geöffnet werden, daher wurde nichts geändert. Teilen Sie es Ihrem Administrator mit (ref {ref}).",
     "unknown": "unbekannt",
     "seriesFrozen": "Die gesetzliche Nummerierung wartet: Erfassen Sie die letzten am Standort vergebenen Nummern auf der Seite Server.",
-    "fenced": "Dieser Server ist nicht mehr das Zuhause der Organisation: Er schreibt nichts mehr von ihr."
+    "fenced": "Dieser Server ist nicht mehr das Zuhause der Organisation: Er schreibt nichts mehr von ihr.",
+    "fencedGathers": "Dieser Server ist nicht mehr das Zuhause der Organisation: Er schreibt nichts mehr von ihr. Seit {since} erfasst er ihre Dokumente, damit auch das zuletzt hier Geschriebene lgrai.app erreicht."
   },
   "docEmail": {
     "bar": {

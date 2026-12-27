@@ -125,8 +125,9 @@ export async function takeLease(db: Db, me: string, now = new Date()): Promise<b
   }
 }
 
-export async function renewLease(db: Db, me: string, now = new Date()): Promise<boolean> {
-  const r = await db.collection<any>(ENGINE).updateOne({ _id: ENGINE_ID, holder: me }, { $set: { heartbeatAt: now } })
+/** `reachedAt`: how far the stream was read with nothing left to journal (`ReplEngine.reachedAt`), when it is known. */
+export async function renewLease(db: Db, me: string, now = new Date(), reachedAt?: Date | null): Promise<boolean> {
+  const r = await db.collection<any>(ENGINE).updateOne({ _id: ENGINE_ID, holder: me }, { $set: { heartbeatAt: now, ...(reachedAt ? { reachedAt } : {}) } })
   return r.matchedCount === 1
 }
 
@@ -134,9 +135,32 @@ export async function releaseLease(db: Db, me: string): Promise<void> {
   await db.collection<any>(ENGINE).updateOne({ _id: ENGINE_ID, holder: me }, { $unset: { holder: '', heartbeatAt: '' } })
 }
 
-export async function engineDoc(db: Db): Promise<{ journalEpoch: number; resumeToken?: unknown }> {
+/** Since when the tailer fails with no change journaled in between, when it last did, and with what (#1681). */
+interface Failing {
+  since: Date
+  at: Date
+  error: string
+}
+
+export async function engineDoc(db: Db): Promise<{ journalEpoch: number; resumeToken?: unknown; failing?: Failing }> {
   const e = await db.collection<any>(ENGINE).findOne({ _id: ENGINE_ID })
-  return { journalEpoch: e?.journalEpoch ?? 1, resumeToken: e?.resumeToken ?? undefined }
+  return { journalEpoch: e?.journalEpoch ?? 1, resumeToken: e?.resumeToken ?? undefined, failing: e?.failing ?? undefined }
+}
+
+/** #1681: the tailer ended with an error. The first since a change was last journaled says since when. */
+export async function noteFailed(db: Db, me: string, error: string, now = new Date()): Promise<void> {
+  await db.collection<any>(ENGINE).updateOne({ _id: ENGINE_ID, holder: me }, [
+    { $set: { failing: { since: { $ifNull: ['$failing.since', now] }, at: now, error: { $literal: error.slice(0, 300) } } } },
+  ])
+}
+
+/**
+ * The time a resume token stands at: its first part, a timestamp's type and its seconds. Null for one that reads
+ * otherwise. ⚠ Not "the read came back empty": a read may end so in the middle of a long oplog.
+ */
+export function tokenDate(token: unknown): Date | null {
+  const m = /^82([0-9a-f]{8})/i.exec(String((token as { _data?: unknown } | null | undefined)?._data ?? ''))
+  return m ? new Date(parseInt(m[1]!, 16) * 1000) : null
 }
 
 /** One journal change, routed. */
@@ -240,7 +264,7 @@ export async function journalBatch(client: MongoClient, db: Db, me: string, even
       const last = events[events.length - 1] as any
       const saved = await db.collection<any>(ENGINE).updateOne(
         { _id: ENGINE_ID, holder: me },
-        { $set: { resumeToken: token, lastBatchAt: now, lastEventAt: tsDate(last?.clusterTime), updatedAt: now } },
+        { $set: { resumeToken: token, lastBatchAt: now, lastEventAt: tsDate(last?.clusterTime), reachedAt: tsDate(last?.clusterTime), updatedAt: now }, $unset: { failing: '' } },
         { session },
       )
       if (saved.matchedCount !== 1) throw new LeaseLostError()
@@ -265,14 +289,28 @@ export function journalWhole(row: { seededAt?: unknown; seededEpoch?: number } |
 }
 
 /**
- * #1681: since when the journal of an org written here is not whole, or null when it is: since its row was made at a
- * first seeding, since the history was lost after it, and never from before the org's home came here.
+ * #1681: since when the journal of an org written here lacks documents, or null when it does not: since its row was made
+ * at a first seeding, since the history was lost after it, since the tailer fails at every batch, and never from before
+ * the org's home came here.
  */
 export function unseededSince(row: any, engine: any, homeSince?: Date | string | null): Date | null {
-  if (journalWhole(row, engine?.journalEpoch ?? 1)) return null
-  const at = row?.seededAt ? engine?.epochAt ?? row.seededAt : row?._id?.getTimestamp?.()
+  const whole = journalWhole(row, engine?.journalEpoch ?? 1)
+  if (whole && !engine?.failing) return null
+  const at = whole ? engine.failing.since : row?.seededAt ? engine?.epochAt ?? row.seededAt : row?._id?.getTimestamp?.()
   const times = [at, homeSince].filter(Boolean).map(t => new Date(t).getTime()).filter(Number.isFinite)
   return new Date(times.length ? Math.max(...times) : Date.now())
+}
+
+/**
+ * #1681, FR-20.84: what the journal of an org still lacks of what was written before `at`, or null when it holds all of
+ * it: the stream was read past `at`, and the org's journal is whole. ⚠ Both: a journal reads as whole until the tailer
+ * finds that the history was lost, and a process that died holds the lease for 15 s more.
+ */
+export async function journalLacks(db: Db, orgId: unknown, at: Date): Promise<string | null> {
+  const engine = await db.collection<any>(ENGINE).findOne({ _id: ENGINE_ID })
+  const row = await db.collection<any>(ORGS).findOne({ orgId })
+  if (!engine?.reachedAt || engine.reachedAt <= at) return engine?.failing ? `the last changes cannot be journaled: ${engine.failing.error}` : 'the last changes are not read yet'
+  return journalWhole(row, engine.journalEpoch ?? 1) ? null : 'not every document is journaled yet'
 }
 
 const docKey = (id: unknown) => `${typeof id}|${String(id)}`
@@ -338,6 +376,22 @@ export async function seedOrg(db: Db, orgId: unknown, journalEpoch: number): Pro
   return total
 }
 
+/** The org's row, made once: from then on the tailer journals its changes. */
+async function makeRow(db: Db, orgId: unknown, reconciledEpoch: number): Promise<void> {
+  await db.collection<any>(ORGS).updateOne({ orgId }, { $setOnInsert: { orgId, enabled: true, seq: 0, reconciledEpoch } }, { upsert: true })
+}
+
+/**
+ * #1681, FR-20.79: an org a move brought here is about to be written here. ⚠ Before that, never after: the tailer drops
+ * the changes of an org without a row, and a document deleted before the first tick made one would stay in lgrai.app's
+ * copy for good. With no starting point of the stream yet (a server never linked at Full, or history just lost) such a
+ * delete is in no change either: the row then says that the copy is still to be reconciled.
+ */
+export async function arriveOrg(db: Db, orgId: unknown): Promise<void> {
+  const { journalEpoch, resumeToken } = await engineDoc(db)
+  await makeRow(db, orgId, resumeToken ? journalEpoch : journalEpoch - 1)
+}
+
 /**
  * Capture `orgIds` from now on: a row made for each new one, and every one whose journal is not whole seeded, whoever
  * made its row and whatever cut it before (#1681). Returns those seeded. One that fails keeps no other from its
@@ -351,7 +405,7 @@ export async function enableOrgs(db: Db, orgIds: unknown[], epoch?: number): Pro
     // FR-20.70 (P3-7f): the first pages of an org start its copy, so at the epoch it is first captured at there is
     // nothing to reconcile. Said here and not when it is seeded: with history lost in between, what was deleted in the
     // gap may be in no row, and the reconcile has to run.
-    await db.collection<any>(ORGS).updateOne({ orgId }, { $setOnInsert: { orgId, enabled: true, seq: 0, reconciledEpoch: journalEpoch } }, { upsert: true })
+    await makeRow(db, orgId, journalEpoch)
   }
   const rows = await db.collection<any>(ORGS).find({ orgId: { $in: orgIds }, enabled: true }, { projection: { orgId: 1, seededAt: 1, seededEpoch: 1 } }).toArray()
   const seeded: unknown[] = []
@@ -421,15 +475,21 @@ export async function tail(o: TailerOptions): Promise<void> {
   const { client, db, me } = o
   const captured = [...capturedCollections().keys()]
   let renewAt = Date.now() + LEASE_RENEW_MS
+  // Where the stream was last read to with nothing left to journal; each batch says its own.
+  let readTo: unknown = null
+  let failing: Failing | undefined
   // ⚠ Journal first, then tell the observer. Never `o.onBatch?.(await journalBatch(...))`: with no observer
   // the optional call skips evaluating its argument, and nothing is ever journaled.
   const flush = async (batch: ChangeStreamDocument[]) => {
     const written = await journalBatch(client, db, me, batch, (batch[batch.length - 1] as any)._id)
+    readTo = null
+    failing = undefined
     o.onBatch?.(written)
   }
   for (;;) {
     if (o.signal?.aborted) return
-    const { resumeToken } = await engineDoc(db)
+    const { resumeToken, failing: failed } = await engineDoc(db)
+    failing = failed
     const stream: ChangeStream = db.watch(
       [{ $match: { $or: [{ 'ns.coll': { $in: captured } }, { operationType: { $in: ['invalidate', 'dropDatabase'] } }] } }],
       { fullDocument: 'whenAvailable', fullDocumentBeforeChange: 'whenAvailable', showExpandedEvents: true, maxAwaitTimeMS: MAX_AWAIT_MS, ...(resumeToken ? { startAfter: resumeToken as any } : {}) },
@@ -442,7 +502,7 @@ export async function tail(o: TailerOptions): Promise<void> {
       let restart = false
       while (!o.signal?.aborted) {
         if (Date.now() >= renewAt) {
-          if (!(await renewLease(db, me))) throw new LeaseLostError()
+          if (!(await renewLease(db, me, new Date(), tokenDate(readTo)))) throw new LeaseLostError()
           renewAt = Date.now() + LEASE_RENEW_MS
         }
         const ev = await stream.tryNext()
@@ -476,6 +536,14 @@ export async function tail(o: TailerOptions): Promise<void> {
           if (last.txnNumber !== undefined && Date.now() - batchStarted < BATCH_MS + TXN_SETTLE_MS) continue
           await flush(batch)
           batch = []
+        }
+        if (batch.length) continue
+        readTo = stream.resumeToken
+        // Read past its last failure with nothing to journal: what it failed at is over (#1681).
+        const reached = failing ? tokenDate(readTo) : null
+        if (failing && reached && reached > failing.at) {
+          await db.collection<any>(ENGINE).updateOne({ _id: ENGINE_ID, holder: me }, { $unset: { failing: '' } })
+          failing = undefined
         }
       }
       if (batch.length && !o.signal?.aborted) await flush(batch)

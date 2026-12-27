@@ -46,3 +46,23 @@ describe('the banner on a server while a move back waits (FR-20.80, B31 R12)', (
     }
   })
 })
+
+describe('the banner on a server that was replaced, while its last documents are gathered (FR-20.84, #1681)', () => {
+  const fenced = { home: 'global' as const, state: 'fenced', moving: false }
+
+  it('says since when, in every language', () => {
+    for (const cat of [en, bg, de, mk]) {
+      const said = text({ ...fenced, waiting: { on: 'journal', since } }, tOf(cat)) ?? ''
+      expect(said).toContain(`<${since}>`)
+      expect(said).not.toContain('home.')
+      // What it says without a wait stands first.
+      expect(said.startsWith(cat.home.fenced)).toBe(true)
+    }
+  })
+
+  it('says nothing of its own once it waits for nothing, nor on a server that was not replaced', () => {
+    expect(text(fenced)).toBeNull()
+    expect(text({ ...fenced, waiting: { on: 'digests', since } })).toBeNull()
+    expect(text({ home: 'global', state: 'active', moving: false, waiting: { on: 'journal', since } })).toBeNull()
+  })
+})

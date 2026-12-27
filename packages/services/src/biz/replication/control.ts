@@ -122,7 +122,7 @@ export async function replicationStatus(): Promise<Record<string, unknown>> {
       orgId: String(o.orgId),
       seq: o.seq ?? 0,
       ready: journalWhole(o, journalEpoch),
-      // #1681: since when the journal of an org written here is not whole, so that no page of it is built.
+      // #1681: since when the journal of an org written here lacks documents: no page of it is built, or none with what is new.
       unseededSince: since.has(String(o.orgId)) ? unseededSince(o, engine, since.get(String(o.orgId))) : null,
       lastPage: o.pages?.[0] ? { toSeq: o.pages[0].toSeq, at: o.pages[0].at } : null,
     })),

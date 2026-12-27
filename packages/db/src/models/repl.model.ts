@@ -136,6 +136,10 @@ export interface IReplEngine {
   epochAt?: Date
   lastBatchAt?: Date
   lastEventAt?: Date
+  /** The cluster time up to which every change is journaled, said with each batch and each renewal of the lease (#1681). */
+  reachedAt?: Date
+  /** #1681: the tailer fails: since when with no change journaled in between, when it last did, and with what. */
+  failing?: { since: Date; at: Date; error: string }
   updatedAt: Date
 }
 
@@ -150,6 +154,8 @@ const engineSchema = new Schema<IReplEngine>(
     epochAt: Date,
     lastBatchAt: Date,
     lastEventAt: Date,
+    reachedAt: Date,
+    failing: { type: new Schema({ since: Date, at: Date, error: String }, { _id: false }), default: undefined },
   },
   { timestamps: { createdAt: false, updatedAt: true }, collection: 'repl_engine', minimize: false },
 )

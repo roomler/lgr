@@ -296,7 +296,6 @@ export async function mirrorReconcileTick(fetchImpl: typeof fetch = fetch, now =
   const journalEpoch: number = engine?.journalEpoch ?? 1
   const homes: any[] = await OrgHome.find({ home: thisNode(), state: { $nin: ['fenced', 'hold'] } }, { orgId: 1 }).lean()
   let journaled = await askedReconciles(new Set(homes.map(h => String(h.orgId))), journalEpoch, token, fetchImpl, client, db, now)
-  if (journalEpoch <= 1) return journaled
   for (const h of homes) {
     const repl: any = await ReplOrg.findOne({ orgId: h.orgId }).lean()
     // The journal must be whole at this epoch first: until then no page of it is built either.

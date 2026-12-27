@@ -34,8 +34,26 @@ stays unseeded is said, with since when.
   whose Servers and Nodes pages show an alarm after a quarter of an hour (`mirror_unseeded`), to that organisation only.
 - A server from before it sends no such word, and an lgrai.app from before it drops it. The pages are as they were.
 
+**The two ends of an organisation's time on a server** (found by the change's review):
+
+- **Fenced right after lost history** (FR-20.84). The first tick after a start finds the loss, the first round of the moves fences, and the
+  seeding, a tick later, passed a fenced organisation over: its export, built once, lacked what the shop wrote in the gap, sales too, and
+  nothing said so. A fenced organisation is seeded now, and the export waits until its journal holds everything: it is whole, and the stream
+  was read past the fence (`capture.ts#journalLacks`; `repl_engine.reachedAt`, written with each batch and each renewal of the lease). Whole
+  alone is not enough: after a crash the old lease holds for 15 s, the loss is not found yet, and the old journal reads as whole.
+- While it waits, the move's record says since when and for what, and the banner on that server says it (`home.fencedGathers`). After half an hour
+  the export takes every document the organisation has, journaled or not (`everything` in its header), with an error in the log: a document
+  deleted while no change was recorded may then be in no list. On a server not linked at Full it goes at once, as the journal is.
+- **Arrived by a move** (FR-20.79). The row was made by the capture's next tick, after the organisation could be written, and the tailer drops the
+  changes of one without a row: a document deleted in between stayed in lgrai.app's copy for good. `activate` makes the row first
+  (`arriveOrg`). The stream's starting point is older than that wherever the server has captured before; where it has none yet, the row says the
+  copy is still to be reconciled, and the reconcile runs at epoch 1 too.
+- **A tailer that fails at every batch** only wrote a line in the log, and lgrai.app's copy read as current. The engine's row now says since when
+  (`repl_engine.failing`), until a batch is journaled or the stream is read past the failure with nothing to journal. The job fails with it, and
+  both pages say it with the words of a copy that waits (`unseededSince`, `mirror_unseeded`).
+
 Proven by `replication-seed-cut.flow` (cut after the row, in the middle of the pages, after the last one, by an error; lost history the same),
-`mirror-reconcile.flow`, `unit/node-alarms`.
+`replication-fence-arrival.flow` (the two ends, and the tailer that fails), `mirror-reconcile.flow`, `unit/node-alarms`, `unit/home-wait`.
 
 ## A fetched version installs at the shell's start (2026-12-27, FR-20.131, B58, #1289)
 

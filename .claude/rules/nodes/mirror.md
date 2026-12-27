@@ -25,7 +25,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   pages would start a copy that lacks documents.
 
 - ⚠ **What seeds an org is its journal not being whole, never who made its row** (#1681): every tick seeds
-  each org written here (or `freezing` for a move back) that is not, lost history included, and nothing else
+  each org written here (or `freezing` for a move back, or `fenced`) that is not, lost history included, and nothing else
   seeds. A step that runs "once, after the row was made" is lost for good by a stop between the two.
 
 - ⚠ **Seqs are drawn only with their rows, in one transaction** (`seedPage`, `journalBatch`, `rejournal`). A
@@ -39,6 +39,13 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **`reconciledEpoch` is set when the org's row is made, never when it is seeded**, and an lgrai.app that says it holds
   no page yet (`none`) reconciles nothing: the move left the org's documents there, and what was deleted here in
   a gap of the first seeding is in no page.
+
+- ⚠ **An org's row is made before the org may be written here** (`arriveOrg`, in the move's `activate`): the tailer
+  drops the changes of an org without a row, and a document deleted in between stays on lgrai.app for good.
+
+- ⚠ **That a journal is whole does not say that it is up to date**: the loss of its history may not be found yet, and
+  a process that died holds the lease for 15 s. Who needs all of it asks `journalLacks(…, at)`, which also asks how far
+  the stream was read (`reachedAt`, a resume token's own time). An empty read of the stream is no proof of that.
 
 - ⚠ An alarm about one org (`NodeAlarm.orgId`) is shown to that org only: both filters go by `orgId`, not by kind.
 

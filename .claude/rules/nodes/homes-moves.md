@@ -39,6 +39,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   sections nobody signs in at the site, and the credentials would wait for the next daily full pass.
   After the import `forgetFeedCursors()` makes both feeds run from the start once.
 
+- ⚠ `activate` makes the org's `repl_orgs` row BEFORE it opens the org for writes (#1681, `nodes/mirror.md`).
+
 - ⚠ Canonical EJSON per document read with `promoteValues: false` (the mirror's type rule), and the
   digests are a function of the DATABASE (`collectionDigests`), computed by both sides over the same
   projection; the flip waits for them and for the people/credential counts.

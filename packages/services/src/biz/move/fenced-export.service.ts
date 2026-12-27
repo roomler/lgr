@@ -8,6 +8,8 @@
  *   cutoff's was journaled again after a lost history, so whether global saw it is unknown: it goes
  *   too. A document gone since is listed as deleted. The bytes of the files those rows name come in
  *   the same artifact.
+ *   ⚠ The journal must hold everything first (`move-worker.service.ts#exportFenced`, #1681). One that never does gives
+ *   way to `everything`: each document the org has, and the deletions the journal knows.
  * - **Sealed**: one zstd stream (`lgr-fenced/1`) with a header (org, node, promotion, cutoff, epoch,
  *   journal head), then per collection its documents in `_id` order, then the deletions, then the
  *   files, then a trailer with each section's count and sha256. Global checks the whole file against
@@ -70,6 +72,8 @@ export interface FencedHeader {
   /** The org's journal head when the export was made: everything up to it is inside. */
   head: number
   exportedAt: string
+  /** #1681: every document of the org, as its journal never came to hold them all. */
+  everything?: true
 }
 
 export interface WrittenFencedExport {
@@ -108,7 +112,7 @@ function pathsOf(coll: string, doc: Doc): string[] {
  */
 export async function writeFencedExport(
   db: Db,
-  h: { orgId: ObjectId; nodeId: string; moveId: string; cutoff: number; journalEpoch?: number },
+  h: { orgId: ObjectId; nodeId: string; moveId: string; cutoff: number; journalEpoch?: number; everything?: boolean },
   path: string,
 ): Promise<WrittenFencedExport> {
   const orgId = h.orgId
@@ -124,13 +128,20 @@ export async function writeFencedExport(
   async function* lines(): AsyncGenerator<Buffer> {
     const header: FencedHeader = {
       format: FENCED_FORMAT, orgId: String(orgId), nodeId: h.nodeId, moveId: h.moveId, cutoff: h.cutoff,
-      ...(typeof h.journalEpoch === 'number' ? { journalEpoch: h.journalEpoch } : {}), head, exportedAt: new Date().toISOString(),
+      ...(typeof h.journalEpoch === 'number' ? { journalEpoch: h.journalEpoch } : {}), head, exportedAt: new Date().toISOString(), ...(h.everything ? { everything: true } : {}),
     }
     yield Buffer.from(`${JSON.stringify(header)}\n`)
     for (const e of moveCollections()) {
       const s = section()
       // Index-backed ({orgId, coll, docId}); the cutoff is a residual filter.
-      const cursor = db.collection<any>(JOURNAL).find({ orgId, coll: e.collection, ...above }, { sort: { docId: 1 }, projection: { docId: 1, op: 1, clusterTime: 1 } })
+      const journaled = db.collection<any>(JOURNAL).find({ orgId, coll: e.collection, ...above, ...(h.everything ? { op: 'delete' } : {}) }, { sort: { docId: 1 }, projection: { docId: 1, op: 1, clusterTime: 1 } })
+      const held = h.everything ? db.collection<any>(e.collection).find(e.orgPath === '_id' ? { _id: orgId } : { orgId }, { sort: { _id: 1 }, projection: { _id: 1 } }) : null
+      const cursor = {
+        next: async (): Promise<any> => {
+          const d = await held?.next()
+          return d ? { docId: d._id, op: 'upsert' } : journaled.next()
+        },
+      }
       for (;;) {
         const batch: any[] = []
         while (batch.length < BATCH) {
