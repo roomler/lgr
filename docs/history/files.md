@@ -238,6 +238,52 @@ type `shipment` → `dispatch` (the backend enum) and `completed` added to the s
    and names the test, and a red night's issue names its tests too (`e2e-nightly.yml`'s `report`
    job, fed by `e2e/scripts/night-findings.ts`).
 
+## An import that is cut (2026-12-27, FR-20.133, #1563)
+
+An import books its documents one after the other, and each took several writes. A stop between two of them left a draft
+whose goods never moved, an invoice issued with its goods on the shelf, or a till day marked paid with neither goods nor
+number; started again, the import refused it as "already booked".
+
+**The requirement (FR-20.133):** an import that is cut anywhere and started again leaves each document whole and once: its goods
+moved once, one number, one journal entry where one is owed. Two imports of a document at one moment book it once. What a person did
+with it since stands. A half of an earlier version is finished, or named with what is missing and where it is.
+
+- A file of Files whose document was booked and that was not stamped before the stop is stamped by the next commit
+  (`doc-pipeline.service.ts#ownBooking`): the file names the document in the transaction that books it.
+- A conversion that throws leaves the document as it was, a draft or nothing. Before, it stood as issued with no goods moved.
+- The lab found the worst of them (B47): an invoice stood as `sent` with its goods on the shelf, and no later import healed it. One
+  that an earlier version left so is known by three things: it was imported, its trail is empty (the import wrote its entry last),
+  and no movement of it stands for a warehouse it should. It is named and not healed: a person may have moved the goods by hand since.
+- The first version wrote a till day's sale before anything held the claim, and took it back where its goods failed. An import that
+  stood still for two minutes at that write then left the day twice, and one whose commit was stored and never answered took back a
+  sale whose goods had left. Both are gone with the sale in the transaction of its goods: nothing is taken back any more.
+- A cut between the draw of a till day's number and its write lost the number, before this change too: a gap in CS, which the
+  daily digest shows only between two numbers of one day. The number is now drawn in the write.
+- Named, not mended: a till day whose goods a person moved by hand after the cut is finished, and its goods leave again (nothing
+  on the sale can tell; the review says that the import finishes it). An invoice voided and imported again still meets its own number.
+- Opening stock is not in it (#1302).
+
+- ⚠ **A document of an import is booked in one transaction**: a stock document's movements and their confirm
+  (`persist-movement.ts#bookMovements`), an invoice's draft, stock source, file and conversion
+  (`commit.ts#commitInvoice`, `persist.ts#convertDraftIn`). A write of its booking put before or after that
+  transaction is a new gap: `import-cut.flow.test.ts` cuts every kind at each of its writes and compares the state after
+  the second run with a run that was not cut. A new kind goes in its table.
+- ⚠ **One import at a time has a document in hand** (`import-claim.ts`): a lease under the document's own key among the
+  scheduler leases, renewed while it works, and held again in the transaction that books (`hold`). Whoever holds it is
+  the only import there is, so a half it finds is nobody's. It lapses after two minutes, or at a master's next start.
+- ⚠ **A till day is made in three steps** (`persist.ts`): the sale with its goods in one transaction, its number, its end.
+  `leaseUntil` on the sale says that it is being made; the next import finishes it (`finishCashSale`). ⚠ Never write the
+  sale before that transaction holds the claim, and never take it back after: an import that woke up late left the day
+  twice, and one whose commit was answered by nobody moved its goods twice. A copy of the old register has no
+  `completedAt` either and is whole: never read that field alone.
+- ⚠ **Its CS number is drawn in the transaction that writes it on the sale** (`completeSale`), a short one of its own: the
+  tills draw from the same counter. Drawn before it, a cut between the two is a gap in a legal series.
+- ⚠ **What is half made is finished only where nobody can have meant it** (`standing.ts`): made more than two minutes ago,
+  not saved since, nothing in the trail. Everything else is named with what is missing and where (`unfinished`), never
+  "already booked"; a draft invoice is always named, since its issue draws a legal number. ⚠ And never the other way: where
+  the goods have moved every way they go, or the invoice is issued, a draft beside it is no half, and the document is whole. An `unfinished` document does
+  not mark its file `superseded`, except a draft that another file made.
+
 ## Google Drive: one owned root folder (2026-09-09; split 2026-09-15)
 
 > Operator guide — which env vars, where they live on prod, and what happens each night:

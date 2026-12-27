@@ -12,10 +12,13 @@
  * The movement is created `draft` and immediately confirmed — confirming is the only step
  * that writes stock.
  */
+import type { ClientSession } from 'mongoose'
+import type { IStockMovement } from 'dal/entities'
 import { Org, Product, ProductCategory, StockMovement } from 'db/models'
 import { getRepos } from '../../context.js'
-import { confirmMovement } from '../warehouse.service.js'
-import { createNumberedMovement } from '../movement-number.js'
+import { MovementClaimedError, announceMovementConfirmed, confirmMovement, unclaimedMovement } from '../warehouse.service.js'
+import { MOVEMENT_NUMBER_ATTEMPTS, createNumberedMovement } from '../movement-number.js'
+import { inTransaction } from '../transaction.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { createWithNextSku } from '../product-sku.service.js'
 import { isCostJump } from 'config/cost-jump'
@@ -228,14 +231,24 @@ export async function applyDeliveredPrices(orgId: string, lines: MappedMovement[
   return repriced
 }
 
-export async function persistMovement(
-  orgId: string,
-  userId: string,
-  mapped: MappedMovement,
-  opts: { createMissingProducts?: boolean; confirm?: boolean; takeStatedCosts?: boolean } = {},
-): Promise<PersistMovementResult> {
-  const r = getRepos()
+export interface PersistMovementOptions { createMissingProducts?: boolean; confirm?: boolean; takeStatedCosts?: boolean }
 
+/** A movement as it will be booked, and what its import did and has to say of it. */
+export interface PreparedMovement {
+  data: Record<string, any>
+  confirm: boolean
+  createdProducts: CreatedProduct[]
+  droppedLines: string[]
+  warnings: string[]
+  /** #1563: the draft an import that was cut left of it: it is booked as this, under its number. */
+  draft?: { _id: unknown; movementNumber: string; updatedAt: Date }
+}
+
+/**
+ * All that comes before the booking: its new articles, the prices it delivers, its lines. Done again after a cut it
+ * changes nothing: an article is found by its name, a price is absolute.
+ */
+export async function prepareMovement(orgId: string, userId: string, mapped: MappedMovement, opts: PersistMovementOptions = {}): Promise<PreparedMovement> {
   let createdProducts: CreatedProduct[] = []
   if (opts.createMissingProducts && mapped.newProducts?.length) {
     createdProducts = await createMissingProducts(orgId, mapped.newProducts)
@@ -269,8 +282,7 @@ export async function persistMovement(
 
   const { lines: usable, warnings } = await withAveragesOfToday(orgId, mapped, matched, opts.takeStatedCosts === true)
 
-  // `SM-<year>-NNNNN`, continuing the org's movement sequence, whoever else books at this moment.
-  const movement: any = await createNumberedMovement(r, orgId, {
+  const data = {
     type: mapped.type,
     status: 'draft',
     date: mapped.date ? new Date(mapped.date) : new Date(),
@@ -293,23 +305,54 @@ export async function persistMovement(
     })),
     totalAmount: +usable.reduce((s, l) => s + l.quantity * l.unitCost, 0).toFixed(2),
     createdBy: userId,
-  })
-  const movementNumber: string = movement.movementNumber
-
-  const id = String(movement.id || movement._id)
-  let status = 'draft'
-  if (opts.confirm !== false) {
-    // Confirming is the only step that writes stock.
-    const confirmed = await confirmMovement(id, undefined, { keepsLevel: true })
-    status = (confirmed as any)?.status || 'completed'
   }
+  const confirm = opts.confirm !== false
+  return { data, confirm, createdProducts, droppedLines, warnings: confirm ? warnings : [] }
+}
 
-  createAuditEntry({
-    orgId, userId, action: 'create', module: 'warehouse', entityType: 'stock_movement',
-    entityId: id, entityName: movementNumber,
+/**
+ * The movements of one document, written and confirmed in one transaction (#1563): a correction books two, and both
+ * land or neither. A draft was written first and confirmed after it, and an import cut between the two left it with
+ * its goods unmoved. `within` runs in it, before (`hold`) and after with the ids (what names the document's booking).
+ */
+export async function bookMovements(
+  orgId: string,
+  prepared: PreparedMovement[],
+  within: { before?: (session: ClientSession) => Promise<void>; after?: (ids: string[], session: ClientSession) => Promise<void> } = {},
+): Promise<PersistMovementResult[]> {
+  const r = getRepos()
+  const booked = await inTransaction(async (session) => {
+    await within.before?.(session)
+    const out: Array<{ id: string; movementNumber: string; confirmed?: IStockMovement }> = []
+    for (const { data, confirm, draft } of prepared) {
+      // `SM-<year>-NNNNN`, continuing the org's movement sequence, whoever else books at this moment.
+      const movement: any = draft
+        ? await StockMovement.findOneAndUpdate({ _id: draft._id, orgId, status: 'draft', updatedAt: draft.updatedAt, ...unclaimedMovement() } as any, { $set: data }, { new: true, session }).lean()
+        : await createNumberedMovement(r, orgId, data, { session })
+      if (!movement) throw new MovementClaimedError(draft?.movementNumber)
+      const id = String(movement.id || movement._id)
+      // Confirming is the only step that writes stock.
+      const confirmed = confirm ? await confirmMovement(id, r, { keepsLevel: true, session }) : undefined
+      out.push({ id, movementNumber: movement.movementNumber, confirmed })
+    }
+    await within.after?.(out.map(m => m.id), session)
+    return out
+  }, { attempts: MOVEMENT_NUMBER_ATTEMPTS })
+
+  return booked.map(({ id, movementNumber, confirmed }, i) => {
+    const { data, createdProducts, droppedLines, warnings } = prepared[i]!
+    if (confirmed) announceMovementConfirmed(confirmed)
+    createAuditEntry({
+      orgId, userId: data.createdBy, action: 'create', module: 'warehouse', entityType: 'stock_movement',
+      entityId: id, entityName: movementNumber,
+    })
+    return { id, movementNumber, status: confirmed?.status ?? 'draft', createdProducts, droppedLines, warnings }
   })
+}
 
-  return { id, movementNumber, status, createdProducts, droppedLines, warnings: opts.confirm === false ? [] : warnings }
+export async function persistMovement(orgId: string, userId: string, mapped: MappedMovement, opts: PersistMovementOptions = {}): Promise<PersistMovementResult> {
+  const [booked] = await bookMovements(orgId, [await prepareMovement(orgId, userId, mapped, opts)])
+  return booked!
 }
 
 /** Movements carrying this marker already exist — the marker lives inside `notes`. */

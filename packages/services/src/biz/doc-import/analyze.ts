@@ -8,7 +8,7 @@
  */
 import { comparedWithTotal, judgeInvoice, judgeStockNote } from './arithmetic.js'
 import { detectDocKind, detectNoteType, isMovementKind, MAX_TEXT } from './detect.js'
-import { findDuplicateCashSale, findDuplicateInvoice, findDuplicateMovement } from './dedupe.js'
+import { alreadyHere } from './standing.js'
 import { mapInvoiceExtraction } from './map-invoice.js'
 import { mapCashSaleExport } from './map-cash-sale.js'
 import { mapMovementExtraction, mapStoreOperations } from './map-movement.js'
@@ -146,14 +146,15 @@ async function analyzeCashRegister(
     date,
     warehouseId: context.warehouseId,
   })
-  const duplicate = await findDuplicateCashSale(orgId, mapped.reference || '')
+  const { duplicate, note } = await alreadyHere(orgId, 'cash_sale', mapped)
+  if (note) warnings.push(note)
 
   return {
     ...base,
     docKind: 'cash_register',
     direction: 'outgoing',
     arithmetic: judgeInvoice(mapped),
-    duplicate: duplicate || undefined,
+    duplicate,
     mapped,
     diagnostics: { perLine, warnings },
   }
@@ -194,14 +195,15 @@ async function analyzeStockDocument(
       : { ...base, validation: draft.validation, diagnostics: { perLine, warnings }, error: warnings[0] || 'nothing to import' }
   }
 
-  const duplicate = await findDuplicateMovement(orgId, movements[0].marker)
+  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1))
+  if (note) warnings.push(note)
 
   return {
     ...base,
     validation: draft.validation,
     arithmetic: judgeStockNote(draft, item.text),
     summed: comparedWithTotal(draft, true),
-    duplicate: duplicate || undefined,
+    duplicate,
     // The first movement carries the document; a correction's negative half rides along.
     mapped: movements[0],
     extraMovements: movements.slice(1),
@@ -232,12 +234,13 @@ async function analyzeStoreOperations(
     date,
     warehouseId: context.warehouseId,
   })
-  const duplicate = await findDuplicateMovement(orgId, movements[0].marker)
+  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1))
+  if (note) warnings.push(note)
 
   return {
     ...base,
     docKind: 'store_operations',
-    duplicate: duplicate || undefined,
+    duplicate,
     mapped: movements[0],
     diagnostics: { perLine, warnings },
   }
@@ -332,9 +335,8 @@ async function analyzeOne(
     warnings.push(`document number ${mapped.reference} not found in the extracted text`)
   }
 
-  const duplicate = target === 'cash_sale'
-    ? await findDuplicateCashSale(orgId, mapped.reference || '')
-    : await findDuplicateInvoice(orgId, mapped.reference || '', type, mapped.direction)
+  const { duplicate, note } = await alreadyHere(orgId, target, mapped)
+  if (note) warnings.push(note)
 
   return {
     ...base,
@@ -343,7 +345,7 @@ async function analyzeOne(
     validation: draft.validation,
     arithmetic: judgeInvoice(mapped, draft, rawText),
     summed: comparedWithTotal(draft),
-    duplicate: duplicate || undefined,
+    duplicate,
     mapped,
     diagnostics: {
       perLine: result.perLine,

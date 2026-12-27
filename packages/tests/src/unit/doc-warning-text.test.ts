@@ -152,6 +152,12 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     }
   })
 
+  it('#1563: a document that is here already, as the review writes it and as the import answers it', () => {
+    for (const [reason, key] of [['already imported as a draft', 'duplicateDraft'], ['already issued', 'duplicateIssued'], ['already imported (salesAnalysis:2026-12-10)', 'duplicateDay'], ['already booked (stokrazp:3000702001)', 'duplicateBooked']]) {
+      expect([`${reason} (N-2026-1)`, `${reason} — N-2026-1`].map(warningKey)).toEqual([{ key, params: { number: 'N-2026-1' } }, { key, params: { number: 'N-2026-1' } }] as any)
+    }
+  })
+
   it('the till’s overlap, a partner nobody knows, a direction; another text stays as it is', () => {
     expect(warningKey(tillOverlapWarning({ reference: 'r', lines: 3, quantity: 12 } as any))).toEqual({ key: 'tillOverlap', params: { n: '3', quantity: '12' } })
     expect(warningKey(unmatchedPartnerWarning('Обект 2'))).toEqual({ key: 'noPartner', params: { name: 'Обект 2' } })

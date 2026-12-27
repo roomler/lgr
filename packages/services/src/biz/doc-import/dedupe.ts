@@ -47,10 +47,12 @@ export async function findDuplicateInvoice(
     or.push({ invoiceNumber: { $regex: `^${escapeRe(prefix)}-${ref}$` } })
   }
 
-  const hit: any = await Invoice.findOne(
+  const hits: any[] = await Invoice.find(
     { orgId, type, direction, status: { $nin: ['voided', 'cancelled'] }, $or: or } as any,
     { invoiceNumber: 1, status: 1, reference: 1 },
-  ).lean()
+  ).limit(20).lean()
+  // #1563: the issued one is the document, whatever draft stands beside it.
+  const hit = hits.find(h => h.status !== 'draft') ?? hits[0]
   if (!hit) return null
   return {
     id: String(hit._id),

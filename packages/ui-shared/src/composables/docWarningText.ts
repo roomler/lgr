@@ -92,12 +92,22 @@ const ROWS: Row[] = [
   ['stockNoteHidden', /^the goods already left with a stock note your role may not see/],
   // `files/doc-audit-view.ts#HIDDEN`: what stands for a document's number in the trail of Files.
   ['documentHidden', /^a document your role may not see$/],
-  // `dedupe.ts`, with the number the review puts behind it.
+  // `dedupe.ts`, with the number the review puts behind it, or the import's answer.
   ['duplicateHere', /^already in the system$/],
-  ['duplicateDraft', /^already imported as a draft \((?<number>.+)\)$/],
-  ['duplicateIssued', /^already issued \((?<number>.+)\)$/],
-  ['duplicateDay', /^already imported \([^)]*\) \((?<number>.+)\)$/],
-  ['duplicateBooked', /^already booked \([^)]*\) \((?<number>.+)\)$/],
+  ['duplicateDraft', /^already imported as a draft (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['duplicateIssued', /^already issued (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['duplicateDay', /^already imported \([^)]*\) (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['duplicateBooked', /^already booked \([^)]*\) (?:\(|— )(?<number>[^)]+)\)?$/],
+  // #1563, `doc-import/standing.ts`: what is in the system and not whole, in the review and in the import's answer.
+  ['partDraft', /^imported as a draft, its goods have not moved (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['partMovement', /^booked in part, its goods that go the other way have not moved (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['partNoGoods', /^issued, but its goods have not moved (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['partNoPayment', /^issued, but its payment is not recorded (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['partChanged', /^imported in part, and not the same as this document any more (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['partHere', /^in the system, but not whole — /],
+  ['importFinishes', /^the import of this document was cut — importing it now finishes (?<number>.+)$/],
+  ['importBusy', /^(?<document>.+) is being imported right now, or its import was cut a moment ago — import it again from (?<time>.+) on$/],
+  ['importClaimLost', /^(?<document>.+): its import took longer than a document is held for one — /],
   ['tillOverlap', /^all (?<n>\d+) line\(s\) of this invoice — (?<quantity>\S+) unit\(s\) — are covered by /],
 ]
 

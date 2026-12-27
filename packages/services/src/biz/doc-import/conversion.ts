@@ -26,6 +26,7 @@
  * snapshot comparison surfaces the next morning; a false hit silently leaves stock in LGR that is
  * no longer on the shelf, which nothing catches. So this errs towards not recognising.
  */
+import type { ClientSession } from 'mongoose'
 import { Invoice, StockMovement } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { claimLeftByVoid } from '../dispatch-invoice.service.js'
@@ -185,14 +186,17 @@ export const HIDDEN_CONVERSION = 'the goods already left with a stock note your 
  * document" check `$lookup`s on, so a converted invoice stops reading as one. A void or a delete of the invoice takes the
  * claim off (`releaseDispatchLinks`), and the note's next invoice, imported or made from it, moves no goods either.
  */
-export async function linkStockSource(orgId: string, invoiceId: string, hit: StockNoteConversion, detectedBy = 'lines'): Promise<void> {
+export async function linkStockSource(orgId: string, invoiceId: string, hit: StockNoteConversion, detectedBy = 'lines', session?: ClientSession): Promise<void> {
+  const within = session ? { session } : {}
   await Invoice.updateOne(
     { _id: invoiceId, orgId } as any,
     { $set: { stockSource: { marker: hit.marker, docNumber: hit.docNumber, movementIds: hit.movementIds, detectedBy, linkedAt: new Date() } } },
+    within,
   )
   await StockMovement.updateMany(
     { _id: { $in: hit.movementIds }, orgId } as any,
     { $set: { invoiceId } },
+    within,
   )
   logger.info({ orgId, invoiceId, marker: hit.marker, movements: hit.movementNumbers }, 'doc-import: invoice linked to the stock note it was converted from')
 }
@@ -203,7 +207,7 @@ export async function linkStockSource(orgId: string, invoiceId: string, hit: Sto
  * the baseline, or a till day, has no movements of its own to link. The number stops at the marker's
  * end: `sklrazp:615713` must not take `sklrazp:6157131`, and the PDF flow padded it with zeros.
  */
-export async function linkNamedStockSource(orgId: string, invoiceId: string, source: { marker: string; docNumber: string }): Promise<void> {
+export async function linkNamedStockSource(orgId: string, invoiceId: string, source: { marker: string; docNumber: string }, session?: ClientSession): Promise<void> {
   const note = /^sklrazp:0*(\d+)$/.exec(source.marker)
   const movements: any[] = note
     ? await StockMovement.find({ orgId, notes: { $regex: `sklrazp:0*${note[1]}([^0-9]|$)` } } as any, { _id: 1, movementNumber: 1 }).lean().exec()
@@ -213,5 +217,5 @@ export async function linkNamedStockSource(orgId: string, invoiceId: string, sou
     movementIds: movements.map(m => String(m._id)),
     movementNumbers: movements.map(m => String(m.movementNumber)),
     quantity: 0,
-  }, 'plusminus')
+  }, 'plusminus', session)
 }

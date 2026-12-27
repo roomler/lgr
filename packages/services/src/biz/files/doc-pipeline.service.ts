@@ -1,15 +1,16 @@
-import { DocFile, Warehouse, Invoice, StockMovement } from 'db/models'
+import { DocFile, File as FileModel, Warehouse, Invoice, StockMovement } from 'db/models'
 import { createAuditEntry } from '../audit-log.service.js'
 import { analyzeDocuments, profileForKind, type AnalyzeContext } from '../doc-import/analyze.js'
 import { commitDocuments, userIdOf } from '../doc-import/commit.js'
 import { mayRead, mayReadMovements, type ImportActor } from '../doc-import/target-access.js'
 import { duplicateResultFor } from '../doc-import/duplicate-view.js'
+import { DRAFT_HERE } from '../doc-import/duplicate-view.js'
 import { applyDeliveredPrices } from '../doc-import/persist-movement.js'
 import { judgeStored, storedComparedWithTotal } from '../doc-import/arithmetic.js'
 import { parseSpreadsheet } from '../doc-import/xlsx.js'
 import { mapWithConcurrency } from '../doc-import/ocr-client.js'
 import type { ImportTarget, DocKind } from '../doc-import/types.js'
-import { DocFileBusyError, withDocClaim } from './doc-claim.js'
+import { DocFileBusyError, withDocClaim, type DocClaim } from './doc-claim.js'
 import { ocrDocument, isStaleBooking } from './doc-store.service.js'
 import { draftFromLayoutText } from '../doc-import/parse-table.js'
 import { findTillOverlap, loadCommittedTillDay, tillOverlapWarning, type TillDay } from '../doc-import/till-overlap.js'
@@ -502,21 +503,36 @@ async function stampSuperseded(orgId: string, userId: string, doc: any, result: 
 
 export interface CommitDocOptions { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: boolean }
 
+/**
+ * #1563: what is in the system is this very file's own, and the server stopped before the file was stamped: the file
+ * names it (`doc-import/persist#linkFile`), and the row does not.
+ */
+async function ownBooking(orgId: string, doc: any, result: any): Promise<boolean> {
+  if (!result?.duplicate || !result.ids?.length || doc.committedIds?.length || !doc.fileId) return false
+  return !!await FileModel.exists({ _id: doc.fileId, orgId, entityId: { $in: result.ids } })
+}
+
 /** Commit a document's stored analysis via the engine (book stock / issue doc) and stamp it. It is claimed (`withDocClaim`). */
-async function commitClaimed(orgId: string, by: string | ImportActor, doc: any, opts: CommitDocOptions) {
+async function commitClaimed(orgId: string, by: string | ImportActor, doc: any, opts: CommitDocOptions, claim: DocClaim) {
   const a: any = doc.analysis, userId = userIdOf(by)
-  const [result] = await commitDocuments(orgId, by, a.target, [commitItemFor(doc, opts)])
+  let [result] = await commitDocuments(orgId, by, a.target, [commitItemFor(doc, opts)], undefined, claim.hold)
+  const own = await ownBooking(orgId, doc, result)
+  if (own && !result!.unfinished) {
+    const { duplicate: _here, error: _said, ...booked } = result!
+    result = { ...booked, ok: true, issuedNumber: booked.number }
+  }
   if (result?.ok) await stampCommitted(orgId, userId, doc, result)
-  else if (result?.duplicate) await stampSuperseded(orgId, userId, doc, result)
+  // One that is not whole did not win over this file, nor did a draft of its own: it stays in the list. Another file's draft did.
+  else if (result?.duplicate && (!result.unfinished || (result.code === DRAFT_HERE && !own))) await stampSuperseded(orgId, userId, doc, result)
   return result && typeof by !== 'string' ? duplicateResultFor(by, a.target, a.mapped, result) : result
 }
 
 /** `by`: `commitDocuments`'. */
 export async function commitDocFile(orgId: string, by: string | ImportActor, docFileId: string, opts: CommitDocOptions = {}) {
   try {
-    return await withDocClaim(orgId, docFileId, async (doc) => {
+    return await withDocClaim(orgId, docFileId, async (doc, claim) => {
       if (!doc.analysis?.mapped) throw new Error('Analyze the document first')
-      return commitClaimed(orgId, by, doc, opts)
+      return commitClaimed(orgId, by, doc, opts, claim)
     })
   } catch (e) {
     // Said as an answer, as every other reason a document was not booked.
@@ -577,7 +593,7 @@ export async function commitDocFilesBatch(
     const id = String(doc0._id)
     const listed = byId.get(id)
     try {
-      results.push(await withDocClaim(orgId, id, async (doc) => {
+      results.push(await withDocClaim(orgId, id, async (doc, claim) => {
       const a: any = doc.analysis
       // A price-only разписка has no movement to book and never will — but it is NOT a no-op: it
       // exists to restate sale prices, so apply them. Until 2026-10-08 this branch stamped the
@@ -600,7 +616,7 @@ export async function commitDocFilesBatch(
         }
       }
       if (!a?.mapped) return { docFileId: id, docNumber: doc.docNumber, ok: false, error: 'Analyze the document first' }
-      const result: any = await commitClaimed(orgId, by, doc, { ...opts, takeStatedCosts: opts.takeStatedCosts?.includes(id) })
+      const result: any = await commitClaimed(orgId, by, doc, { ...opts, takeStatedCosts: opts.takeStatedCosts?.includes(id) }, claim)
       return { docFileId: id, docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities, guessed: result.guessed } : {}), error: result?.error, ...(result?.warnings?.length ? { warnings: result.warnings } : {}) }
       }))
     } catch (e: any) {

@@ -5434,10 +5434,19 @@
       "costStaysWithheld": "“{text}”: this version states no certain cost, and the article has no average cost to be booked at. Stays as it is: {quantity}.",
       "averageUnknown": "Document {number}: the average cost could not be put back to what it was before it. Check it in the stock levels: {names}",
       "duplicateHere": "This document is already in the system",
-      "duplicateDraft": "Already imported as a draft ({number})",
+      "duplicateDraft": "Already imported as a draft that is not issued ({number}). Open the draft and finish it, or delete it and import the document again",
       "duplicateIssued": "Already issued ({number})",
       "duplicateDay": "This day is already imported ({number})",
-      "duplicateBooked": "Already booked ({number})"
+      "duplicateBooked": "Already booked ({number})",
+      "partDraft": "Imported as a draft, and its goods have not moved ({number}). Open it under Stock movements: confirm it, or delete it and import the document again",
+      "partMovement": "Booked in part ({number}): the goods that go the other way have not moved. Enter their movement under Stock movements",
+      "partNoGoods": "Issued, but its goods have not moved ({number}). Open the document and check its stock movement",
+      "partNoPayment": "Issued, but its payment is not recorded ({number}). Open the document and record it",
+      "partChanged": "Imported in part ({number}), and not the same as this document any more. Open it in the list of cash sales",
+      "partHere": "This document is in the system, but not whole. Ask somebody whose role reads this kind of document to look at it",
+      "importFinishes": "The import of this document was cut. Importing it now finishes {number}",
+      "importBusy": "{document} is being imported right now, or its import was cut a moment ago. Import it again from {time} on",
+      "importClaimLost": "{document}: the import took too long and nothing was booked. Import it again"
     }
   },
   "files": {
