@@ -9,6 +9,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer, type AddressInfo } from 'node:net'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Elysia } from 'elysia'
@@ -151,6 +152,8 @@ async function shop() {
     })
     return { status: res.status, json: await res.json().catch(() => null) as any, ms: Date.now() - at }
   }
+  /** A person's Connect of a printer on the network. */
+  const connect = (api: Api) => fetch(`${api.node.url}/api/org/${orgId}/fiscal/device/${device._id}/connect`, { method: 'POST', headers: { ...FRONT, 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: '{}' })
   /** What a sale writes. */
   const wrote = async () => ({
     sales: await Invoice.countDocuments({ orgId }),
@@ -160,9 +163,12 @@ async function shop() {
     receipts: sim.receipts.length,
   })
   const device$ = async (): Promise<any> => FiscalDevice.findById(device._id).lean().exec()
-  return { orgId, sessionId: String(session.id), deviceId: String(device._id), sim, bridge, sell, wrote, device: device$ }
+  return { orgId, sessionId: String(session.id), deviceId: String(device._id), sim, bridge, connect, sell, wrote, device: device$ }
 }
 type Shop = Awaited<ReturnType<typeof shop>>
+
+/** The rows' last heartbeat is as old as after a stop that hung and a word that took its time (the page's row 9). */
+const lapse = () => FiscalPresence.updateMany({}, { $set: { heartbeatAt: new Date(Date.now() - DEAD_MS - 10_000) } }).exec()
 
 /** A sale sent the moment the API serves, and the till's bridge back `ms` after it. */
 async function sellsBeforeItsBridge(w: Shop, api: Api, ms: number) {
@@ -207,8 +213,7 @@ describe('FR-20.136: a sale that reaches the next API before its device', () => 
     const second = await standsBy()
     await first.node.kill()
     expect(await FiscalPresence.countDocuments({ podId: `${hostname()}#${first.pid}` })).toBe(1)
-    // Its last heartbeat is as old as after a stop that hung and a word that took its time (the page's row 9).
-    await FiscalPresence.updateMany({}, { $set: { heartbeatAt: new Date(Date.now() - DEAD_MS - 10_000) } }).exec()
+    await lapse()
     expect((await w.device()).bridgeLostAt).toBeUndefined()
 
     const told = Date.now()
@@ -221,6 +226,121 @@ describe('FR-20.136: a sale that reaches the next API before its device', () => 
     expect(justLost(bridgeLostAt)).toBe(true)
     expect(+bridgeLostAt).toBeGreaterThanOrEqual(told - 1_000)
     expect((await FiscalPresence.find().lean().exec() as any[]).map(r => r.podId)).toEqual([`${hostname()}#${second.pid}`])
+  }, 240_000)
+
+  it('the rows go before the word: and their devices are marked before it', async () => {
+    const w = await shop()
+    const first = await start()
+    await w.bridge(first)
+    const second = await standsBy()
+    await first.node.kill()
+    const word = await isToldToServe(second)
+    expect(await FiscalPresence.countDocuments()).toBe(0)
+    // The word is `since`; what follows it (`afterWord`) runs on a later turn of the loop.
+    expect(+(await w.device()).bridgeLostAt).toBeLessThan(+new Date(word.since))
+  }, 240_000)
+
+  it('a serve that is refused leaves the row and the device as they were; told again once it can, it frees them', async () => {
+    const w = await shop()
+    const first = await start()
+    await w.bridge(first)
+    const second = await standsBy()
+    await first.node.kill()
+    // Its check of itself passed; an index its serve would have to build over documents is gone since.
+    await Org.collection.dropIndex('slug_1')
+    try {
+      const refused = await (await control(second, '/serve', 'POST')).json() as any
+      expect(refused).toMatchObject({ serving: false })
+      expect(refused.error).toContain('slug_1')
+      expect((await FiscalPresence.find().lean().exec() as any[]).map(r => r.podId)).toEqual([`${hostname()}#${first.pid}`])
+      expect((await w.device()).bridgeLostAt).toBeUndefined()
+    } finally {
+      await Org.createIndexes()
+    }
+    await isToldToServe(second)
+    expect(await FiscalPresence.countDocuments()).toBe(0)
+    expect(justLost((await w.device()).bridgeLostAt)).toBe(true)
+  }, 240_000)
+
+  it('ended between the freeing and its word: a sale waits at the API that starts next by itself, and at one told to serve after it', async () => {
+    const w = await shop()
+    const first = await start()
+    await w.bridge(first)
+    const second = await standsBy()
+    await first.node.kill()
+    await lapse()
+    let word: unknown
+    const asked = control(second, '/serve', 'POST').then(async r => { word = await r.json() }, () => { word = 'cut' })
+    while (word === undefined && await FiscalPresence.countDocuments()) { /* asked as fast as the database answers: the word follows at once */ }
+    process.kill(second.pid, 'SIGKILL')
+    await asked
+    await second.node.exited
+    expect(word).toBe('cut')
+
+    const third = await start()
+    expect(await sellsBeforeItsBridge(w, third, 2_000)).toMatchObject({ status: 200 })
+    expect(await w.wrote()).toMatchObject({ sales: 1, receipts: 1 })
+    const fourth = await standsBy()
+    await third.node.kill()
+    await isToldToServe(fourth)
+    expect(await sellsBeforeItsBridge(w, fourth, 1_000)).toMatchObject({ status: 200 })
+    expect(await w.wrote()).toMatchObject({ sales: 2, receipts: 2 })
+  }, 240_000)
+})
+
+describe('FR-20.136: an API that starts by itself after one that was ended hard', () => {
+  it('frees the rows it left and marks their devices before its port opens, however long after: a sale waits, with one receipt', async () => {
+    const w = await shop()
+    const first = await start()
+    await w.bridge(first)
+    await first.node.kill()
+    await lapse()
+    const next = await start()
+    expect(await FiscalPresence.countDocuments()).toBe(0)
+    const listens = next.node.log().split('\n').find(l => l.includes('LGR Unified running at'))
+    expect(+(await w.device()).bridgeLostAt).toBeLessThanOrEqual(JSON.parse(listens!).time)
+    const sale = await sellsBeforeItsBridge(w, next, 2_000)
+    expect(sale).toMatchObject({ status: 200, json: { transaction: { fiscalReceiptNumber: '0000101' } } })
+    expect(sale.ms).toBeGreaterThan(1_900)
+    expect(await w.wrote()).toMatchObject({ sales: 1, receipts: 1 })
+  }, 240_000)
+
+  it('leaves the row and the device of one that still runs: that one sells on', async () => {
+    const w = await shop()
+    const first = await start()
+    const { closed } = await w.bridge(first)
+    await start()
+    expect((await FiscalPresence.find().lean().exec() as any[]).map(r => r.podId)).toEqual([`${hostname()}#${first.pid}`])
+    expect((await w.device()).bridgeLostAt).toBeUndefined()
+    expect(await w.sell(first)).toMatchObject({ status: 200 })
+    expect(await Promise.race([closed, Bun.sleep(6_000).then(() => 'open')])).toBe('open')
+  }, 240_000)
+
+  it('a printer the server held over TCP: a sale at once waits until this one has opened it, never on two connections', async () => {
+    const w = await shop()
+    let [open, most] = [0, 0]
+    const printer = createServer(sock => {
+      most = Math.max(most, ++open)
+      sock.on('close', () => { open-- })
+      sock.on('error', () => { /* its API was ended: the close follows */ })
+      sock.on('data', async d => { const a = await w.sim.exchange(Buffer.from(d)); if (a) sock.write(a) })
+    })
+    await new Promise<void>(r => printer.listen(0, '127.0.0.1', r))
+    try {
+      const env = { NODE_ENV: 'test', FISCAL_TCP_ALLOW_LOOPBACK: '1' }
+      await FiscalDevice.collection.updateOne({ _id: new mongoose.Types.ObjectId(w.deviceId) }, { $set: { connectionType: 'tcp', connectionParams: { ip: '127.0.0.1', tcpPort: (printer.address() as AddressInfo).port } } })
+      const first = await start(env)
+      expect((await w.connect(first)).status).toBe(200)
+      expect(await w.sell(first)).toMatchObject({ status: 200 })
+      await first.node.kill()
+      const sale = await w.sell(await start(env))
+      expect(sale).toMatchObject({ status: 200 })
+      expect(sale.json.transaction.fiscalReceiptNumber).toBeTruthy()
+      expect(await w.wrote()).toMatchObject({ sales: 2, receipts: 2 })
+      expect(most).toBe(1)
+    } finally {
+      printer.close()
+    }
   }, 240_000)
 })
 

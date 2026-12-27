@@ -1519,6 +1519,26 @@
     "takingBuild": "Die neue Version von LGR wird geladen…",
     "scansMissed": "Artikel, die beim Laden der neuen Version von LGR gescannt wurden, sind nicht im Warenkorb. Scannen Sie sie erneut.",
     "saleOutcomeUnknown": "Keine Antwort vom Server — der Verkauf ist möglicherweise schon gebucht. Erneut auf „Verkauf abschließen“ drücken: der Warenkorb wird nicht doppelt verbucht. Bis dahin bleibt der Warenkorb gesperrt.",
+    "kept": {
+      "here": "Er wurde um {time} gesendet, bevor diese Seite geladen wurde.",
+      "mine": "Ein Verkauf von Ihnen über {total} ({time}) blieb ohne Antwort und ist vielleicht schon gebucht. Erfassen Sie ihn nicht erneut: Drücken Sie hier „Verkauf abschließen“. Er wird nicht zweimal gebucht.",
+      "others": "Ein Verkauf einer anderen Kassenkraft über {total} ({time}) blieb ohne Antwort und ist vielleicht schon gebucht. Erfassen Sie ihn nicht erneut. Sie schließt ihn hier ab, sobald sie sich anmeldet.",
+      "answeredElsewhere": "Der Verkauf auf dieser Seite wurde in einem anderen Fenster beendet. Sehen Sie dort, wie er endete.",
+      "noAnswer": "Noch keine Antwort. Der Verkauf ist aufbewahrt: Versuchen Sie es gleich noch einmal.",
+      "notMade": "Der Verkauf wurde nicht gebucht. {reason}",
+      "cancel": "Der Kunde ist gegangen: diesen Verkauf abbrechen",
+      "cancelled": "Der Verkauf wurde nicht gebucht und ist abgebrochen. Nichts wurde gedruckt.",
+      "madeAfterAll": "Der Verkauf wurde gebucht: {number}. Ist der Kunde ohne ihn gegangen, stornieren Sie ihn.",
+      "receiptOpen": "Sein Beleg ist nicht abgeschlossen. Sehen Sie den Verkauf unter {journal} an.",
+      "notYours": "Nur die Kassenkraft dieser Sitzung oder eine Leitung kann den Verkauf abbrechen.",
+      "stillAtWork": "Der Server bucht diesen Verkauf gerade noch. Versuchen Sie es gleich noch einmal.",
+      "cancelNoAnswer": "Der Server hat nicht gesagt, ob der Verkauf gebucht wurde, daher bleibt er hier. Versuchen Sie es erneut, wenn der Server antwortet.",
+      "refusedCancelled": "Dieser Verkauf wurde an der Kasse abgebrochen. Nichts wurde gebucht oder gedruckt. Ist der Kunde noch da, erfassen Sie den Warenkorb erneut.",
+      "silent": "LGR Desktop hat noch nicht gesagt, ob hier ein Verkauf ohne Antwort aufbewahrt ist. Prüfen Sie vor dem Verkaufen unter {journal}, ob der letzte Verkauf gebucht wurde.",
+      "unreadable": "Ein auf diesem Computer aufbewahrter Verkauf ist nicht lesbar und blieb vielleicht ohne Antwort. Prüfen Sie vor dem Verkaufen unter {journal}, ob der letzte Verkauf gebucht wurde.",
+      "looked": "Ich habe geprüft",
+      "notCleared": "Der Verkauf über {total} ({time}) ist beendet, aber dieser Computer konnte das nicht festhalten. Erscheint er nach einem Neustart wieder hier, schließen Sie ihn nicht ab: Prüfen Sie ihn zuerst in den Verkäufen."
+    },
     "filterByTags": "Nach Tags filtern",
     "close": {
       "title": "Kassenabschluss",
@@ -1608,7 +1628,8 @@
       "unsentTitle": "Dieser Verkauf ist gespeichert, aber ohne Beleg",
       "unsentBody": "Erfassen Sie ihn nicht noch einmal. Sein Beleg lässt sich noch drucken, solange die Sitzung offen ist: hier an der Kasse über den Artikeln oder auf seiner Seite unter {journal}.",
       "unknownTitle": "Dieser Verkauf ist möglicherweise schon gebucht",
-      "unknownBody": "Die Antwort des Servers kam nicht an. Prüfen Sie {journal}, bevor Sie ihn erneut erfassen."
+      "unknownBody": "Die Antwort des Servers kam nicht an. Prüfen Sie {journal}, bevor Sie ihn erneut erfassen.",
+      "keptBody": "Die Antwort des Servers kam nicht an. Der Verkauf bleibt an der Kasse und wird angezeigt, wenn Sie hierher zurückkehren. Erfassen Sie ihn nicht erneut: Prüfen Sie {journal} oder drücken Sie hier „Verkauf abschließen“."
     },
     "pin": {
       "title": "An der Kasse anmelden",
@@ -3116,6 +3137,7 @@
         "recordedSupplier": "Erfasster Lieferant",
         "recurringConfig": "Wiederholung",
         "reference": "Referenz",
+        "refusedSales": "Abgebrochene Verkäufe ohne Antwort",
         "register": "Kasse",
         "registerDocType": "Registerart",
         "registrationCode": "Registrierungscode",
@@ -6605,6 +6627,7 @@
       },
       "reason": {
         "number_taken": "seine Nummer ist hier vergeben",
+        "sent_again": "die Kasse hat diesen Verkauf seither erneut gesendet: Er steht unter der anderen Nummer in den Büchern",
         "same_id": "auch hier geändert",
         "missing_reference": "es nennt, was lgrai.app nicht hat",
         "booking_failed": "es ließ sich nicht buchen",
@@ -6858,6 +6881,7 @@
       "reasonHeader": "Grund",
       "reason": {
         "number_taken": "die Kopie auf lgrai.app gab diese Nummer einem anderen Dokument: eine Gutschrift und eine Neuausstellung lösen das",
+        "sent_again": "die Kasse hat diesen Verkauf seither erneut gesendet: Er steht unter der anderen Nummer in den Büchern",
         "missing_reference": "es nennt etwas, das keine der Kopien hat",
         "kept_draft": "ein Entwurf: ein Mensch entscheidet",
         "booking_failed": "es konnte nicht verbucht werden",
@@ -6882,6 +6906,7 @@
         },
         "reason": {
           "number_taken": "dieser Server gab diese Nummer einem anderen Dokument: eine Gutschrift und eine Neuausstellung lösen das",
+          "sent_again": "die Kasse hat diesen Verkauf seither erneut gesendet: Er steht unter der anderen Nummer in den Büchern",
           "missing_reference": "es nennt etwas, das dieser Server nicht hat",
           "held_here": "dieser Server hat es bereits",
           "same_id": "dieser Server hat es bereits, hier geändert",
