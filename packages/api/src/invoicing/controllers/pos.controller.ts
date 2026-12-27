@@ -781,7 +781,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
   // was made, and stands. `cancelled`: it was not, and never will be. Anything else decides nothing, and the till keeps it.
   .post('/session/:id/cancel-sale', async ({ params: { orgId, id }, user, status, headers }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
-    const session = await getRepos().posSessions.findOne({ id, orgId } as any) as any
+    const session = await getRepos().posSessions.findByIdInOrg(id, orgId)
     if (!session) return status(404, { message: 'POS session not found' })
     if (String(session.cashierId) !== String(user.id) && !can(user, 'till.manage-sessions')) {
       return status(403, { code: 'session_not_yours', message: 'This session belongs to another cashier, who finishes or cancels its sales.' })

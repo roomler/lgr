@@ -24,15 +24,35 @@ export interface KeptSale {
 }
 
 export const KEPT_PREFIX = 'lgr_kept_sale:'
+/** Beside a sale that ended and that LGR Desktop could not take off its disk: this address never shows it again. */
+const ENDED_PREFIX = 'lgr_ended_sale:'
+/** One that cannot be read, after a person looked for its sale: kept, and asked about no more. */
+const ASIDE_PREFIX = 'lgr_unread_sale:'
 const SHELL = '/__lgr/kept-sale'
-/** The shell answers from this computer. ⚠ No longer: a press waits for it. */
+/** The shell answers from this computer. ⚠ No longer for a sale about to be sent: a press waits for it. */
 const SHELL_WITHIN_MS = 2000
+/** For what no press waits for: an antivirus or a tired disk may hold the shell up. */
+const SHELL_AT_LAST_MS = 15_000
+/** When a removal the shell refused is asked for again. */
+const DROP_AGAIN_MS = [1000, 5000]
 
 export interface KeptSalesEnv {
   /** The page's storage, or null where there is none. */
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'> | null
   /** Asks the shell. Null: this page does not come through its proxy. */
-  shell: ((path: string, init?: RequestInit) => Promise<Response>) | null
+  shell: ((path: string, init?: RequestInit, withinMs?: number) => Promise<Response>) | null
+  /** The wait before a removal is asked for again; a test has none. */
+  sleep?: (ms: number) => Promise<unknown>
+}
+
+/** What is kept here, as far as it can be told. */
+export interface Kept {
+  /** The oldest first. */
+  sales: KeptSale[]
+  /** The keys of what is there and cannot be read: a sale that may have no answer. */
+  unreadable: string[]
+  /** False: the shell has not answered, so nobody knows what it keeps. */
+  heard: boolean
 }
 
 /** LGR Desktop's proxy serves a shop's page at this address alone (`proxy.rs#origin_for`). */
@@ -42,7 +62,7 @@ export function browserEnv(): KeptSalesEnv {
   const proxied = location.protocol === 'http:' && location.hostname === '127.0.0.1'
   return {
     storage,
-    shell: proxied ? (path, init) => fetch(path, { ...init, headers: { accept: 'application/json', 'content-type': 'application/json' }, signal: AbortSignal.timeout(SHELL_WITHIN_MS) }) : null,
+    shell: proxied ? (path, init, withinMs = SHELL_WITHIN_MS) => fetch(path, { ...init, headers: { accept: 'application/json', 'content-type': 'application/json' }, signal: AbortSignal.timeout(withinMs) }) : null,
   }
 }
 
@@ -52,35 +72,66 @@ export function createKeptSales(env: KeptSalesEnv) {
   /** Whether the shell keeps sales. An older one sends the question on to the server, whose answer is a page or a 404. */
   let shellKeeps = false
 
-  function inStorage(): unknown[] {
-    const found: unknown[] = []
+  /** The sales whose end this page was told. ⚠ Never offered again, whatever became of their files. */
+  const ended = new Set<string>()
+  const sleep = env.sleep ?? ((ms: number) => new Promise(r => setTimeout(r, ms)))
+
+  function hasEnded(key: string): boolean {
+    try { return ended.has(key) || !!env.storage?.getItem(ENDED_PREFIX + key) } catch { return ended.has(key) }
+  }
+  function inStorage(): Array<[string, unknown]> {
+    const found: Array<[string, unknown]> = []
     try {
       for (let i = 0; i < (env.storage?.length ?? 0); i++) {
         const name = env.storage!.key(i)
         if (!name?.startsWith(KEPT_PREFIX)) continue
-        try { found.push(JSON.parse(env.storage!.getItem(name) ?? 'null')) } catch { /* not ours to read, nor to remove */ }
+        let sale: unknown = null
+        try { sale = JSON.parse(env.storage!.getItem(name) ?? 'null') } catch { /* named as unreadable */ }
+        found.push([name.slice(KEPT_PREFIX.length), sale])
       }
     } catch { /* no storage */ }
     return found
   }
-  async function inShell(): Promise<unknown[]> {
-    if (!env.shell) return []
+  async function inShell(withinMs: number): Promise<{ found: Array<[string, unknown]>; heard: boolean }> {
+    if (!env.shell) return { found: [], heard: true }
+    let said: any = null
     try {
-      const res = await env.shell(SHELL)
-      const said = await res.json()
-      shellKeeps = (res.ok && Array.isArray(said?.kept)) || said?.code === 'not_kept'
-      return Array.isArray(said?.kept) ? said.kept : []
+      const res = await env.shell(SHELL, undefined, withinMs)
+      said = await res.json().catch((e: any) => { if (e?.name === 'TimeoutError' || e?.name === 'AbortError') throw e }) // a page is no JSON
     } catch {
-      return []
+      return { found: [], heard: false }
     }
+    shellKeeps = Array.isArray(said?.kept) || said?.code === 'not_kept'
+    // It keeps sales and cannot read its own directory: whatever is there, it is not nothing.
+    if (said?.code === 'not_kept') return { found: [['', null]], heard: true }
+    if (!shellKeeps) return { found: [], heard: true }
+    return { found: [...said.kept.map((s: any) => [String(s?.key ?? ''), s]), ...(said.unreadable ?? []).map((key: string) => [key, null])], heard: true }
+  }
+  /** Off the shell's disk, asked for again when it is refused. */
+  async function offTheShell(key: string): Promise<boolean> {
+    for (const wait of [0, ...DROP_AGAIN_MS]) {
+      if (wait) await sleep(wait)
+      try {
+        if ((await env.shell!(`${SHELL}/${key}`, { method: 'DELETE' }, SHELL_AT_LAST_MS)).ok) return true
+      } catch { /* again */ }
+      try { env.storage?.setItem(ENDED_PREFIX + key, '1') } catch { /* asked again, then said */ }
+    }
+    return false
   }
 
-  return {
-    /** Every sale kept here, the oldest first. Both places: an older shell left them in the page's storage. */
-    async all(): Promise<KeptSale[]> {
+  const store = {
+    /** Every sale kept here. Both places: an older shell left them in the page's storage. */
+    async all(patient = false): Promise<Kept> {
       const byKey = new Map<string, KeptSale>()
-      for (const sale of [...inStorage(), ...await inShell()]) if (isKept(sale)) byKey.set(sale.key, sale)
-      return [...byKey.values()].sort((a, b) => a.at - b.at)
+      const unreadable = new Set<string>()
+      const shell = await inShell(patient ? SHELL_AT_LAST_MS : SHELL_WITHIN_MS)
+      for (const [key, sale] of [...inStorage(), ...shell.found]) {
+        if (hasEnded(key)) { if (!ended.has(key)) void store.drop(key) } // an earlier page's: its file may let go by now
+        else if (isKept(sale)) byKey.set(sale.key, sale)
+        else unreadable.add(key)
+      }
+      for (const key of byKey.keys()) unreadable.delete(key) // the other place has it whole
+      return { sales: [...byKey.values()].sort((a, b) => a.at - b.at), unreadable: [...unreadable], heard: shell.heard }
     },
     /** Kept before it is sent. False: neither place took it (a full disk). The sale goes all the same, as it did before this. */
     async keep(sale: KeptSale): Promise<boolean> {
@@ -97,12 +148,36 @@ export function createKeptSales(env: KeptSalesEnv) {
         return false
       }
     },
-    /** ⚠ Only once the answer is known. One that could not be taken away is asked about again, and answered with the sale it made. */
-    async drop(key: string): Promise<void> {
-      try { env.storage?.removeItem(KEPT_PREFIX + key) } catch { /* no storage */ }
-      if (env.shell && shellKeeps) await env.shell(`${SHELL}/${key}`, { method: 'DELETE' }).catch(() => { /* still there: the next page asks for it again, and has the same sale back */ })
+    /**
+     * ⚠ Only once the answer is known. From here on this page never offers it, and neither does the next, by the mark that the
+     * shell writes beside it or this address keeps. False: none of that could be done, so the next page may offer it.
+     */
+    async drop(key: string): Promise<boolean> {
+      ended.add(key)
+      let gone = true
+      try { env.storage?.removeItem(KEPT_PREFIX + key) } catch { gone = false }
+      if (env.shell && shellKeeps) {
+        if (await offTheShell(key)) {
+          try { env.storage?.removeItem(ENDED_PREFIX + key) } catch { /* it names a sale that is gone */ }
+        } else {
+          try { gone = !!env.storage?.getItem(ENDED_PREFIX + key) } catch { gone = false }
+        }
+      }
+      return gone
+    },
+    /** One that cannot be read, once a person has looked for its sale. Put aside where it lies, never deleted. */
+    async putAside(key: string): Promise<void> {
+      try {
+        const said = env.storage?.getItem(KEPT_PREFIX + key)
+        if (said != null) {
+          env.storage!.setItem(ASIDE_PREFIX + key, said)
+          env.storage!.removeItem(KEPT_PREFIX + key)
+        }
+      } catch { /* the next page asks again */ }
+      if (key && env.shell && shellKeeps) await env.shell(`${SHELL}/${key}/aside`, { method: 'POST' }, SHELL_AT_LAST_MS).catch(() => { /* the same */ })
     },
   }
+  return store
 }
 
 /** The basket the sale was sent from. The price's name is not in it. */

@@ -22,12 +22,14 @@ export function newIdempotencyKey(): string {
  * timeout), a proxy that gave up (408/502/504), the pod holding the printer not answering the pod
  * that forwarded to it (FR-24.51: the connection can die mid-print, so the receipt may be out), or
  * the server saying the same key is still being processed. `address_offline` too (#1281): an org's address says it
- * when its server's link drops after the request went.
+ * when its server's link drops after the request went. And a 500 to a request with a key that its route did not answer itself
+ * (no `KEY_READ_HEADER`): what threw may have thrown after the sale was written (FR-20.135).
  */
-function unknownByItself(err: any): boolean {
+function unknownByItself(err: any, key?: unknown): boolean {
   const res = err?.response
   if (!res) return true
   if ([408, 502, 504].includes(res.status)) return true
+  if (res.status === 500 && key && !res.headers?.[KEY_READ_HEADER]) return true
   if (res.status === 503 && ['fiscal_holder_unreachable', 'address_offline'].includes(res.data?.code)) return true
   return res.status === 409 && res.data?.code === 'idempotency_in_progress'
 }
@@ -46,14 +48,16 @@ function saysNothingOfTheKey(err: any, key: unknown): boolean {
   return typeof key === 'string' && lost.has(key) && !err?.response?.headers?.[KEY_READ_HEADER]
 }
 
+const keyOf = (err: any): unknown => err?.config?.headers?.['Idempotency-Key']
+
 /** Whether what was asked may have been done: this try had no answer, or an earlier one of its key had none and this answer is not about it. */
 export function isOutcomeUnknown(err: any): boolean {
-  return unknownByItself(err) || saysNothingOfTheKey(err, err?.config?.headers?.['Idempotency-Key'])
+  return unknownByItself(err, keyOf(err)) || saysNothingOfTheKey(err, keyOf(err))
 }
 
 /** The same, where this answer alone would read as "nothing was done". */
 export function onlyAnEarlierTryIsUnknown(err: any): boolean {
-  return !unknownByItself(err) && isOutcomeUnknown(err)
+  return !unknownByItself(err, keyOf(err)) && isOutcomeUnknown(err)
 }
 
 export interface IdempotentAction {
@@ -91,7 +95,7 @@ export function createIdempotentAction(): IdempotentAction {
     },
     settle(err) {
       if (!key) return !!err && unknownByItself(err)
-      if (err && (unknownByItself(err) || saysNothingOfTheKey(err, key))) {
+      if (err && (unknownByItself(err, key) || saysNothingOfTheKey(err, key))) {
         lost.add(key)
         return true
       }

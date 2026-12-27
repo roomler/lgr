@@ -46,7 +46,7 @@ afterEach(async () => {
 }, 30_000)
 
 const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
-const tokenFor = (id: string, orgId: string, role: 'admin' | 'member' = 'admin'): Promise<string> => (signer as any).decorator.jwt.sign({
+const tokenFor = (id: string, orgId: string, role: 'admin' | 'sales' = 'admin'): Promise<string> => (signer as any).decorator.jwt.sign({
   id, orgId, role, email: 'c@test.com', username: 'cashier', firstName: 'Иван', lastName: 'Петров', operatorCode: '0001',
   permissions: DEFAULT_ROLE_PERMISSIONS[role], ownRecordsModules: [],
 })
@@ -135,8 +135,9 @@ describe('a sale with no answer, whose customer left', () => {
 
   it('asked for by nobody else: another cashier, another organisation, no key, another document\'s key', async () => {
     const w = await world()
-    const other = await tokenFor(String((await createTestUser(w.orgId as any, { role: 'member' } as any))._id), w.orgId, 'member')
-    expect((await post(`${w.url}/cancel-sale`, other, {}, key(1))).json.code).toBe('session_not_yours')
+    const other = await tokenFor(String((await createTestUser(w.orgId as any, { role: 'sales' } as any))._id), w.orgId, 'sales')
+    const refused = await post(`${w.url}/cancel-sale`, other, {}, key(1))
+    expect([refused.status, refused.json.code]).toEqual([403, 'session_not_yours'])
     const elsewhere = await world()
     expect((await post(`${w.url.replace(w.orgId, elsewhere.orgId)}/cancel-sale`, elsewhere.token, {}, key(1))).status).toBe(404)
     expect((await w.cancel()).status).toBe(400)
@@ -163,24 +164,49 @@ describe('a sale that is being made while its cancel is asked', () => {
     expect([(await sales(w.orgId)).length, receipts(w.sim)]).toEqual([0, 0])
   }, 60_000)
 
-  it('⚠ written between the cancel\'s two looks: the cancel waits, and both say the same', async () => {
-    const w = await world()
+  /** The cancel found no sale. The sale is written then, and `then` holds the cancel's own write or its second look. */
+  function betweenItsLooks(then: (write: () => Promise<any>, saleGoes: () => void) => Promise<any>) {
     const g = gate()
     const create = Invoice.create.bind(Invoice) as any
-    let atInsert = false
-    spies.push(spyOn(Invoice, 'create').mockImplementation((async (doc: any) => { atInsert = true; await g.wait; return create(doc) }) as any))
+    const at = { insert: false }
+    spies.push(spyOn(Invoice, 'create').mockImplementation((async (doc: any) => { at.insert = true; await g.wait; return create(doc) }) as any))
+    const update = POSSession.updateOne.bind(POSSession) as any
+    spies.push(spyOn(POSSession, 'updateOne').mockImplementation(((filter: any, set: any) => (set?.$push?.refusedSales ? { exec: () => then(() => update(filter, set).exec(), g.open) } : update(filter, set))) as any))
+    return at
+  }
+
+  it('⚠ written between the cancel\'s two looks, and the key before it: the cancel waits, and both say "refused"', async () => {
+    const w = await world()
+    const at = betweenItsLooks(async (write, saleGoes) => {
+      const done = await write()
+      saleGoes()
+      await until(() => Invoice.exists({ clientKey: key(1) }).exec())
+      return done
+    })
     // The sale stands still once it has read its session, long enough for a cancel that does not wait to answer.
     atItsLook(() => new Promise(r => setTimeout(r, 400)))
-    const update = POSSession.updateOne.bind(POSSession) as any
-    spies.push(spyOn(POSSession, 'updateOne').mockImplementation(((filter: any, set: any) => (set?.$push?.refusedSales
-      ? { exec: async () => { const r = await update(filter, set).exec(); g.open(); await until(() => Invoice.exists({ clientKey: key(1) }).exec()); return r } }
-      : update(filter, set))) as any))
     const sale = w.sell(key(1))
-    await until(() => atInsert)
+    await until(() => at.insert)
+    const said = await w.cancel(key(1))
+    expect([said.json, (await sale).json.code]).toEqual([{ cancelled: true }, 'sale_cancelled'])
+    expect([(await sales(w.orgId)).length, receipts(w.sim)]).toEqual([0, 0])
+  }, 60_000)
+
+  it('⚠ written between the cancel\'s two looks, and past its own look before the key: both say "made"', async () => {
+    const w = await world()
+    let looked = false
+    atItsLook(async () => { looked = true; await new Promise(r => setTimeout(r, 300)) })
+    const at = betweenItsLooks(async (write, saleGoes) => {
+      saleGoes()
+      await until(() => looked)
+      return write()
+    })
+    const sale = w.sell(key(1))
+    await until(() => at.insert)
     const said = await w.cancel(key(1))
     const answered = await sale
-    expect([said.json, answered.json.code]).toEqual([{ cancelled: true }, 'sale_cancelled'])
-    expect([(await sales(w.orgId)).length, receipts(w.sim)]).toEqual([0, 0])
+    expect([answered.status, said.json.transaction?.id]).toEqual([200, answered.json.transaction.id])
+    expect([(await sales(w.orgId)).length, receipts(w.sim)]).toEqual([1, 1])
   }, 60_000)
 
   it('written, and past its look: the cancel waits for it, and shows it as made', async () => {
