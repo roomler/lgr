@@ -228,19 +228,18 @@
           </template>
           <div v-for="line in recoveryDetails(item.updateRecovery)" :key="line">{{ line }}</div>
         </v-tooltip>
-        <!-- #1526: put off by its last fiscal command: what it waits for, and until when. -->
-        <v-chip v-if="busyUntil(item)" color="info" size="x-small" variant="tonal" class="mt-1" :data-testid="`update-busy-${item.id}`">
+        <!-- #1526: put off by its last fiscal command: what it waits for, and until when. Not one that waits for a restart (FR-20.131). -->
+        <v-chip v-if="busyUntil(item) && !(onCloud && item.updateWait?.startInstall)" color="info" size="x-small" variant="tonal" class="mt-1" :data-testid="`update-busy-${item.id}`">
           {{ $t('desktops.wait.busy', { version: item.updateWait!.version, time: formatDateTime(busyUntil(item)!) }) }}
         </v-chip>
-        <!-- #1287: a till that has waited a day for a free moment is marked; after three, listed as a crash loop is. -->
-        <v-tooltip v-if="waitDays(item) >= 1" location="top" max-width="360">
+        <!-- #1287, FR-20.131: what its waiting version waits for, and what a person does (`updateWaitWords`). -->
+        <v-tooltip v-if="waitWords(item)" location="top" max-width="360">
           <template #activator="{ props }">
-            <v-chip v-bind="props" :color="waitDays(item) >= 3 ? 'error' : 'warning'" size="x-small" variant="tonal" class="mt-1" :data-testid="`update-wait-${item.id}`">
-              {{ waitDays(item) >= 3 ? $t('desktops.wait.days', { days: waitDays(item) }) : $t('desktops.wait.day', { time: formatDateTime(item.updateWait!.since!) }) }}
+            <v-chip v-bind="props" :color="waitWords(item)!.color" size="x-small" variant="tonal" class="mt-1" :data-testid="`update-wait-${item.id}`">
+              {{ waitWords(item)!.chip }}
             </v-chip>
           </template>
-          <div v-if="waitDays(item) >= 3">{{ $t('desktops.wait.advice') }}</div>
-          <div v-else>{{ $t('desktops.wait.day', { time: formatDateTime(item.updateWait!.since!) }) }}</div>
+          <div>{{ waitWords(item)!.advice }}</div>
         </v-tooltip>
       </template>
 
@@ -538,6 +537,7 @@ import { useAppStore } from '../../store/app.store'
 import TillGoBackDialog from './TillGoBackDialog.vue'
 import RolloutBacks from './RolloutBacks.vue'
 import { backStopText } from './rollout-back'
+import { updateWaitWords } from './update-wait'
 import type { CheckResult, Rollout } from './rollout.types'
 import { useDesktopStore, type Desktop, type DesktopUpdateRecovery, type MintedCode } from '../../store/desktop.store'
 
@@ -721,14 +721,10 @@ async function makeFirst(item: Desktop) {
   showSnackbar(t('desktops.rollout.done'), 'success', 3000)
   await loadRollout()
 }
-const DAY_MS = 24 * 60 * 60 * 1000
-/** Whole days a fetched version has waited for a free moment on this till: 1 marks it, 3 lists it with the crash loops. */
-function waitDays(item: Desktop): number {
-  // #1501: a version whose rollout is stopped waits for *Release again*, not for a free moment: no restart installs it.
-  if (rollouts.value.some(r => r.state === 'stopped' && r.version === item.updateWait?.version)) return 0
-  const since = item.updateWait?.since ? Date.parse(item.updateWait.since) : NaN
-  return Number.isFinite(since) ? Math.floor((Date.now() - since) / DAY_MS) : 0
-}
+const waitWords = (item: Desktop) => updateWaitWords(t, item.updateWait, {
+  onCloud: onCloud.value,
+  held: rollouts.value.some(r => r.state === 'stopped' && r.version === item.updateWait?.version),
+})
 
 /** #1526: until when the till's last fiscal command puts its install off, while that is still ahead. */
 function busyUntil(item: Desktop): string | null {
@@ -961,12 +957,16 @@ async function handleRotate() {
   }
 }
 
+/** FR-20.131: on the cloud the request alone installs nothing on a till that installs at its start. */
+const afterCloudNext = (said: string) => (onCloud.value ? `${said}. ${t('desktops.updateCloudNext')}` : said)
+
 async function handleUpdate(item: Desktop) {
   const delivered = await desktopStore.requestUpdate(item.id)
   // ⚠ Not delivered is NOT an error: a till that is switched off checks on its next start.
   showSnackbar(
-    delivered ? t('desktops.updateSent') : t('desktops.updateQueued'),
+    delivered ? afterCloudNext(t('desktops.updateSent')) : t('desktops.updateQueued'),
     delivered ? 'success' : 'info',
+    ...(delivered && onCloud.value ? [8000] : []),
   )
 }
 
@@ -974,7 +974,7 @@ async function handleUpdateAll() {
   updatingAll.value = true
   try {
     const r = await desktopStore.requestUpdateAll()
-    showSnackbar(t('desktops.updateAllResult', { delivered: r.delivered, requested: r.requested }), 'info', 8000)
+    showSnackbar(afterCloudNext(t('desktops.updateAllResult', { delivered: r.delivered, requested: r.requested })), 'info', 8000)
   } finally {
     updatingAll.value = false
   }

@@ -531,6 +531,17 @@ describe('the cloud (row 40)', () => {
 })
 
 describe('a till that asks at its shell\'s start (FR-20.131)', () => {
+  it('on the cloud has no other moment while it says so; once it says so no more it installs as built, its window open', async () => {
+    const w = await world()
+    const desktop = await w.row(w.tillA.id)
+    const cloud = w.ctx(w.tillA.id, { cloud: true, sells: async () => ({ sells: true, why: ['cloud_window_open'] }) as any })
+    const ask = (startInstall: boolean) => askTurn(w.orgId, desktop, { version: OFFER.version, runs: '0.2.0', wayBack: true, startInstall }, cloud)
+    expect(await ask(true)).toMatchObject({ answer: 'no', reason: 'cloud_at_start' })
+    // After three starts that missed it: leave to install, once its last fiscal command is ten minutes old (its shell's rule).
+    expect(await ask(false)).toEqual({ answer: 'no_turn' })
+  })
+
+
   const start = async (w: World, till: { token: string }) =>
     (await v1('/turn', till.token, { method: 'POST', body: JSON.stringify({ step: 'ask', version: '1.2.3', runs: '0.2.0', wayBack: true, atStart: true, startInstall: true, window: { open: false, since: new Date().toISOString() } }) })).json()
   const say = async (till: { token: string }, turn: Record<string, unknown>) =>
@@ -4462,8 +4473,12 @@ describe('#1526: after an update the hub asks the till\'s device itself, and say
     expect(until1).toBeGreaterThanOrEqual(before + 420_000)
     expect(until1).toBeLessThanOrEqual(Date.now() + 420_000)
     // The next report without it (free, or an older shell): no time is left behind. An unknown field is no refusal.
-    await say(w.tillA, { ...at, seq: 12, updateWait: { version: OFFER.version, since, laterField: 1 } })
+    // FR-20.131: and whether its next start installs it, which its next report may take back.
+    await say(w.tillA, { ...at, seq: 12, updateWait: { version: OFFER.version, since, startInstall: true } })
+    expect((await w.row(w.tillA.id)).lastPresence.updateWait.startInstall).toBe(true)
+    await say(w.tillA, { ...at, seq: 13, updateWait: { version: OFFER.version, since, laterField: 1 } })
     const kept = (await w.row(w.tillA.id)).lastPresence.updateWait
+    expect(kept.startInstall).toBeUndefined()
     expect(kept.version).toBe(OFFER.version)
     expect(kept.busyUntil).toBeUndefined()
   })
