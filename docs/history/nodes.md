@@ -113,6 +113,9 @@ could not ask for installs as before, once the till is free, and nothing opens b
 - A yes that comes late is given back; what a person opens meanwhile (the window, an enrolment) waits for the end of the start.
 - On lgrai.app a till that installs at its start says so with every ask (`startInstall`), and gets its turn there alone. Pressed Install
   is answered with "at its next start", and how to have it now.
+- A till that stays in use is not left waiting for good: at the eighth attempt, about 70 minutes after the first, the version installs though
+  a command ran in the last 10 minutes, never while one runs (`update.rs#MAX_DEFERRALS`, as before this change). On lgrai.app that holds
+  only once the till's starts take that version no more: until then the start is its one moment.
 - The hub's side of the turn was there and needed no change; its tests now have two tills that start in the same second, and a sale, a
   storno and a receipt of before the restart.
 - Its review's mends. A till on lgrai.app that missed at every start (no network yet at logon, a slow proof) got no update, for good:
