@@ -1,4 +1,6 @@
 import { describe, it, expect, afterAll, afterEach } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { memoryStorage, withSetup } from '../helpers/vue-harness'
 import bg from '../../../ui-shared/src/locales/bg.json'
 import de from '../../../ui-shared/src/locales/de.json'
@@ -9,7 +11,7 @@ import mk from '../../../ui-shared/src/locales/mk.json'
 const storage = memoryStorage()
 localStorage.setItem('lgr_locale', 'en')
 const { setSession } = await import('ui-shared/session/session')
-const { refusalWords, sayRefusalsIn } = await import('ui-shared/composables/refusal-words')
+const { refusalWords, sayRefusalsIn, SHOP_SERVER_SILENT } = await import('ui-shared/composables/refusal-words')
 const { httpClient } = await import('ui-shared/composables/useHttpClient')
 const { useSnackbar } = await import('ui-shared/composables/useSnackbar')
 const { useAppStore } = await import('ui-shared/stores/app.store')
@@ -59,6 +61,15 @@ describe('the words of a refusal that could not check', () => {
       expect(new Set([signedIn, signingIn, till]).size).toBe(3)
     })
   }
+
+  it('the shell\'s word that the shop\'s server does not answer: what to do about it, in each language (#1701)', () => {
+    const said = Object.values(LANGUAGES).map(cat => refusalWords(wordsOf(cat), SHOP_SERVER_SILENT))
+    expect(said).toEqual(Object.values(LANGUAGES).map(cat => cat.common.shopServerSilent))
+    expect(new Set(said).size).toBe(4)
+    // The code of LGR Desktop's own proxy (`proxy.rs#unanswered`): a till from before says it too.
+    const proxy = readFileSync(join(import.meta.dir, '../../../desktop/src-tauri/src/proxy.rs'), 'utf8')
+    expect(proxy).toContain(`json(StatusCode::BAD_GATEWAY, "${SHOP_SERVER_SILENT}"`)
+  })
 
   it('a code it does not know keeps the server\'s sentence', () => {
     expect(refusalWords(wordsOf(en), 'whatever')).toBeNull()

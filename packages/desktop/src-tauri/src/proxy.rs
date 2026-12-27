@@ -87,6 +87,8 @@ struct State {
     /// The token and when it was minted. ⚠ A token lives 15 minutes (`config.desktop.tokenTtlSec`);
     /// it is replaced after 10, and at once when the master refuses it.
     token: tokio::sync::Mutex<Option<(String, Instant)>>,
+    /// The shell's language, for the one page it writes itself (`silent_page`).
+    lang: std::sync::RwLock<String>,
     log: Log,
 }
 
@@ -123,6 +125,11 @@ impl Running {
     /// from the next request on. Open connections keep what they began with.
     pub fn retrust(&self, tls: Arc<rustls::ClientConfig>) {
         *self.state.tls.write().unwrap_or_else(|p| p.into_inner()) = tls;
+    }
+
+    /// #1701: the language of the page a server that does not answer gets, as the shell's settings say it now.
+    pub fn speak(&self, lang: &str) {
+        *self.state.lang.write().unwrap_or_else(|p| p.into_inner()) = lang.to_string();
     }
 
     /// The window's origin.
@@ -177,6 +184,7 @@ pub fn start(up: Upstream, preferred: u16, log: Log) -> Result<Running, String> 
         tls: std::sync::RwLock::new(up.tls.clone()),
         up,
         token: tokio::sync::Mutex::new(None),
+        lang: std::sync::RwLock::new(String::new()),
         log,
     });
     let kept = state.clone();
@@ -646,13 +654,28 @@ async fn answer(
     Answered::Done(Response::from_parts(parts, body.boxed()))
 }
 
+/// That the shop's server does not answer, and what may bring it back (#1701), in the shell's language: a till that was
+/// loaded again meanwhile stands here. It loads itself anew every 5 s, so it cannot count the two minutes: it names them.
+/// The words are `unreachable.html`'s.
+fn silent_page(lang: &str) -> String {
+    let (lang, silent, restart) = match lang {
+        "bg" => ("bg", "Сървърът на обекта не отговаря. Опитваме отново…", "Ако това продължи повече от две минути: ако компютърът на сървъра е изключен, включете го. Ако е включен, рестартирайте го."),
+        "de" => ("de", "Der Geschäftsserver antwortet nicht. Erneuter Versuch…", "Wenn das länger als zwei Minuten dauert: Ist der Rechner des Geschäftsservers ausgeschaltet, schalten Sie ihn ein. Ist er eingeschaltet, starten Sie ihn neu."),
+        "mk" => ("mk", "Серверот на продавницата не одговара. Се обидуваме повторно…", "Ако ова трае повеќе од две минути: ако компјутерот на серверот е исклучен, вклучете го. Ако е вклучен, рестартирајте го."),
+        _ => ("en", "The shop server is not answering. Retrying…", "If this lasts more than two minutes: if the shop server's computer is off, switch it on. If it is on, restart it."),
+    };
+    format!(
+        "<!doctype html><html lang=\"{lang}\"><meta charset=\"utf-8\"><title>LGR</title><meta http-equiv=\"refresh\" content=\"5\">\
+         <body style=\"font:15px system-ui,sans-serif;padding:32px\"><p>{silent}</p><p>{restart}</p></body></html>"
+    )
+}
+
 fn unanswered(st: &State, navigation: bool, why: String) -> Response<Body> {
     (st.log)(&format!("proxy: the server did not answer: {why}"));
     if navigation {
         // FR-20.33 — a navigation gets a page that says so and tries again by itself.
-        let html = "<!doctype html><meta charset=\"utf-8\"><title>LGR</title><meta http-equiv=\"refresh\" content=\"5\">\
-                    <body style=\"font:15px system-ui,sans-serif;padding:32px\"><p>The shop server is not answering. Retrying…</p></body>";
-        let mut r = full(StatusCode::BAD_GATEWAY, "text/html; charset=utf-8", html.to_string());
+        let html = silent_page(&st.lang.read().unwrap_or_else(|p| p.into_inner()));
+        let mut r = full(StatusCode::BAD_GATEWAY, "text/html; charset=utf-8", html);
         r.headers_mut()
             .insert("content-security-policy", HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'"));
         return r;
@@ -1205,6 +1228,18 @@ mod tests {
         let r = raw(p, &format!("GET /pos/ HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n{cookie}Accept: text/html\r\nConnection: close\r\n\r\n"));
         assert_eq!(status(&r), 502);
         assert!(r.contains("http-equiv=\"refresh\""), "a navigation is told, and retries by itself: {r}");
+        // #1701: in the shell's language, with what may bring the server back. A language it has no words for is English.
+        for (lang, silent, restart) in [
+            ("bg", "Сървърът на обекта не отговаря", "рестартирайте го"),
+            ("de", "Der Geschäftsserver antwortet nicht", "starten Sie ihn neu"),
+            ("mk", "Серверот на продавницата не одговара", "рестартирајте го"),
+            ("en", "The shop server is not answering", "restart it"),
+            ("<b>", "The shop server is not answering", "restart it"),
+        ] {
+            dead.speak(lang);
+            let r = raw(p, &format!("GET /pos/ HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n{cookie}Accept: text/html\r\nConnection: close\r\n\r\n"));
+            assert!(r.contains(silent) && r.contains(restart) && r.contains("http-equiv=\"refresh\"") && !r.contains("<b>"), "{lang}: {r}");
+        }
         dead.stop();
     }
 

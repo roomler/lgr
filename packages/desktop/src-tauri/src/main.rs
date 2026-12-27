@@ -193,6 +193,8 @@ pub(crate) fn proxy_route(app: &AppHandle, server_url: &str, path: &str) -> Resu
         *slot = Some(running);
     }
     let running = slot.as_ref().expect("started just above");
+    // At each way asked for, so a language changed since is the page's from the next window on.
+    running.speak(&settings::load(app).locale);
     Ok(Some((running.origin(), running.boot_url(path))))
 }
 

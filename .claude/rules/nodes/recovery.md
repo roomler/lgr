@@ -336,6 +336,16 @@ the server: `move-worker.service.ts#reseedHere`.
   some 3 s, once `Preferred` for a moment before Windows' check had ended. One conflict, and the server's address stays
   what it was, until the card has an address in use at two looks running or none was Duplicate for 15 minutes. Its other machine's MAC is
   told nowhere: seven declined leases wrote neither the DHCP client's 1005 nor the driver's 4199.
+- ⚠ **A FIXED address that Windows found taken does not come back by itself** (#1701): `Duplicate` at every look for 3 minutes after the
+  other machine had gone, `Preferred` at the first look after a restart (a Windows 11 guest, 2026-12-27). So the status carries
+  `notUsed` (the address) for as long as the table says fixed and Duplicate (`Watch::refused`), with what to do: turn the other
+  device off, then restart this computer.
+  - ⚠ `notUsed` is of now, `conflict` a record: never derive the one from the other. The record's `at` is renewed while the address is
+    Duplicate, so it says nothing of the other device, and no text beside `notUsed` may call it "last seen".
+  - A table that is not read, or a look that hangs, leaves `notUsed` as the last look that read it had it.
+  - The words are three: `arp_windows.rs#ADVICE` (status line and log), `serverStatus.addressNotUsed*` (the page), the guide.
+  - Nobody but a person at the server's own screen reads them: the tills and lgrai.app are behind the address that is gone. The till's side
+    is LGR Desktop's (`unreachable.html`, `proxy.rs#silent_page`) and the sale page's.
 - ⚠ **`on` means all three were read.** A table, a log or one event that cannot be read is `on: false` with
   its reason, never "no conflict". An event is recorded at ITS time, not at the look's: a start reads the
   log back to the boot, and an old conflict must not raise today's alarm. One dated ahead of the clock is

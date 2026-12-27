@@ -61,6 +61,36 @@ describe('the bundled unreachable page', () => {
     expect(html).not.toContain('innerHTML')
   })
 
+  /** The page's own script, on a document that holds what it touches; `ran(ms)` lets that much time pass. */
+  function shown(query: string) {
+    const nodes: Record<string, { textContent: string; hidden: boolean }> = {}
+    const node = (key: string) => (nodes[key] ??= { textContent: '', hidden: new RegExp(`id="${key}"[^>]*\\shidden`).test(html) })
+    const timers: Array<{ at: number; run: () => void }> = []
+    const document = {
+      documentElement: { lang: 'en' },
+      getElementById: node,
+      querySelector: (q: string) => node(q.match(/data-i18n="(\w+)"/)![1]),
+    }
+    const script = html.match(/<script>([\s\S]*)<\/script>/)![1]
+    new Function('document', 'location', 'setInterval', 'setTimeout', script)(document, { search: query }, () => {}, (run: () => void, at: number) => timers.push({ at, run }))
+    return { node, after: (ms: number) => timers.filter(x => x.at <= ms).forEach(x => x.run()) }
+  }
+
+  it('says after two minutes to restart the shop\'s server computer, before the paper book, and never for lgrai.app (#1701)', () => {
+    expect(html.indexOf('id="restart"')).toBeGreaterThan(0)
+    expect(html.indexOf('id="restart"')).toBeLessThan(html.indexOf('id="paper"'))
+    for (const lang of ['en', 'bg', 'de', 'mk']) {
+      const shop = shown(`?wait=1&lang=${lang}&kind=master&server=192.0.2.10`)
+      shop.after(119_999)
+      expect([shop.node('restart').hidden, shop.node('paper').hidden]).toEqual([true, true])
+      shop.after(120_000)
+      expect([shop.node('restart').hidden, shop.node('paper').hidden]).toEqual([false, false])
+      const cloud = shown(`?wait=1&lang=${lang}`)
+      cloud.after(3_600_000)
+      expect(cloud.node('restart').hidden).toBe(true)
+    }
+  })
+
   it('carries every string in all four locales (FR-14.33)', () => {
     // The page cannot import the catalogue — it is a plain file outside the Vue app — so its
     // strings live inline and still have to exist in all four languages.
@@ -68,9 +98,9 @@ describe('the bundled unreachable page', () => {
     // ⚠ Parsed per locale block rather than counted across the file: `offline:` also occurs in
     // the English prose ("Nothing works offline: …"), and a substring count quietly turns a
     // real coverage check into an assertion about punctuation.
-    const keys = ['title', 'body', 'offline', 'next', 'retry', 'diagnostics', 'goBack']
+    const keys = ['title', 'body', 'offline', 'next', 'retry', 'diagnostics', 'goBack', 'masterTitle', 'paper', 'restart']
 
-    for (const key of keys.filter(k => k !== 'goBack')) {
+    for (const key of keys.filter(k => k !== 'goBack' && k !== 'masterTitle')) {
       // English is the markup itself, via the anchor the script replaces.
       expect(html).toContain(`data-i18n="${key}"`)
     }
@@ -78,7 +108,8 @@ describe('the bundled unreachable page', () => {
     for (const locale of ['bg', 'de', 'mk']) {
       const start = html.indexOf(`${locale}: {`)
       expect({ locale, found: start >= 0 }).toEqual({ locale, found: true })
-      const block = html.slice(start, html.indexOf('}', start))
+      // To the locale's own closing brace: a string may hold one (`{to}`).
+      const block = html.slice(start).split(/\n    \}/)[0]
       const missing = keys.filter(k => !new RegExp(`\\b${k}:`).test(block))
       expect({ locale, missing }).toEqual({ locale, missing: [] })
     }

@@ -133,6 +133,9 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
         // FR-20.130: Windows' own check, which looks when the address is taken. Its supervisor says so (`arp_windows.rs`).
         byWindows: a.by === 'windows',
         notLookedAt: a.notLookedAt ?? null,
+        // #1701: its fixed address, which Windows found taken and does not use until the computer starts again. Of now,
+        // where the conflict is a record: gone at the first look that finds the address in use.
+        notUsed: a.notUsed ?? null,
       }
     : null
   // FR-20.15: whether the oplog keeps its thirty days, and why not, as the supervisor's routine last

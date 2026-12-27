@@ -232,17 +232,23 @@ pub(crate) fn set_status(v: serde_json::Value) {
 }
 
 /// What `lgr-server status` prints of the watch: that it is off, whatever it recorded before, the last
-/// conflict, and the part it does not look at. Nothing while it is on and has recorded none.
+/// conflict or what brings back a fixed address Windows does not use, and the part it does not look at. Nothing while it is on and has recorded none.
 pub fn status_line(check: &serde_json::Value) -> Option<String> {
     let off = (check["on"].as_bool() == Some(false)).then(|| format!("not watched: {}", check["reason"].as_str().unwrap_or("?")));
     let c = &check["conflict"];
-    let conflict = c.is_object().then(|| {
-        let said = |key: &str| c[key].as_str().unwrap_or("?").to_string();
-        // Windows does not always say whose the other is.
-        let other = Some(said("otherMac")).filter(|m| *m != mac_text(&[0; 6])).unwrap_or_else(|| "another machine".into());
-        let clone = if c["probableClone"].as_bool() == Some(true) { "  PROBABLY A CLONE" } else { "" };
-        format!("{} claimed by {other} since {} (last {}){clone}", said("address"), said("firstSeen"), said("at"))
-    });
+    let said = |key: &str| c[key].as_str().unwrap_or("?").to_string();
+    // Windows does not always say whose the other is.
+    let other = || Some(said("otherMac")).filter(|m| *m != mac_text(&[0; 6])).unwrap_or_else(|| "another machine".into());
+    let clone = if c["probableClone"].as_bool() == Some(true) { "  PROBABLY A CLONE" } else { "" };
+    let conflict = match check["notUsed"].as_str() {
+        // #1701: the other may be gone by now, and the record's last time is the address's own. A record of another
+        // address (this one could not be written) says nothing of it.
+        Some(address) if c["address"].as_str() == Some(address) => {
+            Some(format!("{address} not in use: Windows found {} at it (first seen {}, still not in use {}). {}{clone}", other(), said("firstSeen"), said("at"), crate::arp_windows::ADVICE))
+        }
+        Some(address) => Some(format!("{address} not in use: Windows found another machine at it. {}", crate::arp_windows::ADVICE)),
+        None => c.is_object().then(|| format!("{} claimed by {} since {} (last {}){clone}", said("address"), other(), said("firstSeen"), said("at"))),
+    };
     let part = check["notLookedAt"].as_str().map(|part| format!("not looked at: {part}"));
     let said: Vec<String> = [off, conflict, part].into_iter().flatten().collect();
     (!said.is_empty()).then(|| format!("  address  {}", said.join("; ")))
@@ -1180,6 +1186,22 @@ mod tests {
         let unnamed = conflict("00:00:00:00:00:00", false);
         assert_eq!(line(serde_json::json!({ "on": false, "reason": "shut", "conflict": unnamed })).as_deref(), Some("  address  not watched: shut; 192.0.2.10 claimed by another machine since A (last B)"));
         assert_eq!(line(serde_json::json!({ "on": true, "conflict": null, "notLookedAt": "the log" })).as_deref(), Some("  address  not looked at: the log"));
+    }
+
+    /// #1701: a fixed address Windows does not use: what to do about it, and no "claimed by", which the other may have ended.
+    #[test]
+    fn the_status_command_says_what_brings_a_fixed_address_back() {
+        let conflict = |mac: &str, clone: bool| serde_json::json!({ "address": "192.0.2.10", "otherMac": mac, "firstSeen": "A", "at": "B", "probableClone": clone });
+        let advice = "Windows does not take it back by itself: turn the other device off or give it another address, then restart this computer";
+        let line = |conflict: serde_json::Value| status_line(&serde_json::json!({ "on": true, "conflict": conflict, "notUsed": "192.0.2.10" })).unwrap();
+        assert_eq!(line(conflict("02:00:00:ab:cd:ef", false)), format!("  address  192.0.2.10 not in use: Windows found 02:00:00:ab:cd:ef at it (first seen A, still not in use B). {advice}"));
+        assert_eq!(line(conflict("00:00:00:00:00:00", true)), format!("  address  192.0.2.10 not in use: Windows found another machine at it (first seen A, still not in use B). {advice}  PROBABLY A CLONE"));
+        // The record could not be written, or is of another address: the advice alone.
+        for other in [serde_json::Value::Null, serde_json::json!({ "address": "192.0.2.77", "otherMac": "02:00:00:ab:cd:ef", "firstSeen": "A", "at": "B", "probableClone": true })] {
+            assert_eq!(line(other), format!("  address  192.0.2.10 not in use: Windows found another machine at it. {advice}"));
+        }
+        let shut = status_line(&serde_json::json!({ "on": false, "reason": "shut", "conflict": null, "notUsed": "192.0.2.10" })).unwrap();
+        assert!(shut.starts_with("  address  not watched: shut; 192.0.2.10 not in use") && shut.ends_with(advice), "{shut}");
     }
 
     const OURS: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
