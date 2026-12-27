@@ -229,17 +229,16 @@ impl Gates {
 }
 
 /// FR-20.137 (row 95): the gate the helper is woken at for a version, and that says whether a till kept a window from it:
-/// the one of the kind it chose, either before it chose, and the restart's where memory refuses the handover. ⚠ With
+/// the one of the kind it chose, either before it chose, and the restart's where memory refuses the handover. With
 /// either, a window is a till's only when a till kept both shut.
 pub fn wake_gate(gates: &Gates, prepared: Option<&install::Preparing>) -> Gate {
     let Some(Ok(handover)) = &gates.handover else { return gates.restart.clone() };
     match prepared {
         Some(p) if p.handover => handover.clone(),
         Some(_) => gates.restart.clone(),
-        None => match (&gates.restart, handover) {
-            (Gate::Closed { busy, .. }, Gate::Closed { reason, busy: held }) => Gate::Closed { reason: reason.clone(), busy: *busy && *held },
-            _ => Gate::Open,
-        },
+        // The restart's asks all that the handover's asks: where both are shut, the handover's answer is true of both.
+        None if gates.restart == Gate::Open => Gate::Open,
+        None => handover.clone(),
     }
 }
 
