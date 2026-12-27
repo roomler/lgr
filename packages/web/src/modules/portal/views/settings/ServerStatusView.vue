@@ -105,7 +105,7 @@
                 </template>
                 <!-- #356/#380: another machine at this server's LAN address; #373: the night restart open tills keep out. -->
                 <template v-if="s.supervisor?.addressCheck">
-                  <dt>{{ $t('serverStatus.address') }}</dt><dd :class="s.supervisor.addressCheck.conflict?.current ? 'text-error' : undefined" data-test="server-address">{{ addressText }}</dd>
+                  <dt>{{ $t('serverStatus.address') }}</dt><dd :class="addressIsWrong(s.supervisor.addressCheck) ? 'text-error' : undefined" data-test="server-address">{{ addressText }}</dd>
                 </template>
                 <template v-if="s.supervisor?.nightRestart">
                   <dt>{{ $t('serverStatus.restart') }}</dt><dd :class="s.supervisor.nightRestart.alarm ? 'text-error' : undefined" data-test="server-restart">{{ restartText }}</dd>
@@ -359,7 +359,7 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
 import { updateAlarmed, updateLine } from './update-line'
-import { addressLine, restartLine } from './server-lines'
+import { addressIsWrong, addressLine, restartLine } from './server-lines'
 import { keptCloudLeft, keptCloudRefusal, keptCloudRun, type KeptCloudRun } from './kept-cloud'
 import { oldCopyDocuments, oldCopyLastTry, oldCopyLine, oldCopyNameMatches, oldCopyRefusal, oldCopyShown, type OldCopy } from './old-copy-card'
 

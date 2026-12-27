@@ -357,6 +357,25 @@ test.describe('A filled cart', () => {
     expect(transactions).toHaveLength(1)
   })
 
+  // #1701: LGR Desktop's word that the shop's server does not answer. The notice says what brings it back, for as long as that is so.
+  test('a sale the shop\'s server did not answer says to restart its computer, and the next press ends it', async ({ page }) => {
+    await fillCart(page)
+    await onTheSale(page, route => route.fulfill({ status: 502, json: { code: 'server_unreachable', message: 'x' } }))
+    await page.getByTestId('complete-sale').click()
+    const said = page.getByTestId('sale-unknown')
+    await expect(said).toContainText('the sale may already be recorded', { timeout: 15000 })
+    await expect(said).toContainText("restart the server's computer")
+    // Another answer that never came says nothing of a server.
+    await page.unroute(SALE)
+    await onTheSale(page, route => route.fulfill({ status: 409, json: { code: 'idempotency_in_progress', message: 'x' } }))
+    await page.getByTestId('complete-sale').click()
+    await expect(said).not.toContainText("restart the server's computer", { timeout: 15000 })
+    await expect(said).toContainText('the sale may already be recorded')
+    await page.unroute(SALE)
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15000 })
+  })
+
   // #1566: the server that holds the printer took the sale and its answer was lost on the way (503): nothing is known, and
   // neither "nothing was changed" nor "recorded, without a receipt" is said.
   test('a sale whose printer\'s server stopped answering may be recorded, and the same press does not sell it twice', async ({ page }) => {
