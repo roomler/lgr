@@ -429,6 +429,7 @@ wants the slug and the id, and both must match.
 | `made_by_a_person` | an entry by hand, a group decided by the accountant, a cost she set, an asset, a payslip…: decide it with her, then make it in `<new>` or take it out by hand |
 | `pointed_at` | a document of the shop names a row that would go |
 | `home_has_no_backup` | `<new>` has no finished full backup that began after the last row of its books was written |
+| `home_changed`, `rows_added` | only of a run that was cut: `<new>` lost or changed a row, or `<home>` got one, since it began. Something imported meanwhile. Import the same files into `<new>` again; for rows in `<home>`, take the way back below and begin again |
 | `no_bundle`, `bundle_…` | the sealed bundle is missing, does not open, is another org's, or is older than a row |
 
 `chart` and `analytics` may differ and stop nothing: `<home>` keeps partners the accountant has since taken out of hers.
