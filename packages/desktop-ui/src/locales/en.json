@@ -323,9 +323,9 @@
     },
     "closing": {
       "title": "Close LGR?",
-      "text": "The page in the LGR window does not answer. Closed now, it loses what is not finished in it: a cart, a sale just begun, a form. If a question is open in the LGR window, go back and answer that one.",
+      "text": "The page in the LGR window does not answer. Closed now, it loses what is not finished in it: a cart, a sale just begun, a form. If a question is open in the LGR window, keep it open and answer that one.",
       "yes": "Close it all the same",
-      "no": "Go back"
+      "no": "Keep it open"
     }
   }
 }
