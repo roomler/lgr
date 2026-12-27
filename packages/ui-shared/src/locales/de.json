@@ -7047,6 +7047,12 @@
         }
       },
       "printerAwaited": "Der Drucker von {names} hat seit der Aktualisierung nicht geantwortet, deshalb warten die anderen Kassen mit Drucker. Prüfen Sie, ob er eingeschaltet und verbunden ist; sie fahren fort, sobald er antwortet.",
+      "printerHeld": {
+        "runs": "{names} läuft mit dieser Version, aber ihre Aktualisierung endete nicht als bestanden. Deshalb zählt ihr Drucker nicht, und die anderen Kassen mit Drucker warten. Schicken Sie sie zur vorherigen Version zurück und drücken Sie dann „Erneut freigeben“, falls die Version angehalten ist. Auch eine neuere Version beendet das Warten.",
+        "unheard": "{names} hat begonnen, diese Version zu installieren, und seitdem nichts von sich hören lassen, deshalb warten die anderen Kassen mit Drucker. Schalten Sie sie ein; sie fahren fort, sobald sie die vorherige Version meldet. Kommt sie nicht zurück, widerrufen Sie sie.",
+        "left": "{names} lief mit dieser Version und tut es nicht mehr, und kein Drucker hat unter ihr geantwortet, deshalb warten die anderen Kassen mit Drucker. Damit eine von ihnen sie versucht, drücken Sie „Anhalten“, dann „Erneut freigeben“."
+      },
+      "wentBack": "{names} ist von dieser Version zurückgekehrt und übernimmt sie nicht von selbst noch einmal. Das endet mit einer neueren Version oder wenn jemand diese auf der Kasse von Hand installiert.",
       "silentRefused": "Drucken bleibt gesperrt auf {names}, bis jede meldet, wie ihre letzte Aktualisierung ausgegangen ist, oder bis ihre Geräte freigegeben werden",
       "releaseDevices": "Geräte von {name} freigeben",
       "endTurn": "Reihe dieser Kasse beenden",

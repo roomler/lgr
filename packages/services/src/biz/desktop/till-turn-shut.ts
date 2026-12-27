@@ -76,26 +76,64 @@ const id = (x: unknown) => String(x)
  * nothing was installed: revoked, or heard since on another version. Not heard since, nobody can say: it counts.
  * A record from before the list has the flag alone: it counts when a till with a device passed, failed, was gone on
  * without or said a verdict, or runs the version now. So a rollout stuck before this update frees itself.
+ *
+ * #1672, *Release again* (`tookBeforeRelease`): the order begins afresh. A till that took the version before it counts only
+ * while it may still run it: its row runs it, or it began to install and was not heard since. One that went back holds
+ * nobody, so one other till with a device is the first again; that one counts for good, as every first does. A till no longer
+ * active holds nobody then either: a person has looked.
+ *
+ * Each till that counts, and why, for the Desktops page too: `turn`: its turn is held; `runs`: it runs the version now;
+ * `unheard`: it may have installed it, and was not heard since; `left`: it ran it and does not now, which only a *Release
+ * again* ends.
  */
-export async function deviceTillTookIt(r: IDesktopRollout): Promise<boolean> {
-  if (!r.deviceTillTook) return false
+export type TookWhy = 'turn' | 'runs' | 'unheard' | 'left'
+export async function tookBefore(r: IDesktopRollout): Promise<Array<{ desktopId: string; why: TookWhy }>> {
+  if (!r.deviceTillTook) return []
   const began = r.deviceTook ?? []
-  if (began.some(b => b.ran || b.turn === r.turn?.name)) return true
+  const released = r.tookBeforeRelease && new Set(r.tookBeforeRelease)
   // FR-20.128, rule 13: one gone on without at its check counts no more, but by a later turn of its own.
   const without = new Set((r.checks ?? []).filter(c => c.goneOn && !began.some(b => id(b.desktopId) === id(c.desktopId))).map(c => id(c.desktopId)))
-  const said = new Set([...r.passed, ...r.failed, ...r.skipped, ...(r.verdicts ?? [])].map(x => id(x.desktopId)))
+  const said = new Set(released ? [] : [...r.passed, ...r.failed, ...r.skipped, ...(r.verdicts ?? [])].map(x => id(x.desktopId)))
   const rows = await Desktop.find(
     { orgId: r.orgId, $or: [{ _id: { $in: [...said, ...began.map(b => id(b.desktopId))] } }, { status: 'active', appVersion: r.version }] },
     { status: 1, appVersion: 1, lastSeenAt: 1, fiscalDeviceIds: 1 },
   ).lean()
-  return rows.some(d => {
-    if (without.has(id(d._id))) return false
-    if (d.appVersion === r.version && (d.fiscalDeviceIds ?? []).length) return true
-    const mine = began.filter(b => id(b.desktopId) === id(d._id))
-    if (!mine.length) return said.has(id(d._id)) && (d.fiscalDeviceIds ?? []).length > 0
-    if (d.status !== 'active') return false
-    return !mine.every(b => d.lastSeenAt && new Date(d.lastSeenAt).getTime() > new Date(b.at).getTime() + LONG_AGO_MS)
+  const row = new Map(rows.map(d => [id(d._id), d]))
+  const why = (desktopId: string): TookWhy | null => {
+    const d = row.get(desktopId)
+    const mine = began.filter(b => id(b.desktopId) === desktopId)
+    if (mine.some(b => b.turn === r.turn?.name)) return 'turn'
+    const active = d?.status === 'active'
+    const runs = d?.appVersion === r.version && (d.fiscalDeviceIds ?? []).length > 0 && !without.has(desktopId)
+    if (runs && active) return 'runs'
+    if (mine.some(b => b.ran && !released?.has(b.turn))) return 'left'
+    if (!d || without.has(desktopId)) return null
+    if (runs && !released) return 'left'
+    if (!mine.length) return said.has(desktopId) && (d.fiscalDeviceIds ?? []).length > 0 ? 'left' : null
+    const heardSince = (at: Date) => !!d.lastSeenAt && new Date(d.lastSeenAt).getTime() > new Date(at).getTime() + LONG_AGO_MS
+    return active && mine.some(b => !b.ran && !heardSince(b.at)) ? 'unheard' : null
+  }
+  return [...new Set([...began.map(b => id(b.desktopId)), ...row.keys()])].flatMap(desktopId => {
+    const its = why(desktopId)
+    return its ? [{ desktopId, why: its }] : []
   })
+}
+
+export const deviceTillTookIt = async (r: IDesktopRollout): Promise<boolean> => (await tookBefore(r)).length > 0
+
+/**
+ * What *Release again* writes so that the order begins afresh (#1672): the turns taken before it, the tills that failed (their
+ * shells take the version by themselves no more), and no first till where the one named is among them.
+ */
+export function orderAfresh(r: IDesktopRollout): { set: Record<string, unknown>; unset: Record<string, unknown> } {
+  const failed = new Map([...(r.failedBeforeRelease ?? []), ...r.failed.map(f => f.desktopId)].map(x => [id(x), x]))
+  return {
+    set: {
+      ...(r.deviceTillTook ? { tookBeforeRelease: (r.deviceTook ?? []).map(b => b.turn) } : {}),
+      ...(failed.size ? { failedBeforeRelease: [...failed.values()] } : {}),
+    },
+    unset: r.firstTillId && r.failed.some(f => id(f.desktopId) === id(r.firstTillId)) ? { firstTillId: '' } : {},
+  }
 }
 
 /** A word of a till about its turn: `give_back` says nothing was installed under it, any other that it was. */

@@ -7047,6 +7047,12 @@
         }
       },
       "printerAwaited": "The printer of {names} has not answered since its update, so the other tills with a printer wait. Check that it is switched on and connected; they go on once it answers.",
+      "printerHeld": {
+        "runs": "{names} runs this version, but its update did not end as passed, so its printer does not count, and the other tills with a printer wait. Send it back to the version before, then press Release again if the version is stopped. A newer version ends it too.",
+        "unheard": "{names} began to install this version and has not been heard from since, so the other tills with a printer wait. Switch it on; they go on once it reports the version before. If it will not come back, revoke it.",
+        "left": "{names} ran this version and no longer does, and no printer has answered under it, so the other tills with a printer wait. To let one of them try it, press Stop, then Release again."
+      },
+      "wentBack": "{names} went back from this version and does not take it again by itself. A newer version ends that, or somebody who installs this one on that till by hand.",
       "silentRefused": "Printing stays refused on {names} until each reports how its last update ended, or until its devices are released",
       "releaseDevices": "Release the devices of {name}",
       "endTurn": "End this till's turn",

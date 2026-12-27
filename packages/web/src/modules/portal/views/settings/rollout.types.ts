@@ -20,6 +20,10 @@ export interface Rollout {
     back?: { by: string; to: string | null }
   }
   passed: string[]; failed: Array<{ desktopId: string; reason: string | null }>; skipped: string[]; waiting: Array<{ desktopId: string; since: string; reason: string }>; printerAwaited?: string[]
+  /** #1672: the tills that hold the others with a printer, no answer of theirs awaited, and why; absent from a server from before it. */
+  printerHeld?: { desktopId: string; why: 'runs' | 'unheard' | 'left' }[]
+  /** #1672: the tills that went back from this version: they take it by themselves no more. */
+  wentBack?: string[]
   /** Tills gone on without whose printing stays refused until each says a word naming that turn, or its devices are released. */
   silentRefused?: string[]
   /** #1488: tills that crash-loop on this version with no way back. */
