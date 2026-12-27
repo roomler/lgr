@@ -19,7 +19,8 @@ with Enter, so a scan in that moment closed the window with its cart.
 - The page's question and the shell's stood side by side in one order: the page hangs after it was asked to leave, *no* to the shell, the
   X again, the page wakes up. The second X joins the first one's asking now.
 - *Open LGR* pressed twice while the server answers slowly tried to make a second window, and a close under way lost its window over it.
-  The window is looked for once more after the server answered.
+  The window is looked for once more after the server answered, and one is made at a time: a server that was stuck answers both
+  presses together, and there were two windows, the second with an X that did nothing.
 
 ## An organisation whose first journaling is cut is journaled by the next tick (2026-12-27, FR-20.61, FR-20.70, #1681)
 

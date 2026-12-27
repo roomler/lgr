@@ -680,6 +680,11 @@ fn the_app_only_calls() {
     let make = body(web, "make_or_focus");
     let at = |what: &str| make.rfind(what).unwrap_or_else(|| panic!("{what}"));
     assert!(at("presence::probe(") < at("if focus_open(app) {") && at("if focus_open(app) {") < at("= new_window(app, "));
+    // And one at a time, the page for a server that cannot be reached too: two answers that come together made two windows.
+    assert!(at("presence::probe(") < at("let _one = MAKING.lock()") && at("let _one = MAKING.lock()") < at("return open_unreachable("));
+    // The box has our words on Windows only with this feature, whatever the plugin's own rfd is built with.
+    let deps = include_str!("../Cargo.toml");
+    assert!(deps.lines().any(|l| l.starts_with("rfd = ") && l.contains("\"common-controls-v6\"")));
     // The page is asked whether it lives before it is asked to leave, by both who ask it.
     once(web, "eval_with_callback(closing::LIVES", 1);
     once(web, "eval_with_callback(closing::LEAVE", 1);

@@ -384,6 +384,12 @@ fn make_or_focus(app: &AppHandle, server_url: &str, start_path: Option<&str>) ->
         crate::presence::Link::Unreachable
     });
 
+    // ⚠ One window is made at a time (#1683): *Open LGR* pressed twice, and the server answers both together. The other one
+    // waits here, and finds the window below. Every caller has a thread of its own, or runs before the event loop does, so
+    // whoever makes the window is never waited for by the loop it needs.
+    static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = MAKING.lock().unwrap_or_else(|p| p.into_inner());
+
     if reachable {
         // #767: Open LGR found the server. Presence or the bridge, if either is still waiting out
         // its backoff, tries now.

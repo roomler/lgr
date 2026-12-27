@@ -41,6 +41,8 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/n
   Windows, open LGR at the start) are not saved then. The next start is registered and opens LGR.
 - ⚠ **`make_or_focus` looks for the window again after it asked the server**: *Open LGR* pressed twice would build a second one,
   which fails, and the window that is there gets a new number. A close under way then takes it for another window, and is dropped.
+  It makes one window at a time (`MAKING`): two answers within 50 ms made two windows, and the X of the second did nothing. Never
+  open the window from the event loop's own thread: it would wait for a window that needs that loop.
 - ⚠ **"Its question stands" is read off the window on Windows**: WebView2 shows it in a window of its own and disables the LGR
   window under it (`TillWindow::question`). The script alone cannot tell a question from a page that hangs. Elsewhere it is `Unsure`,
   and the shell asks only at a second press.
