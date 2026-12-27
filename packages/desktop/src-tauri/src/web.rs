@@ -12,6 +12,7 @@
 //! `main`), so an `invoke` from the cloud app is refused by the ACL rather than by anything in
 //! this file. Nothing here may weaken that.
 
+use crate::closing;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
@@ -762,7 +763,7 @@ pub fn finish_desktop_oauth(app: &AppHandle, code: &str) {
 fn act_on_shell_request(app: &AppHandle, action: ShellAction) {
     if action == ShellAction::Close {
         // ⚠ Only while the shell asks for it, and not from inside the webview's own event.
-        if CLOSE_ASKED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if PAGE_ASK.leaves() {
             log(app, "lgr-web: left by its page, closing");
             let app = app.clone();
             std::thread::spawn(move || close(&app));
@@ -812,42 +813,116 @@ pub fn reload(app: &AppHandle) {
     }
 }
 
-/// The till's page is asked to leave (`TillWindow::ask`), and has not answered.
-static CLOSE_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// When its script came back: at once where nothing was asked, else once the person answered.
-static CLOSE_ANSWERED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// The till's page is asked to leave (`TillWindow::ask_page`), and what it answered.
+static PAGE_ASK: closing::PageAsk = closing::PageAsk::new();
+/// The close that a person began.
+static CLOSING: closing::Closing = closing::Closing::new();
 
-/// ⚠ A navigation, never `destroy` or a close of the window: only a page that is left runs `beforeunload`, where the
-/// till asks about its cart and a form keeps its edits. It goes nowhere: `handle_navigation` takes it.
-const LEAVE: &str = "window.location.href = 'lgr-shell://close'";
+/// #1671: a person closes a window, or quits. The page of `lgr-web` is asked first (`closing.rs`, which decides).
+/// False: there is no such window, and the caller goes on at once, as it always did.
+pub fn person_closes(app: &AppHandle, what: closing::What) -> bool {
+    if app.get_webview_window(WEB_LABEL).is_none() {
+        return false;
+    }
+    let app = app.clone();
+    // ⚠ Off the main thread, which the page, its question and the window need.
+    std::thread::spawn(move || closing::person_closes(&CLOSING, &TillWindow(&app), what));
+    true
+}
 
-/// `lgr-web`, as a way back closes it (`back_desk::close_window`, which decides).
+/// `lgr-web`, as a person (`closing::person_closes`) or a way back (`back_desk::close_window`) closes it.
 pub struct TillWindow<'a>(pub &'a AppHandle);
+
+impl TillWindow<'_> {
+    /// Whether a question of the page stands on the screen. ⚠ WebView2 shows one in a window of its own, over the LGR
+    /// window, which it disables meanwhile. Elsewhere nothing says it.
+    fn question(&self) -> Option<bool> {
+        let w = self.0.get_webview_window(WEB_LABEL).filter(|_| cfg!(windows))?;
+        w.is_enabled().ok().map(|on| !on)
+    }
+    /// Is the page alive? Then it is asked to leave. ⚠ In two steps (`closing::LIVES`), and one asking at a time.
+    fn ask_page(&self) {
+        let (Some(w), Some(id)) = (self.0.get_webview_window(WEB_LABEL), PAGE_ASK.begin()) else { return };
+        let page = w.clone();
+        let _ = w.eval_with_callback(closing::LIVES, move |said| {
+            if PAGE_ASK.lives(id, &said) {
+                let page = page.clone();
+                // (not from inside the webview's own event)
+                std::thread::spawn(move || {
+                    let _ = page.eval_with_callback(closing::LEAVE, move |said| PAGE_ASK.came_back(id, &said, std::time::Instant::now()));
+                });
+            }
+        });
+    }
+}
+
+impl closing::Shell for TillWindow<'_> {
+    fn open(&self) -> bool {
+        self.0.get_webview_window(WEB_LABEL).is_some()
+    }
+    fn ask(&self) {
+        self.ask_page();
+    }
+    fn look(&self) -> closing::Look {
+        PAGE_ASK.look(std::time::Instant::now(), self.question())
+    }
+    fn front(&self) {
+        crate::back_desk::LgrWindow::front(self);
+    }
+    fn forget(&self) {
+        PAGE_ASK.over();
+    }
+    fn destroy(&self) {
+        close(self.0);
+    }
+    fn close_anyway(&self) -> bool {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        let words = closing::words(&crate::settings::load(self.0).locale, &closing::system_language());
+        let mut ask = self.0.dialog().message(words.text).title(words.title).kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancelCustom(words.yes, words.no));
+        if let Some(w) = self.0.get_webview_window(WEB_LABEL) {
+            ask = ask.parent(&w);
+        }
+        ask.blocking_show()
+    }
+    fn finish(&self, what: closing::What) {
+        crate::person_closed(self.0, what);
+    }
+    fn now(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+    fn pause(&self) -> bool {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        !self.0.state::<crate::AppState>().stop.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn note(&self, msg: &str) {
+        log(self.0, &format!("lgr-web: {msg}"));
+    }
+}
 
 impl crate::back_desk::LgrWindow for TillWindow<'_> {
     fn open(&self) -> bool {
         self.0.get_webview_window(WEB_LABEL).is_some()
     }
     fn ask(&self) {
-        let answered = || CLOSE_ANSWERED.lock().unwrap_or_else(|p| p.into_inner());
-        *answered() = None;
-        CLOSE_ASKED.store(true, std::sync::atomic::Ordering::SeqCst);
         self.front();
-        if let Some(w) = self.0.get_webview_window(WEB_LABEL) {
-            let _ = w.eval_with_callback(LEAVE, move |_| *answered() = Some(std::time::Instant::now()));
-        }
+        self.ask_page();
     }
     fn front(&self) {
         if let Some(w) = self.0.get_webview_window(WEB_LABEL) {
             let _ = w.show();
             let _ = w.unminimize();
-            let _ = w.set_focus();
+            // ⚠ Never the window under its own question: the keyboard would be in neither.
+            if !focus_question(&w) {
+                let _ = w.set_focus();
+            }
         }
     }
     fn stays(&self) -> bool {
-        // (a page that does leave says so within that second)
-        let back = CLOSE_ANSWERED.lock().unwrap_or_else(|p| p.into_inner()).is_some_and(|at| at.elapsed().as_secs() >= 1);
-        back && CLOSE_ASKED.swap(false, std::sync::atomic::Ordering::SeqCst)
+        let stays = matches!(PAGE_ASK.look(std::time::Instant::now(), self.question()), closing::Look::Stays | closing::Look::NoLeave);
+        if stays {
+            PAGE_ASK.over();
+        }
+        stays
     }
     fn destroy(&self) {
         close(self.0);
@@ -858,10 +933,31 @@ impl crate::back_desk::LgrWindow for TillWindow<'_> {
     }
 }
 
+/// The question that stands over the window `w`, its page's or the shell's, has the keyboard. False: there is none.
+#[cfg(windows)]
+fn focus_question(w: &tauri::WebviewWindow) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, SetForegroundWindow, GW_ENABLEDPOPUP};
+    if w.is_enabled().unwrap_or(true) {
+        return false;
+    }
+    let Ok(h) = w.hwnd() else { return false };
+    // SAFETY: both take any window handle, one that is gone too.
+    unsafe {
+        let over = GetWindow(h.0 as _, GW_ENABLEDPOPUP);
+        !over.is_null() && over != h.0 as _ && SetForegroundWindow(over) != 0
+    }
+}
+#[cfg(not(windows))]
+fn focus_question(_: &tauri::WebviewWindow) -> bool {
+    false
+}
+
 /// Close `lgr-web` if it exists. A hidden signed-in webview would show the previous shift's
-/// user (C10's trap), so it is destroyed rather than hidden.
+/// user (C10's trap), so it is destroyed rather than hidden. ⚠ Its page asks nothing: a person's close is
+/// `person_closes`.
 pub fn close(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(WEB_LABEL) {
+        PAGE_ASK.going();
         let _ = w.destroy();
     }
 }
@@ -1015,7 +1111,7 @@ mod tests {
         assert_eq!(decide("lgr-shell://retry"), NavDecision::Shell(ShellAction::RetryNow));
         assert_eq!(decide("lgr-shell://diagnostics"), NavDecision::Shell(ShellAction::Diagnostics));
         // Any page may bring this one; it does something only while the shell asked for it.
-        assert_eq!(decide(LEAVE.split('\'').nth(1).unwrap()), NavDecision::Shell(ShellAction::Close));
+        assert_eq!(decide(closing::LEAVE.split('\'').find(|s| s.starts_with("lgr-shell:")).unwrap()), NavDecision::Shell(ShellAction::Close));
         // Case folding, because a webview may normalise the host.
         assert_eq!(decide("lgr-shell://RETRY"), NavDecision::Shell(ShellAction::RetryNow));
     }
