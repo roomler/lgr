@@ -32,6 +32,25 @@ Signed by the engineer. One line that is not true moves the date.
 | 11 | What НАП must be told about the software's change is agreed with the accountant, with its date | Admin | in writing |
 | 12 | **The paper receipt book** (кочан), stamped and numbered, in the drawer of every till | Admin | seen, section 6 |
 
+### The evening the books leave the shop
+
+**Friday 8 January 2027, after closing**, a week before the setup day; the last evening for it is the 12th. Only for a
+shop that keeps its company's books or payroll: line 7 above, and the move's check of the books, stay red until it is
+done. The method, each command and what a refusal means are in
+[`books-split-rollout.md`](books-split-rollout.md), section 8; it needs the release that carries them (#1718).
+
+| # | What | Who | How it is seen | Measured |
+|---|---|---|---|---|
+| 1 | Before the evening: the books' new home, which is no store, stands filled beside the shop, and the proof of it was read | Operator | the dry run names nothing but the missing bundle | |
+| 2 | The last import into both, and a backup of the new home begun after it | Operator | "completed" on its Backups page | |
+| 3 | The sealed bundle of the shop, opened again with the key, and a copy off the cluster | Operator | the tool's own last line; the copy's size | |
+| 4 | The dry run, read whole | Operator | "Nothing stands in the way." Anything else ends the evening here, with nothing changed | |
+| 5 | The books taken out of the shop, and the link switched to the new home | Operator | "left of the books: 0"; the link's dry run says "already" | |
+| 6 | The preflight of the move | Operator | the checks of the books and of the personal data pass | |
+
+Begin it only if it ends before the night's jobs, at 04:00. The way back is the old link and the same import again,
+never the shop's bundle, which would take its documents back to that evening too.
+
 ⚠ The preflight of the move can be read at any time and changes nothing. Read it on the day the server is
 linked, not on the evening: every line that fails is work for a day, not for a night.
 
