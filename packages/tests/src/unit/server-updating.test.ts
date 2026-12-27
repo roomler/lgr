@@ -1,4 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { Glob } from 'bun'
 import { memoryStorage } from '../helpers/vue-harness'
 import bg from '../../../ui-shared/src/locales/bg.json'
 import de from '../../../ui-shared/src/locales/de.json'
@@ -8,7 +11,7 @@ import mk from '../../../ui-shared/src/locales/mk.json'
 const storage = memoryStorage()
 localStorage.setItem('lgr_locale', 'en')
 const { setSession } = await import('ui-shared/session/session')
-const { createHttpClient, saysLost, setRefusalTranslator } = await import('ui-shared/composables/useHttpClient')
+const { createHttpClient, saysLost, SERVER_UPDATING_CODE, setRefusalTranslator } = await import('ui-shared/composables/useHttpClient')
 const { createIdempotentAction, isOutcomeUnknown } = await import('ui-shared/composables/idempotency')
 const { refusalWords } = await import('ui-shared/composables/refusal-words')
 const { useSnackbar } = await import('ui-shared/composables/useSnackbar')
@@ -153,6 +156,30 @@ describe('nothing else is sent again', () => {
   })
 })
 
+it('a request given up on ends the wait itself, not at its end', async () => {
+  globalThis.setTimeout = realTimeout
+  const gone = new AbortController()
+  const { client, sent } = serverSays(updating(), { status: 200 })
+  const asked = outcome(client.get('/org/o1/x', { signal: gone.signal }))
+  realTimeout(() => gone.abort(), 20)
+  const began = performance.now()
+  expect([(await asked).error?.code, sent.length]).toEqual(['ERR_CANCELED', 1])
+  expect(performance.now() - began).toBeLessThan(2000)
+})
+
+/** ⚠ The code says "never sent". Said of a request that may have run, it books a sale twice. */
+it('the ingress says the code the client knows, and nothing else of LGR says it', () => {
+  const root = join(import.meta.dir, '../../../..')
+  expect(readFileSync(join(root, 'packages/server/src/ingress.rs'), 'utf8')).toContain(`pub const HOLD_CODE: &str = "${SERVER_UPDATING_CODE}";`)
+  const files = ['packages/*/src/**/*.{ts,vue,rs}', 'packages/desktop/src-tauri/src/**/*.rs'].flatMap(g => [...new Glob(g).scanSync({ cwd: root })])
+  expect(files.length).toBeGreaterThan(1000)
+  const says = files
+    .map(p => p.replaceAll('\\', '/'))
+    .filter(p => !p.startsWith('packages/tests/') && !p.includes('/node_modules/'))
+    .filter(p => readFileSync(join(root, p), 'utf8').includes(SERVER_UPDATING_CODE))
+  expect(says.sort()).toEqual(['packages/server/src/ingress.rs', 'packages/ui-shared/src/composables/idempotency.ts', 'packages/ui-shared/src/composables/useHttpClient.ts'])
+})
+
 describe('the same person in the same org, or not at all', () => {
   it('a newer token of the same session goes with the second send', async () => {
     const { client, sent } = serverSays(updating(), { status: 200 })
@@ -179,6 +206,13 @@ describe('the same person in the same org, or not at all', () => {
     const { client, sent } = serverSays(updating(), { status: 200 })
     expect((await outcome(client.post('/auth/login', { username: 'a' }))).status).toBe(200)
     expect(sent.map(s => s.bearer)).toEqual(['', ''])
+  })
+
+  it('and not once somebody is: it was nobody\'s request', async () => {
+    setSession('', null)
+    const { client, sent } = serverSays(updating(), { status: 200 })
+    meanwhile = () => signIn('p1')
+    expect([(await outcome(client.post('/auth/login', { username: 'a' }))).status, sent.length]).toEqual([503, 1])
   })
 })
 

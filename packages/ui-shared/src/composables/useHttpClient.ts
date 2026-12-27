@@ -91,11 +91,11 @@ function resendAfter(error: any): number | null {
   return /^\d+$/.test(String(said)) ? Math.min(Number(said) * 1000, RESEND_WAIT_MS) : RESEND_WAIT_MS
 }
 
-/** Whether this tab is still whose request it was. One that nobody was signed in for stays anybody's. */
+/** Whether this tab is still whose request it was: the same person in the same org, or nobody still. */
 function stillTheirs(config: RetriableConfig): boolean {
   const sent = bearerOf(config)
   const held = getToken()
-  return !sent || held === sent || sameSession(decodeClaims(held), decodeClaims(sent))
+  return held === sent || sameSession(decodeClaims(held), decodeClaims(sent))
 }
 
 /** The wait, ended at once when the caller gives the request up: the next send then ends as given up. */

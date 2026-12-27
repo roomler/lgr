@@ -168,6 +168,13 @@ describe('a read that fails', () => {
     seen = () => 'not asked'
     await pass(30_000)
     expect(since(0)).toEqual([15_000, 30_000])
+    // In the minute too: a tab hidden for a moment is no word that the printer is back.
+    seen = () => 'away'
+    await pass(15_000)
+    since(0)
+    seen = () => 'not asked'
+    await pass(4000)
+    expect(since(45_000)).toEqual([2000, 4000])
   })
 })
 
