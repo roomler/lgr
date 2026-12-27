@@ -5,6 +5,7 @@ import { homeOf } from 'db/home/home'
 import { inviteUrl, isEmailAddress, mailInvite } from '../invite-email.service.js'
 import { normalizeEmail } from '../identity/email.js'
 import { settleJoin } from '../identity/member-join.service.js'
+import { relayEnabled } from './mail-relay.service.js'
 
 /**
  * FR-20.42 (B29, the cloud's half): an invitation that an administrator made on a linked server.
@@ -18,6 +19,11 @@ import { settleJoin } from '../identity/member-join.service.js'
  * - invite in the name of someone global does not know as an active member there ({@link inviterOf});
  * - put a word of its own into the mail: the org's name is global's row, the inviter's name global's
  *   person, and the role is never judged and never mailed.
+ *
+ * FR-20.132 (#1674): "Mail" of the Servers page ({@link relayEnabled}) governs these mails too. Off for the org on this
+ * server, a newcomer's invitation is recorded and NOT mailed: the answer says why (`mailReason`) and has its link, which
+ * the administrator hands over, so a shop whose mail is off (the default at Control) still takes people on. A member's
+ * (B40) is refused `relay_disabled`: its link is shown to nobody, so without the mail nobody would ever receive it.
  *
  * ⚠ No refusal here is 404: a 404 from these routes means the cloud does not have them, which is how
  * a server of a newer release tells an older cloud.
@@ -178,13 +184,19 @@ async function spendMailBudget(nodeId: string, orgId: string, key: string, now: 
   })
 }
 
+/** The org's mail through lgrai.app is off for this server: a member's refusal, and why a newcomer's was not mailed. */
+const RELAY_DISABLED = 'relay_disabled'
+
 /**
  * What route 1 answers for a recorded invitation, the first time and every time after. B40: never the link of one that
  * names a membership (`existingMember`): whoever opens it can take that membership, so it goes only by mail, to the
  * member's address, and never to the inviter, who could otherwise accept it with an account of their own at that address.
  */
-function recorded(row: any, mail: 'sent' | 'not_sent'): InviteRelayAnswer {
-  return { status: 200, body: { state: 'recorded', inviteId: String(row._id), expiresAt: row.expiresAt, mail, ...(row.existingMember === true ? {} : { link: inviteUrl(row.code) }) } }
+function recorded(row: any, outcome: unknown = row.mailOutcome): InviteRelayAnswer {
+  // `mail` keeps its two words, which every server knows: why it did not go stands beside it, and an older one drops it.
+  const mail = outcome === 'sent' ? 'sent' : 'not_sent'
+  const why = outcome === RELAY_DISABLED ? { mailReason: RELAY_DISABLED } : {}
+  return { status: 200, body: { state: 'recorded', inviteId: String(row._id), expiresAt: row.expiresAt, mail, ...why, ...(row.existingMember === true ? {} : { link: inviteUrl(row.code) }) } }
 }
 
 /**
@@ -268,7 +280,7 @@ async function repeatOf(node: any, body: ProposeInviteBody, now = new Date()): P
     const own: any = await Invite.findOne({
       orgId: body.orgId, offerId: body.offerId, $or: [{ proposalId: body.proposalId }, { replacedProposalId: body.proposalId }],
     }).lean().exec()
-    if (own) return sameAs(own) ? recorded(own, own.mailOutcome === 'sent' ? 'sent' : 'not_sent') : refuse(409, 'proposal_conflict', 'Another invitation was recorded under this id.')
+    if (own) return sameAs(own) ? recorded(own) : refuse(409, 'proposal_conflict', 'Another invitation was recorded under this id.')
   }
   // ⚠ In this order: read before it, the row may be the spent one that a twin of this proposal replaces in between, and this
   // one would be answered with an invitation that no longer stands.
@@ -285,7 +297,7 @@ async function repeatOf(node: any, body: ProposeInviteBody, now = new Date()): P
     }
     return refuse(409, 'proposal_conflict', 'Another invitation was recorded under this id.')
   }
-  return recorded(row, row.mailOutcome === 'sent' ? 'sent' : 'not_sent')
+  return recorded(row)
 }
 
 /**
@@ -358,6 +370,10 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
   // The id names the membership the join will make, or (B40) the one the server holds already.
   const taken = await memberIdRefusal(body)
   if (taken) return taken
+  const mailOn = relayEnabled(node, body.orgId, 'mail')
+  if (!mailOn && body.existingMember === true) {
+    return refuse(403, 'relay_disabled', "Mail through lgrai.app is off for this server, and a member's invitation goes only by mail: nothing was recorded. An admin of the organization turns it on, on lgrai.app's Servers page.")
+  }
   const overBudget = await mailBudgetRefusal(String(node._id), now)
   if (overBudget) return overBudget
 
@@ -378,6 +394,8 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
     ...(body.roleLabel !== undefined ? { roleLabel: body.roleLabel } : {}),
     ...(body.existingMember === true ? { existingMember: true } : {}),
     ...(body.offerId !== undefined ? { offerId: body.offerId } : {}),
+    // With the row, never after it: a repeat says the same whichever way the switch goes since.
+    ...(mailOn ? {} : { mailOutcome: RELAY_DISABLED }),
   }
   // #1464 mend 2: a request that changed the row under the id meanwhile (a late revoke of the stray this one renews)
   // sends the insert round once more, as the rows now stand; a second such round is answered in our words, never a 500.
@@ -390,8 +408,9 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
   const row = placed.row
   // A row that took the id from another, in this round or the one before, is a renewal: its mail counts on its own.
   const renewal = placed.replaced || ('again' in first && first.replaced)
-  // Spent before the mail: an invitation counts whether or not its mail went.
+  // Spent before the mail: an invitation counts whether or not its mail went, or its server's mail is off.
   await spendMailBudget(String(node._id), body.orgId, renewal ? `${body.proposalId}/${String(row._id)}` : body.proposalId, now)
+  if (!mailOn) return recorded(row)
 
   // Global's template: its org row's name and its person's name. The server's words never reach the mail.
   const org: any = await Org.findById(body.orgId, { name: 1, 'settings.locale': 1, 'settings.timezone': 1 }).lean().exec()

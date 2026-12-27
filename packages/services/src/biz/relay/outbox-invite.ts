@@ -23,6 +23,14 @@ export type InviteVerdict =
   | { verdict: 'wait'; delay: 'backoff' | 'minute'; reason: string }
   | { verdict: 'failed'; answer: Record<string, unknown>; reason: string }
 
+/**
+ * FR-20.132 (#1674): why the cloud did not mail an invitation it recorded (`relay_disabled`: the organisation's mail is off
+ * for this server), when it says so. A cloud before it names no reason, and then there is none to keep.
+ */
+export function mailReasonOf(answer: Record<string, unknown>): { mailReason?: string } {
+  return typeof answer.mailReason === 'string' ? { mailReason: answer.mailReason } : {}
+}
+
 /** An expiry the cloud sent as text, kept as a date (the list compares it with now); anything else as it came. */
 function dated(value: unknown): unknown {
   if (typeof value !== 'string') return value
@@ -39,7 +47,7 @@ export function inviteVerdict(status: number, body: unknown, statusText = ''): I
   if (status >= 200 && status < 300 && answer.state === 'recorded') {
     return {
       verdict: 'sent',
-      answer: { status, state: 'recorded', inviteId: answer.inviteId, expiresAt: dated(answer.expiresAt), mail: answer.mail, link: answer.link },
+      answer: { status, state: 'recorded', inviteId: answer.inviteId, expiresAt: dated(answer.expiresAt), mail: answer.mail, ...mailReasonOf(answer), link: answer.link },
     }
   }
   if (status === 404) return { verdict: 'wait', delay: 'backoff', reason: `${CLOUD_TOO_OLD}: lgrai.app does not take invitations from a server yet (${detail})` }

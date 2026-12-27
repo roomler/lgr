@@ -3,7 +3,7 @@ import { Identity, Org, Outbox, User } from 'db/models'
 import { paginateQuery } from '../../utils/pagination.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { ACCEPTED_FIRST, REVOKE_FIRST, refusal, revokeConfirmed, waitEnded, type RouteAnswer } from './invite-proposal.service.js'
-import { CLOUD_TOO_OLD, CLOUD_UNREACHABLE } from './outbox-invite.js'
+import { CLOUD_TOO_OLD, CLOUD_UNREACHABLE, mailReasonOf } from './outbox-invite.js'
 import { invitationOf, postRevoke } from './outbox-revoke.js'
 import { GIVE_UP_DAYS, LEASE_MS, SEND_NOW_TIMEOUT_MS, readNodeToken } from './outbox-worker.js'
 
@@ -29,8 +29,9 @@ function reasonOf(lastError: unknown): string | undefined {
 /**
  * One item as the list shows it:
  * - `waiting`: not answered yet, with its last reason when it has one;
- * - `active`: recorded by the cloud, with the expiry, whether the mail went, and the link (B40: never the link of a
- *   member's invitation, `existingMember`: whoever opens it takes that membership, so it goes only by mail);
+ * - `active`: recorded by the cloud, with the expiry, whether the mail went (`mailReason`: why not, #1674), and the
+ *   link (B40: never the link of a member's invitation, `existingMember`: whoever opens it takes that membership, so it
+ *   goes only by mail);
  * - `expired`: recorded and past its expiry (the link is gone with it);
  * - `refused`: the cloud's refusal, by its code;
  * - `not_sent`: no answer in {@link GIVE_UP_DAYS} days, never sent again, with its last reason;
@@ -77,7 +78,7 @@ export function listedInvite(item: any, now: Date, name?: string, roleless?: boo
       }
     case 'sent': {
       const ended = new Date(a.expiresAt).getTime() <= now.getTime()
-      return { ...row, state: ended ? 'expired' : 'active', expiresAt: a.expiresAt, mail: a.mail, ...(ended || p.existingMember === true ? {} : { link: a.link }) }
+      return { ...row, state: ended ? 'expired' : 'active', expiresAt: a.expiresAt, mail: a.mail, ...mailReasonOf(a), ...(ended || p.existingMember === true ? {} : { link: a.link }) }
     }
     case 'failed':
       return typeof a.code === 'string'

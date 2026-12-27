@@ -13,6 +13,8 @@ export const CODES = [
   // The cloud's, passed on by a linked server.
   'org_not_on_node', 'invalid_role_label', 'already_member', 'already_invited', 'member_id_taken', 'proposal_conflict', 'member_person_known', 'member_person_untold',
   'already_accepted', 'unknown_proposal', 'invite_not_current', 'not_home', 'clone_alarm', 'rate_limited',
+  // FR-20.132 (#1674): a member's invitation goes only by mail, and the organisation's mail is off for this server.
+  'relay_disabled',
   // #1464 mend 2: a 503, which the server's worker retries; words for the one a person ever sees.
   'proposal_busy',
 ] as const

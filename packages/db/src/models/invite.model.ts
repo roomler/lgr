@@ -33,8 +33,11 @@ export interface IInvite extends Document {
   inviterIdentityId?: Types.ObjectId
   /** The role's name as the server shows it: letters, digits and spaces, shown on global's page, never mailed. */
   roleLabel?: string
-  /** Whether global's mail went. Absent: global stopped before it knew, and a repeat answers `not_sent`. */
-  mailOutcome?: 'sent' | 'not_sent'
+  /**
+   * Whether global's mail went. Absent: global stopped before it knew, and a repeat answers `not_sent`. `relay_disabled`
+   * (FR-20.132, #1674): never mailed, the org's mail through lgrai.app being off for the server; answered `not_sent`, with why.
+   */
+  mailOutcome?: 'sent' | 'not_sent' | 'relay_disabled'
   /**
    * B40: the invitation names a membership its server already holds, made there before B29 for a person global
    * never sanctioned. `proposalId` is that membership's id. Accepting it gives that membership its person and
@@ -115,7 +118,7 @@ const inviteSchema = new Schema<IInvite>(
     proposalId: { type: Schema.Types.ObjectId },
     inviterIdentityId: { type: Schema.Types.ObjectId, ref: 'Identity' },
     roleLabel: { type: String, maxlength: 120 },
-    mailOutcome: { type: String, enum: ['sent', 'not_sent'] },
+    mailOutcome: { type: String, enum: ['sent', 'not_sent', 'relay_disabled'] },
     existingMember: { type: Boolean },
     replacedProposalId: { type: Schema.Types.ObjectId },
     offerId: { type: Schema.Types.ObjectId },
