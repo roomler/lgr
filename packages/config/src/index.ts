@@ -624,8 +624,11 @@ export const config = {
      *
      * ⚠ Enforcement reads the desktop's STORED `appVersion` (reported at enroll and by
      * `PUT /self`), and a desktop that has never reported one does NOT satisfy a configured
-     * minimum — see `meetsMinimum`. That is the fail-closed direction, and it is recoverable:
-     * the machine updates and re-enrolls.
+     * minimum — see `meetsMinimum`. That is the fail-closed direction.
+     *
+     * ⚠ **A till below it is locked out until a person acts** (#1293): its shell needs the token to look for its update, to
+     * fetch it, and to report the version it runs. So it cannot update by itself, and a newer build installed by hand is
+     * refused as the old one was. It comes back when it is enrolled anew with a code, or when this is lowered.
      */
     minVersion: (process.env.DESKTOP_MIN_VERSION || '').trim(),
     /**

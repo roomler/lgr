@@ -137,6 +137,9 @@ and that site could send back a code for its own account (a login CSRF).
   Revoking or rotating a key drops that desktop's fiscal bridge from the server side.
 - **The version floor.** Below `DESKTOP_MIN_VERSION`, the token exchange answers 426
   `desktop_outdated`. The Overview then shows "update required" and keeps the registration.
+  - ⚠ The till cannot update by itself then: it needs that credential to look for its update, to fetch it, and to say which version it
+    runs. An update by hand is refused as well, since the version it last said is the old one. It comes back when it is enrolled anew,
+    or when the minimum is lowered. So the minimum is empty, and no version is written into the code (#1293).
 
 ### Which server it trusts (FR-20.29, FR-20.31)
 
