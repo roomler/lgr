@@ -14,12 +14,12 @@ const TILL_A = 'aaaaaaaaaaaaaaaaaaaaaaaa'
 const TILL_B = 'bbbbbbbbbbbbbbbbbbbbbbbb'
 const TILL_C = 'cccccccccccccccccccccccc'
 
-function desktop(id: string, name: string, waitDays: number | null) {
+function desktop(id: string, name: string, waitDays: number | null, startInstall = false) {
   return {
     id, name, nameAdminSet: true, machineId: `m-${name}`, installationId: `i-${name}`, os: { platform: 'windows', version: '11', arch: 'x86_64' },
     hostname: name, status: 'active', ephemeral: false, appVersion: '0.2.0', capabilities: {}, fiscalDeviceIds: [], startPath: '',
     lastSeenAt: new Date().toISOString(), keyEpoch: 1, enrolledAt: new Date(Date.now() - 30 * DAY).toISOString(), presence: 'online',
-    ...(waitDays === null ? {} : { updateWait: { version: '1.2.3', since: new Date(Date.now() - waitDays * DAY - 60_000).toISOString() } }),
+    ...(waitDays === null ? {} : { updateWait: { version: '1.2.3', since: new Date(Date.now() - waitDays * DAY - 60_000).toISOString(), ...(startInstall ? { startInstall } : {}) } }),
   }
 }
 
@@ -34,7 +34,7 @@ const rollout = (over: Record<string, unknown> = {}) => ({
 async function stub(page: Page, state: { rollout: Record<string, unknown>; offered?: string; cloud?: boolean; more?: Record<string, unknown>[]; act?: () => { status?: number; json: unknown } }) {
   const sent: string[] = []
   await page.route(/\/api\/org\/[^/]+\/desktops(\?.*)?$/, route => route.fulfill({
-    json: { desktops: [desktop(TILL_A, 'TILL-A', null), desktop(TILL_B, 'TILL-B', 1), desktop(TILL_C, 'TILL-C', 3)], total: 3, page: 0, size: 25 },
+    json: { desktops: [desktop(TILL_A, 'TILL-A', null), desktop(TILL_B, 'TILL-B', 1), desktop(TILL_C, 'TILL-C', 3, true)], total: 3, page: 0, size: 25 },
   }))
   await page.route(/\/desktops\/till-states$/, route => route.fulfill({ json: { tills: [] } }))
   await page.route(/\/desktops\/rollout(\/.*)?$/, async route => {
@@ -293,6 +293,18 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await expect(three).toHaveClass(/text-error/)
     await three.hover()
     await expect(page.getByText(/restart LGR Desktop/i)).toBeVisible()
+  })
+
+  test('on lgrai.app a till that installs at its start says that it waits for a restart, and how to make one (FR-20.131)', async ({ page }) => {
+    await loginAsAdmin(page)
+    await stub(page, { rollout: rollout({ turn: null, firstTillId: null, waiting: [] }), cloud: true })
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+    const waits = page.getByTestId(`update-wait-${TILL_C}`)
+    await expect(waits).toContainText('1.2.3 waits for a restart of LGR Desktop')
+    await waits.hover()
+    await expect(page.getByText(/quit LGR Desktop from its icon beside the clock/i)).toBeVisible()
+    // A shell that does not say so (one from before it) installs when it is free.
+    await expect(page.getByTestId(`update-wait-${TILL_B}`)).toContainText('Waits for a free moment')
   })
 
   test('a till that waits for a stopped version is not said to wait for a free moment (#1501)', async ({ page }) => {

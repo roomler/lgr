@@ -127,6 +127,17 @@ pub struct Update {
     /// B57 — the verdict of this version's check, while a person has something to know of it: it failed,
     /// it is held, or its printer has not answered. Additive.
     pub check: Option<UpdateCheck>,
+    /// FR-20.131 — an install at the shell's start: the version whose installer still runs, and the one the next
+    /// start installs. Additive.
+    pub start: Option<UpdateStart>,
+}
+
+/// FR-20.131, for the Overview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStart {
+    pub runs: Option<String>,
+    pub next: Option<String>,
 }
 
 /// B57 — the running version's check after an update, for the Overview.

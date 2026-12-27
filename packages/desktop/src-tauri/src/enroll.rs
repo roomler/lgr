@@ -408,9 +408,22 @@ pub fn report_self_within(
     put_timeout: Duration,
 ) -> Result<SelfReported, EnrollError> {
     let token = mint_token(server_url)?;
+    report_self_as(server_url, &token, app_version, serial_ports, recovery, extras, put_timeout)
+}
+
+/// `report_self_within` with a credential minted already (the shell's start, FR-20.131).
+pub fn report_self_as(
+    server_url: &str,
+    token: &str,
+    app_version: &str,
+    serial_ports: &[String],
+    recovery: Option<&crate::update::RecoveryReport>,
+    extras: &crate::update::ReportExtras,
+    put_timeout: Duration,
+) -> Result<SelfReported, EnrollError> {
     let url = format!("{}/api/desktop/v1/self", server_url.trim_end_matches('/'));
     let body = self_body(app_version, serial_ports, recovery, extras);
-    let res = crate::trust::desktop_headers(client_within(server_url, put_timeout)?.put(&url), server_url, &token)
+    let res = crate::trust::desktop_headers(client_within(server_url, put_timeout)?.put(&url), server_url, token)
         .json(&body)
         .send()?;
     if !res.status().is_success() {
@@ -471,8 +484,13 @@ fn self_body(
 pub fn turn_question(server_url: &str, question: &crate::update::Question, timeout: Duration) -> Result<Option<crate::update::TurnAnswer>, EnrollError> {
     let mut gateway = false;
     let token = mint_saying(server_url, timeout, &mut gateway).map_err(|e| if gateway { EnrollError("server_away".into()) } else { e })?;
+    turn_question_as(server_url, &token, question, timeout)
+}
+
+/// `turn_question` with a credential minted already (the shell's start, FR-20.131).
+pub fn turn_question_as(server_url: &str, token: &str, question: &crate::update::Question, timeout: Duration) -> Result<Option<crate::update::TurnAnswer>, EnrollError> {
     let url = format!("{}/api/desktop/v1/turn", server_url.trim_end_matches('/'));
-    let res = crate::trust::desktop_headers(client_within(server_url, timeout)?.post(&url), server_url, &token)
+    let res = crate::trust::desktop_headers(client_within(server_url, timeout)?.post(&url), server_url, token)
         .json(question)
         .send()?;
     if res.status().as_u16() == 404 {

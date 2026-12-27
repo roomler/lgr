@@ -158,18 +158,22 @@
           -->
           <template v-if="updateRequest">
             <p class="text-body-2 mt-2 mb-0" data-field="update-request">
-              {{ $t('shell.overview.updateWaiting', { version: updateRequest.version }) }}
+              {{ waitingWords(t, status!) }}
             </p>
-            <p v-if="busyUntil" class="text-body-2 mb-0" data-field="update-busy-until">
+            <p v-if="busyUntil && busyCounts(status!)" class="text-body-2 mb-0" data-field="update-busy-until">
               {{ $t('shell.overview.updateBusyUntil', { time: busyUntil }) }}
             </p>
             <p v-if="updateRequest.lastError" class="text-caption text-medium-emphasis mb-0" data-field="update-request-error">
-              {{ $t('shell.overview.updateWaitingRetry', { error: errorWords(updateRequest.lastError, true) }) }}
+              {{ $t('shell.overview.updateWaitingRetry', { error: errorWords(t, updateRequest.lastError, true) }) }}
             </p>
           </template>
           <p v-else-if="updateWithdrawn" class="text-body-2 text-medium-emphasis mt-2 mb-0" data-field="update-withdrawn">
             {{ $t('shell.overview.updateWithdrawn', { version: updateWithdrawn.version, reason: withdrawnReason }) }}
           </p>
+          <!-- FR-20.131: the shell was opened again beside the installer of its last start, and the wait for it is over. -->
+          <v-alert v-if="status?.update.start?.runs" type="warning" variant="tonal" density="compact" class="mt-2" data-field="update-installer-runs">
+            {{ $t('shell.overview.updateInstallerRuns', { version: status.update.start.runs }) }}
+          </v-alert>
           <v-alert
             v-if="updateCheck"
             :type="updateCheck.outcome === 'back' ? 'error' : 'warning'"
@@ -217,6 +221,7 @@ import ShellBanners from '../components/ShellBanners.vue'
 import { useShellState } from '../composables/useShellState'
 import GoBackCard from '../components/GoBackCard.vue'
 import { openLgr, checkForUpdates, installUpdate, onUpdateChecked, type UpdateCheck } from '../shell'
+import { busyCounts, errorWords, waitingWords } from '../update-words'
 
 const { status, settings, inShell, load } = useShellState()
 const { t, te, locale } = useI18n()
@@ -252,16 +257,6 @@ const updateCheckWords = computed(() => {
  * ⚠ `te()` before `t()`, as for device states: a newer shell may withdraw for a reason this build
  * predates, and the raw code beats a missing-key path.
  */
-/**
- * #1470: a fault inside the shell (`shell_fault`, `install_panicked`) in words; the till's log has the panic.
- * Every other error as the shell gave it.
- */
-const FAULTS = ['shell_fault', 'install_panicked']
-function errorWords(error: string, short = false): string {
-  if (!FAULTS.includes(error.split(':')[0])) return error
-  return t(short ? 'shell.overview.updateFaultShort' : 'shell.overview.updateFault')
-}
-
 const withdrawnReason = computed(() => {
   const reason = updateWithdrawn.value?.reason ?? ''
   const code = reason.split(':')[0]
@@ -275,7 +270,7 @@ const withdrawnReason = computed(() => {
  */
 const REQUEST_POLL_MS = 20_000
 let requestPoll: ReturnType<typeof setInterval> | null = null
-watch(updateRequest, (r) => {
+watch(() => updateRequest.value ?? status.value?.update.start?.runs, (r) => {
   if (r && !requestPoll) requestPoll = setInterval(() => { void load() }, REQUEST_POLL_MS)
   if (!r && requestPoll) {
     clearInterval(requestPoll)
@@ -392,11 +387,11 @@ async function onInstall() {
     // "deferred" is a success, not a failure: the till was busy, and the shell installs the update
     // itself once it is free (lgr#976). The status now carries that promise; the card shows it.
     // B56: "waits_for_turn" is neither: another till of the shop is updating, or this one sells.
-    const said = { deferred: 'shell.overview.updateDeferred', waits_for_turn: 'shell.overview.updateWaitsForTurn' }[outcome]
+    const said = { deferred: 'shell.overview.updateDeferred', waits_for_turn: 'shell.overview.updateWaitsForTurn', waits_for_start: 'shell.overview.updateWaitsForStart' }[outcome]
     showSuccess(t(said ?? 'shell.overview.updateStarted'))
     if (said) await load()
   } catch (e: any) {
-    updateError.value = errorWords(String(e?.message || e))
+    updateError.value = errorWords(t, String(e?.message || e))
   } finally {
     installing.value = false
   }

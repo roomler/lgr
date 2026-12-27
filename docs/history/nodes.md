@@ -7,6 +7,32 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A fetched version installs at the shell's start (2026-12-27, FR-20.131, B58, #1289)
+
+Before it a till that was in use all day never took its update, and a till registered to lgrai.app took it only in a quiet moment of its own.
+
+**The requirement (FR-20.131):** a version that is fetched, proven and kept with its way back installs when the shell next starts,
+before the till's window and before any fiscal bridge opens. The hub's turn is asked with 2 seconds, `installing` is acknowledged in 2
+more, or the turn is given back and the till opens. A start hands a version to its installer once. A version that three starts
+could not ask for installs as before, once the till is free, and nothing opens beside an installer that a start began.
+
+- The decisions are in `start_install.rs`, on doubles of the till and the hub; `main.rs#open_the_till` is the one place that opens the
+  window and the bridges at a start.
+- The proof comes before the question, and the file is held open from it until the installer runs: one proof, nothing loaded.
+- A till in use never fetched at all: the download stood behind the free moment. A version that is put off is fetched while the till
+  works now (`install.rs#fetch_ahead`), in the loop, never under a button.
+- A yes that comes late is given back; what a person opens meanwhile (the window, an enrolment) waits for the end of the start.
+- On lgrai.app a till that installs at its start says so with every ask (`startInstall`), and gets its turn there alone. Pressed Install
+  is answered with "at its next start", and how to have it now.
+- The hub's side of the turn was there and needed no change; its tests now have two tills that start in the same second, and a sale, a
+  storno and a receipt of before the restart.
+- Its review's mends. A till on lgrai.app that missed at every start (no network yet at logon, a slow proof) got no update, for good:
+  the starts that miss are counted on disk. A shell opened again beside the installer of its last start opened the serial port, which
+  that installer then closed: it waits for it. A damaged kept installer failed every start and every press: it is thrown away and
+  fetched once more. A version that could not be stored was downloaded again every 15 seconds: it waits 15 minutes, an hour, 4 hours.
+  The start had no bound where its disk or an antivirus held it: 22 seconds. The Desktops page and the Overview said that such a till
+  waits for a free moment: they say that it waits for a restart, and how to make one.
+
 ## The mail switch governs a server's invitations too (2026-12-27, FR-20.132, #1674)
 
 **The requirement (FR-20.132):** with an organization's mail through lgrai.app off for a server, lgrai.app mails none of that
@@ -4278,7 +4304,8 @@ arrives, or calls it off, and the version before serves on. Nothing asks for it 
     its row is taken away at once.
   - No standby is started when the two releases do not know each other by `oldestSupervisor` and `oldestApi`.
 - Not built here: a run or a request that held every try of one window left out of the next (row 60), which needs what the helper
-  writes down; the device of a bridge that registers in a drain left unprobed (row 9), after B57.
+  writes down. The device of a bridge that registers in a drain (row 9) is left unprobed since B57 (#1662), and an Eltrade is asked
+  for its status after it: by the same API when the handover is called off, else by the next one, where its bridge registers.
 
 ## A till goes back because somebody asks, the shell's side (2026-12-26, FR-20.128, B57 step 3, #1288)
 
