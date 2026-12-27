@@ -4445,25 +4445,6 @@ arrives, or calls it off, and the version before serves on. Nothing asks for it 
   writes down. The device of a bridge that registers in a drain (row 9) is left unprobed since B57 (#1662), and an Eltrade is asked
   for its status after it: by the same API when the handover is called off, else by the next one, where its bridge registers.
 
-## The kind of a switch, and a gate for each (2026-12-27, FR-20.137, B53 steps 1 and 4, #1284)
-
-An update restarts the server, so it waits until every till session is closed. A handover (FR-20.127) stops no till, but the
-supervisor woke the update helper only at the restart's gate, and nothing chose between the two.
-
-- The helper chooses once the bundle is unpacked, and writes the kind into the update state: a handover only when the supervisor that
-  runs says that it knows the restart that follows, both releases' lines know each other, the new API can stand by, and the database is
-  the same one. Anything else is a restart, with the reason in `lgr-server update status` and in the node's status.
-- **No supervisor says that word yet** (B54 adds it). Under every one of today the update is the restart it was: the same calls in the
-  same order, the same answers, the same bytes in the state. Two tests hold that.
-- The handover's gate asks for no closed till and for no background task, and asks last for memory for a second API. Too little of it
-  makes the version a restart's. The restart's gate, where there are two, waits for background tasks too, which today's does not.
-- The helper is woken at the gate of the kind it chose, at either before it chose. A window counts toward the alarm of seven only when a
-  till kept shut every gate that could have woken it.
-- `oldestSupervisor` and `oldestApi`, which every build set to its own version, are written by hand, 0.1.18 both. A test records what the
-  two processes say to each other and fails when it changes.
-- Not built: the switch by a handover itself (B53's step 2). A helper that chose one says so, counts it as a try that failed, and after
-  the third switches by a restart.
-
 ## A sale waits for its device after an API that was ended hard too (2026-12-27, FR-20.136, B50 step 3, #1281)
 
 A sale that reaches the next API before the till's printer does waits up to 5 s for it, when the API before was stopped: that one
@@ -4483,6 +4464,25 @@ change for that. Nor for the automatic close, whose 2 minutes for a till to come
   slower than that refuses the sale, with nothing written.
 - Proven by `integration/device-wait-handover.flow.test.ts`, and under the real supervisor by `two-real/handover-late.test.ts` (a word
   after 26 s) and `handover-switch.test.ts` (ended in the drain). No till with a real printer was behind either: the lane is owed.
+
+## The kind of a switch, and a gate for each (2026-12-27, FR-20.137, B53 steps 1 and 4, #1284)
+
+An update restarts the server, so it waits until every till session is closed. A handover (FR-20.127) stops no till, but the
+supervisor woke the update helper only at the restart's gate, and nothing chose between the two.
+
+- The helper chooses once the bundle is unpacked, and writes the kind into the update state: a handover only when the supervisor that
+  runs says that it knows the restart that follows, both releases' lines know each other, the new API can stand by, and the database is
+  the same one. Anything else is a restart, with the reason in `lgr-server update status` and in the node's status.
+- **No supervisor says that word yet** (B54 adds it). Under every one of today the update is the restart it was: the same calls in the
+  same order, the same answers, the same bytes in the state. Two tests hold that.
+- The handover's gate asks for no closed till and for no background task, and asks last for memory for a second API. Too little of it
+  makes the version a restart's. The restart's gate, where there are two, waits for background tasks too, which today's does not.
+- The helper is woken at the gate of the kind it chose, at either before it chose. A window counts toward the alarm of seven only when a
+  till kept shut every gate that could have woken it.
+- `oldestSupervisor` and `oldestApi`, which every build set to its own version, are written by hand, 0.1.18 both. A test records what the
+  two processes say to each other and fails when it changes.
+- Not built: the switch by a handover itself (B53's step 2). A helper that chose one says so, counts it as a try that failed, and after
+  the third switches by a restart.
 
 ## A till goes back because somebody asks, the shell's side (2026-12-26, FR-20.128, B57 step 3, #1288)
 
