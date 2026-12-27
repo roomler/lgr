@@ -1656,7 +1656,7 @@ mod tests {
         let state = BridgeState::default();
         let device = dev();
         let (wake, stop) = (Wake::default(), AtomicBool::new(false));
-        let mut port = Port::new(vec![vec![], vec![(1, status(0x23)), (20, refused(0x24))], vec![(1, refused(0x21))]]);
+        let mut port = Port::new(vec![vec![], vec![(1, status(0x23)), (20, refused(0x24))], vec![(1, status(0x71))]]);
         let mut said = Vec::new();
         let mut links = 0;
         stay_connected(&device, &state, &wake, &stop, |line, _| {
@@ -1674,7 +1674,7 @@ mod tests {
             Outcome::Unreachable("dropped".into())
         }, &mut |_| {});
         assert_eq!(links, 2);
-        assert_eq!(said, vec![None, Some(refused(0x24)), Some(refused(0x21))]);
+        assert_eq!(said, vec![None, Some(refused(0x24)), Some(status(0x71))]);
         assert_eq!(port.emptied.get(), 1);
     }
 

@@ -388,10 +388,7 @@ impl<'a> HeuristicCollector<'a> {
                 self.done = Some(done);
                 done
             }
-            None => {
-                self.buffer.clear();
-                Collect::More
-            }
+            None => Collect::More,
         }
     }
 
@@ -600,6 +597,7 @@ mod tests {
             ("a Datecs's of another command under its number", &dz, datecs(0x25, 0x6a, true), false, None),
             ("a Datecs's of another number, then its own", &dz, [datecs(0x24, 0x6a, true), datecs(0x25, 0x65, true)].concat(), false, Some(datecs(0x25, 0x65, true))),
             ("a Datecs's NAK, in doubt", &dz, vec![NAK], true, None),
+            ("a Datecs's whose checksum is wrong, in doubt", &dz, spoilt(datecs(0x25, 0x65, true)), true, None),
             ("a request too short to have a number", &[0x02], own.clone(), false, Some(own.clone())),
         ];
         for (name, request, came, in_doubt, answer) in table {
@@ -666,6 +664,7 @@ mod tests {
             ("an answer said again, once the numbers count", vec![right(1), right(2), Ask(z(3), vec![ok(2), ok(3)], Some(1))]),
             ("an ACK frame, and its data once the next command waits", vec![Ask(status(1), vec![ok(1)], Some(0)), Ask(z(2), vec![status(1), ok(2)], Some(1))]),
             ("one number in the frames with data, whatever the command", vec![Ask(status(1), vec![status(1)], Some(0)), hears(2, z(1), true)]),
+            ("the same, the same command twice", vec![Ask(status(1), vec![status(1)], Some(0)), Ask(status(2), vec![status(1)], Some(0))]),
             ("right once is not enough", vec![right(1), hears(2, ok(1), true)]),
             ("right twice under one number is right once", vec![right(1), right(1), hears(2, ok(1), true)]),
             ("a wrong one between two right ones", vec![right(1), hears(2, ok(9), true), right(3), hears(4, ok(9), true)]),

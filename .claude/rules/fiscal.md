@@ -91,13 +91,20 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 
 ## Whose answer it is: Tremol, Datecs, Daisy (#1664)
 
-- ⚠ **An answer is a command's only when it names it** (`fiscal/late-answers.ts`): a Tremol's data frame by NBL and CMD, its ACK frame by
-  NBL, a Datecs's and a Daisy's by SEQ and CMD, each with a checksum that matches. One that names another command is dropped and
-  the wait goes on inside the same budget. An Eltrade's driver has its own check, and nothing of it changed.
-- ⚠ **What names nobody (a lone ACK, a NAK, a broken frame) is nobody's for 2 minutes behind a command that was given up**: the document is in
-  doubt (`LateAnswerError`, read as a timeout), never printed and never "did not run". Anywhere else it is read as before.
+- ⚠ **What an answer names** (`fiscal/late-answers.ts`): a Tremol's data frame its NBL and CMD, its ACK frame its NBL, a Datecs's and a Daisy's
+  their SEQ and CMD, each with a checksum that matches. An Eltrade's driver has its own check, and nothing of it changed.
+- ⚠ **That number counts only once THIS device has given two commands their own back, no wrong one between**, on this connection, its ACK frames and
+  its frames with data each for themselves. No real device has shown it, and a till must not stand still over it: until then an answer is
+  taken as it always was, behind a silence too. One right number is not enough: a device that always says one is right once by chance.
+- ⚠ **Once it counts, a frame that names another command is dropped** and the wait goes on inside the same budget; behind a command that was given up (2
+  minutes) so is what names nobody (a lone ACK, a NAK, a broken frame), and the document is in doubt (`LateAnswerError`, read as a timeout).
+- ⚠ **Two are dropped before the proof**: a frame that names a command given up in the last 2 minutes, and a frame with data that names the command
+  answered just before (its ACK frame came first). Neither from a device that has said a wrong number.
+- ⚠ **Two commands in a row that heard only what was dropped end the proof**: whatever is wrong, a till comes back by itself.
+- ⚠ **What is remembered, and where**: the server by device, in its process (a restart and the other pod know nothing); the page and the shell until they
+  end. The proof ends with the connection or the opened port, since another printer may stand there; the commands given up do not.
 - ⚠ **The rule stands three times and changes three times**: the server's drivers, the page (`fiscalWhoseAnswer.ts`) and the shell
-  (`framing.rs#answer_to`), one table in `unit/fiscal-late-answers.test.ts` and `framing.rs`. An old shell hands the late answer over: the driver
+  (`framing.rs#DeviceNumbers`), one table in `unit/fiscal-late-answers.test.ts` and `framing.rs`. An old shell hands the late answer over: the driver
   then empties its port with a status question through the `isl` reader, or every answer after it is one behind.
 - ⚠ **The shell empties the port only behind a command that was given up, and never before the same frame again**: an Eltrade's driver
   repeats a frame, and the first one's late answer is its answer.

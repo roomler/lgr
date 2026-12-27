@@ -103,7 +103,7 @@ export class DeviceNumbers {
 /** One command, from its frame to its answer or the end of its budget. */
 export class Asked {
   /** Only a frame is taken that names this command, or one whose number counts for nothing. */
-  strict: boolean
+  private strict: boolean
   private readonly late: GivenUp[]
   private readonly came = new Set<GivenUp>()
   private dropped = false
@@ -178,7 +178,6 @@ export class HeuristicCollector {
     const last = this.buffer[this.buffer.length - 1]
     if (!lone && last !== LF && last !== ISL_ETX) return false
     this.answer = this.asked.take(Uint8Array.from(this.buffer))
-    this.buffer = []
     return !!this.answer
   }
 

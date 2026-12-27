@@ -1873,7 +1873,16 @@ it needs an answer later than the budget with a document right behind it, and no
 
 - **Whose answer it is** is read from the answer: a Tremol's data frame names its number and command, its ACK frame its number, a Datecs's and a
   Daisy's frame both. Another's is dropped, and the wait goes on inside the same budget. An Eltrade's driver always asked this.
-- **What names nobody** is read as before, but not within 2 minutes behind a command that was given up: then the document is in doubt.
+- **The number has to be proven first.** Built at first to trust it from the first command; the review's double of a Tremol that gives no number back then
+  waited out its budget on every command, the printed slip recorded as failed. Nothing shows that a real one gives it back: the protocol says so of
+  the ACK frame alone. So it counts once the device gave two commands their own number, no wrong one between, on this connection, its ACK frames and
+  its frames with data apart. Until then an answer is taken as before, behind a silence too. Two, since a device that always says one number is right
+  once by chance.
+- **Before the proof** two frames are dropped all the same: one that names a command given up in the last 2 minutes (a late answer is itself the number
+  given back), and one with data that names the command answered just before, whose ACK frame came first. The price, on a device that says one number
+  for ever and whose very first command is silent under that number: one command in doubt (two through a page or a new shell, where the server judges too).
+- **What names nobody** is read as before, but not within 2 minutes behind a command that was given up on a device whose numbers count: then the
+  document is in doubt. Two commands in a row that heard only what was dropped end the proof, so a till comes back by itself.
 - **The port is emptied** behind a command that was given up: by the shell before the next frame, by the page as before (it opens the port anew), and on
   the server's own connection what comes between two commands is dropped.
 - **An old shell with the new server** hands the late answer over and keeps the command's own in its port, so each answer after it would be one
@@ -1883,6 +1892,8 @@ it needs an answer later than the budget with a document right behind it, and no
   connection. In every other case the bytes on the wire, their numbers and the budgets are what they were.
 - **The page** also handed over what it had heard when its stream ended under a command. A Tremol's driver reads an empty answer as accepted, so that is
   now an error.
-- **Not covered**: a server that starts again right behind a given-up command does not know its number. No real Tremol has been read against this:
-  that its answers give the number back is the protocol's word (the check for regal-sf is a person's).
+- **Not covered**: a late answer to a server that started again, or to the other pod, right behind a given-up command: it knows neither the command
+  nor the proof, and takes the answer as before. A new shell and the page still know the command and drop it first, unless
+  the new connection has come to the same number, which an ACK frame cannot tell apart; behind an old shell and on the server's own connection
+  a cashier meets what was there before: the late answer is read as the next command's. No real Tremol has been read against this (the check for regal-sf is a person's).
 - Tests: `unit/fiscal-late-answers.test.ts` (the table, an old shell, the server's connection, the page) and `framing.rs`, `bridge.rs`.

@@ -124,7 +124,7 @@ export class DeviceNumbers {
 /** One command, from its frame to its answer or the end of its budget. */
 export class Asked {
   /** Only a frame is taken that names this command, or one whose number counts for nothing. */
-  strict: boolean
+  private strict: boolean
   private readonly late: GivenUp[]
   private readonly came = new Set<GivenUp>()
   private dropped = false
@@ -226,23 +226,17 @@ export class OwnAnswer {
     this.asked = new Asked(request, numbers)
   }
 
-  /** What names nobody is not taken now. */
-  get strict(): boolean {
-    return this.asked.strict
-  }
-
   push(chunk: Uint8Array): Buffer {
     this.chunks.push(chunk)
     return Buffer.concat(this.chunks)
   }
 
-  /** The answer, or null: dropped, and the wait goes on. */
+  /** The answer, or null: nothing of it so far, and the wait goes on. ⚠ The bytes are kept: the start of the answer may stand behind what was dropped. */
   take(): Buffer | null {
     const bytes = Buffer.concat(this.chunks)
     const own = this.asked.take(bytes)
     if (own) return Buffer.from(own)
     logger.warn({ request: toHex(this.request.subarray(0, 4)), answer: toHex(bytes.subarray(0, 96)) }, 'Fiscal answer of an earlier command dropped')
-    this.chunks = []
     return null
   }
 

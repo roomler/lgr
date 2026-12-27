@@ -68,6 +68,7 @@ const TABLE: [string, Buffer, Buffer, boolean, Buffer | null][] = [
   ['a Datecs\'s of another command under its number', DZ, buildFrame(5, CMD.GET_STATUS, '12'), false, null],
   ['a Datecs\'s of another number, then its own', DZ, join(datecsSays(DSTATUS, '12'), datecsSays(DZ, '7')), false, datecsSays(DZ, '7')],
   ['a Datecs\'s NAK, in doubt', DZ, Buffer.from([0x15]), true, null],
+  ['a Datecs\'s whose checksum is wrong, in doubt', DZ, spoilt(datecsSays(DZ, '12')), true, null],
 ]
 
 const BOTH = [server, thePage]
@@ -126,6 +127,7 @@ const DEVICES: [string, Step[]][] = [
   ['an answer said again, once the numbers count', [...COUNTS, [zNo(3), [ackNo(2), ackNo(3)], 1]]],
   ['an ACK frame, and its data once the next command waits', [[statusNo(1), [ackNo(1)], 0], [zNo(2), [tremolSays(statusNo(1), 'x'), ackNo(2)], 1]]],
   ['one number in the frames with data, whatever the command', [[statusNo(1), [tremolSays(statusNo(1), 'x')], 0], [zNo(2), [buildTremolFrame(1, TREMOL_CMD.DAILY_REPORT, 'x')], 0]]],
+  ['the same, the same command twice', [[statusNo(1), [tremolSays(statusNo(1), 'x')], 0], [statusNo(2), [tremolSays(statusNo(1), 'x')], 0]]],
   ['right once is not enough', [right(1), [zNo(2), [ackNo(1)], 0]]],
   ['right twice under one number is right once', [right(1), right(1), [zNo(2), [ackNo(1)], 0]]],
   ['a wrong one between two right ones', [right(1), [zNo(2), [ackNo(9)], 0], right(3), [zNo(4), [ackNo(9)], 0]]],
@@ -568,7 +570,46 @@ for (const [where, way] of [['the page', page], ['the server\'s own connection',
   })
 }
 
+describe('one number in every answer, and the very first command, silent, had it', () => {
+  // The driver judges behind the page too, and does not know what the page has dropped.
+  for (const [name, way, lost] of [['the page', page, 2], ['the server\'s own connection', tcp, 1], ['a till\'s shell from before #1664', oldWay, 1]] as [string, () => Way, number][]) {
+    it(`${name}: ${lost} in doubt, and then none`, async () => {
+      const line = way()
+      const { driver } = await line.open('tremol', (_f, n) => (n === 1 ? null : [at(1, ack(0x21))]))
+      const said: string[] = []
+      for (let i = 0; i < 6; i++) said.push(await driver.closeNonFiscalReceipt().then(() => 'done', () => 'no answer'))
+      expect(said).toEqual(said.map((_, i) => (i <= lost ? 'no answer' : 'done')))
+      await line.close()
+    }, 15_000)
+  }
+})
+
 describe('the server\'s own connection', () => {
+  for (const make of ['tremol', 'datecs'] as Make[]) {
+    it(`${make}: one listener between two commands, behind one that was given up too`, async () => {
+      const line = tcp()
+      const { driver } = await line.open(make, (f, n) => (n === 2 ? null : [at(1, says(make, f))]))
+      const listeners = [driver.transport.socket.listenerCount('data')]
+      for (let i = 0; i < 3; i++) {
+        await driver.getStatus()
+        listeners.push(driver.transport.socket.listenerCount('data'))
+      }
+      expect(listeners).toEqual([1, 1, 1, 1])
+      await line.close()
+    })
+  }
+
+  it('an answer that begins in the same piece as a late one is read whole', async () => {
+    const line = tcp()
+    const { driver } = await line.open('tremol', (f, n) => {
+      const its = ack(f[2], 0x30, 0x32)
+      return n === 1 ? null : [at(1, join(ack(0x21), its.subarray(0, 3))), at(40, its.subarray(3))]
+    })
+    await driver.getStatus()
+    expect((await captureRejection(driver.printDailyZReport())).name).toBe('TremolRefusedError')
+    await line.close()
+  })
+
   it('a byte that comes while no command waits answers nobody', async () => {
     const line = tcp()
     const { driver, printer } = await line.open('tremol', f => [at(20, ack(f[2]))])
