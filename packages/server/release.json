@@ -1,4 +1,6 @@
 {
+  "oldestSupervisor": "0.1.18",
+  "oldestApi": "0.1.18",
   "readsBack": "0.1.14",
   "oldestDesktop": null
 }
