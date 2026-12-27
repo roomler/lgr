@@ -25,6 +25,7 @@ mod discovery;
 mod enroll;
 mod framing;
 mod identity;
+mod kept_sale;
 mod keystore;
 mod presence;
 mod repoint;
@@ -176,6 +177,7 @@ pub(crate) fn proxy_route(app: &AppHandle, server_url: &str, path: &str) -> Resu
             // ⚠ Where the proxy forwards NOW: `refind_master` retargets it to the master's new address
             // (lgr#596).
             token: Arc::new(|at: &url::Url| enroll::mint_token(at.as_str()).map_err(|e| e.to_string())),
+            kept: Arc::new(kept_sale::KeptSales::new(paths::local_dir(app)?.join("kept-sales"))),
         };
         let log = Arc::new(move |m: &str| log_app.state::<AppState>().logger.info(m));
         let running = proxy::start(up, cfg.proxy_port, log)?;

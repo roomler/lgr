@@ -502,7 +502,7 @@ stay in `web/src/modules/invoicing/pos/`, the routes are in `web/src/modules/inv
   - **While a sale is on its way** (`selling`) a move is refused: no Leave button, a message that it is
     printing, and it closes by itself. The person sees how it ended.
   - ⚠ **A lost answer** (`answerLost`, `isOutcomeUnknown`): the sale may exist. The question says so and
-    sends them to CR Sales first. It never says "not sold yet". ⚠ The idempotency key dies with the view, so
+    sends them to CR Sales first. It never says "not sold yet". The idempotency key died with the view (until FR-20.135), so
     someone who leaves and rings the same basket again books a second sale (reproduced): that is what the
     question is for.
   - ⚠ **The basket holds still from the moment it is sent until a real answer.** A retry is the same sale

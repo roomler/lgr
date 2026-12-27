@@ -405,7 +405,8 @@ that gets through waits a few more seconds for its device. Only a device that is
 the till say, for up to about 15 seconds, that the printer is not connected, and then it sells
 again by itself. Nothing is sold or printed twice.
 
-**Two parts of what follows are built** (FR-20.134, #1281): the hold's 503 names itself and the client
+**Three parts of what follows are built** (#1281). An unanswered sale outlives its page (FR-20.135,
+`pos/kept-sales.ts`, `kept_sale.rs`). And (FR-20.134) the hold's 503 names itself and the client
 sends such a request again (`ingress.rs#not_sent_body`, `useHttpClient.ts#resendAfter`), and the page reads
 its device every 2 seconds for a minute after it went away (`pos/device-reads.ts`). What this part says of
 today is of before them. The code goes only to a client whose `Accept` names JSON and no page: the

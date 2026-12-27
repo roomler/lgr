@@ -48,7 +48,7 @@ export interface PosSessionListParams {
 /** #1553: a sale recorded with nothing of it sent to the printer. `running`: its request may still be at work. */
 export interface UnsentSale { id: string; number: string | null; total: number; currency: string; at: string; running?: true }
 
-export async function listPosSessions(params: PosSessionListParams): Promise<ListPage & { sessions: PosSession[]; unsentSales?: UnsentSale[] }> {
+export async function listPosSessions(params: PosSessionListParams): Promise<ListPage & { sessions: PosSession[]; unsentSales?: UnsentSale[]; /** FR-20.135: this server knows `cancelSale`. */ cancelsSales?: boolean }> {
   const { data } = await httpClient.get(orgPath(BASE), { params })
   return data
 }
@@ -116,6 +116,15 @@ export interface PosSaleAnswer {
 
 export async function ringUpSale(sessionId: string, body: PosSaleBody, headers: Headers): Promise<PosSaleAnswer> {
   const { data } = await httpClient.post(orgPath(`${BASE}/${sessionId}/transaction`), body, saysLost({ headers }))
+  return data
+}
+
+/**
+ * FR-20.135: the customer of a sale with no answer left. The sale, when it was made; `cancelled`: it was not, and a request with
+ * its key never makes it. ⚠ Any error decides nothing (`cash-register/cancel-sale.ts`).
+ */
+export async function cancelSale(sessionId: string, key: string): Promise<Partial<PosSaleAnswer> & { cancelled?: true }> {
+  const { data } = await httpClient.post(orgPath(`${BASE}/${sessionId}/cancel-sale`), {}, saysLost({ headers: { 'Idempotency-Key': key } }))
   return data
 }
 

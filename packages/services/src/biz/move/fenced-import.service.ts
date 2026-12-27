@@ -44,6 +44,7 @@ import { postInvoiceJournal, postPaymentJournal, postPosSessionJournal } from '.
 import { recordAuditEntry } from '../audit-log.service.js'
 import { createInvoiceStockMovement } from '../invoicing.service.js'
 import { withMovementNumber } from '../movement-number.js'
+import { clientKeyIs } from '../hot-path-key.js'
 import { continuousSuffixOf, draftSequenceKeyFor, getNextDraftInvoiceNumber, sequenceKeyFor } from '../invoice-numbering.service.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { ensureSequenceAtLeast, isContinuousSeries } from '../sequence.service.js'
@@ -346,7 +347,13 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
     } catch (e: any) {
       // Before migration 0010 the key holds one document per number; or a pair already holds it.
       if (e?.code === 11000 && /invoiceNumber/.test(String(e?.message))) return skipped('number_taken', `lgrai.app gave ${number} to another document`, number)
-      throw e
+      // FR-20.135: the till sent the sale again, by its key, once this copy no longer held it: that sale is this one, in the
+      // books already, and both would be its money twice. Another document's key is a clash, and either way it is named.
+      const sent = e?.code === 11000 && doc.clientKey ? await db().collection('invoices').findOne({ orgId: ctx.org, clientKey: clientKeyIs(doc.clientKey) }, { projection: { invoiceNumber: 1, requestHash: 1 } }) : null
+      if (!sent) throw e
+      return doc.requestHash && sent.requestHash === doc.requestHash
+        ? skipped('sent_again', `its till sent it again since, and ${holder()} booked it as ${sent.invoiceNumber}`, number)
+        : skipped('unique_conflict', `${sent.invoiceNumber} was made with the same key`, number)
     }
     await continueSeries(ctx.orgId, kept)
     name = String(kept.invoiceNumber)
