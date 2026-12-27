@@ -553,6 +553,62 @@ describe('linking a split', () => {
     expect(await books('m-a')).toBeUndefined()
   })
 
+  it('a home that is no store: filled beside the stores, then the switch, and the way back (#1718)', async () => {
+    const a = await createTestOrg({ slug: 'h-a', name: 'А', taxNumber: EIK } as any)
+    const b = await createTestOrg({ slug: 'h-b', name: 'Б', taxNumber: EIK } as any)
+    await createTestOrg({ slug: 'h-alien', taxNumber: '111111111' } as any)
+    const stores = [{ slug: 'h-a', code: 'A', docSeries: [SERIES_A] }, { slug: 'h-b', code: 'B', docSeries: [SERIES_B] }]
+    const old = { booksSlug: 'h-a', split: true, branches: stores, externalBranches: [{ code: 'W', docSeries: [SERIES_W] }] }
+    await linkBooks(old, { dryRun: false })
+    const before = [await books('h-a'), await books('h-b')]
+
+    // The series and the stores outside LGR come from the split they are in: none is typed again.
+    const fresh = { booksSlug: 'h-home', split: true, homeNoStore: true, from: 'h-a', branches: [{ slug: 'h-a', code: 'A', shareAtHome: true }, { slug: 'h-b', code: 'B' }] }
+    expect(await code(linkBooks({ ...fresh, homeNoStore: false, createWithName: 'Книги' }, { dryRun: true }))).toBe('split_creates_nothing')
+    expect(await code(linkBooks({ ...fresh, homeNoStore: false, homeOnly: true }, { dryRun: true }))).toBe('home_only_is_store')
+    expect(await code(linkBooks(fresh, { dryRun: true }))).toBe('unknown_org')
+    expect(await code(linkBooks({ ...fresh, booksSlug: 'h-alien' }, { dryRun: true }))).toBe('tax_number_differs')
+    expect(await code(linkBooks({ ...fresh, booksSlug: 'h-b' }, { dryRun: true }))).toBe('home_is_a_branch')
+    expect(await code(linkBooks({ ...fresh, from: undefined, createWithName: 'Книги' }, { dryRun: true }))).toBe('linked_elsewhere')
+    expect(await code(linkBooks({ ...fresh, from: 'h-b', createWithName: 'Книги' }, { dryRun: true }))).toBe('from_not_books')
+    expect(await code(linkBooks({ ...fresh, split: false }, { dryRun: true }))).toBe('from_without_split')
+    expect(await code(linkBooks({ ...fresh, split: false, from: undefined }, { dryRun: true }))).toBe('without_split')
+
+    // 1. The home alone: made, linked, and the stores are as they were.
+    const fill = { ...fresh, createWithName: 'Книги', homeOnly: true }
+    expect(await linkBooks(fill, { dryRun: true })).toMatchObject({ booksOrg: { state: 'would_create' }, split: { home: 'h-home', state: 'would_link' } })
+    expect(await Org.countDocuments({ slug: 'h-home' })).toBe(0)
+    expect((await linkBooks(fill, { dryRun: false })).branches.map(x => [x.state, x.docSeries, x.shareAtHome])).toEqual([['left_as_it_is', [SERIES_A], true], ['left_as_it_is', [SERIES_B], undefined]])
+    const home: any = await Org.findOne({ slug: 'h-home' }).lean()
+    expect(home).toMatchObject({ taxNumber: EIK, settings: { baseCurrency: 'EUR' } })
+    const config = await books('h-home')
+    expect(config).toEqual({
+      mode: 'books', split: { homeOrgId: home._id }, externalBranches: [{ code: 'W', docSeries: [SERIES_W] }],
+      branches: [{ orgId: a._id, code: 'A', label: 'А', docSeries: [SERIES_A], shareAtHome: true }, { orgId: b._id, code: 'B', label: 'Б', docSeries: [SERIES_B] }],
+    })
+    expect([await books('h-a'), await books('h-b')]).toEqual(before)
+    expect((await linkBooks(fill, { dryRun: true })).split).toEqual({ home: 'h-home', state: 'already' })
+
+    // 2. The switch, refused while the store still holds a row of the books.
+    const { _id } = await AccountingAnalytic.create({ orgId: a._id, path: GOODS, root: 'СТОКИ', name: 'БОЛТОВЕ', nameLower: 'болтове', kind: 'goods_group' } as any)
+    expect(await code(linkBooks(fresh, { dryRun: false }))).toBe('still_holds_books')
+    expect([await books('h-a'), await books('h-b')]).toEqual(before)
+    await AccountingAnalytic.deleteOne({ _id })
+    expect((await linkBooks(fresh, { dryRun: false })).branches.map(x => [x.state, x.leaves])).toEqual([['linked', 'h-a'], ['linked', 'h-a']])
+    expect(await books('h-a')).toEqual({ mode: 'branch', booksOrgId: home._id, branchCode: 'A' })
+    expect(await books('h-b')).toEqual(config)
+    // The same command again says so.
+    const again = await linkBooks(fresh, { dryRun: true })
+    expect([again.split!.state, ...again.branches.map(x => x.state)]).toEqual(['already', 'already', 'already'])
+
+    // 3. The way back: the old link, from the new home, which keeps its copy.
+    const back = { booksSlug: 'h-a', split: true, from: 'h-home', branches: stores.map(({ slug, code }) => ({ slug, code })) }
+    expect(await code(linkBooks({ ...back, from: undefined }, { dryRun: true }))).toBe('linked_elsewhere')
+    await linkBooks(back, { dryRun: false })
+    expect([await books('h-a'), await books('h-b')]).toEqual(before)
+    expect(await books('h-home')).toEqual(config)
+  })
+
   it('scripts/link-books.ts --split: a dry run says what it would do, --execute does it, --from names what is left', async () => {
     await createTestOrg({ slug: 'cli-a', taxNumber: EIK } as any)
     await createTestOrg({ slug: 'cli-b', taxNumber: EIK } as any)

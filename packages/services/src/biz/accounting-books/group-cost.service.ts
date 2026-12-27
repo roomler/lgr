@@ -24,7 +24,7 @@ const DAY_MS = 86_400_000
 interface BooksSettings {
   mode?: string
   split?: { homeOrgId?: unknown }
-  branches?: { orgId?: unknown }[]
+  branches?: { orgId?: unknown; shareAtHome?: boolean }[]
 }
 
 /** The orgs that hold the company's books, the one whose openings they start from, and where the VAT files are. */
@@ -33,7 +33,8 @@ export async function booksOrgsOf(orgId: string): Promise<{ ledgerOrgs: string[]
   const books = org?.settings?.accounting?.books
   const home = books?.split?.homeOrgId ? String(books.split.homeOrgId) : undefined
   if (!home) return { ledgerOrgs: [orgId], openingOrg: orgId, homeOrg: orgId }
-  const branches = (books?.branches ?? []).map(b => (b.orgId ? String(b.orgId) : '')).filter(Boolean)
+  // ⚠ A store whose share the home keeps (#1718) holds no ledger of the company: what it still holds would count twice.
+  const branches = (books?.branches ?? []).filter(b => !b.shareAtHome).map(b => (b.orgId ? String(b.orgId) : '')).filter(Boolean)
   return { ledgerOrgs: [...new Set([home, ...branches, orgId])], openingOrg: home, homeOrg: home }
 }
 

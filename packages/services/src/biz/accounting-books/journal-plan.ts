@@ -24,6 +24,8 @@ import type { ImportDocument, ImportDocumentProps, ImportOperation } from './imp
 export interface BranchSeries {
   orgId: string
   docSeries?: string[]
+  /** The home of the split keeps this store's share (#1718): its documents are named as its own, and held there. */
+  shareAtHome?: boolean
 }
 
 export interface PlannedEntry {
@@ -45,7 +47,8 @@ export interface PlannedEntry {
 /**
  * FR-25 R7: which org of a split holds an entry. A sales document in a store's series is that
  * store's; everything else (bank, purchases, protocols, operations with no document, stock and
- * payroll postings, the till rows and a store outside LGR) is the home's.
+ * payroll postings, the till rows and a store outside LGR) is the home's. A store whose share the home
+ * keeps (`shareAtHome`, #1718) holds nothing: the caller passes no branch for it (`holderOf`).
  */
 export function ownerOf(homeOrgId: string, entryBranchOrgId: string | undefined): string {
   return entryBranchOrgId ?? homeOrgId
@@ -89,6 +92,11 @@ function branchOf(doc: ImportDocument, branches: readonly BranchSeries[]): strin
   if (docTypeDef(doc.docType)?.family !== 'sales' || !doc.docNumber) return undefined
   const number = doc.docNumber
   return branches.find(b => b.docSeries?.some(series => number.startsWith(series)))?.orgId
+}
+
+/** The store that HOLDS an entry of `branch`: none for a store whose share the home keeps (#1718). */
+function holderOf(branch: string | undefined, branches: readonly BranchSeries[]): string | undefined {
+  return branch && !branches.find(b => b.orgId === branch)?.shareAtHome ? branch : undefined
 }
 
 /** The first comment that means something: the document's, or its first operation's. */
@@ -163,7 +171,7 @@ export function planMonth(documents: readonly ImportDocument[], branches: readon
     if (vat !== undefined) planned.docVat = vat
     const branch = branchOf(doc, branches)
     if (branch) planned.branchOrgId = branch
-    if (homeOrgId) planned.ownerOrgId = ownerOf(homeOrgId, branch)
+    if (homeOrgId) planned.ownerOrgId = ownerOf(homeOrgId, holderOf(branch, branches))
     return planned
   })
 }

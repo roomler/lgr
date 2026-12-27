@@ -155,6 +155,14 @@ describe('importing a filed month', () => {
     expect([taken.status, (await taken.json()).create]).toEqual([200, 2])
   })
 
+  it('a store whose books another org keeps takes no payroll (#1718)', async () => {
+    const store = await newOrg('bg')
+    await Org.updateOne({ _id: store }, { $set: { 'settings.accounting.books': { mode: 'branch', booksOrgId: orgId, branchCode: 'A' } } })
+    const res = await call('POST', 'import/employees', await tokenFor(null, 'hr', ['payroll.read', 'payroll.write', 'payroll.personal', 'payroll.import'], store), { people: people(), dryRun: false }, store)
+    expect(res.status).toBe(409)
+    expect((await res.json() as any).code).toBe('payroll_in_home')
+  })
+
   it('a dry run is the default, and changes nothing', async () => {
     const before = await Employee.countDocuments({ orgId })
     const res = await call('POST', 'import/employees', hrToken, { people: people() })
