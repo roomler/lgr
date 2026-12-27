@@ -145,6 +145,7 @@
               <v-select v-model="paymentMethod" :label="$t('pos.paymentMethod')" :items="paymentMethods" item-title="title" item-value="value" hide-details class="mb-4" :disabled="basketFrozen" />
               <v-alert v-if="answerLost" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="sale-unknown">
                 {{ $t(receiptWaits || 'pos.saleOutcomeUnknown') }}
+                <div v-if="serverSilent" class="mt-1">{{ $t('common.shopServerSilent') }}</div>
               </v-alert>
               <v-alert v-if="saleBlocked" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="printer-required">
                 {{ warehouseHasDevice === false ? $t('pos.printerRequired.notConfigured') : $t('pos.printerRequired.notConnected') }}
@@ -256,6 +257,7 @@ import { listPosSessions, openPosSession, ringUpSale, type PosSaleAnswer, type P
 import { listFiscalDevices } from '../../api/fiscal-devices'
 import { listWarehouses } from '../../api/warehouses'
 import { createIdempotentAction, isOutcomeUnknown } from 'ui-shared/composables/idempotency'
+import { SHOP_SERVER_SILENT } from 'ui-shared/composables/refusal-words'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useFiscalBridge } from 'ui-shared/composables/useFiscalBridge'
 import { paymentMethodKey } from 'ui-shared/composables/usePaymentMethods'
@@ -296,6 +298,8 @@ const selling = ref(false)
 const answerLost = ref(false)
 /** #1553: the server did answer: the sale is recorded and its receipt is still to be sent, which the same press does. What it says, by its key. */
 const receiptWaits = ref('')
+/** #1701: it was the shop's server that did not answer, by LGR Desktop's word: the notice says what brings it back. */
+const serverSilent = ref(false)
 /**
  * A sale's basket holds still until its answer is in. A retry is the same sale only with the same
  * body (`createIdempotentAction`): any other body is a new key, and so a second sale. That is what
@@ -679,6 +683,7 @@ async function completeSale() {
       // ⚠ Only what says that the sale is recorded: a lost answer says nothing of it, whatever code came in its place (#1566).
       const said = e?.response?.data
       receiptWaits.value = (said?.reason === 'receipt_not_sent' && receiptRefusalKey(said)) || ''
+      serverSilent.value = said?.code === SHOP_SERVER_SILENT
       if (answerLost.value) throw Object.assign(e, { outcomeUnknown: true })
       throw e
     }

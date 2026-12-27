@@ -134,7 +134,7 @@ describe('a master\'s status page (P3-8b)', () => {
       children: [{ name: 'mongod', state: 'running', failures: 0 }, { name: 'api', state: 'running', failures: 1 }],
       uplink: { interactive: 'connected', bulk: 'connected', pacing: { rateBytesPerSec: 65536, delayMs: 12 } },
       update: { state: 'deferred', running: '0.9.0', available: '0.9.1', reason: 'a till is open', blockedWindows: 2, alarm: false, supto: '1', suptoWaiting: null },
-      addressCheck: { on: true, reason: null, address: '10.0.0.5', conflict: { address: '10.0.0.5', otherMac: '52:54:00:ab:cd:ef', probableClone: true, current: true }, byWindows: false, notLookedAt: null },
+      addressCheck: { on: true, reason: null, address: '10.0.0.5', conflict: { address: '10.0.0.5', otherMac: '52:54:00:ab:cd:ef', probableClone: true, current: true }, byWindows: false, notLookedAt: null, notUsed: null },
       nightRestart: { since: '2026-10-22T07:00:00Z', waiting: 'waits: 2 POS session(s) open', blockedNights: 7, alarm: true, byWindows: false },
       disk: { freeBytes: 40 * 2 ** 30, totalBytes: 100 * 2 ** 30 },
       // A new server: its oplog has not wrapped. And a supervisor from before the routine says
@@ -210,11 +210,14 @@ describe('a master\'s status page (P3-8b)', () => {
     // As `arp_windows.rs` publishes it.
     writeStatus(now, licences, { addressCheck: { on: true, by: 'windows', address: '192.0.2.10', interface: 'Ethernet', conflict: null } })
     const s: any = await serverStatus(aId, now)
-    expect(s.supervisor.addressCheck).toEqual({ on: true, reason: null, address: '192.0.2.10', conflict: null, byWindows: true, notLookedAt: null })
+    expect(s.supervisor.addressCheck).toEqual({ on: true, reason: null, address: '192.0.2.10', conflict: null, byWindows: true, notLookedAt: null, notUsed: null })
     // A Windows without the DHCP client's log: which part is not looked at, the rest is.
     const notLookedAt = 'the DHCP client\'s log, which this Windows does not have'
     writeStatus(now, licences, { addressCheck: { on: true, by: 'windows', address: '192.0.2.10', interface: 'Ethernet', conflict: null, notLookedAt } })
-    expect((await serverStatus(aId, now) as any).supervisor.addressCheck).toEqual({ on: true, reason: null, address: '192.0.2.10', conflict: null, byWindows: true, notLookedAt })
+    expect((await serverStatus(aId, now) as any).supervisor.addressCheck).toEqual({ on: true, reason: null, address: '192.0.2.10', conflict: null, byWindows: true, notLookedAt, notUsed: null })
+    // #1701: a fixed address Windows found taken and does not use, beside a log it cannot read.
+    writeStatus(now, licences, { addressCheck: { on: false, by: 'windows', reason: 'shut', conflict: null, notUsed: '192.0.2.10' } })
+    expect((await serverStatus(aId, now) as any).supervisor.addressCheck).toEqual({ on: false, reason: 'shut', address: null, conflict: null, byWindows: true, notLookedAt: null, notUsed: '192.0.2.10' })
   }, 60_000)
 
   it('on Windows, that the machine waits to be restarted by Windows itself (FR-20.130)', async () => {

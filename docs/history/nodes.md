@@ -7,6 +7,26 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A Windows server that lost its fixed address says what brings it back (2026-12-27, FR-20.130, #1701)
+
+**The requirement (FR-20.130, a second part):** a Windows server whose fixed address another device had when the computer started says that
+Windows does not use the address and does not take it back by itself, and what to do: turn the other device off or give it another address,
+then restart the computer. A till the shop's server does not answer says to restart the server's computer if it is on.
+
+Shown on a Windows 11 guest: the address stayed `Duplicate` for the 3 minutes looked at after the other machine had gone, and was in use at
+the first look after a restart. The status said "claimed by … (last …)", which went on and named no way out.
+
+- **At the server:** `notUsed` in the status while the address is fixed and `Duplicate` (`arp_windows.rs`), in `lgr-server status`, in the
+  log (once an hour, in place of "the tills reach one or the other", which is Linux's), on Settings → Server status in red and in four
+  languages, and in the guide. The record's last time is said as the address's own, since the other device may be gone. A leased address,
+  which Windows asks for again by itself, keeps its words.
+- **At the till,** where the person stands: LGR Desktop's page for a shop server that does not answer says it after two minutes, beside the
+  paper receipt book (`unreachable.html`). So does the page a till gets that is loaded again meanwhile, now in the shell's language
+  (`proxy.rs#silent_page`), and in the web app the words of `server_unreachable`, on the sale page in the notice of a lost answer.
+- An older shell sends the same code, so a newer server's page has the words with it. A newer shell sends an older page what it always did.
+- **Not yet:** the server takes the address back by itself (step 2 of the ticket, after its proof on a guest). A till says which device has
+  the address: #1670.
+
 ## A fenced server's export with the capture off, over a night, and as its reviewer reads it (2026-12-27, FR-20.61, FR-20.70, FR-20.84, #1681)
 
 What the second review of the change below left, before the first shop moves.
