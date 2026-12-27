@@ -62,6 +62,18 @@ describe('the alarms a master raises (FR-20.101)', () => {
     expect(nodeAlarms({ node, connected: up, mirrors: [{ orgId: 'o1', watermark: 100, lastPageAt: ago(600) }], now: NOW })).toEqual([])
   })
 
+  it('a copy that gets nothing, its server\'s journal of the org not whole for a quarter of an hour, is one line with its own time (#1681)', () => {
+    const since = (secs: number) => [{ orgId: 'o1', head: 120, unseeded: { since: ago(secs) } }]
+    // Never started, so lgrai.app has no page of it; and one that stands still, which lags as well.
+    for (const m of [{ orgId: 'o1' }, { orgId: 'o1', watermark: 100, lastPageAt: ago(ALARM_AT.lagSecs + 300) }]) {
+      expect(nodeAlarms({ node: { orgState: since(ALARM_AT.unseededSecs + 60) }, connected: up, mirrors: [m], now: NOW })).toEqual([{ kind: 'mirror_unseeded', value: ALARM_AT.unseededSecs + 60, orgId: 'o1' }])
+    }
+    // A first journaling under way, a server from before the word, and one that is away: nothing of it.
+    expect(nodeAlarms({ node: { orgState: since(ALARM_AT.unseededSecs - 60) }, connected: up, mirrors: [{ orgId: 'o1' }], now: NOW })).toEqual([])
+    expect(nodeAlarms({ node: { orgState: [{ orgId: 'o1', head: 120 }] }, connected: up, mirrors: [{ orgId: 'o1' }], now: NOW })).toEqual([])
+    expect(nodeAlarms({ node: { orgState: since(86400) }, connected: { interactive: true, bulk: false }, mirrors: [{ orgId: 'o1' }], now: NOW })).toEqual([])
+  })
+
   it('no backup at all: an alarm once the server has served its orgs a day and more, not on its first day', () => {
     const h = healthy({ api: { ok: true, fenced: 0 } })
     const mirrors = [{ orgId: 'o1', watermark: 1, lastPageAt: ago(10) }]

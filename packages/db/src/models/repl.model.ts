@@ -58,7 +58,10 @@ export interface IReplOrg {
   enabled: boolean
   /** The last seq handed out: the next change of this org is `seq + 1`. */
   seq: number
-  /** When every existing document was last journaled: the first enable, or the latest history loss. */
+  /**
+   * When every existing document was last journaled, and the journal epoch it was at. ⚠ Absent, or of an earlier
+   * epoch than the engine's: the journal is not whole, no page is built, and the capture's next tick seeds it (#1681).
+   */
   seededAt?: Date
   seededEpoch?: number
   /**
@@ -80,8 +83,8 @@ export interface IReplOrg {
   wentBack?: { at: Date; reason: string; detail?: string }
   /**
    * FR-20.70 (P3-7): the journal epoch at which lgrai.app's copy was last made equal to this one. Set
-   * at the org's first seeding; after lost history the epoch moves past it, and the reconcile runs
-   * until it catches up. Absent means 1, the epoch every master starts at.
+   * when the row is made; after lost history, in the middle of the first seeding too, the epoch moves
+   * past it, and the reconcile runs until it catches up. Absent means 1, the epoch every master starts at.
    */
   reconciledEpoch?: number
   /**
@@ -133,6 +136,10 @@ export interface IReplEngine {
   epochAt?: Date
   lastBatchAt?: Date
   lastEventAt?: Date
+  /** The cluster time up to which every change is journaled, said with each batch and each renewal of the lease (#1681). */
+  reachedAt?: Date
+  /** #1681: the tailer fails: since when with no change journaled in between, when it last did, and with what. */
+  failing?: { since: Date; at: Date; error: string }
   updatedAt: Date
 }
 
@@ -147,6 +154,8 @@ const engineSchema = new Schema<IReplEngine>(
     epochAt: Date,
     lastBatchAt: Date,
     lastEventAt: Date,
+    reachedAt: Date,
+    failing: { type: new Schema({ since: Date, at: Date, error: String }, { _id: false }), default: undefined },
   },
   { timestamps: { createdAt: false, updatedAt: true }, collection: 'repl_engine', minimize: false },
 )

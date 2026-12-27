@@ -296,7 +296,6 @@ export async function mirrorReconcileTick(fetchImpl: typeof fetch = fetch, now =
   const journalEpoch: number = engine?.journalEpoch ?? 1
   const homes: any[] = await OrgHome.find({ home: thisNode(), state: { $nin: ['fenced', 'hold'] } }, { orgId: 1 }).lean()
   let journaled = await askedReconciles(new Set(homes.map(h => String(h.orgId))), journalEpoch, token, fetchImpl, client, db, now)
-  if (journalEpoch <= 1) return journaled
   for (const h of homes) {
     const repl: any = await ReplOrg.findOne({ orgId: h.orgId }).lean()
     // The journal must be whole at this epoch first: until then no page of it is built either.
@@ -386,8 +385,9 @@ async function reconcileOrg(orgId: string, repl: any, journalEpoch: number, toke
       if (!res.ok) throw new Error(`lgrai.app answered ${res.status} for the copy's ids`)
       const page: IdsPage = BSON.EJSON.parse(await res.text(), { relaxed: false }) as any
       if (page.none) {
-        // lgrai.app holds no copy of the org: its first pages will bring everything there is.
-        await ReplOrg.updateOne({ orgId: org }, { $set: { reconciledEpoch: journalEpoch }, $unset: { reconcile: '' } })
+        // lgrai.app was sent no page of the org yet. ⚠ Not reconciled by that (#1681): the documents the move left
+        // there are what the first page starts from, and one deleted here while no change was recorded is in no
+        // page. Asked again in a minute, until a page is there.
         return journaled
       }
       if (page.coll && page.ids.length) journaled += await rejournal(client, db, org, page.coll, cur.ask ? await notHere(db, org, page.coll, page.ids) : page.ids)

@@ -8,8 +8,8 @@ import { config } from 'config'
 import { REPLICATION_META } from 'db/replication/meta.generated'
 import { mongoose } from 'db/connection'
 import { thisNode } from 'db/home/home'
-import { ENGINE_ID } from './capture.js'
-import { captureOn } from './engine.js'
+import { ENGINE_ID, journalWhole, unseededSince } from './capture.js'
+import { JOURNALED_STATES, captureOn } from './engine.js'
 import { BSON, PAGE_BYTES, PAGE_DOCS, buildPage, rejournal } from './pages.js'
 import { noteWentBack } from '../home/series-lock.service.js'
 
@@ -105,11 +105,13 @@ export async function resendFor(ask: ResendAsk): Promise<{ journaled: number }> 
 export async function replicationStatus(): Promise<Record<string, unknown>> {
   if (!captureOn()) return { capture: false, orgs: [] }
   const { db } = handles()
-  const [engine, orgs] = await Promise.all([
+  const [engine, homes, orgs] = await Promise.all([
     db.collection('repl_engine').findOne({ _id: ENGINE_ID }),
+    db.collection('org_homes').find({ home: thisNode(), state: { $in: JOURNALED_STATES } }, { projection: { orgId: 1, since: 1 } }).toArray(),
     db.collection('repl_orgs').find({ enabled: true }, { projection: { orgId: 1, seq: 1, seededAt: 1, seededEpoch: 1, pages: { $slice: -1 } } }).toArray(),
   ])
   const journalEpoch = engine?.journalEpoch ?? 1
+  const since = new Map<string, Date>(homes.map((h: any) => [String(h.orgId), h.since]))
   return {
     capture: true,
     node: config.node.id ?? null,
@@ -119,7 +121,9 @@ export async function replicationStatus(): Promise<Record<string, unknown>> {
     orgs: orgs.map((o: any) => ({
       orgId: String(o.orgId),
       seq: o.seq ?? 0,
-      ready: !!o.seededAt && o.seededEpoch === journalEpoch,
+      ready: journalWhole(o, journalEpoch),
+      // #1681: since when the journal of an org written here lacks documents: no page of it is built, or none with what is new.
+      unseededSince: since.has(String(o.orgId)) ? unseededSince(o, engine, since.get(String(o.orgId))) : null,
       lastPage: o.pages?.[0] ? { toSeq: o.pages[0].toSeq, at: o.pages[0].at } : null,
     })),
   }

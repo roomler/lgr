@@ -14,8 +14,7 @@
  *   (`ReplOrg.pages`): global tells it the watermark and the hash it holds, and a restored, reverted
  *   or cloned master does not have that page, so it cannot continue that chain (FR-20.51).
  * - **Only when the journal is whole.** An org is paged only once its seeding at the current journal
- *   epoch has finished: seeding hands out seqs outside the tailer's transactions, so until it ends a
- *   lower seq can still appear below a page already sent, and would never be.
+ *   epoch has finished: until then the first pages would start a copy that lacks documents.
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
@@ -23,7 +22,7 @@ import type { mongo } from 'mongoose'
 import { mongoose } from 'db/connection'
 import { REPLICATION_META } from 'db/replication/meta.generated'
 import type { MetaEntry } from 'db/replication/generate'
-import { ENGINE_ID, capturedCollections } from './capture.js'
+import { ENGINE_ID, capturedCollections, journalWhole } from './capture.js'
 import { homePart } from './project.js'
 
 type Binary = mongo.Binary
@@ -227,7 +226,7 @@ export async function buildPage(client: MongoClient, db: Db, orgId: unknown, o: 
     db.collection<any>(ORGS).findOne({ orgId: org }),
   ])
   const journalEpoch: number = engine?.journalEpoch ?? 1
-  if (!repl?.enabled || !repl.seededAt || repl.seededEpoch !== journalEpoch) {
+  if (!repl?.enabled || !journalWhole(repl, journalEpoch)) {
     return { refused: 'not_ready', detail: `the org's journal is not whole at journal epoch ${journalEpoch} yet` }
   }
   const kept = (repl.pages ?? []) as Array<{ toSeq: number; hash: string; at: Date }>
