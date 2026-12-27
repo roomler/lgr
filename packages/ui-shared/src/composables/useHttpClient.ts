@@ -1,12 +1,12 @@
 import axios, { type AxiosInstance, type AxiosRequestConfig, type InternalAxiosRequestConfig } from 'axios'
 import { useSnackbar } from './useSnackbar'
-import { getToken, recoverFrom401 } from '../session/session'
+import { decodeClaims, getToken, recoverFrom401, sameSession } from '../session/session'
 import { after401, freshToken, startSessionRefresh, type RefusalStep } from '../session/refresh'
 import { portalHref } from '../nav/navigate'
 import { currentReturnPath, signInPath } from '../nav/return-path'
 import { followAccessVersion } from '../access/live-grant'
 import { isAbort } from './latest-only'
-import { isOutcomeUnknown } from './idempotency'
+import { isOutcomeUnknown, onlyAnEarlierTryIsUnknown } from './idempotency'
 import { missingIdRefusal, missingPathValue } from './missing-id'
 
 /**
@@ -25,6 +25,12 @@ let wordsReady: Promise<void> | undefined
  */
 export const UNEXPECTED_ERROR_CODE = 'unexpected_error'
 
+/** FR-20.134: asked for when a try was refused and an earlier one of the same key had no answer: "nothing was done" is not known. */
+export const EARLIER_TRY_CODE = 'earlier_try_unanswered'
+
+/** FR-20.134: the client's own refusal of a request whose person or organisation changed while its token was renewed. Never sent. */
+export const SESSION_CHANGED_CODE = 'session_changed'
+
 /** Returns the way to take it back. ⚠ That undoes THIS translator only, never one set after it. */
 export function setRefusalTranslator(fn: RefusalTranslator, ready?: Promise<void>): () => void {
   translateRefusal = fn
@@ -36,7 +42,7 @@ export function setRefusalTranslator(fn: RefusalTranslator, ready?: Promise<void
 
 /** Calls that never refresh the session: signing in, signing out, and the refresh itself. */
 const SESSION_CALL = /\/auth\/(?:login|logout|refresh)(?:[?#]|$)/
-type RetriableConfig = InternalAxiosRequestConfig & { lgrRetried?: boolean; lgrSaysLost?: boolean; lgrQuiet?: boolean }
+type RetriableConfig = InternalAxiosRequestConfig & { lgrRetried?: boolean; lgrResent?: number; lgrSaysLost?: boolean; lgrQuiet?: boolean }
 
 /**
  * #1496: a call whose screen says a lost answer itself (`isOutcomeUnknown`): a till sale, a close. The shell's "Something
@@ -70,6 +76,55 @@ async function afterRefusal(config: RetriableConfig | undefined): Promise<Refusa
 }
 
 /**
+ * FR-20.134 (#1281): what a shop's server says of a request it never sent to its API, which was away or taking over from
+ * another for longer than the hold (`packages/server/src/ingress.rs#not_sent`). Nothing else says it.
+ */
+export const SERVER_UPDATING_CODE = 'server_updating'
+const RESENDS = 2
+const RESEND_WAIT_MS = 5000
+
+/**
+ * How long to wait before a request is sent again by the client itself, or null: never.
+ *
+ * ⚠ Only by the code. A 503 with `Retry-After` alone may have run: an org's address answers so when its server's link
+ * drops after the request went (`address_offline`). And never as another person or in another org.
+ */
+function resendAfter(error: any): number | null {
+  const { response, config } = error as { response?: { status: number; data?: any; headers?: any }; config?: RetriableConfig }
+  if (!config || response?.status !== 503 || response.data?.code !== SERVER_UPDATING_CODE) return null
+  if ((config.lgrResent ?? 0) >= RESENDS) return null
+  // Who signs out waits for this answer, still signed in.
+  if (/\/auth\/logout(?:[?#]|$)/.test(String(config.url ?? ''))) return null
+  const said = response.headers?.['retry-after']
+  return /^\d+$/.test(String(said)) ? Math.min(Number(said) * 1000, RESEND_WAIT_MS) : RESEND_WAIT_MS
+}
+
+/** Whether this tab is still whose request it was: the same person in the same org, or nobody still. */
+const stillTheirs = (config: RetriableConfig) => theSame(bearerOf(config), getToken())
+const theSame = (was: string, now: string) => was === now || sameSession(decodeClaims(now), decodeClaims(was))
+
+function sessionChanged(config: RetriableConfig): Error {
+  return Object.assign(new Error('Not sent: the session changed before it could be'), {
+    config,
+    response: { status: 409, data: { code: SESSION_CHANGED_CODE, message: 'Not sent: someone else signed in here, or the organization changed.' }, headers: {}, config },
+  })
+}
+
+/** The wait, ended at once when the caller gives the request up: the next send then ends as given up. */
+function pause(ms: number, signal?: RetriableConfig['signal']): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve()
+    const done = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener?.('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal?.addEventListener?.('abort', done)
+  })
+}
+
+/**
  * Factory function to create a configured HTTP client with auth interceptors.
  * Each app can call this with its own baseURL (e.g., 'http://localhost:4010/api').
  * The default baseURL is '/api' for backward compatibility.
@@ -98,7 +153,11 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
         throw missingIdRefusal(config, missing)
       }
       startSessionRefresh()
+      const { lgrResent, lgrRetried } = config as RetriableConfig
+      const whose = (lgrResent || lgrRetried ? bearerOf(config) : '') || getToken()
       const token = SESSION_CALL.test(String(config.url ?? '')) ? getToken() : await freshToken(30_000)
+      // ⚠ After the wait and not before it: a sign-in during the refresh would send this request as the other person.
+      if (whose && token && !theSame(whose, token)) throw sessionChanged(config)
       if (token) {
         config.headers.Authorization = `Bearer ${token}`
       }
@@ -116,6 +175,18 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
       return response
     },
     async (error) => {
+      // FR-20.134: it never ran, so it goes again with its own headers, a write's `Idempotency-Key` among them. Only the
+      // last answer goes on from here.
+      const wait = resendAfter(error)
+      if (wait !== null) {
+        const again: RetriableConfig = error.config
+        await pause(wait, again.signal)
+        if (stillTheirs(again)) await freshToken(30_000)
+        if (stillTheirs(again)) {
+          again.lgrResent = (again.lgrResent ?? 0) + 1
+          return client(again)
+        }
+      }
       await wordsReady
       const data = error.response?.data
       // FR-31.9: a coded refusal the shell knows is said in the reader's language, whatever its status (it was a
@@ -123,6 +194,11 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
       if (translateRefusal && typeof data?.code === 'string') {
         const said = translateRefusal(data.code, data)
         if (said) error.response.data = { ...data, message: said }
+      }
+      // ⚠ Never "nothing was done" of what an earlier try may have done. Who may not do it any more is told that.
+      if (error.response && ![401, 403].includes(error.response.status) && onlyAnEarlierTryIsUnknown(error)) {
+        const said = translateRefusal?.(EARLIER_TRY_CODE)
+        if (said) error.response.data = { ...(typeof data === 'object' ? data : {}), message: said }
       }
       if (error.response?.status === 401) {
         const config: RetriableConfig | undefined = error.config
