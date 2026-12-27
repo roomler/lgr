@@ -233,6 +233,32 @@ impl ReleaseLines {
         serde_json::from_str(&text).with_context(|| format!("{} is not a home manifest", file.display()))
     }
 
+    /// Why the API of this release, `version`, cannot stand by at all, by its first line.
+    pub fn no_standby(&self, version: &str) -> Option<String> {
+        (self.api_knows_standby != Some(true)).then(|| format!("version {version} does not know how to stand by: it is switched to by a restart"))
+    }
+
+    /// Why the API of this release, `version`, and the supervisor whose home is `supervisor` do not know each other, by both
+    /// releases' own lines: the oldest supervisor that API runs under, and the oldest API this supervisor starts. One rule for
+    /// the helper's choice (`helper.rs#choose`) and for the standby's start (`standby.rs`). ⚠ A line that is missing or
+    /// cannot be read is a no. `Err`: the supervisor's own home cannot be read.
+    pub fn unknown_to(&self, supervisor: &Path, version: &str) -> Result<Option<String>> {
+        let running = HomeManifest::read(supervisor)?.version;
+        let own = Self::read(supervisor)?;
+        let reaches = |version: &str, oldest: &Option<String>| {
+            let oldest = oldest.as_deref().and_then(version::parse);
+            version::parse(version).zip(oldest).is_some_and(|(v, oldest)| version::compare(&v, &oldest).is_ge())
+        };
+        let or = |line: &Option<String>| line.clone().unwrap_or("none it names".into());
+        if !reaches(&running, &self.oldest_supervisor) {
+            return Ok(Some(format!("the API of version {version} runs under a supervisor of {} at the oldest, and this one is {running}: it is switched to by a restart", or(&self.oldest_supervisor))));
+        }
+        if !reaches(version, &own.oldest_api) {
+            return Ok(Some(format!("this supervisor, version {running}, starts an API of {} at the oldest, and that one is {version}: it is switched to by a restart", or(&own.oldest_api))));
+        }
+        Ok(None)
+    }
+
     /// Why a person's way back from this release to `to` is refused, by its fourth line: `to` is older
     /// than the oldest version that reads what this release writes. None when it reads it, or when
     /// the release says nothing (a home from before B47, whose way back is as built).
@@ -541,6 +567,34 @@ pub struct UpdateState {
     /// None once `current` runs and the service names it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serving: Option<ServingFault>,
+    /// FR-20.137: how the version being prepared is switched to. None under every supervisor that does
+    /// not know the restart that follows a handover (`updates.rs#RESTART_THAT_FOLLOWS`): a restart then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preparing: Option<Preparing>,
+}
+
+/// FR-20.137: the kind of switch the helper chose for a version, once its bundle was unpacked. It stands
+/// until that version is switched to, or another one is prepared.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Preparing {
+    pub version: String,
+    /// By a handover, or else by a restart. ⚠ No list of words: one that an older helper did not know would
+    /// make the whole state unreadable to it.
+    pub handover: bool,
+    /// Why by a restart, or what the last try of the handover came to.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// How many tries by a handover failed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub tries: u32,
+}
+
+impl UpdateState {
+    /// FR-20.137: what was chosen for `version`, if anything was.
+    pub fn prepared(&self, version: &str) -> Option<&Preparing> {
+        self.preparing.as_ref().filter(|p| p.version == version)
+    }
 }
 
 /// B47 mend 6 ([`UpdateState::serving`]): what is wrong with what the service runs, after a stop or
@@ -1482,6 +1536,7 @@ pub fn plan(state: &UpdateState, candidate: &str, current_exists: bool) -> Plan 
 /// The state after a plan is carried out (the pointer moves right after this is saved).
 pub fn apply(state: &UpdateState, candidate: &str, plan: &Plan, by: &str) -> UpdateState {
     let mut s = state.clone();
+    s.preparing = s.preparing.filter(|p| p.version != candidate);
     match plan {
         Plan::First => {
             // B46: settled at once only where the state names no known good version: a real first

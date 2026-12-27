@@ -717,8 +717,12 @@ trait World {
     fn unregister(&self) -> Result<()>;
     /// What the running server says its data is compatible with ([`data_compatibility`]).
     fn data_compatibility(&self) -> crate::fcv::Data;
-    /// The supervisor's gate, asked again right before a switch: `Ok` when it is open, else why not.
+    /// The supervisor's gate, asked again right before a switch: `Ok` when it is open, else why not. The restart's.
     fn gate(&self) -> std::result::Result<(), String>;
+    /// FR-20.137: the handover's gate. Asked only under a supervisor that says it knows the restart that follows.
+    fn handover_gate(&self) -> HandoverGate;
+    /// FR-20.137: what the supervisor that runs says of itself, its status; null with no answer within 5 seconds.
+    fn says(&self) -> serde_json::Value;
     /// A backup taken by the running server before a switch ([`backup_now`]).
     fn backup(&self) -> Result<()>;
     /// B44: before a way back by a restart of the service, the wait until the API has no fiscal work
@@ -798,6 +802,13 @@ impl World for Live {
             other => Err(other.map(|c| c.reason).unwrap_or_default()),
         }
     }
+    fn handover_gate(&self) -> HandoverGate {
+        let answered = tokio::runtime::Builder::new_current_thread().enable_all().build().ok().and_then(|rt| gate_answer(&rt));
+        HandoverGate::read(answered.unwrap_or_default().get("handover"))
+    }
+    fn says(&self) -> serde_json::Value {
+        supervisor_status().unwrap_or_default()
+    }
     fn backup(&self) -> Result<()> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         backup_now(&rt)
@@ -836,11 +847,15 @@ fn supervisor_run_from(status: &serde_json::Value, now: i64) -> Option<install::
     Some(install::SupervisorRun { pid, started: Some(now.saturating_sub(up)) })
 }
 
-/// B47: the API's own status as the supervisor relays it, asked within 5 s, or `None` with no answer.
-fn api_status() -> Option<serde_json::Value> {
+/// The supervisor's status, asked within 5 s, or `None` with no answer.
+fn supervisor_status() -> Option<serde_json::Value> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-    let answer = rt.block_on(async { tokio::time::timeout(IN_FLIGHT_ASK, crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::Status)).await }).ok()?.ok()?;
-    Some(answer.status?["api"].clone())
+    rt.block_on(async { tokio::time::timeout(IN_FLIGHT_ASK, crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::Status)).await }).ok()?.ok()?.status
+}
+
+/// B47: the API's own status as the supervisor relays it ([`supervisor_status`]).
+fn api_status() -> Option<serde_json::Value> {
+    Some(supervisor_status()?["api"].clone())
 }
 
 /// What [`reconcile`] did: whether it moved the service's pointer, and whether it restarted the
@@ -1342,6 +1357,44 @@ struct UpdateContext {
     egress: (u16, String),
     open: bool,
     reason: String,
+    /// FR-20.137: the handover's gate; None from a supervisor that has the restart's alone.
+    handover: Option<HandoverGate>,
+}
+
+impl UpdateContext {
+    /// Whether the look goes on, by the gate of the kind chosen for the version (`prepared`), at either while none is
+    /// chosen: `updates.rs#wake_gate`'s rule. Else why not.
+    fn goes_on(&self, prepared: Option<&install::Preparing>) -> std::result::Result<(), String> {
+        match (&self.handover, prepared) {
+            (Some(HandoverGate::Open), None) => Ok(()),
+            (Some(HandoverGate::Open), Some(p)) if p.handover => Ok(()),
+            (Some(HandoverGate::Closed(why)), Some(p)) if p.handover => Err(why.clone()),
+            _ if self.open => Ok(()),
+            _ => Err(self.reason.clone()),
+        }
+    }
+}
+
+/// FR-20.137: what the supervisor answers of the handover's gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HandoverGate {
+    Open,
+    Closed(String),
+    /// Too little memory for a second API: the version is switched to by a restart (row 4).
+    TooLittleMemory(String),
+}
+
+impl HandoverGate {
+    /// ⚠ An answer that is not there, or does not say, is a closed gate.
+    fn read(said: Option<&serde_json::Value>) -> Self {
+        let said = said.unwrap_or(&serde_json::Value::Null);
+        let why = said["reason"].as_str().unwrap_or("the supervisor does not say whether a handover may be made now").to_string();
+        match (said["open"].as_bool(), said["tooLittleMemory"].as_bool()) {
+            (Some(true), _) => HandoverGate::Open,
+            (_, Some(true)) => HandoverGate::TooLittleMemory(why),
+            _ => HandoverGate::Closed(why),
+        }
+    }
 }
 
 fn ask_context(rt: &tokio::runtime::Runtime) -> Option<UpdateContext> {
@@ -1366,6 +1419,7 @@ fn ask_context(rt: &tokio::runtime::Runtime) -> Option<UpdateContext> {
         egress: (s["egress"]["port"].as_u64().and_then(|p| u16::try_from(p).ok())?, s["egress"]["secret"].as_str()?.to_string()),
         open: s["gate"]["open"].as_bool() == Some(true),
         reason: s["gate"]["reason"].as_str().unwrap_or_default().to_string(),
+        handover: s.get("handover").map(|h| HandoverGate::read(Some(h))),
     })
 }
 
@@ -1377,6 +1431,11 @@ fn ask_gate(rt: &tokio::runtime::Runtime) -> Option<std::result::Result<(), Stri
         .ok()?
         .ok()?;
     gate_from(&answer)
+}
+
+/// The whole answer to `update-gate`: both gates, where the supervisor has two.
+fn gate_answer(rt: &tokio::runtime::Runtime) -> Option<serde_json::Value> {
+    rt.block_on(async { tokio::time::timeout(Duration::from_secs(10), crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::UpdateGate)).await }).ok()?.ok()?.status
 }
 
 /// An `update-gate` answer: open, or closed and why. `None` for a refusal, which is what a
@@ -1463,8 +1522,8 @@ fn try_update(root: &Root, tried: &mut Option<String>) -> Result<bool> {
     }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let Some(ctx) = ask_context(&rt) else { return Ok(false) };
-    if !ctx.open {
-        tracing::info!(reason = %ctx.reason, "no update now");
+    if let Err(reason) = ctx.goes_on(None) {
+        tracing::info!(%reason, "no update now");
         return Ok(false);
     }
     use base64::Engine as _;
@@ -1481,6 +1540,11 @@ fn try_update(root: &Root, tried: &mut Option<String>) -> Result<bool> {
     let offer = offer_from(&body).context("global's offer for this machine is not one this helper takes")?;
     let state = UpdateState::load(root)?;
     if !crate::version::is_upgrade(&state.current, &offer.version) || state.failed.iter().any(|f| f.version == offer.version) {
+        return Ok(false);
+    }
+    // FR-20.137: the kind chosen for it at an earlier look has a gate of its own.
+    if let Err(reason) = ctx.goes_on(state.prepared(&offer.version)) {
+        tracing::info!(version = %offer.version, %reason, "no update now");
         return Ok(false);
     }
     // FR-20.50 (P3-8c): a SUPTO version waits for its declaration. What runs is the current home's
@@ -1601,6 +1665,94 @@ fn after_the_backup(root: &Root, version: &str, decided: &Decided) -> Result<Aft
     Ok(AfterBackup::Holds)
 }
 
+/// FR-20 B52's ruling: how many tries by a handover may fail at one version before it is switched to by a restart.
+const HANDOVER_TRIES: u32 = 3;
+
+/// FR-20.137: the kind of switch to `version`, which is unpacked and verified, by what the supervisor `says` of itself
+/// and by the lines in both releases' signed homes. `None`: a restart as ever, and nothing is written. ⚠ So it is under
+/// every supervisor that does not say it knows the restart that follows (row 86), whatever was chosen before.
+///
+/// A restart, once chosen, stays the version's kind: the supervisor wakes for that gate alone.
+fn choose(root: &Root, state: &UpdateState, version: &str, says: &serde_json::Value) -> Option<install::Preparing> {
+    if says[crate::updates::RESTART_THAT_FOLLOWS] != true {
+        return None;
+    }
+    let before = state.prepared(version).cloned().unwrap_or_else(|| install::Preparing { version: version.into(), handover: true, ..Default::default() });
+    if !before.handover {
+        return Some(before);
+    }
+    Some(match by_restart_only(root, state, version, says, &before) {
+        Some(why) => install::Preparing { handover: false, why, ..before },
+        None => before,
+    })
+}
+
+/// Why `version` is switched to by a restart, or `None`: a handover may be made.
+fn by_restart_only(root: &Root, state: &UpdateState, version: &str, says: &serde_json::Value, before: &install::Preparing) -> Option<String> {
+    if before.tries >= HANDOVER_TRIES {
+        return Some(format!("{} tries by a handover failed, the last: {}", before.tries, before.why));
+    }
+    // The supervisor that would hand over is the state's own version's: its lines are read from that home.
+    let runs = says["homeVersion"].as_str().unwrap_or("none it names");
+    if runs != state.current {
+        return Some(format!("the server's supervisor is version {runs}, not {}", state.current));
+    }
+    let (from, to) = (root.version_dir(&state.current), root.version_dir(version));
+    let lines = match install::ReleaseLines::read(&to) {
+        Ok(lines) => lines,
+        Err(e) => return Some(format!("its release's lines cannot be read ({e:#})")),
+    };
+    let unknown = || lines.unknown_to(&from, version).unwrap_or_else(|e| Some(format!("this server's own home cannot be read ({e:#})")));
+    if let Some(why) = lines.no_standby(version).or_else(unknown) {
+        return Some(why);
+    }
+    // Another database stops and starts, whatever its API can do.
+    let mongod = |home: &Path| install::HomeManifest::read(home).ok().and_then(|m| m.mongod);
+    match (mongod(&from), mongod(&to)) {
+        (Some(a), Some(b)) if a == b => None,
+        (a, b) => {
+            let or = |v: Option<String>| v.unwrap_or("one it does not name".into());
+            Some(format!("its database is mongod {}, and the one that runs {}", or(b), or(a)))
+        }
+    }
+}
+
+/// Writes the kind chosen into the update state, which the supervisor wakes by, unless it stands there already.
+fn write_kind(root: &Root, state: &mut UpdateState, chosen: install::Preparing) -> Result<()> {
+    if state.preparing.as_ref() != Some(&chosen) {
+        tracing::info!(version = %chosen.version, by = if chosen.handover { "handover" } else { "restart" }, why = %chosen.why, "how the version is switched to");
+        state.preparing = Some(chosen);
+        state.save(root)?;
+    }
+    Ok(())
+}
+
+/// The gate of the kind `state` names for `version`, asked under the update lock. A handover refused for memory is
+/// written as a restart (row 4), and the restart's gate is asked in its place.
+fn gate_of_its_kind(root: &Root, state: &mut UpdateState, by_handover: &mut bool, world: &dyn World) -> Result<std::result::Result<(), String>> {
+    if *by_handover {
+        match world.handover_gate() {
+            HandoverGate::Open => return Ok(Ok(())),
+            HandoverGate::Closed(why) => return Ok(Err(why)),
+            HandoverGate::TooLittleMemory(why) => {
+                *by_handover = false;
+                let chosen = state.preparing.clone().unwrap_or_default();
+                write_kind(root, state, install::Preparing { handover: false, why, ..chosen })?;
+            }
+        }
+    }
+    Ok(world.gate())
+}
+
+/// The switch by a handover. ⚠ Not built yet (B53, its step 2): a try that failed, counted as one, so that the version is
+/// switched to by a restart after the third.
+fn switch_by_handover(root: &Root, state: &mut UpdateState, version: &str) -> Result<Switch> {
+    let why = "this update helper cannot hand over yet".to_string();
+    let chosen = state.preparing.clone().unwrap_or_default();
+    write_kind(root, state, install::Preparing { tries: chosen.tries + 1, why: why.clone(), ..chosen })?;
+    anyhow::bail!("not switched to: {version} was to be handed over to: {why}")
+}
+
 /// The automatic update's switch to `version`, which is installed and verified.
 ///
 /// ⚠ The update lock covers the decision and the switch, and never the backup between them (#1069).
@@ -1629,12 +1781,15 @@ fn after_the_backup(root: &Root, version: &str, decided: &Decided) -> Result<Aft
 ///    - Another install still holds the lock five minutes after the backup: only `update apply`
 ///      holds it through a backup of its own. It is not waited for ([`Switch::NotNow`]): its switch
 ///      starts the helper again, and that run watches it.
+///    - The gate is the one of the kind of switch chosen for the version (FR-20.137, [`choose`]), both
+///      times, and the kind is written before the state is the one decided on.
 ///    - The gate is the supervisor's alone (`update-gate`): a network that fails after a two-hour
 ///      backup closes nothing.
 fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Switch> {
+    let mut by_handover;
     let decided = {
         let _lock = Lock::take(root, Duration::from_secs(300))?;
-        let state = UpdateState::load(root)?;
+        let mut state = UpdateState::load(root)?;
         let plan = install::plan(&state, version, current_is_whole(root, &state));
         if !matches!(plan, Plan::Attempt { .. }) {
             tracing::info!(version, ?plan, "not switched to");
@@ -1643,8 +1798,13 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
         if let Some(why) = crate::fcv::refusal(root, &state.current, version, &|| world.data_compatibility()) {
             anyhow::bail!("not switched to: {why}");
         }
+        let chosen = choose(root, &state, version, &world.says());
+        by_handover = chosen.as_ref().is_some_and(|c| c.handover);
+        if let Some(chosen) = chosen {
+            write_kind(root, &mut state, chosen)?;
+        }
         // The gate again: a till may have opened during the download.
-        if let Err(reason) = world.gate() {
+        if let Err(reason) = gate_of_its_kind(root, &mut state, &mut by_handover, world)? {
             tracing::info!(version, %reason, "installed, and not switched to now: a later chance downloads it again");
             return Ok(Switch::NotNow);
         }
@@ -1667,12 +1827,15 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
     if let AfterBackup::Lapsed(why) = after {
         anyhow::bail!("not switched to: {why}");
     }
+    let Decided { mut state, plan } = decided;
     // The gate once more: a till may have opened during the backup.
-    if let Err(reason) = world.gate() {
+    if let Err(reason) = gate_of_its_kind(root, &mut state, &mut by_handover, world)? {
         tracing::info!(version, %reason, "backed up, and not switched to now: a later chance downloads it again");
         return Ok(Switch::NotNow);
     }
-    let Decided { state, plan } = decided;
+    if by_handover {
+        return switch_by_handover(root, &mut state, version);
+    }
     // B47: the fourth line, said before the switch.
     if let Plan::Attempt { from } = &plan {
         if let Some(word) = no_way_back_word(version, &install::ReleaseLines::read(&root.version_dir(version)).unwrap_or_default(), from) {
@@ -3702,6 +3865,9 @@ pub fn status(json: bool) -> Result<i32> {
     for f in &state.failed {
         println!("failed         {} ({})", f.version, f.reason);
     }
+    if let Some(p) = &state.preparing {
+        println!("prepared       {}", prepared_line(p));
+    }
     // B46: whether the way back from the version known good is still open.
     if let Some(line) = settled_line(&state) {
         println!("settled        {line}");
@@ -3736,6 +3902,15 @@ pub fn status(json: bool) -> Result<i32> {
     println!("pointed at     {} (what the service starts; `lgr-server status` says what runs)", service.as_deref().unwrap_or("?"));
     println!("on disk        {}", root.installed().join(", "));
     Ok(0)
+}
+
+/// FR-20.137: `update status`'s line for the version being prepared.
+fn prepared_line(p: &install::Preparing) -> String {
+    match (p.handover, p.why.as_str()) {
+        (true, "") => format!("{}, by a handover: the tills sell on", p.version),
+        (true, why) => format!("{}, by a handover: the tills sell on ({} of {HANDOVER_TRIES} tries failed, the last: {why})", p.version, p.tries),
+        (false, why) => format!("{}, by a restart, with the tills closed ({why})", p.version),
+    }
 }
 
 /// B47 mend 3 (F-F): `update status`'s line for the return: being made, made, or failed too.
@@ -4994,6 +5169,10 @@ mod tests {
         /// The gate's answers in turn: the last one stands for every question after it.
         gate: Vec<std::result::Result<(), String>>,
         gates_asked: std::cell::Cell<usize>,
+        /// FR-20.137: the handover's gate, its answers in turn likewise; and the supervisor's status.
+        handover_gate: Vec<HandoverGate>,
+        handover_gates_asked: std::cell::Cell<usize>,
+        says: serde_json::Value,
         backup: std::result::Result<(), String>,
         /// What the backup does before it answers: nothing, or what a test holds it on, the way a
         /// long backup holds the automatic update.
@@ -5053,6 +5232,9 @@ mod tests {
                 data: Box::new(|| panic!("the data's compatibility version was asked, on a path that is never judged")),
                 gate: vec![Ok(())],
                 gates_asked: Default::default(),
+                handover_gate: vec![HandoverGate::Open],
+                handover_gates_asked: Default::default(),
+                says: serde_json::Value::Null,
                 backup: Ok(()),
                 during_backup: Box::new(|| {}),
                 asked: Default::default(),
@@ -5230,6 +5412,14 @@ mod tests {
             let n = self.gates_asked.replace(self.gates_asked.get() + 1);
             self.gate[n.min(self.gate.len() - 1)].clone()
         }
+        fn handover_gate(&self) -> HandoverGate {
+            self.note("handover-gate");
+            let n = self.handover_gates_asked.replace(self.handover_gates_asked.get() + 1);
+            self.handover_gate[n.min(self.handover_gate.len() - 1)].clone()
+        }
+        fn says(&self) -> serde_json::Value {
+            self.says.clone()
+        }
         fn backup(&self) -> Result<()> {
             self.noted("backup", LET_GO);
             (self.during_backup)();
@@ -5385,6 +5575,174 @@ mod tests {
     /// A state in which `version` runs and is known good.
     fn runs(version: &str) -> UpdateState {
         UpdateState { current: version.into(), last_known_good: version.into(), ..Default::default() }
+    }
+
+    /// Two releases of one database that know each other, and the supervisor of the first, which says the word of B54.
+    const PAIR: [Home; 2] = [HOMES[0], HOMES[1]];
+    fn says_the_word() -> serde_json::Value {
+        serde_json::json!({ "homeVersion": "1.0.0", crate::updates::RESTART_THAT_FOLLOWS: true })
+    }
+    /// Sets one line of a home's `HOME.json`; `null` takes it out.
+    fn line(root: &Root, version: &str, key: &str, value: serde_json::Value) {
+        let file = root.version_dir(version).join(install::MANIFEST);
+        let mut home: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        home[key] = value;
+        std::fs::write(file, home.to_string()).unwrap();
+    }
+    fn a_pair() -> (tempfile::TempDir, Root) {
+        let (dir, root) = installed(&PAIR, &runs("1.0.0"));
+        for (version, _, _) in PAIR {
+            line(&root, version, "apiKnowsStandby", true.into());
+            line(&root, version, "oldestSupervisor", "1.0.0".into());
+            line(&root, version, "oldestApi", "1.0.0".into());
+        }
+        (dir, root)
+    }
+    fn prepared(root: &Root) -> Option<install::Preparing> {
+        UpdateState::load(root).unwrap().preparing
+    }
+
+    /// FR-20.137 (row 86): a handover only when the supervisor says the word and every line of both releases allows it.
+    #[test]
+    fn a_handover_is_chosen_only_where_the_supervisor_and_both_releases_allow_it() {
+        let (_dir, root) = a_pair();
+        let kind = |state: &UpdateState, says: serde_json::Value| choose(&root, state, "1.0.1", &says);
+        let handover = install::Preparing { version: "1.0.1".into(), handover: true, ..Default::default() };
+        assert_eq!(kind(&runs("1.0.0"), says_the_word()), Some(handover.clone()));
+
+        // The supervisor: no answer, today's, or a word that is not `true`: nothing is chosen, whatever was before.
+        let was = UpdateState { preparing: Some(handover.clone()), ..runs("1.0.0") };
+        for says in [serde_json::Value::Null, crate::supervisor::Supervisor::new(Default::default()).status(), serde_json::json!({ "homeVersion": "1.0.0", "restartThatFollows": "yes" })] {
+            assert_eq!((kind(&runs("1.0.0"), says.clone()), kind(&was, says)), (None, None));
+        }
+
+        // What was chosen for another version is not this one's; three tries that failed make it a restart; a restart stays one.
+        let tried = |tries| install::Preparing { tries, why: "a till printed".into(), ..handover.clone() };
+        let after = |p: install::Preparing| kind(&UpdateState { preparing: Some(p), ..runs("1.0.0") }, says_the_word()).unwrap();
+        assert_eq!(after(install::Preparing { version: "1.1.0".into(), tries: 3, ..handover.clone() }), handover);
+        assert_eq!(after(tried(2)), tried(2));
+        assert_eq!(after(tried(3)), install::Preparing { handover: false, why: "3 tries by a handover failed, the last: a till printed".into(), ..tried(3) });
+        let restart = install::Preparing { handover: false, why: "too little memory".into(), ..handover.clone() };
+        assert_eq!(after(restart.clone()), restart);
+
+        // Each line, one at a time.
+        let other = serde_json::json!({ "homeVersion": "1.0.1", crate::updates::RESTART_THAT_FOLLOWS: true });
+        assert!(kind(&runs("1.0.0"), other).is_some_and(|p| !p.handover && p.why == "the server's supervisor is version 1.0.1, not 1.0.0"));
+        for (version, key, value, why) in [
+            ("1.0.1", "apiKnowsStandby", serde_json::json!(false), "does not know how to stand by"),
+            ("1.0.1", "apiKnowsStandby", serde_json::Value::Null, "does not know how to stand by"),
+            ("1.0.1", "oldestSupervisor", serde_json::json!("1.0.1"), "runs under a supervisor of 1.0.1 at the oldest"),
+            ("1.0.1", "oldestSupervisor", serde_json::Value::Null, "runs under a supervisor of none it names"),
+            ("1.0.0", "oldestApi", serde_json::json!("1.0.2"), "starts an API of 1.0.2 at the oldest"),
+            ("1.0.0", "oldestApi", serde_json::Value::Null, "starts an API of none it names"),
+            ("1.0.1", "mongod", serde_json::json!("7.0.31"), "its database is mongod 7.0.31, and the one that runs 7.0.30"),
+            ("1.0.1", "mongod", serde_json::Value::Null, "its database is mongod one it does not name"),
+            ("1.0.1", "oldestApi", serde_json::json!(7), "its release's lines cannot be read"),
+        ] {
+            let (_dir, root) = a_pair();
+            line(&root, version, key, value);
+            let chosen = choose(&root, &runs("1.0.0"), "1.0.1", &says_the_word()).unwrap();
+            assert!(!chosen.handover && chosen.why.contains(why), "{version} {key}: {chosen:?}");
+        }
+    }
+
+    /// FR-20.137: under every supervisor of today the switch is a restart as before it: the same calls in the same order,
+    /// and the same bytes in the update state, though both releases' lines allow a handover.
+    #[test]
+    fn under_a_supervisor_of_today_the_switch_is_the_restart_it_was() {
+        for (says, left) in [(serde_json::Value::Null, false), (crate::supervisor::Supervisor::new(Default::default()).status(), false), (crate::supervisor::Supervisor::new(Default::default()).status(), true)] {
+            let (_dir, root) = a_pair();
+            if left {
+                // A handover chosen under a newer supervisor, which a person's way back left (row 86).
+                UpdateState { preparing: Some(install::Preparing { version: "1.0.1".into(), handover: true, ..Default::default() }), ..runs("1.0.0") }.save(&root).unwrap();
+            }
+            let world = Recorded { says, ..Recorded::on(&root) };
+            assert_eq!(switch_to_offered(&root, "1.0.1", &world).unwrap(), Switch::Made);
+            assert_eq!(world.asked(), ["gate", "backup", "gate", "state: 1.0.1 watched, back to 1.0.0", "stop", "point-service 1.0.1", "point-helper 1.0.0", "restart"]);
+            let text = std::fs::read_to_string(root.state_file()).unwrap();
+            assert!(!text.contains("preparing"), "{text}");
+        }
+    }
+
+    /// FR-20.137 (rows 4 and 95): the kind is written before a gate is asked, only its own gate is asked, and a switch by a
+    /// handover stops nothing. A restart is never made at the handover's gate.
+    #[test]
+    fn each_kind_of_switch_asks_its_own_gate_alone() {
+        let closed = |why: &str| HandoverGate::Closed(why.into());
+        let small = || HandoverGate::TooLittleMemory("too little memory for a second API".into());
+        let at = |root: &Root, handover: Vec<HandoverGate>, gate: &[std::result::Result<(), &str>]| Recorded { says: says_the_word(), handover_gate: handover, ..Recorded::on(root).gate_says(gate) };
+        let restarted = ["state: 1.0.1 watched, back to 1.0.0", "stop", "point-service 1.0.1", "point-helper 1.0.0", "restart"];
+        let till = [Err("1 POS session(s) open")];
+
+        // A till is open, which shuts the restart's gate. The handover's is asked, and its three tries fail here.
+        let (_dir, root) = a_pair();
+        for tries in 1..=3 {
+            let world = at(&root, vec![HandoverGate::Open], &till);
+            assert!(switch_to_offered(&root, "1.0.1", &world).is_err());
+            assert_eq!(world.asked().into_iter().filter(|a| !a.starts_with("state:")).collect::<Vec<_>>(), ["handover-gate", "backup", "handover-gate"]);
+            assert_eq!(prepared(&root).map(|p| (p.handover, p.tries)), Some((true, tries)));
+        }
+        // The fourth look: a restart, at the restart's gate, which the till keeps shut; then open.
+        let world = at(&root, vec![HandoverGate::Open], &till);
+        assert_eq!(switch_to_offered(&root, "1.0.1", &world).unwrap(), Switch::NotNow);
+        assert_eq!(world.asked(), ["state: 1.0.0 runs", "gate"], "written first, then its own gate");
+        assert!(prepared(&root).is_some_and(|p| !p.handover && p.why.starts_with("3 tries")));
+        let world = at(&root, vec![HandoverGate::Open], &[Ok(())]);
+        assert_eq!(switch_to_offered(&root, "1.0.1", &world).unwrap(), Switch::Made);
+        assert_eq!(world.asked()[..3], ["gate", "backup", "gate"]);
+        assert_eq!(world.asked()[3..], restarted);
+        assert_eq!(prepared(&root), None, "switched to: nothing is prepared any more");
+
+        // The handover's gate shut: not now, and it stays a handover.
+        let (_dir, root) = a_pair();
+        let world = at(&root, vec![closed("a fiscal command is in flight")], &[Ok(())]);
+        assert_eq!(switch_to_offered(&root, "1.0.1", &world).unwrap(), Switch::NotNow);
+        assert_eq!(world.asked(), ["state: 1.0.0 runs", "handover-gate"]);
+        assert_eq!(prepared(&root).map(|p| p.handover), Some(true));
+
+        // Refused for memory: written as a restart, and the restart's gate decides, before the backup and after it.
+        for (answers, gate, made, asked) in [
+            (vec![small()], vec![Err("1 POS session(s) open")], Switch::NotNow, vec!["handover-gate", "gate"]),
+            (vec![small()], vec![Ok(())], Switch::Made, vec!["handover-gate", "gate", "backup", "gate"]),
+            (vec![HandoverGate::Open, small()], vec![Err("1 POS session(s) open")], Switch::NotNow, vec!["handover-gate", "backup", "handover-gate", "gate"]),
+            (vec![HandoverGate::Open, small()], vec![Ok(())], Switch::Made, vec!["handover-gate", "backup", "handover-gate", "gate"]),
+        ] {
+            let (_dir, root) = a_pair();
+            let world = at(&root, answers, &gate);
+            assert_eq!(switch_to_offered(&root, "1.0.1", &world).unwrap(), made);
+            assert_eq!(world.asked().into_iter().filter(|a| a.ends_with("gate") || a == "backup").collect::<Vec<_>>(), asked);
+            assert_eq!(world.asked().iter().any(|a| a == "stop"), made == Switch::Made);
+            if made == Switch::NotNow {
+                assert_eq!(prepared(&root), Some(install::Preparing { version: "1.0.1".into(), handover: false, why: "too little memory for a second API".into(), tries: 0 }));
+            }
+        }
+    }
+
+    /// FR-20.137 (row 95): the helper's look goes on at the gate of the kind chosen, at either before one is.
+    #[test]
+    fn a_look_goes_on_at_the_gate_of_the_kind_chosen() {
+        let handover = |by| install::Preparing { version: "1.0.1".into(), handover: by, ..Default::default() };
+        let on = |open: bool, gate: Option<HandoverGate>, prepared: Option<&install::Preparing>| {
+            UpdateContext { server: String::new(), token: String::new(), egress: (0, String::new()), open, reason: "a till".into(), handover: gate }.goes_on(prepared).is_ok()
+        };
+        let (by_handover, by_restart) = (handover(true), handover(false));
+        let gates = |json: serde_json::Value| Some(HandoverGate::read(Some(&json)));
+        let open = || gates(serde_json::json!({ "open": true }));
+        let shut = || gates(serde_json::json!({ "open": false, "reason": "printing" }));
+        let small = || gates(serde_json::json!({ "open": false, "reason": "too little", "tooLittleMemory": true }));
+        for (restart, gate, none, chosen_handover, chosen_restart) in [
+            // One gate alone, as every supervisor of today has: it is the only one there is.
+            (true, None, true, true, true), (false, None, false, false, false),
+            (false, open(), true, true, false), (true, open(), true, true, true),
+            (true, shut(), true, false, true), (false, shut(), false, false, false),
+            // Too little memory: the restart's gate, where the handover is then written as one.
+            (true, small(), true, true, true), (false, small(), false, false, false),
+        ] {
+            let said = [on(restart, gate.clone(), None), on(restart, gate.clone(), Some(&by_handover)), on(restart, gate.clone(), Some(&by_restart))];
+            assert_eq!(said, [none, chosen_handover, chosen_restart], "restart's {restart}, handover's {gate:?}");
+        }
+        assert_eq!(HandoverGate::read(None), HandoverGate::Closed("the supervisor does not say whether a handover may be made now".into()));
+        assert!(matches!(HandoverGate::read(Some(&serde_json::json!({ "open": "yes" }))), HandoverGate::Closed(_)));
     }
 
     /// FR-20 P1-2 and #1069: the automatic update decides under the update lock (the plan, the
