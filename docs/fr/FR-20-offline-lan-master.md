@@ -1687,6 +1687,34 @@ since the promotion (#1691); its result counts what needs nobody as left for a p
 - **The LLM steps** (`/draft`, `/match-lines`) are relayed through global, only when the org allows
   it, and never at Control or Air-gapped unless the org turns them on.
 
+**FR-20.133 — An import that is cut leaves each document whole and once.** For every import of documents with a
+number, on lgrai.app and on a server: cut anywhere and started again, it ends as one that was not cut. The goods
+moved once, there is one number, and one journal entry where one is owed. What a person did with the document
+since stands.
+- **A document is booked whole or not at all.** The movements of a stock document, both where goods go both ways,
+  and their confirmation are one transaction. So are an invoice's draft, its goods, its number, its status, the
+  payment of one paid at the counter, and its file. A conversion that fails leaves the draft, or nothing.
+- **A till day is made in two steps:** the sale with its goods in one transaction, then its number, drawn in the
+  transaction that puts it on the sale, so no number is lost. One that was cut between the two is finished by the
+  next import of that day, if nobody changed it and its total is the same.
+- **One import at a time has a document in hand.** It holds a claim under the document's own number and checks it
+  again in the transaction that books. Another import of the same document is told that it is being imported, and
+  when to come back. The claim of an import that was cut lapses after two minutes, or at a server's next start.
+- **A half that an earlier version left** is finished only where nobody can have meant it: a draft stock movement,
+  under its number, and a till day whose number is still to come, both more than two minutes old, not saved since
+  and with nothing in the trail. Any other is named, with what is missing and where to look, never as "already
+  booked". An invoice is only ever named: one left as a draft, since issuing it draws a legal number, and one
+  issued with its goods on the shelf or its payment not recorded. A draft beside a document that is whole is no half
+  of it, and a side that a person cancelled is not missing.
+- **A file of Files whose document was booked,** and that was not marked before the cut, is marked by the next
+  commit. A file whose document is named as not whole stays in the list, but for a draft that another file made.
+
+Proven by `import-cut.flow`: twelve kinds of commit, each cut at each of its writes, started again and compared
+with a run that was not cut; an import that wakes up after its claim lapsed; two imports at one moment; and the
+halves an earlier version left. Known limits: a document without a number cannot be recognised, so it has no
+claim and an import started again books it again; the same holds where a person chose to import a document again
+on purpose. An import of opening stock is not covered (#1302). (No block of the plan; #1563)
+
 **FR-20.89 — Billing stays on global.** Masters never call Stripe.
 
 ### 5.11 Privacy and security
@@ -2449,7 +2477,7 @@ send the till back (FR-20.128); while new versions come faster than three starts
 every one gets none; an install forced at the eighth attempt on lgrai.app does not see a receipt that is open
 between two commands. (B58, #1289)
 
-FR-20.130 stands in §5.12 and FR-20.132 in §5.6, with the requirements they belong to.
+FR-20.130 stands in §5.12, FR-20.132 in §5.6 and FR-20.133 in §5.10, with the requirements they belong to.
 
 ---
 
