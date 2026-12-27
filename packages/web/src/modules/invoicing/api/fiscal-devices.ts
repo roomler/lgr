@@ -70,8 +70,10 @@ export interface FiscalDeviceListParams {
   size?: number
 }
 
-export async function listFiscalDevices(params: FiscalDeviceListParams, signal?: AbortSignal): Promise<ListPage & { fiscalDevices: FiscalDeviceRow[] }> {
-  const { data } = await httpClient.get(orgPath(BASE), { params, signal })
+/** `quiet`: a read the page repeats by itself, whose failure was said already. */
+export async function listFiscalDevices(params: FiscalDeviceListParams, signal?: AbortSignal, quiet = false): Promise<ListPage & { fiscalDevices: FiscalDeviceRow[] }> {
+  const config = { params, signal }
+  const { data } = await httpClient.get(orgPath(BASE), quiet ? quietly(config) : config)
   return data
 }
 

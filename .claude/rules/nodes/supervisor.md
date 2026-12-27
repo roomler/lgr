@@ -502,6 +502,7 @@ authentication, and PAC off Windows.
   change neither without the lane. ⚠ It is logged for more than a client gone: for a chunked body that is malformed,
   and for every request still held when a round ends (`Connections::close` ends their connections). The lane reads
   it only from a window that excludes a round's end.
+- ⚠ The 503's code (`HOLD_CODE`) says never sent, to JSON readers only: `web-app.md`, FR-20.134.
 - Through the tunnel the body waits unread (global sends no more than the stream's window), global's `tun-cancel`
   aborts the stream's task, and a `tun-ws-close` read while an upgrade is held (`tunnel.rs#gone`) ends it. A held
   WebSocket answered 503 reaches the browser as a close with code 1011: lgrai.app answered its upgrade 101 already.

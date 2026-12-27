@@ -72,6 +72,31 @@ test('with no printer connected the till takes a cart but will not complete the 
   await expect(page.getByTestId('complete-sale')).toBeDisabled()
 })
 
+// FR-20.134 (#1281): the page reads the device every 15 seconds, and every 2 for a minute once it found it away.
+test('the pay button is back within seconds of a printer that went away', async ({ page }) => {
+  let connected = true
+  const reads: number[] = []
+  // The device the page asks after, held by the till's desktop: a stand-in, since this shop has none.
+  await page.route('**/fiscal/device?*', async (route) => {
+    reads.push(Date.now())
+    await route.fulfill({ json: { fiscalDevices: [{ _id: 'd1', id: 'd1', deviceNumber: 'DT000001', name: 'Till', isActive: true, connected }], total: 1, page: 0, size: 0, totalPages: 1 } })
+  })
+  await loginForApp(page, 'beta-inc', 'admin', 'test123')
+  await page.goto('/invoicing/cash-sales/new')
+  await page.getByRole('textbox', { name: /Search products/i }).fill(productName)
+  await page.getByTestId('register-card').filter({ hasText: productName }).click()
+  await expect(page.getByTestId('complete-sale')).toBeEnabled()
+
+  connected = false
+  await expect(page.getByTestId('printer-required')).toContainText('Connect the fiscal printer to sell', { timeout: 20_000 })
+  await expect(page.getByTestId('complete-sale')).toBeDisabled()
+  const away = reads.length
+  await page.waitForTimeout(5000)
+  expect(reads.length - away).toBeGreaterThanOrEqual(2)
+  connected = true
+  await expect(page.getByTestId('complete-sale')).toBeEnabled({ timeout: 3500 })
+})
+
 test('a session\'s transaction count opens its own cash-register documents', async ({ page }) => {
   const sale = await ringTillSale()
   try {
