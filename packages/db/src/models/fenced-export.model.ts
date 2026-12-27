@@ -30,6 +30,8 @@ export interface FencedLegalDoc {
   issueDate?: Date
   total?: number
   currency?: string
+  /** When it was last written at the site: the same moment here means that nobody changed it since. */
+  updatedAt?: Date
 }
 
 export interface IFencedExport {
@@ -50,6 +52,8 @@ export interface IFencedExport {
   journalEpoch?: number
   head?: number
   exportedAt?: Date
+  /** #1681: it holds every document of the org, as the server's journal lacked some: a deletion there may be in no list. */
+  everything?: boolean
   summary?: {
     documents: number
     deleted: number
@@ -93,6 +97,7 @@ const fencedExportSchema = new Schema<IFencedExport>(
     journalEpoch: Number,
     head: Number,
     exportedAt: Date,
+    everything: Boolean,
     summary: { type: Schema.Types.Mixed },
     error: { type: String, maxlength: 2000 },
     receivedAt: Date,

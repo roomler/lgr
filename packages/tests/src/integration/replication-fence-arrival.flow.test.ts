@@ -214,7 +214,8 @@ describe('an organisation fenced right after lost history (#1681, FR-20.84)', ()
     const since = (await phase(m.id)).waiting.since.getTime()
     // However far the stream is read, the documents are not all journaled.
     await ReplEngine.updateOne({ _id: 'engine' }, { $set: { reachedAt: new Date(Date.now() + 3600_000) } })
-    await moveWorkerTick(new Date(since + EXPORT_WAITS_MS - 1_000), fetchImpl)
+    const minutes = EXPORT_WAITS_MS / 60_000
+    for (let i = 1; i < minutes; i++) await moveWorkerTick(new Date(since + i * 60_000), fetchImpl)
     expect((await phase(m.id)).phase).toBe('fenced')
     await moveWorkerTick(new Date(since + EXPORT_WAITS_MS), fetchImpl)
     expect((await phase(m.id)).phase).toBe('exported')
@@ -222,6 +223,74 @@ describe('an organisation fenced right after lost history (#1681, FR-20.84)', ()
     expect(items).toContain(`invoices ${String(sale)}`)
     expect(items.filter(i => i.startsWith('contacts')).length).toBe(2)
     expect(items).toContain(`gone ${String(gone._id)}`)
+    expect(((await NodeState.findById(`fenced-export:${m.id}`).lean()) as any).value).toMatchObject({ everything: true })
+  })
+
+  it('a night with the server off is not a wait: the capture still has its half an hour in the morning', async () => {
+    const { m, fetchImpl } = await site()
+    // The process that died held the capture: nothing is read yet.
+    writeFileSync(config.outbox.tokenFile, JSON.stringify({ server: 'https://lgrai.test', token: 'node-token', expiresAt: Math.floor(Date.now() / 1000) + 7 * 86_400 }))
+    await ReplEngine.updateOne({ _id: 'engine' }, { $set: { holder: 'dead', heartbeatAt: new Date() } })
+    await moveWorkerTick(new Date(), fetchImpl)
+    await moveWorkerTick(new Date(), fetchImpl)
+    const since = (await phase(m.id)).waiting.since as Date
+    const morning = since.getTime() + 12 * 3600_000
+    await moveWorkerTick(new Date(morning), fetchImpl)
+    expect((await phase(m.id))).toMatchObject({ phase: 'fenced', waiting: { on: 'journal', since } })
+    // A clock set back does not count against it either.
+    await moveWorkerTick(new Date(since.getTime() - 3600_000), fetchImpl)
+    const minutes = EXPORT_WAITS_MS / 60_000
+    for (let i = 0; i < minutes - 2; i++) await moveWorkerTick(new Date(morning + i * 60_000), fetchImpl)
+    expect((await phase(m.id)).phase).toBe('fenced')
+    await moveWorkerTick(new Date(morning + (minutes - 2) * 60_000), fetchImpl)
+    expect((await phase(m.id)).phase).toBe('exported')
+  })
+
+  it('with the capture off it takes every document at once: a sale made after that is in it', async () => {
+    const orgId = await homedOrg(3)
+    await captureTick()
+    const at = await until('the first journaling', async () => { const r = await repl(orgId); return r?.seededAt && r })
+    await stopCapture()
+    // The link went to Control, or the capture was switched off; the shop sold on, then lgrai.app promoted its copy.
+    ;(config.replication as any).capture = false
+    const sale = await sell(orgId)
+    const m = { id: String(new mongoose.Types.ObjectId()), orgId: String(orgId), kind: 'promote', state: 'done', epochFrom: 1, epochTo: 2, fenceCutoff: at.seq, fenceJournalEpoch: 1 }
+    expect(await moveWorkerTick(new Date(), cloud(m))).toBe(1)
+    expect(await moveWorkerTick(new Date(), cloud(m))).toBe(1)
+    expect((await phase(m.id)).phase).toBe('exported')
+    const items = await exported(m)
+    expect(items).toContain(`invoices ${String(sale)}`)
+    expect(items.filter(i => i.startsWith('contacts')).length).toBe(3)
+    expect(((await NodeState.findById(`fenced-export:${m.id}`).lean()) as any).value).toMatchObject({ everything: true })
+  })
+
+  it('the clock stood ahead while it captured, and was set right: the journal seems read past the fence, and still every document goes', async () => {
+    const orgId = await homedOrg(3)
+    await captureTick()
+    const at = await until('the first journaling', async () => { const r = await repl(orgId); return r?.seededAt && r })
+    await stopCapture()
+    await ReplEngine.updateOne({ _id: 'engine' }, { $set: { reachedAt: new Date(Date.now() + 3600_000) } })
+    ;(config.replication as any).capture = false
+    const sale = await sell(orgId)
+    const m = { id: String(new mongoose.Types.ObjectId()), orgId: String(orgId), kind: 'promote', state: 'done', epochFrom: 1, epochTo: 2, fenceCutoff: at.seq, fenceJournalEpoch: 1 }
+    await moveWorkerTick(new Date(), cloud(m))
+    await moveWorkerTick(new Date(), cloud(m))
+    expect((await phase(m.id)).phase).toBe('exported')
+    expect(await exported(m)).toContain(`invoices ${String(sale)}`)
+    expect(((await NodeState.findById(`fenced-export:${m.id}`).lean()) as any).value).toMatchObject({ everything: true })
+  })
+
+  it('the link set to Control in the middle of the wait ends it: every document goes at the next round', async () => {
+    const { sale, m, fetchImpl } = await site()
+    // The process that died held the capture: nothing is read yet, so it waits.
+    await ReplEngine.updateOne({ _id: 'engine' }, { $set: { holder: 'dead', heartbeatAt: new Date() } })
+    await moveWorkerTick(new Date(), fetchImpl)
+    await moveWorkerTick(new Date(), fetchImpl)
+    expect(await phase(m.id)).toMatchObject({ phase: 'fenced', waiting: { on: 'journal' } })
+    ;(config.replication as any).capture = false
+    await moveWorkerTick(new Date(), fetchImpl)
+    expect((await phase(m.id)).phase).toBe('exported')
+    expect(await exported(m)).toContain(`invoices ${String(sale)}`)
     expect(((await NodeState.findById(`fenced-export:${m.id}`).lean()) as any).value).toMatchObject({ everything: true })
   })
 })
@@ -347,6 +416,40 @@ describe('a tailer that fails at every batch is said (#1681, FR-20.61)', () => {
     expect(await waits()).toBeNull()
     expect(((await serverStatus(String(orgId))) as any).org.unseededSince).toBeNull()
     expect(await onLgrai(orgId, new Date(since.getTime() + 20 * 60_000))).toEqual([])
+  })
+
+  it('a note stands for five minutes after it was last said, and no longer', async () => {
+    const orgId = await homedOrg(1)
+    await OrgHome.collection.updateMany({}, { $set: { since: new Date(0) } })
+    await captureTick()
+    await until('the first journaling', async () => (await repl(orgId))?.seededAt)
+    await stopCapture()
+    const since = new Date(Date.now() - 3600_000)
+    const said = async (agoMs: number) => {
+      await ReplEngine.updateOne({ _id: 'engine' }, { $set: { failing: { since, at: new Date(Date.now() - agoMs), error: 'the disk was full' } } })
+      return ((await replicationStatus()) as any).orgs.find((o: any) => o.orgId === String(orgId)).unseededSince as Date | null
+    }
+    expect(await said(4.5 * 60_000)).toEqual(since)
+    expect(await said(5 * 60_000)).toBeNull()
+  })
+
+  it('a note left from yesterday says nothing at a start; it says since when once the tailer fails again', async () => {
+    const orgId = await homedOrg(2)
+    await OrgHome.collection.updateMany({}, { $set: { since: new Date(0) } })
+    await captureTick()
+    await until('the first journaling', async () => (await repl(orgId))?.seededAt)
+    await stopCapture()
+    const since = new Date(Date.now() - 24 * 3600_000)
+    await ReplEngine.updateOne({ _id: 'engine' }, { $set: { failing: { since, at: new Date(since.getTime() + 3600_000), error: 'the disk was full' } } })
+    const waits = async () => ((await replicationStatus()) as any).orgs.find((o: any) => o.orgId === String(orgId)).unseededSince as Date | null
+    expect(await waits()).toBeNull()
+    expect(((await serverStatus(String(orgId))) as any).org.unseededSince).toBeNull()
+    // The job says nothing of it either.
+    cutJournal(() => true)
+    await db().collection('contacts').insertOne(contact(orgId, 'New'))
+    expect(await captureTick()).toMatchObject({ tailing: true })
+    await until('it fails again', async () => { await captureTick().catch(() => {}); return waits() })
+    expect(await waits()).toEqual(since)
   })
 
   it('one that failed once is well again once the stream is read past that, with nothing to journal', async () => {

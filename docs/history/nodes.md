@@ -7,6 +7,32 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A fenced server's export with the capture off, over a night, and as its reviewer reads it (2026-12-27, FR-20.61, FR-20.70, FR-20.84, #1681)
+
+What the second review of the change below left, before the first shop moves.
+
+- **With the capture off** (the link at Control, or switched off by hand) the export went at once, as the journal was: a sale made after the
+  capture went off was not in it, and nothing said so. A replaced server registered again starts at Control, so it is the likely case. The export
+  now takes every document, at once (`move/export-wait.ts`). It does not ask the journal: a clock that stood ahead while it captured, and
+  was set right since, made the journal look read past the fence, and the sale was missing again.
+- **What Control promises has one exception, and a person is told before they decide.** The setup page and `lgr-server register --help` said that
+  no business data leaves the building at Control. A replaced server that comes back sends its export by itself, and at Control that is every
+  document, file and audit entry of the organisation. The promise now names that exception wherever it is made
+  (`unit/control-promise.test.ts` holds it), and the promotion's dialog on lgrai.app says it for a server linked at Control.
+- **The review shows the last sales.** It listed the first 5,000 by id, so in an export of every document the oldest, and none of the new ones. It keeps
+  the last 5,000 and says of how many. A sale that nobody changed reads "Already here", not "changed after the cutoff", and the import
+  counts it as here already, not as left for a person.
+- **The half an hour counts only while the server runs.** It was the clock's time since the first round that waited, so a server switched off in the
+  evening gave up at its first round in the morning, before the capture had read anything. Each round adds the time since the one before,
+  a minute at most (`waiting.waitedMs`). The banner still says since when it waits. A clock set back takes nothing off either.
+- **The reviewer is told.** `everything` stood in the export's header, which lgrai.app dropped after reading. It is kept on the export's row
+  (`fenced_exports.everything`), and the card on the Servers page says that every document was sent and that a deletion may be missing.
+- **A failure noted before a stop** showed as an alarm for up to a minute after the next start, until the stream was read past it. A note counts for
+  five minutes after it was last said (`capture.ts#failingNow`): a tailer that fails says it again at every tick, or when a transaction gives
+  up after two minutes. One that fails again keeps its first `since`.
+
+Proven by `replication-fence-arrival.flow`, `fenced-export.flow` and `unit/control-promise.test.ts`.
+
 ## The shell's own question opens on *Keep it open* (2026-12-27, #1683)
 
 The question of a till that hangs (#1671, below) opened with the keyboard on *Close it all the same*. A barcode scanner ends each code

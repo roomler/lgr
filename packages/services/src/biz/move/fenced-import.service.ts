@@ -310,7 +310,11 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
   /** The other document of this number, when the number was issued twice (AC 51). */
   let clashed: string | null = null
   const there: any = await Invoice.collection.findOne({ _id: doc._id } as any, { projection: { importedFrom: 1, invoiceNumber: 1, numberClash: 1, status: 1, type: 1, direction: 1, 'register.unp': 1 } })
-  if (there && !isOurs(there.importedFrom, ctx)) return skipped('same_id', `${holder()} holds this document, changed since the cutoff`, number)
+  if (there && !isOurs(there.importedFrom, ctx)) {
+    // Nobody changed it since (#1681: an export of every document holds many such): nothing to do, and nothing for a person.
+    if (same(await db().collection('invoices').findOne({ _id: doc._id }, { promoteValues: false }), doc)) return imported('already_here', number)
+    return skipped('same_id', `${holder()} holds this document, changed since the cutoff`, number)
+  }
   // Ours from an earlier pass, which may have been cut short right after its insert: its series goes up to its number
   // as it was kept here before it is booked, or the next document issued here would take a number below it.
   if (there) await continueSeries(ctx.orgId, there)

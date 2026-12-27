@@ -108,6 +108,8 @@ export interface TakeOver {
 
 export interface Phase {
   phase: string
+  /** When it was written. */
+  at?: Date
   /** The people this move added here: what an abort may remove again. */
   people?: string[]
   /** What the import answers global with, kept until global has it. */
@@ -136,7 +138,7 @@ export interface Phase {
    * not be removed: since when, and what failed, until a round removes it. #1681, a promotion's `fenced`: since when its
    * export waits for the journal, and what that lacks.
    */
-  waiting?: string | { on: 'removal' | 'journal'; since: Date; detail: string }
+  waiting?: string | { on: 'removal' | 'journal'; since: Date; detail: string; waitedMs?: number }
 }
 
 const DOWNLOAD_MS = 30 * 60_000

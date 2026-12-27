@@ -264,8 +264,9 @@ and `…?ch=bulk` (`api/src/websocket/uplink.ts`, mounted on global only).
   `node_traffic` (`services/biz/node/node-traffic.ts`): per UTC day, link level, channel
   (`interactive`, `bulk`, `http`) and kind of message, how many and how many bytes, and what that kind
   carries: `control`, `mail`, `documents`, `mirror`, `tunnel`, `move`, or `unknown`. It is what
-  proves "Control means control": at Control, a day holds `control` rows, and `mail` or `documents`
-  only for a relayed service the org turned on.
+  proves "Control means control": at Control, a day holds `control` rows, `mail` or `documents`
+  only for a relayed service the org turned on, and `move` only for the export of a server that was
+  replaced and came back (*Promoting lgrai.app's copy*, FR-20.84).
   - Counted when received, whatever global then answered: a page global refused was still sent. Only
     an authenticated master's traffic counts (frames after `hello`, requests with a node token).
   - ⚠ A kind comes from a closed list in that file, never from what the master wrote: a frame type
@@ -1378,7 +1379,7 @@ offline (Q2). Only the master writes the org, and the copy follows it one way:
   (FR-20.51). Global keeps where the mirror stands in `mirror_state`.
 - **The apply** (P3-2a, on global): a page is refused whole, with an alarm, unless the sender is
   registered for the org (not revoked there, no clone alarm), linked at Full (FR-20.54: at Control no
-  business data leaves the building), is its home at the page's epoch, and
+  business data leaves the building, but for the export of a replaced server), is its home at the page's epoch, and
   every row is a replicated collection of that org with its file paths under it (FR-20.66). A sender
   not registered and active for the org is refused before its page waits in that org's queue and
   before the page's hash is computed, and its file chunk before it waits in that file's queue, so that
@@ -1805,8 +1806,10 @@ that lgrai.app would then issue again. So a promotion takes evidence:
    writes nothing more of the org and never resumes on its own. A server that was revoked cannot be
    told, so revoke one that was stolen, not one that may come back.
 6. **What it did after the cutoff** is exported, unchanged, kept on the server and sent to lgrai.app
-   (FR-20.84). The Servers page lists it for review: its sales and invoices by number, each new to
-   lgrai.app, already there, or carrying a number lgrai.app has since given to another document.
+   (FR-20.84), by itself and at every link level. At Control it is every document, file and audit entry
+   the server holds of the org, which the promotion's dialog says before the admin decides. The Servers
+   page lists it for review: its sales and invoices by number (the last 5,000), each new to lgrai.app,
+   already there, changed since, or carrying a number lgrai.app has since given to another document.
 7. **A person brings it into the books.** lgrai.app keeps every new sale and document exactly as the
    server wrote it, with where it came from, and books it as it would have: its stock (below zero if
    need be, since the goods left), its journal entry, its payments, its till session at its close.

@@ -21,6 +21,7 @@ import { captureRejection } from '../helpers/capture-rejection'
 import { openMailbox } from '../helpers/mailbox'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { builtinRoleIdOf, createTestFiscalDevice, createTestOrg, createTestUser, createTestWarehouse } from '../helpers/factories'
+import { until } from '../helpers/receipt-world'
 import { forgetDevices, tillWorld } from '../helpers/till-world'
 import { failReadsOf } from '../helpers/unread'
 
@@ -336,7 +337,9 @@ describe('giving a role', () => {
       }
       expect([after, res.status, String(made?.roleId), made?.roleHistory?.length]).toEqual([after, 200, seller, 1])
       // The trail says which role was given, as when it is given to somebody who is there.
-      const given: any = await AuditLog.findOne({ orgId: p.org._id, entityId: made._id, action: 'update', 'changes.field': 'role' }).lean().exec()
+      // Written after the answer, which does not wait for it.
+      let given: any
+      await until(async () => !!(given = await AuditLog.findOne({ orgId: p.org._id, entityId: made._id, action: 'update', 'changes.field': 'role' }).lean().exec()), 'the trail of the role given')
       expect(given?.changes.map((c: any) => c.field)).toEqual(['role', 'caps'])
     }
     expect([...new Set(answers)]).toEqual(['again', 'made'])
