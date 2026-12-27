@@ -564,8 +564,10 @@ pub fn begin(app: &tauri::AppHandle, version: String, opens_window: bool, before
             let (app, version) = (app.clone(), version.clone());
             move || {
                 notice_over(&app);
-                log_to(&app, false, format!("update at the start: {version} is put off after {:.1} s; the till opens", began.elapsed().as_secs_f32()));
+                let took = began.elapsed().as_secs_f32();
                 open();
+                // ⚠ After it: a disk that hangs in this line would hold the till shut.
+                log_to(&app, false, format!("update at the start: {version} is put off after {took:.1} s; the till opens"));
             }
         };
         let leave = {
@@ -595,9 +597,10 @@ pub fn await_installer(app: &tauri::AppHandle, held: HeldTurn, before: impl FnOn
         let ends = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| installer_ends(move || crate::install::no_installer_of(&h), runs, left, Duration::from_millis(500))));
         before_it_opens(WAITS.before_open, before);
         notice_over(&app);
+        open();
+        // ⚠ After it, as in `begin`.
         let (v, ended) = (&held.version, ends.unwrap_or(false));
         log_to(&app, !ended, format!("update at the start: {}; the till opens", if ended { format!("the installer of {v} has ended, and this version still runs") } else { format!("the installer of {v} runs after {INSTALLER_WAIT_SECS} s: nothing prints until it ends") }));
-        open();
     });
 }
 

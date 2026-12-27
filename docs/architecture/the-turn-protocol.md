@@ -154,8 +154,10 @@ way back asked, the running version on trial, the version refused here, or its l
 away or slow), a proof that fails or takes too long, a turn not on disk, the whole start past its bound, a fault. Nobody's word is a
 miss: any answer of the hub (`sells`, `turn_held`, `stopped`, …), a way back asked meanwhile. **From the third the shell says
 `startInstall: false`**, and the cloud answers `no_turn` (or `stopped`): the version installs as built, once the till's last fiscal
-command is ten minutes old, its window open or not. The starts ask on: one that has its answer installs then. After three that were
-too slow on this machine no start tries that version, since each cost its whole wait.
+command is ten minutes old, its window open or not, or on a till that stays in use at the eighth attempt, after about 70 minutes, never
+inside a receipt. After `no_turn` there is no notice and no *Not now*: LGR Desktop closes and opens again by itself. The starts ask on:
+one that has its answer installs then. After three that were too slow on this machine no start tries that version, since each cost its
+whole wait.
 
 **A shell opened again while that installer runs** (its turn kept at `installing`, begun by a start, and the version before still
 running) opens neither window nor bridge, by any door, until the installer has ended, 2 minutes from the installer's start at most. Then
@@ -972,6 +974,8 @@ again (#1434 mend 3).
   not go back by itself.
 - **An installer that hangs for more than 2 minutes** (FR-20.131): the till opened again beside it opens, prints nothing until it is gone,
   and is closed by it if it goes on after all. A restart of the computer ends it.
+- **A till that misses every start gets no update while new versions come faster than three starts** (FR-20.131): the starts
+  that missed are counted for one version, and a newer one begins the count afresh. The third start on one version ends it.
 - **A till whose shell is never heard again after its yes stays refused on its devices** (#1540) until an admin releases
   them, revokes it or moves the device: nothing says whether its printer is open. A shell from before #1540 waits for the
   answer to its word on a report, and says it nowhere else: a till of one, its reports lost, is refused as long as its

@@ -647,6 +647,33 @@ fn a_start_counts_its_end_before_the_till_opens_and_shares_one_first_with_its_in
     assert_eq!(install.matches("self.first.till_opened()").count(), 3, "before the notice and `installing`, before the installer, and when it could not be ended");
 }
 
+/// What the two starts that wait do around the pieces tested above. ⚠ Whole lines: a call commented out or only named is none.
+#[test]
+fn the_window_is_shut_before_a_start_waits_and_the_till_opens_before_its_line_in_the_log() {
+    let src = include_str!("start_install.rs").replace("\r\n", "\n");
+    let (begins, awaits) = (src.find("\npub fn begin(").unwrap(), src.find("\npub fn await_installer(").unwrap());
+    let begin: Vec<&str> = src[begins..awaits].lines().map(str::trim).collect();
+    let wait: Vec<&str> = src[awaits..src.find("\n#[cfg(test)]").unwrap()].lines().map(str::trim).collect();
+    let once = |body: &[&str], line: &str| {
+        let at: Vec<usize> = body.iter().enumerate().filter(|(_, l)| **l == line).map(|(i, _)| i).collect();
+        assert_eq!(at.len(), 1, "{line}");
+        at[0]
+    };
+    for body in [&begin, &wait] {
+        assert!(once(body, "GATE.shut();") < once(body, "std::thread::spawn(move || {"), "else the tray opens the window beside the installer");
+    }
+    // `begin`: what is written before the till opens, in its wait; then the closure that opens it.
+    let (said, opens, leave) = (once(&begin, "let said = {"), once(&begin, "let opens = {"), once(&begin, "let leave = {"));
+    assert!((said..opens).contains(&once(&begin, "before();")));
+    // ⚠ A line in the log is a write to the disk, under the logger's lock: one that hangs must not hold the till shut.
+    let opened = once(&begin, "open();");
+    assert!((opens..leave).contains(&opened));
+    assert!(!begin[opens..opened].iter().any(|l| l.contains("log_to(")), "the till opens, then the log says so");
+    let (before, opened) = (once(&wait, "before_it_opens(WAITS.before_open, before);"), once(&wait, "open();"));
+    assert!(before < opened);
+    assert!(!wait[before..opened].iter().any(|l| l.contains("log_to(")), "here too");
+}
+
 /// A fetch ahead is one of the installs that go one at a time, and is counted before it begins.
 #[test]
 fn a_fetch_ahead_is_counted_before_it_begins_and_never_beside_a_pressed_install() {

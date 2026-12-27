@@ -280,10 +280,10 @@ as today (row 86).
    first command to its last, is one counted operation
    (`packages/fiscal/src/in-flight.ts#fiscalOperation`): the count cannot fall to zero between
    "open" and "close". Fiscal work also runs with no request in flight, such as the time sync, and
-   the drain counts it too. The status read the hub asks of a device after its bridge registers
-   goes around that count today (`packages/api/src/websocket/fiscal-bridge.ts`), so the close can
-   cut one begun before the drain. It prints nothing, and the block "The check after an update,
-   and the way back it starts" sends it through the counted printer, so the drain waits for it too.
+   the drain counts it too. So is the status read the hub asks of an Eltrade after its bridge
+   registers (`packages/api/src/websocket/till-printer-ask.ts`): it goes through the counted printer,
+   so the drain waits for one begun before it. None begins during the drain: a device whose bridge
+   registers then is asked after it, by this API when the handover is called off, else by the new one.
 3. The drain waits for the count to be zero. A receipt that outlasts it calls the handover off. That
    is the difference from the stop as built, which goes on when its wait of 25 seconds runs out
    (`graceful-stop.ts`).

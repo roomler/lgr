@@ -4304,7 +4304,8 @@ arrives, or calls it off, and the version before serves on. Nothing asks for it 
     its row is taken away at once.
   - No standby is started when the two releases do not know each other by `oldestSupervisor` and `oldestApi`.
 - Not built here: a run or a request that held every try of one window left out of the next (row 60), which needs what the helper
-  writes down; the device of a bridge that registers in a drain left unprobed (row 9), after B57.
+  writes down. The device of a bridge that registers in a drain (row 9) is left unprobed since B57 (#1662), and an Eltrade is asked
+  for its status after it: by the same API when the handover is called off, else by the next one, where its bridge registers.
 
 ## A till goes back because somebody asks, the shell's side (2026-12-26, FR-20.128, B57 step 3, #1288)
 
