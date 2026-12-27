@@ -24,7 +24,8 @@ type Then<'a> = (u32, Box<dyn Fn(&Till) + 'a>);
 
 struct Till<'a> {
     page: Cell<Page>,
-    window: Cell<bool>,
+    /// The LGR window there is, by its number.
+    window: Cell<Option<u64>>,
     ask: PageAsk,
     /// The platform cannot say whether a question stands.
     blind: bool,
@@ -32,6 +33,13 @@ struct Till<'a> {
     script: RefCell<Vec<(u64, bool)>>,
     asked: Cell<u32>,
     question: Cell<bool>,
+    /// The shell's own question stands since that step.
+    shells: Cell<Option<u32>>,
+    /// The person answers it after so many steps; None: never.
+    answers_after: Option<u32>,
+    /// For how many steps the two questions stood side by side.
+    beside: Cell<u32>,
+    stops: Cell<bool>,
     closing: &'a Closing,
     then: Vec<Then<'a>>,
     steps: Cell<u32>,
@@ -45,12 +53,16 @@ impl<'a> Till<'a> {
     fn new(closing: &'a Closing, page: Page) -> Self {
         Self {
             page: Cell::new(page),
-            window: Cell::new(true),
+            window: Cell::new(Some(1)),
             ask: PageAsk::new(),
             blind: false,
             script: RefCell::new(vec![]),
             asked: Cell::new(0),
             question: Cell::new(false),
+            shells: Cell::new(None),
+            answers_after: Some(1),
+            beside: Cell::new(0),
+            stops: Cell::new(false),
             closing,
             then: vec![],
             steps: Cell::new(0),
@@ -68,7 +80,7 @@ impl<'a> Till<'a> {
     }
     /// The page runs what it holds, one script after the other, as `web.rs#ask_page` sends them.
     fn page_runs(&self) {
-        while !self.question.get() && self.window.get() && self.page.get() != Page::Hangs {
+        while !self.question.get() && self.window.get().is_some() && self.page.get() != Page::Hangs {
             let Some((id, leave)) = self.script.borrow_mut().pop() else { return };
             let page = self.page.get();
             if !leave {
@@ -90,7 +102,7 @@ impl<'a> Till<'a> {
     }
     fn answers(&self, id: u64, asked: bool, leaves: bool) {
         if leaves && self.ask.leaves() {
-            self.window.set(false);
+            self.window.set(None);
         }
         self.ask.came_back(id, if asked { "true" } else { "false" }, self.now());
     }
@@ -99,6 +111,12 @@ impl<'a> Till<'a> {
         assert!(self.question.replace(false), "no question stands");
         let (id, _) = self.script.borrow_mut().pop().unwrap();
         self.answers(id, true, leaves);
+    }
+    /// Another way closes the window, as `web.rs#close_it` does.
+    fn closed_elsewhere(&self) {
+        self.ask.going();
+        self.window.set(None);
+        self.question.set(false);
     }
     fn press(&self, what: What) {
         person_closes(self.closing, self, what);
@@ -109,12 +127,13 @@ impl<'a> Till<'a> {
     /// What was closed, and after how many steps.
     fn end(&self) -> (Option<String>, u32) {
         assert!(self.closing.lock().is_none(), "the next press begins another");
+        assert_eq!(self.shells.get(), None, "no question of the shell outlives the close");
         (self.log.borrow().iter().find(|x| x.starts_with("finish")).cloned(), self.steps.get())
     }
 }
 
 impl Shell for Till<'_> {
-    fn open(&self) -> bool {
+    fn window(&self) -> Option<u64> {
         self.window.get()
     }
     fn ask(&self) {
@@ -132,16 +151,24 @@ impl Shell for Till<'_> {
     fn forget(&self) {
         self.ask.over();
     }
-    fn destroy(&self) {
-        self.say("destroy");
-        self.ask.going();
-        self.window.set(false);
+    fn destroy(&self, window: u64) -> bool {
+        self.say(&format!("destroy {window}"));
+        let there = self.window.get() == Some(window);
+        if there {
+            self.closed_elsewhere();
+        }
+        there
     }
-    fn close_anyway(&self) -> bool {
+    fn show(&self) {
         self.say("shell asks");
-        // The person takes a minute, in which the page may do what it does.
-        self.pause();
-        self.yes
+        assert!(self.shells.replace(Some(self.steps.get())).is_none(), "one at a time");
+    }
+    fn answer(&self) -> Option<bool> {
+        let since = self.steps.get() - self.shells.get().expect("a question of the shell stands");
+        self.answers_after.is_some_and(|n| since >= n).then_some(self.yes)
+    }
+    fn withdraw(&self) {
+        self.shells.set(None);
     }
     fn finish(&self, what: What) {
         self.say(&format!("finish {what:?}"));
@@ -153,9 +180,12 @@ impl Shell for Till<'_> {
         let n = self.steps.get() + 1;
         self.steps.set(n);
         assert!(n < 2000, "it never ends: {:?}", self.log.borrow());
+        if self.question.get() && self.shells.get().is_some() {
+            self.beside.set(self.beside.get() + 1);
+        }
         self.then.iter().filter(|(at, _)| *at == n).for_each(|(_, f)| f(self));
         self.page_runs();
-        true
+        !self.stops.get()
     }
     fn note(&self, _: &str) {}
 }
@@ -172,7 +202,7 @@ fn with_nothing_in_hand_each_way_closes_at_once_and_nothing_flashes_up() {
         assert_eq!(*t.log.borrow(), [format!("finish {what:?}")], "no question, not brought to the front, not destroyed");
         // No LGR window at all.
         let t = Till::new(&c, Page::Cart);
-        t.window.set(false);
+        t.window.set(None);
         t.press(what);
         assert_eq!((t.end(), t.asked.get()), ((Some(format!("finish {what:?}")), 0), 0));
     }
@@ -197,8 +227,8 @@ fn a_cart_asks_once_and_the_person_rules_however_long_they_read() {
             t.press(what);
             let (closed, _) = t.end();
             assert_eq!(closed, leaves.then(|| format!("finish {what:?}")), "{what:?} {leaves} {at}");
-            assert_eq!((t.asked.get(), t.count("shell asks"), t.count("destroy")), (1, 0, 0), "{what:?} {leaves} {at}");
-            assert_eq!(t.window.get(), !leaves);
+            assert_eq!((t.asked.get(), t.count("shell asks"), t.count("destroy 1")), (1, 0, 0), "{what:?} {leaves} {at}");
+            assert_eq!(t.window.get().is_none(), leaves);
             // They stayed: the next press asks again.
             if !leaves {
                 assert!(t.ask.begin().is_some(), "no asking is left behind");
@@ -215,11 +245,11 @@ fn a_page_that_says_nothing_is_closed_by_a_yes_to_the_shell_and_never_asks_later
             let t = Till::new(&c, page);
             t.press(what);
             assert_eq!(t.end(), (Some(format!("finish {what:?}")), 51), "{page:?}: five seconds, and the person's own");
-            assert_eq!((t.count("shell asks"), t.count("destroy")), (1, 1));
+            assert_eq!((t.count("shell asks"), t.count("destroy 1")), (1, 1));
 
             let t = Till { yes: false, ..Till::new(&c, page) };
             t.press(what);
-            assert_eq!((t.end().0, t.window.get(), t.count("shell asks")), (None, true, 1));
+            assert_eq!((t.end().0, t.window.get(), t.count("shell asks")), (None, Some(1), 1));
             // It wakes up: nobody asked for its question any more.
             t.page.set(Page::Cart);
             t.page_runs();
@@ -299,7 +329,7 @@ fn a_sale_that_ends_while_the_question_stands_changes_no_answer() {
     let c = Closing::new();
     let t = Till::new(&c, Page::Cart).then(20, |t| t.page.set(Page::Clean)).then(30, |t| t.answer(false));
     t.press(What::Lgr);
-    assert_eq!((t.end().0, t.window.get()), (None, true));
+    assert_eq!((t.end().0, t.window.get()), (None, Some(1)));
     t.press(What::Lgr);
     assert_eq!((t.end().0.as_deref(), t.asked.get()), (Some("finish Lgr"), 1));
 }
@@ -335,18 +365,120 @@ fn a_window_that_goes_in_a_moment_is_no_person_who_stays() {
     let left = |t: &Till| assert!(t.ask.leaves());
     let closed = |t: &Till| t.ask.going();
     for how in [&left as &dyn Fn(&Till), &closed] {
-        let t = Till::new(&c, Page::Cart).then(5, how).then(8, |t| t.window.set(false));
+        let t = Till::new(&c, Page::Cart).then(5, how).then(8, |t| t.window.set(None));
         t.press(What::Main);
         assert_eq!(t.end().0.as_deref(), Some("finish Main"));
     }
+}
+
+/// Review of #1680, F1: the page hangs, the shell asks, nobody answers, and the window goes another way.
+#[test]
+fn the_shells_question_goes_with_its_window_and_the_next_x_works() {
+    // The way back's close: the page wakes up and leaves, or "Close it all the same" on its card.
+    let left = |t: &Till| {
+        t.ask.going();
+        t.window.set(None);
+    };
+    // It says that it goes, the question is ended by that (a no), and the window goes three steps later.
+    let ended_first = |t: &Till| t.ask.going();
+    // *Set up* anew.
+    let set_up = |t: &Till| t.closed_elsewhere();
+    for (how, gone_at) in [(&left as &dyn Fn(&Till), 80), (&ended_first, 83), (&set_up, 80)] {
+        for what in ALL {
+            let c = Closing::new();
+            let t = Till { answers_after: None, ..Till::new(&c, Page::Hangs) }.then(80, how).then(83, |t| t.window.set(None));
+            t.press(what);
+            assert_eq!(t.end(), (Some(format!("finish {what:?}")), gone_at), "the wish is carried out");
+            assert_eq!((t.count("shell asks"), t.count("destroy 1")), (1, 0));
+            // LGR is opened again, with a cart: its X asks, and closes.
+            let t = Till::new(&c, Page::Cart).then(5, |t| t.answer(true));
+            t.window.set(Some(2));
+            t.press(What::Lgr);
+            assert_eq!((t.asked.get(), t.count("shell asks"), t.end().0.as_deref()), (1, 0, Some("finish Lgr")));
+        }
+    }
+}
+
+/// The no that a close by another way answers it with is no person who stays.
+#[test]
+fn a_question_ended_by_another_close_is_no_answer_of_the_person() {
+    let c = Closing::new();
+    // (the same moment: it goes, and the answer is there; the window is there for three steps more)
+    let t = Till { yes: false, answers_after: Some(30), ..Till::new(&c, Page::Hangs) }.then(80, |t| t.ask.going()).then(83, |t| t.window.set(None));
+    t.press(What::Quit);
+    assert_eq!(t.end().0.as_deref(), Some("finish Quit"));
+}
+
+/// An update or a way back that has its turn, a signal: the shell stops under the question, or ends with it.
+#[test]
+fn a_shell_that_stops_takes_its_question_along_and_closes_nothing() {
+    for page in [Page::Hangs, Page::Error] {
+        let c = Closing::new();
+        let t = Till { answers_after: None, ..Till::new(&c, page) }.then(80, |t| t.stops.set(true));
+        t.press(What::Quit);
+        assert_eq!((t.end(), t.window.get(), t.count("shell asks")), ((None, 80), Some(1), 1));
+    }
+}
+
+/// A second start of the program, or *Open LGR*: the window went and another came between two looks.
+#[test]
+fn what_is_said_about_one_window_is_never_done_to_the_next() {
+    for (answer, page) in [(None, Page::Hangs), (Some(30), Page::Hangs), (None, Page::Cart)] {
+        for what in ALL {
+            let c = Closing::new();
+            let t = Till { answers_after: answer, ..Till::new(&c, page) }.then(80, |t| {
+                t.closed_elsewhere();
+                t.window.set(Some(2));
+            });
+            t.press(what);
+            assert_eq!((t.end().0, t.window.get()), (None, Some(2)), "{answer:?} {page:?} {what:?}: not closed, nor the app quit over it");
+        }
+    }
+    // A second start alone opens nothing and closes nothing: the question stands, and its answer counts.
+    let c = Closing::new();
+    let t = Till { answers_after: Some(30), ..Till::new(&c, Page::Hangs) }.then(60, |t| t.front());
+    t.press(What::Lgr);
+    assert_eq!((t.count("shell asks"), t.end().0.as_deref()), (1, Some("finish Lgr")));
+}
+
+/// Review of #1680, F3.
+#[test]
+fn the_two_questions_never_stand_side_by_side() {
+    // The page answers `LIVES` just before its five seconds are over, and hangs a moment more in `LEAVE`.
+    let c = Closing::new();
+    let lives_at = |n: u32| {
+        move |t: &Till| {
+            let id = t.script.borrow_mut().pop().unwrap().0;
+            assert!(t.ask.lives(id, "2"), "at {n}");
+            t.script.borrow_mut().push((id, true));
+        }
+    };
+    let t = Till::new(&c, Page::Hangs).then(49, lives_at(49)).then(60, |t| t.page.set(Page::Cart)).then(90, |t| t.answer(false));
+    t.press(What::Lgr);
+    assert_eq!((t.asked.get(), t.count("shell asks"), t.end().0), (1, 0, None));
+    // It hangs on for longer than that: the shell asks, and its question goes as the page's comes.
+    for (leaves, closed) in [(true, Some("finish Quit")), (false, None)] {
+        let t = Till { answers_after: None, ..Till::new(&c, Page::Hangs) }.then(10, lives_at(10)).then(90, |t| t.page.set(Page::Cart)).then(300, move |t| t.answer(leaves));
+        t.press(What::Quit);
+        assert_eq!((t.asked.get(), t.count("shell asks"), t.beside.get(), t.end().0.as_deref()), (1, 1, 0, closed));
+    }
+    // With nothing in hand it leaves after all, and nobody has to answer.
+    let t = Till { answers_after: None, ..Till::new(&c, Page::Hangs) }.then(10, lives_at(10)).then(90, |t| t.page.set(Page::Clean));
+    t.press(What::Main);
+    assert_eq!((t.count("shell asks"), t.end()), (1, (Some("finish Main".into()), 90)));
+    // A no to the shell's question ends the asking.
+    let t = Till { yes: false, ..Till::new(&c, Page::Hangs) }.then(10, lives_at(10));
+    t.press(What::Main);
+    assert_eq!((t.count("shell asks"), t.end().0), (1, None));
+    assert!(t.ask.begin().is_some());
 }
 
 #[test]
 fn a_shell_that_stops_asks_nobody_and_a_fault_leaves_the_x_working() {
     struct Stops<'a>(Till<'a>, bool);
     impl Shell for Stops<'_> {
-        fn open(&self) -> bool {
-            true
+        fn window(&self) -> Option<u64> {
+            Some(1)
         }
         fn ask(&self) {}
         fn look(&self) -> Look {
@@ -354,12 +486,16 @@ fn a_shell_that_stops_asks_nobody_and_a_fault_leaves_the_x_working() {
         }
         fn front(&self) {}
         fn forget(&self) {}
-        fn destroy(&self) {
+        fn destroy(&self, _: u64) -> bool {
             panic!("destroyed")
         }
-        fn close_anyway(&self) -> bool {
+        fn show(&self) {
             panic!("asked")
         }
+        fn answer(&self) -> Option<bool> {
+            None
+        }
+        fn withdraw(&self) {}
         fn finish(&self, _: What) {
             panic!("finished")
         }
@@ -377,6 +513,10 @@ fn a_shell_that_stops_asks_nobody_and_a_fault_leaves_the_x_working() {
     assert!(c.lock().is_none());
     let fault = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| person_closes(&c, &Stops(Till::new(&c, Page::Hangs), true), What::Quit)));
     assert!(fault.is_err() && c.lock().is_none());
+    // A fault under the shell's own question takes that one along too.
+    let t = Till { answers_after: None, ..Till::new(&c, Page::Hangs) }.then(80, |_| panic!("a fault"));
+    let fault = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.press(What::Quit)));
+    assert!(fault.is_err() && t.end().0.is_none());
 }
 
 #[test]
@@ -424,7 +564,7 @@ fn the_app_only_calls() {
     // ⚠ Whatever ends without a person asks nobody: a signal's quit, the installers, a re-point.
     once(&main, "person_closes(", 2);
     for alone in [include_str!("install.rs"), include_str!("rollback.rs"), include_str!("update.rs"), include_str!("presence.rs")] {
-        assert!(!alone.contains("person_closes(") && !alone.contains("close_anyway("));
+        assert!(!alone.contains("person_closes(") && !alone.contains("Shell::show("));
     }
     let body = |src: &str, name: &str| {
         let i = src.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
@@ -434,7 +574,14 @@ fn the_app_only_calls() {
     // Off the main thread, and every way the window is destroyed says that it goes.
     assert!(body(web, "person_closes").contains("std::thread::spawn(move || closing::person_closes("));
     once(web, ".destroy();", 1);
-    assert!(body(web, "close").contains("PAGE_ASK.going();\n        let _ = w.destroy();"));
+    let close = body(web, "close_it");
+    let at = |what: &str| close.find(what).unwrap_or_else(|| panic!("{what}"));
+    assert!(at("PAGE_ASK.going();") < at("over::end_question(") && at("over::end_question(") < at("w.destroy();"));
+    // The shell's question holds up nobody, and each window made has a number.
+    once(web, "blocking_show()", 0);
+    once(web, "WebviewWindowBuilder::new(", 1);
+    once(web, "= new_window(app, ", 2);
+    assert!(body(web, "new_window").contains("WINDOW.fetch_add(1, "));
     // The page is asked whether it lives before it is asked to leave, by both who ask it.
     once(web, "eval_with_callback(closing::LIVES", 1);
     once(web, "eval_with_callback(closing::LEAVE", 1);

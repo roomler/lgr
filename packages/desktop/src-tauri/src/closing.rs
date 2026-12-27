@@ -34,6 +34,8 @@ pub enum What {
 pub enum Look {
     /// No answer of it, and no question on the screen.
     Silent,
+    /// It lives and has the script that leaves it, and no question of it is on the screen: it hangs since.
+    Held,
     /// Its question stands on the screen, for as long as the person needs.
     Asks,
     /// It lived, and says nothing since: its question, or a page that hangs. Only where the screen cannot tell.
@@ -133,7 +135,7 @@ impl PageAsk {
             _ if !a.stands => Look::Stays,
             None if a.left_sent => match question {
                 Some(true) => Look::Asks,
-                Some(false) => Look::Silent,
+                Some(false) => Look::Held,
                 None => Look::Unsure,
             },
             None => Look::Silent,
@@ -148,18 +150,22 @@ impl PageAsk {
 
 /// The shell around a close.
 pub trait Shell {
-    /// The LGR window is there.
-    fn open(&self) -> bool;
+    /// The LGR window that is there now, by its number: each one that is made has its own.
+    fn window(&self) -> Option<u64>;
     /// Ask its page to leave, unless an asking stands. It is not brought to the front.
     fn ask(&self);
     fn look(&self) -> Look;
     fn front(&self);
     /// The asking is over: a page that wakes up later asks nothing.
     fn forget(&self);
-    /// With no question, whatever is in it.
-    fn destroy(&self);
-    /// The shell's own question, answered by the person. True: close it all the same.
-    fn close_anyway(&self) -> bool;
+    /// That window and no other goes, with no question, whatever is in it. False: it was not there any more.
+    fn destroy(&self, window: u64) -> bool;
+    /// The shell's own question comes up. ⚠ It waits for nobody: the window under it can go by another way.
+    fn show(&self);
+    /// What the person said to it. True: close it all the same. None: nothing yet.
+    fn answer(&self) -> Option<bool>;
+    /// It goes off the screen, and what is said to it from now on is nobody's. Nothing, once it was answered.
+    fn withdraw(&self);
     /// The LGR window is gone: hide the shell's window, or quit.
     fn finish(&self, what: What);
     fn now(&self) -> Instant;
@@ -217,8 +223,56 @@ impl Closing {
     }
 }
 
+/// The shell's own question on the screen. ⚠ However a close ends, a fault in it too, its question goes with it: one
+/// that outlives its window would be answered for the next one.
+struct Stands<'a>(&'a dyn Shell);
+impl<'a> Stands<'a> {
+    fn new(s: &'a dyn Shell) -> Self {
+        s.show();
+        Self(s)
+    }
+}
+impl Drop for Stands<'_> {
+    fn drop(&mut self) {
+        self.0.withdraw();
+    }
+}
+
+/// How the shell's own question ended.
+enum Said {
+    Yes,
+    No,
+    /// Nobody has to answer it any more: its window went, or its page does something after all.
+    Over,
+    Stops,
+}
+
+/// `kept`: the page has the script that leaves it, and can still bring its own question.
+fn shell_asks(s: &dyn Shell, window: u64, kept: bool) -> Said {
+    let _stands = Stands::new(s);
+    loop {
+        // ⚠ Before the looks: a close by another way says so first, and only then takes this question off the screen.
+        let said = s.answer();
+        if said == Some(true) {
+            return if s.destroy(window) { Said::Yes } else { Said::Over };
+        }
+        let look = s.look();
+        if s.window() != Some(window) || look == Look::Settling || (kept && matches!(look, Look::Asks | Look::Stays)) {
+            return Said::Over;
+        }
+        if said == Some(false) {
+            return Said::No;
+        }
+        if !s.pause() {
+            return Said::Stops;
+        }
+    }
+}
+
 enum Round {
     Gone,
+    /// It is gone, and a person opened LGR again since: nobody asked that one.
+    Another,
     Stays,
     /// They stayed, and pressed again since.
     Again,
@@ -243,6 +297,7 @@ pub fn person_closes(c: &Closing, s: &dyn Shell, what: What) {
     match ended {
         Round::Gone => s.finish(what),
         Round::Stays | Round::Again => s.note("a person keeps the LGR window open"),
+        Round::Another => s.note("the LGR window that was closing is gone, and another is open: it stays"),
         Round::Stops => {}
     }
 }
@@ -251,47 +306,65 @@ fn round(c: &Closing, s: &dyn Shell) -> Round {
     let begun = s.now();
     // Since when the page is silent: a question that stood takes nothing off its time.
     let mut silent_since = begun;
-    let (mut shown, mut again) = (false, false);
-    if s.open() {
+    let (mut shown, mut again, mut lived) = (false, false, false);
+    let window = s.window();
+    if window.is_some() {
         s.ask();
     }
     loop {
-        if !s.open() {
-            s.forget();
-            return Round::Gone;
-        }
+        let window = match (s.window(), window) {
+            (Some(now), Some(asked)) if now == asked => asked,
+            (Some(_), _) => return Round::Another,
+            (None, _) => {
+                s.forget();
+                return Round::Gone;
+            }
+        };
         let now = s.now();
         let look = s.look();
-        if !matches!(look, Look::Silent | Look::Unsure) {
+        // ⚠ Its time begins anew once it says that it lives: its own question may be on the way.
+        let lives = matches!(look, Look::Held | Look::Unsure);
+        if !(look == Look::Silent || lives && lived) {
             silent_since = now;
         }
+        lived |= lives;
         let late = now.saturating_duration_since(silent_since) >= ANSWER;
         let pressed = c.pressed_again();
         again |= pressed && look == Look::Settling;
-        let shell_asks = match look {
+        let asks = match look {
             Look::Stays => {
                 s.forget();
                 return if again { Round::Again } else { Round::Stays };
             }
-            Look::Silent => late,
+            Look::Silent | Look::Held => late,
             // (whoever presses once more, after the page had its time)
             Look::Unsure => pressed && late,
             Look::Asks | Look::Settling => false,
             Look::NoLeave => true,
         };
-        if shell_asks {
-            if look != Look::Unsure {
+        if asks {
+            // (what the page has already cannot be taken back: only its own question can come, and the shell's goes then)
+            if !lives {
                 s.forget();
             }
             s.note(&format!("the page in the LGR window does not leave ({look:?}): the shell asks"));
-            if s.close_anyway() {
-                s.note("a person closes the LGR window all the same");
-                s.destroy();
-                return Round::Gone;
-            }
+            let said = shell_asks(s, window, lives);
             c.pressed_again();
-            if look != Look::Unsure {
-                return if s.open() { Round::Stays } else { Round::Gone };
+            match said {
+                Said::Yes => {
+                    s.note("a person closes the LGR window all the same");
+                    return Round::Gone;
+                }
+                Said::No if look != Look::Unsure => {
+                    s.forget();
+                    return Round::Stays;
+                }
+                Said::Over => {
+                    s.note("the shell's question is taken away: the window goes, or its page answers after all");
+                    continue;
+                }
+                Said::Stops => return Round::Stops,
+                Said::No => {}
             }
         } else if !shown && now.saturating_duration_since(begun) >= FRONT_AFTER {
             shown = true;

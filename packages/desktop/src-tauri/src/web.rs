@@ -403,7 +403,7 @@ fn make_or_focus(app: &AppHandle, server_url: &str, start_path: Option<&str>) ->
     } else {
         WebviewUrl::External(url.clone())
     };
-    let window = WebviewWindowBuilder::new(app, WEB_LABEL, first)
+    let window = new_window(app, first)
         .title("LGR")
         .inner_size(1280.0, 800.0)
         .min_inner_size(900.0, 600.0)
@@ -434,6 +434,15 @@ fn make_or_focus(app: &AppHandle, server_url: &str, start_path: Option<&str>) ->
 
     log(app, &format!("lgr-web: opened url={}", loggable(&target)));
     Ok(())
+}
+
+/// The number of the last till's window made (#1671): what a person says about one is never done to the next.
+static WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// ⚠ The number first: a window that is found has its own, or a later one's.
+fn new_window(app: &AppHandle, url: WebviewUrl) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
+    WINDOW.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    WebviewWindowBuilder::new(app, WEB_LABEL, url)
 }
 
 /// B57: whether the server's page in the till's window has finished loading. ⚠ Not the shell's own page
@@ -517,7 +526,7 @@ fn open_unreachable(app: &AppHandle, server_url: &str, start_path: Option<&str>)
             None => server_url.to_string(),
         };
         let nav_app = app.clone();
-        let window = WebviewWindowBuilder::new(app, WEB_LABEL, unreachable_url(1, &lang, master_name(server_url).as_deref(), crate::back_while_unchecked(app).as_deref()))
+        let window = new_window(app, unreachable_url(1, &lang, master_name(server_url).as_deref(), crate::back_while_unchecked(app).as_deref()))
             .title("LGR")
             .inner_size(1280.0, 800.0)
             .min_inner_size(900.0, 600.0)
@@ -817,6 +826,17 @@ pub fn reload(app: &AppHandle) {
 static PAGE_ASK: closing::PageAsk = closing::PageAsk::new();
 /// The close that a person began.
 static CLOSING: closing::Closing = closing::Closing::new();
+/// The shell's own question of that close, while it stands.
+static QUESTION: std::sync::Mutex<Option<Question>> = std::sync::Mutex::new(None);
+
+struct Question {
+    title: String,
+    said: std::sync::mpsc::Receiver<bool>,
+}
+
+fn standing() -> std::sync::MutexGuard<'static, Option<Question>> {
+    QUESTION.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 /// #1671: a person closes a window, or quits. The page of `lgr-web` is asked first (`closing.rs`, which decides).
 /// False: there is no such window, and the caller goes on at once, as it always did.
@@ -835,10 +855,12 @@ pub struct TillWindow<'a>(pub &'a AppHandle);
 
 impl TillWindow<'_> {
     /// Whether a question of the page stands on the screen. ⚠ WebView2 shows one in a window of its own, over the LGR
-    /// window, which it disables meanwhile. Elsewhere nothing says it.
+    /// window, which it disables meanwhile. The shell's own question disables it too, and enables it as it goes, also
+    /// under a question of the page: so that one is looked for as well. Elsewhere nothing says it.
     fn question(&self) -> Option<bool> {
         let w = self.0.get_webview_window(WEB_LABEL).filter(|_| cfg!(windows))?;
-        w.is_enabled().ok().map(|on| !on)
+        let on = w.is_enabled().ok()?;
+        Some(!on && standing().is_none() || over::page_question(&w).is_some())
     }
     /// Is the page alive? Then it is asked to leave. ⚠ In two steps (`closing::LIVES`), and one asking at a time.
     fn ask_page(&self) {
@@ -857,8 +879,8 @@ impl TillWindow<'_> {
 }
 
 impl closing::Shell for TillWindow<'_> {
-    fn open(&self) -> bool {
-        self.0.get_webview_window(WEB_LABEL).is_some()
+    fn window(&self) -> Option<u64> {
+        self.0.get_webview_window(WEB_LABEL).map(|_| WINDOW.load(std::sync::atomic::Ordering::SeqCst))
     }
     fn ask(&self) {
         self.ask_page();
@@ -872,17 +894,46 @@ impl closing::Shell for TillWindow<'_> {
     fn forget(&self) {
         PAGE_ASK.over();
     }
-    fn destroy(&self) {
-        close(self.0);
+    fn destroy(&self, window: u64) -> bool {
+        // (the window first, then its number: `new_window`)
+        let w = self.0.get_webview_window(WEB_LABEL).filter(|_| WINDOW.load(std::sync::atomic::Ordering::SeqCst) == window);
+        w.map(|w| close_it(&w)).is_some()
     }
-    fn close_anyway(&self) -> bool {
+    fn show(&self) {
         use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
         let words = closing::words(&crate::settings::load(self.0).locale, &closing::system_language());
+        let (say, said) = std::sync::mpsc::channel();
+        *standing() = Some(Question { title: words.title.clone(), said });
         let mut ask = self.0.dialog().message(words.text).title(words.title).kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancelCustom(words.yes, words.no));
         if let Some(w) = self.0.get_webview_window(WEB_LABEL) {
             ask = ask.parent(&w);
         }
-        ask.blocking_show()
+        // ⚠ Never `blocking_show`: a question whose window went stays on the screen, and that call with it.
+        ask.show(move |yes| {
+            let _ = say.send(yes);
+        });
+    }
+    fn answer(&self) -> Option<bool> {
+        use std::sync::mpsc::TryRecvError;
+        match standing().as_ref().map(|q| q.said.try_recv()) {
+            Some(Ok(yes)) => Some(yes),
+            Some(Err(TryRecvError::Empty)) => None,
+            // (it could not be shown)
+            Some(Err(TryRecvError::Disconnected)) | None => Some(false),
+        }
+    }
+    fn withdraw(&self) {
+        let Some(q) = standing().take() else { return };
+        // On a thread of its own, for one that is not on the screen yet: the close that is over waits for nothing.
+        std::thread::spawn(move || {
+            for _ in 0..50 {
+                if q.said.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty) {
+                    return;
+                }
+                over::end_question(&q.title);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
     }
     fn finish(&self, what: closing::What) {
         crate::person_closed(self.0, what);
@@ -912,7 +963,7 @@ impl crate::back_desk::LgrWindow for TillWindow<'_> {
             let _ = w.show();
             let _ = w.unminimize();
             // ⚠ Never the window under its own question: the keyboard would be in neither.
-            if !focus_question(&w) {
+            if !over::focus_question(&w) {
                 let _ = w.set_focus();
             }
         }
@@ -933,23 +984,76 @@ impl crate::back_desk::LgrWindow for TillWindow<'_> {
     }
 }
 
-/// The question that stands over the window `w`, its page's or the shell's, has the keyboard. False: there is none.
+/// The questions over the LGR window, as Windows shows them.
 #[cfg(windows)]
-fn focus_question(w: &tauri::WebviewWindow) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, SetForegroundWindow, GW_ENABLEDPOPUP};
-    if w.is_enabled().unwrap_or(true) {
-        return false;
+mod over {
+    use tauri::WebviewWindow;
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SetForegroundWindow, GW_ENABLEDPOPUP, GW_OWNER, WM_CLOSE,
+    };
+
+    // SAFETY, for this whole module: each of these calls takes any window handle, one that is gone too.
+
+    /// The top windows on the screen that `is` says yes to.
+    fn all(is: impl Fn(HWND) -> bool) -> Vec<HWND> {
+        unsafe extern "system" fn one(h: HWND, all: LPARAM) -> BOOL {
+            if IsWindowVisible(h) != 0 {
+                (*(all as *mut Vec<HWND>)).push(h);
+            }
+            1
+        }
+        let mut found: Vec<HWND> = vec![];
+        unsafe { EnumWindows(Some(one), &mut found as *mut _ as LPARAM) };
+        found.retain(|h| is(*h));
+        found
     }
-    let Ok(h) = w.hwnd() else { return false };
-    // SAFETY: both take any window handle, one that is gone too.
-    unsafe {
-        let over = GetWindow(h.0 as _, GW_ENABLEDPOPUP);
-        !over.is_null() && !std::ptr::eq(over, h.0) && SetForegroundWindow(over) != 0
+    fn ours(h: HWND) -> bool {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(h, &mut pid) };
+        pid == unsafe { GetCurrentProcessId() }
+    }
+    fn text(h: HWND, of: unsafe extern "system" fn(HWND, *mut u16, i32) -> i32) -> String {
+        let mut b = [0u16; 256];
+        let n = unsafe { of(h, b.as_mut_ptr(), b.len() as i32) };
+        String::from_utf16_lossy(&b[..n.max(0) as usize])
+    }
+
+    /// The page's own question over `w`: a window of the webview's process that belongs to it. ⚠ With a title: the list
+    /// of a select and a tooltip are such windows too, and have none.
+    pub fn page_question(w: &WebviewWindow) -> Option<HWND> {
+        let lgr = w.hwnd().ok()?.0 as HWND;
+        all(|h| std::ptr::eq(unsafe { GetWindow(h, GW_OWNER) }, lgr) && !ours(h) && !text(h, GetWindowTextW).is_empty()).pop()
+    }
+    /// The shell's own question of this title goes off the screen, answered with a no. ⚠ By its title: once its window
+    /// is gone, it belongs to none.
+    pub fn end_question(title: &str) {
+        for h in all(|h| ours(h) && text(h, GetClassNameW) == "#32770" && text(h, GetWindowTextW) == title) {
+            unsafe { PostMessageW(h, WM_CLOSE, 0, 0) };
+        }
+    }
+    /// The question that stands over the window `w`, its page's or the shell's, has the keyboard. False: there is none.
+    pub fn focus_question(w: &WebviewWindow) -> bool {
+        let Ok(lgr) = w.hwnd().map(|h| h.0 as HWND) else { return false };
+        let over = page_question(w).or_else(|| {
+            let popup = unsafe { GetWindow(lgr, GW_ENABLEDPOPUP) };
+            (!w.is_enabled().unwrap_or(true) && !popup.is_null() && !std::ptr::eq(popup, lgr)).then_some(popup)
+        });
+        over.is_some_and(|h| unsafe { SetForegroundWindow(h) } != 0)
     }
 }
 #[cfg(not(windows))]
-fn focus_question(_: &tauri::WebviewWindow) -> bool {
-    false
+mod over {
+    use tauri::WebviewWindow;
+    pub fn page_question(_: &WebviewWindow) -> Option<()> {
+        None
+    }
+    /// (nothing here takes a dialog away: whatever it is answered is nobody's)
+    pub fn end_question(_: &str) {}
+    pub fn focus_question(_: &WebviewWindow) -> bool {
+        false
+    }
 }
 
 /// Close `lgr-web` if it exists. A hidden signed-in webview would show the previous shift's
@@ -957,9 +1061,18 @@ fn focus_question(_: &tauri::WebviewWindow) -> bool {
 /// `person_closes`.
 pub fn close(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(WEB_LABEL) {
-        PAGE_ASK.going();
-        let _ = w.destroy();
+        close_it(&w);
     }
+}
+
+/// ⚠ In this order: a close that waits must see that the window goes before the shell's question is answered with a no
+/// from here, and that question is ended while its window is there.
+fn close_it(w: &tauri::WebviewWindow) {
+    PAGE_ASK.going();
+    if let Some(q) = standing().as_ref() {
+        over::end_question(&q.title);
+    }
+    let _ = w.destroy();
 }
 
 fn log(app: &AppHandle, msg: &str) {
