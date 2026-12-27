@@ -62,13 +62,13 @@ import { applyCredentialChanges } from '../identity/onprem-credentials.service.j
 import { masterSealKey } from '../node/node-seal-key.js'
 import { discardMoveImport, fileSha256, importMoveBundle, moveCollections, orgHasData, readMoveBundle, writeMoveBundle, type Digests } from './move-bundle.js'
 import { idKey } from '../replication/pages.js'
-import { arriveOrg, journalLacks } from '../replication/capture.js'
-import { captureOn } from '../replication/engine.js'
+import { arriveOrg } from '../replication/capture.js'
 import { homeDigests } from './home-digest.js'
 import { issuedSaleIds } from './sale-ids.js'
 import { drainWaitKept } from './drain-wait.js'
 import { waitsForOldCopyRemoval } from './old-copy-wait.js'
 import { cloudRepointsKept, keepCloudRepoints } from '../desktop/repoint.service.js'
+import { exportFrom } from './export-wait.js'
 import { FENCED_CHUNK, fencedExportPath, writeFencedExport } from './fenced-export.service.js'
 import { resetJournalHwm } from '../home/series-lock.service.js'
 import { refusalWords, takeOver } from './take-over.service.js'
@@ -862,32 +862,6 @@ async function sendReseeded(call: Call, m: MoveView): Promise<void> {
 const exportKey = (moveId: string) => `fenced-export:${moveId}`
 /** At most this many chunks of an export a tick: the link is the shop's, and other work waits. */
 const CHUNKS_PER_TICK = 16
-/** An export waits this long for the journal to hold everything; then it takes every document instead (#1681). */
-export const EXPORT_WAITS_MS = 30 * 60_000
-/** From the fence: no process here acts on a cached "home is here" any more. */
-const FENCE_SETTLES_MS = 2 * HOME_CACHE_MS
-
-/**
- * #1681: how the export of an org fenced at `fencedAt` is built now: from its `journal` once that holds all the org wrote,
- * `everything` when it never did, null while it waits (said in the phase, for the banner, and once in the log). ⚠ The
- * export is built once and never replaced: what the journal lacks then is in no export.
- */
-async function exportFrom(m: MoveView, at: Phase | null, fencedAt: Date, now: Date): Promise<'journal' | 'everything' | null> {
-  // Not linked at Full: nothing is journaled, and nothing will be. It goes as the journal is.
-  if (!captureOn()) return 'journal'
-  const detail = await journalLacks(mongoose.connection.db!, oid(m.orgId), new Date(fencedAt.getTime() + FENCE_SETTLES_MS))
-  if (!detail) return 'journal'
-  const was = typeof at?.waiting === 'object' && at.waiting.on === 'journal' ? at.waiting : null
-  const since = was ? new Date(was.since) : now
-  const ids = { orgId: m.orgId, moveId: m.id, since, detail }
-  if (now.getTime() - since.getTime() >= EXPORT_WAITS_MS) {
-    logger.error(ids, 'Fenced export: the journal never came to hold everything; every document of the organisation is exported instead, and a document deleted meanwhile may be in no list')
-    return 'everything'
-  }
-  if (!was) logger.warn(ids, 'Fenced export: it waits until the journal holds everything this server wrote')
-  await setPhase(m.id, 'fenced', { orgId: m.orgId, waiting: { on: 'journal', since, detail } })
-  return null
-}
 
 /**
  * FR-20.84 (P3-6e): once fenced, everything this server captured above the cutoff, exported for
@@ -910,7 +884,7 @@ async function exportFenced(call: Call, m: MoveView, at: Phase | null, now: Date
   const path = fencedExportPath(m.orgId, m.id)
   const kept: any = ((await NodeState.findById(exportKey(m.id)).lean()) as any)?.value
   if (!kept?.sha256) {
-    const from = await exportFrom(m, at, home.since, now)
+    const from = await exportFrom(mongoose.connection.db!, m, at, home.since, now)
     if (!from) return false
     const everything = from === 'everything'
     const w = await writeFencedExport(mongoose.connection.db as any, { orgId, nodeId: thisNode(), moveId: m.id, cutoff: m.fenceCutoff ?? 0, journalEpoch: m.fenceJournalEpoch, everything }, path)

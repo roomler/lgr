@@ -8,7 +8,7 @@
  *   cutoff's was journaled again after a lost history, so whether global saw it is unknown: it goes
  *   too. A document gone since is listed as deleted. The bytes of the files those rows name come in
  *   the same artifact.
- *   ⚠ The journal must hold everything first (`move-worker.service.ts#exportFenced`, #1681). One that never does gives
+ *   ⚠ The journal must hold everything first (`export-wait.ts`, #1681). One that never does gives
  *   way to `everything`: each document the org has, and the deletions the journal knows.
  * - **Sealed**: one zstd stream (`lgr-fenced/1`) with a header (org, node, promotion, cutoff, epoch,
  *   journal head), then per collection its documents in `_id` order, then the deletions, then the

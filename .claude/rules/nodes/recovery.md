@@ -251,7 +251,7 @@ the server: `move-worker.service.ts#reseedHere`.
   the mirror at the promotion): a lost history journaled them again, and whether global saw them
   is unknown;
 
-- ⚠ It is built once, so never before the journal holds everything the org wrote here (`exportFrom`, #1681): what the
+- ⚠ It is built once, so never before the journal holds everything the org wrote here (`move/export-wait.ts`, #1681): what the
   journal lacks then is in no export, and nothing says so. After half an hour it takes every document instead.
 
 - **Built once and kept** under the org's `docs/fenced/fenced-<moveId>.ndjson.zst`, on the master and
