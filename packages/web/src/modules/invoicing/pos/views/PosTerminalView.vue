@@ -268,6 +268,7 @@ import { fetchPriceOptions, priceOptionLabel, type PriceOption } from 'ui-shared
 import CloseSessionDialog from '../components/CloseSessionDialog.vue'
 import UnsentSales from '../components/UnsentSales.vue'
 import { useTakeBuild } from '../use-take-build'
+import { createDeviceReads, type DeviceSeen } from '../device-reads'
 import { receiptRefusalKey, receiptRefusalMessage, saleReceiptMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { saleHoldOfPage } from 'ui-shared/cash-register/till-word'
 import { useTillWordHold } from 'ui-shared/cash-register/use-till-word-hold'
@@ -458,20 +459,20 @@ const printsText = computed(() => (fiscalBridge.status.value === 'connected' ? f
 /** Whether the session's warehouse has a device set up at all (null until asked). */
 const warehouseHasDevice = ref<boolean | null>(null)
 
-async function refreshConnectedElsewhere() {
+/** One read. A failure is thrown, and what was known stays. */
+async function readPrinter(quiet: boolean): Promise<DeviceSeen> {
   if (!activeSession.value || fiscalBridge.status.value === 'connected') {
     connectedElsewhere.value = null
-    return
+    return activeSession.value ? 'here' : 'none'
   }
-  if (document.hidden) return
-  try {
-    const devices = (await listFiscalDevices({ isActive: 'true', size: 0, warehouseId: activeSession.value.warehouseId })).fiscalDevices
-    warehouseHasDevice.value = devices.length > 0
-    const dev = devices.find((d) => d.connected)
-    connectedElsewhere.value = dev ? { deviceNumber: dev.deviceNumber, name: dev.name } : null
-    if (!dev) fiscalizedElsewhere.value = undefined
-    else if (dev.fiscalized !== undefined) fiscalizedElsewhere.value = dev.fiscalized
-  } catch { /* keep the last known state */ }
+  if (document.hidden) return 'not asked'
+  const devices = (await listFiscalDevices({ isActive: 'true', size: 0, warehouseId: activeSession.value.warehouseId }, undefined, quiet)).fiscalDevices
+  warehouseHasDevice.value = devices.length > 0
+  const dev = devices.find((d) => d.connected)
+  connectedElsewhere.value = dev ? { deviceNumber: dev.deviceNumber, name: dev.name } : null
+  if (!dev) fiscalizedElsewhere.value = undefined
+  else if (dev.fiscalized !== undefined) fiscalizedElsewhere.value = dev.fiscalized
+  return dev ? 'here' : devices.length ? 'away' : 'none'
 }
 
 /**
@@ -485,11 +486,16 @@ async function refreshConnectedElsewhere() {
 const printerRequired = computed(() => (appStore.currentOrg as any)?.settings?.cashRegister?.requireConnectedDevice !== false)
 const saleBlocked = computed(() => printerRequired.value && fiscalBridge.status.value !== 'connected' && !connectedElsewhere.value)
 
-// The other tab can close, or the printer can go off, at any time: re-check periodically,
-// and at once when this tab comes back into view or its own bridge changes state.
-let connectedElsewhereTimer: ReturnType<typeof setInterval> | undefined
-function onVisibilityChange() { if (!document.hidden) refreshConnectedElsewhere() }
-watch(() => [fiscalBridge.status.value, activeSession.value?._id], () => refreshConnectedElsewhere())
+// The other tab can close, or the printer can go off, at any time: re-check periodically (FR-20.134: sooner for a minute
+// after it went away), and at once when this tab comes back into view or its own bridge changes state.
+const printerReads = createDeviceReads({
+  now: () => performance.now(),
+  after: (ms, go) => setTimeout(go, ms),
+  cancel: timer => clearTimeout(timer),
+  read: readPrinter,
+})
+function onVisibilityChange() { if (!document.hidden) void printerReads.look() }
+watch(() => [fiscalBridge.status.value, activeSession.value?._id], () => void printerReads.look())
 
 /**
  * The port picker must run first, straight from the click (Web Serial needs the user
@@ -502,7 +508,7 @@ async function connectFiscalPrinter() {
   const ok = await fiscalBridge.requestPort()
   if (!ok) {
     if (fiscalBridge.errorCode.value === 'port_in_use') {
-      await refreshConnectedElsewhere()
+      await printerReads.look()
       showSnackbar(connectedElsewhere.value
         ? t('pos.bridge.inUseConnectedElsewhere', { device: connectedElsewhere.value.deviceNumber })
         : t('pos.bridge.portInUse'), 'warning', 15000)
@@ -723,7 +729,7 @@ async function completeSale() {
       // The printer went away since the button was enabled: nothing was sold or numbered.
       warehouseHasDevice.value = !!refused.deviceConfigured
       showError(t(refused.deviceConfigured ? 'pos.printerRequired.notConnected' : 'pos.printerRequired.notConfigured'))
-      refreshConnectedElsewhere()
+      void printerReads.refused()
     }
     else showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
   }
@@ -831,7 +837,7 @@ onMounted(async () => {
   unregisterUnsaved = registerUnsavedCheck(saleInHand)
   window.addEventListener('beforeunload', askBeforeUnload)
   document.addEventListener('visibilitychange', onVisibilityChange)
-  connectedElsewhereTimer = setInterval(refreshConnectedElsewhere, 15000)
+  printerReads.start()
   await Promise.all([fetchSessions(), fetchWarehouses()])
   bringLastSaleBack()
   // The terminal is there from the next tick on, the cursor in its search.
@@ -844,7 +850,7 @@ onUnmounted(() => {
   unregisterUnsaved?.()
   window.removeEventListener('beforeunload', askBeforeUnload)
   document.removeEventListener('visibilitychange', onVisibilityChange)
-  clearInterval(connectedElsewhereTimer)
+  printerReads.stop()
   left = true
   clearTimeout(unsentTimer)
 })
