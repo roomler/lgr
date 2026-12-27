@@ -434,8 +434,12 @@ async fn boot(req: Request<Incoming>, st: &State) -> Response<Body> {
 /// `/__lgr/kept-sale`: the page's own, behind the launch cookie. It never goes to the master.
 async fn kept_sale(req: Request<Incoming>, st: &State) -> Response<Body> {
     use crate::kept_sale::{key_ok, MAX_BYTES, PATH};
-    let key = req.uri().path().strip_prefix(PATH).unwrap_or_default().trim_start_matches('/').to_string();
     let method = req.method().clone();
+    let mut key = req.uri().path().strip_prefix(PATH).unwrap_or_default().trim_start_matches('/').to_string();
+    // `POST <key>/aside`: one that cannot be read, once a person has looked for its sale.
+    if method == Method::POST {
+        key = key.strip_suffix("/aside").unwrap_or_default().to_string();
+    }
     if method == Method::GET && !key.is_empty() || method != Method::GET && !key_ok(&key) {
         return json(StatusCode::NOT_FOUND, "not_found", "No such sale.");
     }
@@ -452,10 +456,11 @@ async fn kept_sale(req: Request<Incoming>, st: &State) -> Response<Body> {
     let kept = st.up.kept.clone();
     // Off the runtime's threads: a disk may take its time.
     let done = tokio::task::spawn_blocking(move || match method {
-        Method::GET => kept.all().map(|sales| Some(serde_json::json!({ "kept": sales }))),
+        Method::GET => kept.all().map(|k| Some(serde_json::json!({ "kept": k.sales, "unreadable": k.unreadable }))),
         Method::PUT => kept.put(&key, &sale).map(|()| None),
         Method::DELETE => kept.remove(&key).map(|()| None),
-        _ => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GET, PUT or DELETE")),
+        Method::POST => kept.put_aside(&key).map(|()| None),
+        _ => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GET, PUT, DELETE or POST")),
     })
     .await
     .unwrap_or_else(|e| Err(std::io::Error::other(e)));
@@ -1474,12 +1479,14 @@ mod tests {
         let page = format!("{}Origin: http://127.0.0.1:{}\r\n", with_cookie(&f), f.proxy.port);
         let key = "0123456789abcdef".repeat(2);
         let sale = format!(r#"{{"key":"{key}","total":24}}"#);
-        assert!(kept_sale(&f, "GET", "", &page, "").ends_with(r#"{"kept":[]}"#));
+        assert!(kept_sale(&f, "GET", "", &page, "").ends_with(r#"{"kept":[],"unreadable":[]}"#));
         assert_eq!(status(&kept_sale(&f, "PUT", &format!("/{key}"), &page, &sale)), 200);
         // The page's own GET carries no Origin.
-        assert!(kept_sale(&f, "GET", "", &with_cookie(&f), "").ends_with(&format!(r#"{{"kept":[{sale}]}}"#)));
+        assert!(kept_sale(&f, "GET", "", &with_cookie(&f), "").ends_with(&format!(r#"{{"kept":[{sale}],"unreadable":[]}}"#)));
         assert_eq!(status(&kept_sale(&f, "DELETE", &format!("/{key}"), &page, "")), 200);
-        assert!(kept_sale(&f, "GET", "", &page, "").ends_with(r#"{"kept":[]}"#));
+        assert!(kept_sale(&f, "GET", "", &page, "").ends_with(r#"{"kept":[],"unreadable":[]}"#));
+        assert_eq!(status(&kept_sale(&f, "POST", &format!("/{key}/aside"), &page, "")), 200);
+        assert_eq!(status(&kept_sale(&f, "POST", &format!("/{key}"), &page, "")), 404);
         assert!(f.master.seen.lock().unwrap().is_empty(), "the master is asked nothing");
     }
 

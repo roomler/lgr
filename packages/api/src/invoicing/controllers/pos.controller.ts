@@ -14,7 +14,8 @@ import { cashRegisterRefusal } from 'services/biz/cash-register/freeze-check'
 import {
   RegisterRefusal, SESSION_CLOSING, insertRegisterDocument, isPendingNumber, runSaleSteps, tillSaleDocument,
 } from 'services/biz/cash-register/register.service'
-import { neverSent, resumeKeyedSale } from 'services/biz/cash-register/unsent-sale'
+import { SALE_CANCELLED, neverSent, resumeKeyedSale } from 'services/biz/cash-register/unsent-sale'
+import { cancelSale, keyIsRefused } from 'services/biz/cash-register/cancel-sale'
 import { unsentSales } from 'services/biz/cash-register/print-later'
 import { saleInDoubt, saleProgress } from 'services/biz/cash-register/in-doubt'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
@@ -33,7 +34,7 @@ import { licenceGate } from 'services/biz/licence/master-licence.service'
 import { BULGARIAN_TIME_ZONE, localDayWindow } from 'services/biz/local-day'
 import { computePosTotals, roundCents } from 'config/pos-totals'
 import { newSaleRounds } from 'services/biz/line-rounding'
-import { clientKeyIs, readIdempotencyKey, requestHash, isDuplicateKey, WAIT_MS } from 'services/biz/hot-path-key'
+import { IdempotencyError, clientKeyIs, readIdempotencyKey, requestHash, isDuplicateKey, WAIT_MS } from 'services/biz/hot-path-key'
 import { withVisibleTrails } from 'services/biz/access/price-trails'
 import { typedPriceRefusal } from 'services/biz/sales-lines'
 import {
@@ -346,7 +347,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
     // #1553: the till asks with its sessions, so that a page that lost its basket shows the sale nothing was sent of.
     const open = query.unsent === 'true' ? result.items.filter((s: any) => s.status === 'open').map((s: any) => s.id) : null
     const items = await withOwedBeside(orgId, result.items) // #1646
-    return { sessions: items, ...result, items, ...(open ? { unsentSales: await unsentSales(orgId, open) } : {}) }
+    return { sessions: items, ...result, items, ...(open ? { unsentSales: await unsentSales(orgId, open), cancelsSales: true } : {}) }
   }, { isSignIn: true })
   .get('/session/:id', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -682,14 +683,6 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       logger.info({ sessionId, orgId, sessionWarehouse: session?.warehouseId, sessionStatus: session?.status }, 'POS transaction: session loaded')
       if (!session) return status(404, { message: 'POS session not found' })
 
-      // H5: Server-side total validation
-      const roundsLines = await newSaleRounds(orgId, body)
-      let verified: ReturnType<typeof validateTotals>
-      try {
-        verified = validateTotals(body, roundsLines)
-      } catch (e: any) {
-        return status(400, { message: e.message })
-      }
       const hash = key ? requestHash(`pos.sale:${sessionId}`, body) : undefined
       /** The device and the checks that depend on it — for a new sale or a resumed one. */
       const context = (doc?: any) => (doc ? saleRetryContext(orgId, user, session, doc) : tillContext(orgId, user, session, { needsOperator: false }))
@@ -703,6 +696,16 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
         // retry is of a sale made while it was open). A sale an older release rang up is found too.
         const replayed = await asRetry()
         if (replayed) return replayed
+        // FR-20.135: its till cancelled it, for it had no answer. One written while that was asked gives way itself (`runSaleSteps`).
+        if (key && keyIsRefused(session, key)) return status(409, { ...SALE_CANCELLED })
+        // H5: Server-side total validation. ⚠ After the key: the org may round otherwise than when the sale was made.
+        const roundsLines = await newSaleRounds(orgId, body)
+        let verified: ReturnType<typeof validateTotals>
+        try {
+          verified = validateTotals(body, roundsLines)
+        } catch (e: any) {
+          return status(400, { message: e.message })
+        }
 
         if (session.status === 'closed') return status(400, { message: 'Session is closed' })
         // ⚠ Not "closed" alone: one being closed takes nothing new either, and goes on selling if it goes back to open.
@@ -774,6 +777,26 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       body: SALE_BODY,
     },
   )
+  // FR-20.135 (#1281): "The customer left": what became of the sale with this key, whose answer never came. `transaction`: it
+  // was made, and stands. `cancelled`: it was not, and never will be. Anything else decides nothing, and the till keeps it.
+  .post('/session/:id/cancel-sale', async ({ params: { orgId, id }, user, status, headers }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    const session = await getRepos().posSessions.findOne({ id, orgId } as any) as any
+    if (!session) return status(404, { message: 'POS session not found' })
+    if (String(session.cashierId) !== String(user.id) && !can(user, 'till.manage-sessions')) {
+      return status(403, { code: 'session_not_yours', message: 'This session belongs to another cashier, who finishes or cancels its sales.' })
+    }
+    try {
+      const key = readIdempotencyKey(headers)
+      if (!key) return status(400, { code: 'idempotency_key_invalid', message: 'Which sale: its Idempotency-Key is missing' })
+      const { made } = await cancelSale(orgId, { id: String(session.id), sessionNumber: session.sessionNumber }, key, user, 10_000)
+      return made ? saleResponse(made) : { cancelled: true }
+    } catch (e: any) {
+      if (e instanceof RegisterRefusal) return status(e.statusCode, e.body)
+      if (e instanceof IdempotencyError) return status(e.statusCode, { code: e.code, message: e.message })
+      throw e
+    }
+  }, { isSignIn: true })
   // FR-21.8: the session's till rows from both stores, each once.
   .get('/session/:id/transaction', async ({ params: { orgId, id: sessionId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
