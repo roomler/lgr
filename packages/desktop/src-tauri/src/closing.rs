@@ -247,7 +247,8 @@ enum Said {
     Stops,
 }
 
-/// `kept`: the page has the script that leaves it, and can still bring its own question.
+/// `kept`: the page was asked to leave by this close, and can still answer that. ⚠ Its question can come without it:
+/// a way back asks the page too, meanwhile.
 fn shell_asks(s: &dyn Shell, window: u64, kept: bool) -> Said {
     let _stands = Stands::new(s);
     loop {
@@ -257,7 +258,7 @@ fn shell_asks(s: &dyn Shell, window: u64, kept: bool) -> Said {
             return if s.destroy(window) { Said::Yes } else { Said::Over };
         }
         let look = s.look();
-        if s.window() != Some(window) || look == Look::Settling || (kept && matches!(look, Look::Asks | Look::Stays)) {
+        if s.window() != Some(window) || matches!(look, Look::Settling | Look::Asks) || (kept && look == Look::Stays) {
             return Said::Over;
         }
         if said == Some(false) {
