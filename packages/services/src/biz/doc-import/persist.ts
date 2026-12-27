@@ -18,8 +18,8 @@ import { isImportedDocument } from '../cash-register/imported-document.js'
 import { lineRuleRefusal } from '../document/line-rules.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { settleWithin } from '../cash-settlement.service.js'
-import { RegisterRefusal, insertRegisterDocument, rollBack, runSaleSteps } from '../cash-register/register.service.js'
-import { isPendingNumber } from '../cash-register/pending-number.js'
+import { RegisterRefusal, insertRegisterDocument, runSaleSteps } from '../cash-register/register.service.js'
+import { PENDING_NUMBER, isPendingNumber } from '../cash-register/pending-number.js'
 import { inTransaction } from '../transaction.js'
 import { announceMovementConfirmed } from '../warehouse.service.js'
 import { unclaimedDraft } from '../invoice-payment.js'
@@ -188,8 +188,8 @@ export async function persistInvoiceDraft(orgId: string, userId: string, mapped:
  * one. (The CLI script pins `CSR` for regal-pz — that belongs on the configuration page,
  * not in an importer.)
  *
- * Stock is dispatched unless `adjustStock === false`, and a stock failure rolls the whole
- * document back: a cash sale that exists without its dispatch is worse than none at all.
+ * Stock is dispatched unless `adjustStock === false`, in the transaction that writes the sale: a cash
+ * sale that exists without its dispatch is worse than none at all.
  */
 export async function persistCashSale(
   orgId: string,
@@ -205,8 +205,7 @@ export async function persistCashSale(
   const exchangeRate = await rateOf(orgId, mapped)
   // FR-21 (D-4): a till day is a cash-register document (origin `import`), written by the one
   // service: numbered from CASH_SALE, its stock dispatched through the invoice path — below zero
-  // if need be, since the export can name goods the warehouse has not booked yet — and taken back
-  // whole if that dispatch fails.
+  // if need be, since the export can name goods the warehouse has not booked yet.
   const fields = {
     orgId,
     type: 'cash_sale',
@@ -236,23 +235,18 @@ export async function persistCashSale(
     createdBy: userId,
     tags: mapped.tags,
     register: { origin: 'import' },
-    // #1563: while it is being made. Gone once it is complete: one that keeps it was cut (`standing.ts`).
-    leaseUntil: new Date(Date.now() + IMPORT_CLAIM_MS),
   }
   try {
     const history = opts.history === true
-    const outcome = await insertRegisterDocument(orgId, fields, undefined, history
-      ? { number: () => nextHistoryNumber(orgId, 'cash_sale', 'outgoing', sofiaYear(issueDate)) }
-      : {})
-    if (!('inserted' in outcome)) throw new Error('A keyless insert cannot meet an existing document')
-    try {
-      await bookSale(orgId, userId, outcome.inserted, { ...opts, adjustStock: !history && opts.adjustStock !== false })
-    } catch (e) {
-      // It never was, like every sale that fails before a device or a drawer. ⚠ Not one another import has in hand now.
-      if (!(e instanceof ImportClaimLostError)) await rollBack(outcome.inserted)
-      throw e
-    }
-    return await completeSale(orgId, userId, String(outcome.inserted._id))
+    const sale = await bookSale(orgId, userId, async (session) => {
+      // `leaseUntil` (#1563): while it is being made. Gone once it is complete: one that keeps it was cut (`standing.ts`).
+      const outcome = await insertRegisterDocument(orgId, { ...fields, leaseUntil: new Date(Date.now() + IMPORT_CLAIM_MS) }, undefined, {
+        session, ...(history ? { number: () => nextHistoryNumber(orgId, 'cash_sale', 'outgoing', sofiaYear(issueDate)) } : {}),
+      })
+      if (!('inserted' in outcome)) throw new Error('A keyless insert cannot meet an existing document')
+      return outcome.inserted
+    }, { ...opts, adjustStock: !history && opts.adjustStock !== false })
+    return await completeSale(orgId, userId, sale)
   } catch (e: any) {
     // The import reports a failed item by its message, as it did when it wrote the sale itself.
     if (e instanceof RegisterRefusal) throw new Error(String(e.body.message ?? e.message))
@@ -264,40 +258,55 @@ export async function persistCashSale(
 export interface ImportStep { hold?: Hold; fileId?: string }
 
 /**
- * A till day's goods, the movement they left with and its file, all of it or nothing (#1563). What an earlier import of it
- * booked stands (`resume`), so it is done again after a cut.
+ * A till day (`write`: the sale itself), its goods, the movement they left with and its file, all of it or nothing (#1563).
+ * What an earlier import of it booked stands (`resume`), so it is done again after a cut. ⚠ Nothing here is taken back
+ * afterwards: a commit whose answer was lost has booked it, and the next import finishes it.
  */
-async function bookSale(orgId: string, userId: string, sale: any, opts: { adjustStock?: boolean } & ImportStep): Promise<void> {
-  const id = String(sale._id)
-  // Its messages name the document, never the number it waits under.
-  const entity = { ...sale, id, orgId, invoiceNumber: isPendingNumber(sale.invoiceNumber) ? '' : sale.invoiceNumber }
-  const booked = await inTransaction(async (session) => {
+async function bookSale(orgId: string, userId: string, write: (session: ClientSession) => Promise<any>, opts: { adjustStock?: boolean } & ImportStep): Promise<any> {
+  const { sale, movements } = await inTransaction(async (session) => {
     await opts.hold?.(session)
-    const movements = opts.adjustStock === false ? [] : await createInvoiceStockMovement(entity, userId, getRepos(), { allowNegative: true, resume: true, session })
+    const sale = await write(session), id = String(sale._id)
+    // Its messages name the document, never the number it waits under.
+    const entity = { ...sale, id, orgId, invoiceNumber: isPendingNumber(sale.invoiceNumber) ? '' : sale.invoiceNumber }
+    // ⚠ With its own number it is past its goods, whatever they were: they are not asked again. Some moved: so do the rest.
+    const asked = isPendingNumber(sale.invoiceNumber) && (opts.adjustStock !== false || !!await StockMovement.exists({ orgId, invoiceId: id, type: 'dispatch' }).session(session))
+    const movements = !asked ? [] : await createInvoiceStockMovement(entity, userId, getRepos(), { allowNegative: true, resume: true, session })
     const first = await StockMovement.findOne({ orgId, invoiceId: id, type: 'dispatch' }, { _id: 1 }, { session }).sort({ _id: 1 }).lean()
     if (first) await Invoice.updateOne({ _id: id, orgId }, { $set: { 'register.movementId': first._id } }, { session })
     await linkFile(orgId, opts.fileId, 'invoice', id, session)
-    return movements
+    return { sale, movements }
   })
-  for (const m of booked) announceMovementConfirmed(m)
+  for (const m of movements) announceMovementConfirmed(m)
+  return sale
 }
 
-/** Its number, its end and its entry in the trail, by the one write path of the register. Its goods are settled by then. */
-const completeSale = (orgId: string, userId: string, id: string): Promise<any> => runSaleSteps({
-  orgId, user: { id: userId }, allowNegative: true, skipStock: true, audit: { module: 'invoicing', entityType: 'invoice' },
-}, id)
-
 /**
- * #1563: a till day whose import was cut, finished: the goods that have not moved, its number, its end. ⚠ With a number it
- * is past its goods, whatever they were: they are not asked again.
+ * Its number, its end and its entry in the trail, by the one write path of the register. Its goods are settled by then.
+ * ⚠ The number is drawn in the transaction that writes it on the sale, or a cut between the two loses it, and CS has a gap
+ * nobody can explain. A transaction of its own: the tills draw from the same counter, and it is held for two writes only.
  */
+async function completeSale(orgId: string, userId: string, sale: any): Promise<any> {
+  const pending = { _id: sale._id, orgId, invoiceNumber: { $regex: `^${PENDING_NUMBER}` } }
+  await inTransaction(async (session) => {
+    if (!await Invoice.exists(pending).session(session)) return
+    const number = await getNextInvoiceNumber(orgId, 'outgoing', 'cash_sale', { day: sale.issueDate, session })
+    await Invoice.updateOne(pending, { $set: { invoiceNumber: number, numberHistory: [{ number, allocatedAt: new Date(), status: sale.status }] } }, { session })
+  })
+  return runSaleSteps({
+    orgId, user: { id: userId }, allowNegative: true, skipStock: true, audit: { module: 'invoicing', entityType: 'invoice' },
+  }, String(sale._id))
+}
+
+/** #1563: a till day whose import was cut, finished: the goods that have not moved, its number, its end. */
 export async function finishCashSale(orgId: string, userId: string, sale: any, opts: { adjustStock?: boolean } & ImportStep): Promise<any> {
-  // From here on it is this import's, and says so should it be cut again.
-  await Invoice.updateOne({ _id: sale._id, orgId }, { $set: { leaseUntil: new Date(Date.now() + IMPORT_CLAIM_MS) } })
-  const past = !isPendingNumber(sale.invoiceNumber)
-  const asked = !past && (opts.adjustStock !== false || !!await StockMovement.exists({ orgId, invoiceId: sale._id, type: 'dispatch' }))
-  await bookSale(orgId, userId, sale, { ...opts, adjustStock: asked })
-  return completeSale(orgId, userId, String(sale._id))
+  const its = { _id: sale._id, orgId }
+  return completeSale(orgId, userId, await bookSale(orgId, userId, async (session) => {
+    // From here on it is this import's, and says so should it be cut again. ⚠ Not one the import before finished meanwhile.
+    await Invoice.updateOne({ ...its, completedAt: null }, { $set: { leaseUntil: new Date(Date.now() + IMPORT_CLAIM_MS) } }, { session })
+    const now = await Invoice.findOne(its, null, { session }).lean()
+    if (!now) throw new ImportClaimLostError(clean(sale.reference).split(':').pop()!)
+    return now
+  }, opts))
 }
 
 /**

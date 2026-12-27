@@ -5433,7 +5433,7 @@
       "costStaysWithheld": "“{text}”: this version states no certain cost, and the article has no average cost to be booked at. Stays as it is: {quantity}.",
       "averageUnknown": "Document {number}: the average cost could not be put back to what it was before it. Check it in the stock levels: {names}",
       "duplicateHere": "This document is already in the system",
-      "duplicateDraft": "Already imported as a draft ({number})",
+      "duplicateDraft": "Already imported as a draft that is not issued ({number}). Open the draft and finish it, or delete it and import the document again",
       "duplicateIssued": "Already issued ({number})",
       "duplicateDay": "This day is already imported ({number})",
       "duplicateBooked": "Already booked ({number})",

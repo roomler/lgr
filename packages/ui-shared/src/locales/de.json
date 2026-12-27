@@ -5433,7 +5433,7 @@
       "costStaysWithheld": "„{text}“: Diese Version nennt keine sicheren Kosten, und der Artikel hat keine Durchschnittskosten, zu denen er gebucht werden könnte. Bleibt, wie es ist: {quantity}.",
       "averageUnknown": "Beleg {number}: Die Durchschnittskosten konnten nicht auf den Stand vor dem Beleg zurückgesetzt werden. Prüfen Sie sie in den Beständen: {names}",
       "duplicateHere": "Dieser Beleg ist bereits im System",
-      "duplicateDraft": "Bereits als Entwurf importiert ({number})",
+      "duplicateDraft": "Bereits als Entwurf importiert, der nicht ausgestellt ist ({number}). Öffnen Sie den Entwurf und stellen Sie ihn fertig, oder löschen Sie ihn und importieren Sie den Beleg erneut",
       "duplicateIssued": "Bereits ausgestellt ({number})",
       "duplicateDay": "Dieser Tag ist bereits importiert ({number})",
       "duplicateBooked": "Bereits gebucht ({number})",

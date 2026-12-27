@@ -30,6 +30,7 @@
  * from `fiscal/*` — `services` must not import it), the session the sale rings into, the request's
  * key, and the user.
  */
+import type { ClientSession } from 'mongoose'
 import { Invoice, POSSession, StockMovement } from 'db/models'
 import { roundCents, tillLineAmounts } from 'config/pos-totals'
 import { getRepos } from '../../context.js'
@@ -854,11 +855,12 @@ export type InsertOutcome = { inserted: any } | { existing: any }
 /**
  * Insert a new cash-register document: under its key's placeholder when keyed, otherwise under its number; a till
  * day of the past under its history series' (`opts.number`, drawn at each attempt: #1321). A number taken is retried.
+ * With `opts.session` (#1563) the caller's transaction starts again instead: a duplicate key has aborted it.
  */
 export async function insertRegisterDocument(
   orgId: string,
   document: Record<string, any>,
-  keyed?: { key: string; hash: string }, opts: { number?: () => Promise<string> } = {},
+  keyed?: { key: string; hash: string }, opts: { number?: () => Promise<string>; session?: ClientSession } = {},
 ): Promise<InsertOutcome> {
   // FR-20.81: refused before the insert, never at the number after it (a storno's caller gives its
   // claim back on any throw from here).
@@ -883,10 +885,11 @@ export async function insertRegisterDocument(
       ...(!keyed && document.type === 'cash_sale' && document.register?.sessionId ? { leaseUntil: new Date(Date.now() + LEASE_MS) } : {}),
     }
     try {
-      return { inserted: (await Invoice.create(fields)).toObject() }
+      const [made] = await Invoice.create([fields], opts.session ? { session: opts.session } : {})
+      return { inserted: made!.toObject() }
     } catch (e: any) {
       lastErr = e
-      if (e?.code !== 11000) throw e
+      if (e?.code !== 11000 || opts.session) throw e
       if (keyed) {
         // A racing duplicate of this keyed request won the insert. (Its placeholder number is unique
         // per key too, so a duplicate on EITHER index means the same request.)

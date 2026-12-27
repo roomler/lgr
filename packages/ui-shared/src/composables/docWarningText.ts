@@ -92,12 +92,12 @@ const ROWS: Row[] = [
   ['stockNoteHidden', /^the goods already left with a stock note your role may not see/],
   // `files/doc-audit-view.ts#HIDDEN`: what stands for a document's number in the trail of Files.
   ['documentHidden', /^a document your role may not see$/],
-  // `dedupe.ts`, with the number the review puts behind it.
+  // `dedupe.ts`, with the number the review puts behind it, or the import's answer.
   ['duplicateHere', /^already in the system$/],
-  ['duplicateDraft', /^already imported as a draft \((?<number>.+)\)$/],
-  ['duplicateIssued', /^already issued \((?<number>.+)\)$/],
-  ['duplicateDay', /^already imported \([^)]*\) \((?<number>.+)\)$/],
-  ['duplicateBooked', /^already booked \([^)]*\) \((?<number>.+)\)$/],
+  ['duplicateDraft', /^already imported as a draft (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['duplicateIssued', /^already issued (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['duplicateDay', /^already imported \([^)]*\) (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['duplicateBooked', /^already booked \([^)]*\) (?:\(|— )(?<number>[^)]+)\)?$/],
   // #1563, `doc-import/standing.ts`: what is in the system and not whole, in the review and in the import's answer.
   ['partDraft', /^imported as a draft, its goods have not moved (?:\(|— )(?<number>[^)]+)\)?$/],
   ['partMovement', /^booked in part, its goods that go the other way have not moved (?:\(|— )(?<number>[^)]+)\)?$/],

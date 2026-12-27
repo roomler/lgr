@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { AuditLog, DocFile, File as FileModel, Invoice, PostingJob, SchedulerLease, StockLevel, StockMovement, SupplierProductAlias } from 'db/models'
+import { AuditLog, DocFile, File as FileModel, Invoice, PostingJob, SchedulerLease, Sequence, StockLevel, StockMovement, SupplierProductAlias } from 'db/models'
 import { mongoose } from 'db/connection'
 import { commitDocuments } from 'services/biz/doc-import/commit'
+import { IMPORT_CLAIM_MS } from 'services/biz/doc-import/import-claim'
 import { alreadyHere } from 'services/biz/doc-import/standing'
 import { commitDocFile } from 'services/biz/files/doc-pipeline.service'
 import { warningKey } from 'ui-shared/composables/docWarningText'
@@ -128,6 +129,8 @@ async function state(w: World) {
     levels: levels.map(l => [at(l.warehouseId), l.quantity, l.avgCost]).sort((a, b) => String(a).localeCompare(String(b))),
     file: [file.entityType, [...invoices, ...movements].findIndex(d => String(d._id) === String(file.entityId))],
     postings: await PostingJob.countDocuments({ orgId: w.orgId }),
+    // No legal number is drawn that stands on no document: a gap somebody would have to explain.
+    drawn: (await Sequence.find({ orgId: w.orgId, prefix: { $in: ['CASH_SALE', 'SALES_DOC'] }, lastNumber: { $lt: 1_000_000 } }).sort({ prefix: 1, year: 1 }).lean()).map((n: any) => [n.prefix, n.year, n.lastNumber]),
     aliases: await SupplierProductAlias.countDocuments({ orgId: w.orgId }),
     claims: await SchedulerLease.countDocuments({ _id: new RegExp(`^doc-import:${w.orgId}:`) }),
   }
@@ -200,6 +203,118 @@ describe('an import cut between two of its writes, and started again (#1563)', (
       expect(await state(w)).toEqual(expected)
     }
   }, 60_000)
+})
+
+const TILL_DAYS = Object.keys(KINDS).filter(n => n.startsWith('a till day'))
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+/** An import that stands still at its `at`-th write until its claim has lapsed, and what `meanwhile` does then. */
+async function stall(w: World, kind: Kind, item: any, at: number, meanwhile: () => Promise<unknown>) {
+  let n = 0, other: Promise<unknown> | null = null, inside = false
+  atWrite = async () => {
+    if (inside || other || ++n !== at) return
+    inside = true
+    other = nextStart().then(meanwhile)
+    // The other one may wait for a transaction this one has open, so it is not waited for to its end.
+    await Promise.race([other, sleep(400)])
+    inside = false
+  }
+  const first = await run(w, kind, item).finally(() => { atWrite = null })
+  await other
+  await settle()
+  return { first, reached: !!other }
+}
+
+describe('a till day whose import wakes up after its claim lapsed', () => {
+  for (const name of TILL_DAYS) for (const taken of [true, false]) {
+    it(`${name}, ${taken ? 'taken by a second import' : 'that nobody took'}: at each of its writes, it stands once`, async () => {
+      const kind = KINDS[name]!, whole = await world()
+      await run(whole, kind, kind.item(whole)); await settle()
+      const expected = await state(whole), wrong: unknown[] = []
+      let writes = 0
+      for (let at = 1; ; at++) {
+        const w = await world(), item = kind.item(w)
+        const { first, reached } = await stall(w, kind, item, at, async () => { if (taken) await run(w, kind, item) })
+        if (!reached) break
+        writes++
+        // What it answers is so: "nothing was booked" stands beside no sale of its own.
+        if (!taken && !first.ok && await Invoice.countDocuments({ orgId: w.orgId, invoiceNumber: /^~pending/ })) wrong.push([at, 'left a sale', first.error])
+        await nextStart()
+        await run(w, kind, item); await settle()
+        const got = await state(w)
+        if (!Bun.deepEquals(got, expected)) wrong.push([at, first.error, got])
+      }
+      expect(writes).toBeGreaterThan(4)
+      expect(wrong).toEqual([])
+    }, 120_000)
+  }
+
+  it('the database took its commit and the answer was lost: its goods left once, and the next import finishes it', async () => {
+    const kind = KINDS['a till day, from two warehouses']!, whole = await world()
+    await run(whole, kind, kind.item(whole)); await settle()
+    const expected = await state(whole), w = await world(), item = kind.item(w)
+    const session = mongoose.connection.getClient().startSession(), proto = Object.getPrototypeOf(session)
+    void session.endSession()
+    const real = proto.commitTransaction
+    let lost = false
+    proto.commitTransaction = async function (...args: unknown[]) {
+      await real.apply(this, args)
+      if (!lost && await StockMovement.exists({ orgId: w.orgId, status: 'completed' })) { lost = true; throw new Error('the connection closed') }
+    }
+    const first = await run(w, kind, item).finally(() => { proto.commitTransaction = real })
+    expect([lost, first.ok, await Invoice.countDocuments({ orgId: w.orgId }), await StockMovement.countDocuments({ orgId: w.orgId })]).toEqual([true, false, 1, 2])
+    expect((await run(w, kind, item)).ok).toBe(true)
+    await settle()
+    expect(await state(w)).toEqual(expected)
+  })
+
+  it('one whose goods cannot leave leaves nothing, and is booked whole once they can', async () => {
+    const kind = KINDS['a till day, from two warehouses']!, whole = await world()
+    await run(whole, kind, kind.item(whole)); await settle()
+    const expected = await state(whole), w = await world(), item = kind.item(w)
+    const nowhere = structuredClone(item)
+    nowhere.mapped.lines[1].warehouseId = undefined
+    const r = await run(w, kind, nowhere)
+    expect([r.ok, r.duplicate, await Invoice.countDocuments({ orgId: w.orgId }), await StockMovement.countDocuments({ orgId: w.orgId }), await w.level()]).toEqual([false, undefined, 0, 0, [100, 2]])
+    expect((await run(w, kind, item)).ok).toBe(true)
+    await settle()
+    expect(await state(w)).toEqual(expected)
+  })
+})
+
+describe('the claim of an import', () => {
+  it('is renewed while the import works, so that a long one keeps its document', async () => {
+    const kind = KINDS['a stock movement with a new article']!, w = await world(), item = kind.item(w)
+    const real = globalThis.setInterval, ticks: Array<() => void> = []
+    globalThis.setInterval = ((f: () => void, ms: number, ...rest: unknown[]) => { if (ms < IMPORT_CLAIM_MS) ticks.push(f); return (real as any)(f, ms, ...rest) }) as any
+    const key = new RegExp(`^doc-import:${w.orgId}:`), left: number[] = []
+    atWrite = async (_n, collection) => {
+      if (left.length || collection === 'scheduler_leases') return
+      left.push(0)
+      await SchedulerLease.updateMany({ _id: key }, { $set: { leaseUntil: new Date(Date.now() + 1_000) } })
+      ticks.forEach(f => f())
+      await settle()
+      left.push(new Date((await SchedulerLease.findOne({ _id: key }).lean() as any).leaseUntil).getTime() - Date.now())
+    }
+    const r = await run(w, kind, item).finally(() => { atWrite = null; globalThis.setInterval = real })
+    expect([r.ok, left[1]! > IMPORT_CLAIM_MS / 2]).toEqual([true, true])
+  })
+
+  it('once lapsed is lost, though nobody took it: nothing is booked, and the next import books it whole', async () => {
+    for (const name of ['a stock movement with a new article', 'an invoice paid in cash, from two warehouses', 'a till day, from two warehouses']) {
+      const kind = KINDS[name]!, whole = await world()
+      await run(whole, kind, kind.item(whole)); await settle()
+      const expected = await state(whole), w = await world(), item = kind.item(w)
+      let lapsed = false
+      // At the first write after the claim was taken.
+      atWrite = async () => { if (!lapsed && await SchedulerLease.exists({ _id: new RegExp(`^doc-import:${w.orgId}:`) })) { lapsed = true; await nextStart() } }
+      const r = await run(w, kind, item).finally(() => { atWrite = null })
+      expect([name, lapsed, r.ok, warningKey(r.error!)?.key]).toEqual([name, true, false, 'importClaimLost'])
+      expect([await StockMovement.countDocuments({ orgId: w.orgId }), await Invoice.countDocuments({ orgId: w.orgId })]).toEqual([0, 0])
+      expect((await run(w, kind, item)).ok).toBe(true)
+      await settle()
+      expect((await state(w)).levels).toEqual(expected.levels)
+    }
+  })
 })
 
 describe('two imports of one document at one moment', () => {
@@ -293,6 +408,41 @@ describe('a half that a release before this one left', () => {
     expect(await w.level()).toEqual([100, 2])
   })
 
+  it('a whole document with a draft beside it is whole: nobody is told to confirm the draft', async () => {
+    const w = await world(), kind = KINDS['a document with goods both ways']!, item = noted(w, true)
+    const made = await run(w, kind, item)
+    await older(StockMovement, (await draftOf(w, item.mapped))._id)
+    const r = await run(w, kind, item)
+    expect([r.ok, r.duplicate, r.unfinished, made.ids!.includes(r.id!), warningKey(r.error!.replace(/ — (.+)$/, ' ($1)'))?.key]).toEqual([false, true, undefined, true, 'duplicateBooked'])
+    // One whose booking was taken back since is not covered by it.
+    await StockMovement.updateMany({ orgId: w.orgId, status: 'completed' }, { $set: { reversedBy: new mongoose.Types.ObjectId() } })
+    expect((await run(w, kind, item)).unfinished).toBe(true)
+    // The same of an invoice, whichever of the two is older.
+    const sales = KINDS['an invoice paid in cash, from two warehouses']!, sold = sales.item(w)
+    expect((await commitDocuments(w.orgId, w.uid, 'sales_invoice', [{ mapped: structuredClone(sold.mapped) }]))[0]!.ok).toBe(true)
+    const issued = (await commitDocuments(w.orgId, w.uid, 'sales_invoice', [{ mapped: structuredClone(sold.mapped), options: { convert: true, allowDuplicate: true } }]))[0]!
+    expect(issued.ok).toBe(true)
+    await settle()
+    const again = await run(w, sales, sold)
+    expect([again.duplicate, again.unfinished, again.id]).toEqual([true, undefined, issued.id])
+    expect(await w.level()).toEqual([99, 2])
+  })
+
+  it('goods both ways, one side cancelled by a person: that is their word, and nothing is to be entered', async () => {
+    const w = await world(), kind = KINDS['a document with goods both ways']!, item = noted(w, true)
+    const made = await run(w, kind, item)
+    await StockMovement.updateOne({ _id: made.ids![1] }, { $set: { status: 'cancelled' } })
+    const r = await run(w, kind, item)
+    expect([r.ok, r.duplicate, r.unfinished]).toEqual([false, true, undefined])
+  })
+
+  it('a draft a person corrected a minute after the cut is named, not booked with the document\'s figures', async () => {
+    const w = await world(), kind = KINDS['a stock movement with a new article']!, item = noted(w)
+    await older(StockMovement, (await draftOf(w, item.mapped))._id, 10, 1)
+    expect((await run(w, kind, item)).unfinished).toBe(true)
+    expect(await w.level()).toEqual([100, 2])
+  })
+
   it('a till day under a number to come: its goods move once, whatever had moved', async () => {
     const kind = KINDS['a till day, from two warehouses']!, whole = await world()
     await run(whole, kind, kind.item(whole))
@@ -360,7 +510,7 @@ describe('a half that a release before this one left', () => {
     await issue(unpaid.mapped, { status: 'sent', payments: [], amountPaid: 0, goods: true })
     await issue({ ...without.mapped, paymentMethod: 'bank_transfer' }, { status: 'sent', whole: true })
     const said = []
-    for (const item of [draft, shelf, unpaid, without]) { const r = await run(w, kind, item); said.push([r.ok, r.duplicate, !!r.unfinished, warningKey(r.error!.replace(/ — (.+)$/, ' ($1)'))?.key]) }
+    for (const item of [draft, shelf, unpaid, without]) { const r = await run(w, kind, item); said.push([r.ok, r.duplicate, !!r.unfinished, warningKey(r.error!)?.key]) }
     expect(said).toEqual([[false, true, true, 'duplicateDraft'], [false, true, true, 'partNoGoods'], [false, true, true, 'partNoPayment'], [false, true, false, 'duplicateIssued']])
   })
 })

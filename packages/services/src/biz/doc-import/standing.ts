@@ -44,6 +44,9 @@ export type Standing =
 /** The way a movement's goods go. A completed one keeps an external warehouse in fields of its own. */
 export const sideOf = (m: any): Side => ((m.toWarehouseId || m.externalToWarehouseId) && !(m.fromWarehouseId || m.externalFromWarehouseId) ? 'to' : 'from')
 
+/** An earlier version's import wrote its document more than once, moments apart. A save after that is a person's. */
+const SAVED_SINCE_MS = 10_000
+
 const ageOf = (doc: any): number => Date.now() - new Date(doc.createdAt).getTime()
 
 /** An entry says that the import came to its end, or that a person did something with it. */
@@ -55,19 +58,25 @@ const inTheTrail = async (orgId: string, entityType: string, id: unknown): Promi
  * the trail, and a copy of an org has no trail at all.
  */
 const untouched = async (orgId: string, entityType: string, doc: any): Promise<boolean> =>
-  new Date(doc.updatedAt).getTime() - new Date(doc.createdAt).getTime() < IMPORT_CLAIM_MS && !await inTheTrail(orgId, entityType, doc._id)
+  new Date(doc.updatedAt).getTime() - new Date(doc.createdAt).getTime() < SAVED_SINCE_MS && !await inTheTrail(orgId, entityType, doc._id)
 
 async function movementStanding(orgId: string, movements: MappedMovement[]): Promise<Standing | null> {
   const hit = await findDuplicateMovement(orgId, movements[0]?.marker || '')
   if (!hit) return null
-  const marker = `(${clean(movements[0].marker)})`
-  const rows: any[] = (await StockMovement.find({ orgId, notes: { $regex: marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }, status: { $ne: 'cancelled' } }).sort({ _id: 1 }).limit(20).lean())
+  const marker = `(${clean(movements[0].marker)})`, noted = { $regex: marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
+  const rows: any[] = (await StockMovement.find({ orgId, notes: noted, status: { $ne: 'cancelled' } }).sort({ _id: 1 }).limit(20).lean())
   const ids = rows.length ? rows.map(m => String(m._id)) : [hit.id]
   const drafts = rows.filter(m => m.status === 'draft')
   if (!drafts.length) {
-    // „(+)" and „(−)": the document had goods both ways, and one of the two is all there is.
+    // „(+)" and „(−)": the document had goods both ways, and one of the two is all there is, none cancelled by a person.
     const part = movements.length > 1 && rows.length === 1 && !rows[0].reversedBy && /\([+−]\)$/.test(String(rows[0].notes))
+      && !await StockMovement.exists({ orgId, notes: noted, status: 'cancelled' })
     return part ? { is: 'unfinished', hit: { ...hit, reason: PART_MOVEMENT }, ids } : { is: 'whole', hit, ids }
+  }
+  // Its goods have moved, every way they go: a draft beside that is no half of it, and whoever confirms it moves them twice.
+  const moved = rows.filter(m => m.status !== 'draft' && !m.reversedBy)
+  if (movements.every(m => moved.filter(r => sideOf(r) === sideOf(m)).length >= movements.filter(o => sideOf(o) === sideOf(m)).length)) {
+    return { is: 'whole', hit: { ...hit, id: String(moved[0]._id), number: moved[0].movementNumber, status: moved[0].status }, ids: moved.map(m => String(m._id)) }
   }
   const first = drafts[0], of: DuplicateHit = { id: String(first._id), number: first.movementNumber, status: 'draft', reason: DRAFT_MOVEMENT }
   const held = drafts.find(m => m.claimedUntil && new Date(m.claimedUntil).getTime() > Date.now())
