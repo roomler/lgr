@@ -271,10 +271,16 @@ describe('a till day whose import wakes up after its claim lapsed', () => {
     const kind = KINDS['a till day, from two warehouses']!, whole = await world()
     await run(whole, kind, kind.item(whole)); await settle()
     const expected = await state(whole), w = await world(), item = kind.item(w)
+    const nothing = async (r: any) => expect([r.ok, r.duplicate, await Invoice.countDocuments({ orgId: w.orgId }), await StockMovement.countDocuments({ orgId: w.orgId }), await w.level()]).toEqual([false, undefined, 0, 0, [100, 2]])
+    // Refused before they move, and failing at the second warehouse with the first one's gone.
     const nowhere = structuredClone(item)
-    nowhere.mapped.lines[1].warehouseId = undefined
-    const r = await run(w, kind, nowhere)
-    expect([r.ok, r.duplicate, await Invoice.countDocuments({ orgId: w.orgId }), await StockMovement.countDocuments({ orgId: w.orgId }), await w.level()]).toEqual([false, undefined, 0, 0, [100, 2]])
+    for (const l of nowhere.mapped.lines) l.warehouseId = undefined
+    await nothing(await run(w, kind, nowhere))
+    let movements = 0
+    atWrite = (_n, collection) => { if (collection === 'stockmovements' && ++movements > 2) throw new Error('its goods cannot leave') }
+    const failed = await run(w, kind, item).finally(() => { atWrite = null })
+    expect(movements).toBeGreaterThan(2)
+    await nothing(failed)
     expect((await run(w, kind, item)).ok).toBe(true)
     await settle()
     expect(await state(w)).toEqual(expected)
