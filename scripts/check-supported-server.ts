@@ -43,5 +43,5 @@ if (import.meta.main) {
     console.error(`::error title=The oldest supported server::${why}`)
     process.exit(1)
   }
-  console.log(`The oldest supported server is ${OLDEST_SUPPORTED_SERVER}, the release before ${process.argv[2]}.`)
+  console.log(`The oldest supported server is ${OLDEST_SUPPORTED_SERVER}, the release before ${process.argv[2]}. Before ${process.argv[2]} is promoted, run the lanes that packages/config/src/supported-versions.ts names with both.`)
 }

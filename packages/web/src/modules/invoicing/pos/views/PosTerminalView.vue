@@ -100,7 +100,7 @@
         <template #cart-top>
               <!-- FR-20.129: it stays until it is closed, or until the next sale is done: the scan after a lost one
                    does go into the cart, and must not take the word about the lost one away. -->
-              <v-alert v-if="scansMissed" type="warning" variant="tonal" density="compact" closable class="mb-3" data-testid="scans-missed" @click:close="scansMissed = false">
+              <v-alert v-if="scansMissed" type="warning" variant="tonal" density="compact" closable class="mb-3" data-testid="scans-missed" @click:close="scansMissed = false; terminal?.focusSearch()">
                 {{ $t('pos.scansMissed') }}
               </v-alert>
               <!-- FR-22.54: the sale just made stays on screen until the next article goes into

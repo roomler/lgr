@@ -12,6 +12,7 @@
  * ⚠ **The oldest allowed LGR Desktop is not here, and no server holds one by itself.** `DESKTOP_MIN_VERSION` alone sets it, and it is
  * empty. Below it a till gets no credential (426), and the shell needs one to look for its update, to fetch it, and to say which
  * version it runs: a till below the floor can neither update by itself nor come back after an update by hand, until it is enrolled
- * anew or the floor is lowered. A floor belongs here once a till below it can still update by itself (#1293).
+ * anew or the floor is lowered. A floor belongs here once a till below it can still update by itself (#1697).
+ * Until then "the oldest allowed one" above is the oldest one **proven**: 0.1.18. An older one is taken, updates by itself, and is not proven.
  */
 export const OLDEST_SUPPORTED_SERVER = '0.1.17'

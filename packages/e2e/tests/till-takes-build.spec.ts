@@ -145,6 +145,12 @@ test.describe('The sale page and the build served', () => {
     await scan()
     await expect(cartLine(page)).toHaveCount(1)
     await expect(page.getByTestId('scans-missed')).toBeVisible()
+    if (!early) {
+      // Closed by its X, the cursor is back in the search: a scan after it is not lost once more.
+      await page.getByTestId('scans-missed').getByRole('button').click()
+      await expect(page.getByTestId('scans-missed')).toHaveCount(0)
+      await expect(page.getByRole('textbox', { name: /Search Products/i })).toBeFocused()
+    }
     await page.getByTestId('complete-sale').click()
     await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15_000 })
     await expect(page.getByTestId('scans-missed')).toHaveCount(0)
