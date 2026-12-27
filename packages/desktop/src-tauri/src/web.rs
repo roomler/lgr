@@ -348,12 +348,17 @@ pub fn open(app: &AppHandle, server_url: &str, start_path: Option<&str>) -> Resu
     opened
 }
 
+/// Already open: focus it rather than stacking a second copy of the till's screen.
+fn focus_open(app: &AppHandle) -> bool {
+    let Some(existing) = app.get_webview_window(WEB_LABEL) else { return false };
+    let _ = existing.show();
+    let _ = existing.unminimize();
+    let _ = existing.set_focus();
+    true
+}
+
 fn make_or_focus(app: &AppHandle, server_url: &str, start_path: Option<&str>) -> Result<(), String> {
-    if let Some(existing) = app.get_webview_window(WEB_LABEL) {
-        // Already open: focus it rather than stacking a second copy of the till's screen.
-        let _ = existing.show();
-        let _ = existing.unminimize();
-        let _ = existing.set_focus();
+    if focus_open(app) {
         return Ok(());
     }
 
@@ -403,6 +408,11 @@ fn make_or_focus(app: &AppHandle, server_url: &str, start_path: Option<&str>) ->
     } else {
         WebviewUrl::External(url.clone())
     };
+    // ⚠ Once more (#1683): *Open LGR* pressed twice, and the other one's window came while this one asked the server.
+    // To make a second fails, and would give the one that is there a new number (`new_window`).
+    if focus_open(app) {
+        return Ok(());
+    }
     let window = new_window(app, first)
         .title("LGR")
         .inner_size(1280.0, 800.0)
@@ -900,17 +910,19 @@ impl closing::Shell for TillWindow<'_> {
         w.map(|w| close_it(&w)).is_some()
     }
     fn show(&self) {
-        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
         let words = closing::words(&crate::settings::load(self.0).locale, &closing::system_language());
         let (say, said) = std::sync::mpsc::channel();
         *standing() = Some(Question { title: words.title.clone(), said });
-        let mut ask = self.0.dialog().message(words.text).title(words.title).kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancelCustom(words.yes, words.no));
+        let mut ask = rfd::AsyncMessageDialog::new().set_level(rfd::MessageLevel::Warning).set_title(&words.title).set_description(&words.text).set_buttons(closing::buttons(&words));
         if let Some(w) = self.0.get_webview_window(WEB_LABEL) {
-            ask = ask.parent(&w);
+            ask = ask.set_parent(&w);
         }
-        // ⚠ Never `blocking_show`: a question whose window went stays on the screen, and that call with it.
-        ask.show(move |yes| {
-            let _ = say.send(yes);
+        // ⚠ Nothing here waits for it: a question whose window went stays on the screen, and that call with it.
+        let _ = self.0.run_on_main_thread(move || {
+            let asked = ask.show();
+            std::thread::spawn(move || {
+                let _ = say.send(closing::is_yes(&tauri::async_runtime::block_on(asked), &words));
+            });
         });
     }
     fn answer(&self) -> Option<bool> {

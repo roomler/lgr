@@ -37,6 +37,9 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 # FR-14.12 — resolving a deep-link path against the server origin, and re-checking the result.
 url = "2"
 tauri-plugin-dialog = "2"
+# lgr#1683 - what that plugin shows its boxes with, called directly for the shell's own question of a close: the plugin
+# gives Escape and a press on the second button the same answer (`closing.rs#is_yes`). Its features are the plugin's.
+rfd = { version = "0.16", default-features = false }
 ed25519-dalek = { version = "2", features = ["pkcs8", "rand_core"] }
 rand = "0.8"
 sha2 = "0.10"

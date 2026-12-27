@@ -323,9 +323,9 @@
     },
     "closing": {
       "title": "LGR schließen?",
-      "text": "Die Seite im LGR-Fenster antwortet nicht. Wird es jetzt geschlossen, geht verloren, was darin nicht fertig ist: ein Warenkorb, ein gerade begonnener Verkauf, ein Formular. Steht im LGR-Fenster eine Frage, gehen Sie zurück und beantworten Sie diese.",
+      "text": "Die Seite im LGR-Fenster antwortet nicht. Wird es jetzt geschlossen, geht verloren, was darin nicht fertig ist: ein Warenkorb, ein gerade begonnener Verkauf, ein Formular. Steht im LGR-Fenster eine Frage, lassen Sie es offen und beantworten Sie diese.",
       "yes": "Trotzdem schließen",
-      "no": "Zurück"
+      "no": "Offen lassen"
     }
   }
 }
