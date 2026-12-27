@@ -1189,6 +1189,10 @@ audit-logged:
 
 - **What Control means.** At Control, no business data leaves the building unless the org turns on
   a relayed service.
+- **Control has one exception.** A server that lgrai.app's copy replaced (FR-20.81), and that comes
+  back, sends lgrai.app by itself everything it holds of the organisation (FR-20.84). Every place
+  that makes the promise says the exception with it: the setup page, `lgr-server register --help`
+  and the install guide (`unit/control-promise`). (#1681)
 - **Each relayed service says exactly what it sends.** For example: *"an emailed invoice's PDF and
   the recipient's address pass through lgrai.app to SendGrid"*. The settings page shows this before
   the service is turned on (FR-20.90).
@@ -1290,6 +1294,17 @@ rules are restored and made explicit:
 - **Deletes are routable.** The journal is indexed on `{coll, docId}` as well as on
   `{orgId, coll, docId}`, so a delete can be routed by its pre-image or by its journal row.
 
+Two more hold for the seeding and the capture (#1681):
+- **A seeding that was cut goes on.** An organisation written here whose journal is not whole is
+  seeded by the next tick, whoever made its row and whatever cut it before, and ends with every
+  document journaled once. One that is whole at the current journal epoch is never seeded again.
+- **A capture that fails is said.** The job fails, and the server's status page and lgrai.app's Servers
+  and Nodes pages say since when; lgrai.app's do after a quarter of an hour. A failure noted before a
+  stop says nothing at the next start. It is said again, with its first time, as soon as the capture
+  fails again. A note counts for five minutes after it was last said.
+
+Proven by `replication-seed-cut.flow` and `replication-fence-arrival.flow`.
+
 **FR-20.62 — What replicates is generated, not listed by hand.**
 - **Generated metadata.** It is built from the Mongoose models and marks every collection
   `replicated`, `split`, `node-local` or `global-only` (§2.6.1; plan Part A.5).
@@ -1390,6 +1405,10 @@ learns where the mirror really is, including after its own restore.
 FR-20.51.
 - **When it runs:** when the watermark is below the tombstone floor, after an epoch change, after a
   restore, and on demand.
+- **It also runs at the first journal epoch**, for an organisation whose row says that its copy is
+  still to be reconciled: one whose history was lost during its first seeding, or that arrived while
+  the stream had no starting point yet. An lgrai.app that holds no page yet is asked again later.
+  (#1681)
 - **What it reports:** everything it repaired.
 
 **FR-20.71 — A restored master recovers from the mirror and never regresses it.** A master has its
@@ -1600,14 +1619,37 @@ and says why (#1113, trap 37).
 **FR-20.84 — A fenced master's work is exported, then imported on purpose.**
 - **Export.** A fenced master puts everything it captured **above the fence cutoff** (FR-20.8) into a
   sealed bundle.
+  - **It is built once, so not before the journal holds everything** the organisation wrote on this
+    server: its seeding is whole (FR-20.61), and the stream was read past the fence. While it waits,
+    the banner on that server says since when.
+  - **The wait ends after half an hour in which the server ran.** Time it was switched off does not
+    count: a round adds a minute at most. Then the export takes every document the organisation has,
+    with the deletions the journal knows.
+  - **With the capture off** (the link at Control, or switched off) there is nothing to wait for:
+    every document goes, at once, whatever the journal says of itself. No sale is left out.
+  - **It is sent by itself, at every link level** (ruled 2026-12-27). At Control it is everything the
+    server holds of the organisation: all documents, all files and the audit trail. When the server is
+    linked at Control, the promotion's dialog on lgrai.app says so before the administrator decides.
 - **Review.** A person reviews it.
+  - **An export of every document says so.** The card on the Servers page tells the reviewer that the
+    server's record of its changes was not complete, that every document was sent, and that a document
+    deleted at the site may be missing from the deletions.
+  - **The list of sales holds the last 5,000**, and says of how many. The import goes through
+    all of them.
+  - **A sale is called changed only when it was.** One that lgrai.app holds, last written at the same
+    moment as at the site, reads "Already here". The import counts a sale that is the same there as
+    here already, not as left for a person.
 - **Import.** The sales and documents in it are brought into the home through the audited import of
   FR-20.51.
   - Their numbers are kept when they do not collide.
   - Where one does collide, the later document is annulled by a credit note and re-issued under a
     new number (FR-20.51), and the customer receives the corrected document. The import never
     re-keys a number silently.
-- It is never pushed automatically and never discarded.
+- It is never imported by itself and never discarded.
+
+Proven by `fenced-export.flow`, `replication-fence-arrival.flow` and `unit/control-promise`. Known
+limits: an export over 4 GB is refused for good (#1690); the import brings back what lgrai.app deleted
+since the promotion (#1691); its result counts what needs nobody as left for a person (#1694). (#1681)
 
 ### 5.10 Jobs and integrations
 
@@ -1644,6 +1686,34 @@ and says why (#1113, trap 37).
 - **The deterministic PlusMinus parser** works offline.
 - **The LLM steps** (`/draft`, `/match-lines`) are relayed through global, only when the org allows
   it, and never at Control or Air-gapped unless the org turns them on.
+
+**FR-20.133 — An import that is cut leaves each document whole and once.** For every import of documents with a
+number, on lgrai.app and on a server: cut anywhere and started again, it ends as one that was not cut. The goods
+moved once, there is one number, and one journal entry where one is owed. What a person did with the document
+since stands.
+- **A document is booked whole or not at all.** The movements of a stock document, both where goods go both ways,
+  and their confirmation are one transaction. So are an invoice's draft, its goods, its number, its status, the
+  payment of one paid at the counter, and its file. A conversion that fails leaves the draft, or nothing.
+- **A till day is made in two steps:** the sale with its goods in one transaction, then its number, drawn in the
+  transaction that puts it on the sale, so no number is lost. One that was cut between the two is finished by the
+  next import of that day, if nobody changed it and its total is the same.
+- **One import at a time has a document in hand.** It holds a claim under the document's own number and checks it
+  again in the transaction that books. Another import of the same document is told that it is being imported, and
+  when to come back. The claim of an import that was cut lapses after two minutes, or at a server's next start.
+- **A half that an earlier version left** is finished only where nobody can have meant it: a draft stock movement,
+  under its number, and a till day whose number is still to come, both more than two minutes old, not saved since
+  and with nothing in the trail. Any other is named, with what is missing and where to look, never as "already
+  booked". An invoice is only ever named: one left as a draft, since issuing it draws a legal number, and one
+  issued with its goods on the shelf or its payment not recorded. A draft beside a document that is whole is no half
+  of it, and a side that a person cancelled is not missing.
+- **A file of Files whose document was booked,** and that was not marked before the cut, is marked by the next
+  commit. A file whose document is named as not whole stays in the list, but for a draft that another file made.
+
+Proven by `import-cut.flow`: twelve kinds of commit, each cut at each of its writes, started again and compared
+with a run that was not cut; an import that wakes up after its claim lapsed; two imports at one moment; and the
+halves an earlier version left. Known limits: a document without a number cannot be recognised, so it has no
+claim and an import started again books it again; the same holds where a person chose to import a document again
+on purpose. An import of opening stock is not covered (#1302). (No block of the plan; #1563)
 
 **FR-20.89 — Billing stays on global.** Masters never call Stripe.
 
@@ -2372,7 +2442,42 @@ by two real API processes (`two-node/page-reload`) and in a browser with a stand
 crash, try the port once. The lanes that hold an old page against a new API, a new page against an old one, and
 the oldest and newest shells against each other's servers are not built. (B62, #1293)
 
-FR-20.130 stands in §5.12 and FR-20.132 in §5.6, with the requirements they belong to.
+**FR-20.131 — A fetched version installs at the shell's start, before the till opens.** For a till that is in
+use all day, and for one registered to lgrai.app: a version that is fetched, proven and kept with its way back
+installs when the shell next starts, before the till's window and before any fiscal bridge opens. Nothing can
+be printing then. Only the per-user Windows build does it: macOS updates as before, and the per-machine build
+and Linux install nothing themselves.
+- **In order:** the shell proves the kept installer (10 s at most) and asks the hub for its turn, saying that it is
+  at its start (2 s). It shows the notice where the till would be and says `installing`, which the hub acknowledges
+  (2 s more). Then the installer runs. There is no second question, and the hub refuses no print for it.
+- **Anything else, and the till opens.** A start takes 22 s longer at most. A turn that was given is given back, one
+  whose yes comes late too. What a person opens meanwhile waits for the end of the start.
+- **Never** with a turn kept or a way back asked, under a version not proven yet, for a version refused here or whose
+  installer did not take, without a way back, nor with automatic updates off, unless a person pressed Install within
+  the day. A start hands a version to its installer once.
+- **Fetched while the till works.** A version put off by a till in use is fetched meanwhile, once. A fetch that fails
+  is tried again after 15 minutes, an hour, then every 4 hours. A kept installer that is damaged is thrown away and
+  fetched once more.
+- **On lgrai.app the start is such a till's only moment.** The Desktops page and the till's Overview say that it
+  waits for a restart, and how to make one. On a shop's own server the version also installs while the till runs, in its
+  turn, whichever comes first.
+- **A till that misses at its starts is updated as before.** A start that got no answer, could not prove the
+  installer or was too slow is counted for that version; a hub's no is not. From the third, and after a start that
+  handed the version to its installer in vain, lgrai.app lets it install while the till runs: once its last fiscal
+  command is ten minutes old, or, on a till that stays in use, at the eighth attempt, after about 70 minutes. That is
+  never while a command runs. After three starts that this machine made too slow, no start tries that version again.
+- **Nothing opens beside an installer that a start began.** A shell opened again meanwhile waits for it, 2 minutes at
+  most from the installer's start. Then the till opens, prints nothing while the installer still runs, and says why.
+
+Proven by the shell's tests on doubles of the till and the hub, by `till-turn.flow` (two tills that start in the
+same second; a sale, a storno and a receipt of before the restart), by `unit/desktop-start-words` and by
+`e2e/desktops-rollout`. No installer was run: the lane `till-start.install` is still owed. Known limits: the version
+installed at a start has nothing to compare with, so a bridge that does not come up holds the rollout and does not
+send the till back (FR-20.128); while new versions come faster than three starts, a till on lgrai.app that misses
+every one gets none; an install forced at the eighth attempt on lgrai.app does not see a receipt that is open
+between two commands. (B58, #1289)
+
+FR-20.130 stands in §5.12, FR-20.132 in §5.6 and FR-20.133 in §5.10, with the requirements they belong to.
 
 ---
 
@@ -2669,10 +2774,13 @@ phase before it.
     - the global password is not accepted anywhere on the master.
 25. A password change on lgrai.app ends that person's master sessions within 60 s while linked, and
     at the next reconnect otherwise.
-26. A master linked at **Control** sends only control messages:
+26. A master linked at **Control** sends only control messages, apart from the services its organisation
+    turned on, and apart from the one export of a server that was replaced and came back (FR-20.84):
     - with every relayed service off, global's per-channel record of a trading day contains no org
       document;
-    - with the mail relay on, it contains only that relay's messages in addition.
+    - with the mail relay on, it contains only that relay's messages in addition;
+    - `node_traffic` counts that export as `move`. A move starts only at Full, so at Control a day holds
+      `move` for nothing else, unless the server was set to Control in the middle of one.
 27. With the uplink down for 30 days (clock advanced), the master keeps working. Mail queued in that
     time is sent once on reconnect, never twice, and never reported as sent before it was.
 28. A till updates its desktop from the master with the WAN pulled.
