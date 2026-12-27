@@ -254,6 +254,12 @@ the server: `move-worker.service.ts#reseedHere`.
 - ⚠ It is built once, so never before the journal holds everything the org wrote here (`move/export-wait.ts`, #1681): what the
   journal lacks then is in no export. After half an hour of rounds (a time the server is off does not count), and at once
   with the capture off, it takes every document instead (`everything`), and the review on lgrai.app says that a deletion may be missing.
+  ⚠ With the capture off never ask the journal: a clock that stood ahead makes it look read past the fence.
+
+- ⚠ It is sent by itself at the Control level too. "No business data leaves the building" (FR-20.54) has this ONE exception, a replaced server's export.
+  Whatever makes that promise says the exception with it, or `unit/control-promise.test.ts` fails; the promotion's dialog says it at Control.
+
+- The review lists the LAST 5,000 sales by id, and calls one changed only when its `updatedAt` differs from lgrai.app's.
 
 - **Built once and kept** under the org's `docs/fenced/fenced-<moveId>.ndjson.zst`, on the master and
   on global alike, so both sides' backups carry it. ⚠ Never discarded, whatever its state: it is the

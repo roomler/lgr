@@ -30,6 +30,8 @@ export interface FencedLegalDoc {
   issueDate?: Date
   total?: number
   currency?: string
+  /** When it was last written at the site: the same moment here means that nobody changed it since. */
+  updatedAt?: Date
 }
 
 export interface IFencedExport {

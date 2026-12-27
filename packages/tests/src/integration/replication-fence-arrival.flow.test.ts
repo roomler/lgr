@@ -264,19 +264,34 @@ describe('an organisation fenced right after lost history (#1681, FR-20.84)', ()
     expect(((await NodeState.findById(`fenced-export:${m.id}`).lean()) as any).value).toMatchObject({ everything: true })
   })
 
-  it('with the capture off and a journal that holds everything, it goes as the journal is', async () => {
+  it('the clock stood ahead while it captured, and was set right: the journal seems read past the fence, and still every document goes', async () => {
     const orgId = await homedOrg(3)
     await captureTick()
     const at = await until('the first journaling', async () => { const r = await repl(orgId); return r?.seededAt && r })
     await stopCapture()
     await ReplEngine.updateOne({ _id: 'engine' }, { $set: { reachedAt: new Date(Date.now() + 3600_000) } })
     ;(config.replication as any).capture = false
+    const sale = await sell(orgId)
     const m = { id: String(new mongoose.Types.ObjectId()), orgId: String(orgId), kind: 'promote', state: 'done', epochFrom: 1, epochTo: 2, fenceCutoff: at.seq, fenceJournalEpoch: 1 }
     await moveWorkerTick(new Date(), cloud(m))
     await moveWorkerTick(new Date(), cloud(m))
     expect((await phase(m.id)).phase).toBe('exported')
-    expect(await exported(m)).toEqual([])
-    expect(((await NodeState.findById(`fenced-export:${m.id}`).lean()) as any).value.everything).toBeUndefined()
+    expect(await exported(m)).toContain(`invoices ${String(sale)}`)
+    expect(((await NodeState.findById(`fenced-export:${m.id}`).lean()) as any).value).toMatchObject({ everything: true })
+  })
+
+  it('the link set to Control in the middle of the wait ends it: every document goes at the next round', async () => {
+    const { sale, m, fetchImpl } = await site()
+    // The process that died held the capture: nothing is read yet, so it waits.
+    await ReplEngine.updateOne({ _id: 'engine' }, { $set: { holder: 'dead', heartbeatAt: new Date() } })
+    await moveWorkerTick(new Date(), fetchImpl)
+    await moveWorkerTick(new Date(), fetchImpl)
+    expect(await phase(m.id)).toMatchObject({ phase: 'fenced', waiting: { on: 'journal' } })
+    ;(config.replication as any).capture = false
+    await moveWorkerTick(new Date(), fetchImpl)
+    expect((await phase(m.id)).phase).toBe('exported')
+    expect(await exported(m)).toContain(`invoices ${String(sale)}`)
+    expect(((await NodeState.findById(`fenced-export:${m.id}`).lean()) as any).value).toMatchObject({ everything: true })
   })
 })
 
@@ -401,6 +416,21 @@ describe('a tailer that fails at every batch is said (#1681, FR-20.61)', () => {
     expect(await waits()).toBeNull()
     expect(((await serverStatus(String(orgId))) as any).org.unseededSince).toBeNull()
     expect(await onLgrai(orgId, new Date(since.getTime() + 20 * 60_000))).toEqual([])
+  })
+
+  it('a note stands for five minutes after it was last said, and no longer', async () => {
+    const orgId = await homedOrg(1)
+    await OrgHome.collection.updateMany({}, { $set: { since: new Date(0) } })
+    await captureTick()
+    await until('the first journaling', async () => (await repl(orgId))?.seededAt)
+    await stopCapture()
+    const since = new Date(Date.now() - 3600_000)
+    const said = async (agoMs: number) => {
+      await ReplEngine.updateOne({ _id: 'engine' }, { $set: { failing: { since, at: new Date(Date.now() - agoMs), error: 'the disk was full' } } })
+      return ((await replicationStatus()) as any).orgs.find((o: any) => o.orgId === String(orgId)).unseededSince as Date | null
+    }
+    expect(await said(4.5 * 60_000)).toEqual(since)
+    expect(await said(5 * 60_000)).toBeNull()
   })
 
   it('a note left from yesterday says nothing at a start; it says since when once the tailer fails again', async () => {

@@ -12,9 +12,10 @@ import { mongoose } from 'db/connection'
 import { FencedExport, Invoice, NodeState, OrgHome, OrgMove } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import {
-  FENCED_FORMAT, fencedExportPath, fencedExportStatus, fencedExportsOf, readFencedExport, receiveFencedChunk, writeFencedExport,
+  FENCED_FORMAT, fencedExportPath, fencedExportStatus, fencedExportsOf, readFencedExport, receiveFencedChunk, summarizeFencedExport, writeFencedExport,
   type FencedItem,
 } from 'services/biz/move/fenced-export.service'
+import { fencedImportTick, requestFencedImport } from 'services/biz/move/fenced-import.service'
 import { moveWorkerTick } from 'services/biz/move/move-worker.service'
 
 /**
@@ -24,7 +25,7 @@ import { moveWorkerTick } from 'services/biz/move/move-worker.service'
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
 
-const saved = { role: config.node.role, id: (config.node as any).id, tokenFile: config.outbox.tokenFile, upload: config.upload.dir }
+const saved = { role: config.node.role, id: (config.node as any).id, tokenFile: config.outbox.tokenFile, upload: config.upload.dir, capture: config.replication.capture }
 let root = ''
 let n = 0
 const NODE = 'master-fencedexporttest'
@@ -45,6 +46,7 @@ afterEach(async () => {
   ;(config.node as any).id = saved.id
   ;(config.outbox as any).tokenFile = saved.tokenFile
   ;(config.upload as any).dir = saved.upload
+  ;(config.replication as any).capture = saved.capture
   forgetAllHomes()
   if (root) rmSync(root, { recursive: true, force: true })
   await clearCollections()
@@ -230,6 +232,54 @@ describe('the fenced export (FR-20.84)', () => {
     expect(told.get(usual)).toBe(false)
   }, 60_000)
 
+  it('lists the last 5,000 sales of an export that holds more, and says so (#1681)', async () => {
+    const orgId = oid()
+    const moveId = String(oid())
+    const path = join(root, 'many.zst')
+    const sales = Array.from({ length: 5_003 }, (_, i) => ({ _id: oid(), orgId, type: 'cash_sale', invoiceNumber: `CS-${i + 1}` }))
+    craft(path, { orgId: String(orgId), moveId }, { invoices: sales })
+    const many = await summarizeFencedExport(path, { orgId: String(orgId), moveId })
+    expect([many.legal.length, many.legal[0].number, many.legal.at(-1)?.number]).toEqual([5_000, 'CS-4', 'CS-5003'])
+    expect(many).toMatchObject({ legalTruncated: true, byColl: { invoices: 5_003 } })
+    craft(path, { orgId: String(orgId), moveId }, { invoices: sales.slice(0, 5_000) })
+    const all = await summarizeFencedExport(path, { orgId: String(orgId), moveId })
+    expect([all.legal.length, all.legal[0].number, all.legalTruncated]).toEqual([5_000, 'CS-1', undefined])
+  }, 60_000)
+
+  it('a sale nobody changed is said to be here, not changed, before the import and after it (#1681)', async () => {
+    const s = await site()
+    const moveId = String((await promotion(s.oid))._id)
+    const then = new Date('2026-12-01T10:00:00Z')
+    const sale = (number: string) => ({ _id: oid(), orgId: s.oid, type: 'cash_sale', direction: 'outgoing', invoiceNumber: number, status: 'draft', issueDate: then, total: 10, currency: 'EUR', lines: [], updatedAt: then })
+    const same = sale('CS-2026-00050')
+    const there = sale('CS-2026-00051')
+    const here = sale('CS-2026-00052')
+    await db().collection('invoices').insertMany([same, { ...there, status: 'paid', updatedAt: new Date() }, here])
+    const w = await writeFencedExport(db(), { orgId: s.oid, nodeId: NODE, moveId, cutoff: 10, journalEpoch: 2, everything: true }, fencedExportPath(s.orgId, moveId))
+    const bytes = readFileSync(w.path)
+    // Global: it holds the three; one was changed at the site since, one here.
+    await db().collection('invoices').replaceOne({ _id: there._id }, there)
+    await db().collection('invoices').updateOne({ _id: here._id }, { $set: { total: 11, updatedAt: new Date() } })
+    ;(config.upload as any).dir = join(root, 'global')
+    await receiveFencedChunk(NODE, moveId, { offset: 0, size: w.size, sha256: w.sha256 }, bytes)
+    const shown = async () => {
+      const [ex] = await fencedExportsOf(s.orgId)
+      return Object.fromEntries(ex.legal.map(l => [l.number, [l.onGlobal, l.imported?.outcome, l.imported?.reason]]))
+    }
+    expect(await shown()).toMatchObject({
+      'CS-2026-00050': ['same', undefined, undefined],
+      'CS-2026-00051': ['same_id', undefined, undefined],
+      'CS-2026-00052': ['same_id', undefined, undefined],
+    })
+    await requestFencedImport(s.orgId, (await fencedExportsOf(s.orgId))[0].id, { id: String(s.admin._id) })
+    for (let i = 0; i < 20 && (await fencedExportsOf(s.orgId))[0].import?.state !== 'done'; i++) await fencedImportTick()
+    expect(await shown()).toMatchObject({
+      'CS-2026-00050': ['same', 'imported', 'already_here'],
+      'CS-2026-00051': ['same_id', 'skipped', 'same_id'],
+      'CS-2026-00052': ['same_id', 'skipped', 'same_id'],
+    })
+  }, 60_000)
+
   it('refuses, and keeps, an export that is not what it says', async () => {
     const s = await site()
     const move = await promotion(s.oid)
@@ -276,7 +326,8 @@ describe('the fenced export (FR-20.84)', () => {
 
   it('the fenced master exports once, keeps it, and sends it until global has it', async () => {
     const s = await site()
-    // Its journal holds everything the org wrote, read past the fence.
+    // Its journal holds everything the org wrote, read past the fence, and its capture runs.
+    ;(config.replication as any).capture = true
     await db().collection('repl_orgs').updateOne({ orgId: s.oid }, { $set: { seededAt: new Date(), seededEpoch: 2 } })
     await db().collection('repl_engine').insertOne({ _id: 'engine', journalEpoch: 2, reachedAt: new Date(Date.now() + 3600_000) })
     const move = await promotion(s.oid)

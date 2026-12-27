@@ -117,7 +117,7 @@
                   <td>{{ fmtDate(l.issueDate, true) }}</td>
                   <td class="text-end">{{ l.total ?? '' }} {{ l.currency ?? '' }}</td>
                   <td>
-                    <v-chip size="x-small" :color="l.onGlobal === 'collision' ? 'error' : l.onGlobal === 'same_id' ? 'info' : 'success'" variant="tonal">
+                    <v-chip size="x-small" :color="{ collision: 'error', same_id: 'info', same: undefined, absent: 'success' }[l.onGlobal]" variant="tonal">
                       {{ $t(`servers.fenced.onGlobal.${l.onGlobal}`, { number: l.collidesWith?.number ?? '' }) }}
                     </v-chip>
                   </td>
@@ -134,7 +134,7 @@
                 </tr>
               </tbody>
             </v-table>
-            <div v-if="ex.summary.legalTruncated" class="text-caption text-medium-emphasis mt-1">{{ $t('servers.fenced.truncated') }}</div>
+            <div v-if="ex.summary.legalTruncated" class="text-caption text-medium-emphasis mt-1">{{ $t('servers.fenced.truncated', { total: ex.summary.byColl?.invoices ?? '' }) }}</div>
           </template>
         </v-card-text>
       </v-card>
@@ -420,6 +420,7 @@
               {{ promotePre.lossFrom ? $t('servers.promote.loss', { when: formatDateTime(promotePre.lossFrom) }) : $t('servers.promote.lossUnknown') }}
               <div v-if="promotePre.files.referenced > promotePre.files.held" class="mt-1">{{ $t('servers.promote.files', { missing: promotePre.files.referenced - promotePre.files.held }) }}</div>
             </v-alert>
+            <v-alert v-if="moveTarget?.linkLevel !== 'full'" type="info" variant="tonal" density="compact" class="my-3" data-test="promote-sends-all">{{ $t('servers.promote.sendsAll') }}</v-alert>
             <div class="text-subtitle-2">{{ $t('servers.promote.hardware') }}</div>
             <v-radio-group v-model="promoteHardware" density="compact" hide-details>
               <v-radio value="off" :label="$t('servers.promote.hardwareOff')" data-test="hardware-off" />
@@ -916,7 +917,7 @@ interface FencedLegal {
   issueDate?: string
   total?: number
   currency?: string
-  onGlobal: 'absent' | 'same_id' | 'collision'
+  onGlobal: 'absent' | 'same' | 'same_id' | 'collision'
   collidesWith?: { number: string }
   imported?: { outcome: 'imported' | 'skipped' | 'failed'; reason?: string; detail?: string }
 }
@@ -932,7 +933,7 @@ interface FencedExportRow {
   /** #1681: it holds every document of the org; a deletion may be missing from it. */
   everything?: boolean
   error: string | null
-  summary: { documents: number; deleted: number; files: number; missingFiles: number; legalTruncated: boolean } | null
+  summary: { documents: number; deleted: number; files: number; missingFiles: number; byColl?: Record<string, number>; legalTruncated: boolean } | null
   legal: FencedLegal[]
   collisions: number
 }

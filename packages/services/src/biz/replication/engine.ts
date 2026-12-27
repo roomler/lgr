@@ -9,7 +9,7 @@
  *
  * ⚠ It follows the link, read from the supervisor's registration (`LGR_REGISTRATION_FILE`) every few
  * seconds: on at Full, off at Control or unregistered, since a master linked at Control sends no
- * business data anywhere (FR-20.54) and journaling every write there would cost a write for nothing.
+ * business data anywhere (FR-20.54), but for the export of a replaced server (FR-20.84), and journaling every write there would cost a write for nothing.
  * Going down from Full stops the stream; the journal stays, so going back up continues it.
  * `LGR_REPLICATION=on|off` overrides the link either way.
  */

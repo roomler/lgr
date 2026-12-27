@@ -21,16 +21,20 @@ const ROUND_COUNTS_MS = 60_000
  * export is built once and never replaced: what the journal lacks then is in no export.
  */
 export async function exportFrom(db: Parameters<typeof journalLacks>[0], m: MoveView, at: Phase | null, fencedAt: Date, now: Date): Promise<'journal' | 'everything' | null> {
+  if (!captureOn()) {
+    // Not linked at Full, or switched off: nothing more is journaled. ⚠ The journal is not asked: it holds nothing written
+    // since the capture stopped, and a clock that stood ahead then makes it look read past the fence.
+    logger.warn({ orgId: m.orgId, moveId: m.id }, 'Fenced export: the capture of changes is off on this server; every document of the organisation is exported, and a document deleted meanwhile may be in no list')
+    return 'everything'
+  }
   const detail = await journalLacks(db, oid(m.orgId), new Date(fencedAt.getTime() + FENCE_SETTLES_MS))
   if (!detail) return 'journal'
   const was = typeof at?.waiting === 'object' && at.waiting.on === 'journal' ? at.waiting : null
   const since = was ? new Date(was.since) : now
   const waitedMs = was ? (was.waitedMs ?? 0) + Math.min(Math.max(now.getTime() - (at?.at ?? now).getTime(), 0), ROUND_COUNTS_MS) : 0
-  const capture = captureOn()
-  const ids = { orgId: m.orgId, moveId: m.id, since, detail, capture }
-  // With the capture off (not linked at Full, or switched off) nothing more is journaled: there is nothing to wait for.
-  if (!capture || waitedMs >= EXPORT_WAITS_MS) {
-    logger.error(ids, 'Fenced export: the journal does not hold everything; every document of the organisation is exported instead, and a document deleted meanwhile may be in no list')
+  const ids = { orgId: m.orgId, moveId: m.id, since, detail }
+  if (waitedMs >= EXPORT_WAITS_MS) {
+    logger.error(ids, 'Fenced export: the journal never came to hold everything; every document of the organisation is exported instead, and a document deleted meanwhile may be in no list')
     return 'everything'
   }
   if (!was) logger.warn(ids, 'Fenced export: it waits until the journal holds everything this server wrote')

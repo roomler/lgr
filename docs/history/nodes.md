@@ -13,8 +13,15 @@ What the second review of the change below left, before the first shop moves.
 
 - **With the capture off** (the link at Control, or switched off by hand) the export went at once, as the journal was: a sale made after the
   capture went off was not in it, and nothing said so. A replaced server registered again starts at Control, so it is the likely case. The export
-  now asks the journal first (`move/export-wait.ts`), and takes every document when it lacks anything. It does not wait: nothing more will
-  be journaled. A journal that holds everything still gives the usual, small export.
+  now takes every document, at once (`move/export-wait.ts`). It does not ask the journal: a clock that stood ahead while it captured, and
+  was set right since, made the journal look read past the fence, and the sale was missing again.
+- **What Control promises has one exception, and a person is told before they decide.** The setup page and `lgr-server register --help` said that
+  no business data leaves the building at Control. A replaced server that comes back sends its export by itself, and at Control that is every
+  document, file and audit entry of the organisation. The promise now names that exception wherever it is made
+  (`unit/control-promise.test.ts` holds it), and the promotion's dialog on lgrai.app says it for a server linked at Control.
+- **The review shows the last sales.** It listed the first 5,000 by id, so in an export of every document the oldest, and none of the new ones. It keeps
+  the last 5,000 and says of how many. A sale that nobody changed reads "Already here", not "changed after the cutoff", and the import
+  counts it as here already, not as left for a person.
 - **The half an hour counts only while the server runs.** It was the clock's time since the first round that waited, so a server switched off in the
   evening gave up at its first round in the morning, before the capture had read anything. Each round adds the time since the one before,
   a minute at most (`waiting.waitedMs`). The banner still says since when it waits. A clock set back takes nothing off either.
@@ -24,7 +31,7 @@ What the second review of the change below left, before the first shop moves.
   five minutes after it was last said (`capture.ts#failingNow`): a tailer that fails says it again at every tick, or when a transaction gives
   up after two minutes. One that fails again keeps its first `since`.
 
-Proven by `replication-fence-arrival.flow` and `fenced-export.flow`.
+Proven by `replication-fence-arrival.flow`, `fenced-export.flow` and `unit/control-promise.test.ts`.
 
 ## An organisation whose first journaling is cut is journaled by the next tick (2026-12-27, FR-20.61, FR-20.70, #1681)
 

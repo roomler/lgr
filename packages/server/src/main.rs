@@ -129,7 +129,9 @@ enum Command {
         /// lgrai.app, or a test global.
         #[arg(long, default_value = register::DEFAULT_SERVER)]
         server: String,
-        /// `control` (no business data leaves the building) or `full` (FR-20.54).
+        /// `control` or `full` (FR-20.54). At `control` no business data leaves the building on its own, with one
+        /// exception: a server that was replaced by lgrai.app's copy of an organization, and comes back, sends
+        /// lgrai.app everything it holds of that organization.
         #[arg(long, default_value = "control")]
         link: String,
         /// What the Servers page calls it; the machine's name when not given.
