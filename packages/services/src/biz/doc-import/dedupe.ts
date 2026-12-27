@@ -180,7 +180,7 @@ export async function findDuplicateInvoice(
   // Every one of them, however many suppliers use the number: no limit.
   const held: any = { orgId, type, direction, status: { $nin: ['voided', 'cancelled', ...(own.issuing ? ['draft'] : [])] } }
   const alikeIn = (h: any): boolean => Math.abs(Number(h.total) - Number(paper.total)) < 0.01
-  const numbered: any[] = await Invoice.find({ ...held, $or: or }, HIT_FIELDS).lean()
+  const numbered: any[] = await Invoice.find({ ...held, type, $or: or }, HIT_FIELDS).lean()
   const before = received ? await numberedBefore(held, ways, paper.total, numbered.map(h => h._id)) : []
   const hits = [...numbered, ...before].filter(h => String(h._id) !== own.issuing && (!received || !clean(h.reference) || ways.includes(clean(h.reference)) || alikeIn(h))).sort(byAge)
   if (!hits.length) return null
