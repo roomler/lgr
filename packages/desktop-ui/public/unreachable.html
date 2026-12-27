@@ -83,6 +83,8 @@
     <!-- The honest sentence. Nothing is being kept for later. -->
     <p class="muted" data-i18n="offline">Nothing works offline: LGR Desktop shows the LGR app, it does not hold a copy of your data.</p>
     <p class="muted"><span data-i18n="next">Next attempt in</span> <span id="countdown">1</span>s</p>
+    <!-- #1701 — said with the paper book, once it has lasted: a server that only updates is back before. -->
+    <p id="restart" hidden data-i18n="restart">If the shop server's computer is off, switch it on. If it is on, restart it.</p>
     <!-- FR-20.33 — a shop server that stays down: the legal fallback, said once it has lasted. -->
     <p id="paper" hidden data-i18n="paper">If this lasts, issue receipts from the paper receipt book until the server is back: that is the legal fallback while the software is down.</p>
     <div class="row">
@@ -117,6 +119,7 @@
       diagnostics: 'Създай диагностичен пакет',
       goBack: 'Върни към {to}',
       masterTitle: 'Сървърът на обекта {server} не отговаря — опитваме отново',
+      restart: 'Ако компютърът на сървъра е изключен, включете го. Ако е включен, рестартирайте го.',
       paper: 'Ако това продължи, издавайте касови бележки от кочан, докато сървърът се върне: това е законният резервен ред, докато софтуерът не работи.'
     },
     de: {
@@ -128,6 +131,7 @@
       diagnostics: 'Diagnosepaket erstellen',
       goBack: 'Zurück zu {to}',
       masterTitle: 'Der Geschäftsserver {server} antwortet nicht — erneuter Versuch',
+      restart: 'Ist der Rechner des Geschäftsservers ausgeschaltet, schalten Sie ihn ein. Ist er eingeschaltet, starten Sie ihn neu.',
       paper: 'Wenn es andauert, stellen Sie Belege aus dem Quittungsblock aus, bis der Server zurück ist: Das ist der gesetzliche Ersatzweg, solange die Software nicht läuft.'
     },
     mk: {
@@ -139,6 +143,7 @@
       diagnostics: 'Создај дијагностички пакет',
       goBack: 'Врати на {to}',
       masterTitle: 'Серверот на продавницата {server} не одговара — се обидуваме повторно',
+      restart: 'Ако компјутерот на серверот е исклучен, вклучете го. Ако е вклучен, рестартирајте го.',
       paper: 'Ако ова продолжи, издавајте сметки од блок, додека серверот не се врати: тоа е законскиот резервен начин додека софтверот не работи.'
     }
   };
@@ -162,13 +167,16 @@
   }
 
   // FR-20.33 — a desktop paired with a shop server names it, and after two minutes of outage
-  // points to the paper receipt book (Н-18 чл. 36(1) т. 6). ⚠ textContent only: the name arrives in
+  // says what may bring it back (#1701) and points to the paper receipt book (Н-18 чл. 36(1) т. 6). ⚠ textContent only: the name arrives in
   // the URL, and nothing in it is ever treated as markup.
   if (params.get('kind') === 'master') {
     var server = params.get('server') || '';
     var title = (dict && dict.masterTitle) || 'The shop server {server} is not answering — retrying';
     document.querySelector('[data-i18n="title"]').textContent = title.replace('{server}', server);
-    setTimeout(function () { document.getElementById('paper').hidden = false; }, 120000);
+    setTimeout(function () {
+      document.getElementById('restart').hidden = false;
+      document.getElementById('paper').hidden = false;
+    }, 120000);
   }
 </script>
 </body>

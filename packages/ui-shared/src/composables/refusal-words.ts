@@ -11,6 +11,12 @@ import { setRefusalTranslator, UNEXPECTED_ERROR_CODE } from './useHttpClient'
  * #1628: set once, as the app starts (`web/src/main.ts`). They were the shell's banner's (`HomeBanner.vue`), so what was
  * refused before a shell was up, a page load's first `/auth/me` or a sign-in, was said in the server's English.
  */
+/**
+ * #1701: LGR Desktop's own word, never a server's: the shop's server it is paired with did not answer (its proxy's 502,
+ * `proxy.rs#unanswered`). A Windows server that lost its address at a start is back only once its computer restarts.
+ */
+export const SHOP_SERVER_SILENT = 'server_unreachable'
+
 const REFUSALS: Record<string, string> = {
   org_home_elsewhere: 'home.writeRefused',
   series_frozen: 'home.seriesFrozen',
@@ -22,6 +28,7 @@ const REFUSALS: Record<string, string> = {
   session_check_unavailable: 'common.sessionCheckUnavailable',
   // #1628: the same for a till's own row, asked of every page a shop's server gives one.
   desktop_check_unavailable: 'common.tillCheckUnavailable',
+  [SHOP_SERVER_SILENT]: 'common.shopServerSilent',
   query_timeout: 'common.queryTimeout',
   // #1287: the till's printer is being taken off it, or is just being changed (a 503, which is said here).
   fiscal_device_changing: 'cashRegister.receipt.deviceChanging',

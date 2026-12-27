@@ -572,8 +572,26 @@ Windows checks whether another machine already uses the server's address **when 
 the address is set or leased**. The server reads what Windows found, every 30 seconds, and says it in the same
 places as on Linux: an address that was already in use then, since when, and the other machine's MAC where
 Windows names it (it does for a fixed address). Windows does not use an address it found taken, so the tills do
-not reach the server until one of the two machines has another address. A conflict that is solved stays on the
-page with when it was last seen, no longer in red, as on Linux.
+not reach the server meanwhile, nor does the server reach lgrai.app by it.
+
+- **A fixed address does not come back by itself**, not even once the other device has gone (from 0.1.18 the server
+  says so):
+
+  ```
+    address  192.168.1.20 not in use: Windows found 52:54:00:ab:cd:ef at it (first seen 2026-12-27T01:10:00Z, still not in use 2026-12-27T07:30:00Z). Windows does not take it back by itself: turn the other device off or give it another address, then restart this computer
+  ```
+
+  1. Find the device with that MAC (a printer, a camera, a phone) and turn it off, or give it another address.
+  2. Restart the server's computer.
+
+  The last time in the line is when the address was last found not in use: the other device may be gone by then.
+  Only a person at the server's own screen reads this. A till shows after two minutes that the shop server's
+  computer is to be restarted if it is on. To keep it from happening again, reserve the address for the server in
+  the router, outside the range it leases.
+- **A leased address** Windows asks the router for again by itself, every few seconds, and has it back once the
+  other device has gone.
+
+A conflict that is solved stays on the page with when it was last seen, in red for 15 minutes more, as on Linux.
 
 With nothing found, the status page says just that: Windows found no other machine at the address when the
 computer started or the address was set. With the cable out it says that no LAN address is in use. When Windows'

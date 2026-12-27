@@ -9,6 +9,9 @@
 //! - **The address table** ([`Stack::rows`]): an address of this machine in the state "Duplicate" is held
 //!   by another machine, and Windows does not use it. This server came second. It holds for as long as
 //!   the state does, so its record is renewed. A leased one comes and goes meanwhile: one conflict ([`Taken`]).
+//! - ⚠ **A fixed address that Windows found taken it does not take back by itself** (#1701): it stays Duplicate after the
+//!   other machine has gone, until this one starts again. So the status says `notUsed`, and what to do ([`ADVICE`]), for as
+//!   long as the table says so ([`Watch::refused`]). A leased one Windows asks for again, and keeps its words.
 //! - **Two logs** ([`Stack::events`], [`Log`]): the conflicts Windows records in its System log, with the other
 //!   machine's MAC, and a leased address given up for one in the DHCP client's own log (never seen: [`Log`]). Read back to this boot
 //!   (Windows looks at an address before this service starts), then as they come. An event is recorded at its
@@ -54,6 +57,8 @@ const GIVEN_UP: Duration = Duration::from_secs(15 * 60);
 const OVERDUE: Duration = Duration::from_secs(60);
 /// Whose detection the status tells of: Windows looks when it takes an address, where the Linux watch always does.
 const BY: &str = "windows";
+/// What brings back a fixed address that Windows does not use (#1701), as the status line and the log say it.
+pub const ADVICE: &str = "Windows does not take it back by itself: turn the other device off or give it another address, then restart this computer";
 /// The most events dated ahead of the clock that are kept in mind, more than one look reads, and how many of
 /// them outlive this start.
 const AHEAD: usize = 2048;
@@ -69,6 +74,9 @@ pub struct Row {
     pub interface: String,
     /// Windows found another machine at it, and does not use it.
     pub duplicate: bool,
+    /// A person set it. A leased one Windows asks the router for again by itself; a fixed one it found taken stays
+    /// Duplicate until the machine starts again (#1701).
+    pub fixed: bool,
     /// It is on the card this machine reaches the internet by.
     pub internet: bool,
 }
@@ -215,6 +223,16 @@ fn parsed(at: &str) -> Option<SystemTime> {
     time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).ok().map(SystemTime::from)
 }
 
+/// How a conflict was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Found {
+    /// In one of Windows' logs.
+    Log,
+    /// The address is Duplicate now. A leased one comes and goes, a fixed one is not used until the machine starts again.
+    Leased,
+    Fixed,
+}
+
 /// The server's address, held by another machine since a look found it Duplicate.
 ///
 /// ⚠ A leased one does not stay Duplicate: Windows declines the lease, falls to 169.254, asks again and is given the
@@ -269,6 +287,10 @@ pub struct Watch<S> {
     /// The other machine's MAC at an address, as the log named it: the address table names none.
     named: HashMap<Ipv4Addr, [u8; 6]>,
     warned: HashMap<[u8; 6], SystemTime>,
+    /// The server's fixed address while Windows does not use it, as the last table read said.
+    refused: Option<Ipv4Addr>,
+    /// Whose machine the log named last with what to do about `refused`, and when.
+    advised: Option<([u8; 6], SystemTime)>,
     written: Option<SystemTime>,
     looked: Option<SystemTime>,
     /// A conflict event that could not be read: there was a conflict, and this start cannot say which.
@@ -291,14 +313,16 @@ impl<S: Stack> Watch<S> {
     pub fn new(stack: S, node: Option<String>, boot: Option<String>, file: PathBuf) -> Self {
         let shown = load(&file);
         let ahead = shown.iter().flat_map(|v| v["ahead"].as_array()).flatten().filter_map(|t| parsed(t.as_str()?)).collect();
-        Self { stack, node, boot, file, shown, last: None, named: HashMap::new(), warned: HashMap::new(), written: None, looked: None, unreadable: false, known: None, sure: false, taken: None, ahead, told: None, part: None }
+        Self { stack, node, boot, file, shown, last: None, named: HashMap::new(), warned: HashMap::new(), refused: None, advised: None, written: None, looked: None, unreadable: false, known: None, sure: false, taken: None, ahead, told: None, part: None }
     }
 
     /// One look at them all, and what the status says after it. Blocking.
     pub fn look(&mut self, now: SystemTime) -> serde_json::Value {
         let mut unread: Vec<String> = vec![];
         let mut keep = |e: String| unread.push(e);
-        let rows = self.stack.rows().map_err(&mut keep).unwrap_or_default();
+        let table = self.stack.rows().map_err(&mut keep);
+        let table_read = table.is_ok();
+        let rows = table.unwrap_or_default();
         let ours = self.stack.macs().map_err(&mut keep).unwrap_or_default();
         let (mut events, mut part): (Vec<String>, Option<String>) = (vec![], None);
         for log in Log::ALL {
@@ -325,12 +349,22 @@ impl<S: Stack> Watch<S> {
         let on_card = self.taken.as_ref().map(|t| t.interface.clone());
         let interface = |address: Ipv4Addr| rows.iter().find(|r| r.address == address).or_else(|| rows.iter().find(|r| Some(r.address) == here)).map(|r| r.interface.clone()).or_else(|| on_card.clone()).unwrap_or_default();
         let duplicate = rows.iter().find(|r| r.duplicate && Some(r.address) == here);
+        // A table that was not read tells nothing new of the address, which does not come back by itself.
+        if table_read {
+            let refused = duplicate.filter(|r| r.fixed).map(|r| r.address);
+            if refused.is_none() && self.refused.is_some() {
+                tracing::info!("Windows no longer refuses this server's address");
+                self.advised = None;
+            }
+            self.refused = refused;
+        }
         if let Some(row) = duplicate {
+            let found = if row.fixed { Found::Fixed } else { Found::Leased };
             let other = self.named.get(&row.address).copied().unwrap_or(UNKNOWN_MAC);
-            self.claimed(Conflict { address: row.address, other_mac: other, interface: row.interface.clone(), probable_clone: false }, now, now, true);
+            self.claimed(Conflict { address: row.address, other_mac: other, interface: row.interface.clone(), probable_clone: false }, now, now, found);
         } else if let Some(claim) = newest {
             let conflict = Conflict { address: claim.address, other_mac: claim.other.unwrap_or(UNKNOWN_MAC), interface: interface(claim.address), probable_clone: false };
-            self.claimed(conflict, claim.at.min(now), now, false);
+            self.claimed(conflict, claim.at.min(now), now, Found::Log);
         }
         self.look_for_a_clone(now);
 
@@ -357,6 +391,9 @@ impl<S: Stack> Watch<S> {
         };
         if let Some(part) = part {
             said["notLookedAt"] = part.into();
+        }
+        if let Some(address) = self.refused {
+            said["notUsed"] = address.to_string().into();
         }
         said
     }
@@ -442,14 +479,25 @@ impl<S: Stack> Watch<S> {
         newest
     }
 
-    /// `c`, seen `at`: warned of, and recorded. One that goes on (`standing`) is written once a minute.
-    fn claimed(&mut self, c: Conflict, at: SystemTime, now: SystemTime, standing: bool) {
+    /// `c`, seen `at`: warned of, and recorded. One that goes on (the address is Duplicate) is written once a minute.
+    fn claimed(&mut self, c: Conflict, at: SystemTime, now: SystemTime, found: Found) {
         let same = self.last.as_ref().is_some_and(|l| l.address == c.address && l.other_mac == c.other_mac)
             && (c.other_mac != UNKNOWN_MAC || !self.shown.as_ref().is_some_and(|v| given_up(v, at)));
         if self.warned.len() > 64 {
             self.warned.clear();
         }
-        if due(self.warned.get(&c.other_mac).copied(), now, WARN_EVERY) {
+        if found == Found::Fixed {
+            // Never "the tills reach one or the other": at an address Windows does not use they do not reach this server.
+            if due(self.advised.filter(|(mac, _)| *mac == c.other_mac).map(|(_, at)| at), now, WARN_EVERY) {
+                tracing::warn!(
+                    address = %c.address,
+                    other = %mac_text(&c.other_mac),
+                    interface = %c.interface,
+                    "Windows found another machine at this server's address and does not use it, so no till reaches this server there. {ADVICE}. If the other is a copy of this server's disk, install it again as a new server"
+                );
+                self.advised = Some((c.other_mac, now));
+            }
+        } else if due(self.warned.get(&c.other_mac).copied(), now, WARN_EVERY) {
             tracing::warn!(
                 address = %c.address,
                 other = %mac_text(&c.other_mac),
@@ -461,7 +509,7 @@ impl<S: Stack> Watch<S> {
         }
         if !same {
             self.last = Some(c);
-        } else if standing && !due(self.written, now, WRITE_EVERY) {
+        } else if found != Found::Log && !due(self.written, now, WRITE_EVERY) {
             return;
         }
         self.write(at, now);
@@ -523,7 +571,15 @@ pub async fn run(node: Option<String>, boot: Option<String>, file: PathBuf) {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) async fn watching<S: Stack + Send + 'static>(mut watch: Watch<S>, every: Duration, overdue: Duration, say: impl Fn(serde_json::Value)) {
     let file = watch.file.clone();
-    let off = |reason: String| say(serde_json::json!({ "on": false, "by": BY, "reason": reason, "conflict": load(&file) }));
+    // `not_used`: what the last look that answered said of it (#1701), since the address does not come back by itself.
+    let off = |reason: String, not_used: &Option<serde_json::Value>| {
+        let mut said = serde_json::json!({ "on": false, "by": BY, "reason": reason, "conflict": load(&file) });
+        if let Some(address) = not_used {
+            said["notUsed"] = address.clone();
+        }
+        say(said)
+    };
+    let mut not_used = None;
     let (ask, asked) = std::sync::mpsc::channel::<SystemTime>();
     let (answer, mut answers) = tokio::sync::mpsc::unbounded_channel();
     let thread = std::thread::Builder::new().name("address-watch".into()).spawn(move || {
@@ -535,7 +591,7 @@ pub(crate) async fn watching<S: Stack + Send + 'static>(mut watch: Watch<S>, eve
     });
     if let Err(e) = thread {
         tracing::error!(error = %e, "the address watch has no thread: no address conflict detection until the next start");
-        return off(format!("the address watch could not start: {e}"));
+        return off(format!("the address watch could not start: {e}"), &not_used);
     }
     loop {
         let began = SystemTime::now();
@@ -546,14 +602,15 @@ pub(crate) async fn watching<S: Stack + Send + 'static>(mut watch: Watch<S>, eve
             Err(_) => {
                 let since = rfc3339(began);
                 tracing::warn!(%since, "Windows has not answered the address watch: this server cannot tell when another machine takes its LAN address");
-                off(format!("Windows has not answered this server's look at its address, asked at {since}"));
+                off(format!("Windows has not answered this server's look at its address, asked at {since}"), &not_used);
                 answers.recv().await
             }
         };
         let Some(said) = said else {
             tracing::error!("the address watch failed: no address conflict detection until the next start");
-            return off("the address watch failed: see the server's log".into());
+            return off("the address watch failed: see the server's log".into(), &not_used);
         };
+        not_used = said.get("notUsed").cloned();
         say(said);
         tokio::time::sleep(every).await;
     }
@@ -569,7 +626,7 @@ mod sys {
     use super::*;
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_EVT_CHANNEL_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, NO_ERROR};
     use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetBestInterface, GetIfTable2, GetUnicastIpAddressTable, MIB_IF_TABLE2, MIB_UNICASTIPADDRESS_TABLE};
-    use windows_sys::Win32::Networking::WinSock::{IpDadStateDuplicate, AF_INET, NL_DAD_STATE};
+    use windows_sys::Win32::Networking::WinSock::{IpDadStateDuplicate, IpPrefixOriginManual, AF_INET, NL_DAD_STATE, NL_PREFIX_ORIGIN};
     use windows_sys::Win32::System::EventLog::{EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml, EVT_HANDLE};
     use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
@@ -592,6 +649,11 @@ mod sys {
     /// The state of an address that another machine holds (`NL_DAD_STATE`), as a guest showed it.
     fn is_duplicate(state: NL_DAD_STATE) -> bool {
         state == IpDadStateDuplicate
+    }
+
+    /// Whether a person set the address (`NL_PREFIX_ORIGIN`). A guest's fixed one kept this origin while it was Duplicate.
+    fn is_fixed(origin: NL_PREFIX_ORIGIN) -> bool {
+        origin == IpPrefixOriginManual
     }
 
     /// When this machine started. Asleep counts as running.
@@ -651,10 +713,10 @@ mod sys {
                 return Err(format!("Windows' address table cannot be read (error {rc})"));
             }
             // SAFETY: as in `interfaces`; the family asked for is IPv4, so every address is one.
-            let rows: Vec<(Ipv4Addr, u32, bool)> = unsafe {
+            let rows: Vec<(Ipv4Addr, u32, bool, bool)> = unsafe {
                 let first = std::ptr::addr_of!((*table).Table).cast();
                 let rows: &[windows_sys::Win32::NetworkManagement::IpHelper::MIB_UNICASTIPADDRESS_ROW] = std::slice::from_raw_parts(first, (*table).NumEntries as usize);
-                let out = rows.iter().map(|r| (Ipv4Addr::from(r.Address.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes()), r.InterfaceIndex, is_duplicate(r.DadState))).collect();
+                let out = rows.iter().map(|r| (Ipv4Addr::from(r.Address.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes()), r.InterfaceIndex, is_duplicate(r.DadState), is_fixed(r.PrefixOrigin))).collect();
                 FreeMibTable(table.cast());
                 out
             };
@@ -663,7 +725,7 @@ mod sys {
                 self.names = all.into_iter().map(|i| (i.index, i.name)).collect();
             }
             let internet = internet();
-            Ok(rows.into_iter().map(|(address, index, duplicate)| Row { address, interface: self.names.get(&index).cloned().unwrap_or_else(|| format!("interface {index}")), duplicate, internet: internet == Some(index) }).collect())
+            Ok(rows.into_iter().map(|(address, index, duplicate, fixed)| Row { address, interface: self.names.get(&index).cloned().unwrap_or_else(|| format!("interface {index}")), duplicate, fixed, internet: internet == Some(index) }).collect())
         }
 
         fn macs(&mut self) -> Result<Vec<[u8; 6]>, String> {
@@ -778,6 +840,8 @@ mod sys {
             let rows = w.rows().expect("the address table");
             let loopback = rows.iter().find(|r| r.address == Ipv4Addr::LOCALHOST).expect("127.0.0.1 is on every machine");
             assert!(!loopback.duplicate && !loopback.internet && !loopback.interface.is_empty());
+            // No router leased it, and no person set it.
+            assert!(!loopback.fixed);
             w.macs().expect("the interfaces");
         }
 
@@ -881,7 +945,7 @@ mod tests {
     }
 
     fn row(duplicate: bool) -> Row {
-        Row { address: LAN, interface: "Ethernet".into(), duplicate, internet: true }
+        Row { address: LAN, interface: "Ethernet".into(), duplicate, fixed: false, internet: true }
     }
 
     fn fake(duplicate: bool, events: Vec<Result<Vec<String>, String>>) -> Fake {
@@ -1038,7 +1102,7 @@ mod tests {
     }
 
     fn other_card(address: Ipv4Addr, duplicate: bool) -> Row {
-        Row { address, interface: "Virtual".into(), duplicate, internet: false }
+        Row { address, interface: "Virtual".into(), duplicate, fixed: false, internet: false }
     }
 
     /// As on Linux: the address the tills are told, and no other of this machine's.
@@ -1112,6 +1176,78 @@ mod tests {
     /// A leased address another machine holds, as a Windows 11 guest showed it (build 26200): about every 13.5 s no
     /// address, 169.254 (tentative, then in use), and the leased one Duplicate for some three seconds, once in use for
     /// a moment before Windows' own check had ended. No log names it. One conflict, at the server's address throughout.
+    /// #1701: a fixed address found taken at a start. Windows does not take it back by itself, so the look says that it is
+    /// not in use, for as long as that is so and no longer. A leased one says nothing of it.
+    #[test]
+    fn a_fixed_address_windows_does_not_use_is_said_for_as_long_as_it_does_not() {
+        let refused = || Row { fixed: true, ..row(true) };
+        let dir = tempfile::tempdir().unwrap();
+        let mut stack = fake(false, vec![]);
+        stack.here = None;
+        stack.rows = Ok(vec![refused()]);
+        let mut w = watch(&dir, stack);
+        let (log, said) = logged(|| w.look(at(0)));
+        assert_eq!((said["notUsed"].as_str(), said["conflict"]["address"].as_str()), (Some("192.0.2.10"), Some("192.0.2.10")));
+        assert!(log.contains("restart this computer") && !log.contains("one or the other"), "{log}");
+        // The other device named by the log is a new line; the same one is said once an hour.
+        w.stack.events.push_back(Ok(vec![tcpip("2027-01-15T00:00:05Z", "192.0.2.10", "02-00-00-AB-CD-EF")]));
+        let (log, _) = logged(|| w.look(at(30)));
+        assert!(log.contains("02:00:00:ab:cd:ef") && log.contains("restart this computer"), "{log}");
+        assert_eq!(logged(|| w.look(at(3600))).0, "");
+        assert!(logged(|| w.look(at(3630))).0.contains("restart this computer"));
+
+        // A table that cannot be read says nothing new: the address was refused at the last look that read it.
+        w.stack.rows = Err("the table is shut".into());
+        let said = w.look(at(3660));
+        assert_eq!((said["on"].as_bool(), said["notUsed"].as_str()), (Some(false), Some("192.0.2.10")));
+        // A log that cannot be read takes nothing from what the table says.
+        w.stack.rows = Ok(vec![refused()]);
+        w.stack.events.push_back(Err("the log is shut".into()));
+        let said = w.look(at(3690));
+        assert_eq!((said["on"].as_bool(), said["notUsed"].as_str()), (Some(false), Some("192.0.2.10")));
+
+        // In use again: the record stays, and the advice goes.
+        w.stack.rows = Ok(vec![Row { fixed: true, ..row(false) }]);
+        let (log, said) = logged(|| w.look(at(3720)));
+        assert!(said["notUsed"].is_null() && said["conflict"].is_object(), "{said}");
+        assert!(log.contains("no longer refuses"), "{log}");
+        // Refused anew within the hour: said at once.
+        w.stack.rows = Ok(vec![refused()]);
+        assert!(logged(|| w.look(at(3750))).0.contains("restart this computer"));
+
+        // A leased one keeps its words, and so does another card's address.
+        for (case, rows) in [("leased", vec![row(true)]), ("another card's", vec![row(false), Row { fixed: true, ..other_card(Ipv4Addr::new(192, 168, 56, 1), true) }])] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut stack = fake(false, vec![]);
+            stack.rows = Ok(rows);
+            let mut w = watch(&dir, stack);
+            let (log, said) = logged(|| w.look(at(0)));
+            assert!(said["notUsed"].is_null() && !log.contains("restart this computer"), "{case}: {said} {log}");
+            assert_eq!(log.contains("one or the other"), case == "leased", "{case}: {log}");
+        }
+    }
+
+    /// What `f` writes in the log, and what it answers.
+    fn logged<T>(f: impl FnOnce() -> T) -> (String, T) {
+        #[derive(Clone, Default)]
+        struct Kept(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Kept {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let kept = Kept::default();
+        let to = kept.clone();
+        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || to.clone()).finish();
+        let answer = tracing::subscriber::with_default(subscriber, f);
+        let text = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
+        (text, answer)
+    }
+
     #[test]
     fn a_leased_address_that_comes_and_goes_is_one_conflict() {
         const VIRTUAL: Ipv4Addr = Ipv4Addr::new(192, 168, 56, 1);
@@ -1259,6 +1395,8 @@ mod tests {
         let (word, gate) = channel();
         let mut stack = fake(false, vec![]);
         stack.gate = Some(gate);
+        // #1701: at an address that does not come back by itself.
+        stack.rows = Ok(vec![Row { fixed: true, ..row(true) }]);
         let w = watch(&dir, stack);
         let (say, said) = channel();
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1272,6 +1410,7 @@ mod tests {
         assert_eq!(next()["on"], true, "a look that answers");
         let overdue = next();
         assert_eq!((&overdue["on"], &overdue["by"]), (&false.into(), &"windows".into()), "{overdue}");
+        assert_eq!(overdue["notUsed"], "192.0.2.10", "what the look before it read of the address");
         let reason = overdue["reason"].as_str().unwrap();
         let since = reason.rsplit(' ').next().unwrap();
         assert!(time::OffsetDateTime::parse(since, &time::format_description::well_known::Rfc3339).is_ok(), "{reason}");
@@ -1315,6 +1454,16 @@ mod tests {
     }
 
     /// The next start of the supervisor reads the log back to the same boot.
+    /// The minute between two writes is for an address that stays Duplicate: each event of a log is a conflict of its own.
+    #[test]
+    fn a_second_event_within_the_minute_is_recorded_at_its_own_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let event = |time: &str| Ok(vec![tcpip(time, "192.0.2.10", "02-00-00-AB-CD-EF")]);
+        let mut w = watch(&dir, fake(false, vec![event("2027-01-15T00:00:05Z"), event("2027-01-15T00:00:25Z")]));
+        assert_eq!(w.look(at(10))["conflict"]["at"], "2027-01-15T00:00:05Z");
+        assert_eq!(w.look(at(40))["conflict"]["at"], "2027-01-15T00:00:25Z");
+    }
+
     #[test]
     fn an_event_already_recorded_is_not_recorded_again() {
         let dir = tempfile::tempdir().unwrap();

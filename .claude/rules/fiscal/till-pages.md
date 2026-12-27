@@ -79,6 +79,11 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   question is for. ⚠ The screen says it, never a toast (`saysLost` on the sale's and the close's call, #1496): an
   error toast stays until closed, so it covered the menu, said "Try again" and outlived the sale it doubted.
 
+- ⚠ **`server_unreachable` is LGR Desktop's word, never a server's** (`proxy.rs#unanswered`, `SHOP_SERVER_SILENT`): the shop's server the
+  till is paired with did not answer. Only then does the page say to restart the server's computer (#1701), in the notice of a lost
+  answer too. A browser without the shell gets no such word: its page may have come through the tunnel, and the network that failed is then
+  the reader's own. The code is every shell's already out there: a new one would leave them without the words.
+
 - ⚠ **The basket holds still from the moment it is sent until a real answer.** A retry is the same sale
   only with the same body, and any other body is a new key: that is what keeps „Complete Sale will not ring
   it up twice" true. So the lines, the method and the receipt type freeze, and with the answer lost the

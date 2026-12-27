@@ -6,7 +6,7 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { formatDateTime } from 'ui-shared/format'
-import { addressLine, restartLine } from '../../../web/src/modules/portal/views/settings/server-lines'
+import { addressIsWrong, addressLine, restartLine } from '../../../web/src/modules/portal/views/settings/server-lines'
 
 const LANGUAGES = ['en', 'bg', 'de', 'mk'] as const
 
@@ -84,6 +84,38 @@ describe('a server\'s own status page (FR-20.130)', () => {
         }
       }
     }
+  })
+
+  it('says of a fixed address Windows does not use what brings it back, and nothing that the other device may have ended (#1701)', () => {
+    for (const locale of LANGUAGES) {
+      const t = wordsOf(locale)
+      const refused = { on: true, reason: null, address: '192.0.2.10', byWindows: true, notUsed: '192.0.2.10' }
+      const line = addressLine({ ...refused, conflict: old }, t)
+      expect(line).toBe(`${t('serverStatus.addressNotUsed', { address: '192.0.2.10' })} ${t('serverStatus.addressNotUsedBy', { mac: old.otherMac, since: formatDateTime(old.firstSeen), last: formatDateTime(old.at) })}`)
+      expect(line).toContain('Windows')
+      // "Also used by … (last seen …)": the other device may be gone.
+      expect(line).not.toBe(addressLine({ ...refused, notUsed: null, conflict: old }, t))
+      // A copy of this server is said to be one, before the same advice.
+      const copy = addressLine({ ...refused, conflict: { ...old, probableClone: true } }, t)
+      expect(copy).toBe(`${t('serverStatus.addressNotUsedClone')} ${line}`)
+      // Windows named nobody.
+      expect(addressLine({ ...refused, conflict: { ...old, otherMac: '00:00:00:00:00:00' } }, t)).toContain(t('serverStatus.anotherMachine'))
+      // The record could not be written, or is of another address: the advice alone, and nobody named.
+      for (const conflict of [null, { ...old, address: '192.0.2.77', probableClone: true }]) {
+        expect(addressLine({ ...refused, conflict }, t)).toBe(t('serverStatus.addressNotUsed', { address: '192.0.2.10' }))
+      }
+      // Beside what cannot be read.
+      const off = addressLine({ ...refused, on: false, reason: 'the log is shut', address: null, conflict: old, notLookedAt: 'the log' }, t)
+      expect(off).toBe(`${t('serverStatus.addressOff', { reason: 'the log is shut' })} · ${line} · ${t('serverStatus.addressPart', { part: 'the log' })}`)
+    }
+  })
+
+  it('shows in red an address Windows does not use, whatever was recorded of it (#1701)', () => {
+    expect(addressIsWrong({ on: true, notUsed: '192.0.2.10', conflict: null })).toBe(true)
+    expect(addressIsWrong({ on: true, notUsed: null, conflict: { ...old, current: true } })).toBe(true)
+    expect(addressIsWrong({ on: true, notUsed: null, conflict: { ...old, current: false } })).toBe(false)
+    expect(addressIsWrong({ on: true, conflict: null })).toBe(false)
+    expect(addressIsWrong(null)).toBe(false)
   })
 
   it('says since when a restart waits only where that is known', () => {
