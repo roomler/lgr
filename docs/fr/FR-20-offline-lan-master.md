@@ -2372,6 +2372,41 @@ by two real API processes (`two-node/page-reload`) and in a browser with a stand
 crash, try the port once. The lanes that hold an old page against a new API, a new page against an old one, and
 the oldest and newest shells against each other's servers are not built. (B62, #1293)
 
+**FR-20.131 — A fetched version installs at the shell's start, before the till opens.** For a till that is in
+use all day, and for one registered to lgrai.app: a version that is fetched, proven and kept with its way back
+installs when the shell next starts, before the till's window and before any fiscal bridge opens. Nothing can
+be printing then. Only the per-user Windows build does it: macOS updates as before, and the per-machine build
+and Linux install nothing themselves.
+- **In order:** the shell proves the kept installer (10 s at most) and asks the hub for its turn, saying that it is
+  at its start (2 s). It shows the notice where the till would be and says `installing`, which the hub acknowledges
+  (2 s more). Then the installer runs. There is no second question, and the hub refuses no print for it.
+- **Anything else, and the till opens.** A start takes 22 s longer at most. A turn that was given is given back, one
+  whose yes comes late too. What a person opens meanwhile waits for the end of the start.
+- **Never** with a turn kept or a way back asked, under a version not proven yet, for a version refused here or whose
+  installer did not take, without a way back, nor with automatic updates off, unless a person pressed Install within
+  the day. A start hands a version to its installer once.
+- **Fetched while the till works.** A version put off by a till in use is fetched meanwhile, once. A fetch that fails
+  is tried again after 15 minutes, an hour, then every 4 hours. A kept installer that is damaged is thrown away and
+  fetched once more.
+- **On lgrai.app the start is such a till's only moment.** The Desktops page and the till's Overview say that it
+  waits for a restart, and how to make one. On a shop's own server the version also installs while the till runs, in its
+  turn, whichever comes first.
+- **A till that misses at its starts is updated as before.** A start that got no answer, could not prove the
+  installer or was too slow is counted for that version; a hub's no is not. From the third, and after a start that
+  handed the version to its installer in vain, lgrai.app lets it install while the till runs: once its last fiscal
+  command is ten minutes old, or, on a till that stays in use, at the eighth attempt, after about 70 minutes. That is
+  never while a command runs. After three starts that this machine made too slow, no start tries that version again.
+- **Nothing opens beside an installer that a start began.** A shell opened again meanwhile waits for it, 2 minutes at
+  most from the installer's start. Then the till opens, prints nothing while the installer still runs, and says why.
+
+Proven by the shell's tests on doubles of the till and the hub, by `till-turn.flow` (two tills that start in the
+same second; a sale, a storno and a receipt of before the restart), by `unit/desktop-start-words` and by
+`e2e/desktops-rollout`. No installer was run: the lane `till-start.install` is still owed. Known limits: the version
+installed at a start has nothing to compare with, so a bridge that does not come up holds the rollout and does not
+send the till back (FR-20.128); while new versions come faster than three starts, a till on lgrai.app that misses
+every one gets none; an install forced at the eighth attempt on lgrai.app does not see a receipt that is open
+between two commands. (B58, #1289)
+
 FR-20.130 stands in §5.12 and FR-20.132 in §5.6, with the requirements they belong to.
 
 ---
