@@ -1,14 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { Contact, DocFile, File as FileModel, Invoice, StockMovement } from 'db/models'
+import { Contact, DocFile, Invoice, StockMovement } from 'db/models'
 import { analyzeDocuments } from 'services/biz/doc-import/analyze'
-import { commitDocuments } from 'services/biz/doc-import/commit'
 import { alreadyHere } from 'services/biz/doc-import/standing'
 import { duplicateFor, duplicateResultFor } from 'services/biz/doc-import/duplicate-view'
 import { commitDocFile, storedAnalyses } from 'services/biz/files/doc-pipeline.service'
 import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
 import { warningKey } from 'ui-shared/composables/docWarningText'
-import { createTestContact } from '../helpers/factories'
-import { booked, shop, version, type Shop } from '../helpers/import-shop'
+import { ASKED, ASKED_WHOSE, HERE, delivery, fileOf, next, paper, said, send, supplier, world, type World } from '../helpers/import-papers'
+import { booked, version } from '../helpers/import-shop'
 import { setupTestDB, teardownTestDB } from '../setup'
 
 /**
@@ -18,38 +17,6 @@ import { setupTestDB, teardownTestDB } from '../setup'
  */
 beforeAll(setupTestDB)
 afterAll(teardownTestDB)
-
-interface World extends Shop { a: string; b: string }
-async function world(): Promise<World> {
-  const s = await shop()
-  for (const n of ['Болт', 'Гайка']) await s.article(n, 2, 100)
-  return { ...s, a: await supplier(s, 'Алфа ЕООД', '111111113'), b: await supplier(s, 'Бета ООД', '222222226') }
-}
-const supplier = async (s: Shop, companyName: string, taxNumber?: string) =>
-  String((await createTestContact(s.org._id, { companyName, type: 'supplier', taxNumber, vatNumber: undefined } as any))._id)
-
-let seq = 1000
-const next = () => String(++seq)
-const paper = (w: World, number: string, from: Record<string, unknown>, over: Record<string, unknown> = {}, quantity = 5): any => ({
-  type: 'invoice', direction: 'incoming', reference: number, issueDate: '2026-12-10', currency: 'EUR', exchangeRate: 1, paymentMethod: 'bank_transfer', tags: ['ocr-import'],
-  lines: [{ productId: w.ids['Болт'], warehouseId: w.warehouseId, description: 'Болт', quantity, unit: 'pcs', unitPrice: 10, discount: 0, taxRate: 20, taxAmount: quantity * 2, lineTotal: quantity * 12 }],
-  subtotal: quantity * 10, taxTotal: quantity * 2, total: quantity * 12, billingAddress: { street: '-', city: '-', postalCode: '-', country: '-' }, ...from, ...over,
-})
-const delivery = (w: World, number: string, from: Record<string, unknown>, quantity = 5): any => ({
-  type: 'receipt', date: '2026-12-10', toWarehouseId: w.warehouseId, marker: `stokrazp:${number}`, notes: `Стокова разписка — 2026-12-10 (stokrazp:${number})`, reference: `stokrazp_${number}`,
-  lines: [{ productId: w.ids['Болт'], productName: 'Болт', quantity, unitCost: 2 }], totalAmount: quantity * 2, newProducts: [], ...from,
-})
-const send = async (w: World, target: any, mapped: any, options: Record<string, unknown> = {}, rest: Record<string, unknown> = {}) =>
-  (await commitDocuments(w.orgId, w.uid, target, [{ mapped: structuredClone(mapped), options: { convert: true, ...options }, ...rest }]))[0]!
-const said = (r: any) => [r.ok, !!r.duplicate, !!r.unfinished, r.code, warningKey(String(r.error ?? ''))?.key]
-const ASKED = [false, true, true, 'import_supplier_unsure', 'supplierUnsure']
-const HERE = [false, true, false, undefined, 'duplicateIssued']
-
-async function fileOf(w: World, target: string, mapped: any) {
-  const file = await FileModel.create({ orgId: w.orgId, module: 'files', originalName: 'd.pdf', storagePath: 'd.pdf', filename: 'd.pdf', mimeType: 'application/pdf', size: 1, uploadedBy: w.uid } as any)
-  const row: any = await DocFile.create({ size: 1, mimeType: 'application/pdf', currentPath: 'd.pdf', docDate: '2026-12-10', orgId: w.orgId, fileId: file._id, originalName: 'd.pdf', docNumber: next(), docType: target === 'movement' ? 'goods_receipt' : 'invoice', status: 'analyzed', isActive: true, version: 1, currentChecksum: 'c', uploadedBy: w.uid, analysis: { target, mapped } } as any)
-  return { id: String(row._id), fileId: String(file._id), row: () => DocFile.findById(row._id).lean() as Promise<any> }
-}
 
 describe('two suppliers, one number', () => {
   const KINDS: Array<[string, string, (w: World, n: string, from: Record<string, unknown>) => any]> = [
@@ -141,16 +108,16 @@ describe('the same supplier, read another way', () => {
 
 describe('a supplier that is not known for sure is asked about', () => {
   const total = { total: 99, subtotal: 82.5, taxTotal: 16.5 }
-  const cases: Array<[string, (w: World) => Promise<Record<string, unknown>>]> = [
+  const cases: Array<[string, (w: World) => Promise<Record<string, unknown>>, asks?: unknown[]]> = [
     ['no supplier read', async () => ({})],
-    ['a name alone, on no contact', async () => ({ contactName: 'Делта', newContact: { type: 'supplier', name: 'Делта' } })],
+    ['a name alone, on no contact', async () => ({ contactName: 'Делта', newContact: { type: 'supplier', name: 'Делта' } }), ASKED_WHOSE],
     ['the name of the first with another number: one of the two is misread', async () => ({ newContact: { type: 'supplier', name: 'АЛФА  - ЕООД', eik: '111111118' } })],
     ['another name and number, on no contact, and the same total', async () => ({ newContact: { type: 'supplier', name: 'А1фл', eik: '111111118' }, total: 60 })],
     ['the first entered twice, once without a number', async w => ({ contactId: await supplier(w, 'Алфа') })],
     ['another contact without a number, and the same total', async w => ({ contactId: await supplier(w, 'Омега'), total: 60 })],
     ['the contact guessed from a part of its name', async w => ({ contactId: w.a, contactGuess: w.a })],
   ]
-  for (const [name, from] of cases) {
+  for (const [name, from, asks = ASKED] of cases) {
     it(name, async () => {
       const w = await world(), n = next(), first = await send(w, 'bill', paper(w, n, { contactId: w.a }))
       const mapped = paper(w, n, {}, { ...total, ...await from(w) })
@@ -158,8 +125,8 @@ describe('a supplier that is not known for sure is asked about', () => {
       const file = await fileOf(w, 'sales_invoice', mapped)
       await DocFile.updateOne({ _id: file.id }, { $set: { 'analysis.duplicate': (await alreadyHere(w.orgId, 'bill', mapped)).duplicate } })
       const [row] = await storedAnalyses(w.orgId, { docFileIds: [file.id] }) as any[]
-      expect([row.recommended, row.duplicate, row.warnings.map((t: string) => warningKey(t)?.key)]).toEqual([false, true, ['supplierUnsureHere']])
-      expect(said(await commitDocFile(w.orgId, w.uid, file.id))).toEqual(ASKED)
+      expect([row.recommended, row.duplicate, row.warnings.map((t: string) => warningKey(t)?.key)]).toEqual([false, true, [asks[4]]])
+      expect(said(await commitDocFile(w.orgId, w.uid, file.id))).toEqual(asks)
       // It is neither booked nor gone from the list.
       expect([(await file.row()).status, await Invoice.countDocuments({ orgId: w.orgId })]).toEqual(['analyzed', 1])
       // A person who has compared the two books it.

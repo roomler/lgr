@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'fs'
 import { join, resolve } from 'path'
-import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notComparedText, reconcileRefusedText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
+import { DIFFERS_WORDS, KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notComparedText, reconcileRefusedText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
 import { expandedDocs, preselectedDocs, shownWarnings } from 'ui-shared/composables/useDocImport'
 import { VAT_UNSURE, averageKeptWarning, averageOffWarning, billCurrencyWarning, costJumpBooked, costGivenUpWarning, costJumpWarning, costNotBookedWarning, costNotTakenWarning, costStaysWarning, costTakenBackWarning, currencyWarning, freeLineWarning, misfitWarning, noCostWarning } from 'services/biz/doc-import/line-cost'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
 import { HIDDEN_CONVERSION } from 'services/biz/doc-import/conversion'
-import { SUPPLIER_UNSURE } from 'services/biz/doc-import/dedupe'
+import { PAPER_UNSURE, SUPPLIER_UNSURE } from 'services/biz/doc-import/dedupe'
 import { ALREADY_HERE, tillFor } from 'services/biz/doc-import/duplicate-view'
 import { DocClaimLostError, DocFileBusyError } from 'services/biz/files/doc-claim'
 import { TransactionContendedError } from 'services/biz/transaction'
@@ -46,6 +46,21 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     expect(reasons.map(r => warningKey(`${r} (INV-7)`))).toEqual(['Draft', 'Issued', 'Day', 'Booked'].map(k => ({ key: `duplicate${k}`, params: { number: 'INV-7' } })))
     // #1700: one that may be another supplier's, in the review, in the import's answer, and to a role that may not read it.
     expect([`${SUPPLIER_UNSURE} (BILL-7)`, `${SUPPLIER_UNSURE} — BILL-7`, SUPPLIER_UNSURE].map(warningKey)).toEqual([...Array(2).fill({ key: 'supplierUnsure', params: { number: 'BILL-7' } }), { key: 'supplierUnsureHere', params: {} }])
+  })
+
+  it('#1700: whose document it is, asked with what differs, in every language; „Allow duplicates" only where it names somebody else', () => {
+    // Every word `dedupe.ts` can put behind the question (and a status of a query, which is none).
+    const text = source('services/src/biz/doc-import/dedupe.ts'), said = new Set([...text.matchAll(/, '([a-z ]+)'\]|&& '([a-z ]+)'|\? '(no supplier number[a-z ]+)'/g)].map(m => m[1] ?? m[2] ?? m[3]))
+    expect([...said].filter(w => w !== 'cancelled').sort()).toEqual(Object.keys(DIFFERS_WORDS).sort())
+    for (const [q, key] of [[PAPER_UNSURE, 'paperUnsure'], [SUPPLIER_UNSURE, 'supplierUnsure']]) for (const said of [`${q}: supplier name, total (BILL-7)`, `${q}: supplier name, total — BILL-7`]) {
+      expect(warningKey(said)).toEqual({ key, params: { number: 'BILL-7', differs: 'supplier name, total' } })
+      expect(warningText(said, (k, p) => (p.differs ? `<${k}> ${p.number} ${p.differs}` : `<${k}>`))).toBe(`<docImport.warn.${key}> BILL-7 <docImport.differs.supplierName>, <docImport.differs.total>`)
+    }
+    for (const l of ['en', 'bg', 'de', 'mk']) {
+      const { docImport, files } = JSON.parse(source(`ui-shared/src/locales/${l}.json`))
+      expect([l, Object.keys(docImport.differs).sort()]).toEqual([l, Object.values(DIFFERS_WORDS).sort()])
+      expect([l, ...['supplierUnsure', 'paperUnsure', 'supplierUnsureHere'].map(k => docImport.warn[k].includes(files.batch.allowDuplicate))]).toEqual([l, true, false, false])
+    }
   })
 
   it('says the figures of a line, and none to a role without costs', () => {

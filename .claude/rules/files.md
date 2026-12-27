@@ -273,9 +273,16 @@ lines. For the same reason the receipts are NOT imported as bills: the books' su
 
 - ⚠ **A document received is looked for by its number and its supplier** (`doc-import/dedupe.ts#senders`), never by the number alone:
   bill, credit and debit note, delivery (`stokrazp:`). Notes of our own and what we issue go by the number. A new kind with a sender is
-  added there. ⚠ Neither guess is safe, so what cannot be told is `SUPPLIER_UNSURE`: refused, named, and never `superseded`.
-- ⚠ **A stock marker no longer names one document**: two suppliers' deliveries may carry the same `stokrazp:<n>`. Whoever reads
-  movements by it leaves out another supplier's (`withoutOtherSuppliers`), as a new version in Files does.
+  added there. ⚠ Neither guess is safe, so what cannot be told is asked (`asksWhose`): refused, named, and never `superseded`. ⚠ Two
+  company numbers are not two suppliers: a misread ЕИК makes a contact of its own. Names alike, or the same document, are asked.
+- ⚠ **The advice names „Allow duplicates" only under `SUPPLIER_UNSURE`** (the paper names somebody else, nothing else is alike), never
+  under `PAPER_UNSURE`: a second copy would be booked. What differs is said after it; a new word needs its row in `DIFFERS` (`docWarningText`).
+- ⚠ **A stock marker no longer names one document, and its number begins longer ones**: read movements by it only through
+  `movementsMarked` (whole, no limit) and leave out another supplier's (`withoutOtherSuppliers`), as a new version in Files does.
+- ⚠ **Zeros before a sender's number are nothing** (`bareNumber`: 1001 is 0000001001); in a number of ours they are part of it, and it
+  is never compared so. A received document's `invoiceNumber` may be of our own series: its sender's number is `reference`.
+- ⚠ **Whatever issues a received draft asks again** (`persist.ts#convertDraftIn`, unless `looked`): its paper may be booked from
+  another copy, and a taken number says only that somebody has it.
 
 ## Google Drive: one owned root folder (2026-09-09; split 2026-09-15)
 

@@ -5361,6 +5361,20 @@
       "unreadable": "der Import kann nicht lesen, was für ein Beleg das ist: analysieren Sie ihn erneut",
       "no_cost": "die Kosten einer seiner Zeilen sind nicht bekannt, daher wurde er nicht importiert. Bitten Sie jemanden, dessen Rolle Kosten sieht, ihn zu importieren oder den Einkaufspreis des Artikels einzutragen, und analysieren Sie ihn dann erneut"
     },
+    "differs": {
+      "supplierGuessed": "der Lieferant ist nur aus einem Teil seines Namens vermutet",
+      "supplierNotRead": "der Lieferant wurde nicht gelesen",
+      "supplierNotOnFile": "der Lieferant ist nicht unter den Kontakten",
+      "noSupplierHere": "der Beleg im System nennt keinen Lieferanten",
+      "supplierName": "der Name des Lieferanten",
+      "companyNumber": "die Firmen- oder USt-Nummer",
+      "supplierTwice": "der Lieferant ist zweimal unter den Kontakten",
+      "noNumberHere": "der Beleg im System hat keine Nummer des Lieferanten",
+      "zeros": "die Nullen vor der Nummer",
+      "date": "das Datum",
+      "total": "der Gesamtbetrag",
+      "goods": "die Ware"
+    },
     "warn": {
       "isSale": "Das Dokument ist ein Verkauf, hier werden aber Einkäufe importiert.",
       "isPurchase": "Das Dokument ist ein Einkauf, hier werden aber Verkäufe importiert.",
@@ -5444,7 +5458,8 @@
       "partNoGoods": "Ausgestellt, aber die Ware wurde nicht bewegt ({number}). Öffnen Sie den Beleg und prüfen Sie seine Lagerbewegung",
       "partNoPayment": "Ausgestellt, aber die Zahlung ist nicht erfasst ({number}). Öffnen Sie den Beleg und erfassen Sie sie",
       "partChanged": "Teilweise importiert ({number}) und nicht mehr gleich mit diesem Beleg. Öffnen Sie ihn in der Liste der Barverkäufe",
-      "supplierUnsure": "Es gibt einen Beleg mit dieser Nummer ({number}), aber es ist nicht sicher, ob er vom selben Lieferanten ist. Vergleichen Sie beide. Ist dieser ein anderer, wählen Sie ihn aus und importieren Sie ihn trotzdem (in Dateien: mit „Duplikate zulassen“)",
+      "supplierUnsure": "Es gibt einen Beleg mit dieser Nummer ({number}), aber es ist nicht sicher, ob er vom selben Lieferanten ist. Verschieden oder unklar: {differs}. Vergleichen Sie beide. Nur wenn dieser von einem anderen Lieferanten ist, wählen Sie ihn aus und importieren Sie ihn trotzdem (in Dateien: mit „Duplikate zulassen“)",
+      "paperUnsure": "Es gibt einen Beleg mit dieser Nummer ({number}), und es kann derselbe Beleg sein. Verschieden oder unklar: {differs}. Vergleichen Sie beide. Ist es derselbe oder eine berichtigte Kopie davon, importieren Sie ihn nicht, sonst wird er doppelt gebucht: Löschen Sie die Datei und berichtigen Sie den Beleg im System. Ist er von einem anderen Lieferanten, erfassen Sie ihn von Hand",
       "supplierUnsureHere": "Es gibt einen Beleg mit dieser Nummer, aber es ist nicht sicher, ob er vom selben Lieferanten ist. Beide müssen verglichen werden, bevor dieser importiert wird",
       "partHere": "Dieser Beleg ist im System, aber nicht vollständig. Bitten Sie jemanden, dessen Rolle solche Belege sieht, ihn zu prüfen",
       "importFinishes": "Der Import dieses Belegs wurde unterbrochen. Wenn Sie ihn jetzt importieren, wird {number} fertiggestellt",

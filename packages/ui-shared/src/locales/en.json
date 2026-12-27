@@ -5361,6 +5361,20 @@
       "unreadable": "the import cannot read what this document is: analyze it again",
       "no_cost": "the cost of one of its lines is not known, so it was not imported. Ask somebody whose role sees costs to import it, or to enter the article's purchase price, then analyze it again"
     },
+    "differs": {
+      "supplierGuessed": "the supplier is only guessed from a part of its name",
+      "supplierNotRead": "the supplier was not read",
+      "supplierNotOnFile": "the supplier is not among the contacts",
+      "noSupplierHere": "the document in the system names no supplier",
+      "supplierName": "the supplier's name",
+      "companyNumber": "the company or VAT number",
+      "supplierTwice": "the supplier is among the contacts twice",
+      "noNumberHere": "the document in the system keeps no supplier's number",
+      "zeros": "the zeros before the number",
+      "date": "the date",
+      "total": "the total",
+      "goods": "the goods"
+    },
     "warn": {
       "isSale": "This document is a sale, but purchases are imported here.",
       "isPurchase": "This document is a purchase, but sales are imported here.",
@@ -5444,7 +5458,8 @@
       "partNoGoods": "Issued, but its goods have not moved ({number}). Open the document and check its stock movement",
       "partNoPayment": "Issued, but its payment is not recorded ({number}). Open the document and record it",
       "partChanged": "Imported in part ({number}), and not the same as this document any more. Open it in the list of cash sales",
-      "supplierUnsure": "There is a document with this number ({number}), but it is not certain that it is from the same supplier. Compare the two. If this is another one, tick it and import it anyway (in Files: with “Allow duplicates”)",
+      "supplierUnsure": "There is a document with this number ({number}), but it is not certain that it is from the same supplier. Different or not known: {differs}. Compare the two. Only if this one is from another supplier, tick it and import it anyway (in Files: with “Allow duplicates”)",
+      "paperUnsure": "There is a document with this number ({number}), and it may be this same document. Different or not known: {differs}. Compare the two. If it is the same one, or a corrected copy of it, do not import it, or it is booked twice: delete the file, and correct the document that is in the system. If it is from another supplier, enter it by hand",
       "supplierUnsureHere": "There is a document with this number, but it is not certain that it is from the same supplier. The two have to be compared before this one is imported",
       "partHere": "This document is in the system, but not whole. Ask somebody whose role reads this kind of document to look at it",
       "importFinishes": "The import of this document was cut. Importing it now finishes {number}",

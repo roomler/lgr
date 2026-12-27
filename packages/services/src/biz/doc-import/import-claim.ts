@@ -6,6 +6,7 @@ import { SCHEDULER_HOLDER, takeSchedulerLease } from '../../scheduler/registry.j
 import { shopClock } from '../local-day.js'
 import { orgTimeZone } from '../org-day.js'
 import { clean } from './detect.js'
+import { bareNumber, isDelivery } from './dedupe.js'
 import type { ImportTarget } from './types.js'
 
 /**
@@ -42,8 +43,10 @@ export type Hold = (session: ClientSession) => Promise<void>
 export function importKey(target: ImportTarget, mapped: any): string | null {
   const reference = clean(target === 'movement' ? mapped?.marker : mapped?.reference)
   if (!reference) return null
-  if (target === 'movement') return `movement:${reference}`
-  return mapped.type === 'cash_sale' ? `cash_sale:${reference}` : `${mapped.type || 'invoice'}:${mapped.direction || 'outgoing'}:${reference}`
+  // One number of a sender's, with the zeros before it or without (#1700).
+  if (target === 'movement') return `movement:${isDelivery(reference) ? reference.replace(/(?<=:).+/, bareNumber) : reference}`
+  if (mapped.type === 'cash_sale') return `cash_sale:${reference}`
+  return `${mapped.type || 'invoice'}:${mapped.direction || 'outgoing'}:${mapped.direction === 'incoming' ? bareNumber(reference) : reference}`
 }
 
 /** The time a person is told to come back at, on the shop's clock, which shows whole minutes: the next one. */

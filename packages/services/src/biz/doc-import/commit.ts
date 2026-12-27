@@ -16,7 +16,7 @@ import { syncOrderForInvoice } from '../reservation.service.js'
 import { convertDraftIn, draftOf, finishCashSale, linkFile, persistCashSale } from './persist.js'
 import { bookMovements, prepareMovement, type PreparedMovement } from './persist-movement.js'
 import { ImportBusyError, comeBackAt, importKey, withImportClaim, type Hold } from './import-claim.js'
-import { SUPPLIER_UNSURE } from './dedupe.js'
+import { asksWhose } from './dedupe.js'
 import { DRAFT_HERE, UNSURE_HERE } from './duplicate-view.js'
 import { sideOf, standingOf, type Standing } from './standing.js'
 import { HIDDEN_CONVERSION, conversionWarning, findStockNoteConversion, linkNamedStockSource, linkStockSource } from './conversion.js'
@@ -54,6 +54,8 @@ export interface CommitItemOptions {
 
 export interface CommitItem {
   fileId?: string
+  /** `AnalyzeItem.booked`. */
+  booked?: unknown[]
   mapped: MappedInvoice | MappedMovement | Record<string, any>
   /** A correction's second movement — booked alongside `mapped`. */
   extraMovements?: MappedMovement[]
@@ -112,7 +114,7 @@ interface Booking { hold: Hold; half?: Extract<Standing, { is: 'half' }> }
  * whole document is one that is here already.
  */
 async function lookBefore(orgId: string, userId: string, target: ImportTarget, item: CommitItem): Promise<{ refused: CommitResult } | Pick<Booking, 'half'>> {
-  const found = await standingOf(orgId, target, item.mapped, item.extraMovements, item.fileId)
+  const found = await standingOf(orgId, target, item.mapped, item.extraMovements, item)
   if (!found) return {}
   if (found.is === 'half') return { half: found }
   if (found.is === 'live') throw new ImportBusyError(importKey(target, item.mapped)!.split(':').pop()!, await comeBackAt(orgId, found.until))
@@ -121,7 +123,7 @@ async function lookBefore(orgId: string, userId: string, target: ImportTarget, i
   const { hit, ids } = found
   // Flagged, not just worded: a caller has to tell "this document is already in the system"
   // apart from a real failure without matching on the message.
-  return { refused: { fileId: item.fileId, ok: false, duplicate: true, id: hit.id, ids, number: hit.number, error: `${hit.reason} — ${hit.number}`, ...(found.is === 'unfinished' ? { unfinished: true, code: hit.reason === SUPPLIER_UNSURE ? UNSURE_HERE : target !== 'movement' && hit.status === 'draft' ? DRAFT_HERE : 'import_unfinished' } : {}) } }
+  return { refused: { fileId: item.fileId, ok: false, duplicate: true, id: hit.id, ids, number: hit.number, error: `${hit.reason} — ${hit.number}`, ...(found.is === 'unfinished' ? { unfinished: true, code: asksWhose(hit.reason) ? UNSURE_HERE : target !== 'movement' && hit.status === 'draft' ? DRAFT_HERE : 'import_unfinished' } : {}) } }
 }
 
 async function commitInvoice(
@@ -164,7 +166,7 @@ async function commitInvoice(
     if (!item.options?.convert) return { id, conv: null }
     // A conversion's goods left on the разписка — issuing must not dispatch them again.
     const adjustStock = item.options.adjustStock !== false && !conversion && !named
-    return { id, conv: await convertDraftIn(orgId, id, userId, { adjustStock, history: item.options.history === true }, session) }
+    return { id, conv: await convertDraftIn(orgId, id, userId, { adjustStock, history: item.options.history === true, looked: true }, session) }
   })
   await conv?.after?.()
 

@@ -204,6 +204,9 @@ stockMovementSchema.index({ orgId: 1, 'lines.productId': 1, date: -1 })
  */
 stockMovementSchema.index({ orgId: 1, invoiceId: 1 })
 stockMovementSchema.index({ orgId: 1, reference: 1 })
+// #1700: an import finds a stock document by the marker in its notes (`doc-import/dedupe#movementsMarked`), which no index
+// can look up: it is read off the org's own keys here, whole, and only what carries it is fetched.
+stockMovementSchema.index({ orgId: 1, notes: 1 })
 // FR-30.4: no text index. Nothing ran a `$text` query, and every write kept one up; migration 0016 drops it.
 // FR-30.1: the Movements list's sorts (`config/list-sorts`): by date (the API's default) and the newest made first
 // (the grid's default), each a page read off the index.

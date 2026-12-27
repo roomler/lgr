@@ -19,7 +19,7 @@ import { isPendingNumber } from '../cash-register/pending-number.js'
 import { isImportedDocument } from '../cash-register/imported-document.js'
 import { SETTLED_ON_ISSUE, settlesOnIssue } from '../cash-settlement.service.js'
 import { documentStockLines, stockKindOf } from '../invoicing.service.js'
-import { SUPPLIER_UNSURE, findDuplicateCashSale, findDuplicateInvoice, findMovementsOf, sameGoods } from './dedupe.js'
+import { asksWhose, findDuplicateCashSale, findDuplicateInvoice, findMovementsOf, markerWritten, sameGoods, type Own } from './dedupe.js'
 import { IMPORT_CLAIM_MS } from './import-claim.js'
 import { clean } from './detect.js'
 import type { DuplicateHit, ImportTarget, MappedInvoice, MappedMovement } from './types.js'
@@ -61,19 +61,19 @@ const inTheTrail = async (orgId: string, entityType: string, id: unknown): Promi
 const untouched = async (orgId: string, entityType: string, doc: any): Promise<boolean> =>
   new Date(doc.updatedAt).getTime() - new Date(doc.createdAt).getTime() < SAVED_SINCE_MS && !await inTheTrail(orgId, entityType, doc._id)
 
-async function movementStanding(orgId: string, movements: MappedMovement[], fileId?: string): Promise<Standing | null> {
-  const { rows: all, unsure } = await findMovementsOf(orgId, movements, fileId)
+async function movementStanding(orgId: string, movements: MappedMovement[], own?: Own): Promise<Standing | null> {
+  const { rows: all, asks } = await findMovementsOf(orgId, movements, own)
   if (!all.length) return null
   const found = await standingAmong(orgId, movements, all)
-  return unsure && (found.is === 'whole' || found.is === 'half')
-    ? { is: 'unfinished', hit: { ...found.hit, reason: SUPPLIER_UNSURE }, ids: all.map(m => String(m._id)) } : found
+  return asks && (found.is === 'whole' || found.is === 'half')
+    ? { is: 'unfinished', hit: { id: String(all[0]._id), number: all[0].movementNumber, status: all[0].status, reason: asks }, ids: all.map(m => String(m._id)) } : found
 }
 
 /** `all`: every movement that carries the document's marker, another supplier's left out. */
 async function standingAmong(orgId: string, movements: MappedMovement[], all: any[]): Promise<Standing> {
-  const key = clean(movements[0]!.marker), marker = `(${key})`, noted = { $regex: marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
+  const key = clean(movements[0]!.marker), marker = `\\(${markerWritten(key)}\\)`, its = new RegExp(marker), noted = { $regex: marker }
   const hit: DuplicateHit = { id: String(all[0]._id), number: all[0].movementNumber, status: all[0].status, reason: `already booked (${key})` }
-  const rows = all.filter(m => String(m.notes).includes(marker))
+  const rows = all.filter(m => its.test(String(m.notes)))
   const ids = rows.length ? rows.map(m => String(m._id)) : [hit.id]
   const drafts = rows.filter(m => m.status === 'draft')
   if (!drafts.length) {
@@ -116,12 +116,12 @@ async function owedBy(orgId: string, doc: any): Promise<string | null> {
   return settlesOnIssue(doc) && SETTLED_ON_ISSUE[doc.paymentMethod] && doc.total > 0 && !doc.payments?.length ? NO_PAYMENT : null
 }
 
-async function invoiceStanding(orgId: string, mapped: MappedInvoice, fileId?: string): Promise<Standing | null> {
-  const hit = await findDuplicateInvoice(orgId, mapped.reference || '', mapped.type || 'invoice', mapped.direction || 'outgoing', mapped, fileId)
+async function invoiceStanding(orgId: string, mapped: MappedInvoice, own?: Own): Promise<Standing | null> {
+  const hit = await findDuplicateInvoice(orgId, mapped.reference || '', mapped.type || 'invoice', mapped.direction || 'outgoing', mapped, own)
   if (!hit) return null
   // ⚠ A draft is never issued by an import that finds it: one left by a cut reads as one a person asked for, or one whose
   // issue was refused, and issuing draws a legal number and moves goods.
-  if (hit.status === 'draft' || hit.reason === SUPPLIER_UNSURE) return { is: 'unfinished', hit, ids: [hit.id] }
+  if (hit.status === 'draft' || asksWhose(hit.reason)) return { is: 'unfinished', hit, ids: [hit.id] }
   const invoice: any = await Invoice.findOne({ _id: hit.id, orgId }).lean()
   const owed = invoice && await owedBy(orgId, invoice)
   return owed ? { is: 'unfinished', hit: { ...hit, reason: owed }, ids: [hit.id] } : { is: 'whole', hit, ids: [hit.id], invoice }
@@ -149,15 +149,15 @@ async function saleStanding(orgId: string, mapped: MappedInvoice): Promise<Stand
   return { is: 'half', hit: of, drafts: new Map(), booked: new Map(), sale }
 }
 
-/** `extra`: a stored analysis has null where the document has no second movement. `fileId`: the paper's own file, which says what it booked. */
-export function standingOf(orgId: string, target: ImportTarget, mapped: any, extra?: MappedMovement[] | null, fileId?: string): Promise<Standing | null> {
-  if (target === 'movement') return movementStanding(orgId, [mapped, ...(extra ?? [])], fileId)
-  return mapped?.type === 'cash_sale' ? saleStanding(orgId, mapped) : invoiceStanding(orgId, mapped, fileId)
+/** `extra`: a stored analysis has null where the document has no second movement. `own`: what the paper's own file booked. */
+export function standingOf(orgId: string, target: ImportTarget, mapped: any, extra?: MappedMovement[] | null, own?: Own): Promise<Standing | null> {
+  if (target === 'movement') return movementStanding(orgId, [mapped, ...(extra ?? [])], own)
+  return mapped?.type === 'cash_sale' ? saleStanding(orgId, mapped) : invoiceStanding(orgId, mapped, own)
 }
 
 /** For an analysis: the document that is in the way of this one, or the sentence that says the import finishes it. */
-export async function alreadyHere(orgId: string, target: ImportTarget, mapped: any, extra?: MappedMovement[] | null, fileId?: string): Promise<{ duplicate?: DuplicateHit; note?: string }> {
-  const found = await standingOf(orgId, target, mapped, extra, fileId)
+export async function alreadyHere(orgId: string, target: ImportTarget, mapped: any, extra?: MappedMovement[] | null, own?: Own): Promise<{ duplicate?: DuplicateHit; note?: string }> {
+  const found = await standingOf(orgId, target, mapped, extra, own)
   if (!found) return {}
   return found.is === 'half' ? { note: finishes(found.hit.number) } : { duplicate: found.hit }
 }

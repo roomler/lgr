@@ -10,7 +10,7 @@ import { createAuditEntry } from '../audit-log.service.js'
 import { costingOfArticles } from '../costing.service.js'
 import { analyzeDocFile, targetForDocType } from './doc-pipeline.service.js'
 import { userIdOf } from '../doc-import/commit.js'
-import { withoutOtherSuppliers } from '../doc-import/dedupe.js'
+import { movementsMarked, withoutOtherSuppliers } from '../doc-import/dedupe.js'
 import { averageOffWarning, costGivenUpWarning, costJumpWarning, costNotBookedWarning, costNotTakenWarning, costStaysWarning, costTakenBackWarning, keptAt, noCostWarning, ofAverage } from '../doc-import/line-cost.js'
 import type { DocumentRefusal, ImportActor } from '../doc-import/target-access.js'
 import { costUnknown } from '../doc-import/withheld-costs.js'
@@ -205,7 +205,7 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
   const patterns = markers.map(esc)
   const committed: any[] = patterns.length
     // A movement taken back holds nothing, and its mirror does not carry the marker. Another supplier's delivery may (#1700).
-    ? await withoutOtherSuppliers(orgId, newMovs, await StockMovement.find({ orgId, status: { $ne: 'cancelled' }, reversedBy: null, notes: { $regex: patterns.join('|') } }).lean(), doc.committedIds ?? [])
+    ? await withoutOtherSuppliers(orgId, newMovs, await movementsMarked(orgId, patterns, { reversedBy: null }), doc.committedIds ?? [])
     : []
   // ⚠ A draft of a reconcile that stopped halfway moved nothing: counted as booked, it hid that the goods are there twice.
   const reconciled = await reconcileMovementsOf(orgId, doc), halfway = reconciled.filter(m => m.status === 'draft')

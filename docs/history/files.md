@@ -395,20 +395,34 @@ booked nor seen again. A delivery received had the same fault by its marker.
 **The requirement (FR-20.133):** a document received is never answered with another supplier's; where the two suppliers cannot be told
 apart a person is asked, and the file stays in the list until its document is booked.
 
-- The same supplier: one contact, or one ЕИК or VAT number on both, so a contact entered twice is one. Another: two contacts with a
-  number each, or names that differ where a contact or a number says who sent the paper. Asked: no supplier read, a name alone, a
+- The same supplier: one contact, or one ЕИК or VAT number on both, so a contact entered twice is one. Another: names that
+  differ, where a contact or a number says who sent the paper. Asked: no supplier read, a name alone, a
   contact found by a part of its name, the same name under another number (a misread digit) or none, and a paper of the same total.
 - A delivery mostly names no supplier on file (in both shops' bookings, most of them), and would be asked about at every re-export. The
   same goods of the same day under the same number are therefore the same paper.
 - The first bill of a number is `BILL-<its number>`. The second met the unique key and could not be issued; it takes the next number
   of our bills, as one keyed by hand does, and its supplier's number stands in `reference`. So does a bill imported again after a void.
 - A marker was found inside a longer one: number 100 in 1001. It is compared whole.
+- **After its review:**
+  - Two contacts with a company number each were two suppliers, always. A misread ЕИК makes a contact of its own, so the same paper read
+    right was booked again. Two names alike are asked about now, and so is the same document under two names, unless both are contacts
+    whose ЕИК is sound by its last digit.
+  - A draft received took our next number whenever its own was taken, by whomever, so a second copy of a booked paper was issued. It is looked
+    for before it is issued, also against a bill keyed by hand; only another supplier's document, or a number of our own series, lets it pass.
+  - A delivery uploaded again with other quantities, its supplier not on file, was asked about, and the advice would have booked it twice. The
+    row in Files says what it booked, and that is its own. Not where the new version names another supplier.
+  - The search read the first 200 movements that begin with the number: delivery 30 was behind 3000619… and was booked twice. It has no
+    limit and goes by an index (`{ orgId, notes }`; bills by `{ orgId, reference }`). A new version's comparison took them all as its own.
+  - 1001 and 0000001001 of one supplier are one number, asked about where the supplier is not known. A letter or a suffix makes
+    another. Numbers of our own (what we issue, the stock notes) are compared as they are written, as before. In a continuous series our own bill
+    number looks like a supplier's: it no longer answers for a bill that keeps its supplier's number.
+  - The question says what differs, and names „Allow duplicates" only where the paper names somebody else and nothing else is alike.
 - Production had lost none (read 2026-12-27): neither shop had imported a bill yet, they key them by hand.
 - Named, not mended: Files keeps one row for a type and number, taken from the file's name, so a second supplier's file of the same
   name is stored as a new version of the first one's. Its document is booked; the row then names that one.
 
 - ⚠ **A document received is looked for by its number and its supplier** (`doc-import/dedupe.ts#senders`), never by the number alone:
   bill, credit and debit note, delivery (`stokrazp:`). Notes of our own and what we issue go by the number. A new kind with a sender is
-  added there. ⚠ Neither guess is safe, so what cannot be told is `SUPPLIER_UNSURE`: refused, named, and never `superseded`.
-- ⚠ **A stock marker no longer names one document**: two suppliers' deliveries may carry the same `stokrazp:<n>`. Whoever reads
-  movements by it leaves out another supplier's (`withoutOtherSuppliers`), as a new version in Files does.
+  added there. ⚠ Neither guess is safe, so what cannot be told is asked (`asksWhose`): refused, named, and never `superseded`.
+- ⚠ **A stock marker no longer names one document, and its number begins longer ones**: read movements by it only through
+  `movementsMarked` and leave out another supplier's (`withoutOtherSuppliers`), as a new version in Files does.

@@ -3,7 +3,7 @@
  * it by its id and number; a role that does not read documents of that kind is told only that it is here. The document
  * still counts as a duplicate, so it stays out of the pre-selection and is not booked twice.
  */
-import { SUPPLIER_UNSURE } from './dedupe.js'
+import { SUPPLIER_UNSURE, asksWhose } from './dedupe.js'
 import { mayRead, mayReadMovements, type ImportActor } from './target-access.js'
 
 /** `dedupe.ts` says more; `docWarningText` has a sentence for this one too. */
@@ -27,8 +27,10 @@ function readsDuplicate(user: ImportActor, target: unknown, mapped: any): boolea
  * out: the analysis's own direction then says a purchase from a sale, and a reader makes no quote.
  */
 export function duplicateFor<T extends Record<string, any>>(user: ImportActor, a: T, target: unknown = a?.target): T {
-  if (!a?.duplicate || typeof a.duplicate !== 'object' || readsDuplicate(user, target, a.mapped ?? { direction: a.direction })) return a
-  return { ...a, duplicate: { reason: a.duplicate.reason === SUPPLIER_UNSURE ? SUPPLIER_UNSURE : ALREADY_HERE } }
+  if (!a?.duplicate || readsDuplicate(user, target, a.mapped ?? { direction: a.direction })) return a
+  // A row of Files says of the duplicate only that there is one, and asks among its warnings.
+  if (typeof a.duplicate !== 'object') return Array.isArray(a.warnings) ? { ...a, warnings: a.warnings.map((w: string) => (asksWhose(w) ? SUPPLIER_UNSURE : w)) } : a
+  return { ...a, duplicate: { reason: asksWhose(a.duplicate.reason) ? SUPPLIER_UNSURE : ALREADY_HERE } }
 }
 
 /** A commit's answer for one document, the same. */

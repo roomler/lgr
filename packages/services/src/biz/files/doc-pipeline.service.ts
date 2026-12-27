@@ -5,7 +5,7 @@ import { commitDocuments, userIdOf } from '../doc-import/commit.js'
 import { mayRead, mayReadMovements, type ImportActor } from '../doc-import/target-access.js'
 import { duplicateResultFor } from '../doc-import/duplicate-view.js'
 import { DRAFT_HERE } from '../doc-import/duplicate-view.js'
-import { SUPPLIER_UNSURE } from '../doc-import/dedupe.js'
+import { asksWhose } from '../doc-import/dedupe.js'
 import { applyDeliveredPrices } from '../doc-import/persist-movement.js'
 import { judgeStored, storedComparedWithTotal } from '../doc-import/arithmetic.js'
 import { parseSpreadsheet } from '../doc-import/xlsx.js'
@@ -137,7 +137,7 @@ async function resolveDefaultWarehouseId(orgId: string): Promise<string | undefi
 /** Build the engine AnalyzeItem for a DocFile — OCR-if-needed for PDFs, parse the sheet for xlsx,
  *  carry the filename-derived kind hint. Returns the (possibly re-read) extractedText inline. */
 async function buildAnalyzeItem(orgId: string, userId: string, doc: any): Promise<any> {
-  const item: any = { fileId: String(doc.fileId), filename: doc.originalName }
+  const item: any = { fileId: String(doc.fileId), filename: doc.originalName, booked: doc.committedIds }
   if (isXlsx(doc.originalName)) {
     const buf = Buffer.from(await Bun.file(resolveStored(doc.currentPath, orgId)).arrayBuffer())
     item.parsed = await parseSpreadsheet(buf as any)
@@ -225,8 +225,8 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
   // A re-analyzed committed doc reuses its stale pre-commit analysis — never offer it again. A
   // superseded one is settled too: its content is already booked under the document that won.
   const alreadyCommitted = doc.status === 'committed' || doc.status === 'superseded'
-  // #1700: „duplicate" alone would answer what the review asks. Without the number, which not every reader may see.
-  const asked = !alreadyCommitted && a?.duplicate?.reason === SUPPLIER_UNSURE ? [SUPPLIER_UNSURE] : []
+  // #1700: „duplicate" alone would answer what the review asks. ⚠ Whole: `duplicate-view#duplicateFor` cuts it for who may not read it.
+  const asked = !alreadyCommitted && asksWhose(a?.duplicate?.reason) ? [`${a.duplicate.reason} (${a.duplicate.number})`] : []
   const warnings: string[] = [...asked, ...(a?.diagnostics?.warnings || [])]
   // Pair each diagnostic with the mapped line it produced. Index alignment is NOT safe: a movement
   // re-emits its lines as [...positive, ...negative] and an order-split invoice pushes several
@@ -459,7 +459,7 @@ export async function analyzeDocFilesBatch(
 function commitItemFor(doc: any, opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: boolean }) {
   const a: any = doc.analysis
   return {
-    fileId: String(doc.fileId), mapped: a.mapped, extraMovements: a.extraMovements, uncertain: !!a.uncertain,
+    fileId: String(doc.fileId), booked: doc.committedIds, mapped: a.mapped, extraMovements: a.extraMovements, uncertain: !!a.uncertain,
     options: { convert: opts.convert ?? true, adjustStock: opts.adjustStock ?? true, createMissingProducts: true, allowDuplicate: opts.allowDuplicate ?? false, takeStatedCosts: opts.takeStatedCosts ?? false },
   }
 }
