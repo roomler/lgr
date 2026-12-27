@@ -3,7 +3,7 @@ import { CONTACT_REQUIRED, contactRequiredKey } from 'config/document-party'
 import { getToken } from '../session/session'
 import { RECORD_ID_MISSING } from './missing-id'
 import { STOCK_REFUSAL_CODES } from './stock-refusals'
-import { SERVER_UPDATING_CODE, setRefusalTranslator, UNEXPECTED_ERROR_CODE } from './useHttpClient'
+import { EARLIER_TRY_CODE, SERVER_UPDATING_CODE, SESSION_CHANGED_CODE, setRefusalTranslator, UNEXPECTED_ERROR_CODE } from './useHttpClient'
 
 /**
  * The app's words for a refusal the server names by its code (`setRefusalTranslator`), in the reader's language.
@@ -32,6 +32,8 @@ const REFUSALS: Record<string, string> = {
   query_timeout: 'common.queryTimeout',
   // FR-20.134: the client sent it again by itself, and the server still did not take it: it never ran.
   [SERVER_UPDATING_CODE]: 'common.serverUpdating',
+  [EARLIER_TRY_CODE]: 'common.earlierTryUnanswered',
+  [SESSION_CHANGED_CODE]: 'common.sessionChanged',
   // #1287: the till's printer is being taken off it, or is just being changed (a 503, which is said here).
   fiscal_device_changing: 'cashRegister.receipt.deviceChanging',
   // #1474: an address whose id cannot name a record: the server's 404 (`services/biz/route-ids.ts`), and the web's own

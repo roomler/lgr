@@ -128,6 +128,7 @@ import { homeController } from './controllers/home.controller.js'
 import { adminNodesController } from './controllers/admin-nodes.controller.js'
 import { addressController, adminAddressesController } from './controllers/address.controller.js'
 import { adminLicencesController } from './controllers/admin-licences.controller.js'
+import { keyWasRead } from 'services/biz/hot-path-key'
 import { licenceController } from './controllers/licence.controller.js'
 import { idpController, idpSignInController } from './controllers/idp.controller.js'
 
@@ -175,7 +176,9 @@ export function createApiApp() {
      * and the sign-out with it. Named here, before the mapping, the type survives the copy into
      * `Headers`. Only plain objects and arrays, which are exactly what Elysia labels JSON.
      */
-    .onAfterHandle({ as: 'global' }, ({ response, set }) => {
+    .onAfterHandle({ as: 'global' }, ({ response, set, headers: asked }) => {
+      // FR-20.134: the route itself answered (what was thrown does not come here), and it knows the request's key.
+      if (keyWasRead(asked)) set.headers['idempotency-key-read'] = '1'
       if (response === null || typeof response !== 'object') return
       const kind = (response as object).constructor?.name
       if (kind !== 'Object' && kind !== 'Array') return

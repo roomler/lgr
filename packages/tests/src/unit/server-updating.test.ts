@@ -167,6 +167,79 @@ it('a request given up on ends the wait itself, not at its end', async () => {
   expect(performance.now() - began).toBeLessThan(2000)
 })
 
+/** Review of #1703: that a later press did not run says nothing of the first, whose answer was lost. */
+describe('a press whose earlier try had no answer', () => {
+  const words = () => setRefusalTranslator((code, data) => refusalWords({ t: k => k, te: () => true }, code, data))
+  /** One key's presses, and what each says: sold, may be recorded, or nothing was done. */
+  function till(...answers: Answer[]) {
+    const { client, sent } = serverSays(...answers)
+    const attempt = createIdempotentAction()
+    const press = async () => {
+      const got = await outcome(client.post('/org/o1/sale', sale, saysLost({ headers: attempt.headers(sale) })))
+      const lost = isOutcomeUnknown(got.error)
+      return !got.error ? (attempt.settle(), 'sold') : attempt.settle(got.error) && lost ? 'may be recorded' : 'final'
+    }
+    return { press, sent }
+  }
+
+  it('a 502, then the hold three times, then the server: one key throughout, and never "nothing was done"', async () => {
+    const stop = words()
+    try {
+      const { press, sent } = till({ status: 502 }, updating(), updating(), updating(), { status: 200 })
+      expect([await press(), await press()]).toEqual(['may be recorded', 'may be recorded'])
+      expect(snackbar.visible).toBe(false)
+      expect(await press()).toBe('sold')
+      expect(sent).toHaveLength(5)
+      expect(new Set(sent.map(s => s.key)).size).toBe(1)
+    } finally {
+      stop()
+    }
+  })
+
+  const beside: Array<[string, Answer]> = [
+    ['a check before the route', { status: 503, data: { code: 'session_check_unavailable' } }],
+    ['a device that moved', { status: 409, data: { code: 'fiscal_holder_moved' } }],
+    ['a till in its update', { status: 409, data: { code: 'till_updating', waits: false } }],
+    ['a right taken away', { status: 403, data: { code: 'capability_required' } }],
+    ['the rate limit', { status: 429 }],
+    ['the server\'s own fault', { status: 500 }],
+    ['an org\'s address whose server is away', { status: 503, data: { code: 'address_offline' } }],
+  ]
+  for (const [what, answer] of beside) {
+    it(`${what} does not end it`, async () => {
+      const { press, sent } = till('no answer', answer, { status: 200 })
+      expect([await press(), await press(), await press()]).toEqual(['may be recorded', 'may be recorded', 'sold'])
+      expect(new Set(sent.map(s => s.key)).size).toBe(1)
+    })
+  }
+
+  it('a refusal by the route, which looked for the key, ends it, and the next press is a new one', async () => {
+    const { press, sent } = till('no answer', { status: 409, data: { code: 'fiscal_device_not_connected' }, headers: { 'idempotency-key-read': '1' } }, { status: 200 })
+    expect([await press(), await press(), await press()]).toEqual(['may be recorded', 'final', 'sold'])
+    expect(sent[1].key).toBe(sent[0].key)
+    expect(sent[2].key).not.toBe(sent[0].key)
+  })
+
+  it('an org\'s address whose server is away may have sent it: the first press too keeps its key', async () => {
+    const { press, sent } = till({ status: 503, data: { code: 'address_offline' } }, { status: 200 })
+    expect([await press(), await press()]).toEqual(['may be recorded', 'sold'])
+    expect(sent[1].key).toBe(sent[0].key)
+  })
+
+  it('a form that shows the server\'s words is told that it may be done, and one with no lost try keeps its own', async () => {
+    const stop = words()
+    try {
+      const { client } = serverSays({ status: 502 }, updating('0'))
+      const attempt = createIdempotentAction()
+      const ask = async () => { const got = await outcome(client.post('/org/o1/pay', sale, { headers: attempt.headers(sale) })); attempt.settle(got.error); return got.error.response.data?.message }
+      await ask()
+      expect(await ask()).toBe('common.earlierTryUnanswered')
+    } finally {
+      stop()
+    }
+  })
+})
+
 /** ⚠ The code says "never sent". Said of a request that may have run, it books a sale twice. */
 it('the ingress says the code the client knows, and nothing else of LGR says it', () => {
   const root = join(import.meta.dir, '../../../..')
@@ -208,6 +281,32 @@ describe('the same person in the same org, or not at all', () => {
     expect(sent.map(s => s.bearer)).toEqual(['', ''])
   })
 
+  /** A token this near its end is renewed before a request goes (`freshToken`). */
+  const nearlyOver = (iid: string) => setSession(token({ id: `m-${iid}`, iid, orgId: 'o1', n: Math.random(), exp: Math.floor(Date.now() / 1000) + 5 }), { id: 'o1', slug: 'o1', name: 'o1' } as any)
+  for (const [what, first] of [['a request sent again', [updating()]], ['a first send', []]] as const) {
+    it(`${what}, another cashier signed in while its token was renewed: never sent as theirs`, async () => {
+      const realFetch = globalThis.fetch
+      g.fetch = async () => { await new Promise(r => realTimeout(r, 20)); signIn('p2'); return new Response('{}', { status: 503 }) }
+      try {
+        if (first.length) meanwhile = () => nearlyOver('p1')
+        else nearlyOver('p1')
+        const { client, sent } = serverSays(...first, { status: 200 })
+        const got = await outcome(client.post('/org/o1/sale', sale))
+        expect(sent).toHaveLength(first.length)
+        expect(got.status).toBe(first.length ? 503 : 409)
+        expect(got.error.response.data.code).toBe(first.length ? 'server_updating' : 'session_changed')
+      } finally {
+        g.fetch = realFetch
+      }
+    })
+  }
+
+  it('a sign-out in the hold is sent once: the tab stays signed in until its answer', async () => {
+    const { client, sent } = serverSays(updating())
+    expect((await outcome(client.post('/auth/logout'))).status).toBe(503)
+    expect(sent).toHaveLength(1)
+  })
+
   it('and not once somebody is: it was nobody\'s request', async () => {
     setSession('', null)
     const { client, sent } = serverSays(updating(), { status: 200 })
@@ -217,6 +316,13 @@ describe('the same person in the same org, or not at all', () => {
 })
 
 describe('the words of the code', () => {
+  for (const [lang, cat] of Object.entries({ en, bg, de, mk } as Record<string, any>)) {
+    it(`${lang}: an earlier try with no answer, and a session that changed, have theirs`, () => {
+      const say = (code: string) => refusalWords({ t: k => String(k.split('.').reduce((o: any, p) => o?.[p], cat) ?? k), te: () => true }, code)
+      expect([say('earlier_try_unanswered'), say('session_changed')]).toEqual([cat.common.earlierTryUnanswered, cat.common.sessionChanged])
+      expect(cat.common.earlierTryUnanswered.length * cat.common.sessionChanged.length).toBeGreaterThan(0)
+    })
+  }
   for (const [lang, cat] of Object.entries({ en, bg, de, mk } as Record<string, any>)) {
     it(`${lang}: has its own sentence`, () => {
       const said = refusalWords({ t: k => String(k.split('.').reduce((o: any, p) => o?.[p], cat) ?? k), te: () => true }, 'server_updating')

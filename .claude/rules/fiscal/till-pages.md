@@ -145,6 +145,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   all day would be asked for every 2 seconds all day. A sale refused for it begins the minute again.
 - ⚠ **Never two reads at once** (`look` waits for the one under way and then reads anew): in the ingress's hold a read takes tens of
   seconds, and an older answer that lands last greys the pay button. Ask through `printerReads`, never `readPrinter` itself.
+- ⚠ **A read is given up on after 45 seconds** (`READ_DEADLINE_MS`, above the 40 of a request sent again in the hold): a server that lost its power
+  leaves it open for ever, and no other is asked beside it. Hand its signal on to the request.
 - A repeat of a failed read in that minute is quiet (`quietly`), or a server that is away is an error toast every 2 seconds.
 
 ## The sale page takes the build served by itself (FR-20.129, #1293)

@@ -68,4 +68,36 @@ test.describe('A sale pressed while the server restarts', () => {
     expect(keys).toHaveLength(4)
     expect(await salesOfTheSession()).toBe(1)
   })
+
+  test('a sale made whose answer was lost, pressed again into the restart: it stays "may be recorded", and the third press gets that sale', async ({ page }) => {
+    const keys: string[] = []
+    await page.route('**/trade/pos/session/*/transaction', async (route) => {
+      keys.push(route.request().headers()['idempotency-key'])
+      if (keys.length === 1) {
+        // The server makes the sale and dies before it answers: the ingress says 502.
+        expect((await route.fetch()).status()).toBe(200)
+        return route.fulfill({ status: 502, body: 'The server is starting or restarting. Try again in a moment.' })
+      }
+      if (keys.length <= 4) return route.fulfill({ status: 503, headers: { 'retry-after': '1' }, json: { code: 'server_updating', detail: 'x' } })
+      return route.continue()
+    })
+    await page.getByTestId('register-card').first().click()
+    const pay = page.getByTestId('complete-sale')
+    await pay.click()
+    await expect(page.getByTestId('sale-unknown')).toContainText('the sale may already be recorded', { timeout: 15000 })
+
+    await pay.click()
+    await expect.poll(() => keys.length, { timeout: 15000 }).toBe(4)
+    await expect(pay).toBeEnabled({ timeout: 15000 })
+    await expect(page.getByTestId('sale-unknown')).toContainText('the sale may already be recorded')
+    await expect(page.locator('.v-snackbar').filter({ hasText: 'Nothing was done' })).toHaveCount(0)
+    // Still held as it was sent: the catalog is away, and nothing can be added to the basket.
+    await expect(page.getByTestId('register-card')).toHaveCount(0)
+
+    await pay.click()
+    await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15000 })
+    expect(new Set(keys).size).toBe(1)
+    await expect(page.getByTestId('sale-unknown')).toHaveCount(0)
+    expect(await salesOfTheSession()).toBe(1)
+  })
 })

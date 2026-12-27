@@ -4554,5 +4554,11 @@ them reached the API. The page showed an error, and the cashier pressed again.
 - **The sale page reads its printer every 2 seconds for a minute after it went away** (`pos/device-reads.ts`), or after a sale was
   refused for it, then every 15 again. A printer that is off all day costs lgrai.app 26 reads more, once, beside the 240 an hour that
   the page makes as it is. One that comes and goes without end costs at most 30 a minute from its till.
-- Tests: `unit/server-updating`, `unit/device-reads`, `ingress.rs` and `tunnel.rs`, `e2e/till-held-sale`, `e2e/pos-printer-gate`.
+- **What the review of #1703 found, mended before the merge.** A sale whose answer was lost, pressed again into the hold, was told "Nothing was
+  done" and lost its key: the third press booked the basket a second time. A lost key now ends only on an answer that says its route
+  read it (`idempotency-key-read`), or with the person's own way out. The basket, the notice and the key of every form that has one hold
+  till then, and such a form says that it may be done already. `address_offline` leaves the outcome unknown from the first press on.
+  A device read that never ended stopped all others: it is given up on after 45 seconds. A sign-in while a token was renewed sent the
+  request as the other person: it is not sent. A sign-out is not sent again, so it ends in the 10 seconds it took before.
+- Tests: `unit/server-updating`, `unit/device-reads`, `idempotency-key-read.flow`, `ingress.rs` and `tunnel.rs`, `e2e/till-held-sale`, `e2e/pos-printer-gate`.
 - Not built here: a sale that outlives its page, and the devices of an API that was ended hard (steps 2 and 3).

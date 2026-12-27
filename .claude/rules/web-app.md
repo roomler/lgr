@@ -323,6 +323,11 @@ their next write or the backfill, whose config declares the parts, puts them bac
   alone: an org's address answers 503 with one after a sale that may have run (`address_offline`). ⚠ Nothing but the ingress may say
   the code, or a sale is booked twice (`unit/server-updating.test.ts`). ⚠ It goes only to a client whose `Accept` names JSON and no
   page: LGR Desktop reads any code it does not know as "refused", and tries once a minute.
+- ⚠ **Once a try of a key had no answer, only an answer about the key ends it** (FR-20.134, `idempotency.ts`): the header `idempotency-key-read`, which
+  `api.ts` puts on whatever a route that called `readIdempotencyKey` returns (not what it throws). `server_updating`, a 401, a rate limit say that THIS
+  try did not run. So `settle` says whether the outcome is unknown: never judge it by the status. A new route with a key looks for what
+  the key made before it refuses.
+- ⚠ **A request belongs to the person and org it was asked for**: a sign-in while its token is renewed ends it (`session_changed`), never sent.
 - Each module (`web/src/modules/<id>`) imports `ui-shell` for the shared app shell (top bar, app switcher, org selector, user menu)
 - Each module imports `ui-shared` for composables, Vuetify/i18n plugins
 - Each module declares its routes in its manifest; `web` composes them into the one router

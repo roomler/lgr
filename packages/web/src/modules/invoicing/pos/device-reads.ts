@@ -14,13 +14,18 @@ export const SOON_MS = 2_000
  * away, never from the last read that found it so. It costs 26 reads more, each time a printer goes.
  */
 export const SOON_FOR_MS = 60_000
+/**
+ * ⚠ A read with no answer is given up on, or no other is asked until the page is loaded again: a server that lost its
+ * power leaves the connection open. Past the 40 seconds a read may wait in the ingress's hold, sent again twice.
+ */
+export const READ_DEADLINE_MS = 45_000
 
 export interface DeviceReadsEnv<Timer> {
   now: () => number
   after: (ms: number, go: () => void) => Timer
   cancel: (timer: Timer) => void
-  /** One read. It throws when it got no answer. `quiet`: the failure before it was said already. */
-  read: (quiet: boolean) => Promise<DeviceSeen>
+  /** One read. It throws when it got no answer. `quiet`: the failure before it was said already. `givenUp`: its deadline passed. */
+  read: (quiet: boolean, givenUp: AbortSignal) => Promise<DeviceSeen>
 }
 
 export function createDeviceReads<Timer>(env: DeviceReadsEnv<Timer>) {
@@ -55,13 +60,22 @@ export function createDeviceReads<Timer>(env: DeviceReadsEnv<Timer>) {
   function ask(quiet: boolean): Promise<void> {
     if (stopped) return Promise.resolve()
     reading = (async () => {
+      const read = new AbortController()
+      let late: Timer | undefined
       try {
-        const seen = await env.read(quiet)
+        const deadline = new Promise<never>((_, reject) => {
+          late = env.after(READ_DEADLINE_MS, () => {
+            read.abort()
+            reject(new Error('no answer in time'))
+          })
+        })
+        const seen = await Promise.race([env.read(quiet, read.signal), deadline])
         failed = false
         found(seen)
       } catch {
         failed = true // what was known stays
       } finally {
+        if (late !== undefined) env.cancel(late)
         reading = null
       }
     })()

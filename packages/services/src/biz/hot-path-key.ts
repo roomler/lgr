@@ -36,8 +36,17 @@ export function readIdempotencyKey(headers: Record<string, string | undefined>):
   if (!KEY_PATTERN.test(raw)) {
     throw new IdempotencyError(400, 'idempotency_key_invalid', 'Idempotency-Key must be 8–128 characters of A–Z a–z 0–9 . _ : -')
   }
+  read.add(headers)
   return raw
 }
+
+const read = new WeakSet<object>()
+
+/**
+ * Whether the route read this request's key, and so its answer is about it. Said to the client in a header: once a try had no
+ * answer, a till ends the attempt only on such an answer (FR-20.134). ⚠ So a route looks for what the key made before it refuses.
+ */
+export const keyWasRead = (headers: object): boolean => read.has(headers)
 
 /** JSON with object keys sorted at every depth, so two equal bodies always hash the same. */
 function stable(value: unknown): string {

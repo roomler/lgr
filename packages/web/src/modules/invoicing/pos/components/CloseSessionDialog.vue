@@ -278,7 +278,7 @@ import { formatMoney } from 'ui-shared/format'
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { closePosSession, getClosePreview, printSessionReport, type ClosePreview, type LgrsZ } from '../../api/pos'
-import { createIdempotentAction, isOutcomeUnknown } from 'ui-shared/composables/idempotency'
+import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { receiptRefusalMessage, sessionReportError, zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { otherDevicesOwing, type OtherDevice } from 'ui-shared/cash-register/other-devices'
@@ -470,10 +470,10 @@ async function submit() {
     }
   } catch (e: any) {
     // An unanswered attempt keeps its key: closing again returns that close, never a second Z-report.
-    attempt.settle(e)
+    const unknown = attempt.settle(e)
     // ⚠ With no answer nobody knows: a Z runs for longer than a request is let wait, so that close may be running
     // now. Read as "still open", the next sale went into a session whose day had been counted.
-    if (isOutcomeUnknown(e)) {
+    if (unknown) {
       result.value = { kind: 'unknown', title: t('pos.close.outcomeUnknownTitle'), detail: t('pos.close.outcomeUnknown') }
       return
     }

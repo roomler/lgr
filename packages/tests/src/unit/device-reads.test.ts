@@ -12,6 +12,7 @@ let ids = 0
 let asked: Array<{ at: number; quiet: boolean }> = []
 let seen: () => DeviceSeen | Promise<DeviceSeen>
 let reads: ReturnType<typeof createDeviceReads>
+let signals: AbortSignal[] = []
 
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
 /** The clock goes on by `ms`, each timer at its moment. */
@@ -35,12 +36,13 @@ beforeEach(() => {
   clock = 0
   timers = []
   asked = []
+  signals = []
   seen = () => 'here'
   reads = createDeviceReads({
     now: () => clock,
     after: (ms, go) => { const id = ++ids; timers.push({ id, at: clock + ms, go }); return id },
     cancel: (id) => { timers = timers.filter(t => t.id !== id) },
-    read: async (quiet) => { asked.push({ at: clock, quiet }); return seen() },
+    read: async (quiet, givenUp) => { asked.push({ at: clock, quiet }); signals.push(givenUp); return seen() },
   })
   reads.start()
 })
@@ -140,6 +142,40 @@ describe('one read at a time', () => {
     since(0)
     await pass(14_000)
     expect(asked).toEqual([])
+  })
+})
+
+describe('a read that never ends', () => {
+  it('is given up on after 45 seconds, and the next goes with the clock\'s next turn', async () => {
+    seen = () => new Promise(() => {})
+    await pass(15_000)
+    expect(since(0)).toEqual([15_000])
+    await pass(44_000)
+    expect([asked.length, signals[0].aborted]).toEqual([0, false])
+    seen = () => 'here'
+    await pass(1000)
+    expect(signals[0].aborted).toBe(true)
+    await pass(30_000)
+    expect(since(0)).toEqual([60_000, 75_000, 90_000])
+  })
+
+  it('and whoever asks meanwhile has an answer then, not after it for ever', async () => {
+    seen = () => new Promise(() => {})
+    void reads.look()
+    await settle()
+    let told = 0
+    void reads.look().then(() => told++)
+    seen = () => 'here'
+    await pass(45_000)
+    // The hung one, the one asked for, and the 15 seconds' own.
+    expect([asked.length, told]).toEqual([3, 1])
+  })
+
+  it('one that answered leaves no deadline behind', async () => {
+    await pass(15_000)
+    expect(signals[0].aborted).toBe(false)
+    await pass(60_000)
+    expect(signals[0].aborted).toBe(false)
   })
 })
 
