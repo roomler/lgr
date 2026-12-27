@@ -7,6 +7,24 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## *Release again* lets one other till with a printer try the version (2026-12-27, FR-20.128, #1672)
+
+In a shop where every till has a fiscal printer, the first till took a version and went back, perhaps only because the power
+went. An administrator pressed *Release again*, and nothing happened for good: the till that went back refuses the version, and
+every other one waited for a printer proven under it, which no till could give. Only a newer version ended it, and the page
+did not say so. Found by the review of the lab lane `till-check`.
+
+- *Release again* begins the order afresh: one other till with a printer is the first, its way back kept; the rest wait for its
+  turn, then for its printer. It goes back too: stopped again, and the next press lets the next one try.
+- Never two unproven at once: a till that still runs the version, or began to install it and was not heard from since, holds the
+  others after the press as before it. The record keeps the turns taken before the press, and loses none of them.
+- A shell from before the turn, on a till with a printer, was given the version by its manifest whatever the others waited for.
+  It waits as they do now.
+- A first till named that failed is the first no more after the press: the others waited for it.
+- The Desktops page says which till holds the others and what ends it, and which tills went back and do not take the version
+  again by themselves, in the four languages.
+- *Go on without it*, on a till silent at `started`, changes nothing here: that till runs the version, unproven.
+
 ## A Windows server says who takes its address, and that a restart waits (2026-12-26, FR-20.130, B34, #1103)
 
 **The requirement (FR-20.130):** a Windows server says that another machine had its LAN address when the computer started or the

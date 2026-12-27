@@ -175,17 +175,20 @@ describe('#1672: never two unproven tills with a printer at once', () => {
     expect(await w.says(w.b)).toBe('yes')
   })
 
-  it('a till that runs the version still holds them after *Release again*, until it reports another', async () => {
-    const w = await shop()
-    const a = await w.installed(w.a)
-    await endTillTurn(w.orgId, w.a.id, Date.now() + 16 * MIN)
-    await stopRollout(w.orgId, V)
-    await w.release()
-    expect(await w.says(w.b)).toBe('printer_unproven')
-    expect((await w.page()).printerHeld).toEqual([{ desktopId: w.a.id, why: 'runs' }])
-    await w.runs(w.a, X)
-    expect(await w.says(w.b)).toBe('yes')
-    expect(a).toBeTruthy()
+  it('a till that runs the version still holds them after *Release again*, until it reports another, or is revoked', async () => {
+    for (const how of ['another', 'revoked'] as const) {
+      const w = await shop()
+      await w.installed(w.a)
+      await endTillTurn(w.orgId, w.a.id, Date.now() + 16 * MIN)
+      await stopRollout(w.orgId, V)
+      await w.release()
+      expect(await w.says(w.b)).toBe('printer_unproven')
+      expect((await w.page()).printerHeld).toEqual([{ desktopId: w.a.id, why: 'runs' }])
+      if (how === 'another') await w.runs(w.a, X)
+      else await revokeDesktop(w.orgId, w.a.id, w.b.id)
+      expect({ how, b: await w.says(w.b) }).toEqual({ how, b: 'yes' })
+      await clearCollections()
+    }
   })
 
   it('one that began to install and was not heard since holds them too: until it is heard, or revoked', async () => {
@@ -229,6 +232,8 @@ describe('#1672: never two unproven tills with a printer at once', () => {
     const w = await released()
     const b = await w.installed(w.b)
     await w.said(w.b, check('held', { turn: b }))
+    // E was told to wait for a printer before, and has not asked since: the page says what holds them all, once.
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $push: { waiting: { desktopId: w.e.id, since: new Date(), reason: 'printer_unproven' } } })
     await stopRollout(w.orgId, V)
     await w.release()
     expect(await w.says(w.d)).toBe('held')
@@ -304,8 +309,11 @@ describe('#1672: the Desktops page says why nothing moves', () => {
     await w.runs(w.a, V)
     expect((await w.page()).wentBack).toEqual([])
     await w.runs(w.a, X)
+    expect(await w.says(w.a)).toBe('yes')
+    expect((await w.page()).wentBack).toEqual([])
     await stopRollout(w.orgId, V)
     expect((await w.page()).wentBack).toEqual([])
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $set: { turn: null }, $inc: { rev: 1 } })
     await w.release()
     expect((await w.page()).wentBack).toEqual([w.a.id])
     await revokeDesktop(w.orgId, w.a.id, w.b.id)

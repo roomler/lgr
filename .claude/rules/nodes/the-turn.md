@@ -39,6 +39,9 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   comes late seals a yes nobody keeps. ⚠ A report with no `turn` word frees nothing: a shell from before #1540 can keep its printer shut and say none.
 - ⚠ **`deviceTillTook` alone proves nothing** (#1541): read it through `deviceTillTookIt`. A way to end a turn with
   nothing installed goes through `tookAfter`/`tookAfterEnd`; where nobody can say, it counts as installed.
+- ⚠ **Release again begins the order afresh** (#1672, `orderAfresh`, `tookBefore`): a turn taken before it (`tookBeforeRelease`)
+  counts only while its till may still run the version. Never clear `deviceTook` there: a till that runs it unproven would get a
+  second one beside it. A new cause to hold the tills with a printer says on the page what ends it (`printerHeld`).
 - ⚠ **One turn per org, whatever its version** (mend 2): the turn lives on its version's record, and the unique
   `one_turn_per_org` (`{orgId: -1}`, partial on `turn.name`) lets one record of an org keep one. Every way to take a
   turn (`askTurn`, `legacyManifestTurn`, the cloud's at its start) refuses while another record keeps a turn not
@@ -223,18 +226,15 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   proof over a `shell` one.
   - ⚠ **A device's proof goes with a till that goes back** (#1476 mend 1, `dropDeviceProof`). It is written at
     `started`, before the verdict, so a till that then says `back` or `failed` (or `started` under the version it went
-    back to) leaves it behind: before the mend, *Release again* gave the next device till `yes` on a failed till's
-    answer. `takeTurnWord` drops a `device_status` proof FROM that till unless it is in `passed`, in its own write after
+    back to) leaves it behind. `takeTurnWord` drops a `device_status` proof FROM that till unless it is in `passed`, in its own write after
     the word's (a proof that landed after the word's read made its compare-and-set lose: mend 3's proof moves `rev`), and
     `releaseAgain` drops every `device_status` proof whose till is not in `passed` first. Never drop a `shell` proof,
     and never let a new way to end a turn as failed or gone back skip the drop.
   - ⚠ **A proof counts only from a till that passed; the drops are hygiene** (#1476 mend 2, `printerProven`). Every
     reader of `printerAnswered` reads it through `till-turn.service.ts#printerProven(record, now)`: a `device_status`
     proof counts only while its till is in the version's `passed` (or holds a legacy turn at `started` run out, a pass
-    the next write keeps, `passOfFreed`). Why: the drops cover only the words taken on a turn the till still holds,
-    and a turn ended another way left the proof (*Go on without it* or *End this till's turn* at `started`, then the
-    till's `back` or `started` on its old turn hit the earlier-turn return, so the next device till got `yes`). The
-    readers today: `askTurn`'s `printer_unproven` and `provePrinterByDevice`'s "already proven" (a proof that counts
+    the next write keeps, `passOfFreed`). The
+    readers today: `askTurn`'s and `legacyManifestTurn`'s `printer_unproven`, and `provePrinterByDevice`'s "already proven" (a proof that counts
     for nobody gives way to a till that passed). Never read `r.printerAnswered` raw, in a query or in code, for a
     till's turn. `takeTurnWord`'s earlier-turn path drops one too (`back`, `failed`, `started` under another version,
     where the till holds no turn and did not pass), as hygiene.
@@ -249,7 +249,7 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
     still decides by `printerProven`, never the flag.
   - ⚠ **A waiting till keeps its LATEST answer** (#1476 mend 3, `keepWaiting`): its reason and its time are updated, so
     a till that first waited `turn_held` and then `printer_unproven` is told when the proof lands (`provePrinterByDevice`
-    tells only `printer_unproven` waiters). Before, it stayed `turn_held` and waited its 60 s.
+    tells only `printer_unproven` waiters).
 - ⚠ **The hub asks an updated till's device its status itself** (#1526, `websocket/till-printer-ask.ts`), set going by the
   bridge's registration in the process that holds it, never by the shell's word (it may reach another process). Only
   `getStatus`, only with the device's turn free and no fiscal command in flight, and after the first 2 minutes only
