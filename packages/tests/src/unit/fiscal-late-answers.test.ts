@@ -124,6 +124,8 @@ const DEVICES: [string, Step[]][] = [
   ['a late answer to the very first command', [silence(1), [zNo(2), [ackNo(1), ackNo(2)], 1]]],
   ['a late answer, and a NAK behind it', [silence(1), [zNo(2), [ackNo(1), NAK], -1]]],
   ['an answer said again, once the numbers count', [...COUNTS, [zNo(3), [ackNo(2), ackNo(3)], 1]]],
+  ['an ACK frame, and its data once the next command waits', [[statusNo(1), [ackNo(1)], 0], [zNo(2), [tremolSays(statusNo(1), 'x'), ackNo(2)], 1]]],
+  ['one number in the frames with data, whatever the command', [[statusNo(1), [tremolSays(statusNo(1), 'x')], 0], [zNo(2), [buildTremolFrame(1, TREMOL_CMD.DAILY_REPORT, 'x')], 0]]],
   ['right once is not enough', [right(1), [zNo(2), [ackNo(1)], 0]]],
   ['right twice under one number is right once', [right(1), right(1), [zNo(2), [ackNo(1)], 0]]],
   ['a wrong one between two right ones', [right(1), [zNo(2), [ackNo(9)], 0], right(3), [zNo(4), [ackNo(9)], 0]]],

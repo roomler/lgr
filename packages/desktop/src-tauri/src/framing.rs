@@ -235,6 +235,8 @@ pub struct DeviceNumbers {
     /// Commands in a row that heard only what was dropped.
     missed: u8,
     given_up: Vec<GivenUp>,
+    /// The number and the command answered last: its data may still come behind its ACK frame.
+    answered: Option<(u8, u8)>,
 }
 
 impl DeviceNumbers {
@@ -292,6 +294,7 @@ impl<'a> Asked<'a> {
         // The device does one command after the other, so whatever came before this one is over.
         self.numbers.given_up.clear();
         self.numbers.missed = 0;
+        self.numbers.answered = Some((self.number, self.command));
         Some(if self.strict { left.into_iter().flat_map(|f| bytes[f.at].to_vec()).collect() } else { bytes.to_vec() })
     }
 
@@ -304,7 +307,11 @@ impl<'a> Asked<'a> {
         } else {
             self.late.iter_mut().find(|(c, _)| frame.names(c.number, c.command))
         };
-        if !own && late.is_none() {
+        // ⚠ Told by its command too: a device that always says one number says the command it was asked.
+        let rest = *right != Right::NotOurs
+            && frame.command.is_some_and(|c| c != self.command)
+            && self.numbers.answered.is_some_and(|(n, c)| frame.names(n, c));
+        if !own && late.is_none() && !rest {
             if *right == Right::Counts {
                 return true;
             }
@@ -657,6 +664,8 @@ mod tests {
             ("a late answer to the very first command", vec![silence(1), Ask(z(2), vec![ok(1), ok(2)], Some(1))]),
             ("a late answer, and a NAK behind it", vec![silence(1), Ask(z(2), vec![ok(1), nak()], None)]),
             ("an answer said again, once the numbers count", vec![right(1), right(2), Ask(z(3), vec![ok(2), ok(3)], Some(1))]),
+            ("an ACK frame, and its data once the next command waits", vec![Ask(status(1), vec![ok(1)], Some(0)), Ask(z(2), vec![status(1), ok(2)], Some(1))]),
+            ("one number in the frames with data, whatever the command", vec![Ask(status(1), vec![status(1)], Some(0)), hears(2, z(1), true)]),
             ("right once is not enough", vec![right(1), hears(2, ok(1), true)]),
             ("right twice under one number is right once", vec![right(1), right(1), hears(2, ok(1), true)]),
             ("a wrong one between two right ones", vec![right(1), hears(2, ok(9), true), right(3), hears(4, ok(9), true)]),

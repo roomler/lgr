@@ -19,6 +19,7 @@
  *  2. An intact frame whose number counts and names another command is dropped, and the wait goes on inside the same budget.
  *  3. So is one that names a command given up in the last `DOUBT_MS`, before the number counts too, unless the device has said a wrong
  *     one: a late answer is itself the number given back. Taken once: said again, it is the device's habit.
+ *     And one with data that names the command answered just before, where this is another command: a device may say its ACK frame first.
  *  4. Behind a command that was given up (`DOUBT_MS`), or behind a frame that was dropped, what names nobody is dropped too, the first only
  *     where a number of the device counts. Anywhere else it is read as it always was.
  *  5. Two commands in a row that heard nothing but what was dropped: the numbers are not ours after all, and count no more.
@@ -94,6 +95,8 @@ export class DeviceNumbers {
   readonly kinds = { ack: { right: NOTHING, last: -1 }, data: { right: NOTHING, last: -1 } }
   /** Commands in a row that heard only what was dropped. */
   missed = 0
+  /** The command answered last: its data may still come behind its ACK frame. */
+  answered: { number: number; command: number } | null = null
 
   constructor(readonly unanswered: Unanswered = { list: [] }) {}
 
@@ -143,6 +146,7 @@ export class Asked {
     // The device does one command after the other, so whatever came before this one is over.
     this.numbers.unanswered.list = []
     this.numbers.missed = 0
+    this.numbers.answered = { number: this.request[2], command: this.request[3] }
     return this.strict ? Uint8Array.from(left.flatMap(f => [...bytes.subarray(f.from, f.to)])) : bytes
   }
 
@@ -152,7 +156,10 @@ export class Asked {
     const kind = this.numbers.kinds[f.kind]
     const own = names(this.request[2], this.request[3])
     const late = own || kind.right === NOT_OURS ? undefined : this.late.find(c => names(c.number, c.command))
-    if (!own && !late) {
+    // ⚠ Told by its command too: a device that always says one number says the command it was asked.
+    const last = this.numbers.answered
+    const rest = kind.right !== NOT_OURS && !!last && f.command !== null && f.command !== this.request[3] && names(last.number, last.command)
+    if (!own && !late && !rest) {
       if (kind.right === COUNTS) return true
       kind.right = NOT_OURS
       return false
