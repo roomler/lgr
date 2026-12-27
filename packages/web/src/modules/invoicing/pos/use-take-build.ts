@@ -4,6 +4,7 @@ import { newIdempotencyKey } from 'ui-shared/composables/idempotency'
 import { hasUnsavedWork } from 'ui-shared/session/switch-guards'
 import { otherBuild, pageBuild, pageServedNow, reloadNow, requestsUnderWay, servedNow } from '../../../stale'
 import { askPageReload, givePageReloadBack, listFiscalDevices } from '../api/fiscal-devices'
+import { createMissedScans } from './missed-scans'
 import { ANSWER_MS, createBuildTaker, mayLoad, withLoad, type Load, type TakeBuildEnv } from './take-build'
 
 /** The loads this tab has made by itself (`Load`). Kept across the load, and gone with the tab. */
@@ -35,10 +36,28 @@ async function answered<T>(ask: (signal: AbortSignal) => Promise<T>, refused: T,
 
 /**
  * FR-20.129: the sale page takes the build served between two sales (`take-build.ts` decides when). `inHand`: what the
- * page holds. `leaving`: right before the load.
+ * page holds. `leaving`: right before the load. `scansMissed`: something was scanned while a load by itself was under way, and it is in
+ * no cart (`missed-scans.ts`); the page says so until the cashier has read it.
  */
 export function useTakeBuild(page: { inHand: () => boolean; leaving: () => void }) {
   const takingBuild = ref(false)
+  const scansMissed = ref(false)
+  const missed = createMissedScans({
+    // Asked for at each use: a browser that blocks storage throws at the name itself.
+    storage: { getItem: k => sessionStorage.getItem(k), setItem: (k, v) => sessionStorage.setItem(k, v), removeItem: k => sessionStorage.removeItem(k) },
+    wall: () => Date.now(),
+    listen: on => window.addEventListener('keydown', on, true),
+    unlisten: on => window.removeEventListener('keydown', on, true),
+  })
+  /** What a load by itself missed, once this page takes scans again: after that load, or when it was called off. */
+  function takesScans(): { loaded: boolean } {
+    // The page's own first lines listened until now (`web/index.html`).
+    const early = (window as { lgrMissedScan?: (e: KeyboardEvent) => void }).lgrMissedScan
+    if (early) window.removeEventListener('keydown', early, true)
+    const said = missed.end()
+    if (said.missed) scansMissed.value = true
+    return said
+  }
   let deviceId = ''
 
   const env: TakeBuildEnv = {
@@ -90,7 +109,9 @@ export function useTakeBuild(page: { inHand: () => boolean; leaving: () => void 
     },
     going(is) {
       takingBuild.value = is
-      if (is) try { page.leaving() } catch { /* the last sale is not kept: its document is */ }
+      if (!is) return void takesScans()
+      missed.begin(scansMissed.value)
+      try { page.leaving() } catch { /* the last sale is not kept: its document is */ }
     },
     reload: reloadNow,
     callOff: () => window.stop(),
@@ -113,5 +134,5 @@ export function useTakeBuild(page: { inHand: () => boolean; leaving: () => void 
     left = true
     taker.leave()
   })
-  return { takingBuild, saleDone: taker.saleDone }
+  return { takingBuild, saleDone: taker.saleDone, scansMissed, takesScans, scanMissed: missed.note }
 }

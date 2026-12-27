@@ -3318,6 +3318,7 @@
       "notPrinted": "Nothing was printed: no fiscal device is connected to this till"
     },
     "takingBuild": "Loading the new version of LGR…",
+    "scansMissed": "Articles scanned while the new version of LGR was loading are not in the cart. Scan them again.",
     "saleOutcomeUnknown": "No answer from the server — the sale may already be recorded. Press Complete Sale again: it will not ring the basket up twice. The basket stays locked until then.",
     "printerDisconnected": "Disconnected",
     "receiptNotPrinted": "Sale saved, but the receipt was NOT printed: {reason}",
