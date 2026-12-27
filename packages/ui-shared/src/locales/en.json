@@ -6420,6 +6420,7 @@
       "loss": "Changes made on the server after {when} are not on lgrai.app. If that server is still running, it may issue invoice numbers that lgrai.app will issue again.",
       "lossUnknown": "lgrai.app holds no change from this server.",
       "files": "{missing} of the organization's files are not on lgrai.app.",
+      "sendsAll": "This server is linked at Control. If it comes back after the promotion, it sends lgrai.app, by itself, everything it holds of the organization: all documents, all files and the audit trail.",
       "hardware": "What happened to the server",
       "hardwareOff": "It is switched off",
       "hardwareDestroyed": "It is destroyed, or gone for good",
@@ -6535,6 +6536,7 @@
       },
       "counts": "Documents: {documents} · deleted: {deleted} · files: {files}",
       "missingFiles": "{n} files the server could not send",
+      "everything": "The server's record of its changes was not complete, so it sent every document of the organization. A document deleted at the site may be missing from the deletions listed here: ask there what was deleted.",
       "collisions": "Numbers lgrai.app has since given to other documents: {n}. Each is resolved by a credit note and a new number, never by an edit.",
       "legalTitle": "Sales and invoices",
       "noLegal": "No sales or invoices in it",
@@ -6545,10 +6547,11 @@
       "onGlobalLabel": "On lgrai.app",
       "onGlobal": {
         "absent": "New",
+        "same": "Already here",
         "same_id": "Already here, changed after the cutoff",
         "collision": "Number taken by another document"
       },
-      "truncated": "Only the first 5,000 are listed here.",
+      "truncated": "Only the last 5,000 of {total} are listed here. The import goes through all of them.",
       "import": {
         "action": "Bring into the books",
         "title": "Bring what {name} did after the cutoff into the books",

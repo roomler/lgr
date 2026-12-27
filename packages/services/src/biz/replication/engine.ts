@@ -9,14 +9,14 @@
  *
  * ⚠ It follows the link, read from the supervisor's registration (`LGR_REGISTRATION_FILE`) every few
  * seconds: on at Full, off at Control or unregistered, since a master linked at Control sends no
- * business data anywhere (FR-20.54) and journaling every write there would cost a write for nothing.
+ * business data anywhere (FR-20.54), but for the export of a replaced server (FR-20.84), and journaling every write there would cost a write for nothing.
  * Going down from Full stops the stream; the journal stays, so going back up continues it.
  * `LGR_REPLICATION=on|off` overrides the link either way.
  */
 import { readFileSync } from 'node:fs'
 import { config, nodeRole } from 'config'
 import { logger } from '../../logger/logger.js'
-import { enableOrgs, engineDoc, ensureCapturable, establishToken, holderId, LeaseLostError, noteFailed, releaseLease, tail, takeLease } from './capture.js'
+import { enableOrgs, engineDoc, ensureCapturable, establishToken, failingNow, holderId, LeaseLostError, noteFailed, releaseLease, tail, takeLease } from './capture.js'
 
 const me = holderId()
 let running: Promise<void> | null = null
@@ -103,9 +103,10 @@ export async function captureTick(): Promise<{ tailing: boolean; enabled: number
   // Seeded after the stream's starting point is saved: a write during the seed is in the stream. ⚠ The epoch and the
   // starting point are read together: lost history takes the point away with the epoch it raises, and until the tailer
   // has saved a new one, a write made behind the seeding would be in neither (#1681). The next tick seeds.
-  const { journalEpoch, resumeToken, failing } = await engineDoc(db)
+  const { journalEpoch, resumeToken, failing: noted } = await engineDoc(db)
   const fresh = resumeToken ? await enableOrgs(db, await homeOrgIds(), journalEpoch) : []
   // #1681: a tailer that ends with an error at every batch starts again at every tick: the job says that it fails.
+  const failing = failingNow(noted)
   if (failing) throw new Error(`no change is journaled since ${failing.since.toISOString()}, tried again at every tick: ${failing.error}`)
   return { tailing: true, enabled: fresh.length }
 }

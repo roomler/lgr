@@ -13,7 +13,7 @@
  *   not what the row says are refused here, before the shop's uplink carries them. Global checks
  *   again at the end, whoever sent them.
  * - **Only an org homed here, linked at Full.** At Control no business data leaves the building
- *   (FR-20.54), files least of all.
+ *   (FR-20.54), files least of all, but for the export of a replaced server (FR-20.84).
  */
 import { createHash } from 'node:crypto'
 import { stat } from 'node:fs/promises'

@@ -489,7 +489,9 @@ and open the link it prints in a browser on that machine. It works only there (`
 only until setup is complete. The page asks, in order:
 
 1. **How the server links to lgrai.app.** Air-gapped (never connects), or registered at Control or
-   Full with a code an admin of the organization mints on lgrai.app's Servers page.
+   Full with a code an admin of the organization mints on lgrai.app's Servers page. At Control no
+   business data leaves the building on its own, with one exception: a server that lgrai.app's copy
+   replaced, and that comes back, sends lgrai.app everything it holds of the organization.
 2. **The organization.** Air-gapped: you create it here, with its first administrator, who is
    active at once (an air-gapped server has no mail to activate anyone with: holding the setup link
    is the proof). Linked: an admin moves the organization here from the Servers page on lgrai.app,
