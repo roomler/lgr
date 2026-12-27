@@ -84,6 +84,8 @@ export interface IServerNode extends Omit<Document, '_id'> {
     head?: number
     wentBack?: { at?: Date; reason: string; detail?: string }
     numbering?: { since?: Date; reason: string; detail?: string }
+    /** #1681: the server has not journaled all of the org's documents since then, so the org's copy gets nothing. */
+    unseeded?: { since: Date }
     at: Date
   }>
   /**
@@ -149,6 +151,7 @@ const serverNodeSchema = new Schema<IServerNode>(
         head: Number,
         wentBack: { type: new Schema({ at: Date, reason: String, detail: String }, { _id: false }), default: undefined },
         numbering: { type: new Schema({ since: Date, reason: String, detail: String }, { _id: false }), default: undefined },
+        unseeded: { type: new Schema({ since: Date }, { _id: false }), default: undefined },
         at: Date,
       }, { _id: false })],
       default: undefined,

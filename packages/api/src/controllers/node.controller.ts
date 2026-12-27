@@ -103,7 +103,7 @@ export const nodeController = new Elysia({ prefix: '/org/:orgId/nodes' })
           connected: connected.get(String(n._id)),
           relays: relaysFor(n, orgId),
           orgState: orgStateFor(n, orgId),
-          alarms: (alarms.get(String(n._id)) ?? []).filter(a => a.kind !== 'mirror_lag' || a.orgId === orgId),
+          alarms: (alarms.get(String(n._id)) ?? []).filter(a => !a.orgId || a.orgId === orgId),
         })),
         total: result.total, page: result.page, pageSize: result.size,
       }

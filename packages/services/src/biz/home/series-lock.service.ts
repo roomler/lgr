@@ -51,13 +51,14 @@ import { dirname, join } from 'node:path'
 import type { mongo } from 'mongoose'
 import { config, nodeRole } from 'config'
 import { mongoose } from 'db/connection'
-import { OrgHome, ReplOrg } from 'db/models'
+import { OrgHome, ReplEngine, ReplOrg } from 'db/models'
 import { thisNode } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { callCut } from '../../scheduler/run-signal.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken } from '../relay/outbox-worker.js'
-import { captureOn } from '../replication/engine.js'
+import { ENGINE_ID, unseededSince } from '../replication/capture.js'
+import { JOURNALED_STATES, captureOn } from '../replication/engine.js'
 
 type ObjectId = mongo.ObjectId
 const oid = (v: unknown) => new mongoose.Types.ObjectId(String(v)) as unknown as ObjectId
@@ -289,17 +290,21 @@ export async function linkAlarmsTick(fetchImpl: typeof fetch = fetch, now = new 
 
 /**
  * What this server tells lgrai.app of each org written here (P3-7), every minute: where its journal
- * stands, whether its database went back underneath the mirror, and whether legal numbering is locked
- * and why. lgrai.app's Servers page shows it to the org's admin. False when lgrai.app cannot be told.
+ * stands, whether its database went back underneath the mirror, whether legal numbering is locked and
+ * why, and since when its journal is not whole, so that its copy gets nothing (#1681). lgrai.app's
+ * Servers page shows it to the org's admin. False when lgrai.app cannot be told.
  */
 export async function reportOrgState(fetchImpl: typeof fetch = fetch): Promise<boolean> {
   if (nodeRole() !== 'master') return false
   const token = readNodeToken()
   if (!token) return false
-  const homes: any[] = await OrgHome.find({ home: thisNode() }, { orgId: 1, seriesFrozen: 1, epoch: 1, state: 1 }).lean()
-  const repl = new Map(((await ReplOrg.find({ orgId: { $in: homes.map(h => h.orgId) } }, { orgId: 1, seq: 1, wentBack: 1 }).lean()) as any[]).map(r => [String(r.orgId), r]))
+  const homes: any[] = await OrgHome.find({ home: thisNode() }, { orgId: 1, seriesFrozen: 1, epoch: 1, state: 1, since: 1 }).lean()
+  const engine = captureOn() ? await ReplEngine.findById(ENGINE_ID).lean() : null
+  const repl = new Map(((await ReplOrg.find({ orgId: { $in: homes.map(h => h.orgId) } }, { orgId: 1, seq: 1, wentBack: 1, seededAt: 1, seededEpoch: 1 }).lean()) as any[]).map(r => [String(r.orgId), r]))
   const orgs = homes.map(h => {
     const r: any = repl.get(String(h.orgId))
+    // No engine row yet: nothing was captured here so far, and the capture's first tick makes it.
+    const unseeded = engine && JOURNALED_STATES.includes(h.state) ? unseededSince(r, engine, h.since) : null
     return {
       orgId: String(h.orgId),
       head: Number(r?.seq ?? 0),
@@ -308,6 +313,7 @@ export async function reportOrgState(fetchImpl: typeof fetch = fetch): Promise<b
       state: h.state,
       ...(r?.wentBack?.at ? { wentBack: { at: r.wentBack.at, reason: r.wentBack.reason, detail: r.wentBack.detail } } : {}),
       ...(h.seriesFrozen?.since ? { numbering: { since: h.seriesFrozen.since, reason: h.seriesFrozen.reason, detail: h.seriesFrozen.detail } } : {}),
+      ...(unseeded ? { unseeded: { since: unseeded } } : {}),
     }
   })
   const res = await fetchWithTimeout(

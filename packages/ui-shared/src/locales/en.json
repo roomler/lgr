@@ -6629,6 +6629,7 @@
     },
     "alarm": {
       "mirror_lag": "lgrai.app's copy {age} behind",
+      "mirror_unseeded": "lgrai.app's copy waits {age} for the server to go through the documents",
       "backup_stale": "Last backup {age} ago",
       "backup_none": "No backup yet",
       "disk_low": "Disk {pct}% free",
@@ -6727,6 +6728,7 @@
     "mirrorUnknown": "Not heard from lgrai.app since the server started",
     "mirrorBehind": "{n} changes behind, last received {when}",
     "mirrorCurrent": "Up to date, last received {when}",
+    "mirrorWaits": "Waits since {when}: the server has not gone through all documents yet, and tries again by itself",
     "outbox": "Waiting for the internet",
     "org": "This organization",
     "home": "Where it is written",
@@ -7418,7 +7420,8 @@
     "personalDataLocked": "Employees' personal data cannot be opened on this server just now, so nothing was changed. Tell your administrator (ref {ref}).",
     "unknown": "an unknown time",
     "seriesFrozen": "Legal numbering waits: record the last numbers issued at the site, on the Servers page.",
-    "fenced": "This server was replaced as the organization's home: it writes nothing more of it."
+    "fenced": "This server was replaced as the organization's home: it writes nothing more of it.",
+    "fencedGathers": "This server was replaced as the organization's home: it writes nothing more of it. Since {since} it has been going through its documents, so that what was written here last reaches lgrai.app too."
   },
   "docEmail": {
     "bar": {

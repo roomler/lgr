@@ -7,7 +7,7 @@ import { formatUnit } from '../format/format'
 import { useI18n } from 'vue-i18n'
 
 export interface NodeAlarm {
-  kind: 'mirror_lag' | 'backup_stale' | 'disk_low' | 'oplog_short' | 'fenced' | 'clock_skew' | 'supto_waiting' | 'home_hold' | 'address_conflict'
+  kind: 'mirror_lag' | 'mirror_unseeded' | 'backup_stale' | 'disk_low' | 'oplog_short' | 'fenced' | 'clock_skew' | 'supto_waiting' | 'home_hold' | 'address_conflict'
   value: number | null
   orgId?: string
   /** The SUPTO version an update waits for (`supto_waiting`); `probable_clone` (`address_conflict`). */

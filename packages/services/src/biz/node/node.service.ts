@@ -690,9 +690,10 @@ export async function recordOrgState(node: IServerNode, body: any, at = new Date
     seen.add(orgId)
     const wentBack = o.wentBack && WENT_BACK_REASONS.has(o.wentBack.reason) ? compact({ at: when(o.wentBack.at, at), reason: o.wentBack.reason, detail: str(o.wentBack.detail, 300) }) : undefined
     const numbering = o.numbering && LOCK_REASONS.has(o.numbering.reason) ? compact({ since: when(o.numbering.since, at), reason: o.numbering.reason, detail: str(o.numbering.detail, 300) }) : undefined
+    const unseeded = when(o.unseeded?.since, at)
     const head = num(o.head, 1e15)
     // ⚠ Not through `compact`: it would take the ObjectId apart.
-    orgs.push({ orgId: (node.orgIds ?? []).find(id => String(id) === orgId), at, ...(head !== undefined ? { head } : {}), ...(wentBack ? { wentBack } : {}), ...(numbering ? { numbering } : {}) })
+    orgs.push({ orgId: (node.orgIds ?? []).find(id => String(id) === orgId), at, ...(head !== undefined ? { head } : {}), ...(wentBack ? { wentBack } : {}), ...(numbering ? { numbering } : {}), ...(unseeded ? { unseeded: { since: unseeded } } : {}) })
   }
   await ServerNode.updateOne({ _id: node._id }, { $set: { orgState: orgs } })
   // FR-20.3 (P3-8d): the server's home record of each org it writes, against global's. Only an ACTIVE
