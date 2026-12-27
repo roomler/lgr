@@ -1454,6 +1454,16 @@ mod tests {
     }
 
     /// The next start of the supervisor reads the log back to the same boot.
+    /// The minute between two writes is for an address that stays Duplicate: each event of a log is a conflict of its own.
+    #[test]
+    fn a_second_event_within_the_minute_is_recorded_at_its_own_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let event = |time: &str| Ok(vec![tcpip(time, "192.0.2.10", "02-00-00-AB-CD-EF")]);
+        let mut w = watch(&dir, fake(false, vec![event("2027-01-15T00:00:05Z"), event("2027-01-15T00:00:25Z")]));
+        assert_eq!(w.look(at(10))["conflict"]["at"], "2027-01-15T00:00:05Z");
+        assert_eq!(w.look(at(40))["conflict"]["at"], "2027-01-15T00:00:25Z");
+    }
+
     #[test]
     fn an_event_already_recorded_is_not_recorded_again() {
         let dir = tempfile::tempdir().unwrap();
