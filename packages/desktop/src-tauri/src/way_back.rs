@@ -320,6 +320,16 @@ impl TurnState {
         self.heard(said, ack)
     }
 
+    /// #1671: the hub does not know the word `said`, a server that went back to a version from before it. It is said no
+    /// more: over as if the hub had it and had nothing to do. ⚠ No other word is made from that, or it would go on.
+    pub fn word_unknown(&mut self, said: &TurnWord, running: &str) -> Heard {
+        let ack = WordAck { step: said.step, turn: said.turn.clone(), ack: true, acted: false };
+        match said.step {
+            WordStep::BackNotMade => self.word_heard(said, &ack, running),
+            _ => self.heard(said, &ack),
+        }
+    }
+
     /// Section 7: the way back of `turn` was not made and will not be, `why`. The ask or the check it was for
     /// does not try again by itself: it would fail the same way. False: that turn is not kept.
     pub fn not_made(&mut self, turn: &str, why: &str) -> bool {

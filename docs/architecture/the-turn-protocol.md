@@ -348,6 +348,8 @@ goes on refusing, its page says why, and an administrator ends the turn. In this
 3. Its OWN refusal ends at once, and the printer's port is opened again. It does not wait for the hub: an answer lost would leave the
    hub selling onto a shut printer (#1540).
 4. Then it says on its reports, until acknowledged: `turn: { "step": "back_not_made", "turn", "version": "Y", "reason"?: string(<=40) }`.
+   A server that went back since to a version from before this word refuses the report (422, `Invalid field "turn.step": …`). The
+   shell then drops the word, as if it were acknowledged with `acted: false`, and sends the report again without it (#1671).
 
 The hub, at `going_back` of that turn: the turn and its refusal end, the tills that wait are told, the rollout of Y stays as it was,
 and the Desktops page says that this till's way back was not made, and why, until it runs another version or *Release again*

@@ -48,6 +48,7 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 | [`nodes/way-back-shell.md`](nodes/way-back-shell.md) | a way back that is asked, the shell's side (B57 step 3): who may go alone, the administrator's ask, the pages' "Go back to X" |
 | [`nodes/way-back-asked.md`](nodes/way-back-asked.md) | a way back that is asked (B57): by a person at the till, by an Administrator, or after a check whose turn was given back; a till that runs the version before again | `packages/services/src/biz/desktop/till-turn-back.service.ts`, `till-turn-left.ts`, `packages/api/src/websocket/desktop.ts`, … (8 in all) |
 | [`nodes/standby.md`](nodes/standby.md) | an API that stands by beside the one that serves (B51): the three kinds of migration step, what a standby writes, its check of itself (no step waiting, no index to build), the serve's word and its order, the marked steps' lock and finish, the devices the server held over TCP | `packages/api/src/front/standby.ts`, `packages/api/src/unified.ts`, `packages/migrations/src/{runner,registry,start,types}.ts`, … (10 in all) |
+| [`nodes/closing-shell.md`](nodes/closing-shell.md) | a person closes a window of LGR Desktop or quits it: its page is asked first, a page that does not answer, what closes without a person; a word of the turn the server does not know | `packages/desktop/src-tauri/src/{closing,web,back_desk}.rs` |
 
 ## A unique index a migration builds (B46, FR-20.123)
 

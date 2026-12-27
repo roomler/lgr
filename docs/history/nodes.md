@@ -56,6 +56,32 @@ Servers page.
 - **The budget** (100 an hour, 500 a day) counts an invitation that was not mailed as it counted one whose mail failed.
 - The Servers page says it under the switch, and the words of an invitation that waits say that the list shows whether its email went.
 
+## The X of LGR Desktop asks before a cart is lost (2026-12-27, #1671)
+
+The X on the LGR window destroyed it, and the X on the shell's own window destroyed it too as it went to the tray: a cart was gone with
+no question, where a browser asks. The tray's *Quit* did the same.
+
+- The page is asked to leave, as a browser asks it (#1669's way for a way back). A cart brings the page's own question: *stay* leaves
+  the page, the cart and the bridge as they were, *leave* closes. A form asks nothing and keeps its edits under Pending changes, as when
+  a browser's tab is closed. The forms that do not keep them there lose them with no word, as in a browser: the organisation's
+  settings, an analytic account, the dialogs that record a payment or add a contact. With nothing in hand the window is gone in about 30 ms, measured on Windows.
+- A page that does not answer (it hangs, its process is gone, an error page) keeps nobody: after 5 seconds the shell asks by itself, in
+  the four languages, and yes closes. Whoever reads the page's question for a minute is not asked a second time: WebView2 disables the
+  LGR window while its question stands, and the shell reads that.
+- The shell's question belongs to its window. If that goes by another way meanwhile (the way back's *Close the LGR window*, *Set up*
+  anew), the question goes too, what the person wished is carried out, and an answer never reaches a window opened since. An update
+  ends the process, and the question with it.
+  If the page wakes up and asks after all, its question takes the place of the shell's.
+- Pressed again while a question stands: that question comes to the front, and the widest wish counts (the X, then *Quit*: it quits).
+  Pressed right after *stay*: it asks again.
+- During a sale's printing the cart still holds its lines, so the page asks. The X ends no printing: the bridge lives in the shell,
+  which stays in the tray. *Quit* waits up to 10 seconds for a command in flight, as before.
+- What ends without a person asks nobody, as before: an update or a way back that has its turn, a re-point, the end of the Windows
+  session.
+- **A word of the turn the server does not know.** A server that went back to 0.1.17 refuses `back_not_made`, and with it the whole
+  report, and the shell said it again every 15 seconds. It is dropped now, said in the log, and the report goes again without it. A
+  refusal for any other reason keeps the word, as before.
+
 ## *Release again* lets one other till with a printer try the version (2026-12-27, FR-20.128, #1672)
 
 In a shop where every till has a fiscal printer, the first till took a version and went back, perhaps only because the power

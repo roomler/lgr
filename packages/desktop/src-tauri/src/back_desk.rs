@@ -405,6 +405,24 @@ pub fn heard_word(d: &dyn Desk, word: &update::TurnWord, ack: &update::WordAck) 
         update::Heard::Started | update::Heard::Failed | update::Heard::Done => {}
     }
     d.note(false, &format!("the hub has {:?} of turn {} (acted: {})", word.step, word.turn, ack.acted));
+    word_over(d, word, heard, refuses);
+}
+
+/// The hub refused the report that carried `said`, for `why`. True: for its word, which it does not know (#1671: a
+/// server that went back to a version from before it). That word is dropped, or no report would get through again.
+pub fn refused(d: &dyn Desk, said: &ReportExtras, why: &str) -> bool {
+    let Some(word) = said.turn.as_ref().filter(|_| why == crate::enroll::WORD_UNKNOWN) else { return false };
+    let running = d.running();
+    let (heard, refuses) = change(d, |t| (t.word_unknown(word, &running), t.refuses()));
+    if heard != update::Heard::Already {
+        d.note(true, &format!("the hub does not know the word {:?} of turn {}: it is dropped, and not said again", word.step, word.turn));
+        word_over(d, word, heard, refuses);
+    }
+    true
+}
+
+/// What follows once the word is said no more.
+fn word_over(d: &dyn Desk, word: &update::TurnWord, heard: update::Heard, refuses: bool) {
     if !refuses {
         d.bridge().release_hold();
     }
