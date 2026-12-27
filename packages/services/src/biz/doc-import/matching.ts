@@ -47,6 +47,8 @@ export interface ContactMatch {
   address?: { street: string; city?: string; postalCode?: string; country?: string }
   /** `enrich: false`: what the match would fill on the contact, left for the commit (#484). */
   fill?: ContactFill
+  /** One contact holds the document's name among its words, and no company number confirms it: a guess (#1700). */
+  guessed?: boolean
 }
 
 /** The fields a match fills on a contact that predates proper field mapping, and only while they are empty. */
@@ -105,7 +107,7 @@ async function matchContactByName(
   typeIn: Record<string, unknown>,
   name: string,
   documentIds: Set<string>,
-): Promise<{ contact?: any; ambiguous?: number }> {
+): Promise<{ contact?: any; ambiguous?: number; guessed?: boolean }> {
   const sameCompany = (c: any) => !otherCompany(c, documentIds)
   const holdsNumber = (c: any) => c.isActive !== false && taxIds(c.taxNumber, c.vatNumber).size > 0
   const exact = (await Contact.find({ orgId, ...typeIn, companyNameLower: name.toLocaleLowerCase('bg') } as any)
@@ -126,7 +128,7 @@ async function matchContactByName(
   const f = buildSearchFilter(name, ['companyName'], { lowered: { companyName: 'companyNameLower' } })
   const loose = (await Contact.find({ orgId, ...typeIn, ...f } as any)
     .sort({ _id: 1 }).limit(NAME_CANDIDATES + 1).lean()).filter(sameCompany)
-  if (loose.length === 1) return { contact: loose[0] }
+  if (loose.length === 1) return { contact: loose[0], guessed: ![...taxIds(loose[0].taxNumber, loose[0].vatNumber)].some(id => documentIds.has(id)) }
   return loose.length ? { ambiguous: loose.length } : {}
 }
 
@@ -163,7 +165,7 @@ export async function matchContact(
   const city = clean(party?.city)
   const typeIn = { type: { $in: [type, 'both'] } }
 
-  let c: any = null
+  let c: any = null, guessed = false
   if (eik) c = await Contact.findOne({ orgId, ...typeIn, taxNumber: eik }).lean()
   if (!c && vat) c = await Contact.findOne({ orgId, ...typeIn, vatNumber: vat }).lean()
   if (!c && name) {
@@ -174,6 +176,7 @@ export async function matchContact(
       return null
     }
     c = byName.contact ?? null
+    guessed = byName.guessed === true
   }
   if (c) {
     // Enrich matched contacts that predate proper field mapping: the EIK belongs in
@@ -190,6 +193,7 @@ export async function matchContact(
     return {
       contactId: String(c._id), name: c.companyName || name, created: false, address: best,
       ...(fills && opts.enrich === false ? { fill: set } : {}),
+      ...(guessed ? { guessed } : {}),
     }
   }
   if (!name || opts.create === false) return null

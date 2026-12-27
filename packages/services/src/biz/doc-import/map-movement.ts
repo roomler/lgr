@@ -531,6 +531,8 @@ export async function mapMovementExtraction(
       ...(side === 'to' ? { toWarehouseId: warehouseId } : { fromWarehouseId: warehouseId }),
       ...(resolved ? { namesWarehouse: true } : {}),
       ...(partner ? { contactId: partner.contactId } : {}),
+      ...(!partner && clean(party?.name) ? { contactName: clean(party!.name) } : {}),
+      ...(partner?.guessed ? { contactGuess: partner.contactId } : {}),
       ...(partner?.fill ? { contactFill: partner.fill } : {}),
       notes: suffix ? `${baseNotes} ${suffix}` : baseNotes,
       marker,

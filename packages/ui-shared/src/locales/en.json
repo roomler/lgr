@@ -5443,6 +5443,8 @@
       "partNoGoods": "Issued, but its goods have not moved ({number}). Open the document and check its stock movement",
       "partNoPayment": "Issued, but its payment is not recorded ({number}). Open the document and record it",
       "partChanged": "Imported in part ({number}), and not the same as this document any more. Open it in the list of cash sales",
+      "supplierUnsure": "There is a document with this number ({number}), but it is not certain that it is from the same supplier. Compare the two. If this is another one, tick it and import it anyway (in Files: with “Allow duplicates”)",
+      "supplierUnsureHere": "There is a document with this number, but it is not certain that it is from the same supplier. The two have to be compared before this one is imported",
       "partHere": "This document is in the system, but not whole. Ask somebody whose role reads this kind of document to look at it",
       "importFinishes": "The import of this document was cut. Importing it now finishes {number}",
       "importBusy": "{document} is being imported right now, or its import was cut a moment ago. Import it again from {time} on",

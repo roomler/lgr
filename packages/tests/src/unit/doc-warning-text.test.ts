@@ -7,6 +7,7 @@ import { VAT_UNSURE, averageKeptWarning, averageOffWarning, billCurrencyWarning,
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
 import { HIDDEN_CONVERSION } from 'services/biz/doc-import/conversion'
+import { SUPPLIER_UNSURE } from 'services/biz/doc-import/dedupe'
 import { ALREADY_HERE, tillFor } from 'services/biz/doc-import/duplicate-view'
 import { DocClaimLostError, DocFileBusyError } from 'services/biz/files/doc-claim'
 import { TransactionContendedError } from 'services/biz/transaction'
@@ -40,9 +41,11 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     expect(shownWarnings([guessed!], null)).toEqual([guessed!])
   })
 
-  it('why a document is a duplicate, each reason `dedupe.ts` gives', () => {
-    const reasons = [...source('services/src/biz/doc-import/dedupe.ts').matchAll(/(['`])(already (?:(?!\1).)+)\1/g)].map(m => m[2].replace(/\$\{[^}]*\}/g, 'x:1'))
+  it('why a document is a duplicate, each reason `dedupe.ts` and `standing.ts` give', () => {
+    const reasons = [...['dedupe.ts', 'standing.ts'].map(f => source(`services/src/biz/doc-import/${f}`)).join('\n').matchAll(/(['`])(already (?:(?!\1).)+)\1/g)].map(m => m[2].replace(/\$\{[^}]*\}/g, 'x:1'))
     expect(reasons.map(r => warningKey(`${r} (INV-7)`))).toEqual(['Draft', 'Issued', 'Day', 'Booked'].map(k => ({ key: `duplicate${k}`, params: { number: 'INV-7' } })))
+    // #1700: one that may be another supplier's, in the review, in the import's answer, and to a role that may not read it.
+    expect([`${SUPPLIER_UNSURE} (BILL-7)`, `${SUPPLIER_UNSURE} — BILL-7`, SUPPLIER_UNSURE].map(warningKey)).toEqual([...Array(2).fill({ key: 'supplierUnsure', params: { number: 'BILL-7' } }), { key: 'supplierUnsureHere', params: {} }])
   })
 
   it('says the figures of a line, and none to a role without costs', () => {

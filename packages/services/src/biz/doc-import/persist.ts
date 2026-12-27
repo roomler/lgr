@@ -38,7 +38,7 @@ import { orgLocalParts } from '../digest/digest-time.js'
 /** The year of a document's day in Sofia, which is the year its number carries. */
 const sofiaYear = (at: Date): number => Number(orgLocalParts(at, 'Europe/Sofia').date.slice(0, 4))
 import { clean } from './detect.js'
-import { findDuplicateInvoice } from './dedupe.js'
+import { SUPPLIER_UNSURE, findDuplicateInvoice } from './dedupe.js'
 import type { MappedInvoice } from './types.js'
 
 /**
@@ -93,14 +93,15 @@ async function matchLinesCreatedSinceAnalysis(orgId: string, mapped: MappedInvoi
  * PlusMinus numbers notes in the SAME series as the invoices, so the credited document is found
  * the same way `findDuplicateInvoice` finds any legacy number: by `reference` while it is still a
  * draft, or by the org’s configured issued prefix once it has one. A note whose target has not
- * been imported yet simply carries no link — that is not a reason to refuse the note.
+ * been imported yet simply carries no link — that is not a reason to refuse the note. A note received corrects its own
+ * supplier's document, and links none it cannot be sure of (#1700).
  */
 async function resolveRelatedInvoice(orgId: string, mapped: MappedInvoice): Promise<string | undefined> {
   if (mapped.type !== 'credit_note' && mapped.type !== 'debit_note') return undefined
   const ref = clean(mapped.relatedReference)
   if (!ref) return undefined
-  const hit = await findDuplicateInvoice(orgId, ref, 'invoice', mapped.direction)
-  if (!hit) {
+  const hit = await findDuplicateInvoice(orgId, ref, 'invoice', mapped.direction, mapped)
+  if (!hit || hit.reason === SUPPLIER_UNSURE) {
     logger.warn({ orgId, note: mapped.reference, corrects: ref }, 'doc-import: the note names a document that is not in the system')
     return undefined
   }
@@ -442,6 +443,14 @@ export async function convertDraftIn(orgId: string, invoiceId: string, userId: s
     issuedNumber = `${await resolveDocPrefix(orgId, type, direction, 'issued')}-${orig}`
   } else if (history) {
     return { ok: false, error: `a document of the past keeps its own number, and "${orig}" is none` }
+  }
+
+  // #1700: a number of a document received is its sender's, and another one's document has it already: this one takes the next
+  // of ours, as a bill keyed by hand does. Its own stands in `reference`.
+  if (issuedNumber && direction === 'incoming' && await Invoice.exists({ orgId, invoiceNumber: issuedNumber, _id: { $ne: invoiceId } }).session(session)) {
+    const frozen = history ? null : await issuableRefusal(orgId, direction, type)
+    if (frozen) return { ok: false, error: frozen.message }
+    issuedNumber = history ? await nextHistoryNumber(orgId, type, direction, year) : ''
   }
 
   // Stock is skippable: when the inventory baseline (opening-stock / availability

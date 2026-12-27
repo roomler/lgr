@@ -195,7 +195,7 @@ async function analyzeStockDocument(
       : { ...base, validation: draft.validation, diagnostics: { perLine, warnings }, error: warnings[0] || 'nothing to import' }
   }
 
-  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1))
+  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1), item.fileId)
   if (note) warnings.push(note)
 
   return {
@@ -234,7 +234,7 @@ async function analyzeStoreOperations(
     date,
     warehouseId: context.warehouseId,
   })
-  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1))
+  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1), item.fileId)
   if (note) warnings.push(note)
 
   return {
@@ -335,7 +335,7 @@ async function analyzeOne(
     warnings.push(`document number ${mapped.reference} not found in the extracted text`)
   }
 
-  const { duplicate, note } = await alreadyHere(orgId, target, mapped)
+  const { duplicate, note } = await alreadyHere(orgId, target, mapped, null, item.fileId)
   if (note) warnings.push(note)
 
   return {

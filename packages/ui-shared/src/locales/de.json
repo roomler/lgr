@@ -5443,6 +5443,8 @@
       "partNoGoods": "Ausgestellt, aber die Ware wurde nicht bewegt ({number}). Öffnen Sie den Beleg und prüfen Sie seine Lagerbewegung",
       "partNoPayment": "Ausgestellt, aber die Zahlung ist nicht erfasst ({number}). Öffnen Sie den Beleg und erfassen Sie sie",
       "partChanged": "Teilweise importiert ({number}) und nicht mehr gleich mit diesem Beleg. Öffnen Sie ihn in der Liste der Barverkäufe",
+      "supplierUnsure": "Es gibt einen Beleg mit dieser Nummer ({number}), aber es ist nicht sicher, ob er vom selben Lieferanten ist. Vergleichen Sie beide. Ist dieser ein anderer, wählen Sie ihn aus und importieren Sie ihn trotzdem (in Dateien: mit „Duplikate zulassen“)",
+      "supplierUnsureHere": "Es gibt einen Beleg mit dieser Nummer, aber es ist nicht sicher, ob er vom selben Lieferanten ist. Beide müssen verglichen werden, bevor dieser importiert wird",
       "partHere": "Dieser Beleg ist im System, aber nicht vollständig. Bitten Sie jemanden, dessen Rolle solche Belege sieht, ihn zu prüfen",
       "importFinishes": "Der Import dieses Belegs wurde unterbrochen. Wenn Sie ihn jetzt importieren, wird {number} fertiggestellt",
       "importBusy": "{document} wird gerade importiert, oder sein Import wurde eben unterbrochen. Importieren Sie den Beleg ab {time} erneut",

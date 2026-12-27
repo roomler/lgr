@@ -16,7 +16,8 @@ import { syncOrderForInvoice } from '../reservation.service.js'
 import { convertDraftIn, draftOf, finishCashSale, linkFile, persistCashSale } from './persist.js'
 import { bookMovements, prepareMovement, type PreparedMovement } from './persist-movement.js'
 import { ImportBusyError, comeBackAt, importKey, withImportClaim, type Hold } from './import-claim.js'
-import { DRAFT_HERE } from './duplicate-view.js'
+import { SUPPLIER_UNSURE } from './dedupe.js'
+import { DRAFT_HERE, UNSURE_HERE } from './duplicate-view.js'
 import { sideOf, standingOf, type Standing } from './standing.js'
 import { HIDDEN_CONVERSION, conversionWarning, findStockNoteConversion, linkNamedStockSource, linkStockSource } from './conversion.js'
 import { settleMappedContact } from './matching.js'
@@ -111,7 +112,7 @@ interface Booking { hold: Hold; half?: Extract<Standing, { is: 'half' }> }
  * whole document is one that is here already.
  */
 async function lookBefore(orgId: string, userId: string, target: ImportTarget, item: CommitItem): Promise<{ refused: CommitResult } | Pick<Booking, 'half'>> {
-  const found = await standingOf(orgId, target, item.mapped, item.extraMovements)
+  const found = await standingOf(orgId, target, item.mapped, item.extraMovements, item.fileId)
   if (!found) return {}
   if (found.is === 'half') return { half: found }
   if (found.is === 'live') throw new ImportBusyError(importKey(target, item.mapped)!.split(':').pop()!, await comeBackAt(orgId, found.until))
@@ -120,7 +121,7 @@ async function lookBefore(orgId: string, userId: string, target: ImportTarget, i
   const { hit, ids } = found
   // Flagged, not just worded: a caller has to tell "this document is already in the system"
   // apart from a real failure without matching on the message.
-  return { refused: { fileId: item.fileId, ok: false, duplicate: true, id: hit.id, ids, number: hit.number, error: `${hit.reason} — ${hit.number}`, ...(found.is === 'unfinished' ? { unfinished: true, code: target !== 'movement' && hit.status === 'draft' ? DRAFT_HERE : 'import_unfinished' } : {}) } }
+  return { refused: { fileId: item.fileId, ok: false, duplicate: true, id: hit.id, ids, number: hit.number, error: `${hit.reason} — ${hit.number}`, ...(found.is === 'unfinished' ? { unfinished: true, code: hit.reason === SUPPLIER_UNSURE ? UNSURE_HERE : target !== 'movement' && hit.status === 'draft' ? DRAFT_HERE : 'import_unfinished' } : {}) } }
 }
 
 async function commitInvoice(

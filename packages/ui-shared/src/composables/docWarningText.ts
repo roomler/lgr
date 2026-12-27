@@ -98,6 +98,9 @@ const ROWS: Row[] = [
   ['duplicateIssued', /^already issued (?:\(|— )(?<number>[^)]+)\)?$/],
   ['duplicateDay', /^already imported \([^)]*\) (?:\(|— )(?<number>[^)]+)\)?$/],
   ['duplicateBooked', /^already booked \([^)]*\) (?:\(|— )(?<number>[^)]+)\)?$/],
+  // #1700: one of its number is here, and nobody can tell whose; the second where its number is not said.
+  ['supplierUnsure', /^a document with this number is here, and it could not be told whether its supplier is the same (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['supplierUnsureHere', /^a document with this number is here, and it could not be told whether its supplier is the same$/],
   // #1563, `doc-import/standing.ts`: what is in the system and not whole, in the review and in the import's answer.
   ['partDraft', /^imported as a draft, its goods have not moved (?:\(|— )(?<number>[^)]+)\)?$/],
   ['partMovement', /^booked in part, its goods that go the other way have not moved (?:\(|— )(?<number>[^)]+)\)?$/],
@@ -121,6 +124,9 @@ export function warningKey(warning: string): { key: string; params: Record<strin
   }
   return null
 }
+
+/** #1700: the review asks whose document this is: it is not said to be in the system already. */
+export const asksSupplier = (warnings: string[] | null | undefined): boolean => !!warnings?.some(w => /^supplierUnsure/.test(warningKey(w)?.key ?? ''))
 
 /** The warning in the reader's language. `t` is the component's own. */
 export function warningText(warning: string, t: (key: string, params: Record<string, string>) => string): string {

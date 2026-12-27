@@ -269,6 +269,14 @@ lines. For the same reason the receipts are NOT imported as bills: the books' su
   the goods have moved every way they go, or the invoice is issued, a draft beside it is no half, and the document is whole. An `unfinished` document does
   not mark its file `superseded`, except a draft that another file made.
 
+## Two suppliers, one number (FR-20.133, #1700)
+
+- ⚠ **A document received is looked for by its number and its supplier** (`doc-import/dedupe.ts#senders`), never by the number alone:
+  bill, credit and debit note, delivery (`stokrazp:`). Notes of our own and what we issue go by the number. A new kind with a sender is
+  added there. ⚠ Neither guess is safe, so what cannot be told is `SUPPLIER_UNSURE`: refused, named, and never `superseded`.
+- ⚠ **A stock marker no longer names one document**: two suppliers' deliveries may carry the same `stokrazp:<n>`. Whoever reads
+  movements by it leaves out another supplier's (`withoutOtherSuppliers`), as a new version in Files does.
+
 ## Google Drive: one owned root folder (2026-09-09; split 2026-09-15)
 
 ⚠ The SECTION sits above the org. Backups and archives rotate on completely

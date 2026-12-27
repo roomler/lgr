@@ -5,6 +5,7 @@ import { commitDocuments, userIdOf } from '../doc-import/commit.js'
 import { mayRead, mayReadMovements, type ImportActor } from '../doc-import/target-access.js'
 import { duplicateResultFor } from '../doc-import/duplicate-view.js'
 import { DRAFT_HERE } from '../doc-import/duplicate-view.js'
+import { SUPPLIER_UNSURE } from '../doc-import/dedupe.js'
 import { applyDeliveredPrices } from '../doc-import/persist-movement.js'
 import { judgeStored, storedComparedWithTotal } from '../doc-import/arithmetic.js'
 import { parseSpreadsheet } from '../doc-import/xlsx.js'
@@ -219,12 +220,14 @@ export function arithmeticOf(doc: { extractedText?: string; status?: string }, a
 function docSummary(doc: any, target: ImportTarget | null, a: any) {
   const perLine: any[] = a?.diagnostics?.perLine || []
   const matched = perLine.filter((l: any) => l.matched).length
-  const warnings: string[] = a?.diagnostics?.warnings || []
   const error = a?.error
   const duplicate = !!a?.duplicate
   // A re-analyzed committed doc reuses its stale pre-commit analysis — never offer it again. A
   // superseded one is settled too: its content is already booked under the document that won.
   const alreadyCommitted = doc.status === 'committed' || doc.status === 'superseded'
+  // #1700: „duplicate" alone would answer what the review asks. Without the number, which not every reader may see.
+  const asked = !alreadyCommitted && a?.duplicate?.reason === SUPPLIER_UNSURE ? [SUPPLIER_UNSURE] : []
+  const warnings: string[] = [...asked, ...(a?.diagnostics?.warnings || [])]
   // Pair each diagnostic with the mapped line it produced. Index alignment is NOT safe: a movement
   // re-emits its lines as [...positive, ...negative] and an order-split invoice pushes several
   // lines for one diagnostic, so match on the source text and fall back to position.
