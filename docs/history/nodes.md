@@ -7,6 +7,16 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The runbook of a shop's move, and a synthetic shop of its size (2026-12-27, FR-20 B19, #1050)
+
+- **`docs/guides/shop-rollout.md`**: the prerequisites, the setup day, the evening of the move, the first trading days and the way back at each
+  step. A step's hour is a booking; its "measured" cell stays empty until the rehearsal (`rehearsal-win11`, roomler/lgr-deploy) fills it.
+  `shop-rollout-staff-bg.md` is the one page the shop's staff reads.
+- **The preset `shop`** of `scripts/seed-fieldtest.ts` is the first shop as counted on 27 December 2026. Seven of ten of its rows were the
+  books', which `regal` has none of: `shop` writes 32,500 journal entries and 79,800 VAT rows straight to the database, each entry balanced.
+- An organisation with employees or payroll does not pass the move's check `personal_data_stays` (#1387). The runbook asks for it first,
+  since where the payroll lives instead takes days to change, not an evening.
+
 ## A Windows server that lost its fixed address says what brings it back (2026-12-27, FR-20.130, #1701)
 
 **The requirement (FR-20.130, a second part):** a Windows server whose fixed address another device had when the computer started says that
