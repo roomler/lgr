@@ -302,7 +302,7 @@ async function seedPage(db: Db, orgId: unknown, coll: string, ids: unknown[], jo
             update: { $set: { seq: first + i, op: 'upsert', changedFields: [], clusterTime: now, journalEpoch, updatedAt: now } },
             upsert: true,
           },
-        })) as any[],
+        })),
         { session, ordered: true },
       )
       return true
