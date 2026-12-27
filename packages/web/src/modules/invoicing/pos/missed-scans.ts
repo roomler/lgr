@@ -48,10 +48,11 @@ export function createMissedScans(page: ScanPage) {
       page.listen(onKey)
     },
     note,
-    /** `loaded`: this tab loaded by itself just now. `missed`: something was scanned meanwhile. */
-    end(): { loaded: boolean; missed: boolean } {
+    /** Something was scanned while this tab loaded by itself just now. */
+    end(): boolean {
       page.unlisten(onKey)
-      return { loaded: take(GOING_KEY), missed: take(MISSED_KEY) }
+      take(GOING_KEY)
+      return take(MISSED_KEY)
     },
   }
 }

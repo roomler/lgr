@@ -834,10 +834,9 @@ onMounted(async () => {
   connectedElsewhereTimer = setInterval(refreshConnectedElsewhere, 15000)
   await Promise.all([fetchSessions(), fetchWarehouses()])
   bringLastSaleBack()
-  // The terminal is there from the next tick on. After a load nobody pressed the cursor goes back to the search, as after a sale:
-  // whoever stands at the till scans on.
+  // The terminal is there from the next tick on, the cursor in its search.
   await nextTick()
-  if (takesScans().loaded) terminal.value?.focusSearch()
+  takesScans()
 })
 
 onUnmounted(() => {

@@ -50,13 +50,11 @@ export function useTakeBuild(page: { inHand: () => boolean; leaving: () => void 
     unlisten: on => window.removeEventListener('keydown', on, true),
   })
   /** What a load by itself missed, once this page takes scans again: after that load, or when it was called off. */
-  function takesScans(): { loaded: boolean } {
+  function takesScans(): void {
     // The page's own first lines listened until now (`web/index.html`).
     const early = (window as { lgrMissedScan?: (e: KeyboardEvent) => void }).lgrMissedScan
     if (early) window.removeEventListener('keydown', early, true)
-    const said = missed.end()
-    if (said.missed) scansMissed.value = true
-    return said
+    if (missed.end()) scansMissed.value = true
   }
   let deviceId = ''
 
@@ -109,7 +107,7 @@ export function useTakeBuild(page: { inHand: () => boolean; leaving: () => void 
     },
     going(is) {
       takingBuild.value = is
-      if (!is) return void takesScans()
+      if (!is) return takesScans()
       missed.begin(scansMissed.value)
       try { page.leaving() } catch { /* the last sale is not kept: its document is */ }
     },

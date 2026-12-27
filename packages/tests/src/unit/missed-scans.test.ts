@@ -49,8 +49,8 @@ describe('what is scanned while the sale page loads by itself', () => {
     old.press(key('4'))
     t.world.now += 3_000
     const next = t.comes()
-    expect(next.scans.end()).toEqual({ loaded: true, missed: true })
-    expect(next.scans.end()).toEqual({ loaded: false, missed: false })
+    expect(next.scans.end()).toBe(true)
+    expect(next.scans.end()).toBe(false)
   })
 
   it('is noticed by the page that comes, from its first line until it takes scans', () => {
@@ -59,16 +59,16 @@ describe('what is scanned while the sale page loads by itself', () => {
     const next = t.comes()
     expect(next.listening()).toBe(1)
     next.press(key('Enter'))
-    expect(next.scans.end()).toEqual({ loaded: true, missed: true })
+    expect(next.scans.end()).toBe(true)
   })
 
   it('is nothing when nothing was scanned, and a load a person pressed is not watched', () => {
     const t = tab()
     t.page().scans.begin(false)
-    expect(t.comes().scans.end()).toEqual({ loaded: true, missed: false })
+    expect(t.comes().scans.end()).toBe(false)
     const pressed = t.comes()
     expect(pressed.listening()).toBe(0)
-    expect(pressed.scans.end()).toEqual({ loaded: false, missed: false })
+    expect(pressed.scans.end()).toBe(false)
   })
 
   it('is said by the same page when the load is called off, and it listens no more', () => {
@@ -76,14 +76,14 @@ describe('what is scanned while the sale page loads by itself', () => {
     const p = t.page()
     p.scans.begin(false)
     p.press(key('Enter'))
-    expect(p.scans.end()).toEqual({ loaded: true, missed: true })
+    expect(p.scans.end()).toBe(true)
     expect(p.listening()).toBe(0)
   })
 
   it('is still said after another load when nobody has read it', () => {
     const t = tab()
     t.page().scans.begin(true)
-    expect(t.comes().scans.end().missed).toBe(true)
+    expect(t.comes().scans.end()).toBe(true)
   })
 
   it('counts an article whose answer came as the page goes', () => {
@@ -91,7 +91,7 @@ describe('what is scanned while the sale page loads by itself', () => {
     const p = t.page()
     p.scans.begin(false)
     p.scans.note()
-    expect(t.comes().scans.end().missed).toBe(true)
+    expect(t.comes().scans.end()).toBe(true)
   })
 
   it('of another load, long ago, is not said', () => {
@@ -102,7 +102,7 @@ describe('what is scanned while the sale page loads by itself', () => {
     t.world.now += COUNTS_MS
     const next = t.comes()
     expect(next.listening()).toBe(0)
-    expect(next.scans.end()).toEqual({ loaded: false, missed: false })
+    expect(next.scans.end()).toBe(false)
   })
 
   it('both pages take the same keys for a scan, and the one that comes passes over a sign-in', () => {
