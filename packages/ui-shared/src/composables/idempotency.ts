@@ -21,7 +21,7 @@ export function newIdempotencyKey(): string {
  * timeout), a proxy that gave up (408/502/504), the pod holding the printer not answering the pod
  * that forwarded to it (FR-24.51: the connection can die mid-print, so the receipt may be out), or
  * the server saying the same key is still being processed. Anything else is the server's own
- * definitive answer.
+ * definitive answer, `server_updating` among them (FR-20.134): that request never ran.
  */
 export function isOutcomeUnknown(err: any): boolean {
   const res = err?.response

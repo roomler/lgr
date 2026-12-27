@@ -21,7 +21,7 @@
 //! - ⚠ Nothing here waits on the socket's outbound channel from the session's own loop, which is what
 //!   drains it: an immediate answer from the loop goes through a spawned send.
 
-use crate::ingress::{stamp, Source, Upstream, HOLD_WORDS, RETRY_AFTER_SECS};
+use crate::ingress::{not_sent_body, reads_codes, stamp, Source, Upstream, RETRY_AFTER_SECS};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Empty, StreamBody};
@@ -303,7 +303,7 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
     // in `rx` (global sends no more than the window), until the API's port takes the request. A cancel
     // from global, its browser gone, drops this task and the request with it.
     let Ok((tcp, place, going)) = up.way().dial(Source::Tunnel).await else {
-        not_sent(sid, &out).await;
+        not_sent(sid, &open, &out).await;
         return;
     };
     *req.headers_mut() = open.api_headers(&place.secret);
@@ -430,12 +430,14 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
     }
 }
 
-/// What a stream answers for a request it never sent (FR-20.124): 503 with `Retry-After`, as
-/// `ingress::not_sent`.
-async fn not_sent(sid: u32, out: &mpsc::Sender<Message>) {
-    let headers = [["content-type", "text/plain; charset=utf-8"], ["retry-after", &RETRY_AFTER_SECS.to_string()], ["cache-control", "no-store"]];
+/// What a stream answers for a request it never sent (FR-20.124): 503 with `Retry-After`, and its code
+/// to a client that reads one (FR-20.134), as `ingress::not_sent`.
+async fn not_sent(sid: u32, open: &Open, out: &mpsc::Sender<Message>) {
+    let coded = reads_codes(open.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("accept")).map(|(_, v)| v.as_str()));
+    let (kind, body) = not_sent_body(coded);
+    let headers = [["content-type", kind], ["retry-after", &RETRY_AFTER_SECS.to_string()], ["cache-control", "no-store"]];
     if out.send(text(serde_json::json!({ "t": "tun-head", "sid": sid, "status": 503, "headers": headers }))).await.is_ok() {
-        let _ = out.send(Message::binary(encode(KIND_BODY, sid, true, HOLD_WORDS.as_bytes()))).await;
+        let _ = out.send(Message::binary(encode(KIND_BODY, sid, true, body.as_bytes()))).await;
     }
 }
 
@@ -462,7 +464,7 @@ async fn ws_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unboun
         () = gone(&mut rx, &mut early) => return,
     };
     let Ok((tcp, place, going)) = dialed else {
-        not_sent(sid, &out).await;
+        not_sent(sid, &open, &out).await;
         return;
     };
     let Ok(mut request) = format!("ws://127.0.0.1:{}{}", place.port, open.path).into_client_request() else {
@@ -849,7 +851,7 @@ mod tests {
 
     // ── The hold (FR-20.124, B49): the tunnel's streams wait for the API as every ingress does ─────
 
-    use crate::ingress::{Place, Way, HOLD_WORDS, RETRY_AFTER_SECS};
+    use crate::ingress::{Place, Way, HOLD_CODE, HOLD_WORDS, RETRY_AFTER_SECS};
 
     /// An API that is away: a port on loopback that refuses, and stays the test's (bound, not
     /// listening), so no other test is given it while this lives; `listen` on it is the API back.
@@ -921,8 +923,22 @@ mod tests {
         assert_eq!((head["t"].as_str(), head["status"].as_u64()), (Some("tun-head"), Some(503)), "{head}");
         let headers: Vec<(String, String)> = serde_json::from_value(head["headers"].clone()).unwrap();
         assert!(headers.contains(&("retry-after".into(), RETRY_AFTER_SECS.to_string())), "{headers:?}");
+        // FR-20.134: the code to a page's request, which asks for JSON; the words alone to a page load.
+        assert!(headers.contains(&("content-type".into(), "application/json; charset=utf-8".into())), "{headers:?}");
         match next_out(&mut rx).await {
-            Message::Binary(b) => assert_eq!(decode(&b), Some((KIND_BODY, 1, true, HOLD_WORDS.as_bytes()))),
+            Message::Binary(b) => {
+                let (kind, sid, end, body) = decode(&b).unwrap();
+                assert_eq!((kind, sid, end), (KIND_BODY, 1, true));
+                assert_eq!(serde_json::from_slice::<serde_json::Value>(body).unwrap(), serde_json::json!({ "code": HOLD_CODE, "detail": HOLD_WORDS }));
+            }
+            other => panic!("{other:?}"),
+        }
+        let mut page = open_frame(3, "GET", false);
+        page["headers"] = serde_json::json!([["Accept", "text/html,*/*;q=0.8"]]);
+        t.control(&page);
+        assert_eq!(control_of(next_out(&mut rx).await)["status"].as_u64(), Some(503));
+        match next_out(&mut rx).await {
+            Message::Binary(b) => assert_eq!(decode(&b), Some((KIND_BODY, 3, true, HOLD_WORDS.as_bytes()))),
             other => panic!("{other:?}"),
         }
         // A WebSocket's upgrade: global closes the browser's socket on the 503.

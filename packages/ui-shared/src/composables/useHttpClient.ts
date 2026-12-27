@@ -1,6 +1,6 @@
 import axios, { type AxiosInstance, type AxiosRequestConfig, type InternalAxiosRequestConfig } from 'axios'
 import { useSnackbar } from './useSnackbar'
-import { getToken, recoverFrom401 } from '../session/session'
+import { decodeClaims, getToken, recoverFrom401, sameSession } from '../session/session'
 import { after401, freshToken, startSessionRefresh, type RefusalStep } from '../session/refresh'
 import { portalHref } from '../nav/navigate'
 import { currentReturnPath, signInPath } from '../nav/return-path'
@@ -36,7 +36,7 @@ export function setRefusalTranslator(fn: RefusalTranslator, ready?: Promise<void
 
 /** Calls that never refresh the session: signing in, signing out, and the refresh itself. */
 const SESSION_CALL = /\/auth\/(?:login|logout|refresh)(?:[?#]|$)/
-type RetriableConfig = InternalAxiosRequestConfig & { lgrRetried?: boolean; lgrSaysLost?: boolean; lgrQuiet?: boolean }
+type RetriableConfig = InternalAxiosRequestConfig & { lgrRetried?: boolean; lgrResent?: number; lgrSaysLost?: boolean; lgrQuiet?: boolean }
 
 /**
  * #1496: a call whose screen says a lost answer itself (`isOutcomeUnknown`): a till sale, a close. The shell's "Something
@@ -67,6 +67,49 @@ async function afterRefusal(config: RetriableConfig | undefined): Promise<Refusa
   const step = await after401(bearerOf(config))
   if (step === 'retry') config.lgrRetried = true
   return step
+}
+
+/**
+ * FR-20.134 (#1281): what a shop's server says of a request it never sent to its API, which was away or taking over from
+ * another for longer than the hold (`packages/server/src/ingress.rs#not_sent`). Nothing else says it.
+ */
+export const SERVER_UPDATING_CODE = 'server_updating'
+const RESENDS = 2
+const RESEND_WAIT_MS = 5000
+
+/**
+ * How long to wait before a request is sent again by the client itself, or null: never.
+ *
+ * ⚠ Only by the code. A 503 with `Retry-After` alone may have run: an org's address answers so when its server's link
+ * drops after the request went (`address_offline`). And never as another person or in another org.
+ */
+function resendAfter(error: any): number | null {
+  const { response, config } = error as { response?: { status: number; data?: any; headers?: any }; config?: RetriableConfig }
+  if (!config || response?.status !== 503 || response.data?.code !== SERVER_UPDATING_CODE) return null
+  if ((config.lgrResent ?? 0) >= RESENDS) return null
+  const said = response.headers?.['retry-after']
+  return /^\d+$/.test(String(said)) ? Math.min(Number(said) * 1000, RESEND_WAIT_MS) : RESEND_WAIT_MS
+}
+
+/** Whether this tab is still whose request it was. One that nobody was signed in for stays anybody's. */
+function stillTheirs(config: RetriableConfig): boolean {
+  const sent = bearerOf(config)
+  const held = getToken()
+  return !sent || held === sent || sameSession(decodeClaims(held), decodeClaims(sent))
+}
+
+/** The wait, ended at once when the caller gives the request up: the next send then ends as given up. */
+function pause(ms: number, signal?: RetriableConfig['signal']): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve()
+    const done = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener?.('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal?.addEventListener?.('abort', done)
+  })
 }
 
 /**
@@ -116,6 +159,17 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
       return response
     },
     async (error) => {
+      // FR-20.134: it never ran, so it goes again with its own headers, a write's `Idempotency-Key` among them. Only the
+      // last answer goes on from here.
+      const wait = resendAfter(error)
+      if (wait !== null) {
+        const again: RetriableConfig = error.config
+        await pause(wait, again.signal)
+        if (stillTheirs(again)) {
+          again.lgrResent = (again.lgrResent ?? 0) + 1
+          return client(again)
+        }
+      }
       await wordsReady
       const data = error.response?.data
       // FR-31.9: a coded refusal the shell knows is said in the reader's language, whatever its status (it was a

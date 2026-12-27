@@ -25,7 +25,7 @@
 use bytes::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Empty, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
-use hyper::header::{HeaderMap, HeaderName, HeaderValue, CONNECTION, CONTENT_TYPE, COOKIE, EXPECT, HOST, SET_COOKIE, UPGRADE};
+use hyper::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONNECTION, CONTENT_TYPE, COOKIE, EXPECT, HOST, SET_COOKIE, UPGRADE};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -113,6 +113,10 @@ pub const CONNECT_BOUND: Duration = Duration::from_millis(250);
 pub const RETRY_AFTER_SECS: u64 = 5;
 /// The words of the hold's 503.
 pub const HOLD_WORDS: &str = "The server is restarting. Try again in a moment.";
+/// The code of the hold's 503 (FR-20.134): the web app sends such a request again by itself
+/// (`ui-shared/composables/useHttpClient.ts`). ⚠ It says "never sent". Nothing else may say it: a
+/// request that may have reached the API and is answered with it is booked twice.
+pub const HOLD_CODE: &str = "server_updating";
 /// The words of the log line the node lane reads for a held request whose client went.
 pub const DROPPED_WORDS: &str = "a held request was dropped, never sent: its client went";
 /// How often a held request tries the API's port again while it refuses.
@@ -440,9 +444,38 @@ impl Way {
     }
 }
 
-/// What the ingress answers for a request it never sent (FR-20.124): 503 with `Retry-After`.
-pub fn not_sent() -> Response<Body> {
-    let mut r = text(StatusCode::SERVICE_UNAVAILABLE, HOLD_WORDS);
+/// Whether a client with this `Accept` reads a refusal by its code, as the web app's does: it asks for
+/// JSON and for no page.
+///
+/// ⚠ LGR Desktop asks for neither, and must go on getting the words alone: it hands on any `code` a
+/// refused credential carries, and its presence takes one it does not know for a refusal, tried again
+/// once a minute and shown as signed out (`presence.rs#classify_mint_error`). A person's page load gets a sentence to read.
+pub fn reads_codes<'a>(accept: impl Iterator<Item = &'a str>) -> bool {
+    let (mut json, mut page) = (false, false);
+    for a in accept.map(str::to_ascii_lowercase) {
+        json |= a.contains("application/json");
+        page |= a.contains("text/html");
+    }
+    json && !page
+}
+
+/// The content type and the body of the hold's 503 (FR-20.134): the words, and with `coded` the code
+/// beside them. The words are in `detail`: a web app from before the code shows a `message` as it is, in
+/// English, and without one says its own.
+pub fn not_sent_body(coded: bool) -> (&'static str, String) {
+    if coded {
+        ("application/json; charset=utf-8", serde_json::json!({ "code": HOLD_CODE, "detail": HOLD_WORDS }).to_string())
+    } else {
+        ("text/plain; charset=utf-8", HOLD_WORDS.into())
+    }
+}
+
+/// What the ingress answers for a request it never sent (FR-20.124): 503 with `Retry-After`, and its
+/// code to a client that reads one ([`reads_codes`]).
+pub fn not_sent(coded: bool) -> Response<Body> {
+    let (kind, body) = not_sent_body(coded);
+    let mut r = text(StatusCode::SERVICE_UNAVAILABLE, &body);
+    r.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(kind));
     r.headers_mut().insert("retry-after", HeaderValue::from(RETRY_AFTER_SECS));
     r.headers_mut().insert("cache-control", HeaderValue::from_static("no-store"));
     r
@@ -531,7 +564,8 @@ fn empty() -> Body {
 /// may have reached the API.
 pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAddr, up: &Upstream, tls: bool) -> Response<Body> {
     let way = up.way();
-    let Ok(mut held) = way.enter(source) else { return not_sent() };
+    let coded = reads_codes(req.headers().get_all(ACCEPT).iter().filter_map(|v| v.to_str().ok()));
+    let Ok(mut held) = way.enter(source) else { return not_sent(coded) };
     let client = req.extensions().get::<Arc<ClientWatch>>().cloned();
     let upgrade = is_websocket_upgrade(req.headers());
     let from_client = upgrade.then(|| hyper::upgrade::on(&mut req));
@@ -541,10 +575,10 @@ pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAdd
         None => {
             // Its client's socket is watched for as long as it is held, and no longer.
             let watching = client.as_ref().map(|c| c.watching());
-            let Ok(whole) = held.read_whole(incoming).await else { return not_sent() };
+            let Ok(whole) = held.read_whole(incoming).await else { return not_sent(coded) };
             // Its body is here already: nothing for the API to let continue.
             parts.headers.remove(EXPECT);
-            let Ok((stream, place, going)) = held.wait().await else { return not_sent() };
+            let Ok((stream, place, going)) = held.wait().await else { return not_sent(coded) };
             drop(watching);
             (stream, place, going, Full::new(whole).map_err(|never| match never {}).boxed())
         }
@@ -1718,6 +1752,71 @@ pub(crate) mod tests {
         // Its budget, and no more: every connect is bounded by it.
         assert!(waited >= Duration::from_millis(650) && waited < Duration::from_millis(700 + 1000), "{waited:?}");
         assert_eq!(way.held(), 0);
+    }
+
+    #[test]
+    fn the_code_goes_to_a_client_that_asks_for_json_and_no_page() {
+        for (accept, coded) in [
+            // axios, the web app's client.
+            (vec!["application/json, text/plain, */*"], true),
+            (vec!["Application/JSON"], true),
+            (vec!["text/plain", "application/json"], true),
+            // LGR Desktop and curl; a browser's page load; a page load that takes JSON too.
+            (vec![], false),
+            (vec!["*/*"], false),
+            (vec!["text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"], false),
+            (vec!["text/html, application/json"], false),
+            (vec!["application/json", "text/html"], false),
+        ] {
+            assert_eq!(reads_codes(accept.iter().copied()), coded, "{accept:?}");
+        }
+    }
+
+    /// FR-20.134: every way a request is answered unsent names itself to the web app, and the request
+    /// whose sending began (its 502) never does. Everybody else reads the words as before the code.
+    #[tokio::test]
+    async fn a_request_never_sent_says_its_code_to_the_web_app_and_the_words_alone_to_everybody_else() {
+        const AXIOS: &str = "Accept: application/json, text/plain, */*\r\n";
+        let ask = |accept: &str, body: &str| {
+            format!("POST /api/sale HTTP/1.1\r\nHost: kasa-1\r\n{accept}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+        };
+        let is_coded = |(status, head, body): (u16, String, String), what: &str| {
+            let head = head.to_ascii_lowercase();
+            assert_eq!(status, 503, "{what}: {head}{body}");
+            assert!(head.contains("content-type: application/json") && head.contains(&format!("retry-after: {RETRY_AFTER_SECS}")), "{what}: {head}");
+            let said: serde_json::Value = serde_json::from_str(&body).unwrap();
+            // No `message`: a web app from before the code would show it in English.
+            assert_eq!(said, serde_json::json!({ "code": "server_updating", "detail": HOLD_WORDS }), "{what}");
+        };
+        let (_away, api) = away_api();
+        let (lan, way) = held_ingress(api, "s-coded", Duration::from_millis(400), 1).await;
+        is_coded(raw(lan, &ask(AXIOS, "sale")).await, "the budget");
+        // Declared over the bound, and answered before it is sent.
+        let over = ask(AXIOS, "").replace("Content-Length: 0", &format!("Content-Length: {}", HOLD_BODY_MAX + 1));
+        is_coded(raw(lan, &over).await, "the body");
+        for accept in ["", "Accept: */*\r\n", "Accept: text/html,*/*;q=0.8\r\n"] {
+            let (status, head, body) = raw(lan, &ask(accept, "sale")).await;
+            assert_eq!((status, body.as_str()), (503, HOLD_WORDS), "{accept}");
+            assert!(head.to_ascii_lowercase().contains("content-type: text/plain"), "{accept}: {head}");
+        }
+        let first = ask("", "sale");
+        let first = tokio::spawn(async move { raw(lan, &first).await });
+        until("the first is held", || way.held() == 1).await;
+        is_coded(raw(lan, &ask(AXIOS, "sale")).await, "the cap");
+        first.await.unwrap();
+
+        // An API that takes the request and is gone: it may have run.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (lan, _way) = held_ingress(listener.local_addr().unwrap().port(), "s-began", Duration::from_secs(2), 8).await;
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let _ = s.read(&mut [0u8; 64]).await;
+            }
+        });
+        let (status, _, body) = raw(lan, &ask(AXIOS, "sale")).await;
+        assert_eq!(status, 502, "{body}");
+        assert!(!body.contains(HOLD_CODE), "{body}");
     }
 
     #[tokio::test]
