@@ -9,7 +9,7 @@ import { LEGACY_TRIAL_MS, checksOf, isHeld, isStopped, readStop, silentCheck } f
 import { backAfterItsTurn, checkGoesOn, givenBack, leftVersion, notMade, operators, stopForWord } from './till-turn-left'
 
 export { LEGACY_TRIAL_MS }
-import { deviceTillTookIt, keepShut, shutByYes, tookAfter, tookAfterEnd, freeTakenBack, olderThanYes } from './till-turn-shut'
+import { deviceTillTookIt, keepShut, legacyTook, shutByYes, tookAfter, tookAfterEnd, freeTakenBack, olderThanYes } from './till-turn-shut'
 
 /**
  * #1287, "The turn" (FR-20 B56, `docs/architecture/updates-without-a-gap.md`, "When a till installs" and "One till at a
@@ -366,7 +366,7 @@ export const listed = (list: Array<{ desktopId: unknown }> | undefined, id: unkn
 /** FR-20.128: the till runs the version, proven but for its printer: it is done with its turn, and proves no printer. */
 export const owesPrinter = (r: Pick<IDesktopRollout, 'checks'>, id: unknown) => !!r.checks?.some(c => c.outcome === 'printer_owed' && same(c.desktopId, id))
 
-/** The order's word on this till: null when it may go now, else why it waits. */
+/** The order's word on this till: null when it may go now, else why it waits. #1672: a till that went back is waited for no more. */
 async function orderSays(r: IDesktopRollout, till: Till, offer: TurnOffer, now: number): Promise<TurnRefusalCode | null> {
   if (r.firstTillId && !same(r.firstTillId, till._id) && !listed(r.passed, r.firstTillId) && !listed(r.skipped, r.firstTillId) && !owesPrinter(r, r.firstTillId)) return 'first_till'
   // A till below the manifest's minimum goes before the others (FR-14.29), and still alone: while one is there.
@@ -375,7 +375,8 @@ async function orderSays(r: IDesktopRollout, till: Till, offer: TurnOffer, now: 
       { orgId: r.orgId, status: 'active', _id: { $ne: till._id }, lastSeenAt: { $gte: new Date(now - THERE_MS) } },
       { appVersion: 1 },
     ).lean()
-    if (below.some(d => !meetsMinimum(d.appVersion, offer.minVersion) && !listed(r.passed, d._id) && !listed(r.skipped, d._id))) return 'below_min_first'
+    const done = [...r.passed, ...r.skipped, ...r.failed].map(x => x.desktopId).concat(r.failedBeforeRelease ?? [])
+    if (below.some(d => !meetsMinimum(d.appVersion, offer.minVersion) && !done.some(x => same(x, d._id)))) return 'below_min_first'
   }
   return null
 }
@@ -582,10 +583,9 @@ async function askedTurn(orgId: string, till: Till, input: AskInput, ctx: TurnCt
   for (let i = 0; i < TRIES; i++) {
     if (isStopped(r)) return no('stopped')
     if (listed(r.passed, till._id)) return no('passed')
-    if (isHeld(r, now)) {
-      await keepWaiting(r, till._id, 'held', now)
-      return no('held')
-    }
+    // Kept as waiting, so the page can say why, and the till is told when the turn is free.
+    const waits = async (reason: TurnRefusalCode) => { await keepWaiting(r, till._id, reason, now); return no(reason) }
+    if (isHeld(r, now)) return waits('held')
     const t = r.turn
     if (t && !turnFree(t, now)) {
       // Its own first question again (its yes lost on the way): the same turn, as long as nothing came of it.
@@ -619,17 +619,13 @@ async function askedTurn(orgId: string, till: Till, input: AskInput, ctx: TurnCt
       return no('turn_held', { holder: String(elsewhere.held.turn?.desktopId) })
     }
     const order = await orderSays(r, till, ctx.offer, now)
-    if (order) {
-      await keepWaiting(r, till._id, order, now)
-      return no(order)
-    }
+    if (order) return waits(order)
     // The first till to take the version has its way back kept.
-    if (!r.passed.length && !r.failed.length && !input.wayBack) return no('way_back_needed')
-    const devices = (till.fiscalDeviceIds ?? []).length > 0
-    if (devices && !printerProven(r, now) && (await deviceTillTookIt(r))) {
-      await keepWaiting(r, till._id, 'printer_unproven', now)
-      return no('printer_unproven')
-    }
+    if (!r.passed.length && !r.failed.length && !input.wayBack) return waits('way_back_needed')
+    const unproven = (till.fiscalDeviceIds ?? []).length > 0 && !printerProven(r, now)
+    if (unproven && (await deviceTillTookIt(r))) return waits('printer_unproven')
+    // #1672: the first with a device again after *Release again*, whichever tills without one have passed.
+    if (unproven && r.tookBeforeRelease && !input.wayBack) return waits('way_back_needed')
     if ((await ctx.serverOnTrial()) !== false) return no('server_on_trial')
     const sells = await ctx.sells()
     if (!sells || sells.sells) {
@@ -943,7 +939,8 @@ export async function legacyManifestTurn(orgId: string, till: Till, offer: TurnO
     if (t && !turnFree(t, now)) {
       if (same(t.desktopId, till._id) && t.legacy && t.step === 'asked') {
         // Held from its last request answered with the version.
-        if (await writeIf(r, { 'turn.legacyUntil': new Date(now + LEGACY_HOLD_MS) }, {}, { 'turn.name': t.name })) return 'serve'
+        const until = now + LEGACY_HOLD_MS
+        if (await writeIf(r, { 'turn.legacyUntil': new Date(until), ...legacyTook(r, till, t.name, until) }, {}, { 'turn.name': t.name })) return 'serve'
         r = await recordOf(orgId, offer.version)
         continue
       }
@@ -957,8 +954,13 @@ export async function legacyManifestTurn(orgId: string, till: Till, offer: TurnO
       return 'withhold'
     }
     if (await orderSays(r, till, offer, now)) return 'withhold'
-    const turn = turnOf(till, now, undefined, { legacy: true, legacyUntil: new Date(now + LEGACY_HOLD_MS) })
-    if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn, ...setOfFreed(r, now) }, { ...leftBy(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
+    if ((till.fiscalDeviceIds ?? []).length && !printerProven(r, now) && (await deviceTillTookIt(r))) {
+      await keepWaiting(r, till._id, 'printer_unproven', now)
+      return 'withhold'
+    }
+    const until = now + LEGACY_HOLD_MS
+    const turn = turnOf(till, now, undefined, { legacy: true, legacyUntil: new Date(until) })
+    if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn, ...setOfFreed(r, now), ...legacyTook(r, till, String(turn.name), until) }, { ...leftBy(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
       await waitsNoMore(r.orgId, till._id)
       // Its own yes, taken back by this very write.
       await freeTakenBack(orgId, till._id, undefined, now, TAKE_BACK_MS)

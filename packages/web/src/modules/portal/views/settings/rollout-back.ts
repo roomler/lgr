@@ -26,6 +26,14 @@ export function notMadeText(t: T, m: NonNullable<Rollout['backNotMade']>[number]
   return t(`desktops.rollout.back.${m.to ? 'notMade' : 'notMadeNoVersion'}`, { name: nameOf(m.desktopId), to: m.to, version, time: formatDateTime(m.at), why: whyText(t, m.reason) })
 }
 
+/** #1672: which tills hold the others with a printer and what ends it, a line for each cause. */
+export function printerHeldTexts(t: T, held: Rollout['printerHeld'], nameOf: NameOf): string[] {
+  return (['runs', 'unheard', 'left'] as const).flatMap(why => {
+    const names = (held ?? []).filter(h => h.why === why).map(h => nameOf(h.desktopId))
+    return names.length ? [t(`desktops.rollout.printerHeld.${why}`, { names: names.join(', ') })] : []
+  })
+}
+
 /** An administrator's ask, where it stands. */
 export function backAskText(t: T, a: BackAsk, nameOf: NameOf): string {
   return t(`desktops.rollout.back.ask.${a.state === 'ended' ? a.ended ?? 'back' : a.state}`, {

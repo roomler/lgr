@@ -289,6 +289,13 @@ export interface IDesktopRollout extends Document {
   deviceTillTook: boolean
   /** #1541: the tills with a device that began to install it, each until it says nothing was installed. */
   deviceTook?: IRolloutTook[]
+  /**
+   * #1672: the turns of `deviceTook` when *Release again* was last pressed: each counts since then only while its till may
+   * still run the version (`till-turn-shut.ts#tookBefore`). Unset: never released since the hub keeps it.
+   */
+  tookBeforeRelease?: string[]
+  /** #1672: the tills that were in `failed` at a *Release again*: their shells take the version by themselves no more. */
+  failedBeforeRelease?: Types.ObjectId[]
   rev: number
   createdAt: Date
   updatedAt: Date
@@ -453,6 +460,8 @@ const desktopRolloutSchema = new Schema<IDesktopRollout>(
     },
     deviceTillTook: { type: Boolean, default: false },
     deviceTook: { type: [tookSchema], default: undefined },
+    tookBeforeRelease: { type: [String], default: undefined },
+    failedBeforeRelease: { type: [Schema.Types.ObjectId], default: undefined },
     rev: { type: Number, default: 0 },
   },
   { timestamps: true },
