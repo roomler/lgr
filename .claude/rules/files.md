@@ -262,7 +262,7 @@ lines. For the same reason the receipts are NOT imported as bills: the books' su
 - ⚠ **What is half made is finished only where nobody can have meant it** (`standing.ts`): made more than two minutes ago,
   not saved since, nothing in the trail. Everything else is named with what is missing and where (`unfinished`), never
   "already booked"; a draft invoice is always named, since its issue draws a legal number. An `unfinished` document does
-  not mark its file `superseded`.
+  not mark its file `superseded`, except a draft that another file made.
 
 ## Google Drive: one owned root folder (2026-09-09; split 2026-09-15)
 

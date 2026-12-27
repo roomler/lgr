@@ -251,6 +251,9 @@ with it since stands. A half of an earlier version is finished, or named with wh
 - A file of Files whose document was booked and that was not stamped before the stop is stamped by the next commit
   (`doc-pipeline.service.ts#ownBooking`): the file names the document in the transaction that books it.
 - A conversion that throws leaves the document as it was, a draft or nothing. Before, it stood as issued with no goods moved.
+- The lab found the worst of them (B47): an invoice stood as `sent` with its goods on the shelf, and no later import healed it. One
+  that an earlier version left so is known by three things: it was imported, its trail is empty (the import wrote its entry last),
+  and no movement of it stands for a warehouse it should. It is named and not healed: a person may have moved the goods by hand since.
 - Opening stock is not in it (#1302).
 
 - ⚠ **A document of an import is booked in one transaction**: a stock document's movements and their confirm
@@ -267,7 +270,7 @@ with it since stands. A half of an earlier version is finished, or named with wh
 - ⚠ **What is half made is finished only where nobody can have meant it** (`standing.ts`): made more than two minutes ago,
   not saved since, nothing in the trail. Everything else is named with what is missing and where (`unfinished`), never
   "already booked"; a draft invoice is always named, since its issue draws a legal number. An `unfinished` document does
-  not mark its file `superseded`.
+  not mark its file `superseded`, except a draft that another file made.
 
 ## Google Drive: one owned root folder (2026-09-09; split 2026-09-15)
 
