@@ -4445,6 +4445,26 @@ arrives, or calls it off, and the version before serves on. Nothing asks for it 
   writes down. The device of a bridge that registers in a drain (row 9) is left unprobed since B57 (#1662), and an Eltrade is asked
   for its status after it: by the same API when the handover is called off, else by the next one, where its bridge registers.
 
+## A sale waits for its device after an API that was ended hard too (2026-12-27, FR-20.136, B50 step 3, #1281)
+
+A sale that reaches the next API before the till's printer does waits up to 5 s for it, when the API before was stopped: that one
+marks each bridge it closes as lost (#869, #1520). Measured first, on two real API processes that hand over: with the bridge back 2 s
+after the sale, one sale and one receipt; back 6 s after it, a refusal with nothing written, and the next press sells. Nothing had to
+change for that. Nor for the automatic close, whose 2 minutes for a till to come back count from the word to serve.
+
+- After an API that was ended hard nothing was marked. The sale waited only while the presence row of the dead process still counted,
+  20 s from its last heartbeat. A stop that hangs and a word to serve that takes its time are longer than that together: the sale was
+  refused after 53 ms, though its printer was back 2 s later.
+- The API told to serve now does what that stop would have, before its word: it marks the devices of the rows a dead process left as
+  lost, and frees the rows. Only on a master, and only rows whose process the system says is gone.
+- A row freed also lets another page take the device at once, which was refused until the row lapsed.
+- In an organisation that sells with no printer connected, a sale whose printer is not back in those 5 s is booked without a
+  receipt, as after any stop. While the dead row stood it was refused.
+- Not changed: an API that starts by itself after a crash frees nothing. The row counts for 20 s, and a sale waits on it. A start
+  slower than that refuses the sale, with nothing written.
+- Proven by `integration/device-wait-handover.flow.test.ts`, and under the real supervisor by `two-real/handover-late.test.ts` (a word
+  after 26 s) and `handover-switch.test.ts` (ended in the drain). No till with a real printer was behind either: the lane is owed.
+
 ## A till goes back because somebody asks, the shell's side (2026-12-26, FR-20.128, B57 step 3, #1288)
 
 Before it a shell went back by itself after a crash loop or a failed check whose turn it still held, and nobody could ask for it.

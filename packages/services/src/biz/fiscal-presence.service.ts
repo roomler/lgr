@@ -429,6 +429,28 @@ export function holderOf(row: IFiscalPresence | null | undefined): { kind: 'user
 }
 
 /**
+ * FR-20.136: what the stop of an API that was ended hard did not do, done by the API told to serve, before its word: the
+ * devices of its bridges are marked as lost now, so that a sale waits for them (`fiscal/bridge-hold.ts`), then its rows go.
+ * Lapsed ones too: the end of an API that hangs and the word after it may take longer than `DEAD_MS`. How many went.
+ *
+ * ⚠ Only on a master, and only rows of a process that is KNOWN to be gone (`holderIsGone`), never by `isOurs`: that is true of
+ * the row of an API that still prints. A process number that came again reads as alive, and its row lapses as ever.
+ * ⚠ A row goes as it was read, by its connection: one claimed meanwhile is another's. A late heartbeat of the dead process
+ * puts none back (it inserts nothing), and a late claim leaves a row a sale waits on as before (`holdForBridge`).
+ *
+ * Not lost: a device its holder was asked to let go (`evict`), which is not coming back, and one the server held over TCP,
+ * which has a mark of its own (`fiscal-server-holds.ts#markServerHeldLost`).
+ */
+export async function freeRowsOfTheGone(now = new Date()): Promise<number> {
+  if (config.node.role !== 'master') return 0
+  const left = (await FiscalPresence.find({ podId: { $ne: POD_ID } }).lean<IFiscalPresence[]>().exec()).filter(holderIsGone)
+  if (!left.length) return 0
+  const lost = left.filter(r => r.kind !== 'server' && !r.evict).map(r => r.deviceId)
+  if (lost.length) await FiscalDevice.updateMany({ _id: { $in: lost }, ...(await homeScope()) }, { $set: { bridgeLostAt: now } }).exec()
+  return (await FiscalPresence.deleteMany({ $or: left.map(r => ({ _id: r._id, connId: r.connId })) }).exec()).deletedCount
+}
+
+/**
  * FR-24.46: a device marked `online` that no live row holds is `offline`. It replaces the reset a
  * starting pod ran over every device, which with two pods marked offline the devices its sibling
  * held. Idempotent; scoped to the orgs whose home is here (FR-20.5). Returns how many it marked.

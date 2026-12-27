@@ -342,11 +342,14 @@ if (config.front.controlSocket && config.front.secret) {
       // #1448: read again here, before anything is written: the supervisor's status may be 10 s old.
       indexCheck: async () => (await import('db/indexes/verify')).missingDeclaredIndexes(),
       // Row 94: once no step waits (a refused serve writes nothing), the devices the server held over TCP are lost until
-      // it opens them after its word.
+      // it opens them after its word. FR-20.136: and those of the bridges that an API ended hard still held.
       markLost: async () => {
         if (config.node.role !== 'master') return
         await (await import('./websocket/fiscal-server-holds.js')).markServerHeldLost()
           .catch((e: unknown) => logger.warn({ err: e instanceof Error ? e.message : String(e) }, 'The fiscal devices the server held could not be marked as lost'))
+        await (await import('services/biz/fiscal-presence.service')).freeRowsOfTheGone()
+          .then(freed => { if (freed) logger.info({ freed }, 'The fiscal devices of an API that is gone are lost, and its presence rows freed') })
+          .catch((e: unknown) => logger.warn({ err: e instanceof Error ? e.message : String(e) }, 'The presence rows of an API that is gone could not be freed: they lapse by themselves'))
       },
       checks: legalSeriesChecks,
       // Its standby built no index, and Mongoose builds a model's once: built now, before it serves.

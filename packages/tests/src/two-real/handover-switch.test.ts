@@ -52,16 +52,18 @@ describe.skipIf(!enabled)('B52: the end of an API, or of the server, while it is
     await shop.everySaleOnce()
   }, 180_000)
 
-  test('the end of the API before, in the drain: the new one is told so with the word, and has its jobs at once', async () => {
+  test('the end of the API before, in the drain: the new one is told so with the word, has its jobs at once, and a sale waits for its till', async () => {
     const first = await startsAgain()
     server.state({ current: BEFORE, attempting: false })
     const standby = await server.standBy()
+    shop.till.staysAway()
     const { answer } = shop.onItsWay()
     await Bun.sleep(200)
     const asked = server.ask({ do: 'handOver' })
     await shop.handoverIs('draining')
     process.kill(first, 'SIGKILL')
     expect(await asked).toEqual({ ok: true })
+    await shop.sellsBeforeItsTillIsBack(first)
     expect(await shop.servesAndPrints(NEXT)).toBe(standby)
     await shop.jobsAreTakenBy(standby)
     await shop.everySaleOnce()
