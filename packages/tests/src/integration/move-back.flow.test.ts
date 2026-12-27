@@ -595,7 +595,7 @@ describe('a sale a reconcile kept, and a move back (B31)', () => {
     if (stores) for (const gone of Object.values(stores)) await db().collection('warehouses').deleteOne({ _id: gone })
     await db().collection('repl_engine').updateOne({ _id: ENGINE_ID }, { $set: { holder: 'test' }, $setOnInsert: { journalEpoch: 1 } }, { upsert: true })
     const journalEpoch = await historyLost(db(), 'test', 'the test lost it')
-    await seedOrg(db(), orgId, 'upsert')
+    await seedOrg(db(), orgId, journalEpoch)
     await sync()
     await mirrorReconcileTick(routes)
     await sync()

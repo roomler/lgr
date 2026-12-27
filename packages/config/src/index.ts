@@ -454,7 +454,8 @@ export const config = {
   /**
    * FR-20.61 (plan steps P3-1b, P3-2b): a master's capture of its own writes, the change-stream
    * journal the mirror is sent from. It follows the link: on while the supervisor's registration says
-   * Full, off otherwise, since a master linked at Control sends no business data anywhere (FR-20.54).
+   * Full, off otherwise, since a master linked at Control sends no business data anywhere (FR-20.54),
+   * but for the export of a replaced server (FR-20.84).
    * `LGR_REPLICATION=on|off` overrides that either way. Ignored off a master.
    */
   replication: {

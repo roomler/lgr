@@ -70,6 +70,7 @@ struct Ask {
     stands: bool,
     /// It was left, or closed from here: its window goes in a moment.
     going: bool,
+    /// The page has `LEAVE`. Until that came back, its question can still come up, also once the asking is over.
     left_sent: bool,
     back: Option<(Instant, bool)>,
 }
@@ -85,10 +86,15 @@ impl PageAsk {
     fn lock(&self) -> std::sync::MutexGuard<'_, Ask> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
-    /// The page is to be asked `LIVES`, under this id. None: an asking stands already.
+    /// The page is to be asked `LIVES`, under this id. None: an asking stands already, or the page still has the `LEAVE`
+    /// of an earlier one (#1683): that one is joined, for its question comes up as soon as the page wakes.
     pub fn begin(&self) -> Option<u64> {
         let mut a = self.lock();
         if a.stands {
+            return None;
+        }
+        if a.left_sent && a.back.is_none() {
+            a.stands = true;
             return None;
         }
         *a = Ask { id: a.id + 1, stands: true, going: false, left_sent: false, back: None };
@@ -101,10 +107,10 @@ impl PageAsk {
         a.left_sent |= goes;
         goes
     }
-    /// The answer to `LEAVE`.
+    /// The answer to `LEAVE`, also once nobody asks any more.
     pub fn came_back(&self, id: u64, said: &str, now: Instant) {
         let mut a = self.lock();
-        if a.stands && a.id == id {
+        if a.id == id {
             a.back = Some((now, said == "true"));
         }
     }
@@ -113,14 +119,15 @@ impl PageAsk {
         let mut a = self.lock();
         let ours = a.stands && a.left_sent;
         if ours {
-            (a.stands, a.going) = (false, true);
+            (a.stands, a.going, a.left_sent) = (false, true, false);
         }
         ours
     }
     /// The window is being closed. ⚠ It is there for a moment more, and no close may take that for a person who stays.
     pub fn going(&self) {
         let mut a = self.lock();
-        (a.stands, a.going) = (false, true);
+        // (the next window's page has nothing of this one's)
+        (a.stands, a.going, a.left_sent) = (false, true, false);
     }
     /// The asking is over, and the window stays.
     pub fn over(&self) {
@@ -404,6 +411,26 @@ pub fn words(chosen: &str, system: &str) -> Words {
     let all: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
     let word = |key: &str| all["shell"]["closing"][key].as_str().unwrap_or(key).to_string();
     Words { title: word("title"), text: word("text"), yes: word("yes"), no: word("no") }
+}
+
+/// The buttons of the shell's own question (#1683). ⚠ The first one has the keyboard, and Enter presses it: a barcode
+/// scanner ends each code with one. So the first keeps the window, and closing takes a press on the other.
+pub fn buttons(w: &Words) -> rfd::MessageButtons {
+    // GTK gives Escape and a press on the second button of our own the same answer; of its own Yes and No it puts No first.
+    if cfg!(target_os = "linux") {
+        return rfd::MessageButtons::YesNo;
+    }
+    rfd::MessageButtons::OkCancelCustom(w.no.clone(), w.yes.clone())
+}
+
+/// Was that the press that closes? ⚠ Only that one button is a yes: Escape, the question's own X, its `WM_CLOSE` from
+/// here and a question that could not be made come as `Cancel`. The dialog plugin takes `Cancel` for the second button,
+/// so it is not asked: `rfd`, which it stands on, tells the two apart.
+pub fn is_yes(said: &rfd::MessageDialogResult, w: &Words) -> bool {
+    match said {
+        rfd::MessageDialogResult::Custom(pressed) => *pressed == w.yes,
+        said => cfg!(target_os = "linux") && *said == rfd::MessageDialogResult::Yes,
+    }
 }
 
 /// The language of the system's own words.

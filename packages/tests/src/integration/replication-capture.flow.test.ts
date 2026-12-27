@@ -154,8 +154,9 @@ describe('the capture (FR-20.61)', () => {
     // A saved token the server cannot resume from. (A truncated oplog, code 286, needs gigabytes of
     // writes to produce; an unreadable token takes the same path, which is what is tested here.)
     await ReplEngine.updateOne({ _id: 'engine' }, { $set: { resumeToken: { _data: 'deadbeef' } } })
-    await captureTick()
     const after: any = await until('the re-journal', async () => {
+      // The job's tick, every 5 s: the tailer finds the loss, and the tick after it journals again (#1681).
+      await captureTick()
       const r: any = await row(orgId, 'contacts', c._id)
       return r?.journalEpoch === 2 && r
     })

@@ -5,6 +5,8 @@
  *
  * - **Mirror lag** over an hour while the uplink is up: the server holds journal the mirror has not
  *   applied (its reported head past the watermark) and no page has been applied for an hour.
+ * - **Copy waits** (#1681): for over a quarter of an hour the server has not journaled all documents of
+ *   an org it writes, so it sends none of its pages. A first journaling takes minutes at most.
  * - **Backup** older than 26 hours; none at all once the server has served its orgs that long, and
  *   that only from a frame in which its API answered (#710): a frame without the API's own account
  *   knows nothing about backups.
@@ -30,13 +32,13 @@
 import { MirrorState, OrgHome, ServerNode } from 'db/models'
 import { presenceOfNodes } from './node.service.js'
 
-export type NodeAlarmKind = 'mirror_lag' | 'backup_stale' | 'disk_low' | 'oplog_short' | 'fenced' | 'clock_skew' | 'supto_waiting' | 'home_hold' | 'address_conflict'
+export type NodeAlarmKind = 'mirror_lag' | 'mirror_unseeded' | 'backup_stale' | 'disk_low' | 'oplog_short' | 'fenced' | 'clock_skew' | 'supto_waiting' | 'home_hold' | 'address_conflict'
 
 export interface NodeAlarm {
   kind: NodeAlarmKind
   /** Seconds behind (lag, backup, skew), seconds the oplog reaches, the free percentage, or how many orgs. */
   value: number | null
-  /** The org it is about, for a mirror's lag. */
+  /** The org it is about, for a mirror's lag or one that waits: shown to that org's people only. */
   orgId?: string
   /** The SUPTO version an update waits for; `probable_clone` for an address conflict that is probably one. */
   detail?: string
@@ -44,6 +46,7 @@ export interface NodeAlarm {
 
 export const ALARM_AT = {
   lagSecs: 3600,
+  unseededSecs: 15 * 60,
   backupSecs: 26 * 3600,
   diskFreePct: 10,
   oplogSecs: 7 * 86400,
@@ -53,7 +56,7 @@ export const ALARM_AT = {
 }
 
 export interface AlarmInput {
-  node: { health?: any; enrolledAt?: Date | string; orgState?: Array<{ orgId: unknown; head?: number }> }
+  node: { health?: any; enrolledAt?: Date | string; orgState?: Array<{ orgId: unknown; head?: number; unseeded?: { since?: Date | string } }> }
   connected: { interactive?: boolean; bulk?: boolean } | undefined
   /** lgrai.app's mirrors of the orgs the server is home of. */
   mirrors: Array<{ orgId: unknown; watermark?: number; lastPageAt?: Date | string | null }>
@@ -69,7 +72,14 @@ export function nodeAlarms({ node, connected, mirrors, now }: AlarmInput): NodeA
   const out: NodeAlarm[] = []
   if (connected?.bulk) {
     const heads = new Map((node.orgState ?? []).map(o => [String(o.orgId), Number(o.head ?? 0)]))
+    const waits = new Map((node.orgState ?? []).map(o => [String(o.orgId), secsSince(o.unseeded?.since, now)]))
     for (const m of mirrors) {
+      // Its journal not whole says why it lags: one line, not two.
+      const waited = waits.get(String(m.orgId)) ?? null
+      if (waited !== null && waited > ALARM_AT.unseededSecs) {
+        out.push({ kind: 'mirror_unseeded', value: waited, orgId: String(m.orgId) })
+        continue
+      }
       const head = heads.get(String(m.orgId))
       const since = secsSince(m.lastPageAt, now)
       if (head !== undefined && head > Number(m.watermark ?? 0) && since !== null && since > ALARM_AT.lagSecs) {
@@ -129,10 +139,10 @@ export async function alarmsOfNodes(nodes: any[], now = new Date()): Promise<Map
   return out
 }
 
-/** One server's alarms, for the Servers page of one of its orgs (a lag only that org's). */
+/** One server's alarms, for the Servers page of one of its orgs (what is about one org, only that org's). */
 export async function alarmsOfNode(nodeId: string, orgId: string, now = new Date()): Promise<NodeAlarm[]> {
   const n: any = await ServerNode.findById(nodeId).lean()
   if (!n) return []
   const all = (await alarmsOfNodes([n], now)).get(nodeId) ?? []
-  return all.filter(a => a.kind !== 'mirror_lag' || a.orgId === orgId)
+  return all.filter(a => !a.orgId || a.orgId === orgId)
 }

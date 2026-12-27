@@ -124,7 +124,7 @@ function forge(p: Page, f: (p: Page) => void): Page {
 async function loseHistory(orgId: ObjectId): Promise<number> {
   await master.collection<any>('repl_engine').updateOne({ _id: ENGINE_ID }, { $set: { holder: 'test' }, $setOnInsert: { journalEpoch: 1 } }, { upsert: true })
   const epoch = await historyLost(master as any, 'test', 'the test lost it')
-  await seedOrg(master as any, orgId, 'upsert')
+  await seedOrg(master as any, orgId, epoch)
   return epoch
 }
 
@@ -387,6 +387,28 @@ describe('the reconcile after lost history (FR-20.70)', () => {
     const none: string[] = []
     expect(await mirrorReconcileTick(globalFetch(none))).toBe(0)
     expect(none).toEqual([])
+  }, 60_000)
+
+  it('history lost in the middle of a first seeding (#1681): what the move left on lgrai.app and the gap deleted here goes, though the reconcile asked before the first page', async () => {
+    const orgId = await homedOrg()
+    const kept = await createTestContact(orgId as any, { companyName: 'Kept' })
+    const gone = await createTestContact(orgId as any, { companyName: 'Deleted in the gap' })
+    // The move left the org's documents on lgrai.app; its first page has not been built.
+    for (const c of await master.collection<any>('contacts').find({ orgId }).toArray()) await mirror.collection('contacts').insertOne(c)
+    // The first seeding was cut after the org's row, and the record of the changes was lost with the delete.
+    await master.collection<any>('repl_orgs').insertOne({ orgId, enabled: true, seq: 0, reconciledEpoch: 1 })
+    await master.collection('contacts').deleteOne({ _id: gone._id })
+    expect(await loseHistory(orgId)).toBe(2)
+    // Before any page: lgrai.app says it has none, which reconciles nothing.
+    expect(await mirrorReconcileTick(globalFetch())).toBe(0)
+    expect(((await master.collection('repl_orgs').findOne({ orgId })) as any).reconciledEpoch).toBe(1)
+    await sync(orgId)
+    expect(await mirror.collection('contacts').countDocuments({ _id: gone._id })).toBe(1)
+    expect(await mirrorReconcileTick(globalFetch())).toBeGreaterThan(0)
+    await sync(orgId)
+    expect((await mirror.collection('contacts').find({ orgId }).toArray()).map(c => String(c._id))).toEqual([String(kept._id)])
+    expect(((await master.collection('repl_orgs').findOne({ orgId })) as any).reconciledEpoch).toBe(2)
+    expect((await mirrorReconcileStatus(String(orgId), sideNow()))?.doneAt).toBeInstanceOf(Date)
   }, 60_000)
 
   it('a tick cut short goes on from where it stood', async () => {

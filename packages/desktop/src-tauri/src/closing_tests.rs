@@ -488,7 +488,7 @@ fn the_two_questions_never_stand_side_by_side() {
     let t = Till { yes: false, ..Till::new(&c, Page::Hangs) }.then(10, lives_at(10));
     t.press(What::Main);
     assert_eq!((t.count("shell asks"), t.end().0), (1, None));
-    assert!(t.ask.begin().is_some());
+    assert_eq!(t.ask.look(t.now(), Some(false)), Look::Stays);
 }
 
 #[test]
@@ -563,8 +563,80 @@ fn the_shells_question_speaks_the_four_languages() {
     }
     let texts: std::collections::HashSet<_> = all.iter().map(|w| w.text.clone()).collect();
     assert_eq!(texts.len(), 4);
+    // (an `&` in a button's word makes its letter a key, and a scanner's code has letters)
+    assert!(all.iter().all(|w| !w.yes.contains('&') && !w.no.contains('&') && w.yes != w.no));
     // The setting first, then the system's language, else English.
     assert_eq!([words("", "bg"), words("de", "bg"), words("", "mk_MK.UTF-8"), words("", "fr"), words("xx", "")], [&all[1], &all[2], &all[3], &all[0], &all[0]].map(Clone::clone));
+}
+
+/// #1683: the first button has the keyboard, and a scanner's code ends with Enter.
+#[test]
+fn enter_escape_and_the_questions_x_keep_the_window() {
+    use rfd::{MessageButtons, MessageDialogResult as Said};
+    for w in ["en", "bg", "de", "mk"].map(|l| words(l, "en")) {
+        let first = match buttons(&w) {
+            MessageButtons::OkCancelCustom(first, second) => {
+                assert!(is_yes(&Said::Custom(second), &w), "the other button closes");
+                Said::Custom(first)
+            }
+            MessageButtons::YesNo if cfg!(target_os = "linux") => {
+                assert!(is_yes(&Said::Yes, &w));
+                Said::No
+            }
+            other => panic!("{other:?}"),
+        };
+        // (Escape, its X, `WM_CLOSE`, and one that could not be made: `Cancel`)
+        for keeps in [first, Said::Cancel, Said::No, Said::Ok, Said::Custom(String::new())] {
+            assert!(!is_yes(&keeps, &w), "{keeps:?}");
+        }
+    }
+}
+
+/// #1683, N1 of the review of #1680: the page hangs in `LEAVE`, the shell's question is answered no, and the X is
+/// pressed again before the page wakes up with its own.
+#[test]
+fn the_question_of_an_earlier_x_is_the_next_ones_too() {
+    let hangs = |t: &Till| {
+        let id = t.script.borrow_mut().pop().unwrap().0;
+        assert!(t.ask.lives(id, "2"));
+        t.script.borrow_mut().push((id, true));
+    };
+    for (leaves, closed) in [(true, Some("finish Quit")), (false, None)] {
+        let c = Closing::new();
+        let t = Till { yes: false, ..Till::new(&c, Page::Hangs) }.then(10, hangs).then(80, |t| t.page.set(Page::Cart)).then(300, move |t| t.answer(leaves));
+        t.press(What::Lgr);
+        assert_eq!((t.steps.get(), t.end().0, t.count("shell asks")), (61, None, 1));
+        t.press(What::Quit);
+        assert_eq!((t.asked.get(), t.count("shell asks"), t.beside.get(), t.end().0.as_deref()), (1, 1, 0, closed), "one question, the page's");
+        // They stayed: the next X asks anew.
+        assert!(leaves || t.ask.begin().is_some());
+    }
+    // It wakes up before the second X: its question stands already, and that one counts.
+    let c = Closing::new();
+    let t = Till { yes: false, ..Till::new(&c, Page::Hangs) }.then(10, hangs).then(200, |t| t.answer(true));
+    t.press(What::Lgr);
+    t.page.set(Page::Cart);
+    t.page_runs();
+    t.press(What::Lgr);
+    assert_eq!((t.asked.get(), t.count("shell asks"), t.beside.get(), t.end().0.as_deref()), (1, 1, 0, Some("finish Lgr")));
+    // It hangs on: the shell asks once more after five seconds, and its yes closes.
+    let c = Closing::new();
+    let t = Till { yes: false, ..Till::new(&c, Page::Hangs) }.then(10, hangs);
+    t.press(What::Lgr);
+    let t = Till { yes: true, then: vec![], ..t };
+    t.press(What::Lgr);
+    assert_eq!((t.steps.get(), t.count("shell asks"), t.end().0.as_deref()), (61 + 51, 2, Some("finish Lgr")));
+    // Another window's page has nothing of it, and neither has one whose script came back while nobody asked.
+    for over in [&(|t: &Till| t.closed_elsewhere()) as &dyn Fn(&Till), &|t: &Till| t.ask.came_back(1, "null", t.now())] {
+        let t = Till { yes: false, ..Till::new(&c, Page::Hangs) }.then(10, hangs);
+        t.press(What::Lgr);
+        over(&t);
+        assert!(t.ask.begin().is_some());
+    }
+    let a = PageAsk::new();
+    let id = a.begin().unwrap();
+    assert!(a.lives(id, "2") && a.leaves());
+    assert!(a.begin().is_some(), "that page was left");
 }
 
 /// What `web.rs` and `main.rs` do with it.
@@ -597,9 +669,22 @@ fn the_app_only_calls() {
     assert!(at("PAGE_ASK.going();") < at("over::end_question(") && at("over::end_question(") < at("w.destroy();"));
     // The shell's question holds up nobody, and each window made has a number.
     once(web, "blocking_show()", 0);
+    // Its buttons and its yes are the ones above, and no plugin stands between (`is_yes`).
+    let web_show = &web[web.find("    fn show(&self) {").unwrap()..];
+    let web_show = &web_show[..web_show.find("\n    }\n").unwrap()];
+    assert!(web_show.contains(".set_buttons(closing::buttons(&words))") && web_show.contains("say.send(closing::is_yes(") && !web_show.contains(".dialog()"));
     once(web, "WebviewWindowBuilder::new(", 1);
     once(web, "= new_window(app, ", 2);
     assert!(body(web, "new_window").contains("WINDOW.fetch_add(1, "));
+    // #1683, N3: *Open LGR* twice at once. The server takes its time, so the window is looked for again after it.
+    let make = body(web, "make_or_focus");
+    let at = |what: &str| make.rfind(what).unwrap_or_else(|| panic!("{what}"));
+    assert!(at("presence::probe(") < at("if focus_open(app) {") && at("if focus_open(app) {") < at("= new_window(app, "));
+    // And one at a time, the page for a server that cannot be reached too: two answers that come together made two windows.
+    assert!(at("presence::probe(") < at("let _one = MAKING.lock()") && at("let _one = MAKING.lock()") < at("return open_unreachable("));
+    // The box has our words on Windows only with this feature, whatever the plugin's own rfd is built with.
+    let deps = include_str!("../Cargo.toml");
+    assert!(deps.lines().any(|l| l.starts_with("rfd = ") && l.contains("\"common-controls-v6\"")));
     // The page is asked whether it lives before it is asked to leave, by both who ask it.
     once(web, "eval_with_callback(closing::LIVES", 1);
     once(web, "eval_with_callback(closing::LEAVE", 1);

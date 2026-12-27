@@ -8,8 +8,8 @@
  *   EMPTY org (raw writes, type-exact) with the org's people and their local credentials, and the
  *   digests of what is now in the database sent back.
  * - **`done`**: the home here becomes `active` at that epoch, and the arrival goes into the org's
- *   audit trail. From the capture's next tick the org is journaled, and its pages flow to the mirror
- *   from the start of a new chain.
+ *   audit trail. Its changes are captured from before that (`arriveOrg`), its documents are journaled at the
+ *   capture's next tick, and its pages flow to the mirror from the start of a new chain.
  * - **`aborted`**: what it imported is removed, and the home record with it. ⚠ Only for the org this
  *   worker itself froze for that move: it never touches an org that was home here before, and of
  *   the people only those it added, once no other membership here points at them.
@@ -62,11 +62,13 @@ import { applyCredentialChanges } from '../identity/onprem-credentials.service.j
 import { masterSealKey } from '../node/node-seal-key.js'
 import { discardMoveImport, fileSha256, importMoveBundle, moveCollections, orgHasData, readMoveBundle, writeMoveBundle, type Digests } from './move-bundle.js'
 import { idKey } from '../replication/pages.js'
+import { arriveOrg } from '../replication/capture.js'
 import { homeDigests } from './home-digest.js'
 import { issuedSaleIds } from './sale-ids.js'
 import { drainWaitKept } from './drain-wait.js'
 import { waitsForOldCopyRemoval } from './old-copy-wait.js'
 import { cloudRepointsKept, keepCloudRepoints } from '../desktop/repoint.service.js'
+import { exportFrom } from './export-wait.js'
 import { FENCED_CHUNK, fencedExportPath, writeFencedExport } from './fenced-export.service.js'
 import { resetJournalHwm } from '../home/series-lock.service.js'
 import { refusalWords, takeOver } from './take-over.service.js'
@@ -106,6 +108,8 @@ export interface TakeOver {
 
 export interface Phase {
   phase: string
+  /** When it was written. */
+  at?: Date
   /** The people this move added here: what an abort may remove again. */
   people?: string[]
   /** What the import answers global with, kept until global has it. */
@@ -131,9 +135,10 @@ export interface Phase {
   keptFiles?: { count: number; folder: string }
   /**
    * What the move waits on here. A move back's `draining`: lgrai.app's word. L7, a plain move whose half import could
-   * not be removed: since when, and what failed, until a round removes it.
+   * not be removed: since when, and what failed, until a round removes it. #1681, a promotion's `fenced`: since when its
+   * export waits for the journal, and what that lacks.
    */
-  waiting?: string | { on: 'removal'; since: Date; detail: string }
+  waiting?: string | { on: 'removal' | 'journal'; since: Date; detail: string; waitedMs?: number }
 }
 
 const DOWNLOAD_MS = 30 * 60_000
@@ -446,6 +451,8 @@ export async function sendCopied(call: Call, m: MoveView) {
 
 async function activate(m: MoveView, at: Phase) {
   const orgId = oid(m.orgId)
+  // ⚠ Captured before it may be written: a stop between the two leaves it frozen, and the next round goes on.
+  await arriveOrg(mongoose.connection.db!, orgId)
   const r = await OrgHome.updateOne({ orgId, home: thisNode(), epoch: m.epochTo, state: 'frozen' }, { $set: { state: 'active', since: new Date() } })
   forgetHome(orgId)
   if (r.modifiedCount) {
@@ -862,9 +869,10 @@ const CHUNKS_PER_TICK = 16
  * FR-20.84 (P3-6e): once fenced, everything this server captured above the cutoff, exported for
  * lgrai.app, where a person reviews it and brings it in through the audited import. Built once and
  * kept here for good (under the org's `docs/`, so its backups carry it); sent in chunks at the offset
- * global holds, so a cut link resumes. Global never imports it on its own.
+ * global holds, so a cut link resumes. Global never imports it on its own. Built only once the journal
+ * holds everything the org wrote here (`exportFrom`).
  */
-async function exportFenced(call: Call, m: MoveView, at: Phase | null): Promise<boolean> {
+async function exportFenced(call: Call, m: MoveView, at: Phase | null, now: Date): Promise<boolean> {
   // K9: both ids name the export's file here and its address on lgrai.app: first their shape.
   if (!isIdShape(m.id) || !isIdShape(m.orgId)) {
     refuseMalformed(m)
@@ -878,8 +886,11 @@ async function exportFenced(call: Call, m: MoveView, at: Phase | null): Promise<
   const path = fencedExportPath(m.orgId, m.id)
   const kept: any = ((await NodeState.findById(exportKey(m.id)).lean()) as any)?.value
   if (!kept?.sha256) {
-    const w = await writeFencedExport(mongoose.connection.db as any, { orgId, nodeId: thisNode(), moveId: m.id, cutoff: m.fenceCutoff ?? 0, journalEpoch: m.fenceJournalEpoch }, path)
-    const value = { sha256: w.sha256, size: w.size, documents: w.documents, deleted: w.deleted, files: w.files, missingFiles: w.missingFiles, at: new Date() }
+    const from = await exportFrom(mongoose.connection.db!, m, at, home.since, now)
+    if (!from) return false
+    const everything = from === 'everything'
+    const w = await writeFencedExport(mongoose.connection.db as any, { orgId, nodeId: thisNode(), moveId: m.id, cutoff: m.fenceCutoff ?? 0, journalEpoch: m.fenceJournalEpoch, everything }, path)
+    const value = { ...(everything ? { everything } : {}), sha256: w.sha256, size: w.size, documents: w.documents, deleted: w.deleted, files: w.files, missingFiles: w.missingFiles, at: new Date() }
     await NodeState.updateOne({ _id: exportKey(m.id) }, { $set: { value } }, { upsert: true })
     await setPhase(m.id, 'exported')
     logger.warn({ orgId: m.orgId, moveId: m.id, cutoff: m.fenceCutoff, ...value }, 'Fenced export: what this server did after the cutoff is exported for lgrai.app, and kept here')
@@ -941,7 +952,7 @@ async function oneMove(call: Call, m: MoveView, now: Date, fiscalBusy: () => num
   const at = await phaseOf(m.id)
   // FR-20.71 (P3-7): this server's copy of the org replaced by lgrai.app's. The home stays here.
   if (m.kind === 'reseed') return reseedHere(call, m, at, now, fiscalBusy)
-  if (m.kind === 'promote') return (await fenceHere(m)) || exportFenced(call, m, at)
+  if (m.kind === 'promote') return (await fenceHere(m)) || exportFenced(call, m, at, now)
   // ⚠ First: a move back is left from here, never imported or discarded.
   if (m.kind === 'to_global') return moveBack(call, m, at, now, fiscalBusy)
   return plainStep(call, m, at)

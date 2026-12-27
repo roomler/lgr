@@ -76,7 +76,7 @@ export type Refusal =
   | 'not_registered'
   /** Two live uplinks share the sender's node id: neither's pages are accepted (FR-20.8, FR-20.51). */
   | 'clone_alarm'
-  /** The master is linked at Control: the mirror is Full only, and Control sends no business data (FR-20.54). */
+  /** The master is linked at Control: the mirror is Full only, and Control sends no business data (FR-20.54), but for the export of a replaced server (FR-20.84). */
   | 'not_full'
   /** A row of another org, of a collection that does not replicate, a file path outside the org, an org tombstone. */
   | 'foreign'
@@ -546,7 +546,8 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
       if (page.nodeId !== ctx.nodeId) throw new Refused('not_home', 'the page names another sender')
       sender.registered = true
       if (node.cloneAlarm) throw new Refused('clone_alarm', 'two live uplinks share this node id')
-      // ⚠ Enforced here, not trusted to the master: at Control no business data leaves the building.
+      // ⚠ Enforced here, not trusted to the master: at Control no business data leaves the building,
+      // but for the export of a replaced server (FR-20.84).
       if (node.linkLevel !== 'full') throw new Refused('not_full', `the master is linked at ${String(node.linkLevel ?? 'control')}: the mirror is Full only`)
       const home = await (ctx.home ?? (id => homeOf(id, { fresh: true })))(page.orgId)
       if (home.home !== ctx.nodeId || home.epoch !== page.epoch || !SENDING.has(home.state)) {

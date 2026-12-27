@@ -21,8 +21,36 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   mirror would hold other types than the home.
 
 - ⚠ A page is built only once the org's seeding at the current journal epoch has finished
-  (`ReplOrg.seededEpoch`): seeding hands out seqs outside the tailer's transactions, so before it
-  ends a lower seq can appear below a page already sent.
+  (`capture.ts#journalWhole`: `seededAt`, and `seededEpoch` the engine's): before it ends, the first
+  pages would start a copy that lacks documents.
+
+- ⚠ **What seeds an org is its journal not being whole, never who made its row** (#1681): every tick seeds
+  each org written here (or `freezing` for a move back, or `fenced`) that is not, lost history included, and nothing else
+  seeds. A step that runs "once, after the row was made" is lost for good by a stop between the two.
+
+- ⚠ **Seqs are drawn only with their rows, in one transaction** (`seedPage`, `journalBatch`, `rejournal`). A
+  number drawn for a row that is not written, at the end of the journal, is a head no page ever reaches: the
+  copy reads as behind, and a reconcile waits for it. A gap in the middle does no harm.
+
+- ⚠ **Nothing is seeded while the engine has no `resumeToken`** (`captureTick` reads it with the epoch): lost
+  history takes the token away, and a write made behind the seeding before the next one is saved would be in
+  neither the stream nor the seeding.
+
+- ⚠ **`reconciledEpoch` is set when the org's row is made, never when it is seeded**, and an lgrai.app that says it holds
+  no page yet (`none`) reconciles nothing: the move left the org's documents there, and what was deleted here in
+  a gap of the first seeding is in no page.
+
+- ⚠ **An org's row is made before the org may be written here** (`arriveOrg`, in the move's `activate`): the tailer
+  drops the changes of an org without a row, and a document deleted in between stays on lgrai.app for good.
+
+- ⚠ **That a journal is whole does not say that it is up to date**: the loss of its history may not be found yet, and
+  a process that died holds the lease for 15 s. Who needs all of it asks `journalLacks(…, at)`, which also asks how far
+  the stream was read (`reachedAt`, a resume token's own time). An empty read of the stream is no proof of that.
+
+- ⚠ **`repl_engine.failing` is read through `failingNow`**: a note not said again for five minutes is from before a stop.
+  Read raw, yesterday's failure is an alarm at every start.
+
+- ⚠ An alarm about one org (`NodeAlarm.orgId`) is shown to that org only: both filters go by `orgId`, not by kind.
 
 - ⚠ The master continues only from a page it built itself (`ReplOrg.pages`, the last 32). Global
   may tell it the chain hash it holds, but only to pick among those: a restored, reverted or cloned

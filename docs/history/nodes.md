@@ -7,6 +7,95 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A fenced server's export with the capture off, over a night, and as its reviewer reads it (2026-12-27, FR-20.61, FR-20.70, FR-20.84, #1681)
+
+What the second review of the change below left, before the first shop moves.
+
+- **With the capture off** (the link at Control, or switched off by hand) the export went at once, as the journal was: a sale made after the
+  capture went off was not in it, and nothing said so. A replaced server registered again starts at Control, so it is the likely case. The export
+  now takes every document, at once (`move/export-wait.ts`). It does not ask the journal: a clock that stood ahead while it captured, and
+  was set right since, made the journal look read past the fence, and the sale was missing again.
+- **What Control promises has one exception, and a person is told before they decide.** The setup page and `lgr-server register --help` said that
+  no business data leaves the building at Control. A replaced server that comes back sends its export by itself, and at Control that is every
+  document, file and audit entry of the organisation. The promise now names that exception wherever it is made
+  (`unit/control-promise.test.ts` holds it), and the promotion's dialog on lgrai.app says it for a server linked at Control.
+- **The review shows the last sales.** It listed the first 5,000 by id, so in an export of every document the oldest, and none of the new ones. It keeps
+  the last 5,000 and says of how many. A sale that nobody changed reads "Already here", not "changed after the cutoff", and the import
+  counts it as here already, not as left for a person.
+- **The half an hour counts only while the server runs.** It was the clock's time since the first round that waited, so a server switched off in the
+  evening gave up at its first round in the morning, before the capture had read anything. Each round adds the time since the one before,
+  a minute at most (`waiting.waitedMs`). The banner still says since when it waits. A clock set back takes nothing off either.
+- **The reviewer is told.** `everything` stood in the export's header, which lgrai.app dropped after reading. It is kept on the export's row
+  (`fenced_exports.everything`), and the card on the Servers page says that every document was sent and that a deletion may be missing.
+- **A failure noted before a stop** showed as an alarm for up to a minute after the next start, until the stream was read past it. A note counts for
+  five minutes after it was last said (`capture.ts#failingNow`): a tailer that fails says it again at every tick, or when a transaction gives
+  up after two minutes. One that fails again keeps its first `since`.
+
+Proven by `replication-fence-arrival.flow`, `fenced-export.flow` and `unit/control-promise.test.ts`.
+
+## The shell's own question opens on *Keep it open* (2026-12-27, #1683)
+
+The question of a till that hangs (#1671, below) opened with the keyboard on *Close it all the same*. A barcode scanner ends each code
+with Enter, so a scan in that moment closed the window with its cart.
+
+- It opens on *Keep it open* now, which is the first button and was called *Go back*. Enter, Escape, Alt+F4, the question's X and a
+  scanner's code keep the window. Closing takes the mouse, or Tab and Enter.
+- It is still the system's own box, and not a small window of the shell's: it needs no web view, which can be what is gone, and it was
+  less to change. The dialog plugin could not do it, for it gives Escape and the second button the same answer; the library under it can.
+- The page's question and the shell's stood side by side in one order: the page hangs after it was asked to leave, *no* to the shell, the
+  X again, the page wakes up. The second X joins the first one's asking now.
+- *Open LGR* pressed twice while the server answers slowly tried to make a second window, and a close under way lost its window over it.
+  The window is looked for once more after the server answered, and one is made at a time: a server that was stuck answers both
+  presses together, and there were two windows, the second with an X that did nothing.
+
+## An organisation whose first journaling is cut is journaled by the next tick (2026-12-27, FR-20.61, FR-20.70, #1681)
+
+A server journals an organisation in two steps: its row in `repl_orgs`, then every document it has. Only the tick that had just made the
+row did the second, so a stop, or one failed read or write, between the two or in the middle left the organisation without its journal
+for good: no page of it, no copy on lgrai.app, and a job that looked healthy. Found in a rehearsal of the lane that cuts jobs, on 0.1.903.
+
+**The requirement (FR-20.61, FR-20.70):** an organisation whose journal is not whole is seeded by the next tick, whoever made its row and
+whatever cut it before, and ends with every document journaled once. One that was seeded at the current journal epoch never is again. One that
+stays unseeded is said, with since when.
+
+- The same fault stood in lost history: the tailer journaled every organisation again itself, once, and a stop in the middle left the rest
+  "not ready" at the new epoch for good. The tick does it now (`capture.ts#enableOrgs`), and the tailer renews its lease meanwhile.
+- A seeding that finished at an epoch that was over wrote that epoch over the new one. It does not now.
+- **What is kept:** a row of the current epoch, whoever wrote it. A page carries the document as it is when the page is built, so a document
+  changed between two attempts needs no other row; one deleted goes as gone; the tailer journals both.
+- **The numbers:** a page of a seeding draws its seqs in the transaction that writes its rows, and only for rows that were not there.
+  Before, it drew 500 whatever was there: a gap in the middle is read well by the pages and by lgrai.app, but one at the end was a head that
+  no page reaches. Two processes that seed at once each write what the other has not.
+- **`reconciledEpoch`:** no page is given before the seeding ends, so one that was cut had sent nothing. But the move leaves the organisation's
+  documents on lgrai.app, and with history lost in the middle of the first seeding, one deleted here in that gap is in no row. So
+  `reconciledEpoch` is the epoch at which the row was made, and the reconcile runs. An lgrai.app without a page yet is asked again.
+- Nothing is seeded between lost history and the new starting point of the stream: a write there would be in neither.
+- **Said:** the job fails and names the organisation (one that fails keeps no other from its journal); the control socket's status has
+  `unseededSince`; the server's status page says since when the copy waits; the server tells lgrai.app (`/org-state`, `unseeded.since`),
+  whose Servers and Nodes pages show an alarm after a quarter of an hour (`mirror_unseeded`), to that organisation only.
+- A server from before it sends no such word, and an lgrai.app from before it drops it. The pages are as they were.
+
+**The two ends of an organisation's time on a server** (found by the change's review):
+
+- **Fenced right after lost history** (FR-20.84). The first tick after a start finds the loss, the first round of the moves fences, and the
+  seeding, a tick later, passed a fenced organisation over: its export, built once, lacked what the shop wrote in the gap, sales too, and
+  nothing said so. A fenced organisation is seeded now, and the export waits until its journal holds everything: it is whole, and the stream
+  was read past the fence (`capture.ts#journalLacks`; `repl_engine.reachedAt`, written with each batch and each renewal of the lease). Whole
+  alone is not enough: after a crash the old lease holds for 15 s, the loss is not found yet, and the old journal reads as whole.
+- While it waits, the move's record says since when and for what, and the banner on that server says it (`home.fencedGathers`). After half an hour
+  the export takes every document the organisation has, journaled or not (`everything` in its header), with an error in the log: a document
+  deleted while no change was recorded may then be in no list. On a server not linked at Full it goes at once, as the journal is.
+- **Arrived by a move** (FR-20.79). The row was made by the capture's next tick, after the organisation could be written, and the tailer drops the
+  changes of one without a row: a document deleted in between stayed in lgrai.app's copy for good. `activate` makes the row first
+  (`arriveOrg`). The stream's starting point is older than that wherever the server has captured before; where it has none yet, the row says the
+  copy is still to be reconciled, and the reconcile runs at epoch 1 too.
+- **A tailer that fails at every batch** only wrote a line in the log, and lgrai.app's copy read as current. The engine's row now says since when
+  (`repl_engine.failing`), until a batch is journaled or the stream is read past the failure with nothing to journal. The job fails with it, and
+  both pages say it with the words of a copy that waits (`unseededSince`, `mirror_unseeded`).
+
+Proven by `replication-seed-cut.flow` (cut after the row, in the middle of the pages, after the last one, by an error; lost history the same),
+`replication-fence-arrival.flow` (the two ends, and the tailer that fails), `mirror-reconcile.flow`, `unit/node-alarms`, `unit/home-wait`.
+
 ## A fetched version installs at the shell's start (2026-12-27, FR-20.131, B58, #1289)
 
 Before it a till that was in use all day never took its update, and a till registered to lgrai.app took it only in a quiet moment of its own.
@@ -1093,8 +1182,8 @@ A master journals its own writes and sends them to lgrai.app's mirror of the org
     integral `Double` into an `Int32` and a `Long` into a number: the hash would not match, and the
     mirror would hold other types than the home.
   - ⚠ A page is built only once the org's seeding at the current journal epoch has finished
-    (`ReplOrg.seededEpoch`): seeding hands out seqs outside the tailer's transactions, so before it
-    ends a lower seq can appear below a page already sent.
+    (`ReplOrg.seededEpoch`): seeding handed out seqs outside the tailer's transactions, so before it
+    ended a lower seq could appear below a page already sent (in a transaction since #1681).
   - ⚠ The master continues only from a page it built itself (`ReplOrg.pages`, the last 32). Global
     may tell it the chain hash it holds, but only to pick among those: a restored, reverted or cloned
     master that adopted global's hash would pass for the one whose history it lost (FR-20.51).

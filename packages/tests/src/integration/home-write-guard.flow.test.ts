@@ -156,7 +156,7 @@ const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
     why: 'the payment record (P0a-4): one atomic pipeline update; calls assertHomeIsHere(orgId) first',
   },
   'services/src/biz/replication/capture.ts': {
-    count: 12,
+    count: 14,
     why: 'the capture\'s own node-local state (repl_journal, repl_orgs, repl_engine, FR-20.61): never org data',
   },
   'services/src/biz/replication/pages.ts': {

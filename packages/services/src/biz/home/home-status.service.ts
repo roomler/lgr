@@ -12,7 +12,7 @@
  *   move back, what it waits on, since when and the latest detail, as lgrai.app's last answer said them (B31, R12).
  * - **After a promotion** (FR-20.81): on lgrai.app, legal numbering waits for the lost site's last
  *   numbers (`seriesFrozen`); on the master it replaced, the org is FENCED (`state: 'fenced'`), which
- *   is no move: the server writes nothing more of it, for good.
+ *   is no move: the server writes nothing more of it, for good. While its export waits for its journal, since when.
  *
  * Nothing in it is secret: a server's name and whether it is online, never its address or its health.
  */
@@ -20,7 +20,7 @@ import { nodeRole } from 'config'
 import { LIVE_MOVE_STATES, MirrorState, OrgHome, OrgMove, ServerNode } from 'db/models'
 import { homeOf, thisNode } from 'db/home/home'
 import { presenceOfNodes } from '../node/node.service.js'
-import { drainWaitOf, type DrainWait } from '../move/drain-wait.js'
+import { drainWaitOf, exportWaitOf, type DrainWait } from '../move/drain-wait.js'
 
 export interface HomeStatus {
   /** `here`: written here. `master`: on lgrai.app, written on one of the org's servers. `global`: on a master, written on lgrai.app now. */
@@ -38,7 +38,7 @@ export interface HomeStatus {
   asOf?: string | null
   /** FR-20.81: legal numbering waits for the last numbers issued at a lost site. */
   seriesFrozen?: { since: string }
-  /** FR-20.80, B31 (R12), on a master during a move back: what it waits on, since when and the latest detail, as lgrai.app said them. */
+  /** FR-20.80, B31 (R12), on a master during a move back: what it waits on, since when and the latest detail, as lgrai.app said them. #1681: or, on a fenced one, that its export waits for its `journal`. */
   waiting?: DrainWait
 }
 
@@ -58,7 +58,8 @@ export async function homeStatus(orgId: string): Promise<HomeStatus> {
   if (nodeRole() === 'master') {
     // The org went back to lgrai.app: this server keeps a read-only copy.
     const row: any = await OrgHome.findOne({ orgId }, { since: 1 }).lean()
-    return { home: 'global', ...base, since: iso(row?.since) }
+    const waiting = home.state === 'fenced' ? await exportWaitOf(orgId) : null
+    return { home: 'global', ...base, since: iso(row?.since), ...(waiting ? { waiting } : {}) }
   }
 
   const [node, mirror]: [any, any] = await Promise.all([
