@@ -1881,6 +1881,12 @@ it needs an answer later than the budget with a document right behind it, and no
 - **Before the proof** two frames are dropped all the same: one that names a command given up in the last 2 minutes (a late answer is itself the number
   given back), and one with data that names the command answered just before, whose ACK frame came first. The price, on a device that says one number
   for ever and whose very first command is silent under that number: one command in doubt (two through a page or a new shell, where the server judges too).
+- **A wrong number on one command.** The review's double was right on all but its CLOSE: a right answer between two wrong ones began the count of misses
+  again, so every sale waited out its budget and its printed receipt was in doubt. So a number that counts is another command's only while one given up is
+  remembered, or where it says the last answer again; else the answer is taken, and the number has to be proven anew. On a device that is right this changes
+  nothing, by the review's 12000 commands. One that says the LAST command's number to a command stays in doubt there.
+- **What was dropped is in the server's log**, by number and command: the page and the shell drop an answer before the server sees it, and a check of a
+  device's numbers from the log found nothing wrong with a device that was.
 - **What names nobody** is read as before, but not within 2 minutes behind a command that was given up on a device whose numbers count: then the
   document is in doubt. Two commands in a row that heard only what was dropped end the proof, so a till comes back by itself.
 - **The port is emptied** behind a command that was given up: by the shell before the next frame, by the page as before (it opens the port anew), and on
@@ -1896,4 +1902,5 @@ it needs an answer later than the budget with a document right behind it, and no
   nor the proof, and takes the answer as before. A new shell and the page still know the command and drop it first, unless
   the new connection has come to the same number, which an ACK frame cannot tell apart; behind an old shell and on the server's own connection
   a cashier meets what was there before: the late answer is read as the next command's. No real Tremol has been read against this (the check for regal-sf is a person's).
-- Tests: `unit/fiscal-late-answers.test.ts` (the table, an old shell, the server's connection, the page) and `framing.rs`, `bridge.rs`.
+- Tests: `unit/fiscal-late-answers.test.ts` (the table, an old shell, the server's connection, the page), `fiscal-dropped-answers.flow.test.ts` (the log), and
+  `framing.rs`, `bridge.rs`.

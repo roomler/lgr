@@ -96,13 +96,18 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 - ⚠ **That number counts only once THIS device has given two commands their own back, no wrong one between**, on this connection, its ACK frames and
   its frames with data each for themselves. No real device has shown it, and a till must not stand still over it: until then an answer is
   taken as it always was, behind a silence too. One right number is not enough: a device that always says one is right once by chance.
-- ⚠ **Once it counts, a frame that names another command is dropped** and the wait goes on inside the same budget; behind a command that was given up (2
-  minutes) so is what names nobody (a lone ACK, a NAK, a broken frame), and the document is in doubt (`LateAnswerError`, read as a timeout).
+- ⚠ **Once it counts, a frame that names another command is dropped, but only while a command given up is remembered (2 minutes), or where it says the
+  last answer again**; the wait goes on inside the same budget. Else nobody else's answer can be on its way: it is taken, and the proof begins anew.
+  Without this a device wrong on its CLOSE alone waited out the budget on every sale, and each printed receipt was in doubt.
+- ⚠ **Behind a command that was given up** what names nobody (a lone ACK, a NAK, a broken frame) is dropped too, and the document is in doubt
+  (`LateAnswerError`, read as a timeout).
 - ⚠ **Two are dropped before the proof**: a frame that names a command given up in the last 2 minutes, and a frame with data that names the command
   answered just before (its ACK frame came first). Neither from a device that has said a wrong number.
 - ⚠ **Two commands in a row that heard only what was dropped end the proof**: whatever is wrong, a till comes back by itself.
 - ⚠ **What is remembered, and where**: the server by device, in its process (a restart and the other pod know nothing); the page and the shell until they
   end. The proof ends with the connection or the opened port, since another printer may stand there; the commands given up do not.
+- ⚠ **What was dropped is in the server's log** (`noteDropped`: number and command, never what it said); the page and the shell say it as `dropped` beside
+  the command's answer or error. A device's numbers are judged from that log: a new place that drops says it too.
 - ⚠ **The rule stands three times and changes three times**: the server's drivers, the page (`fiscalWhoseAnswer.ts`) and the shell
   (`framing.rs#DeviceNumbers`), one table in `unit/fiscal-late-answers.test.ts` and `framing.rs`. An old shell hands the late answer over: the driver
   then empties its port with a status question through the `isl` reader, or every answer after it is one behind.
