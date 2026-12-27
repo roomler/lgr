@@ -461,6 +461,7 @@ fn the_two_questions_never_stand_side_by_side() {
         let t = Till { answers_after: None, ..Till::new(&c, Page::Hangs) }.then(10, lives_at(10)).then(90, |t| t.page.set(Page::Cart)).then(300, move |t| t.answer(leaves));
         t.press(What::Quit);
         assert_eq!((t.asked.get(), t.count("shell asks"), t.beside.get(), t.end().0.as_deref()), (1, 1, 0, closed));
+        assert_eq!(t.log.borrow().iter().filter(|l| !l.starts_with("finish")).collect::<Vec<_>>(), ["front", "shell asks", "front"], "the page's has the keyboard");
     }
     // A way back asks the page meanwhile ("Close the LGR window"), and it wakes up to that.
     let t = Till { answers_after: None, ..Till::new(&c, Page::Hangs) }.then(80, |t| t.ask()).then(120, |t| t.page.set(Page::Cart)).then(300, |t| t.answer(true));

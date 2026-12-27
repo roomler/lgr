@@ -362,6 +362,10 @@ fn round(c: &Closing, s: &dyn Shell) -> Round {
                 }
                 Said::Over => {
                     s.note("the shell's question is taken away: the window goes, or its page answers after all");
+                    // ⚠ As it goes it gives the keyboard to the window under it, and Enter would not reach the page's.
+                    if s.look() == Look::Asks {
+                        s.front();
+                    }
                     continue;
                 }
                 Said::Stops => return Round::Stops,
