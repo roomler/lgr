@@ -405,7 +405,7 @@ describe('the holds of the sale page and the storno\'s dialog', () => {
     // The refs it feeds are the ones the sale sets: a payment under way, and an answer lost.
     const sale = view.slice(view.indexOf('async function completeSale()'))
     expect(sale.indexOf('selling.value = true')).toBeGreaterThan(-1)
-    expect(sale).toContain('answerLost.value = isOutcomeUnknown(e)')
+    expect(sale).toContain('answerLost.value = saleAttempt.settle(e)')
     expect(sale).toContain('ringUpSale(activeSession.value._id')
     const dialog = readFileSync(join(root, 'ui-shared/src/components/cash-register/StornoDialog.vue'), 'utf8')
     const hold = dialog.slice(dialog.indexOf('useTillWordHold(() => stornoHoldOfDialog({'), dialog.indexOf('}))', dialog.indexOf('useTillWordHold(')))
