@@ -345,7 +345,7 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     expect(await JournalEntry.countDocuments({ orgId: b._id })).toBe(other)
     // The trail is whole, with one entry more, by counts: no name, no pay.
     expect(await AuditLog.countDocuments({ orgId: a._id })).toBe(trail + 1)
-    const audit: any = await AuditLog.findOne({ orgId: a._id, entityType: 'accounting_books' }).lean()
+    const audit: any = await AuditLog.findOne({ orgId: a._id, entityType: 'accounting_import', action: 'delete' }).lean()
     expect(audit).toMatchObject({ action: 'delete', module: 'accounting' })
     expect(audit.changes.every((c: any) => typeof c.oldValue === 'number' && c.newValue === 0)).toBe(true)
     // Run once more, it takes nothing and writes no second entry.

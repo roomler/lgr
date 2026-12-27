@@ -430,7 +430,7 @@ export async function booksOut(request: BooksOutRequest & { execute: boolean; lo
 
   // ⚠ Counts by model only: never a name, a document or an amount.
   const entry = await recordAuditEntry({
-    orgId: storeId, actor: systemActor('books-out'), via: 'scripts/books-out.ts', action: 'delete', module: 'accounting', entityType: 'accounting_books', entityId: storeId,
+    orgId: storeId, actor: systemActor('books-out'), via: 'scripts/books-out.ts', action: 'delete', module: 'accounting', entityType: 'accounting_import', entityId: storeId,
     entityName: `the company's books and payroll taken out: ${plan.home.slug} keeps them`,
     changes: Object.entries(list.ids).filter(([, l]) => l.length).map(([field, l]) => ({ field, oldValue: l.length, newValue: 0 })),
   })
