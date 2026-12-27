@@ -74,9 +74,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   guard runs for that. It also counts as work (`registerUnsavedCheck`), so a new build never reloads it away.
 
 - ⚠ **A lost answer** (`answerLost`, `isOutcomeUnknown`): the sale may exist. The question says so and
-  sends them to CR Sales first. It never says "not sold yet". ⚠ The idempotency key dies with the view, so
-  someone who leaves and rings the same basket again books a second sale (reproduced): that is what the
-  question is for. ⚠ The screen says it, never a toast (`saysLost` on the sale's and the close's call, #1496): an
+  sends them to CR Sales first. It never says "not sold yet". ⚠ The key outlives the view (the next
+  section), but a basket rung up again by hand is a new key and a second sale (reproduced): that is what the question is for. ⚠ The screen says it, never a toast (`saysLost` on the sale's and the close's call, #1496): an
   error toast stays until closed, so it covered the menu, said "Try again" and outlived the sale it doubted.
 
 - ⚠ **`server_unreachable` is LGR Desktop's word, never a server's** (`proxy.rs#unanswered`, `SHOP_SERVER_SILENT`): the shop's server the
@@ -136,6 +135,19 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   is gone takes the server's 302 by its URL. `/pos` stays a return root (`return-path.ts`). An org's old
   `OrgApp` row for `pos` is simply never read, whichever way it was set: `pos.*` alone decides who sees
   the till now.
+
+## A sale whose answer has not come outlives its page (FR-20.135, #1281)
+
+`web/.../pos/kept-sales.ts` is where it lies and whose it is, `use-kept-sale.ts` the page's half, `desktop/src-tauri/src/kept_sale.rs` the shell's.
+
+- ⚠ **Kept before it is sent, dropped only when `settle` says that the outcome is known.** Never for its age, a sign-out, another
+  person or another build: a sale lost here is rung up a second time. There is no button that throws one away.
+- ⚠ **It goes again as it was sent** (`keptHere.body`), never summed anew from the basket: a changed rounding is another body, a new key.
+- ⚠ **The shell's disk only where the shell says that it keeps** (its GET answered `{ kept }`): an older one sends the question on to the
+  server. Then the page's storage, which is per address. Both are read at the start.
+- Only the same cashier in the same open session gets the basket back, held. Their sale of another session is a notice with a button, another
+  cashier's a notice without one, and another organisation's is not told. A new thing in `KeptSale` is on the till's disk until the
+  answer: no name, no customer.
 
 ## When the sale page reads its printer (FR-20.134, #1281)
 

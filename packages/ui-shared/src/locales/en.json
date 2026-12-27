@@ -3324,6 +3324,14 @@
     "takingBuild": "Loading the new version of LGR…",
     "scansMissed": "Articles scanned while the new version of LGR was loading are not in the cart. Scan them again.",
     "saleOutcomeUnknown": "No answer from the server — the sale may already be recorded. Press Complete Sale again: it will not ring the basket up twice. The basket stays locked until then.",
+    "kept": {
+      "here": "It was sent at {time}, before this page was loaded.",
+      "mine": "A sale of yours for {total} ({time}) had no answer and may be recorded already. Do not ring it up again: press Complete Sale here. It will not be made twice.",
+      "others": "Another cashier's sale for {total} ({time}) had no answer and may be recorded already. Do not ring it up again. They finish it here once they sign in.",
+      "answeredElsewhere": "The sale on this page was answered in another window. Its result is in CR Sales.",
+      "noAnswer": "Still no answer. The sale is kept: try again in a moment.",
+      "notMade": "The sale was not made. {reason}"
+    },
     "printerDisconnected": "Disconnected",
     "receiptNotPrinted": "Sale saved, but the receipt was NOT printed: {reason}",
     "receiptUnknown": "The sale is saved. It is not known whether its receipt was printed. Look at the paper, then settle it on the document's page.",
@@ -3439,7 +3447,8 @@
       "unsentTitle": "This sale is recorded, without a receipt",
       "unsentBody": "Do not ring it up again. Its receipt can still be printed while the session is open: here at the till, above the products, or from its page in {journal}.",
       "unknownTitle": "This sale may already be booked",
-      "unknownBody": "The server's answer never arrived. Check {journal} before ringing it again."
+      "unknownBody": "The server's answer never arrived. Check {journal} before ringing it again.",
+      "keptBody": "The server's answer never arrived. This sale stays with the till and is shown when you come back here. Do not ring it up again: check {journal}, or press Complete Sale here."
     },
     "pin": {
       "title": "Sign in at the till",

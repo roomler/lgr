@@ -1519,6 +1519,14 @@
     "takingBuild": "Die neue Version von LGR wird geladen…",
     "scansMissed": "Artikel, die beim Laden der neuen Version von LGR gescannt wurden, sind nicht im Warenkorb. Scannen Sie sie erneut.",
     "saleOutcomeUnknown": "Keine Antwort vom Server — der Verkauf ist möglicherweise schon gebucht. Erneut auf „Verkauf abschließen“ drücken: der Warenkorb wird nicht doppelt verbucht. Bis dahin bleibt der Warenkorb gesperrt.",
+    "kept": {
+      "here": "Er wurde um {time} gesendet, bevor diese Seite geladen wurde.",
+      "mine": "Ein Verkauf von Ihnen über {total} ({time}) blieb ohne Antwort und ist vielleicht schon gebucht. Erfassen Sie ihn nicht erneut: Drücken Sie hier „Verkauf abschließen“. Er wird nicht zweimal gebucht.",
+      "others": "Ein Verkauf einer anderen Kassenkraft über {total} ({time}) blieb ohne Antwort und ist vielleicht schon gebucht. Erfassen Sie ihn nicht erneut. Sie schließt ihn hier ab, sobald sie sich anmeldet.",
+      "answeredElsewhere": "Der Verkauf auf dieser Seite wurde in einem anderen Fenster beantwortet. Das Ergebnis steht in den Kassenverkäufen.",
+      "noAnswer": "Noch keine Antwort. Der Verkauf ist aufbewahrt: Versuchen Sie es gleich noch einmal.",
+      "notMade": "Der Verkauf wurde nicht gebucht. {reason}"
+    },
     "filterByTags": "Nach Tags filtern",
     "close": {
       "title": "Kassenabschluss",
@@ -1608,7 +1616,8 @@
       "unsentTitle": "Dieser Verkauf ist gespeichert, aber ohne Beleg",
       "unsentBody": "Erfassen Sie ihn nicht noch einmal. Sein Beleg lässt sich noch drucken, solange die Sitzung offen ist: hier an der Kasse über den Artikeln oder auf seiner Seite unter {journal}.",
       "unknownTitle": "Dieser Verkauf ist möglicherweise schon gebucht",
-      "unknownBody": "Die Antwort des Servers kam nicht an. Prüfen Sie {journal}, bevor Sie ihn erneut erfassen."
+      "unknownBody": "Die Antwort des Servers kam nicht an. Prüfen Sie {journal}, bevor Sie ihn erneut erfassen.",
+      "keptBody": "Die Antwort des Servers kam nicht an. Der Verkauf bleibt an der Kasse und wird angezeigt, wenn Sie hierher zurückkehren. Erfassen Sie ihn nicht erneut: Prüfen Sie {journal} oder drücken Sie hier „Verkauf abschließen“."
     },
     "pin": {
       "title": "An der Kasse anmelden",

@@ -4561,4 +4561,25 @@ them reached the API. The page showed an error, and the cashier pressed again.
   A device read that never ended stopped all others: it is given up on after 45 seconds. A sign-in while a token was renewed sent the
   request as the other person: it is not sent. A sign-out is not sent again, so it ends in the 10 seconds it took before.
 - Tests: `unit/server-updating`, `unit/device-reads`, `idempotency-key-read.flow`, `ingress.rs` and `tunnel.rs`, `e2e/till-held-sale`, `e2e/pos-printer-gate`.
-- Not built here: a sale that outlives its page, and the devices of an API that was ended hard (steps 2 and 3).
+- Not built here: a sale that outlives its page (the next entry), and the devices of an API that was ended hard (step 3).
+
+## A sale whose answer has not come outlives its page (2026-12-27, FR-20.135, B50 step 2, #1281)
+
+The key and the basket of an unanswered sale were in the page's memory. Whoever reloaded, closed the window or restarted the till and rang
+the basket up again made a second sale with a second receipt.
+
+- **From the press until a final answer the sale is kept outside the page**: its key, its body, when it was pressed, and the ids of its org,
+  session and cashier. Behind a shop's server LGR Desktop keeps it on its disk (`kept_sale.rs`, one file a sale in `kept-sales` of the
+  shell's local directory, flushed before the sale is sent), at a path of its proxy that never goes to the server. A browser and a
+  desktop app of lgrai.app keep it in the page's storage.
+- **A page that starts with one** shows its basket held and says when it was sent; the next press sends the same key and body. If its
+  session is closed, or could not be read, it is a notice with "Complete Sale", which asks the server under that key. Another cashier is
+  told that there is one and cannot finish it. Another organisation is told nothing.
+- **Two windows**: both hold it, and the one that gets the answer frees the other (the browser's `storage` event).
+- **A full disk**: the page's storage, and if that is full too, the sale goes unkept, as all did before, and the question on leaving says the old words.
+- **An older shell** sends the page's question on to the server, whose answer is no list: the page's storage keeps the sale, by address.
+  An older page never asks a newer shell. What the page's storage holds is found after the shell is updated.
+- **Nothing throws it away but the answer.** It lies there in clear, for whoever has the till's Windows account: articles, quantities, prices, the
+  method, three ids. No name and no customer, for the till has none.
+- Known limit: a sale the server can no longer answer for (the cashier's right taken away, the org moved) stays, held, until it can.
+- Tests: `unit/kept-sales`, `e2e/till-kept-sale`, `kept_sale.rs` and `proxy.rs`. No real till was restarted with one: the lane is owed.

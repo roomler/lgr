@@ -59,6 +59,8 @@ export function onlyAnEarlierTryIsUnknown(err: any): boolean {
 export interface IdempotentAction {
   /** The headers for this attempt of `body`. */
   headers(body: unknown): Record<string, string>
+  /** FR-20.135: goes on with an attempt of an earlier page, whose answer never came: `body` as it was sent, under its key. */
+  resume(body: unknown, key: string): void
   /** After the request: pass the error, or nothing on success. Whether its outcome is still unknown, and so its key kept. */
   settle(err?: unknown): boolean
   /**
@@ -81,6 +83,11 @@ export function createIdempotentAction(): IdempotentAction {
         fingerprint = fp
       }
       return { 'Idempotency-Key': key }
+    },
+    resume(body, of) {
+      key = of
+      fingerprint = JSON.stringify(body ?? null)
+      lost.add(of)
     },
     settle(err) {
       if (!key) return !!err && unknownByItself(err)
