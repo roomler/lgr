@@ -33,12 +33,15 @@ import { logger } from 'services/logger'
 import { formatDeviceDateTime, parseDeviceDateTime } from './zoned-time.js'
 import { stagedPrint } from './print-stage.js'
 import { assertNotStoodStill } from './device-turn.js'
+import { CommandNumbers, OwnAnswer } from './late-answers.js'
 
 // Datecs protocol constants
 const STX = 0x01
 const ETX_DATA = 0x05
 const ETX_FRAME = 0x03
 const OFFSET = 0x20
+/** The numbers a Datecs's commands take. */
+export const DATECS_NUMBERS = 0xFF
 
 // Datecs command codes (after subtracting OFFSET these are raw command bytes)
 export const CMD = {
@@ -145,10 +148,11 @@ export function parseResponse(buffer: Buffer): { data: string; status: Buffer } 
 class DatecsTransport {
   private socket: any = null // TCP socket or serial port
   private config: FiscalConnectionConfig
-  private seq = 0
+  private readonly numbers: CommandNumbers
 
-  constructor(config: FiscalConnectionConfig) {
+  constructor(config: FiscalConnectionConfig, deviceId: string) {
     this.config = config
+    this.numbers = new CommandNumbers(deviceId, DATECS_NUMBERS)
   }
 
   async connect(): Promise<void> {
@@ -160,6 +164,8 @@ class DatecsTransport {
           () => resolve(),
         )
         this.socket.on('error', (err: Error) => reject(err))
+        // #1664: between two commands a late byte answers nobody. Without a listener it could be kept for the next one.
+        this.socket.on('data', () => {})
         this.socket.setTimeout(5000)
       })
     }
@@ -178,17 +184,21 @@ class DatecsTransport {
     if (!this.socket) throw new Error('Not connected to fiscal device')
 
     await assertNotStoodStill() // #1617
-    this.seq = (this.seq + 1) % 0xFF
-    const frame = buildFrame(this.seq, cmd, data)
+    const seq = this.numbers.next()
+    const frame = buildFrame(seq, cmd, data)
 
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Fiscal device timeout')), 10000)
-      const chunks: Buffer[] = []
+      const answer = new OwnAnswer(frame, this.numbers)
+      const timeout = setTimeout(() => {
+        this.socket?.removeListener('data', onData)
+        answer.gaveUp(seq)
+        reject(new Error('Fiscal device timeout'))
+      }, 10000)
 
       const onData = (chunk: Buffer) => {
-        chunks.push(chunk)
-        const buf = Buffer.concat(chunks)
-        if (buf.includes(ETX_FRAME)) {
+        if (answer.push(chunk).includes(ETX_FRAME)) {
+          const buf = answer.take()
+          if (!buf) return // an earlier command's (#1664): this one's is still to come, in the same budget
           clearTimeout(timeout)
           this.socket.removeListener('data', onData)
           try {
@@ -218,7 +228,7 @@ export class DatecsFiscalPrinter implements IFiscalPrinter {
   private deviceId: string
 
   constructor(config: FiscalConnectionConfig, deviceId: string = 'datecs') {
-    this.transport = new DatecsTransport(config)
+    this.transport = new DatecsTransport(config, deviceId)
     this.deviceId = deviceId
   }
 

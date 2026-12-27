@@ -72,8 +72,8 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 ## The hub's own status read after a registration (B57, #1288, FR-20.128)
 
 - ⚠ **An Eltrade only, until #1651** (`till-printer-ask.ts#askAfterRegistration`): its answers carry the number of their question. A
-  Tremol, a Datecs and a Daisy are asked nothing after a registration: a late answer of theirs is read as the next command's, and a Z
-  the printer refused was booked as printed. Of the hub's own they get only what they got before: the clocks, and #1526's ask after an update.
+  Tremol, a Datecs and a Daisy are asked nothing after a registration: a late answer of theirs was read as the next command's, and a Z
+  the printer refused was booked as printed. #1664 drops such an answer, on no real device yet. Of the hub's own they get only what they got before: the clocks, and #1526's ask after an update.
 - ⚠ **It goes through `readForHub`** (`fiscal/hub-read.ts`), from `till-printer-ask.ts` only: the counted printer, the device's
   turn. A read sent another way is missing from the drain's count.
 - ⚠ **Every command the hub sends by itself carries `probe: true`, and none that a person's press sends does.** A till goes back to
@@ -88,3 +88,17 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   a yes given between two of its turns ends it. A read refused with the page's words gave way, and is no silence.
 - ⚠ **Its answer is handed to nobody else.** A sale that waited behind it asks for itself: handed on, an answer was hours old, and a
   silence failed a sale on a printer that was on again.
+
+## Whose answer it is: Tremol, Datecs, Daisy (#1664)
+
+- ⚠ **An answer is a command's only when it names it** (`fiscal/late-answers.ts`): a Tremol's data frame by NBL and CMD, its ACK frame by
+  NBL, a Datecs's and a Daisy's by SEQ and CMD, each with a checksum that matches. One that names another command is dropped and
+  the wait goes on inside the same budget. An Eltrade's driver has its own check, and nothing of it changed.
+- ⚠ **What names nobody (a lone ACK, a NAK, a broken frame) is nobody's for 2 minutes behind a command that was given up**: the document is in
+  doubt (`LateAnswerError`, read as a timeout), never printed and never "did not run". Anywhere else it is read as before.
+- ⚠ **The rule stands three times and changes three times**: the server's drivers, the page (`fiscalWhoseAnswer.ts`) and the shell
+  (`framing.rs#answer_to`), one table in `unit/fiscal-late-answers.test.ts` and `framing.rs`. An old shell hands the late answer over: the driver
+  then empties its port with a status question through the `isl` reader, or every answer after it is one behind.
+- ⚠ **The shell empties the port only behind a command that was given up, and never before the same frame again**: an Eltrade's driver
+  repeats a frame, and the first one's late answer is its answer.
+- ⚠ **A test's double answers with the number and the command of its request** (`frame[2]`, `frame[3]`), never with a fixed one.

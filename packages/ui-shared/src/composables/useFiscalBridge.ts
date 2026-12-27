@@ -17,6 +17,7 @@
 
 import { ref } from 'vue'
 import { IslResponseCollector } from './fiscalIslResponse'
+import { DOUBT_MS, HeuristicCollector } from './fiscalWhoseAnswer'
 import { SerialLine, SerialLineError } from './fiscalSerialLine'
 import { getOrg } from '../session/session'
 import { freshToken } from '../session/refresh'
@@ -59,12 +60,6 @@ export interface FiscalBridgeDeviceInfo {
   warnings: string[]
 }
 
-// Frame delimiters — Datecs uses 0x03, Tremol uses 0x0A (LF)
-const ETX_DATECS = 0x03
-const ETX_TREMOL = 0x0A
-// ACK/NAK single-byte responses (Tremol)
-const NAK = 0x15
-
 // ISL (Eltrade) read budget: the device answers within 60 ms and sends SYN every 60 ms
 // while busy, so a silent line is detected fast instead of after the fixed 30 s.
 const ISL_FIRST_BYTE_MS = 2500
@@ -92,6 +87,12 @@ const isSupported = typeof navigator !== 'undefined' && 'serial' in navigator
 
 /** One command on the wire at a time — two interleaved frames on one serial line are garbage. */
 let relayQueue: Promise<void> = Promise.resolve()
+/**
+ * #1664: when a command of a Tremol, a Datecs or a Daisy was given up last, 0 once one after it was answered. Its answer may still come,
+ * so what names no command is not taken as the next one's. The port itself is emptied: opened anew after a silence, and what
+ * comes between two commands answers nobody (`SerialLine`).
+ */
+let gaveUpAt = 0
 /** FR-20.129: the commands handed to this page and not ended: on the wire, or waiting for it. */
 let carrying = 0
 /** FR-20.129: the hub said yes to this page's reload: no new command goes to the printer, and no link is made anew. */
@@ -794,13 +795,15 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
   if (!line || !writer || !ws) return
   const reading = line
   let readTimeout: ReturnType<typeof setTimeout> | undefined
+  let collector: HeuristicCollector | undefined
+  let whole = false
 
   try {
     const frame = Uint8Array.from(atob(frameBase64), c => c.charCodeAt(0))
+    collector = new HeuristicCollector(frame, Date.now() - gaveUpAt < DOUBT_MS)
     reading.begin()
     await writer.write(frame)
 
-    const chunks: Uint8Array[] = []
     let timedOut = false
     readTimeout = setTimeout(() => {
       timedOut = true
@@ -810,12 +813,8 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
     while (true) {
       const { value, done } = await reading.read()
       if (done || timedOut) break
-      if (value) {
-        chunks.push(value)
-        if (chunks.length === 1 && value.length === 1 && value[0] === NAK) break
-        const lastByte = value[value.length - 1]
-        if (lastByte === ETX_TREMOL || lastByte === ETX_DATECS) break
-      }
+      // An earlier command's answer is dropped there, and the wait goes on inside the same 30 s (#1664).
+      if (value?.length && (whole = collector.push(value))) break
     }
 
     clearTimeout(readTimeout)
@@ -832,19 +831,16 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
       return
     }
 
-    // Concatenate chunks and encode as base64
-    const totalLen = chunks.reduce((s, c) => s + c.length, 0)
-    const response = new Uint8Array(totalLen)
-    let offset = 0
-    for (const chunk of chunks) {
-      response.set(chunk, offset)
-      offset += chunk.length
+    if (!whole) {
+      // The stream ended under us. ⚠ Never handed over as an answer: a Tremol's driver reads an empty one as accepted.
+      ws.send(JSON.stringify({ type: 'fiscal:response:error', commandId, error: 'Serial port closed while reading the answer — device disconnected' }))
+      return
     }
 
     ws.send(JSON.stringify({
       type: 'fiscal:response',
       commandId,
-      frame: btoa(String.fromCharCode(...response)),
+      frame: btoa(String.fromCharCode(...collector.bytes())),
     }))
     lineAnswered()
   } catch (e: any) {
@@ -862,6 +858,9 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
     errorMessage.value = `Serial error: ${e.message}`
   } finally {
     clearTimeout(readTimeout) // ⚠ Left running, it would cancel the read of a later command.
+    // ⚠ Not begun anew by one that heard something it could not place: a device that never names a command would stay in doubt.
+    if (whole) gaveUpAt = 0
+    else if (!collector?.unclear) gaveUpAt = Date.now()
     reading.end()
   }
 }

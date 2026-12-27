@@ -29,6 +29,7 @@ import { logger } from 'services/logger'
 import { formatDeviceDate, formatDeviceDateTime, parseDeviceDateTime } from './zoned-time.js'
 import { stagedPrint } from './print-stage.js'
 import { assertNotStoodStill } from './device-turn.js'
+import { CommandNumbers, OwnAnswer } from './late-answers.js'
 
 // Tremol protocol constants
 const STX = 0x02
@@ -36,6 +37,9 @@ const STX = 0x02
 const ACK_GRACE_MS = 150
 const ETX = 0x0A  // LF
 const OFFSET = 0x20
+
+/** The numbers a Tremol's commands take: 1 to 126 and 0. */
+export const TREMOL_NUMBERS = 0x7F
 
 // Tremol command codes (same hex values as listed in protocol doc)
 export const TREMOL_CMD = {
@@ -353,10 +357,11 @@ export function tremolFiscalized(status: Uint8Array | null): boolean | undefined
 class TremolTransport {
   private socket: any = null
   private config: { type: string; tcp?: { ip: string; port: number } }
-  private seq = 0
+  private readonly numbers: CommandNumbers
 
-  constructor(config: any) {
+  constructor(config: any, deviceId: string) {
     this.config = config
+    this.numbers = new CommandNumbers(deviceId, TREMOL_NUMBERS)
   }
 
   async connect(): Promise<void> {
@@ -368,6 +373,8 @@ class TremolTransport {
           () => resolve(),
         )
         this.socket.on('error', (err: Error) => reject(err))
+        // #1664: between two commands a late byte answers nobody. Without a listener it could be kept for the next one.
+        this.socket.on('data', () => {})
         this.socket.setTimeout(5000)
       })
     }
@@ -390,19 +397,25 @@ class TremolTransport {
     if (!this.socket) throw new Error('Not connected to Tremol device')
 
     await assertNotStoodStill() // #1617
-    this.seq = (this.seq + 1) % 0x7F
-    const frame = buildTremolFrame(this.seq, cmd, data)
+    const seq = this.numbers.next()
+    const frame = buildTremolFrame(seq, cmd, data)
 
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Tremol device timeout')), 10000)
-      const chunks: Buffer[] = []
+      const answer = new OwnAnswer(frame, this.numbers)
+      const timeout = setTimeout(() => {
+        clearTimeout(grace)
+        this.socket?.removeListener('data', onData)
+        answer.gaveUp(seq)
+        reject(new Error('Tremol device timeout'))
+      }, 10000)
       let grace: ReturnType<typeof setTimeout> | undefined
 
       const finish = () => {
-        clearTimeout(timeout)
         clearTimeout(grace)
+        const buf = answer.take()
+        if (!buf) return // an earlier command's (#1664): this one's is still to come, in the same budget
+        clearTimeout(timeout)
         this.socket.removeListener('data', onData)
-        const buf = Buffer.concat(chunks)
         try {
           parseTremolResponse(buf)
           resolve(buf)
@@ -411,12 +424,11 @@ class TremolTransport {
         }
       }
       const onData = (chunk: Buffer) => {
-        chunks.push(chunk)
-        const buf = Buffer.concat(chunks)
+        const buf = answer.push(chunk)
         // NAK, or a full frame (ends with ETX=0x0A). ⚠ An ACK carries its status bytes and ETX after it
         // (#491), and they can arrive in a later chunk: an ACK alone waits a moment for them.
         if (buf[0] === 0x15 || buf.includes(ETX)) return finish()
-        if (buf[0] === 0x06) {
+        if (buf[0] === 0x06 && !answer.inDoubt) {
           clearTimeout(grace)
           grace = setTimeout(finish, ACK_GRACE_MS)
         }
@@ -440,7 +452,7 @@ export class TremolFiscalPrinter implements IFiscalPrinter {
   private deviceId: string
 
   constructor(config: any, deviceId: string = 'tremol') {
-    this.transport = new TremolTransport(config)
+    this.transport = new TremolTransport(config, deviceId)
     this.deviceId = deviceId
   }
 

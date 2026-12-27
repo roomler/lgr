@@ -1864,3 +1864,25 @@ page stayed one release behind, then two. Now that page loads the build served, 
   page that comes (`pos/missed-scans.ts`). Both pages notice it, the one that comes from its first line (`web/index.html`), since a
   scan can also fall between that page's first line and its till. The articles are not put into the new cart: a scan whose answer had
   not come when the page went cannot be, and a cart that holds some of what was scanned is worse than one that holds none of it.
+
+## A printer's late answer is not the next command's (2026-12-27, #1664)
+
+A till gives a command up after its budget (30 s for a Tremol). A printer that answered later said it while the next command waited, and the Tremol,
+Datecs and Daisy drivers took it as that one's: on the double a Z that the printer had refused was recorded as printed. #1662's review found it;
+it needs an answer later than the budget with a document right behind it, and no shop has reported one.
+
+- **Whose answer it is** is read from the answer: a Tremol's data frame names its number and command, its ACK frame its number, a Datecs's and a
+  Daisy's frame both. Another's is dropped, and the wait goes on inside the same budget. An Eltrade's driver always asked this.
+- **What names nobody** is read as before, but not within 2 minutes behind a command that was given up: then the document is in doubt.
+- **The port is emptied** behind a command that was given up: by the shell before the next frame, by the page as before (it opens the port anew), and on
+  the server's own connection what comes between two commands is dropped.
+- **An old shell with the new server** hands the late answer over and keeps the command's own in its port, so each answer after it would be one
+  behind. The driver leaves that command in doubt, then asks the status through the shell's other reader, which reads the port empty (4 s, once).
+  A new shell or page with an older server drops the late answer itself.
+- **A new connection goes on from the number that was given up**, for 2 minutes: an ACK names no command, and the numbers start at 1 on each
+  connection. In every other case the bytes on the wire, their numbers and the budgets are what they were.
+- **The page** also handed over what it had heard when its stream ended under a command. A Tremol's driver reads an empty answer as accepted, so that is
+  now an error.
+- **Not covered**: a server that starts again right behind a given-up command does not know its number. No real Tremol has been read against this:
+  that its answers give the number back is the protocol's word (the check for regal-sf is a person's).
+- Tests: `unit/fiscal-late-answers.test.ts` (the table, an old shell, the server's connection, the page) and `framing.rs`, `bridge.rs`.
