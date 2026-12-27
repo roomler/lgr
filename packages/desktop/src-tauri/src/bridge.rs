@@ -1735,13 +1735,14 @@ mod tests {
             [&[0x01, 0x2b, seq, 0x4a, 0x04][..], &[0x80; 6], &[0x05], &[0x30; 4], &[0x03]].concat()
         };
         let mut port = Port::new(vec![vec![(400, answer(0x21))], vec![], vec![(1, answer(0x22))]]);
-        let mut line = Line::default();
+        let mut line = Line { dropped: vec!["?".into()], ..Line::default() };
         let mut ask = |port: &mut Port, seq| exchange(port, &frame(seq), true, Some(300), 300, &mut line);
         assert!(ask(&mut port, 0x21).is_err());
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(ask(&mut port, 0x21), Ok(answer(0x21)), "the same SEQ: the device did it once");
         assert_eq!(ask(&mut port, 0x22), Ok(answer(0x22)));
         assert_eq!(port.emptied.get(), 0);
+        assert!(line.dropped.is_empty(), "what another command dropped is not said of this one");
     }
 
     #[test]
