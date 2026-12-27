@@ -49,8 +49,30 @@ Why each rule exists: [`docs/history/accounting.md`](../../../docs/history/accou
   names it, and an id is compared by what it stands for. A new reference from a books row to another one is named in
   `namesOf`, or the same books read as different in every org.
 
+- ⚠ **`WORDING` is a closed list, `lines.unit` alone**: an entry that differs in nothing else is counted, said and stops
+  nothing, since the import takes a line's unit from the analytic of the day and never writes an unchanged document again.
+  Any other field stops. A field joins it only when it comes from outside the document's own content and no amount or
+  quantity hangs on it.
+
+- ⚠ **A row goes only as the bundle holds it.** Both orgs are read once more right before the first row goes, each row again
+  as it goes, and the home after the last. A new model `books-out` takes is compared by a part of `PARTS`, or the run
+  refuses it (`unproven_rows`), or `NEVER_PROVEN` says why not.
+
+- ⚠ **`books-out` runs in the ops pod: 2 GiB, and the uploads read-only.** All it writes is in the folder of the bundle,
+  tried first; the store is never whole in memory (`buildBundle`'s `workDir`, `verifyBundleInParts`). The pod's folder goes
+  with the pod, so the bundle and the list of ids are copied off, and `--execute` takes the checksums of the COPIES. ⚠ A
+  test of it starts the SCRIPT from the first proof on: in a test's own process the services are ready, and hid that the
+  script never started them.
+
+- ⚠ **Every run of `import-payroll.ts` sends every person and contract, whatever `--months` says**: the last run writes them.
+  Months without `--books` first, the `--books` run last, or every contract and every month that names one differ.
+
+- ⚠ **The payroll goes back into an org only 5 minutes after `books-out` took its key**: the server keeps a vault that long
+  (`VAULT_TTL_MS`), the script runs in another process, and a person sealed with the deleted key opens for nobody.
+
 - ⚠ **Never restore the store's bundle to undo it**: that takes the shop's own documents back too. The way back is the
   old link and the same imports again (`docs/guides/books-split-rollout.md` §8).
 
 - **The commands.** `scripts/link-books.ts --split --home-no-store --home <new> --at-home <store>:<CODE> … --from <old
-  home> [--home-only]`, then `scripts/books-out.ts bundle` and `out`: dry runs by default, counts and months only.
+  home> [--home-only]`, then `scripts/books-out.ts bundle`, `out --list` and `out --execute --copied-bundle … --copied-list …`:
+  dry runs by default, counts, months and names of fields only.

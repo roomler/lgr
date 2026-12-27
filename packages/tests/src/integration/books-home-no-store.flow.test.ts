@@ -371,7 +371,7 @@ describe('the evening: a home that is no store takes the books of a store (#1718
       return answer
     }
     expect(await org(home._id, { taxNumber: '999999998' }, () => code({}))).toBe('tax_number_differs')
-    expect(await org(a._id, { 'settings.accounting.autoPostPaymentEntries': true }, () => code({}))).toBe('posts_by_itself')
+    for (const what of ['autoPostPaymentEntries', 'autoPostInvoiceEntries']) expect(await org(a._id, { [`settings.accounting.${what}`]: true }, () => code({}))).toBe('posts_by_itself')
     await BackupRun.collection.updateMany({ orgId: home._id }, { $set: { artifactPruned: true } })
     expect(await codes()).toEqual(['home_has_no_backup'])
     await BackupRun.collection.updateMany({ orgId: home._id }, { $unset: { artifactPruned: 1 } })

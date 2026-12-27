@@ -414,40 +414,62 @@ wants the slug and the id, and both must match.
 2. **Its people and its backup:** an owner (`seed-user.ts --set-owner`), the service account (step 5), the nightly backup
    on from the first day, and `settings.payroll.engine: 'bg'` as a `$set` of that one key.
 3. **Fill it:** step 6 for each year, step 8, and the payroll of §7, each into `<new>`, from the same files as `<home>`.
+   ⚠ **The payroll in the order `<home>` got it: the run whose sheets are the newest LAST.** Every run of
+   `import-payroll.ts` sends every person and contract, whatever `--months` says, so the last one writes the contracts.
+   Months that go without `--books` go first, the `--books` run after them. The other way round, every contract differs,
+   and with it every payroll month that names one. ⚠ `LGR_TOKEN` goes on the payroll's own line and is never exported:
+   the books' import would take it for its own, and be refused for the wrong org.
 4. **The proof, a dry run that writes nothing:**
 
    ```bash
    bun scripts/books-out.ts out --org <home> --id <store id> --home <new>
    ```
 
-   Every part says `the same`. What is still `IN THE WAY` is only the backup and the bundle, or something to settle:
+   Every part says `the same`; `N entries differ only in a unit's wording` stops nothing (below). What is still `IN THE WAY` is only the backup and the bundle, or something to settle:
 
 | Code | Means, and what to do |
 |---|---|
-| `not_the_same` | a part and its months differ. Import the same folder into both. `entries … by field` names the fields: one that no amount hangs on is an older import's wording, and a re-import of that month into `<home>` does not rewrite an entry whose file did not change |
+| `not_the_same` | a part and its months differ. Import the same folder into both. `… that both hold and that differ, by field` names the fields of every part, never a value. A payroll month with `none of their own` differs only by the person or the contract it names: mend those |
+| `unproven_rows` | rows that would go and that no part of the proof reads (a VAT row of no ledger): find who wrote them |
 | `trial_balance_differs`, `declarations_differ` | what they say, by year and by month |
 | `made_by_a_person` | an entry by hand, a group decided by the accountant, a cost she set, an asset, a payslip…: decide it with her, then make it in `<new>` or take it out by hand |
 | `pointed_at` | a document of the shop names a row that would go |
 | `home_has_no_backup` | `<new>` has no finished full backup that began after the last row of its books was written |
-| `home_changed`, `rows_added` | only of a run that was cut: `<new>` lost or changed a row, or `<home>` got one, since it began. Something imported meanwhile. Import the same files into `<new>` again; for rows in `<home>`, take the way back below and begin again |
+| `store_changed`, `home_changed` | something was written between the proof and the first row that would go: nothing went. Find what writes, then a new bundle and a new list |
+| `home_changed`, `rows_added` of a run that was cut | `<new>` lost or changed a row, or `<home>` got one, since it began. Import the same files into `<new>` again and make its backup; for rows in `<home>`, take the way back below and begin again |
 | `no_bundle`, `bundle_…` | the sealed bundle is missing, does not open, is another org's, or is older than a row |
+| `work_folder` | nothing can be written in the folder of the bundle. In the ops pod the uploads are read-only: leave `--out` away |
+| `no_list`, `list_stale`, `list_unreadable` | the list of what goes is missing, was written of other rows, or is cut: `--list` again, or, once a run has begun, put the copy back |
+| `not_copied` | the checksums given are not those of the bundle and its list: copy both off, and give the checksums of the copies |
 
 `chart` and `analytics` may differ and stop nothing: `<home>` keeps partners the accountant has since taken out of hers.
+**Nor does the wording of a unit** (`lines.unit`): the import takes it from the analytic of the day, and never writes again
+a document whose file did not change. So a unit the accountant changed leaves the old word in `<home>` for ever, on entries
+that are the same in all else. They are counted and said. It is a closed list in code (`books-proof.ts#WORDING`).
 
 ### The switch, in one sitting, while nothing imports
 
 It ends before the night's runs (the shadow posting, the test copies). In this order:
 
-1. The last import of one folder into `<home>`, `<store>` and `<new>`, each dry run after it unchanged.
+1. The last import of one folder into `<home>`, `<store>` and `<new>`, each dry run after it unchanged. ⚠ **All imports first,
+   then the backup, then the bundle, and from there on only dry runs:** an import that changes nothing still writes the
+   accounts' balances again, and both the backup and the bundle are then older than a row (`home_has_no_backup`, `bundle_stale`).
 2. A backup of `<new>` (its Backups page), finished.
-3. The sealed bundle of `<home>`. It is opened again before the command says so:
+3. The sealed bundle of `<home>`. It is opened again before the command says so. Its folder is the command's own, under the
+   system's temporary one, and everything the command writes is in it: it is tried before anything else is done.
 
    ```bash
-   bun scripts/books-out.ts bundle --org <home> --id <store id> --recipient <public key> --identity <private key file> --out <path>
+   bun scripts/books-out.ts bundle --org <home> --id <store id> --recipient <public key> --identity <private key file>
    ```
-4. The dry run with `--bundle <path> --identity <private key file>`: `Nothing stands in the way.` Then the same with `--execute`. It ends with
-   `left of the books: 0` and `0 of them missing now`. **Cut short**, it is run again with the same bundle: it goes on from
-   the list it wrote beside the bundle (`….books-out.json`), and a dry run says how much is left.
+4. **The list, and both files off the machine.** The dry run with `--bundle <path> --identity <private key file> --list` says
+   `Nothing stands in the way.` and writes the list of what goes beside the bundle (`….books-out.json`). ⚠ In a pod both go with
+   the pod, and a store left half empty with no list can only be filled again. So copy both to another machine and take the
+   checksums THERE (`sha256sum`): they are the two the command printed.
+   Then the same with `--execute --copied-bundle <sha256> --copied-list <sha256>` in place of `--list`. Everything is asked again,
+   and both orgs are read once more before the first row goes. It ends with `left of the books: 0` and `0 of them missing now`.
+   **Cut short**, it is run again with the same bundle, list and checksums, and goes on; a dry run says how much is left. If the
+   machine went too, put both copies back under the same names first. **Exit 3** with `KEPT` or `no longer holds`: a row was
+   written while the run deleted. It stayed, and is named by its model; settle it, and run the same again.
 5. The link: step 1's command without `--create` and `--home-only`, a dry run, then `--execute`.
 6. The nightly: `BOOKS_NIGHTLY_ORGS=<new>,<store>`, and `nightly.ts --dry --local` (step 9).
 7. The move's preflight, asked again: `not_books` and `personal_data_stays` pass.
@@ -464,5 +486,7 @@ Before step 4 there is nothing to undo: `<new>` can be dropped (§7, step 5). Af
 bun scripts/link-books.ts --split --home <home> --branch <home>:<HOME_CODE> --branch <store>:<STORE_CODE> --from <new>   # then --execute
 ```
 
-Then steps 6 and 8 and §7's payroll into `<home>`, and `BOOKS_NIGHTLY_ORGS=<home>,<store>`. `<new>` keeps its copy. ⚠ Never
+Then steps 6 and 8 and §7's payroll into `<home>`, and `BOOKS_NIGHTLY_ORGS=<home>,<store>`. ⚠ The payroll not before 5 minutes
+after the deletion ended: the server keeps an org's key in memory that long, and people sealed with the deleted one would
+open for nobody. `<new>` keeps its copy. ⚠ Never
 restore `<home>`'s bundle for this: it would take the shop's own documents back to that evening.
