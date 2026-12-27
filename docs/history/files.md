@@ -321,3 +321,19 @@ uploading a bundle and the restore history stay on `BACKUP_SYS_ADMINS` (`require
 - `GET /task/:taskId` answers about a `backup-create` task of the org and no other job.
 - `/access` says `{ sysAdmin, configured, create, createPerDay? }`; the screen and the nav are
   presentation, and the refusals carry a `code` the screen translates (`backup.errors.*`).
+
+## One mail for one backup (2026-12-27, #1684)
+
+A backup makes its bundle, sends its mail and only then notes that the day is done. A server stopped between the last two
+made the backup again after its hour, as it should, and sent the mail again, on a master under a new random outbox id.
+Found by the review of the lab lane `jobs-cut-ubuntu` (#1278).
+
+- The mail has the id of its backup (`backupMailId`: organisation, day, kind, claim, and for a forced run its
+  `BackupRun.forcedKey`), so a second try queues nothing. One lgrai.app refused for good is queued again under that id.
+- lgrai.app sends its own mail directly and had no memory of it at all: neither the backup's nor the daily digest's,
+  whose id only a master read. `email.service.ts#sendOnce` now keeps the relay's receipt for them too (`RelayReceipt`,
+  node `global`). SendGrid cannot be asked whether it took a mail, so a send that was cut or never answered is not
+  repeated: the bundle is there, and the run says `mail_may_have_gone`.
+- The other mails of scheduled jobs were read: the licence's grace mail (each address recorded in its claim before the
+  send), a relayed mail (outbox id and receipt) and an invitation (its row, by the proposal's id) do not go twice when
+  their job is cut. There are no others.

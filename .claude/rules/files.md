@@ -274,6 +274,18 @@ nightly run. Requires the Drive API enabled on the client's project.
 - Archives are never pruned from this tier, whatever `keep` says, and retention is
   skipped entirely under a lock (the delete would be refused anyway).
 
+## One mail for one backup (2026-12-27, #1684)
+
+- ⚠ **A run is tried again after a cut, so its mail has an id** (`backup-runner.service.ts#backupMailId`:
+  `backup:<org>:<date>:<kind>:<claimKey>[:<forcedKey>]`), given to `sendEmail` as `outboxId`. Nothing that may differ on
+  the second try belongs in it (the recipient, the bundle's checksum). `BackupRun.forcedKey` is new with each `force` and
+  stays through a takeover: a forced run has a mail of its own, and one that is cut keeps it.
+- ⚠ **Any scheduled job that mails gives an `outboxId` and an `orgId`.** On a master the outbox keeps one item per id; on
+  lgrai.app `email.service.ts#sendOnce` keeps a `RelayReceipt` of the node `global`, written before the send. An item
+  that failed for good is queued again under its id; a receipt goes when the provider refused the mail or was never
+  reached. ⚠ A send cut or unanswered may have gone: it is not sent again (`uncertain`; the run says
+  `emailed: false`, `mail_may_have_gone`).
+
 ## The backup screen: the org's admin backs up, an operator restores (2026-11-15)
 
 - ⚠ **A bundle holds no one-time code or token** (#1411 mend 3): an org's administrator downloads it, and an activation
