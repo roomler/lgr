@@ -643,7 +643,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         // #1287: the holder's word of its turn (`installing`, `started`, the verdict, the turn given back).
         turn: t.Optional(turnWordBody),
         // #1287: since when a fetched version waits for a free moment (null: nothing waits).
-        updateWait: t.Optional(t.Nullable(t.Object({ version: t.String({ maxLength: 40 }), since: t.String({ maxLength: 40 }), busySecs: t.Optional(t.Integer({ minimum: 0, maximum: 3600 })) }))),
+        updateWait: t.Optional(t.Nullable(t.Object({ version: t.String({ maxLength: 40 }), since: t.String({ maxLength: 40 }), busySecs: t.Optional(t.Integer({ minimum: 0, maximum: 3600 })), startInstall: t.Optional(t.Boolean()) }))),
         // FR-20.128: the check after an update, read by `normalizeUpdateCheck`. ⚠ Any shape: a word this hub does not know
         // must never refuse the report that carries it.
         updateCheck: t.Optional(t.Unknown()),

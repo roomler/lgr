@@ -6907,6 +6907,7 @@
     "updateSent": "Update requested",
     "updateQueued": "The desktop is offline — it will check for updates when it next starts",
     "updateAllResult": "Update requested: {delivered} of {requested} desktops were online",
+    "updateCloudNext": "Where this list says that a till waits for a restart, quit LGR Desktop on that till and open it again.",
     "renameAssign": "Rename and assign",
     "rotateKey": "Rotate key…",
     "keyRotated": "Key rotated (epoch {epoch}). That desktop can no longer authenticate — re-enroll it with a new code.",
@@ -6983,9 +6984,9 @@
       "title": "Rollout of version {version}",
       "offered": "Offered to the tills: {version}",
       "open": "Tills take it one at a time",
-      "openCloud": "Each till installs it by itself",
+      "openCloud": "Each till installs it by itself, at the next start of LGR Desktop or once the till is free",
       "onOffer": "On offer to the tills",
-      "behind": "Tills that do not run it yet: {count}. Each installs it by itself. Stop holds it back, until Release again, from those that have not begun to install it.",
+      "behind": "Tills that do not run it yet: {count}. Each installs it by itself, at the next start of LGR Desktop or once the till is free. Stop holds it back, until Release again, from those that have not begun to install it.",
       "stopped": "Stopped",
       "stoppedByFailure": "Stopped: it failed on a till ({reason})",
       "stopReason": {
@@ -7129,7 +7130,10 @@
       "busy": "{version} waits until {time}: ten minutes after the till's last fiscal command",
       "day": "Waits for a free moment since {time}",
       "days": "Has waited {days} days for a free moment",
-      "advice": "This till is never free long enough to update. Restart LGR Desktop on it at a quiet moment: it installs the waiting version as it starts."
+      "advice": "This till is never free long enough to update. Restart LGR Desktop on it at a quiet moment: it installs the waiting version as it starts.",
+      "adviceFree": "This till is never free long enough to update. In a quiet moment, leave LGR Desktop open on it and print nothing for a quarter of an hour: the version then installs by itself.",
+      "start": "{version} waits for a restart of LGR Desktop since {time}",
+      "startAdvice": "It installs when LGR Desktop next starts on this till, before the till opens. On that computer, quit LGR Desktop from its icon beside the clock (closing its window is not enough) and open it again. One till at a time: the next one once this one is back."
     }
   },
   "identity": {

@@ -21,7 +21,7 @@ import { getRepos } from 'services/context'
 import { getNextNumber } from 'services/biz/sequence.service'
 import { revokeDesktop, signDesktopToken, updateDesktop } from 'services/biz/desktop/desktop.service'
 import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
-import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
+import { setHubAnsweringSince, takePageWord, tillSells } from 'services/biz/desktop/till-sells.service'
 import {
   TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, HEARD_MS, YES_BUDGET_MS, BUSY_AGAIN_SEC, ASK_AGAIN_SEC, askTurn, busyWait,
   deviceRefusedBy, dropDeviceProof, endedTurnOf, legacyManifestTurn, noteReportedVersion, printerProven, takeTurnWord,
@@ -527,6 +527,54 @@ describe('the cloud (row 40)', () => {
     expect(await ask({})).toMatchObject({ answer: 'no_turn' })
     expect(await ask({ startInstall: true })).toMatchObject({ answer: 'no', reason: 'cloud_at_start' })
     expect(await ask({ startInstall: true, atStart: true })).toMatchObject({ answer: 'yes' })
+  })
+})
+
+describe('a till that asks at its shell\'s start (FR-20.131)', () => {
+  it('on the cloud has no other moment while it says so; once it says so no more it installs as built, its window open', async () => {
+    const w = await world()
+    const desktop = await w.row(w.tillA.id)
+    const cloud = w.ctx(w.tillA.id, { cloud: true, sells: async () => ({ sells: true, why: ['cloud_window_open'] }) as any })
+    const ask = (startInstall: boolean) => askTurn(w.orgId, desktop, { version: OFFER.version, runs: '0.2.0', wayBack: true, startInstall }, cloud)
+    expect(await ask(true)).toMatchObject({ answer: 'no', reason: 'cloud_at_start' })
+    // After three starts that missed it: leave to install, once its last fiscal command is ten minutes old (its shell's rule).
+    expect(await ask(false)).toEqual({ answer: 'no_turn' })
+  })
+
+
+  const start = async (w: World, till: { token: string }) =>
+    (await v1('/turn', till.token, { method: 'POST', body: JSON.stringify({ step: 'ask', version: '1.2.3', runs: '0.2.0', wayBack: true, atStart: true, startInstall: true, window: { open: false, since: new Date().toISOString() } }) })).json()
+  const say = async (till: { token: string }, turn: Record<string, unknown>) =>
+    (await (await v1('/self', till.token, { method: 'PUT', body: JSON.stringify({ appVersion: '0.2.0', clientTime: new Date().toISOString(), turn }) })).json()).turn
+
+  it('of two that start in the same second one has the turn; `installing` needs no second question, and refuses no print', async () => {
+    const w = await world()
+    config.desktop.releaseVersion = '1.2.3'
+    const answers = await Promise.all([start(w, w.tillA), start(w, w.tillB)])
+    expect(answers.map(a => a.answer).sort()).toEqual(['no', 'yes'])
+    expect(answers.find(a => a.answer === 'no').reason).toBe('turn_held')
+    const [holder, other] = answers[0].answer === 'yes' ? [w.tillA, w.tillB] : [w.tillB, w.tillA]
+    const turn = answers.find(a => a.answer === 'yes').turn
+    expect(await say(other, { step: 'installing', turn, version: '1.2.3' })).toMatchObject({ ack: false })
+    expect(await say(holder, { step: 'installing', turn, version: '1.2.3' })).toMatchObject({ ack: true, acted: true })
+    // Its answer lost, the till opened: what it gives back frees the turn, and nothing was refused meanwhile.
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+    expect(await say(holder, { step: 'give_back', turn })).toMatchObject({ ack: true, acted: true })
+    expect((await start(w, other)).answer).toBe('yes')
+  })
+
+  it('has no turn with a sale, a storno or a receipt of before the restart', async () => {
+    const w = await world()
+    config.desktop.releaseVersion = '1.2.3'
+    for (const state of ['sale', 'storno'] as const) {
+      await takePageWord(w.orgId, { load: `l-${state}`, seq: 1, state, build: 'b' } as any, { deviceIds: [w.deviceId] })
+      expect(await start(w, w.tillA)).toMatchObject({ answer: 'no', reason: 'sells', why: [`${state}_in_hand`] })
+      await takePageWord(w.orgId, { load: `l-${state}`, seq: 2, state: 'idle', build: 'b' } as any, { deviceIds: [w.deviceId] })
+    }
+    const desktop = await w.row(w.tillA.id)
+    const open = w.ctx(w.tillA.id, { cloud: true, sells: () => tillSells(w.orgId, w.tillA.id, { cloud: true, receiptOpen: async () => true }) })
+    expect(await askTurn(w.orgId, desktop, { version: '1.2.3', runs: '0.2.0', wayBack: true, atStart: true }, open)).toMatchObject({ answer: 'no', reason: 'sells', why: ['receipt_open'] })
+    expect((await start(w, w.tillA)).answer).toBe('yes')
   })
 })
 
@@ -4455,8 +4503,12 @@ describe('#1526: after an update the hub asks the till\'s device itself, and say
     expect(until1).toBeGreaterThanOrEqual(before + 420_000)
     expect(until1).toBeLessThanOrEqual(Date.now() + 420_000)
     // The next report without it (free, or an older shell): no time is left behind. An unknown field is no refusal.
-    await say(w.tillA, { ...at, seq: 12, updateWait: { version: OFFER.version, since, laterField: 1 } })
+    // FR-20.131: and whether its next start installs it, which its next report may take back.
+    await say(w.tillA, { ...at, seq: 12, updateWait: { version: OFFER.version, since, startInstall: true } })
+    expect((await w.row(w.tillA.id)).lastPresence.updateWait.startInstall).toBe(true)
+    await say(w.tillA, { ...at, seq: 13, updateWait: { version: OFFER.version, since, laterField: 1 } })
     const kept = (await w.row(w.tillA.id)).lastPresence.updateWait
+    expect(kept.startInstall).toBeUndefined()
     expect(kept.version).toBe(OFFER.version)
     expect(kept.busyUntil).toBeUndefined()
   })

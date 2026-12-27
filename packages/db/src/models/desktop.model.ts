@@ -159,9 +159,9 @@ export interface IDesktop extends Document {
     /**
      * #1287, "The turn": since when a fetched version waits for a free moment on this till, as its shell says it in its
      * report (`since` by the till's clock). The Desktops page marks a till that has waited a day, and lists it with the
-     * crash loops after three. Unset when nothing waits.
+     * crash loops after three. Unset when nothing waits. `startInstall` (FR-20.131): its next start installs it.
      */
-    updateWait?: { version?: string; since?: Date; busyUntil?: Date }
+    updateWait?: { version?: string; since?: Date; busyUntil?: Date; startInstall?: boolean }
     /** FR-20.128: the version it can go back to from the one it runs, as its last report said. Unset: none kept, or a shell that does not say. */
     wayBackTo?: string
     /** FR-20.128: the version an older one took the place of, kept with that report until the rollout knows (`noteLeft`): a process may stop between. */
@@ -250,7 +250,7 @@ const desktopSchema = new Schema<IDesktop>(
       connectedSince: Date,
       window: { open: Boolean, since: Date, firstAt: Date, takenAt: Date },
       report: { seq: Number, clientTime: Date, takenAt: Date },
-      updateWait: { version: String, since: Date, busyUntil: Date },
+      updateWait: { version: String, since: Date, busyUntil: Date, startInstall: Boolean },
       wayBackTo: String,
       leftVersion: String,
       page: { load: String, build: String, loadedAt: Date, takenAt: Date, at: Date, left: { type: [String], default: undefined } },

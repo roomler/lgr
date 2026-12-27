@@ -681,7 +681,7 @@ export async function reportSelf(
     ip?: string
     updateRecovery?: UpdateRecoveryInput
     /** #1287: since when a fetched version waits for a free moment; null when nothing waits. A shell before it says neither. */
-    updateWait?: { version: string; since: string; busySecs?: number } | null
+    updateWait?: { version: string; since: string; busySecs?: number; startInstall?: boolean } | null
     /** FR-20.128: the version it keeps to go back to; null, or not said by a shell from before it: none. */
     wayBackTo?: string | null
   },
@@ -713,9 +713,9 @@ export async function reportSelf(
   // #1287: only the latest report says what waits now (row 93).
   if (newer && input.updateWait === null) unset['lastPresence.updateWait'] = ''
   else if (newer && input.updateWait && Number.isFinite(Date.parse(input.updateWait.since))) {
-    const { version, since, busySecs } = input.updateWait
+    const { version, since, busySecs, startInstall } = input.updateWait
     // #1526: until when the till's last fiscal command keeps it in use, by the hub's clock (the till's may be hours off).
-    set['lastPresence.updateWait'] = { version, since: new Date(since), ...(busySecs ? { busyUntil: new Date(Date.now() + busySecs * 1000) } : {}) }
+    set['lastPresence.updateWait'] = { version, since: new Date(since), ...(busySecs ? { busyUntil: new Date(Date.now() + busySecs * 1000) } : {}), ...(startInstall ? { startInstall } : {}) }
   }
 
   if (newer && input.wayBackTo && parseVersion(input.wayBackTo)) set['lastPresence.wayBackTo'] = input.wayBackTo

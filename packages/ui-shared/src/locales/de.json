@@ -6907,6 +6907,7 @@
     "updateSent": "Aktualisierung angefordert",
     "updateQueued": "Der Desktop ist offline — er sucht beim nächsten Start nach Updates",
     "updateAllResult": "Aktualisierung angefordert: {delivered} von {requested} Desktops waren online",
+    "updateCloudNext": "Wo diese Liste sagt, dass eine Kasse auf einen Neustart wartet, beenden Sie LGR Desktop auf dieser Kasse und öffnen Sie es wieder.",
     "renameAssign": "Umbenennen und zuweisen",
     "rotateKey": "Schlüssel rotieren…",
     "keyRotated": "Schlüssel rotiert (Epoche {epoch}). Dieser Desktop kann sich nicht mehr authentifizieren — mit einem neuen Code neu registrieren.",
@@ -6983,9 +6984,9 @@
       "title": "Verteilung von Version {version}",
       "offered": "Den Kassen angeboten: {version}",
       "open": "Die Kassen übernehmen sie nacheinander",
-      "openCloud": "Jede Kasse installiert sie selbst",
+      "openCloud": "Jede Kasse installiert sie selbst, beim nächsten Start von LGR Desktop oder sobald die Kasse frei ist",
       "onOffer": "Wird den Kassen angeboten",
-      "behind": "Kassen, auf denen sie noch nicht läuft: {count}. Jede installiert sie selbst. „Anhalten“ hält sie bis „Erneut freigeben“ von den Kassen zurück, die noch nicht mit der Installation begonnen haben.",
+      "behind": "Kassen, auf denen sie noch nicht läuft: {count}. Jede installiert sie selbst, beim nächsten Start von LGR Desktop oder sobald die Kasse frei ist. „Anhalten“ hält sie bis „Erneut freigeben“ von den Kassen zurück, die noch nicht mit der Installation begonnen haben.",
       "stopped": "Angehalten",
       "stoppedByFailure": "Angehalten: auf einer Kasse fehlgeschlagen ({reason})",
       "stopReason": {
@@ -7129,7 +7130,10 @@
       "busy": "{version} wartet bis {time}: zehn Minuten nach dem letzten Fiskalbefehl der Kasse",
       "day": "Wartet seit {time} auf einen freien Moment",
       "days": "Wartet seit {days} Tagen auf einen freien Moment",
-      "advice": "Diese Kasse ist nie lange genug frei, um sich zu aktualisieren. Starten Sie LGR Desktop dort in einem ruhigen Moment neu: beim Start installiert es die wartende Version."
+      "advice": "Diese Kasse ist nie lange genug frei, um sich zu aktualisieren. Starten Sie LGR Desktop dort in einem ruhigen Moment neu: beim Start installiert es die wartende Version.",
+      "adviceFree": "Diese Kasse ist nie lange genug frei, um sich zu aktualisieren. Lassen Sie LGR Desktop dort in einem ruhigen Moment geöffnet und drucken Sie eine Viertelstunde lang nichts: Dann installiert sich die Version von selbst.",
+      "start": "{version} wartet seit {time} auf einen Neustart von LGR Desktop",
+      "startAdvice": "Es wird beim nächsten Start von LGR Desktop auf dieser Kasse installiert, bevor die Kasse öffnet. Beenden Sie LGR Desktop auf jenem Computer über das Symbol neben der Uhr (das Fenster zu schließen genügt nicht) und öffnen Sie es wieder. Eine Kasse nach der anderen: die nächste, sobald diese wieder da ist."
     }
   },
   "identity": {

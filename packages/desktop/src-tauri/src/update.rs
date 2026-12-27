@@ -176,6 +176,19 @@ impl InstallRequest {
         self.handed_over = false;
         !is_final_error(err) && self.failures < MAX_REQUEST_FAILURES
     }
+
+    /// Its installer began and this is still the version before, or it could not be started: the loop's to
+    /// try again, on its own clock and count, never a start's (`start_install.rs`). ⚠ An attempt that
+    /// failed before any installer (its server away, the till in use) is not one.
+    pub fn did_not_take(&self) -> bool {
+        let code = self.last_error.as_deref().map(|e| e.split(':').next().unwrap_or(e));
+        self.handed_over || matches!(code, Some("install_did_not_take" | "installer_not_started" | "install_failed" | INSTALL_PANICKED))
+    }
+
+    /// A person's press that still counts at `now`.
+    pub fn of_a_person(&self, now: i64) -> bool {
+        self.origin == Origin::Button && (0..REQUEST_TTL_SECS).contains(&(now - self.requested_at))
+    }
 }
 
 /// lgr#976 — answers that end a promise at once: trying again would only repeat them.
@@ -215,6 +228,9 @@ pub const INSTALL_IN_PROGRESS: &str = "install_in_progress";
 /// lgr#1000 — the answer of an install whose bridge still carried a fiscal command when the
 /// installer was about to replace the app, past the bounded wait. ⚠ Not final: a promise retries it.
 pub const FISCAL_COMMAND_IN_FLIGHT: &str = "fiscal_command_in_flight";
+
+/// FR-20.131: an installer that is not what was signed: a kept one is thrown away and fetched once more.
+pub const INSTALLER_DAMAGED: &str = "installer_damaged";
 
 /// What the loop does with a promise on this tick (lgr#976).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,6 +407,19 @@ impl Pending {
         }
     }
 
+    /// FR-20.131: `version` could not be fetched while the till works, for the Overview (`None`: it is now).
+    /// ⚠ No attempt and no failure of the promise: its count and its clock stay as they are.
+    pub fn fetch_said(&self, version: &str, err: Option<&str>) {
+        self.update(|r| {
+            if let Some(req) = r.as_mut().filter(|req| req.version == version) {
+                let was = req.last_error.as_deref().is_some_and(|e| e.starts_with(INSTALLER_DAMAGED));
+                if err.is_some() || was {
+                    req.last_error = err.map(str::to_string);
+                }
+            }
+        });
+    }
+
     /// Forget the promise, and remember why for the Overview.
     pub fn withdraw(&self, version: &str, reason: &str, now: i64) {
         self.set(None);
@@ -457,7 +486,7 @@ impl Pending {
     }
 
     /// One install at a time: `install` runs with `installing` set, and `None` when another holds it.
-    fn while_installing<R>(&self, install: impl FnOnce() -> R) -> Option<R> {
+    pub fn while_installing<R>(&self, install: impl FnOnce() -> R) -> Option<R> {
         if self.installing.swap(true, Ordering::SeqCst) {
             return None;
         }
@@ -477,6 +506,14 @@ pub fn request_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 /// ⚠ An unreadable file is no promise: fail closed, never a surprise install.
 pub fn load_request(path: &Path) -> Option<InstallRequest> {
     std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+
+/// `Pending::handing_over` for the installer of a start, which runs before the promise is loaded.
+pub fn hand_over_request(path: &Path, version: &str) {
+    if let Some(mut req) = load_request(path).filter(|r| same_version(&r.version, version)) {
+        req.handed_over = true;
+        save_request(path, Some(&req));
+    }
 }
 
 /// Write it whole, or remove it. Through a temporary file, so a torn write leaves the old promise or
@@ -634,6 +671,8 @@ pub enum UpdateAction {
     Defer,
     /// B56 (#1287): waits for its turn. ⚠ Neither a deferral nor a failure; `decide` never says it.
     Wait,
+    /// FR-20.131: it installs at the shell's next start, the one moment the cloud gives it its turn.
+    WaitForStart,
 }
 
 /// ⚠ The force-through counts deferrals, but `MidReceipt` is absolute. A till that has deferred
@@ -1260,7 +1299,7 @@ fn attempt_settled(
     match &outcome {
         Ok(UpdateAction::Defer) => pending.promise(candidate, origin, now),
         // B56: the promise was told when to ask again (`Pending::waits`) in `attempt`.
-        Ok(UpdateAction::Wait) => {}
+        Ok(UpdateAction::Wait | UpdateAction::WaitForStart) => {}
         Ok(UpdateAction::Install) => {}
         Err(e) if e == INSTALL_IN_PROGRESS => {}
         Err(e) => {
@@ -1307,7 +1346,7 @@ fn attempt(
     }
 
     match decide(till, in_flight, pending.deferrals.count()) {
-        UpdateAction::Defer | UpdateAction::Wait => {
+        UpdateAction::Defer | UpdateAction::Wait | UpdateAction::WaitForStart => {
             pending.deferrals.record();
             change_turn(app, |t| t.waiting(candidate, &now_iso()));
             Ok(UpdateAction::Defer)
@@ -1338,7 +1377,7 @@ fn attempt(
                     pending.waits(candidate, origin, now_unix(), retry_after_secs);
                     change_turn(app, |t| t.waiting(candidate, &now_iso()));
                     log_info(app, &format!("{}: {candidate} waits for its turn ({reason}); asked again in {retry_after_secs} s", origin.log_prefix()));
-                    Ok(UpdateAction::Wait)
+                    Ok(waits_as(&reason))
                 }
                 Err(e) => {
                     pending.not_handed_over(candidate);
@@ -1523,6 +1562,9 @@ pub struct UpdateWait {
     /// a time: the till's clock may be hours off. Set on a report only, never kept.
     #[serde(default, rename = "busySecs", skip_serializing_if = "Option::is_none")]
     pub busy_secs: Option<i64>,
+    /// FR-20.131: it is kept here, and the till's next start installs it. ⚠ Set on a report only, never kept.
+    #[serde(default, rename = "startInstall", skip_serializing_if = "std::ops::Not::not")]
+    pub start_install: bool,
 }
 
 /// #1526: what is left of `BUSY_WINDOW_SECS`, `since` seconds after the last fiscal command.
@@ -2063,8 +2105,9 @@ pub struct Question {
 }
 
 impl Question {
-    /// The first question. ⚠ Never at the start here (`atStart: false`, `startInstall: false`): the
-    /// install at the shell's start is a block of its own (B58).
+    /// The first question, of a till that is open (`at_start`: before it is). ⚠ `startInstall` is the
+    /// till's to say (`TurnTill::installs_at_start`), and false is what a till that does not install at its
+    /// start says: the cloud then lets it install under the rules as built.
     pub fn ask(version: &str, runs: &str, way_back: bool, window: Option<WindowWord>) -> Self {
         Self {
             step: "ask",
@@ -2078,6 +2121,11 @@ impl Question {
             window,
             back: None,
         }
+    }
+
+    /// FR-20.131: the first question at the shell's start, before its window and its bridges open.
+    pub fn at_start(version: &str, runs: &str, window: Option<WindowWord>) -> Self {
+        Self { at_start: Some(true), start_install: Some(true), ..Self::ask(version, runs, true, window) }
     }
 
     /// B57 step 3: the first question of a way back that is asked. ⚠ Never `wayBack`, `atStart` or
@@ -2121,6 +2169,10 @@ pub trait TurnTill {
     fn window(&self) -> Option<WindowWord>;
     /// The version before is kept on disk to go back to.
     fn way_back(&self) -> bool;
+    /// FR-20.131: `version` installs at this till's next start, if it does not now.
+    fn installs_at_start(&self, _version: &str) -> bool {
+        false
+    }
     /// The notice, `NOTICE_SECS` long, with *Not now*. `false` when *Not now* was pressed.
     fn notice(&self, version: &str) -> bool;
     /// Section 4: the built wait for a command in flight, as a look that holds: from its true answer
@@ -2188,12 +2240,19 @@ pub enum TurnOutcome {
     Waits { reason: String, retry_after_secs: u64 },
 }
 
+/// What a wait of the turn is, for whoever pressed Install.
+fn waits_as(reason: &str) -> UpdateAction {
+    if reason == CLOUD_AT_START { UpdateAction::WaitForStart } else { UpdateAction::Wait }
+}
+
 fn waits(reason: &str, retry_after_secs: u64) -> TurnOutcome {
     TurnOutcome::Waits { reason: reason.to_string(), retry_after_secs }
 }
 
 /// `runs_version` (section 2, check 7): the till runs that version; never asked again for it.
 pub const RUNS_VERSION: &str = "runs_version";
+/// The cloud gives a till that installs at its start its turn there alone (section 2, check 4).
+pub const CLOUD_AT_START: &str = "cloud_at_start";
 /// A step of the turn that could not be put on disk (`change_turn_at`): nothing acted on it.
 pub const TURN_NOT_KEPT: &str = "turn_not_kept";
 
@@ -2224,7 +2283,8 @@ pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Resul
     let mut rounds = 0;
     loop {
         rounds += 1;
-        let answer = match hub.ask(&Question::ask(version, &runs, till.way_back(), till.window())) {
+        let ask = Question { start_install: Some(till.installs_at_start(version)), ..Question::ask(version, &runs, till.way_back(), till.window()) };
+        let answer = match hub.ask(&ask) {
             Ok(TurnAnswer::NoTurn) if had_yes => Err("turn_route_gone".to_string()),
             answer => answer,
         };
@@ -2300,6 +2360,8 @@ fn not_given(till: &dyn TurnTill, answer: Result<TurnAnswer, String>) -> Result<
     match answer {
         Ok(TurnAnswer::Yes { .. }) => unreachable!("a yes is taken by the caller"),
         Ok(TurnAnswer::No { reason, .. }) if reason == RUNS_VERSION => Err(RUNS_VERSION.into()),
+        // FR-20.131: only its next start changes this answer, or a newer version.
+        Ok(TurnAnswer::No { reason, .. }) if reason == CLOUD_AT_START => Ok(waits(&reason, CHECK_INTERVAL_SECS)),
         Ok(TurnAnswer::No { reason, retry_after_secs, .. }) => Ok(waits(&reason, retry_after_secs)),
         // Not kept: the next ask is answered the same, and keeps it then.
         Ok(TurnAnswer::OwnTurn { turn, version: of, step, legacy, back_to }) => {
@@ -2548,6 +2610,12 @@ pub struct TurnState {
     /// The failed check (its id) the hub answered `back_not_due` to once.
     #[serde(default)]
     pub not_due: Option<String>,
+    /// FR-20.131: the version a start has handed to its installer: never again at a start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_tried: Option<String>,
+    /// FR-20.131: the starts that could not ask for a version, so that it does not wait for a start for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_missed: Option<crate::start_install::StartsMissed>,
     /// Why the last way back was not made, for the shell's page, until the next press.
     #[serde(default)]
     pub back_failed: Option<String>,
@@ -2738,7 +2806,7 @@ impl TurnState {
     /// `version` waits for a free moment; since when stays the first moment it did.
     pub fn waiting(&mut self, version: &str, now_iso: &str) {
         if !self.wait.as_ref().is_some_and(|w| w.version == version) {
-            self.wait = Some(UpdateWait { version: version.to_string(), since: now_iso.to_string(), busy_secs: None });
+            self.wait = Some(UpdateWait { version: version.to_string(), since: now_iso.to_string(), busy_secs: None, start_install: false });
         }
     }
 
@@ -2972,6 +3040,8 @@ pub fn take_say_now() -> bool {
 pub struct NoticeUp {
     pub version: String,
     pub back: bool,
+    /// FR-20.131: at the shell's start, where nothing is counted down and nothing can be put off.
+    pub start: bool,
 }
 
 /// The notice on the shell's own window, and its *Not now*.
@@ -2985,7 +3055,16 @@ pub static NOTICE: Notice = Notice { shown: Mutex::new(None), not_now: AtomicBoo
 impl Notice {
     pub fn show(&self, version: &str, back: bool) {
         self.not_now.store(false, Ordering::SeqCst);
-        *self.shown.lock().unwrap_or_else(|p| p.into_inner()) = Some(NoticeUp { version: version.to_string(), back });
+        *self.shown.lock().unwrap_or_else(|p| p.into_inner()) = Some(NoticeUp { version: version.to_string(), back, start: false });
+    }
+
+    /// The notice of a start, up until the installer closes the shell or `at_start_over`.
+    pub fn at_start(&self, version: &str) {
+        *self.shown.lock().unwrap_or_else(|p| p.into_inner()) = Some(NoticeUp { version: version.to_string(), back: false, start: true });
+    }
+
+    pub fn at_start_over(&self) {
+        *self.shown.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     /// The version the notice is up for, if it is.
@@ -3171,7 +3250,7 @@ mod tests {
                     r.deferred(now);
                 }
                 UpdateAction::Install => break,
-                UpdateAction::Wait => unreachable!("decide never says Wait"),
+                UpdateAction::Wait | UpdateAction::WaitForStart => unreachable!("decide never says Wait"),
             }
         }
         assert_eq!(attempts, MAX_DEFERRALS + 1);
@@ -4039,6 +4118,9 @@ mod turn_tests {
         }
         fn way_back(&self) -> bool {
             true
+        }
+        fn installs_at_start(&self, version: &str) -> bool {
+            version == "1.3.0"
         }
         fn notice(&self, _: &str) -> bool {
             self.note("notice");
@@ -5211,7 +5293,7 @@ mod turn_tests {
             seq: 8,
             window: Some(WindowWord { open: false, since: "2026-12-20T10:00:00Z".into() }),
             turn: Some(TurnWord::give_back("T1")),
-            update_wait: Some(UpdateWait { version: "1.2.3".into(), since: "2026-12-19T10:00:00Z".into(), busy_secs: Some(420) }),
+            update_wait: Some(UpdateWait { version: "1.2.3".into(), since: "2026-12-19T10:00:00Z".into(), busy_secs: Some(420), start_install: true }),
             check: None,
             ..Default::default()
         };
@@ -5220,6 +5302,7 @@ mod turn_tests {
         assert_eq!(body["turn"], serde_json::json!({ "step": "give_back", "turn": "T1" }));
         assert_eq!(body["updateWait"]["since"], "2026-12-19T10:00:00Z");
         assert_eq!(body["updateWait"]["busySecs"], 420);
+        assert_eq!(body["updateWait"]["startInstall"], true);
     }
 
     #[test]
@@ -5227,7 +5310,7 @@ mod turn_tests {
         let mut s = TurnState::default();
         s.waiting("1.2.3", "A");
         s.waiting("1.2.3", "B");
-        assert_eq!(s.wait_now(Some("1.2.3")), Some(UpdateWait { version: "1.2.3".into(), since: "A".into(), busy_secs: None }));
+        assert_eq!(s.wait_now(Some("1.2.3")), Some(UpdateWait { version: "1.2.3".into(), since: "A".into(), busy_secs: None, start_install: false }));
         assert_eq!(s.wait_now(None), None, "no promise: nothing waits");
         s.waiting("1.2.4", "C");
         assert_eq!(s.wait.as_ref().map(|w| w.since.as_str()), Some("C"), "another version waits from now");
@@ -5295,5 +5378,61 @@ mod turn_tests {
     fn the_waits_are_the_pages() {
         assert_eq!((QUESTION_SECS, NO_ANSWER_ASK_SECS, INSTALLING_ACK_SECS, SAY_AGAIN_SECS, ASK_AGAIN_SECS, NOTICE_SECS), (10, 10, 50, 15, 60, 10));
         assert_eq!(TILL_UPDATING, "till_updating");
+    }
+
+    /// FR-20.131: a till says with every ask whether it takes the version at its next start, and one that the
+    /// cloud sends there waits for it: no question a minute, each with its installer proven again.
+    #[test]
+    fn a_till_that_installs_at_its_start_says_so_and_waits_for_it() {
+        struct Cloud(RefCell<Vec<Question>>);
+        impl TurnHub for Cloud {
+            fn ask(&self, q: &Question) -> Result<TurnAnswer, String> {
+                self.0.borrow_mut().push(q.clone());
+                no(if q.start_install == Some(true) { CLOUD_AT_START } else { "stopped" }, 60)
+            }
+            fn confirm(&self, _: &Question) -> Result<TurnAnswer, String> {
+                unreachable!()
+            }
+            fn say(&self, _: &TurnWord, _: std::time::Duration) -> Result<Option<WordAck>, String> {
+                unreachable!()
+            }
+        }
+        let h = Cloud(RefCell::default());
+        assert_eq!(take_turn(&h, &till(), "1.3.0"), Ok(TurnOutcome::Waits { reason: CLOUD_AT_START.into(), retry_after_secs: CHECK_INTERVAL_SECS }));
+        assert_eq!(take_turn(&h, &till(), "1.2.3"), Ok(TurnOutcome::Waits { reason: "stopped".into(), retry_after_secs: 60 }));
+        assert!(h.0.borrow().iter().all(|q| q.at_start == Some(false)), "it is open");
+        assert_eq!((waits_as(CLOUD_AT_START), waits_as("turn_held")), (UpdateAction::WaitForStart, UpdateAction::Wait));
+    }
+
+    /// FR-20.131: what the Overview says of a fetch that brings a damaged installer twice, until one is sound.
+    #[test]
+    fn a_damaged_fetch_is_said_with_the_promise_and_counts_as_no_attempt() {
+        let p = Pending::default();
+        p.promise("1.3.0", Origin::Auto, T0);
+        let before = p.request().unwrap();
+        p.fetch_said("1.4.0", Some("installer_damaged: x"));
+        assert_eq!(p.request().unwrap(), before, "another version's");
+        p.fetch_said("1.3.0", Some("installer_damaged: x"));
+        assert_eq!(p.request().unwrap(), InstallRequest { last_error: Some("installer_damaged: x".into()), ..before.clone() });
+        assert!(!p.request().unwrap().did_not_take(), "a start still takes a sound one");
+        p.fetch_said("1.3.0", None);
+        assert_eq!(p.request().unwrap(), before);
+        // An error that is not the fetch's stays.
+        p.failed("1.3.0", "install_did_not_take", T0 + 1);
+        p.fetch_said("1.3.0", None);
+        assert_eq!(p.request().unwrap().last_error.as_deref(), Some("install_did_not_take"));
+    }
+
+    /// The installer of a start runs before the promise is loaded: the next start still counts it.
+    #[test]
+    fn an_install_at_the_start_that_did_not_take_counts_as_a_failure_of_the_promise() {
+        let path = std::env::temp_dir().join(format!("lgr-b58-req-{}.json", std::process::id()));
+        save_request(&path, Some(&InstallRequest::new("1.3.0", Origin::Auto, T0)));
+        hand_over_request(&path, "1.4.0");
+        assert!(!load_request(&path).unwrap().handed_over, "another version's promise");
+        hand_over_request(&path, "1.3.0");
+        let next = reconcile_at_start(load_request(&path).unwrap(), "1.2.3", T0 + 60).unwrap();
+        assert_eq!((next.failures, next.did_not_take()), (1, true));
+        let _ = std::fs::remove_file(&path);
     }
 }
