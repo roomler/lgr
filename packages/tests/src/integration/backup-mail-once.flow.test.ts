@@ -178,6 +178,22 @@ for (const where of ['a server', 'lgrai.app'] as const) {
       expect(await mails(where, orgId)).toBe(2)
     })
 
+    it('forced, and cut before its mail: the second try sends the forced one its own; forced on a day with none, and cut after it: nothing', async () => {
+      const orgId = await anOrg(where)
+      await runBackupForOrg(orgId, DAY)
+      await cutAt(beforeTheMail, () => runBackupForOrg(orgId, DAY, { force: true }))
+      expect(await mails(where, orgId)).toBe(1)
+      await later(orgId)
+      expect(await runBackupForOrg(orgId, DAY)).toMatchObject({ status: 'completed', emailed: true })
+      expect(await mails(where, orgId)).toBe(2)
+
+      await cutAt(beforeTheNote, () => runBackupForOrg(orgId, '2026-12-28', { force: true }))
+      expect(await mails(where, orgId)).toBe(3)
+      await later(orgId)
+      expect(await runBackupForOrg(orgId, '2026-12-28')).toMatchObject({ status: 'completed', emailed: true })
+      expect(await mails(where, orgId)).toBe(3)
+    })
+
     it('started by hand, twice in a day, beside the night: three mails; another day, another', async () => {
       const orgId = await anOrg(where)
       await runBackupForOrg(orgId, DAY)
