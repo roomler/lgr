@@ -1,0 +1,351 @@
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { AuditLog, DocFile, File as FileModel, Invoice, PostingJob, SchedulerLease, StockLevel, StockMovement, SupplierProductAlias } from 'db/models'
+import { mongoose } from 'db/connection'
+import { commitDocuments } from 'services/biz/doc-import/commit'
+import { alreadyHere } from 'services/biz/doc-import/standing'
+import { commitDocFile } from 'services/biz/files/doc-pipeline.service'
+import { warningKey } from 'ui-shared/composables/docWarningText'
+import { createTestContact, createTestWarehouse } from '../helpers/factories'
+import { shop, type Shop } from '../helpers/import-shop'
+import { setupTestDB, teardownTestDB } from '../setup'
+
+/**
+ * #1563 (FR-20.133): an import is cut between two of its writes and started again. The document ends whole and once,
+ * wherever the cut fell; two imports of it at once book it once; what a person did with it since stands.
+ *
+ * The cut: from the n-th write on, the database takes nothing more of this process, compensations and commits included,
+ * as when the process is gone. The state after the second run is compared with that of a run that was not cut.
+ */
+const WRITES = ['insertOne', 'insertMany', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany', 'findOneAndUpdate', 'findOneAndDelete', 'bulkWrite']
+let count = 0, cutAt = Infinity
+/** Runs before a write goes to the database: a second import, at a chosen moment. */
+let atWrite: ((n: number, collection: string) => Promise<void> | void) | null = null
+const undo: Array<() => void> = []
+
+function interceptWrites() {
+  const proto = Object.getPrototypeOf(mongoose.connection.db!.collection('x'))
+  for (const name of WRITES) {
+    const real = proto[name]
+    proto[name] = async function (...args: unknown[]) {
+      // The trail is written beside the import, by nobody's leave: it takes part in no order.
+      if (this.collectionName !== 'auditlogs') {
+        const n = ++count
+        if (n >= cutAt) throw new Error('CUT')
+        await atWrite?.(n, this.collectionName)
+      } else if (count >= cutAt) throw new Error('CUT')
+      return real.apply(this, args)
+    }
+    undo.push(() => { proto[name] = real })
+  }
+  const session = mongoose.connection.getClient().startSession(), sessions = Object.getPrototypeOf(session)
+  void session.endSession()
+  const commit = sessions.commitTransaction
+  sessions.commitTransaction = async function (...args: unknown[]) {
+    if (++count >= cutAt) throw new Error('CUT')
+    return commit.apply(this, args)
+  }
+  undo.push(() => { sessions.commitTransaction = commit })
+}
+
+beforeAll(async () => { await setupTestDB(); interceptWrites() })
+afterAll(async () => { undo.forEach(f => f()); await teardownTestDB() })
+
+const settle = () => new Promise(r => setTimeout(r, 40))
+/** What the start of the next server does with the claims of one that is gone (`dead-holders.ts`), or two minutes do. */
+const nextStart = () => SchedulerLease.updateMany({ _id: /^doc-import:/ }, { $set: { leaseUntil: new Date(0) } })
+async function cut<T>(at: number, run: () => Promise<T>): Promise<{ out: T | null; reached: boolean }> {
+  count = 0; cutAt = at
+  try {
+    const out = await run().catch(() => null)
+    await settle()
+    return { out, reached: count >= at }
+  } finally { cutAt = Infinity }
+}
+
+interface World extends Shop { second: string; contactId: string; fileId: string }
+async function world(): Promise<World> {
+  const s = await shop()
+  for (const n of ['Болт', 'Гайка']) await s.article(n, 2, 100)
+  const second = String((await createTestWarehouse(s.org._id, { name: 'Two' } as any))._id)
+  const contactId = String((await createTestContact(s.org._id, { companyName: 'Тест ЕООД', type: 'both' } as any))._id)
+  const file = await FileModel.create({ orgId: s.orgId, module: 'invoicing', originalName: 'd.pdf', storagePath: 'd.pdf', filename: 'd.pdf', mimeType: 'application/pdf', size: 1, uploadedBy: s.uid, userId: s.uid, path: 'd.pdf' } as any)
+  return { ...s, second, contactId, fileId: String(file._id) }
+}
+let seq = 5000
+const line = (w: World, name: string, quantity: number, warehouseId = w.warehouseId) => ({ productId: w.ids[name], warehouseId, description: name, quantity, unit: 'pcs', unitPrice: 10, discount: 0, taxRate: 20, taxAmount: quantity * 2, lineTotal: quantity * 12 })
+const invoice = (w: World, over: Record<string, unknown> = {}) => {
+  const lines = [line(w, 'Болт', 3), line(w, 'Гайка', 2, w.second)]
+  return { type: 'invoice', direction: 'outgoing', contactId: w.contactId, reference: String(3000000000 + ++seq), issueDate: '2026-12-10', currency: 'EUR', exchangeRate: 1, lines, subtotal: 50, taxTotal: 10, total: 60, paymentMethod: 'bank_transfer', tags: ['ocr-import'], billingAddress: { street: '-', city: '-', postalCode: '-', country: '-' }, ...over }
+}
+const movement = (w: World, type: string, side: 'to' | 'from', number: string, sign: string, quantity: number) => ({
+  type, date: '2026-12-10', ...(side === 'to' ? { toWarehouseId: w.warehouseId } : { fromWarehouseId: w.warehouseId }), marker: `stokrazp:${number}`, notes: `Стокова разписка — 2026-12-10 (stokrazp:${number})${sign}`,
+  reference: `stokrazp_${number}`, lines: [{ productId: w.ids['Болт'], productName: 'Болт', quantity, unitCost: 2 }], totalAmount: quantity * 2, newProducts: [],
+})
+const noted = (w: World, both = false) => {
+  const n = String(3000000000 + ++seq)
+  return both ? { mapped: movement(w, 'receipt', 'to', n, ' (+)', 5), extraMovements: [movement(w, 'adjustment', 'from', n, ' (−)', 3)] } : { mapped: movement(w, 'receipt', 'to', n, '', 5) }
+}
+type Kind = { target: any; item: (w: World) => any; before?: (w: World, item: any) => Promise<void> }
+const sale = (w: World) => ({ mapped: invoice(w, { type: 'cash_sale', reference: `salesAnalysis:2026-12-${++seq}`, paymentMethod: 'cash' }) })
+const KINDS: Record<string, Kind> = {
+  'a stock movement with a new article': { target: 'movement', item: (w) => {
+    const d = noted(w); (d.mapped.lines as any[]).push({ sourceText: 'Нов', productName: 'Нов', quantity: 4, unitCost: 3 })
+    return { mapped: { ...d.mapped, newProducts: [{ name: 'Нов', cost: 3, tiers: {}, unit: 'pcs' }] }, options: { createMissingProducts: true } }
+  } },
+  'a document with goods both ways': { target: 'movement', item: w => noted(w, true) },
+  'a movement kept as a draft': { target: 'movement', item: w => ({ ...noted(w), options: { adjustStock: false } }) },
+  'an invoice paid in cash, from two warehouses': { target: 'sales_invoice', item: w => ({ mapped: invoice(w, { paymentMethod: 'cash' }), options: { convert: true } }) },
+  'an invoice whose number is ours': { target: 'sales_invoice', item: w => ({ mapped: invoice(w, { reference: `ЦБ-${++seq}` }), options: { convert: true } }) },
+  'a bill': { target: 'bill', item: w => ({ mapped: invoice(w, { direction: 'incoming', lines: [{ ...line(w, 'Болт', 5), sourceText: 'BOLT' }] }), options: { convert: true } }) },
+  'a credit note': { target: 'sales_invoice', item: w => ({ mapped: invoice(w, { type: 'credit_note' }), options: { convert: true } }) },
+  'an invoice made from a stock note': { target: 'sales_invoice', item: w => ({ mapped: invoice(w, { lines: [line(w, 'Болт', 3)] }), options: { convert: true } }), before: async (w) => {
+    const n = String(3000000000 + ++seq), m = movement(w, 'transfer', 'from', n, '', 3)
+    const [r] = await commitDocuments(w.orgId, w.uid, 'movement', [{ mapped: { ...m, contactId: w.contactId, marker: `sklrazp:${n}`, notes: `Складова разписка — 2026-12-10 (sklrazp:${n})` } as any }])
+    expect(r!.ok).toBe(true)
+  } },
+  'an invoice kept as a draft': { target: 'sales_invoice', item: w => ({ mapped: invoice(w) }) },
+  'a till day, from two warehouses': { target: 'sales_invoice', item: sale },
+  'a till day that moves no goods': { target: 'sales_invoice', item: w => ({ ...sale(w), options: { adjustStock: false } }) },
+  'a till day of the past': { target: 'sales_invoice', item: w => ({ ...sale(w), options: { adjustStock: false, history: true } }) },
+}
+const run = (w: World, kind: Kind, item: any) => commitDocuments(w.orgId, w.uid, kind.target, [{ fileId: w.fileId, ...structuredClone(item) }]).then(r => r[0]!)
+
+/** All that a document leaves, without the ids and times that differ from one run to the next. */
+async function state(w: World) {
+  const at = (id: unknown) => (String(id) === w.warehouseId ? 'one' : String(id) === w.second ? 'two' : id ? '?' : '')
+  const invoices: any[] = await Invoice.find({ orgId: w.orgId }).sort({ _id: 1 }).lean()
+  const movements: any[] = await StockMovement.find({ orgId: w.orgId }).sort({ _id: 1 }).lean()
+  const file: any = await FileModel.findById(w.fileId).lean()
+  const levels: any[] = await StockLevel.find({ orgId: w.orgId }).sort({ productId: 1, warehouseId: 1 }).lean()
+  return {
+    invoices: invoices.map(i => ({
+      number: String(i.invoiceNumber).replace(/\d{4,}/g, '#'), type: i.type, status: i.status, paid: i.amountPaid, due: i.amountDue, payments: i.payments?.length ?? 0, open: !!i.leaseUntil, done: !!i.completedAt,
+      moved: !!i.register?.movementId, source: !!i.stockSource?.marker, sources: i.stockSource?.movementIds?.length ?? 0, history: i.statusHistory.map((h: any) => h.status),
+    })),
+    movements: movements.map(m => ({ type: m.type, status: m.status, from: at(m.fromWarehouseId), to: at(m.toWarehouseId), of: !!m.invoiceId, lines: m.lines.map((l: any) => [l.quantity, l.unitCost, l.resolvedUnitCost, l.totalCost]) })),
+    // Its numbers follow each other, whatever was cut.
+    numbers: movements.map(m => Number(m.movementNumber.split('-').pop())).sort(),
+    levels: levels.map(l => [at(l.warehouseId), l.quantity, l.avgCost]).sort((a, b) => String(a).localeCompare(String(b))),
+    file: [file.entityType, [...invoices, ...movements].findIndex(d => String(d._id) === String(file.entityId))],
+    postings: await PostingJob.countDocuments({ orgId: w.orgId }),
+    aliases: await SupplierProductAlias.countDocuments({ orgId: w.orgId }),
+    claims: await SchedulerLease.countDocuments({ _id: new RegExp(`^doc-import:${w.orgId}:`) }),
+  }
+}
+
+describe('an import cut between two of its writes, and started again (#1563)', () => {
+  for (const [name, kind] of Object.entries(KINDS)) {
+    it(name, async () => {
+      const start = async () => { const w = await world(), item = kind.item(w); await kind.before?.(w, item); return { w, item } }
+      const whole = await start()
+      const first = await run(whole.w, kind, whole.item)
+      expect([first.ok, first.error?.replace(/.*изписана.*/, 'conversion')]).toEqual([true, name.includes('stock note') ? 'conversion' : name.includes('new article') ? '1 new product(s) created' : undefined])
+      await settle()
+      const expected = await state(whole.w)
+      const wrong: unknown[] = []
+      let cuts = 0
+      for (let at = 1; ; at++) {
+        const { w, item } = await start()
+        const { reached } = await cut(at, () => run(w, kind, item))
+        if (!reached) break
+        cuts++
+        await nextStart()
+        const again = await run(w, kind, item)
+        await settle()
+        const got = await state(w)
+        // Either the second run made it, or it was whole already.
+        if (!(again.ok || (again.duplicate && !again.unfinished)) && name.indexOf('draft') < 0) wrong.push([at, again.error])
+        if (!Bun.deepEquals(got, expected)) wrong.push([at, again.error, got])
+      }
+      expect(cuts).toBeGreaterThan(3)
+      expect(wrong).toEqual([])
+      expect(expected.claims).toBe(0)
+    }, 120_000)
+  }
+
+  it('cut again while it is being finished', async () => {
+    const kind = KINDS['a till day, from two warehouses']!, whole = await world()
+    await run(whole, kind, kind.item(whole))
+    const expected = await state(whole)
+    // Its sale is written by the third write; the goods come after it.
+    for (const at of [4, 5, 6]) {
+      const w = await world(), item = kind.item(w)
+      await cut(at, () => run(w, kind, item)); await nextStart()
+      for (const next of [3, 4, 6, 8]) { await cut(next, () => run(w, kind, item)); await nextStart() }
+      await run(w, kind, item)
+      expect(await state(w)).toEqual(expected)
+    }
+  }, 60_000)
+})
+
+describe('two imports of one document at one moment', () => {
+  for (const name of ['a stock movement with a new article', 'an invoice paid in cash, from two warehouses', 'a till day, from two warehouses']) {
+    it(name, async () => {
+      const kind = KINDS[name]!, whole = await world()
+      await run(whole, kind, kind.item(whole))
+      const expected = await state(whole)
+      const w = await world(), item = kind.item(w)
+      // The second one at every write of the first: none of them may finish what the first is making.
+      let busy = 0, other = false
+      atWrite = async (_n, collection) => {
+        if (other || collection === 'scheduler_leases') return
+        other = true
+        const second = await run(w, kind, item)
+        if (second.ok || second.code === 'import_busy') busy += second.code === 'import_busy' ? 1 : 100
+        other = false
+      }
+      const first = await run(w, kind, item).finally(() => { atWrite = null })
+      expect([first.ok, busy > 2 && busy < 100]).toEqual([true, true])
+      expect(warningKey((await (async () => { atWrite = null; await SchedulerLease.create({ _id: `doc-import:${w.orgId}:movement:x`, holder: 'other', leaseUntil: new Date(Date.now() + 60_000), takenAt: new Date() }); return commitDocuments(w.orgId, w.uid, 'movement', [{ mapped: { marker: 'x' } }]) })())[0]!.error!)?.key).toBe('importBusy')
+      await SchedulerLease.deleteMany({ holder: 'other' })
+      expect(await state(w)).toEqual(expected)
+      const both = await Promise.all([1, 2, 3].map(() => run(w, kind, item)))
+      expect(both.filter(r => r.ok)).toEqual([])
+      expect(await state(w)).toEqual(expected)
+    }, 60_000)
+  }
+
+  it('one whose claim was taken by another books nothing', async () => {
+    for (const name of ['a stock movement with a new article', 'an invoice paid in cash, from two warehouses']) {
+      const kind = KINDS[name]!, w = await world(), item = kind.item(w)
+      let taken = false
+      atWrite = async (_n, collection) => {
+        if (taken || collection === 'scheduler_leases') return
+        taken = true
+        await SchedulerLease.updateMany({ _id: /^doc-import:/ }, { $set: { holder: 'other' } })
+      }
+      const r = await run(w, kind, item).finally(() => { atWrite = null })
+      expect([r.ok, warningKey(r.error!)?.key]).toEqual([false, 'importClaimLost'])
+      expect([await StockMovement.countDocuments({ orgId: w.orgId }), await Invoice.countDocuments({ orgId: w.orgId })]).toEqual([0, 0])
+      await SchedulerLease.deleteMany({ holder: 'other' })
+    }
+  })
+})
+
+/** A document made three minutes ago by a release before the claim. */
+const older = async (model: any, id: unknown, minutes = 3, touched = 0) => model.collection.updateOne({ _id: id }, { $set: { createdAt: new Date(Date.now() - minutes * 60_000), updatedAt: new Date(Date.now() - (minutes - touched) * 60_000) } })
+
+describe('a half that a release before this one left', () => {
+  const draftOf = async (w: World, m: any, over: Record<string, unknown> = {}) => StockMovement.create({ ...m, orgId: w.orgId, movementNumber: `SM-2026-0000${++seq % 10}`, status: 'draft', createdBy: w.uid, lines: m.lines.map((l: any) => ({ ...l, totalCost: 1 })), ...over } as any)
+
+  it('a draft movement is confirmed under its number, once', async () => {
+    const kind = KINDS['a stock movement with a new article']!, w = await world(), item = noted(w)
+    const left: any = await draftOf(w, item.mapped)
+    // It may still be being made.
+    expect((await run(w, kind, item)).code).toBe('import_busy')
+    await older(StockMovement, left._id)
+    expect(await alreadyHere(w.orgId, 'movement', item.mapped)).toEqual({ note: `the import of this document was cut — importing it now finishes ${left.movementNumber}` })
+    const r = await run(w, kind, item)
+    expect([r.ok, r.id, r.number]).toEqual([true, String(left._id), left.movementNumber])
+    expect([await w.level(), await StockMovement.countDocuments({ orgId: w.orgId })]).toEqual([[105, 2], 1])
+    expect((await run(w, kind, item)).duplicate).toBe(true)
+  })
+
+  it('of a document with goods both ways: the half that was booked stands, a draft is booked, and one alone is named', async () => {
+    const w = await world(), kind = KINDS['a document with goods both ways']!, item = noted(w, true)
+    const [a] = await commitDocuments(w.orgId, w.uid, 'movement', [{ mapped: item.mapped as any }])
+    const alone = await run(w, kind, item)
+    expect([alone.ok, alone.unfinished, alone.code, alone.number, warningKey(alone.error!)?.key]).toEqual([false, true, 'import_unfinished', a!.number, 'partMovement'])
+    const left: any = await draftOf(w, item.extraMovements![0])
+    await older(StockMovement, left._id)
+    const r = await run(w, kind, item)
+    expect([r.ok, r.ids]).toEqual([true, [a!.id!, String(left._id)]])
+    expect(await w.level()).toEqual([102, 2])
+  })
+
+  it('a draft a person has in hand, saved, or kept on purpose is named, not booked', async () => {
+    const w = await world(), kind = KINDS['a stock movement with a new article']!
+    const saved = noted(w), kept = noted(w), held = noted(w)
+    await older(StockMovement, (await draftOf(w, saved.mapped))._id, 60, 30)
+    expect((await run(w, kind, { ...kept, options: { adjustStock: false } })).ok).toBe(true)
+    await settle()
+    await older(StockMovement, (await StockMovement.findOne({ orgId: w.orgId, notes: kept.mapped.notes }))!._id)
+    for (const item of [saved, kept]) {
+      const r = await run(w, kind, item)
+      expect([r.ok, r.unfinished, warningKey(r.error!)?.key]).toEqual([false, true, 'partDraft'])
+    }
+    await older(StockMovement, (await draftOf(w, held.mapped, { claimedUntil: new Date(Date.now() + 60_000) }))._id)
+    expect((await run(w, kind, held)).code).toBe('import_busy')
+    expect(await w.level()).toEqual([100, 2])
+  })
+
+  it('a till day under a number to come: its goods move once, whatever had moved', async () => {
+    const kind = KINDS['a till day, from two warehouses']!, whole = await world()
+    await run(whole, kind, kind.item(whole))
+    const expected = await state(whole)
+    const leave = async (w: World, mapped: any, moved: number, over: Record<string, unknown> = {}) => {
+      const s: any = await Invoice.create({ ...mapped, orgId: w.orgId, issueDate: new Date(mapped.issueDate), dueDate: new Date(mapped.issueDate), invoiceNumber: `~pending:doc:${++seq}`, discountTotal: 0, totalBase: 60, amountPaid: 60, amountDue: 0, status: 'paid', statusHistory: [{ status: 'paid', changedAt: new Date(), changedBy: w.uid }], createdBy: w.uid, register: { origin: 'import' }, ...over })
+      if (moved) {
+        const { createInvoiceStockMovement } = await import('services/biz/invoicing.service')
+        await createInvoiceStockMovement({ ...s.toObject(), id: String(s._id), orgId: w.orgId, lines: s.lines.slice(0, moved) } as any, w.uid, undefined, { allowNegative: true })
+      }
+      await older(Invoice, s._id)
+      return s
+    }
+    for (const moved of [0, 1, 2]) {
+      const w = await world(), item = kind.item(w)
+      const s = await leave(w, item.mapped, moved)
+      const r = await run(w, kind, item)
+      expect([r.ok, r.id]).toEqual([true, String(s._id)])
+      await settle()
+      expect(await state(w)).toEqual(expected)
+    }
+    // Other figures, or one a person has worked on: named. One of the old register's copies has no end and is whole.
+    const w = await world(), other = kind.item(w), worked = kind.item(w), copied = kind.item(w), young = kind.item(w)
+    await leave(w, { ...other.mapped, total: 61 }, 0)
+    const s = await leave(w, worked.mapped, 0)
+    await AuditLog.create({ orgId: w.orgId, userId: w.uid, action: 'update', module: 'invoicing', entityType: 'invoice', entityId: s._id, timestamp: new Date() } as any)
+    for (const item of [other, worked]) {
+      const r = await run(w, kind, item)
+      expect([r.ok, r.unfinished, warningKey(r.error!)?.key]).toEqual([false, true, 'partChanged'])
+    }
+    await leave(w, copied.mapped, 0, { invoiceNumber: 'CS-2026-00077' })
+    const c = await run(w, kind, copied)
+    expect([c.ok, c.duplicate, c.unfinished]).toEqual([false, true, undefined])
+    await older(Invoice, (await leave(w, young.mapped, 0))._id, 1)
+    expect((await run(w, kind, young)).code).toBe('import_busy')
+    expect(await StockMovement.countDocuments({ orgId: w.orgId })).toBe(0)
+  }, 60_000)
+
+  it('an invoice: a draft, one issued with its goods on the shelf, one paid in cash with no payment are named', async () => {
+    const w = await world(), kind = KINDS['an invoice paid in cash, from two warehouses']!
+    const issue = async (mapped: any, over: Record<string, unknown>) => {
+      const r = await commitDocuments(w.orgId, w.uid, 'sales_invoice', [{ mapped: structuredClone(mapped), options: { convert: over.status !== 'draft', adjustStock: over.goods === true } }])
+      await settle()
+      const { goods: _g, ...set } = over
+      await Invoice.collection.updateOne({ _id: new mongoose.Types.ObjectId(r[0]!.id) }, { $set: set })
+      if (!over.whole) await AuditLog.collection.deleteMany({ entityId: new mongoose.Types.ObjectId(r[0]!.id) })
+    }
+    const draft = kind.item(w), shelf = kind.item(w), unpaid = kind.item(w), without = kind.item(w)
+    await issue(draft.mapped, { status: 'draft' })
+    await issue({ ...shelf.mapped, paymentMethod: 'bank_transfer' }, { status: 'sent' })
+    await issue(unpaid.mapped, { status: 'sent', payments: [], amountPaid: 0, goods: true })
+    await issue({ ...without.mapped, paymentMethod: 'bank_transfer' }, { status: 'sent', whole: true })
+    const said = []
+    for (const item of [draft, shelf, unpaid, without]) { const r = await run(w, kind, item); said.push([r.ok, r.duplicate, !!r.unfinished, warningKey(r.error!.replace(/ — (.+)$/, ' ($1)'))?.key]) }
+    expect(said).toEqual([[false, true, true, 'duplicateDraft'], [false, true, true, 'partNoGoods'], [false, true, true, 'partNoPayment'], [false, true, false, 'duplicateIssued']])
+  })
+})
+
+describe('a document of Files', () => {
+  it('booked and not stamped: the next commit stamps it, never as one that lost', async () => {
+    for (const name of ['a document with goods both ways', 'a till day, from two warehouses']) {
+      const kind = KINDS[name]!, w = await world(), item = kind.item(w)
+      const row: any = await DocFile.create({ size: 1, mimeType: 'application/pdf', currentPath: 'd.pdf', docDate: '2026-12-10', orgId: w.orgId, fileId: w.fileId, originalName: 'd.pdf', docNumber: String(++seq), docType: 'goods_receipt', family: 'x', status: 'analyzed', isActive: true, version: 1, currentChecksum: 'c', uploadedBy: w.uid, analysis: { target: kind.target, mapped: item.mapped, extraMovements: item.extraMovements } } as any)
+      // As the engine leaves it when the server stops before the stamp.
+      const r0 = await run(w, kind, item)
+      expect(r0.ok).toBe(true)
+      const r: any = await commitDocFile(w.orgId, w.uid, String(row._id))
+      const after: any = await DocFile.findById(row._id).lean()
+      expect([r.ok, r.duplicate, after.status, after.committedIds.map(String).sort()]).toEqual([true, undefined, 'committed', (r0.ids ?? [r0.id!]).sort()])
+    }
+  })
+
+  it('a document that is not whole does not take its file out of the list', async () => {
+    const w = await world(), item = KINDS['an invoice kept as a draft']!.item(w)
+    await run(w, KINDS['an invoice kept as a draft']!, { ...item, fileId: undefined })
+    const row: any = await DocFile.create({ size: 1, mimeType: 'application/pdf', currentPath: 'd.pdf', docDate: '2026-12-10', orgId: w.orgId, fileId: w.fileId, originalName: 'd.pdf', docNumber: String(++seq), docType: 'sales_invoice', family: 'x', status: 'analyzed', isActive: true, version: 1, currentChecksum: 'c', uploadedBy: w.uid, analysis: { target: 'sales_invoice', mapped: item.mapped } } as any)
+    const r: any = await commitDocFile(w.orgId, w.uid, String(row._id))
+    expect([r.ok, r.unfinished, (await DocFile.findById(row._id).lean() as any).status]).toEqual([false, true, 'analyzed'])
+  })
+})
