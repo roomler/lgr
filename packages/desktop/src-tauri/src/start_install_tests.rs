@@ -10,7 +10,7 @@ const Y: &str = "1.1.0";
 const T0: i64 = 1_800_000_000;
 const MS: fn(u64) -> Duration = Duration::from_millis;
 /// The waits of these tests: long enough for a busy PC, far from the double's own delays.
-const SHORT: Waits = Waits { prove: Duration::from_millis(400), ask: Duration::from_millis(400), ack: Duration::from_millis(400) };
+const SHORT: Waits = Waits { prove: Duration::from_millis(400), ask: Duration::from_millis(400), ack: Duration::from_millis(400), all: Duration::from_secs(5), before_open: Duration::from_millis(400) };
 
 fn proven() -> UpdateState {
     // As `begin_attempt` leaves a proven X that waits with Y fetched.
@@ -123,14 +123,58 @@ fn a_till_says_that_it_installs_at_its_start_only_where_it_will() {
 #[test]
 fn a_version_is_fetched_ahead_once_and_never_under_a_trial() {
     let s = proven();
-    assert!(fetches(Y, X, None, &s, None, T0) && fetches(Y, X, Some(X), &s, None, T0));
-    assert!(!fetches(Y, X, Some(Y), &s, None, T0), "kept already");
-    let failed = (Y.to_string(), T0);
-    assert!(!fetches(Y, X, None, &s, Some(&failed), T0 + 60));
-    assert!(fetches(Y, X, None, &s, Some(&failed), T0 + update::RETRY_AFTER_FAILURE_SECS));
+    assert!(fetches(Y, X, false, &s, None, T0));
+    assert!(!fetches(Y, X, true, &s, None, T0), "kept already");
     let trial = UpdateState { last_known_good: "0.9.0".into(), attempting: X.into(), ..Default::default() };
-    assert!(!fetches(Y, X, None, &trial, None, T0), "X's own installer is the one kept as fetched");
-    assert!(!fetches(Y, X, None, &UpdateState { refused: Y.into(), ..proven() }, None, T0));
+    assert!(!fetches(Y, X, false, &trial, None, T0), "X's own installer is the one kept as fetched");
+    assert!(!fetches(Y, X, false, &UpdateState { refused: Y.into(), ..proven() }, None, T0));
+}
+
+#[test]
+fn a_version_that_cannot_be_kept_is_fetched_again_later_and_later() {
+    let s = proven();
+    let mut last: Option<Fetches> = None;
+    let (mut now, mut began) = (T0, vec![]);
+    // A day of the loop's ticks, each 15 seconds, on a till that never keeps it.
+    while now < T0 + 24 * 3600 {
+        if fetches(Y, X, false, &s, last.as_ref(), now) {
+            last = Some(Fetches::and(last.as_ref(), Y, now));
+            began.push(now - T0);
+        }
+        now += 15;
+    }
+    let hour = 3600;
+    assert_eq!(began[..5], [0, hour / 4, hour / 4 + hour, hour / 4 + 5 * hour, hour / 4 + 9 * hour]);
+    assert_eq!(began.len(), 8);
+    // Another version is another matter, and a clock set back holds none for good.
+    assert!(fetches("1.2.0", X, false, &s, last.as_ref(), last.as_ref().unwrap().at + 1));
+    assert_eq!(Fetches::and(last.as_ref(), "1.2.0", now).times, 1);
+    assert!(fetches(Y, X, false, &s, last.as_ref(), T0 - 1));
+}
+
+#[test]
+fn a_version_is_kept_whole_only_as_found_on_the_disk() {
+    use crate::rollback::{Kept, Role};
+    let dir = scratch("whole");
+    let kept = Kept::new(dir.clone(), TAIL);
+    assert_eq!(kept_whole(&kept, Y, X), Err("installer_not_kept".into()));
+    kept.store(Role::Candidate, Y, b"y", "sig").unwrap();
+    assert_eq!(kept_whole(&kept, Y, X), Err("no_way_back".into()));
+    kept.store(Role::LastGood, X, b"x", "sig").unwrap();
+    assert_eq!(kept_whole(&kept, Y, X), Ok(()));
+    // An antivirus takes the file away.
+    std::fs::remove_file(kept.find(Role::Candidate).unwrap().installer).unwrap();
+    assert_eq!(kept_whole(&kept, Y, X), Err("installer_not_kept".into()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const TAIL: &str = "_x64-setup.exe";
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("lgr-b58-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 // ── The start, on doubles ────────────────────────────────────────────────────────────────────────
@@ -265,6 +309,14 @@ fn opens(why: &str) -> End {
     End::Opens(why.into())
 }
 
+fn missed(why: &str) -> End {
+    End::Missed(Miss::Other, why.into())
+}
+
+fn too_slow(why: &str) -> End {
+    End::Missed(Miss::Slow, why.into())
+}
+
 #[test]
 fn a_start_installs_in_one_order_with_one_question_that_says_it_is_made_at_the_start() {
     let t = Arc::new(FakeTill::new("order"));
@@ -281,14 +333,15 @@ fn a_start_installs_in_one_order_with_one_question_that_says_it_is_made_at_the_s
 }
 
 #[test]
-fn the_longest_start_is_fourteen_seconds_and_a_server_costs_four_of_them() {
-    assert_eq!((WAITS.prove, WAITS.ask, WAITS.ack), (Duration::from_secs(10), Duration::from_secs(2), Duration::from_secs(2)));
+fn the_longest_start_is_22_seconds_and_a_server_costs_four_of_them() {
+    let secs = Duration::from_secs;
+    assert_eq!((WAITS.prove, WAITS.ask, WAITS.ack, WAITS.all, WAITS.before_open), (secs(10), secs(2), secs(2), secs(20), secs(2)));
     // Each wait is held by the clock, whatever the other side does.
     let slow = |ask, ack, proof| start(hub((ask, yes()), (ack, true)), FakeTill { slow_proof: proof, ..FakeTill::new(&format!("slow{ask}{ack}{proof}")) });
-    for (ask, ack, proof, why) in [(3000, 0, 0, "no_answer"), (0, 3000, 0, "installing_not_acknowledged"), (0, 0, 3000, "proof_took_too_long")] {
+    for (ask, ack, proof, why) in [(3000, 0, 0, missed("no_answer")), (0, 3000, 0, missed("installing_no_answer")), (0, 0, 3000, too_slow("proof_took_too_long"))] {
         let (end, t, took) = slow(ask, ack, proof);
-        assert_eq!(end, opens(why));
-        assert!(took < MS(1500), "{why}: {took:?}");
+        assert_eq!(end, why);
+        assert!(took < MS(1500), "{why:?}: {took:?}");
         assert_eq!(t.installs(), 0);
     }
 }
@@ -297,7 +350,7 @@ fn the_longest_start_is_fourteen_seconds_and_a_server_costs_four_of_them() {
 fn nothing_is_asked_for_a_version_that_does_not_prove_what_it_is() {
     let h = Arc::new(hub((0, yes()), (0, true)));
     let t = Arc::new(FakeTill { bad_proof: true, ..FakeTill::new("proof") });
-    assert_eq!(run(h.clone(), t.clone(), SHORT, Y), opens("not_proven_here: signature_invalid"));
+    assert_eq!(run(h.clone(), t.clone(), SHORT, Y), missed("not_proven_here: signature_invalid"));
     assert!(h.asked.lock().unwrap().is_empty());
     assert_eq!(t.all(), "prove");
 }
@@ -305,7 +358,7 @@ fn nothing_is_asked_for_a_version_that_does_not_prove_what_it_is() {
 #[test]
 fn a_yes_that_comes_after_the_till_opened_is_kept_and_given_back() {
     let (end, t, _) = start(hub((700, yes()), (0, true)), FakeTill::new("late"));
-    assert_eq!(end, opens("no_answer"));
+    assert_eq!(end, missed("no_answer"));
     assert!(t.state().held.is_none());
     let until = Instant::now() + Duration::from_secs(5);
     while t.state().held.is_none() && Instant::now() < until {
@@ -319,9 +372,9 @@ fn a_yes_that_comes_after_the_till_opened_is_kept_and_given_back() {
 fn every_other_answer_opens_the_till_and_installs_nothing() {
     let no = |r: &str| Ok(TurnAnswer::No { reason: r.into(), retry_after_secs: 60, why: vec![] });
     // A sale, a storno or an open receipt of before the restart (`sells`), a stop, a server away or older.
-    for (answer, why) in [(no("sells"), "sells"), (no("turn_held"), "turn_held"), (no("stopped"), "stopped"), (Ok(TurnAnswer::NoTurn), "no_turn"), (Err("server_unreachable".into()), "no_answer: server_unreachable")] {
+    for (answer, why) in [(no("sells"), opens("sells")), (no("turn_held"), opens("turn_held")), (no("stopped"), opens("stopped")), (Ok(TurnAnswer::NoTurn), opens("no_turn")), (Err("server_unreachable".into()), missed("no_answer: server_unreachable"))] {
         let (end, t, _) = start(hub((0, answer), (0, true)), FakeTill::new("no"));
-        assert_eq!((end, t.all().as_str()), (opens(why), "prove"));
+        assert_eq!((end, t.all().as_str()), (why, "prove"));
         assert!(t.state().held.is_none());
     }
     // Its own turn, of a till that lost its disk state: kept as told, and its printer stays shut until its word.
@@ -342,18 +395,18 @@ fn a_turn_not_installed_under_is_given_back_with_the_printer_open() {
         start(hub((0, yes()), (0, true)), FakeTill { off_from: Some(2), ..FakeTill::new("off2") }),
         start(hub((0, yes()), (0, true)), FakeTill { no_spawn: true, ..FakeTill::new("nospawn") }),
     ];
-    let whys = ["installing_not_acknowledged", "installing_not_acknowledged", "way_back_asked", "way_back_asked", "installer_not_started: 5"];
-    for ((end, t, _), why) in ends.into_iter().zip(whys) {
-        assert_eq!(end, opens(why));
-        assert_eq!(t.word(X), (Some(WordStep::GiveBack), true), "{why}");
-        assert_eq!(t.installs(), usize::from(why.starts_with("installer")), "{why}");
+    let whys = [opens("installing_not_acknowledged"), missed("installing_no_answer"), opens("way_back_asked"), opens("way_back_asked"), opens("installer_not_started: 5")];
+    for (i, ((end, t, _), why)) in ends.into_iter().zip(whys).enumerate() {
+        assert_eq!(end, why);
+        assert_eq!(t.word(X), (Some(WordStep::GiveBack), true), "{why:?}");
+        assert_eq!(t.installs(), usize::from(i == 4), "{why:?}");
     }
     // Its installer did not start, and that is known here: the word waits for no look at the machine's processes.
     let (_, t, _) = start(hub((0, yes()), (0, true)), FakeTill { no_spawn: true, ..FakeTill::new("known") });
     assert_eq!(t.state().held.map(|h| h.step), Some(HeldStep::Confirmed));
     // Not on disk: nothing is said under it, and nothing installed.
     let (end, t, _) = start(hub((0, yes()), (0, true)), FakeTill { disk_full: true, ..FakeTill::new("disk") });
-    assert_eq!((end, t.all().as_str()), (opens("turn_not_kept: disk"), "prove keep:Asked"));
+    assert_eq!((end, t.all().as_str()), (missed("turn_not_kept: disk"), "prove keep:Asked"));
 }
 
 #[test]
@@ -404,6 +457,189 @@ fn what_is_asked_before_the_till_opens_waits_for_it() {
     assert!(g.open() && !g.is_shut() && !g.window_waits());
 }
 
+// ── What a start that misses costs, and the bound of a start (the review's F1, F5) ───────────────
+
+#[test]
+fn a_version_that_three_starts_missed_waits_for_no_start_any_more() {
+    // The network is not up yet at each logon.
+    let t = FakeTill::new("misses");
+    for n in 1..=5u32 {
+        let one = Arc::new(FakeTill { path: t.path.clone(), ..Default::default() });
+        let end = run(Arc::new(hub((0, Err("dns".into())), (0, true))), one, SHORT, Y);
+        let End::Missed(miss, _) = end else { panic!("{end:?}") };
+        update::change_turn_at(&t.path, |s| s.start_misses(Y, miss)).1.unwrap();
+        let s = t.state();
+        assert_eq!(installs_at_start(true, true, &s, Y), n < STARTS_MISSED_MAX, "after {n}: the cloud lets it install once it is free");
+        assert_eq!(due_with(|f| f.turn = s.clone()), Ok(Y.into()), "after {n}: a start with the network up still takes it");
+    }
+    assert!(installs_at_start(true, true, &t.state(), "1.2.0"), "a newer version begins afresh");
+    update::change_turn_at(&t.path, |s| s.start_misses("1.2.0", Miss::Other)).1.unwrap();
+    assert_eq!(t.state().start_missed, Some(StartsMissed { version: "1.2.0".into(), starts: 1, slow: 0 }));
+}
+
+#[test]
+fn a_till_too_slow_to_prove_it_three_times_pays_for_it_no_more() {
+    let mut s = TurnState::default();
+    s.start_misses(Y, Miss::Other);
+    for n in 1..=3u32 {
+        assert_eq!(due_with(|f| f.turn = s.clone()), Ok(Y.into()), "after {}", n - 1);
+        s.start_misses(Y, Miss::Slow);
+    }
+    assert_eq!(due_with(|f| f.turn = s.clone()), Err("too_slow_at_its_starts"));
+}
+
+#[test]
+fn a_promise_that_waited_for_a_start_asks_again_once_no_start_takes_it() {
+    let waits = InstallRequest { ask_after: Some(T0 + 4 * 3600), ..request(Origin::Auto, T0) };
+    let mut s = TurnState::default();
+    assert_eq!(asks_again(waits.clone(), &s).ask_after, waits.ask_after);
+    (0..3).for_each(|_| s.start_misses(Y, Miss::Other));
+    assert_eq!(asks_again(waits.clone(), &s).ask_after, None);
+    let tried = TurnState { start_tried: Some(Y.into()), ..Default::default() };
+    assert_eq!(asks_again(waits, &tried).ask_after, None);
+}
+
+/// What `conclude` did, in order.
+fn concluded(first: Arc<First>, waits: Waits, start: impl FnOnce() -> End + Send + 'static, before: impl FnOnce(&End) + Send + 'static) -> (String, Duration) {
+    let did = Arc::new(Mutex::new(Vec::<String>::new()));
+    let note = |what: &'static str| {
+        let d = did.clone();
+        move || d.lock().unwrap().push(what.into())
+    };
+    let (late, leave, open, saying, began) = (note("late"), note("leave"), note("open"), did.clone(), Instant::now());
+    let said = move |e: &End| {
+        saying.lock().unwrap().push(format!("{e:?}"));
+        before(e);
+    };
+    conclude(&first, waits, start, move |_| late(), leave, said, open);
+    let took = began.elapsed();
+    let all = did.lock().unwrap().join(" ");
+    (all, took)
+}
+
+#[test]
+fn the_till_opens_after_every_end_of_a_start_but_the_installers() {
+    let new = || Arc::new(First::default());
+    let of = |end: End| concluded(new(), SHORT, move || end, |_| {}).0;
+    assert_eq!(of(opens("sells")), "Opens(\"sells\") open");
+    assert_eq!(of(missed("no_answer")), "Missed(Other, \"no_answer\") open");
+    assert_eq!(concluded(new(), SHORT, || panic!("a fault"), |_| {}).0, "Missed(Other, \"a panic: a fault\") open");
+    // What is written before it opens fails, or hangs: it opens.
+    assert_eq!(concluded(new(), SHORT, || opens("sells"), |_| panic!("disk")).0, "Opens(\"sells\") open");
+    let (did, took) = concluded(new(), SHORT, || opens("sells"), |_| std::thread::sleep(MS(3000)));
+    assert!(did.ends_with(" open") && took < MS(2000), "{did} {took:?}");
+    // Its installer runs: this shell ends for it, and the till does not open.
+    assert_eq!(of(End::Installing), "leave");
+}
+
+#[test]
+fn a_start_that_hangs_anywhere_opens_the_till_and_its_installer_never_runs_beside_it() {
+    let first = Arc::new(First::default());
+    let brief = Waits { all: MS(300), ..SHORT };
+    let mine = first.clone();
+    let (tx, rx) = mpsc::channel();
+    // An antivirus holds the new file at its start for longer than the whole start may take.
+    let (did, took) = concluded(first.clone(), brief, move || {
+        std::thread::sleep(MS(900));
+        tx.send(mine.is(Side::Installer)).unwrap();
+        opens("installer_too_late")
+    }, |_| {});
+    assert_eq!(did, "Missed(Slow, \"took_too_long\") open");
+    assert!(took < MS(850), "{took:?}");
+    assert!(first.till_opened());
+    assert!(!rx.recv_timeout(Duration::from_secs(5)).unwrap(), "the installer that started late may not run: it is ended");
+}
+
+#[test]
+fn an_installer_that_runs_has_the_machine_whatever_hangs_or_fails_after_it() {
+    let brief = Waits { all: MS(300), ..SHORT };
+    let first = Arc::new(First::default());
+    let mine = first.clone();
+    let hangs = move || {
+        assert!(mine.is(Side::Installer));
+        std::thread::sleep(MS(900));
+        End::Installing
+    };
+    assert_eq!(concluded(first.clone(), brief, hangs, |_| {}).0, "leave");
+    let first = Arc::new(First::default());
+    let mine = first.clone();
+    let fails = move || {
+        assert!(mine.is(Side::Installer));
+        panic!("the disk")
+    };
+    assert_eq!(concluded(first, brief, fails, |_| {}).0, "leave");
+}
+
+// ── The shell opened again while the installer of its last start runs (F2) ───────────────────────
+
+#[test]
+fn a_start_beside_the_installer_of_the_last_one_waits_for_it() {
+    let (end, t, _) = start(hub((0, yes()), (0, true)), FakeTill::new("second"));
+    assert_eq!(end, End::Installing);
+    let s = t.state();
+    assert_eq!(awaited(&s, X).map(|h| h.version.as_str()), Some(Y));
+    assert!(awaited(&s, Y).is_none(), "the new version opens at once");
+    assert!(awaited(&TurnState::default(), X).is_none());
+    // Every other install, and every other step of this one, is as built.
+    assert!(awaited(&TurnState { start_tried: None, ..s.clone() }, X).is_none());
+    for step in [HeldStep::Asked, HeldStep::Confirmed, HeldStep::Started, HeldStep::Failed, HeldStep::GoingBack, HeldStep::Unknown] {
+        let mut o = s.clone();
+        o.held.as_mut().unwrap().step = step;
+        assert!(awaited(&o, X).is_none(), "{step:?}");
+    }
+    // Its word is decided: no installer of it runs, and that was seen.
+    assert_eq!(t.word(X), (Some(WordStep::GiveBack), true));
+    assert!(awaited(&{ let mut d = s; d.decide(X, "", |_| true, T0); d }, X).is_none());
+}
+
+#[test]
+fn the_wait_for_an_installer_ends_with_it_or_after_its_two_minutes() {
+    let shown = Arc::new(AtomicU32::new(0));
+    let waits = |gone_at: u32, left: Duration| {
+        let (looks, up) = (AtomicU32::new(0), shown.clone());
+        shown.store(0, Ordering::SeqCst);
+        let began = Instant::now();
+        let ended = installer_ends(move || looks.fetch_add(1, Ordering::SeqCst) + 1 >= gone_at, move || { up.fetch_add(1, Ordering::SeqCst); }, left, MS(20));
+        (ended, shown.load(Ordering::SeqCst), began.elapsed())
+    };
+    let (ended, notices, _) = waits(1, Duration::from_secs(5));
+    assert_eq!((ended, notices), (true, 0), "gone already: no notice, no wait");
+    let (ended, notices, took) = waits(6, Duration::from_secs(5));
+    assert_eq!((ended, notices), (true, 1));
+    assert!(took < MS(2500), "{took:?}");
+    let (ended, notices, took) = waits(u32::MAX, MS(300));
+    assert_eq!((ended, notices), (false, 1));
+    assert!(took >= MS(300) && took < MS(2500), "{took:?}");
+    // From the installer's own start, and never longer by a clock that was set.
+    let secs = Duration::from_secs;
+    assert_eq!([0, 30, 120, 9000, -9000].map(|after| installer_wait(T0, T0 + after)), [secs(120), secs(90), secs(0), secs(0), secs(120)]);
+}
+
+#[test]
+fn a_window_asked_for_meanwhile_opens_with_the_till() {
+    for (window, asked, opens) in [(false, false, false), (true, false, true), (false, true, true), (true, true, true)] {
+        let g = Gate::default();
+        g.shut();
+        if asked {
+            assert!(g.window_waits());
+        }
+        let mut with = None;
+        g.opens(window, |w| with = Some((w, g.is_shut())));
+        assert_eq!(with, Some((opens, false)), "{window} {asked}");
+    }
+}
+
+/// A fetch ahead is one of the installs that go one at a time, and is counted before it begins.
+#[test]
+fn a_fetch_ahead_is_counted_before_it_begins_and_never_beside_a_pressed_install() {
+    let src = include_str!("main.rs").replace("\r\n", "\n");
+    let body = &src[src.find("\nfn fetch_ahead(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let at = |what: &str| body.find(what).expect(what);
+    assert!(at("pending.while_installing(") < at("*last() = Some(this)"));
+    assert!(at("*last() = Some(this)") < at("install::fetch_ahead("));
+}
+
 /// `setup` opens nothing by itself: the window and the bridges come from `open_the_till` alone.
 #[test]
 fn the_window_and_the_bridges_open_in_one_place_at_a_start() {
@@ -412,7 +648,12 @@ fn the_window_and_the_bridges_open_in_one_place_at_a_start() {
     for opener in ["open_lgr_blocking(", "web::open(", "start_registered_services(", "start_bridges(", "start_auto_update("] {
         assert!(!setup.contains(opener), "{opener} in setup");
     }
-    assert_eq!(setup.matches("open_the_till(").count(), 2, "after an install put off, or at once");
+    assert_eq!(setup.matches("open_the_till(").count(), 2, "after an install put off or awaited, or at once");
+    let (waits, due) = (setup.find("(Some(held), _) => start_install::await_installer(").unwrap(), setup.find("start_install::begin(").unwrap());
+    assert!(waits < due, "an installer that runs is waited for before anything else is thought of");
+    let window = &src[src.find("fn open_lgr_blocking(").unwrap()..];
+    let look = window.find("    if start_install::GATE.window_waits() {\n        return Ok(());").unwrap();
+    assert!(look < window.find("web::open(").unwrap(), "a person who opens the window meanwhile");
     let services = &src[src.find("fn start_registered_services(").unwrap()..];
     let shut = services.find("GATE.is_shut()").unwrap();
     assert!(shut < services.find("start_bridges(app)").unwrap(), "an enrolment meanwhile opens no bridge either");

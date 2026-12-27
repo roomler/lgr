@@ -229,6 +229,9 @@ pub const INSTALL_IN_PROGRESS: &str = "install_in_progress";
 /// installer was about to replace the app, past the bounded wait. ⚠ Not final: a promise retries it.
 pub const FISCAL_COMMAND_IN_FLIGHT: &str = "fiscal_command_in_flight";
 
+/// FR-20.131: an installer that is not what was signed: a kept one is thrown away and fetched once more.
+pub const INSTALLER_DAMAGED: &str = "installer_damaged";
+
 /// What the loop does with a promise on this tick (lgr#976).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestStep {
@@ -404,6 +407,19 @@ impl Pending {
         }
     }
 
+    /// FR-20.131: `version` could not be fetched while the till works, for the Overview (`None`: it is now).
+    /// ⚠ No attempt and no failure of the promise: its count and its clock stay as they are.
+    pub fn fetch_said(&self, version: &str, err: Option<&str>) {
+        self.update(|r| {
+            if let Some(req) = r.as_mut().filter(|req| req.version == version) {
+                let was = req.last_error.as_deref().is_some_and(|e| e.starts_with(INSTALLER_DAMAGED));
+                if err.is_some() || was {
+                    req.last_error = err.map(str::to_string);
+                }
+            }
+        });
+    }
+
     /// Forget the promise, and remember why for the Overview.
     pub fn withdraw(&self, version: &str, reason: &str, now: i64) {
         self.set(None);
@@ -470,7 +486,7 @@ impl Pending {
     }
 
     /// One install at a time: `install` runs with `installing` set, and `None` when another holds it.
-    fn while_installing<R>(&self, install: impl FnOnce() -> R) -> Option<R> {
+    pub fn while_installing<R>(&self, install: impl FnOnce() -> R) -> Option<R> {
         if self.installing.swap(true, Ordering::SeqCst) {
             return None;
         }
@@ -492,8 +508,6 @@ pub fn load_request(path: &Path) -> Option<InstallRequest> {
     std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok())
 }
 
-/// Write it whole, or remove it. Through a temporary file, so a torn write leaves the old promise or
-/// none, never half of one.
 /// `Pending::handing_over` for the installer of a start, which runs before the promise is loaded.
 pub fn hand_over_request(path: &Path, version: &str) {
     if let Some(mut req) = load_request(path).filter(|r| same_version(&r.version, version)) {
@@ -502,6 +516,8 @@ pub fn hand_over_request(path: &Path, version: &str) {
     }
 }
 
+/// Write it whole, or remove it. Through a temporary file, so a torn write leaves the old promise or
+/// none, never half of one.
 pub fn save_request(path: &Path, req: Option<&InstallRequest>) {
     let Some(req) = req else {
         let _ = std::fs::remove_file(path);
@@ -1546,6 +1562,9 @@ pub struct UpdateWait {
     /// a time: the till's clock may be hours off. Set on a report only, never kept.
     #[serde(default, rename = "busySecs", skip_serializing_if = "Option::is_none")]
     pub busy_secs: Option<i64>,
+    /// FR-20.131: it is kept here, and the till's next start installs it. ⚠ Set on a report only, never kept.
+    #[serde(default, rename = "startInstall", skip_serializing_if = "std::ops::Not::not")]
+    pub start_install: bool,
 }
 
 /// #1526: what is left of `BUSY_WINDOW_SECS`, `since` seconds after the last fiscal command.
@@ -2594,6 +2613,9 @@ pub struct TurnState {
     /// FR-20.131: the version a start has handed to its installer: never again at a start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_tried: Option<String>,
+    /// FR-20.131: the starts that could not ask for a version, so that it does not wait for a start for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_missed: Option<crate::start_install::StartsMissed>,
     /// Why the last way back was not made, for the shell's page, until the next press.
     #[serde(default)]
     pub back_failed: Option<String>,
@@ -2784,7 +2806,7 @@ impl TurnState {
     /// `version` waits for a free moment; since when stays the first moment it did.
     pub fn waiting(&mut self, version: &str, now_iso: &str) {
         if !self.wait.as_ref().is_some_and(|w| w.version == version) {
-            self.wait = Some(UpdateWait { version: version.to_string(), since: now_iso.to_string(), busy_secs: None });
+            self.wait = Some(UpdateWait { version: version.to_string(), since: now_iso.to_string(), busy_secs: None, start_install: false });
         }
     }
 
@@ -5271,7 +5293,7 @@ mod turn_tests {
             seq: 8,
             window: Some(WindowWord { open: false, since: "2026-12-20T10:00:00Z".into() }),
             turn: Some(TurnWord::give_back("T1")),
-            update_wait: Some(UpdateWait { version: "1.2.3".into(), since: "2026-12-19T10:00:00Z".into(), busy_secs: Some(420) }),
+            update_wait: Some(UpdateWait { version: "1.2.3".into(), since: "2026-12-19T10:00:00Z".into(), busy_secs: Some(420), start_install: true }),
             check: None,
             ..Default::default()
         };
@@ -5280,6 +5302,7 @@ mod turn_tests {
         assert_eq!(body["turn"], serde_json::json!({ "step": "give_back", "turn": "T1" }));
         assert_eq!(body["updateWait"]["since"], "2026-12-19T10:00:00Z");
         assert_eq!(body["updateWait"]["busySecs"], 420);
+        assert_eq!(body["updateWait"]["startInstall"], true);
     }
 
     #[test]
@@ -5287,7 +5310,7 @@ mod turn_tests {
         let mut s = TurnState::default();
         s.waiting("1.2.3", "A");
         s.waiting("1.2.3", "B");
-        assert_eq!(s.wait_now(Some("1.2.3")), Some(UpdateWait { version: "1.2.3".into(), since: "A".into(), busy_secs: None }));
+        assert_eq!(s.wait_now(Some("1.2.3")), Some(UpdateWait { version: "1.2.3".into(), since: "A".into(), busy_secs: None, start_install: false }));
         assert_eq!(s.wait_now(None), None, "no promise: nothing waits");
         s.waiting("1.2.4", "C");
         assert_eq!(s.wait.as_ref().map(|w| w.since.as_str()), Some("C"), "another version waits from now");
@@ -5379,6 +5402,25 @@ mod turn_tests {
         assert_eq!(take_turn(&h, &till(), "1.2.3"), Ok(TurnOutcome::Waits { reason: "stopped".into(), retry_after_secs: 60 }));
         assert!(h.0.borrow().iter().all(|q| q.at_start == Some(false)), "it is open");
         assert_eq!((waits_as(CLOUD_AT_START), waits_as("turn_held")), (UpdateAction::WaitForStart, UpdateAction::Wait));
+    }
+
+    /// FR-20.131: what the Overview says of a fetch that brings a damaged installer twice, until one is sound.
+    #[test]
+    fn a_damaged_fetch_is_said_with_the_promise_and_counts_as_no_attempt() {
+        let p = Pending::default();
+        p.promise("1.3.0", Origin::Auto, T0);
+        let before = p.request().unwrap();
+        p.fetch_said("1.4.0", Some("installer_damaged: x"));
+        assert_eq!(p.request().unwrap(), before, "another version's");
+        p.fetch_said("1.3.0", Some("installer_damaged: x"));
+        assert_eq!(p.request().unwrap(), InstallRequest { last_error: Some("installer_damaged: x".into()), ..before.clone() });
+        assert!(!p.request().unwrap().did_not_take(), "a start still takes a sound one");
+        p.fetch_said("1.3.0", None);
+        assert_eq!(p.request().unwrap(), before);
+        // An error that is not the fetch's stays.
+        p.failed("1.3.0", "install_did_not_take", T0 + 1);
+        p.fetch_said("1.3.0", None);
+        assert_eq!(p.request().unwrap().last_error.as_deref(), Some("install_did_not_take"));
     }
 
     /// The installer of a start runs before the promise is loaded: the next start still counts it.

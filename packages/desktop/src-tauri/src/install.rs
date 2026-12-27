@@ -549,9 +549,50 @@ struct Fetched {
 }
 
 /// FR-20.131: `version` fetched, proven and kept with its way back while the till works, so that a till that
-/// never gets free has it at its next start. `Ok(true)`: it is kept now.
+/// never gets free has it at its next start. `Ok(true)`: it is kept now, and the way back with it, as found on
+/// the disk: what could not be stored, or is gone again, is a failure. `Ok(false)`: a turn is kept.
 pub fn fetch_ahead(app: &tauri::AppHandle, server_url: &str, version: &str, log: &'static str) -> Result<bool, String> {
-    Ok(fetch(app, server_url, version, log)?.is_some())
+    let Some(fetched) = fetch(app, server_url, version, log)? else { return Ok(false) };
+    let kept = crate::rollback::Kept::new(crate::paths::local_dir(app)?, rollback_tail().ok_or("updater_unsupported_platform")?);
+    let why = fetched.unkept.map(|r| format!(" ({r:?})")).unwrap_or_default();
+    crate::start_install::kept_whole(&kept, version, &app.package_info().version.to_string()).map(|()| true).map_err(|e| format!("{e}{why}"))
+}
+
+/// Why `bytes` are not the installer that was signed as `version`, if they are not. ⚠ By our own signature alone:
+/// Windows' check may only have failed to run, and the same bytes fetched again would say the same there.
+fn damaged(bytes: &[u8], signature: &str, version: &str) -> Option<String> {
+    pubkey().and(platform())?;
+    signed_here(bytes, signature, version).err()
+}
+
+/// The installer kept as `role` for `version`, with its signature. ⚠ One that is `damaged` is thrown away: it would
+/// fail every start, and the loop fetches only what is not kept.
+fn kept_sound(kept: &crate::rollback::Kept, role: crate::rollback::Role, version: &str, damaged: impl Fn(&[u8], &str, &str) -> Option<String>) -> Result<(crate::rollback::KeptInstaller, String), String> {
+    let not_kept = |e: std::io::Error| format!("installer_not_kept: {e}");
+    let k = kept.find(role).filter(|k| crate::update::same_version(&k.version, version)).ok_or("installer_not_kept")?;
+    let signature = std::fs::read_to_string(&k.signature).map_err(not_kept)?.trim().to_string();
+    let bytes = std::fs::read(&k.installer).map_err(not_kept)?;
+    if let Some(why) = damaged(&bytes, &signature, &k.version) {
+        kept.discard(role);
+        return Err(format!("{}: {role:?} {version} ({why}), thrown away", crate::update::INSTALLER_DAMAGED));
+    }
+    Ok((k, signature))
+}
+
+/// The bytes to install: the kept ones, or downloaded. ⚠ Kept ones that are `damaged` are thrown away and
+/// downloaded once in the same go (a cut of power after they were written); a second damaged one is the answer.
+fn sound_bytes(kept: Option<Vec<u8>>, damaged: impl Fn(&[u8]) -> Option<String>, thrown_away: impl FnOnce(&str), download: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
+    if let Some(bytes) = kept {
+        match damaged(&bytes) {
+            None => return Ok(bytes),
+            Some(why) => thrown_away(&why),
+        }
+    }
+    let bytes = download()?;
+    match damaged(&bytes) {
+        None => Ok(bytes),
+        Some(why) => Err(format!("{}: {why}", crate::update::INSTALLER_DAMAGED)),
+    }
 }
 
 /// Fetch `version` once and keep it, and the way back before it. `None`: a turn is kept, so nothing is
@@ -639,15 +680,25 @@ fn fetch(app: &tauri::AppHandle, server_url: &str, version: &str, log: &'static 
 
     let scratch = crate::paths::local_dir(app)?;
     let logger = &app.state::<crate::AppState>().logger;
-    let bytes = match kept_fetch(&scratch, target, version) {
-        // B56: fetched once and kept; verified again, not downloaded again.
-        Some(bytes) => {
-            logger.info(&format!("{log}: {version} was fetched before; its kept bytes are verified again"));
-            bytes
+    // B56: fetched once and kept; verified again, not downloaded again.
+    let kept = kept_fetch(&scratch, target, version);
+    if kept.is_some() {
+        logger.info(&format!("{log}: {version} was fetched before; its kept bytes are verified again"));
+    }
+    let thrown_away = |why: &str| {
+        logger.warn(&format!("{log}: the kept installer of {version} is damaged ({why}): thrown away, and downloaded once more"));
+        if let Some(tail) = artifact_tail(target) {
+            crate::rollback::Kept::new(scratch.clone(), tail).discard(crate::rollback::Role::Candidate);
         }
-        // The plugin verifies minisign here too; `verify_installer` repeats it with the version binding.
-        None => wait_for(update.download(|_, _| {}, || {})).map_err(|e| format!("download_failed: {e}"))?,
     };
+    // The plugin verifies minisign here too (its error says so); `verify_installer` repeats it with the version binding.
+    let download = || {
+        wait_for(update.download(|_, _| {}, || {})).map_err(|e| match e {
+            tauri_plugin_updater::Error::Minisign(e) => format!("{}: {e}", crate::update::INSTALLER_DAMAGED),
+            e => format!("download_failed: {e}"),
+        })
+    };
+    let bytes = sound_bytes(kept, |b| damaged(b, &update.signature, version), thrown_away, download)?;
     let proven = verify_installer(&bytes, &update.signature, version, &scratch)?;
     logger.info(&format!("{log}: {version} verified (minisign + {proven})"));
 
@@ -1058,6 +1109,19 @@ pub struct StartTill {
     pub opens_window: bool,
     /// The installer, held open from its proof until it has started.
     pub proven: std::sync::Mutex<Option<(std::path::PathBuf, std::fs::File)>>,
+    pub first: std::sync::Arc<crate::start_install::First>,
+}
+
+/// The notice of a start, in the till's place.
+pub fn start_notice(app: &tauri::AppHandle, version: &str) {
+    use tauri::Emitter;
+    crate::update::NOTICE.at_start(version);
+    let _ = app.emit_to("main", "shell:update-notice", serde_json::json!({ "version": version, "seconds": 0, "back": false, "start": true }));
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
 }
 
 impl crate::start_install::Till for StartTill {
@@ -1068,16 +1132,12 @@ impl crate::start_install::Till for StartTill {
     fn prove(&self, version: &str) -> Result<(), String> {
         use crate::rollback::{Kept, Role, Verify};
         let kept = Kept::new(self.dir.clone(), rollback_tail().ok_or("updater_unsupported_platform")?);
-        let of = |role, v: &str| kept.find(role).filter(|k| crate::update::same_version(&k.version, v)).ok_or("installer_not_kept");
-        let signature = |k: &crate::rollback::KeptInstaller| std::fs::read_to_string(&k.signature).map(|s| s.trim().to_string()).map_err(|e| format!("installer_not_kept: {e}"));
-        let checks = Pinned { scratch: self.dir.clone() };
         // The way back by its signature's hash: its platform's was read when it was kept, and is again if it runs.
-        let back = of(Role::LastGood, &self.runs())?;
-        let bytes = std::fs::read(&back.installer).map_err(|e| format!("installer_not_kept: {e}"))?;
-        checks.signed(&bytes, &signature(&back)?, &back.version)?;
-        let new = of(Role::Candidate, version)?;
+        kept_sound(&kept, Role::LastGood, &self.runs(), damaged)?;
+        let (new, signature) = kept_sound(&kept, Role::Candidate, version, damaged)?;
+        // ⚠ Proven on the file as it is held from here on.
         let pinned = pin_installer(&new.installer)?;
-        checks.file(&new.installer, &signature(&new)?, version)?;
+        Pinned { scratch: self.dir.clone() }.file(&new.installer, &signature, version)?;
         *self.proven.lock().unwrap_or_else(|p| p.into_inner()) = Some((new.installer, pinned));
         Ok(())
     }
@@ -1097,17 +1157,13 @@ impl crate::start_install::Till for StartTill {
     }
 
     fn notice(&self, version: &str) {
-        use tauri::Emitter;
-        crate::update::NOTICE.at_start(version);
-        let _ = self.app.emit_to("main", "shell:update-notice", serde_json::json!({ "version": version, "seconds": 0, "back": false, "start": true }));
-        if let Some(w) = self.app.get_webview_window("main") {
-            let _ = w.show();
-            let _ = w.unminimize();
-            let _ = w.set_focus();
-        }
+        start_notice(&self.app, version);
     }
 
     fn called_off(&self) -> Option<&'static str> {
+        if self.first.till_opened() {
+            return Some("the till has opened");
+        }
         if self.app.state::<crate::AppState>().stop.load(std::sync::atomic::Ordering::SeqCst) {
             return Some("the shell is stopping");
         }
@@ -1122,6 +1178,9 @@ impl crate::start_install::Till for StartTill {
 
     fn install(&self, turn: &str, version: &str) -> Result<(), String> {
         let (installer, pinned) = self.proven.lock().unwrap_or_else(|p| p.into_inner()).take().ok_or("installer_not_kept")?;
+        if self.first.till_opened() {
+            return Err(TOO_LATE.into());
+        }
         let running = crate::start_install::Till::runs(self);
         // Nothing is known to work at this start: the check of `version` holds nothing against what was before.
         let _ = crate::check::change(&self.app, |c| c.snapshot = Some(crate::check::Snapshot { from: running.clone(), to: version.to_string(), turn: Some(turn.to_string()), taken: crate::this_moment(), ..Default::default() }));
@@ -1132,11 +1191,11 @@ impl crate::start_install::Till for StartTill {
         let _ = crate::reopen::keep(&crate::reopen::path_in(&self.dir), &shown);
         let was = crate::update::change_state(&self.app, |s| s.handed_over(&running, version));
         crate::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
-        match spawn_installer(&self.dir, Some(turn), &installer, &|m| self.log(m)) {
+        match spawn_installer_if(&self.dir, Some(turn), &installer, &|m| self.log(m), &|| self.first.is(crate::start_install::Side::Installer)) {
             Ok(run) => {
                 drop(pinned);
-                self.log(&format!("the installer of {version} runs (pid {}), turn {turn}: exiting for it", run.pid));
-                std::process::exit(0);
+                self.log(&format!("the installer of {version} runs (pid {}), turn {turn}", run.pid));
+                Ok(())
             }
             Err(e) => {
                 crate::RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1147,6 +1206,10 @@ impl crate::start_install::Till for StartTill {
     }
 
     fn not_started(&self, turn: &str) {
+        // ⚠ It could not be ended, and the till is open: nothing prints until it is gone (its turn's reporter looks).
+        if self.first.till_opened() && crate::update::change_turn(&self.app, |t| t.held.clone()).is_some_and(|h| h.turn == turn && !no_installer_of(&h)) {
+            return self.app.state::<crate::AppState>().bridge.hold_now();
+        }
         let _ = crate::update::change_held_at(&turn_path_of(&self.dir), turn, |h| {
             h.step = crate::update::HeldStep::Confirmed;
             h.installers.clear();
@@ -1308,6 +1371,24 @@ pub fn keep_installer_path(path: &std::path::Path, turn: &str, file: &str) -> Re
 /// ⚠ Never elevated (`CreateProcess`, as `rollback::run_installer` notes). ⚠ No spawn unless the
 /// file is on disk (ruling 1).
 pub fn spawn_installer(dir: &std::path::Path, turn: Option<&str>, installer: &std::path::Path, warn: &dyn Fn(&str)) -> Result<crate::update::InstallerRun, String> {
+    spawn_installer_if(dir, turn, installer, warn, &|| true)
+}
+
+/// The till opened while its installer was still being started (FR-20.131).
+const TOO_LATE: &str = "installer_too_late";
+
+/// An installer that started too late, ended before it does anything.
+fn end_at_once(child: &mut std::process::Child) -> String {
+    match child.kill().and_then(|()| child.wait()) {
+        Ok(_) => TOO_LATE.into(),
+        Err(e) => format!("{TOO_LATE}: it could not be ended: {e}"),
+    }
+}
+
+/// `spawn_installer`, for an installer that may run only if `mine` still says so once it has started: it is ended
+/// at once otherwise. ⚠ Asked right after the spawn, before the disk is written: an installer is never ended later,
+/// half way through.
+pub fn spawn_installer_if(dir: &std::path::Path, turn: Option<&str>, installer: &std::path::Path, warn: &dyn Fn(&str), mine: &dyn Fn() -> bool) -> Result<crate::update::InstallerRun, String> {
     let path = turn_path_of(dir);
     if let Some(turn) = turn {
         keep_installer_path(&path, turn, &installer.display().to_string()).map_err(|e| if e == crate::way_back::CALLED_OFF { e } else { format!("installer_not_started: {e}") })?;
@@ -1322,7 +1403,10 @@ pub fn spawn_installer(dir: &std::path::Path, turn: Option<&str>, installer: &st
             command.raw_arg(arg);
         }
     }
-    let child = command.spawn().map_err(|e| format!("installer_not_started: {e}"))?;
+    let mut child = command.spawn().map_err(|e| format!("installer_not_started: {e}"))?;
+    if !mine() {
+        return Err(end_at_once(&mut child));
+    }
     let run = procs::identify(child.id());
     if let Some(turn) = turn {
         // The installer runs already: its id not on disk is logged once, and the file kept before
@@ -2068,5 +2152,71 @@ Runtime Version=14.0.0
 
     fn ok_clone(d: &DeveloperId) -> DeveloperId {
         DeveloperId { signature_valid: d.signature_valid, team_id: d.team_id.clone(), notarized: d.notarized }
+    }
+
+    // ── FR-20.131: a kept installer that is damaged, and one that starts too late ────────────────
+
+    const BAD: &[u8] = b"\0\0\0\0";
+    fn torn(bytes: &[u8]) -> Option<String> {
+        (bytes == BAD).then(|| "minisign_invalid".to_string())
+    }
+
+    #[test]
+    fn a_damaged_kept_installer_is_thrown_away_and_downloaded_once_more() {
+        let go = |kept: Option<&[u8]>, fresh: Result<&[u8], &str>| {
+            let did = std::cell::RefCell::new(Vec::new());
+            let got = sound_bytes(
+                kept.map(<[u8]>::to_vec),
+                torn,
+                |why| did.borrow_mut().push(format!("thrown away ({why})")),
+                || {
+                    did.borrow_mut().push("downloaded".into());
+                    fresh.map(<[u8]>::to_vec).map_err(str::to_string)
+                },
+            );
+            (got, did.into_inner().join(", "))
+        };
+        let good: &[u8] = b"good";
+        assert_eq!(go(Some(good), Ok(BAD)), (Ok(good.to_vec()), String::new()), "kept and sound: nothing is loaded");
+        assert_eq!(go(None, Ok(good)), (Ok(good.to_vec()), "downloaded".into()));
+        assert_eq!(go(Some(BAD), Ok(good)), (Ok(good.to_vec()), "thrown away (minisign_invalid), downloaded".into()));
+        // The second damaged one is said, and not fetched a third time in the same go.
+        let (got, did) = go(Some(BAD), Ok(BAD));
+        assert_eq!((got, did.as_str()), (Err("installer_damaged: minisign_invalid".into()), "thrown away (minisign_invalid), downloaded"));
+        assert_eq!(go(Some(BAD), Err("download_failed: away")).0, Err("download_failed: away".into()));
+    }
+
+    #[test]
+    fn a_start_throws_a_damaged_installer_away_so_that_the_loop_fetches_it() {
+        use crate::rollback::{Kept, Role};
+        let dir = std::env::temp_dir().join(format!("lgr-b58-sound-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = Kept::new(dir.clone(), "_x64-setup.exe");
+        let sound = |role, v: &str| kept_sound(&kept, role, v, |b, _, _| torn(b)).map(|(k, s)| (k.version, s));
+        for (role, v) in [(Role::LastGood, "1.0.0"), (Role::Candidate, "1.1.0")] {
+            kept.store(role, v, b"good", "sig\n").unwrap();
+            assert_eq!(sound(role, v), Ok((v.to_string(), "sig".into())));
+            assert_eq!(sound(role, "2.0.0"), Err("installer_not_kept".into()));
+            std::fs::write(kept.find(role).unwrap().installer, BAD).unwrap();
+            assert!(sound(role, v).unwrap_err().starts_with("installer_damaged: "));
+            assert!(kept.find(role).is_none(), "{role:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        // By our own signature, against the key of this build.
+        assert!(pubkey().is_none() || damaged(b"x", "no signature", "1.1.0").is_some());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn an_installer_that_started_too_late_is_ended_at_once() {
+        let mut child = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let run = procs::identify(child.id());
+        assert!(!run.start.is_empty(), "it runs");
+        assert_eq!(end_at_once(&mut child), "installer_too_late");
+        assert_ne!(procs::start_of(run.pid), Ok(Some(run.start)), "it runs no more");
+        // And it is asked right after the spawn, before anything is written of it.
+        let src = include_str!("install.rs").replace("\r\n", "\n");
+        let spawn = &src[src.find("let mut child = command.spawn()").unwrap()..];
+        assert!(spawn.lines().nth(1).unwrap().contains("if !mine() {"));
     }
 }

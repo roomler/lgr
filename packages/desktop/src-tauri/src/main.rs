@@ -617,7 +617,7 @@ fn report_extras(app: &AppHandle) -> update::ReportExtras {
     // #1526: until when the till's printer keeps a fetched version waiting goes with the wait, if there is one.
     let busy_secs = app.state::<AppState>().bridge.busy_secs_left();
     let mut extras = update::change_turn(app, |t| t.report(presence::window_word(), promised.as_deref()));
-    extras.update_wait = extras.update_wait.map(|w| update::UpdateWait { busy_secs, ..w });
+    extras.update_wait = extras.update_wait.map(|w| update::UpdateWait { busy_secs, start_install: start_installs(app, &w.version), ..w });
     // B57: and the verdict of the check after an update, until the hub has it.
     extras.check = check_to_say(app);
     extras.trial = on_trial_undecided(app);
@@ -1244,6 +1244,7 @@ fn restore_promise(app: &AppHandle) {
     let age_min = (now - req.requested_at).max(0) / 60;
     match update::reconcile_at_start(req, &running, now) {
         Ok(kept) => {
+            let kept = update::change_turn(app, |t| start_install::asks_again(kept, t));
             let again = if kept.last_error.is_some() { " (its last attempt failed)" } else { "" };
             st.pending.set(Some(kept));
             st.logger.info(&format!(
@@ -1264,26 +1265,41 @@ fn restore_promise(app: &AppHandle) {
 /// FR-20.131: a version that waits for a free till is fetched while the till works, once, so that its next
 /// start finds it. ⚠ On the loop's own thread, never under a button: a download takes minutes.
 fn fetch_ahead(app: &AppHandle, secs_since_start: u64) {
-    static FAILED: Mutex<Option<(String, i64)>> = Mutex::new(None);
+    static LAST: Mutex<Option<start_install::Fetches>> = Mutex::new(None);
     if secs_since_start < update::START_COOLDOWN_SECS || !install::can_install_at_start() {
         return;
     }
     let (Some(req), Some(tail), Ok(dir)) = (app.state::<AppState>().pending.request(), install::rollback_tail(), paths::local_dir(app)) else { return };
     let now = update::now_unix();
-    let kept = rollback::Kept::new(dir, tail).find(rollback::Role::Candidate).map(|k| k.version);
-    let failed = FAILED.lock().unwrap_or_else(|p| p.into_inner()).clone();
     let running = app.package_info().version.to_string();
-    if !start_install::fetches(&req.version, &running, kept.as_deref(), &update::load_state(app), failed.as_ref(), now) {
+    let whole = start_install::kept_whole(&rollback::Kept::new(dir, tail), &req.version, &running).is_ok();
+    let last = || LAST.lock().unwrap_or_else(|p| p.into_inner());
+    let before = last().clone();
+    if !start_install::fetches(&req.version, &running, whole, &update::load_state(app), before.as_ref(), now) {
         return;
     }
-    let logger = &app.state::<AppState>().logger;
-    match install::fetch_ahead(app, &settings::load(app).server_url, &req.version, req.origin.log_prefix()) {
-        Ok(true) => logger.info(&format!("update: {} is fetched and kept: it installs when the till is free, or at the next start", req.version)),
-        Ok(false) => {}
-        Err(e) => {
-            logger.warn(&format!("update: {} could not be fetched ahead: {e}; tried again in {} s", req.version, update::RETRY_AFTER_FAILURE_SECS));
-            *FAILED.lock().unwrap_or_else(|p| p.into_inner()) = Some((req.version, now));
+    let st = app.state::<AppState>();
+    // ⚠ One at a time with a pressed Install: both write the file their proof is made on.
+    let fetched = st.pending.while_installing(|| {
+        // ⚠ Counted before it begins: a fault in it, or a file gone again, waits as a failure does.
+        let this = start_install::Fetches::and(before.as_ref(), &req.version, now);
+        let wait = this.wait();
+        *last() = Some(this);
+        (install::fetch_ahead(app, &settings::load(app).server_url, &req.version, req.origin.log_prefix()), wait)
+    });
+    match fetched {
+        Some((Ok(true), _)) => {
+            st.pending.fetch_said(&req.version, None);
+            st.logger.info(&format!("update: {} is fetched and kept: it installs when the till is free, or at the next start", req.version));
         }
+        Some((Err(e), wait)) => {
+            // A second damaged one is a person's to know of: on the Overview, until one is sound.
+            if e.starts_with(update::INSTALLER_DAMAGED) {
+                st.pending.fetch_said(&req.version, Some(&e));
+            }
+            st.logger.warn(&format!("update: {} is not fetched and kept: {e}; tried again in {wait} s", req.version));
+        }
+        Some((Ok(false), _)) | None => {}
     }
 }
 
@@ -1804,11 +1820,27 @@ fn build_status(app: &AppHandle) -> status::Status {
             withdrawn: app.state::<AppState>().pending.withdrawn(),
             busy_secs: app.state::<AppState>().bridge.busy_secs_left(),
             check: check_status(app),
+            start: start_status(app),
         },
         assignment: reg_status.assignment,
         server_pin: status_pin(&s.server_url, None),
         org_moved: app.state::<AppState>().org_moved.lock().ok().and_then(|m| m.clone()),
     }
+}
+
+/// FR-20.131: whether this till's next start installs `version`: it is kept here, and a start may still take it.
+fn start_installs(app: &AppHandle, version: &str) -> bool {
+    let (Some(tail), Ok(dir)) = (install::rollback_tail().filter(|_| install::can_install_at_start()), paths::local_dir(app)) else { return false };
+    let whole = start_install::kept_whole(&rollback::Kept::new(dir, tail), version, &app.package_info().version.to_string()).is_ok();
+    whole && update::change_turn(app, |t| start_install::installs_at_start(true, true, t, version))
+}
+
+/// FR-20.131: what the Overview says of an install at the start.
+fn start_status(app: &AppHandle) -> Option<status::UpdateStart> {
+    let running = app.package_info().version.to_string();
+    let runs = update::change_turn(app, |t| start_install::awaited(t, &running).map(|h| h.version.clone()));
+    let next = app.state::<AppState>().pending.request().map(|r| r.version).filter(|v| start_installs(app, v));
+    (runs.is_some() || next.is_some()).then_some(status::UpdateStart { runs, next })
 }
 
 /// B57: the running version's check, while a person has something to know of it.
@@ -2726,18 +2758,18 @@ fn main() {
 
             restore_refusal(&handle);
             // FR-20.131: a version that is fetched and waits installs here, before the till's window and before a
-            // bridge opens. Every other start opens the till at once, on this thread, as it always did.
-            match start_install::due_here(&handle, stored_registered()) {
-                Ok(version) => {
-                    let h = handle.clone();
-                    start_install::begin(&handle, version, opens_window, move || {
-                        // Its question may have told of a turn of this till's own, which refuses.
-                        restore_refusal(&h);
-                        let asked = start_install::GATE.open();
-                        open_the_till(&h, opens_window || asked);
-                    });
-                }
-                Err(why) => {
+            // bridge opens; and while the installer of the start before this one runs, neither opens. Every other
+            // start opens the till at once, on this thread, as it always did.
+            let (h, again) = (handle.clone(), handle.clone());
+            // Its question may have told of a turn of this till's own, which refuses.
+            let before = move || restore_refusal(&again);
+            let after = move || start_install::GATE.opens(opens_window, |window| open_the_till(&h, window));
+            let running = handle.package_info().version.to_string();
+            let awaited = update::change_turn(&handle, |t| start_install::awaited(t, &running).cloned());
+            match (awaited, start_install::due_here(&handle, stored_registered())) {
+                (Some(held), _) => start_install::await_installer(&handle, held, before, after),
+                (None, Ok(version)) => start_install::begin(&handle, version, opens_window, before, after),
+                (None, Err(why)) => {
                     handle.state::<AppState>().logger.info(&format!("update at the start: none ({why})"));
                     open_the_till(&handle, opens_window);
                 }
@@ -3295,7 +3327,7 @@ mod tests {
         };
         let main = body("main");
         assert!(main.contains("let opens_window = reopened || (at_start.open_lgr_on_launch && requested_view.is_none());"), "the start opens it");
-        assert!(main.contains("open_the_till(&handle, opens_window);") && main.contains("open_the_till(&h, opens_window || asked);"), "after an install put off too (FR-20.131)");
+        assert!(main.contains("open_the_till(&handle, opens_window);") && main.contains("GATE.opens(opens_window, |window| open_the_till(&h, window));"), "after an install put off too (FR-20.131)");
         assert!(body("shown_before_update").contains("stored_registered() && reopen::after_update("), "never on a till with no pairing");
         assert!(body("keep_window").contains("if !UI_UP.load(SeqCst) || RESTARTING.load(SeqCst) {\n        return;"), "an update's own closing is no word");
         assert!(body("keep_window").contains("KEEPING.lock()") && body("keep_window").contains("if open && app.state::<AppState>().stop.load(SeqCst) {\n        return;"), "no 'open' after a quit's word");
