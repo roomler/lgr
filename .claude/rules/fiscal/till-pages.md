@@ -143,6 +143,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **One load from one build to another in 12 hours, counted in the tab** (`mayLoad`, `lgr_builds_taken`), and only for a build that
   alone has answered for 2 minutes: during a deploy both pods answer. Not by the build alone: a tab open for days then refuses the way
   back to one it took. Never clear the list on arrival: two builds would then swap for ever.
+- ⚠ **What is scanned while it loads is in no cart, and the cashier is told** (`missed-scans.ts`, `scans-missed`): the page that goes and
+  the page that comes each listen for a scanner's keys, the second from the script in `web/index.html`, before the app runs. The rule
+  stands in both (`unit/missed-scans.test.ts`). The notice goes when it is closed or the next sale is done, never with the next article; closing
+  it puts the cursor back in the search, or the next scan is lost again.
 - ⚠ **A page that holds a port loads only on the hub's yes** (`POST …/fiscal/device/:id/page-reload`), and only when `resume` would open
   the port again (`bridgeForReload.holds`): else the cashier stands at the picker after a load nobody asked for. A 404 is a no.
 - ⚠ **After a yes that is not used: `openAgain`, then the word**, said until it is acknowledged. The other way round a print the hub lets

@@ -18,6 +18,21 @@
         if (LGR_LANGS.indexOf(lgrLang) >= 0) document.documentElement.lang = lgrLang
       } catch (err) { /* storage can throw; the app says the language again once it has loaded */ }
     </script>
+    <script>
+      // FR-20.129: the sale page takes a new build by itself, and this page is what comes. Until the till is on screen a
+      // scanner types into nothing: it is noticed here, before the app runs, and the till says it. The rule is
+      // pos/missed-scans.ts; unit/missed-scans.test.ts holds the two together. A key typed into a field is no scan.
+      try {
+        if (Math.abs(Date.now() - Number(sessionStorage.getItem('lgr_build_going') || 0)) < 60000) {
+          window.lgrMissedScan = function (e) {
+            if (e.ctrlKey || e.altKey || e.metaKey || (e.key !== 'Enter' && String(e.key).length !== 1)) return
+            if (e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return
+            try { sessionStorage.setItem('lgr_scans_missed', String(Date.now())) } catch (err) {}
+          }
+          window.addEventListener('keydown', window.lgrMissedScan, true)
+        }
+      } catch (err) { /* no storage: no load by itself either (use-take-build.ts#spend) */ }
+    </script>
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>LGR</title>

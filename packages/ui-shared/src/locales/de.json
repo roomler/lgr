@@ -1513,6 +1513,7 @@
       "notPrinted": "Es wurde nichts gedruckt: An dieser Kasse ist kein Fiskalgerät angeschlossen"
     },
     "takingBuild": "Die neue Version von LGR wird geladen…",
+    "scansMissed": "Artikel, die beim Laden der neuen Version von LGR gescannt wurden, sind nicht im Warenkorb. Scannen Sie sie erneut.",
     "saleOutcomeUnknown": "Keine Antwort vom Server — der Verkauf ist möglicherweise schon gebucht. Erneut auf „Verkauf abschließen“ drücken: der Warenkorb wird nicht doppelt verbucht. Bis dahin bleibt der Warenkorb gesperrt.",
     "filterByTags": "Nach Tags filtern",
     "close": {

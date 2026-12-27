@@ -98,6 +98,11 @@
           <v-btn variant="outlined" size="small" icon="mdi-cog" :title="$t('invoicing.linePicker.title')" :aria-label="$t('invoicing.linePicker.title')" data-testid="line-columns-button" @click="columnPickerOpen = true" />
         </template>
         <template #cart-top>
+              <!-- FR-20.129: it stays until it is closed, or until the next sale is done: the scan after a lost one
+                   does go into the cart, and must not take the word about the lost one away. -->
+              <v-alert v-if="scansMissed" type="warning" variant="tonal" density="compact" closable class="mb-3" data-testid="scans-missed" @click:close="scansMissed = false; terminal?.focusSearch()">
+                {{ $t('pos.scansMissed') }}
+              </v-alert>
               <!-- FR-22.54: the sale just made stays on screen until the next article goes into
                    the cart: its number, what was paid, and what printed — or that nothing did. -->
               <v-alert
@@ -358,7 +363,8 @@ const discountOn = computed(() => selectedCols.value.includes('discount'))
 const showDiscount = computed(() => discountOn.value || totals.value.discountTotal > 0)
 
 function addToCart(p: CatalogProduct) {
-  if (basketFrozen.value || takingBuild.value) return
+  if (takingBuild.value) return scanMissed() // an answer that came as the page goes
+  if (basketFrozen.value) return
   // The next customer's first article: the last sale's result has been seen.
   lastSale.value = null
   const existing = cart.value.find(c => c.productId === p.productId)
@@ -671,6 +677,7 @@ async function completeSale() {
       throw e
     }
     cart.value = []
+    scansMissed.value = false
     // The next customer starts on each product's own price, not the last basket's choice.
     docPriceName.value = null
     // FR-22.54 (B-18): and on cash, with the cursor in an empty search — the method used to stay
@@ -731,7 +738,7 @@ const saleInHand = () => cart.value.length > 0 || loading.value
 
 // FR-20.129: between two sales this page takes the build served. The last sale stays on screen across the load (FR-22.54).
 const LAST_SALE_KEY = 'lgr_last_sale'
-const { takingBuild, saleDone } = useTakeBuild({
+const { takingBuild, saleDone, scansMissed, takesScans, scanMissed } = useTakeBuild({
   inHand: () => saleInHand() || answerLost.value || openSessionDialog.value || closeSessionDialog.value || deviceChooserOpen.value,
   leaving: () => {
     if (lastSale.value) sessionStorage.setItem(LAST_SALE_KEY, JSON.stringify({ sessionId: activeSession.value?._id, at: Date.now(), sale: lastSale.value }))
@@ -827,6 +834,9 @@ onMounted(async () => {
   connectedElsewhereTimer = setInterval(refreshConnectedElsewhere, 15000)
   await Promise.all([fetchSessions(), fetchWarehouses()])
   bringLastSaleBack()
+  // The terminal is there from the next tick on, the cursor in its search.
+  await nextTick()
+  takesScans()
 })
 
 onUnmounted(() => {

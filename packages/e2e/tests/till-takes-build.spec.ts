@@ -94,6 +94,7 @@ test.describe('The sale page and the build served', () => {
     await expect.poll(() => document(page).catch(() => 'on its way'), { timeout: 20_000 }).toBe('replaced')
     await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15000 })
     await expect(cartLine(page)).toHaveCount(0)
+    await expect(page.getByTestId('scans-missed')).toHaveCount(0) // nothing was scanned meanwhile
 
     // The page that came is the old one, and the server still names the other build: no loop.
     await expect(page.getByTestId('register-card').first()).toBeVisible({ timeout: 15000 })
@@ -101,6 +102,58 @@ test.describe('The sale page and the build served', () => {
     for (let i = 0; i < 3; i++) await page.clock.fastForward(3 * MINUTES)
     await page.waitForTimeout(3_000)
     expect(await document(page)).toBe('one document')
+  })
+
+  // The page that goes takes nothing more, and the page that comes has no till yet: each notices for itself.
+  for (const when of ['before the new page has come', 'before the new page shows its till']) test(`what is scanned ${when} is in no cart, and the cashier is told until the next sale is done`, async ({ page }) => {
+    test.setTimeout(90_000)
+    await terminal(page)
+    await deployed(page)
+    // An article's own code, and the server takes its time: over the document that comes, or over what its till asks first.
+    const { products } = await (await fetch(`${API}/api/org/${cashier.session.orgId}/trade/pos/catalog?size=1`, { headers: { Authorization: `Bearer ${cashier.session.token}` } })).json()
+    const code = products[0].barcode || products[0].sku
+    let letGo = () => {}
+    const held = new Promise<void>((resolve) => { letGo = resolve })
+    let coming = false
+    const early = when === 'before the new page has come'
+    await page.route('**/invoicing/cash-sales/new', async (route) => {
+      if (!route.request().isNavigationRequest()) return route.fallback()
+      coming = true
+      if (early) await held
+      await route.fallback()
+    })
+    await page.route('**/trade/pos/session?*', async (route) => {
+      if (coming) await held
+      await route.fallback()
+    })
+    const scan = async () => { await page.keyboard.type(code); await page.keyboard.press('Enter') }
+    await page.getByRole('textbox', { name: /Search Products/i }).click()
+    await mark(page)
+    await page.clock.fastForward(1 * MINUTES)
+    await expect(page.getByTestId('new-build')).toBeVisible()
+    await page.clock.fastForward(3 * MINUTES)
+    await expect.poll(() => coming, { timeout: 20_000 }).toBe(true)
+    if (!early) await expect.poll(() => document(page).catch(() => 'on its way'), { timeout: 20_000 }).toBe('replaced')
+    await scan()
+    letGo()
+
+    // Told on the page that came, with an empty cart and the cursor in the search: the next scan counts, and the word stays.
+    await expect.poll(() => document(page).catch(() => 'on its way'), { timeout: 20_000 }).toBe('replaced')
+    await expect(page.getByTestId('scans-missed')).toContainText('Scan them again', { timeout: 15_000 })
+    await expect(cartLine(page)).toHaveCount(0)
+    await expect(page.getByRole('textbox', { name: /Search Products/i })).toBeFocused()
+    await scan()
+    await expect(cartLine(page)).toHaveCount(1)
+    await expect(page.getByTestId('scans-missed')).toBeVisible()
+    if (!early) {
+      // Closed by its X, the cursor is back in the search: a scan after it is not lost once more.
+      await page.getByTestId('scans-missed').getByRole('button').click()
+      await expect(page.getByTestId('scans-missed')).toHaveCount(0)
+      await expect(page.getByRole('textbox', { name: /Search Products/i })).toBeFocused()
+    }
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId('scans-missed')).toHaveCount(0)
   })
 
   test('two releases, and the way back to the first, which this tab took by itself before', async ({ page }) => {
