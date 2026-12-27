@@ -38,7 +38,7 @@ use base64::Engine as _;
 use tungstenite::Message;
 
 use crate::check::reason;
-use crate::framing::{Collect, HeuristicCollector, IslCollector};
+use crate::framing::{Collect, DeviceNumbers, HeuristicCollector, IslCollector};
 use crate::socket::HubSocket;
 use crate::wake::{Wake, Woke};
 use crate::{enroll, presence};
@@ -953,16 +953,33 @@ pub fn run(
         return;
     };
 
+    let connect = |line: &mut Line, on_event: &mut dyn FnMut(Event)| {
+        connect_once(&server_url, &device, &port_name, &state, &stop, line, on_event)
+    };
+    stay_connected(&device, &state, &wake, &stop, connect, &mut on_event);
+}
+
+/// [`run`]'s loop: one connection after another, whatever `connect` does for one.
+fn stay_connected(
+    device: &AssignedDevice,
+    state: &BridgeState,
+    wake: &Wake,
+    stop: &AtomicBool,
+    mut connect: impl FnMut(&mut Line, &mut dyn FnMut(Event)) -> Outcome,
+    on_event: &mut dyn FnMut(Event),
+) {
     let mut attempt = 0u32;
     // #1664: kept through a link that drops, since the printer may answer the next one.
-    let mut given_up = GivenUp::default();
+    let mut line = Line::default();
     while !stop.load(Ordering::SeqCst) && !halted() {
         // A ring must come after this to cut the wait below short (`wake.rs`).
         let mut seen = wake.current();
         // Whether this session got as far as the hub's `registered`, seen in front of the caller's
         // handler: a link that worked starts the backoff over (`next_attempt`).
         let mut registered = false;
-        let outcome = connect_once(&server_url, &device, &port_name, &state, &stop, &mut given_up, &mut |event| {
+        // Each connection opens the port anew.
+        line.numbers.line_opened();
+        let outcome = connect(&mut line, &mut |event| {
             if matches!(event, Event::Registered(_)) {
                 registered = true;
                 // The hub is back: the window's probe and presence try now too.
@@ -1060,8 +1077,8 @@ fn connect_once(
     port_name: &str,
     state: &Arc<BridgeState>,
     stop: &Arc<AtomicBool>,
-    given_up: &mut GivenUp,
-    on_event: &mut impl FnMut(Event),
+    line: &mut Line,
+    on_event: &mut dyn FnMut(Event),
 ) -> Outcome {
     state.set_link(&device.id, DeviceLink::Opening, None);
 
@@ -1205,7 +1222,7 @@ fn connect_once(
                 return Outcome::Fatal("evicted".into());
             }
             Some(Incoming::Command { id, frame, isl, timeout_ms, mark }) => {
-                if let Err(e) = relay(&mut socket, &mut *serial, state, device, &id, &frame, isl, timeout_ms, mark, given_up) {
+                if let Err(e) = relay(&mut socket, &mut *serial, state, device, &id, &frame, isl, timeout_ms, mark, line) {
                     // The device has done what it was told, and the hub will not hear of it on this
                     // socket: it learns of the close, and the next connection starts clean.
                     state.set_link(&device.id, DeviceLink::Offline, None);
@@ -1238,7 +1255,7 @@ fn relay(
     isl: bool,
     timeout_ms: Option<u64>,
     mark: Mark,
-    given_up: &mut GivenUp,
+    line: &mut Line,
 ) -> Result<(), String> {
     let engine = base64::engine::general_purpose::STANDARD;
     let Ok(frame) = engine.decode(frame_b64) else {
@@ -1255,7 +1272,7 @@ fn relay(
     state.set_link(&device.id, DeviceLink::Printing, None);
 
     let begun = Instant::now();
-    let result = exchange(serial, &frame, isl, timeout_ms, HEURISTIC_BUDGET_MS, given_up);
+    let result = exchange(serial, &frame, isl, timeout_ms, HEURISTIC_BUDGET_MS, line);
 
     // ⚠ Marked before it is no more in flight: between the two the till would read as free, in a Z too.
     state.mark_carried(&device.id, mark, begun, Instant::now(), result.is_ok());
@@ -1298,24 +1315,21 @@ fn answer_error(socket: &mut HubSocket, command_id: &str, error: &str) -> Result
     ))
 }
 
-/// How long after a command was given up its answer may still come (#1664).
-const DOUBT: Duration = Duration::from_secs(120);
-
-/// #1664 — the last command this device was given up on: its frame, and when. Its answer may still
-/// come, and must not be the next command's.
+/// #1664 — what one device's line has to remember from one command to the next.
 #[derive(Default)]
-struct GivenUp(Option<(Vec<u8>, Instant)>);
+struct Line {
+    /// The last command that was given up: its answer may stand in the port, and must not be the next one's.
+    given_up: Option<Vec<u8>>,
+    /// Of a Tremol, a Datecs or a Daisy. An Eltrade's driver has its own check.
+    numbers: DeviceNumbers,
+}
 
-impl GivenUp {
-    fn in_doubt(&self) -> bool {
-        self.0.as_ref().is_some_and(|(_, at)| at.elapsed() < DOUBT)
-    }
-
+impl Line {
     /// Whether what stands in the port answers an earlier command than `frame`. ⚠ The same frame sent
     /// again is no other command: an Eltrade's driver repeats one it got no answer to, and the first
     /// one's late answer is the answer.
     fn stale_before(&self, frame: &[u8]) -> bool {
-        self.0.as_ref().is_some_and(|(f, _)| f != frame)
+        self.given_up.as_ref().is_some_and(|f| f != frame)
     }
 }
 
@@ -1327,28 +1341,25 @@ fn exchange(
     isl: bool,
     timeout_ms: Option<u64>,
     heuristic_ms: u64,
-    given_up: &mut GivenUp,
+    line: &mut Line,
 ) -> Result<Vec<u8>, String> {
-    if given_up.stale_before(frame) {
+    if line.stale_before(frame) {
         // ⚠ Only behind a command that was given up, so an exchange that works is as it was. A port
-        // that cannot be emptied goes on: `answer_to` still looks at whose answer it is.
+        // that cannot be emptied goes on: `DeviceNumbers` still looks at whose answer it is.
         let _ = serial.clear(serialport::ClearBuffer::Input);
     }
-    let mut collector = HeuristicCollector::new(frame, given_up.in_doubt());
-    let result = write_frame(serial, frame).and_then(|()| {
-        if isl {
-            read_isl(serial, frame, timeout_ms)
-        } else {
-            read_heuristic(serial, &mut collector, heuristic_ms)
+    let result = if isl {
+        write_frame(serial, frame).and_then(|()| read_isl(serial, frame, timeout_ms))
+    } else {
+        let mut collector = HeuristicCollector::new(frame, &mut line.numbers);
+        let result =
+            write_frame(serial, frame).and_then(|()| read_heuristic(serial, &mut collector, heuristic_ms));
+        if result.is_err() {
+            collector.gave_up();
         }
-    });
-    if result.is_ok() {
-        given_up.0 = None;
-    } else if !collector.unclear {
-        // ⚠ Not begun anew by one that heard something it could not place: a device that never names
-        // a command would stay in doubt.
-        given_up.0 = Some((frame.to_vec(), Instant::now()));
-    }
+        result
+    };
+    line.given_up = result.is_err().then(|| frame.to_vec());
     result
 }
 
@@ -1477,8 +1488,8 @@ mod tests {
         fn now(&self) -> u64 {
             self.began.unwrap().elapsed().as_millis() as u64
         }
-        fn asks(&mut self, frame: &[u8], given_up: &mut GivenUp) -> Result<Vec<u8>, String> {
-            exchange(self, frame, false, None, 300, given_up)
+        fn asks(&mut self, frame: &[u8], line: &mut Line) -> Result<Vec<u8>, String> {
+            exchange(self, frame, false, None, 300, line)
         }
     }
 
@@ -1566,10 +1577,10 @@ mod tests {
     #[test]
     fn a_status_that_came_late_is_no_answer_to_the_z_behind_it() {
         let mut port = Port::new(vec![vec![(400, status(0x21))], vec![(200, refused(0x22))]]);
-        let mut given_up = GivenUp::default();
-        assert_eq!(port.asks(&status(0x21), &mut given_up), Err("the device did not answer within 300 ms".into()));
-        assert_eq!(port.asks(&z(0x22), &mut given_up), Ok(refused(0x22)), "its own refusal, inside its own budget");
-        assert!(given_up.0.is_none(), "answered: what came before it is over");
+        let mut line = Line::default();
+        assert_eq!(port.asks(&status(0x21), &mut line), Err("the device did not answer within 300 ms".into()));
+        assert_eq!(port.asks(&z(0x22), &mut line), Ok(refused(0x22)), "its own refusal, inside its own budget");
+        assert!(line.given_up.is_none(), "answered: what came before it is over");
     }
 
     #[test]
@@ -1581,14 +1592,14 @@ mod tests {
             vec![(350, nobody)],
             vec![(1, refused(0x24))],
         ]);
-        let mut given_up = GivenUp::default();
+        let mut line = Line::default();
         for n in [0x21, 0x22] {
-            assert_eq!(port.asks(&status(n), &mut given_up), Ok(status(n)));
+            assert_eq!(port.asks(&status(n), &mut line), Ok(status(n)));
         }
-        assert!(port.asks(&status(0x23), &mut given_up).is_err());
+        assert!(port.asks(&status(0x23), &mut line).is_err());
         assert_eq!(port.emptied.get(), 0, "an exchange that works is as it was");
         std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(port.asks(&z(0x24), &mut given_up), Ok(refused(0x24)));
+        assert_eq!(port.asks(&z(0x24), &mut line), Ok(refused(0x24)));
         assert_eq!(port.emptied.get(), 1);
         assert!(port.line.borrow().is_empty());
     }
@@ -1600,31 +1611,83 @@ mod tests {
             vec![(200, whole[..4].to_vec()), (400, whole[4..].to_vec())],
             vec![(200, status(0x22))],
         ]);
-        let mut given_up = GivenUp::default();
-        assert!(port.asks(&status(0x21), &mut given_up).is_err());
-        assert_eq!(port.asks(&status(0x22), &mut given_up), Ok(status(0x22)));
+        let mut line = Line::default();
+        proven(&mut port, &mut line);
+        assert!(port.asks(&status(0x21), &mut line).is_err());
+        assert_eq!(port.asks(&status(0x22), &mut line), Ok(status(0x22)));
+    }
+
+    /// Two commands answered with their own number, so the numbers of this device count.
+    fn proven(port: &mut Port, line: &mut Line) {
+        port.says.splice(0..0, [0x71, 0x72].map(|n| vec![(1, status(n))]));
+        for n in [0x71, 0x72] {
+            assert_eq!(port.asks(&status(n), line), Ok(status(n)));
+        }
     }
 
     #[test]
-    fn a_nak_behind_a_silence_is_no_refusal_and_does_not_begin_the_doubt_anew() {
+    fn a_nak_behind_a_silence_is_no_refusal_twice_at_most() {
         let nak = vec![(1, vec![0x15])];
-        let mut port = Port::new(vec![vec![], nak.clone(), nak.clone()]);
-        let mut given_up = GivenUp::default();
-        assert!(port.asks(&status(0x21), &mut given_up).is_err());
-        let began = given_up.0.clone();
-        assert!(port.asks(&z(0x22), &mut given_up).is_err(), "nobody knows whose it is");
-        assert_eq!(given_up.0, began);
-        given_up.0 = began.map(|(f, at)| (f, at.checked_sub(DOUBT).unwrap()));
-        assert_eq!(port.asks(&z(0x23), &mut given_up), Ok(vec![0x15]), "the doubt is over");
+        let mut port = Port::new(vec![vec![], nak.clone(), nak.clone(), nak.clone()]);
+        let mut line = Line::default();
+        proven(&mut port, &mut line);
+        assert!(port.asks(&status(0x21), &mut line).is_err());
+        for n in [0x22, 0x23] {
+            assert!(port.asks(&z(n), &mut line).is_err(), "nobody knows whose it is");
+        }
+        assert_eq!(port.asks(&z(0x24), &mut line), Ok(vec![0x15]), "a till does not stand still over it");
+    }
+
+    #[test]
+    fn a_device_that_gives_no_number_back_is_answered_at_once_behind_a_silence_too() {
+        let other = |n: u8| vec![(1, refused(n))];
+        // Its own count, and one number for every answer: the first command's.
+        for says in [[0x41, 0x42, 0x43, 0x44], [0x21, 0x21, 0x21, 0x21]] {
+            let mut port = Port::new(vec![other(says[0]), other(says[1]), vec![], other(says[2]), other(says[3])]);
+            let mut line = Line::default();
+            for (n, heard) in [(0x21, Some(says[0])), (0x22, Some(says[1])), (0x23, None), (0x24, Some(says[2])), (0x25, Some(says[3]))] {
+                assert_eq!(port.asks(&z(n), &mut line).ok(), heard.map(refused));
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_line_remembers_outlives_a_link_that_drops_but_not_the_proof_of_the_numbers() {
+        let state = BridgeState::default();
+        let device = dev();
+        let (wake, stop) = (Wake::default(), AtomicBool::new(false));
+        let mut port = Port::new(vec![vec![], vec![(1, status(0x23)), (20, refused(0x24))], vec![(1, refused(0x21))]]);
+        let mut said = Vec::new();
+        let mut links = 0;
+        stay_connected(&device, &state, &wake, &stop, |line, _| {
+            links += 1;
+            // The next try comes at once.
+            wake.ring();
+            if links == 1 {
+                proven(&mut port, line);
+                said.push(port.asks(&status(0x23), line).ok());
+            } else {
+                stop.store(true, Ordering::SeqCst);
+                said.push(port.asks(&z(0x24), line).ok());
+                said.push(port.asks(&z(0x25), line).ok());
+            }
+            Outcome::Unreachable("dropped".into())
+        }, &mut |_| {});
+        assert_eq!(links, 2);
+        assert_eq!(said, vec![None, Some(refused(0x24)), Some(refused(0x21))]);
+        assert_eq!(port.emptied.get(), 1);
     }
 
     #[test]
     fn a_port_that_failed_under_a_command_gave_it_up_too() {
         let mut port = Port::new(vec![]);
         port.unplugged = true;
-        let mut given_up = GivenUp::default();
-        assert!(port.asks(&z(0x21), &mut given_up).is_err());
-        assert!(given_up.in_doubt());
+        let mut line = Line::default();
+        assert!(port.asks(&z(0x21), &mut line).is_err());
+        assert_eq!(line.given_up, Some(z(0x21)));
+        port.unplugged = false;
+        port.says = vec![vec![], vec![(1, z(0x21)), (20, refused(0x22))]];
+        assert_eq!(port.asks(&z(0x22), &mut line), Ok(refused(0x22)), "its late answer is not the next one's");
     }
 
     #[test]
@@ -1634,8 +1697,8 @@ mod tests {
             [&[0x01, 0x2b, seq, 0x4a, 0x04][..], &[0x80; 6], &[0x05], &[0x30; 4], &[0x03]].concat()
         };
         let mut port = Port::new(vec![vec![(400, answer(0x21))], vec![], vec![(1, answer(0x22))]]);
-        let mut given_up = GivenUp::default();
-        let mut ask = |port: &mut Port, seq| exchange(port, &frame(seq), true, Some(300), 300, &mut given_up);
+        let mut line = Line::default();
+        let mut ask = |port: &mut Port, seq| exchange(port, &frame(seq), true, Some(300), 300, &mut line);
         assert!(ask(&mut port, 0x21).is_err());
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(ask(&mut port, 0x21), Ok(answer(0x21)), "the same SEQ: the device did it once");

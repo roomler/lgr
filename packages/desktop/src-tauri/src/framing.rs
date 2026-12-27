@@ -13,6 +13,8 @@
 //!
 //! Pure, so every rule here is tested without a serial port or a socket.
 
+use std::time::{Duration, Instant};
+
 /// ISL answer: `<01><LEN><SEQ><CMD><DATA><04><STATUS×6><05><BCC×4><03>`
 const PREAMBLE: u8 = 0x01;
 const TERMINATOR: u8 = 0x03;
@@ -125,14 +127,35 @@ impl IslCollector {
     }
 }
 
-/// Whose answer is this, on a Tremol, a Datecs or a Daisy? (#1664) `true` is this command's.
-///
-/// The rule and its reasons: `packages/fiscal/src/late-answers.ts`; the page's copy is
-/// `ui-shared/src/composables/fiscalWhoseAnswer.ts`. ⚠ Change all three together. A frame counts only
-/// when its checksum matches: anything else names no command.
-fn named(request: &[u8], bytes: &[u8]) -> Vec<(bool, std::ops::Range<usize>)> {
+/// How long after a command was given up its answer may still come (#1664).
+const DOUBT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Ack = 0,
+    Data = 1,
+}
+
+/// One frame that names a command: its number, its command where it says one, and where it stands.
+struct Named {
+    kind: Kind,
+    number: u8,
+    command: Option<u8>,
+    at: std::ops::Range<usize>,
+}
+
+impl Named {
+    fn names(&self, number: u8, command: u8) -> bool {
+        self.number == number && self.command.is_none_or(|c| c == command)
+    }
+}
+
+/// The frames of `bytes` that name a command, as the make of `request` writes them. A frame counts
+/// only when its checksum matches: anything else names no command, and is left out.
+fn named(request: &[u8], bytes: &[u8]) -> Vec<Named> {
     let mut out = Vec::new();
-    let [stx, _, number, command, ..] = *request else { return out };
+    // Too short to have a number: nothing names it.
+    let [stx, _, _, _, ..] = *request else { return out };
     let mut i = 0;
     while i < bytes.len() {
         let at = i;
@@ -142,7 +165,7 @@ fn named(request: &[u8], bytes: &[u8]) -> Vec<(bool, std::ops::Range<usize>)> {
             if end < at + 9 || bytes[end - 5] != POSTAMBLE || !isl_intact(&bytes[at + 1..end]) {
                 continue;
             }
-            out.push((bytes[at + 2] == number && bytes[at + 3] == command, at..end + 1));
+            out.push(Named { kind: Kind::Data, number: bytes[at + 2], command: Some(bytes[at + 3]), at: at..end + 1 });
             i = end + 1;
         } else if stx == STX_TREMOL && (bytes[at] == ACK || bytes[at] == STX_TREMOL) {
             // An ACK right before a data frame goes with it.
@@ -156,11 +179,10 @@ fn named(request: &[u8], bytes: &[u8]) -> Vec<(bool, std::ops::Range<usize>)> {
             if !shaped || !zfp_intact(&bytes[data.unwrap_or(at) + 1..end]) {
                 continue;
             }
-            let own = match data {
-                Some(d) => bytes[d + 2] == number && bytes[d + 3] == command,
-                None => bytes[at + 1] == number,
-            };
-            out.push((own, at..end + 1));
+            out.push(match data {
+                Some(d) => Named { kind: Kind::Data, number: bytes[d + 2], command: Some(bytes[d + 3]), at: at..end + 1 },
+                None => Named { kind: Kind::Ack, number: bytes[at + 1], command: None, at: at..end + 1 },
+            });
             i = end + 1;
         }
     }
@@ -181,16 +203,139 @@ fn zfp_intact(body: &[u8]) -> bool {
     cs[0] == (xor >> 4) + 0x30 && cs[1] == (xor & 0x0f) + 0x30
 }
 
-/// What of `bytes` answers `request`, or `None` where nothing of it can be taken as its answer.
+/// What the numbers in one kind of a device's frames have shown.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Right {
+    NotOurs,
+    #[default]
+    Nothing,
+    /// Right for the command with this number.
+    Once(u8),
+    /// Right for two commands, no wrong one between.
+    Counts,
+}
+
+/// A command that was given up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GivenUp {
+    number: u8,
+    command: u8,
+    at: Instant,
+}
+
+/// Whose answer is this, on a Tremol, a Datecs or a Daisy? (#1664) What is known of the numbers in one
+/// device's answers, and the commands it was given up on since it last answered one.
 ///
-/// `in_doubt`: the command before it was given up, so an answer that names no command may be that one's.
-fn answer_to(request: &[u8], bytes: &[u8], in_doubt: bool) -> Option<Vec<u8>> {
-    let frames = named(request, bytes);
-    if !in_doubt && frames.iter().all(|(own, _)| *own) {
-        return Some(bytes.to_vec());
+/// The rule and its reasons: `packages/fiscal/src/late-answers.ts`; the page's copy is
+/// `ui-shared/src/composables/fiscalWhoseAnswer.ts`. ⚠ Change all three together.
+#[derive(Debug, Default)]
+pub struct DeviceNumbers {
+    /// By [`Kind`].
+    right: [Right; 2],
+    /// Commands in a row that heard only what was dropped.
+    missed: u8,
+    given_up: Vec<GivenUp>,
+}
+
+impl DeviceNumbers {
+    /// Another device may stand on the line now: its numbers count for nothing yet. The commands
+    /// given up stay, since a late answer can still come through the port opened anew.
+    pub fn line_opened(&mut self) {
+        self.all(Right::Nothing);
     }
-    let own: Vec<u8> = frames.into_iter().filter(|(own, _)| *own).flat_map(|(_, at)| bytes[at].to_vec()).collect();
-    (!own.is_empty()).then_some(own)
+
+    fn all(&mut self, right: Right) {
+        self.right = [right; 2];
+        self.missed = 0;
+    }
+}
+
+/// One command, from its frame to its answer or the end of its budget.
+struct Asked<'a> {
+    number: u8,
+    command: u8,
+    request: Vec<u8>,
+    numbers: &'a mut DeviceNumbers,
+    /// Only a frame is taken that names this command, or one whose number counts for nothing.
+    strict: bool,
+    /// The commands whose answer may still come, and whether it came in this one's time.
+    late: Vec<(GivenUp, bool)>,
+    dropped: bool,
+}
+
+impl<'a> Asked<'a> {
+    fn new(request: &[u8], numbers: &'a mut DeviceNumbers) -> Self {
+        numbers.given_up.retain(|c| c.at.elapsed() < DOUBT);
+        let late: Vec<_> = numbers.given_up.iter().map(|c| (c.clone(), false)).collect();
+        let byte = |i| request.get(i).copied().unwrap_or(0);
+        Self {
+            number: byte(2),
+            command: byte(3),
+            request: request.to_vec(),
+            strict: !late.is_empty() && numbers.right.contains(&Right::Counts),
+            numbers,
+            late,
+            dropped: false,
+        }
+    }
+
+    /// What of `bytes` is this command's answer, or `None`: dropped, and the wait goes on.
+    fn take(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let frames = named(&self.request, bytes);
+        let all = frames.len();
+        let left: Vec<Named> = frames.into_iter().filter(|f| !self.anothers(f)).collect();
+        self.strict |= left.len() < all;
+        if self.strict && left.is_empty() {
+            self.dropped = true;
+            return None;
+        }
+        // The device does one command after the other, so whatever came before this one is over.
+        self.numbers.given_up.clear();
+        self.numbers.missed = 0;
+        Some(if self.strict { left.into_iter().flat_map(|f| bytes[f.at].to_vec()).collect() } else { bytes.to_vec() })
+    }
+
+    /// Whether this frame is another command's. Notes what it says of the device's numbers.
+    fn anothers(&mut self, frame: &Named) -> bool {
+        let right = &mut self.numbers.right[frame.kind as usize];
+        let own = frame.names(self.number, self.command);
+        let late = if own || *right == Right::NotOurs {
+            None
+        } else {
+            self.late.iter_mut().find(|(c, _)| frame.names(c.number, c.command))
+        };
+        if !own && late.is_none() {
+            if *right == Right::Counts {
+                return true;
+            }
+            *right = Right::NotOurs;
+            return false;
+        }
+        // Two commands: a device that always says one number is right once by chance.
+        *right = match *right {
+            Right::Counts => Right::Counts,
+            Right::Once(n) if n != frame.number => Right::Counts,
+            _ => Right::Once(frame.number),
+        };
+        if let Some((_, came)) = late {
+            *came = true;
+        }
+        !own
+    }
+
+    /// The budget is over, or the line failed.
+    fn gave_up(&mut self) {
+        // An answer comes once: said again, that number is the device's habit.
+        let numbers = &mut *self.numbers;
+        numbers.given_up = self.late.iter().filter(|(_, came)| !came).map(|(c, _)| c.clone()).collect();
+        numbers.given_up.push(GivenUp { number: self.number, command: self.command, at: Instant::now() });
+        if self.dropped {
+            numbers.missed += 1;
+            if numbers.missed == 2 {
+                numbers.all(Right::NotOurs);
+            }
+        }
+    }
 }
 
 /// The pre-ISL heuristic, for Datecs and Tremol: stop at the terminator the manufacturer uses.
@@ -200,21 +345,23 @@ fn answer_to(request: &[u8], bytes: &[u8], in_doubt: bool) -> Option<Vec<u8>> {
 /// exactly this way. A native bridge that only understood ISL would work on an Eltrade and quietly
 /// hang on everything else.
 ///
-/// #1664: an answer that names an earlier command is dropped and the reading goes on ([`answer_to`]).
-/// Handed over, a status the printer said late was taken as a Z's, and a Z it had refused was
-/// recorded as printed.
-pub struct HeuristicCollector {
-    request: Vec<u8>,
-    in_doubt: bool,
+/// #1664: an answer that names an earlier command is dropped and the reading goes on
+/// ([`DeviceNumbers`]). Handed over, a status the printer said late was taken as a Z's, and a Z it had
+/// refused was recorded as printed.
+pub struct HeuristicCollector<'a> {
+    asked: Asked<'a>,
     buffer: Vec<u8>,
     done: Option<Collect>,
-    /// Something came that names no command, while it could have been an earlier one's.
-    pub unclear: bool,
 }
 
-impl HeuristicCollector {
-    pub fn new(request: &[u8], in_doubt: bool) -> Self {
-        Self { request: request.to_vec(), in_doubt, buffer: Vec::new(), done: None, unclear: false }
+impl<'a> HeuristicCollector<'a> {
+    pub fn new(request: &[u8], numbers: &'a mut DeviceNumbers) -> Self {
+        Self { asked: Asked::new(request, numbers), buffer: Vec::new(), done: None }
+    }
+
+    /// The budget is over, or the line failed.
+    pub fn gave_up(&mut self) {
+        self.asked.gave_up();
     }
 
     pub fn push(&mut self, chunk: &[u8]) -> Collect {
@@ -227,7 +374,7 @@ impl HeuristicCollector {
         if !nak && !matches!(chunk.last(), Some(&TERMINATOR) | Some(&ETX_TREMOL)) {
             return Collect::More;
         }
-        match answer_to(&self.request, &self.buffer, self.in_doubt) {
+        match self.asked.take(&self.buffer) {
             Some(answer) => {
                 self.buffer = answer;
                 let done = if nak { Collect::Nak } else { Collect::Frame };
@@ -235,8 +382,6 @@ impl HeuristicCollector {
                 done
             }
             None => {
-                self.unclear |= named(&self.request, &self.buffer).is_empty();
-                self.in_doubt = true;
                 self.buffer.clear();
                 Collect::More
             }
@@ -364,7 +509,8 @@ mod tests {
 
     #[test]
     fn the_heuristic_stops_at_the_datecs_terminator() {
-        let mut c = HeuristicCollector::new(&[], false);
+        let mut numbers = DeviceNumbers::default();
+        let mut c = HeuristicCollector::new(&[], &mut numbers);
         assert_eq!(c.push(&[0x01, 0x30, 0x31]), Collect::More);
         assert_eq!(c.push(&[0x32, TERMINATOR]), Collect::Frame);
         assert_eq!(c.bytes(), vec![0x01, 0x30, 0x31, 0x32, TERMINATOR]);
@@ -372,13 +518,15 @@ mod tests {
 
     #[test]
     fn the_heuristic_stops_at_the_tremol_terminator() {
-        let mut c = HeuristicCollector::new(&[], false);
+        let mut numbers = DeviceNumbers::default();
+        let mut c = HeuristicCollector::new(&[], &mut numbers);
         assert_eq!(c.push(&[0x02, 0x41, ETX_TREMOL]), Collect::Frame);
     }
 
     #[test]
     fn the_heuristic_returns_a_lone_nak_immediately() {
-        let mut c = HeuristicCollector::new(&[], false);
+        let mut numbers = DeviceNumbers::default();
+        let mut c = HeuristicCollector::new(&[], &mut numbers);
         assert_eq!(c.push(&[NAK]), Collect::Nak);
         assert_eq!(c.bytes(), vec![NAK]);
     }
@@ -415,7 +563,7 @@ mod tests {
     #[test]
     fn whose_answer_it_is() {
         let (z, status) = (data(0x25, 0x7c), data(0x24, 0x20));
-        let (dz, dstatus) = (datecs(0x25, 0x65, false), datecs(0x24, 0x6a, false));
+        let dz = datecs(0x25, 0x65, false);
         let own = ack(0x25, 0x30);
         let lone = |f: Vec<u8>| [vec![ACK], f].concat();
         // The request, what came, whether the one before was given up, and the answer (`None`: dropped).
@@ -448,18 +596,115 @@ mod tests {
             ("a request too short to have a number", &[0x02], own.clone(), false, Some(own.clone())),
         ];
         for (name, request, came, in_doubt, answer) in table {
-            assert_eq!(answer_to(request, &came, in_doubt), answer, "{name}");
+            let mut known = proven(request[0] == PREAMBLE);
+            let mut unknown = DeviceNumbers::default();
+            if in_doubt {
+                ask(&mut known, &data(0x7e, 0x7c), &[]);
+                ask(&mut unknown, &data(0x7e, 0x7c), &[]);
+            }
+            assert_eq!(ask(&mut known, request, std::slice::from_ref(&came)), answer, "{name}");
+            // The same from a device that has proven nothing is taken as it came, behind a silence too.
+            assert_eq!(ask(&mut unknown, request, std::slice::from_ref(&came)), Some(came), "unproven: {name}");
         }
-        assert_eq!(answer_to(&dstatus, &datecs(0x24, 0x6a, true), true), Some(datecs(0x24, 0x6a, true)));
+    }
+
+    /// One command from its frame to its end: the first piece that is its answer, or `None` where the budget ended.
+    fn ask(numbers: &mut DeviceNumbers, request: &[u8], came: &[Vec<u8>]) -> Option<Vec<u8>> {
+        let mut asked = Asked::new(request, numbers);
+        let answer = came.iter().find_map(|piece| asked.take(piece));
+        if answer.is_none() {
+            asked.gave_up();
+        }
+        answer
+    }
+
+    /// A device that gave two commands their own number back, in each kind of frame.
+    fn proven(isl: bool) -> DeviceNumbers {
+        let mut numbers = DeviceNumbers::default();
+        for n in [0x66, 0x67] {
+            if isl {
+                ask(&mut numbers, &datecs(n, 0x6a, false), &[datecs(n, 0x6a, true)]);
+            } else {
+                ask(&mut numbers, &data(n, 0x7c), &[ack(n, 0x30)]);
+                ask(&mut numbers, &data(n, 0x20), &[data(n, 0x20)]);
+            }
+        }
+        numbers
+    }
+
+    #[test]
+    fn what_a_device_has_shown_of_its_numbers() {
+        /// The table of `unit/fiscal-late-answers.test.ts`: a command, the pieces that came, and which of them is its answer.
+        enum Step {
+            Ask(Vec<u8>, Vec<Vec<u8>>, Option<usize>),
+            /// Another device may be on the line.
+            Opened,
+            /// 2 minutes go by.
+            Later,
+        }
+        use Step::{Ask, Later, Opened};
+        let z = |n: u8| data(0x20 + n, 0x7c);
+        let status = |n: u8| data(0x20 + n, 0x20);
+        let ok = |n: u8| ack(0x20 + n, 0x30);
+        let nak = || vec![NAK];
+        let right = |n| Ask(z(n), vec![ok(n)], Some(0));
+        let silence = |n| Ask(z(n), vec![], None);
+        // A command answered with one piece, taken or dropped.
+        let hears = |n, piece, taken: bool| Ask(z(n), vec![piece], taken.then_some(0));
+        let table: Vec<(&str, Vec<Step>)> = vec![
+            ("one number for every answer", vec![hears(1, ok(1), true), hears(2, ok(1), true), hears(3, ok(1), true), silence(4), hears(5, ok(1), true), hears(6, ok(1), true)]),
+            ("one number for every answer, and it is the silent first command's: one command in doubt, no more", vec![silence(1), hears(2, ok(1), false), hears(3, ok(1), true), hears(4, ok(1), true)]),
+            ("a late answer to the very first command", vec![silence(1), Ask(z(2), vec![ok(1), ok(2)], Some(1))]),
+            ("a late answer, and a NAK behind it", vec![silence(1), Ask(z(2), vec![ok(1), nak()], None)]),
+            ("an answer said again, once the numbers count", vec![right(1), right(2), Ask(z(3), vec![ok(2), ok(3)], Some(1))]),
+            ("right once is not enough", vec![right(1), hears(2, ok(1), true)]),
+            ("right twice under one number is right once", vec![right(1), right(1), hears(2, ok(1), true)]),
+            ("a wrong one between two right ones", vec![right(1), hears(2, ok(9), true), right(3), hears(4, ok(9), true)]),
+            ("a wrong one, then a silence: the silent one's number is chance", vec![hears(1, ok(9), true), silence(2), hears(3, ok(2), true)]),
+            ("ACK frames count, frames with data do not", vec![
+                right(1),
+                right(2),
+                Ask(status(3), vec![status(0)], Some(0)),
+                Ask(z(4), vec![ok(9), ok(4)], Some(1)),
+                silence(5),
+                Ask(status(6), vec![status(0)], Some(0)),
+            ]),
+            ("a NAK behind a silence, where nothing counts", vec![silence(1), hears(2, nak(), true)]),
+            ("a NAK behind a silence, where the numbers count: twice nobody's, then read as before", vec![
+                right(1), right(2), silence(3), hears(4, nak(), false), hears(5, nak(), false), hears(6, nak(), true),
+            ]),
+            ("an answer between them starts that count again", vec![
+                right(1), right(2), silence(3), hears(4, nak(), false), right(5), silence(6),
+                hears(7, nak(), false), hears(8, nak(), false), hears(9, nak(), true),
+            ]),
+            ("an answered command ends the doubt", vec![right(1), right(2), silence(3), right(4), hears(5, nak(), true)]),
+            ("2 minutes end the doubt", vec![right(1), right(2), silence(3), Later, hears(4, nak(), true)]),
+            ("a printer that gives no number back in the place of one that did", vec![right(1), right(2), Opened, hears(3, ok(9), true)]),
+            ("the same without the port opened anew: two commands in doubt, no more", vec![
+                right(1), right(2), hears(3, ok(9), false), hears(4, ok(9), false), hears(5, ok(9), true),
+            ]),
+            ("a late answer through a port that was opened anew", vec![right(1), right(2), silence(3), Opened, Ask(z(4), vec![ok(3), ok(4)], Some(1))]),
+        ];
+        for (name, steps) in table {
+            let mut numbers = DeviceNumbers::default();
+            for (i, step) in steps.into_iter().enumerate() {
+                match step {
+                    Opened => numbers.line_opened(),
+                    Later => numbers.given_up.iter_mut().for_each(|c| c.at = c.at.checked_sub(DOUBT).unwrap()),
+                    Ask(request, came, which) => {
+                        assert_eq!(ask(&mut numbers, &request, &came), which.map(|w| came[w].clone()), "{name}, step {i}")
+                    }
+                }
+            }
+        }
     }
 
     #[test]
     fn the_reading_goes_on_past_an_earlier_commands_answer() {
-        let mut c = HeuristicCollector::new(&data(0x25, 0x7c), false);
+        let mut numbers = proven(false);
+        let mut c = HeuristicCollector::new(&data(0x25, 0x7c), &mut numbers);
         assert_eq!(c.push(&data(0x24, 0x20)), Collect::More, "a status that came late is no answer to a Z");
-        assert!(!c.unclear, "it says whose it is");
         assert_eq!(c.push(&[NAK]), Collect::More, "and behind it a NAK may be anybody's");
-        assert!(c.unclear);
         let refused = ack(0x25, 0x32);
         assert_eq!(c.push(&refused[..3]), Collect::More);
         assert_eq!(c.push(&refused[3..]), Collect::Frame);
@@ -470,7 +715,8 @@ mod tests {
     fn a_nak_byte_inside_a_payload_is_not_a_rejection() {
         // ⚠ Only a NAK that is the WHOLE first read is a rejection. 0x15 is a perfectly ordinary
         // data byte, and treating it as a refusal mid-answer would abort a valid receipt.
-        let mut c = HeuristicCollector::new(&[], false);
+        let mut numbers = DeviceNumbers::default();
+        let mut c = HeuristicCollector::new(&[], &mut numbers);
         assert_eq!(c.push(&[0x01, NAK, 0x32]), Collect::More);
         assert_eq!(c.push(&[TERMINATOR]), Collect::Frame);
         assert_eq!(c.bytes().len(), 4);
