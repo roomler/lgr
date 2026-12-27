@@ -320,6 +320,12 @@
       "closeAsking": "Das LGR-Fenster wird zum Schließen aufgefordert. Stellt es eine Frage, beantworten Sie sie dort.",
       "closeLoses": "Das LGR-Fenster antwortet nicht. Steht darin eine Frage, beantworten Sie diese. Wird es von hier aus geschlossen, geht verloren, was darin nicht fertig ist: ein Warenkorb, ein gerade begonnener Verkauf, ein Formular.",
       "closeAnyway": "Trotzdem schließen"
+    },
+    "closing": {
+      "title": "LGR schließen?",
+      "text": "Die Seite im LGR-Fenster antwortet nicht. Wird es jetzt geschlossen, geht verloren, was darin nicht fertig ist: ein Warenkorb, ein gerade begonnener Verkauf, ein Formular. Steht im LGR-Fenster eine Frage, gehen Sie zurück und beantworten Sie diese.",
+      "yes": "Trotzdem schließen",
+      "no": "Zurück"
     }
   }
 }

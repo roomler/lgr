@@ -19,6 +19,7 @@
 mod back_desk;
 mod bridge;
 mod check;
+mod closing;
 mod diagnostics;
 mod discovery;
 mod enroll;
@@ -1000,12 +1001,12 @@ fn start_turn_reporter(app: &AppHandle) {
             if stored_registered() && (window_moved || word || busy_moved || check_due || back_due) {
                 let url = settings::load(&handle).server_url;
                 let version = handle.package_info().version.to_string();
-                let extras = report_extras(&handle);
+                let mut extras = report_extras(&handle);
                 told_busy = busy;
                 if extras.check.is_some() {
                     check_said = Some(std::time::Instant::now());
                 }
-                match enroll::report_self_with(&url, &version, &bridge::visible_ports(), None, &extras) {
+                match send_report(&handle, &url, &version, &bridge::visible_ports(), None, &mut extras) {
                     Ok(reported) => {
                         back_desk::heard(&Here(&handle), &extras, &reported);
                     }
@@ -1015,6 +1016,23 @@ fn start_turn_reporter(app: &AppHandle) {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     });
+}
+
+/// A report to the hub. #1671: one refused for a word the hub does not know goes again at once, without that word.
+fn send_report(
+    app: &AppHandle,
+    url: &str,
+    version: &str,
+    ports: &[String],
+    recovery: Option<&update::RecoveryReport>,
+    extras: &mut update::ReportExtras,
+) -> Result<enroll::SelfReported, enroll::EnrollError> {
+    let answer = enroll::report_self_with(url, version, ports, recovery, extras);
+    if !answer.as_ref().is_err_and(|e| back_desk::refused(&Here(app), extras, &e.0)) {
+        return answer;
+    }
+    extras.turn = None;
+    enroll::report_self_with(url, version, ports, recovery, extras)
 }
 
 /// Install a version the hub offered, if now is a safe moment (FR-14.28).
@@ -1908,8 +1926,8 @@ fn start_presence(app: &AppHandle) {
                     let recovery = update::load_state(&reporter).report;
                     let logger = &reporter.state::<AppState>().logger;
                     // B56: the report's number, the window, the word of the turn and the wait.
-                    let extras = report_extras(&reporter);
-                    match enroll::report_self_with(&url, &version, &ports, recovery.as_ref(), &extras) {
+                    let mut extras = report_extras(&reporter);
+                    match send_report(&reporter, &url, &version, &ports, recovery.as_ref(), &mut extras) {
                         Ok(reported) => {
                             back_desk::heard(&Here(&reporter), &extras, &reported);
                             match reported.start_path {
@@ -2481,6 +2499,24 @@ fn quit(app: &AppHandle) {
     app.exit(0);
 }
 
+/// #1671: what a person closed is closed, and nothing in the LGR window waits any more: `closing::person_closes`
+/// asked its page, or there was no such window.
+pub(crate) fn person_closed(app: &AppHandle, what: closing::What) {
+    match what {
+        closing::What::Lgr => app.state::<AppState>().logger.info("lgr-web: closed"),
+        closing::What::Main => {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.hide();
+            }
+        }
+        // (on the main thread, where the tray's menu always ran it)
+        closing::What::Quit => {
+            let on = app.clone();
+            let _ = app.run_on_main_thread(move || quit(&on));
+        }
+    }
+}
+
 /// #344 — off Windows, a logout or a shutdown ends the app with SIGTERM, a closed terminal with
 /// SIGHUP, Ctrl+C with SIGINT. Left at their default, each kills the process where it stands: no
 /// `RunEvent::Exit`, so an ephemeral desktop never leaves (its row waits for the hub's reaper,
@@ -2786,19 +2822,19 @@ fn main() {
                 // it — a hidden window holding a signed-in cloud session is how a till shows
                 // the previous shift's user.
                 //
-                // `lgr-web` closing is just the person closing the app window: let it be
-                // DESTROYED, which is Tauri's default. Hiding it and preventing the close —
+                // `lgr-web` closing is just the person closing the app window: it is DESTROYED,
+                // never hidden. Hiding it and preventing the close —
                 // which is what this handler did to every window — left exactly the signed-in
                 // hidden webview the rule above exists to prevent, and it could never be
                 // reopened because `web::open` would find it and merely focus it.
+                //
+                // ⚠ #1671: either way its page is asked first, or a cart in it is gone without a word.
                 let app = window.app_handle();
-                if window.label() == web::WEB_LABEL {
-                    app.state::<AppState>().logger.info("lgr-web: closed");
-                    return;
-                }
-                web::close(app);
-                let _ = window.hide();
+                let what = if window.label() == web::WEB_LABEL { closing::What::Lgr } else { closing::What::Main };
                 api.prevent_close();
+                if !web::person_closes(app, what) {
+                    person_closed(app, what);
+                }
             }
         })
         .build(tauri::generate_context!())
@@ -2866,7 +2902,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                     let _ = open_in_os(app, &dir.to_string_lossy());
                 }
             }
-            "quit" => quit(app),
+            // (with nothing open it quits right here, as a signal does; `quit` itself asks nobody)
+            "quit" if !web::person_closes(app, closing::What::Quit) => quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {

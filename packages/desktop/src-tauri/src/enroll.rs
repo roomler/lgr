@@ -427,7 +427,8 @@ pub fn report_self_as(
         .json(&body)
         .send()?;
     if !res.status().is_success() {
-        return Err(EnrollError("report_failed".into()));
+        let status = res.status().as_u16();
+        return Err(EnrollError(report_refusal(status, &res.text().unwrap_or_default()).into()));
     }
 
     let answer = res.json::<SelfResponse>().ok();
@@ -445,6 +446,19 @@ pub fn report_self_as(
     keystore::update(&dir, |s| moved = refresh_assignment(s, assignment).1)
         .map_err(|_| EnrollError("cannot_store_record".into()))?;
     Ok(SelfReported { start_path: moved, recovery_received, turn, check, back })
+}
+
+/// #1671: the hub does not know the word of the turn that the report carried, and refused the whole report for it.
+pub const WORD_UNKNOWN: &str = "turn_word_unknown";
+
+/// What a refused report says. ⚠ Only a refusal that names the word's own `step` is of a word the hub does not know
+/// (`validationMessage` in `spa-fallback.ts`, the same since before the turn); every other is a report to send again.
+fn report_refusal(status: u16, body: &str) -> &'static str {
+    let says = serde_json::from_str::<serde_json::Value>(body).ok().and_then(|v| v["message"].as_str().map(str::to_string));
+    match says {
+        Some(m) if status == 422 && m.starts_with("Invalid field \"turn.step\":") => WORD_UNKNOWN,
+        _ => "report_failed",
+    }
 }
 
 /// The body of `PUT /self`.
@@ -717,6 +731,24 @@ pub fn rotate_key(server_url: &str, app_version: &str) -> Result<(), EnrollError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refusal_that_names_the_words_step_is_of_a_word_the_hub_does_not_know() {
+        // `unit/desktop-word-unknown.test.ts` holds the hub to this answer.
+        let of = |status, message: &str| report_refusal(status, &serde_json::json!({ "message": message }).to_string());
+        assert_eq!(of(422, "Invalid field \"turn.step\": Expected union value"), WORD_UNKNOWN);
+        for (status, message) in [
+            (422, "Invalid field \"turn.turn\": Expected string"),
+            (422, "Invalid field \"turn.reason\": Expected string length less or equal to 64"),
+            (422, "Invalid field \"appVersion\": Expected string"),
+            (422, "Invalid request"),
+            (500, "Invalid field \"turn.step\": Expected union value"),
+            (401, "desktop_token_expired"),
+        ] {
+            assert_eq!(of(status, message), "report_failed", "{status} {message}");
+        }
+        assert_eq!([report_refusal(422, ""), report_refusal(422, "<html>turn.step</html>")], ["report_failed"; 2]);
+    }
 
     #[test]
     fn a_record_that_appears_a_moment_later_is_registered_not_refused() {

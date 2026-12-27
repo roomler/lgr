@@ -1438,6 +1438,47 @@ fn a_way_back_alone_that_did_not_take_opens_the_printer() {
     assert!(bridge.command_runs());
 }
 
+/// #1671: the shop's server went back to a version from before `back_not_made`, and refuses the report that says it.
+#[test]
+fn a_word_the_hub_does_not_know_is_dropped_and_not_said_again() {
+    let unknown = crate::enroll::WORD_UNKNOWN;
+    let says = |r: &Run| ReportExtras { turn: change(r, |t| t.report(None, None)).turn, ..Default::default() };
+    // A way back called off while its yes was lost, on the till's own turn: that turn's check goes on.
+    let w = world(Fault::None, 0);
+    let own = HeldTurn { step: HeldStep::Started, not_made: Some(way_back::CALLED_OFF.into()), ..HeldTurn::confirmed("T1", Y, 0) };
+    let keep = |h: &HeldTurn| update::change_turn_at(&update::turn_path(&w.dir), |t| t.held = Some(h.clone())).1.unwrap();
+    keep(&own);
+    let r = w.run(Y);
+    let said = says(&r);
+    assert_eq!(said.turn.as_ref().map(|t| t.step), Some(WordStep::BackNotMade));
+    // Refused for another reason: said again, as before.
+    for why in ["report_failed", "server_timeout", "turn_failed", ""] {
+        assert!(!refused(&r, &said, why), "{why}");
+        assert_eq!(says(&r).turn, said.turn);
+    }
+    assert!(refused(&r, &said, unknown));
+    let held = w.state().held.unwrap();
+    assert_eq!((held.step, held.not_made, says(&r).turn), (HeldStep::Started, None, None));
+    // The other report carried it too: nothing more happens.
+    assert!(refused(&r, &said, unknown) && w.state().held.is_some());
+    assert!(!refused(&r, &ReportExtras::default(), unknown), "a report with no word");
+
+    // One whose installer ended: the turn is over here, its printer open, and the till may ask for one again.
+    keep(&HeldTurn { step: HeldStep::GoingBack, not_made: Some("installer_ended".into()), ..own.clone() });
+    let r = w.run(Y);
+    r.bridge.hold_now();
+    assert!(refused(&r, &says(&r), unknown));
+    assert_eq!((w.state().held, r.bridge.command_runs(), says(&r).turn), (None, true, None));
+
+    // No word is made of another's end: a turn given back is not followed by one more word.
+    let mut asked = HeldTurn::asked_back("T2", &AskedBack::new("a1", BackBy::Person, Y, X), true, 0);
+    asked.word = Some(TurnWord::give_back("T2"));
+    keep(&asked);
+    let r = w.run(Y);
+    assert!(refused(&r, &says(&r), unknown));
+    assert_eq!((w.state().held, says(&r).turn), (None, None));
+}
+
 /// What is left in `main.rs`: one call for each, and nothing decided there.
 #[test]
 fn the_app_only_calls() {
@@ -1449,6 +1490,10 @@ fn the_app_only_calls() {
     once("back_desk::heard(&Here(&handle), &extras, &reported);", 1);
     once("back_desk::heard(&Here(&reporter), &extras, &reported);", 1);
     once("back_desk::answer_due(&Here(&handle), now,", 1);
+    // #1671: both reports go through `send_report`, which sends one refused for its word again without it.
+    once("match send_report(", 2);
+    once("back_desk::refused(&Here(app), extras, &e.0)) {\n        return answer;\n    }\n    extras.turn = None;\n    enroll::report_self_with(", 1);
+    once("enroll::report_self_with(", 2);
     once("let window_moved = back_desk::window_is(&Here(&handle), open);", 1);
     once("set_window(", 2);
     // The LGR window closes for a way back by a person's press alone, and only as `close_window` says.
