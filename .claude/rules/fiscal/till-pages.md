@@ -132,6 +132,16 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `OrgApp` row for `pos` is simply never read, whichever way it was set: `pos.*` alone decides who sees
   the till now.
 
+## When the sale page reads its printer (FR-20.134, #1281)
+
+`web/.../pos/device-reads.ts` decides when, `readPrinter` in `PosTerminalView` is the one read.
+
+- ⚠ **The minute of 2 second reads runs from the moment the printer went, never from the last read that found it away**: a printer off
+  all day would be asked for every 2 seconds all day. A sale refused for it begins the minute again.
+- ⚠ **Never two reads at once** (`look` waits for the one under way and then reads anew): in the ingress's hold a read takes tens of
+  seconds, and an older answer that lands last greys the pay button. Ask through `printerReads`, never `readPrinter` itself.
+- A repeat of a failed read in that minute is quiet (`quietly`), or a server that is away is an error toast every 2 seconds.
+
 ## The sale page takes the build served by itself (FR-20.129, #1293)
 
 `web/.../pos/take-build.ts` decides when, `use-take-build.ts` is its page; every other page keeps `stale.ts`'s built rule.

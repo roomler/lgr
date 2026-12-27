@@ -317,6 +317,12 @@ their next write or the backfill, whose config declares the parts, puts them bac
   (`loadFailureOf`). A link built as a string from a missing id (`` `/invoicing/invoices/${row.id}/edit` ``) opens an
   edit form whose `:id` is the text "undefined"; a link by name cannot, since vue-router refuses a missing param.
   So build a link by name, or give none when its id is missing. `unit/missing-record-id.test.ts` holds the way.
+- ⚠ **The HTTP client sends a request again by itself for one answer only** (FR-20.134): a 503 whose code is `server_updating`, which
+  the ingress of a shop's server gives a request it never sent (`server/src/ingress.rs#HOLD_CODE`). After its `Retry-After`, 5 seconds
+  at most, twice at most, with the same key, and only as the same person in the same org. ⚠ Never by the status or `Retry-After`
+  alone: an org's address answers 503 with one after a sale that may have run (`address_offline`). ⚠ Nothing but the ingress may say
+  the code, or a sale is booked twice (`unit/server-updating.test.ts`). ⚠ It goes only to a client whose `Accept` names JSON and no
+  page: LGR Desktop reads any code it does not know as "refused", and tries once a minute.
 - Each module (`web/src/modules/<id>`) imports `ui-shell` for the shared app shell (top bar, app switcher, org selector, user menu)
 - Each module imports `ui-shared` for composables, Vuetify/i18n plugins
 - Each module declares its routes in its manifest; `web` composes them into the one router

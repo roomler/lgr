@@ -4508,3 +4508,31 @@ The lanes of B62 hold a page and a server of two versions, and the closing revie
   installer's and the report of its version are refused as well (401). A 0.1.18 installed by hand on that till is refused too, since its
   row still says 0.1.17. Every shell from 0.1.5 to 0.1.18 asks for the credential first. What brought it back was a new code, or the
   minimum lowered. The floor waits for a till below it that can still update.
+
+## A request the hold never sent is sent again by the page (2026-12-27, FR-20.134, B50 steps 1 and 4, #1281)
+
+The hold answers 503 to a request that waited its 10 seconds in vain, that found it full, or whose body is too large to keep. None of
+them reached the API. The page showed an error, and the cashier pressed again.
+
+- **The 503 names itself**: `{ code: 'server_updating', detail }`, from the shop's network, the console and the tunnel alike
+  (`ingress.rs#not_sent_body`). The web app's client sends the request again after its `Retry-After`, 5 seconds at most and twice at
+  most, with the same headers and key (`useHttpClient.ts#resendAfter`). Only the last answer reaches the page, in the reader's words.
+  In all a press waits up to 40 seconds.
+- **Only the code counts.** `Retry-After` alone does not: lgrai.app gives `address_offline` with one when a server's link drops, also
+  after the server had the sale (B49's review, F5).
+- **The code goes to a client that asks for JSON and for no page**, as the tunnel's notices do. The first form sent it to everyone. LGR
+  Desktop's credential request hands on any code it gets, and its presence reads one it does not know as a refusal: "Signed out",
+  and one try a minute, where the plain words are read as a server that is away and tried again within seconds. A page load gets the
+  sentence, not JSON.
+- **The sentence is in `detail`, not in `message`.** A page from before this shows a `message` as it is, so a Bulgarian till would read
+  English where it says its own words today.
+- **Not sent again** when the tab meanwhile belongs to another person or another org, or its caller gave the request up. A download
+  (a blob) carries its refusal unread, so it is not sent again either.
+- **Who else reads that 503**: LGR Desktop (its credential, its bridge, its report, the check after an update), the page's health
+  question, its session refresh, the PIN pad and the till's word, and the field tests' gap probe. None asks for JSON, none uses this
+  client, and each gets the plain words of before, so a retry hides nothing from them. The supervisor's log still has a line for each try.
+- **The sale page reads its printer every 2 seconds for a minute after it went away** (`pos/device-reads.ts`), or after a sale was
+  refused for it, then every 15 again. A printer that is off all day costs lgrai.app 26 reads more, once, beside the 240 an hour that
+  the page makes as it is. One that comes and goes without end costs at most 30 a minute from its till.
+- Tests: `unit/server-updating`, `unit/device-reads`, `ingress.rs` and `tunnel.rs`, `e2e/till-held-sale`, `e2e/pos-printer-gate`.
+- Not built here: a sale that outlives its page, and the devices of an API that was ended hard (steps 2 and 3).

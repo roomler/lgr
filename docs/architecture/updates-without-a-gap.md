@@ -377,7 +377,7 @@ and the new API serves it.
 
 **The sale page sees it late, or not at all.** When the desktop app holds the device, the page
 reads whether it is connected every 15 seconds, but not while its tab is hidden, and at once after
-a sale refused for it (`refreshConnectedElsewhere`, `PosTerminalView.vue`). While it reads the
+a sale refused for it (`readPrinter`, `PosTerminalView.vue`). While it reads the
 device away, it says the printer is not connected and greys the pay button (`saleBlocked`). So the
 device shows as away only
 if a read falls in the seconds it was away, and then until the next read: up to 15 seconds after
@@ -404,6 +404,12 @@ waits three budgets of 10 seconds in the hold and two `Retry-After`s of at most 
 that gets through waits a few more seconds for its device. Only a device that is not back within the 5 seconds makes
 the till say, for up to about 15 seconds, that the printer is not connected, and then it sells
 again by itself. Nothing is sold or printed twice.
+
+**Two parts of what follows are built** (FR-20.134, #1281): the hold's 503 names itself and the client
+sends such a request again (`ingress.rs#not_sent_body`, `useHttpClient.ts#resendAfter`), and the page reads
+its device every 2 seconds for a minute after it went away (`pos/device-reads.ts`). What this part says of
+today is of before them. The code goes only to a client whose `Accept` names JSON and no page: the
+desktop app reads a code it does not know as a refusal, and must go on reading the plain words.
 
 **What the design asks.** The hold's 503 names itself, and the client sends such a request again
 by itself, with the same key. A held request whose client has gone is dropped. An unanswered sale
