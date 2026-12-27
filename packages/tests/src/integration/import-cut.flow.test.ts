@@ -470,12 +470,23 @@ describe('a half that a release before this one left', () => {
       await settle()
       expect(await state(w)).toEqual(expected)
     }
+    // One of its two warehouses gave its goods: the other one does too, whatever the second import asks.
+    const part = await world(), begun = kind.item(part)
+    await leave(part, begun.mapped, 1)
+    expect((await run(part, kind, { ...begun, options: { adjustStock: false } })).ok).toBe(true)
+    await settle()
+    expect(await state(part)).toEqual(expected)
     // Other figures, or one a person has worked on: named. One of the old register's copies has no end and is whole.
     const w = await world(), other = kind.item(w), worked = kind.item(w), copied = kind.item(w), young = kind.item(w)
     await leave(w, { ...other.mapped, total: 61 }, 0)
     const s = await leave(w, worked.mapped, 0)
     await AuditLog.create({ orgId: w.orgId, userId: w.uid, action: 'update', module: 'invoicing', entityType: 'invoice', entityId: s._id, timestamp: new Date() } as any)
-    for (const item of [other, worked]) {
+    // The same of one that carries the lease of this version's import.
+    const leased = kind.item(w), returned = kind.item(w), lease = { leaseUntil: new Date(0) }
+    const l = await leave(w, leased.mapped, 0, lease)
+    await AuditLog.create({ orgId: w.orgId, userId: w.uid, action: 'update', module: 'invoicing', entityType: 'invoice', entityId: l._id, timestamp: new Date() } as any)
+    await leave(w, returned.mapped, 0, { ...lease, register: { origin: 'import', stornoState: 'partial' } })
+    for (const item of [other, worked, leased, returned]) {
       const r = await run(w, kind, item)
       expect([r.ok, r.unfinished, warningKey(r.error!)?.key]).toEqual([false, true, 'partChanged'])
     }

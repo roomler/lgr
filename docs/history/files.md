@@ -254,6 +254,13 @@ with it since stands. A half of an earlier version is finished, or named with wh
 - The lab found the worst of them (B47): an invoice stood as `sent` with its goods on the shelf, and no later import healed it. One
   that an earlier version left so is known by three things: it was imported, its trail is empty (the import wrote its entry last),
   and no movement of it stands for a warehouse it should. It is named and not healed: a person may have moved the goods by hand since.
+- The first version wrote a till day's sale before anything held the claim, and took it back where its goods failed. An import that
+  stood still for two minutes at that write then left the day twice, and one whose commit was stored and never answered took back a
+  sale whose goods had left. Both are gone with the sale in the transaction of its goods: nothing is taken back any more.
+- A cut between the draw of a till day's number and its write lost the number, before this change too: a gap in CS, which the
+  daily digest shows only between two numbers of one day. The number is now drawn in the write.
+- Named, not mended: a till day whose goods a person moved by hand after the cut is finished, and its goods leave again (nothing
+  on the sale can tell; the review says that the import finishes it). An invoice voided and imported again still meets its own number.
 - Opening stock is not in it (#1302).
 
 - ⚠ **A document of an import is booked in one transaction**: a stock document's movements and their confirm
@@ -264,12 +271,17 @@ with it since stands. A half of an earlier version is finished, or named with wh
 - ⚠ **One import at a time has a document in hand** (`import-claim.ts`): a lease under the document's own key among the
   scheduler leases, renewed while it works, and held again in the transaction that books (`hold`). Whoever holds it is
   the only import there is, so a half it finds is nobody's. It lapses after two minutes, or at a master's next start.
-- ⚠ **A till day is still made in steps**, the register's: its goods in one transaction, then its number. `leaseUntil` on
-  the sale says that it is being made; the next import finishes it (`finishCashSale`). A copy of the old register has no
+- ⚠ **A till day is made in three steps** (`persist.ts`): the sale with its goods in one transaction, its number, its end.
+  `leaseUntil` on the sale says that it is being made; the next import finishes it (`finishCashSale`). ⚠ Never write the
+  sale before that transaction holds the claim, and never take it back after: an import that woke up late left the day
+  twice, and one whose commit was answered by nobody moved its goods twice. A copy of the old register has no
   `completedAt` either and is whole: never read that field alone.
+- ⚠ **Its CS number is drawn in the transaction that writes it on the sale** (`completeSale`), a short one of its own: the
+  tills draw from the same counter. Drawn before it, a cut between the two is a gap in a legal series.
 - ⚠ **What is half made is finished only where nobody can have meant it** (`standing.ts`): made more than two minutes ago,
   not saved since, nothing in the trail. Everything else is named with what is missing and where (`unfinished`), never
-  "already booked"; a draft invoice is always named, since its issue draws a legal number. An `unfinished` document does
+  "already booked"; a draft invoice is always named, since its issue draws a legal number. ⚠ And never the other way: where
+  the goods have moved every way they go, or the invoice is issued, a draft beside it is no half, and the document is whole. An `unfinished` document does
   not mark its file `superseded`, except a draft that another file made.
 
 ## Google Drive: one owned root folder (2026-09-09; split 2026-09-15)

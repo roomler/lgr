@@ -30,7 +30,6 @@
  * from `fiscal/*` — `services` must not import it), the session the sale rings into, the request's
  * key, and the user.
  */
-import type { ClientSession } from 'mongoose'
 import { Invoice, POSSession, StockMovement } from 'db/models'
 import { roundCents, tillLineAmounts } from 'config/pos-totals'
 import { getRepos } from '../../context.js'
@@ -854,13 +853,12 @@ export type InsertOutcome = { inserted: any } | { existing: any }
 
 /**
  * Insert a new cash-register document: under its key's placeholder when keyed, otherwise under its number; a till
- * day of the past under its history series' (`opts.number`, drawn at each attempt: #1321). A number taken is retried.
- * With `opts.session` (#1563) the caller's transaction starts again instead: a duplicate key has aborted it.
+ * day of the past under its history series' (`opts.number`, drawn at each attempt: #1321). A number taken is retried; in a caller's transaction (`session`, #1563) by its own next run.
  */
 export async function insertRegisterDocument(
   orgId: string,
   document: Record<string, any>,
-  keyed?: { key: string; hash: string }, opts: { number?: () => Promise<string>; session?: ClientSession } = {},
+  keyed?: { key: string; hash: string }, opts: { number?: () => Promise<string>; session?: import('mongoose').ClientSession } = {},
 ): Promise<InsertOutcome> {
   // FR-20.81: refused before the insert, never at the number after it (a storno's caller gives its
   // claim back on any throw from here).
@@ -885,8 +883,7 @@ export async function insertRegisterDocument(
       ...(!keyed && document.type === 'cash_sale' && document.register?.sessionId ? { leaseUntil: new Date(Date.now() + LEASE_MS) } : {}),
     }
     try {
-      const [made] = await Invoice.create([fields], opts.session ? { session: opts.session } : {})
-      return { inserted: made!.toObject() }
+      return { inserted: (await (opts.session ? new Invoice(fields).save({ session: opts.session }) : Invoice.create(fields))).toObject() }
     } catch (e: any) {
       lastErr = e
       if (e?.code !== 11000 || opts.session) throw e
