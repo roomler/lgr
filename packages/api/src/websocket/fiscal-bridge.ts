@@ -9,8 +9,8 @@
  * Protocol messages:
  *   Browser → Server:
  *     { type: 'fiscal:bridge:register', deviceNumber, orgId, warehouseId, token, takeover? }
- *     { type: 'fiscal:response', commandId, frame: base64 }
- *     { type: 'fiscal:response:error', commandId, error: string }
+ *     { type: 'fiscal:response', commandId, frame: base64, dropped? }   (`dropped`: what was not taken as its answer, #1664: `noteDropped`)
+ *     { type: 'fiscal:response:error', commandId, error: string, dropped? }
  *
  *   Server → Browser:
  *     { type: 'fiscal:bridge:registered', deviceNumber, manufacturer }
@@ -53,6 +53,7 @@ import type { FiscalExchangeOptions } from 'fiscal/types'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { askAfterRegistration } from './till-printer-ask.js'
 import { hubMarks } from 'fiscal/hub-read'
+import { noteDropped } from 'fiscal/late-answers'
 import { requestVia } from '../front/front-guard.js'
 import { logger } from 'services/logger'
 import { randomUUID } from 'crypto'
@@ -176,13 +177,14 @@ type DesktopPrincipal = {
   deviceIds: string[]
 }
 
-/** Pending command responses: commandId → { resolve, reject, timer, ws } */
+/** Pending command responses: commandId → { resolve, reject, timer, ws, frame } */
 const pendingCommands = new Map<string, {
   resolve: (data: Buffer) => void
   reject: (err: Error) => void
   timer: ReturnType<typeof setTimeout>
   /** The bridge the command went to — a disconnect must only fail its own commands. */
   ws: any
+  frame: Buffer
 }>()
 
 /** Device number + org stored per WS connection, keyed by `socketKey` */
@@ -261,7 +263,7 @@ function createSendCommand(ws: any): (frame: Buffer, opts?: FiscalExchangeOption
         reject(new Error(`Fiscal bridge command timeout (${timeoutMs}ms)`))
       }, timeoutMs)
 
-      pendingCommands.set(commandId, { resolve, reject, timer, ws })
+      pendingCommands.set(commandId, { resolve, reject, timer, ws, frame })
 
       try {
         ws.send(JSON.stringify({
@@ -585,28 +587,14 @@ export async function handleMessage(ws: any, raw: any) {
       // #1222: whatever fails in it is answered with a code the bridge tries again on, and its socket closed.
       return registerBridge(ws, msg).catch((e: unknown) => registrationFailed(ws, e))
 
-    case 'fiscal:response': {
-      const { commandId, frame } = msg
-      const pending = pendingCommands.get(commandId)
-      if (pending) {
-        clearTimeout(pending.timer)
-        pendingCommands.delete(commandId)
-        pending.resolve(Buffer.from(frame, 'base64'))
-      }
+    case 'fiscal:response':
+      answered(msg)?.resolve(Buffer.from(msg.frame, 'base64'))
       break
-    }
 
-    case 'fiscal:response:error': {
-      const { commandId, error } = msg
-      heardFrom(commandId) // #1649: a question, not a command: a shell answers its empty frame so
-      const pending = pendingCommands.get(commandId)
-      if (pending) {
-        clearTimeout(pending.timer)
-        pendingCommands.delete(commandId)
-        pending.reject(new Error(refusedInWords(error) || 'Browser fiscal bridge error'))
-      }
+    case 'fiscal:response:error':
+      heardFrom(msg.commandId) // #1649: a question, not a command: a shell answers its empty frame so
+      answered(msg)?.reject(new Error(refusedInWords(msg.error) || 'Browser fiscal bridge error'))
       break
-    }
 
     case 'ping':
       answerPing(ws, wsAuthMap.get(socketKey(ws))?.principal, msg.giveBack)
@@ -616,6 +604,16 @@ export async function handleMessage(ws: any, raw: any) {
       logger.warn({ msgType: msg.type, keys: Object.keys(msg) }, 'Fiscal bridge: unknown message type')
       ws.send(JSON.stringify({ type: 'fiscal:bridge:error', message: `Unknown message type: ${msg.type}` }))
   }
+}
+
+/** The command a bridge has answered: it waits no more. */
+function answered({ commandId, dropped }: any) {
+  const pending = pendingCommands.get(commandId)
+  if (!pending) return undefined
+  clearTimeout(pending.timer)
+  pendingCommands.delete(commandId)
+  if (Array.isArray(dropped)) noteDropped(wsDeviceMap.get(socketKey(pending.ws))?.deviceId, pending.frame, 'till', dropped)
+  return pending
 }
 
 /** A bridge's registration (`fiscal:bridge:register`): authenticate it, route the device it names, and answer it. */

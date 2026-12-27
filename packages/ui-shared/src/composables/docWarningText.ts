@@ -98,6 +98,10 @@ const ROWS: Row[] = [
   ['duplicateIssued', /^already issued (?:\(|— )(?<number>[^)]+)\)?$/],
   ['duplicateDay', /^already imported \([^)]*\) (?:\(|— )(?<number>[^)]+)\)?$/],
   ['duplicateBooked', /^already booked \([^)]*\) (?:\(|— )(?<number>[^)]+)\)?$/],
+  // #1700: one of its number is here, and nobody can tell whose, or whether it is this one; the last where its number is not said.
+  ['supplierUnsure', /^a document with this number is here, and it could not be told whether its supplier is the same(?:: (?<differs>[a-z ,]+?))? (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['paperUnsure', /^a document with this number is here, and it may be this same paper(?:: (?<differs>[a-z ,]+?))? (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['supplierUnsureHere', /^a document with this number is here, and it could not be told whether its supplier is the same$/],
   // #1563, `doc-import/standing.ts`: what is in the system and not whole, in the review and in the import's answer.
   ['partDraft', /^imported as a draft, its goods have not moved (?:\(|— )(?<number>[^)]+)\)?$/],
   ['partMovement', /^booked in part, its goods that go the other way have not moved (?:\(|— )(?<number>[^)]+)\)?$/],
@@ -122,10 +126,24 @@ export function warningKey(warning: string): { key: string; params: Record<strin
   return null
 }
 
+/** #1700: the review asks whose document this is: it is not said to be in the system already. */
+export const asksSupplier = (warnings: string[] | null | undefined): boolean => !!warnings?.some(w => /^(?:supplier|paper)Unsure/.test(warningKey(w)?.key ?? ''))
+
+/** What differs between the two papers of such a question, or is not known (`dedupe.ts#senders`): its words are under `docImport.differs`. */
+const DIFFERS: Record<string, string> = {
+  'supplier guessed': 'supplierGuessed', 'supplier not read': 'supplierNotRead', 'supplier not on file': 'supplierNotOnFile', 'no supplier in the system': 'noSupplierHere',
+  'supplier name': 'supplierName', 'company number': 'companyNumber', 'the supplier twice on file': 'supplierTwice', 'no supplier number in the system': 'noNumberHere',
+  'the number in the system is another': 'numberChanged',
+  'number as written': 'zeros', date: 'date', total: 'total', goods: 'goods',
+}
+export const DIFFERS_WORDS = DIFFERS
+
 /** The warning in the reader's language. `t` is the component's own. */
 export function warningText(warning: string, t: (key: string, params: Record<string, string>) => string): string {
   const known = warningKey(warning)
   if (!known) return warning
+  const { differs } = known.params
+  if (differs) return t(`docImport.warn.${known.key}`, { ...known.params, differs: differs.split(', ').map(d => (DIFFERS[d] ? t(`docImport.differs.${DIFFERS[d]}`, {}) : d)).join(', ') })
   if (known.key !== 'direction') return t(`docImport.warn.${known.key}`, known.params)
   return t(`docImport.warn.${known.params.is === 'outgoing' ? 'isSale' : 'isPurchase'}`, {})
 }

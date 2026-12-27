@@ -74,7 +74,8 @@ beforeAll(async () => {
   orgId = String(org._id)
   warehouseId = String((await createTestWarehouse(org._id, { isDefault: true, name: 'Main' } as any))._id)
   productId = String((await createTestProduct(org._id, { name: 'Гайка М8', sku: 'GM8' } as any))._id)
-  contactId = String((await createTestContact(org._id))._id)
+  // The other party of the papers below, by its number.
+  contactId = String((await createTestContact(org._id, { type: 'both', taxNumber: '831826092' } as any))._id)
   const signer: any = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
   const admin = await createTestUser(org._id, { role: 'admin', username: 'ija-admin', email: 'admin@ija.test' } as any)
   ids.admin = String(admin._id)

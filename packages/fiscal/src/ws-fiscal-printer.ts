@@ -22,10 +22,11 @@ import type {
   FiscalExchangeOptions,
 } from './types.js'
 import { paymentCode } from './types.js'
-import { buildFrame, formatDatecsDate, formatDatecsDateTime, parseDatecsDateTime, parseResponse, CMD } from './datecs.js'
+import { buildFrame, formatDatecsDate, formatDatecsDateTime, parseDatecsDateTime, parseResponse, CMD, DATECS_NUMBERS } from './datecs.js'
 import { logger } from 'services/logger'
 import { stagedPrint } from './print-stage.js'
 import { assertNotStoodStill } from './device-turn.js'
+import { BridgedCommands, CommandNumbers } from './late-answers.js'
 
 /** No cash on delivery: it is refused, never printed as cash. */
 const PAYMENT_CODE: Partial<Record<FiscalPaymentType, string>> = {
@@ -50,25 +51,19 @@ export type SendCommandFn = (frame: Buffer, opts?: FiscalExchangeOptions) => Pro
  */
 export class WebSocketFiscalPrinter implements IFiscalPrinter {
   private sendCommand: SendCommandFn
-  private seq = 0
+  private commands: BridgedCommands
   private deviceId: string
 
   constructor(sendCommand: SendCommandFn, deviceId: string) {
     this.sendCommand = sendCommand
+    this.commands = new BridgedCommands(
+      (frame, opts) => this.sendCommand(frame, opts), new CommandNumbers(deviceId, DATECS_NUMBERS), seq => buildFrame(seq, CMD.GET_STATUS), assertNotStoodStill,
+    )
     this.deviceId = deviceId
   }
 
-  private nextSeq(): number {
-    this.seq = (this.seq + 1) % 0xFF
-    return this.seq
-  }
-
   private async send(cmd: number, data: string = ''): Promise<string> {
-    await assertNotStoodStill() // #1617
-    const frame = buildFrame(this.nextSeq(), cmd, data)
-    const responseBuffer = await this.sendCommand(frame)
-    const response = parseResponse(responseBuffer)
-    return response.data
+    return parseResponse(await this.commands.ask(seq => buildFrame(seq, cmd, data))).data
   }
 
   async connect(): Promise<void> {

@@ -139,6 +139,8 @@ export interface MappedInvoice {
   type: string
   direction: 'outgoing' | 'incoming'
   contactId?: string
+  /** #1700: the contact was found by a part of its name alone: a guess, which says nothing of whose document this is. */
+  contactGuess?: string
   /** #484: a matched contact's empty fields the document fills, written at commit (`settleMappedContact`). */
   contactFill?: import('./matching.js').ContactFill
   /** #484: a counterparty no contact matched, created at commit after matching it again. */
@@ -210,6 +212,10 @@ export interface MappedMovement {
   fromWarehouseId?: string
   toWarehouseId?: string
   contactId?: string
+  /** #1700: as `MappedInvoice.contactGuess`. */
+  contactGuess?: string
+  /** #1700: the partner the note prints, where no contact is found for it. It tells two suppliers apart, and is not stored. */
+  contactName?: string
   /** #484: the partner's empty fields the note fills, written at commit. A partner is never created. */
   contactFill?: import('./matching.js').ContactFill
   /** Carries the idempotency marker, e.g. "Доставки — 2026-07-27 (stokrazp:3000619107)". */

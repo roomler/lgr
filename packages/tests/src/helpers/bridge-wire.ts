@@ -31,7 +31,7 @@ export function wire(manufacturer: Man, answer: (c: Command, n: number) => Promi
       if (said === false) throw new Error('the device did not answer within 30000 ms')
       if (typeof said === 'string') throw new Error(said)
       const back = manufacturer === 'eltrade' ? Buffer.from(await sim.exchange(frame))
-        : manufacturer === 'tremol' ? buildTremolFrame(1, frame[3], c.cmd === 0x68 ? formatDeviceDateTime(new Date()).replace(' ', ';') : '1') : buildFrame(1, c.cmd - 0x20, dated(c.cmd - 0x20) ?? '12,1,1,1')
+        : manufacturer === 'tremol' ? buildTremolFrame(frame[2] - 0x20, frame[3], c.cmd === 0x68 ? formatDeviceDateTime(new Date()).replace(' ', ';') : '1') : buildFrame(frame[2] - 0x20, c.cmd - 0x20, dated(c.cmd - 0x20) ?? '12,1,1,1')
       await handleMessage(ws, { type: 'fiscal:response', commandId: m.commandId, frame: back.toString('base64') })
     } catch (e: any) {
       await handleMessage(ws, { type: 'fiscal:response:error', commandId: m.commandId, error: e.message })
