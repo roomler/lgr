@@ -4479,6 +4479,21 @@ change for that. Nor for the automatic close, whose 2 minutes for a till to come
 - Proven by `integration/device-wait-handover.flow.test.ts`, and under the real supervisor by `two-real/handover-late.test.ts` (a word
   after 26 s) and `handover-switch.test.ts` (ended in the drain). No till with a real printer was behind either: the lane is owed.
 
+## The update helper switches by a handover (2026-12-27, FR-20.138, B53 step 2, #1284)
+
+The supervisor could hand over since FR-20.127, and nobody asked. Now the helper does, for a version it chose a handover for: the
+backup, the standby with the update lock let go, the mark, the handover, and the service's pointer moved with nothing stopped. A
+handover that is called off leaves in the update state why, what was at work and since when it runs; the version is tried again at the
+supervisor's next wake, from the disk. Three failed tries, or a step that is not marked, make it a restart. Told to serve and failed
+twice, it is on the failed list.
+
+A helper that ends between the mark and the pointer asks at its next start which version serves (rows 16, 52, 68). Found while it
+was built: the supervisor's answer may come later than the time a handover is given, because an API that prints is waited for, so
+the helper reads from the status that the handover is still at work and waits.
+
+No shop sees it: no supervisor says the word of #1285. Not built: the handover in reverse (a version that fails is left by a restart),
+what an earlier window's try left out of the drain (row 60), and the list of what may be misread after a start under the mark (row 16).
+
 ## The kind of a switch, and a gate for each (2026-12-27, FR-20.137, B53 steps 1 and 4, #1284)
 
 An update restarts the server, so it waits until every till session is closed. A handover (FR-20.127) stops no till, but the

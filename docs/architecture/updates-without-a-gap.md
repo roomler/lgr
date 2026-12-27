@@ -222,7 +222,8 @@ standby is started (`standby.rs#prepare`).
 A bundle that says neither is switched to by a restart, as today. So is the first version that
 carries the handover: the supervisor that runs before it cannot make one.
 
-**Steps 7 to 11 are built** (`packages/server/src/handover.rs`, FR-20.127), and nothing asks for them yet. Two
+**Steps 7 to 11 are built** (`packages/server/src/handover.rs`, FR-20.127), and the helper's steps 2, 6 and 12 with
+them (`helper/by_handover.rs`, FR-20.138). No supervisor says the word below yet, so nothing asks for them in a shop. Two
 real APIs under the real supervisor hand over in CI (`packages/tests/src/two-real`). The schedulers are
 paused before the hold begins, so a pause that is refused has held nobody. That the version before starts again, and only once
 the new API's process is gone, is held by one value, which goes with that process and is let go at its end, however the

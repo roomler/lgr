@@ -1,13 +1,15 @@
 ---
 paths:
   - "packages/server/src/{updates,helper,install,night_restart}.rs"
+  - "packages/server/src/switch_asks.rs"
+  - "packages/server/src/helper/**"
   - "packages/server/release.json"
   - "packages/tests/src/unit/supervisor-api-talk.test.ts"
 ---
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: A switch by a handover or by a restart
 
-Part of [`nodes.md`](../nodes.md), the rule of its area: how the helper chooses the kind of a switch, the two gates and the wake (FR-20.137, B53)
+Part of [`nodes.md`](../nodes.md), the rule of its area: how the helper chooses the kind of a switch, the two gates and the wake (FR-20.137, B53), and the switch by a handover (FR-20.138)
 Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md), "The kind of a switch, and a gate for each".
 
 - ⚠ **A handover is chosen only under a supervisor whose status says `restartThatFollows: true`** (`updates.rs#RESTART_THAT_FOLLOWS`,
@@ -28,3 +30,17 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md), 
 - ⚠ **`oldestSupervisor` and `oldestApi` are set by hand** (`packages/server/release.json`), each raised only by a change that an older one
   does not understand. `unit/supervisor-api-talk.test.ts` fails when what the two say to each other changes, and says what to ask.
   Too new costs a restart; too old, a handover that fails in a shop.
+
+The switch itself (`helper/by_handover.rs`; what the supervisor is asked, `switch_asks.rs`):
+
+- ⚠ **Who serves decides, never the answer** (`by_handover.rs#judge`), and never while the status's `handover` is at work: the API
+  before may print for longer than the helper waits for its answer. A mark taken back then stands under a new version that serves a
+  moment later, and the next start of the service brings the old one back.
+- ⚠ **`preparing` stands beside the attempt's mark, `switched` once the service names the version.** A mark with `preparing` not
+  `switched` is a run that ended in between: `turn` settles it BEFORE `reconcile`, which would stop the service to point it.
+- ⚠ **The pipe's two requests name no version.** The service's account may write to the pipe; only the helper writes the state.
+- ⚠ **The last gate, asked while the standby runs, does not hear "too little memory"**: the second API it asks room for is there.
+- **What was at work is no failed try** (`tries`): a shop with a long backup would lose its handovers to a restart in three hours.
+- ⚠ **`Health.version` is the API's (`apiVersion`)**, and a version is never confirmed while `handed_over` (the supervisor is the one
+  before's): its own supervisor has not started yet. It is watched on, past the clean minutes and the deadline (row 80).
+- Each try takes a backup of its own, since the shop has sold since the last; the prepared version stays on disk (`UpdateState::keep`).
