@@ -476,7 +476,7 @@ describe('#1672: the Desktops page says why nothing moves', () => {
     expect((await w.page()).noWayBack!.sort()).toEqual([w.b.id, w.c.id].sort())
     // C, with no printer, passed: B, with one, is still to be the first of those.
     await w.runs(w.c, V)
-    await DesktopRollout.updateOne({ orgId: w.orgId }, { $push: { passed: { desktopId: w.c.id, at: new Date() } }, $inc: { rev: 1 } })
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $push: { passed: { desktopId: w.c.id, at: new Date() } }, $set: { waiting: [] }, $inc: { rev: 1 } })
     expect(await ask(w.b)).toBe('way_back_needed')
     expect((await w.page()).noWayBack).toEqual([w.b.id])
     await stopRollout(w.orgId, V)
