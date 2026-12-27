@@ -9,7 +9,7 @@ import {
 } from 'db/models'
 import { importAnalytics, importChart, importJournalMonth, importOpening, finishImport } from 'services/biz/accounting-books/import.service'
 import { linkBooks } from 'services/biz/accounting-books/link-books.service'
-import { booksOut, BooksOutError, manifestPath, planBooksOut, sealedStoreBundle } from 'services/biz/accounting-books/books-out.service'
+import { BOOKS_OUT_MODELS, booksOut, BooksOutError, manifestPath, planBooksOut, sealedStoreBundle } from 'services/biz/accounting-books/books-out.service'
 import { companyBooksHeldIn } from 'services/biz/accounting-books/books-held'
 import { loadGroupCosts } from 'services/biz/accounting-books/group-cost.service'
 import { purchaseOrgsOf } from 'services/biz/accounting-books/purchases/pairing.service'
@@ -20,10 +20,12 @@ import type { ImportDocument } from 'services/biz/accounting-books/import.types'
 import { compareSalesRegisterOf } from 'services/biz/vat-files/sales-register.service'
 import { applyVatImport, planVatImport } from 'services/biz/vat-files/vat-return.service'
 import { importContracts, importEmployees, importMonth } from 'services/biz/payroll/bg/import.service'
+import { runItemPath } from 'services/biz/personal-data/crypto'
 import { forOrg } from 'services/biz/personal-data/personal-data.service'
-import { personalDataHeldIn } from 'services/biz/personal-data/sealed-paths'
+import { PERSONAL_DATA_MODELS, personalDataHeldIn } from 'services/biz/personal-data/sealed-paths'
 import { generateBackupKeyPair } from 'services/biz/backup/backup-crypto'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
+import { BOOKS_NEVER_CLONED } from 'services/biz/org-clone/policy'
 import { preflightMove } from 'services/biz/move/move.service'
 import { setupTestDB, teardownTestDB, testDbUri } from '../setup'
 import { createTestContact, createTestInvoice, createTestOrg, createTestProduct, createTestUser } from '../helpers/factories'
@@ -49,7 +51,7 @@ const ITEMS = parseAnalyticsFile(new TextEncoder().encode(JSON.stringify([
   { ap: 'ДА', params: {}, group: 'true' }, { ap: 'ДА:Тестов актив', params: { 'СМЕТКА': '204', 'ДЕБИТ': '603', 'КРЕДИТ': '2414', 'МЕТОД': 'линеен', 'ДАТА': '15.03.2024', 'СТОЙНОСТ': '1200', 'ОБЩАСТОЙНОСТ': '1500', 'ПРОЦЕНТ': '15', 'СРОК': '6.6667', 'НАЧ.АМ.': '0', 'КАТ': '4' } },
 ])))
 const MARCH: ImportDocument[] = [
-  { date: '2026-03-02', docType: '+ФЕ', docNumber: '0000000123', vatKind: '1', total: 60, ops: [{ d: '304', k: '401', ad: G1, qty: 100, amount: 50 }, { d: '4531', k: '401', amount: 10 }] },
+  { date: '2026-03-02', docType: '+ФЕ', docNumber: '0000000123', vatKind: '1', total: 96, ops: [{ d: '304', k: '401', ad: G1, qty: 100, amount: 80 }, { d: '4531', k: '401', amount: 16 }] },
   { date: '2026-03-03', docType: '-ФЕ', docNumber: `${A}00001`, vatKind: '1', total: 24, ops: [{ d: '702', k: '304', ak: G1, qty: 10, amount: 5.1234 }, { d: '411', k: '702', ad: CUSTOMER, amount: 20 }, { d: '411', k: '4532', ad: CUSTOMER, amount: 4 }] },
   { date: '2026-03-04', docType: '-ФЕ', docNumber: `${B}00001`, vatKind: '1', total: 24, ops: [{ d: '702', k: '304', ak: G1, qty: 10, amount: 5 }, { d: '411', k: '702', ad: CUSTOMER, amount: 20 }, { d: '411', k: '4532', ad: CUSTOMER, amount: 4 }] },
   { date: '2026-03-12', docType: '+ББ', docNumber: '901', ops: [{ d: '503', k: '411', ad: BANK, ak: CUSTOMER, amount: 48 }] },
@@ -215,6 +217,15 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     await EmploymentContract.collection.updateOne({ _id: contract._id }, { $set: { pay: (await forOrg(home._id)).seal('EmploymentContract', String(contract._id), 'pay', { monthly: 1 }) } })
     expect((await planBooksOut(request())).refusals.map(r => r.detail).join()).toContain('employment contracts')
     await EmploymentContract.collection.replaceOne({ _id: contract._id }, contract)
+    // A payroll line whose declaration is the same and whose days are not: only the sealed line says so.
+    const month: any = await PayrollRun.findOne({ orgId: home._id }).lean()
+    const vault = await forOrg(home._id)
+    const at = runItemPath(month.sealedItems[0])
+    const item: any = vault.open('PayrollRun', String(month._id), at, month.sealedItems[0].sealed)
+    await PayrollRun.collection.updateOne({ _id: month._id }, { $set: { 'sealedItems.0.sealed': vault.seal('PayrollRun', String(month._id), at, { ...item, days: {} }) } })
+    const moved = await planBooksOut(request())
+    expect([moved.proof!.declarations.differs, moved.refusals.map(r => r.detail.split(' (')[0])]).toEqual([[], ['payroll months: 202509']])
+    await PayrollRun.collection.replaceOne({ _id: month._id }, month)
     // A partner the accountant has since taken out of hers stops nothing: no entry books on it.
     const { insertedId: old } = await AccountingAnalytic.collection.insertOne({ orgId: a._id, root: 'КЛИЕНТИ', path: 'КЛИЕНТИ:Стар' } as any)
     const plan = await planBooksOut(request())
@@ -341,6 +352,13 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     expect((await cli('--execute')).exit).toBe(0)
     expect(await AuditLog.countDocuments({ orgId: a._id })).toBe(trail + 1)
   }, 120_000)
+
+  it('takes every model a test copy leaves out and every one of the payroll, the key after what it seals and the tree last', () => {
+    for (const m of [...Object.keys(BOOKS_NEVER_CLONED), ...PERSONAL_DATA_MODELS]) expect(BOOKS_OUT_MODELS).toContain(m)
+    // A store left half done answers by its tree that it still holds books (`books-held.ts`).
+    expect(BOOKS_OUT_MODELS.at(-1)).toBe('AccountingAnalytic')
+    for (const m of PERSONAL_DATA_MODELS) if (m !== 'PersonalDataKey') expect(BOOKS_OUT_MODELS.indexOf(m)).toBeLessThan(BOOKS_OUT_MODELS.indexOf('PersonalDataKey'))
+  })
 
   it('7. the switch: the comparisons still read the store, the cost has not moved, the other store\'s shadow writes its rows in the new home', async () => {
     await linkBooks(switchSpec(), { dryRun: false })
