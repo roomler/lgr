@@ -52,7 +52,8 @@ pub fn due(f: &Facts) -> Result<String, &'static str> {
     if f.turn.held.is_some() {
         return Err("turn_kept");
     }
-    if f.turn.back_waits() {
+    // A person's, an administrator's or a failed check's, none of them made yet.
+    if !f.turn.backs.is_empty() {
         return Err("way_back_asked");
     }
     // ⚠ Proven, by its own last start: a version on trial has its check to pass, and its way back.

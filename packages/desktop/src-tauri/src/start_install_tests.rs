@@ -62,6 +62,8 @@ fn a_start_installs_nothing_it_must_not() {
     // The start guard's and B57's states: X on trial (a crash loop, a check not made or failed), Y refused.
     let trial = UpdateState { last_known_good: "0.9.0".into(), attempting: X.into(), consecutive_failed_starts: 2, ..Default::default() };
     assert_eq!(due_with(|f| f.state = trial.clone()), Err("not_proven"));
+    let again = UpdateState { attempting: X.into(), ..proven() };
+    assert_eq!(due_with(|f| f.state = again.clone()), Err("not_proven"), "handed to its installer again, and not proven since");
     let by_hand = UpdateState { last_known_good: "2.0.0".into(), ..Default::default() };
     assert_eq!(due_with(|f| f.state = by_hand.clone()), Err("not_proven"), "a version put back by hand");
     let refused = UpdateState { refused: Y.into(), ..proven() };
@@ -80,6 +82,15 @@ fn a_start_with_a_turn_kept_at_any_step_asks_for_none() {
             let t = TurnState { held: Some(HeldTurn::own_turn("T", version, step, false, None, T0)), ..Default::default() };
             assert_eq!(due_with(|f| f.turn = t.clone()), Err("turn_kept"), "{step:?} of {version}");
         }
+    }
+}
+
+#[test]
+fn a_start_with_a_way_back_asked_installs_nothing_whoever_asks() {
+    use crate::way_back::{AskedBack, BackBy};
+    for by in [BackBy::Person, BackBy::Admin, BackBy::Check] {
+        let t = TurnState { backs: vec![AskedBack::new("a", by, X, "0.9.0")], ..Default::default() };
+        assert_eq!(due_with(|f| f.turn = t.clone()), Err("way_back_asked"), "{by:?}");
     }
 }
 
@@ -337,6 +348,9 @@ fn a_turn_not_installed_under_is_given_back_with_the_printer_open() {
         assert_eq!(t.word(X), (Some(WordStep::GiveBack), true), "{why}");
         assert_eq!(t.installs(), usize::from(why.starts_with("installer")), "{why}");
     }
+    // Its installer did not start, and that is known here: the word waits for no look at the machine's processes.
+    let (_, t, _) = start(hub((0, yes()), (0, true)), FakeTill { no_spawn: true, ..FakeTill::new("known") });
+    assert_eq!(t.state().held.map(|h| h.step), Some(HeldStep::Confirmed));
     // Not on disk: nothing is said under it, and nothing installed.
     let (end, t, _) = start(hub((0, yes()), (0, true)), FakeTill { disk_full: true, ..FakeTill::new("disk") });
     assert_eq!((end, t.all().as_str()), (opens("turn_not_kept: disk"), "prove keep:Asked"));

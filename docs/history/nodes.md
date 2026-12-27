@@ -7,6 +7,25 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A fetched version installs at the shell's start (2026-12-27, FR-20.131, B58, #1289)
+
+Before it a till that was in use all day never took its update, and a till registered to lgrai.app took it only in a quiet moment of its own.
+
+**The requirement (FR-20.131):** a version that is fetched, proven and kept with its way back installs when the shell next starts,
+before the till's window and before any fiscal bridge opens. The hub's turn is asked with 2 seconds, `installing` is acknowledged in 2
+more, or the turn is given back and the till opens. A start hands a version to its installer once.
+
+- The decisions are in `start_install.rs`, on doubles of the till and the hub; `main.rs#open_the_till` is the one place that opens the
+  window and the bridges at a start.
+- The proof comes before the question, and the file is held open from it until the installer runs: one proof, nothing loaded.
+- A till in use never fetched at all: the download stood behind the free moment. A version that is put off is fetched while the till
+  works now (`install.rs#fetch_ahead`), in the loop, never under a button.
+- A yes that comes late is given back; what a person opens meanwhile (the window, an enrolment) waits for the end of the start.
+- On lgrai.app a till that installs at its start says so with every ask (`startInstall`), and gets its turn there alone. Pressed Install
+  is answered with "at its next start", and how to have it now.
+- The hub's side was there and needed no change; its tests now have two tills that start in the same second, and a sale, a storno and a
+  receipt of before the restart.
+
 ## A Windows server says who takes its address, and that a restart waits (2026-12-26, FR-20.130, B34, #1103)
 
 **The requirement (FR-20.130):** a Windows server says that another machine had its LAN address when the computer started or the

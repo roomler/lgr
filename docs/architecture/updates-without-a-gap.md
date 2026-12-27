@@ -1061,8 +1061,9 @@ the server a till is registered to: the shop's own server, or the cloud for a sh
   included (`packages/desktop/src-tauri/src/reopen.rs`); one on the Overview, or paired with another server since,
   stays on the Overview. When the server does not answer at that start, the window opens on the "unreachable" page,
   which tries again until it does.
-- Nothing installs by itself at the shell's start: the first 5 minutes belong to the start. An
-  Install a person pressed, and the way back after a crash loop, do install then.
+- Since FR-20.131 (B58, #1289) a version that is fetched and waits installs at the shell's start, before the till's window and
+  before any bridge opens (`packages/desktop/src-tauri/src/start_install.rs`), and a version put off by a till in use is
+  fetched meanwhile. For everything else the first 5 minutes belong to the start.
 - Right before the installer runs, the shell waits up to 10 seconds for a command in flight. One
   that still runs stops the install. It is tried again 15 minutes later, and only when the install
   was saved.
@@ -1236,6 +1237,15 @@ changes two built rules:
 the 5 minutes after a start still hold for looking for something new, and no longer for installing
 what is already on the disk; and where a fetched version waits, the bridges open only once its
 install is made or put off.
+
+**As built** (FR-20.131, B58, #1289; [the protocol](the-turn-protocol.md), "At the shell's start"):
+- **The longest start is 14 seconds more**: 10 for the proof of the kept installer (the machine's own, a second or two on a healthy
+  PC), 2 for the turn, 2 for `installing`. A server that is away costs 2 of them, a slow one 4. A start with nothing
+  fetched, nothing allowed or nothing to prove costs none: it opens the till as before.
+- **Windows, installed for the user**: as above. **macOS**: nothing at the start; its app is replaced by an update that is asked of
+  the hub again, so it installs when the till is free, as built, and tells the cloud so (`startInstall: false`). **The per-machine build**:
+  whoever manages the machine installs it. **Linux**: no update is offered to it.
+- Only with the way back kept, under a version that is proven, with automatic updates on or a press less than a day old, and once per version.
 
 **What the cashier sees while it waits.** Nothing in the till's page. The shell's page says, as it
 does today, that a version waits, and now also why: "waits for a free moment", "waits for its turn:

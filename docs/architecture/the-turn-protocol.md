@@ -2,7 +2,7 @@
 
 **Status:** built, the hub's side (FR-20 B56, #1287: #1416, #1427, #1434; the printer proven by the hub's read of the
 device, #1476; a crash loop stops the rollout, #1488; a stop holds the version back on the cloud too, #1501, and before anything failed, #1506;
-the check after an update, #1288; a way back that is asked, #1288). **This page is the protocol**: the one
+the check after an update, #1288; a way back that is asked, #1288; an install at the shell's start, FR-20.131, #1289). **This page is the protocol**: the one
 text the shell (`packages/desktop/src-tauri`, #1418) aligns to. The design it serves is
 [Updates without a gap](updates-without-a-gap.md), "When a till installs", "One till at a time" and "The check after an
 update" (its verdict *Back*), and its rows of "What can go wrong" (36, 37, 39, 41, 42, 67, 71, 78, 84, 88, 89, 90). A
@@ -61,8 +61,8 @@ as before, and asks for the turn before it installs. Without `turn=1` the hub tr
 | `version` | The version fetched and verified; it must be the one offered. |
 | `runs` | The version the shell runs now. Send it on every ask (#1427). |
 | `wayBack` | The version before is kept on disk (the first till of a version needs it). |
-| `atStart` | Asked at the shell's start, before its window opens. |
-| `startInstall` | On the cloud: it can install only at its start. |
+| `atStart` | Asked at the shell's start, before its window and its bridges open ("At the shell's start", below). |
+| `startInstall` | It installs this version at its next start, if it does not now. The cloud then gives it its turn there alone. Said by the per-user Windows build that keeps its way back, until a start has handed that version to its installer; false from every other. |
 | `seq` | The question's number (#1540), of the reports' own counter, kept across starts and taken as the question is sent. The second question carries it too. |
 | `window` | Optional: the till's window, as on the report. |
 
@@ -127,6 +127,31 @@ The checks of an ask, in the hub's order (the first that answers ends the ask):
 8. On the version's record: `stopped`; `passed`; its own turn at `asked` of this version (the same yes, above); another
    till's turn, of this version or another, `turn_held`; the order (`first_till`, `below_min_first`); `way_back_needed`;
    `printer_unproven`; `server_on_trial`; `sells`. Then the yes. A record that changed under every try: `busy` (10).
+
+### At the shell's start (FR-20.131, #1289)
+
+A version that is fetched, proven and kept with its way back installs at the shell's next start, before the till's window
+and before any bridge opens. The shell proves the kept installer first, then:
+
+1. **asks**, with `atStart` and `startInstall` true and its window said closed, **2 seconds in all**, its credential among them;
+2. on the yes, keeps the turn at `asked` on disk, and puts the notice in the till's place (nothing to count down, no *Not now*);
+3. says **`installing`** on its report, with no second question, **2 seconds** more;
+4. on `ack: true`, keeps `installing` on disk and, in the same write, that a start tried this version; then the installer.
+
+Anything else, and the till opens: another answer, none in time, a hub from before the turn (404), `no_turn`, the turn not
+on disk, a way back asked meanwhile. A turn it was given is at `asked` on disk, whose word is `give_back` (section 6), said at
+once. **A yes that comes after the 2 seconds** is kept at `asked` too, and given back; one that never comes the hub takes back
+after its 2 minutes. An acknowledgement of `installing` that comes late starts nothing: its `give_back` ends the hub's `installing`.
+
+**The hub refuses no print for it**, not at `installing` either: no bridge of the till is open. The version that starts under a kept
+`installing` refuses its own commands until its word is decided, as after any install.
+
+**Once per version.** A start that finds this version tried before asks nothing, and the shell's later asks say
+`startInstall: false`: the cloud lets it install under the rules as built. Nor does a start ask with a turn kept at any step, a
+way back asked, the running version on trial, the version refused here, or its last installer not taken.
+
+**After `cloud_at_start`** the shell asks again after 4 hours, or at once on an admin's `desktop:update`: only a start or a newer
+version changes that answer.
 
 ## 3. The second question: confirm
 
@@ -879,6 +904,9 @@ again (#1434 mend 3).
 | The yes's own budget, from its first device's part | 7 s | the hub |
 | A turn at `asked` or `confirmed` taken back without a word | 2 min | the hub |
 | The acknowledgement of `installing`, else no install | 50 s | the shell |
+| At the shell's start (FR-20.131): the first question, its credential in it; then the acknowledgement of `installing` | 2 s, 2 s | the shell |
+| At the shell's start: the proof of the kept installer, before anything is asked | 10 s at most | the shell |
+| An ask answered `cloud_at_start`: asked again | 4 h | the shell |
 | A kept word said again (`give_back` on the bridges too, #1540) | every 15 s | the shell |
 | With no install begun, the printer opened by itself, from its second question sent (#1540) | 105 s, by the uptime | the shell |
 | An ask older than a yes, by its `seq`, ends nothing (#1540) | 2 min from that yes | the hub |
@@ -900,6 +928,14 @@ again (#1434 mend 3).
 | A device's answer looked at for the printer's proof, per till and device (#1476; a receipt is a dozen commands) | at most every 30 s | the hub |
 
 ## Known limits
+
+- **An open receipt known only to another process of the cloud** (FR-20.131). At a start no bridge is open, so no process holds the
+  till's device, and the process that is asked answers by its own count. A receipt that the other process saw cut off is not seen,
+  unless a page's word says that its sale or storno is in hand (90 seconds). The install closes no port on it: it is left
+  open on the device by the restart, as it would be with no install. A master runs one process.
+- **At a start nothing is known to have worked "minutes before"** (FR-20.131): the version installed there is held against no
+  snapshot, so a bridge that does not come up is `held`, never `failed`. The rollout holds and the shell offers "Go back"; the till does
+  not go back by itself.
 
 - **A till whose shell is never heard again after its yes stays refused on its devices** (#1540) until an admin releases
   them, revokes it or moves the device: nothing says whether its printer is open. A shell from before #1540 waits for the
