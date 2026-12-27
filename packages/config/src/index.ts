@@ -627,9 +627,8 @@ export const config = {
      * `PUT /self`), and a desktop that has never reported one does NOT satisfy a configured
      * minimum — see `meetsMinimum`. That is the fail-closed direction.
      *
-     * ⚠ **A till below it is locked out until a person acts** (#1293): its shell needs the token to look for its update, to
-     * fetch it, and to report the version it runs. So it cannot update by itself, and a newer build installed by hand is
-     * refused as the old one was. It comes back when it is enrolled anew with a code, or when this is lowered.
+     * ⚠ **A till below it is locked out until a person acts** (#1697): its shell needs the token to look for its update, fetch it and
+     * report its version. An update by hand does not help: only a new enrolment with a code does, or lowering this.
      */
     minVersion: (process.env.DESKTOP_MIN_VERSION || '').trim(),
     /**
