@@ -4579,7 +4579,22 @@ the basket up again made a second sale with a second receipt.
 - **A full disk**: the page's storage, and if that is full too, the sale goes unkept, as all did before, and the question on leaving says the old words.
 - **An older shell** sends the page's question on to the server, whose answer is no list: the page's storage keeps the sale, by address.
   An older page never asks a newer shell. What the page's storage holds is found after the shell is updated.
+- **An end is final** (review of step 2). A sale refused for good whose file LGR Desktop could not remove, because an antivirus held it, was offered by
+  the next page, and pressed there it was a second sale. The shell now tries for a third of a second, then writes the end beside the sale, and
+  every later read goes by that. The page keeps a mark of its own where the shell can do neither, and says it where that fails too.
+- **What cannot be told is said.** One unreadable file made the shell refuse all, and a shell slower than 2 seconds was taken for one that
+  keeps nothing: an empty till, without a word. Now the page says that a sale may have had no answer and where to look, asks on, and sends no
+  new sale until the shell has answered or the person has said that they looked. The bad file is put aside, not deleted.
+- **The customer left** (the hub's ruling, 2026-12-27). A button asks the server what became of the sale, by its key. Made: it is shown with its receipt's
+  state, and is reversed as any sale. Not made: the server writes the key on the session (`refusedSales`), so that a request that comes
+  late makes nothing, and the trail says it. No answer: nothing is let go. A sale in the middle of its booking is waited for, up to 10 seconds.
+- **A first answer of 500** that the sale's route did not give itself is no answer: it may come after the sale was written.
+- **A sale sent again after a re-seed** has the key of the archived one, and the import of the archive stopped at it for ever. It is that sale: the import
+  names it (`sent_again`) and goes on.
 - **Nothing throws it away but the answer.** It lies there in clear, for whoever has the till's Windows account: articles, quantities, prices, the
   method, three ids. No name and no customer, for the till has none.
+- Known limit: a browser, and a desktop app of lgrai.app, write the page's storage to the disk within about a minute (measured in Chromium: gone at 45 seconds,
+  there at 65). A power cut or a killed app in that minute loses the kept sale; a reload or a closed window does not. LGR Desktop behind a shop's
+  server has it on the disk before the sale is sent.
 - Known limit: a sale the server can no longer answer for (the cashier's right taken away, the org moved) stays, held, until it can.
-- Tests: `unit/kept-sales`, `e2e/till-kept-sale`, `kept_sale.rs` and `proxy.rs`. No real till was restarted with one: the lane is owed.
+- Tests: `unit/kept-sales`, `integration/cancel-sale`, `integration/kept-import`, `e2e/till-kept-sale`, `kept_sale.rs` and `proxy.rs`. No real till was restarted with one: the lane is owed.

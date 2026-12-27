@@ -141,7 +141,17 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 `web/.../pos/kept-sales.ts` is where it lies and whose it is, `use-kept-sale.ts` the page's half, `desktop/src-tauri/src/kept_sale.rs` the shell's.
 
 - ⚠ **Kept before it is sent, dropped only when `settle` says that the outcome is known.** Never for its age, a sign-out, another
-  person or another build: a sale lost here is rung up a second time. There is no button that throws one away.
+  person or another build: a sale lost here is rung up a second time.
+- ⚠ **And one that ended is never offered again**: refused for good and pressed once more, it is a second sale beside the one rung up
+  instead. A removal can fail (an antivirus holds the file), so the end is written beside the sale (`<key>.ended` on the shell's disk,
+  `lgr_ended_sale:` in the page's storage) and every read goes by it. Where neither works the page says so.
+- ⚠ **"Nothing is kept" is said only by a shell that answered.** One that is silent, or a sale that cannot be read, holds the pay button of a
+  NEW sale until a person says that they looked (`unsure`). A bad file is put aside (`<key>.unreadable`), never deleted, and hides no other.
+- ⚠ **"The customer left: cancel this sale" lets go only on the server's word** (`services/biz/cash-register/cancel-sale.ts`): made, and it is
+  shown; or not, and its key is refused for good (`POSSession.refusedSales`, 409 `sale_cancelled`). Each side writes first and looks
+  after: the cancel writes the key, then looks for the sale; a sale is inserted, then looks for its key (`unsent-sale.ts#giveWayToACancel`,
+  in `runSaleSteps`, before its number). A new way to insert a keyed till sale needs that look, and a new step before it must be undone by it.
+  `integration/cancel-sale` plays every interleaving. An older server does not say `cancelsSales`, and the button is not there.
 - ⚠ **It goes again as it was sent** (`keptHere.body`), never summed anew from the basket: a changed rounding is another body, a new key.
 - ⚠ **The shell's disk only where the shell says that it keeps** (its GET answered `{ kept }`): an older one sends the question on to the
   server. Then the page's storage, which is per address. Both are read at the start.
