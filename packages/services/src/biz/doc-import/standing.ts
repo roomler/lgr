@@ -48,7 +48,7 @@ const ageOf = (doc: any): number => Date.now() - new Date(doc.createdAt).getTime
 
 /** An entry says that the import came to its end, or that a person did something with it. */
 const inTheTrail = async (orgId: string, entityType: string, id: unknown): Promise<boolean> =>
-  !!await AuditLog.exists({ orgId, entityType, entityId: id } as any)
+  !!await AuditLog.exists({ orgId, entityType, entityId: id })
 
 /**
  * Nobody has touched it since an import was cut in it. ⚠ Both are asked: a save of a draft movement leaves no entry in
@@ -61,7 +61,7 @@ async function movementStanding(orgId: string, movements: MappedMovement[]): Pro
   const hit = await findDuplicateMovement(orgId, movements[0]?.marker || '')
   if (!hit) return null
   const marker = `(${clean(movements[0].marker)})`
-  const rows: any[] = (await StockMovement.find({ orgId, notes: { $regex: marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }, status: { $ne: 'cancelled' } } as any).sort({ _id: 1 }).limit(20).lean())
+  const rows: any[] = (await StockMovement.find({ orgId, notes: { $regex: marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }, status: { $ne: 'cancelled' } }).sort({ _id: 1 }).limit(20).lean())
   const ids = rows.length ? rows.map(m => String(m._id)) : [hit.id]
   const drafts = rows.filter(m => m.status === 'draft')
   if (!drafts.length) {
@@ -88,7 +88,7 @@ async function owedBy(orgId: string, doc: any): Promise<string | null> {
   if (goods?.refusal) return NO_GOODS
   if (goods?.byWarehouse.size) {
     const { type, side } = stockKindOf(doc)
-    const moved = await StockMovement.find({ orgId, invoiceId: doc._id, type, status: { $in: ['completed', 'confirmed'] } } as any, { fromWarehouseId: 1, toWarehouseId: 1 }).lean()
+    const moved = await StockMovement.find({ orgId, invoiceId: doc._id, type, status: { $in: ['completed', 'confirmed'] } }, { fromWarehouseId: 1, toWarehouseId: 1 }).lean()
     const at = new Set(moved.map((m: any) => String(side === 'from' ? m.fromWarehouseId : m.toWarehouseId)))
     if ([...goods.byWarehouse.keys()].some(w => !at.has(w))) return NO_GOODS
   }

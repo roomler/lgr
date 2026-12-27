@@ -439,7 +439,7 @@
     "lgr/no-as-any": 1
   },
   "packages/services/src/biz/doc-import/commit.ts": {
-    "lgr/no-as-any": 3
+    "lgr/no-as-any": 2
   },
   "packages/services/src/biz/doc-import/conversion.ts": {
     "lgr/no-as-any": 4

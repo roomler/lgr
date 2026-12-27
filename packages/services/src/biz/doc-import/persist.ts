@@ -121,7 +121,7 @@ export async function linkFile(orgId: string, fileId: string | undefined, entity
   // An importer of ours names its source there, which is no row of Files.
   if (!fileId || !/^[0-9a-f]{24}$/i.test(fileId)) return
   // ⚠ The id is the body's: a file of another org is never written.
-  await FileModel.updateOne({ _id: fileId, orgId } as any, { $set: { entityType, entityId } }, { session })
+  await FileModel.updateOne({ _id: fileId, orgId }, { $set: { entityType, entityId } }, { session })
 }
 
 /** The draft of a mapping, as it will be written: its number is drawn here, before any transaction that writes it. */
@@ -248,7 +248,7 @@ export async function persistCashSale(
     try {
       await bookSale(orgId, userId, outcome.inserted, { ...opts, adjustStock: !history && opts.adjustStock !== false })
     } catch (e) {
-      // It never was, as any sale that fails before a device or a drawer. ⚠ Not one another import has in hand now.
+      // It never was, like every sale that fails before a device or a drawer. ⚠ Not one another import has in hand now.
       if (!(e instanceof ImportClaimLostError)) await rollBack(outcome.inserted)
       throw e
     }
@@ -274,8 +274,8 @@ async function bookSale(orgId: string, userId: string, sale: any, opts: { adjust
   const booked = await inTransaction(async (session) => {
     await opts.hold?.(session)
     const movements = opts.adjustStock === false ? [] : await createInvoiceStockMovement(entity, userId, getRepos(), { allowNegative: true, resume: true, session })
-    const first = await StockMovement.findOne({ orgId, invoiceId: id, type: 'dispatch' } as any, { _id: 1 }, { session }).sort({ _id: 1 }).lean()
-    if (first) await Invoice.updateOne({ _id: id, orgId } as any, { $set: { 'register.movementId': first._id } }, { session })
+    const first = await StockMovement.findOne({ orgId, invoiceId: id, type: 'dispatch' }, { _id: 1 }, { session }).sort({ _id: 1 }).lean()
+    if (first) await Invoice.updateOne({ _id: id, orgId }, { $set: { 'register.movementId': first._id } }, { session })
     await linkFile(orgId, opts.fileId, 'invoice', id, session)
     return movements
   })
@@ -295,7 +295,7 @@ export async function finishCashSale(orgId: string, userId: string, sale: any, o
   // From here on it is this import's, and says so should it be cut again.
   await Invoice.updateOne({ _id: sale._id, orgId }, { $set: { leaseUntil: new Date(Date.now() + IMPORT_CLAIM_MS) } })
   const past = !isPendingNumber(sale.invoiceNumber)
-  const asked = !past && (opts.adjustStock !== false || !!await StockMovement.exists({ orgId, invoiceId: sale._id, type: 'dispatch' } as any))
+  const asked = !past && (opts.adjustStock !== false || !!await StockMovement.exists({ orgId, invoiceId: sale._id, type: 'dispatch' }))
   await bookSale(orgId, userId, sale, { ...opts, adjustStock: asked })
   return completeSale(orgId, userId, String(sale._id))
 }
