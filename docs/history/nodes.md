@@ -13,7 +13,8 @@ Before it a till that was in use all day never took its update, and a till regis
 
 **The requirement (FR-20.131):** a version that is fetched, proven and kept with its way back installs when the shell next starts,
 before the till's window and before any fiscal bridge opens. The hub's turn is asked with 2 seconds, `installing` is acknowledged in 2
-more, or the turn is given back and the till opens. A start hands a version to its installer once.
+more, or the turn is given back and the till opens. A start hands a version to its installer once. A version that three starts
+could not ask for installs as before, once the till is free, and nothing opens beside an installer that a start began.
 
 - The decisions are in `start_install.rs`, on doubles of the till and the hub; `main.rs#open_the_till` is the one place that opens the
   window and the bridges at a start.
@@ -23,8 +24,37 @@ more, or the turn is given back and the till opens. A start hands a version to i
 - A yes that comes late is given back; what a person opens meanwhile (the window, an enrolment) waits for the end of the start.
 - On lgrai.app a till that installs at its start says so with every ask (`startInstall`), and gets its turn there alone. Pressed Install
   is answered with "at its next start", and how to have it now.
-- The hub's side was there and needed no change; its tests now have two tills that start in the same second, and a sale, a storno and a
-  receipt of before the restart.
+- The hub's side of the turn was there and needed no change; its tests now have two tills that start in the same second, and a sale, a
+  storno and a receipt of before the restart.
+- Its review's mends. A till on lgrai.app that missed at every start (no network yet at logon, a slow proof) got no update, for good:
+  the starts that miss are counted on disk. A shell opened again beside the installer of its last start opened the serial port, which
+  that installer then closed: it waits for it. A damaged kept installer failed every start and every press: it is thrown away and
+  fetched once more. A version that could not be stored was downloaded again every 15 seconds: it waits 15 minutes, an hour, 4 hours.
+  The start had no bound where its disk or an antivirus held it: 22 seconds. The Desktops page and the Overview said that such a till
+  waits for a free moment: they say that it waits for a restart, and how to make one.
+
+## *Release again* lets one other till with a printer try the version (2026-12-27, FR-20.128, #1672)
+
+In a shop where every till has a fiscal printer, the first till took a version and went back, perhaps only because the power
+went. An administrator pressed *Release again*, and nothing happened for good: the till that went back refuses the version, and
+every other one waited for a printer proven under it, which no till could give. Only a newer version ended it, and the page
+did not say so. Found by the review of the lab lane `till-check`.
+
+- *Release again* begins the order afresh: one other till with a printer is the first, its way back kept; the rest wait for its
+  turn, then for its printer. It goes back too: stopped again, and the next press lets the next one try.
+- Never two unproven at once: a till that still runs the version, or began to install it and was not heard from since, holds the
+  others after the press as before it. The record keeps the turns taken before the press, and loses none of them.
+- A shell from before the turn, on a till with a printer, was given the version by its manifest whatever the others waited for.
+  It waits as they do now.
+- A first till named that failed is the first no more after the press: the others waited for it.
+- The Desktops page says which till holds the others and what ends it, and which tills went back and do not take the version
+  again by themselves, in the four languages.
+- *Go on without it*, on a till silent at `started`, changes nothing here: that till runs the version, unproven.
+- Its review's mends. The new first may be a till with a shell from before the turn, which says nothing when it installs: switched off
+  before it reported, it held nobody after 20 minutes, and two tills could run the version unproven. Its hold counts now as an install
+  begun. The same for a till whose turn was ended and that connects before it reports: its socket no longer counts as its report. A
+  till below the oldest version accepted that went back holds the others no more. The page names a till that keeps no way back
+  (`way_back_needed`), no longer names one that runs a newer version since, and says when to press *Release again*.
 
 ## A Windows server says who takes its address, and that a restart waits (2026-12-26, FR-20.130, B34, #1103)
 

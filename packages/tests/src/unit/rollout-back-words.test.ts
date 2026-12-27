@@ -33,6 +33,27 @@ describe('why a till did not go back', () => {
     })
   }
 
+  for (const l of Object.keys(LOCALES)) {
+    it(`${l}: why the tills with a printer wait (#1672), a line for each cause, naming its tills and the buttons as the page does`, () => {
+      const t = tOf(l)
+      const name = (id: string) => `TILL-${id}`
+      const lines = words.printerHeldTexts(t, [{ desktopId: 'A', why: 'left' }, { desktopId: 'B', why: 'runs' }, { desktopId: 'C', why: 'left' }, { desktopId: 'D', why: 'unheard' }], name)
+      expect(lines).toHaveLength(3)
+      expect(lines[0]).toContain('TILL-B')
+      expect(lines[1]).toContain('TILL-D')
+      expect(lines[2]).toContain('TILL-A, TILL-C')
+      const others = ['wentBack', 'noWayBack'].map(k => t(`desktops.rollout.${k}`, { names: 'TILL-A' }))
+      for (const text of [...lines, ...others]) expect(text).not.toMatch(/[{}]/)
+      for (const text of others) expect(text).toContain('TILL-A')
+      const { stop, releaseAgain } = LOCALES[l].desktops.rollout
+      // Released before the till is back, its way back is off: the line says when to press it.
+      expect(lines[0]).toContain(releaseAgain)
+      expect(lines[2]).toContain(stop)
+      expect(lines[2]).toContain(releaseAgain)
+      expect(words.printerHeldTexts(t, undefined, name)).toEqual([])
+    })
+  }
+
   it('one called off is said as that: no installer is blamed, and nobody is sent to install by hand', () => {
     const t = tOf('en')
     for (const text of [words.backAskText(t, ask('called_off'), nameOf), words.notMadeText(t, { desktopId: 'a', at, reason: 'called_off', to: '1.2.2' }, '1.2.3', nameOf)]) {

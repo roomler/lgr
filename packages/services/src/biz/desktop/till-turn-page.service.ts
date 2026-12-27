@@ -7,8 +7,9 @@ import {
 } from './till-turn.service.js'
 import { sameVersion } from './till-turn-crash.service.js'
 import { releasedAsks } from './till-turn-left.js'
-import { checksOf, holdsRollout, silentCheck } from './till-turn-stop.js'
-import { compareVersions, parseVersion } from './version.js'
+import { orderAfresh, tookBefore, type TookWhy } from './till-turn-shut.js'
+import { checksOf, holdsRollout, isHeld, silentCheck } from './till-turn-stop.js'
+import { compareVersions, parseVersion, type SemVer } from './version.js'
 
 /**
  * #1287, "The turn" (FR-20 B56): the Desktops page's side of the turn, the shop's rollout as an admin sees it and the
@@ -84,6 +85,15 @@ export interface RolloutView {
   checks: Array<Pick<IRolloutCheck, 'outcome' | 'page' | 'bridge' | 'printer' | 'devices'> & { desktopId: string; at: string; holds: boolean }>
   /** #1526: the updated tills whose printer has not answered yet, while a till waits for it (`printer_unproven`). */
   printerAwaited: string[]
+  /**
+   * #1672: the tills that hold the others with a printer (`printer_unproven`) though no answer of their printer would end it,
+   * and why (`till-turn-shut.ts#tookBefore`): `left` ends by *Stop* and *Release again*, the others by what becomes of that till.
+   */
+  printerHeld?: Array<{ desktopId: string; why: Exclude<TookWhy, 'turn'> }>
+  /** #1672: the tills that went back from this version and run an older one: their shells take it by themselves no more. */
+  wentBack?: string[]
+  /** #1672: the tills that would be the first to take it and keep no version to go back to (`way_back_needed`). */
+  noWayBack?: string[]
 }
 
 /** A till that waits to go BACK asks again every minute: one silent this long has given it up. */
@@ -115,6 +125,29 @@ function awaitedPrinters(r: IDesktopRollout, withDevice: string[], now: number):
   return withDevice.filter(id => listed(r.passed, id) || owesPrinter(r, id) || (r.turn?.step === 'started' && same(r.turn.desktopId, id)))
 }
 
+/** #1672: which tills hold the ones at `printer_unproven`, no answer of whose printer is awaited (`awaited`). */
+async function printerHolders(r: IDesktopRollout, awaited: string[], now: number): Promise<NonNullable<RolloutView['printerHeld']>> {
+  if (r.state !== 'open' || isHeld(r, now) || !turnFree(r.turn, now) || printerProven(r, now) || !r.waiting.some(w => w.reason === 'printer_unproven')) return []
+  return (await tookBefore(r)).flatMap(({ desktopId, why }) => (why === 'turn' || awaited.includes(desktopId) ? [] : [{ desktopId, why }]))
+}
+
+/** Whether a till that runs `runs` still has `offered` before it. One whose version cannot be read counts as one that has. */
+const before = (runs: unknown, offered: SemVer | null): boolean => {
+  const its = parseVersion(runs)
+  return !its || !offered || compareVersions(its, offered) < 0
+}
+
+/** #1672: an open rollout's tills that went back from it, and those that keep no way back, by their own rows: neither runs it, or a newer one. */
+async function tillsBack(orgId: string, r: IDesktopRollout, now: number): Promise<{ wentBack: string[]; noWayBack: string[] }> {
+  const back = [...(r.failedBeforeRelease ?? []), ...r.failed.map(f => f.desktopId)].filter(x => !same(x, r.turn?.desktopId))
+  const none = turnFree(r.turn, now) && !isHeld(r, now) ? r.waiting.filter(w => w.reason === 'way_back_needed').map(w => w.desktopId) : []
+  if (r.state !== 'open' || !(back.length || none.length)) return { wentBack: [], noWayBack: [] }
+  const rows = await Desktop.find({ orgId, _id: { $in: [...back, ...none] }, status: 'active' }, { appVersion: 1 }).lean()
+  const offered = parseVersion(r.version)
+  const of = (ids: unknown[]) => rows.filter(d => ids.some(x => same(x, d._id)) && before(d.appVersion, offered)).map(d => String(d._id))
+  return { wentBack: of(back), noWayBack: of(none) }
+}
+
 /**
  * The org's rollouts, the newest first: what the Desktops page shows. The record that keeps the org's turn is among
  * them whatever its age (F1): the page shows the turn held even when its version is no longer the one offered. So is
@@ -133,8 +166,9 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
   for (const r of rows) if (r.turn && !turnFree(r.turn, now)) heard.set(String(r._id), await holderRow(r.orgId, r.turn.desktopId))
   const waits = rows.some(r => r.waiting.some(w => w.reason === 'printer_unproven'))
   const withDevice = waits ? await Desktop.find({ orgId, status: 'active', 'fiscalDeviceIds.0': { $exists: true } }, { _id: 1 }).lean() : []
-  return rows.map(r => {
+  return Promise.all(rows.map(async r => {
     const t = r.turn && !turnFree(r.turn, now) ? r.turn : null
+    const printerAwaited = awaitedPrinters(r, withDevice.map(d => String(d._id)), now)
     return {
       version: r.version,
       rev: r.rev,
@@ -173,9 +207,11 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
         desktopId: String(c.desktopId), at: iso(c.at)!, outcome: c.outcome, page: c.page, bridge: c.bridge, printer: c.printer,
         ...(c.devices?.length ? { devices: c.devices } : {}), holds: holdsRollout(c),
       })),
-      printerAwaited: awaitedPrinters(r, withDevice.map(d => String(d._id)), now),
+      printerAwaited,
+      printerHeld: await printerHolders(r, printerAwaited, now),
+      ...(await tillsBack(orgId, r, now)),
     }
-  })
+  }))
 }
 
 /**
@@ -189,10 +225,7 @@ async function offeredCard(orgId: string, version: string): Promise<RolloutView 
   const offered = parseVersion(version)
   if (!offered || !(await isHomeHere(orgId))) return null
   const tills = await Desktop.find({ orgId, status: 'active' }, { appVersion: 1 }).lean()
-  const behind = tills.filter(d => {
-    const runs = parseVersion(d.appVersion)
-    return !runs || compareVersions(runs, offered) < 0
-  }).length
+  const behind = tills.filter(d => before(d.appVersion, offered)).length
   if (!behind) return null
   return {
     version, rev: null, behind, state: 'open', stoppedBy: null, stopReason: null, stoppedAt: null, firstTillId: null, turn: null,
@@ -254,6 +287,9 @@ export async function stopRollout(orgId: string, version: string, offered: strin
  * refused too (409 `rollout_page_outdated`): what it showed cannot be known.
  *
  * FR-20.128: every administrator's ask to go back from this version ends with it (`releasedAsks`): the shop wants the version.
+ *
+ * #1672: the order begins afresh (`orderAfresh`): one other till with a device is the first again. ⚠ Never by taking entries off
+ * `deviceTook`: a till released while it still runs the version, or may, holds the others until it does not.
  */
 export async function releaseAgain(orgId: string, version: string, seen: number | undefined, now = Date.now()): Promise<string[]> {
   const r = await existing(orgId, version)
@@ -262,10 +298,11 @@ export async function releaseAgain(orgId: string, version: string, seen: number 
   }
   const unproven = r.printerProof?.by === 'device_status' && !listed(r.passed, r.printerProof.desktopId)
   const asks = releasedAsks(r, now)
+  const afresh = orderAfresh(r)
   const released = r.rev === seen && await writeIf(
     r,
-    { state: 'open', failed: [], ...asks.set, ...(unproven ? { printerAnswered: false } : {}) },
-    { $unset: { stoppedAt: '', stoppedBy: '', stopReason: '', stoppedTill: '', stoppedWho: '', ...asks.unset, ...(unproven ? { printerProof: '' } : {}) } },
+    { state: 'open', failed: [], ...afresh.set, ...asks.set, ...(unproven ? { printerAnswered: false } : {}) },
+    { $unset: { stoppedAt: '', stoppedBy: '', stopReason: '', stoppedTill: '', stoppedWho: '', ...afresh.unset, ...asks.unset, ...(unproven ? { printerProof: '' } : {}) } },
   )
   if (!released) throw new RolloutError(409, 'rollout_changed', 'Nothing was released: the rollout has changed since this page read it. Look at it again.')
   return waitersOf(orgId)

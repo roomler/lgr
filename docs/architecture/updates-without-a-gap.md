@@ -1239,9 +1239,15 @@ what is already on the disk; and where a fetched version waits, the bridges open
 install is made or put off.
 
 **As built** (FR-20.131, B58, #1289; [the protocol](the-turn-protocol.md), "At the shell's start"):
-- **The longest start is 14 seconds more**: 10 for the proof of the kept installer (the machine's own, a second or two on a healthy
-  PC), 2 for the turn, 2 for `installing`. A server that is away costs 2 of them, a slow one 4. A start with nothing
-  fetched, nothing allowed or nothing to prove costs none: it opens the till as before.
+- **The longest start is 22 seconds more**: 20 for all of it, 2 for what is written before the till opens. In the 20 are 10 at most for the
+  proof of the kept installer (the machine's own, a second or two on a healthy PC), 2 for the turn, 2 for `installing`, and the writes to
+  the disk and the installer's own start, which an antivirus may hold. An installer that starts after them is ended at once. A server
+  that is away costs 2, a slow one 4. A start with nothing fetched, nothing allowed or nothing to prove costs none: it opens the
+  till as before.
+- **A till that misses at its starts** is updated as before: from the third start that could not ask for a version, that version installs
+  once the till is free, on the cloud too.
+- **A shell opened again while the installer of its last start runs** waits for it, 2 minutes at most, with nothing open.
+- **A kept installer that is damaged** is thrown away and downloaded once more; the second damaged one is said on the Overview.
 - **Windows, installed for the user**: as above. **macOS**: nothing at the start; its app is replaced by an update that is asked of
   the hub again, so it installs when the till is free, as built, and tells the cloud so (`startInstall: false`). **The per-machine build**:
   whoever manages the machine installs it. **Linux**: no update is offered to it.
