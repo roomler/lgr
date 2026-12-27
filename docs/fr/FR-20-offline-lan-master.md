@@ -1250,6 +1250,25 @@ An Air-gapped master brings its own SMTP and keys, or does without.
 **FR-20.60 — Global is never required for the master to work.** With the uplink down for 30 days, a
 master loses only the relayed services, and queues their work (FR-20.86).
 
+**FR-20.132 — The mail switch governs a server's invitations too.** With an organisation's *Mail* off for a
+server on lgrai.app's Servers page, lgrai.app mails none of that server's invitations. The switch is off by
+default below the link level Full.
+- **A new person's invitation** is recorded all the same and not mailed, since it is the only way a linked
+  server gets a new person (FR-20.42). Whoever invites gets the link to hand over.
+- **A member's invitation** (a person the server already holds) is refused and recorded nowhere: whoever opens
+  its link takes the membership, so the link is shown to nobody. The member goes on working at the server, and
+  is invited again once mail is on.
+- **Whoever invites is told why,** and that an administrator of the organisation turns mail on, on the Servers
+  page. The list of invitations says it too.
+- **The same proposal again** is answered as it was first, whichever way the switch went since, and is never
+  mailed late. One that waited on the server is decided when it arrives. An invitation that was not mailed
+  counts in the mail budget as one that was.
+- **Older versions:** a server from before this shows the link as for a mail that failed, and its general
+  sentence for a member's refusal.
+
+Proven by `linked-invite.flow`, `linked-master-invite-outbox.flow` and `unit/invite-admin-view`. (No block of
+the plan; #1674)
+
 ### 5.7 The mirror: master → global
 
 **FR-20.61 — Capture is FR-16's change-stream journal, on the master.** It is FR-16.18–16.23 as
@@ -1706,6 +1725,32 @@ anything queued for the internet.
 - a fenced master;
 - clock skew above ±2 min;
 - a SUPTO version waiting for declaration.
+
+**FR-20.130 — A Windows server says who takes its address, and that a restart waits.** For whoever runs a master
+on Windows, as the Linux server already says both. The server says it on its status page, in `lgr-server
+status`, and on lgrai.app's Servers and Nodes pages, in words of its own on Windows; it restarts nothing, and
+what it cannot read it says it cannot read, never "no conflict" or "nothing waits".
+- **The address.** Every 30 s the server reads what Windows itself found: its LAN address marked as a duplicate,
+  and the conflicts in Windows' own logs since the machine started. It sends nothing. Windows looks for another
+  machine only when it takes an address (at a start, when one is set, when one is leased), and records nowhere a
+  claim of an address it already holds. So the page says what Windows looked for and when, never that the
+  address is watched. Only the server's LAN address raises the alarm. A leased address that comes and goes while
+  another machine holds it is one conflict. As on Linux, a conflict is followed by a look for an advert that
+  makes the other machine a probable copy of this server.
+- **The restart.** A fix to the system can wait for a restart, and Windows restarts the machine by itself
+  outside its active hours. The status says that a restart waits, since when, and whether the active hours keep
+  it inside the maintenance window; seven nights raise the alarm (FR-20.20's count); a restart that was taken is
+  recorded, with whether it fell in the window. The first install, an update from a version that never wrote
+  them, and `lgr-server service install` write the active hours as the hours outside the window, 18 at most, and
+  turn off Windows' moving of them. A later package writes them anew only when the window changed and nobody
+  else changed them. They are never written over a policy, nor with `NIGHT_RESTART=off`. Where Windows holds two
+  settings that differ, the status says that it is not certain which it follows.
+
+Proven by the server's tests on doubles of Windows, among them a replay of the states a Windows 11 guest went
+through, and by `server-status.flow` and `unit/server-lines` for the pages. A guest showed the duplicate state,
+the conflict's event in the system's log and what Windows does not notice; a conflict of a leased address in the
+DHCP client's log and a restart after a real update were not seen there. The lanes on Windows are still owed. A
+till that finds another device at the server's address is a ticket of its own (#1670). (B34, #1103)
 
 ### 5.13 Resilience options (MAY, decided by field data from P3)
 
@@ -2195,6 +2240,139 @@ not refused for it. Known limits, as built: a person's way back inside the watch
 by itself; a supervisor from before this does not wake the helper for a mark, which is then taken up at the
 service's next start; and the way back is by a restart, the handover in reverse being the block "The supervisor
 hands over". (B47)
+
+**FR-20.127 — The supervisor hands over.** On a master, the supervisor changes the API that serves for the one
+that stands by (FR-20.125) while the ingresses hold what arrives (FR-20.124), or it calls the handover off and
+the version before serves on. The shop's requests wait, no fiscal command is cut, and however it ends some API
+serves and never two. As built nothing asks for a handover yet: the update helper will (the block "The helper
+switches by handover, and goes back by it"), and until then every switch is a restart.
+
+It is refused, with nothing touched, while the update state does not mark an attempt at that version, while a
+move of an organisation is in work or cannot be read, with no other version's API that stands by and is proven,
+and while another handover runs. No standby is started beside a move, for a version whose release does not say
+that its API knows standby, nor where the two releases do not know each other by the oldest supervisor and the
+oldest API they name (FR-20.126): such a version is switched to by a restart. Then, in this order:
+- The schedulers of the API that runs are paused, before anything is held; an API that cannot pause them is not
+  handed over from.
+- Every ingress holds what arrives, and what is at work ends, in 5 s at most. It has ended when two looks 100 ms
+  apart find no request on its way to the API, and nothing at work in it. What is still at work after that is
+  never cut: the handover is called off, and names it.
+- The API that runs is asked to stop only if nothing is at work in it, judged and begun in one step. A print
+  that began meanwhile is a no, and nothing is stopped. It has 5 s to end, and the grace of any stop (FR-20.121)
+  from when fiscal work is seen in it; an answer that does not come gives it the ordinary 40 s once, never the
+  long grace of a print.
+- The API that stands by is told to serve and has 30 s to say that it does. Then the ingresses name it, and the
+  hold ends.
+
+A call-off after the stop ends the new API first and then starts the version before again. The same holds after
+a panic of the supervisor's task and at a stop of the server, but for a switch that has begun, which goes to its
+end. An API that exits by itself during the hold is followed by the new one; a standby that dies during it ends
+the hold at once. The answer says whose fault it was, a restart's to mend or the attempt's, and for an API that
+was told to serve whether it exited or was silent. The supervisor writes neither the update state nor the
+service's pointer: until the helper moves the pointer, every start of the service is the version before's. While
+a handover runs, a restart of the API and a second standby are refused. The status keeps the last handover: its
+step, why it was called off, what was still at work, and how long the hold was.
+
+What an API that was ended hard leaves behind is taken over at once, at any start and not only in a handover.
+Each process of the API has a name, which its scheduler leases and its database connections carry, and the
+supervisor tells the next API which of those names it knows are gone. A write of a gone one that is still at
+work has 1 s to land and is then ended; where that is not shown within 2 s, and for an API that ended by itself
+within 10 minutes of its start, the leases lapse as before. After a power cut the names come from a file, once
+the supervisor's own `mongod` answers. The presence row of a gone process holds no sale and no printer back. An
+owed Z goes out only while it is owed and only with its own try on record, so an API that is gone never clears
+or repeats a newer one's try. The minutes a till's device has to come back before the automatic close count from
+the word to serve.
+
+Proven by the supervisor's tests on doubles, each step's failure among them, and in CI by two real APIs under
+the real supervisor with sales at work (`packages/tests/src/two-real`): every request answered, each receipt and
+an owed Z printed once, and no write of the new API's before the last of the one before. Both are one package
+under two version numbers, so that shows nothing of a marked migration step or a new index. A device whose
+bridge registers during the drain is asked for its status only after it (FR-20.128). Not built: leaving out of
+the next try what held every try of one window. The lane on a real machine is still owed. (B52, #1283)
+
+**FR-20.128 — A till's new version is on trial until its check, and a till goes back when its check fails or
+somebody asks.** For every till with LGR Desktop, and for the shop whose tills take a version one after another.
+
+*The check, at the till.* Right before the installer the shell keeps what is true: the server's build, whether
+the app's page and the till's window were there, and for each device whether its link was up and when it last
+answered. The new version asks three things of itself from the moment its own page is up: its page, each
+device's link to the hub, and each printer. A check fails only when it worked under the version before minutes
+ago and does not work now, watched without a break for 3 minutes. What cannot be held against the version is
+*not made*, with its reason: a server that is away or changed, a port that is gone or that another program has,
+a refusal of the hub's own, a printer that was already silent. A printer's silence fails the check only when it
+answered in the hour before the install, and a person has asked it three times within the hour since with no
+answer; what the hub asks by itself is marked and never counts. The verdict is one of four: *proven*; *back*, a
+check failed; *proven but for the printer*, which nobody asked or which is off; *held*, a check that could not
+be made within 15 minutes of the install. Until *proven*, the version before stays the one to go back to, with
+its installer, and no newer version is asked for. A till whose check failed goes back inside its turn, and
+refuses the version it left until a newer one.
+
+*The check, at the hub.* The shell says its verdict on every report until the hub has stored it. *Proven* lets
+the next till go. *Back* stops the rollout. *Proven but for the printer* passes the turn on, and the next till
+with a device waits until a printer in the shop has answered under the version. *Held* gives the turn back and
+no other till takes the version, until a later check of that till passes or an administrator chooses *Go on
+without it*. A till that said that its check is under way and gives no verdict in 16 minutes holds the rollout
+the same way: silence is never a pass. A till updated by a shell from before the turn no longer passes at its
+first report but by its check, or after 5 minutes where its version makes none. The Desktops page shows each
+till's checks with their reasons, and which till holds the others.
+
+*Going back because somebody asks.* A person at the till, an administrator on the Desktops page (every
+capability, with a reason, in the audit log), or a check that failed after its turn was given back sends the
+till to the version it keeps, and to no other. It takes a turn as an install does: one till at a time, never one
+that sells, a notice of 10 seconds with *Not now*, and nothing printed from the hub's yes until the version gone
+back to has started. The page says first what it costs, and what it waits for. The rollout of the version left
+stops once, with who asked. A `no` ends the turn, so the next till goes. A press called off starts nothing. A
+way back whose installer did not run is said to the hub, the printer opens and the till sells. Only a person
+whose server gives no order (no answer within 10 seconds, a server from before this, a 500, a refused
+credential, or ten minutes in which it could not tell) goes back alone, after a second yes. Closing the LGR
+window for it goes through that page's own question, so a cart is not lost unasked. A till goes back this way
+only where its shell can run the installer it keeps: the per-user Windows build.
+
+*Release again* on a stopped rollout begins the order afresh: one other till with a printer goes first, its way
+back kept, and the rest wait for it. A till that still runs the version unproven, or began to install it and was
+not heard from since, holds the others as before the press.
+
+*What the check needs of the hub.* The hub asks an Eltrade for its status after each registration of its bridge,
+through the counted printer, never beside a document and never while a yes refuses the device: a till's again
+while it is silent, for 3 minutes. A Tremol, a Datecs and a Daisy are not asked by it, since a late answer of
+theirs is read as the next command's (#1651): their check waits for the hub's older ask after an update (#1526)
+or for a person's command.
+
+Proven by the shell's own tests and the hub's flow tests (`till-turn-check`, `till-turn-check-ways-on`,
+`till-turn-back-asked`, `till-turn-back-mend`, `till-turn-release-again`, `status-after-registration`,
+`hub-asks-marked`), by one walk from the press to the first report of the version gone back to with a fault at
+every step, and by `e2e/desktops-rollout`. Known limits: the update to the first version with this check has
+nothing to compare with, so no check of it can fail; a till that went back alone from a version the hub never
+heard of, to a shell from before the turn, is not seen. The lane on a real machine is still owed. (B57, #1288)
+
+**FR-20.129 — The sale page takes the build served by itself, between sales.** For a till that stays on the sale
+page for days, on a master and on lgrai.app: every other page loads a new build when a person moves to another
+page, as before. The sale page loads the build served, a newer one or, after a way back, an older one, so a sale
+spans one release at most.
+- **When:** right after a sale that left no warning, or after 2 minutes with an empty cart and no touch. Never
+  with a sale in hand or one whose answer was lost, an open dialog or menu, a form with edits, a request under
+  way, or a command on its way to the page's printer.
+- **Which:** a build that alone has answered for 2 minutes, that the server names three times in a row, and that
+  the page it serves carries. The page asks every 30 s. It loads by itself once from one build to another in 12
+  hours, in a tab; after that the app offers the load, as before, and a person's own reload is not limited.
+- **A page that holds a printer's port asks the hub first,** and the process that holds the device answers. It
+  says yes only to the tab whose bridge holds the device, and only with no receipt open, none waiting and no
+  document on its way. From the yes everything that would print on the device is refused, until a bridge
+  registers it again, the page gives the yes back, or 2 minutes pass. A page that does not load after all opens
+  its printer first and then gives the yes back. An API from before this answers 404, which is a no: the page
+  keeps its port and sells on. A page that holds no port asks nothing.
+- **After the load** the last sale stays on screen, and the printer comes back without a press: a server that is
+  not reached is tried again on the open port, and a refusal with a reason ends it. A port the browser has not
+  let go yet is waited for only by the tab that had it, and only until another tab connects. Two tabs of one
+  browser do not load within 30 s of each other.
+
+Proven by `unit/take-build`, `unit/fiscal-bridge-reload`, `unit/fiscal-bridge-after-load` and `unit/page-yes`,
+by two real API processes (`two-node/page-reload`) and in a browser with a stand-in port
+(`e2e/till-takes-build`). Known limit: the first load of a tab whose page is from before this, and one after a
+crash, try the port once. The lanes that hold an old page against a new API, a new page against an old one, and
+the oldest and newest shells against each other's servers are not built. (B62, #1293)
+
+FR-20.130 stands in §5.12 and FR-20.132 in §5.6, with the requirements they belong to.
 
 ---
 
