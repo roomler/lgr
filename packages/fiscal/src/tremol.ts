@@ -405,7 +405,7 @@ class TremolTransport {
       const timeout = setTimeout(() => {
         clearTimeout(grace)
         this.socket?.removeListener('data', onData)
-        answer.gaveUp(seq)
+        answer.gaveUp()
         reject(new Error('Tremol device timeout'))
       }, 10000)
       let grace: ReturnType<typeof setTimeout> | undefined
@@ -428,7 +428,7 @@ class TremolTransport {
         // NAK, or a full frame (ends with ETX=0x0A). ⚠ An ACK carries its status bytes and ETX after it
         // (#491), and they can arrive in a later chunk: an ACK alone waits a moment for them.
         if (buf[0] === 0x15 || buf.includes(ETX)) return finish()
-        if (buf[0] === 0x06 && !answer.inDoubt) {
+        if (buf[0] === 0x06 && !answer.strict) {
           clearTimeout(grace)
           grace = setTimeout(finish, ACK_GRACE_MS)
         }

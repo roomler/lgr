@@ -11,12 +11,19 @@
  *  - a Datecs's or a Daisy's frame `01 LEN SEQ CMD DATA 05 BCC×4 03`: the number and the command;
  *  - a lone ACK, a NAK, and anything whose checksum is wrong: nothing.
  *
- * The rule, the same here, in the shell (`desktop/src-tauri/src/framing.rs`) and in the page (`ui-shared/composables/fiscalWhoseAnswer.ts`):
- *  1. An intact frame that names another command is dropped, and the wait goes on inside the same budget.
- *  2. Right behind a command that was given up (`DOUBT_MS`), or behind such a frame, only a frame that names THIS command is its answer.
- *  3. Anywhere else an answer that names nothing is read as it always was: a printer LGR cannot read must not stop a till.
+ * ⚠ No real device has shown that this number is the request's (a Tremol's protocol says so of its ACK frame alone), and a till must not stand
+ * still over it. So the number is proven first, by each device, on each connection, its ACK frames and its frames with data each for themselves.
  *
- * ⚠ The judging part is pure, and held to one table with the other two (`unit/fiscal-late-answers.test.ts`, `framing.rs`): change all three together.
+ * The rule, the same here, in the shell (`desktop/src-tauri/src/framing.rs`) and in the page (`ui-shared/composables/fiscalWhoseAnswer.ts`):
+ *  1. A number COUNTS once the device gave two commands their own, no wrong one between. Until then its answer is taken, whatever it says.
+ *  2. An intact frame whose number counts and names another command is dropped, and the wait goes on inside the same budget.
+ *  3. So is one that names a command given up in the last `DOUBT_MS`, before the number counts too, unless the device has said a wrong
+ *     one: a late answer is itself the number given back. Taken once: said again, it is the device's habit.
+ *  4. Behind a command that was given up (`DOUBT_MS`), or behind a frame that was dropped, what names nobody is dropped too, the first only
+ *     where a number of the device counts. Anywhere else it is read as it always was.
+ *  5. Two commands in a row that heard nothing but what was dropped: the numbers are not ours after all, and count no more.
+ *
+ * ⚠ The judging part is held to one table with the other two (`unit/fiscal-late-answers.test.ts`, `framing.rs`): change all three together.
  */
 import { logger } from 'services/logger'
 import { byTheHubItself } from './hub-read.js'
@@ -32,55 +39,139 @@ const LF = 0x0A
 /** How long after a command was given up its answer may still come. */
 export const DOUBT_MS = 120_000
 
-type Whose = 'own' | 'earlier'
-
 function zfpIntact(b: Uint8Array, from: number, lf: number): boolean {
   let xor = 0
   for (let i = from; i < lf - 2; i++) xor ^= b[i]
   return b[lf - 2] === ((xor >> 4) & 0x0F) + 0x30 && b[lf - 1] === (xor & 0x0F) + 0x30
 }
 
-/** The frames of `bytes` that name a command: which one, and where they stand. What names none is left out. */
-function named(request: Uint8Array, bytes: Uint8Array): { whose: Whose; from: number; to: number }[] {
-  const out: { whose: Whose; from: number; to: number }[] = []
-  const [stx, , number, command] = request
-  const add = (own: boolean, from: number, to: number) => out.push({ whose: own ? 'own' : 'earlier', from, to })
+function islIntact(b: Uint8Array, from: number, post: number): boolean {
+  return islBcc(b, from, post).every((x, k) => x === b[post + 1 + k])
+}
+
+/** One frame that names a command: its number, its command where it says one, and where it stands. */
+interface Named { kind: 'ack' | 'data'; number: number; command: number | null; from: number; to: number }
+
+/** The frames of `bytes` that name a command, as the make of `request` writes them. What names none is left out. */
+function named(request: Uint8Array, bytes: Uint8Array): Named[] {
+  const out: Named[] = []
+  const stx = request[0]
   for (let i = 0; i < bytes.length; i++) {
     if (stx === ISL_STX && bytes[i] === ISL_STX) {
       const end = bytes.indexOf(ISL_ETX, i)
       const post = end - 5
-      if (post < i + 4 || bytes[post] !== 0x05) continue
-      if (!islBcc(bytes, i + 1, post).every((b, k) => b === bytes[post + 1 + k])) continue
-      add(bytes[i + 2] === number && bytes[i + 3] === command, i, end + 1)
+      if (post < i + 4 || bytes[post] !== 0x05 || !islIntact(bytes, i + 1, post)) continue
+      out.push({ kind: 'data', number: bytes[i + 2], command: bytes[i + 3], from: i, to: end + 1 })
       i = end
     } else if (stx === ZFP_STX && (bytes[i] === ACK || bytes[i] === ZFP_STX)) {
       // An ACK right before a data frame goes with it.
       const data = bytes[i] === ZFP_STX ? i : bytes[i + 1] === ZFP_STX ? i + 1 : -1
       const end = bytes.indexOf(LF, i)
       if (end === -1) break
-      if (data >= 0) {
-        if (end - data < 6 || !zfpIntact(bytes, data + 1, end)) continue
-        add(bytes[data + 2] === number && bytes[data + 3] === command, i, end + 1)
-      } else {
-        if (end - i !== 6 || !zfpIntact(bytes, i + 1, end)) continue
-        add(bytes[i + 1] === number, i, end + 1)
-      }
+      if (data >= 0 ? end - data < 6 : end - i !== 6) continue
+      if (!zfpIntact(bytes, (data >= 0 ? data : i) + 1, end)) continue
+      out.push(data >= 0
+        ? { kind: 'data', number: bytes[data + 2], command: bytes[data + 3], from: i, to: end + 1 }
+        : { kind: 'ack', number: bytes[i + 1], command: null, from: i, to: end + 1 })
       i = end
     }
   }
   return out
 }
 
-/**
- * What of `bytes` answers `request`, or null where nothing of it can be taken as its answer.
- * `inDoubt`: the command before it was given up, so an answer that names nobody may be that one's.
- */
-export function answerTo(request: Uint8Array, bytes: Uint8Array, inDoubt: boolean): Uint8Array | null {
-  const frames = named(request, bytes)
-  if (!inDoubt && !frames.some(f => f.whose === 'earlier')) return bytes
-  const own = frames.filter(f => f.whose === 'own')
-  if (!own.length) return null
-  return Uint8Array.from(own.flatMap(f => [...bytes.subarray(f.from, f.to)]))
+/** A command that was given up. */
+interface GivenUp { number: number; command: number; at: number }
+/** The commands given up since the device last answered one. */
+export interface Unanswered { list: GivenUp[] }
+
+/** What the numbers in one kind of a device's frames have shown: not ours, nothing yet, right once, right for two commands. */
+const NOT_OURS = -1
+const NOTHING = 0
+const COUNTS = 2
+
+/** What is known of the numbers in one device's answers, on one connection. */
+export class DeviceNumbers {
+  readonly kinds = { ack: { right: NOTHING, last: -1 }, data: { right: NOTHING, last: -1 } }
+  /** Commands in a row that heard only what was dropped. */
+  missed = 0
+
+  constructor(readonly unanswered: Unanswered = { list: [] }) {}
+
+  /** Another device may stand on the line now: its numbers count for nothing yet. The commands given up stay. */
+  lineOpened(): void {
+    this.all(NOTHING)
+  }
+
+  all(right: number): void {
+    this.kinds.ack.right = this.kinds.data.right = right
+    this.missed = 0
+  }
+
+  /** The commands whose answer may still come. */
+  late(): GivenUp[] {
+    return this.unanswered.list = this.unanswered.list.filter(c => Date.now() - c.at < DOUBT_MS)
+  }
+
+  /** One of its two kinds of frames is known to give our number back. */
+  counts(): boolean {
+    return this.kinds.ack.right === COUNTS || this.kinds.data.right === COUNTS
+  }
+}
+
+/** One command, from its frame to its answer or the end of its budget. */
+export class Asked {
+  /** Only a frame is taken that names this command, or one whose number counts for nothing. */
+  strict: boolean
+  private readonly late: GivenUp[]
+  private readonly came = new Set<GivenUp>()
+  private dropped = false
+
+  constructor(private readonly request: Uint8Array, private readonly numbers: DeviceNumbers) {
+    this.late = numbers.late()
+    this.strict = this.late.length > 0 && numbers.counts()
+  }
+
+  /** What of `bytes` is this command's answer, or null: dropped, and the wait goes on. */
+  take(bytes: Uint8Array): Uint8Array | null {
+    const frames = named(this.request, bytes)
+    const left = frames.filter(f => !this.anothers(f))
+    this.strict ||= left.length < frames.length
+    if (this.strict && !left.length) {
+      this.dropped = true
+      return null
+    }
+    // The device does one command after the other, so whatever came before this one is over.
+    this.numbers.unanswered.list = []
+    this.numbers.missed = 0
+    return this.strict ? Uint8Array.from(left.flatMap(f => [...bytes.subarray(f.from, f.to)])) : bytes
+  }
+
+  /** Whether this frame is another command's. Notes what it says of the device's numbers. */
+  private anothers(f: Named): boolean {
+    const names = (number: number, command: number) => f.number === number && (f.command === null || f.command === command)
+    const kind = this.numbers.kinds[f.kind]
+    const own = names(this.request[2], this.request[3])
+    const late = own || kind.right === NOT_OURS ? undefined : this.late.find(c => names(c.number, c.command))
+    if (!own && !late) {
+      if (kind.right === COUNTS) return true
+      kind.right = NOT_OURS
+      return false
+    }
+    // Two commands: a device that always says one number is right once by chance.
+    if (kind.right < 1 || kind.last !== f.number) kind.right = Math.min(COUNTS, Math.max(NOTHING, kind.right) + 1)
+    kind.last = f.number
+    if (late) this.came.add(late)
+    return !own
+  }
+
+  /** The budget is over, or the line failed. */
+  gaveUp(): void {
+    const { unanswered } = this.numbers
+    // An answer comes once: said again, that number is the device's habit.
+    unanswered.list = unanswered.list.filter(c => !this.came.has(c))
+    unanswered.list.push({ number: this.request[2], command: this.request[3], at: Date.now() })
+    if (this.dropped && ++this.numbers.missed === 2) this.numbers.all(NOT_OURS)
+  }
 }
 
 /** The command may have been done: ⚠ its words say "timeout", so it is read as a lost answer everywhere (`errors.ts`), never as a refusal. */
@@ -92,53 +183,45 @@ export class LateAnswerError extends Error {
 }
 
 /**
- * The devices whose last command was given up: its number, and when. Kept by device, not by driver: a bridge that connects again
- * is a new driver whose numbers would start over, and meet the late answer of the old one's.
+ * By device, not by connection: a bridge that connects again is a new driver, and the old one's late answer can still reach it.
+ * ⚠ In this process alone: after a restart, or on the other pod, nothing is known of a command that was given up.
  */
-const givenUp = new Map<string, { seq: number; at: number }>()
+const unanswered = new Map<string, Unanswered>()
 
-/** The numbers a driver of a Tremol, a Datecs or a Daisy gives its commands, and whether an answer can still be an earlier one's. */
-export class CommandNumbers {
+function unansweredOf(deviceId: string): Unanswered {
+  const its = unanswered.get(deviceId) ?? { list: [] }
+  unanswered.set(deviceId, its)
+  return its
+}
+
+/** The numbers a driver of a Tremol, a Datecs or a Daisy gives its commands, and what the device's answers say of them. */
+export class CommandNumbers extends DeviceNumbers {
   private seq: number | null = null
 
-  constructor(private readonly deviceId: string, private readonly span: number) {}
+  constructor(deviceId: string, private readonly span: number) {
+    super(unansweredOf(deviceId))
+  }
 
   /** The next number: from 1, as ever, but on from the last one where a driver before this gave a command up. */
   next(): number {
-    this.seq = ((this.seq ?? (this.inDoubt() ? givenUp.get(this.deviceId)!.seq : 0)) + 1) % this.span
+    const last = this.late().at(-1)
+    this.seq = ((this.seq ?? (last ? (last.number - 0x20) & 0xFF : 0)) + 1) % this.span
     return this.seq
-  }
-
-  inDoubt(): boolean {
-    const last = givenUp.get(this.deviceId)
-    if (last && Date.now() - last.at < DOUBT_MS) return true
-    givenUp.delete(this.deviceId)
-    return false
-  }
-
-  gaveUp(seq: number): void {
-    givenUp.set(this.deviceId, { seq, at: Date.now() })
-  }
-
-  /** The device answered this command, so whatever came before it is over: it does one after the other. */
-  answered(): void {
-    givenUp.delete(this.deviceId)
   }
 }
 
-/** The collected answer of a connection the server holds itself: `heard` after each chunk that may end it. */
+/** The collected answer of a connection the server holds itself: `take` after each chunk that may end it. */
 export class OwnAnswer {
   private chunks: Uint8Array[] = []
-  private left = false
-  /** Something came that names no command, while it could have been an earlier one's: a silence after it does not begin the doubt anew. */
-  private unclear = false
+  private readonly asked: Asked
 
-  constructor(private readonly request: Uint8Array, private readonly numbers: CommandNumbers) {
-    this.left = numbers.inDoubt()
+  constructor(private readonly request: Uint8Array, numbers: CommandNumbers) {
+    this.asked = new Asked(request, numbers)
   }
 
-  get inDoubt(): boolean {
-    return this.left
+  /** What names nobody is not taken now. */
+  get strict(): boolean {
+    return this.asked.strict
   }
 
   push(chunk: Uint8Array): Buffer {
@@ -149,21 +232,16 @@ export class OwnAnswer {
   /** The answer, or null: dropped, and the wait goes on. */
   take(): Buffer | null {
     const bytes = Buffer.concat(this.chunks)
-    const own = answerTo(this.request, bytes, this.left)
-    if (own) {
-      this.numbers.answered()
-      return Buffer.from(own)
-    }
+    const own = this.asked.take(bytes)
+    if (own) return Buffer.from(own)
     logger.warn({ request: toHex(this.request.subarray(0, 4)), answer: toHex(bytes.subarray(0, 96)) }, 'Fiscal answer of an earlier command dropped')
-    this.unclear ||= !named(this.request, bytes).length
     this.chunks = []
-    this.left = true
     return null
   }
 
   /** The budget is over. */
-  gaveUp(seq: number): void {
-    if (!this.unclear) this.numbers.gaveUp(seq)
+  gaveUp(): void {
+    this.asked.gaveUp()
   }
 }
 
@@ -199,24 +277,20 @@ export class BridgedCommands {
         .catch((e: unknown) => logger.debug({ e }, 'Fiscal port emptied'))
       await this.look()
     }
-    const seq = this.numbers.next()
-    const frame = build(seq)
-    const inDoubt = this.numbers.inDoubt()
+    const frame = build(this.numbers.next())
+    const asked = new Asked(frame, this.numbers)
     let bytes: Buffer
     try {
       bytes = Buffer.from(await this.send(frame))
     } catch (e) {
-      this.numbers.gaveUp(seq)
+      asked.gaveUp()
       throw e
     }
-    const own = answerTo(frame, bytes, inDoubt)
-    if (own) {
-      this.numbers.answered()
-      return Buffer.from(own)
-    }
+    const own = asked.take(bytes)
+    if (own) return Buffer.from(own)
     logger.warn({ request: toHex(frame.subarray(0, 4)), answer: toHex(bytes.subarray(0, 96)) }, 'Fiscal answer of an earlier command: this one is in doubt')
     this.behind = true
-    if (!inDoubt) this.numbers.gaveUp(seq)
+    asked.gaveUp()
     throw new LateAnswerError()
   }
 }

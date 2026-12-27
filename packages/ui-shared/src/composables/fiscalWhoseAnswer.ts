@@ -29,18 +29,19 @@ function islIntact(b: Uint8Array, from: number, post: number): boolean {
   return [12, 8, 4, 0].every((shift, k) => b[post + 1 + k] === ((sum >> shift) & 0x0F) + 0x30)
 }
 
-interface Named { own: boolean; from: number; to: number }
+/** One frame that names a command: its number, its command where it says one, and where it stands. */
+interface Named { kind: 'ack' | 'data'; number: number; command: number | null; from: number; to: number }
 
-/** The frames of `bytes` that name a command. What names none is left out. */
+/** The frames of `bytes` that name a command, as the make of `request` writes them. What names none is left out. */
 function named(request: Uint8Array, bytes: Uint8Array): Named[] {
   const out: Named[] = []
-  const [stx, , number, command] = request
+  const stx = request[0]
   for (let i = 0; i < bytes.length; i++) {
     if (stx === ISL_STX && bytes[i] === ISL_STX) {
       const end = bytes.indexOf(ISL_ETX, i)
       const post = end - 5
       if (post < i + 4 || bytes[post] !== 0x05 || !islIntact(bytes, i + 1, post)) continue
-      out.push({ own: bytes[i + 2] === number && bytes[i + 3] === command, from: i, to: end + 1 })
+      out.push({ kind: 'data', number: bytes[i + 2], command: bytes[i + 3], from: i, to: end + 1 })
       i = end
     } else if (stx === ZFP_STX && (bytes[i] === ACK || bytes[i] === ZFP_STX)) {
       // An ACK right before a data frame goes with it.
@@ -49,30 +50,119 @@ function named(request: Uint8Array, bytes: Uint8Array): Named[] {
       if (end === -1) break
       if (data >= 0 ? end - data < 6 : end - i !== 6) continue
       if (!zfpIntact(bytes, (data >= 0 ? data : i) + 1, end)) continue
-      const own = data >= 0 ? bytes[data + 2] === number && bytes[data + 3] === command : bytes[i + 1] === number
-      out.push({ own, from: i, to: end + 1 })
+      out.push(data >= 0
+        ? { kind: 'data', number: bytes[data + 2], command: bytes[data + 3], from: i, to: end + 1 }
+        : { kind: 'ack', number: bytes[i + 1], command: null, from: i, to: end + 1 })
       i = end
     }
   }
   return out
 }
 
-/** What of `bytes` answers `request`, or null where nothing of it can be taken as its answer. */
-export function answerTo(request: Uint8Array, bytes: Uint8Array, inDoubt: boolean): Uint8Array | null {
-  const frames = named(request, bytes)
-  if (!inDoubt && frames.every(f => f.own)) return bytes
-  const own = frames.filter(f => f.own)
-  return own.length ? Uint8Array.from(own.flatMap(f => [...bytes.subarray(f.from, f.to)])) : null
+/** A command that was given up. */
+interface GivenUp { number: number; command: number; at: number }
+/** The commands given up since the device last answered one. */
+export interface Unanswered { list: GivenUp[] }
+
+/** What the numbers in one kind of a device's frames have shown: not ours, nothing yet, right once, right for two commands. */
+const NOT_OURS = -1
+const NOTHING = 0
+const COUNTS = 2
+
+/** What is known of the numbers in one device's answers, on one connection. */
+export class DeviceNumbers {
+  readonly kinds = { ack: { right: NOTHING, last: -1 }, data: { right: NOTHING, last: -1 } }
+  /** Commands in a row that heard only what was dropped. */
+  missed = 0
+
+  constructor(readonly unanswered: Unanswered = { list: [] }) {}
+
+  /** Another device may stand on the line now: its numbers count for nothing yet. The commands given up stay. */
+  lineOpened(): void {
+    this.all(NOTHING)
+  }
+
+  all(right: number): void {
+    this.kinds.ack.right = this.kinds.data.right = right
+    this.missed = 0
+  }
+
+  /** The commands whose answer may still come. */
+  late(): GivenUp[] {
+    return this.unanswered.list = this.unanswered.list.filter(c => Date.now() - c.at < DOUBT_MS)
+  }
+
+  /** One of its two kinds of frames is known to give our number back. */
+  counts(): boolean {
+    return this.kinds.ack.right === COUNTS || this.kinds.data.right === COUNTS
+  }
+}
+
+/** One command, from its frame to its answer or the end of its budget. */
+export class Asked {
+  /** Only a frame is taken that names this command, or one whose number counts for nothing. */
+  strict: boolean
+  private readonly late: GivenUp[]
+  private readonly came = new Set<GivenUp>()
+  private dropped = false
+
+  constructor(private readonly request: Uint8Array, private readonly numbers: DeviceNumbers) {
+    this.late = numbers.late()
+    this.strict = this.late.length > 0 && numbers.counts()
+  }
+
+  /** What of `bytes` is this command's answer, or null: dropped, and the wait goes on. */
+  take(bytes: Uint8Array): Uint8Array | null {
+    const frames = named(this.request, bytes)
+    const left = frames.filter(f => !this.anothers(f))
+    this.strict ||= left.length < frames.length
+    if (this.strict && !left.length) {
+      this.dropped = true
+      return null
+    }
+    // The device does one command after the other, so whatever came before this one is over.
+    this.numbers.unanswered.list = []
+    this.numbers.missed = 0
+    return this.strict ? Uint8Array.from(left.flatMap(f => [...bytes.subarray(f.from, f.to)])) : bytes
+  }
+
+  /** Whether this frame is another command's. Notes what it says of the device's numbers. */
+  private anothers(f: Named): boolean {
+    const names = (number: number, command: number) => f.number === number && (f.command === null || f.command === command)
+    const kind = this.numbers.kinds[f.kind]
+    const own = names(this.request[2], this.request[3])
+    const late = own || kind.right === NOT_OURS ? undefined : this.late.find(c => names(c.number, c.command))
+    if (!own && !late) {
+      if (kind.right === COUNTS) return true
+      kind.right = NOT_OURS
+      return false
+    }
+    // Two commands: a device that always says one number is right once by chance.
+    if (kind.right < 1 || kind.last !== f.number) kind.right = Math.min(COUNTS, Math.max(NOTHING, kind.right) + 1)
+    kind.last = f.number
+    if (late) this.came.add(late)
+    return !own
+  }
+
+  /** The budget is over, or the line failed. */
+  gaveUp(): void {
+    const { unanswered } = this.numbers
+    // An answer comes once: said again, that number is the device's habit.
+    unanswered.list = unanswered.list.filter(c => !this.came.has(c))
+    unanswered.list.push({ number: this.request[2], command: this.request[3], at: Date.now() })
+    if (this.dropped && ++this.numbers.missed === 2) this.numbers.all(NOT_OURS)
+  }
 }
 
 /** Reads until the make's last byte (or a lone NAK), as ever, and goes on where what came was not this command's answer. */
 export class HeuristicCollector {
   private buffer: number[] = []
   private answer: Uint8Array | null = null
-  /** Something came that names no command, while it could have been an earlier one's. */
-  unclear = false
+  private readonly asked: Asked
 
-  constructor(private readonly request: Uint8Array, private inDoubt: boolean) {}
+  constructor(request: Uint8Array, numbers: DeviceNumbers) {
+    this.asked = new Asked(request, numbers)
+  }
 
   /** Whether the answer is whole. */
   push(chunk: Uint8Array): boolean {
@@ -81,16 +171,17 @@ export class HeuristicCollector {
     for (const b of chunk) this.buffer.push(b)
     const last = this.buffer[this.buffer.length - 1]
     if (!lone && last !== LF && last !== ISL_ETX) return false
-    const heard = Uint8Array.from(this.buffer)
-    this.answer = answerTo(this.request, heard, this.inDoubt)
-    if (this.answer) return true
-    this.unclear ||= !named(this.request, heard).length
-    this.inDoubt = true
+    this.answer = this.asked.take(Uint8Array.from(this.buffer))
     this.buffer = []
-    return false
+    return !!this.answer
   }
 
   bytes(): Uint8Array {
     return this.answer ?? new Uint8Array(0)
+  }
+
+  /** The budget is over, or the line failed. */
+  gaveUp(): void {
+    this.asked.gaveUp()
   }
 }

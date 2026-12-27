@@ -191,7 +191,7 @@ class DatecsTransport {
       const answer = new OwnAnswer(frame, this.numbers)
       const timeout = setTimeout(() => {
         this.socket?.removeListener('data', onData)
-        answer.gaveUp(seq)
+        answer.gaveUp()
         reject(new Error('Fiscal device timeout'))
       }, 10000)
 

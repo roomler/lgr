@@ -12,11 +12,11 @@ import { CMD, DatecsFiscalPrinter, buildFrame } from 'fiscal/datecs'
 import { fiscalFailure } from 'fiscal/errors'
 import { hubMarks } from 'fiscal/hub-read'
 import { buildIslResponseFrame } from 'fiscal/isl-frame'
-import { answerTo } from 'fiscal/late-answers'
+import * as server from 'fiscal/late-answers'
 import { TREMOL_CMD, TremolFiscalPrinter, buildTremolFrame } from 'fiscal/tremol'
 import { WebSocketFiscalPrinter } from 'fiscal/ws-fiscal-printer'
 import { WsTremolFiscalPrinter } from 'fiscal/ws-tremol-printer'
-import { answerTo as answerToOnThePage } from '../../../ui-shared/src/composables/fiscalWhoseAnswer'
+import * as thePage from '../../../ui-shared/src/composables/fiscalWhoseAnswer'
 import { zMayHavePrinted } from '../../../api/src/invoicing/lib/owed-z'
 import { captureRejection } from '../helpers/capture-rejection'
 
@@ -41,7 +41,7 @@ const DZ = buildFrame(5, CMD.DAILY_Z_REPORT)
 const DSTATUS = buildFrame(4, CMD.GET_STATUS)
 const own = ack(0x25)
 const spoilt = (b: Buffer) => { const c = Buffer.from(b); c[c.length - 2] ^= 1; return c }
-/** What came, the request, whether the one before was given up, and what of it is the answer (null: none, the wait goes on). */
+/** From a device whose numbers count: what came, the request, whether the one before was given up, and what of it is the answer (null: none, the wait goes on). */
 const TABLE: [string, Buffer, Buffer, boolean, Buffer | null][] = [
   ['its own ACK', Z, own, false, own],
   ['its own ACK, in doubt', Z, own, true, own],
@@ -70,12 +70,89 @@ const TABLE: [string, Buffer, Buffer, boolean, Buffer | null][] = [
   ['a Datecs\'s NAK, in doubt', DZ, Buffer.from([0x15]), true, null],
 ]
 
+const BOTH = [server, thePage]
+type Numbers = server.DeviceNumbers | thePage.DeviceNumbers
+/** One command from its frame to its end: the first piece that is its answer, or null where the budget ended. */
+function ask(at: (typeof BOTH)[number], numbers: Numbers, request: Uint8Array, ...came: Buffer[]): string | null {
+  const asked = new at.Asked(request, numbers as any)
+  for (const piece of came) {
+    const got = asked.take(piece)
+    if (got) return Buffer.from(got).toString('hex')
+  }
+  asked.gaveUp()
+  return null
+}
+const zNo = (n: number) => buildTremolFrame(n, TREMOL_CMD.DAILY_REPORT, 'Z')
+const statusNo = (n: number) => buildTremolFrame(n, TREMOL_CMD.STATUS)
+const ackNo = (n: number) => ack(n + 0x20)
+const NAK = Buffer.from([0x15])
+/** A device that gave two commands their own number back, in the frames of the makes named. */
+function proven(at: (typeof BOTH)[number], ...makes: ('ack' | 'data' | 'datecs')[]): Numbers {
+  const numbers = new at.DeviceNumbers()
+  for (const n of [70, 71]) {
+    if (makes.includes('ack')) ask(at, numbers, zNo(n), ackNo(n))
+    if (makes.includes('data')) ask(at, numbers, statusNo(n), tremolSays(statusNo(n), 'x'))
+    if (makes.includes('datecs')) ask(at, numbers, buildFrame(n, CMD.GET_STATUS), datecsSays(buildFrame(n, CMD.GET_STATUS), '1'))
+  }
+  return numbers
+}
+
 describe('whose answer it is (#1664)', () => {
   for (const [name, request, came, inDoubt, answer] of TABLE) {
     it(name, () => {
-      for (const judge of [answerTo, answerToOnThePage]) {
-        const got = judge(request, came, inDoubt)
-        expect(got && Buffer.from(got).toString('hex')).toBe(answer && answer.toString('hex'))
+      for (const at of BOTH) {
+        const known = request[0] === 1 ? proven(at, 'datecs') : proven(at, 'ack', 'data')
+        if (inDoubt) ask(at, known, zNo(99))
+        expect(ask(at, known, request, came)).toBe(answer && answer.toString('hex'))
+        // The same from a device that has proven nothing is taken as it came, behind a silence too.
+        const unknown = new at.DeviceNumbers()
+        if (inDoubt) ask(at, unknown, zNo(99))
+        expect(ask(at, unknown, request, came)).toBe(came.toString('hex'))
+      }
+    })
+  }
+})
+
+/** The steps of one device, one after the other: a command, the pieces that came, and which of them is its answer (-1: none). Kept the same in `framing.rs`. */
+type Step = [Buffer, Buffer[], number] | 'another device may be on the line' | '2 minutes go by'
+const right = (n: number): Step => [zNo(n), [ackNo(n)], 0]
+const silence = (n: number): Step => [zNo(n), [], -1]
+const COUNTS = [right(1), right(2)]
+const DEVICES: [string, Step[]][] = [
+  ['one number for every answer', [[zNo(1), [ackNo(1)], 0], [zNo(2), [ackNo(1)], 0], [zNo(3), [ackNo(1)], 0], silence(4), [zNo(5), [ackNo(1)], 0], [zNo(6), [ackNo(1)], 0]]],
+  ['one number for every answer, and it is the silent first command\'s: one command in doubt, no more', [silence(1), [zNo(2), [ackNo(1)], -1], [zNo(3), [ackNo(1)], 0], [zNo(4), [ackNo(1)], 0]]],
+  ['a late answer to the very first command', [silence(1), [zNo(2), [ackNo(1), ackNo(2)], 1]]],
+  ['a late answer, and a NAK behind it', [silence(1), [zNo(2), [ackNo(1), NAK], -1]]],
+  ['an answer said again, once the numbers count', [...COUNTS, [zNo(3), [ackNo(2), ackNo(3)], 1]]],
+  ['right once is not enough', [right(1), [zNo(2), [ackNo(1)], 0]]],
+  ['right twice under one number is right once', [right(1), right(1), [zNo(2), [ackNo(1)], 0]]],
+  ['a wrong one between two right ones', [right(1), [zNo(2), [ackNo(9)], 0], right(3), [zNo(4), [ackNo(9)], 0]]],
+  ['a wrong one, then a silence: the silent one\'s number is chance', [[zNo(1), [ackNo(9)], 0], silence(2), [zNo(3), [ackNo(2)], 0]]],
+  ['ACK frames count, frames with data do not', [...COUNTS, [statusNo(3), [tremolSays(statusNo(0), 'x')], 0], [zNo(4), [ackNo(9), ackNo(4)], 1], silence(5), [statusNo(6), [tremolSays(statusNo(0), 'x')], 0]]],
+  ['a NAK behind a silence, where nothing counts', [silence(1), [zNo(2), [NAK], 0]]],
+  ['a NAK behind a silence, where the numbers count: twice nobody\'s, then read as before', [...COUNTS, silence(3), [zNo(4), [NAK], -1], [zNo(5), [NAK], -1], [zNo(6), [NAK], 0]]],
+  ['an answer between them starts that count again', [...COUNTS, silence(3), [zNo(4), [NAK], -1], right(5), silence(6), [zNo(7), [NAK], -1], [zNo(8), [NAK], -1], [zNo(9), [NAK], 0]]],
+  ['an answered command ends the doubt', [...COUNTS, silence(3), right(4), [zNo(5), [NAK], 0]]],
+  ['2 minutes end the doubt', [...COUNTS, silence(3), '2 minutes go by', [zNo(4), [NAK], 0]]],
+  ['a printer that gives no number back in the place of one that did', [...COUNTS, 'another device may be on the line', [zNo(3), [ackNo(9)], 0]]],
+  ['the same without the port opened anew: two commands in doubt, no more', [...COUNTS, [zNo(3), [ackNo(9)], -1], [zNo(4), [ackNo(9)], -1], [zNo(5), [ackNo(9)], 0]]],
+  ['a late answer through a port that was opened anew', [...COUNTS, silence(3), 'another device may be on the line', [zNo(4), [ackNo(3), ackNo(4)], 1]]],
+]
+
+describe('what a device has shown of its numbers', () => {
+  for (const [name, steps] of DEVICES) {
+    it(name, () => {
+      for (const at of BOTH) {
+        const numbers = new at.DeviceNumbers()
+        const now = Date.now
+        try {
+          steps.forEach((step, i) => {
+            if (step === 'another device may be on the line') return numbers.lineOpened()
+            if (step === '2 minutes go by') { Date.now = () => now() + 120_001; return }
+            const [request, came, which] = step
+            expect([i, ask(at, numbers, request, ...came)]).toEqual([i, which < 0 ? null : came[which].toString('hex')])
+          })
+        } finally { Date.now = now }
       }
     })
   }
@@ -92,7 +169,7 @@ class Printer {
   frames: Buffer[] = []
   out: (b: Buffer) => void = () => {}
   /** One command after the other, as a printer does them. */
-  constructor(private does: Does) {}
+  constructor(public does: Does) {}
   take(frame: Uint8Array) {
     const f = Buffer.from(frame)
     this.frames.push(f)
@@ -151,12 +228,25 @@ describe('a till\'s shell from before #1664', () => {
   }
 
   it('a NAK right behind a silence is no word that the Z did not run', async () => {
-    const printer = new Printer((_f, n) => (n === 1 ? null : [at(1, Buffer.from([0x15, 0x0A]))]))
+    const printer = new Printer((f, n) => (n === 3 ? null : [at(1, n < 3 ? ack(f[2]) : Buffer.from([0x15, 0x0A]))]))
     const driver = bridged('tremol', freshId(), oldShell(printer))
+    await driver.closeNonFiscalReceipt()
+    await driver.closeNonFiscalReceipt()
     await driver.getStatus()
     const e = await captureRejection(driver.printDailyZReport())
     expect(e.name).toBe('LateAnswerError')
     expect(zMayHavePrinted(e)).toBe(true)
+  })
+
+  it('the port that is emptied leaves the look at a stop (#1617) right before the command, not before the question alone', async () => {
+    const log: string[] = []
+    const numbers = new server.CommandNumbers(freshId(), 0x7F)
+    const send = async (f: Buffer, opts?: { protocol?: string }) => { log.push(opts?.protocol ?? 'command'); return ack(f[2] === 0x22 ? 0x21 : f[2]) }
+    const commands = new server.BridgedCommands(send as any, numbers, statusNo, async () => { log.push('look') })
+    new server.Asked(zNo(1), numbers).gaveUp()
+    expect((await captureRejection(commands.ask(() => zNo(2)))).name).toBe('LateAnswerError')
+    await commands.ask(() => zNo(3))
+    expect(log).toEqual(['look', 'command', 'look', 'isl', 'look', 'command'])
   })
 })
 
@@ -193,7 +283,7 @@ beforeAll(() => {
 })
 afterAll(() => { globalThis.setTimeout = realSetTimeout })
 
-interface Way { open(make: Make, does: Does): Promise<{ driver: any; printer: Printer }>; close(): Promise<void> }
+interface Way { open(make: Make, does: Does): Promise<{ driver: any; printer: Printer; send?: any }>; close(): Promise<void> }
 
 function tcp(): Way {
   let server: Server
@@ -268,6 +358,12 @@ class HubSocket {
 
 function page(): Way {
   let bridge: any
+  let printer: Printer
+  const send = (frame: Buffer, opts?: any) => new Promise<Buffer>((resolve, reject) => {
+    const commandId = crypto.randomUUID()
+    hub.waiting.set(commandId, { resolve, reject })
+    hub.say({ type: 'fiscal:command', commandId, frame: Buffer.from(frame).toString('base64'), ...opts })
+  })
   return {
     async open(make, does) {
       if (!replaced.length) {
@@ -276,18 +372,18 @@ function page(): Way {
         replace(globalThis, 'location', { protocol: 'http:', host: 'till.test' })
       }
       bridge = (await import('../../../ui-shared/src/composables/useFiscalBridge')).useFiscalBridge()
-      const printer = new Printer(does)
+      printer = new Printer(does)
       pagePort = new PagePort(printer)
       expect(await bridge.requestPort()).toBe(true)
       expect(await bridge.connect('org', 'T1')).toBe(true)
-      const send = (frame: Buffer, opts: any) => new Promise<Buffer>((resolve, reject) => {
-        const commandId = crypto.randomUUID()
-        hub.waiting.set(commandId, { resolve, reject })
-        hub.say({ type: 'fiscal:command', commandId, frame: Buffer.from(frame).toString('base64'), ...opts })
-      })
-      return { driver: bridged(make, freshId(), send), printer }
+      return { driver: bridged(make, freshId(), send), printer, send }
     },
-    async close() { await bridge?.disconnect() },
+    async close() {
+      // The page outlives a test: a command that is answered leaves none given up.
+      printer.does = f => [at(1, ack(f[2]))]
+      await send(zNo(99)).catch(() => {})
+      await bridge.disconnect()
+    },
   }
 }
 afterAll(() => {
@@ -334,10 +430,10 @@ for (const [name, make, way] of [
     it('an answer in two pieces around the limit is nobody\'s, and the next command waits for its own', async () => {
       const { driver } = await line.open(make, (f, n) => {
         const whole = says(make, f, String(n))
-        return n === 1 ? [at(BUDGET - 80, whole.subarray(0, 5)), at(LATE, whole.subarray(5))] : [at(LATE - BUDGET + 60, whole)]
+        return n === 3 ? [at(BUDGET - 80, whole.subarray(0, 5)), at(LATE, whole.subarray(5))] : [at(n < 3 ? 1 : LATE - BUDGET + 60, whole)]
       })
-      await driver.getStatus()
-      expect((await driver.printSubtotal()).subtotal).toBe(2)
+      for (let i = 0; i < 3; i++) await driver.getStatus()
+      expect((await driver.printSubtotal()).subtotal).toBe(4)
     })
 
     it('a late answer of the same command is not the second one\'s', async () => {
@@ -346,21 +442,26 @@ for (const [name, make, way] of [
       expect((await driver.printSubtotal()).subtotal).toBe(2)
     })
 
-    it('an answer said again under its own number is its answer', async () => {
-      const { driver } = await line.open(make, (f, n) => (n === 1 ? null : [at(1, says(make, f, String(n))), at(2, says(make, f, String(n)))]))
-      await driver.getStatus()
-      expect((await driver.printSubtotal()).subtotal).toBe(2)
-      expect((await driver.printSubtotal()).subtotal).toBe(3)
-    })
-
-    it('what names no command right behind a silence leaves the document in doubt, and the wait is the budget\'s', async () => {
-      const { driver } = await line.open(make, (_f, n) => (n === 1 ? null : [at(1, Buffer.from([0x15]))]))
-      await driver.getStatus()
+    it('what names no command right behind a silence leaves the document in doubt, twice at most, and the wait is the budget\'s', async () => {
+      const bare = Buffer.from([make === 'tremol' && way === tcp ? 0x06 : 0x15])
+      // The silence before the two that prove the numbers: the listener it leaves behind would judge their answers too.
+      const { driver } = await line.open(make, (f, n) => (n === 1 || n === 4 ? null : [at(1, n < 4 ? says(make, f) : n < 7 ? bare : Buffer.from([0x15, 0x0A, 0x03]))]))
+      for (let i = 0; i < 4; i++) await driver.getStatus()
       const began = Date.now()
       const e = await captureRejection(driver.printDailyZReport())
       expect(zMayHavePrinted(e)).toBe(true)
       expect(Date.now() - began).toBeGreaterThan(BUDGET - 50)
       expect(Date.now() - began).toBeLessThan(BUDGET * 3)
+    })
+
+    it('an answer said again is its command\'s, and not the next one\'s', async () => {
+      const { driver } = await line.open(make, (f, n) => {
+        const whole = says(make, f, String(n))
+        return n === 3 ? [at(1, whole), at(2, whole), at(60, whole)] : [at(n === 4 ? 120 : 1, whole)]
+      })
+      for (let i = 0; i < 2; i++) await driver.getStatus()
+      expect((await driver.printSubtotal()).subtotal).toBe(3)
+      expect((await driver.printSubtotal()).subtotal).toBe(4)
     })
 
     it('without a silence before it, a NAK is the refusal it always was, at once', async () => {
@@ -375,6 +476,21 @@ for (const [name, make, way] of [
 }
 
 describe('the page', () => {
+  it('another printer picked: its numbers have to be proven anew', async () => {
+    const line = page()
+    let same = true
+    const { driver, send } = await line.open('tremol', f => [at(1, ack(same ? f[2] : 0x20))])
+    for (let i = 0; i < 3; i++) await driver.closeNonFiscalReceipt()
+    const bridge = (await import('../../../ui-shared/src/composables/useFiscalBridge')).useFiscalBridge()
+    expect(await bridge.requestPort()).toBe(true)
+    expect(await bridge.connect('org', 'T1')).toBe(true)
+    same = false
+    const began = Date.now()
+    await bridged('tremol', freshId(), send).closeNonFiscalReceipt()
+    expect(Date.now() - began).toBeLessThan(BUDGET - 50)
+    await line.close()
+  })
+
   it('a port whose stream ends while a Tremol\'s answer is awaited gave no answer', async () => {
     const line = page()
     const { driver } = await line.open('tremol', () => null)
@@ -384,6 +500,80 @@ describe('the page', () => {
     const e = await failed
     expect(e?.message).toContain('Serial port closed while reading')
     expect(zMayHavePrinted(e)).toBe(true)
+    await line.close()
+  })
+})
+
+// ── A device that does not give the number back: a till must not stand still over it ──
+
+/** What a device says to a command: its status and its clock in a frame with data, the rest in an ACK frame. */
+type Habit = (request: Buffer, n: number) => { ack: number; data: number } | 'a lone ACK'
+const HABITS: [string, Habit][] = [
+  ['its own count in every answer', (_f, n) => ({ ack: 0x40 + n, data: 0x40 + n })],
+  ['a lone ACK for every command', () => 'a lone ACK'],
+  ['the number in its ACK frames alone', f => ({ ack: f[2], data: 0x20 })],
+  ['the number in its frames with data alone', f => ({ ack: 0x20, data: f[2] })],
+  // 21h is the first command's own, 26h one in the middle's.
+  ...[0x20, 0x21, 0x26].map((x): [string, Habit] => [`${x.toString(16)}h in every answer`, () => ({ ack: x, data: x })]),
+]
+const oldWay = (): Way => ({
+  async open(make, does) { const printer = new Printer(does); return { driver: bridged(make, freshId(), oldShell(printer)), printer } },
+  async close() {},
+})
+
+for (const [where, way] of [['the page', page], ['the server\'s own connection', tcp], ['a till\'s shell from before #1664', oldWay]] as [string, () => Way][]) {
+  describe(`numbers that are not ours: ${where}`, () => {
+    for (const [name, habit] of HABITS) {
+      it(`tremol, ${name}: every command is answered at once, behind a silence too`, async () => {
+        const line = way()
+        const { driver, printer } = await line.open('tremol', (f, n) => {
+          if (n === 8) return null
+          const said = habit(f, n)
+          if (said === 'a lone ACK') return [at(1, Buffer.from(where === 'the server\'s own connection' ? [0x06] : [0x06, 0x0A]))]
+          return [at(1, [TREMOL_CMD.STATUS, TREMOL_CMD.READ_DATE_TIME].includes(f[3]) ? buildTremolFrame(said.data - 0x20, f[3], '13-12-26;14:00:00') : ack(said.ack))]
+        })
+        const day = async () => {
+          expect((await driver.getStatus()).connected).toBe(true)
+          await driver.openNonFiscalReceipt('1')
+          await driver.printNonFiscalText('x')
+          await driver.closeNonFiscalReceipt()
+          await driver.printDailyZReport()
+          await driver.getStatus()
+          await driver.closeNonFiscalReceipt()
+        }
+        await day()
+        expect(printer.frames).toHaveLength(7)
+        expect((await driver.getStatus()).connected).toBe(false)
+        const began = Date.now()
+        await day()
+        await day()
+        // A lone ACK on the server's connection waits 150 ms for its status bytes, as ever.
+        expect(Date.now() - began).toBeLessThan(name.startsWith('a lone') ? 14 * 200 : BUDGET)
+        await line.close()
+      }, 15_000)
+    }
+
+    it('datecs, one number in every answer: the same', async () => {
+      const line = way()
+      const { driver } = await line.open('datecs', (f, n) => (n === 4 ? null : [at(1, Buffer.from(buildIslResponseFrame(0x21, f[3], Buffer.from('7,1,1,1'), new Uint8Array(6).fill(0x80))))]))
+      for (let i = 0; i < 3; i++) expect((await driver.printSubtotal()).subtotal).toBe(7)
+      expect((await driver.getStatus()).connected).toBe(false)
+      const began = Date.now()
+      for (let i = 0; i < 5; i++) expect((await driver.printSubtotal()).subtotal).toBe(7)
+      expect(Date.now() - began).toBeLessThan(BUDGET - 50)
+      await line.close()
+    })
+  })
+}
+
+describe('the server\'s own connection', () => {
+  it('a byte that comes while no command waits answers nobody', async () => {
+    const line = tcp()
+    const { driver, printer } = await line.open('tremol', f => [at(20, ack(f[2]))])
+    await wait(20)
+    printer.out(NAK)
+    await wait(50)
+    expect(await captureRejection(driver.printDailyZReport().then(() => { throw new Error('answered') }))).toMatchObject({ message: 'answered' })
     await line.close()
   })
 })

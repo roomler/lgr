@@ -17,7 +17,7 @@
 
 import { ref } from 'vue'
 import { IslResponseCollector } from './fiscalIslResponse'
-import { DOUBT_MS, HeuristicCollector } from './fiscalWhoseAnswer'
+import { DeviceNumbers, HeuristicCollector } from './fiscalWhoseAnswer'
 import { SerialLine, SerialLineError } from './fiscalSerialLine'
 import { getOrg } from '../session/session'
 import { freshToken } from '../session/refresh'
@@ -88,11 +88,10 @@ const isSupported = typeof navigator !== 'undefined' && 'serial' in navigator
 /** One command on the wire at a time — two interleaved frames on one serial line are garbage. */
 let relayQueue: Promise<void> = Promise.resolve()
 /**
- * #1664: when a command of a Tremol, a Datecs or a Daisy was given up last, 0 once one after it was answered. Its answer may still come,
- * so what names no command is not taken as the next one's. The port itself is emptied: opened anew after a silence, and what
- * comes between two commands answers nobody (`SerialLine`).
+ * #1664: the commands of a Tremol, a Datecs or a Daisy this page gave up, whose answer may still come, and whether the numbers in the device's
+ * answers count. The port itself is emptied: opened anew after a silence, and what comes between two commands answers nobody (`SerialLine`).
  */
-let gaveUpAt = 0
+const numbers = new DeviceNumbers()
 /** FR-20.129: the commands handed to this page and not ended: on the wire, or waiting for it. */
 let carrying = 0
 /** FR-20.129: the hub said yes to this page's reload: no new command goes to the printer, and no link is made anew. */
@@ -352,13 +351,14 @@ async function resume(currentOrgId: string): Promise<boolean> {
   }
 }
 
-/** Open `serialPort` and take both its ends. */
-async function openPort(): Promise<void> {
+/** Open `serialPort` and take both its ends. `again`: the same port, only for fresh streams. */
+async function openPort(again = false): Promise<void> {
   await serialPort.open({ baudRate: selectedBaudRate.value, dataBits: 8, parity: 'none', stopBits: 1 })
   // DTR + RTS: an STM32 CDC ACM (Tremol M20) needs them.
   try { await serialPort.setSignals({ dataTerminalReady: true, requestToSend: true }) } catch { /* some ports don't support setSignals */ }
   line?.detach()
   line = new SerialLine(serialPort)
+  if (!again) numbers.lineOpened()
   writer = serialPort.writable.getWriter()
 }
 
@@ -674,7 +674,7 @@ async function reopenSerialPort(): Promise<void> {
     if (line) await line.close()
     if (writer) { try { writer.releaseLock() } catch { /* already released: the reopen goes on */ } }
     await serialPort.close()
-    await openPort()
+    await openPort(true)
   } catch {
     status.value = 'error'
     errorMessage.value = 'Serial port recovery failed after timeout'
@@ -800,7 +800,7 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
 
   try {
     const frame = Uint8Array.from(atob(frameBase64), c => c.charCodeAt(0))
-    collector = new HeuristicCollector(frame, Date.now() - gaveUpAt < DOUBT_MS)
+    collector = new HeuristicCollector(frame, numbers)
     reading.begin()
     await writer.write(frame)
 
@@ -858,9 +858,7 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
     errorMessage.value = `Serial error: ${e.message}`
   } finally {
     clearTimeout(readTimeout) // ⚠ Left running, it would cancel the read of a later command.
-    // ⚠ Not begun anew by one that heard something it could not place: a device that never names a command would stay in doubt.
-    if (whole) gaveUpAt = 0
-    else if (!collector?.unclear) gaveUpAt = Date.now()
+    if (!whole) collector?.gaveUp()
     reading.end()
   }
 }
