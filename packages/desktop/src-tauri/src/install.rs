@@ -2202,8 +2202,8 @@ Runtime Version=14.0.0
             assert!(kept.find(role).is_none(), "{role:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
-        // By our own signature, against the key of this build.
-        assert!(pubkey().is_none() || damaged(b"x", "no signature", "1.1.0").is_some());
+        // By our own signature, against the key of this build; Linux is offered no update, so it has none to hold it to.
+        assert!(pubkey().and(platform()).is_none() || damaged(b"x", "no signature", "1.1.0").is_some());
     }
 
     #[test]
