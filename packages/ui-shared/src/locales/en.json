@@ -2269,6 +2269,7 @@
         "recordedSupplier": "Recorded supplier",
         "recurringConfig": "Recurrence",
         "reference": "Reference",
+        "refusedSales": "Cancelled sales with no answer",
         "register": "Cash register",
         "registerDocType": "Register type",
         "registrationCode": "Registration code",

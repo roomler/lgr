@@ -3137,6 +3137,7 @@
         "recordedSupplier": "Erfasster Lieferant",
         "recurringConfig": "Wiederholung",
         "reference": "Referenz",
+        "refusedSales": "Abgebrochene Verkäufe ohne Antwort",
         "register": "Kasse",
         "registerDocType": "Registerart",
         "registrationCode": "Registrierungscode",

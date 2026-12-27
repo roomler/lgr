@@ -37,7 +37,7 @@ export async function cancelSale(orgId: string, session: { id: string; sessionNu
       if (first.modifiedCount) {
         await recordAuditEntry({
           orgId, userId: user.id, operatorCode: user.operatorCode, action: 'cancel', module: 'pos', entityType: 'pos_session',
-          entityId: session.id, entityName: session.sessionNumber, changes: [{ field: 'refusedSale', oldValue: null, newValue: key }],
+          entityId: session.id, entityName: session.sessionNumber, changes: [{ field: 'refusedSales', oldValue: null, newValue: key }],
         })
       }
       return { made: null }

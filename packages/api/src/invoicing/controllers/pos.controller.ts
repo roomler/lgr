@@ -796,7 +796,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       if (e instanceof IdempotencyError) return status(e.statusCode, { code: e.code, message: e.message })
       throw e
     }
-  }, { isSignIn: true })
+  }, { isSignIn: true, body: t.Object({}) })
   // FR-21.8: the session's till rows from both stores, each once.
   .get('/session/:id/transaction', async ({ params: { orgId, id: sessionId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
