@@ -113,6 +113,9 @@ could not ask for installs as before, once the till is free, and nothing opens b
 - A yes that comes late is given back; what a person opens meanwhile (the window, an enrolment) waits for the end of the start.
 - On lgrai.app a till that installs at its start says so with every ask (`startInstall`), and gets its turn there alone. Pressed Install
   is answered with "at its next start", and how to have it now.
+- A till that stays in use is not left waiting for good: at the eighth attempt, about 70 minutes after the first, the version installs though
+  a command ran in the last 10 minutes, never while one runs (`update.rs#MAX_DEFERRALS`, as before this change). On lgrai.app that holds
+  only once the till's starts take that version no more: until then the start is its one moment.
 - The hub's side of the turn was there and needed no change; its tests now have two tills that start in the same second, and a sale, a
   storno and a receipt of before the restart.
 - Its review's mends. A till on lgrai.app that missed at every start (no network yet at logon, a slow proof) got no update, for good:
@@ -4492,3 +4495,16 @@ place of the one before: a version that starts and cannot serve the till's page 
   - The check ended for good when an install began, also one whose installer then did not start. It waits now.
 - Not built here: "Go back to X" for a person or an admin, a way back where the hub holds no turn, and the page for a server that cannot
   be reached.
+
+## The oldest supported server is said in one place (2026-12-27, FR-20.129, B62, #1293)
+
+The lanes of B62 hold a page and a server of two versions, and the closing review found that no page said which two are the ends of the rule.
+
+- `packages/config/src/supported-versions.ts`: the oldest supported server is the release before the newest, 0.1.17 now.
+- **The release's gate**: `server-release.yml` compares it with the published releases on every signed build, before anything is built
+  (`scripts/check-supported-server.ts`), and says what to set and which lanes to run. A release list that was not read stops it too.
+- **An oldest LGR Desktop was asked for in the same place, held by every server with no setting, and was not built.** Measured on the
+  routes with the minimum at 0.1.18 and a till at 0.1.17: its credential is refused (426), and without one the update's manifest, the
+  installer's and the report of its version are refused as well (401). A 0.1.18 installed by hand on that till is refused too, since its
+  row still says 0.1.17. Every shell from 0.1.5 to 0.1.18 asks for the credential first. What brought it back was a new code, or the
+  minimum lowered. The floor waits for a till below it that can still update.

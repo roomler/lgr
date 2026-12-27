@@ -178,6 +178,16 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
+      # FR-20.129: the oldest supported server is the release before this one, said in
+      # packages/config/src/supported-versions.ts. A rehearsal that says another stops here, before its lanes.
+      - name: The oldest supported server
+        if: steps.v.outputs.sign == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft | not) | .tag_name' \
+            | bun scripts/check-supported-server.ts "$VERSION"
       - run: bun run build
       - run: bun run build:server
       # A test build's package passes only as one; any other only as a release build.

@@ -1857,4 +1857,10 @@ page stayed one release behind, then two. Now that page loads the build served, 
 - A tab does not load within 30 seconds of another tab of the same browser: the one without the port could take it from the one that
   prints.
 - Tests: `unit/take-build`, `unit/fiscal-bridge-reload`, `unit/fiscal-bridge-after-load`, `unit/page-yes`, `two-node/page-reload` (two real processes) and
-  `e2e/till-takes-build`. The lanes of step 2 are not built.
+  `e2e/till-takes-build`. The lanes of step 2 are lgr-deploy's `skew-ubuntu`.
+- **What is scanned while the page loads** (2026-12-27, the closing review of B62). The page that goes takes nothing more into its cart,
+  and it cleared the search all the same: a scanner beeped, the articles were in no cart, and nothing said so. It is a moment on a quick
+  network and 20 seconds at most, right after a sale, when the next customer's first article is scanned. The cashier is now told on the
+  page that comes (`pos/missed-scans.ts`). Both pages notice it, the one that comes from its first line (`web/index.html`), since a
+  scan can also fall between that page's first line and its till. The articles are not put into the new cart: a scan whose answer had
+  not come when the page went cannot be, and a cart that holds some of what was scanned is worse than one that holds none of it.

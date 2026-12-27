@@ -193,6 +193,10 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   (`readsBack`, `oldestDesktop`, read whole or refused: a release is never cut without them) and read by the helper
   as `install.rs#ReleaseLines`, never by `HomeManifest`, whose test literals other blocks hold. Bump `readsBack` with
   the release: `unit/release-lines.test.ts` fails one that is not older than `Cargo.toml`'s version.
+- ⚠ **A server release's version commit also moves `OLDEST_SUPPORTED_SERVER`** (`packages/config/src/supported-versions.ts`) to the
+  release before it, and its comment names the lanes to run between the two. `scripts/check-supported-server.ts` stops the signed build
+  otherwise. ⚠ No oldest LGR Desktop stands there: below `DESKTOP_MIN_VERSION` a till can neither look for its update nor say that it
+  has one, so a floor written into the code would lock it out (#1293).
 - ⚠ **A release whose `oldestDesktop` is set is kept from masters before 0.1.17 (B47's first release) by two
   checks**, since such a master never reads the line: lgr-deploy's `promote-server-release.sh` reads it from the
   signed bundles and refuses while `NODE_MIN_MASTER_VERSION` is below 0.1.17, and writes it as
