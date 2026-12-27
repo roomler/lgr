@@ -1,7 +1,7 @@
 //! #1671: a person closes the LGR window (its X, Alt+F4, the taskbar), the shell's own (which takes the LGR window
 //! with it) or the app (the tray's Quit). The page in the LGR window is asked to leave first, as a browser asks one:
-//! a cart in hand brings the page's own question, a form keeps its edits, and a page with nothing in hand is gone at
-//! once. A page that does not answer never keeps a person: after 5 seconds the shell asks by itself.
+//! a cart in hand brings the page's own question, a form with `usePendingChanges` keeps its edits, and a page with nothing in
+//! hand is gone at once. A page that does not answer never keeps a person: after 5 seconds the shell asks by itself.
 //!
 //! ⚠ Only for a person. An update or a way back that has its turn, a re-point's restart, a signal and the end of the
 //! Windows session end the process where they stand, and come through nothing here: nobody would read the question.

@@ -17,6 +17,17 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/n
   Windows session. Nobody would read the question, and the install would hang on it.
 - ⚠ **The page is asked `LIVES` first and `LEAVE` only once it answered.** `LEAVE` sent to a page that hangs would bring its question up
   later, after the shell's own was answered. A renderer that is gone answers a script too, with `null`: only the right answer counts.
+- ⚠ **Never `blocking_show` for the shell's own question.** Its window can go while it stands (the way back's close, *Set up* anew),
+  and Windows leaves the question on the screen: the call never came back, no X and no *Quit* worked any more, and an
+  old "yes" closed the next window with its cart. `closing.rs#shell_asks` shows it and looks every 20 ms; `Stands` takes it away
+  however the close ends; `web.rs#close_it` says `PAGE_ASK.going()`, then ends the question, then destroys, in this order.
+- ⚠ **What a person says about one LGR window is never done to the next.** The label stays the same, so a window goes by its number
+  (`web.rs#new_window`): make one nowhere else.
+- ⚠ **The page's question and the shell's never stand side by side**: once the page answers `LIVES` its 5 seconds begin anew, and the
+  shell's question goes as the page's comes (50 ms at most, measured). As it goes it enables the LGR window and gives it the
+  keyboard: so the page's question is looked for by itself (`over::page_question`), and is brought to the front.
+  Off Windows nothing sees the page's question, and nothing takes the shell's off the screen: there an old one counts for nothing.
+  After a "no" to the shell a page that hung in `LEAVE` can still bring its question; "Leave" does nothing then, the X asks again.
 - ⚠ **"Its question stands" is read off the window on Windows**: WebView2 shows it in a window of its own and disables the LGR
   window under it (`TillWindow::question`). The script alone cannot tell a question from a page that hangs. Elsewhere it is `Unsure`,
   and the shell asks only at a second press.
@@ -25,7 +36,8 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/n
   waits would read that as a person who stays: the shell's window would not hide, and *Quit* would not quit.
 - ⚠ **One asking of the page at a time** (`PageAsk`), whoever began it, a person here or a way back (`back_desk::close_window`).
 - ⚠ **A form asks nothing as its page is left: it keeps its edits** under Pending changes (`usePendingChanges`, FR-31), as in a browser.
-  So nothing is asked for a form here either. The page must be LEFT for that, not destroyed.
+  So nothing is asked for a form here either. The page must be LEFT for that, not destroyed. **A form without `usePendingChanges`
+  loses its edits with no word**, in a browser's tab too: `OrganizationView`, `AnalyticFormView`, `RecordPaymentDialog`, `ContactDialog`.
 - WebKit on macOS asks nothing as a page is left (wry has no such panel), and Cmd+Q there ends the app without coming here.
 - ⚠ **A word of the turn is dropped only for the hub's 422 that names `turn.step`** (`enroll.rs#report_refusal`), and that report goes
   again at once without it (`main.rs#send_report`). `unit/desktop-word-unknown.test.ts` holds the hub to that answer, which servers in
