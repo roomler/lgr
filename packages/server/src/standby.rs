@@ -1490,12 +1490,12 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         assert!(main.contains("sup.serving().first(&front, &mut api.env,"), "and holds its contract steps by the switch's rule");
     }
 
-    /// Nothing asks for a standby or a handover yet, over the pipe or by itself: with today's versions nothing changes. The
-    /// part that will (B53) changes this test in its own pull request.
+    /// A standby and a handover are asked for in one place, which the pipe's two requests reach (B53, `switch_asks.rs`), and
+    /// those only the helper's switch by a handover sends: no start, no other switch.
     #[test]
-    fn no_start_switch_or_update_starts_a_standby() {
+    fn only_the_helpers_switch_by_a_handover_asks_for_a_standby() {
         for (file, text) in [("main.rs", include_str!("main.rs")), ("updates.rs", include_str!("updates.rs")), ("helper.rs", include_str!("helper.rs")), ("ipc.rs", include_str!("ipc.rs")), ("service.rs", include_str!("service.rs"))] {
-            for call in ["start_standby", "standby::", "switch_to(", "stand_by(", "sup.hand_over(", "handover::"] {
+            for call in ["start_standby", "standby::", "sup.stand_by(", "sup.hand_over(", " handover::", "Request::StandBy", "Request::HandOver"] {
                 assert!(!text.contains(call), "{file}: {call}");
             }
         }

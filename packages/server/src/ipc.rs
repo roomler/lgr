@@ -55,6 +55,12 @@ pub enum Request {
     /// node token, so it needs no network: the helper asks it right before a switch, after a backup
     /// that may have taken two hours.
     UpdateGate,
+    /// FR-20.138: start the API of the version the update state prepares for a handover beside the one that serves.
+    /// ⚠ The line names no version: the update state does, which only the helper writes. Answered once it is started.
+    StandBy,
+    /// FR-20.138: hand over to the API that stands by, proven. Answered once the handover is made or called off
+    /// (`{ fault, kind, reason, held }`). The helper has marked the attempt before.
+    HandOver,
     /// FR-20.20 (plan step P1-8d): back up every org homed here now, through the API's control
     /// socket, and answer once it is done. The update helper asks before it switches versions.
     BackupNow,

@@ -588,6 +588,25 @@ pub struct Preparing {
     /// How many tries by a handover failed.
     #[serde(skip_serializing_if = "is_zero")]
     pub tries: u32,
+    /// FR-20.138: what held the last try, and since when it runs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<Held>,
+    /// How many times it exited or fell silent once told to serve.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub failed_to_serve: u32,
+    /// The handover is made and the service names the version: it stands beside the attempt's mark until its end.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub switched: bool,
+}
+
+/// What was at work when a handover was called off, as the API names it (`GET /work`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Held {
+    pub what: String,
+    pub name: String,
+    /// Unix seconds; None where the API gives it no time.
+    pub since: Option<i64>,
 }
 
 impl UpdateState {
@@ -1402,6 +1421,10 @@ impl UpdateState {
             keep.push(m.left.clone());
             keep.push(m.to.clone());
         }
+        // FR-20.138: tried again within hours, without its download.
+        if let Some(p) = self.preparing.as_ref().filter(|p| p.handover) {
+            keep.push(p.version.clone());
+        }
         // B47 mend 6: a version that runs while the service could not be pointed away from it.
         if let Some(f) = &self.serving {
             keep.push(f.runs.clone());
@@ -1573,6 +1596,7 @@ pub fn confirmed(state: &UpdateState, attempt: &Attempt) -> UpdateState {
         s.previous = attempt.from.clone();
         s.last_known_good = attempt.version.clone();
         s.attempting = None;
+        s.preparing = s.preparing.filter(|p| p.version != attempt.version);
         let now = now_secs();
         s.confirmation = Some(Confirmation { version: attempt.version.clone(), at: now, ..Default::default() });
         // B47 mend 4 (finding 2): a later version confirmed: the return's record, and its alarm, end.
@@ -1587,6 +1611,7 @@ pub fn rolled_back(state: &UpdateState, attempt: &Attempt, reason: &str) -> Upda
     if s.attempting.as_ref() == Some(attempt) {
         s.current = attempt.from.clone();
         s.attempting = None;
+        s.preparing = s.preparing.filter(|p| p.version != attempt.version);
         s.record_failure(&attempt.version, reason);
         // B47 (row 91): every way back recorded is counted.
         s.ways_back += 1;

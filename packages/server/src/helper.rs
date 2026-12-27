@@ -42,6 +42,8 @@
 //! service created: it is opened at identification level (`ipc.rs`), so the service account, which
 //! may impersonate, can never act as SYSTEM through it.
 
+mod by_handover;
+
 use crate::install::{self, Attempt, Lock, Plan, Root, UpdateState};
 use crate::pointer;
 use anyhow::{Context, Result};
@@ -99,9 +101,11 @@ pub struct Health {
     pub uptime_secs: u64,
     /// How long the API has served, by its own account; `None` while it does not answer.
     pub api_serving_secs: Option<u64>,
-    /// #1062: the version of the home that answers (`homeVersion`). `None` from a supervisor that
-    /// does not say, which is one from before it.
+    /// #1062: the version of the API that serves (`apiVersion`, FR-20.138), which only a handover makes another than
+    /// the home's (`homeVersion`). `None` from a supervisor that does not say, which is one from before it.
     pub version: Option<String>,
+    /// FR-20.138: that API runs under the supervisor of the version before: handed over to, and nothing restarted since.
+    pub handed_over: bool,
     /// B44: what the supervisor counted of its API (`apiWatch`). `None` from a supervisor from
     /// before it, which is watched as before.
     pub api: Option<ApiCounts>,
@@ -184,6 +188,10 @@ pub struct Watch {
     /// B47 mend (F2): no confirmation before this many seconds of the watch's clock, however clean the
     /// run: a person's way back is watched through the whole crash window ([`back_numbers`]). 0: none.
     at_least: u64,
+    /// FR-20.138: the version handed over to has served its clean minutes, under the supervisor of the one before: it is
+    /// watched on until the whole of it runs (row 80), and the deadline counts from there.
+    clean_there: bool,
+    deadline_from: u64,
 }
 
 /// B44: the longest stop of the service the watch counts nothing for, the ceiling of every pause for
@@ -271,6 +279,8 @@ impl Watch {
             stopping_since: None,
             stop_hint: None,
             at_least: 0,
+            clean_there: false,
+            deadline_from: 0,
         }
     }
 
@@ -419,8 +429,16 @@ impl Watch {
                         return failed;
                     }
                 }
-                if ran_clean(t, h.uptime_secs, h.api_serving_secs) && now >= self.at_least {
-                    return Verdict::Confirmed;
+                // ⚠ Never confirmed under the supervisor of the version before: its own has not started yet.
+                if h.handed_over {
+                    self.clean_there |= h.api_serving_secs.is_some_and(|s| s >= t.clean_secs);
+                } else {
+                    if std::mem::take(&mut self.clean_there) {
+                        self.deadline_from = now;
+                    }
+                    if ran_clean(t, h.uptime_secs, h.api_serving_secs) && now >= self.at_least {
+                        return Verdict::Confirmed;
+                    }
                 }
             }
         } else {
@@ -435,7 +453,7 @@ impl Watch {
                 return Verdict::Failed(format!("it has not been running for {} seconds", now - since));
             }
         }
-        if now >= t.deadline_secs {
+        if !self.clean_there && now.saturating_sub(self.deadline_from) >= t.deadline_secs {
             return Verdict::Failed(format!("it did not run cleanly for {} within {}", span(t.clean_secs), span(t.deadline_secs)));
         }
         Verdict::Wait
@@ -512,7 +530,8 @@ fn health_from(s: &serde_json::Value) -> Option<Health> {
         not_serving_secs: w["notServingSecs"].as_u64(),
         stop_asked: w["stopAskedSecs"].as_u64().zip(w["stopAskedLimitSecs"].as_u64()),
     });
-    Some(Health { uptime_secs: s["uptimeSecs"].as_u64()?, api_serving_secs: serving, version: s["homeVersion"].as_str().map(str::to_string), api: counts })
+    let (api_version, home) = (s["apiVersion"].as_str(), s["homeVersion"].as_str());
+    Some(Health { uptime_secs: s["uptimeSecs"].as_u64()?, api_serving_secs: serving, version: api_version.or(home).map(str::to_string), handed_over: api_version.is_some() && api_version != home, api: counts })
 }
 
 fn watch(t: &Tuning, expected: &str) -> Verdict {
@@ -723,6 +742,13 @@ trait World {
     fn handover_gate(&self) -> HandoverGate;
     /// FR-20.137: what the supervisor that runs says of itself, its status; null with no answer within 5 seconds.
     fn says(&self) -> serde_json::Value;
+    /// FR-20.138: which version's API serves.
+    fn api(&self) -> by_handover::Api;
+    /// The API of `version` stands by beside it, proven; else why not.
+    fn stand_by(&self, version: &str) -> std::result::Result<(), by_handover::Off>;
+    /// The handover to it; None with no answer in the time one may take.
+    fn hand_over_api(&self) -> Option<std::result::Result<(), by_handover::Off>>;
+    fn pause(&self, d: Duration);
     /// A backup taken by the running server before a switch ([`backup_now`]).
     fn backup(&self) -> Result<()>;
     /// B44: before a way back by a restart of the service, the wait until the API has no fiscal work
@@ -808,6 +834,18 @@ impl World for Live {
     }
     fn says(&self) -> serde_json::Value {
         supervisor_status().unwrap_or_default()
+    }
+    fn api(&self) -> by_handover::Api {
+        by_handover::Api::read(supervisor_status().as_ref())
+    }
+    fn stand_by(&self, version: &str) -> std::result::Result<(), by_handover::Off> {
+        by_handover::stand_by_live(version)
+    }
+    fn hand_over_api(&self) -> Option<std::result::Result<(), by_handover::Off>> {
+        by_handover::hand_over_live()
+    }
+    fn pause(&self, d: Duration) {
+        std::thread::sleep(d);
     }
     fn backup(&self) -> Result<()> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
@@ -1744,15 +1782,6 @@ fn gate_of_its_kind(root: &Root, state: &mut UpdateState, by_handover: &mut bool
     Ok(world.gate())
 }
 
-/// The switch by a handover. ⚠ Not built yet (B53, its step 2): a try that failed, counted as one, so that the version is
-/// switched to by a restart after the third.
-fn switch_by_handover(root: &Root, state: &mut UpdateState, version: &str) -> Result<Switch> {
-    let why = "this update helper cannot hand over yet".to_string();
-    let chosen = state.preparing.clone().unwrap_or_default();
-    write_kind(root, state, install::Preparing { tries: chosen.tries + 1, why: why.clone(), ..chosen })?;
-    anyhow::bail!("not switched to: {version} was to be handed over to: {why}")
-}
-
 /// The automatic update's switch to `version`, which is installed and verified.
 ///
 /// ⚠ The update lock covers the decision and the switch, and never the backup between them (#1069).
@@ -1812,7 +1841,7 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
     };
     // With the lock let go (#1069).
     let backed_up = world.backup();
-    let Some(_lock) = Lock::take_within(root, AFTER_THE_BACKUP)? else {
+    let Some(lock) = Lock::take_within(root, AFTER_THE_BACKUP)? else {
         tracing::info!(version, "another install has held the update lock since the backup: not switched to now, and its own switch is watched once it is made");
         return Ok(Switch::NotNow);
     };
@@ -1833,14 +1862,14 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
         tracing::info!(version, %reason, "backed up, and not switched to now: a later chance downloads it again");
         return Ok(Switch::NotNow);
     }
-    if by_handover {
-        return switch_by_handover(root, &mut state, version);
-    }
     // B47: the fourth line, said before the switch.
     if let Plan::Attempt { from } = &plan {
         if let Some(word) = no_way_back_word(version, &install::ReleaseLines::read(&root.version_dir(version)).unwrap_or_default(), from) {
             tracing::warn!(version, "{word}");
         }
+    }
+    if by_handover {
+        return by_handover::switch(root, state, &plan, version, world, lock);
     }
     let data = data_dir()?;
     let next = install::apply(&state, version, &plan, "helper");
@@ -2015,7 +2044,15 @@ enum Turn {
 /// it; nothing to watch prunes too.
 fn turn(root: &Root, world: &dyn World, after_way_back: &mut dyn FnMut(&str)) -> Result<Turn> {
     let lock = Lock::take(root, Duration::from_secs(300))?;
-    let state = UpdateState::load(root)?;
+    let mut state = UpdateState::load(root)?;
+    // FR-20.138 (rows 16 and 52): a handover this helper's last run did not see to its end. Before `reconcile`, which would
+    // stop the service to point it.
+    if by_handover::between(&state) {
+        if let Err(e) = by_handover::settle_the_mark(root, &state, None, world) {
+            tracing::warn!(error = %format!("{e:#}"), "a handover that was marked was not made: the update begins again at a later chance");
+        }
+        state = UpdateState::load(root)?;
+    }
     let mut made = reconcile(root, &state, world)?;
     let resumed = resumed_watch(&state, made.moved);
     let watches_itself = matches!(resumed, Resumed::Back(_) | Resumed::Return(_));
@@ -4058,6 +4095,8 @@ mod windows {
 
 #[cfg(test)]
 mod tests {
+    mod by_handover_rows;
+
     use super::*;
     use crate::fcv::{Data, Series};
     use pointer::Observed;
@@ -4085,7 +4124,7 @@ mod tests {
     /// Windows: STOP_PENDING, STOPPED with no error, START_PENDING: no crash.
     const WIN_BETWEEN: Observed = Observed { running: false, pid: None, auto_restarts: None, crashed: Some(false), stopping: false, stop_hint: None };
     fn healthy(secs: u64) -> Option<Health> {
-        Some(Health { uptime_secs: secs, api_serving_secs: Some(secs), version: Some(V.into()), api: None })
+        Some(Health { handed_over: false, uptime_secs: secs, api_serving_secs: Some(secs), version: Some(V.into()), api: None })
     }
 
     /// #1062: a package that moved the pointer and restarted nothing. The supervisor that answers is
@@ -4095,7 +4134,7 @@ mod tests {
     /// one. A supervisor that does not say its version is one from before #1062: never the one watched.
     #[test]
     fn the_version_before_still_answering_neither_confirms_nor_fails_the_one_watched() {
-        let before = |now: u64, version: Option<&str>| Some(Health { uptime_secs: 86_400 + now, api_serving_secs: Some(86_000 + now), version: version.map(str::to_string), api: None });
+        let before = |now: u64, version: Option<&str>| Some(Health { handed_over: false, uptime_secs: 86_400 + now, api_serving_secs: Some(86_000 + now), version: version.map(str::to_string), api: None });
         for version in [Some("1.0.0"), None] {
             let mut w = Watch::new(V);
             for now in [0, 1, 10, 29] {
@@ -4153,8 +4192,8 @@ mod tests {
     /// restart) keeps the PID: the version before still, and its time runs on.
     #[test]
     fn the_time_another_version_answers_is_one_processs() {
-        let before = |now: u64, version: Option<&str>| Some(Health { uptime_secs: 86_400 + now, api_serving_secs: Some(86_000 + now), version: version.map(str::to_string), api: None });
-        let fresh = |version: Option<&str>| Some(Health { uptime_secs: 0, api_serving_secs: None, version: version.map(str::to_string), api: None });
+        let before = |now: u64, version: Option<&str>| Some(Health { handed_over: false, uptime_secs: 86_400 + now, api_serving_secs: Some(86_000 + now), version: version.map(str::to_string), api: None });
+        let fresh = |version: Option<&str>| Some(Health { handed_over: false, uptime_secs: 0, api_serving_secs: None, version: version.map(str::to_string), api: None });
         // Restarted at 10 s, down until 34 s, and the new process answers at 35 s before it says.
         let mut w = Watch::new(V);
         assert_eq!(w.step(0, up_linux(10, 0), before(0, Some("1.0.0")), &T), Verdict::Wait);
@@ -4275,8 +4314,8 @@ mod tests {
         assert_eq!(w.step(0, up(10), healthy(1), &T), Verdict::Wait);
         assert_eq!(w.step(200, up(10), healthy(200), &T), Verdict::Wait);
         // The supervisor up for 5 minutes and the API only just restarted: not clean yet.
-        assert_eq!(w.step(310, up(10), Some(Health { uptime_secs: 310, api_serving_secs: Some(20), version: Some(V.into()), api: None }), &T), Verdict::Wait);
-        assert_eq!(w.step(320, up(10), Some(Health { uptime_secs: 320, api_serving_secs: None, version: Some(V.into()), api: None }), &T), Verdict::Wait);
+        assert_eq!(w.step(310, up(10), Some(Health { handed_over: false, uptime_secs: 310, api_serving_secs: Some(20), version: Some(V.into()), api: None }), &T), Verdict::Wait);
+        assert_eq!(w.step(320, up(10), Some(Health { handed_over: false, uptime_secs: 320, api_serving_secs: None, version: Some(V.into()), api: None }), &T), Verdict::Wait);
         assert_eq!(w.step(600, up(10), healthy(600), &T), Verdict::Confirmed);
     }
 
@@ -4672,9 +4711,9 @@ mod tests {
         // The supervisor stays up and the API crashes over and over: the PID never changes.
         let mut w = Watch::new(V);
         for at in (0..1200).step_by(30) {
-            assert_eq!(w.step(at, up(7), Some(Health { uptime_secs: at, api_serving_secs: Some(3), version: Some(V.into()), api: None }), &T), Verdict::Wait, "at {at}");
+            assert_eq!(w.step(at, up(7), Some(Health { handed_over: false, uptime_secs: at, api_serving_secs: Some(3), version: Some(V.into()), api: None }), &T), Verdict::Wait, "at {at}");
         }
-        assert!(matches!(w.step(1200, up(7), Some(Health { uptime_secs: 1200, api_serving_secs: None, version: Some(V.into()), api: None }), &T), Verdict::Failed(r) if r == "it did not run cleanly for 5 minutes within 20 minutes"));
+        assert!(matches!(w.step(1200, up(7), Some(Health { handed_over: false, uptime_secs: 1200, api_serving_secs: None, version: Some(V.into()), api: None }), &T), Verdict::Failed(r) if r == "it did not run cleanly for 5 minutes within 20 minutes"));
         // A tuned watch says seconds, never "0 minutes".
         let short = Tuning { clean_secs: 30, deadline_secs: 180, ..T };
         assert!(matches!(Watch::new(V).step(180, up(7), None, &short), Verdict::Failed(r) if r == "it did not run cleanly for 30 seconds within 3 minutes"));
@@ -4682,7 +4721,7 @@ mod tests {
 
     /// B44: a supervisor that counts its API. `exits` at how many seconds ago, and the time not served.
     fn counted(at: u64, serving: Option<u64>, exits_at: &[u64], not_serving: Option<u64>) -> Option<Health> {
-        Some(Health {
+        Some(Health { handed_over: false,
             uptime_secs: at,
             api_serving_secs: serving,
             version: Some(V.into()),
@@ -4806,9 +4845,9 @@ mod tests {
     #[test]
     fn exits_before_the_watch_count_by_their_age_and_a_new_supervisor_starts_its_own() {
         let mut w = Watch::new(V);
-        let h = Some(Health { uptime_secs: 900, api_serving_secs: Some(5), version: Some(V.into()), api: Some(ApiCounts { exits: 4, exit_secs_ago: vec![800, 700, 300, 20], not_serving_secs: None, stop_asked: None }) });
+        let h = Some(Health { handed_over: false, uptime_secs: 900, api_serving_secs: Some(5), version: Some(V.into()), api: Some(ApiCounts { exits: 4, exit_secs_ago: vec![800, 700, 300, 20], not_serving_secs: None, stop_asked: None }) });
         assert_eq!(w.step(0, up(7), h, &T), Verdict::Wait, "800 and 700 s ago are out of the window: two in it");
-        let h = Some(Health { uptime_secs: 910, api_serving_secs: Some(1), version: Some(V.into()), api: Some(ApiCounts { exits: 5, exit_secs_ago: vec![810, 710, 310, 30, 3], not_serving_secs: None, stop_asked: None }) });
+        let h = Some(Health { handed_over: false, uptime_secs: 910, api_serving_secs: Some(1), version: Some(V.into()), api: Some(ApiCounts { exits: 5, exit_secs_ago: vec![810, 710, 310, 30, 3], not_serving_secs: None, stop_asked: None }) });
         assert!(matches!(w.step(10, up(7), h, &T), Verdict::Failed(r) if r.contains("exited 3 times")), "the next exit makes three within the window");
 
         // Another PID: the service restarted, a new supervisor whose count starts at 0. Its two exits
@@ -4864,7 +4903,7 @@ mod tests {
     #[test]
     fn the_counts_of_another_version_or_none_change_nothing() {
         let mut w = Watch::new(V);
-        let other = Some(Health { uptime_secs: 900, api_serving_secs: None, version: Some("1.0.0".into()), api: Some(ApiCounts { exits: 9, exit_secs_ago: vec![1, 2, 3], not_serving_secs: Some(900), stop_asked: None }) });
+        let other = Some(Health { handed_over: false, uptime_secs: 900, api_serving_secs: None, version: Some("1.0.0".into()), api: Some(ApiCounts { exits: 9, exit_secs_ago: vec![1, 2, 3], not_serving_secs: Some(900), stop_asked: None }) });
         assert_eq!(w.step(0, up(7), other, &T), Verdict::Wait);
         let mut w = Watch::new(V);
         assert_eq!(w.step(0, up(7), healthy(1), &T), Verdict::Wait);
@@ -4929,7 +4968,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert_eq!(got, Some(Health { uptime_secs: 400, api_serving_secs: Some(390), version: Some("1.1.0".into()), api: None }));
+        assert_eq!(got, Some(Health { handed_over: false, uptime_secs: 400, api_serving_secs: Some(390), version: Some("1.1.0".into()), api: None }));
     }
 
     /// The first 0.1.4 rollback lane: the API's process ran, its control socket never answered (it
@@ -4941,11 +4980,11 @@ mod tests {
             "children": [{ "name": "api", "state": "running", "sinceSecs": 395 }],
             "api": { "error": "connecting to /var/lib/lgr/run/api.sock: Connection refused" },
         });
-        assert_eq!(health_from(&alive_only), Some(Health { uptime_secs: 400, api_serving_secs: None, version: None, api: None }));
+        assert_eq!(health_from(&alive_only), Some(Health { handed_over: false, uptime_secs: 400, api_serving_secs: None, version: None, api: None }));
         let stopping = serde_json::json!({ "uptimeSecs": 400, "api": { "ok": false, "stopping": true, "uptimeSecs": 380 } });
-        assert_eq!(health_from(&stopping), Some(Health { uptime_secs: 400, api_serving_secs: None, version: None, api: None }));
+        assert_eq!(health_from(&stopping), Some(Health { handed_over: false, uptime_secs: 400, api_serving_secs: None, version: None, api: None }));
         let serving = serde_json::json!({ "uptimeSecs": 400, "api": { "ok": true, "uptimeSecs": 380 } });
-        assert_eq!(health_from(&serving), Some(Health { uptime_secs: 400, api_serving_secs: Some(380), version: None, api: None }));
+        assert_eq!(health_from(&serving), Some(Health { handed_over: false, uptime_secs: 400, api_serving_secs: Some(380), version: None, api: None }));
         // And a watch never confirms the first, however long its process runs.
         let mut w = Watch::new(V);
         for at in (0..1200).step_by(60) {
@@ -5173,6 +5212,12 @@ mod tests {
         handover_gate: Vec<HandoverGate>,
         handover_gates_asked: std::cell::Cell<usize>,
         says: serde_json::Value,
+        /// FR-20.138: the standby's answer, the handover's, and who serves, in turn, the last one standing.
+        stands: std::result::Result<(), by_handover::Off>,
+        handed: Option<std::result::Result<(), by_handover::Off>>,
+        serves: Vec<by_handover::Api>,
+        looks: std::cell::Cell<usize>,
+        paused: std::cell::Cell<Duration>,
         backup: std::result::Result<(), String>,
         /// What the backup does before it answers: nothing, or what a test holds it on, the way a
         /// long backup holds the automatic update.
@@ -5252,6 +5297,11 @@ mod tests {
                 fail_rule: Default::default(),
                 restart_stops: false,
                 coming_up: false,
+                stands: Ok(()),
+                handed: Some(Ok(())),
+                serves: vec![by_handover::Api::NoAnswer],
+                looks: Default::default(),
+                paused: Default::default(),
                 fail_helper: false,
                 not_taken: false,
                 helper_run: None,
@@ -5419,6 +5469,21 @@ mod tests {
         }
         fn says(&self) -> serde_json::Value {
             self.says.clone()
+        }
+        fn api(&self) -> by_handover::Api {
+            let n = self.looks.replace(self.looks.get() + 1);
+            self.serves[n.min(self.serves.len() - 1)].clone()
+        }
+        fn stand_by(&self, version: &str) -> std::result::Result<(), by_handover::Off> {
+            self.noted(format!("stand-by {version}"), LET_GO);
+            self.stands.clone()
+        }
+        fn hand_over_api(&self) -> Option<std::result::Result<(), by_handover::Off>> {
+            self.note("hand-over");
+            self.handed.clone()
+        }
+        fn pause(&self, d: Duration) {
+            self.paused.set(self.paused.get() + d);
         }
         fn backup(&self) -> Result<()> {
             self.noted("backup", LET_GO);
@@ -5677,9 +5742,9 @@ mod tests {
         // A till is open, which shuts the restart's gate. The handover's is asked, and its three tries fail here.
         let (_dir, root) = a_pair();
         for tries in 1..=3 {
-            let world = at(&root, vec![HandoverGate::Open], &till);
+            let world = Recorded { stands: Err(by_handover::Off { why: "it exited".into(), ..Default::default() }), ..at(&root, vec![HandoverGate::Open], &till) };
             assert!(switch_to_offered(&root, "1.0.1", &world).is_err());
-            assert_eq!(world.asked().into_iter().filter(|a| !a.starts_with("state:")).collect::<Vec<_>>(), ["handover-gate", "backup", "handover-gate"]);
+            assert_eq!(world.asked().into_iter().filter(|a| !a.starts_with("state:")).collect::<Vec<_>>(), ["handover-gate", "backup", "handover-gate", "stand-by 1.0.1"]);
             assert_eq!(prepared(&root).map(|p| (p.handover, p.tries)), Some((true, tries)));
         }
         // The fourth look: a restart, at the restart's gate, which the till keeps shut; then open.
@@ -5713,7 +5778,7 @@ mod tests {
             assert_eq!(world.asked().into_iter().filter(|a| a.ends_with("gate") || a == "backup").collect::<Vec<_>>(), asked);
             assert_eq!(world.asked().iter().any(|a| a == "stop"), made == Switch::Made);
             if made == Switch::NotNow {
-                assert_eq!(prepared(&root), Some(install::Preparing { version: "1.0.1".into(), handover: false, why: "too little memory for a second API".into(), tries: 0 }));
+                assert_eq!(prepared(&root), Some(install::Preparing { version: "1.0.1".into(), handover: false, why: "too little memory for a second API".into(), ..Default::default() }));
             }
         }
     }

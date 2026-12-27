@@ -764,6 +764,8 @@ pub struct Supervisor {
     look_again: tokio::sync::Notify,
     /// FR-20.20: when an update installs (`updates.rs`). None until registered and started.
     updates: Mutex<Option<std::sync::Arc<crate::updates::Updates>>>,
+    /// FR-20.138: what another version's API is started from ([`crate::switch_asks`]).
+    beside: Mutex<Option<crate::switch_asks::Beside>>,
     /// The front as the status shows it (never its secret).
     front: Mutex<serde_json::Value>,
     /// What the children use (the egress proxy): stopped last, after every child.
@@ -846,7 +848,7 @@ pub struct Registrar {
 
 impl Supervisor {
     pub fn new(policy: Policy) -> Self {
-        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), serving: Default::default(), look_again: tokio::sync::Notify::new(), updates: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), home: Mutex::new(None), api_watch: Arc::new(Mutex::new(ApiWatch::new())), standby: Default::default(), way: Default::default(), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
+        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), serving: Default::default(), look_again: tokio::sync::Notify::new(), updates: Mutex::new(None), beside: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), home: Mutex::new(None), api_watch: Arc::new(Mutex::new(ApiWatch::new())), standby: Default::default(), way: Default::default(), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
     }
 
     /// The supervisor of one round of [`run`]: each round of this process, a reload's too, shares the
@@ -1009,6 +1011,10 @@ impl Supervisor {
         }
         self.serving.set_home(&version);
         *self.home.lock().unwrap() = Some((version, root));
+    }
+
+    pub fn set_beside(&self, beside: crate::switch_asks::Beside) {
+        *self.beside.lock().unwrap() = Some(beside);
     }
 
     pub fn set_updates(&self, updates: std::sync::Arc<crate::updates::Updates>) {
@@ -1282,8 +1288,7 @@ impl Supervisor {
     }
 
     /// FR-20.127: [`Supervisor::start_standby`] for a handover: none begins while a move of an organization is in work.
-    /// ⚠ Nothing asks for it yet: the helper will (B53).
-    #[allow(dead_code)]
+    /// Asked by the update helper alone (`switch_asks.rs`).
     pub async fn stand_by(&self, plan: &crate::standby::Plan) -> Result<(), crate::handover::CalledOff> {
         crate::handover::no_move_in_work(self).await?;
         self.start_standby(plan).map_err(crate::handover::CalledOff::attempt)
@@ -1292,8 +1297,7 @@ impl Supervisor {
     /// FR-20.127: hand over to the API that stands by, or call it off (`handover.rs`). ⚠ In a task of its own: whoever asks
     /// may go, and it goes on to its end. Only a stop of this server ends it sooner. The attempt is marked before, and
     /// the mark stands until the helper has moved the service's pointer after it.
-    /// ⚠ Nothing asks for it yet: the helper will (B53).
-    #[allow(dead_code)]
+    /// Asked by the update helper alone (`switch_asks.rs`).
     pub async fn hand_over(self: &Arc<Self>, limits: crate::handover::Limits) -> Result<(), crate::handover::CalledOff> {
         use crate::handover::{run_and_say, CalledOff, Report};
         let (told, end) = tokio::sync::oneshot::channel();
@@ -1466,6 +1470,10 @@ impl Supervisor {
                         }
                         // #1069: the gate alone, with no network call. The API's status may take two
                         // seconds: off this loop as well.
+                        // FR-20.138: a task of its own each, since a handover may take a minute.
+                        Request::StandBy | Request::HandOver => {
+                            crate::switch_asks::asked(self.beside.lock().unwrap().clone(), request == Request::HandOver, reply);
+                        }
                         Request::UpdateGate => {
                             let updates = self.updates.lock().unwrap().clone();
                             let (api, second) = (self.api_control(), self.second_api());
