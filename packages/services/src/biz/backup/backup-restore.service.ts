@@ -53,6 +53,7 @@ import { orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { copyCashRegisterOrg } from '../cash-register/copy-org.js'
 import { castForModel } from './restore-cast.js'
+import { assertRowsFit } from './restore-memory.js'
 import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptWarning, sectionToWrite, untrustedPlan, withoutCredentials } from './restore-bounds.js'
 
 /** Documents per `insertMany`. Large enough to be worth batching, small enough to stay bounded. */
@@ -278,6 +279,7 @@ export async function inspectBundle(
     // FR-13.31 step 1 — integrity BEFORE anything else. A bundle whose own manifest does not
     // reproduce is not evidence of anything, and one flipped byte must stop the process here,
     // not at the first insert.
+    await assertRowsFit(resolved.absolutePath)   // #1729
     const verified = await verifyBundle(resolved.absolutePath, resolved.expectedSha)
     if (!verified.ok) {
       throw new Error(`bundle failed verification: ${verified.problems.slice(0, 3).join('; ')}`)
@@ -816,6 +818,7 @@ export async function applyRestore(
 
   try {
     // ── FR-13.31: integrity, again, on the artifact as it is RIGHT NOW ──────────
+    await assertRowsFit(resolved.absolutePath)   // #1729
     const verified = await verifyBundle(resolved.absolutePath, resolved.expectedSha)
     if (!verified.ok) {
       throw new Error(`bundle failed verification: ${verified.problems.slice(0, 3).join('; ')}`)

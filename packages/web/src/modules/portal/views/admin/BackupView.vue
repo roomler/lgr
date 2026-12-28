@@ -156,6 +156,10 @@
             />
           </v-col>
         </v-row>
+        <template v-if="store.uploadPercent !== null">
+          <v-progress-linear :model-value="store.uploadPercent" height="6" class="mt-3" color="primary" />
+          <div class="text-caption mt-1" data-testid="backup-uploading">{{ $t('backup.uploading', { n: store.uploadPercent }) }}</div>
+        </template>
 
         <!-- 2. Inspect -->
         <div class="text-subtitle-2 mt-5 mb-2">{{ $t('backup.step2') }}</div>
@@ -268,6 +272,15 @@
             <span class="text-caption text-medium-emphasis ml-3">{{ $t('backup.safetyNote') }}</span>
           </div>
         </template>
+
+        <!-- #1729: a long inspection or restore says that it goes on, and that a cut connection did not end it. Under the button that began it. -->
+        <v-alert v-if="store.working" type="info" variant="tonal" class="mt-4" density="comfortable" data-testid="backup-working">
+          <div class="font-weight-medium">{{ $t(store.working === 'inspect' ? 'backup.workingInspect' : 'backup.workingRestore') }}</div>
+          <div class="text-caption mt-1">
+            {{ !store.cutOff ? $t('backup.workingHint') : store.cutOff.startedAt ? $t('backup.cutOffSince', { at: formatDateTime(store.cutOff.startedAt) }) : $t('backup.cutOff') }}
+          </div>
+          <v-progress-linear indeterminate height="4" class="mt-2" color="primary" />
+        </v-alert>
       </v-card-text>
     </v-card>
 
@@ -369,7 +382,7 @@ const named = (group: string, word: string) => (te(`${group}.${word}`) ? t(`${gr
 /** A refusal the server gave a `code` reads in the reader's language; any other is the server's own sentence. */
 const errorText = computed(() => {
   const key = `backup.errors.${store.errorCode}`
-  return store.errorCode && te(key) ? t(key, { n: store.createPerDay ?? '' }) : store.error
+  return store.errorCode && te(key) ? t(key, { n: store.errorCode === 'backup_upload_too_large' ? humanBytes(store.uploadMaxBytes) : store.createPerDay ?? '' }) : store.error
 })
 
 const variant = ref<'data' | 'full'>('data')

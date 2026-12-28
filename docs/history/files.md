@@ -436,9 +436,26 @@ apart a person is asked, and the file stays in the list until its document is bo
 ## What a restore wrote of an empty field (2026-12-28, #1730)
 
 - A restored row was written without what was empty in it: each `null` (any field of any model), and each object of the schema with nothing
-  in it, in twelve models (a desktop's `os` and its presence, an employee's `salary`, a contract's `experienceAtStart` and `termination`, an
+  in it, in eleven models (a desktop's `os` and its presence, an employee's `salary`, a contract's `experienceAtStart` and `termination`, an
   invoice's `importedFrom`, `recurringConfig` and `issue.tender`, a till sale's `fiscal`, a payroll run's and a payslip's `period` and totals,
   a product's `dimensions`, a tax return's `period`, `rowCounts`, `ack` and `declarant.vies`, a warehouse's `address`, a VAT register row's
   `source`). Nothing a person reads was lost, but the row was no longer the one it came from: the books' proof said `not_the_same`, and no
   import mends that. Now it is written as it was (`restore-cast.ts#keepEmpty`); the proof is unchanged and still sees a source that is gone.
 - A row restored before this keeps what it lost: only a new restore of the same backup brings it back.
+
+## A large bundle uploaded, and a restore on a cut connection (2026-12-28, FR-13.30, #1729)
+
+- An upload over 128 MiB was cut (Bun's own limit) though the setting allows 1 GiB, and the person saw a broken connection. The upload alone
+  takes 1 GiB now (`body-limit.ts`), written to the disk as it comes (`form-file.ts`): 1,023 MiB took 26 MiB of memory in a container of
+  512 MiB (Bun 1.4.4), where `formData()` took 260 MiB for 140 and ended the server at 400. Without a session or the right, nothing of it is
+  read. A file over the limit is refused by the page before it is sent, and by the server in words. One that did not come whole leaves nothing.
+- Every other request stays at 128 MiB, and so does an upload through an org's address: lgrai.app passes it on before anyone's session is checked.
+- **What stands before it:** lgrai.app's front nginx takes 50 MB (`client_max_body_size`, roomler/lgr-deploy `scripts/setup-nginx.sh`, both
+  servers); its 413 is said in words. Left so: a pod of 2 GiB could not restore more anyway. A master's own front, the tunnel and the desktop
+  pass a body on as it comes, with no limit of their own.
+- A restore takes about seven times its rows in memory (in a container of 2 GiB: 227 MiB of rows, 1.5 GiB), so a bundle within the upload's
+  limit could end the server for everybody. The inspection and the restore count the rows first and refuse in words. In a pod with
+  500 MB in use that is at about 220 MB of rows.
+- The upload, the inspection and the restore may take 300 s (`allowLongRequest`); they were cut at 30 s, and 103 MiB of rows take 157 s to
+  restore on one processor. Where the connection is cut all the same, the page says that the server works on, follows the run and shows how
+  it ended.

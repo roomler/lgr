@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test'
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -184,7 +184,7 @@ describe('the sys-admin allow-list (FR-13.26, AC 14)', () => {
     config.backup.sysAdmins = [a.email]
     res = await call(`/org/${a.orgId}/backup/access`, { token: a.token })
     // No limit to tell an operator about: they have none.
-    expect(res.json).toEqual({ sysAdmin: true, configured: true, create: true, restore: true })
+    expect(res.json).toEqual({ sysAdmin: true, configured: true, create: true, restore: true, uploadMaxBytes: config.backup.restoreMaxUploadBytes })
   })
 
   it('answers /access to nobody but an admin of that organisation', async () => {
@@ -237,6 +237,33 @@ describe('Inspect (FR-13.33, AC 15)', () => {
     const contacts = inspection.collections.find((c: any) => c.name === 'Contact')
     expect(contacts.inLive).toBe(0)
     expect(contacts.missing).toBe(1)
+  })
+})
+
+describe('a bundle this server has not the memory for (#1729)', () => {
+  it('is refused in words by the inspection and by the restore, and nothing is changed', async () => {
+    const a = await orgWithAdmin('no-room')
+    await createTestContact(a.org._id as Types.ObjectId, { companyName: 'Остава' } as any)
+    const { run } = await bundleFor(a.orgId)
+    const source = { type: 'run' as const, runId: String(run._id) }
+    const inspection = await inspectBundle(a.orgId, source, actor(a))
+    const before = await snapshot(a.orgId)
+
+    // A server whose limit is what it holds already.
+    const limit = spyOn(process, 'constrainedMemory').mockReturnValue(1024 * 1024)
+    try {
+      for (const refused of [
+        () => inspectBundle(a.orgId, source, actor(a)),
+        () => applyRestore(a.orgId, source, { mode: 'merge', inspectionId: String(inspection._id), actor: actor(a) }),
+      ]) {
+        const said = await refused().then(() => '', (e: any) => String(e?.message))
+        expect(said).toMatch(/^this backup unpacks to more than 0 MB of records, the most this server has the memory to restore\. Nothing was changed\./)
+      }
+    } finally {
+      limit.mockRestore()
+    }
+    expect(await snapshot(a.orgId)).toEqual(before)
+    expect(await RestoreRun.countDocuments({ orgId: a.orgId, status: 'failed' })).toBe(2)
   })
 })
 

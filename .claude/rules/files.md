@@ -376,3 +376,9 @@ nightly run. Requires the Drive API enabled on the client's project.
 - ⚠ **A restored row is the row that was backed up, what is empty in it too** (#1730, `restore-cast.ts#castForModel`): Mongoose's
   `castObject` leaves out every `null` and every empty nested object, and `keepEmpty` puts them back. `unit/restore-keeps-empty.test.ts`
   holds it over every model a bundle carries.
+
+- ⚠ **A restore needs about seven times its rows in memory** (#1729, `restore-memory.ts#assertRowsFit`): a server without that
+  refuses the inspection in words, where it was killed before. The upload goes to the disk and costs no memory, so its limit
+  (1 GiB) says nothing of what can be restored: a pod of 2 GiB with 500 MB in use restores about 220 MB of rows.
+- ⚠ **An inspection or a restore outlives its connection** (300 s at lgrai.app, 30 s through an org's address): the page follows
+  its `RestoreRun` to the end (`restore-follow.ts`), told from older ones by the ids it read before it asked, never by a clock.

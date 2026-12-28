@@ -1,7 +1,10 @@
 import { Elysia, t } from 'elysia'
 import { join } from 'node:path'
-import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, rename, stat } from 'node:fs/promises'
 import { AuthService } from '../auth/auth.service.js'
+import { BodyTooLargeError } from '../lib/body-limit.js'
+import { receiveFormFile, type ReceivedFile } from '../lib/form-file.js'
+import { allowLongRequest } from '../lib/long-request.js'
 import { BackupRun, Org, RestoreRun } from 'db/models'
 import { mongoose } from 'db/connection'
 import { config } from 'config'
@@ -381,6 +384,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
       configured: config.backup.sysAdmins.length > 0,
       create: admin,
       restore: sysAdmin || restorer,
+      ...(sysAdmin || restorer ? { uploadMaxBytes: config.backup.restoreMaxUploadBytes } : {}),
       ...(sysAdmin || !admin ? {} : { createPerDay: config.backup.manualPerDay }),
     }
   }, { isSignIn: true })
@@ -532,43 +536,42 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
    * upload fail on exactly the artifacts it exists to carry. Restoring the org's own most
    * recent bundle needs no upload at all — `restore/inspect` takes a `runId`.
    *
+   * ⚠ `parse: 'none'` (#1729): the body is not read until the caller is known, and then a piece at a time onto the disk
+   * (`receiveFormFile`), never whole in memory. This is the one route `lib/body-limit.ts` lets past 128 MiB.
+   *
    * The file lands in `backups/uploads/`, inside the tree `resolveSource` will accept and
    * outside the one nightly retention prunes.
    */
   .post(
     '/upload',
-    async ({ params: { orgId }, body, request, user, status }) => {
+    async ({ params: { orgId }, request, server, user, status }) => {
       const denied = requireRestorer(user, orgId, status)
       if (denied) return denied
-
-      // Same shape as `api/src/files/controllers/file.controller.ts:40-51`: Elysia's `t.Files()`
-      // validator is brittle, so take what it parsed and otherwise re-read the form.
-      const raw = (body as any)?.file || (body as any)?.files
-      let file: File | null = raw instanceof File ? raw : Array.isArray(raw) && raw[0] instanceof File ? raw[0] : null
-      if (!file) {
-        try {
-          const form = await request.formData()
-          const got = form.get('file') || form.get('files')
-          if (got instanceof File) file = got
-        } catch { /* not multipart */ }
-      }
-      if (!file) return status(400, { message: 'No bundle was uploaded' })
-      if (file.size > config.backup.restoreMaxUploadBytes) {
-        return status(413, {
-          message: 'That bundle is larger than this server accepts',
-          detail: `${file.size} bytes; the limit is ${config.backup.restoreMaxUploadBytes}`,
-        })
-      }
+      allowLongRequest(server, request)
 
       const { uploadStagingDir } = await import('services/biz/backup/backup-restore.service')
       const dir = uploadStagingDir(orgId)
       await mkdir(dir, { recursive: true })
+      // Under a name of the server's own while it comes: what has not come whole is no bundle, and is taken away again.
+      const arriving = join(dir, `.${crypto.randomUUID()}.part`)
+      let file: ReceivedFile | null
+      try {
+        file = await receiveFormFile(request, arriving, config.backup.restoreMaxUploadBytes)
+      } catch (e) {
+        if (!(e instanceof BodyTooLargeError)) throw e
+        return status(413, {
+          code: 'backup_upload_too_large',
+          message: 'That bundle is larger than this server accepts',
+          detail: `the limit is ${Math.floor(e.max / 1024 / 1024)} MB`,
+          maxBytes: e.max,
+        })
+      }
+      if (!file) return status(400, { message: 'No bundle was uploaded' })
       // The uploaded name is attacker-controlled text that becomes a path. Reduced to a safe
       // alphabet and stamped, so two uploads of `backup.zst` cannot silently replace each other.
       const safe = String(file.name || 'bundle').replace(/[^A-Za-z0-9._-]/g, '-').slice(-120)
       const filename = `${Date.now()}-${safe}`
-      const absolute = join(dir, filename)
-      await writeFile(absolute, Buffer.from(await file.arrayBuffer()))
+      await rename(arriving, join(dir, filename))
 
       createAuditEntry({
         orgId, userId: user!.id, action: 'create', module: 'admin',
@@ -577,9 +580,9 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
 
       // The path is returned RELATIVE to the org's backup directory, which is the only form
       // `resolveSource` needs and the only one worth putting in front of a browser.
-      return { path: join('uploads', filename), filename: safe, bytes: file.size }
+      return { path: join('uploads', filename), filename: safe, bytes: file.bytes }
     },
-    { isSignIn: true },
+    { isSignIn: true, parse: 'none' },
   )
 
   /**
@@ -589,9 +592,10 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
    */
   .post(
     '/restore/inspect',
-    async ({ params: { orgId }, body, user, status }) => {
+    async ({ params: { orgId }, body, request, server, user, status }) => {
       const denied = requireRestorer(user, orgId, status)
       if (denied) return denied
+      allowLongRequest(server, request)   // #1729: minutes over a large org
 
       const b = (body || {}) as any
       const { inspectBundle } = await import('services/biz/backup/backup-restore.service')
@@ -623,9 +627,10 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
    */
   .post(
     '/restore/apply',
-    async ({ params: { orgId }, body, user, status }) => {
+    async ({ params: { orgId }, body, request, server, user, status }) => {
       const denied = requireRestorer(user, orgId, status)
       if (denied) return denied
+      allowLongRequest(server, request)   // #1729: minutes over a large org
 
       const b = (body || {}) as any
       const mode = b.mode === 'replace' ? 'replace' : 'merge'

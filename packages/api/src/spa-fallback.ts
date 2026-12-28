@@ -3,6 +3,7 @@ import { Elysia } from 'elysia'
 import { resolve, sep } from 'node:path'
 import { APP_IDS } from 'config/constants'
 import { logger } from 'services/logger'
+import { BodyTooLargeError, bodyTooLarge } from './lib/body-limit.js'
 import { posRedirect } from './lib/pos-redirect.js'
 import { errorRef, schemaRejection, serverErrorMessage } from './lib/server-error.js'
 import { personalDataLockedBody } from './lib/personal-data-answer.js'
@@ -211,6 +212,12 @@ export function spaErrorHandler(given?: OneSpaShell | Record<string, never> | nu
     if (refused) {
       set.status = 422
       return refused
+    }
+    // #1729: a body with no stated length that passed the limit while it was read, by Elysia's parser or by a route.
+    const large = [err, err?.cause].find(e => e instanceof BodyTooLargeError)
+    if (large) {
+      set.status = 413
+      return bodyTooLarge(large)
     }
     // A body that is not what its content type says (`{bad json`): the caller's mistake, which
     // fell through to the 500 below with the parser's own words.

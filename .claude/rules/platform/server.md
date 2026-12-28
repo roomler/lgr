@@ -42,9 +42,22 @@ then, the handler still running: the person sees a failure (a 502 behind nginx) 
 finish. Measured in production's scripts pod on 2026-12-14 (Bun 1.4.4): a handler answering after 40 s was cut at
 32 s. ⚠ A route whose own work may pass that over a large org calls **`lib/long-request.ts#allowLongRequest(server,
 request)`** first thing, which gives that request 300 s, what the front nginx of lgrai.app waits
-(`proxy_read_timeout 300`, `client_max_body_size 50m`): the Products import and Update Prices do. Never raise
+(`proxy_read_timeout 300`, `client_max_body_size 50m`): the Products import, Update Prices and the backup's upload,
+inspection and restore do. Never raise
 `idleTimeout` for the whole server: it is what frees the connections of clients that went away. In a test that
 calls `app.handle`, `server` is null and the call does nothing.
+
+## A request's body: 128 MiB, but for one route (#1729)
+
+Bun has one limit for the whole server, and `unified.ts` raises it for the backup screen's upload
+(`BACKUP_RESTORE_MAX_UPLOAD_BYTES`, 1 GiB). **`lib/body-limit.ts#bodyLimit` keeps every other request at 128 MiB**, by its
+stated length or counted as it is read, before the tunnel and every other hook.
+- ⚠ **Elysia reads a body before it asks for the session**: what a route takes, a stranger can make the server hold. A route
+  that takes more than others reads its body itself (`parse: 'none'`, and no `body` in its handler), after its own check of
+  who asks, and onto the disk (`lib/form-file.ts#receiveFormFile`), never by `formData()` or `arrayBuffer()`. Add it to
+  `takesABackup` only then. What nobody reads is not held: Bun leaves it in the socket (measured, 1.4.4 and 1.4.5).
+- ⚠ **An answer in the middle of an upload may not arrive**: the bytes still coming reset the connection. A page checks a
+  file's size before it sends it.
 
 ## Auth Pattern
 

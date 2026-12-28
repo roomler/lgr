@@ -6138,12 +6138,23 @@
     "orgAdminTitle": "You can make and download backups of this organisation here.",
     "orgAdminHint": "A backup made here holds the database records without the document files and stays on this server. Up to {n} can be made in 24 hours.",
     "adminOnly": "This screen is for the organisation’s administrators.",
+    "uploading": "Sending the file: {n}%. Keep this page open.",
+    "workingInspect": "The server is inspecting the bundle",
+    "workingRestore": "The server is restoring the bundle",
+    "workingHint": "For a large organisation this takes minutes. It goes on at the server even if this page is closed; the restore history below shows how it ended.",
+    "cutOff": "The connection was cut, and the server may be working on. This page keeps asking and will show how it ended. Do not start it again.",
+    "cutOffSince": "The connection was cut, but the server has been working on it since {at}. This page keeps asking and will show how it ended. Do not start it again.",
     "createFailed": "The backup failed",
     "verifyOk": "{file}: ok ({n} documents)",
     "errors": {
       "backup_running": "A backup of this organisation is being made right now. Wait for it to finish.",
       "backup_daily_limit": "This organisation has reached its limit of {n} backups in 24 hours. Try again later.",
-      "backup_full_needs_sys_admin": "A backup that includes the document files takes a system administrator."
+      "backup_full_needs_sys_admin": "A backup that includes the document files takes a system administrator.",
+      "backup_upload_too_large": "The file is too large: this server accepts at most {n}.",
+      "backup_upload_refused_on_the_way": "The file is too large for the way it is sent: a server between this page and LGR refused it. Send it from the shop's own network, or ask the administrator.",
+      "backup_upload_cut": "The upload was cut and the file did not arrive whole. Try again.",
+      "restore_not_begun": "The connection was cut and the server shows no sign that it began. Look at the restore history below before you try again.",
+      "restore_outcome_unknown": "The connection was cut, and the server has not said how it ended. Look at the restore history below; do not start it again while it is running."
     },
     "col": {
       "started": "Started",

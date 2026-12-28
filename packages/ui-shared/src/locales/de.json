@@ -6138,12 +6138,23 @@
     "orgAdminTitle": "Hier können Sie Sicherungen dieser Organisation erstellen und herunterladen.",
     "orgAdminHint": "Eine hier erstellte Sicherung enthält die Datenbankzeilen ohne die Dokumentdateien und bleibt auf diesem Server. In 24 Stunden sind höchstens {n} möglich.",
     "adminOnly": "Dieser Bildschirm ist für die Administratoren der Organisation.",
+    "uploading": "Die Datei wird gesendet: {n} %. Lassen Sie diese Seite geöffnet.",
+    "workingInspect": "Der Server prüft das Paket",
+    "workingRestore": "Der Server stellt aus dem Paket wieder her",
+    "workingHint": "Bei einer großen Organisation dauert das Minuten. Es läuft auf dem Server weiter, auch wenn Sie diese Seite schließen; der Wiederherstellungsverlauf unten zeigt, wie es ausging.",
+    "cutOff": "Die Verbindung wurde getrennt, der Server arbeitet möglicherweise weiter. Diese Seite fragt weiter nach und zeigt, wie es ausging. Starten Sie es nicht erneut.",
+    "cutOffSince": "Die Verbindung wurde getrennt, aber der Server arbeitet seit {at} daran. Diese Seite fragt weiter nach und zeigt, wie es ausging. Starten Sie es nicht erneut.",
     "createFailed": "Die Sicherung ist fehlgeschlagen",
     "verifyOk": "{file}: in Ordnung ({n} Dokumente)",
     "errors": {
       "backup_running": "Für diese Organisation wird gerade eine Sicherung erstellt. Warten Sie, bis sie fertig ist.",
       "backup_daily_limit": "Diese Organisation hat ihr Limit von {n} Sicherungen in 24 Stunden erreicht. Versuchen Sie es später erneut.",
-      "backup_full_needs_sys_admin": "Eine Sicherung mit den Dokumentdateien kann nur ein Systemadministrator erstellen."
+      "backup_full_needs_sys_admin": "Eine Sicherung mit den Dokumentdateien kann nur ein Systemadministrator erstellen.",
+      "backup_upload_too_large": "Die Datei ist zu groß: Dieser Server nimmt höchstens {n} an.",
+      "backup_upload_refused_on_the_way": "Die Datei ist zu groß für den Weg, auf dem sie gesendet wird: Ein Server zwischen dieser Seite und LGR hat sie abgelehnt. Senden Sie sie aus dem Netz des Geschäfts oder fragen Sie den Administrator.",
+      "backup_upload_cut": "Der Upload wurde unterbrochen, die Datei kam nicht vollständig an. Versuchen Sie es erneut.",
+      "restore_not_begun": "Die Verbindung wurde getrennt, und nichts zeigt, dass der Server begonnen hat. Sehen Sie im Wiederherstellungsverlauf unten nach, bevor Sie es erneut versuchen.",
+      "restore_outcome_unknown": "Die Verbindung wurde getrennt, und der Server hat nicht gemeldet, wie es ausging. Sehen Sie im Wiederherstellungsverlauf unten nach; starten Sie es nicht erneut, solange es läuft."
     },
     "col": {
       "started": "Beginn",

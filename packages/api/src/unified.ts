@@ -1,6 +1,7 @@
 import { Elysia } from 'elysia'
 import { corsPlugin } from './cors.js'
 import { isolationHeaders } from './isolation-headers.js'
+import { bodyLimit, serverBodyMax } from './lib/body-limit.js'
 import { requestLog } from './lib/request-log.js'
 import { config, nodeRole } from 'config'
 import { connectDB } from 'db/connection'
@@ -123,6 +124,8 @@ const app = new Elysia()
   // #785: a line per request (method, route pattern, status, ms) with LGR_LOG_REQUESTS=1; off, no hook at all.
   // First, so its clock starts before the other request hooks.
   .use(requestLog())
+  // #1729: what a request may send, before anything reads or passes on its body: `listen` below takes a backup's size.
+  .onRequest(bodyLimit())
   // FR-20.72–20.74 (P3-4b): an org's address, `<label>.lgrai.app`, is its server's: tunnelled before
   // anything of lgrai.app's own app, headers or cookies runs. Global only; nothing for other hosts.
   .onRequest(tunnelRouter())
@@ -194,7 +197,7 @@ if (!standby) await devicesOfTheGoneAreLost()
 
 // #1642: for this process alone. Elysia shares its port by default: a second server on it then starts without an error, and each
 // gets a part of the requests, on Linux and Windows alike. A port that is taken ends this start instead.
-app.listen({ hostname: config.host, port: config.port, reusePort: false })
+app.listen({ hostname: config.host, port: config.port, reusePort: false, maxRequestBodySize: serverBodyMax() })
 
 logger.info(`LGR Unified running at http://${config.host}:${config.port}`)
 if (apiDocsServed()) logger.info(`Swagger docs at http://${config.host}:${config.port}/swagger`)
