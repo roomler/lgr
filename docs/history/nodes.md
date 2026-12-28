@@ -18,8 +18,8 @@ their number and size are said once, on lgrai.app and on the server. An export l
 
   | Files | Before | After |
   |---|---|---|
-  | 1 GB | 2,103 MB, 69 s | 558 MB, 14 s |
-  | 2 GB | 3,031 MB, 238 s | 660 MB, 39 s |
+  | 1 GB | 2,103 MB, 69 s | 611 MB, 19 s |
+  | 2 GB | 3,031 MB, 238 s | 547 MB, 33 s |
 
   The import held every file at once, and read the whole export again for each kind of document. It reads the files one at a time now, and only
   in the pass that puts them in place.
