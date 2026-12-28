@@ -798,11 +798,13 @@ impl crate::update::TurnHub for HubHere<'_> {
             way_back_to: crate::way_back::offered_in(&self.dir, self.version).ok(),
             back_answer: crate::update::read_turn(&crate::update::turn_path(&self.dir)).back_answer_to_say(),
         };
+        // #1740: it says that nothing waits. Not installed after all, the reporter says the wait again.
+        let n = crate::told::HERE.begins(crate::told::Said::of(&extras, crate::told::now()), crate::told::now());
         // The word's own 10 seconds after a credential minted as built (20 s, twice at most): 50 in all.
         let put = within.saturating_sub(std::time::Duration::from_secs(40)).max(std::time::Duration::from_secs(1));
-        crate::enroll::report_self_within(self.server_url, self.version, &crate::bridge::visible_ports(), None, &extras, put)
-            .map(|r| r.turn)
-            .map_err(|e| e.to_string())
+        let answer = crate::enroll::report_self_within(self.server_url, self.version, &crate::bridge::visible_ports(), None, &extras, put);
+        crate::told::HERE.ends(n, answer.is_ok(), crate::told::now());
+        answer.map(|r| r.turn).map_err(|e| e.to_string())
     }
 }
 
@@ -1095,9 +1097,10 @@ impl crate::start_install::Hub for StartHub {
             way_back_to: crate::way_back::offered_in(&self.dir, &self.version).ok(),
             ..Default::default()
         };
-        crate::enroll::report_self_as(&self.server_url, &token, &self.version, &crate::bridge::visible_ports(), None, &extras, crate::start_install::WAITS.ack)
-            .map(|r| r.turn)
-            .map_err(|e| e.to_string())
+        let n = crate::told::HERE.begins(crate::told::Said::of(&extras, crate::told::now()), crate::told::now());
+        let answer = crate::enroll::report_self_as(&self.server_url, &token, &self.version, &crate::bridge::visible_ports(), None, &extras, crate::start_install::WAITS.ack);
+        crate::told::HERE.ends(n, answer.is_ok(), crate::told::now());
+        answer.map(|r| r.turn).map_err(|e| e.to_string())
     }
 }
 

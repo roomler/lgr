@@ -97,6 +97,11 @@ export interface FiscalDeviceCreateBody {
   isActive?: boolean
 }
 
+/** #1712: no sale without a connected printer, from here on. That one setting and nothing else of the org's. */
+export async function requirePrinterForSales(): Promise<void> {
+  await httpClient.put(orgPath(''), { settings: { cashRegister: { requireConnectedDevice: true } } })
+}
+
 export async function createFiscalDevice(body: FiscalDeviceCreateBody): Promise<{ fiscalDevice: FiscalDevice }> {
   const { data } = await httpClient.post(orgPath(BASE), body)
   return data

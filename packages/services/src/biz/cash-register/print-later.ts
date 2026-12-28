@@ -17,7 +17,7 @@ import { LEASE_MS, holdLease, type StillOurs } from '../hot-path-key.js'
 import { asOneRun } from './held.js'
 import { saleProgress } from './in-doubt.js'
 import { isPendingNumber } from './pending-number.js'
-import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, neverSent, notNow, printingLater, resumeKeyedSale } from './unsent-sale.js'
+import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, madeWithPrinterAway, neverSent, notNow, printingLater, resumeKeyedSale } from './unsent-sale.js'
 import {
   RegisterRefusal, SESSION_CLOSING, decideSaleMode, originOf, printSaleStep, runSaleSteps, sessionIsOpen, stornoClaimed, type RegisterContext, type RegisterUser,
 } from './register.service.js'
@@ -43,8 +43,8 @@ export function atWork(doc: any, now = Date.now()): boolean {
   return saleProgress(doc, now) === 'live' || printingLater(doc, now)
 }
 
-/** A sale without a receipt as the till and the close show it. `running`: its request may still be at work, so it is not offered yet. */
-export interface UnsentSale { id: string; number: string | null; total: number; currency: string; at: string; running?: true }
+/** A sale without a receipt as the till and the close show it. `running`: its request may still be at work, so it is not offered yet. `away`: made while the printer was away (#1712), so a person may have printed its receipt by hand: asked before it prints. */
+export interface UnsentSale { id: string; number: string | null; total: number; currency: string; at: string; running?: true; away?: true }
 
 export const NO_OPERATOR = { code: 'seller_no_operator', message: 'Whoever rang this sale up has no operator code, and a fiscal receipt names its operator.' } as const
 
@@ -65,7 +65,7 @@ export async function unsentSales(orgId: string, sessionIds: unknown[]): Promise
   ).sort({ _id: 1 }).lean().exec()
   return docs.filter(withoutReceipt).map(d => ({
     id: String(d._id), number: isPendingNumber(d.invoiceNumber) ? null : d.invoiceNumber, total: d.total, currency: d.currency || 'EUR', at: new Date(d.createdAt).toISOString(),
-    ...(atWork(d) ? { running: true as const } : {}),
+    ...(atWork(d) ? { running: true as const } : {}), ...(madeWithPrinterAway(d) ? { away: true as const } : {}),
   }))
 }
 
