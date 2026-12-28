@@ -9,7 +9,7 @@ paths:
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: A switch by a handover or by a restart
 
-Part of [`nodes.md`](../nodes.md), the rule of its area: how the helper chooses the kind of a switch, the two gates and the wake (FR-20.137, B53), and the switch by a handover (FR-20.138)
+Part of [`nodes.md`](../nodes.md), the rule of its area: how the helper chooses the kind of a switch, the two gates and the wake (FR-20.137, B53), the switch by a handover (FR-20.138), and its way back (FR-20.139)
 Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md), "The kind of a switch, and a gate for each".
 
 - ⚠ **A handover is chosen only under a supervisor whose status says `restartThatFollows: true`** (`updates.rs#RESTART_THAT_FOLLOWS`,
@@ -43,4 +43,17 @@ The switch itself (`helper/by_handover.rs`; what the supervisor is asked, `switc
 - **What was at work is no failed try** (`tries`): a shop with a long backup would lose its handovers to a restart in three hours.
 - ⚠ **`Health.version` is the API's (`apiVersion`)**, and a version is never confirmed while `handed_over` (the supervisor is the one
   before's): its own supervisor has not started yet. It is watched on, past the clean minutes and the deadline (row 80).
+- ⚠ **Past the clean minutes the supervisor watches alone** (`ApiWatch::judge`, `watches_alone`), and the mark wakes no run
+  (`updates.rs#left_to_the_supervisor`) until `apiWatch.failed` says why. The helper leaves only a supervisor whose status has that key.
 - Each try takes a backup of its own, since the shop has sold since the last; the prepared version stays on disk (`UpdateState::keep`).
+
+The way back (`by_handover.rs#back`, FR-20.139):
+
+- ⚠ **The failure is saved before it is asked for.** The supervisor starts the version before only when the state names it with
+  nothing attempted, and another version's API serves (`UpdateState::went_back_from`): its word, not the pipe's.
+- ⚠ **Only under the version before's own supervisor.** Under the new version's, handing back would leave the old API under a
+  supervisor nobody watches: a restart there.
+- ⚠ **An API that does not run, or answers nothing, is no reason to refuse a way back**, though it is one for an update.
+- A standby that was called off is still ending for a moment, and an ask made then is refused with "stands by already".
+- ⚠ **Only a run, a task or a request is ever passed over in a drain** (row 60, `handover.rs#Past`), by when it began, and the stop's
+  own look is told the same. Never a receipt or a move.

@@ -104,6 +104,9 @@ describe('the tills the update gate waits for', () => {
       expect(versionsGoneBackFrom({})).toEqual([])
       // B47 mend (N4): after a return, the version that runs is named so its own steps are applied again: not misread.
       expect(versionsGoneBackFrom({ LGR_MIGRATIONS_FAILED_VERSIONS: '0.1.17,0.1.18', LGR_SERVER_VERSION: '0.1.17' })).toEqual(['0.1.18'])
+      // FR-20.139 (row 16): and one that may have served before a power cut, which did not fail.
+      expect(versionsGoneBackFrom({ LGR_MIGRATIONS_FAILED_VERSIONS: '0.1.17', LGR_MIGRATIONS_LEFT_VERSION: '0.1.18' })).toEqual(['0.1.17', '0.1.18'])
+      expect(versionsGoneBackFrom({ LGR_MIGRATIONS_LEFT_VERSION: '0.1.18' })).toEqual(['0.1.18'])
       expect(await stepsMisread([])).toEqual([])
       expect(await stepsMisread(['0.1.17'])).toEqual([
         { id: '0030-line-totals', description: 'line totals carry VAT', appVersion: '0.1.17' },

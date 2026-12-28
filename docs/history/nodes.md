@@ -4479,6 +4479,23 @@ change for that. Nor for the automatic close, whose 2 minutes for a till to come
 - Proven by `integration/device-wait-handover.flow.test.ts`, and under the real supervisor by `two-real/handover-late.test.ts` (a word
   after 26 s) and `handover-switch.test.ts` (ended in the drain). No till with a real printer was behind either: the lane is owed.
 
+## The way back is the handover in reverse, and the supervisor's own watch (2026-12-28, FR-20.139, B53 step 3, #1284)
+
+A version switched to by a handover was gone back from by a restart. Now the version before's API stands by, takes over and is named
+by the service again with nothing stopped, as long as the supervisor that runs is its own.
+
+- **The helper** records the failure first. What is at work holds a try, and there is another every 10 s for 60 s. Any other failure,
+  or a supervisor of another version, is followed by the restart as before. An API that waits for its next start or answers nothing is
+  handed back from too (rows 11 and 12). A pointer that cannot be moved after a handover is handed back from the same way (row 52).
+- **The supervisor** judges the version it handed over to by the helper's own numbers for as long as it runs it, says the verdict
+  (`apiWatch.failed`) and wakes the helper. Before, the helper's one run watched on for days, and its unit ends a run after hours.
+- **What held a whole update window** is not waited for in the next one: a scheduled run, a background task or a request (row 60).
+- **A start under the mark of a handover** lists the steps of the version that may have served before it, and applies none again (row 16).
+
+Proven with the helper's own code against a supervisor that runs, over its real pipe or socket, with two real processes for APIs
+(`helper/tests/by_handover_pipe.rs`). Before that test the pipe's two asks had never run. No shop sees it: no supervisor says the word
+of #1285. Not built: the count of 5xx answers, and a person's way back by a handover (row 56).
+
 ## The update helper switches by a handover (2026-12-27, FR-20.138, B53 step 2, #1284)
 
 The supervisor could hand over since FR-20.127, and nobody asked. Now the helper does, for a version it chose a handover for: the
@@ -4491,8 +4508,8 @@ A helper that ends between the mark and the pointer asks at its next start which
 was built: the supervisor's answer may come later than the time a handover is given, because an API that prints is waited for, so
 the helper reads from the status that the handover is still at work and waits.
 
-No shop sees it: no supervisor says the word of #1285. Not built: the handover in reverse (a version that fails is left by a restart),
-what an earlier window's try left out of the drain (row 60), and the list of what may be misread after a start under the mark (row 16).
+No shop sees it: no supervisor says the word of #1285. What was not built then is above: the handover in
+reverse, row 60 and the list of row 16.
 
 ## The kind of a switch, and a gate for each (2026-12-27, FR-20.137, B53 steps 1 and 4, #1284)
 

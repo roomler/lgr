@@ -34,6 +34,18 @@ pub const CONTRACT_ENV: &str = "LGR_MIGRATIONS_CONTRACT";
 /// The versions that failed their confirmation, comma-separated.
 pub const FAILED_ENV: &str = "LGR_MIGRATIONS_FAILED_VERSIONS";
 
+/// FR-20.139 (row 16): a version that may have served for up to a minute before a power cut, though the one before starts:
+/// its steps are listed as ones that may be misread, and none is applied again, since it did not fail.
+pub const LEFT_ENV: &str = "LGR_MIGRATIONS_LEFT_VERSION";
+
+/// The version a start of `version` may be a way back from that nobody asked: its attempt by a handover is marked, and the
+/// service does not name it yet. ⚠ A start before the handover and one after it look the same, so both say it.
+pub fn left_unasked(state: &anyhow::Result<UpdateState>, version: &str) -> Option<String> {
+    let s = state.as_ref().ok()?;
+    let a = s.attempting.as_ref().filter(|a| a.from == version)?;
+    s.prepared(&a.version).filter(|p| p.handover && !p.switched).map(|_| a.version.clone())
+}
+
 /// How often the state is read for the confirmation, and the API's starts looked at after it.
 pub const EVERY: Duration = Duration::from_secs(5);
 
