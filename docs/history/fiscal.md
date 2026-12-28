@@ -1904,3 +1904,24 @@ it needs an answer later than the budget with a document right behind it, and no
   a cashier meets what was there before: the late answer is read as the next command's. No real Tremol has been read against this (the check for regal-sf is a person's).
 - Tests: `unit/fiscal-late-answers.test.ts` (the table, an old shell, the server's connection, the page), `fiscal-dropped-answers.flow.test.ts` (the log), and
   `framing.rs`, `bridge.rs`.
+
+## A sale made while the printer is away is owed its receipt (2026-12-28, #1712)
+
+An org may sell without its printer (`requireConnectedDevice` off). One that has a printer and sold while it was away for more than 5 seconds got a
+sale booked as one that prints nothing (`none`): a green card, "no fiscal device is connected to this till", on no list, and 409 to whoever asked for
+its receipt. Found in the review of #1711.
+
+- **It is owed its receipt now** (`services/biz/cash-register/printer-away.ts`): written `pending` on the warehouse's active device and ended `failed` in
+  its own request, with nothing sent and no УНП. What #1553 and #1583 built takes it from there with no word changed: the till's list, the close, the journal, the
+  digest, one print while its session is open (on the trail as `print_receipt`), or a person's word that they printed it by hand.
+- ⚠ **Nothing prints it by itself**, and before it prints a person is asked whether the device printed one by hand: a fiscal device works without LGR,
+  and one shop did print there by hand (#1266). The question is asked only of a sale made with the printer away.
+- **Several devices in the warehouse:** the sale names none, for nobody knows which one comes back, and it takes the number of the one that prints it. Said to be
+  printed by hand before that, it has no device and draws no УНП, as any sale with none.
+- **The card** says it in the page's language by `receiptCode: 'printer_away'`; the list above the catalogue shows the last three and the rest by a press.
+- **A back-office sale that joins a drawer** is owed one only if it asked for its receipt: there the person chooses.
+- **The first fiscal device** registered in an org with the setting off asks whether sales without it stay allowed (`PrinterGateQuestion.vue`).
+  Whoever may not change the org's settings reads who can. Nothing changes until somebody answers.
+- **Not touched:** an org with the setting on (its sale is refused with nothing written), one with no active device in the session's warehouse (still `none`), and
+  the sales booked before this change.
+- Tests: `integration/sale-printer-away.flow.test.ts`, `e2e/till-printer-away.spec.ts`.

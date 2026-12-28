@@ -163,6 +163,11 @@ invoice still due until the courier pays).
   no screen offers it. `withoutReceipt` is the one test of which sale, `WITHOUT_RECEIPT` the same as a filter: change both.
   A `pending` one takes its retry's path with `kept` (nothing that refuses it removes it: there is no basket); a finished
   `failed` one is claimed in the device's turn and only its receipt runs. The УНП names who sold, the trail who pressed.
+- ⚠ **A sale made while the warehouse's printer is away, where the org sells without it, is owed its receipt** (#1712, `printer-away.ts`):
+  written `pending`, ended `failed` in its own request with nothing sent (`PRINTER_AWAY`), never `none`, which is a shop with no printer.
+  Nothing prints it by itself. The device works without LGR, so whoever prints it later is asked first whether it has a
+  receipt by hand (`ByHandFirst.vue`, by `away` / `printerAway`). With several devices in the warehouse it names none, and takes the
+  number of the one that prints it (`itsDevice`): a guess would choose whose day the automatic close closes.
 - ⚠ **One run prints a document: the one whose write of `attemptedAt` lands** (#1553, `unsent-sale.ts#beginPrint`): only while
   it is `pending` with the attempt that run read; null means send nothing. A new path that prints begins with it. A run that
   lost its lease writes neither `failed` nor a УНП over `printed` (`setRegister`, `notOverPrinted`).
