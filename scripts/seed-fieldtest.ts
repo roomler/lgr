@@ -348,27 +348,44 @@ async function flush(): Promise<void> {
   batch.length = 0
 }
 
+/**
+ * One file of the server's own rendering. It changes nothing there, so a request that was cut, or a renderer that was
+ * busy, is asked again: one cut PDF ended a whole seed of the preset `shop` after 19 minutes (2026-12-28).
+ */
+async function rendered(what: string, path: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<Uint8Array> {
+  for (let attempt = 1; ; attempt++) {
+    let why: string
+    try {
+      const res = await fetch(`${base}/api${o}${path}`, { ...init, headers: { ...init.headers, authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(120_000) })
+      if (res.ok) return new Uint8Array(await res.arrayBuffer())
+      why = `→ ${res.status}`
+      if (res.status < 500) attempt = 3
+    } catch (e) {
+      why = `was cut: ${e instanceof Error ? e.message : String(e)}`
+    }
+    if (attempt >= 3) throw new Error(`${what} ${why}`)
+    console.log(`${what} ${why.slice(0, 120)}; asked again`)
+    await new Promise(resolve => setTimeout(resolve, 2_000))
+  }
+}
+
 for (let i = 0; i < preset.files; i++) {
   let bytes: Uint8Array
   let name: string
   let docDate: string
   if (i < pdfCount) {
     const inv = issued[i % issued.length]
-    const res = await fetch(`${base}/api${o}/invoicing/export/${inv.id}?format=pdf&locale=bg`, { headers: { authorization: `Bearer ${token}` } })
-    if (!res.ok) throw new Error(`invoice PDF → ${res.status}`)
-    bytes = new Uint8Array(await res.arrayBuffer())
+    bytes = await rendered('invoice PDF', `/invoicing/export/${inv.id}?format=pdf&locale=bg`)
     name = `lgr-invoice-${String(i + 1).padStart(5, '0')}.pdf`
     docDate = inv.issueDate
   } else {
     const endOffset = ((i - pdfCount) % span) + 1
     const end = day(endOffset)
-    const res = await fetch(`${base}/api${o}/invoicing/export/kind/outgoing`, {
+    bytes = await rendered('register export', '/invoicing/export/kind/outgoing', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ format: 'xlsx', mode: i % 2 ? 'compact' : 'detailed', startDate: day(endOffset + ((i * 7) % 14)), endDate: end, locale: 'bg' }),
     })
-    if (!res.ok) throw new Error(`register export → ${res.status}`)
-    bytes = new Uint8Array(await res.arrayBuffer())
     name = `lgr-register-${String(i + 1).padStart(5, '0')}.xlsx`
     docDate = end
   }
