@@ -3,16 +3,18 @@
 //! A report says the same few things each time: the till's window, the fetched version that waits, until when the
 //! till is in use, the version it can go back to. Each was told where somebody thought of it, and the wait and the
 //! way back only as the presence socket authenticated. So nobody says "this changed, report" any more: every report
-//! notes here what it said (`begins`) and whether the hub has it (`ends`), and the reporter compares that with the
-//! till as it is (`due`). ⚠ A new thing a report says, that can change while the socket is up, goes in `Said`.
+//! is made here (`compose`), which notes what it said, and says whether the hub has it (`ends`), and the reporter
+//! compares that with the till as it is (`due`). ⚠ A new thing a report says, that can change while the socket is up, goes in `Said`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use crate::update::{self, ReportExtras, UpdateWait, WindowWord};
 
-/// A report that failed is sent again after this long, while the hub's socket is up.
+/// A report that failed is sent again after this long, while the hub's socket is up. While they go on failing, after
+/// as long again as they have failed (#1745), and never later than `AGAIN_AT_MOST_SECS`.
 pub const AGAIN_SECS: i64 = 30;
+pub const AGAIN_AT_MOST_SECS: i64 = 300;
 /// The first report is the connection's own. This long without one, the reporter makes it.
 pub const FIRST_SECS: i64 = 30;
 /// A report with no end after this long counts as failed: two credentials and the report, twice, take less.
@@ -55,10 +57,14 @@ struct Last {
     said: Option<Said>,
     /// From when it is sent again. `None`: the hub has it.
     again_at: Option<i64>,
+    /// Since when no report was had. `None`: the last one was, or a new connection begins anew.
+    fails_since: Option<i64>,
 }
 
 pub struct Told {
     last: Mutex<Last>,
+    /// Held while a report looks at the till (`compose`).
+    composed: Mutex<()>,
     out: AtomicBool,
 }
 
@@ -66,17 +72,28 @@ pub static HERE: Told = Told::new();
 
 impl Told {
     pub const fn new() -> Self {
-        Self { last: Mutex::new(Last { n: 0, said: None, again_at: None }), out: AtomicBool::new(false) }
+        Self { last: Mutex::new(Last { n: 0, said: None, again_at: None, fails_since: None }), composed: Mutex::new(()), out: AtomicBool::new(false) }
     }
 
     fn last(&self) -> std::sync::MutexGuard<'_, Last> {
         self.last.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// The one way a report is made: `make` draws its `seq` and looks at the till. With it its number here, for `ends`.
+    /// ⚠ One at a time, whoever reports: of two made at once the one with the higher `seq` looked last and is the one
+    /// noted, so the hub, which keeps the higher `seq`, and this till keep the same one (#1740, #1745).
+    pub fn compose(&self, now: impl FnOnce() -> i64, make: impl FnOnce() -> ReportExtras) -> (ReportExtras, u64) {
+        let _one = self.composed.lock().unwrap_or_else(|p| p.into_inner());
+        let extras = make();
+        let now = now();
+        let n = self.begins(Said::of(&extras, now), now);
+        (extras, n)
+    }
+
     /// A report that says `said` goes out: what the hub knows once it is there. Its number, for `ends`.
-    pub fn begins(&self, said: Said, now: i64) -> u64 {
+    fn begins(&self, said: Said, now: i64) -> u64 {
         let mut l = self.last();
-        *l = Last { n: l.n + 1, said: Some(said), again_at: Some(now + NO_END_SECS) };
+        *l = Last { n: l.n + 1, said: Some(said), again_at: Some(now + NO_END_SECS), fails_since: l.fails_since };
         l.n
     }
 
@@ -84,9 +101,16 @@ impl Told {
     /// again even when the till is again as it was before it. An older report's end says nothing of a newer one.
     pub fn ends(&self, n: u64, had: bool, now: i64) {
         let mut l = self.last();
-        if l.n == n {
-            l.again_at = (!had).then_some(now + AGAIN_SECS);
+        if l.n != n {
+            return;
         }
+        l.fails_since = if had { None } else { l.fails_since.or(Some(now)) };
+        l.again_at = l.fails_since.map(|since| now + (now - since).clamp(AGAIN_SECS, AGAIN_AT_MOST_SECS));
+    }
+
+    /// Its presence socket has just authenticated: what failed before says nothing of this connection.
+    pub fn connects(&self) {
+        self.last().fails_since = None;
     }
 
     /// Is a report due, the till being as `is`? `connected`: its presence socket is up. `in_hand`: a turn is asked

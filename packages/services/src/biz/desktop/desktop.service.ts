@@ -691,56 +691,60 @@ export async function reportSelf(
   // row since this one last did, those marks cleared in the same write, which would otherwise hide it.
   const set: Record<string, unknown> = { ...seenNow(new Date()) }
   const unset: Record<string, ''> = { ...marksOfAnotherVersion(desktop) }
-  const versionSet: Record<string, unknown> = {}
-  if (input.appVersion) versionSet.appVersion = input.appVersion
-  // FR-20.128, row 88: in the one write that names the older version, so that a process that stops here loses nothing.
-  const leaves = desktop.lastPresence?.leftVersion ?? desktop.appVersion
-  if (olderVersion(input.appVersion, leaves)) versionSet['lastPresence.leftVersion'] = leaves
-  if (input.hostname) versionSet.hostname = input.hostname
-  if (input.os) versionSet.os = { platform: input.os.platform ?? '', version: input.os.version ?? '', arch: input.os.arch ?? '' }
-  if (input.capabilities) versionSet.capabilities = input.capabilities
-  // #1286, row 93: only the latest report names the till's version, written in one step with the mark of the report
-  // kept. An older one, delayed on its way, is acknowledged and not acted on: as the till's version it would name
-  // one the till has left, which the token exchange reads against the hub's minimum.
-  const taken = await takeReport(desktop, { seq: input.seq, clientTime: input.clientTime }, versionSet)
-  // Its row taken by other processes every time: nothing written, and the shell is told to send it again (503).
-  if (taken === 'lost') return { recoveryReceived: false, older: false, lost: true }
-  const newer = taken === 'taken'
   // ⚠ Field by field, never `lastPresence` whole: that would drop `connId`, which the socket's pod
   // owns, and the desktop would read `stale` everywhere else until its next heartbeat (#565).
   if (input.ip !== undefined) set['lastPresence.ip'] = input.ip
-  const skew = newer ? clockSkewMs(input.clientTime) : undefined
-  if (skew !== undefined) set['lastPresence.clockSkewMs'] = skew
-  // #1287: only the latest report says what waits now (row 93).
-  if (newer && input.updateWait === null) unset['lastPresence.updateWait'] = ''
-  else if (newer && input.updateWait && Number.isFinite(Date.parse(input.updateWait.since))) {
-    const { version, since, busySecs, startInstall } = input.updateWait
-    // #1526: until when the till's last fiscal command keeps it in use, by the hub's clock (the till's may be hours off).
-    set['lastPresence.updateWait'] = { version, since: new Date(since), ...(busySecs ? { busyUntil: new Date(Date.now() + busySecs * 1000) } : {}), ...(startInstall ? { startInstall } : {}) }
-  }
-
-  if (newer && input.wayBackTo && parseVersion(input.wayBackTo)) set['lastPresence.wayBackTo'] = input.wayBackTo
-  else if (newer) unset['lastPresence.wayBackTo'] = ''
-  // It runs that version after all: the older one was a report that came late.
-  if (newer && desktop.lastPresence?.leftVersion && input.appVersion && !olderVersion(input.appVersion, desktop.lastPresence.leftVersion)) unset['lastPresence.leftVersion'] = ''
-
   // lgr#999 — sent once by the desktop and kept until the hub says it has it. A report the version
   // it arrives with has already made moot is taken (so the desktop forgets it) and not shown.
-  const running = (newer ? input.appVersion : undefined) ?? desktop.appVersion
   const report = normalizeUpdateRecovery(input.updateRecovery)
+  const running = input.appVersion ?? desktop.appVersion
+  const current = (version: unknown) => !!report && updateRecoveryIsCurrent(report, version)
+
+  // What only the latest report says.
+  const latest: Record<string, unknown> = { ...set }
+  const gone: Record<string, ''> = { ...unset }
+  if (input.appVersion) latest.appVersion = input.appVersion
+  // FR-20.128, row 88: in the one write that names the older version, so that a process that stops here loses nothing.
+  const leaves = desktop.lastPresence?.leftVersion ?? desktop.appVersion
+  if (olderVersion(input.appVersion, leaves)) latest['lastPresence.leftVersion'] = leaves
+  // It runs that version after all: the older one was a report that came late.
+  else if (desktop.lastPresence?.leftVersion && input.appVersion) gone['lastPresence.leftVersion'] = ''
+  if (input.hostname) latest.hostname = input.hostname
+  if (input.os) latest.os = { platform: input.os.platform ?? '', version: input.os.version ?? '', arch: input.os.arch ?? '' }
+  if (input.capabilities) latest.capabilities = input.capabilities
+  const skew = clockSkewMs(input.clientTime)
+  if (skew !== undefined) latest['lastPresence.clockSkewMs'] = skew
+  if (input.updateWait === null) gone['lastPresence.updateWait'] = ''
+  else if (input.updateWait && Number.isFinite(Date.parse(input.updateWait.since))) {
+    const { version, since, busySecs, startInstall } = input.updateWait
+    // #1526: until when the till's last fiscal command keeps it in use, by the hub's clock (the till's may be hours off).
+    latest['lastPresence.updateWait'] = { version, since: new Date(since), ...(busySecs ? { busyUntil: new Date(Date.now() + busySecs * 1000) } : {}), ...(startInstall ? { startInstall } : {}) }
+  }
+  if (input.wayBackTo && parseVersion(input.wayBackTo)) latest['lastPresence.wayBackTo'] = input.wayBackTo
+  else gone['lastPresence.wayBackTo'] = ''
+  if (current(running)) latest.updateRecovery = report
+  else if (desktop.updateRecovery && !updateRecoveryIsCurrent(desktop.updateRecovery, running)) gone.updateRecovery = ''
+
+  // #1286, row 93: only the latest report names the till's version, and says what waits on it now. An older one, delayed
+  // on its way, is acknowledged and not acted on: as the till's version it would name one the till has left, which the
+  // token exchange reads against the hub's minimum. ⚠ All of it in one write with the mark of the report kept (#1745):
+  // in a second one, a report that stood still between the two took back what a newer one had said meanwhile, for good.
+  const taken = await takeReport(desktop, { seq: input.seq, clientTime: input.clientTime }, { set: latest, unset: gone })
+  // Its row taken by other processes every time: nothing written, and the shell is told to send it again (503).
+  if (taken === 'lost') return { recoveryReceived: false, older: false, lost: true }
+  const newer = taken === 'taken'
   if (report) {
-    const current = updateRecoveryIsCurrent(report, running)
+    const version = newer ? running : desktop.appVersion
     logger.warn(
-      { desktopId: String(desktop._id), orgId: String(desktop.orgId), appVersion: running, ...report, current },
+      { desktopId: String(desktop._id), orgId: String(desktop.orgId), appVersion: version, ...report, current: current(version) },
       'desktop update recovery reported',
     )
-    if (current) set.updateRecovery = report
   }
-  if (!('updateRecovery' in set) && desktop.updateRecovery && !updateRecoveryIsCurrent(desktop.updateRecovery, running)) {
-    unset.updateRecovery = ''
+  if (!newer) {
+    // An older one says that the till was heard, and still brings what an update owes (lgr#999).
+    if (current(desktop.appVersion)) set.updateRecovery = report
+    await Desktop.updateOne({ _id: desktop._id, orgId: desktop.orgId }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set })
   }
-
-  await Desktop.updateOne({ _id: desktop._id, orgId: desktop.orgId }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set })
   return { recoveryReceived: !!report, older: !newer }
 }
 

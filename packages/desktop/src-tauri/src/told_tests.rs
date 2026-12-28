@@ -148,8 +148,9 @@ fn a_report_that_fails_is_sent_again_within_a_minute_and_not_every_second() {
     let mut hub = Hub::default();
     let mut t = Till::connected(&mut hub);
     t.waits("1.2.3");
-    assert_eq!(t.passes(300, &mut hub, false), 1 + 299 / AGAIN_SECS as usize);
-    assert_eq!(t.passes(AGAIN_SECS, &mut hub, true), 1);
+    assert_eq!(t.passes(1, &mut hub, false), 1);
+    assert_eq!(t.passes(AGAIN_SECS - 1, &mut hub, false), 0);
+    assert_eq!(t.passes(1, &mut hub, true), 1);
     assert!(hub.wait.is_some());
     assert_eq!(t.passes(4 * 3600, &mut hub, true), 0, "had: said no more");
 
@@ -166,6 +167,75 @@ fn a_report_that_fails_is_sent_again_within_a_minute_and_not_every_second() {
     t.reports(&mut hub, true);
     assert_eq!(hub.wait.as_ref().map(|w| w.version.as_str()), Some("1.2.4"));
     assert_eq!(t.passes(3600, &mut hub, true), 0);
+}
+
+/// #1745: a hub that keeps the socket and refuses the report, for a day: it was sent 2880 times, a line in the log each.
+#[test]
+fn a_report_that_goes_on_failing_waits_longer_from_try_to_try() {
+    let mut hub = Hub::default();
+    let mut t = Till::connected(&mut hub);
+    t.waits("1.2.3");
+    let began = t.now + 1;
+    let mut tries = vec![];
+    while t.now < began + 1_200 {
+        if t.passes(1, &mut hub, false) == 1 {
+            tries.push(t.now - began);
+        }
+    }
+    assert_eq!(tries, [0, 30, 60, 120, 240, 480, 780, 1_080]);
+    assert!(t.passes(24 * 3600, &mut hub, false) <= 24 * 3600 / AGAIN_AT_MOST_SECS as usize);
+    // Something new is said at once all the same, and it is no first failure.
+    t.window = window(false, "B");
+    assert_eq!(t.passes(1, &mut hub, false), 1);
+    assert_eq!(t.passes(AGAIN_AT_MOST_SECS - 1, &mut hub, false), 0);
+    // The hub takes them again: had within that time, and the next failure is a first one.
+    assert_eq!(t.passes(1, &mut hub, true), 1);
+    assert!(hub.wait.is_some());
+    t.waits("1.2.4");
+    assert_eq!(t.passes(1, &mut hub, false), 1);
+    assert_eq!(t.passes(AGAIN_SECS, &mut hub, true), 1);
+
+    // And so is the first one of a new connection.
+    t.waits("1.2.5");
+    t.passes(3_600, &mut hub, false);
+    t.told.connects();
+    t.reports(&mut hub, false);
+    assert_eq!(t.passes(AGAIN_SECS, &mut hub, true), 1);
+    assert_eq!(hub.wait.as_ref().map(|w| w.version.as_str()), Some("1.2.5"));
+}
+
+/// #1745: the window's report has drawn its number and looked at the till, and `installing` is made before it is noted.
+/// The hub keeps the higher number, "nothing waits"; the till must not believe that the wait was heard.
+#[test]
+fn a_report_made_beside_another_is_noted_in_the_order_of_their_numbers() {
+    let told = Told::new();
+    let seq = std::sync::atomic::AtomicU64::new(0);
+    let hub = Mutex::new(Hub::default());
+    let next = || seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let wait = || Some(UpdateWait { version: "1.2.3".into(), since: "since".into(), busy_secs: None, start_install: false });
+    let (looked, has_looked) = std::sync::mpsc::channel();
+    let (made, is_made) = std::sync::mpsc::channel();
+    let sends = |(extras, n): (ReportExtras, u64)| {
+        hub.lock().unwrap().hears(&extras);
+        told.ends(n, true, 1);
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            sends(told.compose(|| 1, move || {
+                let extras = ReportExtras { seq: next(), update_wait: wait(), ..Default::default() };
+                looked.send(()).unwrap();
+                // As long as the other one may need to overtake it.
+                let _ = is_made.recv_timeout(std::time::Duration::from_millis(500));
+                extras
+            }));
+        });
+        has_looked.recv().unwrap();
+        sends(told.compose(|| 1, || ReportExtras { seq: next(), ..Default::default() }));
+        let _ = made.send(());
+    });
+    assert_eq!(hub.lock().unwrap().wait, None);
+    // Put off after all: the wait is due again.
+    assert!(told.due(&Said::of(&ReportExtras { update_wait: wait(), ..Default::default() }, 1), true, false, 2));
 }
 
 /// The answer was lost and the hub has the report: the till, again as it was before it, still says so.
@@ -305,10 +375,12 @@ fn every_report_is_noted_and_a_change_holds_nothing() {
     assert!(body("start_presence").contains("std::thread::spawn(move || report_to_hub(&reporter, Because::Connected));"));
     let reporter = body("start_turn_reporter");
     assert!(reporter.contains("std::thread::spawn(move || {\n                        let _out = out;\n                        report_to_hub(&reporter, Because::Changed);"));
-    assert!(body("report_extras").contains("COMPOSED.lock()"), "numbered in the order they were looked at");
-    assert!(body("report_extras").contains("told::HERE.begins("));
+    assert_eq!(main.matches("report_extras(").count(), 2);
+    assert!(body("report_to_hub").contains("told::HERE.compose(told::now, || report_extras(app))"));
     assert!(body("report_to_hub").contains("told::HERE.ends("));
+    assert!(body("report_to_hub").contains("if because == Because::Connected {\n        told::HERE.connects();"));
     let install = include_str!("install.rs").replace("\r\n", "\n");
     let made = install.matches("crate::update::ReportExtras {").count();
-    assert_eq!((made, install.matches("told::HERE.begins(").count(), install.matches("told::HERE.ends(").count()), (2, 2, 2));
+    let composed = install.matches("told::HERE.compose(crate::told::now, || crate::update::ReportExtras {").count();
+    assert_eq!((made, composed, install.matches("told::HERE.ends(").count()), (2, 2, 2));
 }
