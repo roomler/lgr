@@ -161,11 +161,11 @@ describe.skipIf(!runnable)('which run a tree may stand on, asked of the action\'
 describe('the check the release gate and the merge scripts read', () => {
   const [verdict, ...rest] = jobs.test.steps
   const job = async (SHARDS: string, PROOF: string) => {
-    const dir = mkdtempSync(join(tmpdir(), 'lgr-ci-verdict-'))
+    const cwd = mkdtempSync(join(tmpdir(), 'lgr-ci-verdict-'))
     try {
-      return await sh(verdict.run!, dir, { SHARDS, PROOF, GITHUB_SERVER_URL: 'https://github.example', GITHUB_REPOSITORY: 'o/r', GITHUB_STEP_SUMMARY: 'summary' })
+      return await sh(verdict.run!, cwd, { SHARDS, PROOF, GITHUB_SERVER_URL: 'https://github.example', GITHUB_REPOSITORY: 'o/r', GITHUB_STEP_SUMMARY: 'summary' })
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(cwd, { recursive: true, force: true })
     }
   }
 
