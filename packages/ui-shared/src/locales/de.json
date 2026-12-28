@@ -1533,7 +1533,7 @@
       "madeAfterAll": "Der Verkauf wurde gebucht: {number}. Ist der Kunde ohne ihn gegangen, stornieren Sie ihn.",
       "receiptOpen": "Sein Beleg ist nicht abgeschlossen. Sehen Sie den Verkauf unter {journal} an.",
       "notYours": "Nur die Kassenkraft dieser Sitzung oder eine Leitung kann den Verkauf abbrechen.",
-      "stillAtWork": "Der Server bucht diesen Verkauf gerade noch. Blieb er mittendrin stehen, wartet die Kasse bis zu 2 Minuten auf ihn, und ein Neuladen der Seite gibt sie nicht früher frei. Drücken Sie danach noch einmal: Der Verkauf wird nicht zweimal gebucht.",
+      "stillAtWork": "Der Server bucht diesen Verkauf gerade noch. Blieb er mittendrin stehen, wartet die Kasse bis zu 5 Minuten auf ihn, und ein Neuladen der Seite gibt sie nicht früher frei. Drücken Sie danach noch einmal: Der Verkauf wird nicht zweimal gebucht.",
       "cancelNoAnswer": "Der Server hat nicht gesagt, ob der Verkauf gebucht wurde, daher bleibt er hier. Versuchen Sie es erneut, wenn der Server antwortet.",
       "refusedCancelled": "Dieser Verkauf wurde an der Kasse abgebrochen. Nichts wurde gebucht oder gedruckt. Ist der Kunde noch da, erfassen Sie den Warenkorb erneut.",
       "silent": "LGR Desktop hat noch nicht gesagt, ob hier ein Verkauf ohne Antwort aufbewahrt ist. Prüfen Sie vor dem Verkaufen unter {journal}, ob der letzte Verkauf gebucht wurde.",

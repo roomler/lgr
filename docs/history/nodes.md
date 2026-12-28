@@ -4653,7 +4653,7 @@ the basket up again made a second sale with a second receipt.
 - **Left from its review** (2026-12-28, #1721). A sale written after its till was told "there is no such sale", by a request that died before its own look for
   the refused key, stood, and a press from another window finished it with a receipt. Every later run asks for the key now (its retry before
   it asks for the printer, its print, its session's close, a second cancel), and takes the sale away where a cancel had said that there is none. One
-  whose cancel found it stands. A server that died in the middle of a booking holds the till up to 2 minutes (its lease), and the words say so, and
+  whose cancel found it stands. A server that died in the middle of a booking holds the till up to 2 minutes (its lease), up to 5 where the sale may have printed and waits for its device (`waitsForItsDevice`), and the words say 5, and
   that a reload does not help. "Session is closed" has a code (`session_closed`) and stands in the page's language. A sale with no number yet says
   that, not `~pending:`. With the disk and the page's storage both full, a sale nothing had kept could be named as one that could not be taken away:
   the shell is asked to remove only what it may have. And the three rules no test held have one each in `e2e/till-kept-sale`.

@@ -3347,7 +3347,7 @@
       "madeAfterAll": "The sale was made: {number}. If the customer left without it, reverse it with a storno.",
       "receiptOpen": "Its receipt is not finished. See the sale in {journal}.",
       "notYours": "Only the cashier of that sale's session, or a manager, can cancel it.",
-      "stillAtWork": "The server is still making this sale. If it stopped in the middle, the till waits up to 2 minutes for it, and loading the page again does not free it sooner. Then press again: the sale is not made twice.",
+      "stillAtWork": "The server is still making this sale. If it stopped in the middle, the till waits up to 5 minutes for it, and loading the page again does not free it sooner. Then press again: the sale is not made twice.",
       "cancelNoAnswer": "The server did not say whether the sale was made, so it stays here. Try again when the server answers.",
       "refusedCancelled": "This sale was cancelled at the till. Nothing was rung up or printed. If the customer is still here, ring the basket up again.",
       "silent": "LGR Desktop has not said yet whether a sale without an answer is kept here. Before you sell: check in {journal} whether the last sale was recorded.",
