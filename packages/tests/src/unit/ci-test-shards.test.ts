@@ -134,7 +134,9 @@ describe('the workflow', () => {
     const at = ['pattern: test-timings-*', 'run: bun scripts/ci-test-shards.ts .test-timings/shards .test-timings/last.json', 'actions/cache/save@'].map(s => steps.indexOf(s))
     expect(at.every(i => i > 0)).toBe(true)
     expect([...at].sort((a, b) => a - b)).toEqual(at)
-    expect(steps).not.toContain('continue-on-error')
+    // The marker's upload comes after them, and is the one step that may fail (ci-suite-proven.test.ts).
+    expect(steps.split('continue-on-error').length - 1).toBe(1)
+    expect(steps.indexOf('continue-on-error')).toBeGreaterThan(at[2])
   })
 
   it('a shard that hangs still ends at 20 minutes', () => {

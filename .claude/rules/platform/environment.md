@@ -39,3 +39,9 @@ Every section stands here as it stood in `CLAUDE.md` until #1197, which keeps on
   (`scripts/ci-test-shards.ts`). It also keeps the times, an average of master's last runs: nobody edits them, and a new
   test file needs nothing. When the longest shard passes 13 minutes, add a number to the matrix in `ci.yml`; never raise
   the 20-minute limit.
+- ⚠ **On master the shards do not run when the pull request's run passed the very same tree** (#1733): `test (ubuntu, all
+  shards)` is then green and names the run it stands on. That run must be this repository's, finished, green at its FIRST
+  attempt, every test file in exactly one shard, on the runner image master gets now; in every doubt everything runs. A new
+  step in `test` carries `needs.suite-proven.outputs.run == ''`, and whatever a test depends on that is not in the tree
+  belongs in the marker's name (`.github/actions/same-tree`). To run it anyway: re-run all jobs, or set the repository
+  variable `LGR_CI_SAME_TREE` to `off`.
