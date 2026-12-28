@@ -19,7 +19,7 @@
  * by its number and its supplier (`senders`). Another supplier's is another document; one whose supplier cannot be told
  * from this one's is asked about (`asksWhose`), since either guess loses a bill or books one twice.
  */
-import { AuditLog, Contact, File as FileModel, Invoice, StockMovement } from 'db/models'
+import { AuditLog, Contact, DocFile, File as FileModel, Invoice, StockMovement } from 'db/models'
 import { MOVEMENT_MARKER_PREFIX } from 'config/movement-notes'
 import { resolveDocPrefix } from '../invoice-numbering.service.js'
 import { clean, digits } from './detect.js'
@@ -29,13 +29,15 @@ import type { ContactFill } from './matching.js'
 import type { DuplicateHit, MappedMovement } from './types.js'
 
 /**
- * The two questions, each followed by what differs or is not known (`: supplier name, total`). ⚠ Each has its row in
- * `ui-shared/docWarningText`, as the reasons below do, and only the first one's advice names „Allow duplicates": the paper
- * names somebody else, and nothing else says that it is the same one. Under the second that would book its goods twice.
+ * The questions, each followed by what differs or is not known (`: supplier name, total`). ⚠ Each has its row in
+ * `ui-shared/docWarningText`, as the reasons below do, and the second one's advice never names „Allow duplicates": that would
+ * book its goods twice. Under the first the paper names somebody else, and nothing else says that it is the same one. The
+ * third (#1714) is of the booking that stands in the file's own row of Files, moved or renumbered by a person since.
  */
 export const SUPPLIER_UNSURE = 'a document with this number is here, and it could not be told whether its supplier is the same'
 export const PAPER_UNSURE = 'a document with this number is here, and it may be this same paper'
-export const asksWhose = (reason: unknown): boolean => [SUPPLIER_UNSURE, PAPER_UNSURE].some(q => String(reason ?? '').startsWith(q))
+export const OWN_UNSURE = 'an earlier version of this file is booked, and what it booked says something else now'
+export const asksWhose = (reason: unknown): boolean => [SUPPLIER_UNSURE, PAPER_UNSURE, OWN_UNSURE].some(q => String(reason ?? '').startsWith(q))
 
 /** What an import knows of who sent its document. */
 interface Paper { contactId?: string; contactGuess?: string; contactName?: string; contactFill?: ContactFill; newContact?: { name?: string; eik?: string; vat?: string } }
@@ -80,14 +82,35 @@ interface Likeness {
  *   unsure   the rest: nothing says who sent one of the two, or it may be one supplier read or entered twice: its name
  *            again under another number or none, or the document itself again under another name. `asks`: the question.
  * `apart`: two contacts, each with a company number of its own.
+ * `own`: unsure, and the paper's own row booked it: a person moved it to another supplier since, or gave it another number.
  */
-interface Verdict { is: 'same' | 'other' | 'unsure'; asks: string; apart: boolean }
+interface Verdict { is: 'same' | 'other' | 'unsure'; asks: string; apart: boolean; own: boolean }
+
+/**
+ * #1714: those of a row's own bookings that a person moved to another supplier: by the one the row keeps of its booking, and
+ * by the trail, for a row stamped before it kept one. ⚠ One that nobody moved is no reason to ask: Files keeps one row for
+ * a type and number, so another supplier's paper of the number is a new version in it, and is booked.
+ */
+async function movedSince(orgId: string, its: any[]): Promise<Set<string>> {
+  const named = its.filter(d => d.contactId), ids = named.map(d => d._id)
+  if (!ids.length) return new Set()
+  const [rows, trail]: [any[], any[]] = await Promise.all([
+    DocFile.find({ orgId, committedIds: { $in: ids } }).select('committedIds +committedContactId').lean(),
+    AuditLog.find({ orgId, entityType: { $in: ['invoice', 'stock_movement'] }, entityId: { $in: ids }, 'changes.field': 'contactId' }, { entityId: 1, changes: 1 }).lean(),
+  ])
+  const before = (id: string): unknown[] => [
+    ...rows.filter(r => r.committedIds.some((b: unknown) => String(b) === id)).map(r => r.committedContactId),
+    ...trail.filter(e => String(e.entityId) === id).flatMap(e => e.changes ?? []).filter((c: any) => c.field === 'contactId').map((c: any) => c.oldValue),
+  ]
+  return new Set(named.filter(d => before(String(d._id)).some(was => was && String(was) !== String(d.contactId))).map(d => String(d._id)))
+}
 
 async function senders(orgId: string, paper: Paper, stored: any[], own: Own = {}): Promise<(doc: any, like: Likeness) => Verdict> {
   const ids = [paper.contactId, ...stored.map(d => d.contactId)].map(id => String(id ?? '')).filter(id => /^[0-9a-f]{24}$/i.test(id))
   const contacts = new Map((await Contact.find({ orgId, _id: { $in: ids } }, { companyName: 1, taxNumber: 1, vatNumber: 1 }).lean()).map(c => [String(c._id), c]))
   const file = own.fileId && /^[0-9a-f]{24}$/i.test(own.fileId) ? await FileModel.findOne({ _id: own.fileId, orgId }, { entityId: 1 }).lean() : null
   const booked = new Set((own.booked ?? []).map(String))
+  const moved = await movedSince(orgId, stored.filter(d => booked.has(String(d._id))))
   const its = contacts.get(String(paper.contactId ?? ''))
   // A contact found by a part of its name is a guess, until a person chooses another: it says nothing of who sent the paper.
   const guess = !!its && paper.contactGuess === String(its._id)
@@ -100,8 +123,11 @@ async function senders(orgId: string, paper: Paper, stored: any[], own: Own = {}
     const apart = !!its && !!from && !guess && !!itsNumbers.length && !!numbers.length && !numbers.some(n => itsNumbers.includes(n)) && String(its._id) !== String(from._id)
     const one = known && !!from && (String(its?._id) === String(from._id) || numbers.some(n => read.includes(n)))
     const strange = !!from && !one && !namesAlike(name, from.companyName)
+    const itself = !!file?.entityId && String(file.entityId) === String(doc._id)
+    const mine = !itself && !alike && booked.has(String(doc._id)) && (numberless === true || (strange && moved.has(String(doc._id))))
     const is = ((): Verdict['is'] => {
-      if (file?.entityId && String(file.entityId) === String(doc._id)) return 'same'
+      if (itself) return 'same'
+      if (mine) return 'unsure'
       if (strange && known && !alike) return 'other'
       // ⚠ Files keeps one row for a type and number, so another supplier's paper can be a version of this one's: never two
       // sound company numbers, whatever else is alike.
@@ -116,7 +142,7 @@ async function senders(orgId: string, paper: Paper, stored: any[], own: Own = {}
       [!!its && !!from && !one && !guess && !strange, 'the supplier twice on file'],
     ]
     const list = [...says.filter(([so]) => so).map(([, what]) => what), ...differs]
-    return { is, apart, asks: `${strange && !alike ? SUPPLIER_UNSURE : PAPER_UNSURE}${list.length ? `: ${list.join(', ')}` : ''}` }
+    return { is, apart, own: mine, asks: `${mine ? OWN_UNSURE : strange && !alike ? SUPPLIER_UNSURE : PAPER_UNSURE}${list.length ? `: ${list.join(', ')}` : ''}` }
   }
 }
 
@@ -181,8 +207,11 @@ export async function findDuplicateInvoice(
   const held: any = { orgId, type, direction, status: { $nin: ['voided', 'cancelled', ...(own.issuing ? ['draft'] : [])] } }
   const alikeIn = (h: any): boolean => Math.abs(Number(h.total) - Number(paper.total)) < 0.01
   const numbered: any[] = await Invoice.find({ ...held, type, $or: or }, HIT_FIELDS).lean()
+  // What the file's own row booked is looked at whatever its number and total are now (#1714).
+  const row = new Set((received ? own.booked ?? [] : []).map(String).filter(id => /^[0-9a-f]{24}$/i.test(id)))
+  if (row.size) numbered.push(...await Invoice.find({ ...held, _id: { $in: [...row], $nin: numbered.map(h => h._id) } }, HIT_FIELDS).lean())
   const before = received ? await numberedBefore(held, ways, paper.total, numbered.map(h => h._id)) : []
-  const hits = [...numbered, ...before].filter(h => String(h._id) !== own.issuing && (!received || !clean(h.reference) || ways.includes(clean(h.reference)) || alikeIn(h))).sort(byAge)
+  const hits = [...numbered, ...before].filter(h => String(h._id) !== own.issuing && (!received || row.has(String(h._id)) || !clean(h.reference) || ways.includes(clean(h.reference)) || alikeIn(h))).sort(byAge)
   if (!hits.length) return null
 
   const answer = (hit: any, reason: string): DuplicateHit => ({ id: String(hit._id), number: hit.invoiceNumber, status: hit.status, reason })
@@ -196,6 +225,8 @@ export async function findDuplicateInvoice(
       const differs = [!written ? 'no supplier number in the system' : !its ? 'the number in the system is another' : written !== ref && 'number as written', paper.issueDate && !sameDay(paper.issueDate, h.issueDate) && 'date', !alike && 'total']
       return { h, ...whose(h, { alike, numberless: !its, differs: differs.filter(d => typeof d === 'string') }) }
     })
+    const its = said.find(s => s.own)
+    if (its) return answer(its.h, its.asks)
     found = said.filter(s => s.is === 'same').map(s => s.h)
     if (!found.length) {
       const asked = said.filter(s => s.is === 'unsure'), may = asked.filter(s => s.asks.startsWith(PAPER_UNSURE))
@@ -270,11 +301,21 @@ async function withArticles(orgId: string, movements: MappedMovement[]): Promise
   return movements.map(m => ({ ...m, lines: m.lines.map(l => (l.productId ? l : { ...l, productId: made.get(clean(l.productName)) ?? l.productId })) }))
 }
 
-/** Of movements found by a document's marker, those that are not another supplier's. `booked`: what the document says it booked itself. */
-export async function withoutOtherSuppliers(orgId: string, movements: MappedMovement[], rows: any[], booked: unknown[]): Promise<any[]> {
-  if (!rows.length || !isDelivery(clean(movements[0]?.marker))) return rows
-  const whose = await whoseMovements(orgId, movements, rows), own = new Set(booked.map(String))
-  return rows.filter((m, i) => own.has(String(m._id)) || (whose[i]!.is !== 'other' && !whose[i]!.apart))
+/**
+ * #1713: of the movements found by the markers of a row of Files, those it booked itself (`booked`), and those nobody can tell
+ * from them (`untold`): of the same number, booked by something else, and not certainly another supplier's. ⚠ They are never
+ * counted in silence: carried out, that takes another delivery's goods out of stock. A note of our own has one number.
+ */
+export async function ownMovements(orgId: string, movements: MappedMovement[], markers: string[], rows: any[], booked: unknown[]): Promise<{ own: any[]; untold: any[] }> {
+  if (!rows.length || !markers.some(isDelivery)) return { own: rows, untold: [] }
+  const ids = new Set(booked.map(String)), own = rows.filter(m => ids.has(String(m._id)))
+  // A draft moved nothing: whoever it belongs to, no goods are counted for it. Only a row that says nothing of itself asks about one.
+  const others = rows.filter(m => !ids.has(String(m._id)) && (m.status !== 'draft' || !ids.size))
+  if (!others.length) return { own, untold: [] }
+  const whose = movements.length ? await whoseMovements(orgId, movements, others) : []
+  const held = await DocFile.distinct('committedIds', { orgId, committedIds: { $in: others.map(m => m._id), $nin: own.map(m => m._id) } })
+  const elsewhere = new Set(held.map(String))
+  return { own, untold: others.filter((m, i) => !elsewhere.has(String(m._id)) && whose[i]?.is !== 'other' && !whose[i]?.apart) }
 }
 
 /**
@@ -282,6 +323,7 @@ export async function withoutOtherSuppliers(orgId: string, movements: MappedMove
  *
  * ⚠ Most deliveries name no supplier on file, neither the paper nor the movement. The same goods of the same day under the
  * same number are the same paper all the same; anything else is asked about: `asks` is the question, of the first of `rows`.
+ * The booking of the file's own row comes first, where it is asked about (#1714).
  */
 export async function findMovementsOf(orgId: string, movements: MappedMovement[], own?: Own): Promise<{ rows: any[]; asks?: string }> {
   const marker = clean(movements[0]?.marker)
@@ -290,6 +332,6 @@ export async function findMovementsOf(orgId: string, movements: MappedMovement[]
   if (!rows.length || !isDelivery(marker)) return { rows }
   const whose = await whoseMovements(orgId, await withArticles(orgId, movements), rows, own)
   const of = (is: Verdict['is'], question = '') => rows.filter((_, i) => whose[i]!.is === is && whose[i]!.asks.startsWith(question))
-  const same = of('same'), asked = [...of('unsure', PAPER_UNSURE), ...of('unsure', SUPPLIER_UNSURE)]
-  return { rows: [...same, ...asked], ...(!same.length && asked.length ? { asks: whose[rows.indexOf(asked[0])]!.asks } : {}) }
+  const same = of('same'), mine = of('unsure', OWN_UNSURE), asked = [...mine, ...of('unsure', PAPER_UNSURE), ...of('unsure', SUPPLIER_UNSURE)]
+  return { rows: mine.length ? [...asked, ...same] : [...same, ...asked], ...((mine.length || !same.length) && asked.length ? { asks: whose[rows.indexOf(asked[0])]!.asks } : {}) }
 }

@@ -280,7 +280,13 @@ lines. For the same reason the receipts are NOT imported as bills: the books' su
 - ⚠ **The advice names „Allow duplicates" only under `SUPPLIER_UNSURE`** (the paper names somebody else, nothing else is alike), never
   under `PAPER_UNSURE`: a second copy would be booked. What differs is said after it; a new word needs its row in `DIFFERS` (`docWarningText`).
 - ⚠ **A stock marker no longer names one document, and its number begins longer ones**: read movements by it only through
-  `movementsMarked` (whole, no limit) and leave out another supplier's (`withoutOtherSuppliers`), as a new version in Files does.
+  `movementsMarked` (whole, no limit) and leave out another supplier's, as a new version in Files does (`ownMovements`).
+- ⚠ **A row of Files is compared with what it booked itself** (`committedIds`, `dedupe.ts#ownMovements`, #1713), never with everything that
+  carries its number: another delivery's goods left the stock (10, another 7, then 12: -5 for +2). One nobody can tell from it is in the
+  plan's `others`, not counted, and nothing is booked before a person says of each whose it is (`mine`, `theirs`).
+- ⚠ **A person moved the booking of a row to another supplier, and a corrected scan comes** (#1714): asked (`OWN_UNSURE`), whatever its goods
+  and total. That it was moved is what makes it a question (`movedSince`: `committedContactId`, and the trail). Never ask it of
+  every other supplier in the row: Files keeps one row for a number, and two suppliers share numbers every day.
 - ⚠ **Zeros before a sender's number are nothing** (`bareNumber`: 1001 is 0000001001); in a number of ours they are part of it, and it
   is never compared so. A received document's `invoiceNumber` may be of our own series: its sender's number is `reference`, and the
   other one says something only with the paper's total.
