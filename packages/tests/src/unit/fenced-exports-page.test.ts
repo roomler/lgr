@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { kindWords, outcomeOf, reasonWords, saysWhy, sizeWords, tallyLines, type FencedLegal } from '../../../web/src/modules/portal/views/settings/fenced-exports'
+import { introOf, kindWords, leftOutCsv, outcomeOf, progressLines, reasonWords, saysWhy, sizeWords, tallyLines, type FencedLegal } from '../../../web/src/modules/portal/views/settings/fenced-exports'
 import { keptCounts } from '../../../web/src/modules/portal/views/settings/kept-cloud'
 import { oldCopySent } from '../../../web/src/modules/portal/views/settings/old-copy-card'
 import { FOR_A_PERSON, SAID_THOUGH_IN, sideOf, tallyOf } from 'services/biz/move/fenced-judge'
@@ -59,14 +59,47 @@ describe('what was not taken, and its size (#1690)', () => {
       const t = tOf(cat)
       const size = sizeWords(5 * 1024 ** 3, plain)
       const said = [t('servers.fenced.state.tooLarge', { size }), t('servers.fenced.leftOut', { n: '7', size })]
-      for (const state of ['sending', 'sent', 'refused'] as const) {
-        const lines = oldCopySent({ state, size: 5 * 1024 ** 3, leftOut: { files: 7, bytes: 5 * 1024 ** 3 } }, t as Parameters<typeof oldCopySent>[1], plain)
-        expect(lines).toHaveLength(2)
-        said.push(...lines)
+      for (const state of ['no_room', 'sending', 'sent', 'refused'] as const) {
+        const [line, left, how, more] = oldCopySent({ state, size: 5 * 1024 ** 3, leftOut: { files: 7, bytes: 5 * 1024 ** 3 } }, t as Parameters<typeof oldCopySent>[1], plain)
+        expect([how, more]).toEqual([t('serverStatus.oldCopy.sent.how'), undefined])
+        said.push(line!, left!)
       }
       for (const line of said) expect(line).toContain('5 GB')
-      expect([...said, t('servers.fenced.tooLarge')].join(' ')).not.toMatch(/undefined|\{|servers?(Status)?\.[a-z]/)
+      expect([...said, t('servers.fenced.tooLarge'), t('servers.fenced.leftOutHow'), t('serverStatus.oldCopy.sent.how'), t('servers.fenced.import.noRoom')].join(' ')).not.toMatch(/undefined|\{|servers?(Status)?\.[a-z]/)
       expect(oldCopySent(null, t as Parameters<typeof oldCopySent>[1], plain)).toEqual([])
+    })
+
+    it(`${lang}: the first line says that everything arrived only when every file did`, () => {
+      const t = tOf(cat)
+      const card = (leftOut: boolean, state?: 'running' | 'done', tooLarge = false) => t(introOf({ tooLarge, import: state ? { state } : null, summary: { leftOut: leftOut ? { files: 1, bytes: 1 } : null } } as Parameters<typeof introOf>[0]))
+      const all = [card(false), card(false, 'done'), card(true), card(true, 'done'), card(false, undefined, true)]
+      expect(new Set(all).size).toBe(5)
+      expect(card(true, 'running')).toBe(card(true))
+      const everything = { en: /everything/i, bg: /всичко/i, de: /alles/i, mk: /сè/i }[lang]!
+      expect(all.map(s => everything.test(s))).toEqual([true, true, false, false, false])
+      expect(all.join(' ')).not.toMatch(/undefined|servers\./)
+    })
+
+    it(`${lang}: how far an import is, and its files while they are unpacked`, () => {
+      const lines = progressLines({ done: 3400, of: 10147, files: { done: 12, of: 99 } }, tOf(cat), String)
+      expect(lines.map(l => l.match(/\d+/g))).toEqual([['3400', '10147'], ['12', '99']])
+      expect(lines.join(' ')).not.toMatch(/undefined|\{|servers\./)
+      expect(progressLines({ done: 1, of: 2, files: null }, tOf(cat), String)).toHaveLength(1)
+      expect(progressLines(null, tOf(cat), String)).toEqual([])
+    })
+
+    it(`${lang}: the list of the files that did not fit`, () => {
+      const files = [{ path: 'o/docs/a.pdf', size: 5, coll: 'docfiles', name: '=HYPERLINK("x")' }, { path: 'o/files/b;c.pdf', size: 6, coll: 'files' }]
+      const p = lang === 'en' ? ',' : ';'
+      const [head, first, second, end] = leftOutCsv(files.map((f, i) => ({ ...f, here: !i })), tOf(cat), teOf(cat), lang).split('\r\n')
+      expect(head!.startsWith('\uFEFF"')).toBe(true)
+      expect(head!.split(p)).toHaveLength(5)
+      expect(first!.startsWith(`"'=HYPERLINK(""x"")"${p}`)).toBe(true)
+      expect(second).toContain(`${p}"6"${p}"o/files/b;c.pdf"${p}`)
+      expect(end).toBe('')
+      expect(first!.split(p).at(-1)).not.toBe(second!.split(p).at(-1))
+      expect(leftOutCsv(files, tOf(cat), teOf(cat), lang).split('\r\n')[0]!.split(p)).toHaveLength(4)
+      expect(head).not.toMatch(/servers\.|common\./)
     })
   }
 })

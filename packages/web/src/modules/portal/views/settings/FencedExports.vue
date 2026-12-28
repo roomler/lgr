@@ -4,8 +4,7 @@
     <v-card v-for="ex in fencedExports" :key="ex.id" variant="outlined" class="mb-3" data-test="fenced-export">
       <v-card-title class="text-subtitle-1 text-wrap">{{ $t('servers.fenced.title', { name: nameOf(ex) }) }}</v-card-title>
       <v-card-text>
-        <p v-if="ex.tooLarge" class="text-body-2 mb-2" data-test="fenced-too-large">{{ $t('servers.fenced.tooLarge') }}</p>
-        <p v-else class="text-body-2 mb-2">{{ ex.import?.state === 'done' ? $t('servers.fenced.introImported') : $t('servers.fenced.intro') }}</p>
+        <p class="text-body-2 mb-2" :data-test="ex.tooLarge ? 'fenced-too-large' : 'fenced-intro'">{{ $t(introOf(ex)) }}</p>
         <v-chip size="small" :color="ex.state === 'received' ? 'success' : ex.state === 'refused' ? 'error' : 'info'" variant="tonal" class="mb-2" data-test="fenced-state">
           <template v-if="ex.state === 'received'">{{ $t('servers.fenced.state.received', { when: fmtDate(ex.receivedAt) }) }}</template>
           <template v-else-if="ex.tooLarge">{{ $t('servers.fenced.state.tooLarge', { size: sizeWords(ex.size, formatNumber) }) }}</template>
@@ -16,7 +15,11 @@
         <template v-if="ex.summary">
           <div class="text-body-2">{{ $t('servers.fenced.counts', { documents: formatNumber(ex.summary.documents), deleted: formatNumber(ex.summary.deleted), files: formatNumber(ex.summary.files) }) }}</div>
           <div v-if="ex.summary.missingFiles" class="text-caption text-warning">{{ $t('servers.fenced.missingFiles', { n: ex.summary.missingFiles }) }}</div>
-          <v-alert v-if="ex.summary.leftOut" type="warning" variant="tonal" density="compact" class="my-2" data-test="fenced-left-out">{{ $t('servers.fenced.leftOut', { n: formatNumber(ex.summary.leftOut.files), size: sizeWords(ex.summary.leftOut.bytes, formatNumber) }) }}</v-alert>
+          <v-alert v-if="ex.summary.leftOut" type="warning" variant="tonal" density="compact" class="my-2" data-test="fenced-left-out">
+            <p>{{ $t('servers.fenced.leftOut', { n: formatNumber(ex.summary.leftOut.files), size: sizeWords(ex.summary.leftOut.bytes, formatNumber) }) }}</p>
+            <p class="my-1">{{ $t('servers.fenced.leftOutHow') }}</p>
+            <LeftOutList :url="`${base()}/fenced-exports/${ex.id}/left-out`" />
+          </v-alert>
           <v-alert v-if="ex.everything" type="warning" variant="tonal" density="compact" class="my-2" data-test="fenced-everything">{{ $t('servers.fenced.everything') }}</v-alert>
           <v-alert v-if="ex.collisions" type="warning" variant="tonal" density="compact" class="my-2" data-test="fenced-collisions">
             {{ $t('servers.fenced.collisions', { n: ex.collisions }) }}
@@ -34,7 +37,10 @@
                 <div v-for="(line, i) in tallyLines(ex.import.tally, $t, formatNumber)" :key="i" :class="i ? 'text-caption text-medium-emphasis' : 'text-body-2'">{{ line }}</div>
               </div>
             </template>
-            <span v-if="ex.import?.error" class="text-caption text-error">{{ ex.import.error }}</span>
+            <div v-if="ex.import && ex.import.state !== 'done'" class="text-body-2" data-test="fenced-import-progress">
+              <div v-for="line in progressLines(ex.import.progress, $t, formatNumber)" :key="line">{{ line }}</div>
+            </div>
+            <span v-if="ex.import?.error" class="text-caption text-error" data-test="fenced-import-error">{{ ex.import.error === 'no_room' ? $t('servers.fenced.import.noRoom') : ex.import.error }}</span>
           </div>
 
           <div class="text-subtitle-2 mt-3">{{ $t('servers.fenced.legalTitle') }}</div>
@@ -120,7 +126,8 @@ import { formatDate, formatDateTime, formatMoney, formatNumber } from 'ui-shared
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
-import { kindWords, outcomeOf, reasonWords, saysWhy, sizeWords, tallyLines, type FencedExportRow } from './fenced-exports'
+import LeftOutList from './LeftOutList.vue'
+import { introOf, kindWords, outcomeOf, progressLines, reasonWords, saysWhy, sizeWords, tallyLines, type FencedExportRow } from './fenced-exports'
 
 const props = defineProps<{ nodeName: (id: string) => string }>()
 const { t, te } = useI18n()

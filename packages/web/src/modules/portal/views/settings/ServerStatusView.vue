@@ -35,6 +35,7 @@
           <template v-else-if="oldCopySaid.state === 'fenced'">
             <p class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.fenced') }}</p>
             <p v-for="line in oldCopySaid.sent" :key="line" class="text-body-2 mb-2" data-test="old-copy-sent">{{ line }}</p>
+            <LeftOutList v-if="oldCopySaid.leftOut" :url="`/org/${orgId}/server/old-copy/left-out`" class="mb-2" />
           </template>
           <p v-else-if="oldCopySaid.state === 'nothing_here'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.nothingHere') }}</p>
           <template v-if="oldCopySaid.last">
@@ -361,6 +362,7 @@ import { useNodeAlarms } from 'ui-shared/composables/useNodeAlarms'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
+import LeftOutList from './LeftOutList.vue'
 import { updateAlarmed, updateLine } from './update-line'
 import { addressIsWrong, addressLine, restartLine } from './server-lines'
 import { keptCloudLeft, keptCloudRefusal, keptCloudRun, keptCounts, type KeptCloudRun } from './kept-cloud'
@@ -659,6 +661,7 @@ const oldCopySaid = computed(() => {
   return {
     state: copy.state,
     sent: oldCopySent(copy.sent, t, formatNumber),
+    leftOut: !!copy.sent?.leftOut,
     open: open ? { line: oldCopyLine(open, t, when), tried: oldCopyLastTry(open.reportTry, t, when) } : null,
     last: last
       ? {

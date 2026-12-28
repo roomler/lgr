@@ -47,17 +47,17 @@ export interface OldCopy {
   open?: OldCopyRequest | null
   last?: OldCopyRequest | null
   /** #1690: the export of what the organization did here after lgrai.app took it over. */
-  sent?: { state: 'sending' | 'sent' | 'refused'; size: number; leftOut?: { files: number; bytes: number } | null } | null
+  sent?: { state: 'no_room' | 'sending' | 'sent' | 'refused'; size: number; leftOut?: { files: number; bytes: number } | null } | null
 }
 
 /** The refusals the page says in its own words. Any other says the server's message. */
 const REFUSED = new Set(['name_differs', 'lives_here', 'moving', 'fenced', 'nothing_here', 'already_requested'])
 
-/** What became of what the organization did here after lgrai.app took it over: a line, and one for the files that stayed. */
+/** What became of what the organization did here after lgrai.app took it over: a line, and for the files that stayed theirs and how to bring one over. */
 export function oldCopySent(sent: OldCopy['sent'], t: Translate, format: Parameters<typeof sizeWords>[1]): string[] {
   if (!sent) return []
   const lines = [t(`serverStatus.oldCopy.sent.${sent.state}`, { size: sizeWords(sent.size, format) })]
-  if (sent.leftOut) lines.push(t('serverStatus.oldCopy.sent.leftOut', { n: format(sent.leftOut.files), size: sizeWords(sent.leftOut.bytes, format) }))
+  if (sent.leftOut) lines.push(t('serverStatus.oldCopy.sent.leftOut', { n: format(sent.leftOut.files), size: sizeWords(sent.leftOut.bytes, format) }), t('serverStatus.oldCopy.sent.how'))
   return lines
 }
 

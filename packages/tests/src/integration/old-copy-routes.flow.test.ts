@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Elysia } from 'elysia'
@@ -8,9 +8,10 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { Contact, NodeState, Org, OrgHome } from 'db/models'
+import { Contact, FencedExport, NodeState, Org, OrgHome } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { OLD_COPY_WORDS, oldCopyRound, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
+import { moveController } from '../../../api/src/controllers/move.controller'
 import { serverStatusController } from '../../../api/src/controllers/server-status.controller'
 
 /**
@@ -113,7 +114,7 @@ const sessionOf = (orgId: string, userId: string, role: string) =>
     permissions: [],
   })
 
-const app = new Elysia().use(serverStatusController)
+const app = new Elysia().use(serverStatusController).use(moveController)
 
 async function call(method: string, path: string, token: string | null, body?: unknown): Promise<{ status: number; json: Answer }> {
   const headers: Record<string, string> = {}
@@ -162,7 +163,7 @@ describe('GET /org/:orgId/server/old-copy: what the server holds of the org, and
   })
 
   it('a server lgrai.app took over from also says what became of what was done here after that (#1690)', async () => {
-    const { orgId, admin } = await oldCopy()
+    const { orgId, admin, member } = await oldCopy()
     await homeRow(orgId, 'global', 'fenced', 4)
     const none = await call('GET', page(orgId), admin)
     expect([none.status, none.json.oldCopy]).toEqual([200, { state: 'fenced', name: 'Old Copy Ltd', open: null, last: null, sent: null }])
@@ -171,6 +172,27 @@ describe('GET /org/:orgId/server/old-copy: what the server holds of the org, and
     const some = await call('GET', page(orgId), admin)
     expect(some.json.oldCopy).toMatchObject({ state: 'fenced', sent: { state: 'sending', size: 3000, leftOut: { files: 1, bytes: 2000 } } })
     expect(some.json.oldCopy).not.toHaveProperty('sent.path')
+    // The files that did not fit, by name, and only for who may see the page.
+    const dir = join(config.upload.dir, orgId, 'docs', 'fenced')
+    const list = [{ path: `${orgId}/docs/2026-10-27/a.pdf`, size: 2000, coll: 'docfiles', name: 'a.pdf' }]
+    const { keepLeftOut } = await import('services/biz/move/fenced-files')
+    mkdirSync(dir, { recursive: true })
+    try {
+      await keepLeftOut(join(dir, `fenced-${moveId}.ndjson.zst`), list)
+      const left = await call('GET', `${page(orgId)}/left-out`, admin)
+      expect([left.status, left.json]).toEqual([200, { files: list }])
+      expect((await call('GET', `${page(orgId)}/left-out`, member)).status).toBe(403)
+      Object.assign(config.node, { role: 'global' })
+      const url = `/org/${orgId}/moves/fenced-exports`
+      expect((await call('GET', `${page(orgId)}/left-out`, admin)).status).toBe(404)
+      expect((await call('GET', `${url}/${moveId}/left-out`, admin)).status).toBe(404)
+      expect((await call('GET', `${url}/${moveId}/left-out`, member)).status).toBe(403)
+      const row: any = await FencedExport.create({ orgId, moveId, nodeId: SERVER, state: 'received', size: 1, received: 1, sha256: 'a'.repeat(64) })
+      const there = await call('GET', `${url}/${String(row._id)}/left-out`, admin)
+      expect([there.status, there.json]).toEqual([200, { files: [{ ...list[0]!, here: false }] }])
+    } finally {
+      rmSync(join(config.upload.dir, orgId), { recursive: true, force: true })
+    }
   })
 
   it('answers removable for an old copy, with the name to type and nothing asked yet', async () => {

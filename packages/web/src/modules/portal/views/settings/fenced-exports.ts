@@ -14,11 +14,15 @@ export interface FencedLegal {
 }
 export interface FencedTally { broughtIn: number; here: number; person: number; notBooked: number; nobody: number }
 export interface FencedOther { coll: string; outcome: string; reason: string; n: number; names: string[] }
+/** How far an import is: documents with an outcome, and the files, while they are unpacked (#1690). */
+export interface FencedProgress { done: number; of: number; files: { done: number; of: number } | null }
+/** A file that did not fit the export; `here`: lgrai.app holds it all the same. The server's own list has no `here`. */
+export interface LeftOutFile { path: string; size: number; coll: string; name?: string; here?: boolean }
 export interface FencedExportRow {
   id: string
   nodeId: string
   nodeName: string | null
-  import: { state: 'requested' | 'running' | 'done'; requestedAt: string | null; doneAt: string | null; tally: FencedTally | null; error: string | null } | null
+  import: { state: 'requested' | 'running' | 'done'; requestedAt: string | null; doneAt: string | null; tally: FencedTally | null; error: string | null; progress: FencedProgress | null } | null
   state: 'receiving' | 'received' | 'refused'
   /** #1690: refused by its size alone, with nothing of it taken. */
   tooLarge?: boolean
@@ -41,6 +45,32 @@ type Has = (key: string) => boolean
 export function sizeWords(bytes: number, format: (n: number, opts?: { maxDecimals: number }) => string): string {
   const mb = bytes / 1024 ** 2
   return mb >= 1024 ? `${format(mb / 1024, { maxDecimals: 1 })} GB` : `${format(Math.max(1, Math.round(mb)))} MB`
+}
+
+/** The card's first words. ⚠ "Everything arrived" only when every file did too (#1690). */
+export function introOf(ex: Pick<FencedExportRow, 'tooLarge' | 'import' | 'summary'>): string {
+  if (ex.tooLarge) return 'servers.fenced.tooLarge'
+  return `servers.fenced.intro${ex.import?.state === 'done' ? 'Imported' : ''}${ex.summary?.leftOut ? 'LeftOut' : ''}`
+}
+
+/** How far a running import is, a line each. */
+export function progressLines(p: FencedProgress | null | undefined, t: Translate, count: (n: number) => string): string[] {
+  if (!p) return []
+  const say = (key: string, at: { done: number; of: number }) => t(`servers.fenced.import.${key}`, { done: count(at.done), of: count(at.of) })
+  return [say('progress', p), ...(p.files ? [say('files', p.files)] : [])]
+}
+
+/**
+ * The files that did not fit, as a CSV that Excel opens in the reader's language: it parts columns by `;` where a comma is the decimal
+ * mark. A name that begins as a formula is text.
+ */
+export function leftOutCsv(files: readonly LeftOutFile[], t: Translate, te: Has, locale: string): string {
+  const parted = locale.startsWith('en') ? ',' : ';'
+  const cell = (v: string | number) => `"${String(v).replace(/^(?=[=+\-@\t\r])/, "'").replaceAll('"', '""')}"`
+  const here = files.some(f => f.here !== undefined)
+  const head = ['name', 'kind', 'size', 'path', ...(here ? ['here'] : [])].map(k => t(`servers.fenced.leftOutColumns.${k}`))
+  const rows = files.map(f => [f.name ?? '', kindWords(f.coll, t, te), f.size, f.path, ...(here ? [t(f.here ? 'common.yes' : 'common.no')] : [])])
+  return `\uFEFF${[head, ...rows].map(r => r.map(cell).join(parted)).join('\r\n')}\r\n`
 }
 
 /** The import's result in two lines: the four numbers, and what needs nobody, only when there is some. */
