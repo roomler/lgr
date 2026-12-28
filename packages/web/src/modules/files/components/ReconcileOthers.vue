@@ -6,7 +6,7 @@
         <a :href="router.resolve({ name: 'inventory.movements.view', params: { id: o.id } }).href" target="_blank" rel="noopener" class="font-weight-medium">{{ o.number }}</a>
         · {{ formatDate(o.date) }} · {{ o.supplier || $t('files.reconcile.whoseNoSupplier') }} · {{ $t('files.reconcile.whoseGoods', { quantity: formatQuantity(o.quantity), n: o.articles }, o.articles) }}
       </div>
-      <v-radio-group :model-value="o.whose" :disabled="disabled || executed" :inline="!xs" :aria-label="o.number" density="compact" hide-details @update:model-value="say(o.id, $event as Whose)">
+      <v-radio-group :model-value="o.whose" :disabled="disabled || executed" :aria-label="o.number" density="compact" hide-details @update:model-value="say(o.id, $event as Whose)">
         <v-radio value="theirs" :label="$t('files.reconcile.whoseTheirs')" />
         <v-radio value="mine" :label="$t('files.reconcile.whoseMine')" />
       </v-radio-group>
@@ -20,14 +20,12 @@
  * it is; the plan is read again with the answers, and nothing is booked before each has one.
  */
 import { useRouter } from 'vue-router'
-import { useDisplay } from 'vuetify'
 import { formatDate, formatQuantity } from 'ui-shared/format'
 import type { OtherMovement, Whose } from '../reconcile-others'
 
 const props = withDefaults(defineProps<{ others?: OtherMovement[]; unrecorded?: boolean; executed?: boolean; disabled?: boolean }>(), { others: () => [] })
 const emit = defineEmits<{ answer: [others: OtherMovement[]] }>()
 const router = useRouter()
-const { xs } = useDisplay()
 const say = (id: string, whose: Whose) => emit('answer', props.others.map(o => (o.id === id ? { ...o, whose } : o)))
 </script>
 

@@ -431,7 +431,38 @@ apart a person is asked, and the file stays in the list until its document is bo
   bill, credit and debit note, delivery (`stokrazp:`). Notes of our own and what we issue go by the number. A new kind with a sender is
   added there. ⚠ Neither guess is safe, so what cannot be told is asked (`asksWhose`): refused, named, and never `superseded`.
 - ⚠ **A stock marker no longer names one document, and its number begins longer ones**: read movements by it only through
-  `movementsMarked` and leave out another supplier's (`withoutOtherSuppliers`), as a new version in Files does.
+  `movementsMarked` and leave out another supplier's, as a new version in Files does (`ownMovements`).
+
+## A row of Files and its own booking (2026-12-28, FR-20.133, #1713, #1714)
+
+Both shops take their deliveries from Files, and two faults put wrong goods in stock; both were found in the second review of #1702.
+
+**The requirement (FR-20.133):** a changed document in Files is compared with what its own row booked and with nothing else; what cannot be told
+apart is named, and a person decides before anything is booked. A booking that a person moved to another supplier is asked about before
+its paper is booked again.
+
+- **#1713.** The plan of a changed delivery read every movement of its number that was not certainly another supplier's. Most deliveries
+  name no supplier, so with 10 booked and another 7 of the number, a new version of 12 planned -5: carried out, the other delivery's
+  goods left the stock. The plan is +2 now, and names the other movement with its date, supplier and quantity. Said to be this
+  document's, it counts, joins the row's `committedIds` and is not asked about again.
+- Not asked about, since there is nothing to tell: another supplier's for certain, what another row of Files booked, a draft, goods taken
+  back. What earlier reconciles of the row booked is its own, as before.
+- A row that says nothing of what it booked (no `committedIds`, but a marker): the one movement of its number is its own, as it always was; of
+  several, the plan says that the file does not say which, and a person chooses.
+- **#1714.** Booked from supplier A, moved to B by a person, then a corrected scan of the same paper from A, with other goods or another
+  total: it read as another supplier's, and was booked on top. The row keeps the supplier its booking named (`DocFile.committedContactId`);
+  for a row stamped before that, the trail says it. The question names the booking that stands in the row, also where another document of
+  A's has the number. A bill whose number and total were both corrected is found by its row too.
+- Counted on made-up deliveries before and after (`import-everyday-questions.flow.test.ts`): a first delivery, the same paper twice, a
+  corrected scan of an unmoved booking, a delivery in two papers, a number two suppliers on file share: 0 questions before, 0 after.
+- An org's copy has no rows of Files, so nothing of this asks there.
+
+- ⚠ **A row of Files is compared with what it booked itself** (`committedIds`, `dedupe.ts#ownMovements`, #1713), never with everything that
+  carries its number: another delivery's goods left the stock (10, another 7, then 12: -5 for +2). One nobody can tell from it is in the
+  plan's `others`, not counted, and nothing is booked before a person says of each whose it is (`mine`, `theirs`).
+- ⚠ **A person moved the booking of a row to another supplier, and a corrected scan comes** (#1714): asked (`OWN_UNSURE`), whatever its goods
+  and total. That it was moved is what makes it a question (`movedSince`: `committedContactId`, and the trail). Never ask it of
+  every other supplier in the row: Files keeps one row for a number, and two suppliers share numbers every day.
 
 ## Whose uploaded backup (2026-12-28)
 
