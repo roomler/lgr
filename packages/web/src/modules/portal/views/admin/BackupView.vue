@@ -342,7 +342,7 @@
           <template #item.status="{ item }">
             <v-chip :color="statusColor(item.status)" size="x-small" label>{{ named('backup.status', item.status) }}</v-chip>
             <!-- #1729: what to do about a half-written one, said here too: the page that followed it may be gone. -->
-            <div v-if="item.status === 'stopped' && item.mode !== 'inspect'" class="text-caption" style="overflow-wrap: anywhere">
+            <div v-if="leftHalfWritten(item)" class="text-caption" style="overflow-wrap: anywhere">
               {{ item.safetyFilename ? $t('backup.errors.restore_stopped', { file: item.safetyFilename }) : $t('backup.errors.restore_stopped_before') }}
             </div>
           </template>
@@ -435,6 +435,10 @@ const restoreHeaders = computed(() => [
 
 const reached = (run: any) =>
   (run.destinations || []).filter((d: any) => d.status === 'reached').map((d: any) => d.name)
+
+/** A restore that stopped, while none after it has completed: once one has, the organisation is whole again and the advice is old. */
+const leftHalfWritten = (run: any) => run.status === 'stopped' && run.mode !== 'inspect'
+  && !store.restores.some(r => r.mode !== 'inspect' && r.status === 'completed' && r.startedAt > run.startedAt)
 
 const statusColor = (s: string) =>
   s === 'completed' ? 'success' : s === 'rolled_back' ? 'warning' : s === 'failed' || s === 'stopped' ? 'error' : 'info'
