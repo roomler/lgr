@@ -207,7 +207,16 @@ pub struct Watch {
     /// served its clean minutes: it is watched on until the whole of it runs (row 80), and the deadline counts from there.
     waits_there: bool,
     deadline_from: u64,
+    /// FR-20.140: the version watched was last seen under the supervisor of the one before; when this was last asked, and the
+    /// time that passed while nobody looked ([`LONGEST_GAP`]).
+    under_another: bool,
+    looked_at: u64,
+    slept: u64,
 }
+
+/// FR-20.140: a time between two looks at a version handed over to that is longer than this is one in which the machine
+/// slept, or ran nothing: it counts as this much. A look takes a few seconds, and the next begins a second after it.
+pub const LONGEST_GAP: u64 = 15;
 
 /// B44: the longest stop of the service the watch counts nothing for, the ceiling of every pause for
 /// a stop. Past this the service reads as not running, and a stop that hangs fails the version as
@@ -296,6 +305,9 @@ impl Watch {
             at_least: 0,
             waits_there: false,
             deadline_from: 0,
+            under_another: false,
+            looked_at: 0,
+            slept: 0,
         }
     }
 
@@ -357,7 +369,18 @@ impl Watch {
     /// too, and a Z of 25 minutes must not run the 20 minutes' deadline out. Bounded as a service's
     /// stop is ([`LONGEST_STOP_SECS`]), and by the supervisor's own pause: a start that never serves
     /// after it, or a stop that hangs, still fails the version.
+    ///
+    /// FR-20.140: and a sleep of the machine under a version handed over to is no time of its own, as the supervisor's watch
+    /// has it (`supervisor.rs#ApiWatch`): else its word, lost in the last look before and the first one after, is an hour lost.
     pub fn step(&mut self, now: u64, observed: pointer::Observed, health: Option<Health>, t: &Tuning) -> Verdict {
+        let gap = now.saturating_sub(std::mem::replace(&mut self.looked_at, now));
+        if self.under_another {
+            self.slept += gap.saturating_sub(LONGEST_GAP);
+        }
+        let now = now - self.slept;
+        if let Some(h) = &health {
+            self.under_another = h.handed_over && h.version.as_deref() == Some(self.expected.as_str());
+        }
         let api_stop_asked = observed.running
             && health
                 .as_ref()

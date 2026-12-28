@@ -7,6 +7,7 @@
 
 use crate::backoff::{Policy, Reaction};
 use crate::child::{self, ChildSpec};
+use crate::helper::LONGEST_GAP;
 use crate::ipc::{self, Call, Request, Response};
 use crate::serving::{Api, Serving};
 use serde::Serialize;
@@ -124,18 +125,49 @@ pub struct ApiWatch {
     /// are counted. Clean once they reach `clean_secs`: a look missed now and then does not begin them again.
     ran: u64,
     ran_to: u64,
+    /// One look alone that got no answer: its seconds, which cost only themselves until the next look is not served either,
+    /// and when it ended.
+    alone: Option<(u64, u64)>,
     /// FR-20.140: when the time was last read, and how long this watch's clock stood still ([`ApiWatch::tick`]).
     read_at: u64,
     stood_still: u64,
 }
 
 /// FR-20.140: what a second not served takes from the clean run of a version handed over to. An API that does not serve one
-/// second in eleven never runs clean.
+/// second in eleven never runs clean. ⚠ One look alone with no answer in its time costs only its own seconds: so does a good
+/// API on a machine whose disk is busy. A refusal, an answer that says no, or a second look with none costs the ten.
 const MISSED_COSTS: u64 = 10;
 
-/// FR-20.140: a time between two looks longer than this is one in which this machine slept: a look takes 2 s at most, and the
-/// next begins a second after it.
-const LONGEST_GAP: u64 = 15;
+/// How long one look at the API waits for its answer.
+const LOOK_WAITS: Duration = Duration::from_secs(2);
+
+/// What a look takes before it asks ([`ApiWatch::look_ticket`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Ticket {
+    marks: u64,
+    began: u64,
+}
+
+/// What one ask of the API's status came to ([`ApiWatch::looked_since`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Serves,
+    /// It is not there, or its answer says that it does not serve.
+    Refuses,
+    /// No answer within [`LOOK_WAITS`].
+    Silent,
+}
+
+impl Look {
+    fn of(answer: &anyhow::Result<(u16, String)>, took: Duration) -> Self {
+        match answer {
+            a if says_it_serves(a) => Look::Serves,
+            // The system's own timeout may end a tick of its clock early.
+            Err(_) if took + Duration::from_millis(100) >= LOOK_WAITS => Look::Silent,
+            _ => Look::Refuses,
+        }
+    }
+}
 
 /// B44: a stop of the API the supervisor asked for: since when, until when at most the stop itself
 /// may run (the child's longest stop), when it really ended, and the start given after it.
@@ -181,6 +213,7 @@ impl ApiWatch {
             failed: None,
             ran: 0,
             ran_to: 0,
+            alone: None,
             read_at: 0,
             stood_still: 0,
         }
@@ -261,13 +294,13 @@ impl ApiWatch {
         self.tick(self.base.elapsed().as_secs())
     }
 
-    /// [`ApiWatch::now`] at `real` seconds since the base. FR-20.140: while a version handed over to is judged the clock
-    /// stands still over a time in which nobody looked: Windows counts a machine's sleep, in which nothing is served and
-    /// nothing fails.
+    /// [`ApiWatch::now`] at `real` seconds since the base. FR-20.140: while a version handed over to is judged, a time in
+    /// which nobody looked counts as [`LONGEST_GAP`] seconds: Windows counts a machine's sleep, in which nothing is served and
+    /// nothing fails. ⚠ Never as none: where this supervisor itself runs only now and then, a bad version would not be judged.
     fn tick(&mut self, real: u64) -> u64 {
         let gap = real.saturating_sub(std::mem::replace(&mut self.read_at, real));
         if gap > LONGEST_GAP && self.over.is_some() && self.looks() {
-            self.stood_still += gap;
+            self.stood_still += gap - LONGEST_GAP;
         }
         real.saturating_sub(self.stood_still)
     }
@@ -324,8 +357,8 @@ impl ApiWatch {
     }
 
     /// B44: what a look takes before it asks the API, and gives [`ApiWatch::looked_since`].
-    pub fn look_ticket(&self) -> u64 {
-        self.stop_marks
+    pub fn look_ticket(&self, now: u64) -> Ticket {
+        Ticket { marks: self.stop_marks, began: now }
     }
 
     /// B44: how long an asked stop of a child with this `grace` stands the count still at most, when
@@ -370,7 +403,7 @@ impl ApiWatch {
         }
         // A clean stretch is one with no exit in it.
         self.serving_since = None;
-        (self.ran, self.ran_to) = (0, now);
+        (self.ran, self.ran_to, self.alone) = (0, now, None);
         // Under watch the supervisor asks each second, so the exit is when it stopped serving. Once
         // clean nothing asks for it: an exit then says nothing of how long it stays down (a restart
         // 5 s later may serve again), and the next ask that finds it not serving starts the time.
@@ -382,18 +415,18 @@ impl ApiWatch {
     /// What one ask of the API's status said, the ask begun now: whether it serves. The tests' look.
     #[cfg(test)]
     pub fn looked(&mut self, now: u64, serving: bool) {
-        self.looked_since(self.stop_marks, now, serving);
+        self.looked_since(self.look_ticket(now), now, if serving { Look::Serves } else { Look::Refuses });
     }
 
     /// What one ask of the API's status said, whose `ticket` ([`ApiWatch::look_ticket`]) was taken
     /// before it asked. B44 (the fresh review of #1367, F3): an ask begun before the latest stop asked
     /// or ended is dropped, since the API that answered it may be the one stopped since; and while an
     /// asked stop runs, an answer that says it serves is the API being stopped, which clears nothing.
-    pub fn looked_since(&mut self, ticket: u64, now: u64, serving: bool) {
-        if ticket != self.stop_marks {
+    pub fn looked_since(&mut self, ticket: Ticket, now: u64, look: Look) {
+        if ticket.marks != self.stop_marks {
             return;
         }
-        let serving = serving && self.asked.is_none_or(|a| a.stopped.is_some());
+        let serving = look == Look::Serves && self.asked.is_none_or(|a| a.stopped.is_some());
         self.last_look = Some(now);
         let was_asked = self.asked.is_some();
         let served_before = self.not_serving_since.is_none();
@@ -416,10 +449,22 @@ impl ApiWatch {
         }
         // The time since the look before is served when both found it serving, and none of an asked stop's is counted.
         let secs = now.saturating_sub(std::mem::replace(&mut self.ran_to, now));
-        self.ran = match serving && served_before {
-            _ if was_asked && (serving || self.asked.is_some()) => self.ran,
-            true => self.ran + secs,
-            false => self.ran.saturating_sub(secs.saturating_mul(MISSED_COSTS)),
+        let alone = self.alone.take();
+        // ⚠ The status asks too, on its own account (the helper's watch, each second): one hang that both met is one.
+        let same = alone.filter(|(_, ended)| ticket.began <= *ended);
+        self.ran = if was_asked && (serving || self.asked.is_some()) {
+            self.ran
+        } else if serving && served_before {
+            self.ran + secs
+        } else if look == Look::Silent && (served_before || same.is_some()) {
+            self.alone = Some(same.map_or((secs, now), |(before, ended)| (before + secs, ended)));
+            self.ran.saturating_sub(secs)
+        } else if serving && alone.is_some() {
+            self.ran.saturating_sub(secs)
+        } else {
+            // And what the look before it, no longer alone, was let off.
+            let let_off = alone.map_or(0, |(before, _)| before * (MISSED_COSTS - 1));
+            self.ran.saturating_sub(secs.saturating_mul(MISSED_COSTS).saturating_add(let_off))
         };
         self.clean |= serving && self.over.is_some() && self.ran >= self.clean_secs;
     }
@@ -456,7 +501,7 @@ impl ApiWatch {
     ///   ([`ApiWatch::stop_ended`]), to its real end; then the start the down rule gives
     ///   (`Asked::until` less `since`), `null` with it;
     /// - `underWatch`: the version that runs is still under watch, its API has not yet served
-    ///   `cleanSecs` with no exit; one handed over to, less ten seconds for each second it did not serve (FR-20.140). A status with no `apiWatch` (a supervisor from before it) is
+    ///   `cleanSecs` with no exit; one handed over to, less ten seconds for each second it did not serve, a look alone with no answer but its own (FR-20.140). A status with no `apiWatch` (a supervisor from before it) is
     ///   unknown, never clean;
     /// - `failed`: why the version handed over to failed its watch ([`ApiWatch::judge`]), `null` while it has not. A status
     ///   without the word is of a supervisor that does not judge: the update helper then watches on by itself.
@@ -546,19 +591,23 @@ async fn look_at_api(sup: &Supervisor) {
         let (looks, due, ticket) = {
             let mut w = sup.api_watch.lock().unwrap();
             let now = w.now();
-            (w.looks(), w.due(now), w.look_ticket())
+            (w.looks(), w.due(now), w.look_ticket(now))
         };
         if !looks {
             return;
         }
-        let answer = match sup.api_control().filter(|_| due) {
-            Some((socket, secret)) => Some(crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await),
+        let look = match sup.api_control().filter(|_| due) {
+            Some((socket, secret)) => {
+                let asked = Instant::now();
+                let answer = crate::control::call(&socket, &secret, "GET", "/status", LOOK_WAITS).await;
+                Some(Look::of(&answer, asked.elapsed()))
+            }
             None => None,
         };
         let mut w = sup.api_watch.lock().unwrap();
         let now = w.now();
-        if let Some(answer) = answer {
-            w.looked_since(ticket, now, says_it_serves(&answer));
+        if let Some(look) = look {
+            w.looked_since(ticket, now, look);
         }
         w.judge(now);
     }
@@ -1208,15 +1257,21 @@ impl Supervisor {
     /// sessions) when it can give one within 2 s.
     pub async fn status_with_api(&self) -> serde_json::Value {
         let Some((socket, secret)) = self.api_control() else { return self.status() };
-        let ticket = self.api_watch.lock().unwrap().look_ticket();
-        let answer = crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await;
+        let ticket = {
+            let mut w = self.api_watch.lock().unwrap();
+            let now = w.now();
+            w.look_ticket(now)
+        };
+        let asked = Instant::now();
+        let answer = crate::control::call(&socket, &secret, "GET", "/status", LOOK_WAITS).await;
+        let look = Look::of(&answer, asked.elapsed());
         // B44: every ask counts as a look of the watch, so the helper's do not double the supervisor's,
         // and once it is clean these asks are the only ones. Counted before the status is read, so
         // `apiWatch` says what this very ask saw.
         {
             let mut w = self.api_watch.lock().unwrap();
             let now = w.now();
-            w.looked_since(ticket, now, says_it_serves(&answer));
+            w.looked_since(ticket, now, look);
         }
         let mut status = self.status();
         status["api"] = match answer {
@@ -2062,15 +2117,15 @@ mod tests {
         for at in 0..=100 {
             w.looked(at, true);
         }
-        let before_the_ask = w.look_ticket();
+        let before_the_ask = w.look_ticket(100);
         w.asked_to_stop(100, api_spec().longest_grace());
-        w.looked_since(before_the_ask, 101, true);
+        w.looked_since(before_the_ask, 101, Look::Serves);
         assert_eq!(w.json(101)["stopAskedSecs"], 1, "the late look cleared the pause: {}", w.json(101));
         w.looked(102, true);
         assert_eq!(w.json(102)["stopAskedSecs"], 2, "an ok while the stop runs is the API being stopped: {}", w.json(102));
-        let before_the_end = w.look_ticket();
+        let before_the_end = w.look_ticket(102);
         w.stop_ended(110);
-        w.looked_since(before_the_end, 111, true);
+        w.looked_since(before_the_end, 111, Look::Serves);
         assert_eq!(w.json(111)["stopAskedSecs"], 11, "a look begun before the stop ended: {}", w.json(111));
         // The start hangs: counted the start's time after the stop's end, from the ask.
         w.looked(110 + 180, false);
@@ -2320,13 +2375,13 @@ mod tests {
         w.exited(20);
         w.looked(30, false);
         w.asked_to_stop(40, API_GRACE);
-        let before = w.look_ticket();
+        let before = w.look_ticket(50);
         w.handed_over(50, true);
         let j = w.json(60);
         assert_eq!((j["exits"].as_u64(), j["exitSecsAgo"].as_array().map(Vec::len), j["served"].as_bool(), j["underWatch"].as_bool()), (Some(0), Some(0), Some(true), Some(true)), "{j}");
         assert!(j["notServingSecs"].is_null() && j["stopAskedSecs"].is_null() && j["cleanSecs"] == 100, "{j}");
         // A look begun before the switch, answered by the API before: nothing of this one.
-        w.looked_since(before, 61, false);
+        w.looked_since(before, 61, Look::Refuses);
         assert!(w.json(62)["notServingSecs"].is_null());
         // It exits before anyone looked: an exit of its own, and time not served from then.
         w.exited(70);
@@ -2418,7 +2473,7 @@ mod tests {
     }
 
     /// FR-20.140 (the review's P1), on a clock that jumps: the machine sleeps an hour in the first five minutes, while the API
-    /// serves and while it is away. The hour is no time of the watch's, and a bad version is failed all the same.
+    /// serves and while it is away. The hour is 15 s of the watch's, and a bad version is failed all the same.
     #[test]
     fn a_machine_that_slept_is_not_held_against_the_version_handed_over_to() {
         const HOUR: u64 = 3600;
@@ -2435,13 +2490,13 @@ mod tests {
             for real in 1..=120 {
                 turn(&mut w, real, real < away_from);
             }
-            assert_eq!(turn(&mut w, 120 + HOUR, 120 < away_from), 120, "the clock stood still");
+            assert_eq!(turn(&mut w, 120 + HOUR, 120 < away_from), 135, "the hour is 15 s");
             assert_eq!(w.failed, None);
             w
         };
-        // It served, and serves on: clean after five minutes of its own, the hour no part of them.
+        // It served, and serves on: clean after five minutes of its own, the hour 15 s of them.
         let mut w = slept(1000);
-        for real in 121..=300 {
+        for real in 121..=285 {
             assert!(w.under_watch(), "{real}");
             turn(&mut w, real + HOUR, true);
         }
@@ -2449,21 +2504,21 @@ mod tests {
         // It was away for 21 s and serves again; or it does not, for the three minutes it is given.
         let mut w = slept(100);
         turn(&mut w, 121 + HOUR, true);
-        assert!(w.failed.is_none() && w.json(121)["notServingSecs"].is_null());
+        assert!(w.failed.is_none() && w.json(136)["notServingSecs"].is_null());
         let mut w = slept(100);
-        for real in 121..280 {
+        for real in 121..265 {
             turn(&mut w, real + HOUR, false);
             assert_eq!(w.failed, None, "{real}");
         }
-        turn(&mut w, 280 + HOUR, false);
+        turn(&mut w, 265 + HOUR, false);
         assert_eq!(w.failed.as_deref(), Some("its API has not served for 180 s"));
         // It never runs clean: by twenty minutes awake.
         let mut w = slept(1000);
-        for real in 121..1200 {
+        for real in 121..1185 {
             turn(&mut w, real + HOUR, real % 5 != 0);
             assert_eq!(w.failed, None, "{real}");
         }
-        turn(&mut w, 1200 + HOUR, true);
+        turn(&mut w, 1185 + HOUR, true);
         assert!(w.failed.as_ref().is_some_and(|f| f.contains("cleanly")));
         // An exit found on waking, before any look, and two after it: a crash loop like any other.
         let mut w = slept(1000);
@@ -2551,6 +2606,149 @@ mod tests {
         assert!(w.under_watch());
     }
 
+    /// FR-20.140 (the second review's points 1 to 3): the watch as [`look_at_api`] drives it, on a clock of ours.
+    mod as_the_loop_drives_it {
+        use super::*;
+        const DAY: u64 = 86_400;
+        type Ran = (Option<u64>, Option<u64>);
+
+        /// A second, the time read, the ask (one with no answer takes 2 s), the time read again, the look, the verdict.
+        /// `stall`: how long the supervisor itself did not run before this look. When it was clean, and when it failed.
+        fn runs(ask: &dyn Fn(u64) -> Look, exits: &dyn Fn(u64) -> bool, stall: &dyn Fn(u64) -> u64, secs: u64) -> Ran {
+            let mut w = ApiWatch::new();
+            w.handed_over(0, true);
+            let (mut t, mut clean) = (0, None);
+            while t < secs {
+                let from = t;
+                t += 1 + stall(t);
+                for at in from + 1..=t {
+                    if exits(at) {
+                        let now = w.tick(at);
+                        w.exited(now);
+                    }
+                }
+                let ticket = w.tick(t);
+                let ticket = w.look_ticket(ticket);
+                let look = ask(t);
+                if look == Look::Silent {
+                    t += 2;
+                }
+                let now = w.tick(t);
+                w.looked_since(ticket, now, look);
+                w.judge(now);
+                clean = clean.or((!w.under_watch()).then_some(t));
+                if w.failed.is_some() {
+                    return (clean, Some(t));
+                }
+            }
+            (clean, None)
+        }
+        const NO: fn(u64) -> bool = |_| false;
+        const NONE: fn(u64) -> u64 = |_| 0;
+        fn when(bad: bool, look: Look) -> Look {
+            if bad { look } else { Look::Serves }
+        }
+
+        #[test]
+        fn a_bad_version_is_failed_by_its_time() {
+            for look in [Look::Refuses, Look::Silent] {
+                for (what, ran, by) in [
+                    ("never serves", runs(&|_| look, &NO, &NONE, DAY), 183),
+                    ("every second look", runs(&|t| when(t / 3 % 2 == 0, look), &NO, &NONE, DAY), 1203),
+                    ("away 5 s of every minute", runs(&|t| when(t % 60 < 5, look), &NO, &NONE, DAY), 1203),
+                    ("away 20 s of every four minutes", runs(&|t| when(t % 240 < 20, look), &NO, &NONE, DAY), 1203),
+                ] {
+                    assert!(ran.0.is_none() && ran.1.is_some_and(|at| at <= by), "{what}, {look:?}: {ran:?}");
+                }
+            }
+            for (every, by) in [(60, 180), (240, 720), (299, 897)] {
+                let ran = runs(&|t| when(t >= every && t % every < 6, Look::Refuses), &|t| t % every == 0, &NONE, DAY);
+                assert!(ran.1.is_some_and(|at| at <= by), "exits every {every} s: {ran:?}");
+            }
+            // Each look alone by itself: one in two, in three, in four hangs.
+            for one_in in [2, 3, 4] {
+                let n = std::cell::Cell::new(0);
+                let ran = runs(&|_| when(n.replace(n.get() + 1) % one_in == 0, Look::Silent), &NO, &NONE, DAY);
+                assert!(ran.0.is_none() && ran.1.is_some_and(|at| at <= 1203), "one look in {one_in} hangs: {ran:?}");
+            }
+        }
+
+        #[test]
+        fn a_good_version_on_a_slow_machine_is_not_failed() {
+            for every in [15, 30, 56] {
+                let next = std::cell::Cell::new(every);
+                let ran = runs(&|t| when(t >= next.get() && next.replace(t + every) > 0, Look::Silent), &NO, &NONE, DAY);
+                assert!(ran.0.is_some() && ran.1.is_none(), "one look with no answer every {every} s: {ran:?}");
+            }
+            // Each look hangs by a chance of so many in 1000: 400 runs of each, by a generator of ours.
+            for chance in [10, 20, 30] {
+                let failed = (1..=400u64).filter(|seed| {
+                    let x = std::cell::Cell::new(0x9E37_79B9_7F4A_7C15u64.wrapping_mul(*seed) | 1);
+                    let next = || {
+                        let mut v = x.get();
+                        v ^= v << 13;
+                        v ^= v >> 7;
+                        v ^= v << 17;
+                        x.set(v);
+                        v
+                    };
+                    (0..20).for_each(|_| _ = next());
+                    runs(&|_| when((next() >> 20) % 1000 < chance, Look::Silent), &NO, &NONE, 1300).1.is_some()
+                });
+                assert_eq!(failed.count(), 0, "{chance} in 1000");
+            }
+        }
+
+        /// Where the supervisor itself runs only now and then the clock goes on, 15 s for each time.
+        #[test]
+        fn a_supervisor_that_seldom_runs_judges_all_the_same() {
+            for gap in [10, 14, 15, 16, 30, 300] {
+                for look in [Look::Refuses, Look::Silent] {
+                    let ran = runs(&|_| look, &NO, &|_| gap, DAY);
+                    assert!(ran.0.is_none() && ran.1.is_some_and(|at| at <= 180.max(12 * (gap + 3)) + 2 * (gap + 3)), "never serves, a gap of {gap} s: {ran:?}");
+                }
+                let good = runs(&|_| Look::Serves, &NO, &|_| gap, DAY);
+                assert!(good.0.is_some() && good.1.is_none(), "serves, a gap of {gap} s: {good:?}");
+            }
+            let ran = runs(&|_| Look::Refuses, &NO, &|t| if t % 2 == 0 { 30 } else { 0 }, DAY);
+            assert!(ran.1.is_some_and(|at| at <= 600), "a stall before every other look: {ran:?}");
+            let ran = runs(&|t| when(t % 40 >= 2, Look::Refuses), &NO, &|t| if t % 40 == 20 { 20 } else { 0 }, DAY);
+            assert!(ran.0.is_none() && ran.1.is_some_and(|at| at <= 2600), "serves only right after a gap: {ran:?}");
+        }
+
+        /// The helper's watch asks each second beside the supervisor, and one hang meets both. One that lasts is no less one.
+        #[test]
+        fn one_hang_that_two_asks_met_is_one() {
+            let after = |second: (u64, u64)| {
+                let mut w = ApiWatch::new();
+                w.handed_over(0, true);
+                (1..=100).for_each(|at| w.looked(at, true));
+                let (first, second_ticket) = (w.look_ticket(101), w.look_ticket(second.0));
+                w.looked_since(first, 103, Look::Silent);
+                w.looked_since(second_ticket, second.1, Look::Silent);
+                w.looked(second.1 + 1, true);
+                w.ran
+            };
+            assert_eq!(after((102, 104)), 95, "its own five seconds");
+            assert_eq!(after((104, 106)), 100 - 60 - 10, "a second look with no answer");
+        }
+
+        #[test]
+        fn what_a_look_came_to() {
+            let ms = Duration::from_millis;
+            let said = |body: &str| Ok((200, body.to_string()));
+            for (answer, took, look) in [
+                (said(r#"{"ok":true}"#), 1900, Look::Serves),
+                (said(r#"{"ok":false}"#), 2500, Look::Refuses),
+                (Ok((500, String::new())), 5, Look::Refuses),
+                (Err(anyhow::anyhow!("refused")), 5, Look::Refuses),
+                (Err(anyhow::anyhow!("no answer")), 1990, Look::Silent),
+            ] {
+                assert_eq!(Look::of(&answer, ms(took)), look, "{answer:?} in {took} ms");
+            }
+        }
+    }
+
     /// B52: the supervisor's own looks had ended, the API before clean: they begin again for the one handed over to.
     #[tokio::test(start_paused = true)]
     async fn the_looks_begin_again_after_a_switch() {
@@ -2570,6 +2768,34 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(30)).await;
         assert!(sup.api_watch.lock().unwrap().last_look.is_some(), "asked again");
         looking.abort();
+    }
+
+    /// FR-20.140: a control socket that takes an ask and gives no answer is a silent look, one that is gone a refusal.
+    #[tokio::test]
+    async fn an_ask_with_no_answer_is_told_from_a_refusal() {
+        #[cfg(unix)]
+        use std::os::unix::net::UnixListener;
+        #[cfg(windows)]
+        use uds_windows::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let listens = UnixListener::bind(&socket).unwrap();
+        let sup = Arc::new(Supervisor::new(FAST));
+        sup.set_api_control(socket.clone(), "secret".into());
+        sup.api_watch.lock().unwrap().handed_over(0, true);
+        let looks = async |ms| {
+            let _ = tokio::time::timeout(Duration::from_millis(ms), look_at_api(&sup)).await;
+            let w = sup.api_watch.lock().unwrap();
+            (w.not_serving_since.is_some(), w.alone.is_some())
+        };
+        assert_eq!(looks(3500).await, (true, true), "one look, with no answer");
+        sup.api_watch.lock().unwrap().handed_over(0, true);
+        sup.status_with_api().await;
+        assert!(sup.api_watch.lock().unwrap().alone.is_some(), "the status's own ask");
+        drop(listens);
+        let _ = std::fs::remove_file(&socket);
+        sup.api_watch.lock().unwrap().handed_over(0, true);
+        assert_eq!(looks(1700).await, (true, false), "gone");
     }
 
     /// B44: the word ends at the clean time `update/helper.json` tunes the helper to (a lane's

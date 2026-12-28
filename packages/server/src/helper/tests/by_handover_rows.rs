@@ -234,8 +234,7 @@ fn a_version_handed_over_to_is_watched_on_and_never_confirmed_under_the_supervis
     assert_eq!(w.step(days + 400, up(8), h(false, 400, 0), &t), Verdict::Confirmed);
     // Row 12: nothing clean by twenty minutes.
     let mut w = Watch::new(NEW);
-    w.step(1, up(7), h(true, 1, 0), &t);
-    assert!(matches!(w.step(1200, up(7), h(true, 20, 0), &t), Verdict::Failed(_)));
+    assert_eq!((1..).find(|at| w.step(*at, up(7), h(true, 20, 0), &t) != Verdict::Wait), Some(1200));
 }
 
 /// The supervisor of the version before, whose API is the new one's: nothing restarted since the handover.
@@ -399,8 +398,7 @@ fn the_supervisors_word_is_taken_whatever_the_apis_clock_says() {
     let mut w = Watch::new(NEW);
     assert_eq!([1, 1300, 5000].map(|at| w.step(at, up(7), watches(), &T)), [Verdict::Wait, Verdict::Wait, Verdict::Wait]);
     // Its supervisor says nothing any more: twenty minutes from then, whatever this clock did before.
-    assert_eq!([9000, 10_199].map(|at| w.step(at, up(7), None, &T)), [Verdict::Wait, Verdict::Wait]);
-    assert!(matches!(w.step(10_200, up(7), None, &T), Verdict::Failed(_)));
+    assert_eq!((9000..).find(|at| w.step(*at, up(7), None, &T) != Verdict::Wait), Some(10_200));
     assert_eq!(w.step(10_201, up(7), watches(), &T), Verdict::Wait);
 }
 
@@ -514,4 +512,32 @@ fn a_start_that_takes_longer_than_three_minutes_is_not_begun_again() {
         assert_eq!((state(&root).current.as_str(), mark(&root)), (BEFORE, None));
         assert_eq!(w.asked().iter().any(|a| a == "stop"), stops, "{:?}", w.asked());
     }
+}
+
+/// FR-20.140 (the second review's point 4): the supervisor's word, lost in the last look before the machine slept an hour and in
+/// the first after it, fails no version. One that says nothing for twenty minutes awake is failed all the same.
+#[test]
+fn a_word_lost_on_both_sides_of_a_sleep_fails_no_version() {
+    let watches = || Some(Health { uptime_secs: 9000, api_serving_secs: Some(5), version: Some(NEW.into()), handed_over: true, api: Some(ApiCounts { exits: 0, exit_secs_ago: vec![], not_serving_secs: None, stop_asked: None, judged: Some(Judged::Watches) }) });
+    let slept = |running: bool| {
+        let mut w = Watch::new(NEW);
+        for at in 1..=120 {
+            w.step(at, up(7), watches(), &T);
+        }
+        w.step(121, up(7), None, &T);
+        let seen = if running { up(7) } else { Observed::default() };
+        assert_eq!(w.step(3722, seen, None, &T), Verdict::Wait);
+        w
+    };
+    slept(false);
+    let mut w = slept(true);
+    assert_eq!(w.step(3723, up(7), watches(), &T), Verdict::Wait);
+    let mut w = slept(true);
+    // From the last word on, the hour as 15 s of it.
+    let failed = (3723..6000).find(|at| w.step(*at, up(7), None, &T) != Verdict::Wait);
+    assert_eq!(failed, Some(121 + 1200 + 3601 - 15));
+    // The service's own supervisor: the machine's clock, as it was.
+    let mut w = Watch::new(NEW);
+    w.step(1, up(7), Some(Health { handed_over: false, ..watches().unwrap() }), &T);
+    assert!(matches!(w.step(3700, up(7), None, &T), Verdict::Failed(_)));
 }

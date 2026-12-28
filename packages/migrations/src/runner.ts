@@ -461,12 +461,15 @@ type BesidePlan = Array<{ m: Migration; rec?: MigrationRecord; again: boolean; d
  * steps after it (they may rely on what it would have done, the registry's order), nor the marked steps before it. The
  * update is a restart then (row 7), whose run applies them all with the version before stopped; a marked step run here
  * would only be run again by it.
+ *
+ * ⚠ A marked step left unfinished is taken from its last run, of a failed version too (FR-20.140): `LGR_MIGRATIONS_FAILED_VERSIONS`
+ * may name the version that runs, and its second run, in the hold with every till waiting, would else be whole again.
  */
 function planBeside(migrations: Migration[], records: Map<string, MigrationRecord>, failed: Set<string>): BesidePlan {
   let blocked = false
   const plan = migrations.map(m => {
     const rec = records.get(m.id)
-    const again = rec !== undefined && failed.has(rec.appVersion)
+    const again = rec !== undefined && failed.has(rec.appVersion) && !(m.beside && unfinished(rec))
     const pending = !rec || again
     if (!pending) return { m, rec, again, does: m.beside && unfinished(rec) ? 'again' as const : 'applied' as const }
     if (m.beside) return { m, rec, again, does: 'run' as const }
