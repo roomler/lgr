@@ -2409,6 +2409,9 @@ The coordinator granted B46 these lines outside its paths, each for the reason n
 - `.claude/rules/nodes/lan-ca.md`: the section on the LAN CA's rotation, moved whole out of `nodes/supervisor.md`
   to keep that part under 40 000 characters, with its row in `nodes.md`. The held-out question of
   `docs/tools/docs-find-heldout.tsv` that names it still names `nodes/supervisor.md`.
+- **A version gone back from that starts again** (2026-12-28, FR-20.140, found by B53's review). The helper marks its own way back, waits
+  for what is in flight, and only then stops the service. A power cut in between started the failed version by its own service, and
+  its contract steps ran, since nothing was attempted any more: the version before would then have met data it cannot read. They are held now.
 
 ## A request waits for the API (2026-12-19, FR-20.124, B49)
 

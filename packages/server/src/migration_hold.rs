@@ -94,7 +94,7 @@ pub fn decide_after(state: &anyhow::Result<UpdateState>, version: &str, done: Op
     match state {
         Err(_) => Decision { hold: true, failed: vec![] },
         Ok(s) => Decision {
-            hold: watched(s, version) || s.way_back_open().is_some(),
+            hold: watched(s, version) || s.way_back_open().is_some() || left_behind(s, version),
             // A version that runs is not one gone back from, whatever an old record says: its own steps
             // would otherwise be applied again at every start. B47 (FR-20.126, row 65): but for the
             // first start after a return to the version a person left, whose version before may have
@@ -259,6 +259,13 @@ pub(crate) fn confirmed(s: &UpdateState, version: &str) -> bool {
 /// B46: confirmed AND settled: what the release of the contract steps waits for.
 pub(crate) fn settled(s: &UpdateState, version: &str) -> bool {
     confirmed(s, version) && s.way_back(version) == crate::install::WayBack::Settled
+}
+
+/// Gone back from, by the state's own word, and started all the same: the way back is marked and not made yet (a power cut or
+/// a start of the service in its wait, its stop or before the pointer moves), or the service could not be pointed away from it.
+/// The version before runs on this data next, so its contract steps stay held (rows 14 and 87).
+fn left_behind(s: &UpdateState, version: &str) -> bool {
+    gone_back(s, version) && s.current != version
 }
 
 /// Gone back from: the helper stops this server for the switch.
@@ -467,6 +474,21 @@ mod tests {
         assert!(!decide(&Ok(state("0.1.14", "0.1.14", Some("0.1.15"), &[])), "0.1.14").hold);
         let unreadable = decide(&Err(anyhow::anyhow!("state.json is damaged")), "0.1.14");
         assert_eq!(unreadable, Decision { hold: true, failed: vec![] });
+    }
+
+    /// The helper marks its own way back before it makes it, and waits for what is in flight between the two. A version
+    /// started again there by its own service is one the shop is about to leave: the version before could not read what
+    /// its contract steps remove.
+    #[test]
+    fn a_version_gone_back_from_that_starts_again_holds_its_contract_steps() {
+        let watched = state("0.1.18", "0.1.17", Some("0.1.18"), &[]);
+        let marked = crate::install::rolled_back(&watched, watched.attempting.as_ref().unwrap(), "its API exited 3 times within 10 minutes");
+        let d = decide(&Ok(marked.clone()), "0.1.18");
+        assert_eq!((d.hold, d.contract()), (true, "hold"));
+        assert!(!settled(&marked, "0.1.18"), "nor released while it runs");
+        // The version gone back to is settled, as it was; and a failure of long ago holds nothing of a version that runs.
+        assert!(!decide(&Ok(marked), "0.1.17").hold);
+        assert!(!decide(&Ok(state("0.1.18", "0.1.18", None, &["0.1.18"])), "0.1.18").hold);
     }
 
     #[test]
