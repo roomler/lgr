@@ -16,7 +16,8 @@
  * orgs are read once more right before the first row goes, and a row written since stays and is named. A run cut short is
  * run again with the same bundle and the same list: it asks that the home still holds exactly what was proven, and that
  * what is left is of the list and unchanged, and goes on. The analytic tree goes last, so a store left half done still
- * answers that it holds books (`books-held.ts`), and can neither be linked as a shop alone nor move.
+ * answers that it holds books (`books-held.ts`), and can neither be linked as a shop alone nor move. The payroll's key
+ * goes only once no row of the payroll is left: a person it opens who stays would open for nobody, the way back included.
  *
  * It runs in a pod with 2 GiB that has the uploads read-only: everything it writes is in the folder of the bundle
  * (`workFolder`), and the store is never whole in memory.
@@ -25,6 +26,7 @@
  * the audit trail, whole. Each of those rows is read before and after.
  */
 import { createHash, randomBytes } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -34,14 +36,15 @@ import { mongoose } from 'db/connection'
 import { assertHomeIsHere, HomeElsewhereError } from 'db/home/home'
 import { AuditLog, BOOKS_IMPORT, BackupRun, Org } from 'db/models'
 import { recordAuditEntry, systemActor } from '../audit-log.service.js'
-import { bundledRow, buildBundle, verifyBundleInParts } from '../backup/backup-bundle.service.js'
+import { assertInsideBundleDir, bundleDir, bundledRow, buildBundle, verifyBundleInParts } from '../backup/backup-bundle.service.js'
 import { sealBundle, unsealBundle } from '../backup/backup-crypto.js'
 import { digest, idOfLine } from '../org-drop/org-drop.service.js'
 import { BOOKS_NEVER_CLONED } from '../org-clone/policy.js'
 import { clearVaultCache } from '../personal-data/personal-data.service.js'
-import { KEY_MODEL } from '../personal-data/sealed-paths.js'
+import { KEY_MODEL, PERSONAL_DATA_MODELS } from '../personal-data/sealed-paths.js'
 import { MAY_DIFFER, PARTS, compareBooks, compareDeclarations, compareTrialBalances, booksContentOf, digestOf, fieldsThatDiffer, type ProvenPart } from './books-proof.js'
 import { isImportedAsset } from './fixed-asset-register.js'
+import { LIVE_ROWS, runsOutAt, withoutBeat } from './live-rows.js'
 import { SALES_POSTING_RULES } from './posting-rule-seed.js'
 import { postingRulesOf } from './posting-rule.service.js'
 import { ENTRY_NUMBER_PREFIX, SHADOW_ENTRY_NUMBER_PREFIX, analyticRootDef, nameOfPath } from './registry.js'
@@ -108,14 +111,22 @@ export interface BooksOutReport extends BooksOutPlan {
   execute: boolean
   deleted: Record<string, number>
   left: number
+  /** What is left, by model. */
+  leftRows?: Record<string, number>
   /** Written by this run: the two files to copy off the machine, by path and sha256. */
   listed?: { bundle: { path: string; sha256: string }; list: { path: string; sha256: string } }
   /** Rows that were written after they were proven, while the run deleted: they stay, by model. */
   kept?: Record<string, number>
+  /** Rows of the payroll that were still there when its key was next: the run stopped, and the key stays. By model. */
+  keyHeld?: Record<string, number>
+  /** The rows a person has to settle before the run can end, by model and id: written or added since they were proven. */
+  settle?: Record<string, string[]>
+  /** What stopped it and what to do now, a line each: models, counts and ids only. */
+  words?: string[]
   /** The new home no longer holds what was proven, read again once the last row was gone. */
   homeChanged?: boolean
-  /** The store's other rows: how many were there before, and of them how many are gone, or were written meanwhile. */
-  untouched?: { rows: number; missing: number; changed: string[] }
+  /** The store's other rows: how many there were before, and by model those gone, those written meanwhile, and those a live shop writes by itself (`LIVE_ROWS`), which are no finding. */
+  untouched?: { rows: number; missing: Record<string, number>; changed: Record<string, number>; live: Record<string, number> }
   audited?: boolean
 }
 
@@ -310,7 +321,19 @@ async function idsOf(storeId: string): Promise<Record<string, string[]>> {
   return ids
 }
 
-/** Whether the new home has a backup that finished, and that began once the last row of its books was written. */
+/** The sha256 of a file read in parts, or null when there is none. */
+async function streamSha(path: string): Promise<string | null> {
+  const hash = createHash('sha256')
+  try {
+    for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw e
+  }
+  return hash.digest('hex')
+}
+
+/** Whether the new home has a backup that finished, that began once the last row of its books was written, and whose file is the recorded one. */
 async function homeBackup(homeId: string): Promise<{ backup?: BooksOutPlan['backup']; refusal?: string }> {
   let last = 0
   for (const name of BOOKS_OUT_MODELS) {
@@ -320,6 +343,11 @@ async function homeBackup(homeId: string): Promise<{ backup?: BooksOutPlan['back
   const run: any = await BackupRun.findOne({ orgId: homeId, kind: 'full', status: 'completed', artifactPruned: { $ne: true } }).sort({ startedAt: -1 }).lean()
   if (!run?.completedAt || !run.sha256) return { refusal: 'it has no finished backup of its own' }
   if (new Date(run.startedAt).getTime() <= last) return { refusal: `its last finished backup (${run.date}) began before the last row of its books was written` }
+  // ⚠ The record alone is no backup. The file is read again, as the bytes stand on the disk now.
+  const path = join(bundleDir(homeId), String(run.filename))
+  assertInsideBundleDir(homeId, path)
+  const sha = await streamSha(path)
+  if (sha !== run.sha256) return { refusal: `its last finished backup (${run.date}) is not to be relied on, its file is ${sha === null ? 'not there' : 'not the one it recorded'}: make a new one` }
   return { backup: { date: run.date, completedAt: new Date(run.completedAt).toISOString() } }
 }
 
@@ -352,6 +380,15 @@ interface Planned {
   begun: boolean
 }
 
+/** Rows by model and id, for a person: an id says nothing of what a row holds. */
+const byId = (rows: Record<string, string[]>) => Object.entries(rows).map(([name, ids]) => `${name} ${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ` and ${ids.length - 5} more` : ''}`).join('; ')
+
+/**
+ * What ends a run that has begun and met a row nobody proved. ⚠ Never a new bundle: it would be of a store half empty, and
+ * nothing in it would be the same as the home. ⚠ Nor a write in the home before the end: it must hold what was proven.
+ */
+const wayOn = (store: string, home: string) => `the run has begun, so never a new bundle. Write down what the row says, take it out of ${store} by its id, and run the same command again with the same bundle and list. Only once that has ended, write it into ${home}. Or take the way back (docs/guides/books-split-rollout.md §8)`
+
 /** Every guard, read-only, and everything that stands in the way at once. */
 async function planned(request: BooksOutRequest): Promise<Planned> {
   // Before anything else: the list goes beside the bundle.
@@ -382,9 +419,9 @@ async function planned(request: BooksOutRequest): Promise<Planned> {
   if (list && begun) {
     plan.resumes = { listedAt: list.manifest.listedAt, listed: listed.length, left: total }
     // The store has less than the home by now: what was proven is that the home holds what it held then, and still does.
-    if (homeDigest !== list.manifest.homeDigest) refuse('home_changed', `${home.slug} does not hold what it held when the run began: import the same files into it again, then go on`)
+    if (homeDigest !== list.manifest.homeDigest) refuse('home_changed', `${home.slug} does not hold what it held when the run began: import the same files into it again and make its backup, then go on with the same bundle and list`)
     const added = Object.entries(ids).filter(([name, of]) => { const was = new Set(list.manifest.ids[name] ?? []); return of.some(id => !was.has(id)) }).map(([name]) => name)
-    if (added.length) refuse('rows_added', `${store.slug} got rows since the run began that nothing has proven (${added.join(', ')})`)
+    if (added.length) refuse('rows_added', `${store.slug} got rows since the run began that nothing has proven (${added.join(', ')}): ${wayOn(store.slug, home.slug)}`)
   } else {
     const [parts, balances, declarations] = [compareBooks(await booksContentOf(storeId, storeId), homeContent), await compareTrialBalances(storeId, homeId), await compareDeclarations(storeId, homeId)]
     plan.proof = { parts, trialBalance: balances, declarations }
@@ -409,7 +446,7 @@ async function planned(request: BooksOutRequest): Promise<Planned> {
     bundleSha256 = fileSha(await readFile(request.bundlePath))
     if (list && list.manifest.bundleSha256 !== bundleSha256) throw new BooksOutError('other_run', 'the bundle is not the one the run began with')
     bundled = await booksInBundle(await opened(request.bundlePath, request.identity), storeId, refuse)
-    if (bundled) for (const [name, n] of Object.entries(await notAsBundled(storeId, ids, bundled))) refuse('bundle_stale', `${name}: ${n} row(s) that the bundle does not hold as they are now: take a new one`)
+    if (bundled) for (const [name, n] of Object.entries(await notAsBundled(storeId, ids, bundled))) refuse('bundle_stale', `${name}: ${n.length} row(s) that the bundle does not hold as they are now${begun ? ` (${byId({ [name]: n })}): ${wayOn(store.slug, home.slug)}` : ': take a new one'}`)
   }
   return { plan, ids, homeDigest, bundleSha256, bundled, list, begun }
 }
@@ -436,12 +473,12 @@ async function booksInBundle(clear: Buffer, storeId: string, refuse: (code: stri
 
 const asBundled = (name: string, doc: any, bundled: Bundled) => bundled.get(name)?.get(JSON.stringify(doc._id)) === digest(JSON.stringify(bundledRow(name, doc)))
 
-/** How many rows of each model are not in the bundle as they are now, read raw. */
-async function notAsBundled(storeId: string, ids: Record<string, string[]>, bundled: Bundled): Promise<Record<string, number>> {
-  const out: Record<string, number> = {}
+/** The rows of each model that are not in the bundle as they are now, by id, read raw. */
+async function notAsBundled(storeId: string, ids: Record<string, string[]>, bundled: Bundled): Promise<Record<string, string[]>> {
+  const out: Record<string, string[]> = {}
   for (const [name, list] of Object.entries(ids)) {
     if (!list.length) continue
-    for await (const doc of model(name).collection.find({ orgId: oid(storeId), ...filterOf(name) })) if (!asBundled(name, doc, bundled)) out[name] = (out[name] ?? 0) + 1
+    for await (const doc of model(name).collection.find({ orgId: oid(storeId), ...filterOf(name) })) if (!asBundled(name, doc, bundled)) (out[name] ??= []).push(String(doc._id))
   }
   return out
 }
@@ -450,21 +487,52 @@ export async function planBooksOut(request: BooksOutRequest): Promise<BooksOutPl
   return (await planned(request)).plan
 }
 
-// ── The run ─────────────────────────────────────────────────────────────────────────────────────
-
-/** The store's rows outside its books, each by a hash of its content. */
-async function othersOf(storeId: string): Promise<Map<string, string>> {
-  const out = new Map<string, string>()
-  for (const [name, m] of Object.entries(mongoose.models)) {
-    if (!m.schema.path('orgId') || BOOKS_NEVER_CLONED[name] || name === KEY_MODEL) continue
-    const skip = ALSO_THE_BOOKS[name]
-    for await (const doc of m.collection.find({ orgId: oid(storeId), ...(skip ? { $nor: [skip] } : {}) })) out.set(`${name} ${doc._id}`, digest(JSON.stringify(doc)))
+/** The rows of the payroll the store still holds, but for the key that opens them, by model. */
+async function payrollLeft(storeId: string): Promise<Record<string, number>> {
+  const out: Record<string, number> = {}
+  for (const name of PERSONAL_DATA_MODELS) {
+    const n = name === KEY_MODEL ? 0 : await model(name).countDocuments({ orgId: storeId })
+    if (n) out[name] = n
   }
   return out
 }
 
-/** What `notAsBundled` answers, for a person. */
-const byModel = (rows: Record<string, number>) => Object.entries(rows).map(([name, n]) => `${name} ${n}`).join(', ')
+// ── The run ─────────────────────────────────────────────────────────────────────────────────────
+
+/** A row outside the books: a hash of its content, of that without its beat, and when the database lets it go (`live-rows.ts`). */
+interface Other { hash: string; still?: string; goesAt?: number }
+
+/** The store's rows outside its books. */
+async function othersOf(storeId: string): Promise<Map<string, Other>> {
+  const out = new Map<string, Other>()
+  for (const [name, m] of Object.entries(mongoose.models)) {
+    if (!m.schema.path('orgId') || BOOKS_NEVER_CLONED[name] || name === KEY_MODEL) continue
+    const skip = ALSO_THE_BOOKS[name]
+    for await (const doc of m.collection.find({ orgId: oid(storeId), ...(skip ? { $nor: [skip] } : {}) })) {
+      const [rest, goesAt] = [withoutBeat(name, doc), runsOutAt(name, doc)]
+      out.set(`${name} ${doc._id}`, { hash: digest(JSON.stringify(doc)), ...(rest ? { still: digest(JSON.stringify(rest)) } : {}), ...(goesAt === null ? {} : { goesAt }) })
+    }
+  }
+  return out
+}
+
+/** What became of the store's other rows: nothing for one that is as it was. */
+function sinceThen(before: ReadonlyMap<string, Other>, after: ReadonlyMap<string, Other>): NonNullable<BooksOutReport['untouched']> {
+  const out = { rows: before.size, missing: {} as Record<string, number>, changed: {} as Record<string, number>, live: {} as Record<string, number> }
+  for (const [key, was] of before) {
+    const now = after.get(key)
+    if (now?.hash === was.hash) continue
+    const name = key.split(' ')[0]
+    const itself = LIVE_ROWS[name] === 'comes_and_goes' || (now ? was.still !== undefined && now.still === was.still : was.goesAt !== undefined && was.goesAt <= Date.now())
+    const into = itself ? out.live : now ? out.changed : out.missing
+    into[name] = (into[name] ?? 0) + 1
+  }
+  return out
+}
+
+/** Counts by model, for a person. */
+export const byModel = (rows: Record<string, number>) => Object.entries(rows).map(([name, n]) => `${name} ${n}`).join(', ')
+const lengths = (rows: Record<string, string[]>): Record<string, number> => Object.fromEntries(Object.entries(rows).map(([name, list]) => [name, list.length]).filter(([, n]) => n))
 
 /**
  * Takes the books out. `list` writes only the list of what goes, beside the bundle, once nothing stands in the way; an
@@ -499,16 +567,27 @@ export async function booksOut(request: BooksOutRequest & { execute: boolean; li
 
   const before = await othersOf(storeId)
   await request.log?.('proven: both are read once more before the first row goes')
-  const late = await notAsBundled(storeId, ids, bundled!)
+  const written = await notAsBundled(storeId, ids, bundled!)
+  const late = lengths(written)
   const nowIds = await idsOf(storeId)
   for (const name of BOOKS_OUT_MODELS) if (!late[name] && nowIds[name].length !== ids[name].length) late[name] = Math.abs(nowIds[name].length - ids[name].length)
-  if (Object.keys(late).length) throw new BooksOutError('store_changed', `${plan.store.slug} was written while it was being compared (${byModel(late)}): take a new bundle once nothing writes`)
+  if (Object.keys(late).length) throw new BooksOutError('store_changed', `${plan.store.slug} was written while it was being compared (${byModel(late)}): ${begun ? `${byId(written)}: ${wayOn(plan.store.slug, plan.home.slug)}` : 'take a new bundle once nothing writes'}`)
   if (digestOf(await booksContentOf(plan.home.id, storeId)) !== homeDigest) throw new BooksOutError('home_changed', `${plan.home.slug} changed while it was being compared: nothing may write in it. Compare again`)
 
   const deleted: Record<string, number> = {}
-  const kept: Record<string, number> = {}
+  const kept: Record<string, string[]> = {}
+  let keyHeld: Record<string, number> | undefined
   for (const name of BOOKS_OUT_MODELS) {
     if (!ids[name].length) continue
+    if (name === KEY_MODEL) {
+      // ⚠ Asked now, of the database, and never of what this run has kept: a person may have been added since.
+      const sealed = await payrollLeft(storeId)
+      if (Object.keys(sealed).length) {
+        keyHeld = sealed
+        await request.log?.(`${KEY_MODEL}: NOT taken, ${byModel(sealed)} of the payroll left: stopped here`)
+        break
+      }
+    }
     let count = 0
     for (let i = 0; i < ids[name].length; i += 1000) {
       // Each row only as the bundle holds it: read again, and gone only in the version that was read.
@@ -517,19 +596,30 @@ export async function booksOut(request: BooksOutRequest & { execute: boolean; li
       const versions = [...new Map(same.map(doc => [String(doc.updatedAt?.getTime?.()), doc.updatedAt ?? null])).values()]
       const gone = same.length ? (await model(name).deleteMany({ orgId: storeId, _id: { $in: same.map(doc => doc._id) }, updatedAt: { $in: versions } })).deletedCount : 0
       count += gone
-      if (batch.length - gone) kept[name] = (kept[name] ?? 0) + batch.length - gone
+      // Read again: a row that another run of this command took meanwhile was not kept.
+      if (batch.length - gone) for (const row of await model(name).collection.find({ orgId: oid(storeId), _id: { $in: batch.map(doc => doc._id) } }, { projection: { _id: 1 } }).toArray()) (kept[name] ??= []).push(String(row._id))
     }
     deleted[name] = count
-    await request.log?.(`${name}: ${count} deleted${kept[name] ? `, ${kept[name]} KEPT: written since they were proven` : ''}`)
+    await request.log?.(`${name}: ${count} deleted${kept[name] ? `, ${kept[name].length} KEPT: written since they were proven` : ''}`)
   }
   clearVaultCache(storeId)
 
-  const left = Object.values(await idsOf(storeId)).flat().length
+  const leftIds = await idsOf(storeId)
+  const left = Object.values(leftIds).flat().length
+  const settle: Record<string, string[]> = {}
+  for (const [name, now] of Object.entries(leftIds)) {
+    const was = new Set(manifest.ids[name] ?? [])
+    const rows = now.filter(id => !was.has(id) || kept[name]?.includes(id))
+    if (rows.length) settle[name] = rows
+  }
   const homeChanged = digestOf(await booksContentOf(plan.home.id, storeId)) !== homeDigest
-  const after = await othersOf(storeId)
-  const missing = [...before.keys()].filter(key => !after.has(key)).length
-  const changed = [...new Set([...before].filter(([key, hash]) => after.has(key) && after.get(key) !== hash).map(([key]) => key.split(' ')[0]))].sort()
-  const report: BooksOutReport = { ...plan, execute: true, deleted, left, kept, homeChanged, untouched: { rows: before.size, missing, changed } }
+  const report: BooksOutReport = {
+    ...plan, execute: true, deleted, left, leftRows: lengths(leftIds), kept: lengths(kept), homeChanged, untouched: sinceThen(before, await othersOf(storeId)),
+    ...(keyHeld ? { keyHeld } : {}), ...(Object.keys(settle).length ? { settle } : {}), words: [],
+  }
+  if (keyHeld) report.words!.push(`the key of the payroll was NOT taken, and the run stopped before it: ${byModel(keyHeld)} of the payroll left, which nothing else opens`)
+  if (report.settle) report.words!.push(`written or added after they were proven, and KEPT: ${byId(settle)}`, wayOn(plan.store.slug, plan.home.slug))
+  else if (left) report.words!.push('nothing that is left was written since it was proven: run the same command again with the same bundle and list')
   if (left) return report
 
   // One entry of a run, however often it is run: the trail itself says whether it is there.

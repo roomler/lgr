@@ -434,9 +434,9 @@ wants the slug and the id, and both must match.
 | `trial_balance_differs`, `declarations_differ` | what they say, by year and by month |
 | `made_by_a_person` | an entry by hand, a group decided by the accountant, a cost she set, an asset, a payslip…: decide it with her, then make it in `<new>` or take it out by hand |
 | `pointed_at` | a document of the shop names a row that would go |
-| `home_has_no_backup` | `<new>` has no finished full backup that began after the last row of its books was written |
-| `store_changed`, `home_changed` | something was written between the proof and the first row that would go: nothing went. Find what writes, then a new bundle and a new list |
-| `home_changed`, `rows_added` of a run that was cut | `<new>` lost or changed a row, or `<home>` got one, since it began. Import the same files into `<new>` again and make its backup; for rows in `<home>`, take the way back below and begin again |
+| `home_has_no_backup` | `<new>` has no finished full backup that began after the last row of its books was written, or the file of the last one is not there or not the one its record says: make a new one |
+| `store_changed`, `home_changed` | something was written between the proof and the first row that would go: this run took nothing. Find what writes. When no row had gone before either: a new bundle and a new list |
+| the same, `rows_added` or `bundle_stale` **of a run that has begun** | ⚠ never a new bundle. `<new>` lost or changed a row: import the same files into it again and make its backup, then the same command. A row in `<home>` was written or added: "A row that stayed" below |
 | `no_bundle`, `bundle_…` | the sealed bundle is missing, does not open, is another org's, or is older than a row |
 | `work_folder` | nothing can be written in the folder of the bundle. In the ops pod the uploads are read-only: leave `--out` away |
 | `no_list`, `list_stale`, `list_unreadable` | the list of what goes is missing, was written of other rows, or is cut: `--list` again, or, once a run has begun, put the copy back |
@@ -464,12 +464,22 @@ It ends before the night's runs (the shadow posting, the test copies). In this o
 4. **The list, and both files off the machine.** The dry run with `--bundle <path> --identity <private key file> --list` says
    `Nothing stands in the way.` and writes the list of what goes beside the bundle (`….books-out.json`). ⚠ In a pod both go with
    the pod, and a store left half empty with no list can only be filled again. So copy both to another machine and take the
-   checksums THERE (`sha256sum`): they are the two the command printed.
+   checksums THERE (`sha256sum`). The command prints only the first 8 characters of each: enough to compare a copy by, and
+   the whole is only in the file that was copied.
    Then the same with `--execute --copied-bundle <sha256> --copied-list <sha256>` in place of `--list`. Everything is asked again,
    and both orgs are read once more before the first row goes. It ends with `left of the books: 0` and `0 of them missing now`.
+   `written by the live shop itself (…): counted, no finding` may stand under it: the till's hold of its printer, a desktop's
+   heartbeat, a code that ran out (a closed list, `live-rows.ts`).
    **Cut short**, it is run again with the same bundle, list and checksums, and goes on; a dry run says how much is left. If the
-   machine went too, put both copies back under the same names first. **Exit 3** with `KEPT` or `no longer holds`: a row was
-   written while the run deleted. It stayed, and is named by its model; settle it, and run the same again.
+   machine went too, put both copies back under the same names first. **Exit 3** says why: a row of the books
+   stayed (below), a row of the shop is `missing now` and its model is named (stop, and find what took it), or `<new>` `no longer
+   holds what was proven` (import the same files into it again, make its backup, run the same command).
+   **A row that stayed (`KEPT`).** Someone wrote or added it while the rows went, so nobody proved that `<new>` has it. It is
+   named by its model and its id. ⚠ Never a new bundle: it would be of a store half empty, and nothing in it the same as
+   `<new>`. In this order: write down what the row says; take that one row out of `<home>` by its id; run the same command
+   again, with the same bundle and list. Only once that has ended, write what it said into `<new>`: before, `<new>` would not be
+   what was proven (`home_changed`). ⚠ **While one row of the payroll is left, its key is not taken**, and the run stops there
+   (`the key of the payroll was NOT taken`): the person still opens, and the way back below goes through from there too.
 5. The link: step 1's command without `--create` and `--home-only`, a dry run, then `--execute`.
 6. The nightly: `BOOKS_NIGHTLY_ORGS=<new>,<store>`, and `nightly.ts --dry --local` (step 9).
 7. The move's preflight, asked again: `not_books` and `personal_data_stays` pass.

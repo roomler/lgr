@@ -1,7 +1,7 @@
 ---
 paths:
   - "packages/services/src/biz/accounting-books/{link-books,books-out}.service.ts"
-  - "packages/services/src/biz/accounting-books/{books-proof,books-held,group-cost.service}.ts"
+  - "packages/services/src/biz/accounting-books/{books-proof,books-held,live-rows,group-cost.service}.ts"
   - "packages/services/src/biz/org-clone/**"
   - "packages/services/src/biz/payroll/bg/import.service.ts"
   - "packages/api/src/payroll/controllers/import.controller.ts"
@@ -57,6 +57,17 @@ Why each rule exists: [`docs/history/accounting.md`](../../../docs/history/accou
 - ⚠ **A row goes only as the bundle holds it.** Both orgs are read once more right before the first row goes, each row again
   as it goes, and the home after the last. A new model `books-out` takes is compared by a part of `PARTS`, or the run
   refuses it (`unproven_rows`), or `NEVER_PROVEN` says why not.
+
+- ⚠ **The payroll's key goes only once no row of the payroll is left**, asked of the database right before it: a person who
+  stays, written or added meanwhile, would open for nobody, and the way back would stop at `personal_data_locked`.
+
+- ⚠ **Once a row has gone, never a new bundle**: it is of a store half empty, and the proof then differs everywhere. The row
+  that stayed is taken out by its id, the same command goes on, and only after its end is that row written into the home. A
+  new refusal of a run that has begun says so (`wayOn`).
+
+- ⚠ **What a live shop writes by itself is a closed list** (`live-rows.ts#LIVE_ROWS`), counted and said, no finding: a hold
+  of a device, a heartbeat's own fields, a row the database lets go once its time has come. A new model of an org with an
+  expiry index joins it, or `books-out-live-rows.test.ts` fails. A document of the shop never does.
 
 - ⚠ **`books-out` runs in the ops pod: 2 GiB, and the uploads read-only.** All it writes is in the folder of the bundle,
   tried first; the store is never whole in memory (`buildBundle`'s `workDir`, `verifyBundleInParts`). The pod's folder goes
