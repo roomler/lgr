@@ -7,7 +7,7 @@ import { PRINTER_AWAY } from 'services/biz/cash-register/unsent-sale'
 import { createApiApp } from '../../../api/src/api.js'
 import { autoCloseDevice } from '../../../api/src/invoicing/lib/auto-close-device'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { allowSalesWithoutPrinter, createTestFiscalDevice } from '../helpers/factories'
+import { allowSalesWithoutPrinter, createTestFiscalDevice, TEST_ORG_TIME_ZONE } from '../helpers/factories'
 import { forgetDevices, reconnect, tillWorld, type TillWorld } from '../helpers/till-world'
 import { sessionOf, until } from '../helpers/receipt-world'
 import { dead, opens, print, printNoneByHand, printed, printedBefore, read } from '../helpers/unsent-world'
@@ -69,7 +69,7 @@ describe('a sale made while the printer is away, where that is allowed (#1712)',
     expect((await row(w, id)).fiscal).toMatchObject({ notSent: true, printerAway: true, failedReceipt: true, printableBy: String(w.user._id) })
     const failed = (await w.call('GET', '/cash-register/documents?fiscalState=failed')).json.rows
     expect(failed.map((r: any) => r.id)).toEqual([id])
-    const digest: any = await buildDailyDigest(w.orgId, localDayOf(new Date()))
+    const digest: any = await buildDailyDigest(w.orgId, localDayOf(new Date(), TEST_ORG_TIME_ZONE))
     expect(digest.receipts.rows.map((r: any) => r.id)).toEqual([id])
   }, 60_000)
 
@@ -326,7 +326,7 @@ describe('a warehouse where LGR never printed a fiscal receipt (#1712, the rulin
     const rows = await Promise.all(docs.map(d => row(w, String(d._id))))
     const failed = (await w.call('GET', '/cash-register/documents?fiscalState=failed')).json.rows
     const closed = await w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: seen.expected.cash } })
-    const digest: any = await buildDailyDigest(w.orgId, localDayOf(new Date()))
+    const digest: any = await buildDailyDigest(w.orgId, localDayOf(new Date(), TEST_ORG_TIME_ZONE))
     return {
       answers: sales.map(s => [s.status, s.json.receiptCode, s.json.receiptError, s.json.transaction.fiscal]),
       registers: docs.map(({ register: g }) => [g.isFiscal, g.fiscal, g.fiscalDeviceNumber, g.unp, g.receiptError, g.printerAway]),
