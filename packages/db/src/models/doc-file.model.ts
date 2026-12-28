@@ -44,6 +44,8 @@ export interface IDocFile extends Document {
   status: DocFileStatus
   committedTarget?: 'invoice' | 'movement' | 'compare'
   committedIds: Types.ObjectId[]
+  /** #1714: the supplier (or customer) the booking named as it was made: another one there now was put by a person. */
+  committedContactId?: Types.ObjectId
   markers?: string[]          // idempotency markers of the booked movements (Phase 3 reconcile key)
   /** The bytes that were actually booked. A later version whose checksum differs from this one is a
    *  booking that no longer matches its document — see `staleBooking`. */
@@ -99,6 +101,8 @@ const docFileSchema = new Schema<IDocFile>(
     status: { type: String, default: 'uploaded' },
     committedTarget: { type: String, enum: ['invoice', 'movement', 'compare'] },
     committedIds: [{ type: Schema.Types.ObjectId }],
+    // No `ref`: it is what was, and keeps no contact from being deleted. Not selected: no list of Files says it.
+    committedContactId: { type: Schema.Types.ObjectId, select: false },
     markers: [{ type: String }],
     committedChecksum: { type: String },
     committedVersion: { type: Number },

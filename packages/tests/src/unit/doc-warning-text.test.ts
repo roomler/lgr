@@ -7,7 +7,7 @@ import { VAT_UNSURE, averageKeptWarning, averageOffWarning, billCurrencyWarning,
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
 import { HIDDEN_CONVERSION } from 'services/biz/doc-import/conversion'
-import { PAPER_UNSURE, SUPPLIER_UNSURE } from 'services/biz/doc-import/dedupe'
+import { OWN_UNSURE, PAPER_UNSURE, SUPPLIER_UNSURE } from 'services/biz/doc-import/dedupe'
 import { ALREADY_HERE, tillFor } from 'services/biz/doc-import/duplicate-view'
 import { DocClaimLostError, DocFileBusyError } from 'services/biz/files/doc-claim'
 import { TransactionContendedError } from 'services/biz/transaction'
@@ -52,14 +52,14 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     // Every word `dedupe.ts` can put behind the question (and a status of a query, which is none).
     const text = source('services/src/biz/doc-import/dedupe.ts'), said = new Set([...text.matchAll(/, '([a-z ]+)'\]|&& '([a-z ]+)'|\? '((?:no supplier|the) number[a-z ]+)'/g)].map(m => m[1] ?? m[2] ?? m[3]))
     expect([...said].filter(w => w !== 'cancelled').sort()).toEqual(Object.keys(DIFFERS_WORDS).sort())
-    for (const [q, key] of [[PAPER_UNSURE, 'paperUnsure'], [SUPPLIER_UNSURE, 'supplierUnsure']]) for (const said of [`${q}: supplier name, total (BILL-7)`, `${q}: supplier name, total — BILL-7`]) {
+    for (const [q, key] of [[PAPER_UNSURE, 'paperUnsure'], [SUPPLIER_UNSURE, 'supplierUnsure'], [OWN_UNSURE, 'ownUnsure']]) for (const said of [`${q}: supplier name, total (BILL-7)`, `${q}: supplier name, total — BILL-7`]) {
       expect(warningKey(said)).toEqual({ key, params: { number: 'BILL-7', differs: 'supplier name, total' } })
       expect(warningText(said, (k, p) => (p.differs ? `<${k}> ${p.number} ${p.differs}` : `<${k}>`))).toBe(`<docImport.warn.${key}> BILL-7 <docImport.differs.supplierName>, <docImport.differs.total>`)
     }
     for (const l of ['en', 'bg', 'de', 'mk']) {
       const { docImport, files } = JSON.parse(source(`ui-shared/src/locales/${l}.json`))
       expect([l, Object.keys(docImport.differs).sort()]).toEqual([l, Object.values(DIFFERS_WORDS).sort()])
-      expect([l, ...['supplierUnsure', 'paperUnsure', 'supplierUnsureHere'].map(k => docImport.warn[k].includes(files.batch.allowDuplicate))]).toEqual([l, true, false, false])
+      expect([l, ...['supplierUnsure', 'ownUnsure', 'paperUnsure', 'supplierUnsureHere'].map(k => docImport.warn[k].includes(files.batch.allowDuplicate))]).toEqual([l, true, true, false, false])
     }
   })
 
@@ -207,6 +207,8 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     expect(reconcileRefusedText({ refused: 'no_cost', reference: '42', error: 'English' }, t)).toBe('42: <files.reconcile.noCost>')
     expect(reconcileRefusedText({ refused: 'other', error: 'English' }, t)).toBe('English')
     expect(reconcileRefusedText({ blocked: true, unmatchedLines: 2 }, t)).toContain('files.reconcile.unmatchedBlock')
+    // #1713: nobody said yet whose another movement of its number is.
+    expect(reconcileRefusedText({ blocked: true, unmatchedLines: 0, others: [{ whose: 'mine' }, { whose: null }] }, t)).toContain('files.reconcile.whoseFirst')
     expect(reconcileRefusedText({}, t)).toBeNull()
     for (const [view, answer] of [['DocumentsView', 'res'], ['FileUploadView', 'data']]) {
       expect(readFileSync(join(PACKAGES, `web/src/modules/files/views/${view}.vue`), 'utf8').replaceAll('\r\n', '\n')).toMatch(new RegExp(`const notBooked = reconcileRefusedText\\(${answer}, t\\)\\n +if \\(notBooked\\) (?:\\{ )?showError\\(notBooked\\)`))

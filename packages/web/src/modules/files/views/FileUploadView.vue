@@ -166,6 +166,7 @@
             <v-chip size="small" color="info" label>{{ $t('files.reconcile.updates') }}: {{ current._reconcile?.updates || 0 }}</v-chip>
             <v-chip size="small" color="error" label>{{ $t('files.reconcile.deletes') }}: {{ current._reconcile?.deletes || 0 }}</v-chip>
           </div>
+          <reconcile-others :others="current._reconcile?.others" :unrecorded="current._reconcile?.unrecorded" :executed="current._reconcile?.executed" :disabled="current._busy" @answer="reconcile(current, false, !!current._reconcileTake, $event)" />
           <v-alert v-if="current._reconcile?.otherStore" type="error" density="compact" variant="tonal" data-testid="reconcile-other-store">
             {{ reconcileRefusedText(current._reconcile, t) }}
           </v-alert>
@@ -201,17 +202,17 @@
           <v-checkbox
             v-if="current._reconcile?.statedCosts && !current._reconcile.executed"
             :model-value="!!current._reconcileTake" :label="$t('files.reconcile.takeCosts', { n: current._reconcile.statedCosts }, current._reconcile.statedCosts)" :disabled="current._busy"
-            density="compact" hide-details class="mb-3" data-testid="reconcile-take-costs" @update:model-value="reconcile(current, false, !!$event)"
+            density="compact" hide-details class="mb-3" data-testid="reconcile-take-costs" @update:model-value="reconcile(current, false, !!$event, current._reconcile.others)"
           />
         </v-card-text>
         <v-card-actions class="flex-wrap">
           <v-spacer />
           <v-btn variant="text" @click="reconcileDialog = false">{{ $t('common.close') }}</v-btn>
           <v-btn
-            v-if="!current._reconcile?.executed && current._reconcile?.deltas?.length"
-            v-cap="'files.manage'"
+            v-if="!current._reconcile?.executed && bookable(current._reconcile)"
+            v-cap="'files.manage'" :disabled="unanswered(current._reconcile)"
             color="deep-purple" :loading="current._busy" prepend-icon="mdi-database-sync"
-            @click="reconcile(current, true, !!current._reconcileTake)"
+            @click="reconcile(current, true, !!current._reconcileTake, current._reconcile.others)"
           >{{ $t('files.reconcile.execute') }}</v-btn>
         </v-card-actions>
       </v-card>
@@ -233,6 +234,8 @@ import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, shownWarnings, statedCosts, storedPrice } from 'ui-shared/composables/useDocImport'
+import ReconcileOthers from '../components/ReconcileOthers.vue'
+import { bookable, othersQuery, unanswered, type OtherMovement } from '../reconcile-others'
 import { kindText, notComparedText, asksSupplier, reconcileRefusedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import BookedNotices, { type BookedNotice } from '../components/BookedNotices.vue'
@@ -376,10 +379,10 @@ async function commit(item: any) {
   } finally { item._busy = false }
 }
 
-async function reconcile(item: any, execute = false, take = false) {
+async function reconcile(item: any, execute = false, take = false, others?: OtherMovement[]) {
   item._busy = true
   try {
-    const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/reconcile?execute=${execute}${take ? '&takeStatedCosts=true' : ''}`)
+    const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/reconcile?execute=${execute}${take ? '&takeStatedCosts=true' : ''}${othersQuery(others)}`)
     item._reconcileTake = take
     item._reconcile = data
     current.value = item

@@ -425,11 +425,12 @@
           <v-alert v-if="reconcileResult?.warnings?.length" type="warning" variant="tonal" density="compact" class="mb-3">
             <div v-for="(w, i) in reconcileResult.warnings" :key="i">{{ warningText(w, t) }}</div>
           </v-alert>
+          <reconcile-others :others="reconcileResult?.others" :unrecorded="reconcileResult?.unrecorded" :executed="reconcileResult?.executed" :disabled="busy" @answer="reconcileOne(reconcileDoc, reconcileTake, $event)" />
           <!-- What the version does is read again with it: the table then says what a person is about to book. -->
           <v-checkbox
             v-if="reconcileResult?.statedCosts && !reconcileResult.executed"
             :model-value="reconcileTake" :label="$t('files.reconcile.takeCosts', { n: reconcileResult.statedCosts }, reconcileResult.statedCosts)" :disabled="busy"
-            density="compact" hide-details class="mb-3" data-testid="reconcile-take-costs" @update:model-value="reconcileOne(reconcileDoc, !!$event)"
+            density="compact" hide-details class="mb-3" data-testid="reconcile-take-costs" @update:model-value="reconcileOne(reconcileDoc, !!$event, reconcileResult.others)"
           />
           <v-alert v-if="reconcileResult?.otherStore" type="error" variant="tonal" density="compact" data-testid="reconcile-other-store">
             {{ reconcileRefusedText(reconcileResult, t) }}
@@ -473,7 +474,7 @@
           <v-spacer />
           <v-btn variant="text" @click="reconcileOpen = false">{{ $t(reconcileResult?.executed ? 'common.close' : 'common.cancel') }}</v-btn>
           <v-btn
-            v-if="(reconcileResult?.deltas || []).length && !reconcileResult?.unmatchedLines && !reconcileResult?.executed" color="deep-purple" variant="flat"
+            v-if="bookable(reconcileResult) && !reconcileResult?.unmatchedLines && !reconcileResult?.executed" color="deep-purple" variant="flat" :disabled="unanswered(reconcileResult)"
             :loading="busy" prepend-icon="mdi-sync" @click="applyReconcile"
           >{{ $t('files.reconcile.execute') }}</v-btn>
         </v-card-actions>
@@ -486,6 +487,8 @@
 
 <script setup lang="ts">
 import { formatDateTime } from 'ui-shared/format'
+import ReconcileOthers from '../components/ReconcileOthers.vue'
+import { bookable, othersQuery, unanswered, type OtherMovement } from '../reconcile-others'
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -800,10 +803,10 @@ function canReconcile(item: any) {
  * Always previewed first: the dry run names the per-product delta, and nothing is written until the
  * user confirms it. Committing instead would double-book — the original movement is still there.
  */
-async function reconcileOne(item: any, take = false) {
+async function reconcileOne(item: any, take = false, others?: OtherMovement[]) {
   busy.value = true
   try {
-    const preview = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/reconcile?execute=false${take ? '&takeStatedCosts=true' : ''}`, {})
+    const preview = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/reconcile?execute=false${take ? '&takeStatedCosts=true' : ''}${othersQuery(others)}`, {})
     reconcileTake.value = take
     reconcileDoc.value = item
     reconcileResult.value = preview
@@ -815,7 +818,7 @@ async function applyReconcile() {
   if (!reconcileDoc.value) return
   busy.value = true
   try {
-    const res = await runJob(`${appStore.orgUrl()}/files/${reconcileDoc.value.docFileId}/reconcile?execute=true${reconcileTake.value ? '&takeStatedCosts=true' : ''}`, {})
+    const res = await runJob(`${appStore.orgUrl()}/files/${reconcileDoc.value.docFileId}/reconcile?execute=true${reconcileTake.value ? '&takeStatedCosts=true' : ''}${othersQuery(reconcileResult.value?.others)}`, {})
     reconcileResult.value = res
     const notBooked = reconcileRefusedText(res, t)
     if (notBooked) { showError(notBooked); return }

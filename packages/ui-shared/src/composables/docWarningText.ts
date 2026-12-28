@@ -101,6 +101,8 @@ const ROWS: Row[] = [
   // #1700: one of its number is here, and nobody can tell whose, or whether it is this one; the last where its number is not said.
   ['supplierUnsure', /^a document with this number is here, and it could not be told whether its supplier is the same(?:: (?<differs>[a-z ,]+?))? (?:\(|— )(?<number>[^)]+)\)?$/],
   ['paperUnsure', /^a document with this number is here, and it may be this same paper(?:: (?<differs>[a-z ,]+?))? (?:\(|— )(?<number>[^)]+)\)?$/],
+  // #1714: the booking of the file's own row, moved to another supplier or given another number by a person since.
+  ['ownUnsure', /^an earlier version of this file is booked, and what it booked says something else now(?:: (?<differs>[a-z ,]+?))? (?:\(|— )(?<number>[^)]+)\)?$/],
   ['supplierUnsureHere', /^a document with this number is here, and it could not be told whether its supplier is the same$/],
   // #1563, `doc-import/standing.ts`: what is in the system and not whole, in the review and in the import's answer.
   ['partDraft', /^imported as a draft, its goods have not moved (?:\(|— )(?<number>[^)]+)\)?$/],
@@ -127,7 +129,7 @@ export function warningKey(warning: string): { key: string; params: Record<strin
 }
 
 /** #1700: the review asks whose document this is: it is not said to be in the system already. */
-export const asksSupplier = (warnings: string[] | null | undefined): boolean => !!warnings?.some(w => /^(?:supplier|paper)Unsure/.test(warningKey(w)?.key ?? ''))
+export const asksSupplier = (warnings: string[] | null | undefined): boolean => !!warnings?.some(w => /^(?:supplier|paper|own)Unsure/.test(warningKey(w)?.key ?? ''))
 
 /** What differs between the two papers of such a question, or is not known (`dedupe.ts#senders`): its words are under `docImport.differs`. */
 const DIFFERS: Record<string, string> = {
@@ -176,10 +178,11 @@ export function refusedText(r: { refused?: string; reference?: string; guessed?:
 }
 
 /** Why a reconcile that was to book booked nothing (`doc-reconcile.service.ts`), or null: a cost the role is not shown (#1593), or lines not read. */
-export function reconcileRefusedText(r: { refused?: string; reference?: string; error?: string; blocked?: boolean; unmatchedLines?: number; otherStore?: { booked: string; named: string } }, t: (key: string, params: Record<string, any>) => string): string | null {
+export function reconcileRefusedText(r: { refused?: string; reference?: string; error?: string; blocked?: boolean; unmatchedLines?: number; otherStore?: { booked: string; named: string }; others?: Array<{ whose: string | null }> }, t: (key: string, params: Record<string, any>) => string): string | null {
   // Its own sentence: there is no import to repeat, and what is booked is the difference.
   if (r.refused === 'no_cost') return `${r.reference ? `${r.reference}: ` : ''}${t('files.reconcile.noCost', {})}`
   if (r.refused) return refusedText(r, t)
   if (r.otherStore) return t('files.reconcile.otherStore', { ...r.otherStore, force: t('files.delete.optForce', {}), duplicate: t('files.batch.allowDuplicate', {}) })
+  if (r.blocked && r.others?.some(o => !o.whose)) return t('files.reconcile.whoseFirst', {})
   return r.blocked ? t('files.reconcile.unmatchedBlock', { n: r.unmatchedLines ?? 0 }) : null
 }
