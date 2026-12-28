@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { heapStats } from 'bun:jsc'
 import { Elysia, t } from 'elysia'
 import { config } from 'config'
-import { ANONYMOUS, boundedBodies, boundedSockets, IMPORTS, LISTS, Share, SIGNED } from '../../../api/src/lib/request-bodies.js'
+import { ANONYMOUS, boundBodies, boundedSockets, IMPORTS, LISTS, Share, SIGNED } from '../../../api/src/lib/request-bodies.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 
 /**
@@ -27,7 +27,7 @@ beforeAll(async () => {
   token = tokenOf('u1')
   const saw = (what: string) => (c: any) => { reached.push(what); return { got: typeof c.body } }
   app = new Elysia()
-    .wrap(boundedBodies)
+    .use(boundBodies)
     .onError(spaErrorHandler(null))
     .post('/api/auth/login', saw('login'), { body: t.Object({ email: t.String() }) })
     .post('/api/optional', saw('optional'), { body: t.Optional(t.Any()) })
@@ -297,6 +297,6 @@ describe('all requests together', () => {
 
 it('the server has both around everything it answers', () => {
   const source = readFileSync(join(import.meta.dir, '../../../api/src/unified.ts'), 'utf8').replaceAll('\r', '')
-  expect(source).toMatch(/\.wrap\(countHandlers\)[^.]*\n(?:\s*\/\/.*\n)*\s*\.wrap\(boundedBodies\)/)
+  expect(source).toMatch(/\.wrap\(countHandlers\)[^.]*\n(?:\s*\/\/.*\n)*\s*\.use\(boundBodies\)/)
   expect(source).toMatch(/app\.listen\(\{[^}]*websocket: boundedSockets/)
 })

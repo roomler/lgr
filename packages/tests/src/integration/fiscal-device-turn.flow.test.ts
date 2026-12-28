@@ -118,13 +118,19 @@ describe('a slow Z-report (FR-09), in either order', () => {
     const w = await tillWorld(app)
     const clerk = await clerkSession(w)
     const held = gate()
-    w.sim!.beforeCommand = cmd => (cmd === 0x45 ? held.closed : undefined)
+    let atDevice = false
+    w.sim!.beforeCommand = (cmd) => {
+      if (cmd !== 0x45) return
+      atDevice = true
+      return held.closed
+    }
 
     const closing = close(w)
-    await until(() => w.sim!.frames > 0 && !!w.sim!.beforeCommand, 'the Z to reach the device')
-    await new Promise(r => setTimeout(r, 50))
+    // The Z itself, never any frame and a while: on a slow machine the sale went first.
+    await until(() => atDevice, 'the Z to reach the device')
     const sale = clerkSale(w, clerk, 1)
-    await new Promise(r => setTimeout(r, 100))
+    // Alone, a sale reaches the device in some 100 ms.
+    await new Promise(r => setTimeout(r, 400))
     // Behind the Z: not a command of the sale has reached the device.
     expect(w.sim!.executed.some(c => c.cmd === 0x90)).toBe(false)
     held.open()

@@ -46,6 +46,7 @@
         </v-alert>
         <v-alert v-else type="error" variant="tonal" density="compact" role="alert" data-testid="new-product-error">{{ error }}</v-alert>
       </div>
+      <LongWait :busy="saving" class="px-4 pt-1" />
       <v-card-actions>
         <v-spacer />
         <v-btn variant="text" data-testid="new-product-cancel" @click="close">{{ $t('common.cancel') }}</v-btn>
@@ -62,6 +63,7 @@ import { useProductForm } from '../../composables/product-form/useProductForm'
 import { PRODUCT_FORM_TABS, type ProductFormTab } from '../../composables/product-form/tabs'
 import { createProductFromLine } from '../../composables/product-form/product-form-api'
 import ProductFormTabs from './ProductFormTabs.vue'
+import LongWait from '../LongWait.vue'
 
 /**
  * Where an article made from a line lands until it is recategorised: the server's default (`quick-product.service`),

@@ -139,6 +139,7 @@
     "./components/LineColumnPickerDialog": "./src/components/LineColumnPickerDialog.vue",
     "./components/LineColumnPickerDialog.vue": "./src/components/LineColumnPickerDialog.vue",
     "./components/EmptyState": "./src/components/EmptyState.vue",
+    "./components/LongWait.vue": "./src/components/LongWait.vue",
     "./components/ListLoadError.vue": "./src/components/ListLoadError.vue",
     "./components/EmptyState.vue": "./src/components/EmptyState.vue",
     "./components/StatCard": "./src/components/StatCard.vue",

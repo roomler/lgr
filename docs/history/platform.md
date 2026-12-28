@@ -37,6 +37,23 @@ its signature can be), a mirror's page. Left as they are, with the reason: the c
 1 MB), a query's and a cookie's JSON (Bun takes 16 KB of headers), Stripe's webhook (text, parsed after its signature),
 a request to an org's address (passed on unread to the org's server, which has the same gate).
 
+## A request that says no length, and the time of one that waits (2026-12-28, FR-29.37, #1758)
+
+The tunnel drops `content-length`, so every request through an org's address was counted as the largest there may be: one
+small upload held the whole share for files until its route had answered. Now such a body takes its place a MiB at a time
+as it comes (`Share#asItComes`). The tunnel was not changed for it: a length that crosses it would help only where both
+ends are new, and would have to be held against what really comes. Measured: while a piece waits, Bun takes no more of
+the body from its sender (0.1 to 6 MB stand between them), so what waits holds what it was counted for.
+
+Bodies that each hold a part and wait for more would wait for one another, so one at a time may grow past the end of the
+share: it holds at most one body more than its total. A body broken off while its route reads the form itself is answered
+in the bounds' own words: such a route says "no file was sent" of any failure.
+
+The longer time for a request that waits was never given: Elysia calls what stands around it with the request alone. The
+server is asked of the app now. lgrai.app's own server cut a request to an org's address after 30 s too, whatever the
+org's server allowed it: it has 300 s there, and the tunnel's own limit for silence went from 120 to 150 s, so that a
+refusal after 120 s of waiting still arrives with its words.
+
 ## Known Issues, resolved
 
 The entries of `CLAUDE.md`'s Known Issues that are resolved, moved here whole by FR-32.13. The open ones stay in `CLAUDE.md`.

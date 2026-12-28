@@ -1596,7 +1596,7 @@ so nothing is re-enrolled. Global's half: `services/biz/desktop/repoint.service.
     - Frames: JSON control frames `tun-open`, `tun-credit`, `tun-cancel`, `tun-head`, `tun-error`,
       `tun-ws-open` and `tun-ws-close`; binary `LGRT` data frames of at most 64 KB.
     - Each stream gets a 256 KB credit window in each direction, used whole and never exceeded.
-    - An HTTP stream idle for 120 s is closed (504); WebSockets are not timed.
+    - An HTTP stream idle for 150 s (120 s until #1758) is closed (504); WebSockets are not timed.
     - A link drop fails its streams. A GET or HEAD with no answer yet is retried once, on the server's
       next socket.
     - Headers: request headers cross without hop-by-hop headers, `X-LGR-*`, forwarding headers or

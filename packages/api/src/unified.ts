@@ -1,7 +1,7 @@
 import { Elysia } from 'elysia'
 import { corsPlugin } from './cors.js'
 import { isolationHeaders } from './isolation-headers.js'
-import { boundedBodies, boundedSockets } from './lib/request-bodies.js'
+import { boundBodies, boundedSockets } from './lib/request-bodies.js'
 import { requestLog } from './lib/request-log.js'
 import { config, nodeRole } from 'config'
 import { connectDB } from 'db/connection'
@@ -119,10 +119,11 @@ if (oneSpa) logger.info({ buildId }, 'Serving the web app (FR-24)')
 else logger.info(`${webDir}/index.html not found: no web app is served`)
 
 const app = new Elysia()
-  // #1283: around everything below, its hooks and its refusals too: the graceful stop waits for what runs here.
+  // #1283: around everything below but the bounds of a body, its hooks and its refusals too: the graceful stop waits for
+  // what runs here. A request that still waits to be let in is in Bun's `pendingRequests`, which it waits for as well.
   .wrap(countHandlers)
   // What a request may send, its size and what it takes once parsed: before every hook, parser and route below.
-  .wrap(boundedBodies)
+  .use(boundBodies)
   // #785: a line per request (method, route pattern, status, ms) with LGR_LOG_REQUESTS=1; off, no hook at all.
   // First, so its clock starts before the other request hooks.
   .use(requestLog())
