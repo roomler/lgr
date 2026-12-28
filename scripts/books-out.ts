@@ -6,7 +6,7 @@
  *
  *   bun scripts/books-out.ts bundle --org <store> --id <store id> --recipient <lgrseal1:…> --identity <key file> [--out <path>]
  *       a FULL backup bundle of the store, sealed, opened again with the key and verified before it says so. Never
- *       written over an older one. Prints its path, its size and its sha256.
+ *       written over an older one. Prints its path, its size and the first 8 characters of its sha256.
  *       Its folder is this command's WORK FOLDER, and everything it writes is in it: written to and read back before
  *       anything else is done. Without --out it is a folder of its own under the system's temporary one: the uploads are
  *       read-only in the ops pod.
@@ -15,11 +15,13 @@
  *       a dry run: what would go, by model; whether the new home holds the same, by content; and everything that stands
  *       in the way. Writes nothing in the database.
  *   … --list
- *       the same, and when nothing stands in the way, the list of what goes, by id, beside the bundle. Prints the sha256 of
- *       both. COPY BOTH OFF THIS MACHINE: a pod's folder goes with the pod, and a run that was cut cannot go on without them.
+ *       the same, and when nothing stands in the way, the list of what goes, by id, beside the bundle. COPY BOTH OFF THIS
+ *       MACHINE: a pod's folder goes with the pod, and a run that was cut cannot go on without them. Prints the first 8
+ *       characters of the sha256 of each, to compare a copy by: the whole of it is only in the file that was copied.
  *   … --execute --copied-bundle <sha256 of the copy> --copied-list <sha256 of the copy>
  *       everything asked again, then deletes by the ids of the list. A run that was cut short is run again with the same
- *       bundle, list and checksums, and goes on.
+ *       bundle, list and checksums, and goes on. The payroll's key goes only once no row of the payroll is left. Once the
+ *       first row is gone, never a new bundle: what stopped the run says what to do.
  *
  * Run it while nothing imports into either org. The payroll is opened in memory to be compared, so PERSONAL_DATA_KEK
  * must be the app's. Prints counts, months and model names only.
@@ -33,7 +35,7 @@ import { createMongoRepositories } from '../packages/dal-mongo/src/index.js'
 import { initServiceContext } from '../packages/services/src/context.js'
 import { assertScriptHome } from './lib/home-guard.js'
 import { MAY_DIFFER, WORDING } from '../packages/services/src/biz/accounting-books/books-proof.js'
-import { BooksOutError, NOT_REBUILT, booksOut, defaultBundlePath, sealedStoreBundle, workFolder } from '../packages/services/src/biz/accounting-books/books-out.service.js'
+import { BooksOutError, NOT_REBUILT, booksOut, byModel, defaultBundlePath, sealedStoreBundle, workFolder } from '../packages/services/src/biz/accounting-books/books-out.service.js'
 
 const argv = process.argv.slice(2)
 const command = argv[0]
@@ -48,6 +50,8 @@ function value(name: string): string | undefined {
   if (i !== -1 && (!v || v.startsWith('--'))) fail(`--${name} needs a value`)
   return v
 }
+/** Enough to compare a copy by, never enough to give back: that one is taken from the copy. */
+const first8 = (sha256: string) => `${sha256.slice(0, 8)}… (the first 8 of 64: take the whole of it from the copy)`
 const required = (name: string, hint: string) => value(name) ?? fail(`--${name} ${hint}`)
 
 async function main(): Promise<number> {
@@ -74,7 +78,7 @@ async function main(): Promise<number> {
 
   if (command === 'bundle') {
     const made = await sealedStoreBundle(id, slug, required('recipient', '<the public key to seal to>'), identity ?? fail('--identity <file of the private key>: the bundle is opened again before it counts'), bundlePath!)
-    console.log(`bundle: ${bundlePath}\nsha256: ${made.sha256}\ndocuments: ${made.documentCount}; ${made.bytes} bytes sealed\nsealed, opened again and verified`)
+    console.log(`bundle: ${bundlePath}\nsha256: ${first8(made.sha256)}\ndocuments: ${made.documentCount}; ${made.bytes} bytes sealed\nsealed, opened again and verified`)
     return 0
   }
 
@@ -95,18 +99,20 @@ async function main(): Promise<number> {
     for (const r of report.refusals) console.log(`IN THE WAY ${r.code}: ${r.detail}`)
     console.log(report.refusals.length ? 'An execute would refuse.' : 'Nothing stands in the way.')
     if (report.listed) {
-      for (const [what, { path, sha256 }] of Object.entries(report.listed)) console.log(`${what}: ${path}\n  sha256 ${sha256}`)
+      for (const [what, { path, sha256 }] of Object.entries(report.listed)) console.log(`${what}: ${path}\n  sha256 ${first8(sha256)}`)
       console.log('Copy both off this machine now, and give the checksums of the copies to --execute.')
     }
     return report.refusals.length ? 1 : 0
   }
-  const { rows, missing, changed } = report.untouched!
-  console.log(`everything else of the store: ${rows} rows before, ${missing} of them missing now${changed.length ? `, written meanwhile in ${changed.join(', ')}` : ', none changed'}`)
-  console.log(`left of the books: ${report.left}`)
-  for (const [name, n] of Object.entries(report.kept ?? {})) console.log(`⚠ ${name}: ${n} KEPT, written after they were proven: see who wrote them (the guide's §8)`)
+  const { rows, missing, changed, live } = report.untouched!
+  const gone = Object.values(missing).reduce((n, x) => n + x, 0)
+  console.log(`everything else of the store: ${rows} rows before, ${gone} of them missing now${gone ? ` (${byModel(missing)})` : ''}${byModel(changed) ? `, written meanwhile: ${byModel(changed)}` : ', none changed'}`)
+  if (byModel(live)) console.log(`  written by the live shop itself (${byModel(live)}): counted, no finding`)
+  console.log(`left of the books: ${report.left}${report.left ? ` (${byModel(report.leftRows!)})` : ''}`)
+  for (const line of report.words!) console.log(`⚠ ${line}`)
   if (report.homeChanged) console.log(`⚠ ${report.home.slug} no longer holds what was proven, read again after the last row was gone: import the same files into it again, make its backup, and run this again`)
   if (report.audited === false) console.log('⚠ the audit entry was NOT written: run the same command again')
-  return report.left || missing || report.homeChanged ? 3 : report.audited === false ? 1 : 0
+  return report.left || gone || report.homeChanged ? 3 : report.audited === false ? 1 : 0
 }
 
 main()
