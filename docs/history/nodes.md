@@ -34,6 +34,52 @@ ended after 2 minutes and a till opens, or the person is told what to do.
   with the version before until it is opened again. On macOS the app replaces itself, and a second opening shows the running one. On Linux
   the package manager replaces the file under a running program. None needed a change.
 
+## A replaced server's documents always fit its export; what does not is said on both sides (2026-12-28, FR-20.84, #1690)
+
+**The requirement (FR-20.84):** the export of a replaced server always carries every document. The files that do not fit stay on the server, and
+their number and size are said once, on lgrai.app and on the server, and each of them is in a list to download there. An export lgrai.app does not take is said
+the same way, and is not sent again. The import of the largest export ends within minutes, and the page says how many of its documents are done. A full disk, on
+either side, refuses nothing and loses nothing: it is said on both pages, and tried again. The list says of each file what lgrai.app has of it (this version, an
+older one, another one, none), where it lies on the server, and how it is brought over. A power cut never leaves an empty or a cut file that passes for a whole one.
+
+- **Before.** An export over 4 GB was answered 422 `bad_size`: the server asked again every 10 seconds, for good, and no page said it. No server
+  was that large: an organisation's files are counted in megabytes a night, so this is for later years.
+- **Measured first**, a made export of 8 MB files, one run each, the process's memory at its highest and the import's time:
+
+  | Files | Before | After |
+  |---|---|---|
+  | 1 GB | 2,103 MB, 69 s | 611 MB, 19 s |
+  | 2 GB | 3,031 MB, 238 s | 547 MB, 33 s |
+
+  The import held every file at once, and read the whole export again for each kind of document. It reads the files one at a time now.
+- **The files are read once** (`fenced-files.ts`). Each pass of 45 s used to look for its files from the export's start. With 3.2 GB, which takes 65 s to read,
+  and 3,153 files left out, a pass did one document: days. Now the first pass that needs them puts the files into a folder beside the export, in one reading
+  no pass's time cuts, and every later pass takes them from there; the import's end removes the folder. An index of offsets was the other way: it needs a
+  second format of the export, or an unpacked copy a third larger, and then writes each file a second time. A file in the folder is moved to its place.
+  A kill during the reading leaves whole files, which the next reading keeps.
+- **A left-out file is brought over by hand**: opened in Files on the old server, downloaded, uploaded in Files on lgrai.app. That upload was "identical, nothing
+  to do", as the document there carries the file's checksum already, and the file stayed away. The same bytes now put a document's missing file back
+  (`doc-store.service.ts#putMissingBack`). The document is found by those bytes: `scan-4711.pdf` is "unknown" by its name and an invoice since OCR read it, so a
+  search by type and number made a second document of it. An attachment or an earlier version has no such way: the list says so, and where it lies.
+- **What lgrai.app has of a left-out file** is read from its disk, never from a row: a row can be ahead of its file. "Something lies at that path" had said Yes of a
+  document corrected on the server after the cutoff, whose old version was here. The list carries each file's sha256 (its row's, so no file is read for it) and
+  its document's id and version, and the document is looked up by its id: one that OCR moved to its day is not missing.
+- **The list is an Excel sheet** (`left-out-sheet.ts`), as every other list of LGR is. It was a CSV: on a Bulgarian PC whose list separator is a comma each row
+  stood in one column, and a file named `x,=1+1,.pdf` ran its formula.
+- **A power cut.** The files were renamed into the folder before their bytes were on the disk: 8 s after the unpacking a cut left 299 of 299 empty, marked whole, and
+  the import called them brought in. Each file is synced before it has its name, the folder before its mark, and a file's place before its row. Each is checked
+  against the size and hash the export says before it is put in its place; one that is not whole is unpacked again.
+  Measured on ext4 with 2,000 files of 310 KB: 12 s more, 6 ms a file, so about one minute more for 10,000. The disk copied right after the mark: 300 of 300 files whole.
+- **Room.** What an export carries (path, size, sha256) is kept beside it when it arrives, so the unpacking asks for the room of what is missing before it writes.
+  It used to fill the disk to its end every ten minutes, and other organizations' uploads were refused meanwhile.
+- **The server** puts the newest files into the export, up to 3 GB (`fencedLimits.files`), and all documents. When both are over 4 GB, no file goes.
+- **A server from before this** sends every file. Over the limit it is answered `refused`, at which its version (0.1.17 too, read in its tag) stops asking. The
+  Servers page says the size, and to update that server: it then makes the export again, and lgrai.app takes the smaller one in place of the
+  refused one, of which it held nothing. The first export stays on the server (`….zst.whole`).
+- **The check of a whole export** ran inside the last chunk's request. When that process died the export stayed at "arriving 100%" for good; the server's next ask starts the check again.
+
+Proven by `fenced-export.flow`, `fenced-import.flow`, `doc-store.flow`, `old-copy-routes.flow` and `unit/fenced-exports-page.test.ts`.
+
 ## The import of a replaced server's export brings back nothing deleted here, and says whose business each document is (2026-12-28, FR-20.84, #1691, #1694)
 
 **The requirement (FR-20.84):** a document lgrai.app held at the promotion and deleted since is not inserted by the import: it is listed, with
@@ -2102,7 +2148,7 @@ org: the mirror stalled for good. Now (`services/biz/replication/reconcile.ts`, 
 A server that comes back after a promotion fences itself (above), then EXPORTS everything its
 journal captured above the cutoff and sends it to lgrai.app, where a person reviews it and brings it
 into the books through the audited import (second half, below). Nothing is imported on its own. `services/biz/move/fenced-export.service.ts`; the master's half is
-`move-worker.service.ts#exportFenced`.
+`fenced-send.ts#exportFenced`.
 - **What it holds** (`lgr-fenced/1`, one zstd stream):
   - every document behind a `repl_journal` row above `fenceCutoff`, as a move carries it
     (`moveProjection`);

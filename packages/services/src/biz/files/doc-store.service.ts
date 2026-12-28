@@ -3,7 +3,7 @@ import { mongoose } from 'db/connection'
 import { config } from 'config'
 import { createAuditEntry } from '../audit-log.service.js'
 import { mkdir, readdir, rename, stat } from 'fs/promises'
-import { extname } from 'path'
+import { dirname, extname } from 'path'
 import { safeFileName, containedJoin } from './safe-path.js'
 import { createHash } from 'crypto'
 import ExcelJS from 'exceljs'
@@ -107,6 +107,8 @@ export interface StoreResult {
   isNew: boolean
   replacedVersion: number | null // the version number that was archived, or null
   duplicate: boolean             // identical checksum — nothing written
+  /** Identical bytes of a document whose file was missing here: put back in its place (#1690). */
+  restored: boolean
   /** New BYTES over an existing document: the content changed, so anything derived from it is void. */
   updated: boolean
   /** …and that document had already been booked, so the booking no longer matches what it says. */
@@ -128,6 +130,32 @@ export function isStaleBooking(d: any): boolean {
   if (!(d?.committedIds || []).length) return false
   if (d.committedChecksum) return d.committedChecksum !== d.currentChecksum
   return (Number(d.version) || 1) > (Number(d.committedVersion) || 1)
+}
+
+/** The file of a document that names one and has none on the disk: written where the document says, whole. False when it is there. */
+async function putMissingBack(orgId: string, doc: IDocFile, bytes: Uint8Array): Promise<boolean> {
+  if (doc.archived) return false
+  const abs = resolveStored(doc.currentPath, orgId)
+  if (await exists(abs)) return false
+  await mkdir(dirname(abs), { recursive: true })
+  await Bun.write(`${abs}.part`, bytes)
+  await rename(`${abs}.part`, abs)
+  return true
+}
+
+/**
+ * #1690: the document whose file these bytes are, when it is here without it: its server's export had no room for the file. Found by its
+ * content, as the type and number it has now can be ones OCR gave it, which its name does not say. Of several, the one the name says
+ * (`named`), then one uploaded under that name.
+ */
+async function lackingItsFile(orgId: string, checksum: string, name: string, named: IDocFile | null): Promise<IDocFile | null> {
+  const lacking: IDocFile[] = []
+  for (const doc of await DocFile.find({ orgId, currentChecksum: checksum, archived: { $ne: true }, isActive: { $ne: false } })) {
+    let abs: string
+    try { abs = resolveStored(doc.currentPath, orgId) } catch { continue /* a path that is no place here: not a file to put back */ }
+    if (!(await exists(abs))) lacking.push(doc)
+  }
+  return lacking.find(d => named && String(d._id) === String(named._id)) ?? lacking.find(d => d.originalName === name) ?? lacking[0] ?? null
 }
 
 /** Store one uploaded file: file it by date, version any prior copy, upsert DocFile, audit. */
@@ -163,10 +191,16 @@ export async function storeDocument(
   const family = TYPE_FAMILY[meta.docType] ?? [meta.docType]
   const existing = await DocFile.findOne({ orgId, docType: { $in: family }, docNumber: meta.docNumber })
 
+  const lacking = await lackingItsFile(orgId, checksum, safeName, existing)
+  if (lacking && await putMissingBack(orgId, lacking, new Uint8Array(buf))) {
+    createAuditEntry({ orgId, userId, action: 'upload', module: 'files', entityType: 'DocFile', entityId: String(lacking._id), entityName: safeName, correlationId: opts.correlationId, ipAddress: opts.ip, userAgent: opts.ua, changes: [{ field: 'result', oldValue: null, newValue: 'its file was missing, and is back in its place' }] })
+    return { docFile: lacking, isNew: false, replacedVersion: null, duplicate: false, restored: true, updated: false, staleBooking: isStaleBooking(lacking) }
+  }
+
   // Identical re-upload → no-op (still audited so the attempt is visible).
   if (existing && existing.currentChecksum === checksum) {
     createAuditEntry({ orgId, userId, action: 'upload', module: 'files', entityType: 'DocFile', entityId: String(existing._id), entityName: safeName, correlationId: opts.correlationId, ipAddress: opts.ip, userAgent: opts.ua, changes: [{ field: 'result', oldValue: null, newValue: 'duplicate (identical checksum)' }] })
-    return { docFile: existing, isNew: false, replacedVersion: null, duplicate: true, updated: false, staleBooking: isStaleBooking(existing) }
+    return { docFile: existing, isNew: false, replacedVersion: null, duplicate: true, restored: false, updated: false, staleBooking: isStaleBooking(existing) }
   }
 
   // Archive the current canonical copy before overwriting.
@@ -226,7 +260,7 @@ export async function storeDocument(
     docFile = await DocFile.create({ orgId, docType: meta.docType, docNumber: meta.docNumber, docDate: folder, originalName: safeName, currentPath: storedPath, currentChecksum: checksum, version: 1, mimeType: file.type, size: file.size, status: 'uploaded', fileId: fileMeta._id, uploadedBy: userId, uploadedAt: new Date() })
     createAuditEntry({ orgId, userId, action: 'upload', module: 'files', entityType: 'DocFile', entityId: String(docFile._id), entityName: safeName, correlationId: opts.correlationId, ipAddress: opts.ip, userAgent: opts.ua, changes: [{ field: 'docType', oldValue: null, newValue: meta.docType }, { field: 'docNumber', oldValue: null, newValue: meta.docNumber }] })
   }
-  return { docFile, isNew: !existing, replacedVersion, duplicate: false, updated: !!existing, staleBooking: isStaleBooking(docFile) }
+  return { docFile, isNew: !existing, replacedVersion, duplicate: false, restored: false, updated: !!existing, staleBooking: isStaleBooking(docFile) }
 }
 
 /**

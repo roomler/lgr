@@ -134,7 +134,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const compareDenied = compareRefusal(user!)
       const compareBy: Record<string, any> = {}
       for (const r of results) {
-        if (r.docFile.docType === 'store_availability' && !r.duplicate) {
+        if (r.docFile.docType === 'store_availability' && !r.duplicate && !r.restored) {
           if (compareDenied) { compareBy[String(r.docFile._id)] = { error: compareDenied.message, code: compareDenied.code }; continue }
           try { compareBy[String(r.docFile._id)] = (await runCompareForSnapshot(orgId, user!.id, String(r.docFile._id))).summary }
           catch (e) { compareBy[String(r.docFile._id)] = { error: (e as Error).message } }
@@ -150,7 +150,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
           docDate: r.docFile.docDate,
           version: r.docFile.version,
           status: r.docFile.status,
-          outcome: r.duplicate ? 'duplicate' : r.isNew ? 'created' : `overwrote v${r.replacedVersion}`,
+          outcome: r.duplicate ? 'duplicate' : r.restored ? 'restored' : r.isNew ? 'created' : `overwrote v${r.replacedVersion}`,
           // "duplicate" alone loses the distinction that matters: identical bytes are nothing to do,
           // while CHANGED bytes over a booked document are a correction waiting to be reconciled.
           updated: r.updated,

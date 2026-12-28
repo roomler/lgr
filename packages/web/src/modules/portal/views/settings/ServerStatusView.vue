@@ -32,7 +32,11 @@
             <v-btn v-cap="'servers.manage'" size="small" color="error" variant="tonal" prepend-icon="mdi-delete-outline" data-test="old-copy-ask" @click="askOldCopy">{{ $t('serverStatus.oldCopy.action') }}</v-btn>
           </template>
           <p v-else-if="oldCopySaid.state === 'moving'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.moving') }}</p>
-          <p v-else-if="oldCopySaid.state === 'fenced'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.fenced') }}</p>
+          <template v-else-if="oldCopySaid.state === 'fenced'">
+            <p class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.fenced') }}</p>
+            <p v-for="line in oldCopySaid.sent" :key="line" class="text-body-2 mb-2" data-test="old-copy-sent">{{ line }}</p>
+            <LeftOutList v-if="oldCopySaid.leftOutUrl" :url="oldCopySaid.leftOutUrl" class="mb-2" />
+          </template>
           <p v-else-if="oldCopySaid.state === 'nothing_here'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.nothingHere') }}</p>
           <template v-if="oldCopySaid.last">
             <div class="text-subtitle-2 mt-3">{{ $t('serverStatus.oldCopy.lastTitle') }}</div>
@@ -350,7 +354,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDateTime } from 'ui-shared/format'
+import { formatDateTime, formatNumber } from 'ui-shared/format'
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
@@ -358,10 +362,11 @@ import { useNodeAlarms } from 'ui-shared/composables/useNodeAlarms'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
+import LeftOutList from './LeftOutList.vue'
 import { updateAlarmed, updateLine } from './update-line'
 import { addressIsWrong, addressLine, restartLine } from './server-lines'
 import { keptCloudLeft, keptCloudRefusal, keptCloudRun, keptCounts, type KeptCloudRun } from './kept-cloud'
-import { oldCopyDocuments, oldCopyLastTry, oldCopyLine, oldCopyNameMatches, oldCopyRefusal, oldCopyShown, type OldCopy } from './old-copy-card'
+import { oldCopyDocuments, oldCopyLastTry, oldCopyLine, oldCopyNameMatches, oldCopyRefusal, oldCopySent, oldCopyShown, type OldCopy } from './old-copy-card'
 
 /**
  * A master's own status page (FR-20.98, FR-20.50, plan step P3-8b): on the server, for the org's
@@ -655,6 +660,8 @@ const oldCopySaid = computed(() => {
   const { open, last } = copy
   return {
     state: copy.state,
+    sent: oldCopySent(copy.sent, t, formatNumber),
+    leftOutUrl: copy.sent?.leftOut ? `/org/${appStore.currentOrg?.id}/server/old-copy/left-out` : null,
     open: open ? { line: oldCopyLine(open, t, when), tried: oldCopyLastTry(open.reportTry, t, when) } : null,
     last: last
       ? {

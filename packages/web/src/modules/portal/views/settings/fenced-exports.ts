@@ -14,19 +14,25 @@ export interface FencedLegal {
 }
 export interface FencedTally { broughtIn: number; here: number; person: number; notBooked: number; nobody: number }
 export interface FencedOther { coll: string; outcome: string; reason: string; n: number; names: string[] }
+/** How far an import is: documents with an outcome, and the files, while they are unpacked (#1690). */
+export interface FencedProgress { done: number; of: number; files: { done: number; of: number } | null }
 export interface FencedExportRow {
   id: string
   nodeId: string
   nodeName: string | null
-  import: { state: 'requested' | 'running' | 'done'; requestedAt: string | null; doneAt: string | null; tally: FencedTally | null; error: string | null } | null
+  import: { state: 'requested' | 'running' | 'done'; requestedAt: string | null; doneAt: string | null; tally: FencedTally | null; error: string | null; progress: FencedProgress | null } | null
   state: 'receiving' | 'received' | 'refused'
+  /** #1690: refused by its size alone, with nothing of it taken. */
+  tooLarge?: boolean
+  /** #1690: lgrai.app's disk had no room for the last piece of it. */
+  noRoom?: boolean
   size: number
   received: number
   receivedAt: string | null
   /** #1681: it holds every document of the org; a deletion may be missing from it. */
   everything?: boolean
   error: string | null
-  summary: { documents: number; deleted: number; files: number; missingFiles: number; byColl?: Record<string, number>; legalTruncated: boolean } | null
+  summary: { documents: number; deleted: number; files: number; missingFiles: number; leftOut?: { files: number; bytes: number } | null; byColl?: Record<string, number>; legalTruncated: boolean } | null
   legal: FencedLegal[]
   others?: FencedOther[]
   collisions: number
@@ -34,6 +40,37 @@ export interface FencedExportRow {
 
 type Translate = (key: string, params?: Record<string, unknown>) => string
 type Has = (key: string) => boolean
+
+/** A size a person reads: gigabytes from one up, megabytes below, and never 0 of what is there. */
+export function sizeWords(bytes: number, format: (n: number, opts?: { maxDecimals: number }) => string): string {
+  const mb = bytes / 1024 ** 2
+  return mb >= 1024 ? `${format(mb / 1024, { maxDecimals: 1 })} GB` : `${format(Math.max(1, Math.round(mb)))} MB`
+}
+
+/** The card's first words. ⚠ "Everything arrived" only when every file did too, and "none of it is written" only before the import (#1690). */
+export function introOf(ex: Pick<FencedExportRow, 'tooLarge' | 'import' | 'summary'>): string {
+  if (ex.tooLarge) return 'servers.fenced.tooLarge'
+  return `servers.fenced.intro${!ex.import ? '' : ex.import.state === 'done' ? 'Imported' : 'Running'}${ex.summary?.leftOut ? 'LeftOut' : ''}`
+}
+
+/** How far a running import is, a line each. */
+export function progressLines(p: FencedProgress | null | undefined, t: Translate, count: (n: number) => string): string[] {
+  if (!p) return []
+  const say = (key: string, at: { done: number; of: number }) => t(`servers.fenced.import.${key}`, { done: count(at.done), of: count(at.of) })
+  return [say('progress', p), ...(p.files ? [say('files', p.files)] : [])]
+}
+
+/** The words of the list of files that did not fit, which the server makes (`left-out-sheet.ts`). */
+export function leftOutLabels(t: Translate, te: Has): Record<string, string> {
+  const of = (group: string, keys: readonly string[], as: string) => Object.fromEntries(keys.map(k => [`${as}${k}`, t(`servers.fenced.${group}.${k}`)]))
+  return {
+    title: t('servers.fenced.leftOutList'),
+    ...of('leftOutColumns', ['name', 'kind', 'size', 'path', 'here', 'how'], ''),
+    ...Object.fromEntries(['docfiles', 'files'].map(k => [`kind.${k}`, kindWords(k, t, te)])),
+    ...of('leftOutHere', ['this', 'older', 'another', 'none'], 'here.'),
+    ...of('leftOutWay', ['upload', 'newer', 'compare', 'disk', 'nothing'], 'how.'),
+  }
+}
 
 /** The import's result in two lines: the four numbers, and what needs nobody, only when there is some. */
 export function tallyLines(tally: FencedTally | null | undefined, t: Translate, count: (n: number) => string): string[] {
