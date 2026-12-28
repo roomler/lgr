@@ -19,6 +19,9 @@ const SILENT: u32 = 6;
 /// A pointer that cannot be moved is tried again every 10 s for 60 s.
 const POINTS_EVERY: Duration = Duration::from_secs(10);
 const POINTS: u32 = 7;
+/// And so is a handover in reverse that something at work holds.
+const BACK_EVERY: Duration = Duration::from_secs(10);
+const BACKS: u32 = 7;
 /// B52's ruling 17: a version that failed so often once told to serve is not tried again.
 const FAILED_TO_SERVE: u32 = 2;
 
@@ -74,10 +77,10 @@ impl Api {
     }
 }
 
-/// Asks the supervisor that runs for a standby, and waits until it is proven. The supervisor bounds it.
-pub(super) fn stand_by_live(version: &str) -> std::result::Result<(), Off> {
+/// Asks the supervisor at `endpoint` for a standby, and waits until it is proven. The supervisor bounds it.
+pub(super) fn stand_by_at(endpoint: &str, version: &str) -> std::result::Result<(), Off> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| Off::attempt(e.to_string()))?;
-    let asked = rt.block_on(async { tokio::time::timeout(ASK, crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::StandBy)).await });
+    let asked = rt.block_on(async { tokio::time::timeout(ASK, crate::ipc::request(endpoint, &crate::ipc::Request::StandBy)).await });
     match asked {
         Ok(Ok(a)) if a.ok => {}
         Ok(Ok(a)) => return Err(a.status.map_or_else(|| Off::attempt(a.error.unwrap_or_default()), |s| Off::read(&s, install::now_secs()))),
@@ -85,7 +88,7 @@ pub(super) fn stand_by_live(version: &str) -> std::result::Result<(), Off> {
     }
     let mut silent = 0;
     loop {
-        let status = supervisor_status();
+        let status = status_at(&rt, endpoint);
         silent = if status.is_some() { 0 } else { silent + 1 };
         if silent >= SILENT {
             return Err(Off::attempt("the supervisor stopped answering while the new version stood by"));
@@ -113,9 +116,9 @@ pub(super) fn stands(said: &serde_json::Value, version: &str) -> Option<std::res
 }
 
 /// Asks the supervisor to hand over. `None`: no answer in the time a handover may take.
-pub(super) fn hand_over_live() -> Option<std::result::Result<(), Off>> {
+pub(super) fn hand_over_at(endpoint: &str) -> Option<std::result::Result<(), Off>> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-    let a = rt.block_on(async { tokio::time::timeout(HANDS_OVER, crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::HandOver)).await }).ok()?.ok()?;
+    let a = rt.block_on(async { tokio::time::timeout(HANDS_OVER, crate::ipc::request(endpoint, &crate::ipc::Request::HandOver)).await }).ok()?.ok()?;
     if a.ok {
         return Some(Ok(()));
     }
@@ -125,7 +128,10 @@ pub(super) fn hand_over_live() -> Option<std::result::Result<(), Off>> {
 /// Which version's API serves, waited for. `None`: the supervisor gives no answer, or no API of a version it names.
 /// ⚠ Never judged while a handover is at work: the API before may print for longer than the ask was waited for, and the
 /// mark taken back then would stand under a new version that serves a moment later.
-fn judge(world: &dyn World) -> Option<String> {
+///
+/// `start`: how long an API that does not serve yet is waited for. None is in a way back: the version gone back from may
+/// never serve again, and the supervisor's word on whose turn it is stands all the same.
+fn judge(world: &dyn World, start: u64) -> Option<String> {
     let (mut silent, mut starting, mut between) = (0, 0, 0);
     loop {
         match world.api() {
@@ -134,7 +140,7 @@ fn judge(world: &dyn World) -> Option<String> {
             Api::NoAnswer => silent += 1,
             Api::Between if between >= LONGEST_STOP_SECS => return None,
             Api::Between => (silent, between) = (0, between + 1),
-            Api::Starts(v) if starting >= START => return v,
+            Api::Starts(v) if starting >= start => return v,
             Api::Starts(_) => (silent, starting) = (0, starting + 1),
         }
         world.pause(Duration::from_secs(1));
@@ -206,7 +212,7 @@ pub(super) fn settle_the_mark(root: &Root, marked: &UpdateState, off: Option<Off
     let version = attempt.version.as_str();
     // Moved before the run ended, and not written down.
     let moved = world.service_version(root).as_deref() == Some(version);
-    let serves = judge(world);
+    let serves = judge(world, START);
     if moved || serves.as_deref() == Some(version) {
         if moved || point(root, version, world) {
             let mut next = marked.clone();
@@ -217,36 +223,92 @@ pub(super) fn settle_the_mark(root: &Root, marked: &UpdateState, off: Option<Off
             tracing::info!(version, "handed over to an update: the service names it, and nothing was stopped");
             return Ok(());
         }
-        // ⚠ The handover in reverse is not built (B53, its step 3): the way back is the one of a restart.
-        return back_by_a_restart(root, marked, &attempt, &Off::attempt("the service could not be pointed at it"), true, world);
+        return back_to_the_one_before(root, marked, &attempt, &Off::attempt("the service could not be pointed at it"), true, world);
     }
     let off = off.unwrap_or_else(|| Off::attempt("the update helper or the server ended in the handover, and the version before serves"));
     if serves.is_none() {
-        return back_by_a_restart(root, marked, &attempt, &Off { why: format!("{} (the supervisor does not say which version serves)", off.why), ..off }, world.running(), world);
+        return back_to_the_one_before(root, marked, &attempt, &Off { why: format!("{} (the supervisor does not say which version serves)", off.why), ..off }, world.running(), world);
     }
     not_made(root, marked, version, &off).map(|_| ())
 }
 
 fn point(root: &Root, version: &str, world: &dyn World) -> bool {
-    let Ok(data) = data_dir() else { return false };
+    point_for_a_minute(root, version, world).is_ok()
+}
+
+fn point_for_a_minute(root: &Root, version: &str, world: &dyn World) -> Result<()> {
+    let data = data_dir()?;
+    let mut said = Ok(());
     for n in 0..POINTS {
         if n > 0 {
             world.pause(POINTS_EVERY);
         }
-        match world.point_service(root, version, &data, false) {
-            Ok(()) => return true,
+        said = world.point_service(root, version, &data, false);
+        match &said {
+            Ok(()) => break,
             Err(e) => tracing::warn!(version, error = %format!("{e:#}"), "the service could not be pointed at the version that serves"),
         }
     }
-    false
+    said
 }
 
-/// The version before by a stop and a start: its mark first, so a run that ends here is followed by `reconcile`.
+/// FR-20.139: the handover in reverse, from `left`, whose API serves, to the version the state names, which it already names.
+/// `None`: it was not made, and the way back is a restart's. Else `to` serves, and what became of the service's pointer.
+///
+/// - Only while the supervisor that runs is `to`'s own, so nothing of `left` stays: after the restart that follows, the
+///   way back is the one of a restart (the page's "What back costs").
+/// - What is at work holds a try, and there is another every 10 s for 60 s. Any other failure ends them: a version that
+///   failed must not stay.
+/// - ⚠ Who serves decides, as in [`settle_the_mark`].
+pub(super) fn back(root: &Root, to: &str, left: &str, world: &dyn World) -> Option<Result<()>> {
+    let says = world.says();
+    if says["homeVersion"] != to || says["apiVersion"] != left {
+        return None;
+    }
+    for n in 0..BACKS {
+        if n > 0 {
+            world.pause(BACK_EVERY);
+        }
+        let off = match world.stand_by(to) {
+            Err(off) => off,
+            Ok(()) => {
+                let off = world.hand_over_api().and_then(|a| a.err());
+                if judge(world, 0).as_deref() == Some(to) {
+                    tracing::warn!(version = to, left, "handed back to the version before: nothing was stopped");
+                    return Some(point_for_a_minute(root, to, world));
+                }
+                off.unwrap_or_else(|| Off::attempt("the supervisor gave no answer, and the version left serves"))
+            }
+        };
+        tracing::warn!(version = to, left, why = %off.why, "not handed back to the version before");
+        if off.held.is_empty() || STOP.load(Ordering::SeqCst) {
+            break;
+        }
+    }
+    None
+}
+
+/// The supervisor that runs and its API are both `version`'s.
+pub(super) fn runs_whole(says: &serde_json::Value, version: &str) -> bool {
+    says["homeVersion"] == version && says["apiVersion"] == version
+}
+
+/// What the service runs and names after [`back`], recorded: a pointer that did not move is moved by a later run.
+pub(super) fn handed_back(root: &Root, left: &str, pointed: Result<()>, world: &dyn World) -> Result<Ensured> {
+    let after = After { ran: Some(UpdateState::load(root)?.current), pointing: Some(pointed.map_err(|e| format!("{e:#}"))), ..After::default() };
+    tracing::info!(left, "the version before serves again");
+    ensure_serving(root, world, &after, &install::now_secs)
+}
+
+/// The version before: by the handover in reverse, else by a stop and a start. Its mark first, so a run that ends here is
+/// followed by `reconcile`.
 /// `stop`: something runs. A service that does not run is left to whoever starts it.
-fn back_by_a_restart(root: &Root, marked: &UpdateState, attempt: &Attempt, off: &Off, stop: bool, world: &dyn World) -> Result<()> {
+fn back_to_the_one_before(root: &Root, marked: &UpdateState, attempt: &Attempt, off: &Off, stop: bool, world: &dyn World) -> Result<()> {
     let data = data_dir()?;
     called_off(marked, &attempt.version, off).save(root)?;
-    if stop {
+    if let Some(pointed) = stop.then(|| back(root, &attempt.from, &attempt.version, world)).flatten() {
+        handed_back(root, &attempt.version, pointed, world)?;
+    } else if stop {
         world.quiet();
         let stopped = world.stop_for_switch();
         // ⚠ Pointed whatever the stop came to: a pointing that failed half-way may name the new version.

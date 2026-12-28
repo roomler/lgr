@@ -33,21 +33,25 @@ fn left(now: Option<u32>, (start, end): (u32, u32)) -> Duration {
     Duration::from_secs(u64::from(minutes) * 60)
 }
 
-/// The version prepared for a handover, with no attempt marked.
-fn prepared(root: &Root) -> Result<String, CalledOff> {
+/// The version the state asks for while the API of `serving` serves, and whether that is a way back (FR-20.139): the version
+/// the state names, when it went back from the one that serves; else the one it prepares for a handover, with no attempt marked.
+fn wanted(root: &Root, serving: &str) -> Result<(String, bool), CalledOff> {
     let state = UpdateState::load(root).map_err(|e| CalledOff::attempt(format!("the update state cannot be read: {e:#}")))?;
+    if state.went_back_from(serving) {
+        return Ok((state.current, true));
+    }
     match state.preparing {
-        Some(p) if p.handover && state.attempting.is_none() => Ok(p.version),
+        Some(p) if p.handover && state.attempting.is_none() => Ok((p.version, false)),
         _ => Err(CalledOff::attempt("the update state prepares no version for a handover")),
     }
 }
 
 async fn stand_by(b: &Beside, sup: &Supervisor) -> Result<(), CalledOff> {
-    let version = prepared(&b.root)?;
+    let api = sup.serving().api().ok_or_else(|| CalledOff::attempt("no API serves"))?;
+    let (version, back) = wanted(&b.root, &api.version)?;
     let paths = Paths::of_version(&b.root.version_dir(&version), &b.data, &version).map_err(|e| CalledOff::attempt(format!("{e:#}")))?;
-    let serving = sup.serving().api().ok_or_else(|| CalledOff::attempt("no API serves"))?.front;
-    let steps = StepsFor::Window(left(crate::updates::local_now().map(|(_, m)| m), b.window));
-    sup.stand_by(&Plan { paths, version: version.clone(), supervisor: b.supervisor.clone(), mongo_uri: b.mongo_uri.clone(), serving, steps }).await.map_err(|off| {
+    let steps = if back { StepsFor::WayBack } else { StepsFor::Window(left(crate::updates::local_now().map(|(_, m)| m), b.window)) };
+    sup.stand_by(&Plan { paths, version: version.clone(), supervisor: b.supervisor.clone(), mongo_uri: b.mongo_uri.clone(), serving: api.front, steps }).await.map_err(|off| {
         // The status keeps whose fault a refusal is; the answer of the start only says why.
         let said = &sup.status()["standby"];
         match said["version"] == version.as_str() && said["state"] == "refused" && said["fault"] == "restart" {
@@ -108,10 +112,24 @@ mod tests {
             (UpdateState { preparing: Some(p), ..runs }, Some("1.0.1")),
         ] {
             state.save(&root).unwrap();
-            assert_eq!(prepared(&root).ok().as_deref(), version);
+            assert_eq!(wanted(&root, "1.0.0").ok(), version.map(|v: &str| (v.to_string(), false)));
         }
         for line in [r#"{"cmd":"stand-by"}"#, r#"{"cmd":"hand-over"}"#] {
             assert_eq!(serde_json::to_string(&serde_json::from_str::<crate::ipc::Request>(line).unwrap()).unwrap(), line);
+        }
+    }
+
+    /// FR-20.139: the version before stands by only where the state went back to it from the one that serves.
+    #[test]
+    fn the_version_gone_back_to_stands_by_beside_the_one_it_was_gone_back_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().into());
+        let mark = Attempt { version: "1.0.1".into(), from: "1.0.0".into(), at: 1, by: "helper".into() };
+        let watched = UpdateState { current: "1.0.1".into(), last_known_good: "1.0.0".into(), attempting: Some(mark.clone()), ..Default::default() };
+        let back = crate::install::rolled_back(&watched, &mark, "it exited");
+        for (state, serving, asks) in [(&watched, "1.0.1", None), (&back, "1.0.1", Some(("1.0.0".to_string(), true))), (&back, "1.0.0", None), (&back, "", None)] {
+            state.save(&root).unwrap();
+            assert_eq!(wanted(&root, serving).ok(), asks, "{serving}");
         }
     }
 

@@ -1257,7 +1257,10 @@ impl Supervisor {
             return Err("a handover runs".into());
         }
         let attempt = |why: String| (crate::standby::Fault::Attempt, why);
-        let started = self.room_beside(memory).map_err(attempt).and_then(|()| crate::standby::Handle::start(plan, limits));
+        // In a way back the API may have exited: there is one less to have room for, not one more.
+        let alone = plan.steps == crate::standby::StepsFor::WayBack && self.child_now(API_CHILD).is_some_and(|(runs, _)| !runs);
+        let room = if alone { Ok(()) } else { self.room_beside(memory) };
+        let started = room.map_err(attempt).and_then(|()| crate::standby::Handle::start(plan, limits));
         match started {
             Ok(handle) => {
                 (slot.handle, slot.refused) = (Some(handle), None);
@@ -1290,7 +1293,11 @@ impl Supervisor {
     /// FR-20.127: [`Supervisor::start_standby`] for a handover: none begins while a move of an organization is in work.
     /// Asked by the update helper alone (`switch_asks.rs`).
     pub async fn stand_by(&self, plan: &crate::standby::Plan) -> Result<(), crate::handover::CalledOff> {
-        crate::handover::no_move_in_work(self).await?;
+        match crate::handover::no_move_in_work(self).await {
+            // A way back from an API that does not answer: nothing can be waited for (FR-20.139).
+            Err(off) if plan.steps == crate::standby::StepsFor::WayBack && off.held.is_empty() => {}
+            said => said?,
+        }
         self.start_standby(plan).map_err(crate::handover::CalledOff::attempt)
     }
 

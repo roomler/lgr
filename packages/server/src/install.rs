@@ -614,6 +614,12 @@ impl UpdateState {
     pub fn prepared(&self, version: &str) -> Option<&Preparing> {
         self.preparing.as_ref().filter(|p| p.version == version)
     }
+
+    /// FR-20.139: nothing is attempted, and the state names another version than the one whose API serves: it went back
+    /// from that one, and the version it names is handed over to in reverse.
+    pub fn went_back_from(&self, serving: &str) -> bool {
+        self.attempting.is_none() && !self.current.is_empty() && !serving.is_empty() && self.current != serving
+    }
 }
 
 /// B47 mend 6 ([`UpdateState::serving`]): what is wrong with what the service runs, after a stop or

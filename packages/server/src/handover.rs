@@ -14,7 +14,8 @@
 //! ⚠ The update state is the helper's: the attempt's mark is read here and never written, and the service's pointer is not
 //! moved. Until the helper has moved it, every start of the service is the version before's.
 //!
-//! ⚠ Nothing asks for a handover yet: the helper will (B53).
+//! Only the update helper asks for a handover (`switch_asks.rs`, B53). In a way back (FR-20.139) the two versions change
+//! places, and an API that runs no more or answers nothing is waited for no longer.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -231,12 +232,13 @@ pub async fn no_move_in_work(sup: &Supervisor) -> Result<(), CalledOff> {
 }
 
 /// The attempt at `version` is marked: the helper's word that it knows of this handover. Without it no later start would
-/// know that the version is under watch.
-fn marked(state: Option<anyhow::Result<UpdateState>>, version: &str) -> Result<(), CalledOff> {
+/// know that the version is under watch. Or the state went back to `version` from the one that serves (FR-20.139): `true`.
+fn marked(state: Option<anyhow::Result<UpdateState>>, version: &str, serving: &str) -> Result<bool, CalledOff> {
     match state {
         None => Err(CalledOff::attempt("this server is no versioned install: it has no update state")),
         Some(Err(e)) => Err(CalledOff::attempt(format!("the update state cannot be read: {e:#}"))),
-        Some(Ok(s)) if s.attempting.as_ref().is_some_and(|a| a.version == version) => Ok(()),
+        Some(Ok(s)) if s.attempting.as_ref().is_some_and(|a| a.version == version) => Ok(false),
+        Some(Ok(s)) if s.current == version && s.went_back_from(serving) => Ok(true),
         Some(Ok(_)) => Err(CalledOff::attempt(format!("the update state does not mark an attempt at version {version}"))),
     }
 }
@@ -312,7 +314,8 @@ async fn look(way: &Way, api: &Asked, first: bool) -> Result<Seen, CalledOff> {
 
 /// The drain (the design's step 8): two empty looks in a row, `every` apart. ⚠ One is not enough: a request whose client
 /// went may wait unread in the API's socket.
-async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, taken: &mut Taken, version: &str, limits: &Limits) -> Result<Drained, CalledOff> {
+#[allow(clippy::too_many_arguments)]
+async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, back: bool, taken: &mut Taken, version: &str, limits: &Limits) -> Result<Drained, CalledOff> {
     let mut exited = std::pin::pin!(taken.exited());
     let ends = Instant::now() + limits.drain;
     let mut empty = false;
@@ -323,6 +326,8 @@ async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, taken: &mut
         loop {
             match sup.child_now(API_CHILD) {
                 Some((true, starts)) if starts == start => tokio::time::sleep(limits.every).await,
+                // It exits again and again: what it did is gone, and its next start is stopped.
+                Some((true, _)) if back => return Ok(Drained::Gone),
                 Some((true, _)) => return Err(CalledOff::attempt("the API that runs was started again while it was drained")),
                 Some((false, _)) => return Ok(Drained::Gone),
                 None => return Err(CalledOff::attempt("this server is stopping")),
@@ -410,9 +415,13 @@ pub async fn run(sup: &Supervisor, version: &str, take: impl Future<Output = Res
     let (socket, secret) = sup.api_control().ok_or_else(|| CalledOff::attempt("no API serves"))?;
     let api = Asked { socket, secret };
     let way = sup.way().ok_or_else(|| CalledOff::attempt("no ingress is open yet"))?;
-    let Some((true, start)) = sup.child_now(API_CHILD) else { return Err(CalledOff::attempt("the API does not run")) };
-    marked(sup.update_state(), version)?;
-    no_move(&api).await?;
+    let back = marked(sup.update_state(), version, &sup.serving().version())?;
+    let Some((runs, start)) = sup.child_now(API_CHILD).filter(|(runs, _)| *runs || back) else { return Err(CalledOff::attempt("the API does not run")) };
+    match no_move(&api).await {
+        // A way back is owed though the API that failed says nothing: nothing can be waited for then.
+        Err(off) if back && off.held.is_empty() => tracing::warn!(why = %off.reason, "the API gone back from does not answer"),
+        said => said?,
+    }
 
     let mut taken = take.await.map_err(CalledOff::attempt)?;
     // ⚠ Asked with the attempt marked, and before anything is held: only this can fail for the version's files.
@@ -420,19 +429,24 @@ pub async fn run(sup: &Supervisor, version: &str, take: impl Future<Output = Res
 
     // The pause before the hold: one that is refused has held nobody.
     at(report, "pausing");
-    if let Err(e) = api.ask("POST", "/drain").await {
+    let mut answers = runs;
+    if let (true, Err(e)) = (runs, api.ask("POST", "/drain").await) {
         // An ask with no answer may have been taken.
         let _ = api.ask("POST", "/drain/end").await;
         let fault = if e.is::<NotKnown>() { Fault::Restart } else { Fault::Attempt };
-        return Err(CalledOff::of(fault, format!("the schedulers could not be paused: {e:#}")));
+        if !back || fault == Fault::Restart {
+            return Err(CalledOff::of(fault, format!("the schedulers could not be paused: {e:#}")));
+        }
+        answers = false;
     }
 
     at(report, "draining");
     let hold = Hold::on(way.clone(), report.clone());
-    let stopped = match drain(sup, &way, &api, start, &mut taken, version, limits).await {
+    let drained = if answers { drain(sup, &way, &api, start, back, &mut taken, version, limits).await } else { Ok(Drained::Gone) };
+    let stopped = match drained {
         Ok(drained) => {
             if drained == Drained::Gone {
-                tracing::warn!("the API that runs exited by itself in the hold: the handover goes on");
+                tracing::warn!("the API that runs exited by itself, or does not answer: the handover goes on");
             }
             at(report, "stopping");
             match sup.halt(API_CHILD, limits.grace).await {

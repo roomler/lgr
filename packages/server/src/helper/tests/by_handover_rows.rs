@@ -237,3 +237,87 @@ fn a_version_handed_over_to_is_watched_on_and_never_confirmed_under_the_supervis
     w.step(1, up(7), h(true, 1, 0), &t);
     assert!(matches!(w.step(1200, up(7), h(true, 20, 0), &t), Verdict::Failed(_)));
 }
+
+/// The supervisor of the version before, whose API is the new one's: nothing restarted since the handover.
+fn handed_over() -> serde_json::Value {
+    serde_json::json!({ "homeVersion": BEFORE, "apiVersion": NEW, crate::updates::RESTART_THAT_FOLLOWS: true })
+}
+/// The new version is handed over to, named by the service, and watched.
+fn watched(root: &Root) -> Attempt {
+    marked(root);
+    let mut s = state(root);
+    s.preparing.as_mut().unwrap().switched = true;
+    s.save(root).unwrap();
+    s.attempting.unwrap()
+}
+
+/// Rows 11, 12 and 80: the way back of the watch's verdict is the handover in reverse, the failure recorded first.
+#[test]
+fn a_version_handed_over_to_that_failed_is_handed_back_from_with_nothing_stopped() {
+    let (_dir, root) = a_pair();
+    let attempt = watched(&root);
+    let w = Recorded { says: handed_over(), service: Some(NEW.into()), answers: Some(BEFORE.into()), ..shop(&root, &[Api::Between, Api::Starts(Some(BEFORE.into()))]) };
+    let (next, ensured) = go_back(&root, &state(&root), &attempt, "its API exited 3 times", &w).unwrap();
+    assert_eq!(w.asked(), ["state: 1.0.0 runs", "stand-by 1.0.0", "hand-over", "point-service 1.0.0", "point-helper 1.0.0"]);
+    assert_eq!((next.current.as_str(), next.has_failed(NEW), ensured), (BEFORE, true, Ensured::Serves { started: false }));
+    assert_eq!(state(&root), next);
+}
+
+/// Else it is the way back as built: after 60 s of tries that something at work held, at once for any other failure, and
+/// under any other supervisor than the version before's own.
+#[test]
+fn a_handover_in_reverse_that_is_not_made_is_followed_by_the_restart() {
+    let busy = Off { held: vec![install::Held { what: "fiscal".into(), name: "fiscal".into(), since: None }], ..off("a receipt prints") };
+    let own = serde_json::json!({ "homeVersion": NEW, "apiVersion": NEW });
+    for (says, stands, handed, tries, waited) in [
+        (handed_over(), Ok(()), Some(Err(busy)), 7, 60),
+        (handed_over(), Ok(()), Some(Err(off("it exited"))), 1, 0),
+        (handed_over(), Ok(()), None, 1, 0),
+        (handed_over(), Err(off("too little memory")), None, 1, 0),
+        (own, Ok(()), Some(Ok(())), 0, 0),
+        (serde_json::Value::Null, Ok(()), Some(Ok(())), 0, 0),
+    ] {
+        let (_dir, root) = a_pair();
+        let attempt = watched(&root);
+        let w = Recorded { says, stands, handed, service: Some(NEW.into()), ..shop(&root, &[Api::Starts(Some(NEW.into()))]) };
+        let (_, ensured) = go_back(&root, &state(&root), &attempt, "it failed", &w).unwrap();
+        let asked = w.asked();
+        assert_eq!((asked.iter().filter(|a| a.starts_with("stand-by")).count(), w.paused.get().as_secs()), (tries, waited), "{asked:?}");
+        assert_eq!(asked[asked.len() - 5..], ["quiet", "stop", "point-service 1.0.0", "point-helper 1.0.0", "restart"]);
+        assert_eq!(ensured, Ensured::Serves { started: true });
+    }
+}
+
+/// Handed back, and the pointer does not move: nothing is restarted for it, and a later run moves it with no stop.
+#[test]
+fn a_pointer_that_does_not_move_after_the_way_back_is_moved_by_a_later_run() {
+    let (_dir, root) = a_pair();
+    let attempt = watched(&root);
+    let w = Recorded { says: handed_over(), service: Some(NEW.into()), answers: Some(BEFORE.into()), fail_point: std::cell::Cell::new(7), ..shop(&root, &[serves(BEFORE)]) };
+    go_back(&root, &state(&root), &attempt, "it failed", &w).unwrap();
+    assert!(state(&root).serving.is_some_and(|f| f.pointing.is_some()));
+    no_gap(&w);
+}
+
+/// A run ended after the way back was made and before its pointer: the state's version serves, so nothing is stopped.
+#[test]
+fn a_run_that_ended_before_the_way_backs_pointer_moves_it_with_nothing_stopped() {
+    let (_dir, root) = a_pair();
+    install::rolled_back(&{ watched(&root); state(&root) }, &state(&root).attempting.unwrap(), "it failed").save(&root).unwrap();
+    let w = Recorded { service: Some(NEW.into()), answers: Some(BEFORE.into()), says: serde_json::json!({ "homeVersion": BEFORE, "apiVersion": BEFORE }), ..shop(&root, &[serves(BEFORE)]) };
+    turn(&root, &w, &mut |v| assert_eq!(v, BEFORE)).unwrap();
+    assert_eq!(w.service_version(&root).as_deref(), Some(BEFORE));
+    no_gap(&w);
+}
+
+/// Row 52: the pointer cannot be moved after the handover: handed back, and the version is tried again at a later chance.
+#[test]
+fn a_pointer_that_cannot_be_moved_is_handed_back_from() {
+    let (_dir, root) = a_pair();
+    let w = Recorded { says: handed_over(), answers: Some(BEFORE.into()), fail_point: std::cell::Cell::new(7), ..shop(&root, &[serves(NEW), serves(BEFORE)]) };
+    marked(&root);
+    by_handover::settle_the_mark(&root, &state(&root), None, &w).unwrap_err();
+    assert_eq!((mark(&root), state(&root).has_failed(NEW), prepared(&root).map(|p| p.handover)), (None, false, Some(true)));
+    assert_eq!(w.asked()[8..], ["state: 1.0.0 runs", "stand-by 1.0.0", "hand-over", "point-service 1.0.0"]);
+    no_gap(&w);
+}

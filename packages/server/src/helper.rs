@@ -839,10 +839,10 @@ impl World for Live {
         by_handover::Api::read(supervisor_status().as_ref())
     }
     fn stand_by(&self, version: &str) -> std::result::Result<(), by_handover::Off> {
-        by_handover::stand_by_live(version)
+        by_handover::stand_by_at(&crate::ipc::default_endpoint(), version)
     }
     fn hand_over_api(&self) -> Option<std::result::Result<(), by_handover::Off>> {
-        by_handover::hand_over_live()
+        by_handover::hand_over_at(&crate::ipc::default_endpoint())
     }
     fn pause(&self, d: Duration) {
         std::thread::sleep(d);
@@ -1237,8 +1237,10 @@ fn reconcile(root: &Root, state: &UpdateState, world: &dyn World) -> Result<Reco
         // once nothing fiscal and no background task is in flight, five minutes at most: this
         // finishes a way back a crash interrupted after the state was marked, a way back by a restart.
         // B47 mend 6 (F1): a try after a pointing that failed is made with no stop.
+        // FR-20.139: nor where the state's version serves already, its pointer all that is missing: a handover in reverse
+        // whose run ended before it moved.
         let running = world.running();
-        let stop = running && moved && failed_before.is_none();
+        let stop = running && moved && failed_before.is_none() && !by_handover::runs_whole(&world.says(), &state.current);
         if stop {
             world.quiet();
         }
@@ -2409,6 +2411,14 @@ fn go_back(root: &Root, state: &UpdateState, attempt: &Attempt, reason: &str, wo
     // run watches the version gone back to (W5, `resumed_watch`).
     let next = install::rolled_back(state, attempt, reason);
     next.save(root)?;
+    // FR-20.139: with nothing stopped, where the supervisor that runs is the version before's own.
+    if let Some(pointed) = by_handover::back(root, &next.current, &attempt.version, world) {
+        let ensured = by_handover::handed_back(root, &attempt.version, pointed, world)?;
+        if let Err(e) = world.point_helper(root, &next.last_known_good) {
+            tracing::warn!(version = %next.last_known_good, error = %format!("{e:#}"), "the helper could not be pointed at the version known good: pointed again by the next run");
+        }
+        return Ok((next, ensured));
+    }
     // B44: a way back by a restart waits for fiscal work and background tasks to end, five minutes at
     // most, and not at all when the API gives no answer. Asked right before the stop: a command that
     // begins after the question is the API's stop's to wait for.
@@ -4096,6 +4106,9 @@ mod windows {
 #[cfg(test)]
 mod tests {
     mod by_handover_rows;
+    // On macOS no second API starts: its memory is not read there.
+    #[cfg(not(target_os = "macos"))]
+    mod by_handover_pipe;
 
     use super::*;
     use crate::fcv::{Data, Series};
@@ -5218,6 +5231,8 @@ mod tests {
         serves: Vec<by_handover::Api>,
         looks: std::cell::Cell<usize>,
         paused: std::cell::Cell<Duration>,
+        /// FR-20.139: a real supervisor's endpoint, asked for all that a handover asks of it.
+        pipe: Option<String>,
         backup: std::result::Result<(), String>,
         /// What the backup does before it answers: nothing, or what a test holds it on, the way a
         /// long backup holds the automatic update.
@@ -5302,6 +5317,7 @@ mod tests {
                 serves: vec![by_handover::Api::NoAnswer],
                 looks: Default::default(),
                 paused: Default::default(),
+                pipe: None,
                 fail_helper: false,
                 not_taken: false,
                 helper_run: None,
@@ -5375,6 +5391,10 @@ mod tests {
         }
     }
 
+    fn asks(endpoint: &str) -> Option<serde_json::Value> {
+        status_at(&tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap(), endpoint)
+    }
+
     impl World for Recorded {
         fn active_hours(&self, first: bool) {
             self.hours.borrow_mut().push(first);
@@ -5386,7 +5406,7 @@ mod tests {
             self.ran.get().unwrap_or(self.running)
         }
         fn answering(&self) -> Option<String> {
-            self.answers.clone()
+            self.pipe.as_ref().map_or_else(|| self.answers.clone(), |at| asks(at)?["apiVersion"].as_str().map(str::to_string))
         }
         fn supervisor(&self) -> Option<install::SupervisorRun> {
             self.supervisor.clone()
@@ -5468,22 +5488,34 @@ mod tests {
             self.handover_gate[n.min(self.handover_gate.len() - 1)].clone()
         }
         fn says(&self) -> serde_json::Value {
-            self.says.clone()
+            self.pipe.as_ref().map_or_else(|| self.says.clone(), |at| asks(at).unwrap_or_default())
         }
         fn api(&self) -> by_handover::Api {
+            if let Some(at) = &self.pipe {
+                return by_handover::Api::read(asks(at).as_ref());
+            }
             let n = self.looks.replace(self.looks.get() + 1);
             self.serves[n.min(self.serves.len() - 1)].clone()
         }
         fn stand_by(&self, version: &str) -> std::result::Result<(), by_handover::Off> {
             self.noted(format!("stand-by {version}"), LET_GO);
+            if let Some(at) = &self.pipe {
+                return by_handover::stand_by_at(at, version);
+            }
             self.stands.clone()
         }
         fn hand_over_api(&self) -> Option<std::result::Result<(), by_handover::Off>> {
             self.note("hand-over");
+            if let Some(at) = &self.pipe {
+                return by_handover::hand_over_at(at);
+            }
             self.handed.clone()
         }
         fn pause(&self, d: Duration) {
             self.paused.set(self.paused.get() + d);
+            if self.pipe.is_some() {
+                std::thread::sleep(d.min(Duration::from_millis(100)));
+            }
         }
         fn backup(&self) -> Result<()> {
             self.noted("backup", LET_GO);

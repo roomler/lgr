@@ -12,8 +12,8 @@
 //! **Whose fault it is that there is none** ([`Fault`]): in doubt the attempt's, never the version's, so a port taken
 //! or a database away for a minute puts no good version on the failed list.
 //!
-//! It is handed over to by `handover.rs`. ⚠ Nothing asks for either yet (the helper will, B53): every update, switch and
-//! start is as it was.
+//! It is handed over to by `handover.rs`. Only the update helper asks for either (`switch_asks.rs`, B53), for an update and
+//! for its way back.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -43,14 +43,12 @@ const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// One ask of its status: its check reads every model, each for 5 s at most.
 const ASK: Duration = Duration::from_secs(20);
 
-/// How long the marked steps may run, from the standby's start.
-/// ⚠ Nothing names one yet: the helper's ask will (B53).
-#[allow(dead_code)]
+/// How long the marked steps may run, from the standby's start (`switch_asks.rs` names it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepsFor {
     /// An update: until its window ends, so long from now.
     Window(Duration),
-    /// A way back a person asked: [`STEPS_WAY_BACK`].
+    /// A way back: [`STEPS_WAY_BACK`].
     WayBack,
 }
 
@@ -698,6 +696,7 @@ Bun.serve({ unix: e.LGR_CONTROL_SOCKET, async fetch(r) {
   if (path === '/fiscal' && t.fiscal === 'unclear') return new Response('{}', { status: 500 })
   if (path === '/fiscal') return Response.json({ fiscalInFlight: stopped && Date.now() - stopped < (t.fiscal ?? 0) ? 1 : 0 })
   if (path === '/die') process.exit(9)
+  if (t.hangs?.includes(path)) return new Promise(() => {})
   if (t.old?.includes(path)) return new Response('{}', { status: 404 })
   if (path === '/moves') return Response.json({ inWork: t.moves ?? [] })
   if (path === '/drain') { paused = !t.unpaused; return Response.json({ paused: true, leaseMs: 15000 }) }
@@ -748,7 +747,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         shop_kept_by(QUICKLY).await
     }
 
-    const QUICKLY: Policy = Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: s(30) };
+    pub(crate) const QUICKLY: Policy = Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: s(30) };
 
     pub(crate) async fn shop_kept_by(policy: Policy) -> Shop {
         shop_whose_front(policy, |_| ()).await.0
