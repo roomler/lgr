@@ -37,6 +37,7 @@ mod socket;
 mod start_install;
 mod status;
 mod sysproxy;
+mod told;
 mod trust;
 mod update;
 mod install;
@@ -608,26 +609,41 @@ fn update_notice() -> Option<update::NoticeUp> {
     update::NOTICE.shown()
 }
 
-/// #1526: the moment (Unix seconds) the till stops counting as in use, while an install waits for it.
-fn busy_wait(app: &AppHandle) -> Option<i64> {
-    let st = app.state::<AppState>();
-    st.pending.request()?;
-    Some(update::now_unix() + st.bridge.busy_secs_left()?)
-}
-
-/// B56 (#1287): what every report carries for the turn: its number (row 93, kept across starts), the
-/// till's window (row 40), the first word of the turn kept, and since when a fetched version waits.
-fn report_extras(app: &AppHandle) -> update::ReportExtras {
+/// What a report says of the till's window, of a fetched version that waits and of its way back: `first` makes it
+/// from the turn's state. A report is made of it (`report_extras`), and so is each look whether one is due.
+fn till_as_it_is(app: &AppHandle, first: impl FnOnce(&mut update::TurnState, Option<update::WindowWord>, Option<&str>) -> update::ReportExtras) -> update::ReportExtras {
     let promised = app.state::<AppState>().pending.request().map(|r| r.version);
     // #1526: until when the till's printer keeps a fetched version waiting goes with the wait, if there is one.
     let busy_secs = app.state::<AppState>().bridge.busy_secs_left();
-    let mut extras = update::change_turn(app, |t| t.report(presence::window_word(), promised.as_deref()));
+    let mut extras = update::change_turn(app, |t| first(t, presence::window_word(), promised.as_deref()));
     extras.update_wait = extras.update_wait.map(|w| update::UpdateWait { busy_secs, start_install: start_installs(app, &w.version), ..w });
+    extras.way_back_to = back_offered(app).ok();
+    extras
+}
+
+/// #1740: is a report due, because the hub has not heard of the till as it is now?
+fn changed_since_told(app: &AppHandle, in_hand: bool) -> bool {
+    let is = till_as_it_is(app, |t, window, promised| update::ReportExtras { window, update_wait: t.wait_now(promised), ..Default::default() });
+    let connected = app.state::<AppState>().link.get() == presence::Link::Connected;
+    let now = told::now();
+    told::HERE.due(&told::Said::of(&is, now), connected, in_hand, now)
+}
+
+/// B56 (#1287): what every report carries for the turn: its number (row 93, kept across starts), the
+/// till's window (row 40), the first word of the turn kept, and since when a fetched version waits. With it the
+/// report's number in `told::HERE`, for its end.
+/// ⚠ One at a time: of two reports made at once, the one with the higher `seq` has looked at the till last (#1740).
+fn report_extras(app: &AppHandle) -> (update::ReportExtras, u64) {
+    static COMPOSED: Mutex<()> = Mutex::new(());
+    let _one = COMPOSED.lock().unwrap_or_else(|p| p.into_inner());
+    let mut extras = till_as_it_is(app, update::TurnState::report);
     // B57: and the verdict of the check after an update, until the hub has it.
     extras.check = check_to_say(app);
     extras.trial = on_trial_undecided(app);
     back_desk::on_report(&Here(app), &mut extras);
-    extras
+    let now = told::now();
+    let n = told::HERE.begins(told::Said::of(&extras, now), now);
+    (extras, n)
 }
 
 /// B57 step 3: the version this till can go back to, or why there is none.
@@ -962,27 +978,24 @@ fn verdict_taken(app: &AppHandle, outcome: check::Outcome, printer: bool) {
     update::say_now();
 }
 
-/// B56 (#1287): the turn's reporter. It watches the till's window and reports again when it opens or
-/// closes (row 40), and says a kept word (`started`, the verdict, the turn given back) at once and
-/// then every 15 seconds until the hub acknowledges it.
+/// B56 (#1287): the turn's reporter. It watches the till and reports again when what the hub knows of it is no
+/// longer so (`told.rs`: its window, row 40; a fetched version that waits, #1740; until when it is in use, #1526),
+/// and says a kept word (`started`, the verdict, the turn given back) at once and then every 15 seconds until the
+/// hub acknowledges it. ⚠ A change goes on a thread of its own: a hub that hangs holds no word and no look at the window.
 fn start_turn_reporter(app: &AppHandle) {
     let handle = app.clone();
     let stop = app.state::<AppState>().stop.clone();
     std::thread::spawn(move || {
         let mut said: Option<std::time::Instant> = None;
-        let mut told_busy: Option<i64> = None;
         let mut check_said: Option<std::time::Instant> = None;
         let mut back_said: Option<std::time::Instant> = None;
         while !stop.load(std::sync::atomic::Ordering::SeqCst) {
             let open = handle.get_webview_window(web::WEB_LABEL).is_some();
-            let window_moved = back_desk::window_is(&Here(&handle), open);
+            back_desk::window_is(&Here(&handle), open);
             // ⚠ Not once the app is told to stop: a quit keeps "closed" itself.
             if !stop.load(std::sync::atomic::Ordering::SeqCst) {
                 keep_window(&handle, open);
             }
-            // #1526 (3): the hub is told until when the till counts as in use, for the Desktops page.
-            let busy = busy_wait(&handle);
-            let busy_moved = update::busy_moved(told_busy, busy);
             let kept = update::change_turn(&handle, |t| t.held.is_some());
             let now = update::take_say_now();
             // ⚠ Not while the turn is in hand (a question, the notice, `installing`): a `confirmed`
@@ -1002,24 +1015,81 @@ fn start_turn_reporter(app: &AppHandle) {
             if back_due {
                 back_said = Some(std::time::Instant::now());
             }
-            if stored_registered() && (window_moved || word || busy_moved || check_due || back_due) {
-                let url = settings::load(&handle).server_url;
-                let version = handle.package_info().version.to_string();
-                let mut extras = report_extras(&handle);
-                told_busy = busy;
-                if extras.check.is_some() {
+            if !stored_registered() {
+                // Nothing to report to.
+            } else if word || check_due || back_due {
+                if check_due {
                     check_said = Some(std::time::Instant::now());
                 }
-                match send_report(&handle, &url, &version, &bridge::visible_ports(), None, &mut extras) {
-                    Ok(reported) => {
-                        back_desk::heard(&Here(&handle), &extras, &reported);
-                    }
-                    Err(e) => handle.state::<AppState>().logger.warn(&format!("presence: the turn's report failed: {e}; it is sent again")),
+                report_to_hub(&handle, Because::OfTheTurn);
+            } else if changed_since_told(&handle, in_hand) {
+                if let Some(out) = told::HERE.take() {
+                    let reporter = handle.clone();
+                    std::thread::spawn(move || {
+                        let _out = out;
+                        report_to_hub(&reporter, Because::Changed);
+                    });
                 }
             }
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     });
+}
+
+/// Why a report is made, for the till's log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Because {
+    /// The presence socket has just authenticated.
+    Connected,
+    /// What the hub knows of the till is no longer so (`changed_since_told`).
+    Changed,
+    /// A word of the turn, a check's verdict or an answer to an administrator is due.
+    OfTheTurn,
+}
+
+/// The one way this till reports itself once it runs (#1740), whoever asks: all that is owed goes with each. ⚠ It
+/// waits for the hub: never on a thread that anything else needs.
+fn report_to_hub(app: &AppHandle, because: Because) {
+    let url = settings::load(app).server_url;
+    let version = app.package_info().version.to_string();
+    // FR-14.21 — the ports this machine can see, so an admin picks "COM4" from a
+    // list on the Desktops page instead of typing it from memory.
+    let ports = bridge::visible_ports();
+    // lgr#999 — what an update owes the hub (a rollback, a crash loop, an install
+    // without a way back) rides along until the hub says it has it.
+    let recovery = update::load_state(app).report;
+    let logger = &app.state::<AppState>().logger;
+    // B56: the report's number, the window, the word of the turn and the wait.
+    let (mut extras, n) = report_extras(app);
+    let answer = send_report(app, &url, &version, &ports, recovery.as_ref(), &mut extras);
+    told::HERE.ends(n, answer.is_ok(), told::now());
+    let reported = match answer {
+        Ok(reported) => reported,
+        Err(e) => {
+            let what = if because == Because::OfTheTurn { "the turn's report" } else { "self report" };
+            return logger.warn(&format!("presence: {what} failed: {e}; it is sent again"));
+        }
+    };
+    back_desk::heard(&Here(app), &extras, &reported);
+    match reported.start_path {
+        None if because == Because::Connected => logger.info("presence: self reported"),
+        None if because == Because::Changed => logger.info(&format!("presence: reported what changed: {}", told::Said::of(&extras, 0).in_words())),
+        None => {}
+        // #328: an admin's assignment since the last report. Open LGR lands
+        // there from now on; a window already open is left where its user is.
+        Some(path) => logger.info(&format!(
+            "presence: self reported; the start path is now {}",
+            if path.is_empty() { "/ (none assigned)" } else { path.as_str() }
+        )),
+    }
+    if let Some(sent) = recovery {
+        if reported.recovery_received {
+            update::change_state(app, |s| s.report_delivered(&sent));
+            logger.info(&format!("presence: the hub has the update report ({:?} {})", sent.kind, sent.version));
+        } else {
+            logger.warn("presence: the hub did not take the update report; it is sent again with the next report");
+        }
+    }
 }
 
 /// A report to the hub. #1671: one refused for a word the hub does not know goes again at once, without that word.
@@ -1917,47 +1987,10 @@ fn start_presence(app: &AppHandle) {
                 // ⚠ Here rather than at startup, and only on a FRESH authentication: it needs a
                 // token, and a desktop that cannot authenticate has nothing to report to. ⚠ And
                 // on its own thread — the presence loop is about to block on `read()`, and a
-                // slow PUT would delay the first heartbeat.
+                // slow PUT would delay the first heartbeat. What changes from here on is the
+                // reporter's (`start_turn_reporter`), by the same report.
                 let reporter = handle.clone();
-                std::thread::spawn(move || {
-                    let url = settings::load(&reporter).server_url;
-                    let version = reporter.package_info().version.to_string();
-                    // FR-14.21 — the ports this machine can see, so an admin picks "COM4" from a
-                    // list on the Desktops page instead of typing it from memory.
-                    let ports = bridge::visible_ports();
-                    // lgr#999 — what an update owes the hub (a rollback, a crash loop, an install
-                    // without a way back) rides along until the hub says it has it.
-                    let recovery = update::load_state(&reporter).report;
-                    let logger = &reporter.state::<AppState>().logger;
-                    // B56: the report's number, the window, the word of the turn and the wait.
-                    let mut extras = report_extras(&reporter);
-                    match send_report(&reporter, &url, &version, &ports, recovery.as_ref(), &mut extras) {
-                        Ok(reported) => {
-                            back_desk::heard(&Here(&reporter), &extras, &reported);
-                            match reported.start_path {
-                                None => logger.info("presence: self reported"),
-                                // #328: an admin's assignment since the last report. Open LGR lands
-                                // there from now on; a window already open is left where its user is.
-                                Some(path) => logger.info(&format!(
-                                    "presence: self reported; the start path is now {}",
-                                    if path.is_empty() { "/ (none assigned)" } else { path.as_str() }
-                                )),
-                            }
-                            if let Some(sent) = recovery {
-                                if reported.recovery_received {
-                                    update::change_state(&reporter, |s| s.report_delivered(&sent));
-                                    logger.info(&format!(
-                                        "presence: the hub has the update report ({:?} {})",
-                                        sent.kind, sent.version
-                                    ));
-                                } else {
-                                    logger.warn("presence: the hub did not take the update report; it is sent again with the next report");
-                                }
-                            }
-                        }
-                        Err(e) => logger.warn(&format!("presence: self report failed: {e}")),
-                    }
-                });
+                std::thread::spawn(move || report_to_hub(&reporter, Because::Connected));
             }
             presence::Event::Revoked(msg) => {
                 // FR-14.22, in the order the chunk sets out: say so, stop the bridge, delete the
