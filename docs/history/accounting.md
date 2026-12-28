@@ -752,6 +752,13 @@ since changed. The whole evening was then run by the guide's own commands on mad
 79,838 register rows, 46 payroll months, 212,000 documents) under the pod's limits, the way back and a run cut with its
 folder lost among them.
 
+**Reviewed again, and mended before the deletion (2026-12-28).** Tried by the reviewer: a person of the payroll changed or
+added while the rows went stayed, and the key that opens him was deleted all the same, after which the way back stopped at
+`personal_data_locked`. The run now stops before the key while one row of the payroll is left. The advice after a row that
+stayed, and after a refusal of a run that had begun, was a new bundle, which could never pass: it is now the row by its id,
+and the same command. The till's hold of its printer, written every 5 s, would have read as a loss of the shop: what a live
+shop writes by itself is a closed list, counted and said. The home's backup is its file, read again, and not its record.
+
 - ⚠ **A store whose share the home keeps holds no books at all** (`branches[].shareAtHome` in the home and the other
   stores; the store itself is `mode: 'branch'`). A reading of the company's ledger over a split skips it
   (`booksOrgsOf`), or what it still holds counts twice; a reading of the stores' DOCUMENTS (the sales register, the

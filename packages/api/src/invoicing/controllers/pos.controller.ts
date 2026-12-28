@@ -14,7 +14,7 @@ import { cashRegisterRefusal } from 'services/biz/cash-register/freeze-check'
 import {
   RegisterRefusal, SESSION_CLOSING, insertRegisterDocument, isPendingNumber, runSaleSteps, tillSaleDocument,
 } from 'services/biz/cash-register/register.service'
-import { SALE_CANCELLED, neverSent, resumeKeyedSale } from 'services/biz/cash-register/unsent-sale'
+import { SALE_CANCELLED, SESSION_CLOSED, neverSent, resumeKeyedSale } from 'services/biz/cash-register/unsent-sale'
 import { cancelSale, keyIsRefused } from 'services/biz/cash-register/cancel-sale'
 import { unsentSales } from 'services/biz/cash-register/print-later'
 import { saleInDoubt, saleProgress } from 'services/biz/cash-register/in-doubt'
@@ -707,7 +707,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
           return status(400, { message: e.message })
         }
 
-        if (session.status === 'closed') return status(400, { message: 'Session is closed' })
+        if (session.status === 'closed') return status(400, { ...SESSION_CLOSED })
         // ⚠ Not "closed" alone: one being closed takes nothing new either, and goes on selling if it goes back to open.
         if (session.status !== 'open') return status(409, { ...SESSION_CLOSING })
         // FR-21 R5 (owner, 2026-10-27): a cashier rings into their OWN session — its drawer is theirs,

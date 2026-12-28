@@ -241,7 +241,7 @@ describe('each self-hosted Linux job names its role', () => {
     expect(runsOn('.github/workflows/e2e-nightly.yml', 'e2e')).toBe(route('E2E'))
   })
 
-  it('no other job reads LGR_LINUX_RUNNER for its runner, except the aggregate that only runs hosted', () => {
+  it('no other job reads LGR_LINUX_RUNNER for its runner, except the two about several shards, which only run hosted', () => {
     const plain = "runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '\"ubuntu-24.04\"' || vars.LGR_LINUX_RUNNER || '\"ubuntu-24.04\"') }}"
     const workflows = ['ci.yml', 'e2e-nightly.yml', 'e2e-smoke.yml', 'desktop-ci.yml', 'desktop-dry-build.yml', 'desktop-promote.yml',
       'desktop-release.yml', 'server-release.yml', 'signing-smoke.yml']
@@ -249,7 +249,8 @@ describe('each self-hosted Linux job names its role', () => {
     const found = workflows.flatMap(w => text(`.github/workflows/${w}`).split(/\r?\n/)
       .filter(l => /^\s+runs-on: .*LGR_LINUX_RUNNER/.test(l) && !roles.includes(l.trim()))
       .map(l => `${w}: ${l.trim()}`))
-    expect(found).toEqual([`ci.yml: ${plain}`])
+    expect(found).toEqual([`ci.yml: ${plain}`, `ci.yml: ${plain}`])
+    expect(runsOn('.github/workflows/ci.yml', 'suite-proven')).toBe(plain)
     expect(runsOn('.github/workflows/ci.yml', 'test')).toBe(plain)
   })
 })

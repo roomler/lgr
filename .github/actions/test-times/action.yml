@@ -1,0 +1,41 @@
+name: The measured time of each test file, the same for every shard
+description: >
+  Restores `.test-timings/last.json`, by which Bun's `--shard` cuts the sorted list of test files into
+  pieces of equal time. Every shard cuts for itself, so every shard must cut by the SAME times: with
+  others the borders move, and a file between two borders runs in no shard, or in two. "The newest
+  entry" is not the same one for all of them: a shard that is run again an hour later finds the entry
+  master left meanwhile. So this takes the newest one that is older than the RUN, which stays the same
+  over its attempts. When the lookup fails, or the entry is gone from the cache, it falls back to the
+  newest; `scripts/ci-test-shards.ts` then fails the run if the borders did not meet.
+
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      # ⚠ curl and jq, never the gh CLI (see .github/actions/same-tree).
+      run: |
+        set -euo pipefail
+        ask() {
+          curl -fsS --max-time 30 --retry 2 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/$1"
+        }
+        key=''
+        if created="$(ask "runs/$GITHUB_RUN_ID" | jq -r '.created_at')" \
+           && entries="$(ask 'caches?ref=refs/heads/master&key=test-timings-&sort=created_at&direction=desc&per_page=100')" \
+           && key="$(jq -r --arg run "$created" \
+                '[.actions_caches[] | select(.created_at[0:19] < $run[0:19])] | sort_by(.created_at) | last | .key // empty' <<< "$entries")"; then
+          echo "run created $created, its times: ${key:-none older than the run}"
+        else
+          echo "::warning title=Test times not pinned::could not look up the entry this run splits by, so it takes the newest"
+        fi
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: .test-timings/last.json
+        key: ${{ steps.pin.outputs.key || format('test-timings-{0}', github.run_id) }}
+        restore-keys: test-timings-

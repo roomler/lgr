@@ -28,6 +28,30 @@ export const keepShut = (t: IRolloutTurn | null | undefined, now: number): Recor
 export const olderThanYes = (seq: number | undefined, yes: { seq?: number; at?: Date | string | null }, now: number, forMs: number): boolean =>
   seq !== undefined && yes.seq !== undefined && seq < yes.seq && !!yes.at && now - new Date(yes.at).getTime() <= forMs
 
+/** When and as which one a report was made: the shell's number of it, and the till's clock with how far that is from ours. */
+export interface WordMade { seq?: number; clientTime?: string; skewMs?: number }
+
+/** Nothing is on its way for a day: a word older than that by the till's clock comes from a clock that was set back. */
+const COPY_AT_MOST_MS = 24 * 60 * 60_000
+
+/**
+ * #1724 (FR-20.139): **a late copy of `back_not_made` ends no later yes.** A till's own turn keeps one name through several
+ * ways back, so the name (row 90) does not say which yes the word answers. Late: numbered below the second question of
+ * the yes that stands, AND made before that yes by the till's clock.
+ * ⚠ In every doubt it is NOT late: a word that answers this yes, taken as late, leaves a till that prints nothing. A
+ * disk that takes nothing gives the question and the word the same number; a counter that began again (the shell's file
+ * lost, or an earlier one back after a power cut) gives the word a lower one, and only the clock tells it from a copy.
+ * `skewMs` is read from a report or a heartbeat that took its time to come, so it places a word later than it was made,
+ * never earlier: a copy is made 10 s (the notice) or more before the next yes.
+ */
+export function lateNotMade(yes: { seq?: number; wayBackAt?: Date | string | null }, made: WordMade, now: number): boolean {
+  if (made.seq === undefined || yes.seq === undefined || made.seq >= yes.seq) return false
+  const at = Date.parse(made.clientTime ?? '') - (made.skewMs ?? 0)
+  // No clock to ask (no shell that numbers its reports sends none): the number alone.
+  if (Number.isNaN(at) || !yes.wayBackAt) return true
+  return at < new Date(yes.wayBackAt).getTime() && now - at <= COPY_AT_MOST_MS
+}
+
 /**
  * #1540: the till asks, so its shell keeps no turn and its printer is open: the refusal of its yeses taken back ends.
  * False when one stays, the ask being older than that yes.

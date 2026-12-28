@@ -3325,6 +3325,7 @@
     "saleCompleted": "Sale completed",
     "lastSale": {
       "title": "Sale {number}",
+      "noNumber": "Sale recorded, no number yet",
       "change": "Change: {amount}",
       "fiscalReceipt": "Fiscal receipt No. {number}",
       "unp": "UNP {unp}",
@@ -3346,7 +3347,7 @@
       "madeAfterAll": "The sale was made: {number}. If the customer left without it, reverse it with a storno.",
       "receiptOpen": "Its receipt is not finished. See the sale in {journal}.",
       "notYours": "Only the cashier of that sale's session, or a manager, can cancel it.",
-      "stillAtWork": "The server is still making this sale. Try again in a moment.",
+      "stillAtWork": "The server is still making this sale. If it stopped in the middle, the till waits up to 2 minutes for it, and loading the page again does not free it sooner. Then press again: the sale is not made twice.",
       "cancelNoAnswer": "The server did not say whether the sale was made, so it stays here. Try again when the server answers.",
       "refusedCancelled": "This sale was cancelled at the till. Nothing was rung up or printed. If the customer is still here, ring the basket up again.",
       "silent": "LGR Desktop has not said yet whether a sale without an answer is kept here. Before you sell: check in {journal} whether the last sale was recorded.",
@@ -3951,6 +3952,7 @@
       "saleAt": "Sale from {time}",
       "stornoInProgress": "This sale is already being reversed. Nothing new was started. Wait a moment, then look at it again.",
       "sessionClosing": "This session is being closed, so it takes nothing new. Nothing was rung up, reversed or printed. Wait for the close to finish, then open a new session.",
+      "sessionClosed": "This session is closed and takes nothing new. Open a new session.",
       "settleConfirmSale": {
         "printed": "The receipt is on the device. Type its number off the slip: the storno of this sale cites it. This cannot be undone.",
         "notPrinted": "The receipt is not on the device. The sale and its money stand, and its storno prints nothing. This cannot be undone."

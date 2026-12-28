@@ -10,6 +10,7 @@
 import { Invoice, POSSession } from 'db/models'
 import { LEASE_MS } from '../hot-path-key.js'
 import { attemptIs } from './held.js'
+import { notStarted } from './owed-z-sale.js'
 import type { RegisterPrinter } from './printer.js'
 import { RegisterRefusal, SESSION_CLOSING, rollBack, runSaleSteps, setRegister, settleKeyedDocument, type RegisterContext } from './register.service.js'
 
@@ -259,6 +260,9 @@ export async function keepUnnumbered(doc: any): Promise<never> {
   throw notNow({ code: 'number_not_drawn', message: 'Its number could not be allocated after 3 attempts.' })
 }
 
+/** What a new sale, or a storno, sent to a closed session hears: the till says it in its own language by the code (#1721). */
+export const SESSION_CLOSED = { code: 'session_closed', message: 'Session is closed' } as const
+
 /** What a request with such a key hears. ⚠ Final: a till ends the sale on it and offers it no more. */
 export const SALE_CANCELLED = {
   code: 'sale_cancelled',
@@ -268,10 +272,13 @@ export const SALE_CANCELLED = {
 /**
  * The sale's half of `cancel-sale.ts`: a new one, just inserted, whose key was refused meanwhile goes, and says so. ⚠ Only under the lease it was
  * inserted with. One that stood still here until its lease lapsed may have been taken over, and its till told that it stands.
+ * `later` (#1721): any other run of it, for the request that wrote it may have died before this look. Then only a cancel that told its till
+ * "there is no such sale" (`done`) takes it away: one that found it told that it stands.
  */
-export async function giveWayToACancel(doc: any): Promise<void> {
+export async function giveWayToACancel(doc: any, later = false): Promise<void> {
   if (!doc.clientKey || !doc.register?.sessionId) return
-  if (!await POSSession.exists({ _id: doc.register.sessionId, orgId: doc.orgId, 'refusedSales.key': doc.clientKey }).exec()) return
+  const refused = later ? { refusedSales: { $elemMatch: { key: doc.clientKey, done: { $exists: true } } } } : { 'refusedSales.key': doc.clientKey }
+  if (!await POSSession.exists({ _id: doc.register.sessionId, orgId: doc.orgId, ...refused }).exec()) return
   await rollBack(doc, { leaseUntil: doc.leaseUntil })
   throw new RegisterRefusal(409, { ...SALE_CANCELLED })
 }
@@ -308,6 +315,7 @@ export function resumeKeyedSale(existing: any, hash: string, context: (sale: any
     // Somebody is at it now: its answer is waited for, like any document's.
     if (doc.leaseUntil && new Date(doc.leaseUntil).getTime() >= Date.now()) return 'wait'
     const unsent = neverSent(doc)
+    if (unsent && notStarted(doc)) await giveWayToACancel(doc, true) // before its door says that it stands
     try {
       const c = await context(doc)
       if (unsent) await door(c)

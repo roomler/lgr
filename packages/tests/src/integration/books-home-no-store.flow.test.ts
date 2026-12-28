@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { config } from 'config'
 import {
-  AccountingAnalytic, AuditLog, BackupRun, BankAccount, Contact, Employee, EmploymentContract, FixedAsset, GroupCostOverride, Invoice, JournalEntry, Org, PayrollElement, PayrollRun, PersonalDataKey, PostingRule, ProductGroupMap,
-  Sequence, TaxReturn, VatRegisterEntry,
+  Account, AccountingAnalytic, AuditLog, BackupRun, BankAccount, Contact, Desktop, Employee, EmploymentContract, FiscalDevice, FiscalPresence, FixedAsset, GroupCostOverride, Invoice, JournalEntry, Org, PayrollElement, PayrollRun, PersonalDataKey, PostingRule, ProductGroupMap,
+  Product, RelayJob, Sequence, TaxReturn, VatRegisterEntry,
 } from 'db/models'
 import { importAnalytics, importChart, importJournalMonth, importOpening, finishImport } from 'services/biz/accounting-books/import.service'
 import { linkBooks } from 'services/biz/accounting-books/link-books.service'
@@ -23,13 +23,14 @@ import { compareSalesRegisterOf } from 'services/biz/vat-files/sales-register.se
 import { applyVatImport, planVatImport } from 'services/biz/vat-files/vat-return.service'
 import { importContracts, importEmployees, importMonth } from 'services/biz/payroll/bg/import.service'
 import { runItemPath } from 'services/biz/personal-data/crypto'
-import { forOrg } from 'services/biz/personal-data/personal-data.service'
+import { clearVaultCache, forOrg } from 'services/biz/personal-data/personal-data.service'
 import { PERSONAL_DATA_MODELS, personalDataHeldIn } from 'services/biz/personal-data/sealed-paths'
 import { buildBundle } from 'services/biz/backup/backup-bundle.service'
 import { generateBackupKeyPair, sealBundle } from 'services/biz/backup/backup-crypto'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { BOOKS_NEVER_CLONED } from 'services/biz/org-clone/policy'
 import { preflightMove } from 'services/biz/move/move.service'
+import { mongoose } from 'db/connection'
 import { setupTestDB, teardownTestDB, testDbUri } from '../setup'
 import { createTestContact, createTestInvoice, createTestOrg, createTestProduct, createTestUser } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
@@ -121,12 +122,14 @@ const copiedOff = () => {
   return { bundle: shaOf(`${bundle}.copy`), list: shaOf(`${manifestPath(bundle)}.copy`) }
 }
 const execute = (over: Record<string, unknown> = {}) => booksOut({ ...request(), execute: true, copied: copiedOff(), ...over })
-/** The command itself, where the uploads cannot be written, as in the ops pod: their folder would be inside a file. */
+/** The command itself. In the ops pod it can read the uploads and not write them: a case asks that nothing was written there (`uploads`). */
 async function cli(...args: string[]) {
-  const proc = Bun.spawn(['bun', join(REPO, 'scripts', 'books-out.ts'), ...args], { cwd: REPO, env: { ...process.env, MONGODB_URI: testDbUri(), UPLOAD_DIR: join(dir, 'key', 'uploads') }, stdout: 'pipe', stderr: 'pipe' })
+  const proc = Bun.spawn(['bun', join(REPO, 'scripts', 'books-out.ts'), ...args], { cwd: REPO, env: { ...process.env, MONGODB_URI: testDbUri(), UPLOAD_DIR: config.upload.dir }, stdout: 'pipe', stderr: 'pipe' })
   const [out, err, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
   return { exit, out: out + err }
 }
+/** Every file under the uploads: what the command must leave as it found it. */
+const uploads = () => (readdirSync(config.upload.dir, { recursive: true }) as string[]).sort()
 const cliOut = (...args: string[]) => cli('out', '--org', a.slug, '--id', String(a._id), '--home', home.slug, ...args)
 const newBundle = async (name: string) => {
   bundle = join(dir, name)
@@ -375,6 +378,16 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     await BackupRun.collection.updateMany({ orgId: home._id }, { $set: { artifactPruned: true } })
     expect(await codes()).toEqual(['home_has_no_backup'])
     await BackupRun.collection.updateMany({ orgId: home._id }, { $unset: { artifactPruned: 1 } })
+    // The record alone is no backup: its file is there, and is the one recorded.
+    const kept: any = await BackupRun.findOne({ orgId: home._id, status: 'completed' }).sort({ startedAt: -1 }).lean()
+    const file = join(config.upload.dir, String(home._id), 'backups', kept.filename)
+    const bytes = readFileSync(file)
+    for (const spoil of [() => rmSync(file), () => writeFileSync(file, bytes.subarray(0, bytes.length - 1)), () => { writeFileSync(file, bytes); appendFileSync(file, 'x') }]) {
+      spoil()
+      const { refusals, backup } = await planBooksOut(request())
+      expect([refusals.map(r => r.code), backup, /its file is (not there|not the one it recorded)/.test(refusals[0].detail)]).toEqual([['home_has_no_backup'], undefined, true])
+    }
+    writeFileSync(file, bytes)
 
     const [mine, theirs]: any[] = [await JournalEntry.findOne({ orgId: a._id, ledger: 'shadow' }).lean(), await JournalEntry.findOne({ orgId: home._id }).lean()]
     await JournalEntry.collection.updateOne({ _id: mine._id }, { $set: { description: 'друго' } })
@@ -436,6 +449,9 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     await JournalEntry.collection.insertOne(theirs)
     const { insertedId } = await ProductGroupMap.collection.insertOne({ orgId: a._id, source: 'learned' } as any)
     expect(await codes()).toEqual(['rows_added', 'bundle_stale'])
+    // The way on is said, with the row: a new bundle would be of a store half empty.
+    const stale = (await planBooksOut(request())).refusals.find(r => r.code === 'bundle_stale')!.detail
+    expect([stale.includes(String(insertedId)), stale.includes('never a new bundle'), stale.includes('take a new one')]).toEqual([true, true, false])
     await ProductGroupMap.collection.deleteOne({ _id: insertedId })
 
     // Not with another bundle, however whole, nor with the list written anew.
@@ -447,6 +463,11 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     writeFileSync(manifestPath(second), readFileSync(manifestPath(bundle)).subarray(0, 300))
     expect((await captureRejection(planBooksOut({ ...request(), bundlePath: second }))).code).toBe('list_unreadable')
 
+    // Gone on with, and written into before the first row goes: nothing goes, and the same way on is said.
+    const over = await captureRejection(execute({ log: onLine('proven', () => ProductGroupMap.updateOne({ _id: map._id }, { $set: { source: 'accountant' } })) }))
+    expect([over.code, over.message.includes(String(map._id)), over.message.includes('never a new bundle'), over.message.includes('take a new bundle')]).toEqual(['store_changed', true, true, false])
+    await ProductGroupMap.collection.replaceOne({ _id: map._id }, map)
+
     // Written while the rows go: a group decided stays and is named, the home's loss is said, and it does not end as done.
     const late = await execute({ log: onLine('PostingRule', async () => {
       await ProductGroupMap.updateOne({ _id: map._id }, { $set: { source: 'accountant' } })
@@ -454,6 +475,8 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     }) })
     expect(late).toMatchObject({ left: 1, kept: { ProductGroupMap: 1 }, homeChanged: true })
     expect(late.audited).toBeUndefined()
+    expect(late.settle).toEqual({ ProductGroupMap: [String(map._id)] })
+    expect(late.words!.join('\n')).toContain('never a new bundle')
     expect(await AuditLog.countDocuments({ orgId: a._id })).toBe(trail)
     expect((await ProductGroupMap.findOne({ orgId: a._id }).lean())!.source).toBe('accountant')
     await ProductGroupMap.collection.replaceOne({ _id: map._id }, map)
@@ -550,29 +573,122 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     expect([first.exit, [...first.out.matchAll(/IN THE WAY (\w+)/g)].map(m => m[1])]).toEqual([1, ['home_has_no_backup', 'no_bundle']])
 
     await runBackupForOrg(String(home._id), '2027-01-08', { source: 'manual', mail: false, offsite: false })
+    const files = uploads()
+    expect(files.some(f => f.endsWith('.zst'))).toBe(true)
     const work = join(dir, 'work')
     const made = await cli('bundle', ...named, '--recipient', keys.publicKey, ...withKey, '--out', join(work, 'eve.sealed'))
     expect([made.exit, made.out.includes('sealed, opened again and verified')]).toEqual([0, true])
     bundle = join(work, 'eve.sealed')
     // Nothing in the clear is left of it.
     expect(readdirSync(work)).toEqual(['eve.sealed'])
-    expect(made.out).toContain(`sha256: ${shaOf(bundle)}`)
+    expect(made.out).toContain(`sha256: ${shaOf(bundle).slice(0, 8)}`)
 
     const dry = await cliOut('--bundle', bundle, ...withKey, '--list')
     expect([dry.exit, dry.out.includes('Nothing stands in the way.')]).toEqual([0, true])
     const sums = copiedOff()
-    for (const sum of Object.values(sums)) expect(dry.out).toContain(`sha256 ${sum}`)
+    // Enough to compare a copy by, and not enough to type: the whole of it is only in the file that was copied.
+    for (const sum of Object.values(sums)) expect([dry.out.includes(`sha256 ${sum.slice(0, 8)}`), (dry.out + made.out).includes(sum.slice(0, 9))]).toEqual([true, false])
     const go = (list: string) => cliOut('--bundle', bundle, ...withKey, '--execute', '--copied-bundle', sums.bundle, '--copied-list', list)
     const uncopied = await go(sums.bundle)
     expect([uncopied.exit, uncopied.out.includes('Refused (not_copied)')]).toEqual([1, true])
     expect(await companyBooksHeldIn(a._id)).toBeTruthy()
 
     const trail = await AuditLog.countDocuments({ orgId: a._id })
-    const done = await go(sums.list)
+    // The till is on: its hold of the printer is let go some moment while the command runs, or not.
+    await FiscalPresence.collection.insertOne({ orgId: a._id, deviceNumber: 'T-1', heartbeatAt: new Date() } as any)
+    const beat = setInterval(() => void FiscalPresence.collection.updateOne({ orgId: a._id }, { $set: { heartbeatAt: new Date() } }).catch(() => undefined), 20)
+    const done = await go(sums.list).finally(() => clearInterval(beat))
+    expect(done.out).toContain('written by the live shop itself (FiscalPresence 1): counted, no finding')
+    await FiscalPresence.collection.deleteMany({ orgId: a._id })
+    expect(uploads()).toEqual(files)
     expect(done.out).toContain('left of the books: 0')
     expect(done.out).toContain('0 of them missing now, none changed')
     expect(done.exit).toBe(0)
     expect([await companyBooksHeldIn(a._id), await personalDataHeldIn(a._id)]).toEqual([null, null])
     expect(await AuditLog.countDocuments({ orgId: a._id })).toBe(trail + 1)
+  }, 120_000)
+
+  /** The store filled again, as the way back does, and everything ready for the deletion: backup, bundle, list. */
+  let round = 0
+  const ready = async () => {
+    // The command took the key in a process of its own: a vault this one keeps would seal with a key that is gone.
+    clearVaultCache(String(a._id))
+    await importBooks(String(a._id))
+    await importVatAndPayroll(a)
+    await runBackupForOrg(String(home._id), `2027-02-0${++round}`, { source: 'manual', mail: false, offsite: false })
+    await newBundle(`round-${round}.sealed`)
+    expect((await booksOut({ ...request(), execute: false, list: true })).refusals).toEqual([])
+  }
+  const onceOn = (start: string, then: () => Promise<unknown>) => {
+    let done = false
+    return async (line: string) => { if (!done && line.startsWith(start)) { done = true; await then() } }
+  }
+  const opens = async (id: unknown) => {
+    clearVaultCache(String(a._id))
+    const e: any = await Employee.findById(id).lean()
+    return (await forOrg(a._id)).open('Employee', String(e._id), 'personal', e.personal)
+  }
+
+  it('11. the payroll\'s key stays while one payroll row is left: a person changed while the rows go, and the way back from there', async () => {
+    await ready()
+    const person: any = await Employee.findOne({ orgId: a._id }).lean()
+    const stopped = await execute({ log: onceOn('JournalEntry', () => Employee.updateOne({ _id: person._id }, { $set: { lastName: 'Нова' } })) })
+    expect(stopped).toMatchObject({ kept: { Employee: 1 }, keyHeld: { Employee: 1 }, settle: { Employee: [String(person._id)] } })
+    expect(await PersonalDataKey.countDocuments({ orgId: a._id })).toBe(1)
+    expect(await opens(person._id)).toBeTruthy()
+    // Nothing after the key went either, it is not written down as done, and what to do is said by the row's id alone.
+    expect([stopped.deleted.PersonalDataKey, stopped.deleted.AccountingAnalytic, stopped.audited]).toEqual([undefined, undefined, undefined])
+    expect(stopped.leftRows).toMatchObject({ Employee: 1, PersonalDataKey: 1 })
+    expect(Object.values(stopped.leftRows!).reduce((n, x) => n + x, 0)).toBe(stopped.left)
+    const words = stopped.words!.join('\n')
+    for (const part of ['the key of the payroll was NOT taken', String(person._id), 'never a new bundle']) expect(words).toContain(part)
+    expect(words).not.toContain('Нова')
+    // Asked again it stops at the same row, and takes no key.
+    expect((await captureRejection(execute())).code).toBe('bundle_stale')
+    expect(await PersonalDataKey.countDocuments({ orgId: a._id })).toBe(1)
+
+    // The way back: the same imports into the store, whose people still open.
+    await ready()
+    expect((await Employee.find({ orgId: a._id }).lean()).map((e: any) => [String(e._id), e.lastName])).toEqual([[String(person._id), 'ПРИМЕРОВА']])
+  }, 120_000)
+
+  it('12. a person added while the rows go: the key stays, and once he is taken out by his id the same command ends it', async () => {
+    const person: any = await Employee.findOne({ orgId: a._id }).lean()
+    const added = new mongoose.Types.ObjectId()
+    const stopped = await execute({ log: onceOn('Employee:', () => Employee.collection.insertOne({ ...person, _id: added, employeeNumber: 'n-2' })) })
+    expect([stopped.kept, stopped.keyHeld, stopped.settle]).toEqual([{}, { Employee: 1 }, { Employee: [String(added)] }])
+    expect(await PersonalDataKey.countDocuments({ orgId: a._id })).toBe(1)
+    const { refusals } = await planBooksOut(request())
+    expect(refusals.map(r => r.code)).toEqual(['rows_added', 'bundle_stale'])
+    await Employee.collection.deleteOne({ _id: added, orgId: a._id })
+    // The same command typed twice: a row the other run took a moment before is gone, and is not said to be kept.
+    const take = Account.deleteMany.bind(Account) as any
+    const twice = spyOn(Account, 'deleteMany').mockImplementation((async (...args: any[]) => { await Account.collection.deleteMany({ orgId: a._id }); return take(...args) }) as any)
+    const done = await execute().finally(() => twice.mockRestore())
+    expect([done.deleted.Account, done.kept]).toEqual([0, {}])
+    expect(done).toMatchObject({ left: 0, homeChanged: false, audited: true })
+    expect([done.keyHeld, done.settle, done.words]).toEqual([undefined, undefined, []])
+    expect(await personalDataHeldIn(a._id)).toBeNull()
+  }, 120_000)
+
+  it('13. what a live shop writes by itself is counted and is no finding; a row of the shop gone or written is named by its model', async () => {
+    await ready()
+    const raw = async (m: any, doc: Record<string, unknown>) => (await m.collection.insertOne({ orgId: a._id, ...doc })).insertedId
+    const [held, ran, due] = [await raw(FiscalPresence, { deviceNumber: 'T-1', heartbeatAt: new Date() }), await raw(RelayJob, { createdAt: new Date(Date.now() - 3 * 86_400_000) }), await raw(RelayJob, { createdAt: new Date() })]
+    const [desk, till] = [await raw(Desktop, { name: 'К1', lastSeenAt: new Date(0) }), await raw(FiscalDevice, { deviceNumber: 'T-1', name: 'П1', status: 'online' })]
+    const [gone, renamed] = [await raw(Product, { name: 'X', sku: 'x-1' }), await raw(FiscalDevice, { deviceNumber: 'T-2', name: 'П2', status: 'online' })]
+    const during = (then: () => Promise<unknown>) => execute({ log: onceOn('proven', then) })
+    const { untouched, left, words } = await during(async () => {
+      await FiscalPresence.collection.deleteOne({ _id: held })
+      await RelayJob.collection.deleteMany({ _id: { $in: [ran, due] } })
+      await Desktop.collection.updateOne({ _id: desk }, { $set: { lastSeenAt: new Date(), 'lastPresence.connId': 'c', updatedAt: new Date() } })
+      await FiscalDevice.collection.updateOne({ _id: till }, { $set: { status: 'offline', bridgeLostAt: new Date() } })
+      await FiscalDevice.collection.updateOne({ _id: renamed }, { $set: { status: 'offline', name: 'П3' } })
+      await Product.collection.deleteOne({ _id: gone })
+    })
+    // One of the two jobs was gone before its time: that is no expiry.
+    expect({ ...untouched, rows: 0 }).toEqual({ rows: 0, live: { FiscalPresence: 1, RelayJob: 1, Desktop: 1, FiscalDevice: 1 }, missing: { RelayJob: 1, Product: 1 }, changed: { FiscalDevice: 1 } })
+    expect([left, words]).toEqual([0, []])
+    for (const [m, ids] of [[Desktop, [desk]], [FiscalDevice, [till, renamed]]] as const) await (m as any).collection.deleteMany({ _id: { $in: ids } })
   }, 120_000)
 })

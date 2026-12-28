@@ -112,9 +112,46 @@ test.describe('A sale whose answer has not come', () => {
     await page.reload()
     await expect(page.getByTestId('kept-mine')).toContainText('may be recorded already', { timeout: 15000 })
     await page.getByTestId('kept-finish').click()
-    await expect(page.locator('.v-snackbar').filter({ hasText: 'The sale was not made' })).toBeVisible({ timeout: 15000 })
+    await expect(page.locator('.v-snackbar').filter({ hasText: 'The sale was not made. This session is closed' })).toBeVisible({ timeout: 15000 })
     await expect(page.getByTestId('kept-mine')).toHaveCount(0)
     expect([await keptIn(page), await salesOfTheSession()]).toEqual([0, 0])
+  })
+
+  test('⚠ it goes again as it was sent, whatever its basket would come to now', async ({ page }) => {
+    await payUnanswered(page, false)
+    // What the page itself would sum has no such figure: the body is the kept one, or it is another sale under the same key.
+    const kept = await page.evaluate(() => {
+      const name = Object.keys(localStorage).find(k => k.startsWith('lgr_kept_sale:'))!
+      const sale = JSON.parse(localStorage.getItem(name)!)
+      sale.body.changeDue = 7.77
+      localStorage.setItem(name, JSON.stringify(sale))
+      return sale.body
+    })
+    await page.reload()
+    await expect(page.getByTestId('kept-here')).toBeVisible({ timeout: 15000 })
+    await page.route(SALE, route => route.abort())
+    const again = page.waitForRequest(SALE)
+    await page.getByTestId('complete-sale').click()
+    expect((await again).postDataJSON()).toEqual(kept)
+  })
+
+  test('a server still at it, or that died in the middle: the till says how long it waits (#1721)', async ({ page }) => {
+    await payUnanswered(page, false)
+    await page.route(SALE, route => route.fulfill({ status: 409, headers: { 'idempotency-key-read': '1' }, json: { code: 'idempotency_in_progress', message: 'x' } }))
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('sale-unknown')).toContainText('up to 2 minutes', { timeout: 15000 })
+    await expect(page.locator('[data-testid^="cart-line-"]')).toHaveCount(1)
+  })
+
+  test('a sale that died before its number is named in words (#1721)', async ({ page }) => {
+    await payUnanswered(page, true)
+    await page.route(CANCEL, async (route) => {
+      const said = await (await route.fetch()).json()
+      await route.fulfill({ json: { ...said, transaction: { ...said.transaction, transactionNumber: '' } } })
+    })
+    await page.getByTestId('cancel-lost-sale').click()
+    await expect(page.getByTestId('last-sale-number')).toHaveText('Sale recorded, no number yet', { timeout: 15000 })
+    await expect(page.getByTestId('last-sale')).toContainText('The sale was made: no number yet')
   })
 
   test('one of another session with still no answer stays kept: only an answer ends it', async ({ page }) => {
@@ -274,6 +311,33 @@ test.describe('A till whose LGR Desktop keeps the sales', () => {
     answers()
     await expect(page.getByTestId('kept-here')).toBeVisible({ timeout: 15000 })
     await expect(page.getByTestId('kept-unsure')).toHaveCount(0)
+  })
+
+  test('⚠ the sale is sent only once the shell has it', async ({ page }) => {
+    await openTill(page)
+    await page.getByTestId('register-card').first().click({ timeout: 15000 })
+    shell.answersAfter = new Promise(r => setTimeout(r, 1000))
+    let keptWhenSent = -1
+    await page.route(SALE, async (route) => { keptWhenSent = shell.kept.size; await route.continue() })
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15000 })
+    expect(keptWhenSent).toBe(1)
+  })
+
+  test('⚠ a kept sale that comes while a basket is filled is said above it, and the basket stays', async ({ page }) => {
+    await openTill(page)
+    await payUnansweredAtTheShell(page)
+    let answers!: () => void
+    shell.answersAfter = new Promise<void>((r) => { answers = r })
+    await page.reload()
+    await expect(page.getByTestId('kept-unsure')).toBeVisible({ timeout: 15000 })
+    await page.getByTestId('register-card').nth(1).click()
+    const line = page.locator('[data-testid^="cart-line-"]')
+    const filled = await line.innerText()
+    answers()
+    await expect(page.getByTestId('kept-mine')).toBeVisible({ timeout: 15000 })
+    await expect(page.getByTestId('kept-here')).toHaveCount(0)
+    expect(await line.innerText()).toBe(filled)
   })
 
   async function payUnansweredAtTheShell(page: Page) {

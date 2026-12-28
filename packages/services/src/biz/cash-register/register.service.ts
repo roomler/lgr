@@ -754,7 +754,7 @@ export async function giveWayToTheClose(doc: any, read = doc): Promise<never> {
 export async function runSaleSteps(c: RegisterContext, id: string, opts: { finishing?: boolean; resumed?: boolean; kept?: boolean; leased?: any } = {}): Promise<any> {
   let doc: any = assertLeaseOurs(opts.leased, await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId) }).lean().exec())
   if (!doc) throw new RegisterRefusal(404, { message: 'Cash-register document not found' })
-  if (!opts.finishing && !opts.resumed && !opts.kept && notStarted(doc)) await giveWayToACancel(doc) // FR-20.135
+  if (notStarted(doc)) await giveWayToACancel(doc, !!(opts.finishing || opts.resumed || opts.kept)) // FR-20.135, #1721
   if (!opts.finishing && notStarted(doc) && !(await sessionIsOpen(doc))) await (opts.kept ? keepUnsent : giveWayToTheClose)(doc)
 
   if (isPendingNumber(doc.invoiceNumber) && !numbersAfterStock(doc)) {

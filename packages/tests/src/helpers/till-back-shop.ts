@@ -19,8 +19,8 @@ export async function backShop(app: any) {
   await Desktop.updateMany({ orgId }, { $set: { appVersion: V, 'lastPresence.wayBackTo': X } })
   const back = async (t: { id: string }, by = 'person', id = `press-${++n}`, over: any = {}, ctx: any = {}) =>
     askBackTurn(orgId, await w.row(t), { version: V, runs: V, back: { id, by, to: X }, ...over } as any, { ...w.ctx, ...ctx }) as Promise<any>
-  const confirm = async (t: { id: string }, turn: string, ctx: any = {}) =>
-    confirmTurn(orgId, await w.row(t), { version: V, turn }, { ...w.ctx, parts, arrived: performance.now(), ...ctx }) as Promise<any>
+  const confirm = async (t: { id: string }, turn: string, ctx: any = {}, seq?: number) =>
+    confirmTurn(orgId, await w.row(t), { version: V, turn, seq }, { ...w.ctx, parts, arrived: performance.now(), ...ctx }) as Promise<any>
   /** Until it runs the version before: its yes, and its first report there. */
   const goes = async (t: { id: string; token: string }, turn: string) => {
     expect(await confirm(t, turn)).toMatchObject({ answer: 'yes', turn })

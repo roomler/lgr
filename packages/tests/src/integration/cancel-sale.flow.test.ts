@@ -17,6 +17,8 @@ import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service
 import { AuditLog, Invoice, Org, POSSession } from 'db/models'
 import { mongoose } from 'db/connection'
 import { cancelSale } from 'services/biz/cash-register/cancel-sale'
+import { finishDeadSales } from 'api/src/invoicing/lib/cash-register-till'
+import { printReceiptLater } from 'api/src/invoicing/lib/print-later'
 import { captureRejection } from '../helpers/capture-rejection'
 import { getRepos } from 'services/context'
 import { getNextNumber } from 'services/biz/sequence.service'
@@ -82,7 +84,7 @@ async function world() {
   const url = `/org/${orgId}/trade/pos/session/${session.id}`
   const body = saleBody(String(product._id))
   return {
-    orgId, sim, token, url, sessionId: String(session.id), body, user,
+    orgId, sim, token, url, sessionId: String(session.id), deviceId, body, user,
     sell: (key?: string, b: any = body) => post(`${url}/transaction`, token, b, key),
     cancel: (key?: string) => post(`${url}/cancel-sale`, token, {}, key),
   }
@@ -277,6 +279,81 @@ describe('a sale that is being made while its cancel is asked', () => {
     expect(Math.min(ends.made, ends.refused)).toBeGreaterThan(0)
   }, 120_000)
 })
+
+describe('#1721: written after its till was told that there is no such sale, by a request that died before its own look', () => {
+  /** The sale it leaves behind. `cancelled`: its till asked while it was past the door and not written yet. */
+  async function leftBehind(w: Awaited<ReturnType<typeof world>>, cancelled = true) {
+    const g = gate()
+    const real = Invoice.create.bind(Invoice) as any
+    let atInsert = false
+    const create = spyOn(Invoice, 'create').mockImplementation((async (doc: any) => { atInsert = true; await g.wait; return real(doc) }) as any)
+    atItsLook(async () => { throw new Error('the database went away') })
+    const sale = w.sell(key(1))
+    await until(() => atInsert)
+    if (cancelled) expect((await w.cancel(key(1))).json).toEqual({ cancelled: true })
+    g.open()
+    expect((await sale).status).toBe(500)
+    create.mockRestore()
+    await Invoice.updateOne({ clientKey: key(1) }, { $set: { leaseUntil: new Date(Date.now() - 1000) } }).exec()
+    const [left] = await sales(w.orgId)
+    expect(left.register.fiscal.state).toBe('pending')
+    return left
+  }
+  const nothingIsLeft = async (w: Awaited<ReturnType<typeof world>>) => {
+    const session: any = await POSSession.findById(w.sessionId).lean().exec()
+    expect([(await sales(w.orgId)).length, receipts(w.sim), session.transactionCount, session.totalSales]).toEqual([0, 0, 0, 0])
+  }
+
+  for (const away of [false, true]) {
+    it(`⚠ a press from another window makes no sale of it, its printer ${away ? 'away' : 'there'}`, async () => {
+      const w = await world()
+      await leftBehind(w)
+      if (away) unregisterPrinter(w.deviceId)
+      const pressed = await w.sell(key(1))
+      expect([pressed.status, pressed.json.code]).toEqual([409, 'sale_cancelled'])
+      await nothingIsLeft(w)
+    }, 60_000)
+  }
+
+  it('its till, asking again, hears the same: it was not made', async () => {
+    const w = await world()
+    await leftBehind(w)
+    expect((await w.cancel(key(1))).json).toEqual({ cancelled: true })
+    await nothingIsLeft(w)
+    expect(await AuditLog.countDocuments({ orgId: w.orgId, action: 'cancel' }).exec()).toBe(1)
+  }, 60_000)
+
+  it('nobody prints its receipt later', async () => {
+    const w = await world()
+    const left = await leftBehind(w)
+    const said = await captureRejection(printReceiptLater(w.orgId, { id: String(w.user._id), role: 'admin', operatorCode: '0001' }, String(left._id)))
+    expect(said.body?.code).toBe('sale_cancelled')
+    await nothingIsLeft(w)
+  }, 60_000)
+
+  it('the close of its session does not count it', async () => {
+    const w = await world()
+    await leftBehind(w)
+    await finishDeadSales(w.orgId, { id: String(w.user._id), operatorCode: '0001' } as any, w.sessionId)
+    await nothingIsLeft(w)
+  }, 60_000)
+
+  it('one nobody cancelled stands, and has no number to show', async () => {
+    const w = await world()
+    await leftBehind(w, false)
+    const said = await w.cancel(key(1))
+    expect([!!said.json.transaction.id, said.json.transaction.transactionNumber]).toEqual([true, ''])
+    expect((await w.sell(key(1))).json.transaction.transactionNumber).toMatch(/\d/)
+    expect(receipts(w.sim)).toBe(1)
+  }, 60_000)
+})
+
+it('a sale sent to a closed session is refused by a code, which the till says in its own language (#1721)', async () => {
+  const w = await world()
+  await POSSession.updateOne({ _id: w.sessionId }, { $set: { status: 'closed' } }).exec()
+  const said = await w.sell(key(1))
+  expect([said.status, said.json.code]).toEqual([400, 'session_closed'])
+}, 60_000)
 
 it('a sale that stands is answered by its key, though the organisation rounds its lines otherwise since', async () => {
   const w = await world()

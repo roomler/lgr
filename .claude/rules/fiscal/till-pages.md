@@ -151,7 +151,11 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   shown; or not, and its key is refused for good (`POSSession.refusedSales`, 409 `sale_cancelled`). Each side writes first and looks
   after: the cancel writes the key, then looks for the sale; a sale is inserted, then looks for its key (`unsent-sale.ts#giveWayToACancel`,
   in `runSaleSteps`, before its number). A new way to insert a keyed till sale needs that look, and a new step before it must be undone by it.
+  Every later run of a sale not started asks again (a retry, a print, the close: `later`), for the request that wrote it may have died before its
+  look (#1721); then only `refusedSales.done` takes it away, for a cancel that found it told its till that it stands.
   `integration/cancel-sale` plays every interleaving. An older server does not say `cancelsSales`, and the button is not there.
+- **A sale the shell refused is not asked to be removed** (`onItsDisk`): nothing of it is there, and a removal that cannot be confirmed is an alarm.
+  One whose answer did not come in time may be there, and is.
 - ⚠ **It goes again as it was sent** (`keptHere.body`), never summed anew from the basket: a changed rounding is another body, a new key.
 - ⚠ **The shell's disk only where the shell says that it keeps** (its GET answered `{ kept }`): an older one sends the question on to the
   server. Then the page's storage, which is per address. Both are read at the start.

@@ -71,6 +71,8 @@ const isKept = (s: any): s is KeptSale => s?.v === 1 && typeof s.key === 'string
 export function createKeptSales(env: KeptSalesEnv) {
   /** Whether the shell keeps sales. An older one sends the question on to the server, whose answer is a page or a 404. */
   let shellKeeps = false
+  /** The sales it may have on its disk. ⚠ One it refused is not there, and nothing of it is left to take away (#1721). */
+  const onItsDisk = new Set<string>()
 
   /** The sales whose end this page was told. ⚠ Never offered again, whatever became of their files. */
   const ended = new Set<string>()
@@ -105,6 +107,7 @@ export function createKeptSales(env: KeptSalesEnv) {
     // It keeps sales and cannot read its own directory: whatever is there, it is not nothing.
     if (said?.code === 'not_kept') return { found: [['', null]], heard: true }
     if (!shellKeeps) return { found: [], heard: true }
+    for (const key of [...said.kept.map((s: any) => String(s?.key ?? '')), ...(said.unreadable ?? [])]) onItsDisk.add(key)
     return { found: [...said.kept.map((s: any) => [String(s?.key ?? ''), s]), ...(said.unreadable ?? []).map((key: string) => [key, null])], heard: true }
   }
   /** Off the shell's disk, asked for again when it is refused. */
@@ -138,8 +141,12 @@ export function createKeptSales(env: KeptSalesEnv) {
       const said = JSON.stringify(sale)
       if (env.shell && shellKeeps) {
         try {
-          if ((await env.shell(`${SHELL}/${sale.key}`, { method: 'PUT', body: said })).ok) return true
-        } catch { /* the page's storage, then */ }
+          const taken = (await env.shell(`${SHELL}/${sale.key}`, { method: 'PUT', body: said })).ok
+          if (taken) onItsDisk.add(sale.key)
+          if (taken) return true
+        } catch {
+          onItsDisk.add(sale.key) // it did not say: the page's storage too
+        }
       }
       try {
         env.storage?.setItem(KEPT_PREFIX + sale.key, said)
@@ -156,7 +163,7 @@ export function createKeptSales(env: KeptSalesEnv) {
       ended.add(key)
       let gone = true
       try { env.storage?.removeItem(KEPT_PREFIX + key) } catch { gone = false }
-      if (env.shell && shellKeeps) {
+      if (env.shell && shellKeeps && onItsDisk.has(key)) {
         if (await offTheShell(key)) {
           try { env.storage?.removeItem(ENDED_PREFIX + key) } catch { /* it names a sale that is gone */ }
         } else {
