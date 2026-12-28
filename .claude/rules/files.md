@@ -357,6 +357,9 @@ nightly run. Requires the Drive API enabled on the client's project.
   audit log stay as they are live (`BOUNDED_RESTORE_KEEPS`), skipped and named in one warning. ⚠ A new model with an
   `orgId` takes a side there or in `BOUNDED_RESTORE_DATA`, or `unit/restore-bounds-classes.test.ts` fails; when in
   doubt it is kept, and unclassified it is kept.
+  On lgrai.app a file of their own is not theirs to restore: an uploaded backup is the platform administrator's, on
+  request (`backup.controller#uploadsAreTheOperators`). ⚠ A route that names a bundle asks `isOwnBundle`, which judges
+  the file (where it lies, and that this server recorded its bytes), never the `type` the request gives it.
 
 - ⚠ Anyone can found an org and be its admin, so an org admin's create is bounded where an
   operator's is not: the `data` variant only (`full` answers 403), `offsite: false` and
