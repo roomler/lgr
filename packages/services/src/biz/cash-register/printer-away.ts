@@ -64,7 +64,7 @@ async function printedIn(question: string, sessions: { orgId: string; warehouseI
     .sort({ 'register.sessionId': -1 }).lean().exec()
   if (found) return true
   const closed = unread.filter(s => s.status === 'closed').map(s => s._id)
-  const begun = closed.length ? (await Invoice.distinct('register.sessionId', { orgId: sessions.orgId, 'register.sessionId': { $in: closed }, ...MAY_BE_SETTLED }).exec()).map(String) : []
+  const begun = closed.length ? (await Invoice.distinct('register.sessionId', { orgId: sessions.orgId, ...where, 'register.sessionId': { $in: closed }, ...MAY_BE_SETTLED }).exec()).map(String) : []
   for (const id of closed.map(String)) if (!begun.includes(id)) none.add(id)
   readWithNone.set(question, none)
   return false
