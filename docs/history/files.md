@@ -438,3 +438,9 @@ apart a person is asked, and the file stays in the list until its document is bo
 On lgrai.app a backup that a person uploads is taken, inspected and restored for the platform's administrator only; every other
 restorer is told so, and the upload is answered before its body is read. What the server made itself (a night's, one made by hand, a
 safety copy) is restored as before by who may. On an on-prem master nothing changed.
+
+## The day of an uploaded batch (2026-12-28, #1759)
+
+The upload page fills in the day from the picked files' names (`web/src/modules/files/batch-day.ts`). Its pattern had lost
+its backslashes, so it never matched. A number that is no day is not taken for one, and a day filled in goes with its
+batch: kept, it would have put the next batch under the day of the one before.
