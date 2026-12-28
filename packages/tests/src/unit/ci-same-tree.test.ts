@@ -146,7 +146,7 @@ describe('with one shard, the shard is the check a release gate reads', () => {
     expect(aggregate[1]).toBe('    name: test (ubuntu, all shards)')
     expect(text).toContain(`if: \${{ !cancelled() && ${several} }}`)
     // The same predicate as the matrix: one shard exactly where the aggregate does not run.
-    expect(text).toContain("shard: ${{ fromJSON(!github.event.pull_request.head.repo.fork && contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && '[1]' || '[1, 2, 3]') }}")
+    expect(text).toContain("shard: ${{ fromJSON(!github.event.pull_request.head.repo.fork && contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && '[1]' || '[1, 2, 3, 4, 5]') }}")
   })
 
   it('the release gate reads the suite under either name, the one-shard name first', () => {
