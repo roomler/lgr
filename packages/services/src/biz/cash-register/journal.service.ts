@@ -16,12 +16,12 @@
 import { Contact, FiscalDevice, Invoice, POSSession, StockMovement, User, Warehouse } from 'db/models'
 import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
-import { whyNotByHand } from './by-hand.js'
+import { whyNotByHand, mayTakeBackByHand } from './by-hand.js'
 import { alsoPrintedCorrectable, cameOutOf, mayHaveOf, mayTakeBack, typedAndReversed } from './own-receipt.js'
 import { receiptNumberCited, type CameOutAnswer } from './settle.service.js'
 import { moneyMissing, momentTyped, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
 import { sameReceipt } from './record-printed.js'
-import { neverSent } from './unsent-sale.js'
+import { madeWithPrinterAway, neverSent } from './unsent-sale.js'
 import { atWork, withoutReceipt } from './print-later.js'
 import { isPendingNumber } from './pending-number.js'
 import { saleLines } from './storno-lines.js'
@@ -139,6 +139,10 @@ export interface JournalRow {
     failedReceipt?: boolean
     /** #1553: a sale nothing was ever sent of to the printer: no receipt, and nobody has to look at the device. */
     notSent?: boolean
+    /** #1712: it was made while the shop's printer was away, so its receipt may be one by hand: whoever prints it is asked first. */
+    printerAway?: boolean
+    /** #1712: that it was printed by hand can be taken back. */
+    byHandBack?: boolean
     /** #1553: its session is open, so its receipt can be printed: by this cashier, whose session it is, or who may settle. */
     printableBy?: string
   }
@@ -349,12 +353,12 @@ function fromDocument(doc: any, moved: Set<string>, takenBack: Set<string>): Jou
       ...(reg.fiscal?.inDoubt || (saleInDoubt(doc) && !neverSent(doc)) ? { inDoubt: true } : {}),
       ...(moneyMissing(doc) ? { moneyMissing: true } : {}),
       // #1553: proved, so nobody is asked: no receipt, nothing was sent.
-      ...(withoutReceipt(doc) && !atWork(doc) ? { notSent: true } : {}),
+      ...(withoutReceipt(doc) && !atWork(doc) ? { notSent: true, ...(madeWithPrinterAway(doc) ? { printerAway: true } : {}) } : {}),
       ...(momentTyped(doc) ? { momentTyped: true } : {}),
       ...(reg.settled?.receiptNumber ? { numberTyped: true } : {}),
       ...(receiptNumberMissing(doc) ? { numberMissing: true } : {}),
       ...(numberUnread(doc) ? { numberUnread: true } : {}),
-      ...(printedByHand(doc) ? { byHand: true } : {}),
+      ...(printedByHand(doc) ? { byHand: true, ...(mayTakeBackByHand(doc) ? { byHandBack: true } : {}) } : {}),
       // The same number is the same slip: whoever typed it had LGR's own in hand.
       ...secondReceipt('alsoPrinted', reg.settled?.alsoPrinted, reg.settled?.receiptNumber),
       ...secondReceipt('mayHavePrinted', mayHaveOf(doc), reg.settled?.receiptNumber),

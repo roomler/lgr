@@ -53,6 +53,7 @@ import type { ClientSession } from 'mongoose'
 import { AuditLog, Invoice } from 'db/models'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { LEASE_MS, takeLease } from '../hot-path-key.js'
+import { takeBackByHand } from './by-hand-back.js'
 import { assertByHand, momentOffSlip, withItsUnp, writeByHand, type OffTheSlip } from './by-hand.js'
 import { moneyMissing, momentTyped, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
 import { settleCameOut, settleOwnReceipt, takeBackNumber } from './own-receipt.js'
@@ -130,6 +131,8 @@ export interface SettleAnswer {
   confirmNumber?: boolean
   /** #1583: LGR's print failed, and this person printed the receipt on the device by hand. */
   byHand?: boolean
+  /** #1712: that word was of the wrong sale: it is taken back (`by-hand-back.ts`), and nothing else is read of the answer. */
+  byHandBack?: boolean
   /** #1617: this answers whether LGR's own receipt came out, beside what was settled (`own-receipt.ts`). */
   ownReceipt?: boolean
   /** With `ownReceipt`: the number on record beside the sale's that `receiptNumber` replaces, typed wrong; empty where none is. */
@@ -472,6 +475,7 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
   const { printed } = answer
   const doc: any = await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId), type: { $in: SETTLEABLE_TYPES } }).lean().exec()
   if (!doc) return null
+  if (answer.byHandBack) return takeBackByHand(c, doc)
   if (answer.takeBack !== undefined) return takeBackNumber(c, doc, answer.takeBack)
   if (answer.cameOut) return settleCameOut(c, doc, answer.cameOut, deviceOf, answer.ownReceipt)
   if (answer.ownReceipt) return settleOwnReceipt(c, doc, answer, deviceOf)

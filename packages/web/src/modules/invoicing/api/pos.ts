@@ -46,7 +46,7 @@ export interface PosSessionListParams {
 }
 
 /** #1553: a sale recorded with nothing of it sent to the printer. `running`: its request may still be at work. */
-export interface UnsentSale { id: string; number: string | null; total: number; currency: string; at: string; running?: true }
+export interface UnsentSale { id: string; number: string | null; total: number; currency: string; at: string; running?: true; /** #1712: it may have a receipt by hand. */ away?: true }
 
 export async function listPosSessions(params: PosSessionListParams): Promise<ListPage & { sessions: PosSession[]; unsentSales?: UnsentSale[]; /** FR-20.135: this server knows `cancelSale`. */ cancelsSales?: boolean }> {
   const { data } = await httpClient.get(orgPath(BASE), { params })
@@ -111,6 +111,8 @@ export interface PosSaleAnswer {
     fiscal?: { state?: string; mode?: string }
   }
   receiptError?: string
+  /** #1712: why, where the page says it in its own words: `printer_away`. */
+  receiptCode?: string
   stockError?: string
 }
 

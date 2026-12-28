@@ -139,7 +139,7 @@ test.describe('A sale whose answer has not come', () => {
     await payUnanswered(page, false)
     await page.route(SALE, route => route.fulfill({ status: 409, headers: { 'idempotency-key-read': '1' }, json: { code: 'idempotency_in_progress', message: 'x' } }))
     await page.getByTestId('complete-sale').click()
-    await expect(page.getByTestId('sale-unknown')).toContainText('up to 2 minutes', { timeout: 15000 })
+    await expect(page.getByTestId('sale-unknown')).toContainText('up to 5 minutes', { timeout: 15000 })
     await expect(page.locator('[data-testid^="cart-line-"]')).toHaveCount(1)
   })
 
