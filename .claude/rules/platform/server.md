@@ -46,6 +46,24 @@ request)`** first thing, which gives that request 300 s, what the front nginx of
 `idleTimeout` for the whole server: it is what frees the connections of clients that went away. In a test that
 calls `app.handle`, `server` is null and the call does nothing.
 
+## A request's body is bounded before it is read (FR-29.37)
+
+Elysia parses a body, and a socket's message, BEFORE any guard asks who sent it. So `unified.ts` has
+**`lib/request-bodies.ts`** around everything: `boundedBodies` (by `.wrap`, outermost) and `boundedSockets` (`listen`'s
+`websocket`). Without a signed token a body may be 256 KB, with one 8 MB, a file or a form 128 MB; and what it takes in
+memory once parsed is counted over its bytes first (`services/http/json-weight.ts`), because its size does not say it, and so are its
+objects: a route makes a row of each, 8 to 9 KB.
+- ⚠ **A route that takes a whole list or a file's rows as JSON goes into `LIST_ROUTES` or `IMPORT_ROUTES`** (50 MB, what lgrai.app's front
+  takes), or a large org is refused with 413 where a small one is not. Prefer a request in parts.
+- ⚠ Never parse foreign text that did not pass there without `weighJson` first: a text inside a text, a file's own JSON, a
+  header's (a token has `TOKEN_MAX`), a BSON document (`bsonKeysTooHeavy`).
+- ⚠ The gate stands only on the listening server: a test that builds its own app from `createApiApp` does not have it.
+- The costs are the engine's: **measure them again when Bun is raised** (the rows are in `unit/json-weight.test.ts`).
+- Large bodies wait for their turn (`Share`), documents, files and strangers each in a line of their own, counted for each
+  caller: an account, a till, a shop's server, never the organisation. A 503 `server_busy` was never run. ⚠ What holds a
+  body past its answer (a timer, a promise, a listener) is a leak that no single request shows: send many in a row. And
+  never `Bun.gc(true)` in a request: it stops everybody. Whoever holds a place among the parsed never waits for one among the bodies.
+
 ## Auth Pattern
 
 `AuthService` is an Elysia plugin (`packages/api/src/auth/auth.service.ts`) that:

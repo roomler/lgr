@@ -30,6 +30,10 @@ const REFUSALS: Record<string, string> = {
   desktop_check_unavailable: 'common.tillCheckUnavailable',
   [SHOP_SERVER_SILENT]: 'common.shopServerSilent',
   query_timeout: 'common.queryTimeout',
+  // What a request sends (`api/src/lib/request-bodies.ts`): refused before anything read it, so nothing was changed.
+  body_too_large: 'common.requestTooLarge',
+  body_too_complex: 'common.requestTooLarge',
+  server_busy: 'common.serverBusy',
   // FR-20.134: the client sent it again by itself, and the server still did not take it: it never ran.
   [SERVER_UPDATING_CODE]: 'common.serverUpdating',
   [EARLIER_TRY_CODE]: 'common.earlierTryUnanswered',
