@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { AuditLog, FiscalDevice, Invoice, Sequence, StockMovement } from 'db/models'
 import { BULGARIAN_TIME_ZONE, localDayOf } from 'services/biz/local-day'
 import { printedHere } from 'services/biz/cash-register/printer-away'
+import { deviceFromSettledDocument } from 'fiscal/fiscal-route'
 import { createApiApp } from '../../../api/src/api.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { allowSalesWithoutPrinter, createTestFiscalDevice, createTestStockLevel, createTestWarehouse } from '../helpers/factories'
@@ -120,6 +121,22 @@ describe('which device a receipt was printed on by hand (#1742)', () => {
     await replaced(w)
     expect((await byHand(w, id, { deviceNumber: 'ED123456' })).status).toBe(200)
     expect((await read(id)).register.unp).toStartWith('ED123456-')
+    // And of one that is no more in LGR at all.
+    const later = await (async () => { forgetDevices(); await FiscalDevice.updateMany({ orgId: w.oid }, { $set: { isActive: false } }); await FiscalDevice.updateOne({ orgId: w.oid, deviceNumber: 'ED123456' }, { $set: { isActive: true } }); return sold(w) })()
+    await FiscalDevice.deleteOne({ orgId: w.oid, deviceNumber: 'ED123456' })
+    await FiscalDevice.updateMany({ orgId: w.oid }, { $set: { isActive: true } })
+    expect((await row(w, later)).fiscal.slipDevices).toEqual([{ number: 'ED123456' }, { number: NEW, name: 'New' }])
+    expect((await byHand(w, later)).status).toBe(422)
+  }, 60_000)
+
+  it('the mark runs where the device it names is held, and any other answer where the sale\'s own is', async () => {
+    const w = await away()
+    const id = await sold(w)
+    const next = await oneMore(w)
+    const goesTo = async (body: object) => ((await deviceFromSettledDocument({ params: { orgId: w.orgId, id }, body } as any)) as any)?.deviceId
+    expect(await goesTo({ printed: true, byHand: true, deviceNumber: NEW })).toBe(String(next._id))
+    expect(await goesTo({ printed: true, byHand: true })).toBe(w.deviceId)
+    expect(await goesTo({ printed: true, deviceNumber: NEW })).toBe(w.deviceId)
   }, 60_000)
 
   it('two devices in the warehouse: the one the person says, and its storno waits for that one', async () => {
