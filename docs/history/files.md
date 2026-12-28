@@ -464,6 +464,49 @@ its paper is booked again.
   and total. That it was moved is what makes it a question (`movedSince`: `committedContactId`, and the trail). Never ask it of
   every other supplier in the row: Files keeps one row for a number, and two suppliers share numbers every day.
 
+## A delivery entered by hand, and its paper (2026-12-28, FR-20.133, #1763, #1764)
+
+A shop enters about one receipt in six by hand (57 of 283 and 40 of 331 since 1 November). Its paper, scanned later, was ticked for booking
+and came into stock a second time, with no question: an import knew a delivery only by the mark it leaves in a note itself. No such pair
+stood in either shop, so this is a guard, and it has to stay out of the way.
+
+**The requirement (FR-20.133):** a delivery entered by hand and its paper in Files are never both booked in silence. Whichever comes second is
+asked about before anything moves, and the question names the other one, with its date, supplier, quantity and warehouse. A person says that
+it is the same delivery (the file is kept with it and nothing is booked) or another one (it is booked), and can take „the same" back. A
+number that only looks alike asks nothing.
+
+- **What is a number.** In the reference or in words in the note, with zeros before it, with a prefix, one of a list. Not: a part of a longer
+  number, a date, an amount, a quantity, a phone, an order's or a contract's number. In a note, up to three digits, or a year, are one only
+  after a word that says „document"; and a number of up to three digits asks only where the day or the goods agree too.
+- **Whose it is** is judged as #1700 judges it: of two known suppliers with two names nothing is asked, and a paper whose supplier is not on
+  file is asked about. Not asked about: one more than 90 days away, cancelled, taken back, or booked by the row itself.
+- **„The same".** The movement gets the mark an import would have left, so a second copy of the paper is here already; the row names it in
+  `committedIds` and in `handIds`. What the paper says otherwise is not booked in silence: the plan of a changed delivery opens, and books
+  the difference if the person wants. A bill made from the movement stays as it is. One that is not confirmed is not kept with.
+- **Taken back** („Separate" in Documents): both are as they were. Once a difference was booked, the document is removed instead: the
+  difference goes back, and the delivery entered by hand stays.
+- **The other way round**: a receipt whose number Files has booked asks as it is confirmed, from the list and from the form. „The same"
+  deletes the draft, since its goods are in stock.
+- **The import dialog** of Movements shows the question and leads to Files, in a new tab: it has no row to compare or to let go of. A role
+  without Files is told whom to ask. „Another one" is answered there, by ticking it.
+- A role that does not read movements is told that there is one, and not which.
+- **Counted on made-up data** (`import-everyday-questions.flow.test.ts`), questions before and after: the everyday shapes of #1762, 0 and 0 (8 of 12
+  for two papers that print one number, as before); 24 receipts entered by hand that are another delivery's, 0 and 0, each way round; 12
+  that are the paper's own, 0 and 12, each way round, once each.
+- **#1764.** A booking that named no supplier and was given one since (a bill made from it) counts as moved: the trail says it, a row without
+  a supplier does not. Analyze on the Upload page says the question and offers „Reconcile" where the row booked it, or leads to
+  Documents, where „Allow duplicates" is. A new version with the same goods beside another movement of its number has its button: the
+  answer settles it. The marks of a changed line are words in all four languages.
+
+- ⚠ **A delivery entered by hand carries no mark of an import** (#1763): its number is read out of its reference or its note, as a person
+  writes it (`written-number.ts`), and whichever comes second is asked about: the paper (`HAND_UNSURE`), or the receipt as it is confirmed
+  (`hand-delivery.ts#bookedFromPaper`). ⚠ Never widen the reading without a case in `unit/written-number.test.ts` for what only looks
+  alike, and count again (`import-everyday-questions`). A number of up to three digits needs the day or the goods beside it; whose it is,
+  is judged by `senders` alone, so a paper whose supplier is not on file asks.
+- ⚠ **A row of Files can name a movement it did not make** (`DocFile.handIds`, a part of `committedIds`): the file is kept with it. Whatever takes
+  back what a row booked leaves those (`doc-delete`), and „let go" takes only the mark out of the note (`doc-keep.ts`), never the goods.
+  Only a row of Files can be kept so: the import dialog has none, and leads to Files.
+
 ## Whose uploaded backup (2026-12-28)
 
 On lgrai.app a backup that a person uploads is taken, inspected and restored for the platform's administrator only; every other

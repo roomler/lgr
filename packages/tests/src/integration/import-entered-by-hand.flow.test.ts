@@ -11,7 +11,7 @@ import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
 import { isStaleBooking } from 'services/biz/files/doc-store.service'
 import { createBillFromReceipts } from 'services/biz/receipt-bill.service'
 import { warningKey } from 'ui-shared/composables/docWarningText'
-import { next, supplier, world, type World } from '../helpers/import-papers'
+import { delivery, next, send, supplier, world, type World } from '../helpers/import-papers'
 import { createTestUser, createTestWarehouse } from '../helpers/factories'
 import { moved, note, stored, version } from '../helpers/import-shop'
 import { setupTestDB, teardownTestDB } from '../setup'
@@ -160,6 +160,19 @@ describe('it is another delivery', () => {
     expect(await w.level()).toEqual([120, 2])
     await version(id, 2, [['Болт', 12, 2]], n)
     expect((await plan(w, id)).deltas.map((d: any) => d.delta)).toEqual([2])
+  })
+})
+
+describe('beside another paper of the number that cannot be told apart', () => {
+  it('the delivery entered by hand is asked about first, then the other one, and nothing is booked between', async () => {
+    const w = await world(), n = number(), hand = await byHand(w, { reference: n }), other = await send(w, 'movement', delivery(w, n, {}, 7), { allowDuplicate: true })
+    expect(other.ok).toBe(true)
+    const id = await scan(w, n), before = await w.level(), first = await answered(w, id, {})
+    expect([question(first), first.hand.map((h: any) => h.id)]).toEqual([ASKED_DIFFERS, [hand]])
+    const second = await answered(w, id, { another: [hand] })
+    expect([second.ok, warningKey(String(second.error))?.key, second.hand, second.id]).toEqual([false, 'paperUnsure', undefined, other.id])
+    expect((await answered(w, id, { same: hand })).kept).toBe(true)
+    expect(await w.level()).toEqual(before)
   })
 })
 
