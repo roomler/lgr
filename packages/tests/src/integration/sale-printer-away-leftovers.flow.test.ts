@@ -183,10 +183,13 @@ describe('which device a receipt was printed on by hand (#1742)', () => {
     const w = await tillWorld(app)
     await oneMore(w)
     const id = await failed(w)
+    // Its turn on the device never came, so its number is not drawn: that alone is no reason to ask.
+    await Invoice.updateOne({ _id: id }, { $unset: { 'register.unp': 1 } })
     expect((await row(w, id)).fiscal).toMatchObject({ failedReceipt: true })
     expect((await row(w, id)).fiscal.slipDevices).toBeUndefined()
     expect((await byHand(w, id)).status).toBe(200)
     expect((await read(id)).register.fiscalDeviceNumber).toBe('ED123456')
+    expect((await read(id)).register.unp).toStartWith('ED123456-')
   }, 60_000)
 
   it('printed by LGR on another device while the person answers: what they said is not written over it', async () => {
