@@ -90,8 +90,8 @@ export function askPrinterAfterUpdate(holder: PrinterHolder | undefined, deviceI
  * of an update reads in the till's shell (its command was carried and answered), and what the device's page shows.
  *
  * ⚠ **An Eltrade only** (the contract's rule 15): its answers carry the number of their question. A Tremol, a Datecs and a Daisy
- * are asked nothing by this until #1651: a late answer of theirs is read as the next command's, and a Z the printer refused was
- * booked as printed that way. They hold their line for 30 s over a question they ignore, too.
+ * are asked nothing by this until #1651: a late answer of theirs was read as the next command's, and a Z the printer refused was
+ * booked as printed that way (#1664 drops it, on no real device yet). They hold their line for 30 s over a question they ignore, too.
  *
  * One answered read ends it. Unanswered, a browser's is over; a till's is asked again inside the {@link SHELL_CHECKS_MS} its
  * shell checks in, a printer that starts slowly among them, and each rest is twice the one before and never shorter than

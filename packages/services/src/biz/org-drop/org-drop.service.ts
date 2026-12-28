@@ -95,7 +95,7 @@ const db = () => {
   return handle
 }
 
-const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+export const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 
 /** The id, checked to be one. The CLI calls it before anything else, so a mistyped id never reaches a guard. */
 export function asOrgId(orgId: string): Types.ObjectId {
@@ -171,13 +171,13 @@ async function namedOutside(oid: Types.ObjectId, names: string[], tenants: Map<s
 }
 
 /** A document's id, written the way a bundle line writes it: from the line's start when it can be read there. */
-function idOfLine(line: string): string {
+export function idOfLine(line: string): string {
   const fast = /^\{"_id":("[0-9a-f]{24}")[,}]/.exec(line)
   return fast ? fast[1]! : JSON.stringify(JSON.parse(line)._id)
 }
 
 /** What the bundle holds, per collection: each document's id and the sha256 of its line. */
-async function bundleContents(path: string): Promise<Map<string, Map<string, string>>> {
+export async function bundleContents(path: string): Promise<Map<string, Map<string, string>>> {
   const held = new Map<string, Map<string, string>>()
   let current: Map<string, string> | undefined
   let index = 0

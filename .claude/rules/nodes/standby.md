@@ -85,9 +85,9 @@ Told to serve (`POST /serve`, `front/standby.ts#serve`, B51 step 3) and the devi
   `unified.ts`), and the answer's `atWord` must stay `{ schedulers: 0, devicesOpen: 0 }`. A serve that is refused writes
   nothing of its own: the devices are marked lost (`markLost`) only after the marked steps' run found none waiting and
   the serve's own index check none missing. A new check that refuses goes before `markLost`.
-- ⚠ **The rows of a process that is gone are freed before the word, and only there** (FR-20.136, B50,
-  `fiscal-presence.service.ts#freeRowsOfTheGone`, in `markLost`): no bridge reaches this API yet, so none can claim one
-  meanwhile. Which process is gone is asked of the system (`holderIsGone`: this machine's, its number no process's), never
+- ⚠ **The rows of a process that is gone are freed before the word, or before the port of a start that is no standby opens, and
+  only there** (FR-20.136, B50, `fiscal-server-holds.ts#devicesOfTheGoneAreLost`): no bridge reaches this API yet, so none can
+  claim one meanwhile. In the serve it stands in `markLost`, after every check that may refuse it. Which process is gone is asked of the system (`holderIsGone`: this machine's, its number no process's), never
   taken from `isOurs`, which is true of the row of an API that still prints. The device is marked lost first, then its row
   goes, by its connection as it was read: the other way round, an API that ends in between leaves a sale that waits for nothing.
   A device its till was told to let go (`evict`) is not marked, nor one of an org whose home is elsewhere.

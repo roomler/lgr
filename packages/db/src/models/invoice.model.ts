@@ -845,6 +845,8 @@ invoiceSchema.index(
   { unique: true, partialFilterExpression: { clientKey: { $type: 'string' } } },
 )
 invoiceSchema.index({ orgId: 1, contactId: 1 })
+// #1700: the sender's number of a document received, by which an import looks for it, with any zeros before it.
+invoiceSchema.index({ orgId: 1, reference: 1 })
 // FR-31.22: the top bar's jump to a document finds an issued one by the draft number it had (`document-lookup.service`).
 // Partial: only an issued document keeps one, and the lookup states the condition so the index serves it.
 invoiceSchema.index({ orgId: 1, draftNumber: 1 }, { partialFilterExpression: { draftNumber: { $exists: true } } })

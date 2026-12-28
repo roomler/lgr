@@ -19,6 +19,8 @@ import type { AnalyzedDoc, DocKind, DraftResult, ImportTarget, MappedInvoice } f
 export interface AnalyzeItem {
   fileId: string
   filename?: string
+  /** Of a document of Files: what its row has booked, from an earlier version too. */
+  booked?: unknown[]
   /** OCR text (possibly hand-corrected in the review step). */
   text?: string
   /** Pre-parsed payload for spreadsheet sources, which never go through the model. */
@@ -195,7 +197,7 @@ async function analyzeStockDocument(
       : { ...base, validation: draft.validation, diagnostics: { perLine, warnings }, error: warnings[0] || 'nothing to import' }
   }
 
-  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1))
+  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1), item)
   if (note) warnings.push(note)
 
   return {
@@ -234,7 +236,7 @@ async function analyzeStoreOperations(
     date,
     warehouseId: context.warehouseId,
   })
-  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1))
+  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1), item)
   if (note) warnings.push(note)
 
   return {
@@ -335,7 +337,7 @@ async function analyzeOne(
     warnings.push(`document number ${mapped.reference} not found in the extracted text`)
   }
 
-  const { duplicate, note } = await alreadyHere(orgId, target, mapped)
+  const { duplicate, note } = await alreadyHere(orgId, target, mapped, null, item)
   if (note) warnings.push(note)
 
   return {

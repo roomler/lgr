@@ -4455,6 +4455,21 @@ arrives, or calls it off, and the version before serves on. Nothing asks for it 
   writes down. The device of a bridge that registers in a drain (row 9) is left unprobed since B57 (#1662), and an Eltrade is asked
   for its status after it: by the same API when the handover is called off, else by the next one, where its bridge registers.
 
+## An API that starts by itself frees the devices of the one before (2026-12-27, FR-20.136, B50, #1281)
+
+An API told to serve frees the presence rows of one that was ended hard; one that started by itself after a crash freed none. While
+the dead row counted, 20 s from its last heartbeat, a sale waited on it. A start later than that (a hang, several crashes in a row, a
+power cut) refused the sale at once, though the till was 2 s away; in an organisation that sells with no printer connected it was
+booked without its receipt.
+
+- A master's API does the same at its own start now, before its port opens: the devices of a process that the system says is gone are
+  marked lost, and its rows go. The row of a process that still runs stays, with its device.
+- A printer the server held over TCP is marked lost there too, so a sale in the first second waits until the start has opened it. After
+  a graceful stop as well: until now such a sale was refused.
+- Held by tests that nothing held before: a serve that is refused leaves the row and the device as they were, the rows are gone at the
+  word, and an API ended between the freeing and its word costs no sale at the next one.
+- Proven by `integration/device-wait-handover.flow.test.ts`, with real API processes. No till with a real printer was behind it.
+
 ## A sale waits for its device after an API that was ended hard too (2026-12-27, FR-20.136, B50 step 3, #1281)
 
 A sale that reaches the next API before the till's printer does waits up to 5 s for it, when the API before was stopped: that one
@@ -4470,8 +4485,7 @@ change for that. Nor for the automatic close, whose 2 minutes for a till to come
 - A row freed also lets another page take the device at once, which was refused until the row lapsed.
 - In an organisation that sells with no printer connected, a sale whose printer is not back in those 5 s is booked without a
   receipt, as after any stop. While the dead row stood it was refused.
-- Not changed: an API that starts by itself after a crash frees nothing. The row counts for 20 s, and a sale waits on it. A start
-  slower than that refuses the sale, with nothing written.
+- An API that started by itself after a crash still freed nothing: "An API that starts by itself frees the devices of the one before".
 - Proven by `integration/device-wait-handover.flow.test.ts`, and under the real supervisor by `two-real/handover-late.test.ts` (a word
   after 26 s) and `handover-switch.test.ts` (ended in the drain). No till with a real printer was behind either: the lane is owed.
 
@@ -4591,4 +4605,40 @@ them reached the API. The page showed an error, and the cashier pressed again.
   A device read that never ended stopped all others: it is given up on after 45 seconds. A sign-in while a token was renewed sent the
   request as the other person: it is not sent. A sign-out is not sent again, so it ends in the 10 seconds it took before.
 - Tests: `unit/server-updating`, `unit/device-reads`, `idempotency-key-read.flow`, `ingress.rs` and `tunnel.rs`, `e2e/till-held-sale`, `e2e/pos-printer-gate`.
-- Not built here: a sale that outlives its page, and the devices of an API that was ended hard (steps 2 and 3).
+- Not built here: a sale that outlives its page (the next entry), and the devices of an API that was ended hard (step 3).
+
+## A sale whose answer has not come outlives its page (2026-12-27, FR-20.135, B50 step 2, #1281)
+
+The key and the basket of an unanswered sale were in the page's memory. Whoever reloaded, closed the window or restarted the till and rang
+the basket up again made a second sale with a second receipt.
+
+- **From the press until a final answer the sale is kept outside the page**: its key, its body, when it was pressed, and the ids of its org,
+  session and cashier. Behind a shop's server LGR Desktop keeps it on its disk (`kept_sale.rs`, one file a sale in `kept-sales` of the
+  shell's local directory, flushed before the sale is sent), at a path of its proxy that never goes to the server. A browser and a
+  desktop app of lgrai.app keep it in the page's storage.
+- **A page that starts with one** shows its basket held and says when it was sent; the next press sends the same key and body. If its
+  session is closed, or could not be read, it is a notice with "Complete Sale", which asks the server under that key. Another cashier is
+  told that there is one and cannot finish it. Another organisation is told nothing.
+- **Two windows**: both hold it, and the one that gets the answer frees the other (the browser's `storage` event).
+- **A full disk**: the page's storage, and if that is full too, the sale goes unkept, as all did before, and the question on leaving says the old words.
+- **An older shell** sends the page's question on to the server, whose answer is no list: the page's storage keeps the sale, by address.
+  An older page never asks a newer shell. What the page's storage holds is found after the shell is updated.
+- **An end is final** (review of step 2). A sale refused for good whose file LGR Desktop could not remove, because an antivirus held it, was offered by
+  the next page, and pressed there it was a second sale. The shell now tries for a third of a second, then writes the end beside the sale, and
+  every later read goes by that. The page keeps a mark of its own where the shell can do neither, and says it where that fails too.
+- **What cannot be told is said.** One unreadable file made the shell refuse all, and a shell slower than 2 seconds was taken for one that
+  keeps nothing: an empty till, without a word. Now the page says that a sale may have had no answer and where to look, asks on, and sends no
+  new sale until the shell has answered or the person has said that they looked. The bad file is put aside, not deleted.
+- **The customer left** (the hub's ruling, 2026-12-27). A button asks the server what became of the sale, by its key. Made: it is shown with its receipt's
+  state, and is reversed as any sale. Not made: the server writes the key on the session (`refusedSales`), so that a request that comes
+  late makes nothing, and the trail says it. No answer: nothing is let go. A sale in the middle of its booking is waited for, up to 10 seconds.
+- **A first answer of 500** that the sale's route did not give itself is no answer: it may come after the sale was written.
+- **A sale sent again after a re-seed** has the key of the archived one, and the import of the archive stopped at it for ever. It is that sale: the import
+  names it (`sent_again`) and goes on.
+- **Nothing throws it away but the answer.** It lies there in clear, for whoever has the till's Windows account: articles, quantities, prices, the
+  method, three ids. No name and no customer, for the till has none.
+- Known limit: a browser, and a desktop app of lgrai.app, write the page's storage to the disk within about a minute (measured in Chromium: gone at 45 seconds,
+  there at 65). A power cut or a killed app in that minute loses the kept sale; a reload or a closed window does not. LGR Desktop behind a shop's
+  server has it on the disk before the sale is sent.
+- Known limit: a sale the server can no longer answer for (the cashier's right taken away, the org moved) stays, held, until it can.
+- Tests: `unit/kept-sales`, `integration/cancel-sale`, `integration/kept-import`, `e2e/till-kept-sale`, `kept_sale.rs` and `proxy.rs`. No real till was restarted with one: the lane is owed.

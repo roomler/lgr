@@ -259,6 +259,27 @@ describe('what a re-seed kept, brought into the books on the server (FR-20.71, P
     expect(await StockMovement.exists({ _id: ownReceipt })).toBeNull()
   }, 120_000)
 
+  it('⚠ a sale its till sent again after the re-seed is that sale: named, not booked twice, and the import goes on (FR-20.135)', async () => {
+    const [same, other] = ['a'.repeat(32), 'b'.repeat(32)]
+    const [sentAgain, clash, only] = [oid(), oid(), oid()]
+    let ref: any
+    const sale = (r: any, _id: any, num: string, clientKey?: string, requestHash = 'h') => ({
+      _id, orgId: r.orgId, type: 'cash_sale', direction: 'outgoing', invoiceNumber: `CS-${year}-${num}`, status: 'paid', issueDate: r.at, currency: 'EUR', exchangeRate: 1, subtotal: 10, taxTotal: 2, total: 12,
+      ...(clientKey ? { clientKey, requestHash } : {}), lines: [line(r.bolt._id, r.wh._id, 1)], payments: [{ _id: oid(), method: 'cash', amount: 12, date: r.at }],
+      register: { origin: 'pos', warehouseId: r.wh._id, fiscal: { mode: 'fiscal', state: 'printed' } }, completedAt: r.at,
+    })
+    const w = await world('active', (r) => { ref = r; return { invoices: [sale(r, sentAgain, '00011', same), sale(r, clash, '00012', other), sale(r, only, '00013')] } })
+    await db().collection('invoices').insertMany([sale(ref, oid(), '00021', same), sale(ref, oid(), '00022', other, 'another')])
+    await requestKeptImport(w.orgId, w.moveId, { id: String(w.admin._id) })
+    await keptImportTick()
+    const [row] = await keptOf(w.orgId)
+    expect(row.import.state).toBe('done')
+    const left = (id: any) => row.left.find((l: any) => l.docKey === String(id))
+    expect([left(sentAgain)?.reason, left(sentAgain)?.detail]).toEqual(['sent_again', expect.stringContaining(`CS-${year}-00021`)])
+    expect([left(clash)?.reason, left(clash)?.detail]).toEqual(['unique_conflict', expect.stringContaining(`CS-${year}-00022`)])
+    expect((await db().collection('invoices').find({ _id: { $in: [sentAgain, clash, only] } }).toArray()).map((d: any) => String(d._id))).toEqual([String(only)])
+  }, 60_000)
+
   it('repeats nothing when a crash cuts it short, and is asked for once', async () => {
     const w = await world()
     await requestKeptImport(w.orgId, w.moveId, { id: String(w.admin._id) })

@@ -168,6 +168,20 @@ describe('preflight (FR-20.79 step 1)', () => {
     }
     await Org.collection.updateOne({ _id: s.orgId }, { $set: { 'settings.accounting.books': { mode: 'branch' } } })
     expect((await check()).failed).toEqual([])
+    // #1718: a store whose books another org keeps moves as a shop alone: whatever part of the books is left refuses it.
+    const left: [string, Record<string, unknown>][] = [
+      ['journalentries', { sourceModule: 'plusminus' }], ['journalentries', { ledger: 'shadow' }], ['accountinganalytics', { path: 'X' }], ['vatregisterentries', { period: '202501' }],
+      ['taxreturns', { kind: 'vat' }], ['postingrules', { code: 'x' }], ['productgroupmaps', { source: 'learned' }], ['groupcostoverrides', { unitCost: 1 }],
+    ]
+    for (const [name, row] of left) {
+      const { insertedId } = await db().collection(name).insertOne({ orgId: s.orgId, ...row })
+      expect([name, (await check()).failed]).toEqual([name, ['not_books']])
+      await db().collection(name).deleteOne({ _id: insertedId })
+    }
+    // Its own chart is no company's books.
+    await db().collection('accounts').insertOne({ orgId: s.orgId, code: '1' })
+    expect((await check()).failed).toEqual([])
+    await db().collection('accounts').deleteMany({ orgId: s.orgId })
     await Org.collection.updateOne({ _id: s.orgId }, { $unset: { 'settings.accounting.books': 1 } })
 
     await db().collection('possessions').insertOne({ orgId: s.orgId, status: 'open' })

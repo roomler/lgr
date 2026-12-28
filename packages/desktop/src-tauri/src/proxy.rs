@@ -69,6 +69,8 @@ pub struct Upstream {
     /// there, and the window answered 503 `desktop_token_failed` once its cached token ran out
     /// (lgr#596).
     pub token: Arc<MintToken>,
+    /// The till's sales with no answer yet, on this machine's disk (`kept_sale.rs`).
+    pub kept: Arc<crate::kept_sale::KeptSales>,
 }
 
 /// Mints the desktop's token at the master's address it is given.
@@ -429,6 +431,49 @@ async fn boot(req: Request<Incoming>, st: &State) -> Response<Body> {
     }
 }
 
+/// `/__lgr/kept-sale`: the page's own, behind the launch cookie. It never goes to the master.
+async fn kept_sale(req: Request<Incoming>, st: &State) -> Response<Body> {
+    use crate::kept_sale::{key_ok, MAX_BYTES, PATH};
+    let method = req.method().clone();
+    let mut key = req.uri().path().strip_prefix(PATH).unwrap_or_default().trim_start_matches('/').to_string();
+    // `POST <key>/aside`: one that cannot be read, once a person has looked for its sale.
+    if method == Method::POST {
+        key = key.strip_suffix("/aside").unwrap_or_default().to_string();
+    }
+    if method == Method::GET && !key.is_empty() || method != Method::GET && !key_ok(&key) {
+        return json(StatusCode::NOT_FOUND, "not_found", "No such sale.");
+    }
+    if method != Method::GET && req.headers().get(ORIGIN).is_none() {
+        return json(StatusCode::FORBIDDEN, "origin_refused", "Not from LGR Desktop's window.");
+    }
+    let mut sale = Bytes::new();
+    if method == Method::PUT {
+        let Ok(body) = Limited::new(req.into_body(), MAX_BYTES).collect().await else {
+            return json(StatusCode::PAYLOAD_TOO_LARGE, "not_kept", "The sale is too large to keep.");
+        };
+        sale = body.to_bytes();
+    }
+    let kept = st.up.kept.clone();
+    // Off the runtime's threads: a disk may take its time.
+    let done = tokio::task::spawn_blocking(move || match method {
+        Method::GET => kept.all().map(|k| Some(serde_json::json!({ "kept": k.sales, "unreadable": k.unreadable }))),
+        Method::PUT => kept.put(&key, &sale).map(|()| None),
+        Method::DELETE => kept.remove(&key).map(|()| None),
+        Method::POST => kept.put_aside(&key).map(|()| None),
+        _ => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GET, PUT, DELETE or POST")),
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+    match done {
+        Ok(Some(sales)) => full(StatusCode::OK, "application/json", sales.to_string()),
+        Ok(None) => full(StatusCode::OK, "application/json", "{}".into()),
+        Err(e) => {
+            (st.log)(&format!("a till's sale could not be kept, read or taken away: {e}"));
+            json(StatusCode::INSUFFICIENT_STORAGE, "not_kept", "The sale could not be kept on this computer.")
+        }
+    }
+}
+
 async fn handle(req: Request<Incoming>, st: Arc<State>) -> Response<Body> {
     if !host_ok(req.headers(), st.port) {
         return json(StatusCode::FORBIDDEN, "host_refused", "This address answers LGR Desktop's window only.");
@@ -441,6 +486,10 @@ async fn handle(req: Request<Incoming>, st: Arc<State>) -> Response<Body> {
     }
     if !origin_ok(req.headers(), st.port) {
         return json(StatusCode::FORBIDDEN, "origin_refused", "Not from LGR Desktop's window.");
+    }
+    let path = req.uri().path();
+    if path.strip_prefix(crate::kept_sale::PATH).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) {
+        return kept_sale(req, &st).await;
     }
     forward(req, &st).await
 }
@@ -852,6 +901,11 @@ mod tests {
         body
     }
 
+    /// A directory of the test's own, made only when a sale is kept.
+    fn kept_nowhere() -> Arc<crate::kept_sale::KeptSales> {
+        Arc::new(crate::kept_sale::KeptSales::new(crate::kept_sale::test_dir()))
+    }
+
     struct Fixture {
         master: FakeMaster,
         proxy: Running,
@@ -881,6 +935,7 @@ mod tests {
             origin: url::Url::parse(&format!("https://127.0.0.1:{}", master.port)).unwrap(),
             tls: pinned(&master.ca_pem),
             token: Arc::new(move |_: &url::Url| Ok(token(counter.fetch_add(1, Ordering::SeqCst) + 1))),
+            kept: kept_nowhere(),
         };
         let proxy = start(up, 0, Arc::new(|_| {})).unwrap();
         Fixture { master, proxy, mints }
@@ -1218,6 +1273,7 @@ mod tests {
             origin: url::Url::parse(&format!("https://127.0.0.1:{closed}")).unwrap(),
             tls: pinned(&f.master.ca_pem),
             token: Arc::new(|_: &url::Url| Ok(TOKEN.to_string())),
+            kept: kept_nowhere(),
         };
         let dead = start(up, 0, Arc::new(|_| {})).unwrap();
         let p = dead.port;
@@ -1252,6 +1308,7 @@ mod tests {
             origin: url::Url::parse(&format!("https://127.0.0.1:{}", f.master.port)).unwrap(),
             tls: pinned(&other.ca_pem),
             token: Arc::new(|_: &url::Url| Ok(TOKEN.to_string())),
+            kept: kept_nowhere(),
         };
         let wrong = start(up, 0, Arc::new(|_| {})).unwrap();
         let p = wrong.port;
@@ -1268,6 +1325,7 @@ mod tests {
             origin: url::Url::parse(&format!("https://127.0.0.1:{}", f.master.port)).unwrap(),
             tls: pinned(&f.master.ca_pem),
             token: Arc::new(|_: &url::Url| Ok(TOKEN.to_string())),
+            kept: kept_nowhere(),
         };
         // A port that was free a moment ago: the proxy takes it.
         let free = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
@@ -1306,6 +1364,7 @@ mod tests {
                 counter.fetch_add(1, Ordering::SeqCst);
                 crate::enroll::mint_token(at.as_str()).map_err(|e| e.to_string())
             }),
+            kept: kept_nowhere(),
         };
         let lines = Arc::new(Mutex::new(Vec::<String>::new()));
         let sink = lines.clone();
@@ -1340,6 +1399,7 @@ mod tests {
                 mints.push(at.origin().ascii_serialization());
                 Ok(format!("t{}", mints.len()))
             }),
+            kept: kept_nowhere(),
         };
         let mut proxy = start(up, 0, Arc::new(|_| {})).unwrap();
         let (port, boot) = (proxy.port, proxy.boot_url("/"));
@@ -1377,6 +1437,7 @@ mod tests {
             origin: url::Url::parse(&format!("https://127.0.0.1:{}", master.port)).unwrap(),
             tls: pinned(&old_ca),
             token: Arc::new(|_: &url::Url| Ok(TOKEN.to_string())),
+            kept: kept_nowhere(),
         };
         let proxy = start(up, 0, Arc::new(|_| {})).unwrap();
         let (port, boot) = (proxy.port, proxy.boot_url("/"));
@@ -1404,5 +1465,46 @@ mod tests {
         assert_eq!(rewrite_location("https://192.168.1.10:44430/x", &master, 5000), None);
         assert_eq!(host_header(&master), "192.168.1.10:4443");
         assert_eq!(host_header(&url::Url::parse("https://kasa-1.local").unwrap()), "kasa-1.local");
+    }
+
+    /// One request for the kept sale, with a body.
+    fn kept_sale(f: &Fixture, method: &str, key: &str, headers: &str, body: &str) -> String {
+        let p = f.proxy.port;
+        raw(p, &format!("{method} /__lgr/kept-sale{key} HTTP/1.1\r\nHost: 127.0.0.1:{p}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()))
+    }
+
+    #[test]
+    fn the_page_keeps_a_sale_here_reads_it_and_takes_it_away_and_the_master_sees_none_of_it() {
+        let f = fixture();
+        let page = format!("{}Origin: http://127.0.0.1:{}\r\n", with_cookie(&f), f.proxy.port);
+        let key = "0123456789abcdef".repeat(2);
+        let sale = format!(r#"{{"key":"{key}","total":24}}"#);
+        assert!(kept_sale(&f, "GET", "", &page, "").ends_with(r#"{"kept":[],"unreadable":[]}"#));
+        assert_eq!(status(&kept_sale(&f, "PUT", &format!("/{key}"), &page, &sale)), 200);
+        // The page's own GET carries no Origin.
+        assert!(kept_sale(&f, "GET", "", &with_cookie(&f), "").ends_with(&format!(r#"{{"kept":[{sale}],"unreadable":[]}}"#)));
+        assert_eq!(status(&kept_sale(&f, "DELETE", &format!("/{key}"), &page, "")), 200);
+        assert!(kept_sale(&f, "GET", "", &page, "").ends_with(r#"{"kept":[],"unreadable":[]}"#));
+        assert_eq!(status(&kept_sale(&f, "POST", &format!("/{key}/aside"), &page, "")), 200);
+        assert_eq!(status(&kept_sale(&f, "POST", &format!("/{key}"), &page, "")), 404);
+        assert!(f.master.seen.lock().unwrap().is_empty(), "the master is asked nothing");
+    }
+
+    #[test]
+    fn a_kept_sale_is_the_windows_own_and_only_by_a_key() {
+        let f = fixture();
+        let (p, cookie) = (f.proxy.port, with_cookie(&f));
+        let own = format!("Origin: http://127.0.0.1:{p}\r\n");
+        let key = format!("/{}", "a".repeat(32));
+        let sale = format!(r#"{{"key":"{}"}}"#, "a".repeat(32));
+        assert_eq!(status(&kept_sale(&f, "GET", "", "", "")), 401, "not the window's");
+        assert_eq!(status(&kept_sale(&f, "PUT", &key, &own, &sale)), 401);
+        assert_eq!(status(&kept_sale(&f, "PUT", &key, &cookie, &sale)), 403, "a write says its origin");
+        assert_eq!(status(&kept_sale(&f, "PUT", &key, &format!("{cookie}Origin: http://evil.example\r\n"), &sale)), 403);
+        assert_eq!(status(&kept_sale(&f, "DELETE", "/..%2Fsettings", &format!("{cookie}{own}"), "")), 404);
+        assert_eq!(status(&kept_sale(&f, "PUT", &key, &format!("{cookie}{own}"), "{}")), 507, "not this key's sale");
+        // Beside its name, not under it: the master's.
+        assert_eq!(status(&kept_sale(&f, "GET", "s", &cookie, "")), status(&get(&f, "/other", &cookie)));
+        assert!(!f.master.seen.lock().unwrap().is_empty());
     }
 }

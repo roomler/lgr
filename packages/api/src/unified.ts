@@ -185,6 +185,13 @@ if (config.supto.mode === 'production') {
   logger.info('SUPTO mode: PRODUCTION — data immutability enforced, fiscal receipts required')
 }
 
+/** Whom the API before left waiting: `fiscal-server-holds.ts#devicesOfTheGoneAreLost`. A master's alone. */
+async function devicesOfTheGoneAreLost(): Promise<void> {
+  if (config.node.role === 'master') await (await import('./websocket/fiscal-server-holds.js')).devicesOfTheGoneAreLost()
+}
+// FR-20.136: before the port opens, so that no bridge claims a row meanwhile. A standby does it in its serve, before its word.
+if (!standby) await devicesOfTheGoneAreLost()
+
 // #1642: for this process alone. Elysia shares its port by default: a second server on it then starts without an error, and each
 // gets a part of the requests, on Linux and Windows alike. A port that is taken ends this start instead.
 app.listen({ hostname: config.host, port: config.port, reusePort: false })
@@ -343,14 +350,7 @@ if (config.front.controlSocket && config.front.secret) {
       indexCheck: async () => (await import('db/indexes/verify')).missingDeclaredIndexes(),
       // Row 94: once no step waits (a refused serve writes nothing), the devices the server held over TCP are lost until
       // it opens them after its word. FR-20.136: and those of the bridges that an API ended hard still held.
-      markLost: async () => {
-        if (config.node.role !== 'master') return
-        await (await import('./websocket/fiscal-server-holds.js')).markServerHeldLost()
-          .catch((e: unknown) => logger.warn({ err: e instanceof Error ? e.message : String(e) }, 'The fiscal devices the server held could not be marked as lost'))
-        await (await import('services/biz/fiscal-presence.service')).freeRowsOfTheGone()
-          .then(freed => { if (freed) logger.info({ freed }, 'The fiscal devices of an API that is gone are lost, and its presence rows freed') })
-          .catch((e: unknown) => logger.warn({ err: e instanceof Error ? e.message : String(e) }, 'The presence rows of an API that is gone could not be freed: they lapse by themselves'))
-      },
+      markLost: devicesOfTheGoneAreLost,
       checks: legalSeriesChecks,
       // Its standby built no index, and Mongoose builds a model's once: built now, before it serves.
       indexes: async () => {

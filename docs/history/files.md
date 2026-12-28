@@ -262,6 +262,8 @@ with it since stands. A half of an earlier version is finished, or named with wh
 - Named, not mended: a till day whose goods a person moved by hand after the cut is finished, and its goods leave again (nothing
   on the sale can tell; the review says that the import finishes it). An invoice voided and imported again still meets its own number.
 - Opening stock is not in it (#1302).
+- Two of the review's three wrong answers were mended with #1700 (N1, N3): a movement a person booked by hand covers the
+  import's draft only with the same goods, and a side cancelled in an earlier try says nothing of the side a later one booked.
 
 - ⚠ **A document of an import is booked in one transaction**: a stock document's movements and their confirm
   (`persist-movement.ts#bookMovements`), an invoice's draft, stock source, file and conversion
@@ -383,3 +385,50 @@ Found by the review of the lab lane `jobs-cut-ubuntu` (#1278).
 - The other mails of scheduled jobs were read: the licence's grace mail (each address recorded in its claim before the
   send), a relayed mail (outbox id and receipt) and an invitation (its row, by the proposal's id) do not go twice when
   their job is cut. There are no others.
+
+## Two suppliers, one number (2026-12-27, FR-20.133, #1700)
+
+The import looked for a document by its number and never asked whose it was. Supplier A's bill 1001 in the system, B's bill 1001
+was answered "already issued" with A's number, and B's file in Files was marked as replaced and left the list: B's bill was neither
+booked nor seen again. A delivery received had the same fault by its marker.
+
+**The requirement (FR-20.133):** a document received is never answered with another supplier's; where the two suppliers cannot be told
+apart a person is asked, and the file stays in the list until its document is booked.
+
+- The same supplier: one contact, or one ЕИК or VAT number on both, so a contact entered twice is one. Another: names that
+  differ, where a contact or a number says who sent the paper. Asked: no supplier read, a name alone, a
+  contact found by a part of its name, the same name under another number (a misread digit) or none, and a paper of the same total.
+- A delivery mostly names no supplier on file (in both shops' bookings, most of them), and would be asked about at every re-export. The
+  same goods of the same day under the same number are therefore the same paper.
+- The first bill of a number is `BILL-<its number>`. The second met the unique key and could not be issued; it takes the next number
+  of our bills, as one keyed by hand does, and its supplier's number stands in `reference`. So does a bill imported again after a void.
+- A marker was found inside a longer one: number 100 in 1001. It is compared whole.
+- **After its review:**
+  - Two contacts with a company number each were two suppliers, always. A misread ЕИК makes a contact of its own, so the same paper read
+    right was booked again. Two names alike are asked about now, and so is the same document under two names, unless both are contacts
+    whose ЕИК is sound by its last digit.
+  - A draft received took our next number whenever its own was taken, by whomever, so a second copy of a booked paper was issued. It is looked
+    for before it is issued, also against a bill keyed by hand; only another supplier's document, or a number of our own series, lets it pass.
+  - A delivery uploaded again with other quantities, its supplier not on file, was asked about, and the advice would have booked it twice. The
+    row in Files says what it booked, and that is its own. Not where the new version names another supplier.
+  - The search read the first 200 movements that begin with the number: delivery 30 was behind 3000619… and was booked twice. It has no
+    limit and goes by an index (`{ orgId, notes }`; bills by `{ orgId, reference }`). A new version's comparison took them all as its own.
+  - 1001 and 0000001001 of one supplier are one number, asked about where the supplier is not known. A letter or a suffix makes
+    another. Numbers of our own (what we issue, the stock notes) are compared as they are written, as before. In a continuous series our own bill
+    number looks like a supplier's: it no longer answers for a bill that keeps its supplier's number.
+  - The question says what differs, and names „Allow duplicates" only where the paper names somebody else and nothing else is alike.
+- **After its second review:** a person corrected the supplier or the number of a booked document, and the same paper, imported again, was
+  booked a second time with nobody told. Both are asked about now, also as a new scan in its own row of Files:
+  - Its supplier: two contacts were two suppliers wherever both ЕИК were sound, also with the same total (a delivery: the same day and
+    goods). The price, accepted: two real suppliers with one number and one total are asked about too.
+  - Its number: found by the number we gave it (`BILL-1001`) and by the trail of a person's edits, which has the number it had before; each only
+    with the paper's total. A copy of an org has no trail, so there only the number we gave says it. A delivery's number cannot be changed.
+- Production had lost none (read 2026-12-27): neither shop had imported a bill yet, they key them by hand.
+- Named, not mended: Files keeps one row for a type and number, taken from the file's name, so a second supplier's file of the same
+  name is stored as a new version of the first one's. Its document is booked; the row then names that one.
+
+- ⚠ **A document received is looked for by its number and its supplier** (`doc-import/dedupe.ts#senders`), never by the number alone:
+  bill, credit and debit note, delivery (`stokrazp:`). Notes of our own and what we issue go by the number. A new kind with a sender is
+  added there. ⚠ Neither guess is safe, so what cannot be told is asked (`asksWhose`): refused, named, and never `superseded`.
+- ⚠ **A stock marker no longer names one document, and its number begins longer ones**: read movements by it only through
+  `movementsMarked` and leave out another supplier's (`withoutOtherSuppliers`), as a new version in Files does.

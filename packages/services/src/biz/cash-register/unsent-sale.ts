@@ -7,11 +7,11 @@
  *
  * Out of `register.service.ts`, which is on the large-files list (FR-32.26).
  */
-import { Invoice } from 'db/models'
+import { Invoice, POSSession } from 'db/models'
 import { LEASE_MS } from '../hot-path-key.js'
 import { attemptIs } from './held.js'
 import type { RegisterPrinter } from './printer.js'
-import { RegisterRefusal, SESSION_CLOSING, runSaleSteps, setRegister, settleKeyedDocument, type RegisterContext } from './register.service.js'
+import { RegisterRefusal, SESSION_CLOSING, rollBack, runSaleSteps, setRegister, settleKeyedDocument, type RegisterContext } from './register.service.js'
 
 /** What stands on a sale finished with nothing sent (its close, its storno, a shop that sells without a printer). */
 export const NOTHING_SENT = 'The sale stopped before anything was sent to the fiscal printer, so its receipt was not printed.'
@@ -241,6 +241,23 @@ export async function keepDrawn(read: any, e: { code?: unknown; message?: unknow
 export async function keepUnnumbered(doc: any): Promise<never> {
   await lapse(doc)
   throw notNow({ code: 'number_not_drawn', message: 'Its number could not be allocated after 3 attempts.' })
+}
+
+/** What a request with such a key hears. ⚠ Final: a till ends the sale on it and offers it no more. */
+export const SALE_CANCELLED = {
+  code: 'sale_cancelled',
+  message: 'This sale was cancelled at the till because it had no answer. Nothing was rung up or printed. If the customer is still there, ring the basket up again as a new sale.',
+} as const
+
+/**
+ * The sale's half of `cancel-sale.ts`: a new one, just inserted, whose key was refused meanwhile goes, and says so. ⚠ Only under the lease it was
+ * inserted with. One that stood still here until its lease lapsed may have been taken over, and its till told that it stands.
+ */
+export async function giveWayToACancel(doc: any): Promise<void> {
+  if (!doc.clientKey || !doc.register?.sessionId) return
+  if (!await POSSession.exists({ _id: doc.register.sessionId, orgId: doc.orgId, 'refusedSales.key': doc.clientKey }).exec()) return
+  await rollBack(doc, { leaseUntil: doc.leaseUntil })
+  throw new RegisterRefusal(409, { ...SALE_CANCELLED })
 }
 
 async function lapse(doc: any): Promise<void> {

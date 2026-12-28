@@ -21,7 +21,7 @@ const ROOT = resolve(import.meta.dir, '..', '..', '..', '..')
 const PACKAGES = join(ROOT, 'packages')
 
 const CONTROLLER_MODEL_CALLS = 231
-const AS_ANY = 1893
+const AS_ANY = 1891
 
 const COPY = 'copies, compares or replays documents as they are stored, which Mongoose would cast, default and hook'
 const HOME = "writes the org's home or legal-series state below the home guard, on purpose (home-write-guard's RAW_WRITE_SITES)"
@@ -47,6 +47,7 @@ const RAW_DRIVER_FILES: Record<string, string> = {
   'services/src/biz/personal-data/sealed-paths.ts': 'reads only (FR-25 §3.11, #1387): whether an org holds a key row or a document of a model that seals a person\'s data, collection by collection, by the org\'s id, with no hook and no cast',
   'services/src/biz/org-clone/clone.service.ts': COPY,
   'services/src/biz/org-drop/org-drop.service.ts': 'deletes every row under an org id in every collection, with a model or without, and reads raw documents for its id (FR-25 §7)',
+  'services/src/biz/accounting-books/books-out.service.ts': 'reads raw documents, to compare them with a bundle and to prove the rows it leaves untouched; every delete goes through a model (#1718)',
   'services/src/biz/move/fenced-import.service.ts': COPY,
   'services/src/biz/move/kept-import.service.ts': COPY,
   'services/src/biz/move/old-copy-removal.service.ts': "hands the database to orgHasData (move-bundle.ts), which asks every collection a move carries whether the org has a document, and to discardMoveImport (move-bundle.ts), through which the removal deletes the org's documents by its id as a take-over does; the fence on the home row, the deletes of the org's desktop enrollment keys, codes and their uses, and the emptying of its mirror pages run on the models' raw collections",

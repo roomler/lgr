@@ -16,11 +16,12 @@ import type {
   StornoReason,
 } from './types.js'
 import { paymentCode } from './types.js'
-import { buildTremolFrame, parseTremolResponse, readTremolClock, tremolClock, tremolFiscalized, tremolPayload, TREMOL_CMD } from './tremol.js'
+import { buildTremolFrame, parseTremolResponse, readTremolClock, tremolClock, tremolFiscalized, tremolPayload, TREMOL_CMD, TREMOL_NUMBERS } from './tremol.js'
 import { logger } from 'services/logger'
 import { formatDeviceDate, formatDeviceDateTime } from './zoned-time.js'
 import { stagedPrint } from './print-stage.js'
 import { assertNotStoodStill } from './device-turn.js'
+import { BridgedCommands, CommandNumbers } from './late-answers.js'
 import type { SendCommandFn } from './ws-fiscal-printer.js'
 
 /** No cash on delivery: it is refused, never printed as cash. */
@@ -34,17 +35,15 @@ const STORNO_REASON: Record<StornoReason, string> = {
 
 export class WsTremolFiscalPrinter implements IFiscalPrinter {
   private sendCommand: SendCommandFn
-  private seq = 0
+  private commands: BridgedCommands
   private deviceId: string
 
   constructor(sendCommand: SendCommandFn, deviceId: string) {
     this.sendCommand = sendCommand
+    this.commands = new BridgedCommands(
+      (frame, opts) => this.sendCommand(frame, opts), new CommandNumbers(deviceId, TREMOL_NUMBERS), seq => buildTremolFrame(seq, TREMOL_CMD.STATUS), assertNotStoodStill,
+    )
     this.deviceId = deviceId
-  }
-
-  private nextSeq(): number {
-    this.seq = (this.seq + 1) % 0x7F
-    return this.seq
   }
 
   private async send(cmd: number, data: string = ''): Promise<string> {
@@ -53,10 +52,11 @@ export class WsTremolFiscalPrinter implements IFiscalPrinter {
 
   /** The answer as it came, a NAK refused as every command's is: what a status read takes its bytes from. */
   private async sendRaw(cmd: number, data: string = ''): Promise<Buffer> {
-    await assertNotStoodStill() // #1617
-    const frame = buildTremolFrame(this.nextSeq(), cmd, data)
-    logger.info({ deviceId: this.deviceId, cmd, data, frameBytes: Array.from(frame).map(b => '0x' + b.toString(16).padStart(2, '0')).join(' '), frameLen: frame.length }, 'Tremol command SENT')
-    const responseBuffer = Buffer.from(await this.sendCommand(frame))
+    const responseBuffer = await this.commands.ask((seq) => {
+      const frame = buildTremolFrame(seq, cmd, data)
+      logger.info({ deviceId: this.deviceId, cmd, data, frameBytes: Array.from(frame).map(b => '0x' + b.toString(16).padStart(2, '0')).join(' '), frameLen: frame.length }, 'Tremol command SENT')
+      return frame
+    })
     logger.info({ deviceId: this.deviceId, cmd, responseBytes: Array.from(responseBuffer).map(b => '0x' + b.toString(16).padStart(2, '0')).join(' '), responseLen: responseBuffer.length }, 'Tremol raw response received')
     parseTremolResponse(responseBuffer)
     return responseBuffer
