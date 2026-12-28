@@ -2122,7 +2122,7 @@ fn turn(root: &Root, world: &dyn World, after_way_back: &mut dyn FnMut(&str)) ->
         }
     }
     // FR-20.140 (row 56): before `reconcile` too, which would make it by a stop nobody said yes to.
-    if let Some(mark) = state.going_back.clone().filter(|m| m.over.is_some()) {
+    if let Some(mark) = state.going_back.clone().filter(install::GoingBack::by_handover) {
         let made = by_handover::asked_back(root, &state, &mark, world)?;
         state = UpdateState::load(root)?;
         if made {
@@ -2251,6 +2251,9 @@ fn turns(root: &Root) -> Result<()> {
                     let (after, at_least) = back_numbers(&t);
                     let end = back_watch(root, &mark, &Live, &mut |version| watch_at_least(&after, version, at_least), &install::now_secs)?;
                     tracing::info!(?end, left = %mark.left, to = %mark.to, "the watch of a way back a person asked ended");
+                    if end == BackEnd::AttemptedAgain {
+                        continue;
+                    }
                     // B47 mend 4 (finding 3): nothing runs to wake a later run: this one tries again.
                     // B47 mend 5 (F2, F5): the way back's own start refused too. B47 mend 6 (F5): both
                     // say until when this run tries.
@@ -2538,6 +2541,9 @@ enum BackEnd {
     Stands,
     /// The mark that stands is another one, or none: nothing done.
     Replaced,
+    /// FR-20.140 (row 56): it failed, and the return was made, once, to a version that was not confirmed when the person left
+    /// it: the attempt it was, which the run's next turn watches.
+    AttemptedAgain,
 }
 
 /// B47 (FR-20.126, rows 21, 65 and 73): the watch of the version a person went back to, by the watch's
@@ -2635,6 +2641,9 @@ fn back_watch(root: &Root, mark: &install::GoingBack, world: &dyn World, watch: 
             let after = After { stopped: true, ran: Some(mark.to.clone()), pointing: Some(pointed.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"))), restart_other: true, ..After::default() };
             let restarted = matches!(ensure_serving(root, world, &after, now)?, Ensured::Serves { started: true });
             drop(lock);
+            if next.attempting.is_some() {
+                return Ok(BackEnd::AttemptedAgain);
+            }
             // B47 mend 4 (finding 3): a start refused takes the return up now, as any run would.
             let returned = next.returned.clone().unwrap_or_default();
             let end = return_watch(root, &returned, restarted, world, watch, now)?;
@@ -2952,7 +2961,7 @@ fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<
         anyhow::bail!("not gone back: the update state changed while you were asked; nothing was changed, ask again");
     }
     let left = state.current.clone();
-    let mut next = state.going_back_marked(install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.to_string(), reason: asked.reason.to_string(), ask: None, over: None });
+    let mut next = state.going_back_marked(install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.to_string(), reason: asked.reason.to_string(), ask: None, over: None, by_restart: false });
     // B47 mend 7 (F3): what was recorded of the pointing at the version left is over with this mark.
     next.serving = next.serving.and_then(install::ServingFault::decided_again);
     next.save(root)?;
@@ -2983,8 +2992,8 @@ fn handed_back_from(state: &UpdateState, world: &dyn World) -> Option<Attempt> {
 }
 
 /// FR-20.140 (row 56): a person's way back from a version handed over to and not confirmed yet. By the handover in reverse,
-/// with nothing stopped; or, `by_restart`, once that was not made and the person was told what held it: the state as the
-/// watch's own verdict leaves it, which the helper's next turn makes true by the stop and the start (`reconcile`).
+/// with nothing stopped; or, `by_restart`, once that was not made and the person was told what held it: a mark as [`back_with`]'s,
+/// which the helper's next turn makes true by the stop and the start (`reconcile`), and watches ([`back_watch`]).
 /// ⚠ The yes is to the one way that was said: a handover that is not made never becomes a restart by itself.
 ///
 /// A run of the helper may be watching: only the update lock is waited for, and that run ends its watch for the mark.
@@ -2996,7 +3005,7 @@ fn back_over_with(root: &Root, world: &dyn World, asked: BackAsked, state: &Upda
         anyhow::bail!("not gone back: {why}");
     }
     let how = if by_restart {
-        format!("by a restart of the service: the server is away for that restart, and {left} is not returned to by itself if {to} does not run")
+        format!("by a restart of the service: the server is away for that restart. If {to} does not run, the update helper returns to {left} by itself, once, by one more restart")
     } else {
         "by a handover: nothing is stopped, and what a till asks for meanwhile waits a few seconds".to_string()
     };
@@ -3018,15 +3027,12 @@ fn back_over_with(root: &Root, world: &dyn World, asked: BackAsked, state: &Upda
     if UpdateState::load(root)? != *state {
         anyhow::bail!("not gone back: the update state changed while you were asked; nothing was changed, ask again");
     }
-    let marked = if by_restart {
-        install::rolled_back(state, &attempt, &format!("gone back from by {}: {}", asked.by, asked.reason))
-    } else {
-        state.back_by_handover_marked(install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.into(), reason: asked.reason.into(), ask: None, over: Some(attempt) })
-    };
+    let mark = install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.into(), reason: asked.reason.into(), ask: None, over: Some(attempt), by_restart };
+    let marked = state.back_from_attempt_marked(mark);
     marked.save(root)?;
     drop(lock);
     tracing::warn!(%left, %to, by = %asked.by, reason = %asked.reason, by_restart, "a person goes back from a version handed over to: marked, and the update helper makes it");
-    let handed = world.hand_over(root, &|| UpdateState::load(root).ok().as_ref() != Some(&marked));
+    let handed = world.hand_over(root, &|| UpdateState::load(root).ok().as_ref() != Some(&marked) || (by_restart && world.service_version(root).as_deref() == Some(to.as_str())));
     let runs = world.running().then_some(to.as_str());
     let next = match &handed {
         Ok(HandedOver::TakenUp) => "The update helper makes it now, as a service of its own: closing this window changes nothing. `lgr-server update status` says how it stands.".to_string(),
@@ -3106,7 +3112,7 @@ fn follow(f: &Followed, look: &mut dyn FnMut() -> Seen, clock: &mut dyn Clock, l
             }
         }
         // By a handover the supervisor of `to` answers all along: only the mark's end says that it is made.
-        let over = seen.state.as_ref().and_then(|s| s.going_back.as_ref()).is_some_and(|m| m.over.is_some());
+        let over = seen.state.as_ref().and_then(|s| s.going_back.as_ref()).is_some_and(install::GoingBack::by_handover);
         if !over && seen.answering.as_deref() == Some(f.to) && seen.pointer.as_deref() == Some(f.to) {
             return format!("{} runs. The update helper watches it, and goes back to {} by itself if it does not run. {status}", f.to, f.from);
         }
@@ -3138,7 +3144,7 @@ fn back_ended(state: &UpdateState, mark: &install::GoingBack) -> Option<String> 
     if state.going_back.as_ref() == Some(mark) {
         return None;
     }
-    if mark.over.is_some() {
+    if mark.by_handover() {
         let not = state.back_not_made.as_ref().filter(|n| n.asked_at == mark.at);
         return Some(not.map_or_else(|| format!("The way back is made: {} serves, and nothing was stopped.", mark.to), |_| format!("The way back to {} was not made by a handover.", mark.to)));
     }
@@ -8143,7 +8149,7 @@ mod tests {
     /// limit's words.
     #[test]
     fn a_persons_command_follows_the_helper_read_only_and_says_each_step_once() {
-        let mark = install::GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 65, by: BY.into(), reason: "x".into(), ask: None, over: None };
+        let mark = install::GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 65, by: BY.into(), reason: "x".into(), ask: None, over: None, by_restart: false };
         let state = UpdateState { current: "1.0.0".into(), last_known_good: "1.1.0".into(), going_back: Some(mark.clone()), ..Default::default() };
         let ended = |s: &UpdateState| back_ended(s, &mark);
         let f = Followed { to: "1.0.0", from: "1.1.0", ended: &ended };
@@ -8287,7 +8293,7 @@ mod tests {
         // A run that looked for an update while a person marked a way back takes it up before it ends.
         let (_dir, root, open) = back_open();
         assert!(!marked_meanwhile(&root));
-        let mark = install::GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 65, by: BY.into(), reason: "x".into(), ask: None, over: None };
+        let mark = install::GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 65, by: BY.into(), reason: "x".into(), ask: None, over: None, by_restart: false };
         open.going_back_marked(mark).save(&root).unwrap();
         assert!(marked_meanwhile(&root));
         let source = include_str!("helper.rs").replace("\r\n", "\n");

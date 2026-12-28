@@ -612,15 +612,54 @@ fn a_persons_way_back_that_is_held_is_taken_back_and_a_restart_is_asked_for() {
     // A receipt that prints for the whole minute: nothing changed.
     let (said, words) = asks_back(&root, &w, true, Quiet::GaveUp { fiscal: 1, tasks: 0 });
     assert!(said.unwrap_err().to_string().contains("nothing was changed") && state(&root) == s);
-    assert!(words.contains("the server is away for that restart") && words.contains("not returned to by itself"), "{words}");
+    assert!(words.contains("the server is away for that restart") && words.contains("returns to 1.0.1 by itself, once"), "{words}");
     let w = Recorded { says: handed_over(), service: Some(NEW.into()), answers: Some(BEFORE.into()), ..shop(&root, &[serves(NEW)]) };
     asks_back(&root, &w, true, Quiet::Idle).0.unwrap();
-    assert_eq!((mark(&root), state(&root).going_back.is_none(), state(&root).has_failed(NEW), state(&root).ways_back), (None, true, true, 1));
-    let mut back_to = String::new();
-    assert_eq!(turn(&root, &w, &mut |v| back_to = v.into()).unwrap(), Turn::Done);
-    assert_eq!(back_to, BEFORE);
-    let asked = w.asked();
-    assert!(asked.iter().any(|a| a == "stop") && !asked.iter().any(|a| a.starts_with("stand-by")), "{asked:?}");
+    let asked = state(&root).going_back.unwrap();
+    assert_eq!((mark(&root), state(&root).has_failed(NEW), state(&root).ways_back, asked.by_handover(), asked.over.as_ref()), (None, true, 1, false, Some(&attempt)));
+    assert_eq!(turns_to(&root, &w), Turn::Back(asked.clone()), "watched, as any person's way back by a restart");
+    let calls = w.asked();
+    assert!(calls.iter().any(|a| a == "stop") && !calls.iter().any(|a| a.starts_with("stand-by")), "{calls:?}");
+    // It runs: the version before is the known good one, and the version left is not installed again.
+    assert_eq!(back_watch(&root, &asked, &w, &mut |_| Verdict::Confirmed, &|| 80).unwrap(), BackEnd::Made);
+    let s = state(&root);
+    assert_eq!((s.current.as_str(), s.last_known_good.as_str(), mark(&root), s.going_back.is_none(), s.has_failed(NEW)), (BEFORE, BEFORE, None, true, true));
+    assert!(back_ended(&s, &asked).unwrap().contains("The way back is made"));
+}
+
+/// Row 65: the version before was proven beside the one that serves, and does not run after the restart: the helper returns to
+/// the version left by itself, once. That one was not confirmed, so it is watched from its start as the attempt it was.
+#[test]
+fn a_restart_onto_a_version_before_that_does_not_run_returns_once() {
+    let (_dir, root) = a_pair();
+    let attempt = watched(&root);
+    let w = Recorded { says: handed_over(), service: Some(NEW.into()), answers: Some(BEFORE.into()), ..shop(&root, &[serves(NEW)]) };
+    asks_back(&root, &w, true, Quiet::Idle).0.unwrap();
+    let asked = state(&root).going_back.unwrap();
+    turns_to(&root, &w);
+    let fails = |v: &str| {
+        assert_eq!(v, BEFORE);
+        Verdict::Failed("its API exited 3 times within 10 minutes".into())
+    };
+    assert_eq!(back_watch(&root, &asked, &w, &mut { fails }, &|| 80).unwrap(), BackEnd::AttemptedAgain);
+    let s = state(&root);
+    assert_eq!((s.current.as_str(), s.last_known_good.as_str(), s.attempting.as_ref(), s.has_failed(NEW), s.going_back.is_none()), (NEW, BEFORE, Some(&attempt), false, true));
+    assert_eq!(w.service_version(&root).as_deref(), Some(NEW));
+    assert_eq!(root.installed().len(), 2, "both stay on disk");
+    // What the version before wrote is read in the version left's meaning, and its contract steps are held still.
+    let d = crate::migration_hold::decide(&Ok(s.clone()), NEW);
+    assert!(d.hold && d.failed == [NEW], "{d:?}");
+    assert!(back_ended(&s, &asked).unwrap().starts_with("WAY BACK FAILED"));
+
+    // The same run goes on with it, by a restart's rules; and it goes back from it once more at most.
+    let w = Recorded { says: serde_json::json!({ "homeVersion": NEW, "apiVersion": NEW }), service: Some(NEW.into()), answers: Some(NEW.into()), ..shop(&root, &[serves(NEW)]) };
+    assert_eq!(turns_to(&root, &w), Turn::Attempt(attempt.clone()));
+    no_gap(&w);
+    assert!(s.watched_after_a_handover().is_none() && handed_back_from(&s, &w).is_none());
+    let confirmed = install::confirmed(&s, &attempt);
+    assert!(confirmed.return_live().is_none() && confirmed.last_known_good == NEW);
+    let failed = install::rolled_back(&s, &attempt, "it exited");
+    assert!(failed.has_failed(NEW) && install::plan(&failed, NEW, true) != Plan::Attempt { from: BEFORE.into() });
 }
 
 /// Row 56: a run that ended between the handover and its record; and the restart that follows, after which nothing is handed back.

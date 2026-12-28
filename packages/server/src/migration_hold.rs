@@ -482,7 +482,7 @@ mod tests {
     #[test]
     fn the_first_start_after_a_return_applies_the_steps_of_the_version_returned_to_again_once() {
         let left = confirmed_on("0.1.15", 2, None);
-        let mark = crate::install::GoingBack { left: "0.1.15".into(), to: "0.1.12".into(), at: 3, by: "person:goran".into(), reason: "a wrong total".into(), ask: None, over: None };
+        let mark = crate::install::GoingBack { left: "0.1.15".into(), to: "0.1.12".into(), at: 3, by: "person:goran".into(), reason: "a wrong total".into(), ask: None, over: None, by_restart: false };
         let marked = left.going_back_marked(mark.clone());
         // While the mark stands: the version gone back to starts, every start held, the version left named.
         let d = decide(&Ok(marked.clone()), "0.1.12");
@@ -509,7 +509,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = again_file(dir.path());
         let left = confirmed_on("0.1.15", 2, None);
-        let mark = crate::install::GoingBack { left: "0.1.15".into(), to: "0.1.12".into(), at: 3, by: "person:goran".into(), reason: "r".into(), ask: None, over: None };
+        let mark = crate::install::GoingBack { left: "0.1.15".into(), to: "0.1.12".into(), at: 3, by: "person:goran".into(), reason: "r".into(), ask: None, over: None, by_restart: false };
         let back = left.going_back_marked(mark.clone()).returned_to_left(&mark, "it did not run", 4);
         let env = |failed: &str| [("LGR_SERVER_VERSION", "0.1.15"), (FAILED_ENV, failed)].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<std::collections::BTreeMap<_, _>>();
         let done = again_given(&env("0.1.12,0.1.15"), &Ok(back.clone())).unwrap();

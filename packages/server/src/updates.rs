@@ -1882,7 +1882,7 @@ mod tests {
         assert!(mark_wake_due(Some(&marked), "0.1.17", &me, None), "a way back marked and not made");
         assert!(!mark_wake_due(Some(&marked), "0.1.16", &me, None), "a way back made");
         let open = install::confirmed(&attempt, attempt.attempting.as_ref().unwrap());
-        let mark = install::GoingBack { left: "0.1.17".into(), to: "0.1.16".into(), at: 1, by: "person:goran".into(), reason: "r".into(), ask: None, over: None };
+        let mark = install::GoingBack { left: "0.1.17".into(), to: "0.1.16".into(), at: 1, by: "person:goran".into(), reason: "r".into(), ask: None, over: None, by_restart: false };
         let back = open.going_back_marked(mark.clone());
         assert!(mark_wake_due(Some(&back), "0.1.16", &me, None) && mark_wake_due(Some(&back), "0.1.17", &me, None));
         // The status says the way back watched, then the return, loudly, and the count.
