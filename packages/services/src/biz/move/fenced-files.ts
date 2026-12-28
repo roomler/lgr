@@ -122,7 +122,8 @@ async function carriedBy(path: string, ask: () => Promise<void>): Promise<Map<st
   return new Map((await rowsIn(carriedPath(path))).map(f => [f.path, f]))
 }
 
-const sizeAt = async (abs: string): Promise<number | null> => (await stat(abs).catch(() => null))?.size ?? null
+const statAt = (abs: string) => stat(abs).catch(() => { /* no file is there */ return null })
+const sizeAt = async (abs: string): Promise<number | null> => (await statAt(abs))?.size ?? null
 
 /** What lies at `abs` is that file: its size, and only then its bytes. */
 const holds = async (abs: string, f: { size: number; sha256: string }): Promise<boolean> => (await sizeAt(abs)) === f.size && (await fileSha256(abs)) === f.sha256
@@ -261,7 +262,7 @@ export async function hereOf(files: readonly LeftOutFile[], orgId: string): Prom
     for (const f of some) {
       const doc = f.id ? byId.get(f.id) : undefined
       const abs = resolveStored(normalizeStored(doc?.currentPath ?? f.path), orgId)
-      const at = await stat(abs).catch(() => null)
+      const at = await statAt(abs)
       const here = !at ? 'none' : at.size === f.size && (!f.sha256 || await sha256At(abs, at.size, at.mtimeMs) === f.sha256) ? 'this' : doc && doc.version < (f.version ?? 0) ? 'older' : 'another'
       out.push({ ...f, here })
     }
