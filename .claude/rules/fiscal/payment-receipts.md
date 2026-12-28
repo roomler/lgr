@@ -171,6 +171,9 @@ invoice still due until the courier pays).
   receipt by hand (`ByHandFirst.vue`, by `away` / `printerAway`), and the server refuses a print without the answer (`noReceiptByHand`). ⚠ By the sale's own field
   `register.printerAway`, never by the error's text, which every later step writes over. Its retry by key finishes it and prints nothing. With several devices in the warehouse it names none, and takes the
   number of the one that prints it (`itsDevice`): a guess would choose whose day the automatic close closes.
+- ⚠ **Said to be printed by hand, such a sale takes its УНП from the device the person names** (#1742, `by-hand-device.ts`), where it can be of more than one: refused without
+  the answer, never guessed, for a УНП cannot be taken back and the storno prints on its device alone. ⚠ `readWithNone` never remembers a closed session with a
+  document LGR began to print: a person may settle it as printed after the close. By a tender no receipt carries (a bank transfer) the sale is owed none.
 - ⚠ **One run prints a document: the one whose write of `attemptedAt` lands** (#1553, `unsent-sale.ts#beginPrint`): only while
   it is `pending` with the attempt that run read; null means send nothing. A new path that prints begins with it. A run that
   lost its lease writes neither `failed` nor a УНП over `printed` (`setRegister`, `notOverPrinted`).

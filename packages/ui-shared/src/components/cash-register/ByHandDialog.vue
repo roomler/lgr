@@ -8,7 +8,18 @@
           <!-- What was counted before stays as it was. -->
           <p v-if="own && sessionClosed" class="text-body-2 mb-4" data-testid="own-receipt-closed">{{ $t('cashRegister.byHand.own.sessionClosed') }}</p>
           <!-- Which device's slip: a shop can have two, and a number of the other one would be cited on this one's. -->
-          <p v-if="device" class="text-body-2 font-weight-medium mb-4" data-testid="by-hand-device">{{ $t('cashRegister.byHand.device', { device }) }}</p>
+          <p v-if="device && devices.length < 2" class="text-body-2 font-weight-medium mb-4" data-testid="by-hand-device">{{ $t('cashRegister.byHand.device', { device }) }}</p>
+          <!-- #1742: LGR cannot know which of them it was, and its storno prints on that one alone. -->
+          <v-select
+            v-if="devices.length > 1"
+            v-model="chosen"
+            :items="devices"
+            :label="$t('cashRegister.byHand.whichDevice')"
+            :hint="$t('cashRegister.byHand.whichDeviceHint')"
+            persistent-hint
+            class="mb-3"
+            data-testid="by-hand-which-device"
+          />
           <v-text-field
             v-model="number"
             :label="$t('cashRegister.receipt.receiptNumber')"
@@ -66,7 +77,7 @@ const props = defineProps<{
   modelValue: boolean
   orgUrl: string
   /** The sale, as the journal's row. */
-  row: { id: string; number: string; date: string; fiscal: { receiptNumber?: string; printedAt?: string; deviceNumber?: string; deviceName?: string } }
+  row: { id: string; number: string; date: string; fiscal: { receiptNumber?: string; printedAt?: string; deviceNumber?: string; deviceName?: string; slipDevices?: { number: string; name?: string }[] } }
   /** Its total as the page shows it. */
   total: string
   /** Its receipt is on record as printed by hand already: only the number, or its correction. */
@@ -89,7 +100,10 @@ const refusal = ref('')
 const collides = ref(false)
 /** The sale is not what the page shows any more: said here, and the page reads it again as this closes. */
 let stale = false
-const device = computed(() => slipDevice(props.row.fiscal))
+/** #1742: the devices it can be of, for a sale made with the printer away; the person says which where there is more than one. */
+const devices = computed(() => (oneStep.value ? [] : props.row.fiscal.slipDevices ?? []).map(d => ({ value: d.number, title: slipDevice({ deviceNumber: d.number, deviceName: d.name }) })))
+const chosen = ref<string | null>(null)
+const device = computed(() => (devices.value.length ? devices.value.find(d => d.value === chosen.value)?.title ?? '' : slipDevice(props.row.fiscal)))
 /**
  * ⚠ Whether the last button takes a press. Not for half a second after it appears, or after it comes to say something else
  * (the number collides): the second click of a double click lands on it, and nobody has read it.
@@ -106,7 +120,7 @@ onBeforeUnmount(() => clearTimeout(arming))
 /** Nothing to ask once more: the number is what it is about, and it is needed. */
 const oneStep = computed(() => !!props.numberOnly || !!props.own)
 const typed = computed(() => number.value.trim())
-const incomplete = computed(() => (typed.value || oneStep.value ? !/^\d{1,10}$/.test(typed.value) || !date.value || !time.value : false))
+const incomplete = computed(() => (devices.value.length && !chosen.value) || (typed.value || oneStep.value ? !/^\d{1,10}$/.test(typed.value) || !date.value || !time.value : false))
 
 watch(() => props.modelValue, (open) => {
   if (!open) {
@@ -120,13 +134,14 @@ watch(() => props.modelValue, (open) => {
   // The day of the sale is where the date starts; the time only the slip knows.
   date.value = dayInZone(has ? printedAt : props.row.date, SHOP_TIME_ZONE)
   time.value = has ? timeInZone(printedAt, SHOP_TIME_ZONE) : ''
+  chosen.value = devices.value.length === 1 ? devices.value[0].value : null
   asking.value = false
   refusal.value = ''
   // Here the button that writes is there from the start.
   if (oneStep.value) arm()
 }, { immediate: true })
 // A confirm speaks for the number it was asked about, and for no other.
-watch([number, date, time], () => { refusal.value = ''; collides.value = false })
+watch([number, date, time, chosen], () => { refusal.value = ''; collides.value = false })
 
 function next() {
   refusal.value = ''
@@ -147,7 +162,7 @@ async function save() {
   try {
     await httpClient.post(`${props.orgUrl}/cash-register/documents/${props.row.id}/settle`, {
       printed: true,
-      ...(props.own ? { ownReceipt: true, ...(props.corrects === undefined ? {} : { corrects: props.corrects }) } : props.numberOnly ? {} : { byHand: true }),
+      ...(props.own ? { ownReceipt: true, ...(props.corrects === undefined ? {} : { corrects: props.corrects }) } : props.numberOnly ? {} : { byHand: true, ...(chosen.value ? { deviceNumber: chosen.value } : {}) }),
       ...(typed.value ? { receiptNumber: typed.value, printedAt: `${date.value}T${time.value}` } : {}),
       ...(collides.value ? { confirmNumber: true } : {}),
     })
@@ -156,7 +171,7 @@ async function save() {
   } catch (e: any) {
     collides.value = ['receipt_number_taken', 'receipt_number_off_device'].includes(e?.response?.data?.code)
     if (collides.value) arm()
-    stale = ['receipt_not_by_hand', 'own_receipt_answered'].includes(e?.response?.data?.code)
+    stale = ['receipt_not_by_hand', 'own_receipt_answered', 'by_hand_which_device'].includes(e?.response?.data?.code)
     refusal.value = receiptRefusalMessage(t, e, t('common.operationFailed'))
   } finally {
     saving.value = false

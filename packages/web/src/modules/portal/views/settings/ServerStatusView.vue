@@ -205,7 +205,7 @@
                   {{ run.import.state === 'done' ? $t('serverStatus.kept.done', { when: when(run.import.doneAt) }) : run.import.state === 'running' ? $t('serverStatus.kept.running') : $t('serverStatus.kept.requested') }}
                 </p>
                 <v-alert v-if="run.import.error" type="warning" variant="tonal" density="compact" class="mb-2">{{ $t('serverStatus.kept.error', { error: run.import.error }) }}</v-alert>
-                <p v-if="run.import.counts" class="text-body-2 mb-1">{{ keptCounts(run.import.counts) }}</p>
+                <p v-if="run.import.tally" class="text-body-2 mb-1">{{ keptCounts(run.import.tally, $t) }}</p>
                 <p v-if="run.import.keptOnly && Object.keys(run.import.keptOnly).length" class="text-caption text-medium-emphasis mb-2">
                   {{ $t('serverStatus.kept.keptOnly', { list: Object.entries(run.import.keptOnly).map(([k, n]) => `${k} ${n}`).join(', ') }) }}
                 </p>
@@ -234,7 +234,7 @@
               <div v-for="run in keptCloudRuns" :key="run.runId" class="mt-2" data-test="kept-cloud-run">
                 <p class="text-body-2 mb-1">{{ run.said.state }}</p>
                 <v-alert v-if="run.said.error" type="warning" variant="tonal" density="compact" class="mb-2">{{ run.said.error }}</v-alert>
-                <p v-if="run.counts" class="text-body-2 mb-1">{{ keptCounts(run.counts) }}</p>
+                <p v-if="run.tally" class="text-body-2 mb-1">{{ keptCounts(run.tally, $t) }}</p>
                 <v-table v-if="run.rows.length" density="compact" data-test="kept-cloud-left">
                   <thead><tr><th>{{ $t('serverStatus.kept.leftTitle') }}</th><th>{{ $t('serverStatus.kept.reasonHeader') }}</th></tr></thead>
                   <tbody>
@@ -360,7 +360,7 @@ import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
 import { updateAlarmed, updateLine } from './update-line'
 import { addressIsWrong, addressLine, restartLine } from './server-lines'
-import { keptCloudLeft, keptCloudRefusal, keptCloudRun, type KeptCloudRun } from './kept-cloud'
+import { keptCloudLeft, keptCloudRefusal, keptCloudRun, keptCounts, type KeptCloudRun } from './kept-cloud'
 import { oldCopyDocuments, oldCopyLastTry, oldCopyLine, oldCopyNameMatches, oldCopyRefusal, oldCopyShown, type OldCopy } from './old-copy-card'
 
 /**
@@ -580,10 +580,6 @@ const keptDialog = ref(false)
 const askingKept = ref(false)
 const keptError = ref('')
 const keptRun = ref<any | null>(null)
-function keptCounts(c: Record<string, number>) {
-  const sum = (prefix: string) => Object.entries(c).filter(([k]) => k === prefix || k.startsWith(`${prefix}:`)).reduce((n, [, v]) => n + v, 0)
-  return t('serverStatus.kept.counts', { imported: sum('imported'), skipped: sum('skipped'), failed: sum('failed') })
-}
 function keptReason(l: any) {
   return l.reason && te(`serverStatus.kept.reason.${l.reason}`) ? t(`serverStatus.kept.reason.${l.reason}`) : (l.detail ?? l.reason ?? '—')
 }

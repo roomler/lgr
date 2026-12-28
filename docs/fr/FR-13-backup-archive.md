@@ -704,6 +704,10 @@ restore **MUST** refuse in words a bundle whose rows the server has not the memo
 **MUST** be followed by the screen to its end. One whose server ended **MUST** be told as stopped within two minutes, with its
 safety copy and what to do; a second restore of the same organisation **MUST** be refused while one works.
 
+*Whose file (2026-12-28).* On lgrai.app an uploaded file is restored by a system administrator only, on
+request; a role-holder there restores the bundles this server made (a listed run, a safety copy). On an
+on-prem master its role-holders upload as before.
+
 **FR-13.31 — validate everything before writing anything.** Mirror the desktop sequence
 (`archive.rs:78-146`), which is the in-tree precedent and is correct: decompress → check the
 format → verify integrity → stage → verify again → swap → roll back on failure. In the cloud:

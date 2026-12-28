@@ -146,6 +146,7 @@
           </v-col>
           <v-col cols="12" sm="6">
             <v-file-input
+              v-if="store.canUpload"
               v-model="uploadFile"
               :label="$t('backup.uploadBundle')"
               density="compact"
@@ -154,6 +155,7 @@
               accept=".zst"
               @update:model-value="onUpload"
             />
+            <div v-else class="text-body-2 text-medium-emphasis" data-testid="backup-upload-by-admin">{{ $t('backup.errors.backup_upload_by_admin') }}</div>
           </v-col>
         </v-row>
         <template v-if="store.uploadPercent !== null">

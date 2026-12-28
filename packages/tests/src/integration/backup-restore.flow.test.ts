@@ -179,12 +179,12 @@ describe('the sys-admin allow-list (FR-13.26, AC 14)', () => {
     expect(res.status).toBe(200)
     // `create` is the org admin's own; the limit rides along so the screen can say it.
     // `restore` (FR-13.26 P2): an Administrator does not restore by `all`; the owner gives `backup.restore` to a role.
-    expect(res.json).toEqual({ sysAdmin: false, configured: false, create: true, restore: false, createPerDay: config.backup.manualPerDay })
+    expect(res.json).toEqual({ sysAdmin: false, configured: false, create: true, restore: false, upload: false, createPerDay: config.backup.manualPerDay })
 
     config.backup.sysAdmins = [a.email]
     res = await call(`/org/${a.orgId}/backup/access`, { token: a.token })
     // No limit to tell an operator about: they have none.
-    expect(res.json).toEqual({ sysAdmin: true, configured: true, create: true, restore: true, uploadMaxBytes: config.backup.restoreMaxUploadBytes })
+    expect(res.json).toEqual({ sysAdmin: true, configured: true, create: true, restore: true, upload: true, uploadMaxBytes: config.backup.restoreMaxUploadBytes })
   })
 
   it('answers /access to nobody but an admin of that organisation', async () => {

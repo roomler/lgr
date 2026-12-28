@@ -19,6 +19,7 @@ import { BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { generateUNP } from '../sequence.service.js'
 import { inTransaction } from '../transaction.js'
+import { slipDeviceClaim } from './by-hand-device.js'
 import { slipMoment } from './foreign-receipt.js'
 import { printedByHand, saleInDoubt } from './in-doubt.js'
 import { NO_OPERATOR, atWork, sellerOf } from './print-later.js'
@@ -138,8 +139,9 @@ export const failedAndFree = (doc: any, now: Date): Record<string, unknown> => (
 async function claim(orgId: string, doc: any, by: string, slip: OffTheSlip | undefined, session?: ClientSession): Promise<any | null> {
   const now = new Date()
   const Id = Invoice.base.Types.ObjectId
+  const device = slipDeviceClaim(doc) // #1742
   return Invoice.findOneAndUpdate(
-    { _id: doc._id, orgId: new Id(orgId), ...failedAndFree(doc, now), ...(slip ? notReversed(slip.number) : {}) },
+    { _id: doc._id, orgId: new Id(orgId), ...failedAndFree(doc, now), ...device.only, ...(slip ? notReversed(slip.number) : {}) },
     {
       $set: {
         'register.settled': {
@@ -149,6 +151,7 @@ async function claim(orgId: string, doc: any, by: string, slip: OffTheSlip | und
           ...(doc.register.settled?.alsoPrinted ? { alsoPrinted: doc.register.settled.alsoPrinted } : {}), // #1617
         },
         'register.fiscal.state': 'printed',
+        ...device.set,
         ...(slip ? { 'register.fiscal.receiptNo': slip.number, 'register.fiscalReceiptNumber': slip.number, 'register.fiscal.printedAt': slip.at, 'register.printedAt': slip.at } : {}),
         // One whose request died after its print was given up: whoever says this finishes it, as a settle does.
         ...(doc.completedAt ? {} : { leaseUntil: new Date(now.getTime() + LEASE_MS) }),

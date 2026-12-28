@@ -456,11 +456,20 @@ apart a person is asked, and the file stays in the list until its document is bo
 - A restore takes about seven times its rows in memory (in a container of 2 GiB: 227 MiB of rows, 1.5 GiB), so a bundle within the upload's
   limit could end the server for everybody. The inspection and the restore count the rows first and refuse in words. In a pod with
   500 MB in use that is at about 220 MB of rows.
-- The upload, the inspection and the restore may take 300 s (`allowLongRequest`); they were cut at 30 s, and 103 MiB of rows take 157 s to
+- The upload, the inspection and the restore may take 255 s (`allowLongRequest`, the most Bun takes); they were cut at 30 s, and 103 MiB of rows take 157 s to
   restore on one processor. Where the connection is cut all the same, the page says that the server works on, follows the run and shows how
   it ended.
 - A restore whose server ended left its run `running` for good, and the page said for an hour that the server works on it and not to start it
   again, over a half-written organisation. The run says now every 5 s that it is alive; silent for 90 s it is told as `stopped`, and the page
   says that it stopped half way, names the safety copy and says to restore again (or, where nothing was written yet, that nothing was changed).
+- A restore that lost the database in the middle of a batch said that it had completed, without the rows of that batch: the driver's error
+  names no refused row, and that was counted as none refused. Now each row is written or refused by a unique index, or the restore goes back;
+  the way back waits up to five minutes for the database, and says so when a row of the safety copy could not be put back.
 - Two restores of one organisation at once were both let through, and each reported the other's rows as refused by a unique index. The second
   is refused in words while the first is alive.
+
+## Whose uploaded backup (2026-12-28)
+
+On lgrai.app a backup that a person uploads is taken, inspected and restored for the platform's administrator only; every other
+restorer is told so, and the upload is answered before its body is read. What the server made itself (a night's, one made by hand, a
+safety copy) is restored as before by who may. On an on-prem master nothing changed.

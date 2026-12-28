@@ -38,6 +38,8 @@ export const useBackupStore = defineStore('backup', () => {
    * the org's owner gave `backup.restore`. Presentation only.
    */
   const canRestore = ref(false)
+  /** Whether that caller may also restore a file of their own: on lgrai.app only an operator. Presentation only. */
+  const canUpload = ref(false)
   const loading = ref(false)
   const busy = ref(false)
   const error = ref('')
@@ -91,12 +93,14 @@ export const useBackupStore = defineStore('backup', () => {
       createPerDay.value = Number(data.createPerDay) || null
       canRestore.value = !!(data.restore ?? data.sysAdmin)
       uploadMaxBytes.value = Number(data.uploadMaxBytes) || 0
+      canUpload.value = !!(data.upload ?? canRestore.value)
     } catch {
       sysAdmin.value = false
       configured.value = false
       canCreate.value = false
       createPerDay.value = null
       canRestore.value = false
+      canUpload.value = false
     }
   }
 
@@ -242,7 +246,7 @@ export const useBackupStore = defineStore('backup', () => {
   }
 
   return {
-    runs, restores, sysAdmin, configured, canCreate, createPerDay, canRestore, loading, busy, error, errorCode, inspection, lastRestore,
+    runs, restores, sysAdmin, configured, canCreate, createPerDay, canRestore, canUpload, loading, busy, error, errorCode, inspection, lastRestore,
     uploadMaxBytes, uploadPercent, working, cutOff, stopped,
     checkAccess, listArchives, listRestores, createArchive, taskStatus, download,
     verifyArchive, uploadBundle, inspect, restoreArchive,

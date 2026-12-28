@@ -281,12 +281,14 @@ export const deviceFromJournalDocument: FiscalResolver = async ({ params, body }
  * document's own, by number, never its warehouse's: a warehouse can hold two, and with each held on a pod
  * of its own the request would land on the wrong one and read as "not here". A text document, one with no
  * number and a device deactivated are nobody's to ask: the person's word stands, and it runs where it is.
+ * One printed by hand on a device the person names is held against that one's last number (#1742).
  */
-export const deviceFromSettledDocument: FiscalResolver = async ({ params }) => {
+export const deviceFromSettledDocument: FiscalResolver = async ({ params, body }) => {
   const _id = oid(params?.id)
   if (!_id) return null
   const doc: any = await Invoice.findOne({ _id, orgId: params.orgId }, { 'register.isFiscal': 1, 'register.fiscalDeviceNumber': 1 }).lean().exec()
-  const deviceNumber = doc?.register?.isFiscal ? doc.register.fiscalDeviceNumber : undefined
+  const said = body?.byHand === true && typeof body.deviceNumber === 'string' ? body.deviceNumber : undefined
+  const deviceNumber = doc?.register?.isFiscal ? said ?? doc.register.fiscalDeviceNumber : undefined
   if (!deviceNumber) return null
   const device: any = await FiscalDevice.findOne({ orgId: params.orgId, deviceNumber }, { deviceNumber: 1, isActive: 1 }).lean().exec()
   return device && device.isActive !== false ? { orgId: params.orgId, deviceId: String(device._id), deviceNumber: String(device.deviceNumber) } : null
