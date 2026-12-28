@@ -6376,6 +6376,7 @@
     "errorAnswers": "{n} server errors in {answers} answers in the {hours} h since the update",
     "errorAnswersBefore": "{n} in {answers} before it",
     "errorAnswersExits": "the API ended by itself: {n}",
+    "errorAnswersNote": "counted over all requests, those the pages make by themselves too, so a few failed sales are a small share; a 503 is counted as no error",
     "restartAlarm": "replaced system libraries wait for the night restart, kept out by open tills for {n} nights",
     "restartAlarmWindows": "a restart of the machine by Windows has waited for {n} nights",
     "cloneAlarm": "Clone alarm",

@@ -571,7 +571,7 @@ pub fn error_answers_line(status: &serde_json::Value) -> Option<String> {
     }
     let before = of(&e["before"]).map(|(n, answers)| format!("; before it {n} in {answers}")).unwrap_or_default();
     let exits = if exits > 0 { format!("; its API ended by itself {exits} times") } else { String::new() };
-    Some(format!("  errors   {n} in {answers} answers in the {} min since the handover{before}{exits} (a 503 is counted as no error)", secs / 60))
+    Some(format!("  errors   {n} in {answers} answers in the {} min since the handover{before}{exits} (of all requests, those the pages make by themselves too: a few failed sales are a small share; a 503 is counted as no error)", secs / 60))
 }
 
 /// Whether the API's status says it serves: its own `ok`, which a stopping API says `false`.
@@ -2289,8 +2289,8 @@ mod tests {
         assert_eq!(api_watch_line(&serde_json::json!({ "apiWatch": null })), None);
         assert_eq!(api_watch_line(&serde_json::json!({})), None);
         let errors = |answers: u64, before: serde_json::Value, exits: u64| error_answers_line(&serde_json::json!({ "errorAnswers": { "errors": answers / 100, "answers": answers, "secs": 7260, "before": before, "exits": exits } }));
-        assert_eq!(errors(300, serde_json::json!({ "errors": 1, "answers": 900 }), 0).as_deref(), Some("  errors   3 in 300 answers in the 121 min since the handover; before it 1 in 900 (a 503 is counted as no error)"));
-        assert_eq!(errors(0, serde_json::Value::Null, 4).as_deref(), Some("  errors   0 in 0 answers in the 121 min since the handover; its API ended by itself 4 times (a 503 is counted as no error)"));
+        assert_eq!(errors(300, serde_json::json!({ "errors": 1, "answers": 900 }), 0).as_deref(), Some("  errors   3 in 300 answers in the 121 min since the handover; before it 1 in 900 (of all requests, those the pages make by themselves too: a few failed sales are a small share; a 503 is counted as no error)"));
+        assert_eq!(errors(0, serde_json::Value::Null, 4).as_deref(), Some("  errors   0 in 0 answers in the 121 min since the handover; its API ended by itself 4 times (of all requests, those the pages make by themselves too: a few failed sales are a small share; a 503 is counted as no error)"));
         assert_eq!(errors(0, serde_json::Value::Null, 0), None);
         assert_eq!((error_answers_line(&serde_json::json!({ "errorAnswers": null })), error_answers_line(&serde_json::json!({}))), (None, None));
     }

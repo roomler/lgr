@@ -6376,6 +6376,7 @@
     "errorAnswers": "{n} Serverfehler bei {answers} Antworten in {hours} Std. seit dem Update",
     "errorAnswersBefore": "{n} bei {answers} davor",
     "errorAnswersExits": "API von selbst beendet: {n}",
+    "errorAnswersNote": "gezählt über alle Anfragen, auch die der Seiten selbst, daher sind wenige fehlgeschlagene Verkäufe ein kleiner Anteil; eine 503 zählt nicht als Fehler",
     "restartAlarm": "ersetzte Systembibliotheken warten auf den nächtlichen Neustart, seit {n} Nächten durch offene Kassen aufgehalten",
     "restartAlarmWindows": "ein Neustart des Rechners durch Windows steht seit {n} Nächten aus",
     "cloneAlarm": "Klon-Alarm",

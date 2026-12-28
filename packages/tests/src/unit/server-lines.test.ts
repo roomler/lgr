@@ -125,8 +125,10 @@ describe('a server\'s own status page (FR-20.130)', () => {
       const line = errorsLine(whole, t)!
       for (const n of ['31', '12400', '3', '17', '9000', '4']) expect(line).toContain(n)
       expect(line).not.toContain('{')
+      // What the count leaves out, in every language.
+      expect(line).toContain('503')
       // Nothing known of before, no exit: neither is said.
-      expect(errorsLine({ ...whole, secs: 0, exits: 0, before: undefined }, t)).toBe(t('servers.errorAnswers', { n: 31, answers: 12400, hours: 1 }))
+      expect(errorsLine({ ...whole, secs: 0, exits: 0, before: undefined }, t)).toBe(`${t('servers.errorAnswers', { n: 31, answers: 12400, hours: 1 })} (${t('servers.errorAnswersNote')})`)
       // One that ends again and again before it answers is no zero.
       expect(errorsLine({ errors: 0, answers: 0, secs: 60, exits: 3 }, t)).toContain(t('servers.errorAnswersExits', { n: 3 }))
       expect(errorsLine({ errors: 0, answers: 0, secs: 60, exits: 0 }, t)).toBeNull()
