@@ -358,7 +358,7 @@ async function admit(request: Request, waiting: () => void): Promise<() => void>
     }
 
     await takeBody(expected)
-    const bytes = await readAll(request, length, limits.bytes)
+    let bytes = await readAll(request, length, limits.bytes)
     if (bytes.byteLength > limits.bytes) throw tooLarge(limits.bytes)
     let work = isFields(type) ? FIELDS_WEIGHT * bytes.byteLength : bytes.byteLength
     if (isJson(type) && path !== WEBHOOK) {
@@ -371,9 +371,12 @@ async function admit(request: Request, waiting: () => void): Promise<() => void>
       if (w.over) throw !who && hasToken(request) ? signInFirst() : tooHeavy()
       work = workOf(w)
     }
+    back.push(() => { bytes = new Uint8Array() }) // the request object may outlive its answer
     if (work > SMALL_WEIGHT) {
       const share = !who ? strangers.parsed : work > USUAL_WEIGHT ? parsed.large : parsed.usual
-      back.push(await share.take(work, who ?? 'stranger', waiting))
+      const place = await share.take(work, who ?? 'stranger', waiting)
+      // What a large one leaves is hundreds of MB that the engine has not collected yet: the next one is let in after that.
+      back.push(share !== parsed.large ? place : () => { setTimeout(() => { Bun.gc(true); place() }) })
     }
     const held = () => new Response(bytes as Uint8Array<ArrayBuffer>, { headers: { 'content-type': type } })
     readThrough(request, {
