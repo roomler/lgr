@@ -2196,6 +2196,8 @@
     "noTime": "importierter Tag, ohne Uhrzeit",
     "view": "Öffnen",
     "byHand": {
+      "whichDevice": "Welches Gerät hat ihn gedruckt",
+      "whichDeviceHint": "Sehen Sie auf dem Beleg nach. Das Storno dieses Verkaufs wird nur auf diesem Gerät gedruckt, und das lässt sich später nicht ändern.",
       "takeBack": {
         "button": "Nicht von Hand gedruckt",
         "title": "Der Beleg wurde nicht von Hand gedruckt?",
@@ -2262,6 +2264,7 @@
       },
       "twiceNoNumber": "keine Nummer erfasst",
       "refused": {
+        "whichDevice": "Geben Sie an, welches Fiskalgerät den Beleg gedruckt hat. Die Geräte dieses Geschäfts können sich geändert haben. Es wurde nichts geändert. Schließen Sie das Fenster und versuchen Sie es erneut.",
         "already": "Es ist schon vermerkt, dass dieser Beleg von Hand gedruckt wurde. Nichts wurde geändert.",
         "printed": "Der Beleg dieses Verkaufs ist gedruckt. Nichts wurde geändert.",
         "reversed": "Dieser Verkauf wurde storniert oder wird gerade storniert. Nichts wurde geändert.",

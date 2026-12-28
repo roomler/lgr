@@ -54,6 +54,7 @@ import { AuditLog, Invoice } from 'db/models'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { LEASE_MS, takeLease } from '../hot-path-key.js'
 import { takeBackByHand } from './by-hand-back.js'
+import { onItsSlipDevice } from './by-hand-device.js'
 import { assertByHand, momentOffSlip, withItsUnp, writeByHand, type OffTheSlip } from './by-hand.js'
 import { moneyMissing, momentTyped, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
 import { settleCameOut, settleOwnReceipt, takeBackNumber } from './own-receipt.js'
@@ -131,6 +132,8 @@ export interface SettleAnswer {
   confirmNumber?: boolean
   /** #1583: LGR's print failed, and this person printed the receipt on the device by hand. */
   byHand?: boolean
+  /** #1742: with `byHand`: the number of the device it was printed on, where it can be of more than one (`by-hand-device.ts`). */
+  deviceNumber?: string
   /** #1712: that word was of the wrong sale: it is taken back (`by-hand-back.ts`), and nothing else is read of the answer. */
   byHandBack?: boolean
   /** #1617: this answers whether LGR's own receipt came out, beside what was settled (`own-receipt.ts`). */
@@ -334,8 +337,8 @@ async function correctReceiptNumber(c: RegisterContext, doc: any, answer: Settle
 /** What a settle is called on the trail. ⚠ A receipt printed by hand by a name of its own: LGR never printed it (#1583). */
 const actionOf = (doc: any) => (doc.register.settled.byHand ? 'receipt_by_hand' : 'settle_receipt')
 
-/** The trail of what a person said: on the settle itself, and on what finishes one that stopped. `error`: why LGR's own print failed. */
-function auditSettlement(c: RegisterContext, doc: any, error?: string): Promise<boolean> {
+/** The trail of what a person said: on the settle itself, and on what finishes one that stopped. `error`: why LGR's own print failed. `device`: the one the sale named before a person said another (#1742). */
+function auditSettlement(c: RegisterContext, doc: any, error?: string, device = doc.register.fiscalDeviceNumber): Promise<boolean> {
   const { settled, printedAt } = doc.register
   return recordAuditEntry({
     // Whoever said it, which is not whoever finishes it.
@@ -346,6 +349,7 @@ function auditSettlement(c: RegisterContext, doc: any, error?: string): Promise<
       settled.byHand
         ? { field: 'printed', oldValue: 'failed', newValue: 'by hand' }
         : { field: 'printed', oldValue: 'unknown', newValue: settled.printed ? 'yes' : 'no' },
+      ...(device !== doc.register.fiscalDeviceNumber ? [{ field: 'fiscalDeviceNumber', oldValue: device, newValue: doc.register.fiscalDeviceNumber }] : []),
       ...(error ? [{ field: 'receiptError', oldValue: error, newValue: null }] : []),
       ...(settled.byHand && settled.receiptNumber && printedAt ? [{ field: 'printedAt', oldValue: null, newValue: new Date(printedAt).toISOString() }] : []),
       ...(settled.receiptNumber ? [{ field: 'receiptNumber', oldValue: null, newValue: settled.receiptNumber }] : []),
@@ -455,13 +459,14 @@ async function finishSettled(c: RegisterContext, doc: any): Promise<any> {
 async function settleByHand(c: RegisterContext, doc: any, answer: SettleAnswer, deviceOf?: (doc: any) => Promise<RegisterPrinter | null>): Promise<any> {
   if (!answer.printed) throw new RegisterRefusal(422, { ...BY_HAND_NOT_PRINTED })
   assertByHand(doc)
+  const sale = await onItsSlipDevice(doc, answer.deviceNumber)
   let slip: OffTheSlip | undefined
   if (String(answer.receiptNumber ?? '').trim()) {
     const at = momentOffSlip(doc, answer.printedAt)
-    slip = { ...await typedReceiptNumber(doc, answer.receiptNumber, await lastForNumber(doc, deviceOf), answer.confirmNumber), at }
+    slip = { ...await typedReceiptNumber(sale, answer.receiptNumber, await lastForNumber(sale, deviceOf), answer.confirmNumber), at }
   }
-  const claimed = await writeByHand(c.orgId, doc, c.user.id, slip)
-  await auditSettlement(c, claimed, doc.register.receiptError)
+  const claimed = await writeByHand(c.orgId, sale, c.user.id, slip)
+  await auditSettlement(c, claimed, doc.register.receiptError, doc.register.fiscalDeviceNumber)
   return claimed.completedAt ? claimed : finishSale(c, String(claimed._id))
 }
 

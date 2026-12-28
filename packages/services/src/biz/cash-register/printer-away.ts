@@ -25,6 +25,12 @@ const PRINTED_BY_LGR = {
   $nor: [{ type: 'cash_sale', 'register.settled.printed': true, 'register.settled.receiptNumber': null }],
 }
 
+/** A fiscal document something of which was sent, or that is in doubt: what it is may still change, whenever its session closed. */
+const MAY_BE_SETTLED = {
+  'register.isFiscal': true, 'register.fiscal.mode': { $ne: 'text' },
+  $or: [{ 'register.fiscal.attemptedAt': { $ne: null } }, { 'register.fiscal.state': 'unknown' }, { 'register.fiscal.inDoubt': true }],
+}
+
 /**
  * Whether LGR has ever printed a fiscal receipt on a device of this warehouse. Read from the documents, so a device since replaced,
  * renumbered or moved away counts, and so does one moved here. ⚠ A sale waits for it, so each step is an index's: no УНП was ever
@@ -42,7 +48,10 @@ export async function printedHere(orgId: string, warehouseId: unknown): Promise<
   return false
 }
 
-/** The closed sessions this process has read and found no such receipt in, by the question: nothing prints in them any more. */
+/**
+ * The closed sessions this process has read and found no such receipt in, by the question: nothing prints in them any more. ⚠ Never one
+ * with a fiscal document that LGR began to print: a person may settle after the close that it did (#1742).
+ */
 const readWithNone = new Map<string, Set<string>>()
 
 /** Whether LGR printed one in these sessions. ⚠ Each closed one is read once: 10 000 sales with none took half a second, at every sale. */
@@ -54,7 +63,9 @@ async function printedIn(question: string, sessions: { orgId: string; warehouseI
   const found = await Invoice.findOne({ orgId: sessions.orgId, ...PRINTED_BY_LGR, ...where, 'register.sessionId': { $in: unread.map(s => s._id) } }, { _id: 1 })
     .sort({ 'register.sessionId': -1 }).lean().exec()
   if (found) return true
-  for (const s of unread) if (s.status === 'closed') none.add(String(s._id))
+  const closed = unread.filter(s => s.status === 'closed').map(s => s._id)
+  const begun = closed.length ? (await Invoice.distinct('register.sessionId', { orgId: sessions.orgId, ...where, 'register.sessionId': { $in: closed }, ...MAY_BE_SETTLED }).exec()).map(String) : []
+  for (const id of closed.map(String)) if (!begun.includes(id)) none.add(id)
   readWithNone.set(question, none)
   return false
 }

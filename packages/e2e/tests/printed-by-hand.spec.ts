@@ -77,6 +77,76 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await shot(page, `by-hand-4-marked-${size}`)
   })
 
+  test(`of a sale made while the printer was away, with two devices it can be of: the person says which (${size}, in Bulgarian, #1742)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    const slipDevices = [{ number: 'ED123456', name: 'Eltrade A3 каса 1' }, { number: 'ED777777', name: 'Нов' }]
+    const away = { state: 'failed', notSent: true, printerAway: true, failedReceipt: true, slipDevices, unp: undefined }
+    let presses = 0
+    const s = await salePage(page, away, () => (++presses === 1
+      ? { status: 422, json: { code: 'by_hand_which_device', deviceNumbers: ['ED123456', 'ED777777'], message: 'x' } }
+      : { json: { document: {} }, fiscal: { state: 'printed', byHand: true, byHandBack: true, numberMissing: true, deviceNumber: 'ED777777', deviceName: 'Нов' } }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    const choose = async () => {
+      await page.getByTestId('receipt-by-hand').click({ timeout: 15000 })
+      // None is chosen for them, and none is named as if it were.
+      await expect(page.getByTestId('by-hand-next')).toBeDisabled()
+      await expect(page.getByTestId('by-hand-device')).toHaveCount(0)
+      await page.getByTestId('by-hand-which-device').click()
+      await page.locator('.v-overlay .v-list-item').filter({ hasText: 'ED777777' }).click()
+      await shot(page, `by-hand-which-${size}`)
+      await page.getByTestId('by-hand-next').click()
+      await expect(page.getByTestId('by-hand-device')).toHaveText('Трябва да е бон от това устройство: Нов (ED777777).')
+      await shot(page, `by-hand-which-sure-${size}`)
+      await page.getByTestId('by-hand-confirm').click()
+    }
+    await choose()
+    await expect(page.getByTestId('by-hand-refusal')).toContainText('Посочете кое фискално устройство')
+    await page.getByTestId('by-hand-back').click()
+    await page.getByTestId('by-hand-dialog').getByRole('button', { name: 'Отказ' }).click()
+    await expect(page.getByTestId('by-hand-dialog')).toHaveCount(0)
+    await choose()
+    await expect(page.getByTestId('journal-document-fiscal-state')).toHaveText('Отпечатан ръчно на устройството, не от LGR')
+    expect(s.sent).toEqual([1, 2].map(() => ({ printed: true, byHand: true, deviceNumber: 'ED777777' })))
+    await wide(page)
+  })
+
+  test(`"printed by hand" said of the wrong sale is taken back, and the sale stands without a receipt again (${size}, in Bulgarian, #1742)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    const marked = { state: 'printed', byHand: true, byHandBack: true, numberMissing: true }
+    let presses = 0
+    const s = await salePage(page, marked, () => (++presses === 1
+      ? { status: 409, json: { code: 'by_hand_stands', message: 'x' } }
+      : { json: { document: {} }, fiscal: { state: 'failed', notSent: true, printerAway: true, failedReceipt: true, printableBy: 'somebody-else' } }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    const open = page.getByTestId('by-hand-back-open')
+    const dialog = page.getByTestId('by-hand-back-dialog')
+    await expect(open).toHaveText('Не е отпечатан ръчно', { timeout: 15000 })
+    await expect(page.getByTestId('receipt-by-hand')).toHaveCount(0)
+    // Asked first, and a "no" sends nothing.
+    await open.click()
+    await expect(dialog).toContainText('Само ако')
+    await shot(page, `by-hand-back-${size}`)
+    await dialog.getByRole('button', { name: 'Отказ' }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(s.sent).toEqual([])
+    // Refused: the server's words in the page's language, and the mark stays.
+    await open.click()
+    await page.getByTestId('by-hand-back-confirm').click()
+    await expect(page.locator('.v-snackbar').filter({ hasText: 'Отбелязаното остава' })).toBeVisible()
+    await expect(dialog).toHaveCount(0)
+    await open.click()
+    await page.getByTestId('by-hand-back-confirm').click()
+    await expect(page.getByTestId('receipt-by-hand')).toBeVisible()
+    await expect(page.getByTestId('receipt-print-later')).toBeVisible()
+    await expect(open).toHaveCount(0)
+    expect(s.sent).toEqual([1, 2].map(() => ({ printed: false, byHandBack: true })))
+    await wide(page)
+  })
+
   test(`with the slip: its number, date and time, and what the server refuses is read in the dialog (${size}, in Bulgarian)`, async ({ page }) => {
     await page.setViewportSize(viewport)
     await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
