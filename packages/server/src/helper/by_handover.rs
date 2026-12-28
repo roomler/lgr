@@ -37,6 +37,8 @@ pub(super) struct Off {
     pub held: Vec<install::Held>,
     /// In a way back ([`back`]): the version before stood by, proven, and never failed the word to serve.
     pub proven: bool,
+    /// And at one of the tries it was told to serve, or may have been.
+    pub may_have_served: bool,
 }
 
 impl Off {
@@ -51,7 +53,7 @@ impl Off {
             name: w["name"].as_str().unwrap_or("?").into(),
             since: w["ms"].as_i64().map(|ms| now - ms / 1000),
         });
-        Off { restart: said["fault"] == "restart", failed_to_serve: said["kind"].is_string(), why: said["reason"].as_str().unwrap_or("the supervisor does not say why").into(), held: held.collect(), proven: false }
+        Off { restart: said["fault"] == "restart", failed_to_serve: said["kind"].is_string(), why: said["reason"].as_str().unwrap_or("the supervisor does not say why").into(), held: held.collect(), ..Default::default() }
     }
 }
 
@@ -290,9 +292,10 @@ fn point_for_a_minute(root: &Root, version: &str, world: &dyn World) -> Result<(
 pub(super) fn back(root: &Root, to: &str, left: &str, world: &dyn World) -> std::result::Result<Result<()>, Off> {
     let says = world.says();
     if says["homeVersion"] != to || says["apiVersion"] != left {
-        return Err(Off::attempt(format!("the server that runs is not {to}'s own, with {left}'s API")));
+        // The server started again since the mark: a run before may have told `to` to serve.
+        return Err(Off { may_have_served: true, ..Off::attempt(format!("the server that runs is not {to}'s own, with {left}'s API")) });
     }
-    let mut last = Off::default();
+    let (mut last, mut served) = (Off::default(), false);
     for n in 0..BACKS {
         if n > 0 {
             world.pause(BACK_EVERY);
@@ -301,6 +304,8 @@ pub(super) fn back(root: &Root, to: &str, left: &str, world: &dyn World) -> std:
             Err(off) => off,
             Ok(()) => {
                 let off = world.hand_over_api().and_then(|a| a.err());
+                // Only the supervisor's own word that it was not told to serve says that it never did, as in `settle_the_mark`.
+                served |= off.as_ref().is_none_or(|off| off.failed_to_serve);
                 if judge(world, 0) == Who::Version(to.into()) {
                     tracing::warn!(version = to, left, "handed back to the version before: nothing was stopped");
                     return Ok(point_for_a_minute(root, to, world));
@@ -311,7 +316,7 @@ pub(super) fn back(root: &Root, to: &str, left: &str, world: &dyn World) -> std:
         };
         tracing::warn!(version = to, left, why = %off.why, "not handed back to the version before");
         let ends = off.held.is_empty() || STOP.load(Ordering::SeqCst);
-        last = off;
+        last = Off { may_have_served: served, ..off };
         if ends {
             break;
         }
@@ -334,7 +339,7 @@ pub(super) fn asked_back(root: &Root, state: &UpdateState, mark: &install::Going
         Err(off) => {
             tracing::warn!(left = %mark.left, to = %mark.to, by = %mark.by, why = %off.why, "the way back a person asked was not made by a handover: the version serves on, and is watched as before");
             let not = install::BackNotMade { why: off.why, held: off.held, proven: off.proven, ..Default::default() };
-            state.back_by_handover_not_made(mark, not).save(root)?;
+            state.back_by_handover_not_made(mark, not, off.may_have_served).save(root)?;
             Ok(false)
         }
     }

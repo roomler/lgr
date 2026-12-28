@@ -677,9 +677,13 @@ impl UpdateState {
         s
     }
 
-    /// It is not: the version left serves on, attempted and watched as before the ask, and off the failed list.
-    pub fn back_by_handover_not_made(&self, mark: &GoingBack, not: BackNotMade) -> UpdateState {
+    /// It is not: the version left serves on, attempted and watched as before the ask, and off the failed list. `served`: the
+    /// version before did meanwhile, or may have, and wrote in its own shape: the marked steps of the version left are applied again.
+    pub fn back_by_handover_not_made(&self, mark: &GoingBack, not: BackNotMade, served: bool) -> UpdateState {
         let mut s = self.clone();
+        if served && !s.served_and_left.contains(&mark.left) {
+            s.served_and_left.push(mark.left.clone());
+        }
         s.going_back = None;
         s.current = mark.left.clone();
         s.attempting = mark.over.clone();

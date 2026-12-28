@@ -542,7 +542,7 @@ fn a_word_lost_on_both_sides_of_a_sleep_fails_no_version() {
     assert!(matches!(w.step(3700, up(7), None, &T), Verdict::Failed(_)));
 }
 
-type Said = Result<Option<(String, Option<HandedOver>)>>;
+type Said = Result<Option<Marked>>;
 
 /// Row 56: a person asks at the server while the version handed over to is watched, with `says` as the supervisor's status.
 fn asks_back(root: &Root, w: &Recorded, by_restart: bool, quiet: Quiet) -> (Said, String) {
@@ -605,8 +605,8 @@ fn a_persons_way_back_that_is_held_is_taken_back_and_a_restart_is_asked_for() {
     assert_eq!(UpdateState { back_not_made: None, ..s.clone() }, before, "as before the ask");
     assert_eq!((not.asked_at, not.to.as_str()), (65, BEFORE));
     let word = not_made_word(&not, NEW);
-    assert!(word.contains("a scheduled run (backup)") && word.contains("Nothing was stopped, and 1.0.1 serves on"), "{word}");
-    assert!(back_line(&root, &s).contains("a scheduled run (backup)") && back_ended(&s, &asked).unwrap().contains("not made"));
+    assert!(word.contains("a scheduled run is at work (backup)") && word.contains("Nothing was stopped, and 1.0.1 serves on"), "{word}");
+    assert!(back_line(&root, &s, &w).contains("a scheduled run is at work (backup)") && back_ended(&s, &asked).unwrap().contains("not made"));
     no_gap(&w);
 
     // A receipt that prints for the whole minute: nothing changed.
@@ -707,7 +707,7 @@ fn a_persons_way_back_by_a_handover_is_refused_by_the_releases_own_line() {
     let mut wait = || Quiet::Idle;
     let asked = BackAsked { by: "x", reason: "x", now: 70, yes: &mut no, wait: &mut wait, patience: Duration::ZERO, restarts: true };
     assert!(back_with(&root, &w, asked).unwrap_err().to_string().starts_with("not gone back: "));
-    assert!(state(&root) == before && back_line(&root, &before).starts_with("refused: "));
+    assert!(state(&root) == before && back_line(&root, &before, &w).starts_with("refused: "));
 }
 
 /// What a try of a person's way back ended with, and whether a restart is then offered: each reason a handover in reverse is not
@@ -778,7 +778,7 @@ fn a_restart_is_offered_only_over_what_was_at_work_and_onto_a_version_that_was_p
         let mut wait = || Quiet::Idle;
         let asked = BackAsked { by: "person:goran", reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: false };
         let code = after_not_made(&root, &ask, asked, &s, &not, false, &mut |line| said.push(line.to_string())).unwrap();
-        assert_eq!((code, questions), if offered { (0, 1) } else { (1, 0) }, "case {n}: {said:?}");
+        assert_eq!((code, questions), if offered { ((0, state(&root).going_back), 1) } else { ((1, None), 0) }, "case {n}: {said:?}");
         assert_eq!(state(&root) == s, !offered, "case {n}");
         if !offered {
             assert!(said[0].contains("Nothing was stopped, and 1.0.1 serves on"), "case {n}: {said:?}");
@@ -805,7 +805,7 @@ fn a_restart_is_never_made_without_a_yes_of_its_own() {
         };
         let mut wait = || -> Quiet { panic!("nothing is waited for") };
         let asked = BackAsked { by: "x", reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: false };
-        assert_eq!(after_not_made(&root, &w, asked, &s, s.back_not_made.as_ref().unwrap(), unattended, &mut |line| said.push(line.to_string())).unwrap(), 1);
+        assert_eq!(after_not_made(&root, &w, asked, &s, s.back_not_made.as_ref().unwrap(), unattended, &mut |line| said.push(line.to_string())).unwrap(), (1, None));
         assert!(state(&root) == s && said.len() == 2, "{said:?}");
     }
     no_gap(&w);
@@ -831,4 +831,97 @@ fn a_start_of_the_version_left_under_a_persons_mark_holds_its_contract_steps() {
             assert!(decided(NEW).hold);
         }
     }
+}
+
+/// What the person reads of each thing at work, and what to do about it.
+#[test]
+fn what_held_a_way_back_is_said_in_words() {
+    let said = |held: &[(&str, &str)]| {
+        let held = held.iter().map(|(what, name)| install::Held { what: (*what).into(), name: (*name).into(), since: None }).collect();
+        not_made_word(&install::BackNotMade { asked_at: 1, to: BEFORE.into(), why: "it exited with 1.".into(), held, proven: true }, NEW)
+    };
+    for (what, name, word) in [
+        ("fiscal", "fiscal", "a receipt is printing (a fiscal command is in flight)"),
+        ("request", "POST /api/x", "a request is at work (POST /api/x)"),
+        ("run", "backup", "a scheduled run is at work (backup)"),
+        ("task", "import", "a background task is at work (import)"),
+        ("answer", "2 answers", "the server still sends 2 answers"),
+        ("answer", "the API that runs did not answer", "the server's API did not say what is at work (the API that runs did not answer)"),
+        ("migrations", "release", "the server's own data steps still run"),
+        ("move", "frozen", "an organization is moving to another server (frozen)"),
+        ("event", "x", "something is at work (event: x)"),
+    ] {
+        assert_eq!(said(&[(what, name)]), format!("Not gone back to 1.0.0 by a handover: after a minute of tries {word}. Nothing was stopped, and 1.0.1 serves on. Wait until that has ended, and ask again."));
+    }
+    assert!(said(&[("fiscal", "fiscal"), ("request", "x")]).contains("in flight), and a request is at work (x). "));
+    assert_eq!(said(&[]), "Not gone back to 1.0.0 by a handover: it exited with 1. Nothing was stopped, and 1.0.1 serves on.");
+}
+
+/// On a quick machine the helper has made it before the command looks: the last words say so all the same. And while it is under
+/// way the status says what is made, not what a restart would do.
+#[test]
+fn a_way_back_made_before_the_command_looks_is_said_to_be_made() {
+    let (_dir, root) = a_pair();
+    watched(&root);
+    fn run(w: &Recorded) {
+        let line = going_back_line(state(&w.root).going_back.as_ref().unwrap());
+        assert!(line.contains("by a handover, with nothing stopped; 1.0.1 serves on if it is not made") && !line.contains("returns to"), "{line}");
+        turn(&w.root, w, &mut |_| {}).unwrap();
+    }
+    let w = Recorded { says: handed_over(), service: Some(NEW.into()), answers: Some(BEFORE.into()), helper_run: Some(Box::new(run)), ..shop(&root, &[serves(NEW), serves(BEFORE)]) };
+    let (_, handed, mark) = asks_back(&root, &w, false, Quiet::Idle).0.unwrap().unwrap();
+    assert!(handed == Some(HandedOver::TakenUp) && state(&root).going_back.is_none());
+    let mut said = vec![];
+    let mut look = || Seen { state: Some(state(&root)), ..Seen::default() };
+    follow_back(&mark, &mut look, &mut Wall(Instant::now()), &mut |line| said.push(line.to_string()));
+    assert_eq!(said, ["The way back is made: 1.0.0 serves, and nothing was stopped."]);
+}
+
+/// Row 57: the restart goes on over an API that says nothing, and the person is told what that leaves unknown.
+#[test]
+fn a_restart_over_an_api_that_does_not_answer_says_what_is_not_known() {
+    for (quiet, says) in [(Quiet::NoAnswer, true), (Quiet::Idle, false)] {
+        let (_dir, root) = a_pair();
+        watched(&root);
+        let w = Recorded { says: handed_over(), service: Some(NEW.into()), ..shop(&root, &[serves(NEW)]) };
+        let said = asks_back(&root, &w, true, quiet).0.unwrap().unwrap().0;
+        assert_eq!(said.contains("does not answer") && said.contains("of unknown outcome"), says, "{said}");
+    }
+}
+
+/// The version before served for a moment, or may have, and the version left serves on: its marked steps are applied again to
+/// what was written between, at its next start. Not where the version before was never told to serve.
+#[test]
+fn the_version_left_reads_what_the_version_before_wrote_in_a_way_back_that_was_not_made() {
+    let run = || Off { held: vec![install::Held { what: "run".into(), name: "backup".into(), since: None }], ..off("a backup runs") };
+    let own = |v: &str| serde_json::json!({ "homeVersion": v, "apiVersion": NEW });
+    let cases = [
+        ("told to serve, and exited", own(BEFORE), Some(Err(Off { failed_to_serve: true, ..off("told to serve, version 1.0.0 exited with 1") })), true),
+        ("the answer was lost", own(BEFORE), None, true),
+        ("the machine started again under the mark", own(NEW), Some(Ok(())), true),
+        ("held", own(BEFORE), Some(Err(run())), false),
+        ("it never came to the word", own(BEFORE), Some(Err(off("version 1.0.0 has exited"))), false),
+    ];
+    for (what, says, handed, served) in cases {
+        let (_dir, root) = a_pair();
+        watched(&root);
+        let ask = Recorded { says: handed_over(), service: Some(NEW.into()), ..shop(&root, &[serves(NEW)]) };
+        asks_back(&root, &ask, false, Quiet::Idle).0.unwrap();
+        let w = Recorded { says, handed, service: Some(NEW.into()), ..shop(&root, &[serves(NEW)]) };
+        assert!(matches!(turns_to(&root, &w), Turn::Attempt(_)), "{what}");
+        let again = crate::migration_hold::decide(&Ok(state(&root)), NEW).failed;
+        assert_eq!(again == [NEW], served, "{what}: {again:?}");
+        assert_eq!(state(&root).served_and_left.is_empty(), !served, "{what}");
+    }
+}
+
+/// `update status` offers what the command would do: after the restart that follows, and before the confirmation, nothing yet.
+#[test]
+fn the_status_offers_a_way_back_by_a_handover_only_while_the_command_would_make_it() {
+    let (_dir, root) = a_pair();
+    watched(&root);
+    let line = |says| back_line(&root, &state(&root), &Recorded { says, ..shop(&root, &[serves(NEW)]) });
+    assert!(line(handed_over()).starts_with("to 1.0.0, by a handover until the restart that follows"));
+    let after = line(serde_json::json!({ "homeVersion": NEW, "apiVersion": NEW }));
+    assert!(after.starts_with("no: ") && after.contains("asked once it is confirmed"), "{after}");
 }
