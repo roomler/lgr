@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { createHmac } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { heapStats } from 'bun:jsc'
 import { Elysia, t } from 'elysia'
 import { config } from 'config'
 import { ANONYMOUS, boundedBodies, boundedSockets, IMPORTS, LISTS, Share, SIGNED } from '../../../api/src/lib/request-bodies.js'
@@ -32,6 +33,7 @@ beforeAll(async () => {
     .post('/api/own', async ({ request }) => { reached.push('own'); return { got: typeof await request.json() } }, { parse: 'none' })
     .post('/api/form', async ({ request }) => { const f = await request.formData(); reached.push('form'); return { got: [...f.keys()].length } }, { parse: 'none' })
     .post('/api/form-parsed', saw('form-parsed'), { body: t.Any() })
+    .post('/api/unread', saw('unread'), { parse: 'none' })
     .post('/api/text', async ({ request }) => ({ got: (await request.text()).length }), { parse: 'none' })
     .post('/api/stream', async ({ request }) => { let n = 0; for await (const p of request.body as any) n += p.byteLength; return { got: n } }, { parse: 'none' })
     .ws('/ws', { message(ws, m) { messages.push(m); ws.send('ok') } })
@@ -143,6 +145,42 @@ describe('a body is bounded before it is parsed', () => {
     const r = await app.handle(new Request('http://localhost/api/optional', { method: 'POST', headers: { 'content-type': 'application/json' }, body: digits(3000) }))
     expect(r.status).toBe(422)
     expect((await app.handle(new Request('http://localhost/api/optional', { method: 'POST' }))).status).toBe(200)
+  })
+})
+
+describe('nothing of a request is kept once it is answered', () => {
+  /** The buffers this process holds after a collection: a body is one, whoever keeps it. */
+  async function buffers(): Promise<number> {
+    for (let i = 0; i < 3; i++) { Bun.gc(true); await Bun.sleep(20) }
+    const n = heapStats().objectTypeCounts
+    return (n.ArrayBuffer ?? 0) + (n.Uint8Array ?? 0) + (n.Buffer ?? 0)
+  }
+  const words = JSON.stringify({ text: 'x'.repeat(200_000) })
+  const form = () => { const f = new FormData(); f.append('file', new File([words], 'a.txt')); return f }
+  const ways: Array<[string, () => Promise<unknown>]> = [
+    ['read and passed on', () => send('/api/optional', words, { signed: true })],
+    ['without a token', () => send('/api/optional', words)],
+    ['in chunks', () => send('/api/optional', chunks(words), { signed: true })],
+    ['refused for what it takes', () => send('/api/optional', digits(20_000))],
+    ['refused in chunks', () => send('/api/optional', chunks(words + words))],
+    ['a form', () => send('/api/form', form(), { signed: true, type: null })],
+    ['a file its route never reads', () => send('/api/unread', words, { signed: true, type: 'application/octet-stream' })],
+    ['a file in chunks its route never reads', () => send('/api/unread', chunks(words), { signed: true, type: 'application/octet-stream' })],
+  ]
+  for (const [name, one] of ways) {
+    it(`${name}: many in a row leave no body behind`, async () => {
+      await one()
+      const before = await buffers()
+      for (let i = 0; i < 60; i++) await one()
+      expect(await buffers() - before).toBeLessThan(20)
+    })
+  }
+
+  it('one that does not arrive in time is given up', async () => {
+    const { readAll } = await import('../../../api/src/lib/request-bodies.js')
+    const never = new Request('http://localhost/', { method: 'POST', body: new ReadableStream({ start(c) { c.enqueue(new Uint8Array(10)) } }) })
+    const said = await readAll(never, null, 1000, 50).then(() => null, e => e)
+    expect([said.status, said.code]).toEqual([408, 'body_too_slow'])
   })
 })
 

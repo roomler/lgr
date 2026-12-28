@@ -90,6 +90,8 @@ export function asBodyRefusal(e: unknown): BodyRefusedError | null {
 function answer(e: BodyRefusedError): Response {
   const headers: Record<string, string> = { 'cache-control': 'no-store' }
   if (e.status === 503) headers['retry-after'] = '10'
+  // It is still being sent, and slowly: what comes after this answer is read by nobody.
+  if (e.status === 408) headers.connection = 'close'
   return Response.json(bodyRefusal(e), { status: e.status, headers })
 }
 
@@ -188,27 +190,37 @@ const workOf = (w: { weight: number; objects: number }) => COPIES * w.weight + R
 /** A body that comes slower than 64 KB a second for more than half a minute is given up. */
 const readDeadline = (max: number) => 30_000 + (max / (64 * KIB)) * 1000
 
-async function readAll(request: Request, length: number | null, max: number): Promise<Uint8Array> {
-  const late = AbortSignal.timeout(readDeadline(length ?? max))
-  const ended = new Promise<never>((_, reject) => late.addEventListener('abort', () => reject(new BodyRefusedError(408, 'body_too_slow', 'The request did not arrive in time.')), { once: true }))
-  if (length !== null) return new Uint8Array(await Promise.race([request.arrayBuffer(), ended]))
-  // Sent in chunks, it says no length: counted as it comes.
-  const pieces: Uint8Array[] = []
-  let taken = 0
-  const reader = request.body!.getReader()
+/**
+ * The whole body, given up after `deadlineMs`. ⚠ The timer is cleared as soon as the body is there: one that runs on keeps
+ * the body until it ends, minutes after the request has given its place back.
+ */
+export async function readAll(request: Request, length: number | null, max: number, deadlineMs = readDeadline(length ?? max)): Promise<Uint8Array> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new BodyRefusedError(408, 'body_too_slow', 'The request did not arrive in time.')), deadlineMs)
+  })
   try {
-    for (;;) {
-      const { done, value } = await Promise.race([reader.read(), ended])
-      if (done) break
-      taken += value.byteLength
-      if (taken > max) throw tooLarge(max)
-      pieces.push(value)
+    if (length !== null) return new Uint8Array(await Promise.race([request.arrayBuffer(), late]))
+    // Sent in chunks, it says no length: counted as it comes.
+    const pieces: Uint8Array[] = []
+    let taken = 0
+    const reader = request.body!.getReader()
+    try {
+      for (;;) {
+        const { done, value } = await Promise.race([reader.read(), late])
+        if (done) break
+        taken += value.byteLength
+        if (taken > max) throw tooLarge(max)
+        pieces.push(value)
+      }
+    } catch (e) {
+      void reader.cancel().catch(() => { /* the sender went first: why it is given up is what is thrown */ })
+      throw e
     }
-  } catch (e) {
-    void reader.cancel().catch(() => { /* the sender went first: why it is given up is what is thrown */ })
-    throw e
+    return Buffer.concat(pieces, taken)
+  } finally {
+    clearTimeout(timer)
   }
-  return Buffer.concat(pieces, taken)
 }
 
 const READERS = ['arrayBuffer', 'blob', 'bytes', 'text', 'json', 'formData'] as const
@@ -319,6 +331,8 @@ async function admit(request: Request, waiting: () => void): Promise<() => void>
       // A form or a file is read by its route, if at all: its place is taken for as long as the route works on it.
       await takeBody(2 * expected)
       const bounded = length === null && request.body ? new Response(request.body.pipeThrough(atMost(limits.bytes)), { headers: { 'content-type': type } }) : null
+      // A route that refuses before it reads leaves the passed-on body half way: it is let go with the request.
+      if (bounded) back.push(() => { if (!bounded.bodyUsed) void bounded.body?.cancel().catch(() => { /* it is being read, or has ended */ }) })
       const all = bounded ? () => bounded.arrayBuffer() : request.arrayBuffer.bind(request)
       const at = limits
       readThrough(request, {
