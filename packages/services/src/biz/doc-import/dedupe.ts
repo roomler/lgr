@@ -84,10 +84,10 @@ interface Likeness {
  *   unsure   the rest: nothing says who sent one of the two, or it may be one supplier read or entered twice: its name
  *            again under another number or none, or the document itself again under another name. `asks`: the question.
  * `apart`: two contacts, each with a company number of its own.
- * `stranger`: the paper names somebody whose name is nothing like its supplier's. `differs`: what differs or is not known.
+ * `differs`: what differs or is not known.
  * `own`: unsure, and the paper's own row booked it: a person moved it to another supplier since, or gave it another number.
  */
-interface Verdict { is: 'same' | 'other' | 'unsure'; asks: string; apart: boolean; own: boolean; stranger: boolean; differs: string[] }
+interface Verdict { is: 'same' | 'other' | 'unsure'; asks: string; apart: boolean; own: boolean; differs: string[] }
 
 /**
  * #1714: those of a row's own bookings that a person moved to another supplier: by the one the row keeps of its booking, and
@@ -147,7 +147,7 @@ export async function senders(orgId: string, paper: Paper, stored: any[], own: O
       [!!its && !!from && !one && !guess && !strange, 'the supplier twice on file'],
     ]
     const list = [...says.filter(([so]) => so).map(([, what]) => what), ...differs]
-    return { is, apart, own: mine, stranger: strange && !guess, differs: list, asks: `${mine ? OWN_UNSURE : strange && !alike ? SUPPLIER_UNSURE : PAPER_UNSURE}${list.length ? `: ${list.join(', ')}` : ''}` }
+    return { is, apart, own: mine, differs: list, asks: `${mine ? OWN_UNSURE : strange && !alike ? SUPPLIER_UNSURE : PAPER_UNSURE}${list.length ? `: ${list.join(', ')}` : ''}` }
   }
 }
 

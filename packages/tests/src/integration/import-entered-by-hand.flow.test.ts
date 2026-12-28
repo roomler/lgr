@@ -56,6 +56,29 @@ describe('a delivery entered by hand, then scanned', () => {
   })
 })
 
+describe('whose it is, as #1700 asks', () => {
+  it('the paper’s supplier is not on file, and the delivery names one of another name: asked, whatever its day and goods', async () => {
+    const w = await world(), a = await supplier(w, PAPER, '555555551'), n = number(), before = await w.level()
+    await byHand(w, { reference: n, contactId: a, date: new Date('2026-08-20') }, 7)
+    const r: any = await commitDocFile(w.orgId, w.uid, await scan(w, n, 10, 'ТЕСТ НЕПОЗНАТ ООД'))
+    expect([question(r), await w.level()]).toEqual([ASKED_DIFFERS, [before[0]! + 7, 2]])
+    for (const what of ['supplier not on file', 'supplier name', 'date', 'goods']) expect(String(r.error)).toContain(what)
+  })
+
+  it('a number of up to three digits: asked where the day or the goods agree too, and never otherwise; four digits need neither', async () => {
+    const other = new Date('2026-08-20')
+    for (const [n, over, quantity, asks] of [['123', { date: other }, 7, false], ['123', {}, 7, true], ['123', { date: other }, 10, true], ['0000123', { date: other }, 7, false], ['1234', { date: other }, 7, true]] as const) for (const named of [false, true]) {
+      const w = await world(), a = await supplier(w, PAPER, '555555551')
+      await byHand(w, { reference: n, ...over, ...(named ? { contactId: a } : {}) }, quantity)
+      const id = await scan(w, n)
+      // The reader of this layout takes four digits; a model reads a shorter one.
+      await DocFile.updateOne({ _id: id }, { $set: { 'analysis.mapped.marker': `stokrazp:${n}` } })
+      const r: any = await commitDocFile(w.orgId, w.uid, id)
+      expect([n, over, quantity, named, r.ok]).toEqual([n, over, quantity, named, !asks])
+    }
+  })
+})
+
 const answered = (w: World, id: string, opts: Record<string, unknown>) => commitDocFile(w.orgId, w.uid, id, opts) as Promise<any>
 const plan = (w: World, id: string, opts: Record<string, unknown> = {}) => reconcileDocFile(w.orgId, w.uid, id, opts as any) as Promise<any>
 const rowOf = (id: string) => DocFile.findById(id).lean() as Promise<any>

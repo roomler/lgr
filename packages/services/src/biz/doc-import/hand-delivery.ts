@@ -31,18 +31,21 @@ export function sameBooking(movements: MappedMovement[], stored: any): boolean {
   return movements.length === 1 && sameGoods(movements[0]!, stored) && Math.abs(worth(movements[0]!.lines) - worth(stored.lines ?? [])) < 0.01
 }
 
+/** How alike the two are, beside the number and the supplier. */
+interface Alike { day: boolean; goods: boolean }
 /** Those of `rows` that may be the paper's own delivery, and what differs. */
-async function mayBe(orgId: string, paper: Paper, rows: any[], short: (m: any) => boolean, alike: (m: any) => boolean, differs: (m: any) => string[]): Promise<Array<{ m: any; differs: string[] }>> {
+async function mayBe(orgId: string, paper: Paper, rows: any[], short: (m: any) => boolean, alike: (m: any) => Alike, differs: (m: any) => string[]): Promise<Array<{ m: any; differs: string[] }>> {
   if (!rows.length) return []
   const whose = await senders(orgId, paper, rows)
   return rows.flatMap((m) => {
-    const same = alike(m), v = whose(m, { alike: same, differs: differs(m) })
-    // The names say that it is another supplier's; a number of one or two digits says little where nothing says it is the same one's.
-    if (!same && (v.is === 'other' || v.apart || v.stranger || (v.is !== 'same' && short(m)))) return []
-    return [{ m, differs: v.differs }]
+    const { day, goods } = alike(m), same = day && goods, v = whose(m, { alike: same, differs: differs(m) })
+    // Another supplier's, as #1700 judges it: two who are known. ⚠ A name that is not on file says nobody: it is asked.
+    if (!same && (v.is === 'other' || v.apart)) return []
+    // A number of up to three digits is anybody's: it needs the day or the goods beside it.
+    return short(m) && !day && !goods ? [] : [{ m, differs: v.differs }]
   })
 }
-const isShort = (number: string): boolean => number.replace(/\D/g, '').replace(/^0+/, '').length < 3
+const isShort = (number: string): boolean => number.replace(/\D/g, '').replace(/^0+/, '').length < 4
 
 export interface Entered { rows: any[]; differs: string[] }
 /** The deliveries entered by hand that may be this paper's; `differs`: of the first. */
@@ -60,7 +63,7 @@ export async function enteredByHand(orgId: string, movements: MappedMovement[], 
   if (!rows.length) return none
   const whole = await withArticles(orgId, movements)
   const day = (m: any) => sameDay(paper.date, m.date), goods = (m: any) => whole.some(of => sameGoods(of, m))
-  const may = await mayBe(orgId, paper, rows, () => isShort(number), m => day(m) && goods(m), m => [
+  const may = await mayBe(orgId, paper, rows, () => isShort(number), m => ({ day: day(m), goods: goods(m) }), m => [
     !day(m) && 'date', !goods(m) && 'goods', goods(m) && !sameBooking(whole, m) && 'prices',
     paper.namesWarehouse && String(paper.toWarehouseId) !== String(m.toWarehouseId ?? m.externalToWarehouseId) && 'warehouse', m.status === 'draft' && 'not confirmed',
   ].filter(d => typeof d === 'string'))
@@ -74,7 +77,7 @@ export async function bookedFromPaper(orgId: string, receipt: any): Promise<Hand
   const numberOf = (m: any): string => /stokrazp:([^\s()]+)/.exec(String(m.notes))?.[1] ?? ''
   const found: any[] = await StockMovement.find({ orgId, ...STANDS, status: 'completed', ...around(receipt.date), _id: { $ne: receipt.id ?? receipt._id }, notes: { $regex: DELIVERY } }).lean()
   const rows = found.filter(m => writesNumber(receipt.reference, numberOf(m), 'reference') || writesNumber(receipt.notes, numberOf(m), 'note')).sort(byAge)
-  const may = await mayBe(orgId, { contactId: receipt.contactId ? String(receipt.contactId) : undefined }, rows, m => isShort(numberOf(m)), m => sameDay(receipt.date, m.date) && sameGoods(receipt, m), () => [])
+  const may = await mayBe(orgId, { contactId: receipt.contactId ? String(receipt.contactId) : undefined }, rows, m => isShort(numberOf(m)), m => ({ day: sameDay(receipt.date, m.date), goods: sameGoods(receipt, m) }), () => [])
   return shownDeliveries(orgId, may.map(x => x.m))
 }
 

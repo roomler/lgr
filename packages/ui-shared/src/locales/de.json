@@ -5283,6 +5283,13 @@
     "emptyHint": "Nummernkreise erscheinen hier, sobald Sie Ihr erstes Dokument erstellen."
   },
   "docImport": {
+    "hand": {
+      "same": "Ist es dieselbe Lieferung, importieren Sie sie hier nicht, sondern laden Sie das Dokument in „Dateien“ hoch: Dort wird es bei dieser Lieferung abgelegt, und nichts wird doppelt gebucht.",
+      "open": "„Dateien“ öffnen",
+      "ask": "Ist es dieselbe Lieferung, importieren Sie sie hier nicht. Jemand, der mit „Dateien“ arbeitet, kann das Dokument dort hochladen und bei dieser Lieferung ablegen.",
+      "another": "Ist es eine andere Lieferung, wählen Sie sie in der Prüfung aus und importieren Sie sie.",
+      "anotherForm": "Ist es eine andere Lieferung, übernehmen Sie sie in das Formular."
+    },
     "readFrom": {
       "scan": "Aus einem Scan gelesen",
       "scanHint": "Der Text wurde aus einem Bild erkannt, eine Ziffer kann falsch sein. Vergleichen Sie Mengen und Preise mit dem Dokument.",

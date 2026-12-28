@@ -5283,6 +5283,13 @@
     "emptyHint": "Number sequences appear here once you create your first document."
   },
   "docImport": {
+    "hand": {
+      "same": "If it is the same delivery, leave it out here and upload the document in Files: there it is kept with that delivery, and nothing is booked twice.",
+      "open": "Open Files",
+      "ask": "If it is the same delivery, leave it out here. A colleague who works with Files uploads the document there and keeps it with that delivery.",
+      "another": "If it is another delivery, tick it in the review and import it.",
+      "anotherForm": "If it is another delivery, take it over into the form."
+    },
     "readFrom": {
       "scan": "Read from a scan",
       "scanHint": "The text was recognised from an image, so a digit may be wrong. Compare the quantities and prices with the document.",
