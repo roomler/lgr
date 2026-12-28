@@ -11,9 +11,11 @@
  *    missing from the matrix: every shard that did run is green;
  * 2. writes the times the next runs split by: a moving average, not the last run's own. A runner is
  *    up to 25 % faster or slower than another, and all the files of a shard carry their runner's
- *    speed, so one run's times say that a slow runner's files are long (#1722).
+ *    speed, so one run's times say that a slow runner's files are long (#1722);
+ * 3. says whether every shard, and this job, ran on one runner image (`one-image` in the step's
+ *    output). Only then may the run leave the marker a later run of the same tree stands on (#1733).
  */
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export type Times = Record<string, number>
@@ -42,6 +44,10 @@ export function nextTimes(before: Times, shards: Times[]): Times {
   return Object.fromEntries(Object.keys(now).sort().map(f =>
     [f, Math.round(before[f] === undefined ? now[f] : before[f] + NEW_WEIGHT * (now[f] - before[f]))]))
 }
+
+/** Did all of them run on the image `here` is? An image nobody named is not known to be the same one. */
+export const oneImage = (shards: string[], here: string) =>
+  shards.length > 0 && !here.includes('unknown') && shards.every(image => image === here)
 
 if (import.meta.main) {
   const [dir, timesFile] = process.argv.slice(2)
@@ -73,6 +79,13 @@ if (import.meta.main) {
     process.exit(1)
   }
   console.log(`${tree.length} test files, each in exactly one of ${names.length} shards`)
+
+  const imageOf = (path: string) => existsSync(path) ? readFileSync(path, 'utf8').trim() : 'unknown'
+  const images = names.map(n => imageOf(join(dir, n, 'image.txt')))
+  const here = `${process.env.ImageOS || 'unknown'}-${process.env.ImageVersion || 'unknown'}`
+  const one = oneImage(images, here)
+  console.log(one ? `all on the runner image ${here}` : `not on one known image, so no later run may stand on this one: ${[...new Set([...images, here])].join(' ')}`)
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `one-image=${one}\n`)
 
   const before = existsSync(timesFile) ? read(timesFile) : {}
   writeFileSync(timesFile, JSON.stringify({ version: 1, files: nextTimes(before, shards) }, null, 2))

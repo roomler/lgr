@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path'
  * and a step added without it does not fail the pull request that adds it. It runs on a commit whose
  * setup steps were skipped, so `Clippy` finds no toolchain and `Test` no dependencies: master goes
  * red on the first merge whose tree had passed, for a reason that is not in the commit.
+ * (The suite in several shards asks once, before them: ci-suite-proven.test.ts.)
  */
 
 const ROOT = resolve(import.meta.dir, '../../../..')
@@ -75,7 +76,8 @@ describe('a job whose tree already passed does nothing, and says so', () => {
 
   it('each lane has markers of its own', () => {
     const lanes = [...text.matchAll(/^\s+lane: (\S+)$/gm)].map(m => m[1])
-    expect(lanes.sort()).toEqual(['build', 'test', 'typecheck'])
+    // `suite` twice: `suite-proven` looks for its marker, and `test` leaves it.
+    expect(lanes.sort()).toEqual(['build', 'suite', 'suite', 'test', 'typecheck'])
   })
 
   it('the workflow may list artifacts, which is how a marker is found', () => {
@@ -111,7 +113,7 @@ describe('nothing in the self-hosted jobs needs a tool the runner image does not
 
   it('no step of ci.yml\'s Linux jobs calls gh, itself or through a local action', () => {
     const offenders: string[] = []
-    for (const job of ['test-shard', 'test', 'build']) {
+    for (const job of ['suite-proven', 'test-shard', 'test', 'build']) {
       for (const step of stepsOf(job)) {
         for (const line of step.lines) {
           if (callsGh(line)) offenders.push(`${job}: ${step.title}: ${line.trim().slice(0, 80)}`)
@@ -127,7 +129,8 @@ describe('nothing in the self-hosted jobs needs a tool the runner image does not
 
   it('the lookup asks the API with curl and reads the answer with jq', () => {
     const action = readFileSync(join(ROOT, '.github/actions/same-tree/action.yml'), 'utf8')
-    expect(action).toContain('"$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts?name=$marker&per_page=30"')
+    expect(action).toContain('"$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/$1"')
+    expect(action).toContain('ask "artifacts?name=$marker&per_page=30"')
     expect(action).toContain('curl -fsS')
     expect(action).toContain('jq -r --argjson repo "$REPO_ID"')
   })
@@ -155,7 +158,8 @@ describe('with one shard, the shard is the check a release gate reads', () => {
   })
 
   it('no job that an `if:` can skip is named by an expression', () => {
-    // A job's own `if:` is what skips it; `test-shard` has none, so its expression is always evaluated.
+    // A job's own `if:` is what skips it. `test-shard` is the exception: it is skipped only on master,
+    // where a run already passed the same tree (#1733). No pull request lists it raw, and no gate reads it.
     const lines = text.split(/\r?\n/)
     const raw: string[] = []
     lines.forEach((l, i) => {
@@ -165,6 +169,7 @@ describe('with one shard, the shard is the check a release gate reads', () => {
       const skippable = body.some(x => /^    if: /.test(x))
       if (skippable && name.includes('${{')) raw.push(`${l.trim()} ${name.trim()}`)
     })
-    expect(raw).toEqual([])
+    expect(raw.map(l => l.split(' ')[0])).toEqual(['test-shard:'])
+    expect(text).toContain("    if: ${{ !cancelled() && needs.suite-proven.outputs.run == '' }}")
   })
 })

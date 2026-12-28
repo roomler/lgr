@@ -50,3 +50,19 @@ three shards took 15.8 to 19.3 minutes, and a shard's setup is half a minute. Th
   (47.4 to 49.5), one more than four.
 - **Each test file in exactly one shard** is checked after the shards, since each cuts the list for itself. Until then a
   shard run again after master had left newer times could have cut at other borders, and nothing would have said so.
+
+## Master does not repeat a suite its tree already passed (2026-12-28, #1733)
+
+Since the suite runs in several shards, master ran it again after every merge: about 47 billed minutes and 11 to 19
+minutes before a deploy could start, though in the two weeks to 28 December 188 of 256 finished master runs had the tree of
+a pull request's run (the builds and the type-check already stood on it). The shortcut of 11 November (#653) was off for several shards
+because a shard's marker speaks for its own files alone.
+
+- **One question for all the shards**, asked by `same tree (ubuntu)` on master's first run of a commit. When a run passed
+  this tree, no shard starts, and `test (ubuntu, all shards)` is green and names that run. The release gate and the merge
+  scripts read the same names as before.
+- **The marker is left by `test (ubuntu, all shards)`**, after every shard passed and each test file ran in exactly one. It
+  names the tree and the runner image, and it counts only from a finished run of this repository, green at its first
+  attempt: seven of those 188 stood on a run that had failed or been run again, and would run everything.
+- **The measured times of the files are kept fresh by the runs that remain**: 75 of the 256, at least one on every day, the
+  longest gap 26 hours. The others leave the times as they are.
