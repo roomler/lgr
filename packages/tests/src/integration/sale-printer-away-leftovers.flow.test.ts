@@ -91,11 +91,11 @@ describe('which device a receipt was printed on by hand (#1742)', () => {
     const w = await away()
     const id = await sold(w)
     const now = await replaced(w)
-    expect((await row(w, id)).fiscal.slipDevices).toEqual([{ number: 'ED123456', name: 'Eltrade A3' }, { number: NEW, name: 'New' }])
+    expect((await row(w, id)).fiscal.slipDevices).toEqual([{ number: NEW, name: 'New' }, { number: 'ED123456', name: 'Eltrade A3', inactive: true }])
     const before = await counters(w)
     // Not said, or one that is none of this shop's: nothing is written, and no number is drawn.
     for (const more of [{}, { deviceNumber: 'ED000000' }]) {
-      expect(await byHand(w, id, more)).toMatchObject({ status: 422, json: { code: 'by_hand_which_device', deviceNumbers: ['ED123456', NEW] } })
+      expect(await byHand(w, id, more)).toMatchObject({ status: 422, json: { code: 'by_hand_which_device', deviceNumbers: [NEW, 'ED123456'] } })
     }
     expect([(await read(id)).register.fiscal.state, await counters(w)]).toEqual(['failed', before])
 
@@ -125,7 +125,7 @@ describe('which device a receipt was printed on by hand (#1742)', () => {
     const later = await (async () => { forgetDevices(); await FiscalDevice.updateMany({ orgId: w.oid }, { $set: { isActive: false } }); await FiscalDevice.updateOne({ orgId: w.oid, deviceNumber: 'ED123456' }, { $set: { isActive: true } }); return sold(w) })()
     await FiscalDevice.deleteOne({ orgId: w.oid, deviceNumber: 'ED123456' })
     await FiscalDevice.updateMany({ orgId: w.oid }, { $set: { isActive: true } })
-    expect((await row(w, later)).fiscal.slipDevices).toEqual([{ number: 'ED123456' }, { number: NEW, name: 'New' }])
+    expect((await row(w, later)).fiscal.slipDevices).toEqual([{ number: 'ED123456', missing: true }, { number: NEW, name: 'New' }])
     expect((await byHand(w, later)).status).toBe(422)
   }, 60_000)
 

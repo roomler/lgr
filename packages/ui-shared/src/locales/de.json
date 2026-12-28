@@ -2200,7 +2200,20 @@
     "view": "Öffnen",
     "byHand": {
       "whichDevice": "Welches Gerät hat ihn gedruckt",
-      "whichDeviceHint": "Sehen Sie auf dem Beleg nach. Das Storno dieses Verkaufs wird nur auf diesem Gerät gedruckt, und das lässt sich später nicht ändern.",
+      "whichDeviceHint": "Auf dem Beleg steht die Nummer des Geräts. Steht diese Nummer nicht in der Liste, wählen Sie nichts und wenden Sie sich an einen Administrator. Das Storno dieses Verkaufs wird nur auf diesem Gerät gedruckt, und das lässt sich später nicht ändern.",
+      "deviceNow": {
+        "inactive": "Dieses Gerät ist in LGR nicht aktiv.",
+        "inactiveSince": "Dieses Gerät ist in LGR seit {date} nicht aktiv.",
+        "moved": "Dieses Gerät ist jetzt dem Lager {warehouse} zugewiesen.",
+        "movedAway": "Dieses Gerät ist jetzt einem anderen Lager zugewiesen.",
+        "missing": "In LGR gibt es kein Gerät mit dieser Nummer mehr.",
+        "chosen": "Fahren Sie nur fort, wenn auf dem Beleg die Nummer {number} steht."
+      },
+      "numberOf": {
+        "itsDevice": "Dieser Verkauf hat seine УНП schon vom Gerät {device}, und LGR druckt seinen Beleg nur auf diesem Gerät.",
+        "stillHere": "Ist das Gerät noch im Geschäft, nimmt ein Administrator es auf seiner Seite hier wieder in Betrieb. Verbinden Sie es danach und drucken Sie den Beleg.",
+        "gone": "Ist das Gerät weg und gibt es keinen Beleg auf Papier, stornieren Sie diesen Verkauf: Es wird nichts gedruckt. Machen Sie ihn danach auf dem Gerät neu, das jetzt in Betrieb ist."
+      },
       "takeBack": {
         "button": "Nicht von Hand gedruckt",
         "title": "Der Beleg wurde nicht von Hand gedruckt?",
@@ -3236,6 +3249,7 @@
         "statusHistory": "Statusverlauf",
         "statutoryHours": "Gesetzliche Arbeitszeit",
         "stockSource": "Bestandsquelle",
+        "stoodIn": "Frühere Lager",
         "subType": "Untertyp",
         "subtotal": "Zwischensumme",
         "supersededBy": "Ersetzt durch",
