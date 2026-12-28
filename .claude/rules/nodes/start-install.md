@@ -47,7 +47,8 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. The turn itself: [`the-
   by a till that will not, it never gets an update.
 - ⚠ **What a report says of the till that can change with no new connection goes in `told.rs#Said`** (#1740), never on a list of
   "this moved" in `main.rs`: a fetched version that began to wait was told at the next connection alone. Every report is
-  noted there (`begins`, `ends`), one made outside `report_to_hub` too, or the reporter says it twice or never again. A failed report
+  made and noted there (`compose`, `ends`), one made outside `report_to_hub` too, or the reporter says it twice or never again. A failed report
   counts as unknown to the hub, never as not had. A report of a change goes on a thread of its own, one at a time.
+  Its `seq` is drawn inside `compose` and nowhere else (#1745): two at once else leave the hub with one and the till believing the other.
 - ⚠ **Never `keep_snapshot` at a start**: it looks at the page for up to 5 seconds, and nothing has worked yet.
 - ⚠ **`fetch_ahead` never runs with the running version on trial**: the installer kept as fetched is its own until it is proven.

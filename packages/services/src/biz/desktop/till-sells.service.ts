@@ -280,7 +280,7 @@ export function reportIsNewer(
 export type ReportTaken = 'taken' | 'older' | 'lost'
 
 /**
- * A report's ordering, and what only the latest report may write (`versionSet`: its version, OS, capabilities),
+ * A report's ordering, and what only the latest report may write (`latest`: its version, what waits on it, ...),
  * written in one step with the mark of the report kept. 'older': acknowledged and not acted on. 'lost': the row's
  * compare-and-set lost to other processes every time, so nothing was written; the route answers 503 with
  * `Retry-After`, as the page's word does, never as an older report.
@@ -288,7 +288,7 @@ export type ReportTaken = 'taken' | 'older' | 'lost'
 export async function takeReport(
   desktop: { _id: unknown; orgId: unknown; lastPresence?: any },
   input: { seq?: number; clientTime?: string },
-  versionSet: Record<string, unknown>,
+  latest: { set: Record<string, unknown>; unset: Record<string, ''> },
   now = Date.now(),
 ): Promise<ReportTaken> {
   let kept = desktop.lastPresence?.report
@@ -302,7 +302,7 @@ export async function takeReport(
     }
     const res = await Desktop.updateOne(
       { _id: desktop._id, orgId: desktop.orgId, 'lastPresence.report.takenAt': kept?.takenAt ?? null },
-      { $set: { ...versionSet, 'lastPresence.report': mark } },
+      { $set: { ...latest.set, 'lastPresence.report': mark }, ...(Object.keys(latest.unset).length ? { $unset: latest.unset } : {}) },
     )
     if (res.matchedCount) return 'taken'
     const row: any = await Desktop.findOne({ _id: desktop._id, orgId: desktop.orgId }, { 'lastPresence.report': 1, 'lastPresence.connectedAt': 1 }).lean()

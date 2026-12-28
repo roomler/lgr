@@ -807,7 +807,8 @@ impl crate::update::TurnHub for HubHere<'_> {
     }
 
     fn say(&self, word: &crate::update::TurnWord, within: std::time::Duration) -> Result<Option<crate::update::WordAck>, String> {
-        let extras = crate::update::ReportExtras {
+        // #1740: it says that nothing waits. Not installed after all, the reporter says the wait again.
+        let (extras, n) = crate::told::HERE.compose(crate::told::now, || crate::update::ReportExtras {
             seq: crate::update::next_seq_at(&self.dir),
             window: crate::presence::window_word(),
             turn: Some(word.clone()),
@@ -816,9 +817,7 @@ impl crate::update::TurnHub for HubHere<'_> {
             trial: crate::check::trial_word_in(&self.dir, self.version, crate::update::now_unix()),
             way_back_to: crate::way_back::offered_in(&self.dir, self.version).ok(),
             back_answer: crate::update::read_turn(&crate::update::turn_path(&self.dir)).back_answer_to_say(),
-        };
-        // #1740: it says that nothing waits. Not installed after all, the reporter says the wait again.
-        let n = crate::told::HERE.begins(crate::told::Said::of(&extras, crate::told::now()), crate::told::now());
+        });
         // The word's own 10 seconds after a credential minted as built (20 s, twice at most): 50 in all.
         let put = within.saturating_sub(std::time::Duration::from_secs(40)).max(std::time::Duration::from_secs(1));
         let answer = crate::enroll::report_self_within(self.server_url, self.version, &crate::bridge::visible_ports(), None, &extras, put);
@@ -1109,14 +1108,13 @@ impl crate::start_install::Hub for StartHub {
 
     fn installing(&self, word: &crate::update::TurnWord) -> Result<Option<crate::update::WordAck>, String> {
         let token = self.token.lock().unwrap_or_else(|p| p.into_inner()).clone().ok_or("no_credential")?;
-        let extras = crate::update::ReportExtras {
+        let (extras, n) = crate::told::HERE.compose(crate::told::now, || crate::update::ReportExtras {
             seq: crate::update::next_seq_at(&self.dir),
             window: crate::presence::window_word(),
             turn: Some(word.clone()),
             way_back_to: crate::way_back::offered_in(&self.dir, &self.version).ok(),
             ..Default::default()
-        };
-        let n = crate::told::HERE.begins(crate::told::Said::of(&extras, crate::told::now()), crate::told::now());
+        });
         let answer = crate::enroll::report_self_as(&self.server_url, &token, &self.version, &crate::bridge::visible_ports(), None, &extras, crate::start_install::WAITS.ack);
         crate::told::HERE.ends(n, answer.is_ok(), crate::told::now());
         answer.map(|r| r.turn).map_err(|e| e.to_string())

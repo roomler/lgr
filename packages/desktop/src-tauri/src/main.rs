@@ -632,20 +632,15 @@ fn changed_since_told(app: &AppHandle, in_hand: bool) -> bool {
 }
 
 /// B56 (#1287): what every report carries for the turn: its number (row 93, kept across starts), the
-/// till's window (row 40), the first word of the turn kept, and since when a fetched version waits. With it the
-/// report's number in `told::HERE`, for its end.
-/// ⚠ One at a time: of two reports made at once, the one with the higher `seq` has looked at the till last (#1740).
-fn report_extras(app: &AppHandle) -> (update::ReportExtras, u64) {
-    static COMPOSED: Mutex<()> = Mutex::new(());
-    let _one = COMPOSED.lock().unwrap_or_else(|p| p.into_inner());
+/// till's window (row 40), the first word of the turn kept, and since when a fetched version waits. Made inside
+/// `told::HERE.compose`.
+fn report_extras(app: &AppHandle) -> update::ReportExtras {
     let mut extras = till_as_it_is(app, update::TurnState::report);
     // B57: and the verdict of the check after an update, until the hub has it.
     extras.check = check_to_say(app);
     extras.trial = on_trial_undecided(app);
     back_desk::on_report(&Here(app), &mut extras);
-    let now = told::now();
-    let n = told::HERE.begins(told::Said::of(&extras, now), now);
-    (extras, n)
+    extras
 }
 
 /// B57 step 3: the version this till can go back to, or why there is none.
@@ -1061,8 +1056,11 @@ fn report_to_hub(app: &AppHandle, because: Because) {
     // without a way back) rides along until the hub says it has it.
     let recovery = update::load_state(app).report;
     let logger = &app.state::<AppState>().logger;
+    if because == Because::Connected {
+        told::HERE.connects();
+    }
     // B56: the report's number, the window, the word of the turn and the wait.
-    let (mut extras, n) = report_extras(app);
+    let (mut extras, n) = told::HERE.compose(told::now, || report_extras(app));
     let answer = send_report(app, &url, &version, &ports, recovery.as_ref(), &mut extras);
     told::HERE.ends(n, answer.is_ok(), told::now());
     let reported = match answer {

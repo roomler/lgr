@@ -892,9 +892,11 @@ minutes); a turn's notice never replaces an admin's request still being delivere
 - **When a till reports** (#1740): as its presence socket authenticates; at once, and every 15 seconds until it is acknowledged, for a
   word, a verdict or an answer to an administrator; and once, within seconds and with no new connection, when what its last report said
   is no longer so: the window, `updateWait` (it begins, names another version, gets `startInstall`, or ends), `busySecs` as above, and
-  `wayBackTo`. A report that failed goes again after 30 seconds while the socket is up, and with the next connection else. While a turn
+  `wayBackTo`. A report that failed goes again after 30 seconds while the socket is up, and with the next connection else. While they go on
+  failing each waits as long again as they have failed, 5 minutes at most, and a new connection begins at 30 seconds (#1745). While a turn
   is in hand only the window and `busySecs` bring one: `installing` says itself that nothing waits, and a version that did not install
-  after all is said again once the turn is out of hand. Nothing is sent by a timer.
+  after all is said again once the turn is out of hand. Of what the hub has, nothing is sent by a timer. The hub writes all that the latest
+  report says in one write with its number, so an older one that comes or stalls takes nothing back.
 - **A command the bridge refuses while updating:** `{ "type": "fiscal:response:error", "commandId", "error":
   "till_updating" }`. The hub reads `error` as text only, and says this one in words, as the till's update, with no advice
   about the printer's line (#1540).

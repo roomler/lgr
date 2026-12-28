@@ -124,6 +124,24 @@ already, for a person, not booked), and every sale that needs a person is in the
 Proven by `fenced-import.flow`, `fenced-export.flow`, `kept-import.flow`, `promote.flow` and `unit/fenced-exports-page.test.ts`. An import killed before each of
 its 315 writes and run on ended as one that was never cut, and so did 12 with two processes that kept taking it from each other.
 
+## A till's report never leaves the hub with an older word (2026-12-28, FR-20.131, B58, #1745)
+
+**The requirement (FR-20.131, its words on reports):** of two reports made or taken at the same time, the hub and the till keep the same one,
+the newer. A report that goes on failing is tried less and less often, within 5 minutes at most.
+
+What the review of #1741 left. None of the three changed when an update installs, only what the Desktops page said for a while.
+
+- **Two made at once:** `installing` drew its number outside the lock of the other reports. A window's report made in the same moments could be
+  noted after it with a lower number: the hub kept "nothing waits", and the till believed that the wait was heard. Every report is made in
+  `told.rs#compose` now. On an install that was then put off the page was without the wait until the next change or connection.
+- **Two taken at once:** the hub wrote a report's number first, and what it said in a second write. One that stood still between them
+  overwrote a newer one's wait, way back, version left and crash loop, with both answered 200. It is one write now (`takeReport`). This one is the hub's:
+  it helps every till, of every version, once the server runs it. 3,000 reports in the shapes of 0.1.16 to 0.1.18 and of this shell, one
+  after the other, leave the same row as before, field by field.
+- **One that goes on failing** while the socket is up went every 30 seconds, 2,880 a day with a line in the till's log each. It waits as long
+  again as they have failed, from 30 seconds to 5 minutes: about 290 a day. Something new is still said at once, and a new connection begins
+  anew. A crash loop's report, which stops a rollout, rides on the same reports: 5 minutes is what it can wait for a hub that takes them again.
+
 ## That an update waits reaches the hub as it begins (2026-12-28, FR-20.131, B58, #1740)
 
 **The requirement (FR-20.131):** a wait of a fetched version that begins, names another version, is kept for the next start or ends is
