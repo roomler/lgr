@@ -163,6 +163,7 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'receipt_session_closed': return 'cashRegister.receipt.printSessionClosed'
     case 'receipt_not_yours': return 'cashRegister.receipt.printNotYours'
     case 'session_closing': return 'cashRegister.receipt.sessionClosing'
+    case 'session_closed': return 'cashRegister.receipt.sessionClosed'
     // FR-20.135: its till cancelled it, for its customer left and it had no answer.
     case 'sale_cancelled': return 'pos.kept.refusedCancelled'
     case 'receipt_not_by_hand': return NOT_BY_HAND_KEYS[String(data.why)] ?? null

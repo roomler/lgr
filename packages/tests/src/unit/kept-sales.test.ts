@@ -168,6 +168,34 @@ describe('a sale that ended', () => {
   })
 })
 
+describe('a full disk (#1721)', () => {
+  const sleep = async () => {}
+  it('a sale nothing took leaves nothing to take away: no alarm, and the shell is asked for no removal', async () => {
+    for (const full of [true, false]) {
+      const d = shell({ ok: false })
+      const s = storage(full)
+      const page = createKeptSales({ storage: s, shell: d.ask, sleep })
+      await page.all()
+      expect(await page.keep(sale(1))).toBe(!full)
+      expect(await page.drop(sale(1).key)).toBe(true)
+      expect([d.asked.filter(a => a.startsWith('DELETE')), s.held.size]).toEqual([[], 0])
+    }
+  })
+  it('⚠ one the shell took and could not say so in time is taken away from both', async () => {
+    const [d, s] = [shell(), storage()]
+    const page = createKeptSales({ storage: s, sleep, shell: async (path, init) => {
+      const said = await d.ask(path, init)
+      if (init?.method === 'PUT') throw new DOMException('late', 'TimeoutError')
+      return said
+    } })
+    await page.all()
+    expect(await page.keep(sale(1))).toBe(true)
+    expect([d.held.size, s.held.size]).toEqual([1, 1])
+    expect(await page.drop(sale(1).key)).toBe(true)
+    expect([d.held.size, s.held.size]).toEqual([0, 0])
+  })
+})
+
 describe('whose it is', () => {
   const till = { orgId: 'o1', cashierId: 'c1', sessionId: 's1' }
   it('this cashier\'s in the open session is the basket, the oldest first; the rest are said', () => {

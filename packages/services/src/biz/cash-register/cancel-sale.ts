@@ -11,8 +11,9 @@
 import { Invoice, POSSession } from 'db/models'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { WAIT_MS, clientKeyIs, takeLease, waitForCompletion } from '../hot-path-key.js'
+import { notStarted } from './owed-z-sale.js'
 import { RegisterRefusal, type RegisterUser } from './register.service.js'
-import { STILL_AT_WORK } from './unsent-sale.js'
+import { SALE_CANCELLED, STILL_AT_WORK, giveWayToACancel } from './unsent-sale.js'
 
 /** Whether this session refuses the key: `session` as it was read. */
 export const keyIsRefused = (session: any, key: string): boolean => (session?.refusedSales ?? []).some((r: any) => r.key === key)
@@ -52,6 +53,14 @@ export async function cancelSale(orgId: string, session: { id: string; sessionNu
       // Its request died. Taken and given back, so that one that only stood still finds it is no longer its own.
       const leased = await takeLease(Invoice, orgId, doc._id)
       if (!leased) continue
+      // #1721: written after its till was told that there is no such sale, by a request that died before it looked. It goes, as it was told.
+      if (notStarted(leased)) {
+        const gone = await giveWayToACancel(leased, true).then(() => false, (e: unknown) => {
+          if (e instanceof RegisterRefusal && e.body.code === SALE_CANCELLED.code) return true
+          throw e
+        })
+        if (gone) return { made: null }
+      }
       await Invoice.updateOne({ _id: leased._id, orgId, leaseUntil: leased.leaseUntil }, { $set: { leaseUntil: new Date(Date.now() - 1) } }).exec()
       return { made: leased }
     }

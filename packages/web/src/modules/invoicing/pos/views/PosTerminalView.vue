@@ -116,7 +116,7 @@
                 data-testid="last-sale"
               >
                 <div class="d-flex align-baseline justify-space-between flex-wrap ga-2">
-                  <span class="font-weight-bold" data-testid="last-sale-number">{{ $t('pos.lastSale.title', { number: lastSale.number }) }}</span>
+                  <span class="font-weight-bold" data-testid="last-sale-number">{{ lastSale.number ? $t('pos.lastSale.title', { number: lastSale.number }) : $t('pos.lastSale.noNumber') }}</span>
                   <span class="text-subtitle-1 font-weight-bold" data-testid="last-sale-total">{{ fmt(lastSale.total) }}</span>
                 </div>
                 <div class="text-body-2">
@@ -657,6 +657,7 @@ const canCancel = ref(false)
  * has said that it was made, and then it is shown, or that it never will be (`services/biz/cash-register/cancel-sale.ts`).
  */
 async function cancelKept(sale: KeptSale) {
+  const afterAll = (made: PosSaleAnswer) => t('pos.kept.madeAfterAll', { number: made.transaction.transactionNumber || t('cashRegister.receipt.noNumber') })
   const here = keptHere.value?.key === sale.key
   try {
     const made = await cancelLost(sale)
@@ -666,8 +667,8 @@ async function cancelKept(sale: KeptSale) {
       void terminal.value?.reset()
     }
     if (!made) showSuccess(t('pos.kept.cancelled'))
-    else if (cart.value.length) showSnackbar(t('pos.kept.madeAfterAll', { number: made.transaction.transactionNumber }), 'warning', 15000)
-    else showSold(made, sale.body, [t('pos.kept.madeAfterAll', { number: made.transaction.transactionNumber })])
+    else if (cart.value.length) showSnackbar(afterAll(made), 'warning', 15000)
+    else showSold(made, sale.body, [afterAll(made)])
   } catch (e: any) {
     if (e?.response?.status === 404) canCancel.value = false // a server from before the question took over
     const said = e?.response?.data?.code === 'session_not_yours' ? t('pos.kept.notYours') : e?.response?.data?.code === 'idempotency_in_progress' ? t('pos.kept.stillAtWork') : t('pos.kept.cancelNoAnswer')
@@ -683,7 +684,10 @@ async function finishKept(sale: KeptSale) {
   const { data, error, unknown } = await finishSale(sale)
   const done = [t('pos.saleCompleted'), data?.transaction.transactionNumber].filter(Boolean).join(' ')
   if (data) showSnackbar(done, data.receiptError || data.stockError ? 'warning' : 'success', 15000)
-  else if (unknown) showSnackbar(error?.response?.data?.reason === 'receipt_not_sent' ? receiptRefusalMessage(t, error, t('pos.kept.noAnswer')) : t('pos.kept.noAnswer'), 'warning', 15000)
+  else if (unknown) {
+    const said = error?.response?.data
+    showSnackbar(said?.reason === 'receipt_not_sent' ? receiptRefusalMessage(t, error, t('pos.kept.noAnswer')) : t(said?.code === 'idempotency_in_progress' ? 'pos.kept.stillAtWork' : 'pos.kept.noAnswer'), 'warning', 15000)
+  }
   else showError(t('pos.kept.notMade', { reason: receiptRefusalMessage(t, error, t('common.operationFailed')) }))
   await fetchSessions()
   await lookKept()
@@ -804,7 +808,7 @@ async function completeSale() {
       }
       // ⚠ Only what says that the sale is recorded: a lost answer says nothing of it, whatever code came in its place (#1566).
       const said = e?.response?.data
-      if (!earlier) receiptWaits.value = (said?.reason === 'receipt_not_sent' && receiptRefusalKey(said)) || ''
+      if (!earlier) receiptWaits.value = (said?.reason === 'receipt_not_sent' && receiptRefusalKey(said)) || (said?.code === 'idempotency_in_progress' ? 'pos.kept.stillAtWork' : '')
       serverSilent.value = said?.code === SHOP_SERVER_SILENT
       if (answerLost.value) throw Object.assign(e, { outcomeUnknown: true })
       throw e

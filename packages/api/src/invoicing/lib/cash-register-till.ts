@@ -21,12 +21,13 @@ import { assertNotPrintedSince, endUnsentPrintOf, endUnsentPrints } from 'servic
 import { saleNumberMissing } from 'services/biz/cash-register/by-hand'
 import { stornoDeviceAway, stornoDeviceOf } from 'services/biz/cash-register/storno-device'
 import { STILL_AT_WORK, neverSent, waitsForItsDevice } from 'services/biz/cash-register/unsent-sale'
+import { SALE_CANCELLED, SESSION_CLOSED } from 'services/biz/cash-register/unsent-sale'
 import { RECEIPT_DEVICE_AWAY, auditStoppedSettlement } from 'services/biz/cash-register/settle.service'
 import type { RegisterPrinter } from 'services/biz/cash-register/printer'
 import { clientKeyIs, takeLease } from 'services/biz/hot-path-key'
 import { POD_ID, isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import {
-  RegisterRefusal, SESSION_CLOSING, claimForStorno, markStornoWritten, finishInterruptedStorno, finishSale, insertRegisterDocument, invoicedRefusal, newDocumentId, originOf, printedAsText, printedFiscally,
+  RegisterRefusal, SESSION_CLOSING, claimForStorno, markStornoWritten, finishInterruptedStorno, finishSale, insertRegisterDocument, invoicedRefusal, isPendingNumber, newDocumentId, originOf, printedAsText, printedFiscally,
   releaseOrphanClaims, releaseStornoClaim, runStornoSteps, settleKeyedDocument, stornoClaimed, stornoDocument, stornoInDoubtRefusal, stornoRefusal,
   type RegisterContext, type RegisterSession, type RegisterUser,
 } from 'services/biz/cash-register/register.service'
@@ -623,6 +624,7 @@ export async function finishDeadSale(orgId: string, user: RegisterUser, dead: an
     await finishSale(c, String(doc._id), doc)
     return true
   } catch (e: any) {
+    if (e instanceof RegisterRefusal && e.body.code === SALE_CANCELLED.code) return true // #1721: its till was told so, and it is gone
     logger.error({ orgId, documentId: String(doc._id), error: e?.message }, 'Interrupted sale could not be finished')
     return false
   }
@@ -637,9 +639,10 @@ export async function findKeyedTillDocument(orgId: string, key: string): Promise
   return Invoice.findOne({ orgId, clientKey: clientKeyIs(key) }).lean().exec()
 }
 
-/** What the till answers for a sale: the document as the POS row it stands for. */
+/** What the till answers for a sale: the document as the POS row it stands for, with no number while it has none (#1721). */
 export function saleResponse(doc: any) {
   const transaction: any = asEntity(toPosTransaction(doc))
+  if (isPendingNumber(transaction.transactionNumber)) transaction.transactionNumber = ''
   return {
     transaction,
     ...(transaction.receiptError ? { receiptError: transaction.receiptError } : {}),
@@ -777,7 +780,7 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
       if (!session) {
         throw new RegisterRefusal(400, { code: 'storno_needs_session', message: 'A till sale is reversed in an open session of the warehouse it was sold from' })
       }
-      if (session.status === 'closed') throw new RegisterRefusal(400, { message: 'Session is closed' })
+      if (session.status === 'closed') throw new RegisterRefusal(400, { ...SESSION_CLOSED })
       if (session.status !== 'open') throw new RegisterRefusal(409, { ...SESSION_CLOSING })
       const soldFrom = original.register?.warehouseId ?? (original.register?.sessionId ? (await POSSession.findById(original.register.sessionId, { warehouseId: 1 }).lean().exec() as any)?.warehouseId : undefined)
       if (soldFrom && String(soldFrom) !== String(session.warehouseId)) {
