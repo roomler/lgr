@@ -1,4 +1,5 @@
 import { DocFile, File as FileModel, StockMovement } from 'db/models'
+import type { ClientSession } from 'mongoose'
 import { createAuditEntry } from '../audit-log.service.js'
 import { enteredByHand, sameBooking } from '../doc-import/hand-delivery.js'
 import { withArticles } from '../doc-import/dedupe.js'
@@ -31,39 +32,75 @@ const refused = (doc: any, code: Refused) => ({ fileId: String(doc.fileId), ok: 
 const marked = (notes: unknown, marker: string): string => [String(notes ?? '').trim(), `(${marker})`].filter(Boolean).join(' ')
 const unmarked = (notes: unknown, marker: string): string => String(notes ?? '').replace(`(${marker})`, '').trim()
 
-/** The person said that `movementId` is this paper's delivery. `doc` is claimed. */
-export async function keepWithMovement(orgId: string, userId: string, doc: any, movementId: string, claim: DocClaim) {
+/** The mark goes into the note of a movement as it was read. ⚠ Throws where it was changed since: whatever else the transaction writes is not kept. */
+async function markByHand(orgId: string, m: any, marker: string, session: ClientSession): Promise<void> {
+  // Its revision is the lock of an edit and of a revert, and of another file at this moment.
+  const { matchedCount } = await StockMovement.updateOne({ orgId, _id: m._id, status: 'completed', reversedBy: null, revision: m.revision ?? null }, { $set: { notes: marked(m.notes, marker) }, $inc: { revision: 1 } }, { session })
+  if (!matchedCount) throw new HandGoneError()
+}
+class HandGoneError extends Error { constructor() { super(REFUSED.hand_gone) } }
+const auditMark = (orgId: string, userId: string, m: any, notes: string) =>
+  createAuditEntry({ orgId, userId, action: 'update', module: 'warehouse', entityType: 'stock_movement', entityId: String(m._id), entityName: m.movementNumber, changes: [{ field: 'notes', oldValue: m.notes ?? null, newValue: notes }] })
+
+/**
+ * #1770: of a paper that is kept with a delivery entered by hand, the plan of a difference asks about the others of its number:
+ * the paper may have come in parts. `parts`: those that are booked; `drafts`: those that are not, and are only named.
+ */
+export async function partsByHand(orgId: string, doc: any, movements: any[]): Promise<{ parts: any[]; drafts: any[] }> {
+  if (!doc.handIds?.length) return { parts: [], drafts: [] }
+  const { rows } = await enteredByHand(orgId, movements, { another: [...doc.handIds, ...(doc.handApart ?? [])].map(String) })
+  return { parts: rows.filter(m => m.status === 'completed'), drafts: rows.filter(m => m.status === 'draft') }
+}
+export const partDraftWarning = (number: string): string => `${number}: entered by hand with this number, and not confirmed`
+
+/** What the person said of them in the plan, in the transaction that carries it out: `mine` are kept with too, and `theirs` are not asked about again. */
+export async function settleParts(orgId: string, doc: any, marker: string, said: { mine: any[]; theirs: any[] }, session: ClientSession): Promise<void> {
+  for (const m of said.mine) await markByHand(orgId, m, marker, session)
+  if (!said.mine.length && !said.theirs.length) return
+  await DocFile.updateOne({ orgId, _id: doc._id }, { $addToSet: {
+    ...(said.mine.length ? { handIds: { $each: said.mine.map(m => m._id) }, markers: marker } : {}),
+    ...(said.theirs.length ? { handApart: { $each: said.theirs.map(m => m._id) } } : {}),
+  } }, { session })
+}
+export function auditParts(orgId: string, userId: string, doc: any, marker: string, mine: any[]): void {
+  if (!mine.length) return
+  createAuditEntry({ orgId, userId, action: 'keep', module: 'files', entityType: 'DocFile', entityId: String(doc._id), entityName: doc.originalName, changes: [{ field: 'number', oldValue: null, newValue: mine.map(m => m.movementNumber).join(', ') }] })
+  for (const m of mine) auditMark(orgId, userId, m, marked(m.notes, marker))
+}
+
+/** The person said that these are this paper's delivery: one, or the parts it came in together (#1770). `another`: that these are not. `doc` is claimed. */
+export async function keepWithMovements(orgId: string, userId: string, doc: any, movementIds: string[], another: string[], claim: DocClaim) {
   const a: any = doc.analysis
   if (a.target !== 'movement' || !a.mapped?.marker || doc.committedIds?.length) return refused(doc, 'hand_booked')
   const movements = [a.mapped, ...(a.extraMovements ?? [])], marker = String(a.mapped.marker)
   return withImportClaim(orgId, importKey('movement', a.mapped)!, async (hold) => {
     // Asked again: an id that the question does not name is nothing.
-    const m = (await enteredByHand(orgId, movements)).rows.find(r => String(r._id) === movementId)
-    if (!m) return refused(doc, 'hand_gone')
-    if (m.status !== 'completed') return refused(doc, 'hand_draft')
-    const same = sameBooking(await withArticles(orgId, movements), m), notes = marked(m.notes, marker)
-    const kept = await inTransaction(async (session) => {
+    const { rows } = await enteredByHand(orgId, movements), its = rows.filter(r => movementIds.includes(String(r._id)))
+    if (!its.length || its.length < new Set(movementIds).size) return refused(doc, 'hand_gone')
+    if (its.some(m => m.status !== 'completed')) return refused(doc, 'hand_draft')
+    const same = sameBooking(await withArticles(orgId, movements), ...its)
+    const ids = its.map(m => m._id), number = its.map(m => m.movementNumber).join(', '), contactId = its.find(m => m.contactId)?.contactId
+    const apart = rows.filter(r => another.includes(String(r._id)) && !its.includes(r)).map(r => r._id)
+    // All of them or none.
+    await inTransaction(async (session) => {
       await hold(session)
       await claim.hold(session)
-      // Its revision is the lock of an edit and of a revert, and of another file at this moment.
-      const { matchedCount } = await StockMovement.updateOne({ orgId, _id: m._id, status: 'completed', reversedBy: null, revision: m.revision ?? null }, { $set: { notes }, $inc: { revision: 1 } }, { session })
-      if (!matchedCount) return false
-      await linkFile(orgId, String(doc.fileId ?? ''), 'stock_movement', String(m._id), session)
+      for (const m of its) await markByHand(orgId, m, marker, session)
+      await linkFile(orgId, String(doc.fileId ?? ''), 'stock_movement', String(ids[0]), session)
       await DocFile.updateOne({ orgId, _id: doc._id }, {
         $set: {
-          status: 'committed', committedTarget: 'movement', committedIds: [m._id], handIds: [m._id], markers: [...new Set([...(doc.markers ?? []), marker])],
-          committedChecksum: same ? doc.currentChecksum : `entered by hand: ${m.movementNumber}`, committedVersion: same ? doc.version : 0,
-          ...(m.contactId ? { committedContactId: m.contactId } : {}),
+          status: 'committed', committedTarget: 'movement', committedIds: ids, handIds: ids, markers: [...new Set([...(doc.markers ?? []), marker])],
+          committedChecksum: same ? doc.currentChecksum : `entered by hand: ${number}`, committedVersion: same ? doc.version : 0,
+          ...(contactId ? { committedContactId: contactId } : {}), ...(apart.length ? { handApart: apart } : {}),
         },
-        $unset: { supersededBy: 1, ...(m.contactId ? {} : { committedContactId: 1 }) },
+        $unset: { supersededBy: 1, ...(contactId ? {} : { committedContactId: 1 }), ...(apart.length ? {} : { handApart: 1 }) },
       }, { session })
-      return true
     })
-    if (!kept) return refused(doc, 'hand_gone')
-    createAuditEntry({ orgId, userId, action: 'keep', module: 'files', entityType: 'DocFile', entityId: String(doc._id), entityName: doc.originalName, changes: [{ field: 'number', oldValue: null, newValue: m.movementNumber }] })
-    createAuditEntry({ orgId, userId, action: 'update', module: 'warehouse', entityType: 'stock_movement', entityId: String(m._id), entityName: m.movementNumber, changes: [{ field: 'notes', oldValue: m.notes ?? null, newValue: notes }] })
-    return { fileId: String(doc.fileId), ok: true, id: String(m._id), ids: [String(m._id)], number: m.movementNumber, kept: true, differs: !same }
+    createAuditEntry({ orgId, userId, action: 'keep', module: 'files', entityType: 'DocFile', entityId: String(doc._id), entityName: doc.originalName, changes: [{ field: 'number', oldValue: null, newValue: number }] })
+    for (const m of its) auditMark(orgId, userId, m, marked(m.notes, marker))
+    return { fileId: String(doc.fileId), ok: true, id: String(ids[0]), ids: ids.map(String), number, kept: true, differs: !same }
   }).catch((e) => {
+    if (e instanceof HandGoneError) return refused(doc, 'hand_gone')
     // Another file of the number is in hand: said as an answer, as an import says it.
     if (e instanceof ImportBusyError) return { fileId: String(doc.fileId), ok: false, code: e.code, error: e.message }
     throw e
@@ -79,7 +116,7 @@ export async function unmarkByHand(orgId: string, userId: string, doc: any): Pro
     const notes = (doc.markers ?? []).reduce(unmarked, String(m.notes ?? ''))
     if (notes === String(m.notes ?? '')) continue
     await StockMovement.updateOne({ orgId, _id: m._id }, { $set: { notes }, $inc: { revision: 1 } })
-    createAuditEntry({ orgId, userId, action: 'update', module: 'warehouse', entityType: 'stock_movement', entityId: String(m._id), entityName: m.movementNumber, changes: [{ field: 'notes', oldValue: m.notes ?? null, newValue: notes }] })
+    auditMark(orgId, userId, m, notes)
   }
   return numbers
 }
@@ -94,7 +131,7 @@ export async function letGo(orgId: string, userId: string, doc: any, claim: DocC
   await FileModel.updateOne({ orgId, _id: doc.fileId, entityId: { $in: own } }, { $unset: { entityType: 1, entityId: 1 } })
   await DocFile.updateOne({ orgId, _id: doc._id }, {
     $set: { status: doc.extractedText ? 'extracted' : 'uploaded', committedIds: [], markers: [], analysis: null },
-    $unset: { handIds: 1, committedTarget: 1, committedChecksum: 1, committedVersion: 1, committedContactId: 1 },
+    $unset: { handIds: 1, handApart: 1, committedTarget: 1, committedChecksum: 1, committedVersion: 1, committedContactId: 1 },
   })
   createAuditEntry({ orgId, userId, action: 'let_go', module: 'files', entityType: 'DocFile', entityId: String(doc._id), entityName: doc.originalName, changes: [{ field: 'number', oldValue: numbers.join(', '), newValue: null }] })
   return { fileId: String(doc.fileId), ok: true as const }

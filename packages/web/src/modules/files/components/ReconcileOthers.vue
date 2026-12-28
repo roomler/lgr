@@ -4,7 +4,7 @@
     <div v-for="o in others" :key="o.id" class="mt-2" data-testid="reconcile-other">
       <div class="text-body-2 other">
         <a :href="router.resolve({ name: 'inventory.movements.view', params: { id: o.id } }).href" target="_blank" rel="noopener" class="font-weight-medium">{{ o.number }}</a>
-        · {{ formatDate(o.date) }} · {{ o.supplier || $t('files.reconcile.whoseNoSupplier') }} · {{ $t('files.reconcile.whoseGoods', { quantity: formatQuantity(o.quantity), n: o.articles }, o.articles) }}
+        · {{ formatDate(o.date) }} · {{ o.supplier || $t('files.reconcile.whoseNoSupplier') }} · {{ $t('files.reconcile.whoseGoods', { quantity: formatQuantity(o.quantity), n: o.articles }, o.articles) }}<span v-if="o.hand"> · {{ $t('files.reconcile.whoseHand') }}</span>
       </div>
       <v-radio-group :model-value="o.whose" :disabled="disabled || executed" :aria-label="o.number" density="compact" hide-details @update:model-value="say(o.id, $event as Whose)">
         <v-radio value="theirs" :label="$t('files.reconcile.whoseTheirs')" />

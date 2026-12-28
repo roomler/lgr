@@ -429,7 +429,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       })()
       return { taskId: task.id }
     },
-    { isSignIn: true, body: t.Optional(t.Object({ convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Boolean()), same: t.Optional(t.String({ pattern: '^[0-9a-fA-F]{24}$' })), another: t.Optional(t.Array(t.String({ pattern: '^[0-9a-fA-F]{24}$' }))) })) },
+    { isSignIn: true, body: t.Optional(t.Object({ convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Boolean()), same: t.Optional(t.Union([t.String({ pattern: '^[0-9a-fA-F]{24}$' }), t.Array(t.String({ pattern: '^[0-9a-fA-F]{24}$' }))])), another: t.Optional(t.Array(t.String({ pattern: '^[0-9a-fA-F]{24}$' }))) })) },
   )
 
   // ── #1763: the paper is no longer kept with a delivery entered by hand: nothing is unbooked. ──────

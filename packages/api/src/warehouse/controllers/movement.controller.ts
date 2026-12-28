@@ -1,4 +1,5 @@
 import { bookedFromPaper } from 'services/biz/doc-import/hand-delivery'
+import { deliveryBookedMessage } from 'services/biz/doc-import/delivery-booked-words'
 import { mayReadMovements } from 'services/biz/doc-import/target-access'
 import { Elysia, t } from 'elysia'
 import { AnObject } from 'services/http/body-schemas'
@@ -721,7 +722,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       }),
     },
   )
-  .post('/:id/confirm', async ({ params: { orgId, id }, body, user, status }) => {
+  .post('/:id/confirm', async ({ params: { orgId, id }, body, user, status, request }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()
 
@@ -749,7 +750,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     if (papers.length) {
       // Named only to who reads movements.
       const named = mayReadMovements(user!) ? papers : []
-      return status(409, { code: 'delivery_booked', message: `${named.map(p => p.number).join(', ') || 'A delivery'} was booked from a document with this number: it may be this same delivery. Nothing was booked.`, deliveries: named })
+      return status(409, { code: 'delivery_booked', message: await deliveryBookedMessage(orgId, named.map(p => p.number), request.headers.get('accept-language')), deliveries: named })
     }
 
     // FR-04 (#11): confirming a MANUAL adjustment can auto-create its completed inventory

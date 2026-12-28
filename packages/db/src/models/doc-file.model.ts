@@ -46,6 +46,8 @@ export interface IDocFile extends Document {
   committedIds: Types.ObjectId[]
   /** #1763: those of `committedIds` that a person entered by hand: this file is kept with them, and never takes their goods back. */
   handIds?: Types.ObjectId[]
+  /** #1770: deliveries entered by hand with its number that a person said are not part of it: the plan of a difference asks about them once. */
+  handApart?: Types.ObjectId[]
   /** #1714: the supplier (or customer) the booking named as it was made: another one there now was put by a person. */
   committedContactId?: Types.ObjectId
   markers?: string[]          // idempotency markers of the booked movements (Phase 3 reconcile key)
@@ -104,6 +106,7 @@ const docFileSchema = new Schema<IDocFile>(
     committedTarget: { type: String, enum: ['invoice', 'movement', 'compare'] },
     committedIds: [{ type: Schema.Types.ObjectId }],
     handIds: { type: [{ type: Schema.Types.ObjectId }], default: undefined },
+    handApart: { type: [{ type: Schema.Types.ObjectId }], default: undefined },
     // No `ref`: it is what was, and keeps no contact from being deleted. Not selected: no list of Files says it.
     committedContactId: { type: Schema.Types.ObjectId, select: false },
     markers: [{ type: String }],

@@ -246,7 +246,7 @@ import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, shownWarnings, statedCosts, storedPrice } from 'ui-shared/composables/useDocImport'
 import ReconcileOthers from '../components/ReconcileOthers.vue'
 import HandDeliveries from '../components/HandDeliveries.vue'
-import { handAnswered, type HandAnswers } from '../hand-deliveries'
+import { handAnswered, handBody } from '../hand-deliveries'
 import { bookable, othersQuery, reconcileDone, unanswered, type OtherMovement } from '../reconcile-others'
 import { kindText, notComparedText, questionOf, reconcileRefusedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
@@ -377,8 +377,8 @@ async function analyze(item: any) {
 async function reconcileInstead(item: any) { analysisDialog.value = false; await reconcile(item) }
 /** The person's word goes along: the costs that are not certain, and whether a delivery entered by hand is this one (#1763). */
 function commitBody(item: any): Record<string, unknown> | undefined {
-  const says = Object.entries((item._hand ?? {}) as HandAnswers), same = says.find(([, s]) => s === 'same')?.[0], another = says.filter(([, s]) => s === 'another').map(([id]) => id)
-  return item._takeStatedCosts || says.length ? { ...(item._takeStatedCosts ? { takeStatedCosts: true } : {}), ...(same ? { same } : {}), ...(another.length ? { another } : {}) } : undefined
+  const body = { ...(item._takeStatedCosts ? { takeStatedCosts: true } : {}), ...handBody(item._hand) }
+  return Object.keys(body).length ? body : undefined
 }
 
 async function commit(item: any) {
