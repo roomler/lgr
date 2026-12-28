@@ -400,6 +400,13 @@ pub struct Words {
 /// In the language of the shell's page, from its own catalogue (`shell.closing`). `chosen`: the setting, empty for
 /// the system's own, `system`.
 pub fn words(chosen: &str, system: &str) -> Words {
+    let all = catalogue(chosen, system);
+    let word = |key: &str| all["shell"]["closing"][key].as_str().unwrap_or(key).to_string();
+    Words { title: word("title"), text: word("text"), yes: word("yes"), no: word("no") }
+}
+
+/// The shell's page's own catalogue in that language.
+pub fn catalogue(chosen: &str, system: &str) -> serde_json::Value {
     let of = |tag: &str| match tag.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase().as_str() {
         "bg" => Some(include_str!("../../../desktop-ui/src/locales/bg.json")),
         "de" => Some(include_str!("../../../desktop-ui/src/locales/de.json")),
@@ -408,9 +415,7 @@ pub fn words(chosen: &str, system: &str) -> Words {
         _ => None,
     };
     let text = of(chosen).or_else(|| of(system)).unwrap_or(include_str!("../../../desktop-ui/src/locales/en.json"));
-    let all: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
-    let word = |key: &str| all["shell"]["closing"][key].as_str().unwrap_or(key).to_string();
-    Words { title: word("title"), text: word("text"), yes: word("yes"), no: word("no") }
+    serde_json::from_str(text).unwrap_or_default()
 }
 
 /// The buttons of the shell's own question (#1683). ⚠ The first one has the keyboard, and Enter presses it: a barcode

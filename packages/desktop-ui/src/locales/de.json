@@ -321,6 +321,11 @@
       "closeLoses": "Das LGR-Fenster antwortet nicht. Steht darin eine Frage, beantworten Sie diese. Wird es von hier aus geschlossen, geht verloren, was darin nicht fertig ist: ein Warenkorb, ein gerade begonnener Verkauf, ein Formular.",
       "closeAnyway": "Trotzdem schließen"
     },
+    "updating": {
+      "title": "LGR Desktop wird aktualisiert",
+      "text": "Das dauert einige Sekunden, danach öffnet sich LGR Desktop von selbst. Sie müssen es nicht noch einmal öffnen.",
+      "stuck": "Die Aktualisierung wurde nicht fertig, und LGR Desktop ist noch nicht geöffnet. Lassen Sie dieses Fenster offen: Verwendet ein anderes Programm, etwa ein Virenscan oder eine Sicherung, die Datei von LGR Desktop, öffnet es sich von selbst, sobald dieses fertig ist. Ist es nach 5 Minuten nicht geöffnet, starten Sie den Computer neu und installieren Sie LGR Desktop erneut von der Download-Seite des Servers."
+    },
     "closing": {
       "title": "LGR schließen?",
       "text": "Die Seite im LGR-Fenster antwortet nicht. Wird es jetzt geschlossen, geht verloren, was darin nicht fertig ist: ein Warenkorb, ein gerade begonnener Verkauf, ein Formular. Steht im LGR-Fenster eine Frage, lassen Sie es offen und beantworten Sie diese.",
