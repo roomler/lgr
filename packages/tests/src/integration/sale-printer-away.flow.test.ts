@@ -5,6 +5,7 @@ import { localDayOf } from 'services/biz/local-day'
 import { printedHere } from 'services/biz/cash-register/printer-away'
 import { PRINTER_AWAY } from 'services/biz/cash-register/unsent-sale'
 import { createApiApp } from '../../../api/src/api.js'
+import { autoCloseDevice } from '../../../api/src/invoicing/lib/auto-close-device'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { allowSalesWithoutPrinter, createTestFiscalDevice } from '../helpers/factories'
 import { forgetDevices, reconnect, tillWorld, type TillWorld } from '../helpers/till-world'
@@ -209,6 +210,81 @@ describe('a sale made while the printer is away, where that is allowed (#1712)',
   }, 60_000)
 })
 
+describe('what a person says of it, and what becomes of its device (#1712)', () => {
+  const settle = (w: TillWorld, id: string, body: object) => w.call('POST', `/cash-register/documents/${id}/settle`, body)
+
+  it('said to be printed by hand of the wrong sale, that is taken back: its storno goes as before, and it prints when asked', async () => {
+    const w = await away()
+    const [a, b] = [await sold(w, 'the-first-sale'), await sold(w, 'the-second-sale')]
+    for (const id of [a, b]) {
+      expect((await settle(w, id, { printed: true, byHand: true })).status).toBe(200)
+      expect((await row(w, id)).fiscal).toMatchObject({ byHand: true, byHandBack: true })
+      // A fiscal receipt is reversed on its device alone.
+      expect(await w.storno(id)).toMatchObject({ status: 409, json: { code: 'storno_device_away' } })
+      const { unp } = (await read(id)).register
+      expect((await settle(w, id, { printed: false, byHandBack: true })).status).toBe(200)
+      const { register } = await read(id)
+      expect([register.fiscal.state, register.settled, register.unp, register.receiptError, register.fiscalReceiptNumber]).toEqual(['failed', undefined, unp, PRINTER_AWAY, undefined])
+      expect(await AuditLog.countDocuments({ entityId: new Invoice.base.Types.ObjectId(id), action: 'by_hand_taken_back' })).toBe(1)
+      expect(await settle(w, id, { printed: false, byHandBack: true })).toMatchObject({ status: 409, json: { code: 'by_hand_stands' } })
+    }
+    expect((await w.storno(a)).status).toBe(200)
+    expect(await unsent(w)).toMatchObject([{ id: b, away: true }])
+    const { unp } = (await read(b)).register
+    reconnect(w)
+    expect(await print(w, b)).toMatchObject({ status: 409, json: { code: 'receipt_by_hand_not_answered' } })
+    expect(await printNoneByHand(w, b)).toMatchObject({ status: 200, json: { printed: true } })
+    expect([opens(w), printed(w), (await read(b)).register.unp]).toEqual([1, 1, unp])
+  }, 90_000)
+
+  it('is not taken back once a storno stands on it, nor of a receipt LGR printed', async () => {
+    const w = await away()
+    const id = await sold(w)
+    await settle(w, id, { printed: true, byHand: true })
+    await Invoice.updateOne({ _id: id }, { $set: { 'register.stornoState': 'partial' } })
+    expect(await settle(w, id, { printed: false, byHandBack: true })).toMatchObject({ status: 409, json: { code: 'by_hand_stands' } })
+    reconnect(w)
+    const own = String((await w.sell(1, {}, 'printed-by-lgr')).json.transaction._id)
+    expect(await settle(w, own, { printed: false, byHandBack: true })).toMatchObject({ status: 409, json: { code: 'by_hand_stands' } })
+    expect((await read(own)).register.fiscal.state).toBe('printed')
+  }, 60_000)
+
+  it('a device that replaces the broken one prints it, under its own number', async () => {
+    const w = await away()
+    const id = await sold(w)
+    await FiscalDevice.updateMany({ orgId: w.oid }, { $set: { isActive: false } })
+    const next: any = await createTestFiscalDevice(w.org._id, w.warehouse._id, { name: 'New', deviceNumber: 'ED777777', manufacturer: 'eltrade', connectionType: 'browser', status: 'online' } as any)
+    ;(w.sim as any).serial = 'ED777777'
+    reconnect({ deviceId: String(next._id), sim: w.sim })
+    expect(await printNoneByHand(w, id)).toMatchObject({ status: 200, json: { printed: true } })
+    const { register } = await read(id)
+    expect(register.fiscalDeviceNumber).toBe('ED777777')
+    expect(register.unp).toStartWith('ED777777-')
+  }, 60_000)
+
+  it('a device put out of use in the middle of a session does not leave its automatic close to a person', async () => {
+    const w = await away()
+    const id = await sold(w)
+    await POSSession.updateOne({ _id: w.sessionId }, { $unset: { deviceFloat: 1 } })
+    const look = async (): Promise<any> => autoCloseDevice(w.orgId, await POSSession.findById(w.sessionId).lean())
+    expect((await look()).device.deviceNumber).toBe('ED123456')
+    await FiscalDevice.updateMany({ orgId: w.oid }, { $set: { isActive: false } })
+    expect(await look()).toEqual({ device: null })
+    // One that may have printed there is still a person's to close.
+    await Invoice.updateOne({ _id: id }, { $set: { 'register.fiscal.attemptedAt': new Date() } })
+    expect(await look()).toEqual({ ambiguous: true })
+  }, 60_000)
+
+  it('cash on delivery is refused where the device that is away takes none, and nothing is written', async () => {
+    const w = await away()
+    const cod = { payments: [{ method: 'cash_on_delivery', amount: 12 }] }
+    await FiscalDevice.updateMany({ orgId: w.oid }, { $set: { manufacturer: 'tremol' } })
+    const before = await Invoice.countDocuments({ orgId: w.oid })
+    expect(await w.sell(1, cod)).toMatchObject({ status: 422, json: { code: 'cod_not_supported' } })
+    expect(await Invoice.countDocuments({ orgId: w.oid })).toBe(before)
+  }, 60_000)
+})
+
 describe('who sees nothing of it (#1712)', () => {
   const prints = async (w: TillWorld) => {
     const r = await w.sell(1)
@@ -297,16 +373,19 @@ describe('a warehouse where LGR never printed a fiscal receipt (#1712, the rulin
     const moved: any = await createTestFiscalDevice(w.org._id, other as any, { name: 'Moved', deviceNumber: 'ED123456', manufacturer: 'eltrade', connectionType: 'browser' } as any)
     expect(await printedHere(w.orgId, other)).toBe(true)
     await FiscalDevice.deleteOne({ _id: moved._id })
+    // Its session still open, so that it is read each time.
+    await POSSession.updateMany({ orgId: w.oid }, { $set: { status: 'open' } })
     // A receipt a person printed by hand, a slip, and a print that failed are none of LGR's.
     for (const [is, was] of [
       [{ 'register.settled': { printed: true, byHand: true, receiptNumber: '12' } }, { 'register.settled': 1 }],
       [{ 'register.settled': { printed: true } }, { 'register.settled': 1 }],
       [{ 'register.fiscal.mode': 'text' }, {}],
-      [{ 'register.fiscal.mode': 'fiscal', 'register.fiscal.state': 'failed' }, {}],
+      [{ 'register.fiscal.state': 'failed' }, {}],
     ] as const) {
       await Invoice.updateOne({ _id: id }, { $set: is })
       expect(await here()).toBe(false)
-      if (Object.keys(was).length) await Invoice.updateOne({ _id: id }, { $unset: was })
+      await Invoice.updateOne({ _id: id }, { $set: { 'register.fiscal.mode': 'fiscal', 'register.fiscal.state': 'printed' }, ...(Object.keys(was).length ? { $unset: was } : {}) })
+      expect(await here()).toBe(true)
     }
   }, 60_000)
 

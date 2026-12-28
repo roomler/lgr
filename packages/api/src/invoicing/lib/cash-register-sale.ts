@@ -7,14 +7,14 @@ import { deviceTotals } from 'services/biz/cash-register/receipt-lines'
 import {
   RegisterRefusal, insertRegisterDocument, originOf, runSaleSteps, type RegisterContext,
 } from 'services/biz/cash-register/register.service'
-import { receiptAwayIn, receiptOf } from 'services/biz/cash-register/printer-away'
+import { receiptOf } from 'services/biz/cash-register/printer-away'
 import { resumeKeyedSale } from 'services/biz/cash-register/unsent-sale'
 import type { CashSaleRequest, CashSaleTill, CreateCtx } from 'services/biz/document/create-document.service'
 import { statusEntry } from 'services/biz/document/document-checks'
 import { refuse } from 'services/biz/document/refused'
 import { syncOrderForInvoice } from 'services/biz/reservation.service'
 import { upsertTags } from 'services/biz/tag.service'
-import { assertJoinedSaleTender, assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, noOpenSession, openSessionOf, saleRetryContext, tillContext, tillSettings } from './cash-register-till.js'
+import { assertJoinedSaleTender, awayReceipt, assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, noOpenSession, openSessionOf, saleRetryContext, tillContext, tillSettings } from './cash-register-till.js'
 
 /**
  * FR-32.21 (#797): the cash-register part of `POST /invoices`, which `services/biz/document#createDocument` hands a cash
@@ -144,7 +144,7 @@ async function createCashSale(sale: CashSaleRequest) {
   const joined = createCtx.joined
   const printer = context.printer ?? null
   // #1712: one that asked for its receipt while the printer is away is owed it. One that asked for none is not.
-  const away = joined && createCtx.receipt && !printer ? await receiptAwayIn(orgId, joined.warehouseId) : null
+  const away = joined && createCtx.receipt && !printer ? await awayReceipt(orgId, joined.warehouseId, [body.paymentMethod || 'cash']) : null
   const fields = {
     ...body,
     lines: saleLines,

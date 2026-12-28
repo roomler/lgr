@@ -181,6 +181,7 @@
               <div class="text-caption text-medium-emphasis">{{ $t('cashRegister.filters.fiscalState') }}</div>
               <!-- #1583: never "Printed" alone, which reads as LGR's. -->
               <div data-testid="journal-document-fiscal-state">{{ $t(doc.row.fiscal.byHand ? 'cashRegister.byHand.state' : `cashRegister.fiscalState.${doc.row.fiscal.state}`) }}</div>
+              <ByHandBack v-if="doc.row.fiscal.byHandBack && canSettle && !doc.row.fiscal.numberCited" :org-url="orgUrl" :id="id" @done="load" />
             </v-col>
             <v-col v-if="doc.row.reference" cols="12" sm="6" md="3"><div class="text-caption text-medium-emphasis">{{ $t('cashRegister.columns.reference') }}</div><div>{{ doc.row.reference }}</div></v-col>
             <!-- FR-23: the invoice a payment's receipt took money for, or the credit note a refund's storno gave it back on. -->
@@ -312,6 +313,7 @@ import { httpClient } from '../../composables/useHttpClient'
 import { useCurrency } from '../../composables/useCurrency'
 import { useSnackbar } from '../../composables/useSnackbar'
 import ByHandFirst from './ByHandFirst.vue'
+import ByHandBack from './ByHandBack.vue'
 import { paymentMethodKey } from '../../composables/usePaymentMethods'
 import { canStornoJournalRow } from '../../cash-register/storno'
 import { can } from 'config/access'
@@ -444,7 +446,7 @@ async function printLater() {
   if (doc.value?.row.fiscal.printerAway && !(await byHandFirst.value?.ask())) return // #1712
   printingLater.value = true
   try {
-    const r = await printReceiptLater(props.orgUrl, props.id)
+    const r = await printReceiptLater(props.orgUrl, props.id, !!doc.value?.row.fiscal.printerAway)
     sayOfSettle(() => (r.printed ? showSuccess(t('cashRegister.receipt.printedLater')) : showSnackbar(saleReceiptMessage(t, r.document?.row?.fiscal, r.receiptError), 'error', 12000)))
   } catch (e: any) {
     const refusal = receiptRefusalMessage(t, e, t('common.operationFailed'))

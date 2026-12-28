@@ -126,7 +126,7 @@ export const cashRegisterController = new Elysia({ prefix: '/org/:orgId/cash-reg
       cameOut: literal('none', 'reversed'),
       // #1632: and a number typed wrong for LGR's own, said to be reversed since, that is taken back.
       takeBack: t.Optional(t.String({ maxLength: 20 })),
-      ownReceipt: t.Optional(t.Boolean()), corrects: t.Optional(t.String({ maxLength: 20 })), byHand: t.Optional(t.Boolean()), printedAt: t.Optional(t.String({ maxLength: 40 })) }) },
+      ownReceipt: t.Optional(t.Boolean()), corrects: t.Optional(t.String({ maxLength: 20 })), byHand: t.Optional(t.Boolean()), byHandBack: t.Optional(t.Boolean()), printedAt: t.Optional(t.String({ maxLength: 40 })) }) },
   )
   // #1553: the receipt of a sale nothing was ever sent of, once, while its session is open.
   .post('/documents/:id/print-receipt', async ({ params: { orgId, id }, body, user, status }) => {

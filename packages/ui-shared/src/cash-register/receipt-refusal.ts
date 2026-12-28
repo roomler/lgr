@@ -159,6 +159,8 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'receipt_not_now': return PRINT_NOT_NOW_KEYS[data.waits ? 'till_update_waits' : String(data.why)] ?? 'cashRegister.receipt.printNotNow'
     case 'sale_receipt_printing': return 'cashRegister.receipt.stornoWhilePrinting'
     case 'sale_never_sent': return 'cashRegister.receipt.neverSentRefused'
+    case 'receipt_by_hand_not_answered': return 'cashRegister.receipt.printByHandNotAnswered' // #1712
+    case 'by_hand_stands': return 'cashRegister.byHand.takeBack.refused'
     case 'receipt_not_waiting': return 'cashRegister.receipt.printNotWaiting'
     case 'receipt_session_closed': return 'cashRegister.receipt.printSessionClosed'
     case 'receipt_not_yours': return 'cashRegister.receipt.printNotYours'

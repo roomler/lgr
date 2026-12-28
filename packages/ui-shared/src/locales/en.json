@@ -1770,6 +1770,7 @@
         "print_receipt_attempt": "Attempt to print a receipt later",
         "own_receipt_checked": "LGR's own receipt checked",
         "own_number_taken_back": "Number typed wrong for LGR's receipt: removed",
+        "by_hand_taken_back": "\"Printed by hand\" taken back",
         "receipt_by_hand": "Receipt printed by hand on the device",
         "receipt_came_out": "A receipt came out that the document does not have",
         "came_out_checked": "A receipt that came out: checked",
@@ -3935,6 +3936,7 @@
       "printNoOperator": "Whoever rang this sale up has no operator code, and a fiscal receipt names its operator. Ask an administrator to assign one. The sale is as it was.",
       "stornoWhilePrinting": "The receipt of this sale is being printed, or has just been. Nothing was reversed. Try again in a moment.",
       "printNotWaiting": "There is no receipt to print for this sale: it printed, it may have printed, or the sale was reversed.",
+      "printByHandNotAnswered": "The printer was not connected to LGR when this sale was made, so its receipt may have been printed by hand on the device already. Nothing was printed now. Look for that receipt first. If there is none, load the page again and print it from there.",
       "printSessionClosed": "The session of this sale is closed, so its receipt can no longer be printed.",
       "printNotYours": "This sale is of another cashier's session. A manager or an admin prints its receipt.",
       "noNumber": "no number yet",
@@ -4033,6 +4035,14 @@
     "noTime": "imported day, no time of day",
     "view": "Open",
     "byHand": {
+      "takeBack": {
+        "button": "It was not printed by hand",
+        "title": "The receipt was not printed by hand?",
+        "text": "Only if the wrong sale was marked, and the device has no receipt for this one. It then stands without a receipt again. If there is one, leave the mark: the storno prints on the same device.",
+        "yes": "Yes, there is no such receipt",
+        "done": "Taken back. The sale has no receipt.",
+        "refused": "The mark stays: a storno or an invoice cites this receipt, the sale has another receipt too, or it was taken back already. Nothing was changed."
+      },
       "button": "It was printed by hand on the device",
       "failed": "LGR did not print the receipt of this sale.",
       "title": "The receipt was printed by hand",

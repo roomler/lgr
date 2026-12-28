@@ -9,6 +9,7 @@ import { createAuditEntry } from 'services/biz/audit-log.service'
 import { notByHand } from 'services/biz/cash-register/by-hand'
 import { printedByHand } from 'services/biz/cash-register/in-doubt'
 import { NO_OPERATOR, atWork, printUnsent, resumeUnsent, sellerOf, withoutReceipt } from 'services/biz/cash-register/print-later'
+import { waitsFor } from 'services/biz/cash-register/printer-away'
 import { BY_HAND_NOT_ANSWERED, madeWithPrinterAway, notNow } from 'services/biz/cash-register/unsent-sale'
 import { RegisterRefusal, SESSION_CLOSING, originOf, type RegisterContext } from 'services/biz/cash-register/register.service'
 import { syncOrderForInvoice } from 'services/biz/reservation.service'
@@ -57,10 +58,11 @@ export async function printReceiptLater(orgId: string, user: any, id: string, no
   }
 
   const seller = await sellerOf(orgId, doc)
+  const deviceNumber = await waitsFor(doc, session.warehouseId)
   const context = async (): Promise<RegisterContext> => ({
     // ⚠ The sale's own device: its УНП names it, and another one's Z is another day's. One that is away with its row in
     // `error`, or held by another process, refuses there in words made for a new sale.
-    ...(await tillContext(orgId, seller, session, { needsOperator: false, deviceNumber: doc.register.fiscalDeviceNumber })
+    ...(await tillContext(orgId, seller, session, { needsOperator: false, deviceNumber })
       .catch((e: unknown) => { throw e instanceof RegisterRefusal && e.statusCode === 503 ? new RegisterRefusal(409, { ...PRINTER_AWAY }) : e })),
     // A back-office sale that joined the drawer brings its own work after the dispatch (`cash-register-sale.ts`).
     ...(originOf(doc) === 'backoffice'

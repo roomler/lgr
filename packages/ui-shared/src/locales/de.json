@@ -2095,6 +2095,7 @@
       "printNoOperator": "Wer diesen Verkauf erfasst hat, hat keinen Bedienercode, und ein Fiskalbeleg nennt seinen Bediener. Bitten Sie einen Administrator, einen zu vergeben. Der Verkauf ist unverändert.",
       "stornoWhilePrinting": "Der Beleg dieses Verkaufs wird gerade gedruckt oder wurde eben gedruckt. Nichts wurde storniert. Versuchen Sie es gleich noch einmal.",
       "printNotWaiting": "Für diesen Verkauf ist kein Beleg zu drucken: Er wurde gedruckt, könnte gedruckt sein, oder der Verkauf wurde storniert.",
+      "printByHandNotAnswered": "Der Drucker war nicht mit LGR verbunden, als dieser Verkauf gemacht wurde. Sein Beleg wurde deshalb vielleicht schon von Hand am Gerät gedruckt. Jetzt wurde nichts gedruckt. Suchen Sie zuerst nach diesem Beleg. Gibt es keinen, laden Sie die Seite neu und drucken Sie ihn von dort.",
       "printSessionClosed": "Die Sitzung dieses Verkaufs ist geschlossen, sein Beleg kann nicht mehr gedruckt werden.",
       "printNotYours": "Dieser Verkauf gehört zur Sitzung eines anderen Kassierers. Seinen Beleg druckt ein Manager oder Administrator.",
       "noNumber": "noch keine Nummer",
@@ -2193,6 +2194,14 @@
     "noTime": "importierter Tag, ohne Uhrzeit",
     "view": "Öffnen",
     "byHand": {
+      "takeBack": {
+        "button": "Nicht von Hand gedruckt",
+        "title": "Der Beleg wurde nicht von Hand gedruckt?",
+        "text": "Nur wenn der falsche Verkauf markiert wurde und das Gerät für diesen keinen Beleg hat. Er steht dann wieder ohne Beleg. Gibt es einen, lassen Sie den Vermerk stehen: Der Storno wird am selben Gerät gedruckt.",
+        "yes": "Ja, es gibt keinen solchen Beleg",
+        "done": "Zurückgenommen. Der Verkauf hat keinen Beleg.",
+        "refused": "Der Vermerk bleibt: Ein Storno oder eine Rechnung nennt diesen Beleg, der Verkauf hat noch einen anderen Beleg, oder er wurde schon zurückgenommen. Nichts wurde geändert."
+      },
       "button": "Er wurde von Hand am Gerät gedruckt",
       "failed": "LGR hat den Beleg dieses Verkaufs nicht gedruckt.",
       "title": "Der Beleg wurde von Hand gedruckt",
@@ -2645,6 +2654,7 @@
         "print_receipt_attempt": "Versuch, einen Beleg nachträglich zu drucken",
         "own_receipt_checked": "Eigener Beleg von LGR geprüft",
         "own_number_taken_back": "Falsche Nummer des Belegs von LGR entfernt",
+        "by_hand_taken_back": "Vermerk „von Hand gedruckt“ zurückgenommen",
         "receipt_by_hand": "Beleg von Hand am Gerät gedruckt",
         "receipt_came_out": "Ein Beleg ist gedruckt worden, den das Dokument nicht zeigt",
         "came_out_checked": "Gedruckter Beleg geprüft",

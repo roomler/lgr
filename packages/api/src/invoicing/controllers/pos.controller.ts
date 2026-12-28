@@ -17,7 +17,6 @@ import {
 import { SALE_CANCELLED, neverSent, resumeKeyedSale } from 'services/biz/cash-register/unsent-sale'
 import { cancelSale, keyIsRefused } from 'services/biz/cash-register/cancel-sale'
 import { unsentSales } from 'services/biz/cash-register/print-later'
-import { receiptAwayIn } from 'services/biz/cash-register/printer-away'
 import { saleInDoubt, saleProgress } from 'services/biz/cash-register/in-doubt'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { buildSessionReport, reportErrorCode, reportErrorRef, type SessionReport } from 'services/biz/cash-register/session-report'
@@ -39,7 +38,7 @@ import { IdempotencyError, clientKeyIs, readIdempotencyKey, requestHash, isDupli
 import { withVisibleTrails } from 'services/biz/access/price-trails'
 import { typedPriceRefusal } from 'services/biz/sales-lines'
 import {
-  assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, assertTillTender, deviceRefusal, findKeyedTillDocument, floatInItsOwnTurn, getFiscalContext, owesDeviceFloat, saleResponse, saleRetryContext, stornoDoor, tillContext, tillSettings, zIsTheDevices,
+  awayReceipt, assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, assertTillTender, deviceRefusal, findKeyedTillDocument, floatInItsOwnTurn, getFiscalContext, owesDeviceFloat, saleResponse, saleRetryContext, stornoDoor, tillContext, tillSettings, zIsTheDevices,
 } from '../lib/cash-register-till.js'
 
 // FR-21: the till's device, its receipts and the price a device is given live with the cash-register
@@ -761,7 +760,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
 
         const document = await tillSaleDocument({
           orgId, user, session: c.session!, baseCurrency: settings.baseCurrency, customerId: body.customerId,
-          lines: body.lines, totals: verified, payments: body.payments, printer: c.printer ?? null, away: c.printer ? null : await receiptAwayIn(orgId, session.warehouseId),
+          lines: body.lines, totals: verified, payments: body.payments, printer: c.printer ?? null, away: c.printer ? null : await awayReceipt(orgId, session.warehouseId, body.payments.map((p: any) => p.method)),
         })
         // The УНП is drawn AFTER this document exists (`runSaleSteps`), so of several requests racing
         // on one key, only the one whose insert wins ever draws one.
