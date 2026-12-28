@@ -381,6 +381,11 @@ impl Way {
         self.going().since.len()
     }
 
+    /// [`Way::on_the_way`], without those that are longer than `age` on their way (row 60).
+    pub fn on_the_way_for_less_than(&self, age: Duration) -> usize {
+        self.going().since.values().filter(|since| since.elapsed() < age).count()
+    }
+
     /// Since when the one that is longest on its way is.
     pub fn longest_on_the_way(&self) -> Option<Duration> {
         self.going().since.values().next().map(Instant::elapsed)

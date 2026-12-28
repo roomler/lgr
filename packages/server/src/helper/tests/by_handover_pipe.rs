@@ -45,7 +45,7 @@ async fn served_by(policy: crate::backoff::Policy) -> Served {
     let first = sup.serving().first(&serving, &mut spec.env, None);
     sup.set_way(crate::ingress::Upstream { port: serving.port, secret: serving.secret.clone() }.way());
     sup.serving().started(first);
-    sup.set_beside(crate::switch_asks::Beside { sup: Arc::downgrade(&sup), root: root.clone(), data: own.data.clone(), supervisor: own.home.clone(), mongo_uri: None, window: (0, 0) });
+    sup.set_beside(crate::switch_asks::Beside { sup: Arc::downgrade(&sup), root: root.clone(), data: own.data.clone(), supervisor: own.home.clone(), mongo_uri: None, window: (0, 24 * 60) });
     sup.set_front_info(serde_json::json!({}));
     sup.add(spec);
 
@@ -179,6 +179,34 @@ async fn two_processes_an_api_that_answers_nothing_is_handed_back_from() {
     assert!(made, "{asked:?}");
     assert_eq!(asked.iter().filter(|a| *a == "hand-over").count(), 1);
     s.serves(BEFORE).await;
+    s.shop.sup.shutdown().await;
+}
+
+/// Row 60: a run that held a window's last try is not waited for in the next one, nor by the stop; a receipt is, and what
+/// began since.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_processes_what_held_the_window_before_is_not_waited_for_in_this_one() {
+    let s = served().await;
+    let state = UpdateState::load(&s.root).unwrap();
+    let held = install::Preparing { held_at: Some(install::now_secs() - 40_000), held_in: "2027-01-15".into(), ..state.preparing.clone().unwrap() };
+    UpdateState { preparing: Some(held), ..state }.save(&s.root).unwrap();
+    let old = serde_json::json!({ "what": "run", "name": "never ends", "ms": 50_000_000 });
+    let new = serde_json::json!({ "what": "run", "name": "backup", "ms": 5000 });
+    let receipt = serde_json::json!({ "what": "fiscal", "name": "fiscal", "ms": 50_000_000 });
+    for holds in [new, receipt] {
+        s.tells(BEFORE, serde_json::json!({ "work": [old, holds], "begun": [old, holds] }));
+        let (made, _) = s.helper(|root, w| {
+            let lock = Lock::take(root, LET_GO).unwrap();
+            by_handover::switch(root, UpdateState::load(root).unwrap(), &Plan::Attempt { from: BEFORE.into() }, NEW, w, lock).map_err(|e| format!("{e:#}"))
+        }).await;
+        let why = made.unwrap_err();
+        assert!(why.contains(holds["name"].as_str().unwrap()) && !why.contains("never ends"), "{why}");
+        let p = UpdateState::load(&s.root).unwrap().preparing.unwrap();
+        assert_eq!((p.held.len(), p.held[0].name.as_str(), p.passes.is_some()), (1, holds["name"].as_str().unwrap(), true));
+        until("the one that stood by has ended", || async { s.shop.sup.status()["standby"]["state"] == "ended" }).await;
+    }
+    s.tells(BEFORE, serde_json::json!({ "work": [old], "begun": [old] }));
+    s.updates().await;
     s.shop.sup.shutdown().await;
 }
 

@@ -349,3 +349,30 @@ fn a_version_that_ran_clean_is_left_to_the_supervisor_until_it_fails() {
     assert!(!left(&not_named, true), "the pointer is a run's to move");
     assert!(!left(&UpdateState { serving: Some(Default::default()), ..s }, true));
 }
+
+/// Row 60: the record of what held a window's last try, and from when on it is passed over: in the next window, in each of
+/// its tries, and never in its own.
+#[test]
+fn what_held_a_window_is_passed_over_in_the_next() {
+    let (_dir, root) = a_pair();
+    let run = install::Held { what: "run".into(), name: "backup".into(), since: Some(1) };
+    let a_try = |day: &str, off: Off| {
+        let says = serde_json::json!({ "homeVersion": BEFORE, "updateWindow": day, crate::updates::RESTART_THAT_FOLLOWS: true });
+        switch_to_offered(&root, NEW, &Recorded { says, handed: Some(Err(off)), ..shop(&root, &[serves(BEFORE)]) }).unwrap_err();
+        prepared(&root).unwrap()
+    };
+    let held = || Off { held: vec![run.clone()], ..off("a backup runs") };
+    let now = install::now_secs();
+    for _ in 0..2 {
+        let p = a_try("2027-01-15", held());
+        assert!(p.held_in == "2027-01-15" && p.held_at.is_some_and(|at| at >= now) && p.passes.is_none());
+    }
+    // One that failed otherwise keeps the record.
+    let p = a_try("2027-01-15", off("it exited"));
+    let at = p.held_at;
+    assert!(at.is_some() && p.held.is_empty());
+    for _ in 0..2 {
+        let p = a_try("2027-01-16", held());
+        assert_eq!((p.passes, p.held_in.as_str()), (at, "2027-01-16"));
+    }
+}

@@ -27,6 +27,13 @@ pub struct Beside {
     pub window: (u32, u32),
 }
 
+impl Beside {
+    pub fn window_now(&self) -> Option<String> {
+        let (date, minutes) = crate::updates::local_now()?;
+        crate::updates::window_day(date, minutes, self.window).map(|day| day.to_string())
+    }
+}
+
 /// What is left of the update window, minutes past midnight each: the marked steps' time (row 5).
 fn left(now: Option<u32>, (start, end): (u32, u32)) -> Duration {
     let minutes = now.filter(|m| crate::updates::in_window(*m, (start, end))).map_or(0, |m| (end + 24 * 60 - m) % (24 * 60));

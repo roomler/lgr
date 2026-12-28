@@ -148,7 +148,7 @@ fn judge(world: &dyn World, start: u64) -> Option<String> {
 }
 
 /// The state after a handover that was not made: no mark, and what is known of the try.
-fn called_off(state: &UpdateState, version: &str, off: &Off) -> UpdateState {
+fn called_off(state: &UpdateState, version: &str, off: &Off, day: Option<&str>) -> UpdateState {
     let mut s = state.clone();
     if let Some(a) = s.attempting.take_if(|a| a.version == version) {
         s.current = a.from;
@@ -162,12 +162,14 @@ fn called_off(state: &UpdateState, version: &str, off: &Off) -> UpdateState {
         s.record_failure(version, &format!("told to serve in a handover, it failed {failed_to_serve} times, the last: {}", off.why));
         return s;
     }
-    s.preparing = Some(install::Preparing { version: version.into(), handover: !off.restart, why: off.why.clone(), tries, held: off.held.clone(), failed_to_serve, switched: false });
+    // Row 60: a try that failed otherwise says nothing of what held the ones before it.
+    let (held_at, held_in) = if off.held.is_empty() { (was.held_at, was.held_in) } else { (Some(install::now_secs()), day.unwrap_or_default().into()) };
+    s.preparing = Some(install::Preparing { version: version.into(), handover: !off.restart, why: off.why.clone(), tries, held: off.held.clone(), held_at, held_in, passes: was.passes, failed_to_serve, switched: false });
     s
 }
 
-fn not_made(root: &Root, state: &UpdateState, version: &str, off: &Off) -> Result<Switch> {
-    called_off(state, version, off).save(root)?;
+fn not_made(root: &Root, state: &UpdateState, version: &str, off: &Off, world: &dyn World) -> Result<Switch> {
+    called_off(state, version, off, world.says()["updateWindow"].as_str()).save(root)?;
     anyhow::bail!("not switched to: {version} was not handed over to: {}", off.why)
 }
 
@@ -185,14 +187,14 @@ pub(super) fn switch(root: &Root, decided: UpdateState, plan: &Plan, version: &s
         return Ok(Switch::Overtaken);
     }
     if let Err(off) = stood {
-        return not_made(root, &decided, version, &off);
+        return not_made(root, &decided, version, &off, world);
     }
     // The gate once more. ⚠ Not its question of memory: the second API it asks room for is there already.
     if let HandoverGate::Closed(reason) = world.handover_gate() {
         tracing::info!(version, %reason, "stood by, and not handed over to now: a later chance tries again");
         return Ok(Switch::NotNow);
     }
-    let marked = UpdateState { preparing: decided.preparing.clone(), ..install::apply(&decided, version, plan, "helper") };
+    let marked = UpdateState { preparing: decided.preparing.clone().map(|p| p.in_window(world.says()["updateWindow"].as_str())), ..install::apply(&decided, version, plan, "helper") };
     marked.save(root)?;
     tracing::info!(version, "handing over to an update");
     let answer = world.hand_over_api();
@@ -229,7 +231,7 @@ pub(super) fn settle_the_mark(root: &Root, marked: &UpdateState, off: Option<Off
     if serves.is_none() {
         return back_to_the_one_before(root, marked, &attempt, &Off { why: format!("{} (the supervisor does not say which version serves)", off.why), ..off }, world.running(), world);
     }
-    not_made(root, marked, version, &off).map(|_| ())
+    not_made(root, marked, version, &off, world).map(|_| ())
 }
 
 fn point(root: &Root, version: &str, world: &dyn World) -> bool {
@@ -305,7 +307,7 @@ pub(super) fn handed_back(root: &Root, left: &str, pointed: Result<()>, world: &
 /// `stop`: something runs. A service that does not run is left to whoever starts it.
 fn back_to_the_one_before(root: &Root, marked: &UpdateState, attempt: &Attempt, off: &Off, stop: bool, world: &dyn World) -> Result<()> {
     let data = data_dir()?;
-    called_off(marked, &attempt.version, off).save(root)?;
+    called_off(marked, &attempt.version, off, world.says()["updateWindow"].as_str()).save(root)?;
     if let Some(pointed) = stop.then(|| back(root, &attempt.from, &attempt.version, world)).flatten() {
         handed_back(root, &attempt.version, pointed, world)?;
     } else if stop {

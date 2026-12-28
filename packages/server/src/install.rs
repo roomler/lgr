@@ -591,6 +591,15 @@ pub struct Preparing {
     /// FR-20.138: what held the last try, and since when it runs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<Held>,
+    /// FR-20.139 (row 60): when the last try that something held was called off, and the update window it was in, by the
+    /// day that began on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_at: Option<i64>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub held_in: String,
+    /// What began by then held a whole window: this window's drains do not count it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passes: Option<i64>,
     /// How many times it exited or fell silent once told to serve.
     #[serde(skip_serializing_if = "is_zero")]
     pub failed_to_serve: u32,
@@ -607,6 +616,17 @@ pub struct Held {
     pub name: String,
     /// Unix seconds; None where the API gives it no time.
     pub since: Option<i64>,
+}
+
+impl Preparing {
+    /// FR-20.139 (row 60): a try in the update window of `day` begins. What was still at work at the last call-off of a
+    /// window before is not waited for any more, in every try of this one.
+    pub fn in_window(mut self, day: Option<&str>) -> Self {
+        if day.is_some_and(|day| !self.held_in.is_empty() && self.held_in != day) {
+            (self.passes, self.held_at, self.held_in) = (self.held_at, None, String::new());
+        }
+        self
+    }
 }
 
 impl UpdateState {

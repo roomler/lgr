@@ -520,6 +520,8 @@ pub struct Halted {
 
 struct Halt {
     grace: Duration,
+    /// What it is stopped in spite of.
+    past: crate::handover::Past,
     /// `Err`: it goes on, and this is at work in it.
     stopped: tokio::sync::oneshot::Sender<Result<(), Vec<serde_json::Value>>>,
     let_go: tokio::sync::oneshot::Receiver<std::convert::Infallible>,
@@ -695,8 +697,8 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
                         let mut handover = None;
                         let cmd = match cmd {
                             Some(Ctl::Halt(h)) => match running.stop_if_idle(&spec.stop).await {
-                                child::IfIdle::AtWork(work) => {
-                                    let _ = h.stopped.send(Err(work));
+                                child::IfIdle::AtWork(work) if work.is_empty() || !h.past.leaves(work.clone()).is_empty() => {
+                                    let _ = h.stopped.send(Err(h.past.leaves(work)));
                                     continue;
                                 }
                                 said => {
@@ -1200,6 +1202,8 @@ impl Supervisor {
             // B52: the version whose API serves, the home's own until a handover makes them two. Null before the round's
             // first API is started. ⚠ Whether it serves now is `api.ok`.
             "apiVersion": self.serving.api().map(|a| a.version),
+            // FR-20.139: the update window it is now, by the day that began on; null outside one.
+            "updateWindow": self.beside.lock().unwrap().as_ref().and_then(crate::switch_asks::Beside::window_now),
             "waitsForRestart": self.home.lock().unwrap().as_ref().and_then(|(home, root)| waits_for_restart(root.as_ref().and_then(|r| crate::install::UpdateState::load(r).ok()).as_ref(), &self.serving.version(), home)),
             // B52: the API that stands by beside the one that serves, or why the last did not. Null: none was asked for.
             "standby": self.standby_report(),
@@ -1398,10 +1402,10 @@ impl Supervisor {
     /// B52: stop the child `name`, and have its keeper wait until the answer is let go or another is given to it. An API at
     /// work is not stopped: `Err` says what it does. `grace` is its time while nothing fiscal is seen
     /// ([`child::StopGrace::in_a_handover`]). `None` while the server stops.
-    pub async fn halt(&self, name: &str, grace: Duration) -> Option<Result<Halted, Vec<serde_json::Value>>> {
+    pub async fn halt(&self, name: &str, grace: Duration, past: crate::handover::Past) -> Option<Result<Halted, Vec<serde_json::Value>>> {
         let ctl = self.children.lock().unwrap().iter().find(|k| k.status.lock().unwrap().name == name).and_then(|k| k.ctl.clone())?;
         let ((stopped, is_stopped), (hold, let_go)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel());
-        ctl.send(Ctl::Halt(Halt { grace, stopped, let_go })).await.ok()?;
+        ctl.send(Ctl::Halt(Halt { grace, past, stopped, let_go })).await.ok()?;
         Some(is_stopped.await.ok()?.map(|()| Halted { _let_go: hold }))
     }
 
@@ -2550,7 +2554,7 @@ mod tests {
         for (script, state, failures) in [("exit 3", "waiting", Some(2)), ("exit 7", "stopped", Some(0))] {
             let sup = Supervisor::start(vec![shell(API_CHILD, script)], SLOW);
             wait_for(&sup, |s| s["children"][0]["state"] == state && s["children"][0]["failures"].as_u64() >= failures).await;
-            let halted = tokio::time::timeout(Duration::from_secs(5), sup.halt(API_CHILD, GRACE)).await.expect("it answers");
+            let halted = tokio::time::timeout(Duration::from_secs(5), sup.halt(API_CHILD, GRACE, Default::default())).await.expect("it answers");
             let halted = halted.expect("the server does not stop").unwrap_or_else(|work| panic!("{work:?}"));
             let starts = sup.starts(API_CHILD);
             assert!(sup.restart(API_CHILD).await.ok, "one on its way already when the handover began");
@@ -2569,7 +2573,7 @@ mod tests {
     async fn a_keeper_that_is_let_go_as_the_server_stops_starts_nothing() {
         let sup = Supervisor::start(vec![sleeper("api")], FAST);
         wait_for(&sup, |s| s["children"][0]["state"] == "running").await;
-        let halted = sup.halt("api", GRACE).await.unwrap().unwrap_or_else(|work| panic!("{work:?}"));
+        let halted = sup.halt("api", GRACE, Default::default()).await.unwrap().unwrap_or_else(|work| panic!("{work:?}"));
         let status = sup.children.lock().unwrap()[0].status.clone();
         drop(halted);
         sup.shutdown().await;

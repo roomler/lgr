@@ -264,6 +264,29 @@ impl Drop for Hold {
     }
 }
 
+/// FR-20.139 (row 60): what a drain does not count, since it held every try of the update window before: what began by this
+/// unix second. It is cut by the stop, as any stop cuts it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Past(Option<i64>);
+
+impl Past {
+    fn of(state: Option<anyhow::Result<UpdateState>>, version: &str) -> Self {
+        Past(state.and_then(Result::ok).and_then(|s| s.prepared(version)?.passes))
+    }
+
+    fn age(self) -> Option<Duration> {
+        self.0.map(|by| Duration::from_secs(u64::try_from(crate::install::now_secs() - by).unwrap_or(0)))
+    }
+
+    /// What is left of `work`. ⚠ Only a scheduled run, a background task and a request are ever left out: never a receipt,
+    /// nor a move, nor what has no time to tell it by.
+    pub fn leaves(self, work: Vec<Value>) -> Vec<Value> {
+        let Some(age) = self.age() else { return work };
+        let past = |w: &Value| matches!(w["what"].as_str(), Some("run" | "task" | "request")) && w["ms"].as_u64().is_some_and(|ms| Duration::from_millis(ms) >= age);
+        work.into_iter().filter(|w| !past(w)).collect()
+    }
+}
+
 /// How a drain ended that was not called off.
 #[derive(Debug, PartialEq)]
 enum Drained {
@@ -280,10 +303,11 @@ enum Seen {
 
 /// One look: the requests on their way first, then what the API says, then the requests again. An answer counts only when
 /// both counts were zero around it, and only from an API whose schedulers are still paused.
-async fn look(way: &Way, api: &Asked, first: bool) -> Result<Seen, CalledOff> {
+async fn look(way: &Way, api: &Asked, first: bool, past: Past) -> Result<Seen, CalledOff> {
     let on_the_way = || {
         let ms = way.longest_on_the_way().map(|t| t.as_millis() as u64);
-        (way.on_the_way() > 0).then(|| Seen::AtWork(vec![json!({ "what": "request", "name": "on its way to the API", "ms": ms })]))
+        let count = past.age().map_or_else(|| way.on_the_way(), |age| way.on_the_way_for_less_than(age));
+        (count > 0).then(|| Seen::AtWork(vec![json!({ "what": "request", "name": "on its way to the API", "ms": ms })]))
     };
     if let Some(busy) = on_the_way() {
         return Ok(busy);
@@ -307,7 +331,12 @@ async fn look(way: &Way, api: &Asked, first: bool) -> Result<Seen, CalledOff> {
         no_move(api).await?;
     }
     if !idle {
-        return Ok(Seen::AtWork(work));
+        // One that is counted and not named could be anything.
+        let named = said["count"].as_u64() == Some(work.len() as u64);
+        let left = past.leaves(work);
+        if !left.is_empty() || !named {
+            return Ok(Seen::AtWork(left));
+        }
     }
     Ok(on_the_way().unwrap_or(Seen::Empty))
 }
@@ -315,7 +344,7 @@ async fn look(way: &Way, api: &Asked, first: bool) -> Result<Seen, CalledOff> {
 /// The drain (the design's step 8): two empty looks in a row, `every` apart. ⚠ One is not enough: a request whose client
 /// went may wait unread in the API's socket.
 #[allow(clippy::too_many_arguments)]
-async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, back: bool, taken: &mut Taken, version: &str, limits: &Limits) -> Result<Drained, CalledOff> {
+async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, (back, past): (bool, Past), taken: &mut Taken, version: &str, limits: &Limits) -> Result<Drained, CalledOff> {
     let mut exited = std::pin::pin!(taken.exited());
     let ends = Instant::now() + limits.drain;
     let mut empty = false;
@@ -340,7 +369,7 @@ async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, back: bool,
             // The one that stands by too: nobody is held for an API that is gone.
             _ = &mut exited => return Err(gone(version)),
             changed = changed() => return changed,
-            seen = tokio::time::timeout_at(ends, look(way, api, !empty)) => seen,
+            seen = tokio::time::timeout_at(ends, look(way, api, !empty, past)) => seen,
         };
         match seen {
             Ok(Ok(Seen::Empty)) if empty => return Ok(Drained::Empty),
@@ -350,7 +379,7 @@ async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, back: bool,
             Err(_) => {}
         }
         if Instant::now() + limits.every >= ends {
-            let held = named_by_the_api(api, held).await;
+            let held = named_by_the_api(api, held, past).await;
             return Err(CalledOff::attempt(format!("something was still at work after {} s: {}", limits.drain.as_secs_f32(), names(&held))).holding(held));
         }
         tokio::time::sleep(limits.every).await;
@@ -359,12 +388,12 @@ async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, back: bool,
 
 /// What held the drain to its end, with what the API itself says is at work, a receipt first: the ingress counts the sale
 /// it is printed for as a request, and has no name for it. The shop is held for no more than [`NAMING`] by the ask.
-async fn named_by_the_api(api: &Asked, held: Vec<Value>) -> Vec<Value> {
+async fn named_by_the_api(api: &Asked, held: Vec<Value>, past: Past) -> Vec<Value> {
     if held.iter().any(|w| w["what"] != "request") {
         return held;
     }
     let said = tokio::time::timeout(NAMING, api.ask("GET", "/work")).await;
-    let mut all = said.ok().and_then(Result::ok).and_then(|v| v["work"].as_array().cloned()).unwrap_or_default();
+    let mut all = past.leaves(said.ok().and_then(Result::ok).and_then(|v| v["work"].as_array().cloned()).unwrap_or_default());
     all.extend(held);
     all.sort_by_key(|w| w["what"] != "fiscal");
     all.dedup();
@@ -416,6 +445,7 @@ pub async fn run(sup: &Supervisor, version: &str, take: impl Future<Output = Res
     let api = Asked { socket, secret };
     let way = sup.way().ok_or_else(|| CalledOff::attempt("no ingress is open yet"))?;
     let back = marked(sup.update_state(), version, &sup.serving().version())?;
+    let past = Past::of(sup.update_state(), version);
     let Some((runs, start)) = sup.child_now(API_CHILD).filter(|(runs, _)| *runs || back) else { return Err(CalledOff::attempt("the API does not run")) };
     match no_move(&api).await {
         // A way back is owed though the API that failed says nothing: nothing can be waited for then.
@@ -442,14 +472,14 @@ pub async fn run(sup: &Supervisor, version: &str, take: impl Future<Output = Res
 
     at(report, "draining");
     let hold = Hold::on(way.clone(), report.clone());
-    let drained = if answers { drain(sup, &way, &api, start, back, &mut taken, version, limits).await } else { Ok(Drained::Gone) };
+    let drained = if answers { drain(sup, &way, &api, start, (back, past), &mut taken, version, limits).await } else { Ok(Drained::Gone) };
     let stopped = match drained {
         Ok(drained) => {
             if drained == Drained::Gone {
                 tracing::warn!("the API that runs exited by itself, or does not answer: the handover goes on");
             }
             at(report, "stopping");
-            match sup.halt(API_CHILD, limits.grace).await {
+            match sup.halt(API_CHILD, limits.grace, past).await {
                 Some(Ok(halted)) => Ok(halted),
                 Some(Err(work)) => Err(CalledOff::attempt(format!("something began before it was asked to stop: {}", names(&work))).holding(work)),
                 None => Err(CalledOff::attempt("this server is stopping")),
