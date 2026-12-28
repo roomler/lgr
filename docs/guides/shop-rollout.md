@@ -19,10 +19,10 @@ Signed by the engineer. One line that is not true moves the date.
 
 | # | What | Who | How it is seen |
 |---|---|---|---|
-| 1 | A PC for the server: Windows 10 or 11 **Pro**, x86-64 with AVX, at least 8 GB, an SSD with 20 GB free, BitLocker on | Engineer | `lgr-server preflight`; BitLocker's page |
+| 1 | A PC for the server: Windows 10 or 11 **Pro**, x86-64 with AVX, at least 8 GB, an SSD with 20 GB free, BitLocker on | Engineer | Windows' About page and BitLocker's; any Intel Core or AMD Ryzen has AVX, an old Celeron or Atom has not. The installer asks all but BitLocker again on the setup day, and installs nothing on a PC that falls short |
 | 2 | It never sleeps, stands on a UPS, and is no till | Engineer | Windows' power settings |
 | 3 | A fixed address: a reservation in the router. An address set by hand in Windows must be outside the router's range | Engineer | [Another machine with this server's address](server-install.md#another-machine-with-this-servers-address) |
-| 4 | Tills and server on one network, port 443 open outwards, no guest network between them | Engineer | a till opens the server's page |
+| 4 | Tills and server on one network, port 443 open outwards, no guest network between them | Engineer | `ipconfig` names one default gateway on the PC and on each till; on the PC `Test-NetConnection lgrai.app -Port 443` says True. That a till reaches the server is seen on the setup day, step 3 |
 | 5 | A second disk or a USB drive for the backups, and one more that leaves the shop every month | Admin | on the table |
 | 6 | Every till runs the current LGR Desktop | Engineer | the Desktops page |
 | 7 | **The organization holds no employees, contracts or payroll.** They stay on lgrai.app, and the move refuses an organization that has them. Where they live instead is decided, and done, before the setup day | Operator | the move's own check, "The organization holds no payroll or employees' personal data" |
@@ -31,6 +31,7 @@ Signed by the engineer. One line that is not true moves the date.
 | 10 | The accountant knows the evening and confirms that numbers come from one place, the server | Admin | in writing |
 | 11 | What НАП must be told about the software's change is agreed with the accountant, with its date | Admin | in writing |
 | 12 | **The paper receipt book** (кочан), stamped and numbered, in the drawer of every till | Admin | seen, section 6 |
+| 13 | Whoever presses the move's buttons is a person **of the organization**, whose role may manage its servers. An operator who is no member has no such page | Admin | they open Servers and see "Add a server" |
 
 ### The evening the books leave the shop
 
@@ -41,11 +42,11 @@ done. The method, each command and what a refusal means are in
 
 | # | What | Who | How it is seen | Measured |
 |---|---|---|---|---|
-| 1 | Before the evening: the books' new home, which is no store, stands filled beside the shop, and the proof of it was read | Operator | the dry run names nothing but the missing bundle | |
+| 1 | Before the evening: the books' new home, which is no store, stands filled beside the shop, and the proof of it was read | Operator | the dry run says "the same" of every part, and names nothing in the way but the missing backup and bundle | |
 | 2 | The last import into both, and a backup of the new home begun after it | Operator | "completed" on its Backups page | |
-| 3 | The sealed bundle of the shop, opened again with the key, and a copy off the cluster | Operator | the tool's own last line; the copy's size | |
-| 4 | The dry run, read whole | Operator | "Nothing stands in the way." Anything else ends the evening here, with nothing changed | |
-| 5 | The books taken out of the shop, and the link switched to the new home | Operator | "left of the books: 0"; the link's dry run says "already" | |
+| 3 | The sealed bundle of the shop, opened again with the key | Operator | the tool's own last line | |
+| 4 | The dry run with `--list`, read whole. Then **both files, the bundle and the list, copied off the cluster**, and the checksum of each taken from its copy | Operator | "Nothing stands in the way.", and each copy's checksum begins with the 8 characters the tool printed. Anything else ends the evening here, with nothing changed | |
+| 5 | The books taken out of the shop, by the two checksums of the copies, and the link switched to the new home | Operator | "left of the books: 0"; the link's dry run says "already" | |
 | 6 | The preflight of the move | Operator | the checks of the books and of the personal data pass | |
 
 Begin it only if it ends before the night's jobs, at 04:00. The way back is the old link and the same import again,
@@ -58,11 +59,14 @@ linked, not on the evening: every line that fails is work for a day, not for a n
 
 The shop trades on lgrai.app all day; nothing of it waits for this work.
 
+Every command here is typed on the server, in PowerShell opened as administrator. `lgr-server` is
+`& "C:\Program Files\LGR Server\installer\lgr-server.exe"`.
+
 | # | Hour | Step | Who | Done when | Measured |
 |---|---|---|---|---|---|
 | 1 | 09:00 | The package checked and installed ([Windows](server-install.md#windows)) | Engineer | `lgr-server status` lists its children as running | |
 | 2 | 10:00 | `lgr-server setup-token`; on its page the server is registered at **Full**, with a one-time code from the Servers page | Engineer, Admin | the Servers page shows it active, at Full | |
-| 3 | 10:30 | On the same page: LAN access on, the folder on the backup drive | Engineer | `https://<server>:4443` answers from a till | |
+| 3 | 10:30 | The server opened to the tills, and a folder made on the backup drive: [four commands](#the-server-opened-to-the-tills). The setup page stays at "2. The organization" until the evening | Engineer | a browser on **each till** opens `https://<the server's address>:4443/api/ready`, warns of the certificate, and then shows `{"ready":true}` | |
 | 4 | 11:00 | A backup of the organization made and downloaded on lgrai.app, and its file **opened on a spare PC** with an LGR Server of its own, air-gapped ([how](#a-backup-opened-on-a-spare-pc)) | Engineer, Admin | Backups reads it there and names the organization and its counts; the spare is kept for the evening | |
 | 5 | 11:30 | "Address on the internet" asked for on the Servers page, and approved | Admin, Operator | it is approved; it answers from the server only after the move | |
 | 6 | 12:00 | Each person sets a **local password** on lgrai.app (Account, "Servers in your shops"), and whoever sells a PIN | Staff | the move's check names nobody | |
@@ -72,7 +76,25 @@ The shop trades on lgrai.app all day; nothing of it waits for this work.
 A server that waits linked for two days is normal. Look at it once on each of them.
 
 ⚠ Before the move the shop's server holds no organization, so a backup made on it now has nothing in it. Its own
-first backup is step 9 of the evening, and that file is opened on the spare the same way.
+first backup is step 10 of the evening, and that file is opened on the spare the same way.
+
+### The server opened to the tills
+
+The setup page asks for LAN access only once the organization is on the server, so today it is set in the settings
+file. It has to be on **before** the move: lgrai.app then tells each till by itself where the server is.
+
+```powershell
+Add-Content C:\ProgramData\LGR\config\api.env 'LAN_INGRESS=on'
+Restart-Service LGRServer
+```
+
+Half a minute later `lgr-server status` lists its children as running again. The backup's folder, here on the drive `E:`,
+is made with the right to write in it, and is chosen on the page on the evening:
+
+```powershell
+New-Item -ItemType Directory E:\LGRBackup
+icacls E:\LGRBackup /grant 'NT SERVICE\LGRServer:(OI)(CI)M'
+```
 
 ### A backup opened on a spare PC
 
@@ -88,7 +110,8 @@ first backup is step 9 of the evening, and that file is opened on the spare the 
 
 ## 3. The evening of the move
 
-A Saturday with no trade on the Sunday. Booked from closing (here 19:00). Nobody sells from step 1 to step 7.
+A Saturday with no trade on the Sunday. Booked from closing (here 19:00). Nobody sells from step 1 to step 8.
+LGR Desktop stays open on every till, and the setup page open on the server.
 
 | # | Hour | Step | Who | Done when | Measured |
 |---|---|---|---|---|---|
@@ -96,16 +119,31 @@ A Saturday with no trade on the Sunday. Booked from closing (here 19:00). Nobody
 | 2 | 19:15 | **The last numbers written on paper**: last invoice, note and cash sale; for each fiscal device its last receipt and УНП | Engineer | the sheet is signed | |
 | 3 | 19:30 | A backup of the organization on lgrai.app | Operator | it is listed as completed | |
 | 4 | 19:45 | Servers page, "Move here", the checks read, "Start the move" | Admin | "Done: the organization is written on the server now" | |
-| 5 | after 4 | Each till paired with the server, a code each | Engineer | the till's window opens from the server | |
-| 6 | after 5 | On one till, **with the internet cable out of the router**: sign in with the local password, open a session, one sale with its receipt, its storno, close | Engineer, Staff | two receipts, and the session's Z | |
-| 7 | after 6 | The cable back. From a phone on mobile data: the shop's address, "Sign in with LGR", an old invoice and the test sale | Admin | both are there | |
-| 8 | after 7 | The next number of each series is one above the sheet of step 2, or above the test sale | Engineer | compared, line by line | |
-| 9 | after 8 | A backup on the server, to the drive; its file opened on the spare PC, which is then wiped | Engineer | completed, with today's date; the spare names the organization and its counts | |
+| 5 | after 4 | Each till goes to the server by itself: LGR Desktop starts again, nobody types a code. One that still says "Pair with the server" after five minutes gets its code in step 6 | Engineer | the till's window opens from the server | |
+| 6 | after 5 | **[Setup finished](#setup-finished)** on the server's own page: the backup folder, a code for a till that stayed behind, "Finish setup" | Engineer, Admin | the page says "Setup is complete." | |
+| 7 | after 6 | On one till, **with the internet cable out of the router**: sign in with the local password, open a session, one sale with its receipt, its storno, close | Engineer, Staff | two receipts, and the session's Z | |
+| 8 | after 7 | The cable back. From a phone on mobile data: the shop's address, "Sign in with LGR", an old invoice and the test sale | Admin | both are there | |
+| 9 | after 8 | The next number of each series is one above the sheet of step 2, or above the test sale | Engineer | compared, line by line | |
+| 10 | after 9 | A backup on the server, to the drive; its file opened on the spare PC, which is then wiped | Engineer | completed, with today's date; the spare names the organization and its counts | |
 
 **The two stops of the evening.**
 - **22:00:** if step 4 is not done, "Abort the move". The organization stays on lgrai.app, the shop opens on
   Monday as on any other day, and the reserve date is taken.
-- **After step 8:** any line that does not agree is the first criterion of section 5. Move back the same evening.
+- **After step 9:** any line that does not agree is the first criterion of section 5. Move back the same evening.
+
+### Setup finished
+
+Until this is done the shop's address on the internet answers nobody (step 8), and nobody may restore a backup on the server.
+The page went on by itself when the organization arrived. If it was closed, `lgr-server setup-token` prints its link.
+
+1. **"3. LAN access and backup"**: leave the tills' access on, type the folder of the setup day (`E:\LGRBackup`), press
+   "Apply". The page says at once if the server cannot write there. It starts again, about half a minute.
+2. **"4. Pair the first till"**, only for a till that stayed behind: sign in with the administrator's **local** password,
+   "Make a pairing code", and type it on that till within 10 minutes. One code for each.
+3. **"5. Finish"**, once every till opens from the server: "Finish setup". The server starts again without the page.
+
+A till that is found missing after that gets its code on the Desktops page of a till that is on the server already. If no
+till is, `lgr-server setup reset` opens the page again; finish it once more after.
 
 ## 4. The first trading days
 
@@ -130,17 +168,17 @@ A Saturday with no trade on the Sunday. Booked from closing (here 19:00). Nobody
 |---|---|---|---|
 | Before "Start the move" | "Remove" the server on the Servers page | nothing: the shop never left lgrai.app | |
 | While it moves | "Abort the move" | nothing: it stays on lgrai.app | |
-| After the move, **as long as the server works** | Close the tills, "Move back to lgrai.app". Its checks want the server connected, its copy whole and the numbering not locked | an evening; the tills are paired with lgrai.app again | |
+| After the move, **as long as the server works** | Close the tills, "Move back to lgrai.app". Its checks want the server connected, its copy whole and the numbering not locked | an evening; the tills go back by themselves, as they came. One that does not is paired with lgrai.app by a code from its Desktops page | |
 | After a move back | The move to the same server again, once the cause is found. Nothing on the server is deleted by hand | an evening | |
-| The server is **destroyed** | "Promote lgrai.app's copy" [Operator], at once | what the server had not sent yet, see below | |
+| The server is **destroyed** | "Promote lgrai.app's copy", at once: the Operator decides it, a person of section 1, line 13 presses it | what the server had not sent yet, see below; and **every till is paired again by hand**, a code each from lgrai.app's Desktops page: a dead server sends no till anywhere | |
 | The server is **switched off** and stays so | The same, after 24 hours of silence | the same | |
 
 There is no day after which the move back stops being possible. What ends it is a server that no longer works.
 
 ⚠ **A promotion can lose sales and can give a number twice.** Before the first document on lgrai.app: read
-the last numbers from the paper and the last receipt from each fiscal device, and record them on the
-status page. Numbering stays locked until that is done. A server that comes back later locks itself out; do
-not switch it on "to look".
+the last numbers from the paper and the last receipt from each fiscal device, and record them on lgrai.app's
+**Servers page**, "Record the last numbers issued at the site". Numbering stays locked until that is
+done. A server that comes back later locks itself out; do not switch it on "to look".
 
 ⚠ **An older version of the server is not a way back for the shop.** It returns the program, not the
 organization, and has limits of its own. The operator decides it, never the shop.
