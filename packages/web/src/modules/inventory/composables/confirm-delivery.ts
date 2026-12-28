@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { confirmMovement as confirm, deleteMovement } from '../api/movements'
+import { confirmMovement as book, deleteMovement } from '../api/movements'
 
 /** #1763: a delivery booked from a paper of Files (`doc-import/types.ts#HandDelivery`). */
 export interface BookedDelivery { id: string; number: string; date: string; supplier: string | null; warehouse: string | null; quantity: number; articles: number }
@@ -15,13 +15,13 @@ export const paperBooked = ref<{ deliveries: BookedDelivery[]; answer: (says: De
  */
 export async function confirmMovement(id: string, body: { createCount?: boolean }): Promise<'common.completedSuccessfully' | 'warehouse.paperBooked.deleted'> {
   try {
-    await confirm(id, body)
+    await book(id, body)
   } catch (e: any) {
     const said = e?.response?.data
     if (said?.code !== 'delivery_booked') throw e
     const says = await new Promise<DeliveryAnswer>((resolve) => { paperBooked.value = { deliveries: said.deliveries, answer: resolve } })
     paperBooked.value = null
-    if (says === 'another') await confirm(id, { ...body, anotherDelivery: true })
+    if (says === 'another') await book(id, { ...body, anotherDelivery: true })
     else if (says === 'same') { await deleteMovement(id); return 'warehouse.paperBooked.deleted' }
     else throw e
   }
