@@ -558,7 +558,8 @@ async function runBeside(opts: RunOptions): Promise<RunResult> {
       }
       const durationMs = Date.now() - startedAt.getTime()
       if (p.does === 'again') {
-        await coll.updateOne({ _id: m.id }, { $set: { ranFrom: startedAt } })
+        // One a failed version left is this version's from here on: once finished it would else be run whole at its next start.
+        await coll.updateOne({ _id: m.id }, { $set: { ranFrom: startedAt, ...(failed.has(rec!.appVersion) ? { appVersion } : {}) } })
         result.caughtUp!.push(m.id)
       } else if (p.again) {
         await coll.updateOne({ _id: m.id }, {

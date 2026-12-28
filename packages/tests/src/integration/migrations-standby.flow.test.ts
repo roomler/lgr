@@ -426,6 +426,37 @@ describe('FR-20.140: a version named for its next start runs its marked steps wh
   }
 })
 
+describe('FR-20.140: a step a failed version left unfinished is the version\'s that finishes it', () => {
+  const docs = () => db().collection('t_taken')
+  afterEach(async () => { await docs().drop().catch(() => undefined) })
+
+  // Named to it still, the record would have the next start run the step whole, with the shop closed for it.
+  it('its next start runs nothing', async () => {
+    const runs: Array<Date | undefined> = []
+    const fill: Migration = { id: '0001-fill', description: 'fills b', beside: true, async up(ctx) { runs.push(ctx.since) } }
+    const failed = { LGR_MIGRATIONS_FAILED_VERSIONS: '0.1.19' }
+    const start = (v: string, env: Record<string, string>, standby: boolean) => {
+      forgetStartMigrations()
+      return migrateAtStart({ db: db(), env: { LGR_MIGRATIONS_CONTRACT: 'hold', LGR_SERVER_VERSION: v, ...env }, scope: async () => ({}), log: () => {}, warn: () => {}, migrations: [fill], ...(standby ? { standby: true } : {}) })
+    }
+    // Told to serve, and exited: never finished, and failed.
+    await start('0.1.19', {}, true)
+    await runMarkedAgain()
+    // Of a version that did not fail it stays, whoever runs it again.
+    await start('0.1.21', {}, true)
+    expect((await record('0001-fill')).appVersion).toBe('0.1.19')
+
+    await start('0.1.20', failed, true)
+    await runMarkedAgain()
+    await finishMarkedSteps({ db: db(), migrations: [fill] })
+    expect(runs.slice(1).every(since => since instanceof Date)).toBe(true)
+    expect(await record('0001-fill')).toMatchObject({ appVersion: '0.1.20', finishedAt: expect.any(Date) })
+    runs.length = 0
+    await start('0.1.20', failed, false)
+    expect(runs).toEqual([])
+  })
+})
+
 describe('B51: the second run of a marked step is bounded by what was written since the first', () => {
   /** A fill the version before cannot write: `b`, from `a`. Found by `updatedAt`, the time field its index holds. */
   const fill: Migration = {
