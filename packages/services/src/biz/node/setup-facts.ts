@@ -5,8 +5,10 @@
  * - **The orgs homed here**, each with its owner and its admins: setup's last step makes them
  *   `BACKUP_SYS_ADMINS` ("the first admin, so restore works"), and refuses to finish while there is
  *   none (an Air-gapped master creates one on the console; a linked one has it moved here).
- * - **How many desktops are paired**: the page warns before finishing with none, since after setup
- *   only a paired till (or `lgr-server setup reset`) can pair another.
+ * - **How many desktops are paired with this server**: the page warns before finishing with none, since after setup
+ *   only a paired till (or `lgr-server setup reset`) can pair another. ⚠ The ones this server has HEARD from
+ *   (`lastSeenAt`, a node's own field, which no move carries; a pairing sets it), never the rows (#1738): they move with
+ *   the organisation, so a till that has not followed yet would count as one that is here.
  *
  * ⚠ Addresses and an active flag only: never a password hash, a token, or anything a page could
  * replay. The console shows these to the person who holds the setup token, on the server itself.
@@ -36,7 +38,7 @@ export async function setupFacts(): Promise<SetupFacts> {
     .sort({ createdAt: 1 })
     .lean()
     .exec()
-  const desktops = await Desktop.countDocuments({ status: 'active', orgId: { $in: ids } }).exec()
+  const desktops = await Desktop.countDocuments({ status: 'active', orgId: { $in: ids }, lastSeenAt: { $type: 'date' } }).exec()
   const person = (p: any): SetupPerson => ({ email: String(p.email ?? ''), active: !!p.isActive })
   return {
     orgs: orgs.map((o: any) => {

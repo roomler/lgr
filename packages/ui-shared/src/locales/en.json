@@ -6420,7 +6420,7 @@
         "done": "Done: the organization is written on the server now",
         "aborted": "Aborted: the organization stays on lgrai.app"
       },
-      "desktopsNote": "The shop's desktops still open lgrai.app, which shows the organization read-only: pair them with the server.",
+      "desktopsNote": "The shop's desktops follow to the server by themselves, within minutes once they are online. LGR Desktop starts again and stays on its Overview: press “Open LGR” there, unless it is set to open LGR when it starts. If one still says that the organization moved, pair it with the server by a code.",
       "started": "The move has started",
       "aborted": "The move was aborted",
       "done": "{name} is the organization's home now",
@@ -6466,7 +6466,7 @@
       "salesMore": "{numbers} and {more} more",
       "salesHold": "The move back cannot finish while they are missing on the server.",
       "salesToday": "What you can do today: cancel the move back with “{abort}” and keep working on the server.",
-      "desktopsNote": "The shop's desktops will say the organization moved: pair them with lgrai.app again.",
+      "desktopsNote": "The shop's desktops come back to lgrai.app by themselves, within minutes once they are online. The server tells them, so leave it on until they have. LGR Desktop starts again and stays on its Overview: press “Open LGR” there, unless it is set to open LGR when it starts. If one still says that the organization moved, pair it with lgrai.app by a code.",
       "live": "A move back to lgrai.app is under way: {state}",
       "done": "lgrai.app is the organization's home again"
     },
