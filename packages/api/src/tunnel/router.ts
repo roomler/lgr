@@ -20,6 +20,7 @@ import { homeOf } from 'db/home/home'
 import { ServerNode } from 'db/models'
 import { addressRoute, reservedLabels } from 'services/biz/address/org-address.service'
 import { clientIp } from '../auth/client-ip.js'
+import { allowLongRequest } from '../lib/long-request.js'
 import { anonymousAllowed, anonymousWithinLimit, hasCredential } from './edge.js'
 import { forwardHttp, forwardWebSocket, holderOf } from './forward.js'
 import { verifyHop } from './hop.js'
@@ -104,6 +105,9 @@ export function tunnelRouter() {
       }
       return noticeResponse(here ? 'busy' : 'offline', accept)
     }
+    // How long an answer may take is the org's server's to say (an upload waits its turn there), and the tunnel ends what
+    // moves nothing (`TUN_IDLE_MS`): never Bun's own 30 s here.
+    allowLongRequest(server, request)
     try {
       return await tunnelHttp(req)
     } catch (e) {

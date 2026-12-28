@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
+import { Elysia } from 'elysia'
 import { config } from 'config'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
@@ -6,10 +7,11 @@ import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { Org, OrgAddress, OrgHome } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
-import { TUN_KIND, TUN_WINDOW, decodeTunFrame, encodeTunFrame, stripCookieDomain } from 'services/biz/tunnel/tunnel-frame'
+import { TUN_IDLE_MS, TUN_KIND, TUN_WINDOW, decodeTunFrame, encodeTunFrame, stripCookieDomain } from 'services/biz/tunnel/tunnel-frame'
 import { handleUplinkClose, handleUplinkMessage, handleUplinkOpen } from '../../../api/src/websocket/uplink'
 import { addressLabel, forgetAddressRoutes, tunnelRouter } from '../../../api/src/tunnel/router'
 import { ANON_PER_CLIENT, resetEdgeLimits } from '../../../api/src/tunnel/edge'
+import { Share } from '../../../api/src/lib/request-bodies'
 import { openStreams, setTunnelIdleMs } from '../../../api/src/tunnel/streams'
 
 /**
@@ -317,5 +319,30 @@ describe('a WebSocket through the tunnel (FR-20.73)', () => {
     let upgraded = false
     const r = await call(req('https://ws-offline.lgrai.app/ws/tasks', { headers: { upgrade: 'websocket' } }), { upgrade: () => { upgraded = true; return true } })
     expect([r!.status, upgraded]).toEqual([503, false])
+  })
+})
+
+describe('a request the org\'s server is slow to answer (#1758)', () => {
+  // Bun cuts a connection with no answer after 30 s, and an upload may wait its turn on the server for 120.
+  it('is not cut by lgrai.app\'s own server: one with a body and one without', async () => {
+    const { node } = await shop('slow-shop')
+    const app = new Elysia().onRequest(tunnelRouter() as any).listen({ hostname: '127.0.0.1', port: 0 } as any)
+    try {
+      const ask = (init: RequestInit) => fetch(`http://127.0.0.1:${(app.server as any).port}/api/x`, { ...init, headers: { host: 'slow-shop.lgrai.app', ...AUTH } }).then(r => r.text(), e => `failed: ${e.code ?? e.name}`)
+      const answers = Promise.all([ask({}), ask({ method: 'POST', body: 'x'.repeat(100_000) })])
+      await until(() => node.opens().length === 2)
+      await Bun.sleep(32_500)
+      for (const { sid } of node.opens()) {
+        await node.say({ t: 'tun-head', sid, status: 200, headers: [] })
+        await node.data(sid, 'ok', true)
+      }
+      expect(await answers).toEqual(['ok', 'ok'])
+    } finally {
+      await app.stop(true)
+    }
+  }, 60_000)
+
+  it('and the tunnel gives it longer than a request may wait its turn there', () => {
+    expect(TUN_IDLE_MS).toBeGreaterThan(new Share(1).waitMs)
   })
 })

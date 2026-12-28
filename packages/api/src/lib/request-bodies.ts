@@ -2,7 +2,7 @@
  * What a request may send, decided before anything parses it.
  *
  * Elysia reads and parses a body BEFORE a route asks who sent it, so this stands around the whole of the framework
- * ({@link boundedBodies}, by `wrap`), and every reader of a body goes through it: Elysia's own parsers, a handler's
+ * ({@link boundBodies}), and every reader of a body goes through it: Elysia's own parsers, a handler's
  * `request.json()`, `text()`, `formData()`. Three things are bounded:
  *
  *  1. the size: little without a signed token, more with one, most on the routes that send whole files of rows;
@@ -14,6 +14,7 @@
  *
  * ⚠ A request to an org's address goes to that org's server as it comes, unread here: that server has this same gate.
  */
+import type { AnyElysia } from 'elysia'
 import { nodeRole } from 'config'
 import { logger } from 'services/logger'
 import { weighJson } from 'services/http/json-weight'
@@ -62,6 +63,15 @@ const LIST_ROUTES = [
   `${org}/warehouse/(inventory-count|movement)(/[^/]+)*$`, // a count of a whole warehouse
   `${org}/warehouse/(product|bulk-pricing|price-list)(/[^/]+)*$`, // the ticked products of a catalogue
 ].map(p => new RegExp(p))
+/**
+ * The routes that write a file to the disk as it comes: they never hold it, however large, so each takes one small place
+ * for as long as its sender needs, and has a limit of its own. ⚠ Only a route that reads `request.body` piece by piece and
+ * lets each go: any other way to read is an error here, since it would hold what nobody has counted.
+ *
+ * None on master yet: `backup/upload` still holds its file (`request.formData()`). It goes here together with #1743, which
+ * writes it to the disk, and never before.
+ */
+export const TO_DISK: Array<{ path: RegExp; bytes(): number }> = []
 /** Stripe signs what it sends, and no token comes with it. Its handler checks the signature over the text, then parses. */
 const WEBHOOK = '/api/stripe/webhook'
 
@@ -113,6 +123,9 @@ export class Share {
   /** What all that wait would take, and each caller of them. */
   private waiting = 0
   private readonly waitingOf = new Map<string, number>()
+  /** The places that wait to grow ({@link asItComes}), and the one that may grow past the end. */
+  private readonly inside: Array<{ take: number; place: object; who: string; go: () => void }> = []
+  private past: object | null = null
 
   constructor(readonly total: number, readonly waitMs = 120_000) {}
 
@@ -161,16 +174,84 @@ export class Share {
     return () => {
       if (back) return
       back = true
-      this.held -= take
-      const left = (this.of.get(who) ?? 0) - take
-      if (left > 0) this.of.set(who, left)
-      else this.of.delete(who)
-      this.next()
+      this.giveUp(take, who)
     }
   }
 
-  /** Lets in who fits, in their order; one who has too much already is passed over, one the share is too full for is not. */
+  private giveUp(take: number, who: string): void {
+    this.held -= take
+    const left = (this.of.get(who) ?? 0) - take
+    if (left > 0) this.of.set(who, left)
+    else this.of.delete(who)
+    this.next()
+  }
+
+  /**
+   * A place for a body that says no length, taken as the body comes: `upTo` waits until there is one for so many bytes in
+   * all. The first of it stands in line as anybody. What it grows by does not: that body is held already, and whoever is
+   * in the line waits for it to end.
+   *
+   * ⚠ Bodies that each hold a part and wait for more would wait for one another for ever. So one of them at a time may
+   * grow past the end of the share, and past its caller's half: it ends, and the next one may. That is the most this
+   * share holds beyond its total: one body.
+   */
+  asItComes(who: string, waiting?: () => void): { upTo(bytes: number): Promise<void>; back(): void } {
+    const place = {}
+    let has = 0
+    let over = false
+    const back = () => {
+      over = true
+      if (this.past === place) this.past = null
+      const all = has
+      has = 0
+      this.giveUp(all, who)
+    }
+    return {
+      upTo: async (bytes) => {
+        const take = Math.min(bytes, this.total) - has
+        if (take <= 0 || over) return
+        if (has === 0) await this.take(take, who, waiting)
+        else if (this.grows(take, place, who)) this.give(take, who)
+        else await this.waitInside(take, place, who, waiting)
+        has += take
+        if (over) back() // its request ended while it waited
+      },
+      back,
+    }
+  }
+
+  private grows(take: number, place: object, who: string): boolean {
+    if (this.past !== place && this.fits(take, who) !== 'yes') {
+      if (this.past) return false
+      this.past = place
+    }
+    return true
+  }
+
+  private waitInside(take: number, place: object, who: string, waiting?: () => void): Promise<void> {
+    waiting?.()
+    return new Promise((resolve, reject) => {
+      const me = { take, place, who, go: () => { clearTimeout(timer); resolve() } }
+      const timer = setTimeout(() => {
+        this.inside.splice(this.inside.indexOf(me), 1)
+        reject(busy())
+      }, this.waitMs)
+      this.inside.push(me)
+    })
+  }
+
+  /**
+   * Lets in who fits, in their order, and who is inside before who is not; one who has too much already is passed over, one
+   * the share is too full for is not.
+   */
   private next(): void {
+    for (let i = 0; i < this.inside.length;) {
+      const one = this.inside[i]!
+      if (!this.grows(one.take, one.place, one.who)) { i++; continue }
+      this.inside.splice(i, 1)
+      this.give(one.take, one.who)
+      one.go()
+    }
     for (let i = 0; i < this.line.length;) {
       const one = this.line[i]!
       const fits = this.fits(one.take, one.who)
@@ -197,6 +278,8 @@ const strangers = { reading: new Share(32 * MIB, 10_000), parsed: new Share(64 *
 /** Under these a request takes no place in line: a sale and a sign-in never do. */
 const SMALL_BODY = 64 * KIB
 const SMALL_WEIGHT = 1 * MIB
+/** What a body that says no length takes at a time, as it comes. */
+const STEP = 1 * MIB
 /** A document of some 650 lines, each with how its price came about: it waits for no import, and for no larger one. */
 const USUAL_WEIGHT = 32 * MIB
 /**
@@ -224,14 +307,18 @@ const workOf = (w: { weight: number; objects: number }) => COPIES * w.weight + R
 const readDeadline = (max: number) => 30_000 + (max / (64 * KIB)) * 1000
 
 /**
- * The whole body, given up after `deadlineMs`. ⚠ The timer is cleared as soon as the body is there: one that runs on keeps
+ * The whole body, given up after `deadlineMs`. One that says no length asks `room` for a place for what has come so far:
+ * the time it waits there is not the sender's. ⚠ The timer is cleared as soon as the body is there: one that runs on keeps
  * the body until it ends, minutes after the request has given its place back.
  */
-export async function readAll(request: Request, length: number | null, max: number, deadlineMs = readDeadline(length ?? max)): Promise<Uint8Array> {
+export async function readAll(request: Request, length: number | null, max: number, deadlineMs = readDeadline(length ?? max), room?: Room): Promise<Uint8Array> {
   let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new BodyRefusedError(408, 'body_too_slow', 'The request did not arrive in time.')), deadlineMs)
-  })
+  let fail!: (e: Error) => void
+  const late = new Promise<never>((_, reject) => { fail = reject })
+  const until = (ms: number) => { timer = setTimeout(() => fail(new BodyRefusedError(408, 'body_too_slow', 'The request did not arrive in time.')), ms) }
+  let left = deadlineMs
+  let since = performance.now()
+  until(left)
   try {
     if (length !== null) return new Uint8Array(await Promise.race([request.arrayBuffer(), late]))
     // Sent in chunks, it says no length: counted as it comes.
@@ -245,6 +332,13 @@ export async function readAll(request: Request, length: number | null, max: numb
         taken += value.byteLength
         if (taken > max) throw tooLarge(max)
         pieces.push(value)
+        const wait = room?.(taken)
+        if (!wait) continue
+        clearTimeout(timer)
+        left -= performance.now() - since
+        await wait
+        since = performance.now()
+        until(Math.max(left, 0))
       }
     } catch (e) {
       void reader.cancel().catch(() => { /* the sender went first: why it is given up is what is thrown */ })
@@ -253,6 +347,19 @@ export async function readAll(request: Request, length: number | null, max: numb
     return Buffer.concat(pieces, taken)
   } finally {
     clearTimeout(timer)
+  }
+}
+
+/** Asked with what has come of a body so far; answers a wait where that needs a larger place than it has. */
+type Room = (come: number) => Promise<void> | null
+
+/** The {@link Room} of a body that says no length: `take` gets its place for so many bytes in all, a {@link STEP} more each time. */
+function roomFor(max: number, take: (bytes: number) => Promise<void>): Room {
+  let has = SMALL_BODY
+  return (come) => {
+    if (come <= has) return null
+    has = Math.min(Math.ceil(come / STEP) * STEP, max)
+    return take(has)
   }
 }
 
@@ -332,8 +439,15 @@ async function callerOf(request: Request): Promise<string | null> {
 /** For an org's address the request is another server's: it goes there as it comes. */
 const isForAnotherServer = (request: Request) => nodeRole() === 'global' && addressLabel(request.headers.get('host')) !== null
 
-/** Reads and weighs the body, or sets how it will be read. Answers what to do when the request has ended. */
-async function admit(request: Request, waiting: () => void): Promise<() => void> {
+interface Admitted {
+  /** What to do when the request has ended. */
+  done(): void
+  /** Why its body was broken off while its route read it: the route may have said something else of it, or nothing. */
+  brokenOff: BodyRefusedError | null
+}
+
+/** Reads and weighs the body, or sets how it will be read. `waiting`: it waits its turn; `goesOn`: it has it. */
+async function admit(request: Request, waiting: () => void, goesOn: () => void): Promise<Admitted> {
   const type = request.headers.get('content-type') ?? ''
   const stated = request.headers.get('content-length')
   const length = stated === null || request.headers.has('transfer-encoding') ? null : Number(stated)
@@ -343,32 +457,56 @@ async function admit(request: Request, waiting: () => void): Promise<() => void>
   // Small and light is nearly every request: nobody's token is looked at for it.
   let limits = path === WEBHOOK ? { ...ANONYMOUS, bytes: MIB } : ANONYMOUS
   let who: string | null = null
+  const toDisk = file ? TO_DISK.find(r => r.path.test(path)) : undefined
+  const fileBytes = toDisk?.bytes() ?? FILE_BYTES
   const ask = async () => {
     who = await callerOf(request)
     if (!who) return
     limits = IMPORT_ROUTES.some(r => r.test(path)) ? IMPORTS : LIST_ROUTES.some(r => r.test(path)) ? LISTS : SIGNED
-    if (file) limits = { ...limits, bytes: FILE_BYTES }
+    if (file) limits = { ...limits, bytes: fileBytes }
     if (isFields(type)) limits = { ...limits, bytes: MIB }
   }
   if (length === null || length > SMALL_BODY) await ask()
   if (length !== null && length > limits.bytes) {
-    if (!who && length <= FILE_BYTES && hasToken(request)) throw signInFirst()
+    if (!who && length <= fileBytes && hasToken(request)) throw signInFirst()
     throw tooLarge(limits.bytes)
   }
 
   const back: Array<() => void> = []
   const giveBack = () => { for (const b of back) b() }
+  const admitted: Admitted = { done: giveBack, brokenOff: null }
   try {
-    const expected = length ?? limits.bytes
-    const line = who ? (file || expected > SIGNED.bytes ? files : documents) : strangers.reading
     const caller = who ?? `address:${clientIp(request.headers.toJSON()) ?? ''}`
-    const takeBody = async (bytes: number) => {
-      if (bytes > SMALL_BODY) back.push(await line.take(bytes, who ?? caller, waiting))
+    const lineFor = (bytes: number) => (who ? (file || bytes > SIGNED.bytes ? files : documents) : strangers.reading)
+    if (toDisk && who) {
+      back.push(await files.take(STEP, who, waiting))
+      const passed = length === null && request.body ? request.body.pipeThrough(atMost(limits.bytes, () => null, (e) => { admitted.brokenOff = e })) : null
+      const never = async () => { throw new Error('This route is one that writes its body to the disk (TO_DISK): it reads request.body, piece by piece') }
+      readThrough(request, Object.fromEntries(READERS.map(name => [name, never])), passed ? () => passed : undefined)
+      return admitted
     }
+    /** A form or a file is there twice: as it came, and as its route reads it. */
+    const copies = file ? 2 : 1
+    if (length !== null && copies * length > SMALL_BODY) back.push(await lineFor(length).take(copies * length, who ?? caller, waiting))
+    // One that says no length (every one through an org's address) takes a place for what it brings, never for what it might.
+    const places = new Map<Share, ReturnType<Share['asItComes']>>()
+    const room = roomFor(limits.bytes, async (bytes) => {
+      const line = lineFor(bytes)
+      let place = places.get(line)
+      if (!place) {
+        place = line.asItComes(who ?? caller, waiting)
+        places.set(line, place)
+        back.push(place.back)
+      }
+      await place.upTo(copies * bytes)
+      // A document that has become too large for the documents: its whole place is among the files now.
+      for (const [other, was] of places) if (other !== line) { was.back(); places.delete(other) }
+      goesOn()
+    })
     if (file) {
       // A form or a file is read by its route, if at all: its place is taken for as long as the route works on it.
-      await takeBody(2 * expected)
-      const bounded = length === null && request.body ? new Response(request.body.pipeThrough(atMost(limits.bytes)), { headers: { 'content-type': type } }) : null
+      const brokenOff = (e: BodyRefusedError) => { admitted.brokenOff = e }
+      const bounded = length === null && request.body ? new Response(request.body.pipeThrough(atMost(limits.bytes, room, brokenOff)), { headers: { 'content-type': type } }) : null
       // A route that refuses before it reads leaves the passed-on body half way: it is let go with the request.
       if (bounded) back.push(() => { if (!bounded.bodyUsed) void bounded.body?.cancel().catch(() => { /* it is being read, or has ended */ }) })
       const all = bounded ? () => bounded.arrayBuffer() : request.arrayBuffer.bind(request)
@@ -384,11 +522,10 @@ async function admit(request: Request, waiting: () => void): Promise<() => void>
           return form
         },
       }, bounded ? () => bounded.body : undefined)
-      return giveBack
+      return admitted
     }
 
-    await takeBody(expected)
-    let bytes = await readAll(request, length, limits.bytes)
+    let bytes = await readAll(request, length, limits.bytes, undefined, room)
     if (bytes.byteLength > limits.bytes) throw tooLarge(limits.bytes)
     let work = isFields(type) ? FIELDS_WEIGHT * bytes.byteLength : bytes.byteLength
     if (isJson(type) && path !== WEBHOOK) {
@@ -411,9 +548,10 @@ async function admit(request: Request, waiting: () => void): Promise<() => void>
     const held = () => new Response(bytes as Uint8Array<ArrayBuffer>, { headers: { 'content-type': type } })
     readThrough(request, {
       arrayBuffer: () => held().arrayBuffer(), blob: () => held().blob(), bytes: () => held().bytes(), text: () => held().text(),
-      json: async () => (isJson(type) && path !== WEBHOOK ? held().json() : parseWeighed(bytes, limits)), formData: () => held().formData(),
+      // Sent in chunks, a JSON body may have been none at all: Bun reads that as null.
+      json: async () => (length === null && !bytes.byteLength ? null : isJson(type) && path !== WEBHOOK ? held().json() : parseWeighed(bytes, limits)), formData: () => held().formData(),
     }, () => held().body)
-    return giveBack
+    return admitted
   } catch (e) {
     giveBack()
     throw e
@@ -426,14 +564,23 @@ function parseWeighed(bytes: Uint8Array, limit: BodyLimits): unknown {
   return JSON.parse(new TextDecoder().decode(bytes))
 }
 
-/** Passes a body on and breaks it off once more than `max` has come. */
-function atMost(max: number): TransformStream<Uint8Array, Uint8Array> {
+/**
+ * Passes a body on as there is `room` for it, and breaks it off once more than `max` has come. While a piece waits, Bun
+ * takes no more of the body from its sender (measured: 0.1 to 6 MB stand between them, in Bun 1.4.4 and 1.4.5).
+ */
+function atMost(max: number, room: Room, brokenOff: (e: BodyRefusedError) => void): TransformStream<Uint8Array, Uint8Array> {
   let taken = 0
   return new TransformStream({
-    transform(piece, out) {
+    async transform(piece, out) {
       taken += piece.byteLength
-      if (taken > max) out.error(tooLarge(max))
-      else out.enqueue(piece)
+      try {
+        if (taken > max) throw tooLarge(max)
+        await room(taken)
+        out.enqueue(piece)
+      } catch (e) {
+        if (e instanceof BodyRefusedError) brokenOff(e)
+        out.error(e)
+      }
     },
   })
 }
@@ -445,31 +592,52 @@ const hasBody = (request: Request) => {
   return stated === null ? request.headers.has('transfer-encoding') || request.body !== null : Number(stated) !== 0
 }
 
-/** Around every request (`unified.ts`, by Elysia's `wrap`): one with no body passes as it is. */
-export function boundedBodies<A extends unknown[], R>(handle: (...args: A) => R): (...args: A) => R {
+/** What {@link boundBodies} needs of Bun's server. */
+interface RequestServer { timeout?(request: Request, seconds: number): void }
+
+/** Around every request: one with no body passes as it is. `serverOf`: the server that listens, null where none does. */
+function boundedBodies<A extends unknown[], R>(handle: (...args: A) => R, serverOf: () => RequestServer | null): (...args: A) => R {
   return (...args) => {
     const request = args[0] as Request
     if (!hasBody(request) || isForAnotherServer(request)) return handle(...args)
     return (async () => {
-      let done: () => void
-      // Bun cuts a request that has no answer after 30 s (`long-request.ts`): one that waits its turn is given the time to.
-      const server = args[1] as { timeout?(request: Request, seconds: number): void } | undefined
-      let waited = false
-      try {
-        done = await admit(request, () => { waited = true; server?.timeout?.(request, 240) })
-        if (waited) server?.timeout?.(request, 30)
-      } catch (e) {
-        if (!(e instanceof BodyRefusedError)) throw e
+      const refuse = (e: BodyRefusedError) => {
         logger.warn({ code: e.code, method: request.method, bytes: request.headers.get('content-length') }, 'A request was refused by what it sent')
         return answer(e)
       }
+      // Bun cuts a request that has no answer after 30 s (`long-request.ts`): one that waits its turn is given the time to.
+      let waited = false
+      const waiting = () => { waited = true; serverOf()?.timeout?.(request, 240) }
+      const goesOn = () => {
+        if (waited) serverOf()?.timeout?.(request, 30)
+        waited = false
+      }
+      let admitted: Admitted
       try {
-        return await handle(...args)
+        admitted = await admit(request, waiting, goesOn)
+        goesOn()
+      } catch (e) {
+        if (!(e instanceof BodyRefusedError)) throw e
+        return refuse(e)
+      }
+      try {
+        const said = await handle(...args)
+        // A route that reads its form itself takes any failure for "no file was sent".
+        return admitted.brokenOff && said instanceof Response && said.status >= 400 ? refuse(admitted.brokenOff) : said
       } finally {
-        done()
+        admitted.done()
       }
     })() as R
   }
+}
+
+/**
+ * Puts the bounds around everything this app answers (`unified.ts`). ⚠ The server is asked of the app: on a server that
+ * listens, Elysia calls what stands around it with the request alone.
+ */
+export function boundBodies<A extends AnyElysia>(app: A): A {
+  app.wrap((handle: (...args: any[]) => unknown) => boundedBodies(handle, () => app.server as RequestServer | null))
+  return app
 }
 
 // ── The sockets ─────────────────────────────────────────────────────────────────────────────
