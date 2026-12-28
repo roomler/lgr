@@ -32,6 +32,8 @@ const SAYS_SO: Record<string, string> = {
   'services/src/biz/cash-register/payment-receipt.service.ts distinct \'register.paidInvoiceId\'': 'names the type in its second argument',
   'services/src/biz/cash-register/payment-receipt.service.ts find liveReceipts(orgId, documentId)': 'the receipts of a document',
   'services/src/biz/cash-register/receipts-of-run.ts find liveReceiptsOf(orgId, documentIds)': 'the receipts of a run of documents: each branch of its filter names its type',
+  // #1742: every fiscal document of a session, whatever its type: any may be settled as printed after the close.
+  'services/src/biz/cash-register/printer-away.ts distinct \'register.sessionId\'': 'the sessions LGR began to print in: no money read',
   'services/src/biz/cash-register/pos-union.ts find match': 'REGISTER_TYPES, or TILL_DOCUMENT_TYPES when asked',
   'services/src/biz/cash-sale-invoice.service.ts distinct CASH_SALE_REF_ID': 'only invoices carry a cash-sale link',
   'services/src/biz/contact-ledger.service.ts aggregate countPipeline': 'its $match says NOT_PAYMENT_RECEIPT',
