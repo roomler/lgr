@@ -6171,7 +6171,8 @@
     "errors": {
       "backup_running": "A backup of this organisation is being made right now. Wait for it to finish.",
       "backup_daily_limit": "This organisation has reached its limit of {n} backups in 24 hours. Try again later.",
-      "backup_full_needs_sys_admin": "A backup that includes the document files takes a system administrator."
+      "backup_full_needs_sys_admin": "A backup that includes the document files takes a system administrator.",
+      "backup_upload_by_admin": "An uploaded backup is restored by the platform's administrator on request."
     },
     "col": {
       "started": "Started",
@@ -6633,27 +6634,31 @@
         "absent": "New",
         "same": "Already here",
         "same_id": "Already here, changed after the cutoff",
-        "collision": "Number taken by another document"
+        "collision": "Number taken by another document",
+        "deleted_here": "Deleted here since"
       },
-      "truncated": "Only the last 5,000 of {total} are listed here. The import goes through all of them.",
+      "truncated": "Of {total} sales, the last 5,000 are listed here, and every earlier one that was new on lgrai.app, whose number another document has, or that needs a person. The import goes through all of them.",
       "import": {
         "action": "Bring into the books",
         "title": "Bring what {name} did after the cutoff into the books",
         "intro": "lgrai.app goes through the export, document by document:",
         "kept": "a sale or document new here is kept exactly as the server wrote it, with its number and its times, and where it came from;",
         "booked": "lgrai.app books it as it would have: its stock, below zero if need be, its journal entry and its payments' entries;",
-        "left": "what lgrai.app already holds, a number it has since given to another document, a deletion, and anything it cannot book are left for a person, each with why.",
+        "left": "what lgrai.app already holds, what was deleted here since it took over, a number it has since given to another document, a deletion, and anything it cannot book are left for a person, each with why. A customer or a product deleted here comes back only when a sale of the server names it.",
         "confirm": "Bring it in",
         "started": "lgrai.app is bringing it into the books",
         "running": "Bringing it into the books…",
         "done": "In the books {when}",
-        "counts": "In the books: {imported} · left for a person: {skipped} · not booked: {failed}",
-        "label": "Import"
+        "counts": "Brought in: {broughtIn} · here already: {here} · for a person: {person} · not booked: {notBooked}",
+        "label": "Import",
+        "nobody": "Nothing to do for {nobody} more: lgrai.app makes them itself from the documents, or never had what was deleted."
       },
       "outcome": {
         "imported": "In the books",
         "skipped": "Left for a person",
-        "failed": "Not booked"
+        "failed": "Not booked",
+        "here": "Here already",
+        "partly": "In the books, not whole"
       },
       "reason": {
         "number_taken": "its number is taken here",
@@ -6663,9 +6668,57 @@
         "booking_failed": "it could not be booked",
         "unique_conflict": "it clashes with something here",
         "not_imported_kind": "brought in by a person",
-        "deletion": "a deletion is never applied"
+        "deletion": "a deletion is never applied",
+        "deleted_here": "lgrai.app had it when it took over, and it was deleted here since",
+        "maybe_deleted_here": "new from the server, or deleted here since: lgrai.app cannot tell which",
+        "brought_back": "brought in: it was deleted here, and a document of the server names it",
+        "without_file": "brought in without its file, which the server could not send",
+        "file_conflict": "another file stands in its place here",
+        "session_not_journaled": "brought in; its journal entry waits for a person",
+        "booked_in_part": "it is in the books: do not enter it again. Check its stock and its journal entry",
+        "stock_not_here": "its sale was here before, but this stock never arrived: check the quantity",
+        "sale_not_here": "the stock of a sale that is neither here nor in what the server sent",
+        "number_clash": "in the books beside the other document with its number",
+        "late_sales": "changed here as well, and late sales came into it: check its totals and its journal entry",
+        "in_doubt": "in the books; nobody knows whether its receipt printed: settle it",
+        "return_not_booked": "in the books; its goods did not come back into the stock, as the sale it cancels has no dispatch here"
       },
-      "introImported": "The server came back after lgrai.app's copy became the organization's home. Everything it wrote after the cutoff arrived here unchanged; what could be was brought into the books, and the rest is listed for a person."
+      "introImported": "The server came back after lgrai.app's copy became the organization's home. Everything it wrote after the cutoff arrived here unchanged; what could be was brought into the books, and the rest is listed for a person.",
+      "show": {
+        "person": "Needs a person: {n}",
+        "all": "All: {n}"
+      },
+      "othersTitle": "Other documents that need a look",
+      "kindLabel": "Kind",
+      "howMany": "How many",
+      "why": "Why",
+      "kindOther": "Other records ({kind})",
+      "kind": {
+        "contacts": "Contacts",
+        "products": "Products",
+        "productcategories": "Product categories",
+        "warehouses": "Warehouses",
+        "tags": "Tags",
+        "possessions": "Till sessions",
+        "invoices": "Sales and invoices",
+        "stockmovements": "Stock movements",
+        "docfiles": "Documents in Files",
+        "files": "Attached files",
+        "auditlogs": "Audit entries",
+        "journalentries": "Journal entries",
+        "orders": "Orders",
+        "reservations": "Reservations",
+        "cashorders": "Cash orders",
+        "paymentorders": "Payment orders",
+        "deliveries": "Deliveries",
+        "deliverycertificates": "Delivery certificates",
+        "inventorycounts": "Stock counts",
+        "productsuppliers": "Suppliers of products",
+        "pricelists": "Price lists",
+        "employees": "Employees",
+        "users": "Users",
+        "orgs": "The organization's settings"
+      }
     },
     "reconcile": {
       "running": "{name} lost the record of its changes on {since}. lgrai.app's copy of its records is being made equal to it again: what it deleted meanwhile is removed here too.",
@@ -6915,7 +6968,12 @@
         "missing_reference": "it names something neither copy holds",
         "kept_draft": "a draft: a person decides",
         "booking_failed": "it could not be booked",
-        "session_not_journaled": "the session's journal entry waits for its other sales"
+        "session_not_journaled": "the session's journal entry waits for its other sales",
+        "booked_in_part": "it is in the books: do not enter it again. Check its stock and its journal entry",
+        "number_clash": "in the books beside the other document with its number: a credit note and a re-issue resolve it",
+        "in_doubt": "in the books; nobody knows whether its receipt printed: settle it",
+        "return_not_booked": "in the books; its goods did not come back into the stock, as the sale it cancels has no dispatch here",
+        "late_sales": "changed here as well, and late sales came into it: check its totals and its journal entry"
       },
       "cloud": {
         "title": "Sales that lgrai.app's copy kept",

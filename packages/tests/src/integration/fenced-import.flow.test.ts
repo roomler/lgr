@@ -1,14 +1,16 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { orgYearNow, createTestAccount, createTestContact, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
+import { heldAtPromotion, keepHeld } from 'services/biz/move/promotion-held.service'
 import { captureRejection } from '../helpers/capture-rejection'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuditLog, FencedExport, FencedImportItem, Invoice, Journal, JournalEntry, OrgHome, OrgMove, POSSession, Sequence, StockLevel, StockMovement } from 'db/models'
+import { AuditLog, FencedExport, FencedImportItem, Invoice, Journal, JournalEntry, OrgHome, OrgMove, POSSession, PostingJob, PromotionHeld, Sequence, StockLevel, StockMovement } from 'db/models'
+import { withNumberParts } from 'db/plugins/invoice-number-parts'
 import { forgetAllHomes } from 'db/home/home'
 import { fencedExportPath, fencedExportsOf, receiveFencedChunk, writeFencedExport } from 'services/biz/move/fenced-export.service'
 import { bookingOf, fencedImportTick, requestFencedImport } from 'services/biz/move/fenced-import.service'
@@ -64,7 +66,7 @@ const line = (productId: unknown, warehouseId: unknown, quantity: number, unitPr
  * lgrai.app after a promotion, and what the replaced server did after the cutoff, as its export.
  * `more` adds documents the site held beside the usual ones.
  */
-async function world(o: { deadReceipt?: boolean; deadFiscal?: Record<string, unknown>; deadNumber?: string; deadStorno?: Record<string, unknown>; deadRefund?: boolean; more?: (r: any) => { invoices?: any[]; stockmovements?: any[] } } = {}) {
+async function world(o: { deadReceipt?: boolean; deadFiscal?: Record<string, unknown>; deadNumber?: string; deadStorno?: Record<string, unknown>; deadRefund?: boolean; more?: (r: any) => Record<string, any[]>; alsoHere?: (r: any) => Record<string, any[]>; noList?: boolean; everything?: boolean } = {}) {
   const org = await createTestOrg({ slug: `fenced-import-${n}` } as any)
   const orgId = org._id as any
   const admin = await createTestUser(orgId, { role: 'admin' } as any)
@@ -128,6 +130,7 @@ async function world(o: { deadReceipt?: boolean; deadFiscal?: Record<string, unk
   const added = o.more?.({ orgId, wh, bolt, customer, at, ids }) ?? {}
   await site.collection('invoices').insertMany([invoice50, cashSale, draft, clash, missing, paid52, ...(added.invoices ?? [])])
   await site.collection('stockmovements').insertMany([saleMovement, receipt, ...(added.stockmovements ?? [])])
+  for (const [coll, docs] of Object.entries(added)) if (!['invoices', 'stockmovements'].includes(coll) && docs.length) await site.collection(coll).insertMany(docs)
   await site.collection('docfiles').insertOne(doc)
   await site.collection('auditlogs').insertOne(audit)
   await site.collection('journalentries').insertOne(je)
@@ -135,8 +138,7 @@ async function world(o: { deadReceipt?: boolean; deadFiscal?: Record<string, unk
     ['contacts', ids.newCustomer], ['products', ids.newProduct], ['possessions', ids.session],
     ['invoices', ids.invoice50], ['invoices', ids.cashSale], ['invoices', ids.draft], ['invoices', ids.clash], ['invoices', ids.missing], ['invoices', ids.paid52],
     ['stockmovements', ids.saleMovement], ['stockmovements', ids.receipt], ['docfiles', ids.doc], ['auditlogs', ids.audit], ['journalentries', ids.je],
-    ...(added.invoices ?? []).map((d: any) => ['invoices', d._id] as [string, unknown]),
-    ...(added.stockmovements ?? []).map((d: any) => ['stockmovements', d._id] as [string, unknown]),
+    ...Object.entries(added).flatMap(([coll, docs]) => docs.map((d: any) => [coll, d._id] as [string, unknown])),
     ['contacts', ids.gone, 'delete'], ...(o.deadReceipt ? [['invoices', ids.held], ['invoices', ids.dead]] as Array<[string, unknown]> : []),
   ]
   if (o.deadStorno) {
@@ -153,10 +155,16 @@ async function world(o: { deadReceipt?: boolean; deadFiscal?: Record<string, unk
   mkdirSync(dirname(join(root, 'site', ...rel.split('/'))), { recursive: true })
   writeFileSync(join(root, 'site', ...rel.split('/')), content)
 
+  // What lgrai.app's copy held when the promotion made it the home: the contact the site then deleted, and the test's own.
+  await db().collection('contacts').insertOne({ _id: ids.gone, orgId, companyName: 'Deleted at the site', type: 'customer', isActive: true })
+  for (const [coll, docs] of Object.entries(o.alsoHere?.({ orgId, wh, bolt, customer, at, ids, added }) ?? {})) if (docs.length) await db().collection(coll).insertMany(docs)
+
   // The promotion, and its export received on lgrai.app.
-  const move: any = (await OrgMove.create({ orgId, kind: 'promote', state: 'done', from: NODE, to: 'global', epochFrom: 1, epochTo: 2, startedBy: admin._id, startedAt: at, endedAt: at, fenceCutoff: 10, fenceJournalEpoch: 1, allowMissing: [] } as any)).toObject()
+  const move: any = (await OrgMove.create({ orgId, kind: 'promote', state: 'verifying', from: NODE, to: 'global', epochFrom: 1, epochTo: 2, startedBy: admin._id, startedAt: at, endedAt: at, fenceCutoff: 10, fenceJournalEpoch: 1, allowMissing: [] } as any)).toObject()
+  const held = o.noList ? null : await keepHeld(move)
+  await OrgMove.updateOne({ _id: move._id }, { $set: { state: 'done', ...(held ? { held: { at: held.at, documents: held.documents, list: held.list } } : {}) } })
   const local = join(root, 'export.ndjson.zst')
-  const w = await writeFencedExport(site, { orgId, nodeId: NODE, moveId: String(move._id), cutoff: 10, journalEpoch: 1 }, local)
+  const w = await writeFencedExport(site, { orgId, nodeId: NODE, moveId: String(move._id), cutoff: 10, journalEpoch: 1, ...(o.everything ? { everything: true } : {}) }, local)
   ;(config.upload as any).dir = join(root, 'global')
   const r = await receiveFencedChunk(NODE, String(move._id), { offset: 0, size: w.size, sha256: w.sha256 }, readFileSync(local))
   expect(r.state).toBe('received')
@@ -348,7 +356,8 @@ describe('the audited import of a fenced export (FR-20.84)', () => {
       await runToEnd(w.ex._id)
       expect(await StockMovement.exists({ orgId: w.oid, invoiceId: id } as any)).toBeNull()
       expect(await stockOf(w.oid, w.ids.newProduct, w.wh._id)).toBe(-3)
-      expect(((await FencedImportItem.findOne({ exportId: w.ex._id, coll: 'invoices', docKey: String(id) }).lean()) as any).outcome).toBe('imported')
+      // ⚠ In the books, and a person's: entered by hand, the sale would take its goods out and nothing would bring them back.
+      expect(((await FencedImportItem.findOne({ exportId: w.ex._id, coll: 'invoices', docKey: String(id) }).lean()) as any)).toMatchObject({ outcome: 'imported', reason: 'return_not_booked' })
     })
   })
 
@@ -585,6 +594,396 @@ describe('the audited import of a fenced export (FR-20.84)', () => {
     // Asked for once.
     expect((await captureRejection(requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })))?.code).toBe('already_imported')
   }, 120_000)
+
+  // ── #1691: what lgrai.app deleted since the promotion ──
+  describe('what lgrai.app held at the promotion and deleted since is listed, never inserted again (#1691)', () => {
+    const run = async (w: any) => {
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      return runToEnd(w.ex._id)
+    }
+    const said = async (w: any, coll: string, id: unknown) => (await FencedImportItem.findOne({ exportId: w.ex._id, coll, docKey: String(id) }).lean()) as any
+    const isHere = async (coll: string, id: unknown) => !!(await db().collection(coll).findOne({ _id: id }))
+    const invoice = (r: any, number: string, rest: Record<string, unknown> = {}) => ({
+      _id: oid(), orgId: r.orgId, type: 'invoice', direction: 'outgoing', invoiceNumber: number, status: 'sent', issueDate: r.at, createdAt: r.at, contactId: r.customer._id, currency: 'EUR', exchangeRate: 1,
+      subtotal: 10, taxTotal: 2, total: 12, amountPaid: 0, amountDue: 12, lines: [line(r.bolt._id, r.wh._id, 1)], payments: [], ...rest,
+    })
+    const movement = (r: any, number: string, status: string) => ({ _id: oid(), orgId: r.orgId, movementNumber: number, type: 'receipt', status, date: r.at, toWarehouseId: r.wh._id, lines: [{ productId: r.bolt._id, quantity: 1, unitCost: 4, totalCost: 4 }] })
+
+    for (const everything of [true, false]) {
+      it(`a contact, a tag, a draft invoice and a draft movement, in an export of ${everything ? 'every document' : 'what changed after the cutoff'}`, async () => {
+        let own: any
+        const w = await world({ everything, more: (r) => (own = {
+          contacts: [{ _id: oid(), orgId: r.orgId, companyName: 'Entered twice', type: 'customer', isActive: true }],
+          tags: [{ _id: oid(), orgId: r.orgId, type: 'contact', value: 'Old tag' }],
+          invoices: [invoice(r, `DRF-INV-${year}-00001`, { status: 'draft' })],
+          stockmovements: [movement(r, `SM-${year}-00001`, 'draft')],
+        }), alsoHere: r => r.added })
+        for (const [coll, [doc]] of Object.entries(own) as any) await db().collection(coll).deleteOne({ _id: doc._id })
+        const done = await run(w)
+        for (const [coll, [doc]] of Object.entries(own) as any) {
+          expect([coll, await isHere(coll, doc._id)]).toEqual([coll, false])
+          expect(await said(w, coll, doc._id)).toMatchObject({ outcome: 'skipped', reason: 'deleted_here' })
+        }
+        expect(done.import.counts['skipped:deleted_here']).toBe(4)
+        // Named where the page lists it; the draft invoice is in the table of the sales.
+        const [review] = await fencedExportsOf(w.orgId)
+        const others = review.others.filter(o => o.reason === 'deleted_here')
+        expect(others.map(o => [o.coll, o.n, o.names])).toEqual([['contacts', 1, ['Entered twice']], ['stockmovements', 1, [`SM-${year}-00001`]], ['tags', 1, ['Old tag']]])
+        expect(review.legal.find(l => l.id === String(own.invoices[0]._id))).toMatchObject({ onGlobal: 'deleted_here', needsPerson: true, imported: { reason: 'deleted_here' } })
+        // The site's own work came in all the same.
+        expect(await isHere('invoices', w.ids.invoice50)).toBe(true)
+        expect(await isHere('contacts', w.ids.newCustomer)).toBe(true)
+      }, 120_000)
+    }
+
+    it('a document of Files deleted here is listed, and its file is not put back', async () => {
+      const w = await world()
+      await PromotionHeld.create({ orgId: w.oid, moveId: w.ex.moveId, list: ((await OrgMove.findById(w.ex.moveId).lean()) as any).held.list, coll: 'docfiles', part: 0, open: true, ids: [w.ids.doc] })
+      await run(w)
+      expect(await said(w, 'docfiles', w.ids.doc)).toMatchObject({ outcome: 'skipped', reason: 'deleted_here', name: 'late.pdf' })
+      expect(await isHere('docfiles', w.ids.doc)).toBe(false)
+      expect(existsSync(join(root, 'global', ...w.rel.split('/')))).toBe(false)
+    }, 60_000)
+
+    it('before the import the review says it already of a draft', async () => {
+      let draft: any
+      const w = await world({ more: r => ({ invoices: [(draft = invoice(r, `DRF-INV-${year}-00001`, { status: 'draft' }))] }), alsoHere: r => r.added })
+      await db().collection('invoices').deleteOne({ _id: draft._id })
+      const [review] = await fencedExportsOf(w.orgId)
+      expect(review.legal.find(l => l.id === String(draft._id))?.onGlobal).toBe('deleted_here')
+      expect(review.legal.find(l => l.id === String(w.ids.draft))?.onGlobal).toBe('collision')
+    }, 60_000)
+
+    it('a draft the site issued, a sale it finished and a movement it confirmed after the cutoff come in, though the unfinished ones were deleted here', async () => {
+      const own: any = {}
+      const w = await world({ more: (r) => {
+        own.issued = invoice(r, `INV-${year}-00061`)
+        own.sale = {
+          _id: oid(), orgId: r.orgId, type: 'cash_sale', direction: 'outgoing', invoiceNumber: `CS-${year}-00061`, status: 'paid', issueDate: r.at, currency: 'EUR', exchangeRate: 1, subtotal: 10, taxTotal: 2, total: 12, amountPaid: 12, amountDue: 0,
+          lines: [line(r.bolt._id, r.wh._id, 1)], payments: [{ _id: oid(), method: 'cash', amount: 12, date: r.at }], completedAt: r.at,
+          register: { origin: 'pos', sessionId: r.ids.session, warehouseId: r.wh._id, unp: 'ED123456-0001-0000061', fiscal: { mode: 'fiscal', state: 'printed' } },
+        }
+        own.delivery = movement(r, `SM-${year}-00061`, 'completed')
+        return { invoices: [own.issued, own.sale], stockmovements: [own.delivery] }
+      }, alsoHere: () => ({
+        invoices: [
+          { ...own.issued, status: 'draft', invoiceNumber: `DRF-INV-${year}-00002` },
+          { ...own.sale, invoiceNumber: '~pending:doc:x', completedAt: undefined, register: { ...own.sale.register, unp: undefined, fiscal: { mode: 'fiscal', state: 'pending' } } },
+        ],
+        stockmovements: [{ ...own.delivery, status: 'draft' }],
+      }) })
+      await db().collection('invoices').deleteMany({ _id: { $in: [own.issued._id, own.sale._id] } })
+      await db().collection('stockmovements').deleteOne({ _id: own.delivery._id })
+      await run(w)
+      for (const id of [own.issued._id, own.sale._id]) {
+        expect(await said(w, 'invoices', id)).toMatchObject({ outcome: 'imported' })
+        expect(await StockMovement.countDocuments({ orgId: w.oid, invoiceId: id })).toBe(1)
+      }
+      expect(await said(w, 'stockmovements', own.delivery._id)).toMatchObject({ outcome: 'imported' })
+      // 11 as in the first test, − 1 (the invoice) − 1 (the sale) + 1 (the delivery).
+      expect(await stockOf(w.oid, w.bolt._id, w.wh._id)).toBe(10)
+    }, 120_000)
+
+    it('a customer and an article deleted here come back for a sale of the site that names them, and it is said; nobody else\'s does', async () => {
+      const own: any = {}
+      const w = await world({ everything: true, more: (r) => {
+        own.named = { _id: oid(), orgId: r.orgId, companyName: 'Bought again at the site', type: 'customer', isActive: true }
+        own.article = { _id: oid(), orgId: r.orgId, name: 'Washer M8', sku: `W-${n}`, sellingPrice: 10, taxRate: 20, isActive: true }
+        own.unnamed = { _id: oid(), orgId: r.orgId, companyName: 'Named by a deleted draft alone', type: 'customer', isActive: true }
+        own.sale = invoice(r, `INV-${year}-00062`, { contactId: own.named._id, lines: [line(own.article._id, r.wh._id, 2)] })
+        own.draft = invoice(r, `DRF-INV-${year}-00001`, { status: 'draft', contactId: own.unnamed._id })
+        return { contacts: [own.named, own.unnamed], products: [own.article], invoices: [own.sale, own.draft] }
+      }, alsoHere: () => ({ contacts: [own.named, own.unnamed], products: [own.article], invoices: [own.draft] }) })
+      await db().collection('contacts').deleteMany({ _id: { $in: [own.named._id, own.unnamed._id] } })
+      await db().collection('products').deleteOne({ _id: own.article._id })
+      await db().collection('invoices').deleteOne({ _id: own.draft._id })
+      await run(w)
+      expect(await said(w, 'invoices', own.sale._id)).toMatchObject({ outcome: 'imported' })
+      expect(await stockOf(w.oid, own.article._id, w.wh._id)).toBe(-2)
+      expect(await said(w, 'contacts', own.named._id)).toMatchObject({ outcome: 'imported', reason: 'brought_back', name: 'Bought again at the site' })
+      expect(await said(w, 'products', own.article._id)).toMatchObject({ outcome: 'imported', reason: 'brought_back' })
+      expect(await said(w, 'contacts', own.unnamed._id)).toMatchObject({ outcome: 'skipped', reason: 'deleted_here' })
+      const [review] = await fencedExportsOf(w.orgId)
+      expect(review.others.find(o => o.coll === 'contacts' && o.reason === 'brought_back')?.names).toEqual(['Bought again at the site'])
+    }, 120_000)
+
+    it('without a list of what lgrai.app held, the sales come in with what they name, and what may have been deleted is listed', async () => {
+      let lone: any
+      const w = await world({ noList: true, more: r => ({ contacts: [(lone = { _id: oid(), orgId: r.orgId, companyName: 'New or deleted', type: 'customer', isActive: true })] }) })
+      await run(w)
+      expect(await isHere('contacts', lone._id)).toBe(false)
+      expect(await said(w, 'contacts', lone._id)).toMatchObject({ outcome: 'skipped', reason: 'maybe_deleted_here' })
+      expect(await said(w, 'invoices', w.ids.draft)).toMatchObject({ outcome: 'skipped', reason: 'maybe_deleted_here' })
+      for (const id of [w.ids.invoice50, w.ids.cashSale, w.ids.paid52, w.ids.clash]) expect(await said(w, 'invoices', id)).toMatchObject({ outcome: 'imported' })
+      expect(await said(w, 'contacts', w.ids.newCustomer)).toMatchObject({ outcome: 'imported' })
+      // ⚠ No list says that lgrai.app ever held it, so nothing says that it was deleted here.
+      expect((await said(w, 'contacts', w.ids.newCustomer)).reason).toBeUndefined()
+      expect(await stockOf(w.oid, w.bolt._id, w.wh._id)).toBe(11)
+    }, 120_000)
+  })
+
+  // ── #1694: whose business each document is ──
+  describe('the four numbers, and every sale that needs a person (#1694)', () => {
+    it('an export of every document: what nobody changed is here already, with the fields lgrai.app derives; stock and entries of a sale brought in are nobody\'s', async () => {
+      const own: any = {}
+      const w = await world({ everything: true, more: (r) => {
+        const sale = (number: string) => ({ _id: oid(), orgId: r.orgId, type: 'invoice', direction: 'outgoing', invoiceNumber: number, status: 'sent', issueDate: r.at, contactId: r.customer._id, currency: 'EUR', total: 12, lines: [line(r.bolt._id, r.wh._id, 1)], payments: [] })
+        const stock = (id: unknown, number: string) => ({ _id: oid(), orgId: r.orgId, movementNumber: number, type: 'dispatch', status: 'completed', date: r.at, invoiceId: id, lines: [{ productId: r.bolt._id, quantity: 1 }] })
+        own.old = sale(`INV-${year}-00030`)
+        own.cut = sale(`INV-${year}-00031`)
+        own.oldStock = stock(own.old._id, `SM-${year}-00030`)
+        own.cutStock = stock(own.cut._id, `SM-${year}-00031`)
+        own.lostStock = stock(oid(), `SM-${year}-00032`)
+        own.oldEntry = { _id: oid(), orgId: r.orgId, entryNumber: 'JE-OLD', date: r.at, sourceModule: 'invoicing', sourceId: own.old._id, lines: [] }
+        own.newEntry = { _id: oid(), orgId: r.orgId, entryNumber: 'JE-NEW', date: r.at, sourceModule: 'invoicing', sourceId: r.ids.invoice50, lines: [] }
+        own.cutEntry = { _id: oid(), orgId: r.orgId, entryNumber: 'JE-CUT', date: r.at, sourceModule: 'invoicing', sourceId: own.cut._id, lines: [] }
+        own.level = { _id: oid(), orgId: r.orgId, productId: r.ids.newProduct, warehouseId: r.wh._id, quantity: 7 }
+        return { invoices: [own.old, own.cut], stockmovements: [own.oldStock, own.cutStock, own.lostStock], journalentries: [own.oldEntry, own.newEntry, own.cutEntry], stocklevels: [own.level] }
+      }, alsoHere: () => ({
+        // As the mirror wrote them: with the running number each server derives for itself. The cut one's stock and entry never came.
+        invoices: [withNumberParts(own.old), withNumberParts(own.cut)], stockmovements: [own.oldStock], journalentries: [own.oldEntry],
+      }) })
+      const before = await stockOf(w.oid, w.bolt._id, w.wh._id)
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      await runToEnd(w.ex._id)
+      const said = async (coll: string, id: unknown) => {
+        const i: any = await FencedImportItem.findOne({ exportId: w.ex._id, coll, docKey: String(id) }).lean()
+        return [i.outcome, i.reason]
+      }
+      const here = ['imported', 'already_here']
+      expect(await said('invoices', own.old._id)).toEqual(here)
+      expect(await said('stockmovements', own.oldStock._id)).toEqual(here)
+      expect(await said('journalentries', own.oldEntry._id)).toEqual(here)
+      expect(await said('journalentries', own.newEntry._id)).toEqual(['skipped', 'made_again'])
+      expect(await said('stocklevels', own.level._id)).toEqual(['skipped', 'made_again'])
+      expect(await said('stockmovements', w.ids.saleMovement)).toEqual(['skipped', 'made_by_its_sale'])
+      // ⚠ Nothing makes these again: the sale was here before, and its stock and its entry never arrived.
+      expect(await said('stockmovements', own.cutStock._id)).toEqual(['skipped', 'stock_not_here'])
+      expect(await said('journalentries', own.cutEntry._id)).toEqual(['skipped', 'not_imported_kind'])
+      expect(await said('stockmovements', own.lostStock._id)).toEqual(['skipped', 'sale_not_here'])
+      expect(await stockOf(w.oid, w.bolt._id, w.wh._id)).toBe(before + 1)
+
+      const [review] = await fencedExportsOf(w.orgId)
+      const total = await FencedImportItem.countDocuments({ exportId: w.ex._id })
+      const t = review.import!.tally!
+      expect(t.broughtIn + t.here + t.person + t.notBooked + t.nobody).toBe(total)
+      // For a person: the sale naming an article lgrai.app lacks, the number issued twice, the two movements, that entry, the entry of nothing (`je`), the site's deletion.
+      expect(t).toMatchObject({ here: 4, person: 7, notBooked: 0, nobody: 3 })
+    }, 120_000)
+
+    it('a booking that stops after its stock says that the sale is in the books, for a person, and books its stock once', async () => {
+      const w = await world()
+      await db().collection('journals').deleteMany({ orgId: w.oid })
+      await db().collection('orgs').updateOne({ _id: w.oid }, { $set: { 'settings.accounting.defaultReceivableAccountId': 'no account' } })
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      await runToEnd(w.ex._id)
+      const i: any = await FencedImportItem.findOne({ exportId: w.ex._id, coll: 'invoices', docKey: String(w.ids.invoice50) }).lean()
+      expect(i).toMatchObject({ outcome: 'failed', reason: 'booked_in_part' })
+      expect(await Invoice.exists({ _id: w.ids.invoice50 })).toBeTruthy()
+      expect(await StockMovement.countDocuments({ orgId: w.oid, invoiceId: w.ids.invoice50 })).toBe(1)
+      const [review] = await fencedExportsOf(w.orgId)
+      expect(review.legal.find(l => l.id === String(w.ids.invoice50))).toMatchObject({ needsPerson: true })
+      expect(review.import!.tally!.notBooked).toBe(0)
+    }, 120_000)
+  })
+
+  it('a pass that died between an entry and its link, or between a draft of its stock and its confirm, makes neither twice', async () => {
+    const w = await world()
+    await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+    await runToEnd(w.ex._id)
+    const entries = await JournalEntry.countDocuments({ orgId: w.oid })
+    const bolt = await stockOf(w.oid, w.bolt._id, w.wh._id)
+    const again = async (coll: string, id: unknown) => {
+      await FencedImportItem.deleteOne({ exportId: w.ex._id, coll, docKey: String(id) })
+      await FencedExport.updateOne({ _id: w.ex._id }, { $set: { 'import.state': 'running', 'import.leaseUntil': null } })
+      await runToEnd(w.ex._id)
+    }
+    /** As a cut inside an entry's own booking leaves its job: owed, its hold run out. */
+    const owedAgain = (event: string) => PostingJob.collection.updateMany({ orgId: w.oid, event } as any, { $set: { state: 'queued', leaseUntil: new Date(0) } })
+    await owedAgain('invoice.posted')
+    await owedAgain('payment.recorded')
+    const linked = String(((await Invoice.collection.findOne({ _id: w.ids.invoice50 } as any)) as any).journalEntryId)
+    await Invoice.collection.updateOne({ _id: w.ids.invoice50 } as any, { $unset: { journalEntryId: '' } })
+    await Invoice.collection.updateOne({ _id: w.ids.paid52 } as any, { $unset: { 'payments.0.journalEntryId': '' } })
+    await again('invoices', w.ids.invoice50)
+    await again('invoices', w.ids.paid52)
+    expect(String(((await Invoice.collection.findOne({ _id: w.ids.invoice50 } as any)) as any).journalEntryId)).toBe(linked)
+    // The session: its entry made, its link not.
+    await owedAgain('pos.session.closed')
+    await POSSession.collection.updateOne({ _id: w.ids.session } as any, { $unset: { journalEntryId: '' } })
+    await again('auditlogs', w.ids.audit)
+    expect((await FencedImportItem.findOne({ exportId: w.ex._id, coll: 'possessions' }).lean()) as any).toMatchObject({ outcome: 'imported', detail: 'closed' })
+    expect(((await POSSession.collection.findOne({ _id: w.ids.session } as any)) as any).journalEntryId).toBeTruthy()
+    expect(await JournalEntry.countDocuments({ orgId: w.oid })).toBe(entries)
+    // A draft of the sale's stock, never confirmed: the goods have not moved.
+    await StockMovement.collection.updateOne({ orgId: w.oid, invoiceId: w.ids.invoice50 } as any, { $set: { status: 'draft' } })
+    await StockLevel.updateOne({ orgId: w.oid, productId: w.bolt._id, warehouseId: w.wh._id }, { $inc: { quantity: 2, availableQuantity: 2 } })
+    await again('invoices', w.ids.invoice50)
+    expect(await StockMovement.countDocuments({ orgId: w.oid, invoiceId: w.ids.invoice50 })).toBe(1)
+    expect(await stockOf(w.oid, w.bolt._id, w.wh._id)).toBe(bolt)
+  }, 120_000)
+
+  // ── The review of #1749: what a cut, a second process and an open day leave ──
+  describe('nothing is lost, booked twice or called done that is not (#1691, #1694)', () => {
+    const go = async (w: any) => {
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      return runToEnd(w.ex._id)
+    }
+    const said = async (w: any, coll: string, id: unknown) => (await FencedImportItem.findOne({ exportId: w.ex._id, coll, docKey: String(id) }).lean()) as any
+    /** The numbers of the card, and of the lists under it. */
+    const asSaid = async (w: any) => {
+      const [v] = await fencedExportsOf(w.orgId)
+      const listed = v.legal.filter(l => l.needsPerson)
+      return { t: v.import!.tally!, listed, inLists: listed.length + v.others.filter(o => !['without_file', 'brought_back'].includes(o.reason)).reduce((n, o) => n + o.n, 0), v }
+    }
+    const storno = (r: any) => ({
+      _id: oid(), orgId: r.orgId, type: 'cash_storno', direction: 'outgoing', invoiceNumber: `CS-${year}-00020`, status: 'paid', issueDate: r.at, createdAt: r.at, currency: 'EUR', exchangeRate: 1, subtotal: 30, taxTotal: 6, total: 36, amountPaid: 36, amountDue: 0,
+      lines: [line(r.ids.newProduct, r.wh._id, 3)], payments: [{ _id: oid(), date: r.at, method: 'cash', amount: 36 }], relatedInvoiceId: r.ids.cashSale, completedAt: r.at,
+      register: { origin: 'pos', sessionId: r.ids.session, warehouseId: r.wh._id, unp: 'ED123456-0001-0000010', fiscal: { mode: 'fiscal', state: 'printed' }, storno: { originalId: r.ids.cashSale, reason: 'customer_return' } },
+    })
+
+    it('a session that was open when the server was lost: its entry is a person\'s, and it says that late sales came into it', async () => {
+      let entry: any
+      const w = await world({
+        more: r => ({ journalentries: [(entry = { _id: oid(), orgId: r.orgId, entryNumber: 'JE-S', date: r.at, sourceModule: 'pos', sourceId: r.ids.session, lines: [] })] }),
+        alsoHere: r => ({ possessions: [{ _id: r.ids.session, orgId: r.orgId, sessionNumber: 'POS-2026-000009', status: 'closed', warehouseId: r.wh._id, openedAt: r.at, closedAt: r.at, openingBalance: 0, closingBalance: 0, totalSales: 0, totalCash: 0 }] }),
+      })
+      await go(w)
+      expect(await said(w, 'journalentries', entry._id)).toMatchObject({ outcome: 'skipped', reason: 'not_imported_kind' })
+      expect(await said(w, 'possessions', w.ids.session)).toMatchObject({ outcome: 'skipped', reason: 'late_sales' })
+      expect((await said(w, 'possessions', w.ids.session)).detail).toContain('1 of its sales')
+      const a = await asSaid(w)
+      expect(a.v.others.map(o => o.reason)).toContain('late_sales')
+      expect(a.t.person).toBe(a.inLists)
+    }, 120_000)
+
+    it('a receipt in doubt stands in the list; the card and the list count the same, a number issued twice too, a draft that got the next one not', async () => {
+      const w = await world({ deadReceipt: true })
+      await go(w)
+      expect(await said(w, 'invoices', w.ids.dead)).toMatchObject({ outcome: 'imported', reason: 'in_doubt' })
+      const { t, listed, inLists } = await asSaid(w)
+      expect(listed.map(l => l.id).sort()).toEqual([w.ids.dead, w.ids.clash, w.ids.missing].map(String).sort())
+      expect(t.person + t.notBooked).toBe(inLists)
+    }, 120_000)
+
+    it('a refund in doubt too', async () => {
+      const w = await world({ deadReceipt: true, deadRefund: true })
+      await go(w)
+      expect((await asSaid(w)).listed.map(l => l.id)).toContain(String(w.ids.dead))
+    }, 120_000)
+
+    it('a movement somebody is confirming is no outcome: nothing is said, and a later tick goes on', async () => {
+      let s: any
+      const w = await world({ more: r => ({ invoices: [(s = storno(r))] }) })
+      // An earlier release's pass, cut while it confirmed the sale's stock: the sale is in, its draft held for ten minutes.
+      const site = (mongoose.connection as any).client.db(siteDbName)
+      const sale = await site.collection('invoices').findOne({ _id: w.ids.cashSale })
+      await db().collection('invoices').insertOne({ ...sale, importedFrom: { kind: 'fenced_export', exportId: w.ex._id, moveId: w.ex.moveId, nodeId: NODE, at: new Date(), by: w.admin._id } })
+      const held = await db().collection('stockmovements').insertOne({ _id: oid(), orgId: w.oid, movementNumber: `SM-${year}-00120`, type: 'dispatch', status: 'draft', date: new Date(), fromWarehouseId: w.wh._id, invoiceId: w.ids.cashSale, lines: [{ productId: w.ids.newProduct, quantity: 3, unitCost: 10 }], claimedUntil: new Date(Date.now() + 480_000) })
+      // Its goods of another store have left already: what is held is no reason to call the sale booked in part for good.
+      await db().collection('stockmovements').insertOne({ _id: oid(), orgId: w.oid, movementNumber: `SM-${year}-00121`, type: 'dispatch', status: 'completed', date: new Date(), fromWarehouseId: oid(), invoiceId: w.ids.cashSale, lines: [] })
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      for (let i = 0; i < 3; i++) await fencedImportTick()
+      const row: any = await FencedExport.findById(w.ex._id).lean()
+      expect([row.import.state, row.import.error, row.import.leaseUntil]).toEqual(['running', undefined, null])
+      expect(await said(w, 'invoices', w.ids.cashSale)).toBeNull()
+      expect(await said(w, 'invoices', s._id)).toBeNull()
+      expect(await Invoice.exists({ _id: w.ids.cashSale })).toBeTruthy()
+      // The hold lapses, as after a crash.
+      await db().collection('stockmovements').updateOne({ _id: held.insertedId }, { $set: { claimedUntil: new Date(0) } })
+      await runToEnd(w.ex._id)
+      expect(await said(w, 'invoices', w.ids.cashSale)).toMatchObject({ outcome: 'imported' })
+      expect((await said(w, 'invoices', s._id)).reason).toBeUndefined()
+      expect(await stockOf(w.oid, w.ids.newProduct, w.wh._id)).toBe(0)
+    }, 120_000)
+
+    it('⚠ a process that lost the import writes nothing more, though it had checked: no sale, no stock, no entry, no word of it', async () => {
+      const w = await world()
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      const look = Invoice.collection.findOne
+      let taken = false
+      // Another process takes the import over right as this one looks for its first sale: after every check, before the write.
+      ;(Invoice.collection as any).findOne = async function (...a: any[]) {
+        const r = await (look as any).apply(this, a)
+        if (!taken) {
+          taken = true
+          await FencedExport.updateOne({ _id: w.ex._id }, { $set: { 'import.holder': 'another', 'import.leaseUntil': new Date(Date.now() + 60_000) } })
+        }
+        return r
+      }
+      const sales = await Invoice.countDocuments({ orgId: w.oid })
+      try {
+        await fencedImportTick()
+      } finally {
+        ;(Invoice.collection as any).findOne = look
+      }
+      expect(taken).toBe(true)
+      expect(await Invoice.countDocuments({ orgId: w.oid })).toBe(sales)
+      expect(await FencedImportItem.countDocuments({ exportId: w.ex._id, coll: 'invoices' })).toBe(0)
+      expect(await JournalEntry.countDocuments({ orgId: w.oid })).toBe(0)
+      const row: any = await FencedExport.findById(w.ex._id).lean()
+      expect([row.import.holder, row.import.error]).toEqual(['another', undefined])
+      // The other one, gone too: the next goes on.
+      await FencedExport.updateOne({ _id: w.ex._id }, { $set: { 'import.leaseUntil': null } })
+      await runToEnd(w.ex._id)
+      expect(await said(w, 'invoices', w.ids.invoice50)).toMatchObject({ outcome: 'imported' })
+    }, 120_000)
+
+    it('a sale whose stock cannot be booked leaves nothing behind, its number and its movement neither', async () => {
+      const w = await world({ more: r => ({ invoices: [{ _id: r.ids.gone, orgId: r.orgId, type: 'invoice', direction: 'outgoing', invoiceNumber: `INV-${year}-00077`, status: 'sent', issueDate: r.at, contactId: r.customer._id, currency: 'EUR', total: 12, lines: [line(r.bolt._id, undefined, 1)], payments: [] }] }) })
+      await go(w)
+      const i = await said(w, 'invoices', w.ids.gone)
+      expect(i.outcome).toBe('failed')
+      expect(await Invoice.exists({ _id: w.ids.gone })).toBeNull()
+      expect(await StockMovement.exists({ orgId: w.oid, invoiceId: w.ids.gone } as any)).toBeNull()
+      expect(await AuditLog.countDocuments({ orgId: w.oid, action: 'import', entityId: w.ids.gone })).toBe(0)
+    }, 120_000)
+
+    it('a list of what lgrai.app held is never made again after the flip, and what a late one wrote is read by nobody', async () => {
+      let c: any
+      const w = await world({ more: r => ({ contacts: [(c = { _id: oid(), orgId: r.orgId, companyName: 'Twice', type: 'customer', isActive: true })] }), alsoHere: r => r.added })
+      await db().collection('contacts').deleteOne({ _id: c._id })
+      expect(await keepHeld({ _id: w.ex.moveId, orgId: w.oid } as any)).toBeNull()
+      // One that began before the flip and wrote after it.
+      await PromotionHeld.create({ orgId: w.oid, moveId: w.ex.moveId, list: 'late', coll: 'contacts', part: 0, open: true, ids: [] })
+      expect(await (await heldAtPromotion(w.ex.moveId)).deleted('contacts', c)).toBe('deleted_here')
+      await go(w)
+      expect(await said(w, 'contacts', c._id)).toMatchObject({ outcome: 'skipped', reason: 'deleted_here' })
+    }, 120_000)
+
+    it('without a list, an article\'s category comes in with it, and so do those above it', async () => {
+      const o: any = {}
+      const w = await world({ noList: true, more: (r) => {
+        o.top = { _id: oid(), orgId: r.orgId, name: 'Top' }
+        o.cat = { _id: oid(), orgId: r.orgId, name: 'Under it', parentId: o.top._id }
+        o.lone = { _id: oid(), orgId: r.orgId, name: 'Nobody\'s' }
+        o.p = { _id: oid(), orgId: r.orgId, name: 'New', sku: 'NP1', categoryId: o.cat._id, sellingPrice: 1, isActive: true }
+        return { productcategories: [o.top, o.cat, o.lone], products: [o.p], invoices: [{ _id: oid(), orgId: r.orgId, type: 'invoice', direction: 'outgoing', invoiceNumber: `INV-${year}-00071`, status: 'sent', issueDate: r.at, contactId: r.customer._id, currency: 'EUR', total: 12, lines: [line(o.p._id, r.wh._id, 1)], payments: [] }] }
+      } })
+      await go(w)
+      for (const id of [o.top._id, o.cat._id]) expect(await said(w, 'productcategories', id)).toMatchObject({ outcome: 'imported' })
+      expect(await said(w, 'productcategories', o.lone._id)).toMatchObject({ outcome: 'skipped', reason: 'maybe_deleted_here' })
+    }, 120_000)
+
+    it('a pass goes on where the last one stood, however short each is, and says each document once', async () => {
+      const w = await world({ everything: true })
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      const stood: string[] = []
+      for (let i = 0; i < 60; i++) {
+        await fencedImportTick(new Date(), 0)
+        const row: any = await FencedExport.findById(w.ex._id).lean()
+        if (row.import.state === 'done') break
+        expect(row.import.leaseUntil).toBeNull()
+        if (row.import.at) stood.push(`${row.import.at.phase}.${String(row.import.at.n).padStart(3, '0')}`)
+      }
+      const row: any = await FencedExport.findById(w.ex._id).lean()
+      expect([row.import.state, row.import.at, row.import.holder]).toEqual(['done', undefined, undefined])
+      expect(stood.length).toBeGreaterThan(3)
+      expect(stood).toEqual([...stood].sort())
+      expect(await FencedImportItem.countDocuments({ exportId: w.ex._id })).toBe(w.ex.summary.documents + w.ex.summary.deleted)
+      expect(await stockOf(w.oid, w.bolt._id, w.wh._id)).toBe(11)
+    }, 120_000)
+  })
 
   it('imports only a received export, of its own org', async () => {
     const w = await world()

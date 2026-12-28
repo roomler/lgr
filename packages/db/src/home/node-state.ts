@@ -38,6 +38,8 @@
  *   global's record of their arrival.
  * - `FencedImportItem`: what the audited import did with each document of a fenced export (P3-6e):
  *   the import's progress. The documents it brought in carry their own `importedFrom`.
+ * - `PromotionHeld`: what lgrai.app's copy held when a promotion made it the home (FR-20.84, #1691): what the
+ *   audited import tells a document deleted here from a new one by.
  * - `OnpremCredential`: a person's local password or PIN for an org's master, as global keeps it to
  *   deliver (FR-20.40, P2-4c). FR-20.21: no backup holds a local credential.
  * - `OrgAddress`: the org's address on the internet, `<label>.lgrai.app` (FR-20.72, P3-4a), global's
@@ -76,5 +78,6 @@ export const NODE_STATE_MODELS: ReadonlySet<string> = new Set([
   'FiscalPresence',
   'FencedExport',
   'FencedImportItem',
+  'PromotionHeld',
   'GlobalAuditEntry',
 ])

@@ -699,6 +699,10 @@ artifact already on the server — and restoring the org's own most recent bundl
 require a round trip through the browser at all. Sources the UI **MUST** offer: a listed run
 from `GET /backup/runs`, a path on the backup volume, and an uploaded file.
 
+*Whose file (2026-12-28).* On lgrai.app an uploaded file is restored by a system administrator only, on
+request; a role-holder there restores the bundles this server made (a listed run, a safety copy). On an
+on-prem master its role-holders upload as before.
+
 **FR-13.31 — validate everything before writing anything.** Mirror the desktop sequence
 (`archive.rs:78-146`), which is the in-tree precedent and is correct: decompress → check the
 format → verify integrity → stage → verify again → swap → roll back on failure. In the cloud:

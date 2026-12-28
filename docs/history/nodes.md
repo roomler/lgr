@@ -34,6 +34,50 @@ ended after 2 minutes and a till opens, or the person is told what to do.
   with the version before until it is opened again. On macOS the app replaces itself, and a second opening shows the running one. On Linux
   the package manager replaces the file under a running program. None needed a change.
 
+## The import of a replaced server's export brings back nothing deleted here, and says whose business each document is (2026-12-28, FR-20.84, #1691, #1694)
+
+**The requirement (FR-20.84):** a document lgrai.app held at the promotion and deleted since is not inserted by the import: it is listed, with
+that reason, in four languages. A sale of the site is never taken for a deleted one. The result says four numbers apart (brought in, here
+already, for a person, not booked), and every sale that needs a person is in the page's list, wherever it stands in the export.
+
+- **What was deleted here.** The import inserted each document lgrai.app did not have, so a contact entered twice or a draft somebody had
+  deleted came back. The ticket named two mends, and lgrai.app's own list was taken: the promotion keeps the ids of what it held
+  (`promotion_held`, `move/promotion-held.service.ts`), written before the flip and declared whole by the flip itself (`OrgMove.held`), which
+  makes the list again when a page arrived meanwhile. The other, the server saying which documents its journal has above the cutoff, needs a
+  server newer than 0.1.17 and a whole journal, and an export of every document comes exactly when the journal is not.
+- **A sale of the site.** lgrai.app deletes only what is not final: a draft, a sale without its number or its УНП, a movement that moved
+  nothing. Each id is kept with whether it could still go then. What the site finished since comes in, whatever became of the unfinished one here.
+- **What such a sale names comes back for it.** A customer or an article deleted here, and named by a document of the site that comes in, is
+  brought in and said (`brought_back`). Without it the sale stayed behind as `missing_reference`.
+- **A promotion from before this, or whose list could not be made** (it never waits for the list): sales and applied movements come in with what
+  they name; everything else lgrai.app does not have is listed as new or deleted, it cannot tell which (`maybe_deleted_here`).
+- **"Nobody changed it" was never true of a sale the server had sent.** The import compared field for field, and lgrai.app derives an
+  invoice's running number for itself (`numberHead`, `numberSeq`, #929), which no export carries. It compares as a move back does (`homeLine`) now.
+  Stock movements and the kinds it does not bring in are compared too; they were never "here already" before.
+- **Nobody's** are stock of a sale that came in or is listed itself, entries of such documents, the stock's count and cost, the numbering, and a
+  deletion of what lgrai.app does not hold. Stock that never arrived, of a sale that was here before the import, looks the same and is a person's
+  (`stock_not_here`), for nothing makes it again.
+- **The list** holds the last 5,000 sales, the earlier ones that were new or colliding when the export arrived (`summary.earlier`), and each one
+  the import left, could not book or brought in beside another of its number. It opens on those that need a person, 25 a page. The other kinds
+  stand below by kind and reason, with the first 20 names of each.
+- **A pass cut in the middle, or two at once.** The import checked before it wrote, sale, stock and entries one after another, under a lease of two
+  minutes nobody prolonged. A pass killed while it confirmed a movement left the draft held for ten minutes, and the next one recorded that for
+  good; two processes booked the stock twice, and one could remove a sale whose goods the other had moved. A sale, its stock and the entries it owes
+  are one transaction now, and it first writes the import's row under the name of the process that holds it (`import.holder`): whoever lost the
+  import writes nothing. A document that is only inserted goes in with its row. An entry is owed in that transaction, as an issue's is (FR-29.15),
+  and made after it. A sale whose entry failed was listed as "Not booked", though it is in the books: it says so now (`booked_in_part`).
+- **A till session that was open when the server was lost** is here and changed on both sides, so the import leaves it. Its entry was counted among
+  those lgrai.app makes itself, which nobody did: it is a person's, and the session says how many late sales came into it (`late_sales`).
+- **A storno whose sale has no dispatch here** came in as "Brought in" and returned nothing, so the stock stayed short by the whole return. It still
+  comes in, for the customer holds it, and is a person's (`return_not_booked`). So is a receipt or a refund nobody knows printed or not (`in_doubt`).
+- **The numbers and the lists** have one answer (`fenced-judge.ts#sideOf`): the card said 0 for a person above a list of two.
+- **An export of every document took hours**: each batch of 200 read it from its start. A pass keeps where it stood (`import.at`) and works for 45 s;
+  what is here as the export has it is said 500 at a time. 219,201 documents,
+  200 of them new sales: 99 s in three passes, where the batches took 2 s each at first and 19 s after 60,000 sales, about 1,000 of them.
+
+Proven by `fenced-import.flow`, `fenced-export.flow`, `kept-import.flow`, `promote.flow` and `unit/fenced-exports-page.test.ts`. An import killed before each of
+its 315 writes and run on ended as one that was never cut, and so did 12 with two processes that kept taking it from each other.
+
 ## That an update waits reaches the hub as it begins (2026-12-28, FR-20.131, B58, #1740)
 
 **The requirement (FR-20.131):** a wait of a fetched version that begins, names another version, is kept for the next start or ends is
