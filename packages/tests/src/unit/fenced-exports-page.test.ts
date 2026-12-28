@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'bun:test'
-import { kindWords, outcomeOf, reasonWords, saysWhy, tallyLines, type FencedLegal } from '../../../web/src/modules/portal/views/settings/fenced-exports'
+import { kindWords, outcomeOf, reasonWords, saysWhy, sizeWords, tallyLines, type FencedLegal } from '../../../web/src/modules/portal/views/settings/fenced-exports'
 import { keptCounts } from '../../../web/src/modules/portal/views/settings/kept-cloud'
+import { oldCopySent } from '../../../web/src/modules/portal/views/settings/old-copy-card'
 import { FOR_A_PERSON, SAID_THOUGH_IN, sideOf, tallyOf } from 'services/biz/move/fenced-judge'
 import en from '../../../ui-shared/src/locales/en.json'
 import bg from '../../../ui-shared/src/locales/bg.json'
@@ -44,6 +45,28 @@ describe('the import\'s numbers (#1694)', () => {
       expect(reasons.filter(r => !teOf(cat)(`servers.fenced.reason.${r}`))).toEqual([])
       for (const o of ['absent', 'deleted_here', 'same', 'same_id', 'collision']) expect(teOf(cat)(`servers.fenced.onGlobal.${o}`)).toBe(true)
       for (const o of ['partly', 'imported', 'here', 'failed', 'skipped']) expect(teOf(cat)(`servers.fenced.outcome.${o}`)).toBe(true)
+    })
+  }
+})
+
+describe('what was not taken, and its size (#1690)', () => {
+  const plain = (n: number) => String(Math.round(n * 10) / 10)
+  it('a size is in gigabytes from one up, and never 0 of what is there', () => {
+    expect([5.25 * 1024 ** 3, 700 * 1024 ** 2, 12].map(b => sizeWords(b, plain))).toEqual(['5.3 GB', '700 MB', '1 MB'])
+  })
+  for (const [lang, cat] of Object.entries(CATALOGUES)) {
+    it(`${lang}: is said on lgrai.app and on the server`, () => {
+      const t = tOf(cat)
+      const size = sizeWords(5 * 1024 ** 3, plain)
+      const said = [t('servers.fenced.state.tooLarge', { size }), t('servers.fenced.leftOut', { n: '7', size })]
+      for (const state of ['sending', 'sent', 'refused'] as const) {
+        const lines = oldCopySent({ state, size: 5 * 1024 ** 3, leftOut: { files: 7, bytes: 5 * 1024 ** 3 } }, t as Parameters<typeof oldCopySent>[1], plain)
+        expect(lines).toHaveLength(2)
+        said.push(...lines)
+      }
+      for (const line of said) expect(line).toContain('5 GB')
+      expect([...said, t('servers.fenced.tooLarge')].join(' ')).not.toMatch(/undefined|\{|servers?(Status)?\.[a-z]/)
+      expect(oldCopySent(null, t as Parameters<typeof oldCopySent>[1], plain)).toEqual([])
     })
   }
 })

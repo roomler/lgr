@@ -6,6 +6,7 @@ import { serverStatus, tunnelReach } from 'services/biz/node/server-status'
 import { InspectionError, inspectionOf, inspectionView, setInspection } from 'services/biz/node/inspection.service'
 import { cloudKeptOf, keptOf, requestCloudKeptImport, requestKeptImport } from 'services/biz/move/kept-import.service'
 import { oldCopyHere, oldCopyState, oldCopyView, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
+import { fencedSentOf } from 'services/biz/move/fenced-send'
 import { MoveError } from 'services/biz/move/move.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { thisNode } from 'db/home/home'
@@ -145,7 +146,7 @@ export const serverStatusController = new Elysia({ prefix: '/org/:orgId/server' 
       try {
         const { state, name } = await oldCopyState(orgId)
         const { open, last } = await oldCopyHere(orgId)
-        return { oldCopy: { state, name, open: oldCopyView(open), last: oldCopyView(last) } }
+        return { oldCopy: { state, name, open: oldCopyView(open), last: oldCopyView(last), sent: state === 'fenced' ? await fencedSentOf(orgId) : null } }
       } catch (e) {
         if (e instanceof MoveError) return refused(e)
         throw e

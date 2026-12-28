@@ -6616,9 +6616,12 @@
       "state": {
         "receiving": "Arriving: {pct}%",
         "received": "Arrived {when}",
-        "refused": "Refused: it is not what the server said it sent. It is kept here and on the server."
+        "refused": "Refused: it is not what the server said it sent. It is kept here and on the server.",
+        "tooLarge": "Not taken: {size} is more than lgrai.app takes"
       },
       "counts": "Documents: {documents} · deleted: {deleted} · files: {files}",
+      "tooLarge": "Nothing of it was taken, and nothing is lost: it is on the server. Update that server and leave it on. It then sends all its documents again, with the newest files that fit, and they arrive here.",
+      "leftOut": "Every document arrived. Files that did not fit: {n}, {size} in all. They stay on the server's disk. A document of Files that came in without its file is named below.",
       "missingFiles": "{n} files the server could not send",
       "everything": "The server's record of its changes was not complete, so it sent every document of the organization. A document deleted at the site may be missing from the deletions listed here: ask there what was deleted.",
       "collisions": "Numbers lgrai.app has since given to other documents: {n}. Each is resolved by a credit note and a new number, never by an edit.",
@@ -7026,6 +7029,12 @@
       "noAnswer": "no answer",
       "byUnknown": "an administrator",
       "moving": "A move or a restore holds the organization now. Nothing can be removed until that has ended.",
+      "sent": {
+        "sending": "What the organization did here after that is on its way to lgrai.app: {size}.",
+        "sent": "What the organization did here after that is on lgrai.app, where a person brings it into the books: {size}.",
+        "refused": "lgrai.app did not take what the organization did here after that: {size}. It is kept on this server's disk.",
+        "leftOut": "Every document went. Files that did not fit: {n}, {size} in all. They stay on this server's disk."
+      },
       "fenced": "This server fenced the organization when lgrai.app's copy was promoted. An old copy left by a promotion cannot be removed on this page in this release.",
       "nothingHere": "Nothing of the organization is in this server's database.",
       "lastTitle": "The last removal",

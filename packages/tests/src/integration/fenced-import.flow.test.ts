@@ -645,6 +645,47 @@ describe('the audited import of a fenced export (FR-20.84)', () => {
       expect(existsSync(join(root, 'global', ...w.rel.split('/')))).toBe(false)
     }, 60_000)
 
+    it('two rows of one file both get it, one whose file is not in the export comes in and says so (#1690)', async () => {
+      const twin = oid(), alone = oid()
+      const w = await world({ more: r => ({ files: [
+        { _id: twin, orgId: r.orgId, originalName: 'twin.pdf', storagePath: `${String(r.orgId)}/docs/2026-10-27/late.pdf`, storageProvider: 'local', mimeType: 'application/pdf', size: 1 },
+        { _id: alone, orgId: r.orgId, originalName: 'alone.pdf', storagePath: `${String(r.orgId)}/files/alone.pdf`, storageProvider: 'local', mimeType: 'application/pdf', size: 1 },
+      ] }) })
+      await run(w)
+      expect(sha(readFileSync(join(root, 'global', ...w.rel.split('/'))))).toBe(sha(w.content))
+      expect((await said(w, 'files', twin)).outcome).toBe('imported')
+      expect((await said(w, 'files', twin)).reason).toBeUndefined()
+      expect((await said(w, 'docfiles', w.ids.doc)).reason).toBeUndefined()
+      expect(await said(w, 'files', alone)).toMatchObject({ outcome: 'imported', reason: 'without_file', name: 'alone.pdf' })
+    }, 60_000)
+
+    it('a process that lost the import to another stops before its next document, and leaves the other\'s lease (#1690)', async () => {
+      const w = await world()
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      // Stalled for longer than its lease: the other takes the import over, and both go on.
+      const stalled = fencedImportTick(new Date(Date.now() - 10 * 60_000))
+      for (let i = 0; i < 200 && !((await FencedExport.findById(w.ex._id).lean()) as any).import.holder; i++) await Bun.sleep(5)
+      await FencedExport.updateOne({ _id: w.ex._id }, { $set: { 'import.holder': 'another', 'import.leaseUntil': new Date(Date.now() + 60_000) } })
+      expect(await stalled).toBe(0)
+      const row: any = await FencedExport.findById(w.ex._id).lean()
+      expect(row.import).toMatchObject({ state: 'running', holder: 'another' })
+      expect(row.import.leaseUntil.getTime()).toBeGreaterThan(Date.now())
+      expect(row.import.error).toBeUndefined()
+      expect(await FencedImportItem.countDocuments({ exportId: w.ex._id })).toBeLessThan(14)
+      await FencedExport.updateOne({ _id: w.ex._id }, { $set: { 'import.leaseUntil': null } })
+      await runToEnd(w.ex._id)
+      expect(await StockMovement.countDocuments({ invoiceId: w.ids.cashSale })).toBe(1)
+    }, 60_000)
+
+    it('two processes at one import book each sale once (#1690)', async () => {
+      const w = await world()
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      await Promise.all([fencedImportTick(new Date(Date.now() - 10 * 60_000)), fencedImportTick()])
+      await runToEnd(w.ex._id)
+      for (const id of [w.ids.invoice50, w.ids.cashSale, w.ids.paid52]) expect(await StockMovement.countDocuments({ invoiceId: id })).toBe(1)
+      expect(await stockOf(w.oid, w.bolt._id, w.wh._id)).toBe(10 - 2 - 1 - 1 + 5)
+    }, 60_000)
+
     it('before the import the review says it already of a draft', async () => {
       let draft: any
       const w = await world({ more: r => ({ invoices: [(draft = invoice(r, `DRF-INV-${year}-00001`, { status: 'draft' }))] }), alsoHere: r => r.added })

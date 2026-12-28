@@ -1,5 +1,5 @@
 /**
- * #1681, FR-20.84: when a fenced server's export may be built (`move-worker.service.ts#exportFenced`): not before the
+ * #1681, FR-20.84: when a fenced server's export may be built (`fenced-send.ts#exportFenced`): not before the
  * journal holds everything the org wrote here.
  */
 import { HOME_CACHE_MS } from 'db/home/home'

@@ -290,6 +290,11 @@ the server: `move-worker.service.ts#reseedHere`.
 
 - ⚠ **Compare a document of an export by `unchanged` (`homeLine`), never field for field**: lgrai.app derives `numberHead` and `numberSeq`, which no export carries.
 
+- ⚠ **Never answer a server's export with an error it can do nothing about** (#1690): it asks again every 10 seconds, for good. `refused` with a row is what
+  every version stops at. A `tooLarge` row held nothing, so only that one is ever replaced.
+
+- ⚠ **Read an export's files one at a time, and stop at the first `file` item in a pass that needs none**: they are its last and largest part.
+
 - ⚠ **Every write of the import goes through `write(ctx, …)`** (`fenced-import.service.ts`): a transaction that first writes the import's own row under
   this process's name, so one that lost the import changes nothing. A check before the write is no substitute: another process takes over in between.
 - ⚠ **A sale, its stock and the entries it owes are that one transaction**, and an entry is owed (`enqueuePosting`), never made inside it. What stays

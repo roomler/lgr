@@ -6616,9 +6616,12 @@
       "state": {
         "receiving": "Trifft ein: {pct} %",
         "received": "Eingetroffen {when}",
-        "refused": "Abgelehnt: Es ist nicht, was der Server zu senden angab. Es wird hier und auf dem Server aufbewahrt."
+        "refused": "Abgelehnt: Es ist nicht, was der Server zu senden angab. Es wird hier und auf dem Server aufbewahrt.",
+        "tooLarge": "Nicht angenommen: {size} ist mehr, als lgrai.app annimmt"
       },
       "counts": "Dokumente: {documents} · gelöscht: {deleted} · Dateien: {files}",
+      "tooLarge": "Nichts davon wurde angenommen, und nichts ist verloren: Es liegt auf dem Server. Aktualisieren Sie diesen Server und lassen Sie ihn eingeschaltet. Er sendet dann alle seine Belege noch einmal, mit den neuesten Dateien, die Platz haben, und sie treffen hier ein.",
+      "leftOut": "Alle Belege sind eingetroffen. Dateien, die keinen Platz hatten: {n}, zusammen {size}. Sie bleiben auf der Festplatte des Servers. Ein Dokument in Dateien, das ohne seine Datei übernommen wurde, ist unten genannt.",
       "missingFiles": "{n} Dateien, die der Server nicht senden konnte",
       "everything": "Die Aufzeichnung der Änderungen auf dem Server war nicht vollständig, deshalb hat er alle Dokumente der Organisation gesendet. Ein am Standort gelöschtes Dokument kann hier unter den gelöschten fehlen: Fragen Sie dort nach, was gelöscht wurde.",
       "collisions": "Nummern, die lgrai.app inzwischen anderen Dokumenten gegeben hat: {n}. Jede wird durch eine Gutschrift und eine neue Nummer gelöst, nie durch eine Änderung.",
@@ -7026,6 +7029,12 @@
       "noAnswer": "keine Antwort",
       "byUnknown": "einem Administrator",
       "moving": "Ein Umzug oder eine Wiederherstellung hält die Organisation gerade fest. Bis das beendet ist, kann nichts entfernt werden.",
+      "sent": {
+        "sending": "Was die Organisation danach hier getan hat, ist auf dem Weg zu lgrai.app: {size}.",
+        "sent": "Was die Organisation danach hier getan hat, liegt auf lgrai.app, wo es ein Mensch in die Buchhaltung übernimmt: {size}.",
+        "refused": "lgrai.app hat nicht angenommen, was die Organisation danach hier getan hat: {size}. Es wird auf der Festplatte dieses Servers aufbewahrt.",
+        "leftOut": "Alle Belege wurden gesendet. Dateien, die keinen Platz hatten: {n}, zusammen {size}. Sie bleiben auf der Festplatte dieses Servers."
+      },
       "fenced": "Dieser Server hat die Organisation gesperrt, als die Kopie auf lgrai.app hochgestuft wurde. Eine alte Kopie, die eine Hochstufung zurückgelassen hat, lässt sich in dieser Version nicht auf dieser Seite entfernen.",
       "nothingHere": "In der Datenbank dieses Servers ist nichts von der Organisation.",
       "lastTitle": "Die letzte Entfernung",

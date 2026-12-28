@@ -20,13 +20,15 @@ export interface FencedExportRow {
   nodeName: string | null
   import: { state: 'requested' | 'running' | 'done'; requestedAt: string | null; doneAt: string | null; tally: FencedTally | null; error: string | null } | null
   state: 'receiving' | 'received' | 'refused'
+  /** #1690: refused by its size alone, with nothing of it taken. */
+  tooLarge?: boolean
   size: number
   received: number
   receivedAt: string | null
   /** #1681: it holds every document of the org; a deletion may be missing from it. */
   everything?: boolean
   error: string | null
-  summary: { documents: number; deleted: number; files: number; missingFiles: number; byColl?: Record<string, number>; legalTruncated: boolean } | null
+  summary: { documents: number; deleted: number; files: number; missingFiles: number; leftOut?: { files: number; bytes: number } | null; byColl?: Record<string, number>; legalTruncated: boolean } | null
   legal: FencedLegal[]
   others?: FencedOther[]
   collisions: number
@@ -34,6 +36,12 @@ export interface FencedExportRow {
 
 type Translate = (key: string, params?: Record<string, unknown>) => string
 type Has = (key: string) => boolean
+
+/** A size a person reads: gigabytes from one up, megabytes below, and never 0 of what is there. */
+export function sizeWords(bytes: number, format: (n: number, opts?: { maxDecimals: number }) => string): string {
+  const mb = bytes / 1024 ** 2
+  return mb >= 1024 ? `${format(mb / 1024, { maxDecimals: 1 })} GB` : `${format(Math.max(1, Math.round(mb)))} MB`
+}
 
 /** The import's result in two lines: the four numbers, and what needs nobody, only when there is some. */
 export function tallyLines(tally: FencedTally | null | undefined, t: Translate, count: (n: number) => string): string[] {

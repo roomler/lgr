@@ -7,6 +7,32 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A replaced server's documents always fit its export; what does not is said on both sides (2026-12-28, FR-20.84, #1690)
+
+**The requirement (FR-20.84):** the export of a replaced server always carries every document. The files that do not fit stay on the server, and
+their number and size are said once, on lgrai.app and on the server. An export lgrai.app does not take is said the same way, and is not sent again.
+
+- **Before.** An export over 4 GB was answered 422 `bad_size`: the server asked again every 10 seconds, for good, and no page said it. No server
+  was that large: an organisation's files are counted in megabytes a night, so this is for later years.
+- **Measured first**, a made export of 8 MB files, one run each, the process's memory at its highest and the import's time:
+
+  | Files | Before | After |
+  |---|---|---|
+  | 1 GB | 2,103 MB, 69 s | 558 MB, 14 s |
+  | 2 GB | 3,031 MB, 238 s | 660 MB, 39 s |
+
+  The import held every file at once, and read the whole export again for each kind of document. It reads the files one at a time now, and only
+  in the pass that puts them in place.
+- **The server** puts the newest files into the export, up to 3 GB (`fencedLimits.files`), and all documents. When both are over 4 GB, no file goes.
+- **A server from before this** sends every file. Over the limit it is answered `refused`, at which its version (0.1.17 too, read in its tag) stops asking. The
+  Servers page says the size, and to update that server: it then makes the export again, and lgrai.app takes the smaller one in place of the
+  refused one, of which it held nothing. The first export stays on the server (`….zst.whole`).
+- **One process at a time.** A pass over gigabytes outlasted the import's lease of two minutes, and a second pod would have booked beside the first. The lease is
+  prolonged while a batch works, and asked for before each document.
+- **The check of a whole export** ran inside the last chunk's request. When that process died the export stayed at "arriving 100%" for good; the server's next ask starts the check again.
+
+Proven by `fenced-export.flow`, `fenced-import.flow` and `unit/fenced-exports-page.test.ts`.
+
 ## The import of a replaced server's export brings back nothing deleted here, and says whose business each document is (2026-12-28, FR-20.84, #1691, #1694)
 
 **The requirement (FR-20.84):** a document lgrai.app held at the promotion and deleted since is not inserted by the import: it is listed, with
@@ -2075,7 +2101,7 @@ org: the mirror stalled for good. Now (`services/biz/replication/reconcile.ts`, 
 A server that comes back after a promotion fences itself (above), then EXPORTS everything its
 journal captured above the cutoff and sends it to lgrai.app, where a person reviews it and brings it
 into the books through the audited import (second half, below). Nothing is imported on its own. `services/biz/move/fenced-export.service.ts`; the master's half is
-`move-worker.service.ts#exportFenced`.
+`fenced-send.ts#exportFenced`.
 - **What it holds** (`lgr-fenced/1`, one zstd stream):
   - every document behind a `repl_journal` row above `fenceCutoff`, as a move carries it
     (`moveProjection`);

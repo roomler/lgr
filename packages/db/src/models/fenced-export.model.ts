@@ -42,6 +42,10 @@ export interface IFencedExport {
   /** The master that was replaced, and sent it. */
   nodeId: string
   state: FencedExportState
+  /** #1690: refused by its size alone, with nothing of it taken. A smaller one of the same promotion is taken in its place. */
+  tooLarge?: boolean
+  /** Whole, and being checked by one process until then. */
+  checkingUntil?: Date
   /** The whole bundle's size and sha256, as the master said with its first chunk. */
   size: number
   sha256: string
@@ -58,6 +62,8 @@ export interface IFencedExport {
     documents: number
     deleted: number
     files: number
+    /** #1690: the files that did not fit, and stay on the server. */
+    leftOut?: { files: number; bytes: number }
     /** Documents per collection. */
     byColl: Record<string, number>
     /** The sales and invoices in it, by number: what the review lists and the import brings in. */
@@ -105,6 +111,8 @@ const fencedExportSchema = new Schema<IFencedExport>(
     head: Number,
     exportedAt: Date,
     everything: Boolean,
+    tooLarge: Boolean,
+    checkingUntil: Date,
     summary: { type: Schema.Types.Mixed },
     error: { type: String, maxlength: 2000 },
     receivedAt: Date,
