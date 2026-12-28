@@ -102,6 +102,26 @@ export function tenantCollections(): string[] {
     .sort()
 }
 
+/** The paths a schema keeps out of every read (`select: false`), those of its lines too, as `lines.unitCost`. */
+function hiddenPaths(schema: mongoose.Schema, prefix = ''): string[] {
+  const out: string[] = []
+  schema.eachPath((path, type: any) => {
+    if (type.options?.select === false) out.push(prefix + path)
+    if (type.schema) out.push(...hiddenPaths(type.schema, `${prefix}${path}.`))
+  })
+  return out
+}
+
+/** What a bundle's read of a model has to name, or it quietly leaves it out: `backup-hidden-fields.flow.test.ts` lists each. */
+export function bundledHiddenPaths(modelName: string): string[] {
+  return hiddenPaths(mongoose.models[modelName].schema)
+}
+
+/** The org's rows of one model, whole, as a bundle carries them. ⚠ The one read for a bundle and for what is compared with it. */
+export function bundledRows(modelName: string, orgId: string) {
+  return mongoose.models[modelName].find({ orgId }).select(bundledHiddenPaths(modelName).map(p => `+${p}`).join(' ')).lean().cursor()
+}
+
 /**
  * The PEOPLE behind this org's memberships (multi-org sign-in), carried as one more section.
  *
@@ -382,7 +402,7 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
 
   try {
     for (const modelName of tenantCollections()) {
-      const cursor = mongoose.models[modelName].find({ orgId }).lean().cursor()
+      const cursor = bundledRows(modelName, orgId)
       await appendSection(modelName, modelName === 'Invite' ? withoutInviteCodes(cursor) : modelName === 'EmailLog' ? withoutMailedLinks(cursor) : cursor)
     }
 

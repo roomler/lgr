@@ -341,6 +341,13 @@ nightly run. Requires the Drive API enabled on the client's project.
   reached. ⚠ A send cut or unanswered may have gone: it is not sent again (`uncertain`; the run says
   `emailed: false`, `mail_may_have_gone`).
 
+## What no read shows is in a backup all the same (2026-12-29)
+
+A bundle reads its rows with `bundledRows`, which names each `select: false` path of the model. ⚠ Never a plain
+`find().lean()` for a bundle or for what is compared with one: it leaves those fields out in silence, and a Replace then
+takes them from the live rows. A new `select: false` field fails `backup-hidden-fields.flow.test.ts` until it is listed
+there; a secret's model stays out of a bundle (`bundleExclusion`). A bundle made before that day has none of them.
+
 ## The backup screen: the org's admin backs up, an operator restores (2026-11-15)
 
 - ⚠ **A bundle holds no one-time code or token** (#1411 mend 3): an org's administrator downloads it, and an activation
