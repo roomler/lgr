@@ -9,7 +9,8 @@ import { createAuditEntry } from 'services/biz/audit-log.service'
 import { notByHand } from 'services/biz/cash-register/by-hand'
 import { printedByHand } from 'services/biz/cash-register/in-doubt'
 import { NO_OPERATOR, atWork, printUnsent, resumeUnsent, sellerOf, withoutReceipt } from 'services/biz/cash-register/print-later'
-import { notNow } from 'services/biz/cash-register/unsent-sale'
+import { waitsFor } from 'services/biz/cash-register/printer-away'
+import { BY_HAND_NOT_ANSWERED, madeWithPrinterAway, notNow } from 'services/biz/cash-register/unsent-sale'
 import { RegisterRefusal, SESSION_CLOSING, originOf, type RegisterContext } from 'services/biz/cash-register/register.service'
 import { syncOrderForInvoice } from 'services/biz/reservation.service'
 import { assertOperatorFor, finishDeadSale, tillContext } from './cash-register-till.js'
@@ -30,8 +31,8 @@ async function creditedByInvoice(orgId: string, doc: any): Promise<boolean> {
   return !!(await Invoice.exists({ ...live, type: 'credit_note', relatedInvoiceId: { $in: [doc._id, ...invoices.map((i: any) => i._id)] } }).exec())
 }
 
-/** Prints it, and answers the sale as it stands: printed, or with what the device said. Null: no such sale. Throws `RegisterRefusal`. */
-export async function printReceiptLater(orgId: string, user: any, id: string): Promise<any | null> {
+/** `noReceiptByHand`: whoever pressed said that the device printed none by hand, asked of a sale made with the printer away (#1712). Prints it, and answers the sale as it stands: printed, or with what the device said. Null: no such sale. Throws `RegisterRefusal`. */
+export async function printReceiptLater(orgId: string, user: any, id: string, noReceiptByHand?: boolean): Promise<any | null> {
   const read = (): Promise<any> => Invoice.findOne({ _id: id, orgId, type: 'cash_sale' }).lean().exec()
   let doc = Invoice.base.Types.ObjectId.isValid(id) ? await read() : null
   if (!doc) return null
@@ -45,6 +46,10 @@ export async function printReceiptLater(orgId: string, user: any, id: string): P
   if (!withoutReceipt(doc) || await creditedByInvoice(orgId, doc)) throw new RegisterRefusal(409, NOT_WAITING)
   if (session?.status !== 'open') throw new RegisterRefusal(409, { ...(session?.status === 'closing_control' ? SESSION_CLOSING : SESSION_OVER) })
 
+  // ⚠ #1712: every press answers it, for the device may have printed one by hand since the last that failed.
+  const asked = madeWithPrinterAway(doc)
+  if (asked && !noReceiptByHand) throw new RegisterRefusal(409, { ...BY_HAND_NOT_ANSWERED })
+
   // One whose request died after its print was given up: the rest of its steps first, which print nothing.
   if (doc.register.fiscal.state === 'failed' && !doc.completedAt) {
     if (!atWork(doc)) await finishDeadSale(orgId, user, doc)
@@ -53,10 +58,11 @@ export async function printReceiptLater(orgId: string, user: any, id: string): P
   }
 
   const seller = await sellerOf(orgId, doc)
+  const deviceNumber = await waitsFor(doc, session.warehouseId)
   const context = async (): Promise<RegisterContext> => ({
     // ⚠ The sale's own device: its УНП names it, and another one's Z is another day's. One that is away with its row in
     // `error`, or held by another process, refuses there in words made for a new sale.
-    ...(await tillContext(orgId, seller, session, { needsOperator: false, deviceNumber: doc.register.fiscalDeviceNumber })
+    ...(await tillContext(orgId, seller, session, { needsOperator: false, deviceNumber })
       .catch((e: unknown) => { throw e instanceof RegisterRefusal && e.statusCode === 503 ? new RegisterRefusal(409, { ...PRINTER_AWAY }) : e })),
     // A back-office sale that joined the drawer brings its own work after the dispatch (`cash-register-sale.ts`).
     ...(originOf(doc) === 'backoffice'
@@ -95,7 +101,7 @@ export async function printReceiptLater(orgId: string, user: any, id: string): P
   createAuditEntry({
     orgId, userId: user.id, operatorCode: user.operatorCode, action: isOut ? 'print_receipt' : 'print_receipt_attempt', module: 'trade', entityType: 'pos_transaction',
     entityId: String(now._id), entityName: now.invoiceNumber, unpNumber: now.register?.unp,
-    changes: [{ field: 'fiscal.state', oldValue: doc.register.fiscal.state, newValue: now.register?.fiscal?.state }],
+    changes: [{ field: 'fiscal.state', oldValue: doc.register.fiscal.state, newValue: now.register?.fiscal?.state }, ...(asked ? [{ field: 'noReceiptByHand', oldValue: null, newValue: 'yes' }] : [])],
   })
   return now
 }

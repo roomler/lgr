@@ -1904,3 +1904,31 @@ it needs an answer later than the budget with a document right behind it, and no
   a cashier meets what was there before: the late answer is read as the next command's. No real Tremol has been read against this (the check for regal-sf is a person's).
 - Tests: `unit/fiscal-late-answers.test.ts` (the table, an old shell, the server's connection, the page), `fiscal-dropped-answers.flow.test.ts` (the log), and
   `framing.rs`, `bridge.rs`.
+
+## A sale made while the printer is away is owed its receipt (2026-12-28, #1712)
+
+An org may sell without its printer (`requireConnectedDevice` off). One that has a printer and sold while it was away for more than 5 seconds got a
+sale booked as one that prints nothing (`none`): a green card, "no fiscal device is connected to this till", on no list, and 409 to whoever asked for
+its receipt. Found in the review of #1711.
+
+- **It is owed its receipt now** (`services/biz/cash-register/printer-away.ts`): written `pending` on the warehouse's active device and ended `failed` in
+  its own request, with nothing sent and no УНП. What #1553 and #1583 built takes it from there with no word changed: the till's list, the close, the journal, the
+  digest, one print while its session is open (on the trail as `print_receipt`), or a person's word that they printed it by hand.
+- **Only where LGR has printed before** (ruled 2026-12-28, after the review of #1732): with no fiscal receipt of LGR's on any device of the warehouse, ever, the sale is booked
+  as before (`none`). One shop's device was connected once and prints by hand ever since: its cashiers would have read "no receipt" of every sale that has one. Read from the documents by the
+  sessions' index, so a replaced or moved device counts. No УНП counter in the org answers it in 1.5 ms; a closed session is read once per process.
+- **Said to be printed by hand of the wrong sale**, that is taken back at the settle door (`by-hand-back.ts`, `by_hand_taken_back` on the trail). The storno of a sale so marked still needs its
+  device: it reverses a fiscal receipt (Н-18, #281).
+- **A device replaced or put out of use** no longer holds such a sale: the one that stands there now prints it (`waitsFor`), and the automatic close is not left to a person for it. Cash on delivery is
+  refused where the device that is away takes none.
+- **Nothing prints it by itself**, and before it prints a person is asked whether the device printed one by hand: a fiscal device works without LGR,
+  and one shop did print there by hand (#1266). The question is asked only of a sale made with the printer away, at every press, by the sale's own field (`register.printerAway`); the server refuses a print without the answer and keeps it on the trail. A retry by key finishes the sale and prints nothing.
+- **Several devices in the warehouse:** the sale names none, for nobody knows which one comes back, and it takes the number of the one that prints it. Said to be
+  printed by hand before that, it has no device and draws no УНП, as any sale with none.
+- **The card** says it in the page's language by `receiptCode: 'printer_away'`; the list above the catalogue shows the last three of these sales and the rest by a press. Any other sale without a receipt always stands there.
+- **A back-office sale that joins a drawer** is owed one only if it asked for its receipt: there the person chooses.
+- **The first fiscal device** registered in an org with the setting off asks whether sales without it stay allowed (`PrinterGateQuestion.vue`).
+  Whoever may not change the org's settings reads who can. Nothing changes until somebody answers.
+- **Not touched:** an org with the setting on (its sale is refused with nothing written), one with no active device in the session's warehouse (still `none`), and
+  the sales booked before this change.
+- Tests: `integration/sale-printer-away.flow.test.ts`, `e2e/till-printer-away.spec.ts`.

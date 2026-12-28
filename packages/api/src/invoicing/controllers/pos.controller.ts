@@ -17,6 +17,7 @@ import {
 import { SALE_CANCELLED, SESSION_CLOSED, neverSent, resumeKeyedSale } from 'services/biz/cash-register/unsent-sale'
 import { cancelSale, keyIsRefused } from 'services/biz/cash-register/cancel-sale'
 import { unsentSales } from 'services/biz/cash-register/print-later'
+import { awayReceipt } from '../lib/away-receipt.js'
 import { saleInDoubt, saleProgress } from 'services/biz/cash-register/in-doubt'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { buildSessionReport, reportErrorCode, reportErrorRef, type SessionReport } from 'services/biz/cash-register/session-report'
@@ -760,7 +761,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
 
         const document = await tillSaleDocument({
           orgId, user, session: c.session!, baseCurrency: settings.baseCurrency, customerId: body.customerId,
-          lines: body.lines, totals: verified, payments: body.payments, printer: c.printer ?? null,
+          lines: body.lines, totals: verified, payments: body.payments, printer: c.printer ?? null, away: c.printer ? null : await awayReceipt(orgId, session.warehouseId, body.payments.map((p: any) => p.method)),
         })
         // The УНП is drawn AFTER this document exists (`runSaleSteps`), so of several requests racing
         // on one key, only the one whose insert wins ever draws one.

@@ -38,6 +38,13 @@ const MESSAGES: Record<NotByHand, string> = {
   no_fiscal_receipt: 'No fiscal receipt was to print for this document. Nothing was changed.',
 }
 
+/** #1712: whether what a person said of it can be taken back (`by-hand-back.ts`): finished, nothing of it reversed, no other receipt of it known. A number cited is the door's to ask. */
+export const mayTakeBackByHand = (doc: any): boolean => {
+  const reg = doc?.register
+  return printedByHand(doc) && reg.fiscal?.state === 'printed' && !!doc.completedAt && doc.status === 'paid' && !stornoClaimed(doc) && !reg.stornoedBy?.length && !reg.refundClaims?.length
+    && !reg.settled.alsoPrinted && !reg.settled.mayHavePrinted && !reg.fiscal.alsoPrinted
+}
+
 /** The refusal, by its reason. */
 export const notByHand = (why: NotByHand) => new RegisterRefusal(409, { code: 'receipt_not_by_hand', why, message: MESSAGES[why] })
 
