@@ -29,18 +29,19 @@ function readsDuplicate(user: ImportActor, target: unknown, mapped: any): boolea
 export function duplicateFor<T extends Record<string, any>>(user: ImportActor, a: T, target: unknown = a?.target): T {
   if (!a?.duplicate || readsDuplicate(user, target, a.mapped ?? { direction: a.direction })) return a
   // A row of Files says of the duplicate only that there is one, and asks among its warnings.
-  if (typeof a.duplicate !== 'object') return Array.isArray(a.warnings) ? { ...a, warnings: a.warnings.map((w: string) => (asksWhose(w) ? SUPPLIER_UNSURE : w)) } : a
+  if (typeof a.duplicate !== 'object') return Array.isArray(a.warnings) ? { ...a, hand: undefined, warnings: a.warnings.map((w: string) => (asksWhose(w) ? SUPPLIER_UNSURE : w)) } : a
   return { ...a, duplicate: { reason: asksWhose(a.duplicate.reason) ? SUPPLIER_UNSURE : ALREADY_HERE } }
 }
 
 /** A commit's answer for one document, the same. */
-export function duplicateResultFor<T extends { duplicate?: boolean; unfinished?: boolean; code?: string; id?: string; ids?: string[]; number?: string }>(user: ImportActor, target: unknown, mapped: any, r: T): T {
+export function duplicateResultFor<T extends { duplicate?: boolean; unfinished?: boolean; code?: string; id?: string; ids?: string[]; number?: string; hand?: unknown }>(user: ImportActor, target: unknown, mapped: any, r: T): T {
   if (!r?.duplicate || readsDuplicate(user, target, mapped)) return r
   const said: T & { error?: string } = { ...r, error: r.code === UNSURE_HERE ? SUPPLIER_UNSURE : r.unfinished && r.code !== DRAFT_HERE ? PART_HERE : ALREADY_HERE }
   if (r.code === DRAFT_HERE) { delete said.code; delete said.unfinished }
   delete said.id
   delete said.ids
   delete said.number
+  delete said.hand
   return said
 }
 

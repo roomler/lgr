@@ -19,6 +19,7 @@ import { createNumberedMovement } from '../movement-number.js'
 import { inTransaction } from '../transaction.js'
 import { averagesOf } from './doc-average.js'
 import { reconcileMovementsOf } from './doc-booked.js'
+import { unmarkByHand } from './doc-keep.js'
 import { DocClaimLostError, DocFileBusyError, withDocClaim, type DocClaim } from './doc-claim.js'
 import { trashDocumentFile } from './doc-store.service.js'
 import { toStored } from './stored-path.js'
@@ -148,11 +149,14 @@ async function planOne(orgId: string, doc: any, opts: DocDeleteOptions): Promise
       })
       continue
     }
+    // #1763: a person entered it, and the file is only kept with it: it stays, whatever else goes.
+    const hand = (doc.handIds ?? []).some((h: unknown) => String(h) === id)
     const mv: any = await StockMovement.findOne({ orgId, _id: id }).select('movementNumber type status date lines createdAt invoiceId reversedBy').lean()
     if (mv) {
-      const stale = uploadedAt && mv.createdAt && new Date(mv.createdAt) < uploadedAt
+      const stale = !hand && uploadedAt && mv.createdAt && new Date(mv.createdAt) < uploadedAt
+      if (hand) plan.warnings.push(`${mv.movementNumber}: entered by hand, it stays as it is`)
       if (stale) plan.provenanceMismatch = true
-      let action: DocDeleteAction = mv.status === 'cancelled' || mv.reversedBy ? 'already_reversed' : !opts.rollback ? 'skip' : stale && !opts.force ? 'skip' : 'reverse'
+      let action: DocDeleteAction = hand ? 'skip' : mv.status === 'cancelled' || mv.reversedBy ? 'already_reversed' : !opts.rollback ? 'skip' : stale && !opts.force ? 'skip' : 'reverse'
       // FR-22 §5.4: a live document that took this movement as its stock — a bill made from the
       // receipt (`stockSource`, FR-22.31), an invoice converted from the note — moved nothing
       // itself. Reversing the movement under it would leave that document standing on goods
@@ -376,6 +380,7 @@ export async function deleteDocFiles(
           await Product.updateOne({ orgId, _id: p.id } as any, { $set: { isActive: false, deactivatedAt: new Date() } })
           deactivated.push(p.sku || p.id)
         }
+        await unmarkByHand(orgId, userId, doc)
         const trashed = await trashDocumentFile(orgId, doc).catch(() => null)
         if (!trashed) warnings.push(`${plan.docNumber}: file bytes could not be moved to the trash folder`)
         // The File row follows the bytes into the trash, where a wrong deletion is recovered from (#180).

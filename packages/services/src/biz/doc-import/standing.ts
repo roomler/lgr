@@ -19,7 +19,8 @@ import { isPendingNumber } from '../cash-register/pending-number.js'
 import { isImportedDocument } from '../cash-register/imported-document.js'
 import { SETTLED_ON_ISSUE, settlesOnIssue } from '../cash-settlement.service.js'
 import { documentStockLines, stockKindOf } from '../invoicing.service.js'
-import { asksWhose, findDuplicateCashSale, findDuplicateInvoice, findMovementsOf, markerWritten, sameGoods, type Own } from './dedupe.js'
+import { HAND_UNSURE, asksWhose, findDuplicateCashSale, findDuplicateInvoice, findMovementsOf, markerWritten, sameGoods, type Own } from './dedupe.js'
+import { enteredByHand, shownDeliveries } from './hand-delivery.js'
 import { IMPORT_CLAIM_MS } from './import-claim.js'
 import { clean } from './detect.js'
 import type { DuplicateHit, ImportTarget, MappedInvoice, MappedMovement } from './types.js'
@@ -63,6 +64,14 @@ const untouched = async (orgId: string, entityType: string, doc: any): Promise<b
 
 async function movementStanding(orgId: string, movements: MappedMovement[], own?: Own): Promise<Standing | null> {
   const { rows: all, asks } = await findMovementsOf(orgId, movements, own)
+  // #1763: nothing an import booked is certainly this paper's; a person may have entered it.
+  if (!all.length || asks) {
+    const { rows, differs } = await enteredByHand(orgId, movements, own)
+    if (rows.length) {
+      const [first] = rows, reason = `${HAND_UNSURE}${differs.length ? `: ${differs.join(', ')}` : ''}`
+      return { is: 'unfinished', hit: { id: String(first._id), number: first.movementNumber, status: first.status, reason, hand: await shownDeliveries(orgId, rows) }, ids: rows.map(m => String(m._id)) }
+    }
+  }
   if (!all.length) return null
   const found = await standingAmong(orgId, movements, all)
   return asks && (found.is === 'whole' || found.is === 'half')

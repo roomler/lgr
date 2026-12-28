@@ -103,6 +103,9 @@ const ROWS: Row[] = [
   ['paperUnsure', /^a document with this number is here, and it may be this same paper(?:: (?<differs>[a-z ,]+?))? (?:\(|— )(?<number>[^)]+)\)?$/],
   // #1714: the booking of the file's own row, moved to another supplier or given another number by a person since.
   ['ownUnsure', /^an earlier version of this file is booked, and what it booked says something else now(?:: (?<differs>[a-z ,]+?))? (?:\(|— )(?<number>[^)]+)\)?$/],
+  // #1763: a person entered such a delivery in Movements; the first where nothing differs from the paper.
+  ['handAlike', /^a delivery entered by hand has this number, and it may be this same one (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['handUnsure', /^a delivery entered by hand has this number, and it may be this same one: (?<differs>[a-z ,]+?) (?:\(|— )(?<number>[^)]+)\)?$/],
   ['supplierUnsureHere', /^a document with this number is here, and it could not be told whether its supplier is the same$/],
   // #1563, `doc-import/standing.ts`: what is in the system and not whole, in the review and in the import's answer.
   ['partDraft', /^imported as a draft, its goods have not moved (?:\(|— )(?<number>[^)]+)\)?$/],
@@ -129,14 +132,14 @@ export function warningKey(warning: string): { key: string; params: Record<strin
 }
 
 /** #1700: the review asks whose document this is: it is not said to be in the system already. */
-export const asksSupplier = (warnings: string[] | null | undefined): boolean => !!warnings?.some(w => /^(?:supplier|paper|own)Unsure/.test(warningKey(w)?.key ?? ''))
+export const asksSupplier = (warnings: string[] | null | undefined): boolean => !!warnings?.some(w => /^(?:supplier|paper|own|hand)(?:Unsure|Alike)/.test(warningKey(w)?.key ?? ''))
 
 /** What differs between the two papers of such a question, or is not known (`dedupe.ts#senders`): its words are under `docImport.differs`. */
 const DIFFERS: Record<string, string> = {
   'supplier guessed': 'supplierGuessed', 'supplier not read': 'supplierNotRead', 'supplier not on file': 'supplierNotOnFile', 'no supplier in the system': 'noSupplierHere',
   'supplier name': 'supplierName', 'company number': 'companyNumber', 'the supplier twice on file': 'supplierTwice', 'no supplier number in the system': 'noNumberHere',
   'the number in the system is another': 'numberChanged',
-  'number as written': 'zeros', date: 'date', total: 'total', goods: 'goods',
+  'number as written': 'zeros', date: 'date', total: 'total', goods: 'goods', prices: 'prices', warehouse: 'warehouse', 'not confirmed': 'notConfirmed',
 }
 export const DIFFERS_WORDS = DIFFERS
 
