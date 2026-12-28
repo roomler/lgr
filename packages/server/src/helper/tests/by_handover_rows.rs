@@ -925,3 +925,31 @@ fn the_status_offers_a_way_back_by_a_handover_only_while_the_command_would_make_
     let after = line(serde_json::json!({ "homeVersion": NEW, "apiVersion": NEW }));
     assert!(after.starts_with("no: ") && after.contains("asked once it is confirmed"), "{after}");
 }
+
+/// The restart a person said yes to is followed as one: it runs once the service names the version before and that one answers.
+/// The same look says nothing of a way back by a handover, whose end is the mark's.
+#[test]
+fn a_restart_after_a_handover_is_followed_as_a_restart() {
+    for by_restart in [true, false] {
+        let (_dir, root) = a_pair();
+        watched(&root);
+        // A pointing that failed at the version left is over with the restart's mark.
+        let mut s = state(&root);
+        s.serving = Some(install::ServingFault { runs: NEW.into(), pointing: Some(install::Tries { times: 1, error: "denied".into(), at: 1, until: None }), ..Default::default() });
+        s.save(&root).unwrap();
+        // The run pointed the service, and wrote nothing yet.
+        fn points(w: &Recorded) {
+            w.point_service(&w.root, BEFORE, Path::new("data"), false).unwrap();
+        }
+        let w = Recorded { says: handed_over(), service: Some(NEW.into()), helper_run: Some(Box::new(points)), ..shop(&root, &[serves(NEW)]) };
+        let (_, handed, mark) = asks_back(&root, &w, by_restart, Quiet::Idle).0.unwrap().unwrap();
+        assert_eq!(handed == Some(HandedOver::TakenUp), by_restart);
+        assert_eq!(state(&root).serving.is_none(), by_restart);
+        let marked = UpdateState { serving: None, ..state(&root) };
+        let mut look = || Seen { state: Some(marked.clone()), pointer: Some(BEFORE.into()), answering: Some(BEFORE.into()), stopping: false };
+        let mut said = vec![];
+        follow_back(&mark, &mut look, &mut FakeClock::default(), &mut |line| said.push(line.to_string()));
+        assert_eq!(said[0].starts_with("1.0.0 runs. The update helper watches it, and goes back to 1.0.1 by itself"), by_restart, "{}", said[0]);
+        assert!(!said.iter().any(|line| line.contains("The service is pointed at")), "{said:?}");
+    }
+}
