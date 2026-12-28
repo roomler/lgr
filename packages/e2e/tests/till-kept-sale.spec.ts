@@ -112,7 +112,7 @@ test.describe('A sale whose answer has not come', () => {
     await page.reload()
     await expect(page.getByTestId('kept-mine')).toContainText('may be recorded already', { timeout: 15000 })
     await page.getByTestId('kept-finish').click()
-    await expect(page.locator('.v-snackbar').filter({ hasText: 'The sale was not made: This session is closed' })).toBeVisible({ timeout: 15000 })
+    await expect(page.locator('.v-snackbar').filter({ hasText: 'The sale was not made. This session is closed' })).toBeVisible({ timeout: 15000 })
     await expect(page.getByTestId('kept-mine')).toHaveCount(0)
     expect([await keptIn(page), await salesOfTheSession()]).toEqual([0, 0])
   })
