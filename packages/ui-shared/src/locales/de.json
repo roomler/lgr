@@ -6376,6 +6376,7 @@
     "updateAlarm": "seit {n} Nächten durch offene Kassen aufgehalten",
     "updateFailing": "{version} lässt sich nicht installieren: {error}",
     "updateNextTry": "nächster Versuch {when}",
+    "returnFailed": "{from} lief nach dem Zurückgehen nicht, und {version} ist nach der Rückkehr ebenfalls fehlgeschlagen: Der Server bleibt auf {version} und ändert nichts von selbst. Beheben Sie am Server-Computer die Ursache und starten Sie den Dienst neu, oder installieren Sie eine neuere Version",
     "errorAnswers": "{n} Serverfehler bei {answers} Antworten in {hours} Std. seit dem Update",
     "errorAnswersBefore": "{n} bei {answers} davor",
     "errorAnswersExits": "API von selbst beendet: {n}",

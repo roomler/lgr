@@ -163,6 +163,13 @@ describe('what lgrai.app keeps of a health frame for them (P3-8)', () => {
     expect((sanitizeHealth({ update: { state: 'installing', available: '0.1.913' } }, at) as any).update).toEqual({ state: 'installing', available: '0.1.913' })
   })
 
+  it('a way back and its return that both failed: the two versions, only while a person is needed (FR-20.140)', () => {
+    const said = (returned: unknown) => (sanitizeHealth({ update: { state: 'up-to-date', running: '0.1.19', wayBack: { version: '0.1.19', returned } } }, new Date()) as any).update
+    const both = { version: '0.1.19', from: '0.1.18', personNeeded: true, said: 'the way back and the return both failed' }
+    expect(said(both)).toEqual({ state: 'up-to-date', running: '0.1.19', returnFailed: { version: '0.1.19', from: '0.1.18' } })
+    for (const none of [undefined, null, { ...both, personNeeded: false }, { ...both, personNeeded: 'yes' }, { ...both, from: 'the one before' }, { ...both, version: undefined }]) expect(said(none)).toEqual({ state: 'up-to-date', running: '0.1.19' })
+  })
+
   it('the errors since a handover: whole and bounded, or not at all (FR-20.140)', () => {
     const said = (errorAnswers: unknown) => (sanitizeHealth({ errorAnswers }, new Date()) as any).errorAnswers
     const whole = { errors: 3, answers: 300, secs: 7200, exits: 1, before: { errors: 1, answers: 900 } }

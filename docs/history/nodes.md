@@ -4597,6 +4597,12 @@ by the service again with nothing stopped, as long as the supervisor that runs i
   failed to start: a yes left the shop with no server. It is offered only over something at work, onto a version proven a minute ago, and
   should that one not run after all the helper returns once. A receipt in print is said in words; a way back made at once is said to be made.
   A step a failed version left unfinished ran whole at the next start but one. An upload its client broke off counted as an error.
+- **Its fourth review** (2026-12-28) mended what comes after that return, to a version that is not confirmed. A return whose restart was
+  refused or lost, or whose stop failed, woke no run, and its restart waited for the night's gate: the shop had no server until somebody
+  restarted it. It is taken up now as after a confirmed version, a minute later. And when the version returned to failed its watch, the
+  helper went to the one that had failed minutes before, and removed the other. It stays on it, by the coordinator's ruling: both are
+  kept, the status, the log and the servers' pages (four languages) say what a person does, and a newer version still installs. Where
+  the memory has no room for a second API, `update back` says the way there is: a restart by hand, the confirmation, and the ask again.
 - **The supervisor** judges the version it handed over to by the helper's own numbers for as long as it runs it, says the verdict
   (`apiWatch.failed`) and wakes the helper. Before, the helper's one run watched on for days, and its unit ends a run after hours.
 - **What held a whole update window** is not waited for in the next one: a scheduled run, a background task or a request (row 60).

@@ -358,7 +358,7 @@ import { useNodeAlarms } from 'ui-shared/composables/useNodeAlarms'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
-import { updateAlarmed, updateLine } from './update-line'
+import { returnFailedLine, updateAlarmed, updateLine } from './update-line'
 import { addressIsWrong, addressLine, restartLine } from './server-lines'
 import { keptCloudLeft, keptCloudRefusal, keptCloudRun, type KeptCloudRun } from './kept-cloud'
 import { oldCopyDocuments, oldCopyLastTry, oldCopyLine, oldCopyNameMatches, oldCopyRefusal, oldCopyShown, type OldCopy } from './old-copy-card'
@@ -460,7 +460,7 @@ const refused = computed(() => {
 const updateText = computed(() => {
   const u = s.value?.supervisor?.update
   if (!u) return '—'
-  if (u.state === 'deferred' && u.suptoWaiting) return t('serverStatus.updateSuptoWaits', { version: u.available, supto: u.suptoWaiting })
+  if (u.state === 'deferred' && u.suptoWaiting) return [returnFailedLine(u, t), t('serverStatus.updateSuptoWaits', { version: u.available, supto: u.suptoWaiting })].filter(Boolean).join(' · ')
   // FR-20.20, #952: installing, waiting (and its alarm), or failing (and its next try).
   const line = updateLine(u, t)
   if (line) return line

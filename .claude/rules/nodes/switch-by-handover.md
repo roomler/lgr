@@ -79,6 +79,9 @@ The way back (`by_handover.rs#back`, FR-20.140):
   which would make it by a stop. The mark names the version before with nothing attempted: the supervisor hands back only then.
 - ⚠ **A restart is offered by a list** (`helper.rs#restart_offered`): something at work, and the version before proven at the last try.
   A new kind of work (`countWork`) is offered none until it is on it. The yes writes `GoingBack.by_restart`: watched, and returned from once.
+- ⚠ **A return to a version that was not confirmed is no attempt** (`Returned.unconfirmed`, `return_unconfirmed`): a failed attempt goes
+  to the version known good, which has just not run. While it stands `current` is not `last_known_good` and nothing is attempted, so
+  ask it wherever "no attempt" is read as "known good" (`plan`, `keep`, `migration_hold.rs#left_behind`).
 - A standby that was called off is still ending for a moment, and an ask made then is refused with "stands by already".
 - ⚠ **Only a run, a task or a request is ever passed over in a drain** (row 60, `handover.rs#Past`), by when it began, and the stop's
   own look is told the same. Never a receipt or a move, and nothing at all by a time that is not past (a clock set back).

@@ -6376,6 +6376,7 @@
     "updateAlarm": "kept out by open tills for {n} nights",
     "updateFailing": "{version} fails to install: {error}",
     "updateNextTry": "next try {when}",
+    "returnFailed": "{from} did not run after the way back to it, and {version} failed after the return: the server stays on {version} and changes nothing by itself. At the server's computer, mend what stops it and restart the service, or install a newer version",
     "errorAnswers": "{n} server errors in {answers} answers in the {hours} h since the update",
     "errorAnswersBefore": "{n} in {answers} before it",
     "errorAnswersExits": "the API ended by itself: {n}",

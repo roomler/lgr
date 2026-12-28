@@ -6,6 +6,7 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { formatDateTime } from 'ui-shared/format'
+import { updateAlarmed, updateLine } from '../../../web/src/modules/portal/views/settings/update-line'
 import { addressIsWrong, addressLine, errorsLine, restartLine } from '../../../web/src/modules/portal/views/settings/server-lines'
 
 const LANGUAGES = ['en', 'bg', 'de', 'mk'] as const
@@ -134,6 +135,19 @@ describe('a server\'s own status page (FR-20.130)', () => {
       expect(errorsLine({ errors: 0, answers: 0, secs: 60, exits: 0 }, t)).toBeNull()
       expect(errorsLine(undefined, t)).toBeNull()
     }
+  })
+
+  it('says in red that a way back and its return both failed, whatever is said of an update, and what a person does (FR-20.140)', () => {
+    const returnFailed = { version: '0.1.19', from: '0.1.18' }
+    for (const locale of LANGUAGES) {
+      const t = wordsOf(locale)
+      const line = updateLine({ state: 'up-to-date', returnFailed }, t)
+      for (const version of ['0.1.19', '0.1.18']) expect(line).toContain(version)
+      expect(updateLine({ state: 'installing', available: '0.1.20', returnFailed }, t)).toBe(`${line} · ${t('servers.updateInstalling', { version: '0.1.20' })}`)
+      expect(updateLine({ state: 'up-to-date', returnFailed: null }, t)).toBe('')
+    }
+    expect(updateAlarmed({ state: 'up-to-date', returnFailed })).toBe(true)
+    expect(updateAlarmed({ state: 'up-to-date', returnFailed: null })).toBe(false)
   })
 
   it('says since when a restart waits only where that is known', () => {

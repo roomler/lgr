@@ -610,6 +610,16 @@ function sanitizeErrorAnswers(v: any) {
 }
 
 /**
+ * FR-20.140 (rows 69 and 73): a way back failed, and so did the return after it: the version the server stays on, and the
+ * one that did not run. From a supervisor's `update`, whose record ends once a version is confirmed.
+ */
+export function returnFailedOf(update: any): { version: string; from: string } | undefined {
+  const r = update?.wayBack?.returned
+  const [version, from] = [ver(r?.version), ver(r?.from)]
+  return r?.personNeeded === true && version && from ? { version, from } : undefined
+}
+
+/**
  * FR-20.20 (plan step P1-8e): what a master says about its own updates, kept for the Servers page:
  * what runs, what waits, why, and the alarm after seven windows kept out by open tills.
  */
@@ -623,6 +633,7 @@ function sanitizeUpdate(u: any, at: Date) {
     supto: supto(u.supto), suptoWaiting: supto(u.suptoWaiting),
     // #952: what the helper's last attempt said, when it failed, and when it is tried again.
     error: str(u.error, 200), failedAt: when(u.failedAt, at), nextTryAt: ahead(u.nextTryAt, at),
+    returnFailed: returnFailedOf(u),
   }
 }
 
@@ -775,6 +786,7 @@ export function nodeToWire(n: any) {
                 state: n.health.update.state, available: n.health.update.available, reason: n.health.update.reason, blockedWindows: n.health.update.blockedWindows, alarm: !!n.health.update.alarm, supto: n.health.update.supto, suptoWaiting: n.health.update.suptoWaiting,
                 // #952: a failing update's error and its next try.
                 error: n.health.update.error, failedAt: n.health.update.failedAt, nextTryAt: n.health.update.nextTryAt,
+                returnFailed: n.health.update.returnFailed,
               }
             : undefined,
           // #356/#380: the conflict itself is an alarm (`node-alarms.ts`); this is what the row says.
