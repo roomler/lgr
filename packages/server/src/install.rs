@@ -864,7 +864,7 @@ pub struct GoingBack {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub over: Option<Attempt>,
     /// And that person said yes to a restart after it: made and watched as any other person's way back, and returned from once
-    /// (row 65), to the attempt in `over`.
+    /// (row 65).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub by_restart: bool,
 }
@@ -907,6 +907,10 @@ pub struct Returned {
     /// (B47 mend 3, F-A: never a watch that failed, or a start that never came), or the supervisor has
     /// recorded that start's API serving with them applied (`migration_hold::AgainDone`).
     pub steps_again: bool,
+    /// FR-20.140 (rows 65 and 69): `version` was not confirmed when the person left it, and is not since. Its start's clean run
+    /// confirms it; when it fails too, the server stays on it ([`UpdateState::return_unconfirmed`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unconfirmed: bool,
     /// B47 mend 3 (F-F, row 73): the return's own start, as its watch judged it. None while it is not
     /// judged: the return is still being made ([`UpdateState::return_pending`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1038,6 +1042,14 @@ impl Returned {
             ),
             None => format!("{} did not run ({}): the server is returning to {} by itself, and watches its start", self.from, self.reason, self.version),
             Some(v) if v.ran => format!("{} did not run ({}): the server returned to {}, and runs it with the fault it was left for", self.from, self.reason, self.version),
+            // It may serve between its exits, so never "no version serves".
+            Some(v) if self.unconfirmed => format!(
+                "{from} did not run ({}), and {version}, returned to, failed its watch too ({}): the server stays on {version}, which may serve between its faults, and goes to neither by itself; both stay on disk. A person decides, at the machine: mend what stops it and restart the service ({RESTART_BY_HAND}), and {version} is confirmed when that start runs clean; or install a newer version (`lgr-server update apply`)",
+                self.reason,
+                v.reason,
+                from = self.from,
+                version = self.version,
+            ),
             Some(v) => format!(
                 "{} did not run ({}), and {}, returned to, did not run either ({}): no version serves, and a person must act at the machine",
                 self.from, self.reason, self.version, v.reason
@@ -1045,6 +1057,9 @@ impl Returned {
         }
     }
 }
+
+/// How a person restarts the service by hand, on this platform.
+pub const RESTART_BY_HAND: &str = if cfg!(windows) { "`Restart-Service LGRServer` in an administrator's PowerShell" } else { "`sudo systemctl restart lgr-server`" };
 
 /// B47 mend 4 (finding 4): why `update settle` and `update back` refuse while a return is not judged.
 struct ReturnPending<'a>(&'a Returned);
@@ -1233,6 +1248,9 @@ impl UpdateState {
         if let Some(a) = self.attempting.as_ref().filter(|a| a.version == version) {
             return WayBack::NotConfirmed(format!("{} is not confirmed yet: the watch of the update confirms it after five clean minutes", a.version));
         }
+        if let Some(r) = self.return_unconfirmed().filter(|r| r.version == version) {
+            return WayBack::NotConfirmed(format!("{version} is not confirmed: the server returned to it because {} did not run, and nothing goes back there (`lgr-server update status` says how it stands)", r.from));
+        }
         if version.is_empty() || self.last_known_good != version {
             return WayBack::NotConfirmed(format!("the update state does not name {version} as the version known good"));
         }
@@ -1383,9 +1401,11 @@ impl UpdateState {
     /// B47 (row 65): the version gone back to failed the watch's numbers: the return to the version
     /// left, marked before it is made, once. The mark ends with it, the version left is taken off the
     /// failed list, and its steps are applied again at the first start after it ([`Returned`]). Its
-    /// confirmation stands as it was: the way back stays open, and the person decides. FR-20.140: one that
-    /// was not confirmed is the attempt it was, watched from its start. Nothing when
+    /// confirmation stands as it was: the way back stays open, and the person decides. Nothing when
     /// `mark` is not the one that stands.
+    ///
+    /// FR-20.140: one that was not confirmed is no attempt again: a failed watch would then go to the version before, which
+    /// has just not run. It is a return as any other, whose watch confirms it ([`Self::return_judged`]).
     pub fn returned_to_left(&self, mark: &GoingBack, reason: &str, now: i64) -> UpdateState {
         let mut s = self.clone();
         if s.going_back.as_ref() != Some(mark) {
@@ -1393,9 +1413,9 @@ impl UpdateState {
         }
         s.going_back = None;
         s.current = mark.left.clone();
-        s.attempting = mark.over.clone();
         s.failed.retain(|f| f.version != mark.left);
-        s.returned = Some(Returned { version: mark.left.clone(), from: mark.to.clone(), at: now, reason: reason.to_string(), steps_again: true, restarted_at: now, ..Default::default() });
+        let unconfirmed = mark.over.is_some();
+        s.returned = Some(Returned { version: mark.left.clone(), from: mark.to.clone(), at: now, reason: reason.to_string(), steps_again: true, unconfirmed, restarted_at: now, ..Default::default() });
         s
     }
 
@@ -1414,6 +1434,32 @@ impl UpdateState {
         self.returned.as_ref().filter(|r| r.ended.is_none())
     }
 
+    /// FR-20.140 (rows 65 and 69): the return to a version that is not confirmed, its start judged or not. ⚠ The version known
+    /// good is then the one that did not run: it is no version to go back to ([`plan`]), and `current` need not be known good.
+    /// It stands while a newer version is watched too, which goes back to `version`.
+    pub fn return_unconfirmed(&self) -> Option<&Returned> {
+        self.return_live().filter(|r| r.unconfirmed)
+    }
+
+    /// `version`, which took the place of `from`, ran its watch clean.
+    fn known_good(&mut self, version: &str, from: &str, now: i64) {
+        self.previous = from.to_string();
+        self.last_known_good = version.to_string();
+        self.preparing = self.preparing.take().filter(|p| p.version != version);
+        self.served_and_left.clear();
+        self.back_not_made = None;
+        self.confirmation = Some(Confirmation { version: version.to_string(), at: now, ..Default::default() });
+    }
+
+    /// The version returned to is confirmed by its clean run, if it was not.
+    fn confirm_returned(&mut self, now: i64) {
+        if let Some(r) = self.returned.as_mut().filter(|r| r.unconfirmed) {
+            r.unconfirmed = false;
+            let (version, from) = (r.version.clone(), r.from.clone());
+            self.known_good(&version, &from, now);
+        }
+    }
+
     /// B47 mend 4 (finding 2): the return's record ended now, for `why`, if it has not.
     fn end_return(&mut self, now: i64, why: &str) {
         if let Some(r) = self.returned.as_mut().filter(|r| r.ended.is_none()) {
@@ -1427,9 +1473,10 @@ impl UpdateState {
     /// (`helper.rs#return_started_again`): never because it serves now, which the supervisor that was
     /// judged does between its API's crashes.
     pub fn return_served(&self, serving: &str, now: i64) -> Option<UpdateState> {
-        let r = self.return_live().filter(|r| r.person_needed() && r.version == serving)?;
+        let r = self.return_live().filter(|r| r.person_needed() && r.version == serving && (!r.unconfirmed || self.current == serving))?;
         let why = format!("{} was started again after the return was judged failed, and ran clean through its watch", r.version);
         let mut s = self.clone();
+        s.confirm_returned(now);
         s.end_return(now, &why);
         Some(s)
     }
@@ -1487,7 +1534,11 @@ impl UpdateState {
             if ran.is_ok() {
                 r.steps_again = false;
             }
-            r.verdict = Some(ReturnVerdict { ran: ran.is_ok(), at: now, reason: ran.err().unwrap_or_default(), judged: None });
+            let clean = ran.is_ok();
+            r.verdict = Some(ReturnVerdict { ran: clean, at: now, reason: ran.err().unwrap_or_default(), judged: None });
+            if clean {
+                s.confirm_returned(now);
+            }
         }
         s
     }
@@ -1537,6 +1588,11 @@ impl UpdateState {
         if let Some(m) = &self.going_back {
             keep.push(m.left.clone());
             keep.push(m.to.clone());
+        }
+        // FR-20.140 (row 69): both failed, and a person decides which is mended, though a newer one is watched meanwhile.
+        if let Some(r) = self.return_unconfirmed() {
+            keep.push(r.version.clone());
+            keep.push(r.from.clone());
         }
         // FR-20.138: tried again within hours, without its download.
         if let Some(p) = self.preparing.as_ref().filter(|p| p.handover) {
@@ -1668,8 +1724,13 @@ pub fn plan(state: &UpdateState, candidate: &str, current_exists: bool) -> Plan 
         return Plan::Refused(format!("{candidate} is not switched to while {why}"));
     }
     Plan::Attempt {
-        // ⚠ Back to the last version KNOWN good, not to an attempt still being watched.
-        from: if state.last_known_good.is_empty() { state.current.clone() } else { state.last_known_good.clone() },
+        // ⚠ Back to the last version KNOWN good, not to an attempt still being watched. FR-20.140 (row 69): but where that one
+        // did not run after a person went back to it, to the one the server returned to.
+        from: match state.return_unconfirmed() {
+            Some(r) => r.version.clone(),
+            None if state.last_known_good.is_empty() => state.current.clone(),
+            None => state.last_known_good.clone(),
+        },
     }
 }
 
@@ -1689,6 +1750,7 @@ pub fn apply(state: &UpdateState, candidate: &str, plan: &Plan, by: &str) -> Upd
             s.last_known_good = candidate.to_string();
             s.attempting = None;
             let now = now_secs();
+            s.end_return(now, &format!("{candidate} was installed in the place of a version that was not whole on disk"));
             if !known {
                 s.confirmation = Some(Confirmation { version: candidate.to_string(), at: now, days: vec![], settled_at: Some(now), settled_by: Some("install".into()), unproven: false });
             } else if !same {
@@ -1710,14 +1772,9 @@ pub fn apply(state: &UpdateState, candidate: &str, plan: &Plan, by: &str) -> Upd
 pub fn confirmed(state: &UpdateState, attempt: &Attempt) -> UpdateState {
     let mut s = state.clone();
     if s.attempting.as_ref() == Some(attempt) {
-        s.previous = attempt.from.clone();
-        s.last_known_good = attempt.version.clone();
         s.attempting = None;
-        s.preparing = s.preparing.filter(|p| p.version != attempt.version);
-        s.served_and_left.clear();
-        s.back_not_made = None;
         let now = now_secs();
-        s.confirmation = Some(Confirmation { version: attempt.version.clone(), at: now, ..Default::default() });
+        s.known_good(&attempt.version, &attempt.from, now);
         // B47 mend 4 (finding 2): a later version confirmed: the return's record, and its alarm, end.
         s.end_return(now, &format!("{} was confirmed after it", attempt.version));
     }

@@ -207,6 +207,14 @@ async fn look(front: &Front, version: &str) -> Said {
     Said::Proven
 }
 
+const TOO_LITTLE_MEMORY: &str = "too little memory for a second API";
+const MEMORY_NOT_JUDGED: &str = "no second API, since the memory cannot be judged";
+
+/// Whether `why`, a supervisor's reason for no standby, is of memory ([`enough_memory`]): it says nothing of the version.
+pub fn for_memory(why: &str) -> bool {
+    why.starts_with(TOO_LITTLE_MEMORY) || why.starts_with(MEMORY_NOT_JUDGED)
+}
+
 /// The check of free memory (the design's "Memory and disk on the smallest machine"): one and a half times what the API
 /// that runs uses must be free. What cannot be read is a no.
 pub fn enough_memory(free: Option<u64>, api: Option<u64>) -> Result<(), String> {
@@ -214,10 +222,10 @@ pub fn enough_memory(free: Option<u64>, api: Option<u64>) -> Result<(), String> 
     let needed = api.filter(|&b| b > 0).map(|b| b.saturating_add(b / 2));
     match (free, needed) {
         (Some(free), Some(needed)) if free >= needed => Ok(()),
-        (Some(free), Some(needed)) => Err(format!("too little memory for a second API: {} MB free, {} MB needed", mb(free), mb(needed))),
+        (Some(free), Some(needed)) => Err(format!("{TOO_LITTLE_MEMORY}: {} MB free, {} MB needed", mb(free), mb(needed))),
         (free, needed) => {
             let say = |b: Option<u64>| b.map_or("cannot be read".to_string(), |b| format!("{} MB", mb(b)));
-            Err(format!("no second API, since the memory cannot be judged: free {}, needed {}", say(free), say(needed)))
+            Err(format!("{MEMORY_NOT_JUDGED}: free {}, needed {}", say(free), say(needed)))
         }
     }
 }

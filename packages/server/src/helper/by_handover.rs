@@ -7,6 +7,7 @@
 //! ⚠ Who serves decides, by the supervisor's status, never an answer that was given or lost ([`judge`]).
 
 use super::*;
+pub(super) use crate::standby::for_memory;
 
 /// The ask to stand by, and how long a supervisor that stopped answering is asked again.
 const ASK: Duration = Duration::from_secs(30);
@@ -305,6 +306,9 @@ pub(super) fn back(root: &Root, to: &str, left: &str, world: &dyn World) -> std:
             Ok(()) => {
                 let off = world.hand_over_api().and_then(|a| a.err());
                 // Only the supervisor's own word that it was not told to serve says that it never did, as in `settle_the_mark`.
+                // ⚠ Not named, here and there: `to` told to serve that answers that it could not, or whose answer is lost while it
+                // lives (`handover.rs#serve`, no `kind`). It is ended in seconds, and a step marked as one that may run beside the
+                // version before is not applied again to what it wrote in them. No step is marked yet; the first needs that word.
                 served |= off.as_ref().is_none_or(|off| off.failed_to_serve);
                 if judge(world, 0) == Who::Version(to.into()) {
                     tracing::warn!(version = to, left, "handed back to the version before: nothing was stopped");

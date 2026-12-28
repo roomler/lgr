@@ -2251,9 +2251,6 @@ fn turns(root: &Root) -> Result<()> {
                     let (after, at_least) = back_numbers(&t);
                     let end = back_watch(root, &mark, &Live, &mut |version| watch_at_least(&after, version, at_least), &install::now_secs)?;
                     tracing::info!(?end, left = %mark.left, to = %mark.to, "the watch of a way back a person asked ended");
-                    if end == BackEnd::AttemptedAgain {
-                        continue;
-                    }
                     // B47 mend 4 (finding 3): nothing runs to wake a later run: this one tries again.
                     // B47 mend 5 (F2, F5): the way back's own start refused too. B47 mend 6 (F5): both
                     // say until when this run tries.
@@ -2541,9 +2538,6 @@ enum BackEnd {
     Stands,
     /// The mark that stands is another one, or none: nothing done.
     Replaced,
-    /// FR-20.140 (row 56): it failed, and the return was made, once, to a version that was not confirmed when the person left
-    /// it: the attempt it was, which the run's next turn watches.
-    AttemptedAgain,
 }
 
 /// B47 (FR-20.126, rows 21, 65 and 73): the watch of the version a person went back to, by the watch's
@@ -2561,6 +2555,7 @@ enum BackEnd {
 ///   judged, and every later run takes it up ([`return_watch`]). Its restart refused (B47 mend 4,
 ///   finding 3): taken up at once by [`return_watch`], which starts the service when nothing runs, and
 ///   when that is refused too the run waits and tries again ([`BackEnd::ReturnWaits`]).
+/// - FR-20.140: all of it the same where the version left was not confirmed ([`install::Returned::unconfirmed`]).
 fn back_watch(root: &Root, mark: &install::GoingBack, world: &dyn World, watch: &mut dyn FnMut(&str) -> Verdict, now: &dyn Fn() -> i64) -> Result<BackEnd> {
     tracing::info!(left = %mark.left, to = %mark.to, by = %mark.by, "watching the version a person went back to");
     // B47 mend 5 (F2, F5), mend 6: what runs is made sure of before the watch, under the lock while the
@@ -2641,9 +2636,6 @@ fn back_watch(root: &Root, mark: &install::GoingBack, world: &dyn World, watch: 
             let after = After { stopped: true, ran: Some(mark.to.clone()), pointing: Some(pointed.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"))), restart_other: true, ..After::default() };
             let restarted = matches!(ensure_serving(root, world, &after, now)?, Ensured::Serves { started: true });
             drop(lock);
-            if next.attempting.is_some() {
-                return Ok(BackEnd::AttemptedAgain);
-            }
             // B47 mend 4 (finding 3): a start refused takes the return up now, as any run would.
             let returned = next.returned.clone().unwrap_or_default();
             let end = return_watch(root, &returned, restarted, world, watch, now)?;
@@ -2726,20 +2718,32 @@ fn return_watch(root: &Root, r: &install::Returned, restarted: bool, world: &dyn
             ReturnEnd::Stands
         }
         Verdict::Confirmed => {
-            state.return_judged(r.at, Ok(()), now()).save(root)?;
+            let next = state.return_judged(r.at, Ok(()), now());
+            next.save(root)?;
+            helper_of_the_confirmed(root, &state, &next, world);
             tracing::error!(version = %r.version, from = %r.from, "THE WAY BACK FAILED: the server returned to the version left, which runs again with the fault it was left for; a person decides");
             ReturnEnd::Judged(Verdict::Confirmed)
         }
         Verdict::Failed(why) => {
             // B47 mend 5 (F1): with the supervisor that ran it, which runs on (its API restarted with no
             // end): only a start after this one is woken for and watched again.
-            state.return_judged(r.at, Err(why.clone()), now()).return_judged_by(r.at, world.supervisor()).save(root)?;
-            tracing::error!(version = %r.version, from = %r.from, reason = %why, "THE WAY BACK AND THE RETURN BOTH FAILED: no version runs; a person must act at the machine");
+            let next = state.return_judged(r.at, Err(why.clone()), now()).return_judged_by(r.at, world.supervisor());
+            next.save(root)?;
+            tracing::error!(version = %r.version, from = %r.from, reason = %why, "THE WAY BACK AND THE RETURN BOTH FAILED: {}", next.returned.as_ref().map(install::Returned::said).unwrap_or_default());
             ReturnEnd::Judged(Verdict::Failed(why))
         }
     };
     prune(root, &UpdateState::load(root)?);
     Ok(end)
+}
+
+/// FR-20.140: `next` confirmed the version returned to, which was not known good: the helper that runs is its own from here on.
+fn helper_of_the_confirmed(root: &Root, before: &UpdateState, next: &UpdateState, world: &dyn World) {
+    if next.last_known_good != before.last_known_good {
+        if let Err(e) = world.point_helper(root, &next.last_known_good) {
+            tracing::warn!(version = %next.last_known_good, error = %format!("{e:#}"), "the helper could not be pointed at the version known good: pointed again by the next run");
+        }
+    }
 }
 
 /// B47 mend 4 (finding 3): a run whose return found nothing running and its restart refused
@@ -2872,6 +2876,13 @@ fn restart_offered(not: &install::BackNotMade) -> bool {
 fn no_restart_word(not: &install::BackNotMade, serves: &str) -> String {
     if not.proven && !not.held.is_empty() {
         return "No restart is offered over that.".into();
+    }
+    if by_handover::for_memory(&not.why) {
+        return format!(
+            "So {to} was not tried beside {serves}, and whether it runs is not known: no restart onto it is offered now. There is a way: restart the service by hand ({}), with the tills closed. {serves} is confirmed after five clean minutes (`lgr-server update status` says when). Then ask `lgr-server update back` again: it goes back to {to} by a restart, and returns to {serves} by itself if {to} does not run.",
+            install::RESTART_BY_HAND,
+            to = not.to,
+        );
     }
     format!("{} was not proven to run beside {serves}. A restart onto a version that does not run would leave the shop with no server, so none is offered.", not.to)
 }
@@ -3395,6 +3406,7 @@ fn return_started_again(root: &Root, world: &dyn World, watch: &mut dyn FnMut(&s
         Verdict::Confirmed => {
             if let Some(next) = state.return_served(&r.version, now()) {
                 next.save(root)?;
+                helper_of_the_confirmed(root, &state, &next, world);
                 tracing::info!(version = %r.version, "the version returned to, started again, ran clean through its watch: the alarm ends");
             }
         }
@@ -4371,6 +4383,7 @@ mod windows {
 
 #[cfg(test)]
 mod tests {
+    mod by_handover_return;
     mod by_handover_rows;
     // On macOS no second API starts: its memory is not read there.
     #[cfg(not(target_os = "macos"))]

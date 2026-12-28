@@ -4,20 +4,20 @@
 use super::*;
 use by_handover::{Api, Off};
 
-const BEFORE: &str = "1.0.0";
-const NEW: &str = "1.0.1";
+pub(super) const BEFORE: &str = "1.0.0";
+pub(super) const NEW: &str = "1.0.1";
 
-fn serves(v: &str) -> Api {
+pub(super) fn serves(v: &str) -> Api {
     Api::Serves(v.into())
 }
 fn off(why: &str) -> Off {
     Off { why: why.into(), ..Default::default() }
 }
 /// The server of [`a_pair`], both gates open, its supervisor saying B54's word, whose API is as `api` says in turn.
-fn shop(root: &Root, api: &[Api]) -> Recorded {
+pub(super) fn shop(root: &Root, api: &[Api]) -> Recorded {
     Recorded { says: says_the_word(), serves: api.to_vec(), handover_gate: vec![HandoverGate::Open], service: Some(BEFORE.into()), ..Recorded::on(root).gate_says(&[Ok(())]) }
 }
-fn state(root: &Root) -> UpdateState {
+pub(super) fn state(root: &Root) -> UpdateState {
     UpdateState::load(root).unwrap()
 }
 fn mark(root: &Root) -> Option<String> {
@@ -34,7 +34,7 @@ fn no_gap(w: &Recorded) {
     let asked = w.asked();
     assert!(!asked.iter().any(|a| a == "stop" || a == "restart"), "{asked:?}");
 }
-fn turns_to(root: &Root, w: &Recorded) -> Turn {
+pub(super) fn turns_to(root: &Root, w: &Recorded) -> Turn {
     turn(root, w, &mut |_| panic!("no way back is watched")).unwrap()
 }
 
@@ -238,11 +238,11 @@ fn a_version_handed_over_to_is_watched_on_and_never_confirmed_under_the_supervis
 }
 
 /// The supervisor of the version before, whose API is the new one's: nothing restarted since the handover.
-fn handed_over() -> serde_json::Value {
+pub(super) fn handed_over() -> serde_json::Value {
     serde_json::json!({ "homeVersion": BEFORE, "apiVersion": NEW, crate::updates::RESTART_THAT_FOLLOWS: true })
 }
 /// The new version is handed over to, named by the service, and watched.
-fn watched(root: &Root) -> Attempt {
+pub(super) fn watched(root: &Root) -> Attempt {
     marked(root);
     let mut s = state(root);
     s.preparing.as_mut().unwrap().switched = true;
@@ -542,10 +542,10 @@ fn a_word_lost_on_both_sides_of_a_sleep_fails_no_version() {
     assert!(matches!(w.step(3700, up(7), None, &T), Verdict::Failed(_)));
 }
 
-type Said = Result<Option<Marked>>;
+pub(super) type Said = Result<Option<Marked>>;
 
 /// Row 56: a person asks at the server while the version handed over to is watched, with `says` as the supervisor's status.
-fn asks_back(root: &Root, w: &Recorded, by_restart: bool, quiet: Quiet) -> (Said, String) {
+pub(super) fn asks_back(root: &Root, w: &Recorded, by_restart: bool, quiet: Quiet) -> (Said, String) {
     let (mut words, mut waited) = (String::new(), false);
     let mut yes = |text: &str| {
         words = text.into();
@@ -628,22 +628,20 @@ fn a_persons_way_back_that_is_held_is_taken_back_and_a_restart_is_asked_for() {
 }
 
 /// Row 65: the version before was proven beside the one that serves, and does not run after the restart: the helper returns to
-/// the version left by itself, once. That one was not confirmed, so it is watched from its start as the attempt it was.
+/// the version left by itself, once. What comes of that return: `by_handover_return.rs`.
 #[test]
 fn a_restart_onto_a_version_before_that_does_not_run_returns_once() {
     let (_dir, root) = a_pair();
-    let attempt = watched(&root);
+    watched(&root);
     let w = Recorded { says: handed_over(), service: Some(NEW.into()), answers: Some(BEFORE.into()), ..shop(&root, &[serves(NEW)]) };
     asks_back(&root, &w, true, Quiet::Idle).0.unwrap();
     let asked = state(&root).going_back.unwrap();
     turns_to(&root, &w);
-    let fails = |v: &str| {
-        assert_eq!(v, BEFORE);
-        Verdict::Failed("its API exited 3 times within 10 minutes".into())
-    };
-    assert_eq!(back_watch(&root, &asked, &w, &mut { fails }, &|| 80).unwrap(), BackEnd::AttemptedAgain);
+    // The run is stopped inside the return's own watch.
+    let mut fails = |v: &str| if v == BEFORE { Verdict::Failed("its API exited 3 times within 10 minutes".into()) } else { Verdict::Wait };
+    assert_eq!(back_watch(&root, &asked, &w, &mut fails, &|| 80).unwrap(), BackEnd::Returned(Verdict::Wait));
     let s = state(&root);
-    assert_eq!((s.current.as_str(), s.last_known_good.as_str(), s.attempting.as_ref(), s.has_failed(NEW), s.going_back.is_none()), (NEW, BEFORE, Some(&attempt), false, true));
+    assert_eq!((s.current.as_str(), s.last_known_good.as_str(), mark(&root), s.has_failed(NEW), s.going_back.is_none()), (NEW, BEFORE, None, false, true));
     assert_eq!(w.service_version(&root).as_deref(), Some(NEW));
     assert_eq!(root.installed().len(), 2, "both stay on disk");
     // What the version before wrote is read in the version left's meaning, and its contract steps are held still.
@@ -651,15 +649,11 @@ fn a_restart_onto_a_version_before_that_does_not_run_returns_once() {
     assert!(d.hold && d.failed == [NEW], "{d:?}");
     assert!(back_ended(&s, &asked).unwrap().starts_with("WAY BACK FAILED"));
 
-    // The same run goes on with it, by a restart's rules; and it goes back from it once more at most.
+    // The next run goes on with it, with nothing stopped, and nobody goes back meanwhile.
     let w = Recorded { says: serde_json::json!({ "homeVersion": NEW, "apiVersion": NEW }), service: Some(NEW.into()), answers: Some(NEW.into()), ..shop(&root, &[serves(NEW)]) };
-    assert_eq!(turns_to(&root, &w), Turn::Attempt(attempt.clone()));
+    assert!(matches!(turns_to(&root, &w), Turn::Return(r, false) if r.version == NEW));
     no_gap(&w);
-    assert!(s.watched_after_a_handover().is_none() && handed_back_from(&s, &w).is_none());
-    let confirmed = install::confirmed(&s, &attempt);
-    assert!(confirmed.return_live().is_none() && confirmed.last_known_good == NEW);
-    let failed = install::rolled_back(&s, &attempt, "it exited");
-    assert!(failed.has_failed(NEW) && install::plan(&failed, NEW, true) != Plan::Attempt { from: BEFORE.into() });
+    assert!(s.watched_after_a_handover().is_none() && handed_back_from(&s, &w).is_none() && s.back_to().is_err());
 }
 
 /// Row 56: a run that ended between the handover and its record; and the restart that follows, after which nothing is handed back.
@@ -785,6 +779,32 @@ fn a_restart_is_offered_only_over_what_was_at_work_and_onto_a_version_that_was_p
             assert_eq!(said[1].contains("would leave the shop with no server"), !(not.proven && !not.held.is_empty()), "case {n}: {said:?}");
         }
     }
+}
+
+/// Row 56: a machine with no room for a second API says nothing of the version before. No restart is offered, and the person
+/// reads the way there is: a restart by hand, the confirmation after it, and the ask again, which that restart's watch opens.
+#[test]
+fn want_of_memory_offers_no_restart_and_says_the_way_there_is() {
+    const MB: u64 = 1024 * 1024;
+    for (free, api) in [(Some(599 * MB), Some(400 * MB)), (None, Some(400 * MB))] {
+        let (_dir, root) = a_pair();
+        let attempt = watched(&root);
+        let why = crate::standby::enough_memory(free, api).unwrap_err();
+        let w = Recorded { says: handed_over(), stands: Err(off(&why)), service: Some(NEW.into()), ..shop(&root, &[serves(NEW)]) };
+        asks_back(&root, &w, false, Quiet::Idle).0.unwrap();
+        turns_to(&root, &w);
+        let not = state(&root).back_not_made.unwrap();
+        assert!(!restart_offered(&not) && not_made_word(&not, NEW).contains(&why), "{not:?}");
+        let word = no_restart_word(&not, NEW);
+        for part in ["was not tried", install::RESTART_BY_HAND, "five clean minutes", "with the tills closed", "`lgr-server update back`"] {
+            assert!(word.contains(part), "{part}: {word}");
+        }
+        assert!(!word.contains("not proven"), "{word}");
+        // What the words promise: confirmed after that restart, the ask goes back by a restart.
+        assert_eq!(install::confirmed(&state(&root), &attempt).back_to().as_deref(), Ok(BEFORE));
+    }
+    let other = install::BackNotMade { to: BEFORE.into(), why: "it exited with 1".into(), ..Default::default() };
+    assert!(no_restart_word(&other, NEW).contains("was not proven to run beside 1.0.1") && !no_restart_word(&other, NEW).contains("by hand"));
 }
 
 /// A yes given beforehand (`--yes`) is to the handover, never to the restart; and a restart that is offered may be refused.

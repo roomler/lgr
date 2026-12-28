@@ -263,9 +263,10 @@ pub(crate) fn settled(s: &UpdateState, version: &str) -> bool {
 
 /// Gone back from, by the state's own word, and started all the same: the way back is marked and not made yet (a power cut or
 /// a start of the service in its wait, its stop or before the pointer moves), or the service could not be pointed away from it.
-/// The version before runs on this data next, so its contract steps stay held (rows 14 and 87).
+/// The version before runs on this data next, so its contract steps stay held (rows 14 and 87). So do those of a version returned
+/// to and not confirmed (FR-20.140, rows 65 and 69): no attempt marks it, and the version known good is another.
 fn left_behind(s: &UpdateState, version: &str) -> bool {
-    gone_back(s, version) && s.current != version
+    (gone_back(s, version) && s.current != version) || s.return_unconfirmed().is_some_and(|r| r.version == version)
 }
 
 /// Gone back from: the helper stops this server for the switch.
