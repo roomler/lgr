@@ -35,3 +35,18 @@ kustomization.yaml` that puts a required `nodeAffinity` on every
 Deployment + StatefulSet. Hostname pins in `base/` are retained where
 the StatefulSet PVC uses node-local storage; the tier requirement is
 an *additional* constraint — both must match.
+
+## The test suite in five shards, by averaged times (2026-12-28, #1722)
+
+On 27 and 28 December three CI runs were cancelled at a shard's 20 minutes with no test failing. Measured on eight green
+runs of master (24 shards): the suite is about 44 minutes of a hosted 2-CPU runner (23 on 10 December), the longest of
+three shards took 15.8 to 19.3 minutes, and a shard's setup is half a minute. Three equal shards would be 15 each.
+
+- **The split was already by time**, but by the last run's alone. A runner is up to 25 % faster or slower than another
+  (0.77 to 1.17 of the median) and all files of a shard carry their runner's speed, so the next split gave a slow runner's
+  files too much room: shards meant to be equal held 11.7 to 17.2 minutes of work. The times are a moving average now.
+- **Five shards.** Replayed with the measured speeds, the longest shard is over 13 minutes in every run with three, in half
+  with four, in none with five (10.7 at the median). It costs about two billed minutes a run more than three
+  (47.4 to 49.5), one more than four.
+- **Each test file in exactly one shard** is checked after the shards, since each cuts the list for itself. Until then a
+  shard run again after master had left newer times could have cut at other borders, and nothing would have said so.

@@ -50,7 +50,7 @@ The Linux jobs (all but a fork's) read their runner from the repository variable
 |---|---|
 | `["self-hosted","lgr-linux"]` | all three runners, two on mars and one on jupiter (the default since 2026-11-12): the suite in one job on 8 CPUs |
 | `["self-hosted","lgr-mars"]` | the two mars runners only (the default from 2026-10-30 to 2026-11-12). It takes the jupiter runner out of service without touching it |
-| `"ubuntu-24.04"`, or unset | GitHub-hosted: the suite in three shards of 4 CPUs |
+| `"ubuntu-24.04"`, or unset | GitHub-hosted: the suite in five shards of 2 CPUs (a private repository's runner) |
 
 On self-hosted runners each job then goes to a runner of its role ("Roles", below).
 

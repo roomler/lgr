@@ -79,15 +79,20 @@ jobs:
     # The routing the header describes, for the suite's role. This expression is repeated on every
     # Linux job, with the role that job needs (unit/ci-runner-roles.test.ts).
     runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && vars.LGR_SUITE_RUNNER || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
-    # A shard takes a few minutes. A hang should not hold a runner for half an hour.
+    # A shard takes about 9 minutes, 11 on a slow runner (#1722). The limit is what ends a hang: a
+    # suite that comes near it gets another shard, never a longer limit.
     timeout-minutes: 20
     strategy:
       # Every shard reports, so one failure does not hide another.
       fail-fast: false
       matrix:
         # ONE job on mars, where an 8-CPU runner takes the whole suite in ~4 min and a second shard
-        # would only wait for the other runner; THREE on hosted 4-CPU runners, ~2-3 min each.
-        shard: ${{ fromJSON(!github.event.pull_request.head.repo.fork && contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && '[1]' || '[1, 2, 3]') }}
+        # would only wait for the other runner. FIVE on hosted runners, which have 2 CPUs since the
+        # repository is private: the suite is ~44 min of such a runner (2026-12-27), and one runner
+        # is up to 25 % slower than another. With three the longest took 14 to 19 min, and four
+        # would pass 13 every other run. A shard more costs about a billed minute a run: its setup
+        # (~30 s) and the rounding up. The number stands only here; `test` counts files, not shards.
+        shard: ${{ fromJSON(!github.event.pull_request.head.repo.fork && contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && '[1]' || '[1, 2, 3, 4, 5]') }}
     steps:
       # ⚠ Self-hosted only. The runners' /tmp is a 3 GB tmpfs (infra/ci-runner/README.md), and a run
       # that is cancelled or killed never stops its test mongod, so that mongod's data dir stays
@@ -161,16 +166,13 @@ jobs:
         if: steps.same.outputs.skip != 'true'
         run: bun install --frozen-lockfile
 
-      # What each test file took the last time master ran it, which Bun's --shard splits the files
-      # by (equal TIMES, not equal counts) and --parallel starts slowest first. Only ever
-      # a split and an order: a stale or missing file changes how even the shards are, nothing else.
-      - name: The last measured time of each test file
+      # What each test file takes, by master's last runs: Bun's --shard cuts the sorted list of files
+      # by it into pieces of equal TIME, not of equal count, and --parallel starts the slowest first.
+      # A file with no time yet counts as an average one. Old times only make the shards less even.
+      # ⚠ DIFFERENT times in two shards of one run would leave files out: see the action.
+      - name: The measured time of each test file
         if: steps.same.outputs.skip != 'true'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .test-timings/last.json
-          key: test-timings-${{ github.run_id }}
-          restore-keys: test-timings-
+        uses: ./.github/actions/test-times
 
       # ⚠ Serially the suite took 19m56s of a 21m49s job (run 40967014117: 3680 tests, 354 files),
       # and most of a typical file was its own replica set starting, indexing and stopping. So:
@@ -199,7 +201,9 @@ jobs:
           # runs as uid 1000 too, in a pod that allows it.
           PDF_CHROME_NO_SANDBOX: '1'
 
-      # Read by the `test` job where there are several shards, and by whoever asks which files a
+      # Read by the `test` job where there are several shards (each file ran in exactly one: it fails
+      # without a shard's list, so they are kept as long as a person may still run one shard again,
+      # and a second attempt replaces the first one's), and by whoever asks which files a
       # run's time went to (one of them took 12 of a 14-minute run on 2026-11-10).
       # ⚠ An upload is never this job's verdict. By the time one runs, the work above has passed,
       # and what it uploads is a saving for a later run: the timings split the next run's shards,
@@ -217,7 +221,8 @@ jobs:
           name: test-timings-${{ matrix.shard }}
           path: .test-timings/shard.json
           if-no-files-found: ignore
-          retention-days: 1
+          retention-days: 7
+          overwrite: true
 
       # One shard is the whole suite, so its timings are the next run's as they are. Master only:
       # a pull request's save would be scoped to that pull request, and master's is the one every
@@ -251,8 +256,9 @@ jobs:
           overwrite: true
 
   # Several shards only (a fork's pull request, or hosted runners): the check a release gate reads
-  # there, green only when every shard is. It also merges the shards' timings and, on master, keeps
-  # them for the next run's split. With one shard the shard job is `test (ubuntu)` and does both.
+  # there, green only when every shard is and every test file ran in exactly one of them. It also
+  # averages the shards' timings into the last runs' and, on master, keeps them for the next run's
+  # split. With one shard the shard job is `test (ubuntu)`, and there is nothing to split.
   # ⚠ A name of its own, and a plain one. Its own, because this job is skipped where there is one
   # shard, and two checks called `test (ubuntu)`, one of them `skipped`, is what
   # desktop-promote.yml would read as not green (it accepts either name). Plain, because GitHub
@@ -273,16 +279,23 @@ jobs:
           [ "$SHARDS" = success ] || { echo "::error::the test shards: $SHARDS"; exit 1; }
           echo "every shard passed"
 
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: The measured time of each test file
+        uses: ./.github/actions/test-times
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: test-timings-*
-          path: .test-timings
+          path: .test-timings/shards
 
-      - name: One timings file from the shards
-        run: |
-          set -euo pipefail
-          jq -s '{ version: 1, files: (map(.files) | add) }' .test-timings/test-timings-*/shard.json > .test-timings/last.json
-          echo "timings for $(jq '.files | length' .test-timings/last.json) files"
+      - name: Every test file ran in exactly one shard
+        run: bun scripts/ci-test-shards.ts .test-timings/shards .test-timings/last.json
 
       # Master only: a pull request's save would be scoped to that pull request, and master's is the
       # one every run starts from. A new key per run, because a cache entry cannot be overwritten.
