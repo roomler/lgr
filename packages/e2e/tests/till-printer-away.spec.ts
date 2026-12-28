@@ -20,7 +20,8 @@ async function call(s: Session, method: string, path: string, body?: unknown) {
   expect(res.status, `${method} ${path} → ${res.status} ${JSON.stringify(json)}`).toBeLessThan(300)
   return json
 }
-const shot = (page: Page, name: string) => (process.env.E2E_SHOTS ? page.screenshot({ path: `${process.env.E2E_SHOTS}/${name}.png` }) : undefined)
+/** Once its dialogs and messages stand still. */
+const shot = async (page: Page, name: string) => { if (process.env.E2E_SHOTS) { await page.waitForTimeout(500); await page.screenshot({ path: `${process.env.E2E_SHOTS}/${name}.png` }) } }
 
 test.describe('A sale made while the printer is away', () => {
   let cashier: OwnCashier
@@ -67,9 +68,6 @@ test.describe('A sale made while the printer is away', () => {
     const listed = page.getByTestId('unsent-sale')
     await expect(listed).toContainText(transaction.transactionNumber)
     await shot(page, 'card-light')
-    await page.evaluate(() => { (document.querySelector('#app') as any).__vue_app__.config.globalProperties.$vuetify.theme.global.name = 'dark' })
-    await page.waitForTimeout(400)
-    await shot(page, 'card-dark')
 
     let presses = 0
     page.on('request', r => { if (r.url().endsWith('/print-receipt')) presses++ })
@@ -93,10 +91,15 @@ test.describe('A sale made while the printer is away', () => {
   })
 
   test('a day of them does not push the catalogue away: the last three, and the rest by a press', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('lgr_theme', 'dark'))
+    await page.reload()
+    await expect(page.getByTestId('register-card').first()).toBeVisible({ timeout: 15000 })
     for (let n = 1; n <= 4; n++) {
       await sell(page)
       await expect(page.getByTestId('unsent-sale')).toHaveCount(Math.min(n, 3))
+      if (n === 1) await shot(page, 'card-dark')
     }
+    await shot(page, 'card-dark-many')
     await page.getByTestId('unsent-sales-all').click()
     await expect(page.getByTestId('unsent-sale')).toHaveCount(4)
     await expect(page.getByTestId('unsent-sales-all')).toHaveCount(0)
@@ -116,12 +119,12 @@ for (const [first, require] of [[true, true], [true, false], [false, false]] as 
       return route.fulfill({ json: { org: {} } })
     })
     await loginForApp(page)
-    await page.goto('/invoicing/cash-register/devices/new')
-    await page.getByLabel(/Device Number/i).first().fill('ED123456')
+    await page.goto('/invoicing/configuration/devices/new')
+    await page.getByTestId('device-number').locator('input').fill('ED123456')
     await page.getByLabel(/^Name/i).first().fill('Till')
     await page.getByLabel(/Warehouse/i).first().click()
     await page.locator('.v-overlay .v-list-item').first().click()
-    await page.getByRole('button', { name: 'Save', exact: true }).first().click()
+    await page.getByRole('button', { name: 'Create', exact: true }).first().click()
     const question = page.getByTestId('printer-gate-question')
     if (first) {
       await expect(question).toContainText('This is your first fiscal printer')
