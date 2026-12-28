@@ -38,7 +38,6 @@ import { createHash } from 'node:crypto'
 import { join, resolve, sep } from 'node:path'
 import { stat } from 'node:fs/promises'
 import { config, nodeRole } from 'config'
-import { withOneTaxNumber } from 'config/contact-tax-number'
 import { mongoose } from 'db/connection'
 import { assertHomeIsHere } from 'db/home/home'
 import { withDerivedFields } from 'db/plugins/invoice-number-parts'
@@ -53,6 +52,7 @@ import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.
 import { orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { copyCashRegisterOrg } from '../cash-register/copy-org.js'
+import { castForModel } from './restore-cast.js'
 import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptWarning, sectionToWrite, untrustedPlan, withoutCredentials } from './restore-bounds.js'
 
 /** Documents per `insertMany`. Large enough to be worth batching, small enough to stay bounded. */
@@ -157,40 +157,6 @@ function canonical(value: any): string {
  */
 const hashDoc = (d: any) =>
   createHash('sha256').update(canonical(JSON.parse(JSON.stringify(d)))).digest('hex').slice(0, 16)
-
-/**
- * Turn a bundle line back into a document with real BSON types.
- *
- * ⚠ Inserting a parsed bundle line directly is the subtlest bug in this whole file, and it is
- * silent: `_id` arrives as the string `"68b1…"` rather than an `ObjectId`, `orgId` likewise,
- * and every `Date` as an ISO string. Mongo accepts all of it happily. What then happens is
- * that `Model.find({ orgId })` — which mongoose CASTS to an ObjectId — matches none of it. The
- * documents exist, occupy the volume, ride along in every future backup, and are invisible to
- * the application: exactly the failure FR-13.32 describes for a wrong `orgId`, arrived at from
- * a completely different direction.
- *
- * `castObject` applies the model's own schema to the plain object, which is the only authority
- * on which paths are ObjectIds and which are Dates — a hand-rolled list would be wrong the
- * first time a model gained a field. `ignoreCastErrors` keeps one unparseable path from
- * costing the whole document: a restore that drops a field is recoverable, a restore that
- * refuses the row is not.
- */
-function castForModel(modelName: string, raw: any): any {
-  const doc = modelName === 'Contact' ? withOneTaxNumber(raw) : raw   // #1588: the cast would drop an older bundle's `taxId`
-  const model: any = mongoose.models[modelName]
-  if (!model?.castObject) return doc
-  try {
-    const cast = model.castObject(doc, { ignoreCastErrors: true })
-    // `castObject` honours `strict` and can drop `_id`; preserving identity is the whole
-    // basis of both the Merge diff and the reference integrity remap relies on.
-    if (doc._id !== undefined && cast._id === undefined) {
-      cast._id = mongoose.Types.ObjectId.isValid(doc._id) ? new mongoose.Types.ObjectId(String(doc._id)) : doc._id
-    }
-    return cast
-  } catch {
-    return doc
-  }
-}
 
 interface BundleContents {
   manifest: BackupBundleManifest

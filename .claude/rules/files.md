@@ -372,3 +372,7 @@ nightly run. Requires the Drive API enabled on the client's project.
   (`BACKUP_KEEP_MANUAL_PER_ORG`, 5). ⚠ `isManualBundle` reads the END of the filename
   (`…-<date>-manual-<variant>-<HHMMSS>.ndjson.zst`): the slug comes first and is the org's own
   text, so looking for `-manual-` anywhere would misfile an org named `acme-manual-co`.
+
+- ⚠ **A restored row is the row that was backed up, what is empty in it too** (#1730, `restore-cast.ts#castForModel`): Mongoose's
+  `castObject` leaves out every `null` and every empty nested object, and `keepEmpty` puts them back. `unit/restore-keeps-empty.test.ts`
+  holds it over every model a bundle carries.

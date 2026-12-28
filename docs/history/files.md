@@ -432,3 +432,13 @@ apart a person is asked, and the file stays in the list until its document is bo
   added there. ⚠ Neither guess is safe, so what cannot be told is asked (`asksWhose`): refused, named, and never `superseded`.
 - ⚠ **A stock marker no longer names one document, and its number begins longer ones**: read movements by it only through
   `movementsMarked` and leave out another supplier's (`withoutOtherSuppliers`), as a new version in Files does.
+
+## What a restore wrote of an empty field (2026-12-28, #1730)
+
+- A restored row was written without what was empty in it: each `null` (any field of any model), and each object of the schema with nothing
+  in it, in twelve models (a desktop's `os` and its presence, an employee's `salary`, a contract's `experienceAtStart` and `termination`, an
+  invoice's `importedFrom`, `recurringConfig` and `issue.tender`, a till sale's `fiscal`, a payroll run's and a payslip's `period` and totals,
+  a product's `dimensions`, a tax return's `period`, `rowCounts`, `ack` and `declarant.vies`, a warehouse's `address`, a VAT register row's
+  `source`). Nothing a person reads was lost, but the row was no longer the one it came from: the books' proof said `not_the_same`, and no
+  import mends that. Now it is written as it was (`restore-cast.ts#keepEmpty`); the proof is unchanged and still sees a source that is gone.
+- A row restored before this keeps what it lost: only a new restore of the same backup brings it back.
