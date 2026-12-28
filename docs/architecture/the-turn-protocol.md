@@ -972,9 +972,14 @@ again (#1434 mend 3).
 
 ## Known limits
 
-- **A way back not made, said by a till whose report counter and clock both went back** (#1724): the file with the counter lost or an
-  earlier one back, and the clock behind by more than the time since the yes and less than a day. Its `back_not_made` reads as a late
-  copy, and the hub goes on refusing the till's printer until somebody asks for the way back again there or an administrator ends its turn.
+- **A way back not made, said by a till whose report counter and clock are both wrong** (#1724): the file with the counter lost or an
+  earlier one back, and the clock behind by more than the time since the yes and less than a day (set back, or always behind with no
+  skew kept). Its `back_not_made` reads as a late copy, and the hub goes on refusing the till's printer. The way out: *Go back* pressed
+  at that till again. Or an administrator: *End this till's turn* (after 15 min without a word) and then the release of its devices;
+  ⚠ the End alone does not free the printer.
+- **Two late messages at once can still let a till print before its way back** (#1724): the kept skew is itself late (a held-up report
+  taken as the newest, or a heartbeat 10 s late), or an earlier second question comes late, and then a late `back_not_made`. No second
+  till takes the version by it.
 - **An open receipt known only to another process of the cloud** (FR-20.131). At a start no bridge is open, so no process holds the
   till's device, and the process that is asked answers by its own count. A receipt that the other process saw cut off is not seen,
   unless a page's word says that its sale or storno is in hand (90 seconds). The install closes no port on it: it is left
