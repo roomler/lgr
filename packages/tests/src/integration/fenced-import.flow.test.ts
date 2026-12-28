@@ -7,6 +7,8 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { orgYearNow, createTestAccount, createTestContact, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
 import { heldAtPromotion, keepHeld } from 'services/biz/move/promotion-held.service'
 import { captureRejection } from '../helpers/capture-rejection'
+import { stopInTheHandOf } from '../helpers/stop-mid-import'
+import { haltSchedulers, forgetHalt } from 'services/scheduler/registry'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { AuditLog, FencedExport, FencedImportItem, Invoice, Journal, JournalEntry, OrgHome, OrgMove, POSSession, PostingJob, PromotionHeld, Sequence, StockLevel, StockMovement } from 'db/models'
@@ -1285,6 +1287,61 @@ describe('the audited import of a fenced export (FR-20.84)', () => {
       expect(await FencedImportItem.countDocuments({ exportId: w.ex._id })).toBe(w.ex.summary.documents + w.ex.summary.deleted)
       expect(await stockOf(w.oid, w.bolt._id, w.wh._id)).toBe(11)
     }, 120_000)
+  })
+
+  describe('a server that stops in the middle of an import (#1756)', () => {
+    const importOf = async (w: any) => ((await FencedExport.findById(w.ex._id).lean()) as any).import
+    const rowsOf = async (w: any) => (await FencedImportItem.find({ exportId: w.ex._id, coll: 'invoices' }, { docKey: 1 }).lean()).map(r => String(r.docKey))
+
+    it('finishes the sale in hand before it goes, begins no other, lets the import go, and the next process brings the rest in once', async () => {
+      const w = await world()
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      const stop = stopInTheHandOf(w.ids.invoice50, async () => ({
+        said: await rowsOf(w), booked: await StockMovement.countDocuments({ orgId: w.oid, invoiceId: w.ids.invoice50 }), lease: (await importOf(w)).leaseUntil,
+      }))
+      try {
+        const pass = fencedImportTick()
+        const atExit = await stop.ended
+        expect(atExit.booked).toBe(1)
+        expect(atExit.said).toContain(String(w.ids.invoice50))
+        expect(atExit.lease).toBeNull()
+        await pass
+        // Nothing after it, and no failure said of the import or of a sale.
+        expect(await rowsOf(w)).toEqual(atExit.said)
+        expect(await Invoice.countDocuments({ _id: { $in: [w.ids.cashSale, w.ids.paid52] } })).toBe(0)
+        const imp = await importOf(w)
+        expect([imp.state, imp.error, imp.leaseUntil]).toEqual(['running', undefined, null])
+        // A tick that comes all the same begins nothing.
+        await fencedImportTick()
+        expect(await rowsOf(w)).toEqual(atExit.said)
+      } finally {
+        stop.forget()
+      }
+      await runToEnd(w.ex._id)
+      for (const id of [w.ids.invoice50, w.ids.cashSale]) expect(await StockMovement.countDocuments({ orgId: w.oid, invoiceId: id })).toBe(1)
+      expect((await rowsOf(w)).length).toBe(new Set(await rowsOf(w)).size)
+      expect(await stockOf(w.oid, w.ids.newProduct, w.wh._id)).toBe(-3)
+    }, 90_000)
+
+    it('stopped before the import\'s end, or between two of the files it puts apart, it leaves both to the next process', async () => {
+      const w = await world()
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      const write = disk.write
+      disk.write = async (...a) => { haltSchedulers(); return write(...a) }
+      try {
+        await fencedImportTick()
+        // The first file's bytes were under way: neither its row nor the import's end.
+        expect(await FencedImportItem.countDocuments({ exportId: w.ex._id, coll: 'docfiles' })).toBe(0)
+        const imp = await importOf(w)
+        expect([imp.state, imp.error, imp.leaseUntil]).toEqual(['running', undefined, null])
+      } finally {
+        disk.write = write
+        forgetHalt()
+      }
+      const done = await runToEnd(w.ex._id)
+      expect(existsSync(join(root, 'global', ...w.rel.split('/')))).toBe(true)
+      expect(done.import.error).toBeUndefined()
+    }, 90_000)
   })
 
   it('imports only a received export, of its own org', async () => {

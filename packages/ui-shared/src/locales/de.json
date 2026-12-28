@@ -7058,6 +7058,8 @@
         "number_taken": "die Kopie auf lgrai.app gab diese Nummer einem anderen Dokument: eine Gutschrift und eine Neuausstellung lösen das",
         "sent_again": "die Kasse hat diesen Verkauf seither erneut gesendet: Er steht unter der anderen Nummer in den Büchern",
         "missing_reference": "es nennt etwas, das keine der Kopien hat",
+        "same_id": "dieser Server hat es bereits, hier geändert",
+        "unique_conflict": "es kollidiert mit einem Dokument, das dieser Server hat",
         "kept_draft": "ein Entwurf: ein Mensch entscheidet",
         "booking_failed": "es konnte nicht verbucht werden",
         "session_not_journaled": "der Buchungssatz der Schicht wartet auf ihre anderen Verkäufe",
