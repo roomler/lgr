@@ -39,7 +39,10 @@ export function withoutBeat(model: string, row: any): any {
 /** When the database lets a row of a `runs_out` model go, or null when it does not. */
 export function runsOutAt(model: string, row: any): number | null {
   if (LIVE_ROWS[model] !== 'runs_out') return null
-  const [key, options] = mongoose.models[model].schema.indexes().find(([, o]: any) => o?.expireAfterSeconds !== undefined) ?? []
-  const from = key && row[Object.keys(key)[0]]
-  return from instanceof Date ? from.getTime() + Number((options as any).expireAfterSeconds) * 1000 : null
+  for (const [key, options] of mongoose.models[model].schema.indexes()) {
+    if (options?.expireAfterSeconds === undefined) continue
+    const from = row[Object.keys(key)[0]]
+    return from instanceof Date ? from.getTime() + Number(options.expireAfterSeconds) * 1000 : null
+  }
+  return null
 }

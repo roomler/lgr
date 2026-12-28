@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { config } from 'config'
 import {
-  AccountingAnalytic, AuditLog, BackupRun, BankAccount, Contact, Desktop, Employee, EmploymentContract, FiscalDevice, FiscalPresence, FixedAsset, GroupCostOverride, Invoice, JournalEntry, Org, PayrollElement, PayrollRun, PersonalDataKey, PostingRule, ProductGroupMap,
+  Account, AccountingAnalytic, AuditLog, BackupRun, BankAccount, Contact, Desktop, Employee, EmploymentContract, FiscalDevice, FiscalPresence, FixedAsset, GroupCostOverride, Invoice, JournalEntry, Org, PayrollElement, PayrollRun, PersonalDataKey, PostingRule, ProductGroupMap,
   Product, RelayJob, Sequence, TaxReturn, VatRegisterEntry,
 } from 'db/models'
 import { importAnalytics, importChart, importJournalMonth, importOpening, finishImport } from 'services/biz/accounting-books/import.service'
@@ -656,13 +656,17 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     const person: any = await Employee.findOne({ orgId: a._id }).lean()
     const added = new mongoose.Types.ObjectId()
     const stopped = await execute({ log: onceOn('Employee:', () => Employee.collection.insertOne({ ...person, _id: added, employeeNumber: 'n-2' })) })
-    expect(stopped).toMatchObject({ kept: {}, keyHeld: { Employee: 1 }, settle: { Employee: [String(added)] } })
+    expect([stopped.kept, stopped.keyHeld, stopped.settle]).toEqual([{}, { Employee: 1 }, { Employee: [String(added)] }])
     expect(await PersonalDataKey.countDocuments({ orgId: a._id })).toBe(1)
     const { refusals } = await planBooksOut(request())
     expect(refusals.map(r => r.code)).toEqual(['rows_added', 'bundle_stale'])
     await Employee.collection.deleteOne({ _id: added, orgId: a._id })
-    const done = await execute()
-    expect(done).toMatchObject({ left: 0, kept: {}, homeChanged: false, audited: true })
+    // The same command typed twice: a row the other run took a moment before is gone, and is not said to be kept.
+    const take = Account.deleteMany.bind(Account) as any
+    const twice = spyOn(Account, 'deleteMany').mockImplementation((async (...args: any[]) => { await Account.collection.deleteMany({ orgId: a._id }); return take(...args) }) as any)
+    const done = await execute().finally(() => twice.mockRestore())
+    expect([done.deleted.Account, done.kept]).toEqual([0, {}])
+    expect(done).toMatchObject({ left: 0, homeChanged: false, audited: true })
     expect([done.keyHeld, done.settle, done.words]).toEqual([undefined, undefined, []])
     expect(await personalDataHeldIn(a._id)).toBeNull()
   }, 120_000)
