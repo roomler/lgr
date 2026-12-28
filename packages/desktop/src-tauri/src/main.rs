@@ -2669,6 +2669,27 @@ fn open_the_till(app: &AppHandle, window: bool) {
     start_update_check(app);
 }
 
+/// What a second start brought before this shell had its state: `setup` takes it up.
+static EARLY: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// LGR Desktop was opened a second time, with `argv`.
+///
+/// ⚠ It may come before `setup` (lgr#1752): the windows are made first, and what waits for this thread is let in as
+/// they are. `app.state` panicked there, inside a window procedure, which ends the process: the first start was gone,
+/// the second had left for it, and no till ran.
+fn second_start(app: &AppHandle, argv: Vec<String>) {
+    let Some(st) = app.try_state::<AppState>() else {
+        *EARLY.lock().unwrap_or_else(|p| p.into_inner()) = Some(argv);
+        return;
+    };
+    st.logger.info("second instance: focusing the running one");
+    show_main(app, argv.iter().find_map(|a| a.strip_prefix("--view=")).and_then(validate::parse_view));
+    // A deep link delivered to the second instance belongs to the first.
+    if let Some(link) = argv.iter().find(|a| a.starts_with("lgr://")) {
+        handle_deep_link(app, link);
+    }
+}
+
 fn main() {
     // ── `--status-json` answers before any window exists ───────────────────────────────────
     //
@@ -2714,18 +2735,7 @@ fn main() {
     let result = tauri::Builder::default()
         // ⚠ Registered FIRST, as the plugin requires: a second launch must reach the running
         // instance rather than start a rival that would fight it for the till's serial port.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            let view = argv
-                .iter()
-                .find_map(|a| a.strip_prefix("--view="))
-                .and_then(validate::parse_view);
-            app.state::<AppState>().logger.info("second instance: focusing the running one");
-            show_main(app, view);
-            // A deep link delivered to the second instance belongs to the first.
-            if let Some(link) = argv.iter().find(|a| a.starts_with("lgr://")) {
-                handle_deep_link(app, link);
-            }
-        }))
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| second_start(app, argv)))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
         // FR-14.15 — the Save-as dialog for `lgr-web`'s downloads. ⚠ Used from Rust only, in
@@ -2820,6 +2830,11 @@ fn main() {
             // A deep link that launched the app (Windows and Linux deliver it as an argument).
             if let Some(link) = std::env::args().find(|a| a.starts_with("lgr://")) {
                 handle_deep_link(&handle, &link);
+            }
+            // …or that a second start brought before the state was there.
+            let early = EARLY.lock().unwrap_or_else(|p| p.into_inner()).take();
+            if let Some(argv) = early {
+                second_start(&handle, argv);
             }
             // …and any that arrive while it runs (how macOS always delivers them).
             {

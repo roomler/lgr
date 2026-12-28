@@ -159,9 +159,12 @@ inside a receipt. After `no_turn` there is no notice and no *Not now*: LGR Deskt
 one that has its answer installs then. After three that were too slow on this machine no start tries that version, since each cost its
 whole wait.
 
-**A shell opened again while that installer runs** (its turn kept at `installing`, begun by a start, and the version before still
-running) opens neither window nor bridge, by any door, until the installer has ended, 2 minutes from the installer's start at most. Then
-the till opens. Its bridge refuses every command with `till_updating` as long as the installer runs, and the Overview says so.
+**A shell opened again while an installer of LGR's own runs** (one kept as `candidate_` or `last-good_`, of another version than its own)
+leaves at once, before it counts as a start or opens anything (#1752): it runs from the very file the installer has to replace. What
+stays is **the keeper**, a copy of the shell's program under another name, started with each installer. It shows that an update is made,
+presses Retry when the installer could not write the file, and starts a till where none is there 10 seconds after the installer ended.
+**An installer still at work after 2 minutes is ended.** The app's file is then the version before, or the new one with its Windows
+signature proven, or the version before is put back; and the till opens. Its turn's word is decided as ever (section 6): no installer runs.
 
 **After `cloud_at_start`** the shell asks again after 4 hours, or at once on an admin's `desktop:update`: only a start or a newer
 version changes that answer.
@@ -993,8 +996,8 @@ again (#1434 mend 3).
 - **At a start nothing is known to have worked "minutes before"** (FR-20.131): the version installed there is held against no
   snapshot, so a bridge that does not come up is `held`, never `failed`. The rollout holds and the shell offers "Go back"; the till does
   not go back by itself.
-- **An installer that hangs for more than 2 minutes** (FR-20.131): the till opened again beside it opens, prints nothing until it is gone,
-  and is closed by it if it goes on after all. A restart of the computer ends it.
+- **An installer that hangs** (FR-20.131, #1752) keeps the till shut for 2 minutes. If then the keeper can neither end it nor start a till, it
+  says what to do: restart the computer, and install again if that does not help. An installer a person started by hand has no keeper.
 - **A till that misses every start gets no update while new versions come faster than three starts** (FR-20.131): the starts
   that missed are counted for one version, and a newer one begins the count afresh. The third start on one version ends it.
 - **A till whose shell is never heard again after its yes stays refused on its devices** (#1540) until an admin releases

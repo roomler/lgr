@@ -139,6 +139,18 @@ fn a_shell_leaves_before_it_is_a_start_and_every_installer_has_its_keeper() {
     assert!(at(guard, "keeper::prepare(&dir)") < at(guard, "rollback::run_installer(") && at(guard, "rollback::run_installer(") < at(guard, "keeper::begin("));
 }
 
+/// ⚠ A second start may reach the first before `setup` has made its state: asked for there, the first one ends.
+#[test]
+fn a_second_start_that_comes_before_the_state_waits_for_it() {
+    let main = include_str!("main.rs").replace("\r\n", "\n");
+    assert!(main.contains("init(|app, argv, _cwd| second_start(app, argv))"));
+    let second = &main[main.find("\nfn second_start(").unwrap()..];
+    let second = &second[..second.find("\n}\n").unwrap()];
+    assert!(second.contains("let Some(st) = app.try_state::<AppState>() else {") && !second.contains("app.state::<"));
+    let setup = &main[main.find(".setup(move |app| {").unwrap()..];
+    assert!(setup.find("app.manage(st);").unwrap() < setup.find("second_start(&handle, argv);").unwrap());
+}
+
 /// The installer's own guard: in the package, before the template's close and copy, and never left on.
 #[test]
 fn the_installer_guards_the_apps_file_before_it_closes_the_app() {

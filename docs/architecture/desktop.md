@@ -277,7 +277,8 @@ Linux.
   silently: `<installer> /S /UPDATE /R`, through `CreateProcess`, which fails rather than asks when
   an installer wants elevation. The Tauri NSIS template installs over the newer build (it allows
   downgrades by default and asks nothing under `/S`), closes this user's running app, and starts
-  the installed one again (`/R`).
+  the installed one again (`/R`). Opened again meanwhile, the shell leaves at once, and its keeper
+  stays (`keeper.rs`, #1752; [the turn's protocol](the-turn-protocol.md), "At the shell's start").
 - Y is then refused on that machine: not offered or installed again until a newer release appears.
 - The hub is told once, on `PUT /api/desktop/v1/self` (`updateRecovery`), and the shell keeps the
   report until the answer says `updateRecovery: 'received'`. A crash loop that cannot be rolled

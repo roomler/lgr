@@ -4,6 +4,8 @@ paths:
   - "packages/desktop/src-tauri/src/install.rs"
   - "packages/desktop/src-tauri/src/main.rs"
   - "packages/desktop/src-tauri/src/told.rs"
+  - "packages/desktop/src-tauri/src/keeper.rs"
+  - "packages/desktop/src-tauri/windows/installer-hooks.nsh"
 ---
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: An install at the shell's start
@@ -17,11 +19,19 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. The turn itself: [`the-
 - ⚠ **`open` runs however the install ends**, a panic too (`conclude`, tested without an app). A wait of the start is held by the clock
   (`within`), never by the call's own time-out: a proxy lookup, PowerShell, a disk and `CreateProcess` have none. A new step goes
   inside `WAITS.all`; what must be written before the till opens goes in `before`.
-- ⚠ **The till and the installer never both have the machine** (`First`): whichever comes first. An installer is ended only right after its
-  spawn, before the disk is written (`spawn_installer_if`): ended later, it leaves half an install.
+- ⚠ **The till and the installer never both have the machine** (`First`): whichever comes first. The shell ends an installer only right
+  after its spawn, before the disk is written (`spawn_installer_if`): later, only the keeper does, which has the file to put back.
 - ⚠ **A till that misses at its starts must fall back** (`StartsMissed`): said `startInstall: true` for good, the cloud never updates it. A
   new end of a start is `End::Missed` unless somebody's word made it.
-- ⚠ **An installer that a start began may still run at the next one** (`awaited`): no window and no bridge beside it.
+- ⚠ **A shell never waits beside its installer: it leaves** (`keeper.rs#leaves`, #1752). It runs from the file the installer replaces, and
+  Tauri's passive installer (`/P`) then asks "Abort, Retry, Ignore" for good; the silent one (`/S`) skips the file and says 0. So the look comes
+  before the start guard, again after a wait for another shell (`alone`), and first in `setup`. Nothing slow goes before it.
+- ⚠ **A plugin's callback may run before `setup`** (`second_start`): `try_state`, never `state`. A panic there ends the process.
+- ⚠ **Every new way to start an installer starts the keeper with it**: `prepare` before the spawn (the installer guards the file), `begin` after.
+  The keeper's file never has the app's name, by which the installer closes it, and the keeper presses Retry, never Ignore.
+- ⚠ **`windows/installer-hooks.nsh` is what protects a till whose shell is older than the keeper**: from its handle on (it reads, and lets others
+  only write) nobody can start the app, and only then is it closed. It rests on tauri-bundler's template (close, 500 ms, `File`): read that again
+  when the Tauri CLI is bumped. A handle that is not let go in every end keeps the app shut while the installer's window stands.
 - ⚠ **A kept installer that fails our own signature is thrown away where it is found** (`sound_bytes`, `kept_sound`): the loop fetches only
   what is not kept. Never for Windows' check, which may only have failed to run.
 - ⚠ **`fetch_ahead` counts before it begins, and believes only the disk** (`Fetches`, `kept_whole`): else 42 MB every 15 seconds.
