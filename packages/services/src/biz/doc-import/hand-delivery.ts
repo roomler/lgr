@@ -21,7 +21,7 @@ const around = (date: unknown): Record<string, unknown> => {
   return Number.isFinite(at) ? { date: { $gte: new Date(at - DAYS * 86_400_000), $lte: new Date(at + DAYS * 86_400_000) } } : {}
 }
 /** A mark of an import, of any kind, in a note: whatever carries one was not entered by hand. */
-const MARKED = new RegExp(`(?:^|[^\\p{L}\\p{N}_])(?:${[...Object.values(MOVEMENT_MARKER_PREFIX), 'doc', 'reconcile', 'docdelete'].join('|')}):`, 'u')
+const MARKED = new RegExp(`(?:^|[^\\p{L}\\p{N}_])(?:${['doc', 'reconcile', 'docdelete', ...Object.values(MOVEMENT_MARKER_PREFIX)].join('|')}):`, 'u')
 const DELIVERY = `${MOVEMENT_MARKER_PREFIX.goods_receipt}:`
 const STANDS = { type: 'receipt', status: { $ne: 'cancelled' }, reversedBy: null, reversalOf: null }
 
@@ -54,8 +54,8 @@ export async function enteredByHand(orgId: string, movements: MappedMovement[], 
   // ⚠ Digits alone go to Mongo: a Cyrillic letter in a pattern finds nothing there.
   const digits = number.match(/\d+/g)?.sort((a, b) => b.length - a.length)[0]?.replace(/^0+(?=\d)/, '')
   if (!digits) return none
-  const found = await StockMovement.find({ orgId, ...STANDS, ...around(paper.date), _id: { $nin: own.another ?? [] }, $or: [{ reference: { $regex: digits } }, { notes: { $regex: digits } }] }).lean()
-  const rows = (found as any[]).filter(m => !m.productionOrderId && !MARKED.test(String(m.notes ?? '')) && !noteSaysNoDelivery(m.notes)
+  const found: any[] = await StockMovement.find({ orgId, ...STANDS, ...around(paper.date), _id: { $nin: own.another ?? [] }, $or: [{ reference: { $regex: digits } }, { notes: { $regex: digits } }] }).lean()
+  const rows = found.filter(m => !m.productionOrderId && !MARKED.test(String(m.notes ?? '')) && !noteSaysNoDelivery(m.notes)
     && (writesNumber(m.reference, number, 'reference') || writesNumber(m.notes, number, 'note'))).sort(byAge)
   if (!rows.length) return none
   const whole = await withArticles(orgId, movements)
@@ -72,8 +72,8 @@ export async function bookedFromPaper(orgId: string, receipt: any): Promise<Hand
   const written = [receipt.reference, receipt.notes].some(t => /\d/.test(String(t ?? '')))
   if (receipt.type !== 'receipt' || receipt.invoiceId || !written || MARKED.test(String(receipt.notes ?? ''))) return []
   const numberOf = (m: any): string => /stokrazp:([^\s()]+)/.exec(String(m.notes))?.[1] ?? ''
-  const found = await StockMovement.find({ orgId, ...STANDS, status: 'completed', ...around(receipt.date), _id: { $ne: receipt.id ?? receipt._id }, notes: { $regex: DELIVERY } }).lean()
-  const rows = (found as any[]).filter(m => writesNumber(receipt.reference, numberOf(m), 'reference') || writesNumber(receipt.notes, numberOf(m), 'note')).sort(byAge)
+  const found: any[] = await StockMovement.find({ orgId, ...STANDS, status: 'completed', ...around(receipt.date), _id: { $ne: receipt.id ?? receipt._id }, notes: { $regex: DELIVERY } }).lean()
+  const rows = found.filter(m => writesNumber(receipt.reference, numberOf(m), 'reference') || writesNumber(receipt.notes, numberOf(m), 'note')).sort(byAge)
   const may = await mayBe(orgId, { contactId: receipt.contactId ? String(receipt.contactId) : undefined }, rows, m => isShort(numberOf(m)), m => sameDay(receipt.date, m.date) && sameGoods(receipt, m), () => [])
   return shownDeliveries(orgId, may.map(x => x.m))
 }

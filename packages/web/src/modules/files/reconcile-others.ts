@@ -10,8 +10,8 @@ export function othersQuery(others: OtherMovement[] | undefined): string {
   }).join('')
 }
 
-/** What can be booked: a difference, or a movement taken as this document's; and each of the others has its answer. */
+/** What can be carried out: a difference, or the answers about the others, which also settle a version with the same goods (#1764). */
 export function bookable(plan: { deltas?: unknown[]; others?: OtherMovement[] } | null | undefined): boolean {
-  return !!plan?.deltas?.length || !!plan?.others?.some(o => o.whose === 'mine')
+  return !!plan?.deltas?.length || !!plan?.others?.length
 }
 export const unanswered = (plan: { others?: OtherMovement[] } | null | undefined): boolean => !!plan?.others?.some(o => !o.whose)

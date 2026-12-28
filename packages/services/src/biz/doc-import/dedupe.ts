@@ -99,9 +99,10 @@ async function movedSince(orgId: string, its: any[]): Promise<Set<string>> {
   if (!ids.length) return new Set()
   const [rows, trail]: [any[], any[]] = await Promise.all([
     DocFile.find({ orgId, committedIds: { $in: ids } }).select('committedIds +committedContactId').lean(),
-    AuditLog.find({ orgId, entityType: { $in: ['invoice', 'stock_movement'] }, entityId: { $in: ids }, 'changes.field': 'contactId' }, { entityId: 1, changes: 1 }).lean(),
+    AuditLog.find({ orgId, entityType: { $in: ['invoice', 'stock_movement'] }, entityId: { $in: ids }, action: { $ne: 'create' }, 'changes.field': 'contactId' }, { entityId: 1, changes: 1 }).lean(),
   ])
   // A row that kept no supplier does not say that its booking named none: only the trail does (#1764), as a bill made from it writes it.
+  // ⚠ Never its first entry: that says what it was made with, as a change from nothing.
   const before = (id: string): unknown[] => [
     ...rows.filter(r => r.committedIds.some((b: unknown) => String(b) === id)).map(r => r.committedContactId).filter(Boolean),
     ...trail.filter(e => String(e.entityId) === id).flatMap(e => e.changes ?? []).filter((c: any) => c.field === 'contactId').map((c: any) => c.oldValue),

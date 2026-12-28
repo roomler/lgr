@@ -72,6 +72,7 @@
       </template>
       <template #item.actions="{ item }">
         <v-btn size="x-small" variant="text" icon="mdi-clipboard-text-search-outline" :title="$t('files.batch.review')" @click="reviewOne(item)" />
+        <v-btn v-if="item.handIds?.length" v-cap="'files.manage'" size="x-small" variant="text" icon="mdi-link-off" :title="$t('files.hand.letGo')" :aria-label="$t('files.hand.letGo')" :disabled="busy" @click="letGo(item)" />
         <v-btn v-if="canReconcile(item)" v-cap="'files.manage'" size="x-small" variant="text" color="deep-purple" icon="mdi-sync-alert" :title="$t('files.reconcile.action')" @click="reconcileOne(item)" />
         <v-btn :aria-label="$t('common.download')" :title="$t('common.download')" size="x-small" variant="text" icon="mdi-download" @click="download(downloadUrl(item))" />
       </template>
@@ -123,6 +124,7 @@
                   <td>v{{ doc.version }}</td>
                   <td class="text-no-wrap">
                     <v-btn size="x-small" variant="text" icon="mdi-clipboard-text-search-outline" :title="$t('files.batch.review')" @click="reviewOne(doc)" />
+                    <v-btn v-if="doc.handIds?.length" v-cap="'files.manage'" size="x-small" variant="text" icon="mdi-link-off" :title="$t('files.hand.letGo')" :aria-label="$t('files.hand.letGo')" :disabled="busy" @click="letGo(doc)" />
                     <v-btn v-if="canReconcile(doc)" v-cap="'files.manage'" size="x-small" variant="text" color="deep-purple" icon="mdi-sync-alert" :title="$t('files.reconcile.action')" @click="reconcileOne(doc)" />
                     <v-btn :aria-label="$t('common.download')" :title="$t('common.download')" size="x-small" variant="text" icon="mdi-download" @click="download(downloadUrl(doc))" />
                   </td>
@@ -191,6 +193,7 @@
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
                   <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
+                  <HandDeliveries :hand="r.hand" :answers="handAnswers[r.docFileId]" :disabled="busy" @answer="sayHand(r, $event)" />
                   <v-checkbox
                     v-if="r.statedCosts && r.committable"
                     :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts }, r.statedCosts)"
@@ -211,6 +214,7 @@
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
                   <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
+                  <HandDeliveries :hand="r.hand" :answers="handAnswers[r.docFileId]" :disabled="busy" @answer="sayHand(r, $event)" />
                   <v-checkbox
                     v-if="r.statedCosts && r.committable"
                     :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts }, r.statedCosts)"
@@ -459,12 +463,12 @@
               <tbody>
                 <tr v-for="d in reconcileResult.deltas" :key="d.productId">
                   <td><span class="text-caption text-grey mr-1">{{ d.sku }}</span>{{ d.name }}
-                    <div v-if="xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></div>
+                    <div v-if="xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ $t(`files.reconcile.${d.change}Change`) }}</v-chip></div>
                   </td>
                   <td class="text-right">{{ d.bookedNet }}</td>
                   <td class="text-right">{{ d.newNet }}</td>
                   <td class="text-right font-weight-medium">{{ d.delta > 0 ? '+' : '' }}{{ d.delta }}</td>
-                  <td v-if="!xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></td>
+                  <td v-if="!xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ $t(`files.reconcile.${d.change}Change`) }}</v-chip></td>
                 </tr>
               </tbody>
             </v-table>
@@ -488,6 +492,8 @@
 <script setup lang="ts">
 import { formatDateTime } from 'ui-shared/format'
 import ReconcileOthers from '../components/ReconcileOthers.vue'
+import HandDeliveries from '../components/HandDeliveries.vue'
+import { handAnswered, type HandAnswers } from '../hand-deliveries'
 import { bookable, othersQuery, unanswered, type OtherMovement } from '../reconcile-others'
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -846,6 +852,7 @@ async function commitReviewed() {
     const res = await runJob(`${appStore.orgUrl()}/files/commit-batch`, {
       docFileIds: [...commitSel], adjustStock: options.adjustStock, allowDuplicate: options.allowDuplicate,
       takeStatedCosts: [...takenCosts].filter((id) => commitSel.has(id)),
+      hand: [...commitSel].flatMap((id) => Object.entries(handAnswers[id] ?? {}).map(([movementId, says]) => ({ docFileId: id, movementId, same: says === 'same' }))),
     })
     const results = res.results || []
     const ok = results.filter((r: any) => r.ok).length
@@ -862,6 +869,25 @@ async function commitReviewed() {
     if (!notices.value.length) showSuccess(noticesHeadline.value)
     reviewOpen.value = false
     clearSelection()
+    reloadAll()
+    // #1763: kept with a delivery entered by hand that says something else: the plan shows what, and books it if the person wants.
+    const differs = results.find((r: any) => r.kept && r.differs)
+    if (differs) { showSuccess(t('files.hand.keptDiffers', { number: differs.number })); await reconcileOne(differs) }
+  } catch (e: any) { showError(failText(e)) } finally { busy.value = false }
+}
+
+/** #1763: what the person says of the deliveries entered by hand; a document that is answered is ticked. */
+const handAnswers = reactive<Record<string, HandAnswers>>({})
+function sayHand(r: any, answers: HandAnswers) {
+  handAnswers[r.docFileId] = answers
+  if (handAnswered(r.hand, answers) && r.committable) commitSel.add(r.docFileId)
+}
+async function letGo(item: any) {
+  busy.value = true
+  try {
+    await httpClient.post(`${appStore.orgUrl()}/files/${item.docFileId}/let-go`)
+    delete handAnswers[item.docFileId]
+    showSuccess(t('files.hand.letGoDone'))
     reloadAll()
   } catch (e: any) { showError(failText(e)) } finally { busy.value = false }
 }

@@ -27,7 +27,7 @@ const REFUSED = {
 } as const
 type Refused = keyof typeof REFUSED
 export const KEEP_REFUSED = REFUSED
-const refused = (doc: any, code: Refused) => ({ fileId: String(doc.fileId), ok: false, code, error: REFUSED[code] })
+const refused = (doc: any, code: Refused) => ({ fileId: String(doc.fileId), ok: false as const, code, error: REFUSED[code] })
 const marked = (notes: unknown, marker: string): string => [String(notes ?? '').trim(), `(${marker})`].filter(Boolean).join(' ')
 const unmarked = (notes: unknown, marker: string): string => String(notes ?? '').replace(`(${marker})`, '').trim()
 
@@ -73,7 +73,7 @@ export async function keepWithMovement(orgId: string, userId: string, doc: any, 
 /** The movements of a row that a person entered: their mark goes with the row's word that they are its own. */
 export async function unmarkByHand(orgId: string, userId: string, doc: any): Promise<void> {
   if (!doc.handIds?.length) return
-  for (const m of await StockMovement.find({ orgId, _id: { $in: doc.handIds } }).lean() as any[]) {
+  for (const m of await StockMovement.find({ orgId, _id: { $in: doc.handIds } }).select('notes movementNumber').lean()) {
     const notes = (doc.markers ?? []).reduce(unmarked, String(m.notes ?? ''))
     if (notes === String(m.notes ?? '')) continue
     await StockMovement.updateOne({ orgId, _id: m._id }, { $set: { notes }, $inc: { revision: 1 } })
@@ -94,5 +94,5 @@ export async function letGo(orgId: string, userId: string, doc: any, claim: DocC
     $unset: { handIds: 1, committedTarget: 1, committedChecksum: 1, committedVersion: 1, committedContactId: 1 },
   })
   createAuditEntry({ orgId, userId, action: 'let_go', module: 'files', entityType: 'DocFile', entityId: String(doc._id), entityName: doc.originalName, changes: [{ field: 'keptWith', oldValue: own.join(', '), newValue: null }] })
-  return { fileId: String(doc.fileId), ok: true }
+  return { fileId: String(doc.fileId), ok: true as const }
 }

@@ -274,6 +274,7 @@ import { intlLocale } from 'ui-shared/format'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
 import MovementCostField from '../components/MovementCostField.vue'
 import NoWarehouseQuestion from '../components/NoWarehouseQuestion.vue'
+import { confirmMovement } from '../composables/confirm-delivery'
 // FR-30.23: the drag library comes with the column dialog, when it opens, and not with the screen.
 const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
 import MovementReversal from '../components/MovementReversal.vue'
@@ -319,7 +320,7 @@ import { movementActionKeys, movementButton, type MovementActionKey, type Moveme
 import { movementStateOf, partyChanged, type MovementState } from '../composables/movement-state'
 import { billHref, saleHref } from '../composables/movement-links'
 import {
-  confirmMovement, createMovement, createReceiptWithUpdate, getMovement, updateMovement,
+  createMovement, createReceiptWithUpdate, getMovement, updateMovement,
   type MovementCreateBody, type MovementReverted, type MovementType, type MovementUpdateBody, type ReceiptWithUpdateBody,
 } from '../api/movements'
 import { getProduct, listProducts } from '../api/products'
@@ -878,8 +879,7 @@ async function saveAndConfirm() {
   try {
     id = await save()
     if (!id) throw new Error(t('common.operationFailed'))
-    // FR-04 (#11): confirming a manual adjustment auto-creates its completed inventory
-    // count server-side (createCount is UI-only — imports/skills stay count-free).
+    // FR-04 (#11): a manual adjustment makes its completed inventory count (`createCount` is UI-only).
     await confirmMovement(id, form.value.type === 'adjustment' ? { createCount: true } : {})
     succeeded()
     showSuccess(t('common.completedSuccessfully'))

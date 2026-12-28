@@ -106,6 +106,13 @@ const ROWS: Row[] = [
   // #1763: a person entered such a delivery in Movements; the first where nothing differs from the paper.
   ['handAlike', /^a delivery entered by hand has this number, and it may be this same one (?:\(|— )(?<number>[^)]+)\)?$/],
   ['handUnsure', /^a delivery entered by hand has this number, and it may be this same one: (?<differs>[a-z ,]+?) (?:\(|— )(?<number>[^)]+)\)?$/],
+  // `files/doc-keep.ts`: why a paper is not kept with a delivery entered by hand, or not let go of; and what a removal leaves.
+  ['handGone', /^the delivery entered by hand was changed or taken back since/],
+  ['handDraft', /^the delivery entered by hand is not confirmed/],
+  ['handBooked', /^this document has booked something already$/],
+  ['handReconciled', /^a difference was booked for this document since/],
+  ['handNone', /^this document is not kept with a delivery entered by hand$/],
+  ['handStays', /^(?<number>.+): entered by hand, it stays as it is$/],
   ['supplierUnsureHere', /^a document with this number is here, and it could not be told whether its supplier is the same$/],
   // #1563, `doc-import/standing.ts`: what is in the system and not whole, in the review and in the import's answer.
   ['partDraft', /^imported as a draft, its goods have not moved (?:\(|— )(?<number>[^)]+)\)?$/],

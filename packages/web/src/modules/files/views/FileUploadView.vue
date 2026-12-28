@@ -110,9 +110,12 @@
           <v-alert v-if="current._analysis?.staleBooking" type="info" density="compact" variant="tonal" class="mb-2">
             {{ $t('files.reconcile.staleHint') }}
           </v-alert>
-          <v-alert v-else-if="current._analysis?.duplicate && !asksSupplier(current._analysis.warnings)" type="warning" density="compact" variant="tonal" class="mb-2">
+          <v-alert v-else-if="current._analysis?.duplicate && !questionOf(current._analysis)" type="warning" density="compact" variant="tonal" class="mb-2">
             {{ $t('files.reconcile.duplicate') }}
           </v-alert>
+          <!-- #1764: what the import would ask is said here, not only after „Commit". -->
+          <v-alert v-if="questionOf(current._analysis)" type="warning" density="compact" variant="tonal" class="mb-1" data-testid="analysis-question">{{ warningText(questionOf(current._analysis)!, t) }}</v-alert>
+          <HandDeliveries :hand="current._analysis?.duplicate?.hand" :answers="current._hand" :disabled="current._busy" @answer="current._hand = $event" />
           <v-alert v-if="current._analysis?.readFrom === 'scan' || current._analysis?.readFrom === 'unknown'" type="warning" density="compact" variant="tonal" class="mb-1">
             <DocReadFrom :from="current._analysis.readFrom" :prices="showsPrices" class="mr-1" />
             {{ $t(readFromHint(current._analysis.readFrom, showsPrices)) }}
@@ -151,7 +154,8 @@
         <v-card-actions>
           <v-spacer />
           <v-btn variant="text" @click="analysisDialog = false">{{ $t('common.close') }}</v-btn>
-          <v-btn v-cap="'files.manage'" color="primary" :loading="current._busy" prepend-icon="mdi-database-check" @click="commit(current)">{{ $t('files.commit') }}</v-btn>
+          <v-btn v-if="current._analysis?.staleBooking" v-cap="'files.manage'" color="deep-purple" :loading="current._busy" prepend-icon="mdi-sync-alert" @click="reconcileInstead(current)">{{ $t('files.reconcile.action') }}</v-btn>
+          <v-btn v-else v-cap="'files.manage'" color="primary" :loading="current._busy" :disabled="!handAnswered(current._analysis?.duplicate?.hand, current._hand)" prepend-icon="mdi-database-check" @click="commit(current)">{{ $t('files.commit') }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -179,10 +183,10 @@
             </tr></thead>
             <tbody>
               <tr v-for="(d, i) in current._reconcile.deltas" :key="i">
-                <td v-if="!xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></td>
+                <td v-if="!xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ $t(`files.reconcile.${d.change}Change`) }}</v-chip></td>
                 <td v-if="!xs" class="text-caption">{{ d.sku }}</td>
                 <td class="text-caption"><div v-if="xs" class="text-grey">{{ d.sku }}</div>{{ d.name }}
-                  <div v-if="xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></div>
+                  <div v-if="xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ $t(`files.reconcile.${d.change}Change`) }}</v-chip></div>
                 </td>
                 <td class="text-right">{{ d.bookedNet }}</td>
                 <td class="text-right">{{ d.newNet }}</td>
@@ -235,6 +239,8 @@ import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, shownWarnings, statedCosts, storedPrice } from 'ui-shared/composables/useDocImport'
 import ReconcileOthers from '../components/ReconcileOthers.vue'
+import HandDeliveries from '../components/HandDeliveries.vue'
+import { handAnswered, type HandAnswers } from '../hand-deliveries'
 import { bookable, othersQuery, unanswered, type OtherMovement } from '../reconcile-others'
 import { kindText, notComparedText, asksSupplier, reconcileRefusedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
@@ -353,6 +359,7 @@ async function analyze(item: any) {
     const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/analyze`)
     item._analysis = data
     item._takeStatedCosts = false
+    item._hand = {}
     item.status = 'analyzed'
     current.value = item
     analysisDialog.value = true
@@ -361,13 +368,30 @@ async function analyze(item: any) {
   } finally { item._busy = false }
 }
 
+/** What the import would ask of the document, or null: there it is refused with these words. */
+function questionOf(a: any): string | null {
+  const said = a?.duplicate && `${a.duplicate.reason}${a.duplicate.number ? ` (${a.duplicate.number})` : ''}`
+  return said && asksSupplier([said]) ? said : null
+}
+async function reconcileInstead(item: any) { analysisDialog.value = false; await reconcile(item) }
+/** The person's word goes along: the costs that are not certain, and whether a delivery entered by hand is this one (#1763). */
+function commitBody(item: any): Record<string, unknown> | undefined {
+  const says = Object.entries((item._hand ?? {}) as HandAnswers), same = says.find(([, s]) => s === 'same')?.[0], another = says.filter(([, s]) => s === 'another').map(([id]) => id)
+  return item._takeStatedCosts || says.length ? { ...(item._takeStatedCosts ? { takeStatedCosts: true } : {}), ...(same ? { same } : {}), ...(another.length ? { another } : {}) } : undefined
+}
+
 async function commit(item: any) {
   item._busy = true
   try {
-    const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/commit`, item._takeStatedCosts ? { takeStatedCosts: true } : undefined)
+    const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/commit`, commitBody(item))
     if (data && data.ok === false) { showError(refusedText(data, t) || t('common.operationFailed')); return }
     item.status = 'committed'
     analysisDialog.value = false
+    if (data.kept) {
+      showSuccess(t(data.differs ? 'files.hand.keptDiffers' : 'files.hand.kept', { number: data.number }))
+      if (data.differs) await reconcile(item)
+      return
+    }
     const done = t('files.committed', { n: data.issuedNumber || data.number || data.id })
     // #1602: booked, and to be seen: goods at a cost far from their average. It stays until it is closed.
     if (data.warnings?.length) {

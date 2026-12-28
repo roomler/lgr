@@ -744,7 +744,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     if (unsigned) return status(422, unsigned)
 
     // #1763: a delivery whose paper is booked from Files already would come into stock twice.
-    const papers = (body as any)?.anotherDelivery === true ? [] : await bookedFromPaper(orgId, movement)
+    const papers = body?.anotherDelivery === true ? [] : await bookedFromPaper(orgId, movement)
     if (papers.length) return status(409, { code: 'delivery_booked', message: `${papers.map(p => p.number).join(', ')} was booked from a document with this number: it may be this same delivery. Nothing was booked.`, deliveries: papers })
 
     // FR-04 (#11): confirming a MANUAL adjustment can auto-create its completed inventory

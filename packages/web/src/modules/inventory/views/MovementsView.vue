@@ -310,8 +310,9 @@ import {
 } from '../composables/movement-actions'
 import { billHref, saleHref } from '../composables/movement-links'
 import {
-  confirmMovement as confirmStockMovement, deleteMovement, getMovement, type MovementReverted, type StockMovementDetail,
+  deleteMovement, getMovement, type MovementReverted, type StockMovementDetail,
 } from '../api/movements'
+import { confirmMovement as confirmStockMovement } from '../composables/confirm-delivery'
 import { listProducts } from '../api/products'
 import { listProductCategories } from '../api/product-categories'
 import { listWarehouses } from '../api/warehouses'
