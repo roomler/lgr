@@ -103,7 +103,7 @@ const showRun = (r: { a: number; b: number }) => r.a === r.b ? `${r.a}` : `${r.a
 /**
  * Numbers PlusMinus allocated and then DELETED, read from the gitignored
  * `.secrets/deleted-doc-numbers.json` or from `DELETED_DOC_NUMBERS_FILE`. They are the customer's real
- * document numbers and this repo is public, so the list is not tracked. It is keyed by org slug, then
+ * document numbers and this repo is shared, so the list is not tracked. It is keyed by org slug, then
  * by document family as this script names them:
  *   { "<org slug>": { "stokrazp": [{ "number": <n>, "deletedPer": "operator, <date>", "note": "…" }] } }
  * A number belongs there only on the operator's word that the source document was deleted. It is NOT a

@@ -42,7 +42,7 @@ new one and assume it mostly applies.** Proven live 2026-10-27, both ways:
 reachable only through a tunnel" below — checked separately, in `pull-api.ts`, once `--base-url`
 has had a chance to supply it.
 
-## Store identifiers (kept out of this public repo)
+## Store identifiers (kept out of this repo)
 
 Nothing that names a store's machines lives in the repo. `stores-env.ts` reads the gitignored
 `.secrets/plusminus-stores.env` (shell-sourceable `NAME=value` lines, values with spaces
@@ -174,7 +174,7 @@ by the org's real docNumber) plus `storeAvailability_<pmTo>.json` and a sha256 m
   (someone connected in the race between the check and the login), it also exits rather than
   evicting. Ask whoever is at the store PC, same as `export-gui.md` already says.
 - **Always disconnects**, even on failure (`finally` block).
-- Credentials are read from the org's `credsPath` (outside this public repo, gitignored-pattern)
+- Credentials are read from the org's `credsPath` (outside this repo, gitignored-pattern)
   and never written to any output file or printed.
 
 ## The till (regal-pz): `--families posReceipts` (opt-in; verified live 2026-11-02)

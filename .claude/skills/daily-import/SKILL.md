@@ -52,7 +52,7 @@ identity signed in twice at once has answered 401.
   that account is in use: find out whose session it is, and leave it alone. Store PCs are left as they are.
 - **The temp admin is created, used, dropped and proven gone** in the same run (`temp-admin` skill).
 - **Books are another lane.** Step 6 looks and lists. VAT and payroll files stay where they are.
-- **This repository is public.** Customer and supplier names, real document numbers and the stores' machines stay in
+- **This repository is shared** (private since 2026-12-10, public before it). Customer and supplier names, real document numbers and the stores' machines stay in
   the evidence folder and the report, which are private.
 
 ## Where things are

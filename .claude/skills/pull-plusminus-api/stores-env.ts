@@ -1,7 +1,7 @@
 // stores-env.ts — where the PlusMinus stores' own identifiers come from.
 //
 // Server addresses, Roomler agent ids, PC names, company strings, local day folders and credential file paths are NOT in this
-// repo: it is public. They live in the gitignored `.secrets/plusminus-stores.env` (shell-sourceable `NAME=value` lines), which
+// repo: it is shared. They live in the gitignored `.secrets/plusminus-stores.env` (shell-sourceable `NAME=value` lines), which
 // the skills read by NAME. A real environment variable of the same name wins over the file, so one run can override any value.
 //
 // File lookup: $PLUSMINUS_STORES_ENV, then `<repo>/.secrets/plusminus-stores.env`, then the main checkout's, for a worktree
@@ -48,7 +48,7 @@ export function need(name: string): string {
   if (!v) {
     throw new Error(
       `${name} is not set. The stores' identifiers live in the gitignored .secrets/plusminus-stores.env ` +
-      `(or the file named by PLUSMINUS_STORES_ENV); this repo is public and never carries them. ` +
+      `(or the file named by PLUSMINUS_STORES_ENV); this repo is shared and never carries them. ` +
       `See .claude/skills/pull-plusminus-api/SKILL.md, "Store identifiers".`,
     )
   }

@@ -1,6 +1,6 @@
 // orgs.ts — per-org PlusMinus /mobile connection + document-family config for pull-api.ts.
 //
-// The store's own identifiers are NOT in this file, because this repo is public: the server address, the company string, the
+// The store's own identifiers are NOT in this file, because this repo is shared: the server address, the company string, the
 // local day folder and the credentials path come from the gitignored `.secrets/plusminus-stores.env` (see stores-env.ts), by the
 // variable prefix each org declares below (PZ_PM_BASE_URL, PZ_PM_COMPANY, PZ_DOCS_ROOT, ...). A missing one fails with its name.
 //

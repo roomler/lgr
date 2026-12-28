@@ -87,7 +87,7 @@ builds with **zero network access**: `go build -mod=vendor -o pclntab-tools.exe 
 was available in today's environment; a portable one was fetched from
 `https://dl.google.com/go/go1.27.3.windows-amd64.zip` if you need one too.
 
-**Not checked in** (third-party binaries, too large/inappropriate for this public repo — refetch
+**Not checked in** (third-party binaries, too large/inappropriate for this repo — refetch
 as needed):
 - `pmserver.exe` itself: pull fresh over `roomler ssh` using the same transport `pull.sh` (in
   this skill's parent directory) uses — base64 chunks, SHA-256 verified, against device
@@ -184,7 +184,7 @@ these numbers blindly.
   reference doc, ever, from exploration.
 - Confirm with the user before evicting the till's live session (`disconnectClient`/
   `disconnectAll`) — it's a real, disruptive action against a store that may be mid-transaction.
-- This is `roomler/lgr`, a **public** repository. Never commit `pmserver.exe` itself,
+- This is `roomler/lgr`, a **shared** repository (private since 2026-12-10, public before it). Never commit `pmserver.exe` itself,
   credentials, tokens, or anything from the credentials file.
 - Calling `document`, `docTypes`, `documentJournalEntries` (or almost certainly any other
   method) with **fewer** arguments than the real minimum panics the connection

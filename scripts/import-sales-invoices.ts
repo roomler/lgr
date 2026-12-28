@@ -74,7 +74,7 @@ const only = args.only ? new Set(String(args.only).split(',').map(s => s.trim())
 
 if (!folder) { console.error('Required: --folder <dir with invoicem_*.pdf>. See header for options.'); process.exit(2) }
 
-// The org's legal identity is the customer's, so it is not in this public file (see the header).
+// The org's legal identity is the customer's, so it is not in this tracked file (see the header).
 const ORG_EIK = (process.env.CUSTOMER_EIK ?? '').replace(/\s/g, '')
 const ORG_NAME_MARKER = process.env.CUSTOMER_NAME ?? ''
 if (!ORG_EIK && !ORG_NAME_MARKER) console.warn('CUSTOMER_EIK and CUSTOMER_NAME are unset: the "org identity not found in text" warning is off for this run.')

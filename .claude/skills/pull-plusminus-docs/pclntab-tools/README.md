@@ -43,7 +43,7 @@ callee is invoked from, then `disasm` the instructions right before that call si
 to see the real argument setup.
 
 **You still need `pmserver.exe` itself** — it is not, and should not be, committed
-here (third-party vendor binary; this repo is public). Pull it fresh with
+here (third-party vendor binary; this repo is shared). Pull it fresh with
 [`pull.sh`](../pull.sh)'s transport pattern over `roomler ssh` from the store PC
 (the regal-pz one: agent `$PZ_ROOMLER_AGENT` from `.secrets/plusminus-stores.env`), then `upx -d` it (the public
 [UPX releases](https://github.com/upx/upx/releases)) — it's UPX-packed, 11MB → 27MB

@@ -10,7 +10,7 @@
 
 ## 0. The request (owner, 2026-11-10)
 
-Nine asks, in the owner's order. Routes stand in for the URLs of the message. Document ids and organization names are left out, because the repository is public.
+Nine asks, in the owner's order. Routes stand in for the URLs of the message. Document ids and organization names are left out, because the repository is shared (it was public until 2026-12-10).
 
 **Products** (`/inventory/products`)
 

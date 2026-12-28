@@ -71,7 +71,7 @@ turned up on the way that the spec does not say.
    - **SUPTO 18.4/18.5 and back-office stornos** (§4.16). This is the accountant's question.
    - **The terminal shows any open session** (§4.1). Settled 2026-10-27: the user's own (R5a).
 
-⚠ **This repository is public.** Business figures never go into it, its issues or its PRs: sales
+⚠ **This repository is shared** (private since 2026-12-10, public before it). Business figures never go into it, its issues or its PRs: sales
 totals, a day's cash, SUPTO sums. The field check's output stays on the build host.
 
 ## 1. State
@@ -106,7 +106,7 @@ restore the branch, reopen the PR, retarget it, and delete the branch again. For
 2. **Release note (FR-21.5).** The product ledger's cash-register totals for imported days rise by the
    VAT they were missing.
 3. **Field checks (§8.4), read-only.** One script ran against prod with the code before and after the
-   release: same 30-day window, same digest day. The amounts stay off this public repository.
+   release: same 30-day window, same digest day. The amounts stay off this repository.
 
    | Org | Journal rows = POS + cash sales | SUPTO 18.1, 30 days | 18.2–18.5 | Digest 10-23 cash vs journal cash |
    |---|---|---|---|---|
