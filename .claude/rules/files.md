@@ -295,6 +295,9 @@ lines. For the same reason the receipts are NOT imported as bills: the books' su
 - ⚠ **A row of Files can name a movement it did not make** (`DocFile.handIds`, a part of `committedIds`): the file is kept with it. Whatever takes
   back what a row booked leaves those (`doc-delete`), and „let go" takes only the mark out of the note (`doc-keep.ts`), never the goods.
   Only a row of Files can be kept so: the import dialog has none, and leads to Files.
+- ⚠ **A paper may have come in parts** (#1770): `handIds` is a list, and `sameBooking` compares the parts together, an article's lines summed. A person who
+  answered of one part only is asked of the others by the plan of the difference (`doc-keep.ts#partsByHand`), and nothing is booked before that. What they said
+  is no part stays with the row (`handApart`), so it is asked once. ⚠ Only a row that is kept with a receipt by hand asks so.
 - ⚠ **Zeros before a sender's number are nothing** (`bareNumber`: 1001 is 0000001001); in a number of ours they are part of it, and it
   is never compared so. A received document's `invoiceNumber` may be of our own series: its sender's number is `reference`, and the
   other one says something only with the paper's total.

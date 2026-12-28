@@ -506,6 +506,32 @@ number that only looks alike asks nothing.
 - ⚠ **A row of Files can name a movement it did not make** (`DocFile.handIds`, a part of `committedIds`): the file is kept with it. Whatever takes
   back what a row booked leaves those (`doc-delete`), and „let go" takes only the mark out of the note (`doc-keep.ts`), never the goods.
   Only a row of Files can be kept so: the import dialog has none, and leads to Files.
+- ⚠ **A paper may have come in parts** (#1770): `handIds` is a list, and `sameBooking` compares the parts together, an article's lines summed. A person who
+  answered of one part only is asked of the others by the plan of the difference (`doc-keep.ts#partsByHand`), and nothing is booked before that. What they said
+  is no part stays with the row (`handApart`), so it is asked once. ⚠ Only a row that is kept with a receipt by hand asks so.
+
+## A delivery entered by hand in parts, and its paper (2026-12-28, FR-20.133, #1770)
+
+A paper of 10 that was entered by hand as 6 and 4 was answered "the same" for one of the two. The plan then offered the missing 4 as a difference,
+and whoever booked it had 14 in stock.
+
+**The requirement (FR-20.133):** a person can say in one press that several receipts entered by hand are together the delivery of one paper. Where they say
+it of one receipt only, no difference is booked before the others of that number are answered too. The stock ends at what came in, whichever part is answered
+first, and letting go gives every part back as it was. A real shortage keeps its difference. With one receipt only, nothing new is asked.
+
+- **One press.** The question about the paper names every receipt by hand with its number, and says under them "Together they are this delivery: quantity 10".
+  That is one step for the person. Asking only in the plan of the difference would have been three: the answer, the plan, the answer again.
+- **The plan asks too**, for whoever answered of one part, and for a page of before this change: each other receipt of the number stands in it with "Mine" and
+  "Another delivery", and it books nothing until each is answered. A part that is not confirmed yet is named, and counted nowhere.
+- **All or none.** The parts are marked in one transaction: one that was changed meanwhile keeps the others unmarked too.
+- **What is no part** is remembered with the row (`handApart`), so a later version of the paper does not ask it again. Letting go forgets it.
+- **A receipt confirmed after the difference was booked** is asked about with everything the paper brought, the difference included.
+- **A page from before the question** had the refusal of a confirm in English. The server says it in the language of the browser and, where that is another
+  one, in the organisation's as well, and asks to load the page again.
+- **Left:** a draft answered "the same" is still deleted and not cancelled. The export for the tax authority (SUPTO, 18.6 to 18.8) reads movements whatever
+  their status, so a cancelled duplicate would stand in it as goods delivered; a deleted one leaves nothing there. That export has to be settled first.
+
+Proven by `import-entered-by-hand.flow`, `import-by-hand-routes.flow` and `unit/hand-deliveries.test.ts`.
 
 ## Whose uploaded backup (2026-12-28)
 

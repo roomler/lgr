@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { mongoose } from 'db/connection'
 import { AuditLog, DocFile, Invoice, StockMovement, User } from 'db/models'
 import jwt from '@elysiajs/jwt'
 import { Elysia } from 'elysia'
@@ -11,6 +12,7 @@ import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
 import { isStaleBooking } from 'services/biz/files/doc-store.service'
 import { createBillFromReceipts } from 'services/biz/receipt-bill.service'
 import { warningKey } from 'ui-shared/composables/docWarningText'
+import { captureRejection } from '../helpers/capture-rejection'
 import { delivery, next, send, supplier, world, type World } from '../helpers/import-papers'
 import { createTestUser, createTestWarehouse } from '../helpers/factories'
 import { moved, note, stored, version } from '../helpers/import-shop'
@@ -220,6 +222,7 @@ describe('#1770: one paper received by hand in parts', () => {
     }
     // Let go of, everything is asked anew.
     expect((await letGoDocFile(w.orgId, w.uid, id))?.ok).toBe(true)
+    expect((await rowOf(id)).handApart).toBeUndefined()
     await analyzeDocFilesBatch(w.orgId, w.uid, [id])
     expect((await answered(w, id, {})).hand.length).toBe(2)
   })
@@ -238,6 +241,31 @@ describe('#1770: one paper received by hand in parts', () => {
       expect((await answered(w, id, { same: [a, b] })).code).toBe(code)
       expect([await marks(a, b), (await rowOf(id)).committedIds]).toEqual([[false, false], []])
     }
+  })
+
+  it('one of them is changed at that very moment: no other is kept with, and in the plan nothing is booked', async () => {
+    const { w, a, b, id } = await parts(3), updateOne = StockMovement.updateOne
+    /** Somebody else's change of `b`, right as the first of the marks is written. */
+    const changeMeanwhile = () => {
+      (StockMovement as any).updateOne = function (this: any, ...args: any[]) {
+        StockMovement.updateOne = updateOne
+        const change = StockMovement.collection.updateOne({ _id: new mongoose.Types.ObjectId(b) } as any, { $inc: { revision: 1 } } as any)
+        return change.then(() => updateOne.apply(this, args as any))
+      }
+    }
+    try {
+      changeMeanwhile()
+      expect((await answered(w, id, { same: [a, b] })).code).toBe('hand_gone')
+      expect([await marks(a, b), (await rowOf(id)).handIds]).toEqual([[false, false], undefined])
+      await answered(w, id, { same: a })
+      changeMeanwhile()
+      const said = await captureRejection(plan(w, id, { mine: [b], execute: true }))
+      expect([!!said, await at(w), await marks(b)]).toEqual([true, 109, [false]])
+    } finally {
+      StockMovement.updateOne = updateOne
+    }
+    expect((await plan(w, id, { mine: [b], execute: true })).verified).toBe(true)
+    expect(await at(w)).toBe(110)
   })
 
   it('a part that is not confirmed is named by the plan, and does not hold it up', async () => {
