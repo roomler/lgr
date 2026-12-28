@@ -7,12 +7,12 @@ paths:
   - "packages/services/src/biz/number-clash.service.ts"
   - "packages/services/src/biz/backup/backup-restore.service.ts"
   - "packages/services/src/biz/replication/pages.ts"
-  - "packages/db/src/models/{invoice,org-home,org-move,repl,fenced-export,fenced-import-item,restore-run}.model.ts"
+  - "packages/db/src/models/{invoice,org-home,org-move,repl,fenced-export,fenced-import-item,restore-run,promotion-held}.model.ts"
   - "packages/migrations/**"
   - "packages/server/src/{lan_clone,advert,arp,arp_windows,mdns_wire,night_restart,night_restart_windows}.rs"
   - "packages/api/src/controllers/numbering.controller.ts"
   - "packages/api/src/invoicing/controllers/number-clash.controller.ts"
-  - "packages/web/src/modules/portal/views/settings/LastNumbersCard.vue"
+  - "packages/web/src/modules/portal/views/settings/{LastNumbersCard,FencedExports}.vue"
   - "packages/web/src/modules/invoicing/**/NumberClashBanner.vue"
   - "packages/services/src/biz/route-class.ts"
 ---
@@ -259,7 +259,7 @@ the server: `move-worker.service.ts#reseedHere`.
 - ⚠ It is sent by itself at the Control level too. "No business data leaves the building" (FR-20.54) has this ONE exception, a replaced server's export.
   Whatever makes that promise says the exception with it, or `unit/control-promise.test.ts` fails; the promotion's dialog says it at Control.
 
-- The review lists the LAST 5,000 sales by id, and calls one changed only when its `updatedAt` differs from lgrai.app's.
+- The review lists the LAST 5,000 sales by id and, wherever it stands, each that needs a person (#1694), and calls one changed only when its `updatedAt` differs from lgrai.app's.
 
 - **Built once and kept** under the org's `docs/fenced/fenced-<moveId>.ndjson.zst`, on the master and
   on global alike, so both sides' backups carry it. ⚠ Never discarded, whatever its state: it is the
@@ -277,6 +277,20 @@ the server: `move-worker.service.ts#reseedHere`.
 ## The audited import (second half)
 
 - `deletion` (never applied);
+
+- ⚠ **Deleted here since the promotion** (#1691): the flip keeps the ids lgrai.app held (`promotion_held`, trusted only when `OrgMove.held` is set), and
+  the import lists what of them is gone (`deleted_here`), never inserts it. A kind the import starts to insert goes into `HELD_COLLECTIONS` too.
+  ⚠ `canStillGo` says what lgrai.app may delete. When a new path deletes a sale or a movement in another state, change it there: a
+  document the site finished since must come in.
+
+- ⚠ **A reason needs nobody only when something shows that nothing is missing** (`fenced-judge.ts#NEEDS_NOBODY`, #1694). Stock of a sale that was here
+  before the import is a person's (`stock_not_here`): the import makes stock only of the sales it brings in. A new reason needs its words in four
+  languages (`servers.fenced.reason`), and `unit/fenced-exports-page.test.ts` its name.
+
+- ⚠ **Compare a document of an export by `unchanged` (`homeLine`), never field for field**: lgrai.app derives `numberHead` and `numberSeq`, which no export carries.
+
+- ⚠ **A sale whose stock moved is in the books, whatever fails after it**: `booked_in_part`, never "not booked", or somebody enters it again. An entry the
+  import posts always has its `postingKeyOf`.
 
 - **Resumable**: a document already ours (`importedFrom.exportId`) is booked on, never inserted
   again, and every booking checks what it would create first: a stock movement for the sale, its

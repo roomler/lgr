@@ -12,10 +12,11 @@ import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 import { mongoose } from 'db/connection'
-import { AuditLog, Invoice, MirrorBlob, NodeState, OrgHome, OrgMove, Sequence, ServerNode, StockMovement } from 'db/models'
+import { AuditLog, Invoice, MirrorBlob, NodeState, OrgHome, OrgMove, PromotionHeld, Sequence, ServerNode, StockMovement } from 'db/models'
 import { forgetAllHomes, homeOf } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
 import { SILENCE_MS, legalSeriesOf, preflightPromote, promote, recordLastNumbers } from 'services/biz/move/promote.service'
+import { heldAtPromotion } from 'services/biz/move/promotion-held.service'
 import { moveBackTick } from 'services/biz/move/move-back.service'
 import { moveWorkerTick } from 'services/biz/move/move-worker.service'
 import { movesForNode } from 'services/biz/move/move.service'
@@ -63,6 +64,7 @@ afterEach(async () => {
 }, 60_000)
 
 const db = () => mongoose.connection.db as any
+const oid = () => new mongoose.Types.ObjectId()
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex')
 const DAY = 24 * 3600_000
 
@@ -168,6 +170,58 @@ describe('promoting the mirror (FR-20.81)', () => {
     expect(audit.changes).toContainEqual(expect.objectContaining({ field: `SALES_DOC ${year}`, oldValue: 120, newValue: 131 }))
     expect((await OrgMove.findById(move._id).lean() as any).steps.map((x: any) => x.name)).toContain('last_numbers')
     expect((await captureRejection(recordLastNumbers(s.orgId, by, [])))?.code).toBe('not_frozen')
+  }, 60_000)
+
+  it('keeps what lgrai.app held at the flip, and says on the move that the list is whole (#1691)', async () => {
+    const s = await lost()
+    const own = { contact: oid(), draft: oid(), issued: oid() }
+    await db().collection('contacts').insertOne({ _id: own.contact, orgId: s.oid, companyName: 'Held' })
+    await db().collection('invoices').insertMany([
+      { _id: own.draft, orgId: s.oid, type: 'invoice', status: 'draft', invoiceNumber: 'DRF-1' },
+      { _id: own.issued, orgId: s.oid, type: 'invoice', status: 'sent', invoiceNumber: 'INV-1' },
+    ])
+    const move: any = await promote(s.orgId, { id: String(s.admin._id) }, { hardware: 'off', tillsDisconnected: true, slug: s.slug })
+    // A page of the server lands between the list and the flip: the list is made again, with what it brought.
+    const late = oid()
+    const create = PromotionHeld.create
+    let pages = 0
+    ;(PromotionHeld as any).create = async function (...a: any[]) {
+      const r = await (create as any).apply(PromotionHeld, a)
+      if (!pages++) {
+        await db().collection('contacts').insertOne({ _id: late, orgId: s.oid, companyName: 'Arrived late' })
+        await db().collection('mirror_state').updateOne({ orgId: s.oid }, { $set: { watermark: 42 } })
+      }
+      return r
+    }
+    try {
+      expect(await moveBackTick()).toBe(1)
+    } finally {
+      ;(PromotionHeld as any).create = create
+    }
+    // The three, the late one and the document of `lost()`.
+    expect(((await OrgMove.findById(move._id).lean()) as any).held).toMatchObject({ documents: 5, at: expect.any(Date) })
+    const held = await heldAtPromotion(move._id)
+    for (const [coll, id] of [['contacts', own.contact], ['contacts', late], ['invoices', own.draft], ['invoices', own.issued]] as const) expect(await held.had(coll, id)).toBe(true)
+    expect(await held.had('contacts', oid())).toBe(false)
+    expect(await held.deleted('invoices', { _id: own.draft, status: 'draft', invoiceNumber: 'DRF-1' })).toBe('deleted_here')
+    // Issued at the site since: its own work. Issued here before, and gone: a person looks.
+    expect(await held.deleted('invoices', { _id: own.draft, status: 'sent', invoiceNumber: 'INV-2' })).toBeNull()
+    expect(await held.deleted('invoices', { _id: own.issued, status: 'sent', invoiceNumber: 'INV-1' })).toBe('deleted_here')
+  }, 60_000)
+
+  it('a promotion whose list cannot be made happens all the same, and says that it has none (#1691)', async () => {
+    const s = await lost()
+    const move: any = await promote(s.orgId, { id: String(s.admin._id) }, { hardware: 'off', tillsDisconnected: true, slug: s.slug })
+    const create = PromotionHeld.create
+    ;(PromotionHeld as any).create = async () => { throw new Error('no room') }
+    try {
+      expect(await moveBackTick()).toBe(1)
+    } finally {
+      ;(PromotionHeld as any).create = create
+    }
+    expect(await OrgMove.findById(move._id).lean()).toMatchObject({ state: 'done' })
+    expect(((await OrgMove.findById(move._id).lean()) as any).held).toBeUndefined()
+    expect(await (await heldAtPromotion(move._id)).deleted('contacts', { _id: oid() })).toBe('maybe_deleted_here')
   }, 60_000)
 
   it('the old master, back on the network, fences itself at the cutoff and writes nothing more', async () => {

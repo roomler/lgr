@@ -246,6 +246,40 @@ describe('the fenced export (FR-20.84)', () => {
     expect([all.legal.length, all.legal[0].number, all.legalTruncated]).toEqual([5_000, 'CS-1', undefined])
   }, 60_000)
 
+  it('of the sales before the last 5,000, lists each lgrai.app lacks, each whose number another has, and each the import left (#1694)', async () => {
+    const s = await site()
+    const moveId = String((await promotion(s.oid))._id)
+    const sale = (i: number) => ({ _id: oid(), orgId: s.oid, type: 'cash_sale', direction: 'outgoing', invoiceNumber: `CS-2026-${String(i).padStart(5, '0')}`, status: 'voided', total: 10, currency: 'EUR', lines: [] })
+    const sales = Array.from({ length: 5_010 }, (_, i) => sale(i + 1))
+    const [fresh, clash, changed] = sales
+    const theirs = { ...sale(2), _id: oid() }
+    await db().collection('invoices').deleteMany({ orgId: s.oid })
+    await db().collection('invoices').insertMany([{ ...changed, total: 11 }, theirs, ...sales.slice(3)])
+    const path = join(root, 'long.zst')
+    craft(path, { orgId: s.orgId, moveId, everything: true }, { invoices: sales })
+    const bytes = readFileSync(path)
+    ;(config.upload as any).dir = join(root, 'global')
+    await receiveFencedChunk(NODE, moveId, { offset: 0, size: bytes.length, sha256: sha(bytes) }, bytes)
+    const shown = async () => {
+      const [ex] = await fencedExportsOf(s.orgId)
+      const at = (d: { _id: unknown }) => ex.legal.find(l => l.id === String(d._id))
+      return { ex, fresh: at(fresh), clash: at(clash), changed: at(changed) }
+    }
+    const before = await shown()
+    expect(before.fresh).toMatchObject({ onGlobal: 'absent' })
+    expect(before.clash).toMatchObject({ onGlobal: 'collision', needsPerson: true })
+    expect([before.changed, before.ex.collisions, before.ex.legal.length, before.ex.legal[0].id]).toEqual([undefined, 1, 5_002, String(clash._id)])
+    await requestFencedImport(s.orgId, before.ex.id, { id: String(s.admin._id) })
+    for (let i = 0; i < 60 && ((await FencedExport.findById(before.ex.id).lean()) as any).import.state !== 'done'; i++) await fencedImportTick()
+    const after = await shown()
+    // It was in no list of the page: changed on both sides, and far from the last ones.
+    expect(after.changed).toMatchObject({ number: 'CS-2026-00003', type: 'cash_sale', total: 10, onGlobal: 'same_id', needsPerson: true, imported: { outcome: 'skipped', reason: 'same_id' } })
+    expect(after.clash).toMatchObject({ onGlobal: 'collision', needsPerson: true, imported: { outcome: 'imported', reason: 'number_clash' } })
+    expect(after.ex.import!.tally).toEqual({ broughtIn: 2, here: 5_007, person: 1, notBooked: 0, nobody: 0 })
+    expect(after.ex.legal.slice(0, 2).map(l => l.needsPerson)).toEqual([true, true])
+    expect(after.ex.legal.filter(l => l.needsPerson)).toHaveLength(2)
+  }, 180_000)
+
   it('a sale nobody changed is said to be here, not changed, before the import and after it (#1681)', async () => {
     const s = await site()
     const moveId = String((await promotion(s.oid))._id)

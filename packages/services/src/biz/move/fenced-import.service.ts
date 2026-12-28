@@ -18,6 +18,8 @@
  * - **Never overwritten, never deleted**: a document lgrai.app already has (changed on both sides), a
  *   deletion, a sale naming what lgrai.app does not hold, and every kind not listed here are left for a
  *   person, each with its reason.
+ * - **Deleted here since the promotion** (#1691): listed, never inserted again (`promotion-held.service.ts`). A sale the
+ *   site finished is none, and the customer or article such a sale names is brought back for it, and said.
  * - ⚠ **A legal number lgrai.app gave to another document** is imported beside it, never renumbered:
  *   both exist on paper, so both are in the books. The imported one is flagged `numberClash` with the
  *   other, and the later of the two is annulled by a credit note and re-issued
@@ -41,6 +43,7 @@ import { withNumberParts } from 'db/plugins/invoice-number-parts'
 import { getRepos } from '../../context.js'
 import { logger } from '../../logger/logger.js'
 import { postInvoiceJournal, postPaymentJournal, postPosSessionJournal } from '../../events/handlers.js'
+import { postingKeyOf } from '../postings/posting-rules.js'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { createInvoiceStockMovement } from '../invoicing.service.js'
 import { withMovementNumber } from '../movement-number.js'
@@ -49,10 +52,11 @@ import { continuousSuffixOf, draftSequenceKeyFor, getNextDraftInvoiceNumber, seq
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { ensureSequenceAtLeast, isContinuousSeries } from '../sequence.service.js'
 import { numberYear } from '../org-day.js'
-import { confirmMovement } from '../warehouse.service.js'
+import { confirmMovement, unclaimedMovement } from '../warehouse.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
-import { idKey } from '../replication/pages.js'
 import { fencedExportPath, readFencedExport, type FencedItem } from './fenced-export.service.js'
+import { judgeLeft, legalDocOf, nameOf, namesOf, stockOfSale, unchanged, type LeftItem } from './fenced-judge.js'
+import { APPLIED, heldAtPromotion, keyOf, type HeldAtPromotion } from './promotion-held.service.js'
 import { MoveError } from './move.service.js'
 import { UNPROVED_STORNO_STATES } from '../cash-register/counting.js'
 import { returnStornoStock } from '../cash-register/register.service.js'
@@ -65,6 +69,9 @@ export const IMPORT_BATCH = 200
 /** How long one process holds an import before another may take it over. */
 export const IMPORT_LEASE_MS = 2 * 60_000
 
+/** Documents looked up together where nothing is booked. */
+const LEFT_BATCH = 500
+
 const MASTER = ['contacts', 'productcategories', 'products', 'warehouses', 'tags']
 /** In this order: what a sale names before the sale, a session before its sales, the files with their rows. */
 const PHASES: string[][] = [MASTER, ['possessions'], ['invoices'], ['stockmovements'], ['docfiles', 'files'], ['auditlogs']]
@@ -75,16 +82,7 @@ const DEAD = new Set(['voided', 'cancelled', 'converted'])
 const oid = (v: unknown) => new mongoose.Types.ObjectId(String(v)) as unknown as ObjectId
 const db = () => mongoose.connection.db as any
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex')
-const EJSON = mongoose.mongo.BSON.EJSON
-const same = (a: unknown, b: unknown) => EJSON.stringify(a as any, { relaxed: false }) === EJSON.stringify(b as any, { relaxed: false })
-/**
- * A document's id as the import's rows and the review name it: an ObjectId's hex, a string as it is.
- * ⚠ Not `idKey`, whose `o:` prefix is the replication's own: a session posted under it, or a review
- * looking a sale up by its hex, would find nothing.
- */
-export const keyOf = (id: unknown): string => ((id as any)?._bsontype === 'ObjectId' ? String(id) : typeof id === 'string' ? id : idKey(id))
-/** A movement that moved stock on the site: `confirmMovement` leaves `completed`, older ones say `confirmed`. */
-const APPLIED = new Set(['completed', 'confirmed'])
+export { keyOf }
 
 export interface Outcome {
   outcome: 'imported' | 'skipped' | 'failed'
@@ -102,6 +100,9 @@ const imported = (reason?: string, number?: string, detail?: string): Outcome =>
 const skipped = (reason: string, detail?: string, number?: string): Outcome => ({ outcome: 'skipped', reason, ...(detail ? { detail: detail.slice(0, 2000) } : {}), ...(number ? { number } : {}) })
 const failed = (detail: string, number?: string): Outcome => ({ outcome: 'failed', reason: 'booking_failed', detail: detail.slice(0, 2000), ...(number ? { number } : {}) })
 
+/** ⚠ The sale IS in the books, and said to be: entered again by hand, it would be there twice. */
+const bookedInPart = (e: any, number: string): Outcome => ({ outcome: 'failed', reason: 'booked_in_part', detail: `it is in the books, and not all of its booking was made: ${e?.message ?? e}`.slice(0, 2000), ...(number ? { number } : {}) })
+
 /**
  * One import run. `runId` is what its rows carry (`fenced_import_items.exportId`): the export's id, the
  * re-seed's (P3-7g, `kept-import.service.ts`), or a run of its own that asks lgrai.app for the sales its
@@ -118,6 +119,22 @@ export interface Ctx {
     | { kind: 'cloud_kept'; runId: ObjectId; nodeId: string }
   by: string
   at: Date
+  /** A fenced export's import: what lgrai.app held at the promotion (#1691), and what the site's own documents name. */
+  since?: { held: HeldAtPromotion; named: () => Promise<ReadonlySet<string>> }
+}
+
+/** A document that is here now, as the export has it, and was not at the promotion: a pass of this import cut short brought it in. */
+async function cameByThisImport(ctx: Ctx, coll: string, doc: Doc): Promise<boolean> {
+  return (await ctx.since?.held.had(coll, doc._id)) === false
+}
+
+/** #1691: a document lgrai.app does not have, and why it is listed and not inserted: it was deleted here since. */
+async function deletedHere(ctx: Ctx, coll: string, doc: Doc, number?: string): Promise<Outcome | null> {
+  const why = await ctx.since?.held.deleted(coll, doc)
+  if (!why) return null
+  return why === 'deleted_here'
+    ? skipped(why, 'lgrai.app held it when it took the organisation over, and it was deleted there since', number)
+    : skipped(why, 'lgrai.app does not hold it, and kept no list of what it held when it took the organisation over: it is new from the server, or was deleted since', number)
 }
 
 /** The id that tells one run's documents from every other run's of the same kind. */
@@ -161,14 +178,7 @@ export function bookingOf(doc: Doc): 'none' | 'sale' | 'bill' | 'register' {
 
 /** What a sale names that lgrai.app must hold before it can be booked: its customer, its goods and stores. */
 async function missingFor(org: ObjectId, doc: Doc): Promise<string | null> {
-  const need: Array<[string, unknown]> = []
-  if (doc.contactId) need.push(['contacts', doc.contactId])
-  for (const l of doc.lines ?? []) {
-    if (l?.productId) need.push(['products', l.productId])
-    if (l?.warehouseId) need.push(['warehouses', l.warehouseId])
-  }
-  if (doc.register?.warehouseId) need.push(['warehouses', doc.register.warehouseId])
-  for (const [coll, id] of need) {
+  for (const [coll, id] of namesOf(doc)) {
     if (!(await db().collection(coll).findOne({ _id: id, orgId: org }, { projection: { _id: 1 } }))) return `${coll} ${keyOf(id)}`
   }
   return null
@@ -231,14 +241,21 @@ function asKept(doc: Doc, ctx: Ctx, number?: string): Doc {
 export async function importPlain(ctx: Ctx, coll: string, doc: Doc): Promise<Outcome> {
   const there = await db().collection(coll).findOne({ _id: doc._id }, { promoteValues: false })
   // Ours from an earlier tick, or the same document all along.
-  if (there) return same(there, doc) ? imported('already_here') : skipped('same_id', `${holder()} holds this document, changed since the cutoff`)
+  if (there) {
+    if (!unchanged(coll, there, doc)) return skipped('same_id', `${holder()} holds this document, changed since the cutoff`)
+    return (await cameByThisImport(ctx, coll, doc)) ? imported() : imported('already_here')
+  }
+  const gone = await deletedHere(ctx, coll, doc)
+  // ⚠ A sale of the site never stays behind for a customer or an article deleted here: what it names comes back for it.
+  const back = !!gone && !!(await ctx.since?.named())?.has(`${coll}|${keyOf(doc._id)}`)
+  if (gone && !back) return gone
   try {
     await db().collection(coll).insertOne(doc)
   } catch (e: any) {
     if (e?.code === 11000) return skipped('unique_conflict', e?.message)
     throw e
   }
-  return imported()
+  return back ? imported('brought_back', undefined, 'deleted on lgrai.app since the promotion; a document of the server names it') : imported()
 }
 
 /**
@@ -256,17 +273,24 @@ async function bringStornoBack(ctx: Ctx, doc: Doc): Promise<void> {
   if (storno && sale) await returnStornoStock(ctx.by, storno, sale)
 }
 
-async function bookSale(ctx: Ctx, doc: Doc): Promise<void> {
+/** A sale's stock, once: the goods left the shop, so below zero if lgrai.app's count says otherwise. A pass cut short is finished (`resume`). */
+async function bookStock(ctx: Ctx, doc: Doc): Promise<void> {
+  if (bookingOf(doc) === 'none') return
+  if (doc.type === 'cash_storno') return bringStornoBack(ctx, doc)
+  const r = getRepos()
+  await createInvoiceStockMovement((await r.invoices.findOne({ id: String(doc._id), orgId: ctx.orgId } as any)) as any, ctx.by, r, { allowNegative: true, resume: true })
+}
+
+/**
+ * What a booked sale owes beside its stock: its till's movement, its orders, its entry and its payments'. ⚠ Each entry with its
+ * posting key: a pass that died between an entry and its link to the sale finds it, and two passes at once make one.
+ */
+async function bookRest(ctx: Ctx, doc: Doc): Promise<void> {
   const kind = bookingOf(doc)
   if (kind === 'none') return
   const r = getRepos()
   const id = String(doc._id)
   const entity: any = await r.invoices.findOne({ id, orgId: ctx.orgId } as any)
-  // Stock, once: the goods left the shop, so below zero if lgrai.app's count says otherwise.
-  if (!(await StockMovement.exists({ orgId: ctx.org, invoiceId: doc._id }).exec())) {
-    if (doc.type === 'cash_storno') await bringStornoBack(ctx, doc)
-    else await createInvoiceStockMovement(entity, ctx.by, r, { allowNegative: true })
-  }
   if (kind === 'register') {
     const m: any = await StockMovement.findOne({ orgId: ctx.org, invoiceId: doc._id }, { _id: 1 }).lean().exec()
     if (m) await Invoice.collection.updateOne({ _id: doc._id } as any, { $set: { 'register.movementId': m._id } })
@@ -278,10 +302,10 @@ async function bookSale(ctx: Ctx, doc: Doc): Promise<void> {
   if (doc.cashSaleRef?.cashSaleId) return
   if (kind === 'sale') {
     const fresh: any = await Invoice.collection.findOne({ _id: doc._id } as any, { projection: { journalEntryId: 1 } })
-    if (!fresh?.journalEntryId) await postInvoiceJournal({ orgId: ctx.orgId, invoiceId: id, userId: ctx.by })
+    if (!fresh?.journalEntryId) await postInvoiceJournal({ orgId: ctx.orgId, invoiceId: id, userId: ctx.by, postingKey: postingKeyOf({ event: 'invoice.posted', invoiceId: id }) })
   }
   for (const p of doc.payments ?? []) {
-    if (p?._id) await postPaymentJournal({ orgId: ctx.orgId, invoiceId: id, paymentId: String(p._id), userId: ctx.by })
+    if (p?._id) await postPaymentJournal({ orgId: ctx.orgId, invoiceId: id, paymentId: String(p._id), userId: ctx.by, postingKey: postingKeyOf({ event: 'payment.recorded', invoiceId: id, paymentId: String(p._id) }) })
   }
 }
 
@@ -313,7 +337,7 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
   const there: any = await Invoice.collection.findOne({ _id: doc._id } as any, { projection: { importedFrom: 1, invoiceNumber: 1, numberClash: 1, status: 1, type: 1, direction: 1, 'register.unp': 1 } })
   if (there && !isOurs(there.importedFrom, ctx)) {
     // Nobody changed it since (#1681: an export of every document holds many such): nothing to do, and nothing for a person.
-    if (same(await db().collection('invoices').findOne({ _id: doc._id }, { promoteValues: false }), doc)) return imported('already_here', number)
+    if (unchanged('invoices', await db().collection('invoices').findOne({ _id: doc._id }, { promoteValues: false }), doc)) return imported('already_here', number)
     return skipped('same_id', `${holder()} holds this document, changed since the cutoff`, number)
   }
   // Ours from an earlier pass, which may have been cut short right after its insert: its series goes up to its number
@@ -322,6 +346,8 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
   /** Its number as kept here, by which the trail names it. */
   let name = String(there?.invoiceNumber ?? number)
   if (!there) {
+    const gone = await deletedHere(ctx, 'invoices', doc, number)
+    if (gone) return gone
     const missing = await missingFor(ctx.org, doc)
     if (missing) return skipped('missing_reference', `it names ${missing}, which ${holder()} does not hold`, number)
     let kept = asKept(doc, ctx)
@@ -362,13 +388,18 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
   // wrote none, and the next one, which finds the sale in place, writes it then.
   await recordImport(ctx, doc, name, clashed ?? (there?.numberClash?.withId ? String(there.numberClash.withId) : null))
   try {
-    await bookSale(ctx, doc)
+    await bookStock(ctx, doc)
   } catch (e: any) {
-    // All or nothing: a sale that cannot be booked goes back to the export, and is listed.
-    if (!(await StockMovement.exists({ orgId: ctx.org, invoiceId: doc._id }).exec())) {
-      await Invoice.collection.deleteOne({ _id: doc._id, ...oursFilter(ctx) } as any)
-    }
+    // All or nothing: a sale whose stock cannot be booked goes back to the export, and is listed.
+    await StockMovement.deleteMany({ orgId: ctx.org, invoiceId: doc._id, status: 'draft', ...unclaimedMovement() } as any).exec()
+    if (await StockMovement.exists({ orgId: ctx.org, invoiceId: doc._id }).exec()) return bookedInPart(e, number)
+    await Invoice.collection.deleteOne({ _id: doc._id, ...oursFilter(ctx) } as any)
     return failed(e?.message ?? String(e), number)
+  }
+  try {
+    await bookRest(ctx, doc)
+  } catch (e: any) {
+    return bookedInPart(e, number)
   }
   if (clashed) return imported('number_clash', number, `${number} is also ${clashed}: the later is annulled by a credit note and re-issued`)
   // A run cut short after this one came in: its flag says so.
@@ -381,9 +412,14 @@ export async function importSession(ctx: Ctx, doc: Doc): Promise<Outcome> {
   // Posted here at its close, from the sales imported with it.
   delete kept.journalEntryId
   const there = await db().collection('possessions').findOne({ _id: doc._id }, { promoteValues: false })
-  if (there) return same(there, kept) ? imported('already_here') : skipped('same_id', `${holder()} holds this session, changed since the cutoff`)
+  const came = imported(undefined, undefined, doc.status === 'closed' ? 'closed' : undefined)
+  // A pass cut short right after its insert: this session still waits for its journal entry.
+  if (there && unchanged('possessions', there, kept) && await cameByThisImport(ctx, 'possessions', doc)) return came
+  if (there) return unchanged('possessions', there, doc) ? imported('already_here') : skipped('same_id', `${holder()} holds this session, changed since the cutoff`)
+  const gone = await deletedHere(ctx, 'possessions', doc)
+  if (gone) return gone
   await db().collection('possessions').insertOne(kept)
-  return imported(undefined, undefined, doc.status === 'closed' ? 'closed' : undefined)
+  return came
 }
 
 /**
@@ -403,9 +439,18 @@ export function isListedByItsDocument(doc: Doc, listed: ReadonlySet<string>): bo
 export async function importMovement(ctx: Ctx, doc: Doc, listed: ReadonlySet<string> = new Set()): Promise<Outcome> {
   // Made by a sale: the sale's import books it again here, or the sale stayed behind with it. Not one
   // its document lists: it is the site's own, confirmed like any other, and it keeps its claim.
-  if (doc.invoiceId && !isListedByItsDocument(doc, listed)) return skipped('made_by_its_sale', `the stock of ${keyOf(doc.invoiceId)}`, String(doc.movementNumber ?? ''))
-  const there: any = await StockMovement.collection.findOne({ _id: doc._id } as any, { projection: { importedFrom: 1, status: 1 } })
-  if (there && !isOurs(there.importedFrom, ctx)) return skipped('same_id', `${holder()} holds this movement, changed since the cutoff`)
+  const number = String(doc.movementNumber ?? '')
+  const made = !!doc.invoiceId && !isListedByItsDocument(doc, listed)
+  if (made && ctx.source.kind !== 'fenced_export') return skipped('made_by_its_sale', `the stock of ${keyOf(doc.invoiceId)}`, number)
+  const there: any = await StockMovement.collection.findOne({ _id: doc._id } as any, { promoteValues: false })
+  if (there && !isOurs(there.importedFrom, ctx)) {
+    return unchanged('stockmovements', there, doc) ? imported('already_here', number) : skipped('same_id', `${holder()} holds this movement, changed since the cutoff`, number)
+  }
+  if (made) return { ...(await stockOfSale(ctx, doc)), ...(number ? { number } : {}) }
+  if (!there) {
+    const gone = await deletedHere(ctx, 'stockmovements', doc, number)
+    if (gone) return gone
+  }
   // Applied on the site, so applied here: inserted as a draft, then confirmed against lgrai.app's stock.
   const confirm = APPLIED.has(String(doc.status))
   if (!there) {
@@ -441,6 +486,9 @@ async function importDocument(ctx: Ctx, coll: string, doc: Doc, bytes: Map<strin
   const stored = coll === 'docfiles' ? doc.currentPath : doc.storagePath
   const local = coll === 'docfiles' ? doc.archived !== true : (doc.storageProvider ?? 'local') === 'local'
   let note: string | undefined
+  // ⚠ Before its bytes: one deleted here leaves no file behind either.
+  const gone = (await db().collection(coll).findOne({ _id: doc._id }, { projection: { _id: 1 } })) ? null : await deletedHere(ctx, coll, doc)
+  if (gone) return gone
   if (local && typeof stored === 'string') {
     const rel = normalizeStored(stored)
     const abs = resolveStored(rel, ctx.orgId)
@@ -455,18 +503,21 @@ async function importDocument(ctx: Ctx, coll: string, doc: Doc, bytes: Map<strin
     }
   }
   const o = await importPlain(ctx, coll, doc)
-  return o.outcome === 'imported' && note ? { ...o, reason: note } : o
+  return o.outcome === 'imported' && o.reason !== 'already_here' && note ? { ...o, reason: note } : o
 }
 
 // ── The run ──────────────────────────────────────────────────────────────────────────────────
 
-export async function record(ctx: Ctx, coll: string, docKey: string, o: Outcome, sessionKey?: string): Promise<void> {
+export async function record(ctx: Ctx, coll: string, docKey: string, o: Outcome, sessionKey?: string, doc?: Doc): Promise<void> {
+  // What the review shows of it, when it shows it: a sale in full (#1694), another document by its name.
+  const plain = o.outcome === 'imported' && (!o.reason || o.reason === 'already_here')
+  const name = plain || coll === 'invoices' ? undefined : nameOf(coll, doc)
   await FencedImportItem.updateOne(
     { exportId: ctx.runId, coll, docKey },
     {
       $setOnInsert: {
         orgId: ctx.org, outcome: o.outcome, ...(o.reason ? { reason: o.reason } : {}), ...(o.detail ? { detail: o.detail } : {}), ...(o.number ? { number: o.number } : {}),
-        ...(sessionKey ? { sessionKey } : {}), at: new Date(),
+        ...(sessionKey ? { sessionKey } : {}), ...(name ? { name } : {}), ...(doc && !plain && coll === 'invoices' ? { sale: legalDocOf(doc) } : {}), at: new Date(),
       },
     },
     { upsert: true },
@@ -482,6 +533,44 @@ async function* itemsOf(row: any): AsyncGenerator<FencedItem> {
   }
 }
 
+/** `fn`, run at its first call and never again. */
+function once<T>(fn: () => Promise<T>): () => Promise<T> {
+  let made: Promise<T> | undefined
+  return () => (made ??= fn())
+}
+
+/**
+ * #1691: what the documents of the export that come in name (`contacts|<id>`): their customers, goods and stores. Read only once
+ * something it might bring back was deleted here.
+ */
+async function namedByTheSite(ctx: Ctx, row: any): Promise<ReadonlySet<string>> {
+  const out = new Set<string>()
+  const listed = new Set<string>()
+  let batch: Array<{ coll: string; doc: Doc }> = []
+  const look = async () => {
+    const here = new Set<string>()
+    for (const coll of ['invoices', 'stockmovements']) {
+      const ids = batch.filter(b => b.coll === coll).map(b => b.doc._id)
+      if (ids.length) for (const d of await db().collection(coll).find({ _id: { $in: ids } }, { projection: { _id: 1 } }).toArray()) here.add(keyOf(d._id))
+    }
+    for (const { coll, doc } of batch) {
+      if (here.has(keyOf(doc._id)) || await ctx.since!.held.deleted(coll, doc)) continue
+      for (const [named, id] of namesOf(doc)) out.add(`${named}|${keyOf(id)}`)
+    }
+    batch = []
+  }
+  for await (const it of itemsOf(row)) {
+    if (it.kind !== 'doc' || (it.coll !== 'invoices' && it.coll !== 'stockmovements')) continue
+    const doc = it.doc as Doc
+    if (it.coll === 'invoices') noteListedMovements(doc, listed)
+    else if (doc.invoiceId && !isListedByItsDocument(doc, listed)) continue
+    batch.push({ coll: it.coll, doc })
+    if (batch.length >= LEFT_BATCH) await look()
+  }
+  await look()
+  return out
+}
+
 /** One batch of an import: up to `budget` documents not done yet, phase by phase. True when none is left. */
 export async function runImportBatch(row: any, budget = IMPORT_BATCH): Promise<{ processed: number; finished: boolean }> {
   // ⚠ The writes below are raw: they hold only while the org is written HERE. The request was
@@ -492,11 +581,12 @@ export async function runImportBatch(row: any, budget = IMPORT_BATCH): Promise<{
     source: { kind: 'fenced_export', exportId: row._id, moveId: row.moveId, nodeId: row.nodeId },
     by: String(row.import.requestedBy), at: new Date(),
   }
+  ctx.since = { held: await heldAtPromotion(row.moveId), named: once(() => namedByTheSite(ctx, row)) }
   const done = new Set((await FencedImportItem.find({ exportId: row._id }, { coll: 1, docKey: 1 }).lean()).map((i: any) => `${i.coll}|${i.docKey}`))
   let processed = 0
-  const handle = async (coll: string, docKey: string, run: () => Promise<Outcome>, sessionKey?: string) => {
-    const o = await run()
-    await record(ctx, coll, docKey, o, sessionKey)
+  const handle = async (coll: string, doc: Doc, run: () => Promise<Outcome>, sessionKey?: string) => {
+    const docKey = keyOf(doc._id)
+    await record(ctx, coll, docKey, await run(), sessionKey, doc)
     done.add(`${coll}|${docKey}`)
     processed++
   }
@@ -520,29 +610,34 @@ export async function runImportBatch(row: any, budget = IMPORT_BATCH): Promise<{
         continue
       }
       if (processed >= budget) return { processed, finished: false }
-      const key = keyOf(it.doc._id)
-      if (it.coll === 'invoices') await handle(it.coll, key, () => importSale(ctx, it.doc), (it.doc as Doc).register?.sessionId ? keyOf((it.doc as Doc).register.sessionId) : undefined)
-      else if (it.coll === 'possessions') await handle(it.coll, key, () => importSession(ctx, it.doc))
-      else if (it.coll === 'stockmovements') await handle(it.coll, key, () => importMovement(ctx, it.doc, listed))
-      else await handle(it.coll, key, () => importPlain(ctx, it.coll, it.doc))
+      const doc = it.doc as Doc
+      if (it.coll === 'invoices') await handle(it.coll, doc, () => importSale(ctx, doc), doc.register?.sessionId ? keyOf(doc.register.sessionId) : undefined)
+      else if (it.coll === 'possessions') await handle(it.coll, doc, () => importSession(ctx, doc))
+      else if (it.coll === 'stockmovements') await handle(it.coll, doc, () => importMovement(ctx, doc, listed))
+      else await handle(it.coll, doc, () => importPlain(ctx, it.coll, doc))
     }
-    for (const r of rows) await handle(r.coll, keyOf(r.doc._id), () => importDocument(ctx, r.coll, r.doc, bytes))
+    for (const r of rows) await handle(r.coll, r.doc, () => importDocument(ctx, r.coll, r.doc, bytes))
     if (processed >= budget) return { processed, finished: false }
   }
-  // What is not imported here, each listed with why: deletions and the kinds a person brings in.
-  const left: Array<{ coll: string; key: string; o: Outcome }> = []
-  for await (const it of itemsOf(row)) {
-    if (it.kind === 'deleted') {
-      const key = `deleted:${keyOf(it.id)}`
-      if (!done.has(`${it.coll}|${key}`)) left.push({ coll: it.coll, key, o: skipped('deletion', 'a deletion is never applied by an import') })
-    } else if (it.kind === 'doc' && !IMPORTED.has(it.coll) && !done.has(`${it.coll}|${keyOf(it.doc._id)}`)) {
-      left.push({ coll: it.coll, key: keyOf(it.doc._id), o: skipped('not_imported_kind', `${it.coll} is brought in by a person`) })
+  // What is not imported here, each said with why: deletions, and the kinds a person brings in or lgrai.app makes itself.
+  let left: LeftItem[] = []
+  const say = async () => {
+    const rows = await judgeLeft(ctx, left)
+    if (rows.length) {
+      await FencedImportItem.bulkWrite(rows.map(({ key, coll, name, ...o }) => ({
+        updateOne: { filter: { exportId: ctx.runId, coll, docKey: key }, update: { $setOnInsert: { orgId: ctx.org, ...o, ...(name && o.outcome !== 'imported' ? { name } : {}), at: new Date() } }, upsert: true },
+      })), { ordered: false })
     }
+    processed += left.length
+    left = []
   }
-  for (const l of left) {
-    await record(ctx, l.coll, l.key, l.o)
-    processed++
+  for await (const it of itemsOf(row)) {
+    if (it.kind === 'file' || done.has(`${it.coll}|${it.kind === 'deleted' ? `deleted:${keyOf(it.id)}` : keyOf(it.doc._id)}`)) continue
+    if (it.kind === 'doc' && IMPORTED.has(it.coll)) continue
+    left.push(it)
+    if (left.length >= LEFT_BATCH) await say()
   }
+  await say()
   return { processed, finished: true }
 }
 
@@ -559,7 +654,11 @@ export async function finishRun(orgId: string, runId: ObjectId, by: string): Pro
       await FencedImportItem.updateOne({ _id: s._id }, { $set: { reason: 'session_not_journaled', detail: 'closed; some of its sales stayed behind, so its journal entry waits for a person' } })
       continue
     }
-    await postPosSessionJournal({ orgId, sessionId: s.docKey, userId: by })
+    try {
+      await postPosSessionJournal({ orgId, sessionId: s.docKey, userId: by, postingKey: postingKeyOf({ event: 'pos.session.closed', sessionId: s.docKey }) })
+    } catch (e: any) {
+      await FencedImportItem.updateOne({ _id: s._id }, { $set: { reason: 'session_not_journaled', detail: `closed; its journal entry could not be made: ${e?.message ?? e}`.slice(0, 2000) } })
+    }
   }
   const counts: Record<string, number> = {}
   for (const c of await FencedImportItem.aggregate([{ $match: { exportId: runId } }, { $group: { _id: { o: '$outcome', r: '$reason' }, n: { $sum: 1 } } }])) {
@@ -615,10 +714,4 @@ export async function requestFencedImport(orgId: string, exportId: string, by: {
   if (!r.modifiedCount) throw new MoveError(409, 'already_imported', 'This export\'s import was already asked for.')
   await recordAuditEntry({ orgId, userId: by.id, operatorCode: by.operatorCode, action: 'import', module: 'admin', entityType: 'fenced_export', entityId: exportId, entityName: `from ${row.nodeId}`, changes: [{ field: 'import', oldValue: null, newValue: 'requested' }] })
   return FencedExport.findById(row._id).lean()
-}
-
-/** What the import did with each sale of an export: for the review's list. */
-export async function importOutcomes(exportId: unknown): Promise<Map<string, { outcome: string; reason?: string; detail?: string }>> {
-  const rows: any[] = await FencedImportItem.find({ exportId, coll: 'invoices' }, { docKey: 1, outcome: 1, reason: 1, detail: 1 }).lean()
-  return new Map(rows.map(r => [r.docKey, { outcome: r.outcome, ...(r.reason ? { reason: r.reason } : {}), ...(r.detail ? { detail: r.detail } : {}) }]))
 }

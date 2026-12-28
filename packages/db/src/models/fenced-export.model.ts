@@ -62,6 +62,9 @@ export interface IFencedExport {
     byColl: Record<string, number>
     /** The sales and invoices in it, by number: what the review lists and the import brings in. */
     legal: FencedLegalDoc[]
+    /** #1694: of the sales before those, the ones lgrai.app lacked, or whose number another document had, when the export arrived. */
+    earlier?: FencedLegalDoc[]
+    legalTruncated?: boolean
   }
   error?: string
   receivedAt?: Date

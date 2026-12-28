@@ -7,6 +7,38 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The import of a replaced server's export brings back nothing deleted here, and says whose business each document is (2026-12-28, FR-20.84, #1691, #1694)
+
+**The requirement (FR-20.84):** a document lgrai.app held at the promotion and deleted since is not inserted by the import: it is listed, with
+that reason, in four languages. A sale of the site is never taken for a deleted one. The result says four numbers apart (brought in, here
+already, for a person, not booked), and every sale that needs a person is in the page's list, wherever it stands in the export.
+
+- **What was deleted here.** The import inserted each document lgrai.app did not have, so a contact entered twice or a draft somebody had
+  deleted came back. The ticket named two mends, and lgrai.app's own list was taken: the promotion keeps the ids of what it held
+  (`promotion_held`, `move/promotion-held.service.ts`), written before the flip and declared whole by the flip itself (`OrgMove.held`), which
+  makes the list again when a page arrived meanwhile. The other, the server saying which documents its journal has above the cutoff, needs a
+  server newer than 0.1.17 and a whole journal, and an export of every document comes exactly when the journal is not.
+- **A sale of the site.** lgrai.app deletes only what is not final: a draft, a sale without its number or its УНП, a movement that moved
+  nothing. Each id is kept with whether it could still go then. What the site finished since comes in, whatever became of the unfinished one here.
+- **What such a sale names comes back for it.** A customer or an article deleted here, and named by a document of the site that comes in, is
+  brought in and said (`brought_back`). Without it the sale stayed behind as `missing_reference`.
+- **A promotion from before this, or whose list could not be made** (it never waits for the list): sales and applied movements come in with what
+  they name; everything else lgrai.app does not have is listed as new or deleted, it cannot tell which (`maybe_deleted_here`).
+- **"Nobody changed it" was never true of a sale the server had sent.** The import compared field for field, and lgrai.app derives an
+  invoice's running number for itself (`numberHead`, `numberSeq`, #929), which no export carries. It compares as a move back does (`homeLine`) now.
+  Stock movements and the kinds it does not bring in are compared too; they were never "here already" before.
+- **Nobody's** are stock of a sale that came in or is listed itself, entries of such documents, the stock's count and cost, the numbering, and a
+  deletion of what lgrai.app does not hold. Stock that never arrived, of a sale that was here before the import, looks the same and is a person's
+  (`stock_not_here`), for nothing makes it again.
+- **The list** holds the last 5,000 sales, the earlier ones that were new or colliding when the export arrived (`summary.earlier`), and each one
+  the import left, could not book or brought in beside another of its number. It opens on those that need a person, 25 a page. The other kinds
+  stand below by kind and reason, with the first 20 names of each.
+- **A pass cut in the middle** left more than the import said. Each entry has its posting key now, so one made and not yet linked is found and not made
+  twice; a draft of a sale's stock is booked afresh instead of taken for booked. A sale whose stock moved and whose entry failed was listed as "Not booked",
+  though it is in the books, and somebody would have entered it again: it says so now (`booked_in_part`).
+
+Proven by `fenced-import.flow`, `fenced-export.flow`, `promote.flow` and `unit/fenced-exports-page.test.ts`.
+
 ## That an update waits reaches the hub as it begins (2026-12-28, FR-20.131, B58, #1740)
 
 **The requirement (FR-20.131):** a wait of a fetched version that begins, names another version, is kept for the next start or ends is

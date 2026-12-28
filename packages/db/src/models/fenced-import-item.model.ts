@@ -1,5 +1,6 @@
 import { Schema, model, type Types } from 'mongoose'
 import { replicate } from '../replication/declare.js'
+import type { FencedLegalDoc } from './fenced-export.model.js'
 
 /**
  * One document of a fenced export, as the audited import left it (FR-20.84, plan step P3-6e): brought
@@ -27,6 +28,10 @@ export interface IFencedImportItem {
   number?: string
   /** A till sale's session, whatever became of the sale: its journal entry waits for all of them. */
   sessionKey?: string
+  /** What the document is called, where the review lists it: a contact's name, a movement's number (#1691). */
+  name?: string
+  /** A sale a person has to look at, as the review shows it, wherever it stands in the export (#1694). */
+  sale?: FencedLegalDoc
   at: Date
 }
 
@@ -41,6 +46,8 @@ const fencedImportItemSchema = new Schema<IFencedImportItem>(
     detail: { type: String, maxlength: 2000 },
     number: { type: String, maxlength: 100 },
     sessionKey: { type: String, maxlength: 100 },
+    name: { type: String, maxlength: 200 },
+    sale: { type: Schema.Types.Mixed },
     at: { type: Date, required: true },
   },
   { collection: 'fenced_import_items' },

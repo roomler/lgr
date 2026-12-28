@@ -37,6 +37,8 @@ import { logger } from '../../logger/logger.js'
 import { splitLines } from '../backup/backup-files.service.js'
 import { normalizeStored, resolveStored, validateStored } from '../files/stored-path.js'
 import { idKey } from '../replication/pages.js'
+import { NEEDS_NOBODY, SAID_THOUGH_IN, legalDocOf, tallyOf, type Tally } from './fenced-judge.js'
+import { heldAtPromotion, canStillGo } from './promotion-held.service.js'
 import { digestMismatch, fileSha256, moveCollections, moveProjection, type Digests, type SectionDigest } from './move-bundle.js'
 import { MoveError } from './move.service.js'
 
@@ -49,8 +51,10 @@ export const FENCED_FORMAT = 'lgr-fenced/1'
 export const FENCED_CHUNK = 4 * 1024 * 1024
 /** The largest export global takes: past it, a person brings it in by hand. */
 export const FENCED_MAX_BYTES = 4 * 1024 ** 3
-/** The review lists at most this many sales, the last ones; the import reads them all from the bundle. */
+/** The review lists this many sales, the last ones, and each that needs a person; the import reads them all from the bundle. */
 const LEGAL_LISTED = 5_000
+/** Of the sales before those, the review keeps at most this many that lgrai.app lacks or whose number is another's (#1694). */
+const EARLIER_LISTED = 20_000
 
 const EJSON = mongoose.mongo.BSON.EJSON
 const JOURNAL = 'repl_journal'
@@ -321,16 +325,6 @@ export async function* readFencedExport(path: string, expect: { orgId?: string; 
 
 // ── Global ─────────────────────────────────────────────────────────────────────────────────────
 
-/** A plain number from what canonical EJSON parses into (`Double`, `Int32`, `Long`). */
-const num = (v: any): number | undefined => {
-  if (v === null || v === undefined) return undefined
-  if (typeof v === 'number') return v
-  if (typeof v?.toNumber === 'function') return v.toNumber()
-  const n = Number(typeof v?.valueOf === 'function' ? v.valueOf() : v)
-  return Number.isFinite(n) ? n : undefined
-}
-const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
-
 /** The promotion a master asks about: of an org it was home of, and finished. */
 async function promotionFor(nodeId: string, moveId: string) {
   if (!/^[0-9a-f]{24}$/.test(moveId)) throw new MoveError(404, 'not_found', 'No such promotion.')
@@ -419,7 +413,7 @@ async function finishFencedExport(id: string): Promise<FencedStatus> {
   await rename(part, final)
   let summary
   try {
-    summary = await summarizeFencedExport(final, { orgId: String(row.orgId), moveId: String(row.moveId) })
+    summary = await summarizeFencedExport(final, { orgId: String(row.orgId), moveId: String(row.moveId) }, docs => notHeldAsTheyAre(row.orgId, docs))
   } catch (e: any) {
     return refuse(e instanceof FencedExportError ? e.message : `it could not be read: ${e?.message ?? e}`)
   }
@@ -440,45 +434,130 @@ export interface FencedSummary {
   missingFiles: number
   byColl: Record<string, number>
   legal: FencedLegalDoc[]
+  earlier?: FencedLegalDoc[]
   legalTruncated?: boolean
 }
 
-/** What an export holds, by collection, and its sales and invoices by number: what the review shows. */
-export async function summarizeFencedExport(path: string, expect: { orgId?: string; moveId?: string } = {}): Promise<FencedSummary> {
+/** Of these sales, those lgrai.app does not hold, or whose number another document here has. */
+async function notHeldAsTheyAre(orgId: ObjectId, docs: FencedLegalDoc[]): Promise<FencedLegalDoc[]> {
+  const { has, byNumber } = await heldOf(String(orgId), docs)
+  return docs.filter(d => !has.has(d.id) || (byNumber.get(d.number ?? '') ?? []).some(g => String(g._id) !== d.id))
+}
+
+/**
+ * What an export holds, by collection, and its sales and invoices by number: what the review shows. `look` picks, of the sales
+ * before the last ones, those a person must see (#1694).
+ */
+export async function summarizeFencedExport(path: string, expect: { orgId?: string; moveId?: string } = {}, look?: (docs: FencedLegalDoc[]) => Promise<FencedLegalDoc[]>): Promise<FencedSummary> {
   const byColl: Record<string, number> = {}
   const legal: FencedLegalDoc[] = []
   let legalTruncated = false
+  const earlier: FencedLegalDoc[] = []
+  let passed: FencedLegalDoc[] = []
+  const lookAtPassed = async () => {
+    if (look && passed.length && earlier.length < EARLIER_LISTED) earlier.push(...(await look(passed)).slice(0, EARLIER_LISTED - earlier.length))
+    passed = []
+  }
   const items = readFencedExport(path, expect)
   for (;;) {
     const next = await items.next()
     if (next.done) {
+      await lookAtPassed()
       const t = next.value
-      return { header: t.header, documents: t.documents, deleted: t.deleted, files: t.files, missingFiles: t.missingFiles, byColl, legal, ...(legalTruncated ? { legalTruncated } : {}) }
+      return { header: t.header, documents: t.documents, deleted: t.deleted, files: t.files, missingFiles: t.missingFiles, byColl, legal, ...(earlier.length ? { earlier } : {}), ...(legalTruncated ? { legalTruncated } : {}) }
     }
     const it = next.value
     if (it.kind !== 'doc') continue
     byColl[it.coll] = (byColl[it.coll] ?? 0) + 1
     if (it.coll !== 'invoices') continue
-    const d: any = it.doc
-    legal.push({
-      coll: it.coll, id: String(d._id), number: str(d.invoiceNumber), type: str(d.type), direction: str(d.direction), status: str(d.status),
-      ...(d.issueDate instanceof Date ? { issueDate: d.issueDate } : {}), total: num(d.total), currency: str(d.currency),
-      ...(d.updatedAt instanceof Date ? { updatedAt: d.updatedAt } : {}),
-    })
+    legal.push(legalDocOf(it.doc))
     // The last ones by id: an export of every document (#1681) begins with sales lgrai.app has held for long.
     if (legal.length > LEGAL_LISTED) {
       legalTruncated = true
-      legal.shift()
+      passed.push(legal.shift()!)
+      if (passed.length >= BATCH) await lookAtPassed()
     }
   }
 }
 
 export interface FencedLegalView extends FencedLegalDoc {
-  /** `absent`: new to global. `same`: global has it, last written at the same moment. `same_id`: global has it, changed since on either side. `collision`: global gave its number to another document. */
-  onGlobal: 'absent' | 'same' | 'same_id' | 'collision'
+  /**
+   * `absent`: new to global. `deleted_here`: global had it at the promotion, and it was deleted here since (#1691). `same`: global has it, last
+   * written at the same moment. `same_id`: global has it, changed since on either side. `collision`: global gave its number to another document.
+   */
+  onGlobal: 'absent' | 'deleted_here' | 'same' | 'same_id' | 'collision'
   collidesWith?: { id: string; number: string; type?: string; issueDate?: Date; total?: number }
   /** What the audited import did with it, once it ran (P3-6e). */
   imported?: { outcome: string; reason?: string; detail?: string }
+  /** A person has to look at it: left or not booked by the import, or its number is another document's too (#1694). */
+  needsPerson: boolean
+}
+
+/** Of the org's documents: those of these sales' ids, by when they were last written, and those of their numbers. */
+async function heldOf(orgId: string, docs: readonly FencedLegalDoc[]): Promise<{ has: Map<string, number | undefined>; byNumber: Map<string, any[]> }> {
+  const ids = docs.map(l => l.id).filter(id => /^[0-9a-f]{24}$/.test(id))
+  const numbers = [...new Set(docs.map(l => l.number).filter((n): n is string => !!n))]
+  const [present, sameNumber]: [any[], any[]] = await Promise.all([
+    ids.length ? Invoice.find({ orgId, _id: { $in: ids } }, { updatedAt: 1 }).lean() : [],
+    numbers.length ? Invoice.find({ orgId, invoiceNumber: { $in: numbers } }, { invoiceNumber: 1, type: 1, issueDate: 1, total: 1 }).lean() : [],
+  ])
+  const byNumber = new Map<string, any[]>()
+  for (const g of sameNumber) byNumber.set(g.invoiceNumber, [...(byNumber.get(g.invoiceNumber) ?? []), g])
+  return { has: new Map(present.map(p => [String(p._id), p.updatedAt?.getTime()])), byNumber }
+}
+
+const LEGAL_ROW = { docKey: 1, outcome: 1, reason: 1, detail: 1, number: 1, sale: 1 }
+
+/**
+ * The sales the review lists: the last ones, those before them that the arrival found new or colliding, and every one the import
+ * left, could not book, or brought in beside another of its number, wherever it stands in the export (#1694). What needs a person first.
+ */
+async function legalOf(orgId: string, r: any): Promise<FencedLegalView[]> {
+  const of = { exportId: r._id, coll: 'invoices' }
+  const left: any[] = r.import ? await FencedImportItem.find({ ...of, reason: { $nin: ['deletion', ...NEEDS_NOBODY] }, $or: [{ outcome: { $ne: 'imported' } }, { reason: 'number_clash' }] }, LEGAL_ROW).sort({ docKey: 1 }).lean() : []
+  const legal = new Map<string, FencedLegalDoc>()
+  for (const l of [...left.map(i => (i.sale ?? { coll: 'invoices', id: i.docKey, number: i.number }) as FencedLegalDoc), ...(r.summary?.earlier ?? []), ...(r.summary?.legal ?? [])]) legal.set(l.id, l)
+  const docs = [...legal.values()]
+  const rows: any[] = r.import ? await FencedImportItem.find({ ...of, docKey: { $in: docs.map(d => d.id) } }, LEGAL_ROW).lean() : []
+  const outcomes = new Map(rows.map(i => [i.docKey, { outcome: i.outcome, ...(i.reason ? { reason: i.reason } : {}), ...(i.detail ? { detail: i.detail } : {}) }]))
+  const forAPerson = new Set(left.map(i => i.docKey))
+  const { has, byNumber } = await heldOf(orgId, docs)
+  const held = await heldAtPromotion(r.moveId)
+  const view: FencedLegalView[] = []
+  for (const l of docs) {
+    const done = outcomes.get(l.id)
+    const imported = done ? { imported: done } : {}
+    const other = (l.number ? byNumber.get(l.number) ?? [] : []).find(g => String(g._id) !== l.id)
+    if (other) {
+      view.push({ ...l, onGlobal: 'collision', collidesWith: { id: String(other._id), number: other.invoiceNumber, type: other.type, issueDate: other.issueDate, total: other.total }, ...imported, needsPerson: true })
+      continue
+    }
+    // Once imported, the sale IS lgrai.app's own: say so, not "already here".
+    const isHeld = has.has(l.id) && (done?.outcome !== 'imported' || done.reason === 'already_here')
+    const onGlobal = isHeld ? (l.updatedAt && l.updatedAt.getTime() === has.get(l.id) ? 'same' : 'same_id')
+      : done?.reason === 'deleted_here' || (!done && l.status === 'draft' && canStillGo('invoices', l) && await held.deleted('invoices', { _id: l.id, status: l.status, invoiceNumber: l.number }) === 'deleted_here') ? 'deleted_here' : 'absent'
+    view.push({ ...l, onGlobal, ...imported, needsPerson: forAPerson.has(l.id) })
+  }
+  return view.sort((a, b) => Number(b.needsPerson) - Number(a.needsPerson))
+}
+
+/** What the import left for a person of the other kinds, and the deletions, by kind and reason, with the first names of each. */
+export interface FencedOther { coll: string; outcome: string; reason: string; n: number; names: string[] }
+const OTHER_NAMES = 20
+
+async function othersOf(exportId: unknown): Promise<FencedOther[]> {
+  const groups = await FencedImportItem.aggregate([
+    { $match: { exportId, $and: [
+      { $or: [{ coll: { $ne: 'invoices' } }, { reason: 'deletion' }] },
+      { $or: [{ outcome: { $ne: 'imported' }, reason: { $nin: [...NEEDS_NOBODY] } }, { reason: { $in: [...SAID_THOUGH_IN] } }] },
+    ] } },
+    { $group: { _id: { coll: '$coll', outcome: '$outcome', reason: '$reason' }, n: { $sum: 1 } } },
+    { $sort: { '_id.coll': 1, '_id.reason': 1 } },
+  ])
+  return Promise.all(groups.map(async ({ _id: g, n }: any) => {
+    const named: any[] = await FencedImportItem.find({ exportId, coll: g.coll, outcome: g.outcome, reason: g.reason, $or: [{ name: { $exists: true } }, { number: { $exists: true } }] }, { name: 1, number: 1 }).sort({ docKey: 1 }).limit(OTHER_NAMES).lean()
+    return { coll: g.coll, outcome: g.outcome, reason: g.reason, n, names: named.map(i => i.name ?? i.number) }
+  }))
 }
 
 /** An org's fenced exports, newest first, each sale checked against what global holds now. */
@@ -486,35 +565,17 @@ export async function fencedExportsOf(orgId: string) {
   const rows: any[] = await FencedExport.find({ orgId }).sort({ createdAt: -1 }).lean()
   const out = []
   for (const r of rows) {
-    const legal: FencedLegalDoc[] = r.summary?.legal ?? []
-    const ids = legal.map(l => l.id).filter(id => /^[0-9a-f]{24}$/.test(id))
-    const numbers = [...new Set(legal.map(l => l.number).filter((n): n is string => !!n))]
-    const [present, sameNumber]: [any[], any[]] = await Promise.all([
-      ids.length ? Invoice.find({ orgId, _id: { $in: ids } }, { updatedAt: 1 }).lean() : [],
-      numbers.length ? Invoice.find({ orgId, invoiceNumber: { $in: numbers } }, { invoiceNumber: 1, type: 1, issueDate: 1, total: 1 }).lean() : [],
-    ])
-    const has = new Map(present.map(p => [String(p._id), p.updatedAt?.getTime()]))
-    // What the import did with each sale, once it ran.
-    const outcomes = new Map(((await FencedImportItem.find({ exportId: r._id, coll: 'invoices' }, { docKey: 1, outcome: 1, reason: 1, detail: 1 }).lean()) as any[])
-      .map(i => [i.docKey, { outcome: i.outcome, ...(i.reason ? { reason: i.reason } : {}), ...(i.detail ? { detail: i.detail } : {}) }]))
+    const view = await legalOf(orgId, r)
     // The server's name, even once it is removed: the list of active servers would not have it.
     const node: any = await ServerNode.findById(r.nodeId, { name: 1 }).lean()
-    const byNumber = new Map<string, any[]>()
-    for (const g of sameNumber) byNumber.set(g.invoiceNumber, [...(byNumber.get(g.invoiceNumber) ?? []), g])
-    const view: FencedLegalView[] = legal.map(l => {
-      const done = outcomes.get(l.id)
-      const other = (l.number ? byNumber.get(l.number) ?? [] : []).find(g => String(g._id) !== l.id)
-      if (other) return { ...l, onGlobal: 'collision', collidesWith: { id: String(other._id), number: other.invoiceNumber, type: other.type, issueDate: other.issueDate, total: other.total }, ...(done ? { imported: done } : {}) }
-      // Once imported, the sale IS lgrai.app's own: say so, not "already here".
-      const held = has.has(l.id) && (done?.outcome !== 'imported' || done.reason === 'already_here')
-      return { ...l, onGlobal: !held ? 'absent' : l.updatedAt && l.updatedAt.getTime() === has.get(l.id) ? 'same' : 'same_id', ...(done ? { imported: done } : {}) }
-    })
+    const tally: Tally | null = r.import?.counts ? tallyOf(r.import.counts) : null
     out.push({
       id: String(r._id), moveId: String(r.moveId), nodeId: r.nodeId, nodeName: node?.name ?? null, state: r.state, size: r.size, received: r.received,
-      import: r.import ? { state: r.import.state, requestedAt: r.import.requestedAt ?? null, doneAt: r.import.doneAt ?? null, counts: r.import.counts ?? null, error: r.import.error ?? null } : null,
+      import: r.import ? { state: r.import.state, requestedAt: r.import.requestedAt ?? null, doneAt: r.import.doneAt ?? null, counts: r.import.counts ?? null, tally, error: r.import.error ?? null } : null,
       receivedAt: r.receivedAt ?? null, exportedAt: r.exportedAt ?? null, cutoff: r.cutoff ?? null, head: r.head ?? null, everything: !!r.everything, error: r.error ?? null,
       summary: r.summary ? { documents: r.summary.documents, deleted: r.summary.deleted, files: r.summary.files, missingFiles: r.summary.missingFiles, byColl: r.summary.byColl, legalTruncated: !!r.summary.legalTruncated } : null,
       legal: view,
+      others: r.import ? await othersOf(r._id) : [],
       collisions: view.filter(v => v.onGlobal === 'collision').length,
     })
   }
