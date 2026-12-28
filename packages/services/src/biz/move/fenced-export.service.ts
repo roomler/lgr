@@ -37,7 +37,7 @@ import { logger } from '../../logger/logger.js'
 import { splitLines } from '../backup/backup-files.service.js'
 import { normalizeStored, resolveStored, validateStored } from '../files/stored-path.js'
 import { idKey } from '../replication/pages.js'
-import { NEEDS_NOBODY, SAID_THOUGH_IN, legalDocOf, tallyOf, type Tally } from './fenced-judge.js'
+import { FOR_A_PERSON, SAID_THOUGH_IN, legalDocOf, tallyOf, type Tally } from './fenced-judge.js'
 import { heldAtPromotion, canStillGo } from './promotion-held.service.js'
 import { digestMismatch, fileSha256, moveCollections, moveProjection, type Digests, type SectionDigest } from './move-bundle.js'
 import { MoveError } from './move.service.js'
@@ -323,6 +323,57 @@ export async function* readFencedExport(path: string, expect: { orgId?: string; 
   throw new FencedExportError('the export ends without its trailer')
 }
 
+/** A line of an export as it stands, unread: a document or a file as the export wrote it, a deletion. */
+export interface FencedLine { part: 'docs' | 'deleted' | 'files'; coll: string; line: string }
+
+/**
+ * The lines of a RECEIVED export that `want` names, in order, and nothing read of the others. ⚠ It checks nothing: the whole
+ * export was checked when it arrived (`readFencedExport`), and is kept as it was. It stops where nothing more can come, so
+ * the files, by far the largest part, are gone through only for a reader that wants them.
+ */
+export async function* fencedLines(path: string, want: { docs?: ReadonlySet<string>; deleted?: boolean; files?: boolean }): AsyncGenerator<FencedLine> {
+  const source = createReadStream(path)
+  let part: FencedLine['part'] = 'docs'
+  let coll = ''
+  let header = false
+  try {
+    for await (const line of splitLines(source.pipe(zlib.createZstdDecompress()))) {
+      if (!header) { header = true; continue }
+      if (line.startsWith('{"$')) {
+        if (line.startsWith('{"$end":')) return
+        if (line === '{"$deleted":true}') part = 'deleted'
+        else if (line === '{"$files":true}') part = 'files'
+        else if (line.startsWith('{"$coll":')) coll = JSON.parse(line).$coll
+        if ((part === 'files' && !want.files) || (part === 'deleted' && !want.deleted && !want.files)) return
+        continue
+      }
+      if (part === 'docs' ? want.docs?.has(coll) : part === 'deleted' ? want.deleted : want.files) yield { part, coll, line }
+    }
+  } finally {
+    source.destroy()
+  }
+}
+
+/** The document of a line, or what a deletion names (`{coll, id}`). ⚠ AC 38: never one of another organisation. */
+export function fencedDocOf(l: FencedLine, orgId: string): Doc {
+  const doc = EJSON.parse(l.line, { relaxed: false }) as Doc
+  if (l.part === 'docs' && String(orgOf(moveCollections().find(e => e.collection === l.coll)?.orgPath, doc)) !== orgId) throw new FencedExportError(`a document of another organisation in ${l.coll}`)
+  return doc
+}
+
+/** The file of a line, when `wanted` names its path: null for another, whose bytes are not read. */
+export function fencedFileOf(l: FencedLine, orgId: string, wanted: (path: string) => boolean): { path: string; bytes: Buffer } | null {
+  // The writer puts the path first, so a file nobody waits for costs no parse of its bytes.
+  const head = /^\{"path":("(?:[^"\\]|\\.)*"),/.exec(l.line)
+  if (head && !wanted(JSON.parse(head[1]!))) return null
+  const f = JSON.parse(l.line)
+  const path = validateStored(String(f.path))
+  if (!wanted(path)) return null
+  const bytes = Buffer.from(String(f.b64 ?? ''), 'base64')
+  if (path.split('/')[0] !== orgId || sha(bytes) !== f.sha256) throw new FencedExportError(`${path} is not the file the export says it is`)
+  return { path, bytes }
+}
+
 // ── Global ─────────────────────────────────────────────────────────────────────────────────────
 
 /** The promotion a master asks about: of an org it was home of, and finished. */
@@ -514,7 +565,7 @@ const LEGAL_ROW = { docKey: 1, outcome: 1, reason: 1, detail: 1, number: 1, sale
  */
 async function legalOf(orgId: string, r: any): Promise<FencedLegalView[]> {
   const of = { exportId: r._id, coll: 'invoices' }
-  const left: any[] = r.import ? await FencedImportItem.find({ ...of, reason: { $nin: ['deletion', ...NEEDS_NOBODY] }, $or: [{ outcome: { $ne: 'imported' } }, { reason: 'number_clash' }] }, LEGAL_ROW).sort({ docKey: 1 }).lean() : []
+  const left: any[] = r.import ? await FencedImportItem.find({ ...of, docKey: { $not: /^deleted:/ }, ...FOR_A_PERSON }, LEGAL_ROW).sort({ docKey: 1 }).lean() : []
   const legal = new Map<string, FencedLegalDoc>()
   for (const l of [...left.map(i => (i.sale ?? { coll: 'invoices', id: i.docKey, number: i.number }) as FencedLegalDoc), ...(r.summary?.earlier ?? []), ...(r.summary?.legal ?? [])]) legal.set(l.id, l)
   const docs = [...legal.values()]
@@ -528,7 +579,8 @@ async function legalOf(orgId: string, r: any): Promise<FencedLegalView[]> {
     const done = outcomes.get(l.id)
     const imported = done ? { imported: done } : {}
     const other = (l.number ? byNumber.get(l.number) ?? [] : []).find(g => String(g._id) !== l.id)
-    if (other) {
+    // Once the import said what became of it, its row says whether the number is a person's: a draft got the next one.
+    if (other && (!done || done.reason === 'number_clash' || done.reason === 'number_taken')) {
       view.push({ ...l, onGlobal: 'collision', collidesWith: { id: String(other._id), number: other.invoiceNumber, type: other.type, issueDate: other.issueDate, total: other.total }, ...imported, needsPerson: true })
       continue
     }
@@ -548,8 +600,8 @@ const OTHER_NAMES = 20
 async function othersOf(exportId: unknown): Promise<FencedOther[]> {
   const groups = await FencedImportItem.aggregate([
     { $match: { exportId, $and: [
-      { $or: [{ coll: { $ne: 'invoices' } }, { reason: 'deletion' }] },
-      { $or: [{ outcome: { $ne: 'imported' }, reason: { $nin: [...NEEDS_NOBODY] } }, { reason: { $in: [...SAID_THOUGH_IN] } }] },
+      { $or: [{ coll: { $ne: 'invoices' } }, { docKey: /^deleted:/ }] },
+      { $or: [FOR_A_PERSON, { reason: { $in: [...SAID_THOUGH_IN] } }] },
     ] } },
     { $group: { _id: { coll: '$coll', outcome: '$outcome', reason: '$reason' }, n: { $sum: 1 } } },
     { $sort: { '_id.coll': 1, '_id.reason': 1 } },

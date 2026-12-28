@@ -103,7 +103,7 @@ export interface IOrgMove {
    */
   fenceJournalEpoch?: number
   /** `promote` (#1691): the list of what lgrai.app held is whole (`promotion_held`), set by the flip itself. Absent: a promotion from before it, or a list that could not be made. */
-  held?: { at: Date; documents: number }
+  held?: { at: Date; documents: number; list: string }
   placed?: { placed: number; present: number; missing: number }
   /**
    * `reseed` (FR-20.71, P3-7): what the server held of the org before lgrai.app's copy replaced it,
@@ -155,7 +155,7 @@ const orgMoveSchema = new Schema<IOrgMove>(
     lossFrom: Date,
     fenceCutoff: Number,
     fenceJournalEpoch: Number,
-    held: { type: new Schema({ at: Date, documents: Number }, { _id: false }), default: undefined },
+    held: { type: new Schema({ at: Date, documents: Number, list: String }, { _id: false }), default: undefined },
     placed: { placed: Number, present: Number, missing: Number },
     replaced: { type: new Schema({ file: String, documents: Number, onlyThere: Number, sales: Number, salesNumbers: [String] }, { _id: false }), default: undefined },
     steps: { type: [stepSchema], default: [] },

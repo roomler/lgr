@@ -26,7 +26,7 @@
  */
 import type { mongo } from 'mongoose'
 import { mongoose } from 'db/connection'
-import { LIVE_MOVE_STATES, MirrorState, Org, OrgHome, OrgMove, POSSession, ServerNode } from 'db/models'
+import { LIVE_MOVE_STATES, MirrorState, Org, OrgHome, OrgMove, POSSession, PromotionHeld, ServerNode } from 'db/models'
 import { forgetHome, homeOf } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { recordAuditEntry } from '../audit-log.service.js'
@@ -358,7 +358,7 @@ async function flipBack(m: any, held: HeldList | null = null): Promise<'flipped'
         flipped = 'moved'
         return
       }
-      const claimed = await OrgMove.updateOne({ _id: m._id, state: 'verifying' }, { $set: { state: 'done', endedAt: now, ...(held ? { held: { at: held.at, documents: held.documents } } : {}) }, $push: { steps: { $each: [step('flip', true, `epoch ${m.epochTo}, home lgrai.app${promoted ? ', legal series frozen' : ''}`), step('done')] } } }, { session })
+      const claimed = await OrgMove.updateOne({ _id: m._id, state: 'verifying' }, { $set: { state: 'done', endedAt: now, ...(held ? { held: { at: held.at, documents: held.documents, list: held.list } } : {}) }, $push: { steps: { $each: [step('flip', true, `epoch ${m.epochTo}, home lgrai.app${promoted ? ', legal series frozen' : ''}`), step('done')] } } }, { session })
       if (!claimed.modifiedCount) return
       // ⚠ A promotion freezes the legal series in the same write: from the flip on, global could
       // otherwise issue a number the lost site already gave another customer (FR-20.81).
@@ -389,6 +389,7 @@ async function flip(m: any): Promise<boolean> {
       if (!held) break
       const flipped = await flipBack(m, held)
       if (flipped !== 'moved') return flipped === 'flipped'
+      await PromotionHeld.deleteMany({ moveId: m._id, list: held.list })
     }
   }
   return (await flipBack(m)) === 'flipped'

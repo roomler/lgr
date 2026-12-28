@@ -21,7 +21,7 @@ const ROOT = resolve(import.meta.dir, '..', '..', '..', '..')
 const PACKAGES = join(ROOT, 'packages')
 
 const CONTROLLER_MODEL_CALLS = 231
-const AS_ANY = 1891
+const AS_ANY = 1890
 
 const COPY = 'copies, compares or replays documents as they are stored, which Mongoose would cast, default and hook'
 const HOME = "writes the org's home or legal-series state below the home guard, on purpose (home-write-guard's RAW_WRITE_SITES)"
@@ -82,7 +82,7 @@ const RAW_DRIVER_FILES: Record<string, string> = {
  */
 const MAX_LINES = 1000
 const LARGE_FILES: Record<string, number> = {
-  'services/src/biz/cash-register/register.service.ts': 1533,
+  'services/src/biz/cash-register/register.service.ts': 1454,
   'web/src/modules/inventory/views/MovementFormView.vue': 1213,
   'services/src/biz/cash-sale-invoice.service.ts': 1379,
   'fiscal/src/eltrade.ts': 1351,

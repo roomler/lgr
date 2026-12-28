@@ -6677,7 +6677,10 @@
         "booked_in_part": "er steht in den Büchern: nicht noch einmal erfassen. Bestand und Buchungssatz prüfen",
         "stock_not_here": "der Verkauf war schon hier, aber diese Lagerbewegung kam nie an: Menge prüfen",
         "sale_not_here": "die Lagerbewegung eines Verkaufs, der weder hier noch in der Sendung des Servers ist",
-        "number_clash": "in den Büchern neben dem anderen Beleg mit derselben Nummer"
+        "number_clash": "in den Büchern neben dem anderen Beleg mit derselben Nummer",
+        "late_sales": "auch hier geändert, und es kamen späte Verkäufe hinzu: Summen und Buchungssatz prüfen",
+        "in_doubt": "in den Büchern; niemand weiß, ob der Bon gedruckt wurde: bitte klären",
+        "return_not_booked": "in den Büchern; die Ware kam nicht in den Bestand zurück, da der stornierte Verkauf hier keinen Warenausgang hat"
       },
       "introImported": "Der Server kam zurück, nachdem die Kopie auf lgrai.app das Zuhause der Organisation wurde. Alles, was er nach der Grenze geschrieben hat, ist hier unverändert eingetroffen; was ging, wurde in die Buchhaltung übernommen, der Rest ist für einen Menschen aufgeführt.",
       "show": {
@@ -6964,7 +6967,12 @@
         "missing_reference": "es nennt etwas, das keine der Kopien hat",
         "kept_draft": "ein Entwurf: ein Mensch entscheidet",
         "booking_failed": "es konnte nicht verbucht werden",
-        "session_not_journaled": "der Buchungssatz der Schicht wartet auf ihre anderen Verkäufe"
+        "session_not_journaled": "der Buchungssatz der Schicht wartet auf ihre anderen Verkäufe",
+        "booked_in_part": "er steht in den Büchern: nicht noch einmal erfassen. Bestand und Buchungssatz prüfen",
+        "number_clash": "in den Büchern neben dem anderen Beleg mit derselben Nummer: eine Gutschrift und eine neue Rechnung lösen es",
+        "in_doubt": "in den Büchern; niemand weiß, ob der Bon gedruckt wurde: bitte klären",
+        "return_not_booked": "in den Büchern; die Ware kam nicht in den Bestand zurück, da der stornierte Verkauf hier keinen Warenausgang hat",
+        "late_sales": "auch hier geändert, und es kamen späte Verkäufe hinzu: Summen und Buchungssatz prüfen"
       },
       "cloud": {
         "title": "Verkäufe, die die Kopie auf lgrai.app aufbewahrt hat",

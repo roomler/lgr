@@ -6677,7 +6677,10 @@
         "booked_in_part": "it is in the books: do not enter it again. Check its stock and its journal entry",
         "stock_not_here": "its sale was here before, but this stock never arrived: check the quantity",
         "sale_not_here": "the stock of a sale that is neither here nor in what the server sent",
-        "number_clash": "in the books beside the other document with its number"
+        "number_clash": "in the books beside the other document with its number",
+        "late_sales": "changed here as well, and late sales came into it: check its totals and its journal entry",
+        "in_doubt": "in the books; nobody knows whether its receipt printed: settle it",
+        "return_not_booked": "in the books; its goods did not come back into the stock, as the sale it cancels has no dispatch here"
       },
       "introImported": "The server came back after lgrai.app's copy became the organization's home. Everything it wrote after the cutoff arrived here unchanged; what could be was brought into the books, and the rest is listed for a person.",
       "show": {
@@ -6964,7 +6967,12 @@
         "missing_reference": "it names something neither copy holds",
         "kept_draft": "a draft: a person decides",
         "booking_failed": "it could not be booked",
-        "session_not_journaled": "the session's journal entry waits for its other sales"
+        "session_not_journaled": "the session's journal entry waits for its other sales",
+        "booked_in_part": "it is in the books: do not enter it again. Check its stock and its journal entry",
+        "number_clash": "in the books beside the other document with its number: a credit note and a re-issue resolve it",
+        "in_doubt": "in the books; nobody knows whether its receipt printed: settle it",
+        "return_not_booked": "in the books; its goods did not come back into the stock, as the sale it cancels has no dispatch here",
+        "late_sales": "changed here as well, and late sales came into it: check its totals and its journal entry"
       },
       "cloud": {
         "title": "Sales that lgrai.app's copy kept",

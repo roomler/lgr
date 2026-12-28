@@ -32,22 +32,35 @@ export function unchanged(coll: string, there: Doc, doc: Doc): boolean {
 }
 
 /** Not brought in, and nothing for a person to do. */
-export const NEEDS_NOBODY: readonly string[] = ['made_by_its_sale', 'made_again', 'gone_here_too']
-/** Brought in, and still something to do: its journal entry waits. */
-const IN_AND_FOR_A_PERSON = 'session_not_journaled'
+const NEEDS_NOBODY: readonly string[] = ['made_by_its_sale', 'made_again', 'gone_here_too']
+/**
+ * Brought in, and still something for a person: a session's entry waits, a number was issued twice, a receipt or a refund is in
+ * doubt, a storno's goods did not come back.
+ */
+const IN_AND_FOR_A_PERSON: readonly string[] = ['session_not_journaled', 'number_clash', 'in_doubt', 'return_not_booked']
 /** Brought in, and said by name all the same. */
-export const SAID_THOUGH_IN: readonly string[] = [IN_AND_FOR_A_PERSON, 'without_file', 'brought_back']
+export const SAID_THOUGH_IN: readonly string[] = [...IN_AND_FOR_A_PERSON, 'without_file', 'brought_back']
 
-export interface Tally { broughtIn: number; here: number; person: number; notBooked: number; nobody: number }
+/** Whose a row of the import is. */
+export type Side = 'broughtIn' | 'here' | 'person' | 'notBooked' | 'nobody'
+
+/** ⚠ The one answer to it, for the numbers (`tallyOf`) and for the list alike: else the card says 0 above a list of two. */
+export function sideOf(outcome: string, reason = ''): Side {
+  if (outcome === 'failed') return reason === 'booked_in_part' ? 'person' : 'notBooked'
+  if (outcome === 'imported') return reason === 'already_here' ? 'here' : IN_AND_FOR_A_PERSON.includes(reason) ? 'person' : 'broughtIn'
+  return NEEDS_NOBODY.includes(reason) ? 'nobody' : 'person'
+}
+/** The rows a person has to look at, those not booked among them: `sideOf` as a query. */
+export const FOR_A_PERSON = { $or: [{ outcome: 'imported', reason: { $in: [...IN_AND_FOR_A_PERSON] } }, { outcome: 'failed' }, { outcome: 'skipped', reason: { $nin: [...NEEDS_NOBODY] } }] }
+
+export type Tally = Record<Side, number>
 
 /** An import's counts (`<outcome>:<reason>`) as the review says them: each document in one of the five. */
 export function tallyOf(counts: Record<string, number> | null | undefined): Tally {
   const t: Tally = { broughtIn: 0, here: 0, person: 0, notBooked: 0, nobody: 0 }
   for (const [key, n] of Object.entries(counts ?? {})) {
-    const [outcome, reason = ''] = key.split(':')
-    if (outcome === 'failed') t[reason === 'booked_in_part' ? 'person' : 'notBooked'] += n
-    else if (outcome === 'imported') t[reason === 'already_here' ? 'here' : reason === IN_AND_FOR_A_PERSON ? 'person' : 'broughtIn'] += n
-    else t[NEEDS_NOBODY.includes(reason) ? 'nobody' : 'person'] += n
+    const [outcome, reason] = key.split(':')
+    t[sideOf(outcome!, reason)] += n
   }
   return t
 }
@@ -127,12 +140,19 @@ async function heldNow(org: ObjectId, items: readonly LeftItem[]): Promise<Map<s
   return out
 }
 
-/** The journal entries whose document this run brought in or lists: the import posts them again, or they wait with it. */
+/** The document is on lgrai.app, and not as the import brings one in: nothing makes its entry again (#1691). */
+const NOT_POSTED = ['already_here', 'same_id', 'late_sales', 'booked_in_part', 'stock_not_here', 'sale_not_here']
+
+/**
+ * The journal entries nobody has to look at: of a document this run brought in, whose entry it makes, and of one that stayed
+ * out, whose entry is made with it when a person enters it. ⚠ Never of one that is here on its own, a till session that was
+ * open when the server was lost above all: its day's entry is made by nobody.
+ */
 async function entriesOfTheRun(runId: ObjectId, items: readonly LeftItem[]): Promise<Set<string>> {
   const sources = new Map<string, string>()
   for (const it of items) if (it.kind === 'doc' && it.coll === 'journalentries' && it.doc.sourceId) sources.set(keyOf(it.doc._id), keyOf(it.doc.sourceId))
   if (!sources.size) return new Set()
-  const rows: any[] = await FencedImportItem.find({ exportId: runId, coll: { $in: POSTS }, docKey: { $in: [...new Set(sources.values())] }, reason: { $nin: ['already_here', 'stock_not_here', 'sale_not_here'] } }, { docKey: 1 }).lean()
+  const rows: any[] = await FencedImportItem.find({ exportId: runId, coll: { $in: POSTS }, docKey: { $in: [...new Set(sources.values())] }, reason: { $nin: NOT_POSTED } }, { docKey: 1 }).lean()
   const run = new Set(rows.map(r => r.docKey))
   return new Set([...sources].filter(([, source]) => run.has(source)).map(([entry]) => entry))
 }

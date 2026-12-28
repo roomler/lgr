@@ -12,6 +12,7 @@
  * still go then, and a document the site finished since (a draft it issued, a sale it printed) is the site's: it
  * comes in, whatever became of the unfinished one here.
  */
+import { randomUUID } from 'node:crypto'
 import type { ClientSession, mongo } from 'mongoose'
 import { mongoose } from 'db/connection'
 import { OrgMove, PromotionHeld } from 'db/models'
@@ -61,23 +62,28 @@ export async function positionOf(orgId: ObjectId, session?: ClientSession): Prom
 }
 const samePosition = (a: Position, b: Position) => a.watermark === b.watermark && a.journalEpoch === b.journalEpoch && a.lastPageAt === b.lastPageAt
 
-export interface HeldList { at: Date; documents: number; position: Position }
+export interface HeldList { at: Date; documents: number; position: Position; list: string }
 
 /**
  * The list of what lgrai.app holds of the org now, before the flip. Null, and an error in the log, when it cannot be
  * made: a promotion is the way out of a lost server and never waits for it. The import then lists what it cannot tell.
+ *
+ * ⚠ Only of a promotion that has not flipped (`verifying`), and never in place of another: a process that comes late would
+ * list lgrai.app as it is after the flip, without what was deleted since. Each making is a list of its own, and the flip
+ * names the one it was made with, so what a late one still writes is read by nobody.
  */
 export async function keepHeld(m: { _id: ObjectId; orgId: ObjectId }): Promise<HeldList | null> {
   try {
+    if (!(await OrgMove.exists({ _id: m._id, state: 'verifying' }))) return null
     const position = await positionOf(m.orgId)
-    await PromotionHeld.deleteMany({ moveId: m._id })
+    const list = randomUUID()
     let documents = 0
     for (const coll of HELD_COLLECTIONS) {
       let part = 0
       const ids: Record<'open' | 'final', unknown[]> = { open: [], final: [] }
       const put = async (kind: 'open' | 'final') => {
         if (!ids[kind].length) return
-        await PromotionHeld.create({ orgId: m.orgId, moveId: m._id, coll, part: part++, open: kind === 'open', ids: ids[kind] })
+        await PromotionHeld.create({ orgId: m.orgId, moveId: m._id, list, coll, part: part++, open: kind === 'open', ids: ids[kind] })
         ids[kind] = []
       }
       for await (const doc of mongoose.connection.db!.collection(coll).find({ orgId: m.orgId }, { projection: READS[coll] ?? { _id: 1 } })) {
@@ -89,7 +95,7 @@ export async function keepHeld(m: { _id: ObjectId; orgId: ObjectId }): Promise<H
       await put('open')
       await put('final')
     }
-    return { at: new Date(), documents, position }
+    return { at: new Date(), documents, position, list }
   } catch (e: any) {
     logger.error({ orgId: String(m.orgId), moveId: String(m._id), err: e?.message ?? String(e) }, 'Promotion: the list of what lgrai.app held could not be made; an import of the server\'s export will list what it cannot tell from a deleted document')
     return null
@@ -105,14 +111,13 @@ export async function stillHeld(orgId: ObjectId, list: HeldList, session: Client
 export type DeletedHere = 'deleted_here' | 'maybe_deleted_here'
 
 export interface HeldAtPromotion {
-  /** Whether lgrai.app held it at the promotion; null when no list says. */
-  had(coll: string, id: unknown): Promise<boolean | null>
   /** Why a document lgrai.app does not have NOW was deleted here since, or null when it was not. */
   deleted(coll: string, doc: Doc): Promise<DeletedHere | null>
 }
 
 export async function heldAtPromotion(moveId: ObjectId): Promise<HeldAtPromotion> {
-  const known = !!(await OrgMove.findById(moveId, { held: 1 }).lean())?.held
+  const list = (await OrgMove.findById(moveId, { held: 1 }).lean())?.held?.list
+  const known = !!list
   const kept = new Map<string, Promise<Map<string, boolean>>>()
   /** Of one kind: each id then held, and whether it could still go. */
   const of = (coll: string) => {
@@ -120,7 +125,7 @@ export async function heldAtPromotion(moveId: ObjectId): Promise<HeldAtPromotion
     if (!ids) {
       ids = (async () => {
         const out = new Map<string, boolean>()
-        for (const p of (await PromotionHeld.find({ moveId, coll }).lean()) as any[]) for (const id of p.ids) out.set(keyOf(id), p.open)
+        for (const p of (await PromotionHeld.find({ moveId, list, coll }).lean()) as any[]) for (const id of p.ids) out.set(keyOf(id), p.open)
         return out
       })()
       kept.set(coll, ids)
@@ -128,9 +133,6 @@ export async function heldAtPromotion(moveId: ObjectId): Promise<HeldAtPromotion
     return ids
   }
   return {
-    async had(coll, id) {
-      return known && HELD_COLLECTIONS.includes(coll) ? (await of(coll)).has(keyOf(id)) : null
-    },
     async deleted(coll, doc) {
       if (!HELD_COLLECTIONS.includes(coll)) return null
       const finished = (coll === 'invoices' || coll === 'stockmovements') && !canStillGo(coll, doc)

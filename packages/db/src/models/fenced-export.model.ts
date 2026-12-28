@@ -77,6 +77,10 @@ export interface IFencedExport {
     requestedBy: Types.ObjectId
     requestedAt: Date
     leaseUntil?: Date
+    /** Which run of the tick holds the lease: every write of the import asks for it in its own transaction. */
+    holder?: string
+    /** Where the last pass stood: its phase, and how many of that phase's documents are done. */
+    at?: { phase: number; n: number }
     startedAt?: Date
     doneAt?: Date
     /** Per outcome and reason, how many documents. */
@@ -109,6 +113,8 @@ const fencedExportSchema = new Schema<IFencedExport>(
       requestedBy: Schema.Types.ObjectId,
       requestedAt: Date,
       leaseUntil: Date,
+      holder: String,
+      at: { type: new Schema({ phase: Number, n: Number }, { _id: false }), default: undefined },
       startedAt: Date,
       doneAt: Date,
       counts: { type: Schema.Types.Mixed },
