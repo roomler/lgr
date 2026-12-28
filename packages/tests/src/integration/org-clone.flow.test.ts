@@ -65,7 +65,7 @@ async function realShop(label = 'real') {
   await Org.updateOne({ _id: org._id }, {
     $set: {
       'settings.environment': 'prod',
-      'settings.accounting.books': { mode: 'branch', branchCode: 'PZ' },
+      'settings.accounting.books': { mode: 'own', branchCode: 'PZ' },
       'settings.dailyDigest': { enabled: true, hour: 7, recipients: [] },
       'settings.backup': { enabled: true },
       'settings.integrations': { googleDrive: { accessToken: 'tok', refreshToken: 'ref', email: 'a@b.c' } },
@@ -595,7 +595,9 @@ describe('every model with an orgId takes a side', () => {
     const books = Object.keys(BOOKS_NEVER_CLONED)
     for (const m of books) expect(CARRIED).toContain(m)
     expect(clonedModels(tenantCollections(), { settings: { accounting: { books: { mode: 'books' } } } })).toEqual(CARRIED.filter(m => !books.includes(m)))
-    for (const mode of [undefined, 'own', 'branch']) {
+    // A store whose books another org keeps (#1718): what it still holds of them is not copied either.
+    expect(clonedModels(tenantCollections(), { settings: { accounting: { books: { mode: 'branch' } } } })).toEqual(CARRIED.filter(m => !books.includes(m)))
+    for (const mode of [undefined, 'own']) {
       expect(clonedModels(tenantCollections(), { settings: { accounting: { books: { mode } } } })).toEqual(CARRIED)
     }
   })
@@ -607,7 +609,8 @@ describe('every model with an orgId takes a side', () => {
     expect(booksParts(books).filter(p => Object.keys(p.filter).length).map(p => [p.model, p.filter])).toEqual([['AuditLog', { module: { $in: ['accounting', 'payroll'] } }]])
     expect(carriedRows('AuditLog', books)).toEqual({ $nor: [{ module: { $in: ['accounting', 'payroll'] } }] })
     expect(carriedRows('Invoice', books)).toEqual({})
-    for (const mode of [undefined, 'own', 'branch']) {
+    expect(booksParts({ settings: { accounting: { books: { mode: 'branch' } } } })).toEqual(booksParts(books))
+    for (const mode of [undefined, 'own']) {
       expect(booksParts({ settings: { accounting: { books: { mode } } } })).toEqual([])
       expect(carriedRows('AuditLog', { settings: { accounting: { books: { mode } } } })).toEqual({})
     }

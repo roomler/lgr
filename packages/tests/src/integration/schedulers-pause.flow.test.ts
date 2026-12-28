@@ -112,9 +112,15 @@ function pausedInTheBody(status: number, path: string) {
 const hosts: Array<{ stop: (now: boolean) => unknown }> = []
 afterEach(() => { for (const h of hosts.splice(0)) h.stop(true) })
 
-/** A Google Drive with nothing but the folders and files this server put there. */
+const bytesOf = async (init: RequestInit) => new Uint8Array(await new Response(init.body).arrayBuffer())
+
+/**
+ * A Google Drive with nothing but the folders and files this server put there. ⚠ It gives a file's bytes back: on a Monday (UTC)
+ * a night reads its upload back (`backup-runner.service.ts`, `verify`), and a store that keeps no bytes failed there once a week.
+ */
 function fakeDrive(files: Array<{ id: string; name: string; modifiedTime: string }>) {
   let n = 0
+  const bytes = new Map<string, Uint8Array>()
   const opened = new Map<string, string>()
   return async (url: string, init: RequestInit = {}): Promise<Response> => {
     const u = new URL(url)
@@ -127,8 +133,10 @@ function fakeDrive(files: Array<{ id: string; name: string; modifiedTime: string
     if (opened.has(url)) {
       const file = { id: `f${n}`, name: opened.get(url)!, modifiedTime: new Date(Date.now() + n * 1000).toISOString() }
       files.push(file)
+      bytes.set(file.id, await bytesOf(init))
       return Response.json(file)
     }
+    if (u.searchParams.get('alt') === 'media') return new Response(bytes.get(u.pathname.split('/').pop()!))
     if (init.method === 'DELETE') {
       files.splice(files.findIndex(f => f.id === u.pathname.split('/').pop()), 1)
       return new Response(null, { status: 204 })
@@ -146,12 +154,15 @@ describe('a call cut for a handover is not written down as a failure', () => {
     await Org.updateMany({ _id: { $in: [org._id, second._id] } }, { $set: { 'settings.timezone': 'UTC', 'settings.backup': { enabled: true, hour: 0 } } }).exec()
     let answers = false
     const puts: string[] = []
+    const kept = new Map<string, ArrayBuffer>()
     const store = Bun.serve({
       hostname: '127.0.0.1', port: 0, maxRequestBodySize: 64 * 1024 * 1024, idleTimeout: 0,
       fetch: async r => {
-        if (r.method === 'PUT') puts.push(new URL(r.url).pathname)
+        const at = new URL(r.url).pathname
+        if (r.method === 'GET' && kept.has(at)) return new Response(kept.get(at))
+        if (r.method === 'PUT') puts.push(at)
         if (!answers) await new Promise(() => {})
-        await r.arrayBuffer()
+        kept.set(at, await r.arrayBuffer())
         return new Response('', { headers: { etag: '"e"' } })
       },
     })
@@ -191,10 +202,15 @@ describe('a call cut for a handover is not written down as a failure', () => {
     const drive = fakeDrive(files)
     let answers = false
     let puts = 0
+    let kept: Uint8Array | undefined
     globalThis.fetch = (async (url: string | URL, init: RequestInit = {}) => {
       if (!String(url).startsWith('https://s3.test')) return drive(String(url), init)
+      if ((init.method ?? 'GET') === 'GET') return new Response(kept)
       puts++
-      if (answers) return new Response('')
+      if (answers) {
+        kept = await bytesOf(init)
+        return new Response('')
+      }
       return new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))
     }) as unknown as typeof fetch
     Object.assign(config.backup.s3, {

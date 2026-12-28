@@ -9,7 +9,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHmac } from 'node:crypto'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startNode, type Node } from '../two-node/harness'
@@ -21,6 +21,7 @@ const LAN_NAME = 'kasa-1.local'
 
 let scratch: string
 let socket: string
+let clockFile: string
 let node: Node
 
 /**
@@ -92,6 +93,14 @@ beforeAll(async () => {
   // Short: an AF_UNIX path is limited to 108 bytes, on Windows as everywhere.
   scratch = mkdtempSync(join(tmpdir(), 'lgr-front-'))
   socket = join(scratch, 'api.sock')
+  // #1736: the machine's clock as this API reads it, moved by what the test writes into the file.
+  clockFile = join(scratch, 'clock-ms')
+  writeFileSync(clockFile, '0')
+  const clockShift = join(scratch, 'clock-shift.ts')
+  writeFileSync(clockShift, `import { readFileSync } from 'fs'
+const real = Date.now
+Date.now = () => real() + (Number(readFileSync(${JSON.stringify(clockFile)}, 'utf8')) || 0)
+`)
   node = await startNode('master', scratch, {
     env: {
       LGR_FRONT_SECRET: SECRET,
@@ -99,6 +108,7 @@ beforeAll(async () => {
       LGR_CONTROL_SOCKET: socket,
       DESKTOP_TOKEN_SECRET: DESKTOP_KEY,
       LGR_STOP_WAIT_MS: '3000',
+      BUN_OPTIONS: `--preload ${clockShift.replaceAll('\\', '/')}`,
       // B44: the sidecar a document's analysis waits on, held by the test.
       OCR_SERVER_URL: ocr.url,
       // What lgr-server gives every master (`state/node.json`): without it an org founded in setup
@@ -235,6 +245,21 @@ describe('the control socket (FR-20.16, FR-20.23)', () => {
     const f = await control('/fiscal')
     expect(f.status).toBe(200)
     expect(await f.json()).toEqual({ fiscalInFlight: 0 })
+  })
+
+  test('#1736: its uptime counts on when the machine\'s clock is set back or forward: an update is confirmed by it', async () => {
+    const up = async (): Promise<number> => (await (await control('/status')).json()).uptimeSecs
+    const before = await up()
+    try {
+      for (const hours of [-1, 1]) {
+        writeFileSync(clockFile, String(hours * 3600_000))
+        const now = await up()
+        expect(now).toBeGreaterThanOrEqual(before)
+        expect(now).toBeLessThan(before + 60)
+      }
+    } finally {
+      writeFileSync(clockFile, '0')
+    }
   })
 
   test('is not on the front port: no ingress can reach status or stop', async () => {

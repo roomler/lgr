@@ -2269,6 +2269,7 @@
         "recordedSupplier": "Recorded supplier",
         "recurringConfig": "Recurrence",
         "reference": "Reference",
+        "refusedSales": "Cancelled sales with no answer",
         "register": "Cash register",
         "registerDocType": "Register type",
         "registrationCode": "Registration code",
@@ -3315,6 +3316,7 @@
     "saleCompleted": "Sale completed",
     "lastSale": {
       "title": "Sale {number}",
+      "noNumber": "Sale recorded, no number yet",
       "change": "Change: {amount}",
       "fiscalReceipt": "Fiscal receipt No. {number}",
       "unp": "UNP {unp}",
@@ -3324,6 +3326,26 @@
     "takingBuild": "Loading the new version of LGR…",
     "scansMissed": "Articles scanned while the new version of LGR was loading are not in the cart. Scan them again.",
     "saleOutcomeUnknown": "No answer from the server — the sale may already be recorded. Press Complete Sale again: it will not ring the basket up twice. The basket stays locked until then.",
+    "kept": {
+      "here": "It was sent at {time}, before this page was loaded.",
+      "mine": "A sale of yours for {total} ({time}) had no answer and may be recorded already. Do not ring it up again: press Complete Sale here. It will not be made twice.",
+      "others": "Another cashier's sale for {total} ({time}) had no answer and may be recorded already. Do not ring it up again. They finish it here once they sign in.",
+      "answeredElsewhere": "The sale on this page was ended in another window. See there how it ended.",
+      "noAnswer": "Still no answer. The sale is kept: try again in a moment.",
+      "notMade": "The sale was not made. {reason}",
+      "cancel": "The customer left: cancel this sale",
+      "cancelled": "The sale was not made, and it is cancelled. Nothing was printed.",
+      "madeAfterAll": "The sale was made: {number}. If the customer left without it, reverse it with a storno.",
+      "receiptOpen": "Its receipt is not finished. See the sale in {journal}.",
+      "notYours": "Only the cashier of that sale's session, or a manager, can cancel it.",
+      "stillAtWork": "The server is still making this sale. If it stopped in the middle, the till waits up to 2 minutes for it, and loading the page again does not free it sooner. Then press again: the sale is not made twice.",
+      "cancelNoAnswer": "The server did not say whether the sale was made, so it stays here. Try again when the server answers.",
+      "refusedCancelled": "This sale was cancelled at the till. Nothing was rung up or printed. If the customer is still here, ring the basket up again.",
+      "silent": "LGR Desktop has not said yet whether a sale without an answer is kept here. Before you sell: check in {journal} whether the last sale was recorded.",
+      "unreadable": "A sale kept on this computer cannot be read, and it may have had no answer. Before you sell: check in {journal} whether the last sale was recorded.",
+      "looked": "I have checked",
+      "notCleared": "The sale for {total} ({time}) has ended, but this computer could not write that down. If it is shown here again after a restart, do not complete it: check it in the sales first."
+    },
     "printerDisconnected": "Disconnected",
     "receiptNotPrinted": "Sale saved, but the receipt was NOT printed: {reason}",
     "receiptUnknown": "The sale is saved. It is not known whether its receipt was printed. Look at the paper, then settle it on the document's page.",
@@ -3439,7 +3461,8 @@
       "unsentTitle": "This sale is recorded, without a receipt",
       "unsentBody": "Do not ring it up again. Its receipt can still be printed while the session is open: here at the till, above the products, or from its page in {journal}.",
       "unknownTitle": "This sale may already be booked",
-      "unknownBody": "The server's answer never arrived. Check {journal} before ringing it again."
+      "unknownBody": "The server's answer never arrived. Check {journal} before ringing it again.",
+      "keptBody": "The server's answer never arrived. This sale stays with the till and is shown when you come back here. Do not ring it up again: check {journal}, or press Complete Sale here."
     },
     "pin": {
       "title": "Sign in at the till",
@@ -3912,6 +3935,7 @@
       "saleAt": "Sale from {time}",
       "stornoInProgress": "This sale is already being reversed. Nothing new was started. Wait a moment, then look at it again.",
       "sessionClosing": "This session is being closed, so it takes nothing new. Nothing was rung up, reversed or printed. Wait for the close to finish, then open a new session.",
+      "sessionClosed": "This session is closed and takes nothing new. Open a new session.",
       "settleConfirmSale": {
         "printed": "The receipt is on the device. Type its number off the slip: the storno of this sale cites it. This cannot be undone.",
         "notPrinted": "The receipt is not on the device. The sale and its money stand, and its storno prints nothing. This cannot be undone."
@@ -6606,6 +6630,7 @@
       },
       "reason": {
         "number_taken": "its number is taken here",
+        "sent_again": "the till sent this sale again since: it is in the books under the other number",
         "same_id": "changed here as well",
         "missing_reference": "it names what lgrai.app does not hold",
         "booking_failed": "it could not be booked",
@@ -6859,6 +6884,7 @@
       "reasonHeader": "Why",
       "reason": {
         "number_taken": "lgrai.app's copy gave this number to another document: a credit note and a re-issue resolve it",
+        "sent_again": "the till sent this sale again since: it is in the books under the other number",
         "missing_reference": "it names something neither copy holds",
         "kept_draft": "a draft: a person decides",
         "booking_failed": "it could not be booked",
@@ -6883,6 +6909,7 @@
         },
         "reason": {
           "number_taken": "this server gave this number to another document: a credit note and a re-issue resolve it",
+          "sent_again": "the till sent this sale again since: it is in the books under the other number",
           "missing_reference": "it names something this server does not hold",
           "held_here": "this server already holds it",
           "same_id": "this server already holds it, changed here",

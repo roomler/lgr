@@ -11,10 +11,18 @@ description: >
   work to be done, and gets it. A marker from another repository (a fork's run) is not one. When
   the lookup fails, nothing is skipped. Repository variable LGR_CI_SAME_TREE=off turns it off.
 
+  `whole-run: 'true'` is for a lane of several jobs (the suite in shards), where skipping stands on
+  more than one job's word. Its marker also names the runner image, which the tree does not pin (it
+  does pin Bun, the actions, mongod and Chrome), and it counts only when the run that left it is a finished, green run
+  of ci.yml on its FIRST attempt: with a part of it run again, no single run passed the whole.
+
 inputs:
   lane:
     description: The lane a marker speaks for, one per job that can be skipped (`test`, `build`)
     required: true
+  whole-run:
+    description: "'true' when the lane is several jobs: the marker is for this runner image too, and its run must have passed whole at its first attempt"
+    default: 'false'
   switch:
     description: vars.LGR_CI_SAME_TREE (a composite action cannot read `vars` itself)
     default: ''
@@ -23,6 +31,9 @@ outputs:
   skip:
     description: "'true' when this tree already passed this lane and the job should do nothing more"
     value: ${{ steps.look.outputs.skip }}
+  proof:
+    description: The id of the run this stands on, empty when nothing is skipped
+    value: ${{ steps.look.outputs.proof }}
   marker:
     description: The artifact name a green run of this lane uploads for this tree
     value: ${{ steps.look.outputs.marker }}
@@ -39,12 +50,15 @@ runs:
         GH_TOKEN: ${{ github.token }}
         LANE: ${{ inputs.lane }}
         SWITCH: ${{ inputs.switch }}
+        WHOLE_RUN: ${{ inputs.whole-run }}
         REPO_ID: ${{ github.repository_id }}
         MAY_SKIP: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.run_attempt == 1 }}
       run: |
         set -euo pipefail
         tree="$(git rev-parse 'HEAD^{tree}')"
         marker="ci-passed-$LANE-$tree"
+        # Set by GitHub on its hosted runners. The image moves under an unchanged tree every few weeks.
+        if [ "$WHOLE_RUN" = true ]; then marker="$marker-${ImageOS:-unknown}-${ImageVersion:-unknown}"; fi
         file="$RUNNER_TEMP/$marker.txt"
         echo "tree $tree passed the $LANE lane in run $GITHUB_RUN_ID ($GITHUB_EVENT_NAME, $GITHUB_REF)" > "$file"
         {
@@ -52,11 +66,29 @@ runs:
           echo "file=$file"
         } >> "$GITHUB_OUTPUT"
 
+        ask() {
+          curl -fsS --max-time 30 --retry 2 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/$1"
+        }
+        # Did that whole run pass, at its first attempt? The marker says what was green when it was left:
+        # a job of the run may have failed since, or been run again.
+        passed_whole() {
+          local run
+          run="$(ask "runs/$1")" || return 1
+          jq -e --argjson repo "$REPO_ID" \
+            '.status == "completed" and .conclusion == "success" and .run_attempt == 1
+             and .path == ".github/workflows/ci.yml" and .head_repository.id == $repo' <<< "$run" > /dev/null
+        }
+
         skip=false
+        proof=''
         if [ "$SWITCH" = off ]; then
           echo "LGR_CI_SAME_TREE is off: the lane runs"
         elif [ "$MAY_SKIP" != true ]; then
           echo "not master's first run of this commit: the lane runs (tree $tree)"
+        elif [ "$WHOLE_RUN" = true ] && [ -z "${ImageVersion:-}" ]; then
+          echo "this runner does not say which image it is: the lane runs (tree $tree)"
         else
           # The newest live marker of this name that a run of THIS repository uploaded.
           # ⚠ curl and jq, never the gh CLI. The self-hosted runner image has curl, jq and git and
@@ -64,13 +96,15 @@ runs:
           # where it is used: `gh: command not found`, the warning below, and the lane ran. Nothing
           # was skipped until someone read that warning (master run 42947738395, 2026-11-11). The
           # stubbed test of it had replaced gh, the one thing that was missing.
-          if listing="$(curl -fsS --max-time 30 --retry 2 \
-                -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
-                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts?name=$marker&per_page=30")" \
+          if listing="$(ask "artifacts?name=$marker&per_page=30")" \
              && proof="$(jq -r --argjson repo "$REPO_ID" \
                 '[.artifacts[] | select(.expired == false and .workflow_run.head_repository_id == $repo and .workflow_run.id != null)]
                  | sort_by(.created_at) | last | .workflow_run.id // empty' <<< "$listing")"; then
-            if [ -n "$proof" ] && [ "$proof" != "$GITHUB_RUN_ID" ]; then
+            if [ -z "$proof" ] || [ "$proof" = "$GITHUB_RUN_ID" ]; then
+              echo "no run has passed the $LANE lane on tree $tree yet: the lane runs"
+            elif [ "$WHOLE_RUN" = true ] && ! passed_whole "$proof"; then
+              echo "run $proof left $marker and is not a whole run that passed at its first attempt: the lane runs"
+            else
               skip=true
               url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$proof"
               # No comma in the title: in a workflow command a comma ends a property, and
@@ -78,11 +112,13 @@ runs:
               echo "::notice title=Same tree already tested::tree $tree passed the $LANE lane in run $proof ($url). Nothing was run again."
               echo "### \`$LANE\`: not run again" >> "$GITHUB_STEP_SUMMARY"
               echo "This commit's tree (\`$tree\`) is the one [run $proof]($url) tested and passed. Re-run this job to run it anyway." >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "no run has passed the $LANE lane on tree $tree yet: the lane runs"
             fi
           else
             echo "::warning title=Same-tree lookup failed::could not list $marker, so the $LANE lane runs"
           fi
         fi
-        echo "skip=$skip" >> "$GITHUB_OUTPUT"
+        [ "$skip" = true ] || proof=''
+        {
+          echo "skip=$skip"
+          echo "proof=$proof"
+        } >> "$GITHUB_OUTPUT"

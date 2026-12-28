@@ -33,3 +33,15 @@ Every section stands here as it stood in `CLAUDE.md` until #1197, which keeps on
 - For local dev (outside Docker), either run the Docker mongo or add `?replicaSet=rs0` to your local URI if your local server is configured accordingly. `mongodb-memory-server` in tests supports replica-set mode — see `setupTestDB()` for the flag.
 - `SUPTO_MODE` — `production` (enforces fiscal receipts, immutability) or `development` (default)
 - `SUPTO_TIME_SYNC_INTERVAL_MS` — NTP/fiscal device sync interval (default: 6h)
+- ⚠ **CI's test shards each cut the list of test files for themselves** (Bun's `--shard`, #1722), so every shard of a run
+  must cut by the SAME times: with others a file runs in no shard and every shard is green. `.github/actions/test-times`
+  pins the times to the run, and `test (ubuntu, all shards)` fails unless each test file ran in exactly one shard
+  (`scripts/ci-test-shards.ts`). It also keeps the times, an average of master's last runs: nobody edits them, and a new
+  test file needs nothing. When the longest shard passes 13 minutes, add a number to the matrix in `ci.yml`; never raise
+  the 20-minute limit.
+- ⚠ **On master the shards do not run when the pull request's run passed the very same tree** (#1733): `test (ubuntu, all
+  shards)` is then green and names the run it stands on. That run must be this repository's, finished, green at its FIRST
+  attempt, every test file in exactly one shard, on the runner image master gets now; in every doubt everything runs. A new
+  step in `test` carries `needs.suite-proven.outputs.run == ''`, and whatever a test depends on that is not in the tree
+  belongs in the marker's name (`.github/actions/same-tree`). To run it anyway: re-run all jobs, or set the repository
+  variable `LGR_CI_SAME_TREE` to `off`.

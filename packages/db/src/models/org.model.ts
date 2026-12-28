@@ -30,6 +30,11 @@ export interface IOrgBooksBranch {
    * sales document's number is the one thing in it that says whose it is.
    */
   docSeries?: string[]
+  /**
+   * On a split: the HOME keeps this store's share, and the store no books (#1718), so that it can move to a server of
+   * its own (FR-25 §3.11). It stays a branch: the comparisons read its documents.
+   */
+  shareAtHome?: boolean
 }
 
 /**
@@ -47,7 +52,8 @@ export interface IOrgBooksExternalBranch {
  * FR-25 R7: one legal entity's books spread over its store orgs, each holding its own share. Every
  * org of the group carries it, with the same `branches` (the group, itself included) and the same
  * home. A sales document in a store's series is that store's; everything else is the home's, which
- * also holds the opening and the VAT files.
+ * also holds the opening and the VAT files. The home may be no store, and then none of the `branches`; and it may keep a
+ * store's share (`shareAtHome`): that store is `mode: 'branch'` and names no split (#1718).
  */
 export interface IOrgBooksSplit {
   homeOrgId: Types.ObjectId
@@ -416,6 +422,7 @@ const orgSchema = new Schema<IOrg>(
               code: { type: String, required: true },
               label: { type: String, required: true },
               docSeries: { type: [String], default: undefined },
+              shareAtHome: Boolean,
             }, { _id: false })],
             default: undefined,
           },

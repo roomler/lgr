@@ -32,6 +32,16 @@
  *                     keeps its copy of the books, untouched. Without it such a branch is refused. A branch
  *                     named without a series keeps the one it holds for that store, and its stores outside
  *                     LGR are taken over unless --external names others
+ *
+ * #1718, a split whose home is no store, so that a store can move to its own server:
+ *   --home-no-store   with --split: the home is none of the branches. Without it such a home is refused
+ *   --create <name>   with --home-no-store: make the home, with the first branch's taxNumber and plan
+ *   --at-home <spec>  (repeat) a branch as --branch, whose share the home keeps. The store becomes a branch with no
+ *                     books, and is refused while it still holds any (scripts/books-out.ts takes them out)
+ *   --home-only       write the home alone, and leave every store as it is: the home is filled and compared beside
+ *                     them. The same command without it is the switch
+ *   --from <slug>     may name the home of the split the stores are in today: they leave it for this one
+ *
  *   --execute         write (default: dry run)
  *
  * A new books org has no people: add its first admin with `scripts/seed-user.ts --set-owner`.
@@ -49,11 +59,13 @@ interface Args {
   split: boolean
   home?: string
   from?: string
+  homeNoStore: boolean
+  homeOnly: boolean
   execute: boolean
 }
 
 function parseArgs(argv: string[]): Args {
-  const o: Args = { branches: [], split: false, execute: false }
+  const o: Args = { branches: [], split: false, homeNoStore: false, homeOnly: false, execute: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--books') o.books = argv[++i]
@@ -62,9 +74,11 @@ function parseArgs(argv: string[]): Args {
     else if (a === '--split') o.split = true
     else if (a === '--home') o.home = argv[++i]
     else if (a === '--from') o.from = argv[++i]
-    else if (a === '--branch') {
+    else if (a === '--home-no-store') o.homeNoStore = true
+    else if (a === '--home-only') o.homeOnly = true
+    else if (a === '--branch' || a === '--at-home') {
       const [slug, code, series] = String(argv[++i] ?? '').split(':')
-      o.branches.push({ slug, code, ...(series ? { docSeries: series.split(',').filter(Boolean) } : {}) })
+      o.branches.push({ slug, code, ...(series ? { docSeries: series.split(',').filter(Boolean) } : {}), ...(a === '--at-home' ? { shareAtHome: true } : {}) })
     } else if (a === '--external') {
       const [code, series] = String(argv[++i] ?? '').split(':')
       ;(o.external ??= []).push({ code, docSeries: String(series ?? '').split(',').filter(Boolean) })
@@ -106,22 +120,23 @@ await mongoose.connect(uri, { autoIndex: false, autoCreate: false })
 
 let failed = false
 try {
-  // A split writes every branch; a books org of its own, the books org and its branches.
-  for (const slug of new Set([args.books!, ...(args.split ? args.branches.map(b => b.slug) : [])])) {
+  // A split writes every branch, or its home alone; a books org of its own, the books org and its branches.
+  for (const slug of new Set([args.books!, ...(args.split && !args.homeOnly ? args.branches.map(b => b.slug) : [])])) {
     const existing = await Org.findOne({ slug }, { _id: 1 }).lean()
     if (existing) await assertScriptHome(existing._id, slug)
   }
 
   const answer = await linkBooks(
-    { booksSlug: args.books!, createWithName: args.create, branches: args.branches, externalBranches: args.external, split: args.split, from: args.from },
+    { booksSlug: args.books!, createWithName: args.create, branches: args.branches, externalBranches: args.external, split: args.split, from: args.from, homeNoStore: args.homeNoStore, homeOnly: args.homeOnly },
     { dryRun: !args.execute },
   )
   console.log(args.execute ? 'Written.' : 'Dry run: nothing written. Add --execute.')
-  if (answer.split) console.log(`split: every branch keeps its share; home ${answer.split.home}`)
+  if (answer.split?.state) console.log(`split: home ${answer.split.home} (no store; ${answer.booksOrg.state}): ${answer.split.state}`)
+  else if (answer.split) console.log(`split: every branch keeps its share; home ${answer.split.home}`)
   else console.log(`books org ${answer.booksOrg.slug}: ${answer.booksOrg.state}`)
   for (const b of answer.branches) {
     const series = answer.split ? `, series ${b.docSeries?.join(', ') || 'none'}` : ''
-    console.log(`branch ${b.slug} (${b.code}${series}): ${b.state}${b.leaves ? `, leaving ${b.leaves} (which keeps its copy)` : ''}`)
+    console.log(`branch ${b.slug} (${b.code}${series}${b.shareAtHome ? ', share kept by the home' : ''}): ${b.state}${b.leaves === b.slug ? ', no longer the home' : b.leaves ? `, leaving ${b.leaves} (which keeps its copy)` : ''}`)
   }
   for (const b of answer.externalBranches) console.log(`outside LGR ${b.code} (series ${b.docSeries.join(', ')}): ${b.state}`)
 } catch (e) {

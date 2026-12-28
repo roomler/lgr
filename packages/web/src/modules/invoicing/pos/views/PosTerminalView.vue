@@ -1,5 +1,8 @@
 <template>
   <v-container fluid>
+    <!-- FR-20.135: sales with no answer yet that are not the basket here. -->
+    <KeptSales :mine="keptMine" :others="keptOthers" :busy="finishing" :money="fmt" :unsure="unsure" :silent="tillSilent" :not-cleared="notCleared" :cancels="canCancel" @finish="finishKept" @cancel="cancelKept" @looked="haveLooked" />
+
     <!-- Session Bar -->
     <v-card class="mb-4" v-if="!activeSession">
       <v-card-text class="d-flex align-center justify-space-between">
@@ -113,7 +116,7 @@
                 data-testid="last-sale"
               >
                 <div class="d-flex align-baseline justify-space-between flex-wrap ga-2">
-                  <span class="font-weight-bold" data-testid="last-sale-number">{{ $t('pos.lastSale.title', { number: lastSale.number }) }}</span>
+                  <span class="font-weight-bold" data-testid="last-sale-number">{{ lastSale.number ? $t('pos.lastSale.title', { number: lastSale.number }) : $t('pos.lastSale.noNumber') }}</span>
                   <span class="text-subtitle-1 font-weight-bold" data-testid="last-sale-total">{{ fmt(lastSale.total) }}</span>
                 </div>
                 <div class="text-body-2">
@@ -145,13 +148,17 @@
               <v-select v-model="paymentMethod" :label="$t('pos.paymentMethod')" :items="paymentMethods" item-title="title" item-value="value" hide-details class="mb-4" :disabled="basketFrozen" />
               <v-alert v-if="answerLost" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="sale-unknown">
                 {{ $t(receiptWaits || 'pos.saleOutcomeUnknown') }}
+                <div v-if="broughtBack" class="mt-1" data-testid="kept-here">{{ $t('pos.kept.here', { time: `${formatDate(broughtBack)} ${timeInZone(broughtBack)}` }) }}</div>
                 <div v-if="serverSilent" class="mt-1">{{ $t('common.shopServerSilent') }}</div>
               </v-alert>
               <v-alert v-if="saleBlocked" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="printer-required">
                 {{ warehouseHasDevice === false ? $t('pos.printerRequired.notConfigured') : $t('pos.printerRequired.notConnected') }}
               </v-alert>
-              <v-btn color="success" size="large" block :disabled="cart.length === 0 || (saleBlocked && !answerLost)" :loading="loading" data-testid="complete-sale" @click="completeSale">
+              <v-btn color="success" size="large" block :disabled="cart.length === 0 || !!finishing || ((saleBlocked || !!unsure) && !answerLost)" :loading="loading" data-testid="complete-sale" @click="completeSale">
                 {{ $t('pos.completeSale') }}
+              </v-btn>
+              <v-btn v-if="answerLost && keptHere && canCancel" variant="outlined" block class="mt-3" :disabled="loading" :loading="!!finishing" data-testid="cancel-lost-sale" @click="cancelKept(keptHere)">
+                {{ $t('pos.kept.cancel') }}
               </v-btn>
         </template>
       </RegisterTerminal>
@@ -270,6 +277,9 @@ import RegisterTerminal from 'ui-shared/components/cash-register/RegisterTermina
 import { fetchPriceOptions, priceOptionLabel, type PriceOption } from 'ui-shared/composables/usePriceOptions'
 import CloseSessionDialog from '../components/CloseSessionDialog.vue'
 import UnsentSales from '../components/UnsentSales.vue'
+import KeptSales from '../components/KeptSales.vue'
+import { useKeptSale } from '../use-kept-sale'
+import { cartOf, type KeptSale } from '../kept-sales'
 import { useTakeBuild } from '../use-take-build'
 import { createDeviceReads, READ_DEADLINE_MS, type DeviceSeen } from '../device-reads'
 import { receiptRefusalKey, receiptRefusalMessage, saleReceiptMessage } from 'ui-shared/cash-register/receipt-refusal'
@@ -572,6 +582,7 @@ async function fetchSessions() {
     const found = await listPosSessions({ size: 10, sortBy: 'openedAt', sortOrder: 'desc', unsent: 'true', ...(cashierId ? { cashierId } : {}) })
     sessions.value = found.sessions
     takeUnsent(found.unsentSales)
+    canCancel.value = found.cancelsSales === true
   } catch { sessions.value = [] }
 }
 
@@ -604,6 +615,83 @@ async function fetchWarehouses() {
 // ring the sale up twice. Each keeps its key until the server gives a definitive answer.
 const openAttempt = createIdempotentAction()
 const saleAttempt = createIdempotentAction()
+
+// FR-20.135: a sale whose answer has not come outlives this page (`kept-sales.ts`).
+/** When the sale on the page was pressed, for one that an earlier page sent. */
+const broughtBack = ref('')
+const { held: keptHere, stays: saleStays, mine: keptMine, others: keptOthers, finishing, look: lookKept, keep: keepSale, answered: saleAnswered, finish: finishSale, cancel: cancelLost, unsure, silent: tillSilent, notCleared, haveLooked } = useKeptSale({
+  till: () => ({ orgId: appStore.currentOrg?.id, cashierId: appStore.user?.id || jwtUserId(), sessionId: activeSession.value?._id }),
+  free: () => cart.value.length === 0 && !selling.value,
+  selling: () => selling.value,
+  take(sale) {
+    cart.value = cartOf(sale)
+    paymentMethod.value = sale.body.payments[0]?.method ?? 'cash'
+    lastSale.value = null
+    saleAttempt.resume(sale.body, sale.key)
+    broughtBack.value = new Date(sale.at).toISOString()
+    answerLost.value = true
+  },
+  answeredElsewhere() {
+    letBasketGo()
+    showSnackbar(t('pos.kept.answeredElsewhere'), 'info', 15000)
+    void fetchSessions()
+  },
+})
+
+/** The basket of a sale whose end is known by another way than its own press. */
+function letBasketGo() {
+  saleAttempt.settle()
+  answerLost.value = false
+  receiptWaits.value = ''
+  serverSilent.value = false
+  broughtBack.value = ''
+  cart.value = []
+  docPriceName.value = null
+  paymentMethod.value = 'cash'
+}
+
+/** Whether this server says what became of a sale whose customer left. An older one does not know the question. */
+const canCancel = ref(false)
+/**
+ * "The customer left: cancel this sale", of the basket held here or of a sale said above it. ⚠ Nothing is let go before the server
+ * has said that it was made, and then it is shown, or that it never will be (`services/biz/cash-register/cancel-sale.ts`).
+ */
+async function cancelKept(sale: KeptSale) {
+  const afterAll = (made: PosSaleAnswer) => t('pos.kept.madeAfterAll', { number: made.transaction.transactionNumber || t('cashRegister.receipt.noNumber') })
+  const here = keptHere.value?.key === sale.key
+  try {
+    const made = await cancelLost(sale)
+    if (here) {
+      letBasketGo()
+      await nextTick()
+      void terminal.value?.reset()
+    }
+    if (!made) showSuccess(t('pos.kept.cancelled'))
+    else if (cart.value.length) showSnackbar(afterAll(made), 'warning', 15000)
+    else showSold(made, sale.body, [afterAll(made)])
+  } catch (e: any) {
+    if (e?.response?.status === 404) canCancel.value = false // a server from before the question took over
+    const said = e?.response?.data?.code === 'session_not_yours' ? t('pos.kept.notYours') : e?.response?.data?.code === 'idempotency_in_progress' ? t('pos.kept.stillAtWork') : t('pos.kept.cancelNoAnswer')
+    showSnackbar(said, 'warning', 15000)
+    return
+  }
+  await fetchSessions()
+  await lookKept()
+}
+
+/** One of this cashier's that belongs to another session, or that no session could be read for. It says how it ended. */
+async function finishKept(sale: KeptSale) {
+  const { data, error, unknown } = await finishSale(sale)
+  const done = [t('pos.saleCompleted'), data?.transaction.transactionNumber].filter(Boolean).join(' ')
+  if (data) showSnackbar(done, data.receiptError || data.stockError ? 'warning' : 'success', 15000)
+  else if (unknown) {
+    const said = error?.response?.data
+    showSnackbar(said?.reason === 'receipt_not_sent' ? receiptRefusalMessage(t, error, t('pos.kept.noAnswer')) : t(said?.code === 'idempotency_in_progress' ? 'pos.kept.stillAtWork' : 'pos.kept.noAnswer'), 'warning', 15000)
+  }
+  else showError(t('pos.kept.notMade', { reason: receiptRefusalMessage(t, error, t('common.operationFailed')) }))
+  await fetchSessions()
+  await lookKept()
+}
 
 async function doOpenSession() {
   if (!sessionWarehouseId.value) return
@@ -664,27 +752,63 @@ function receiptOutcome(txn: any, receiptError?: string): { text: string; printe
   return fiscal.length ? { text: fiscal.join(' · '), printed: true } : { text: t('pos.lastSale.notPrinted'), printed: false }
 }
 
+/** The sale as the server answered it, in the cart area until the next article. Its warnings: `also`, and what went wrong with it. */
+function showSold(data: PosSaleAnswer, body: PosSaleBody, also: string[] = []): string[] {
+  const txn = data.transaction
+  // One whose request died: nothing of it was sent, or nobody knows. Not "no device is connected".
+  const open = txn.fiscal?.state === 'pending'
+  // The sale is recorded either way; a receipt that did not print, or stock that did not
+  // move, must not look like success.
+  const warnings = [
+    ...also,
+    open && t('pos.kept.receiptOpen', { journal: t('nav.crSales') }),
+    data.receiptError && saleReceiptMessage(t, { state: txn.fiscal?.state, isFiscal: txn.isFiscal }, data.receiptError),
+    data.stockError && t('pos.stockNotMoved', { reason: data.stockError }),
+  ].filter(Boolean) as string[]
+  if (data.receiptError) void lookUnsent()
+  lastSale.value = {
+    number: txn.transactionNumber || '',
+    total: txn.total ?? body.total,
+    change: txn.changeDue ?? 0,
+    paidBy: (txn.payments ?? body.payments).map((p: any) => t(paymentMethodKey(p.method))).join(' + '),
+    receipt: open ? '' : receiptOutcome(txn, data.receiptError).text,
+    warnings,
+    // Nothing printed with no word why is a till with no device, in an org that lets it sell: a clean sale there.
+    tone: warnings.length ? 'warning' : 'success',
+  }
+  return warnings
+}
+
 async function completeSale() {
-  if (cart.value.length === 0 || !activeSession.value) return
+  if (cart.value.length === 0 || !activeSession.value || (unsure.value && !answerLost.value)) return
   loading.value = true
   selling.value = true
   try {
     // Each line's terms, its discount among them, and the totals on screen (`till-sale.ts`).
-    const body: PosSaleBody = tillSaleBody(cart.value, paymentMethod.value, roundsLines.value)
+    // ⚠ One whose answer was lost goes again as it was sent: summed anew it could be another sale (the org's rounding changed).
+    const body: PosSaleBody = (answerLost.value && keptHere.value?.body) || tillSaleBody(cart.value, paymentMethod.value, roundsLines.value)
+    const headers = saleAttempt.headers(body)
+    await keepSale(headers['Idempotency-Key'], activeSession.value._id, body)
     let data: PosSaleAnswer
     try {
-      data = await ringUpSale(activeSession.value._id, body, saleAttempt.headers(body))
+      data = await ringUpSale(activeSession.value._id, body, headers)
       saleAttempt.settle()
       answerLost.value = false
+      broughtBack.value = ''
+      void saleAnswered()
     } catch (e: any) {
       const earlier = onlyAnEarlierTryIsUnknown(e)
       // The answer never came: the sale may have happened. Pressing Complete again sends the
       // same key and gets that sale back, rather than ringing the basket up a second time.
       // ⚠ An answer that says only that this press did not run leaves it so (FR-20.134).
       answerLost.value = saleAttempt.settle(e)
+      if (!answerLost.value) {
+        broughtBack.value = ''
+        void saleAnswered()
+      }
       // ⚠ Only what says that the sale is recorded: a lost answer says nothing of it, whatever code came in its place (#1566).
       const said = e?.response?.data
-      if (!earlier) receiptWaits.value = (said?.reason === 'receipt_not_sent' && receiptRefusalKey(said)) || ''
+      if (!earlier) receiptWaits.value = (said?.reason === 'receipt_not_sent' && receiptRefusalKey(said)) || (said?.code === 'idempotency_in_progress' ? 'pos.kept.stillAtWork' : '')
       serverSilent.value = said?.code === SHOP_SERVER_SILENT
       if (answerLost.value) throw Object.assign(e, { outcomeUnknown: true })
       throw e
@@ -700,25 +824,7 @@ async function completeSale() {
     // lost answer the catalog comes back first: it left with the answer.
     await nextTick()
     void terminal.value?.reset()
-    // The sale is recorded either way; a receipt that did not print, or stock that did not
-    // move, must not look like success.
-    const warnings = [
-      data.receiptError && saleReceiptMessage(t, { state: data.transaction.fiscal?.state, isFiscal: data.transaction.isFiscal }, data.receiptError),
-      data.stockError && t('pos.stockNotMoved', { reason: data.stockError }),
-    ].filter(Boolean) as string[]
-    const txn = data.transaction
-    const receipt = receiptOutcome(txn, data.receiptError)
-    if (data.receiptError) void lookUnsent()
-    lastSale.value = {
-      number: txn.transactionNumber || '',
-      total: txn.total ?? body.total,
-      change: txn.changeDue ?? 0,
-      paidBy: (txn.payments ?? body.payments).map((p: any) => t(paymentMethodKey(p.method))).join(' + '),
-      receipt: receipt.text,
-      warnings,
-      // Nothing printed with no word why is a till with no device, in an org that lets it sell: a clean sale there.
-      tone: warnings.length ? 'warning' : 'success',
-    }
+    const warnings = showSold(data, body)
     if (warnings.length) showSnackbar(warnings.join(' · '), 'warning', 15000)
     else {
       showSuccess(t('pos.saleCompleted'))
@@ -752,7 +858,7 @@ const saleInHand = () => cart.value.length > 0 || loading.value
 // FR-20.129: between two sales this page takes the build served. The last sale stays on screen across the load (FR-22.54).
 const LAST_SALE_KEY = 'lgr_last_sale'
 const { takingBuild, saleDone, scansMissed, takesScans, scanMissed } = useTakeBuild({
-  inHand: () => saleInHand() || answerLost.value || openSessionDialog.value || closeSessionDialog.value || deviceChooserOpen.value,
+  inHand: () => saleInHand() || !!finishing.value || answerLost.value || openSessionDialog.value || closeSessionDialog.value || deviceChooserOpen.value,
   leaving: () => {
     if (lastSale.value) sessionStorage.setItem(LAST_SALE_KEY, JSON.stringify({ sessionId: activeSession.value?._id, at: Date.now(), sale: lastSale.value }))
   },
@@ -775,7 +881,7 @@ const leaveWords = computed(() => {
   if (selling.value) return { title: t('pos.leaveCart.printingTitle'), body: t('pos.leaveCart.printingBody') }
   // #1553: the server said so: it is recorded. Whoever leaves loses the button that prints it, so this says where else.
   if (answerLost.value && receiptWaits.value) return { title: t('pos.leaveCart.unsentTitle'), body: t('pos.leaveCart.unsentBody', { journal: t('nav.crSales') }) }
-  if (answerLost.value) return { title: t('pos.leaveCart.unknownTitle'), body: t('pos.leaveCart.unknownBody', { journal: t('nav.crSales') }) }
+  if (answerLost.value) return { title: t('pos.leaveCart.unknownTitle'), body: t(saleStays.value && keptHere.value ? 'pos.leaveCart.keptBody' : 'pos.leaveCart.unknownBody', { journal: t('nav.crSales') }) }
   return { title: t('pos.leaveCart.title'), body: t('pos.leaveCart.body', { n: cart.value.length }) }
 })
 
@@ -835,6 +941,8 @@ let unregisterUnsaved: (() => void) | null = null
  * the lines. Its cart goes with the view, and so does its hold; the word itself goes on for the page's load.
  */
 useTillWordHold(() => saleHoldOfPage({ cart: cart.value, selling: selling.value, answerLost: answerLost.value, activeSession: activeSession.value }))
+// FR-20.135: and while a sale of another session is asked about from its notice.
+useTillWordHold(() => saleHoldOfPage({ cart: [], selling: !!finishing.value, answerLost: false, activeSession: activeSession.value }))
 
 onMounted(async () => {
   // A sale in progress would be lost (or, mid-completion, half-done) if the org menu reloaded
@@ -847,6 +955,7 @@ onMounted(async () => {
   printerReads.start()
   await Promise.all([fetchSessions(), fetchWarehouses()])
   bringLastSaleBack()
+  await lookKept()
   // The terminal is there from the next tick on, the cursor in its search.
   await nextTick()
   takesScans()

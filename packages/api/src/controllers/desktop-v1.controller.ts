@@ -33,6 +33,7 @@ import { outsideRequest } from 'db/home/request-context'
 import { tillSellsHere } from '../lib/till-receipts.js'
 import { yesParts } from '../lib/till-turn.js'
 import { requestDesktopUpdate } from '../websocket/desktop.js'
+import type { WordMade } from 'services/biz/desktop/till-turn-shut'
 import { onGiveBack } from '../websocket/till-give-back.js'
 import { logger } from 'services/logger'
 import { parseVersion } from 'services/biz/desktop/version'
@@ -224,9 +225,9 @@ export function installPrinterProof(): void {
 installPrinterProof()
 
 /** A holder's word, taken; an org whose home is elsewhere takes none, and the shell says it again. */
-async function takeWord(desktop: any, word: any): Promise<WordTaken> {
+async function takeWord(desktop: any, word: any, made?: WordMade): Promise<WordTaken> {
   try {
-    const taken = await takeTurnWord(String(desktop.orgId), desktop, word)
+    const taken = await takeTurnWord(String(desktop.orgId), desktop, word, undefined, made)
     await tellTills(String(desktop.orgId), taken.notify)
     const { notify: _told, ...answer } = taken
     return answer
@@ -584,8 +585,9 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
           if (!(e instanceof HomeElsewhereError)) throw e
         })
       }
-      // #1287: the holder's word of its turn, whatever the report's own order: it names its turn (row 90).
-      const turnTaken = word ? await takeWord(desktop, word) : null
+      // #1287: the holder's word of its turn, whatever the report's own order: it names its turn (row 90). #1724: which way
+      // back of that turn a `back_not_made` answers, its report says, by its number and the till's clock.
+      const turnTaken = word ? await takeWord(desktop, word, { seq: report.seq, clientTime: report.clientTime, skewMs: desktop.lastPresence?.clockSkewMs }) : null
       // FR-20.128: a way back to a shell that says no word of its turn ends by its report of the version it runs. Whether
       // the report is late, it judges itself: this route's own escape takes a late one once the till was away for 30 s.
       if (!word && report.appVersion) {

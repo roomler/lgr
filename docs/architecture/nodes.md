@@ -1830,7 +1830,8 @@ a server linked at Full). lgrai.app runs the move (`services/biz/move/move.servi
   session is open, no fiscal device printing, no job running; and every member has set a local
   password for the server, or the admin names each one who may arrive without it.
 - **What never moves to a store's server** (FR-25 §3.11): a company's books (`not_books`, an org whose
-  `settings.accounting.books.mode` is `books`), and payroll and people's personal data in an org of any
+  `settings.accounting.books.mode` is `books`, or a store whose books another org keeps, `branch`, that still
+  holds any of them, #1718), and payroll and people's personal data in an org of any
   mode (`personal_data_stays`, #1387): a `PersonalDataKey` row, or any document of the models that seal a
   person's data (`personal-data/sealed-paths.ts`: employees, contracts, absences, payroll runs, payslips),
   sealed or not, and leave balances and timesheets too: one list, `PERSONAL_DATA_MODELS`. The server refuses

@@ -168,6 +168,11 @@ export interface IPOSSession extends Document {
    * a record left behind never says "not sent" of a Z an older pod's close may have printed.
    */
   closeZUnsent?: Date
+  /**
+   * FR-20.135 (#1281): the keys of sales the till cancelled because no answer to them ever came. A request with one makes no
+   * sale in this session (`cash-register/cancel-sale.ts`). `done`: the till was told that there is none, and the trail says so.
+   */
+  refusedSales?: { key: string; at: Date; by: Types.ObjectId; done?: Date }[]
   createdAt: Date
   updatedAt: Date
 }
@@ -277,6 +282,10 @@ const posSessionSchema = new Schema<IPOSSession>(
     closeRequestHash: String,
     closeLeaseUntil: Date,
     closeZUnsent: Date,
+    refusedSales: {
+      type: [new Schema({ key: { type: String, required: true }, at: { type: Date, required: true }, by: { type: Schema.Types.ObjectId, ref: 'User' }, done: Date }, { _id: false })],
+      default: undefined,
+    },
   },
   { timestamps: true },
 )

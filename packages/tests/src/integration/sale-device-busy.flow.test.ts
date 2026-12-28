@@ -210,7 +210,7 @@ describe('a sale that was decided while its retry waited for the press before it
 
   it('the till lets it be pressed with no printer connected: nothing else ends a waiting whose printer stays away', async () => {
     const page = await Bun.file(`${import.meta.dir}/../../../web/src/modules/invoicing/pos/views/PosTerminalView.vue`).text()
-    expect(page).toContain(':disabled="cart.length === 0 || (saleBlocked && !answerLost)" :loading="loading" data-testid="complete-sale"')
+    expect(page).toContain(':disabled="cart.length === 0 || !!finishing || ((saleBlocked || !!unsure) && !answerLost)" :loading="loading" data-testid="complete-sale"')
   })
 })
 

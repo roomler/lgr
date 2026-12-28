@@ -58,7 +58,7 @@ import { deviceTotals } from './receipt-lines.js'
 import { movementLineValue } from '../line-rounding.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
 import { datedAsItPrints, isMoneyDocument, numberDayOf } from './dated-as-it-prints.js'
-import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, assertLeaseOurs, assertOurs, beginPrint, endFailed, keepDrawn, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, noFurther, notOverPrinted, printingLater, sameAttempt, withMemory } from './unsent-sale.js'
+import { giveWayToACancel, NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, assertLeaseOurs, assertOurs, beginPrint, endFailed, keepDrawn, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, noFurther, notOverPrinted, printingLater, sameAttempt, withMemory } from './unsent-sale.js'
 import { recordPrinted, recordUnproved } from './record-printed.js'
 import { takeBackReturned } from './storno-goods.js'
 import { giveWay, givingUp, putBackVoided, voidGivenUp } from './give-up.js'
@@ -724,8 +724,8 @@ function reachedDeviceOrDrawer(doc: any): boolean {
  * Nor is one another run numbered since, or one with a УНП, whoever drew it: that one stays as it is, for its retry or its session's close (#1617). ⚠ A
  * sale this run numbered before its turn does go, and leaves a gap of one in CS (accepted, #1349).
  */
-export async function rollBack(doc: any): Promise<void> {
-  const gone = await Invoice.deleteOne({ _id: doc._id, orgId: doc.orgId, ...noFurther(doc), 'register.unp': { $in: [null, ''] } }).exec()
+export async function rollBack(doc: any, only: Record<string, unknown> = {}): Promise<void> {
+  const gone = await Invoice.deleteOne({ _id: doc._id, orgId: doc.orgId, ...noFurther(doc), 'register.unp': { $in: [null, ''] }, ...only }).exec()
   if (!gone.deletedCount && await Invoice.exists({ _id: doc._id, orgId: doc.orgId }).exec()) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
   await discardPendingTransfers(String(doc.orgId), doc.register?.transfersToConfirm)
 }
@@ -743,8 +743,7 @@ export async function giveWayToTheClose(doc: any, read = doc): Promise<never> {
 }
 
 /**
- * Run whatever the sale has not done yet, then mark it complete. Refuses — after removing the
- * document — only what failed before the sale reached the device or the drawer.
+ * Run whatever the sale has not done yet, then mark it complete. Refuses — after removing the document — only what failed before the sale reached the device or the drawer.
  *
  * ⚠ A session takes nothing new unless it is open, and the door's read says nothing about the moment after
  * it. So a sale looks at its session once it is written, as the close looks at the session's documents once
@@ -756,6 +755,7 @@ export async function giveWayToTheClose(doc: any, read = doc): Promise<never> {
 export async function runSaleSteps(c: RegisterContext, id: string, opts: { finishing?: boolean; resumed?: boolean; kept?: boolean; leased?: any } = {}): Promise<any> {
   let doc: any = assertLeaseOurs(opts.leased, await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId) }).lean().exec())
   if (!doc) throw new RegisterRefusal(404, { message: 'Cash-register document not found' })
+  if (notStarted(doc)) await giveWayToACancel(doc, !!(opts.finishing || opts.resumed || opts.kept)) // FR-20.135, #1721
   if (!opts.finishing && notStarted(doc) && !(await sessionIsOpen(doc))) await (opts.kept ? keepUnsent : giveWayToTheClose)(doc)
 
   if (isPendingNumber(doc.invoiceNumber) && !numbersAfterStock(doc)) {

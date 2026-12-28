@@ -7,6 +7,24 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A late copy of "the way back was not made" ends no later way back (2026-12-28, FR-20.139, B57, #1724)
+
+**The requirement (FR-20.139):** a till's word that its way back was not made ends the yes it answers and no later one; a word that
+answers the yes that stands always ends it, also after the shell's report counter began again.
+
+A till's own turn keeps one name through several ways back. A press called off, then a second press or a failed check: a copy of the
+first `back_not_made`, held up on the line, came after the second yes was sealed. The hub ended that yes and let the till print, while
+its shell was about to close the port for the installer. Found by the verifier of B57 on the hub's real route; the chance was low, and
+no second till took the version by it.
+
+- The hub places the word by its report: late is one numbered below the second question of the yes that stands, and made before that
+  yes by the till's clock. It is acknowledged, and nothing is done. No shell changes.
+- The number alone was not enough. The shell keeps it in `turn-state.json`: on a disk that takes nothing the question and the word get
+  the same number, and without that file, or with an earlier one after a power cut, it is lower than a question already asked. Such
+  a word, taken as late, would leave a till that prints nothing, so in every doubt it counts.
+- A second question said again gives the yes its own number, a lower one too.
+- Held by `integration/till-turn-late-not-made.flow.test.ts`, and by a test of the shell's counter in `update.rs`.
+
 ## A Windows server that lost its fixed address says what brings it back (2026-12-27, FR-20.130, #1701)
 
 **The requirement (FR-20.130, a second part):** a Windows server whose fixed address another device had when the computer started says that
@@ -4664,4 +4682,50 @@ them reached the API. The page showed an error, and the cashier pressed again.
   A device read that never ended stopped all others: it is given up on after 45 seconds. A sign-in while a token was renewed sent the
   request as the other person: it is not sent. A sign-out is not sent again, so it ends in the 10 seconds it took before.
 - Tests: `unit/server-updating`, `unit/device-reads`, `idempotency-key-read.flow`, `ingress.rs` and `tunnel.rs`, `e2e/till-held-sale`, `e2e/pos-printer-gate`.
-- Not built here: a sale that outlives its page, and the devices of an API that was ended hard (steps 2 and 3).
+- Not built here: a sale that outlives its page (the next entry), and the devices of an API that was ended hard (step 3).
+
+## A sale whose answer has not come outlives its page (2026-12-27, FR-20.135, B50 step 2, #1281)
+
+The key and the basket of an unanswered sale were in the page's memory. Whoever reloaded, closed the window or restarted the till and rang
+the basket up again made a second sale with a second receipt.
+
+- **From the press until a final answer the sale is kept outside the page**: its key, its body, when it was pressed, and the ids of its org,
+  session and cashier. Behind a shop's server LGR Desktop keeps it on its disk (`kept_sale.rs`, one file a sale in `kept-sales` of the
+  shell's local directory, flushed before the sale is sent), at a path of its proxy that never goes to the server. A browser and a
+  desktop app of lgrai.app keep it in the page's storage.
+- **A page that starts with one** shows its basket held and says when it was sent; the next press sends the same key and body. If its
+  session is closed, or could not be read, it is a notice with "Complete Sale", which asks the server under that key. Another cashier is
+  told that there is one and cannot finish it. Another organisation is told nothing.
+- **Two windows**: both hold it, and the one that gets the answer frees the other (the browser's `storage` event).
+- **A full disk**: the page's storage, and if that is full too, the sale goes unkept, as all did before, and the question on leaving says the old words.
+- **An older shell** sends the page's question on to the server, whose answer is no list: the page's storage keeps the sale, by address.
+  An older page never asks a newer shell. What the page's storage holds is found after the shell is updated.
+- **An end is final** (review of step 2). A sale refused for good whose file LGR Desktop could not remove, because an antivirus held it, was offered by
+  the next page, and pressed there it was a second sale. The shell now tries for a third of a second, then writes the end beside the sale, and
+  every later read goes by that. The page keeps a mark of its own where the shell can do neither, and says it where that fails too.
+- **What cannot be told is said.** One unreadable file made the shell refuse all, and a shell slower than 2 seconds was taken for one that
+  keeps nothing: an empty till, without a word. Now the page says that a sale may have had no answer and where to look, asks on, and sends no
+  new sale until the shell has answered or the person has said that they looked. The bad file is put aside, not deleted.
+- **The customer left** (the hub's ruling, 2026-12-27). A button asks the server what became of the sale, by its key. Made: it is shown with its receipt's
+  state, and is reversed as any sale. Not made: the server writes the key on the session (`refusedSales`), so that a request that comes
+  late makes nothing, and the trail says it. No answer: nothing is let go. A sale in the middle of its booking is waited for, up to 10 seconds.
+- **A first answer of 500** that the sale's route did not give itself is no answer: it may come after the sale was written.
+- **A sale sent again after a re-seed** has the key of the archived one, and the import of the archive stopped at it for ever. It is that sale: the import
+  names it (`sent_again`) and goes on.
+- **Nothing throws it away but the answer.** It lies there in clear, for whoever has the till's Windows account: articles, quantities, prices, the
+  method, three ids. No name and no customer, for the till has none.
+- Known limit: a browser, and a desktop app of lgrai.app, write the page's storage to the disk within about a minute (measured in Chromium: gone at 45 seconds,
+  there at 65). A power cut or a killed app in that minute loses the kept sale; a reload or a closed window does not. LGR Desktop behind a shop's
+  server has it on the disk before the sale is sent.
+- Known limit: a sale the server can no longer answer for (the cashier's right taken away, the org moved) stays, held, until it can.
+- Tests: `unit/kept-sales`, `integration/cancel-sale`, `integration/kept-import`, `e2e/till-kept-sale`, `kept_sale.rs` and `proxy.rs`. No real till was restarted with one: the lane is owed.
+- **Left from its review** (2026-12-28, #1721). A sale written after its till was told "there is no such sale", by a request that died before its own look for
+  the refused key, stood, and a press from another window finished it with a receipt. Every later run asks for the key now (its retry before
+  it asks for the printer, its print, its session's close, a second cancel), and takes the sale away where a cancel had said that there is none. One
+  whose cancel found it stands. A server that died in the middle of a booking holds the till up to 2 minutes (its lease), and the words say so, and
+  that a reload does not help. "Session is closed" has a code (`session_closed`) and stands in the page's language. A sale with no number yet says
+  that, not `~pending:`. With the disk and the page's storage both full, a sale nothing had kept could be named as one that could not be taken away:
+  the shell is asked to remove only what it may have. And the three rules no test held have one each in `e2e/till-kept-sale`.
+- The e2e of the second cashier was red on the night of 2026-12-28 (#1723), by the test and not the till: it cleared the session under the
+  first cashier's running page, whose tab then signed itself out for good. A person who signs out by the button and in by the form reaches
+  the till, also when a refusal of the first one's question comes after the second signed in (walked in a browser).

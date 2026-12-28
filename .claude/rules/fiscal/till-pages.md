@@ -74,9 +74,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   guard runs for that. It also counts as work (`registerUnsavedCheck`), so a new build never reloads it away.
 
 - ⚠ **A lost answer** (`answerLost`, `isOutcomeUnknown`): the sale may exist. The question says so and
-  sends them to CR Sales first. It never says "not sold yet". ⚠ The idempotency key dies with the view, so
-  someone who leaves and rings the same basket again books a second sale (reproduced): that is what the
-  question is for. ⚠ The screen says it, never a toast (`saysLost` on the sale's and the close's call, #1496): an
+  sends them to CR Sales first. It never says "not sold yet". ⚠ The key outlives the view (the next
+  section), but a basket rung up again by hand is a new key and a second sale (reproduced): that is what the question is for. ⚠ The screen says it, never a toast (`saysLost` on the sale's and the close's call, #1496): an
   error toast stays until closed, so it covered the menu, said "Try again" and outlived the sale it doubted.
 
 - ⚠ **`server_unreachable` is LGR Desktop's word, never a server's** (`proxy.rs#unanswered`, `SHOP_SERVER_SILENT`): the shop's server the
@@ -136,6 +135,33 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   is gone takes the server's 302 by its URL. `/pos` stays a return root (`return-path.ts`). An org's old
   `OrgApp` row for `pos` is simply never read, whichever way it was set: `pos.*` alone decides who sees
   the till now.
+
+## A sale whose answer has not come outlives its page (FR-20.135, #1281)
+
+`web/.../pos/kept-sales.ts` is where it lies and whose it is, `use-kept-sale.ts` the page's half, `desktop/src-tauri/src/kept_sale.rs` the shell's.
+
+- ⚠ **Kept before it is sent, dropped only when `settle` says that the outcome is known.** Never for its age, a sign-out, another
+  person or another build: a sale lost here is rung up a second time.
+- ⚠ **And one that ended is never offered again**: refused for good and pressed once more, it is a second sale beside the one rung up
+  instead. A removal can fail (an antivirus holds the file), so the end is written beside the sale (`<key>.ended` on the shell's disk,
+  `lgr_ended_sale:` in the page's storage) and every read goes by it. Where neither works the page says so.
+- ⚠ **"Nothing is kept" is said only by a shell that answered.** One that is silent, or a sale that cannot be read, holds the pay button of a
+  NEW sale until a person says that they looked (`unsure`). A bad file is put aside (`<key>.unreadable`), never deleted, and hides no other.
+- ⚠ **"The customer left: cancel this sale" lets go only on the server's word** (`services/biz/cash-register/cancel-sale.ts`): made, and it is
+  shown; or not, and its key is refused for good (`POSSession.refusedSales`, 409 `sale_cancelled`). Each side writes first and looks
+  after: the cancel writes the key, then looks for the sale; a sale is inserted, then looks for its key (`unsent-sale.ts#giveWayToACancel`,
+  in `runSaleSteps`, before its number). A new way to insert a keyed till sale needs that look, and a new step before it must be undone by it.
+  Every later run of a sale not started asks again (a retry, a print, the close: `later`), for the request that wrote it may have died before its
+  look (#1721); then only `refusedSales.done` takes it away, for a cancel that found it told its till that it stands.
+  `integration/cancel-sale` plays every interleaving. An older server does not say `cancelsSales`, and the button is not there.
+- **A sale the shell refused is not asked to be removed** (`onItsDisk`): nothing of it is there, and a removal that cannot be confirmed is an alarm.
+  One whose answer did not come in time may be there, and is.
+- ⚠ **It goes again as it was sent** (`keptHere.body`), never summed anew from the basket: a changed rounding is another body, a new key.
+- ⚠ **The shell's disk only where the shell says that it keeps** (its GET answered `{ kept }`): an older one sends the question on to the
+  server. Then the page's storage, which is per address. Both are read at the start.
+- Only the same cashier in the same open session gets the basket back, held. Their sale of another session is a notice with a button, another
+  cashier's a notice without one, and another organisation's is not told. A new thing in `KeptSale` is on the till's disk until the
+  answer: no name, no customer.
 
 ## When the sale page reads its printer (FR-20.134, #1281)
 
