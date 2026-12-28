@@ -383,8 +383,11 @@ nightly run. Requires the Drive API enabled on the client's project.
 - ⚠ **A restore needs about seven times its rows in memory** (#1729, `restore-memory.ts#assertRowsFit`): a server without that
   refuses the inspection in words, where it was killed before. The upload goes to the disk and costs no memory, so its limit
   (1 GiB) says nothing of what can be restored: a pod of 2 GiB with 500 MB in use restores about 220 MB of rows.
-- ⚠ **An inspection or a restore outlives its connection** (300 s at lgrai.app, 30 s through an org's address): the page follows
+- ⚠ **An inspection or a restore outlives its connection** (255 s at lgrai.app, 30 s through an org's address): the page follows
   its `RestoreRun` to the end (`restore-follow.ts`), told from older ones by the ids it read before it asked, never by a clock.
+- ⚠ **A lost connection is not "nothing refused"** (`restore-insert.ts`): the driver throws the same `MongoBulkWriteError` for both, with
+  no `writeErrors` for the first. Only a unique index's refusal is counted; anything else ends the restore, and the way back waits for the
+  database and checks that every row of the safety copy is there (`putBack`).
 - ⚠ **A `running` RestoreRun may be dead** (`restore-alive.ts`): the run writes `aliveAt` every 5 s, and one silent for 90 s is told as
   `stopped` (`asTold`), never written so: a server that was only cut off from the database finishes it. Never call all of them dead when a
   server starts, since the old one of a rollout still works. A loop over a bundle's rows awaits `breather()`, or it holds back that

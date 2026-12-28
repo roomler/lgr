@@ -40,7 +40,6 @@ import { stat } from 'node:fs/promises'
 import { config, nodeRole } from 'config'
 import { mongoose } from 'db/connection'
 import { assertHomeIsHere } from 'db/home/home'
-import { withDerivedFields } from 'db/plugins/invoice-number-parts'
 import { lockLegalSeries, replaceRefusedHere } from '../home/series-lock.service.js'
 import { BackupRun, FiscalDevice, FiscalYear, Identity, Org, RestoreRun } from 'db/models'
 import { logger } from '../../logger/logger.js'
@@ -53,12 +52,10 @@ import { orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { copyCashRegisterOrg } from '../cash-register/copy-org.js'
 import { castForModel } from './restore-cast.js'
+import { insertDocs, putBack } from './restore-insert.js'
 import { assertRowsFit } from './restore-memory.js'
 import { assertOnlyRestore, breather, keepAlive } from './restore-alive.js'
 import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptWarning, sectionToWrite, untrustedPlan, withoutCredentials } from './restore-bounds.js'
-
-/** Documents per `insertMany`. Large enough to be worth batching, small enough to stay bounded. */
-const INSERT_BATCH = 500
 
 /** How many dangling paths are listed on the report before it stops naming them (FR-13.37). */
 const DANGLING_SAMPLE = 50
@@ -580,37 +577,6 @@ async function takeSafetyBundle(orgId: string): Promise<{
   }
 }
 
-/** Insert in bounded batches, unordered, counting what the unique indexes refused. */
-async function insertDocs(
-  modelName: string,
-  docs: any[],
-): Promise<{ inserted: number; conflicts: number }> {
-  const model = mongoose.models[modelName]
-  if (!model || !docs.length) return { inserted: 0, conflicts: 0 }
-  let inserted = 0
-  let conflicts = 0
-
-  for (let i = 0; i < docs.length; i += INSERT_BATCH) {
-    // #929: what this server derives (an invoice's running number) from the row, never as the bundle had it.
-    const batch = docs.slice(i, i + INSERT_BATCH).map(d => withDerivedFields(model.collection.collectionName, castForModel(modelName, d)))
-    try {
-      // `rawResult: false` + `ordered: false`: one document refused by a unique index must not stop the other 499.
-      // Bypassing validation is deliberate: these documents were valid when written, and a schema that has tightened
-      // since must not silently drop history on the way back in. The bundle's own checksums are the integrity story.
-      const res: any = await model.collection.insertMany(batch, { ordered: false })
-      inserted += res?.insertedCount ?? batch.length
-    } catch (e: any) {
-      // A bulk write error still inserts everything that did not conflict; the count of what
-      // landed is on the error, not the exception being an all-or-nothing signal.
-      inserted += e?.result?.nInserted ?? e?.insertedCount ?? 0
-      const writeErrors = e?.writeErrors || e?.result?.result?.writeErrors || []
-      conflicts += Array.isArray(writeErrors) ? writeErrors.length : 1
-      if (!writeErrors.length && !e?.result) throw e
-    }
-  }
-  return { inserted, conflicts }
-}
-
 /**
  * FR-13.35 — `Sequence` rows are never restored, only raised.
  *
@@ -752,9 +718,7 @@ async function rollbackFromSafety(
     const model = mongoose.models[name]
     if (!model) continue
     const docs = byCollection.get(name) || []
-    await model.collection.deleteMany({ orgId: new mongoose.Types.ObjectId(String(orgId)) })
-    const { inserted } = await insertDocs(name, docs)
-    notes.push(`${name}: ${inserted}`)
+    notes.push(`${name}: ${await putBack(name, orgId, docs)}`)
   }
   // A restore never deletes or changes a person, so the safety copy has nothing to put back for
   // them. What a rollback owes is removing the people THIS restore added, and nobody else.

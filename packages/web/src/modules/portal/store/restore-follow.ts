@@ -1,6 +1,6 @@
 /**
  * #1729: an inspection or a restore whose answer never came. The connection ends at the first proxy that waited long
- * enough (300 s at lgrai.app, less through an organisation's address) and the server works on, so the screen asks for the
+ * enough (255 s at lgrai.app, less through an organisation's address) and the server works on, so the screen asks for the
  * row it writes (`RestoreRun`) until that says how it ended, or the server says that it has stopped (`restore-alive.ts`).
  */
 export interface RestoreAsk {
