@@ -592,7 +592,7 @@ mod tests {
 
     async fn proven(shop: Shop) -> (Shop, u32) {
         shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::Window(s(60))), QUICK, PLENTY).unwrap();
-        let pid = shop.reaches("proven").await["pid"].as_u64().unwrap() as u32;
+        let pid = crate::standby::tests::known(shop.reaches("proven").await["pid"].as_u64().unwrap() as u32);
         shop.save(shop.marked());
         (shop, pid)
     }

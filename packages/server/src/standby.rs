@@ -663,11 +663,21 @@ const { appendFileSync, existsSync, readFileSync, rmSync } = require('node:fs')
 const tells = () => existsSync('tells.json') ? JSON.parse(readFileSync('tells.json', 'utf8')) : {}
 let paused = false, serves = false, stopped = 0
 setInterval(() => { if (existsSync('dies.txt')) { appendFileSync('gone.txt', '1'); process.exit(9) } }, 50)
-// It serves from now on. Two that do at one time are written down.
+// It serves from now on. Two that do at one time are written down, each by its pid and its birth: Windows gives the pid of a
+// process that is gone to another program within seconds.
 const begins = () => {
-  const alive = p => { try { process.kill(p, 0); return true } catch { return false } }
-  for (const p of existsSync('../../serve.txt') ? readFileSync('../../serve.txt', 'utf8').split(' ').filter(Boolean).map(Number) : []) if (p !== process.pid && alive(p)) appendFileSync('../../two.txt', p + '+' + process.pid + ' ')
-  appendFileSync('../../serve.txt', process.pid + ' ')
+  const born = p => {
+    if (process.platform !== 'win32') { try { process.kill(p, 0); return '1' } catch { return '' } }
+    const { dlopen } = require('bun:ffi')
+    const k = dlopen('kernel32.dll', { OpenProcess: { args: ['u32', 'i32', 'u32'], returns: 'ptr' }, GetProcessTimes: { args: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr'], returns: 'i32' }, GetExitCodeProcess: { args: ['ptr', 'ptr'], returns: 'i32' }, CloseHandle: { args: ['ptr'], returns: 'i32' } }).symbols
+    const h = k.OpenProcess(0x1000, 0, p), at = new BigUint64Array(4), code = new Uint32Array(1)
+    if (!h) return ''
+    const runs = k.GetExitCodeProcess(h, code) && code[0] === 259 && k.GetProcessTimes(h, at, at.subarray(1), at.subarray(2), at.subarray(3))
+    k.CloseHandle(h)
+    return runs ? String(at[0]) : ''
+  }
+  for (const [p, was] of existsSync('../../serve.txt') ? readFileSync('../../serve.txt', 'utf8').split(' ').filter(Boolean).map(w => w.split(':')) : []) if (Number(p) !== process.pid && was && born(Number(p)) === was) appendFileSync('../../two.txt', p + '+' + process.pid + ' ')
+  appendFileSync('../../serve.txt', process.pid + ':' + born(process.pid) + ' ')
   serves = true
 }
 appendFileSync('starts.txt', process.pid + ' ')
@@ -876,7 +886,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
             // With the secret it has now: another one than its first once it moved (#1642).
             let secret = self.sup.serving().api().filter(|api| api.front.socket == self.serving.socket).map_or(self.serving.secret.clone(), |api| api.front.secret);
             let (_, body) = crate::control::call(&self.serving.socket, &secret, "GET", "/status", s(5)).await.ok()?;
-            serde_json::from_str::<serde_json::Value>(&body).ok()?["pid"].as_u64()
+            serde_json::from_str::<serde_json::Value>(&body).ok()?["pid"].as_u64().map(|pid| u64::from(known(pid as u32)))
         }
 
         pub fn plan(&self, does: &str, steps: StepsFor) -> Plan {
@@ -950,23 +960,61 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         panic!("not reached: {what}");
     }
 
-    pub(crate) fn alive(pid: u32) -> bool {
+    std::thread_local! {
+        /// The births of the processes this test knows by their pids, each a test's thread's own.
+        static BORN: std::cell::RefCell<std::collections::HashMap<u32, u64>> = Default::default();
+    }
+
+    /// `pid` is a process this test started, and runs now.
+    pub(crate) fn known(pid: u32) -> u32 {
+        if let Some(at) = born(pid) {
+            BORN.with(|b| b.borrow_mut().insert(pid, at));
+        }
+        pid
+    }
+
+    /// When the process began that runs under `pid`; None when none does. 1 where a pid is not given again within a test.
+    ///
+    /// ⚠ On Windows not that it can be opened: one that has exited is seen for as long as anyone holds a handle of it. It runs
+    /// while it has no exit code.
+    fn born(pid: u32) -> Option<u64> {
         #[cfg(target_os = "macos")]
-        return unsafe { libc::kill(pid as i32, 0) } == 0;
+        {
+            (unsafe { libc::kill(pid as i32, 0) } == 0).then_some(1)
+        }
         #[cfg(target_os = "linux")]
-        return crate::preflight::used_by(pid).is_some();
-        // ⚠ Not that it can be opened: one that has exited is seen for as long as anyone holds a handle of it, a virus scan's for
-        // a moment too. It runs while it has no exit code.
+        {
+            crate::preflight::used_by(pid).map(|_| 1)
+        }
         #[cfg(windows)]
         unsafe {
-            use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-            use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+            use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
+            use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            let mut code = 0;
-            let runs = !process.is_null() && GetExitCodeProcess(process, &mut code) != 0 && code == STILL_ACTIVE as u32;
+            if process.is_null() {
+                return None;
+            }
+            let (mut code, mut at, mut unused): (u32, FILETIME, [FILETIME; 3]) = std::mem::zeroed();
+            let [exit, kernel, user] = &mut unused;
+            let runs = GetExitCodeProcess(process, &mut code) != 0 && code == STILL_ACTIVE as u32 && GetProcessTimes(process, &mut at, exit, kernel, user) != 0;
             CloseHandle(process);
-            runs
+            runs.then(|| u64::from(at.dwHighDateTime) << 32 | u64::from(at.dwLowDateTime))
         }
+    }
+
+    /// ⚠ Windows gives the pid of a process that is gone to another program within seconds: one this test knows is alive only
+    /// as the process it was.
+    pub(crate) fn alive(pid: u32) -> bool {
+        born(pid).is_some_and(|at| BORN.with(|b| b.borrow().get(&pid).is_none_or(|was| *was == at)))
+    }
+
+    /// FR-20.140: another process that has the pid of one that is gone is not that one.
+    #[test]
+    fn a_pid_given_to_another_process_is_not_the_one_that_had_it() {
+        let me = std::process::id();
+        assert!(alive(known(me)));
+        BORN.with(|b| b.borrow_mut().insert(me, 7));
+        assert!(!alive(me));
     }
 
     /// FR-20.140: a process that has exited is not alive, though this test still holds it.
@@ -992,7 +1040,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
     }
 
     fn pid_of(report: &serde_json::Value) -> u32 {
-        report["pid"].as_u64().unwrap() as u32
+        known(report["pid"].as_u64().unwrap() as u32)
     }
 
     #[tokio::test]

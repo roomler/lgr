@@ -108,7 +108,7 @@ impl Served {
             let s = self.shop.sup.status_with_api().await;
             s["apiVersion"] == v && s["api"]["as"][0] == v
         }).await;
-        assert!(!self.root.versions().join("two.txt").exists(), "never two at once");
+        assert!(!self.root.versions().join("two.txt").exists(), "never two at once: {:?}", std::fs::read_to_string(self.root.versions().join("two.txt")));
     }
 
     fn tells(&self, v: &str, what: serde_json::Value) {
