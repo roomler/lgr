@@ -16,8 +16,6 @@ export interface FencedTally { broughtIn: number; here: number; person: number; 
 export interface FencedOther { coll: string; outcome: string; reason: string; n: number; names: string[] }
 /** How far an import is: documents with an outcome, and the files, while they are unpacked (#1690). */
 export interface FencedProgress { done: number; of: number; files: { done: number; of: number } | null }
-/** A file that did not fit the export; `here`: lgrai.app holds it all the same. The server's own list has no `here`. */
-export interface LeftOutFile { path: string; size: number; coll: string; name?: string; here?: boolean }
 export interface FencedExportRow {
   id: string
   nodeId: string
@@ -26,6 +24,8 @@ export interface FencedExportRow {
   state: 'receiving' | 'received' | 'refused'
   /** #1690: refused by its size alone, with nothing of it taken. */
   tooLarge?: boolean
+  /** #1690: lgrai.app's disk had no room for the last piece of it. */
+  noRoom?: boolean
   size: number
   received: number
   receivedAt: string | null
@@ -47,10 +47,10 @@ export function sizeWords(bytes: number, format: (n: number, opts?: { maxDecimal
   return mb >= 1024 ? `${format(mb / 1024, { maxDecimals: 1 })} GB` : `${format(Math.max(1, Math.round(mb)))} MB`
 }
 
-/** The card's first words. ⚠ "Everything arrived" only when every file did too (#1690). */
+/** The card's first words. ⚠ "Everything arrived" only when every file did too, and "none of it is written" only before the import (#1690). */
 export function introOf(ex: Pick<FencedExportRow, 'tooLarge' | 'import' | 'summary'>): string {
   if (ex.tooLarge) return 'servers.fenced.tooLarge'
-  return `servers.fenced.intro${ex.import?.state === 'done' ? 'Imported' : ''}${ex.summary?.leftOut ? 'LeftOut' : ''}`
+  return `servers.fenced.intro${!ex.import ? '' : ex.import.state === 'done' ? 'Imported' : 'Running'}${ex.summary?.leftOut ? 'LeftOut' : ''}`
 }
 
 /** How far a running import is, a line each. */
@@ -60,17 +60,16 @@ export function progressLines(p: FencedProgress | null | undefined, t: Translate
   return [say('progress', p), ...(p.files ? [say('files', p.files)] : [])]
 }
 
-/**
- * The files that did not fit, as a CSV that Excel opens in the reader's language: it parts columns by `;` where a comma is the decimal
- * mark. A name that begins as a formula is text.
- */
-export function leftOutCsv(files: readonly LeftOutFile[], t: Translate, te: Has, locale: string): string {
-  const parted = locale.startsWith('en') ? ',' : ';'
-  const cell = (v: string | number) => `"${String(v).replace(/^(?=[=+\-@\t\r])/, "'").replaceAll('"', '""')}"`
-  const here = files.some(f => f.here !== undefined)
-  const head = ['name', 'kind', 'size', 'path', ...(here ? ['here'] : [])].map(k => t(`servers.fenced.leftOutColumns.${k}`))
-  const rows = files.map(f => [f.name ?? '', kindWords(f.coll, t, te), f.size, f.path, ...(here ? [t(f.here ? 'common.yes' : 'common.no')] : [])])
-  return `\uFEFF${[head, ...rows].map(r => r.map(cell).join(parted)).join('\r\n')}\r\n`
+/** The words of the list of files that did not fit, which the server makes (`left-out-sheet.ts`). */
+export function leftOutLabels(t: Translate, te: Has): Record<string, string> {
+  const of = (group: string, keys: readonly string[], as: string) => Object.fromEntries(keys.map(k => [`${as}${k}`, t(`servers.fenced.${group}.${k}`)]))
+  return {
+    title: t('servers.fenced.leftOutList'),
+    ...of('leftOutColumns', ['name', 'kind', 'size', 'path', 'here', 'how'], ''),
+    ...Object.fromEntries(['docfiles', 'files'].map(k => [`kind.${k}`, kindWords(k, t, te)])),
+    ...of('leftOutHere', ['this', 'older', 'another', 'none'], 'here.'),
+    ...of('leftOutWay', ['upload', 'newer', 'compare', 'disk', 'nothing'], 'how.'),
+  }
 }
 
 /** The import's result in two lines: the four numbers, and what needs nobody, only when there is some. */

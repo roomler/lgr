@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
@@ -706,7 +706,18 @@ describe('the audited import of a fenced export (FR-20.84)', () => {
       .filter(e => e.isFile() && !String(e.name).startsWith('fenced-')).map(e => join(e.parentPath, e.name))
       .map(f => [f.split(orgId)[1]!.replaceAll('\\', '/'), sha(readFileSync(f))]).sort())
     const atSite = (orgId: string, n: number) => Array.from({ length: n }, (_, i) => `/docs/2026-10-27/paper-${String(i).padStart(3, '0')}.jpg`).map(p => [p, sha(readFileSync(join(root, 'site', orgId, ...p.slice(1).split('/'))))])
-    const beside = (w: { orgId: string }) => readdirSync(join(root, 'global', w.orgId, 'docs', 'fenced')).filter(f => !f.endsWith('.zst') && !f.endsWith('.left-out.jsonl'))
+    /** The files put apart, by their size. */
+    const apartOf = (orgId: string) => {
+      const fenced = join(root, 'global', orgId, 'docs', 'fenced')
+      const dir = join(fenced, readdirSync(fenced).find(f => f.endsWith('.files'))!)
+      return { dir, files: readdirSync(dir).filter(f => f.length === 64).map(f => join(dir, f)).sort() }
+    }
+    const beside = (w: { orgId: string }) => readdirSync(join(root, 'global', w.orgId, 'docs', 'fenced')).filter(f => !/\.(zst|(left-out|carried)\.jsonl)$/.test(f))
+    /** Passes of one document each, until the files are apart and one of them is in its place. */
+    const unpacked = async (w: Awaited<ReturnType<typeof world>>) => {
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      for (let i = 0; i < 60 && !(await FencedImportItem.countDocuments({ exportId: w.ex._id, coll: 'docfiles' })); i++) await fencedImportTick(new Date(), 1)
+    }
 
     it('reads the files of the export once, whatever the passes: a later one takes nothing from them again (#1690)', async () => {
       const w = await world({ more: papers(12, 200_000, 3) })
@@ -826,6 +837,77 @@ describe('the audited import of a fenced export (FR-20.84)', () => {
       expect(Object.entries(onDisk(w.orgId)).filter(([p]) => p.includes('paper-'))).toEqual(atSite(w.orgId, 6) as any)
       expect(await FencedImportItem.countDocuments({ exportId: w.ex._id, reason: 'file_conflict' })).toBe(0)
     }, 120_000)
+
+    it('the power goes right after the files were unpacked: what had not reached the disk is lost, and none of it was called whole (#1690)', async () => {
+      const w = await world({ more: papers(6, 60_000) })
+      // A power cut keeps the bytes of a file that was synced; of any other the name alone.
+      const synced = new Set<bigint>()
+      const order: string[] = []
+      disk.sync = async (fh) => {
+        synced.add((await fh.stat({ bigint: true })).ino)
+        await room.sync(fh)
+        order.push('file')
+      }
+      disk.syncDir = async (dir) => {
+        await room.syncDir(dir)
+        order.push(dir.endsWith('.files') ? 'apart' : dir.split(/[\\/]/).pop()!)
+      }
+      await unpacked(w)
+      // Seven files, their names, the mark and its name; then the one put in its place, before its row said so.
+      expect(order).toEqual([...Array(7).fill('file'), 'apart', 'file', 'apart', '2026-10-27', 'docs'])
+      const { files } = apartOf(w.orgId)
+      expect(files).toHaveLength(6)
+      for (const f of files) if (!synced.has(statSync(f, { bigint: true }).ino)) truncateSync(f, 0)
+      await runToEnd(w.ex._id)
+      expect(Object.entries(onDisk(w.orgId)).filter(([p]) => p.includes('paper-'))).toEqual(atSite(w.orgId, 6) as any)
+    }, 120_000)
+
+    it('a file put apart that is empty, short or not the one the export has is never put in its place: it is unpacked again (#1690)', async () => {
+      const w = await world({ more: papers(8, 60_000) })
+      await unpacked(w)
+      const { files } = apartOf(w.orgId)
+      truncateSync(files[1]!, 0)
+      truncateSync(files[3]!, 59_999)
+      writeFileSync(files[5]!, randomBytes(statSync(files[5]!).size))
+      rmSync(files[6]!)
+      await runToEnd(w.ex._id)
+      expect(Object.entries(onDisk(w.orgId)).filter(([p]) => p.includes('paper-'))).toEqual(atSite(w.orgId, 8) as any)
+      expect(sha(readFileSync(join(root, 'global', ...w.rel.split('/'))))).toBe(sha(w.content))
+      expect(await FencedImportItem.countDocuments({ exportId: w.ex._id, coll: 'docfiles', outcome: 'imported', reason: { $exists: false } })).toBe(9)
+      expect(beside(w)).toEqual([])
+    }, 120_000)
+
+    it('the room the files need is asked for before the first is unpacked, without those that are here already (#1690)', async () => {
+      const w = await world({ more: papers(4, 60_000) })
+      const at = join(root, 'global', w.orgId, 'docs', '2026-10-27', 'paper-000.jpg')
+      mkdirSync(dirname(at), { recursive: true })
+      writeFileSync(at, readFileSync(join(root, 'site', w.orgId, 'docs', '2026-10-27', 'paper-000.jpg')))
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      let writes = 0
+      disk.write = (fh, bytes, pos) => {
+        writes++
+        return room.write(fh, bytes, pos)
+      }
+      // Three of 60,000 bytes and one of 2,000, in blocks of 4,096.
+      const needs = 3 * 61_440 + 4096
+      disk.free = async () => needs - 1
+      await fencedImportTick()
+      expect(writes).toBe(0)
+      expect((await FencedExport.findById(w.ex._id).lean() as any).import).toMatchObject({ state: 'running', error: 'no_room' })
+      expect(beside(w)).toEqual([])
+      disk.free = async () => needs
+      await fencedImportTick(new Date(Date.now() + 11 * 60_000))
+      await runToEnd(w.ex._id)
+      expect(Object.entries(onDisk(w.orgId)).filter(([p]) => p.includes('paper-'))).toEqual(atSite(w.orgId, 4) as any)
+    }, 120_000)
+
+    it('an export that arrived before what it carries was kept beside it is imported the same (#1690)', async () => {
+      const w = await world({ more: papers(3, 5000) })
+      rmSync(`${fencedExportPath(w.orgId, String(w.ex.moveId))}.carried.jsonl`)
+      await run(w)
+      expect(Object.entries(onDisk(w.orgId)).filter(([p]) => p.includes('paper-'))).toEqual(atSite(w.orgId, 3) as any)
+      expect(readdirSync(join(root, 'global', w.orgId, 'docs', 'fenced'))).toHaveLength(1)
+    }, 60_000)
 
     it('a file already in its place is not put on the disk a second time, and other bytes there are a conflict (#1690)', async () => {
       const w = await world({ more: papers(3, 5000) })

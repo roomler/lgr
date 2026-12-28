@@ -9,6 +9,8 @@ import { preflightPromote, promote } from 'services/biz/move/promote.service'
 import { preflightReseed, startReseed } from 'services/biz/move/reseed.service'
 import { fencedExportsOf, leftOutFilesOf } from 'services/biz/move/fenced-export.service'
 import { requestFencedImport } from 'services/biz/move/fenced-import.service'
+import { leftOutSheet } from 'services/biz/move/left-out-sheet'
+import { getRepos } from 'services/context'
 import { rewelcomeNode } from '../websocket/uplink.js'
 
 /**
@@ -192,11 +194,12 @@ export const moveController = new Elysia({ prefix: '/org/:orgId/moves' })
   /** #1690: each file that did not fit that export and stayed on the server, for the list a person downloads. */
   .get(
     '/fenced-exports/:exportId/left-out',
-    async ({ params: { orgId, exportId }, user, status }) => {
+    async ({ params: { orgId, exportId }, query, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
       try {
-        return { files: await leftOutFilesOf(orgId, exportId) }
+        const list = await leftOutFilesOf(orgId, exportId)
+        return await leftOutSheet(list, { orgName: (await getRepos().orgs.findById(orgId))?.name ?? '', labels: query.labels })
       } catch (e) {
         return fail(status, e)
       }

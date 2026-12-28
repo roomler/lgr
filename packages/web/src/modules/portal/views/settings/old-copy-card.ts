@@ -47,7 +47,7 @@ export interface OldCopy {
   open?: OldCopyRequest | null
   last?: OldCopyRequest | null
   /** #1690: the export of what the organization did here after lgrai.app took it over. */
-  sent?: { state: 'no_room' | 'sending' | 'sent' | 'refused'; size: number; leftOut?: { files: number; bytes: number } | null } | null
+  sent?: { state: 'no_room' | 'no_room_there' | 'sending' | 'sent' | 'refused'; size: number; leftOut?: { files: number; bytes: number } | null } | null
 }
 
 /** The refusals the page says in its own words. Any other says the server's message. */

@@ -7,6 +7,8 @@ import { InspectionError, inspectionOf, inspectionView, setInspection } from 'se
 import { cloudKeptOf, keptOf, requestCloudKeptImport, requestKeptImport } from 'services/biz/move/kept-import.service'
 import { oldCopyHere, oldCopyState, oldCopyView, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
 import { fencedLeftHere, fencedSentOf } from 'services/biz/move/fenced-send'
+import { leftOutSheet } from 'services/biz/move/left-out-sheet'
+import { getRepos } from 'services/context'
 import { MoveError } from 'services/biz/move/move.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { thisNode } from 'db/home/home'
@@ -157,11 +159,11 @@ export const serverStatusController = new Elysia({ prefix: '/org/:orgId/server' 
   // #1690: each file of a replaced organization that did not fit its export and is only here.
   .get(
     '/old-copy/left-out',
-    async ({ params: { orgId }, user, status }) => {
+    async ({ params: { orgId }, query, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (nodeRole() !== 'master') return status(404, { message: 'This page is on the organization\'s server' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
-      return { files: await fencedLeftHere(orgId) }
+      return leftOutSheet(await fencedLeftHere(orgId), { orgName: (await getRepos().orgs.findById(orgId))?.name ?? '', labels: query.labels })
     },
     { isSignIn: true },
   )

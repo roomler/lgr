@@ -34,8 +34,6 @@
  */
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, rename } from 'node:fs/promises'
-import { dirname } from 'node:path'
 import type { ClientSession, mongo } from 'mongoose'
 import type { IStockMovement } from 'dal/entities'
 import { nodeRole } from 'config'
@@ -60,10 +58,10 @@ import { numberYear } from '../org-day.js'
 import { announceMovementConfirmed, confirmMovement, MovementClaimedError, unclaimedMovement } from '../warehouse.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { fencedDocOf, fencedExportPath, fencedLines } from './fenced-export.service.js'
-import { apartFile, dropApart, isNoRoom, putApart } from './fenced-files.js'
+import { dropApart, inPlace, intoPlace, isNoRoom, NotWholeError, putApart, type Apart } from './fenced-files.js'
 import { judgeLeft, legalDocOf, nameOf, namesOf, stockOfSale, unchanged, type LeftItem } from './fenced-judge.js'
 import { APPLIED, heldAtPromotion, keyOf, type HeldAtPromotion } from './promotion-held.service.js'
-import { fileSha256, moveCollections } from './move-bundle.js'
+import { moveCollections } from './move-bundle.js'
 import { MoveError } from './move.service.js'
 import { UNPROVED_STORNO_STATES } from '../cash-register/counting.js'
 import { returnStornoStock } from '../cash-register/storno-return.js'
@@ -592,24 +590,21 @@ function fileOf(coll: string, doc: Doc): string | null {
 }
 
 /**
- * A document row and its file, moved from where the export's files were put apart (`dir`) to where the row says; a file there with other
+ * A document row and its file, moved from where the export's files were put apart to where the row says; a file there with other
  * bytes is not overwritten. ⚠ A pass killed after the move finds it in place, and nothing apart: it is in, as the row will say.
  */
-async function importDocument(ctx: Ctx, coll: string, doc: Doc, dir: string | null): Promise<Outcome> {
+async function importDocument(ctx: Ctx, coll: string, doc: Doc, apart: Apart | null): Promise<Outcome> {
   const rel = fileOf(coll, doc)
   let note: string | undefined
   // ⚠ Before its bytes: one deleted here leaves no file behind either.
   const gone = (await db().collection(coll).findOne({ _id: doc._id }, { projection: { _id: 1 } })) ? null : await deletedHere(ctx, coll, doc)
   if (gone) return gone
   if (rel) {
-    const abs = resolveStored(rel, ctx.orgId)
-    const from = dir ? apartFile(dir, rel) : ''
-    const came = existsSync(from)
-    if (existsSync(abs)) {
-      if (came && await fileSha256(abs) !== await fileSha256(from)) return skipped('file_conflict', `${rel} holds other bytes on lgrai.app`)
-    } else if (came) {
-      await mkdir(dirname(abs), { recursive: true })
-      await rename(from, abs)
+    const came = apart?.carried.get(rel)
+    if (existsSync(resolveStored(rel, ctx.orgId))) {
+      if (came && !(await inPlace(came, ctx.orgId))) return skipped('file_conflict', `${rel} holds other bytes on lgrai.app`)
+    } else if (apart && came) {
+      await intoPlace(apart, came, ctx.orgId)
     } else {
       note = 'without_file'
     }
@@ -777,13 +772,13 @@ export async function runImportBatch(row: any, hold: Hold, forMs = IMPORT_TICK_M
    */
   const apart = once(async () => {
     let saidAt = 0
-    const dir = await putApart(path, row.sha256, ctx.orgId, hold.ask, async (files) => {
+    const files = await putApart(path, row.sha256, ctx.orgId, hold.ask, async (n) => {
       if (Date.now() - saidAt < SAY_MS) return
       saidAt = Date.now()
-      await hold.apart(files)
+      await hold.apart(n)
     })
     if (saidAt || typeof row.import.apart === 'number') await hold.apart(null)
-    return dir
+    return files
   })
   /** Rows of documents, each with its file. */
   const bringFiles = async (rows: Array<{ coll: string; doc: Doc }>) => {
@@ -792,10 +787,10 @@ export async function runImportBatch(row: any, hold: Hold, forMs = IMPORT_TICK_M
       for (const doc of await open(coll, rows.filter(r => r.coll === coll).map(r => r.doc))) waiting.push({ coll, doc })
     }
     // Read only when a row waits for a file.
-    const dir = waiting.some(r => fileOf(r.coll, r.doc)) ? await apart() : null
+    const from = waiting.some(r => fileOf(r.coll, r.doc)) ? await apart() : null
     for (const r of waiting) {
       if (processed && Date.now() > until) return false
-      await one(r.coll, r.doc, () => importDocument(ctx, r.coll, r.doc, dir))
+      await one(r.coll, r.doc, () => importDocument(ctx, r.coll, r.doc, from))
     }
     return true
   }
@@ -949,10 +944,11 @@ export async function fencedImportTick(now = new Date(), forMs = IMPORT_TICK_MS)
       logger.warn(about, 'Fenced import: another process went on with it')
       return 0
     }
-    // A movement somebody confirms just now: nothing is wrong, and nothing is said.
-    const waits = e instanceof MovementClaimedError
+    // A movement somebody confirms just now, a file that is unpacked again: nothing is wrong with the export, and nothing is said.
+    const waits = e instanceof MovementClaimedError || e instanceof NotWholeError
     const noRoom = isNoRoom(e)
-    if (waits) logger.info({ ...about, movement: e.movementNumber }, 'Fenced import: waits for a movement that is being confirmed')
+    if (e instanceof NotWholeError) logger.warn({ ...about, err: e.message }, 'Fenced import: a file was not whole on this disk; the next tick unpacks it again')
+    else if (e instanceof MovementClaimedError) logger.info({ ...about, movement: e.movementNumber }, 'Fenced import: waits for a movement that is being confirmed')
     else logger.error({ ...about, err: e?.message ?? String(e) }, 'Fenced import: a pass failed; it goes on at the next tick')
     await FencedExport.updateOne(ours, { $set: { 'import.leaseUntil': noRoom ? new Date(Date.now() + ROOM_WAIT_MS) : null, ...(noRoom ? { 'import.apart': null } : {}), ...(waits ? {} : { 'import.error': noRoom ? 'no_room' : String(e?.message ?? e).slice(0, 2000) }) } })
     return 0

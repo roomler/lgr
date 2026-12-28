@@ -7,20 +7,20 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
-import { triggerBlobDownload } from 'ui-shared/composables/useInvoicingExport'
+import { decodeBlobError, filenameFromDisposition, triggerBlobDownload } from 'ui-shared/composables/useInvoicingExport'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
-import { leftOutCsv } from './fenced-exports'
+import { leftOutLabels } from './fenced-exports'
 
 const props = defineProps<{ url: string }>()
-const { t, te, locale } = useI18n()
+const { t, te } = useI18n()
 const { showSnackbar } = useSnackbar()
 const busy = ref(false)
 
 async function download() {
   busy.value = true
   try {
-    const { files } = (await httpClient.get(props.url)).data
-    triggerBlobDownload(new Blob([leftOutCsv(files, t, te, String(locale.value))], { type: 'text/csv;charset=utf-8' }), 'lgr-files.csv')
+    const res = await httpClient.get(props.url, { params: { labels: JSON.stringify(leftOutLabels(t, te)) }, responseType: 'blob' }).catch(decodeBlobError)
+    triggerBlobDownload(res.data, filenameFromDisposition(res.headers['content-disposition']) || 'lgr-files.xlsx')
   } catch (e: any) {
     showSnackbar(e?.response?.data?.message ?? t('common.operationFailed'), 'error')
   } finally {

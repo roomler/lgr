@@ -143,6 +143,21 @@ async function putMissingBack(orgId: string, doc: IDocFile, bytes: Uint8Array): 
   return true
 }
 
+/**
+ * #1690: the document whose file these bytes are, when it is here without it: its server's export had no room for the file. Found by its
+ * content, as the type and number it has now can be ones OCR gave it, which its name does not say. Of several, the one the name says
+ * (`named`), then one uploaded under that name.
+ */
+async function lackingItsFile(orgId: string, checksum: string, name: string, named: IDocFile | null): Promise<IDocFile | null> {
+  const lacking: IDocFile[] = []
+  for (const doc of await DocFile.find({ orgId, currentChecksum: checksum, archived: { $ne: true }, isActive: { $ne: false } })) {
+    let abs: string
+    try { abs = resolveStored(doc.currentPath, orgId) } catch { continue /* a path that is no place here: not a file to put back */ }
+    if (!(await exists(abs))) lacking.push(doc)
+  }
+  return lacking.find(d => named && String(d._id) === String(named._id)) ?? lacking.find(d => d.originalName === name) ?? lacking[0] ?? null
+}
+
 /** Store one uploaded file: file it by date, version any prior copy, upsert DocFile, audit. */
 export async function storeDocument(
   orgId: string,
@@ -176,13 +191,14 @@ export async function storeDocument(
   const family = TYPE_FAMILY[meta.docType] ?? [meta.docType]
   const existing = await DocFile.findOne({ orgId, docType: { $in: family }, docNumber: meta.docNumber })
 
+  const lacking = await lackingItsFile(orgId, checksum, safeName, existing)
+  if (lacking && await putMissingBack(orgId, lacking, new Uint8Array(buf))) {
+    createAuditEntry({ orgId, userId, action: 'upload', module: 'files', entityType: 'DocFile', entityId: String(lacking._id), entityName: safeName, correlationId: opts.correlationId, ipAddress: opts.ip, userAgent: opts.ua, changes: [{ field: 'result', oldValue: null, newValue: 'its file was missing, and is back in its place' }] })
+    return { docFile: lacking, isNew: false, replacedVersion: null, duplicate: false, restored: true, updated: false, staleBooking: isStaleBooking(lacking) }
+  }
+
   // Identical re-upload → no-op (still audited so the attempt is visible).
   if (existing && existing.currentChecksum === checksum) {
-    // #1690: a document can be here without its file, as its server's export had no room for it: these bytes are that file.
-    if (await putMissingBack(orgId, existing, new Uint8Array(buf))) {
-      createAuditEntry({ orgId, userId, action: 'upload', module: 'files', entityType: 'DocFile', entityId: String(existing._id), entityName: safeName, correlationId: opts.correlationId, ipAddress: opts.ip, userAgent: opts.ua, changes: [{ field: 'result', oldValue: null, newValue: 'its file was missing, and is back in its place' }] })
-      return { docFile: existing, isNew: false, replacedVersion: null, duplicate: false, restored: true, updated: false, staleBooking: isStaleBooking(existing) }
-    }
     createAuditEntry({ orgId, userId, action: 'upload', module: 'files', entityType: 'DocFile', entityId: String(existing._id), entityName: safeName, correlationId: opts.correlationId, ipAddress: opts.ip, userAgent: opts.ua, changes: [{ field: 'result', oldValue: null, newValue: 'duplicate (identical checksum)' }] })
     return { docFile: existing, isNew: false, replacedVersion: null, duplicate: true, restored: false, updated: false, staleBooking: isStaleBooking(existing) }
   }

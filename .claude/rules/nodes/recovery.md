@@ -296,8 +296,11 @@ the server: `move-worker.service.ts#reseedHere`.
 - ⚠ **An export's files are read once** (`fenced-files.ts#putApart`, #1690): into a folder beside it, named by its sha256, from which every pass takes them.
   zstd has no way into its middle, so a pass that looked for a file in the export read gigabytes from the start: one document a pass, for days. `fencedLines`
   with `files` belongs to that reading alone. A file goes to its place by a rename, never by a write: a full disk or a kill leaves no cut file.
-- ⚠ **A full disk says nothing of a document or of an export** (`isNoRoom`): the import waits (`import.error: 'no_room'`), a chunk stays uncounted, a check is made
-  again. ⚠ `fh.write` on a disk that fills takes a part and reports no error: `writeAll`.
+- ⚠ **A rename is not on the disk, and neither are the bytes under it**: sync the file before its name, the folder before its `whole` mark, a file's place before its row
+  (`disk.sync`, `disk.syncDir`). A cut had left 299 empty files that passed for whole. Only `intoPlace` puts one in its place: it checks size and hash first.
+- ⚠ **What lgrai.app has of a file is asked of its disk by hash** (`hereOf`), never by "something is at that path" or by a row's checksum: a row can be ahead of its file.
+- ⚠ **A full disk says nothing of a document or of an export** (`isNoRoom`): the import waits (`import.error: 'no_room'`), a chunk stays uncounted (507 `no_room`, said on both pages), a check is made
+  again. Ask for the room before the first write. ⚠ `fh.write` on a disk that fills takes a part and reports no error: `writeAll`.
 - ⚠ The first export of a replaced server (`….zst.whole`) is evidence: nothing is ever renamed onto it.
 
 - ⚠ **Every write of the import goes through `write(ctx, …)`** (`fenced-import.service.ts`): a transaction that first writes the import's own row under

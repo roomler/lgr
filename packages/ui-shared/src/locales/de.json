@@ -6617,6 +6617,9 @@
       "title": "Was {name} getan hat, nachdem er ersetzt wurde",
       "intro": "Der Server kam zurück, nachdem die Kopie auf lgrai.app das Zuhause der Organisation wurde. Alles, was er nach der Grenze geschrieben hat, ist hier unverändert zur Prüfung eingetroffen. Nichts davon ist in die Organisation geschrieben.",
       "introLeftOut": "Der Server kam zurück, nachdem die Kopie auf lgrai.app das Zuhause der Organisation wurde. Alle Belege, die er nach der Grenze geschrieben hat, sind hier unverändert zur Prüfung eingetroffen. Ein Teil seiner Dateien nicht. Nichts davon ist in die Organisation geschrieben.",
+      "introRunning": "Was dieser Server nach der Grenze geschrieben hat, wird jetzt in die Buchhaltung übernommen; die Zahl unten zeigt, wie viel davon fertig ist.",
+      "introRunningLeftOut": "Was dieser Server nach der Grenze geschrieben hat, wird jetzt in die Buchhaltung übernommen; die Zahl unten zeigt, wie viel davon fertig ist. Ein Teil seiner Dateien ist nicht eingetroffen.",
+      "arrivalNoRoom": "Auf der Festplatte von lgrai.app ist kein Platz für den Rest. Nichts ist verloren: Er liegt auf dem Server, der ihn von selbst sendet, sobald Platz ist.",
       "state": {
         "receiving": "Trifft ein: {pct} %",
         "received": "Eingetroffen {when}",
@@ -6626,14 +6629,28 @@
       "counts": "Dokumente: {documents} · gelöscht: {deleted} · Dateien: {files}",
       "tooLarge": "Der Server kam zurück, nachdem die Kopie auf lgrai.app das Zuhause der Organisation wurde. Was er gesendet hat, ist mehr, als lgrai.app annimmt, deshalb wurde nichts davon angenommen. Nichts ist verloren: Es liegt auf dem Server. Aktualisieren Sie diesen Server und lassen Sie ihn eingeschaltet. Er sendet dann alle seine Belege noch einmal, mit den neuesten Dateien, die Platz haben, und sie treffen hier ein.",
       "leftOut": "Dateien, die keinen Platz hatten: {n}, zusammen {size}. Sie bleiben auf der Festplatte des Servers, und die Liste nennt jede einzelne.",
-      "leftOutHow": "So holen Sie eine Datei herüber, sobald die Übernahme fertig ist: Öffnen Sie das Dokument in Dateien auf jenem Server, laden Sie es herunter und laden Sie es hier in Dateien hoch; es kommt an seinen Platz im Dokument. Behalten Sie den Server, bis Sie die nötigen Dateien haben.",
+      "leftOutHow": "So holen Sie ein Dokument aus Dateien herüber, sobald die Übernahme fertig ist: Öffnen Sie es in Dateien auf jenem Server, laden Sie es herunter und laden Sie es hier in Dateien hoch; die Datei kommt an ihren Platz im Dokument. Ein Anhang oder eine frühere Version lässt sich durch Hochladen nicht zurückholen: Die Liste nennt, wo die Datei auf der Festplatte des Servers liegt. Behalten Sie den Server, bis Sie die nötigen Dateien haben.",
       "leftOutList": "Liste dieser Dateien",
       "leftOutColumns": {
         "name": "Datei",
         "kind": "Art",
         "size": "Größe (Bytes)",
-        "path": "Pfad auf dem Server",
-        "here": "Bereits auf lgrai.app"
+        "path": "Wo sie auf dem Server liegt",
+        "here": "Auf lgrai.app",
+        "how": "Wie Sie sie herüberholen"
+      },
+      "leftOutHere": {
+        "this": "Diese Version",
+        "older": "Eine ältere Version",
+        "another": "Eine andere Version",
+        "none": "Nein"
+      },
+      "leftOutWay": {
+        "upload": "Auf dem Server in Dateien herunterladen und auf lgrai.app in Dateien hochladen",
+        "newer": "Auf dem Server in Dateien herunterladen und auf lgrai.app in Dateien hochladen. Entsteht dabei ein zweites Dokument, entfernen Sie dort das ältere",
+        "compare": "Auch auf lgrai.app geändert: Vergleichen Sie zuerst die beiden",
+        "disk": "Nicht durch Hochladen: Sie liegt auf der Festplatte des Servers, unter diesem Pfad",
+        "nothing": "Nichts zu tun"
       },
       "missingFiles": "{n} Dateien, die der Server nicht senden konnte",
       "everything": "Die Aufzeichnung der Änderungen auf dem Server war nicht vollständig, deshalb hat er alle Dokumente der Organisation gesendet. Ein am Standort gelöschtes Dokument kann hier unter den gelöschten fehlen: Fragen Sie dort nach, was gelöscht wurde.",
@@ -7048,11 +7065,12 @@
       "moving": "Ein Umzug oder eine Wiederherstellung hält die Organisation gerade fest. Bis das beendet ist, kann nichts entfernt werden.",
       "sent": {
         "no_room": "Auf der Festplatte dieses Servers ist kein Platz für den Export dessen, was die Organisation danach hier getan hat: Er braucht {size}. Nichts ist verloren, aber lgrai.app hat es noch nicht. Schaffen Sie Platz auf der Festplatte; der Server versucht es alle 10 Minuten erneut.",
+        "no_room_there": "Auf der Festplatte von lgrai.app ist kein Platz für alles, was die Organisation danach hier getan hat: {size}. Nichts ist verloren: Es wird auf diesem Server aufbewahrt, der den Rest von selbst sendet, sobald dort Platz ist. Lassen Sie diesen Server eingeschaltet.",
         "sending": "Was die Organisation danach hier getan hat, ist auf dem Weg zu lgrai.app: {size}.",
         "sent": "Was die Organisation danach hier getan hat, liegt auf lgrai.app, wo es ein Mensch in die Buchhaltung übernimmt: {size}.",
         "refused": "lgrai.app hat nicht angenommen, was die Organisation danach hier getan hat: {size}. Es wird auf der Festplatte dieses Servers aufbewahrt.",
         "leftOut": "Alle Belege wurden gesendet. Dateien, die keinen Platz hatten: {n}, zusammen {size}. Sie bleiben auf der Festplatte dieses Servers.",
-        "how": "So holen Sie eine Datei hinüber, sobald die Übernahme auf lgrai.app fertig ist: Öffnen Sie das Dokument hier in Dateien, laden Sie es herunter und laden Sie es auf lgrai.app in Dateien hoch; es kommt an seinen Platz im Dokument. Behalten Sie diesen Server bis dahin."
+        "how": "So holen Sie ein Dokument aus Dateien hinüber, sobald die Übernahme auf lgrai.app fertig ist: Öffnen Sie es hier in Dateien, laden Sie es herunter und laden Sie es auf lgrai.app in Dateien hoch; die Datei kommt an ihren Platz im Dokument. Ein Anhang oder eine frühere Version lässt sich durch Hochladen nicht zurückholen: Die Liste nennt, wo die Datei auf der Festplatte dieses Servers liegt. Behalten Sie diesen Server, bis Sie die nötigen Dateien haben."
       },
       "fenced": "Dieser Server hat die Organisation gesperrt, als die Kopie auf lgrai.app hochgestuft wurde. Eine alte Kopie, die eine Hochstufung zurückgelassen hat, lässt sich in dieser Version nicht auf dieser Seite entfernen.",
       "nothingHere": "In der Datenbank dieses Servers ist nichts von der Organisation.",

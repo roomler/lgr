@@ -44,6 +44,8 @@ export interface IFencedExport {
   state: FencedExportState
   /** #1690: refused by its size alone, with nothing of it taken. A smaller one of the same promotion is taken in its place. */
   tooLarge?: boolean
+  /** #1690: the disk had no room for its last piece, or for its check. Gone once it had. */
+  noRoom?: boolean
   /** Whole, and being checked by one process until then. */
   checkingUntil?: Date
   /** The whole bundle's size and sha256, as the master said with its first chunk. */
@@ -63,7 +65,7 @@ export interface IFencedExport {
     deleted: number
     files: number
     /** #1690: the files that did not fit, and stay on the server. */
-    leftOut?: { files: number; bytes: number }
+    leftOut?: { files: number; bytes: number; root?: string }
     /** Documents per collection. */
     byColl: Record<string, number>
     /** The sales and invoices in it, by number: what the review lists and the import brings in. */
@@ -114,6 +116,7 @@ const fencedExportSchema = new Schema<IFencedExport>(
     exportedAt: Date,
     everything: Boolean,
     tooLarge: Boolean,
+    noRoom: Boolean,
     checkingUntil: Date,
     summary: { type: Schema.Types.Mixed },
     error: { type: String, maxlength: 2000 },

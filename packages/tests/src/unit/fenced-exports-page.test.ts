@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test'
-import { introOf, kindWords, leftOutCsv, outcomeOf, progressLines, reasonWords, saysWhy, sizeWords, tallyLines, type FencedLegal } from '../../../web/src/modules/portal/views/settings/fenced-exports'
+import { introOf, kindWords, leftOutLabels, outcomeOf, progressLines, reasonWords, saysWhy, sizeWords, tallyLines, type FencedLegal } from '../../../web/src/modules/portal/views/settings/fenced-exports'
+import { wayOf } from 'services/biz/move/left-out-sheet'
 import { keptCounts } from '../../../web/src/modules/portal/views/settings/kept-cloud'
 import { oldCopySent } from '../../../web/src/modules/portal/views/settings/old-copy-card'
 import { FOR_A_PERSON, SAID_THOUGH_IN, sideOf, tallyOf } from 'services/biz/move/fenced-judge'
@@ -59,22 +60,28 @@ describe('what was not taken, and its size (#1690)', () => {
       const t = tOf(cat)
       const size = sizeWords(5 * 1024 ** 3, plain)
       const said = [t('servers.fenced.state.tooLarge', { size }), t('servers.fenced.leftOut', { n: '7', size })]
-      for (const state of ['no_room', 'sending', 'sent', 'refused'] as const) {
+      for (const state of ['no_room', 'no_room_there', 'sending', 'sent', 'refused'] as const) {
         const [line, left, how, more] = oldCopySent({ state, size: 5 * 1024 ** 3, leftOut: { files: 7, bytes: 5 * 1024 ** 3 } }, t as Parameters<typeof oldCopySent>[1], plain)
         expect([how, more]).toEqual([t('serverStatus.oldCopy.sent.how'), undefined])
         said.push(line!, left!)
       }
       for (const line of said) expect(line).toContain('5 GB')
-      expect([...said, t('servers.fenced.tooLarge'), t('servers.fenced.leftOutHow'), t('serverStatus.oldCopy.sent.how'), t('servers.fenced.import.noRoom')].join(' ')).not.toMatch(/undefined|\{|servers?(Status)?\.[a-z]/)
+      expect([...said, t('servers.fenced.tooLarge'), t('servers.fenced.leftOutHow'), t('serverStatus.oldCopy.sent.how'), t('servers.fenced.import.noRoom'), t('servers.fenced.arrivalNoRoom')].join(' ')).not.toMatch(/undefined|\{|servers?(Status)?\.[a-z]/)
       expect(oldCopySent(null, t as Parameters<typeof oldCopySent>[1], plain)).toEqual([])
     })
 
     it(`${lang}: the first line says that everything arrived only when every file did`, () => {
       const t = tOf(cat)
-      const card = (leftOut: boolean, state?: 'running' | 'done', tooLarge = false) => t(introOf({ tooLarge, import: state ? { state } : null, summary: { leftOut: leftOut ? { files: 1, bytes: 1 } : null } } as Parameters<typeof introOf>[0]))
+      const card = (leftOut: boolean, state?: 'requested' | 'running' | 'done', tooLarge = false) => t(introOf({ tooLarge, import: state ? { state } : null, summary: { leftOut: leftOut ? { files: 1, bytes: 1 } : null } } as Parameters<typeof introOf>[0]))
       const all = [card(false), card(false, 'done'), card(true), card(true, 'done'), card(false, undefined, true)]
-      expect(new Set(all).size).toBe(5)
-      expect(card(true, 'running')).toBe(card(true))
+      // ⚠ While an import writes, never that nothing is written.
+      const running = [card(false, 'running'), card(true, 'running')]
+      expect(new Set([...all, ...running]).size).toBe(7)
+      expect(running[1]!.startsWith(running[0]!)).toBe(true)
+      expect(card(true, 'requested')).toBe(running[1]!)
+      const nothing = { en: /none of it/i, bg: /нищо/i, de: /nichts/i, mk: /ништо/i }[lang]!
+      expect([...all.slice(0, 1), ...running].map(s => nothing.test(s))).toEqual([true, false, false])
+      expect(running.join(' ')).not.toMatch(/undefined|servers\./)
       const everything = { en: /everything/i, bg: /всичко/i, de: /alles/i, mk: /сè/i }[lang]!
       expect(all.map(s => everything.test(s))).toEqual([true, true, false, false, false])
       expect(all.join(' ')).not.toMatch(/undefined|servers\./)
@@ -88,18 +95,15 @@ describe('what was not taken, and its size (#1690)', () => {
       expect(progressLines(null, tOf(cat), String)).toEqual([])
     })
 
-    it(`${lang}: the list of the files that did not fit`, () => {
-      const files = [{ path: 'o/docs/a.pdf', size: 5, coll: 'docfiles', name: '=HYPERLINK("x")' }, { path: 'o/files/b;c.pdf', size: 6, coll: 'files' }]
-      const p = lang === 'en' ? ',' : ';'
-      const [head, first, second, end] = leftOutCsv(files.map((f, i) => ({ ...f, here: !i })), tOf(cat), teOf(cat), lang).split('\r\n')
-      expect(head!.startsWith('\uFEFF"')).toBe(true)
-      expect(head!.split(p)).toHaveLength(5)
-      expect(first!.startsWith(`"'=HYPERLINK(""x"")"${p}`)).toBe(true)
-      expect(second).toContain(`${p}"6"${p}"o/files/b;c.pdf"${p}`)
-      expect(end).toBe('')
-      expect(first!.split(p).at(-1)).not.toBe(second!.split(p).at(-1))
-      expect(leftOutCsv(files, tOf(cat), teOf(cat), lang).split('\r\n')[0]!.split(p)).toHaveLength(4)
-      expect(head).not.toMatch(/servers\.|common\./)
+    it(`${lang}: the list of the files that did not fit has its words, each its own`, () => {
+      const words = leftOutLabels(tOf(cat), teOf(cat))
+      const ways = (['docfiles', 'files'] as const).flatMap(coll => ([undefined, 'this', 'older', 'another', 'none'] as const).map(here => wayOf({ coll, here })))
+      const keys = ['title', 'name', 'kind', 'size', 'path', 'here', 'how', 'kind.docfiles', 'kind.files', 'here.this', 'here.older', 'here.another', 'here.none', ...new Set(ways.map(w => `how.${w}`))]
+      expect(Object.keys(words).sort()).toEqual([...keys].sort())
+      expect(Object.values(words).join(' ')).not.toMatch(/undefined|\{|servers\./)
+      expect(new Set(Object.entries(words).flatMap(([k, w]) => (/^(here|how)\./.test(k) ? [w] : []))).size).toBe(9)
+      // They go with the address, which a server takes up to 8 kB of.
+      expect(encodeURIComponent(JSON.stringify(words)).length).toBeLessThan(7000)
     })
   }
 })

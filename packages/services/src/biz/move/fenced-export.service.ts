@@ -29,7 +29,7 @@
 import { createHash } from 'node:crypto'
 import { constants as fsConstants, createReadStream, createWriteStream, existsSync } from 'node:fs'
 import { mkdir, open, rename, rm, stat, truncate } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
@@ -41,7 +41,7 @@ import { logger } from '../../logger/logger.js'
 import { splitLines } from '../backup/backup-files.service.js'
 import { normalizeStored, resolveStored, validateStored } from '../files/stored-path.js'
 import { idKey } from '../replication/pages.js'
-import { disk, isHere, isNoRoom, keepLeftOut, leftOutIn, leftOutOf, NoRoomError, writeAll, type LeftOutFile } from './fenced-files.js'
+import { disk, hereOf, isNoRoom, keepCarried, keepLeftOut, leftOutIn, leftOutOf, NoRoomError, writeAll, type CarriedFile, type Here, type LeftOutFile } from './fenced-files.js'
 import { FOR_A_PERSON, SAID_THOUGH_IN, legalDocOf, nameOf, tallyOf, type Tally } from './fenced-judge.js'
 import { heldAtPromotion, canStillGo } from './promotion-held.service.js'
 import { digestMismatch, fileSha256, moveCollections, moveProjection, type Digests, type SectionDigest } from './move-bundle.js'
@@ -102,8 +102,8 @@ export interface WrittenFencedExport {
   leftOut?: LeftOut
 }
 
-/** #1690: the files that did not fit, which stay on the server. */
-export interface LeftOut { files: number; bytes: number }
+/** #1690: the files that did not fit, which stay on the server, in its folder of files (`root`). */
+export interface LeftOut { files: number; bytes: number; root?: string }
 
 const section = () => ({ h: createHash('sha256'), count: 0 })
 const digestOf = (s: { h: ReturnType<typeof createHash>; count: number }): SectionDigest => ({ count: s.count, sha256: s.h.digest('hex') })
@@ -130,8 +130,17 @@ function writtenAt(doc: Doc): number {
   return Number.isFinite(at) ? at : 0
 }
 
-/** A file the rows name: when its document was last written, and whose it is. */
-interface NamedFile { at: number; coll: string; name?: string }
+/** A file the rows name: when its document was last written, whose it is, and what its row says of its bytes. */
+interface NamedFile extends Pick<LeftOutFile, 'coll' | 'name' | 'sha256' | 'id' | 'version'> { at: number }
+
+/** Whose a file is, as the list of those that stay says it. */
+function whoseOf(coll: string, doc: Doc): Omit<NamedFile, 'at'> {
+  const sum = coll === 'docfiles' ? doc.currentChecksum : doc.sha256
+  return {
+    coll, name: nameOf(coll, doc), ...(/^[0-9a-f]{64}$/.test(String(sum)) ? { sha256: String(sum) } : {}),
+    ...(coll === 'docfiles' ? { id: String(doc._id), version: Number(doc.version) || 1 } : {}),
+  }
+}
 
 /** #1690: of the files the rows name, the newest that fit `room`: of the older ones lgrai.app's copy holds most already. */
 async function filesThatFit(paths: ReadonlyMap<string, NamedFile>, orgId: ObjectId, room: number): Promise<{ take: string[]; taken: number; left: LeftOutFile[] }> {
@@ -142,7 +151,9 @@ async function filesThatFit(paths: ReadonlyMap<string, NamedFile>, orgId: Object
     // One that is not on disk takes no room, and is said to be missing where it is read.
     const size = await sizeOf(stored, orgId)
     if (taken + size > room) {
-      left.push({ path: normalizeStored(stored), size, coll: f.coll, ...(f.name ? { name: f.name } : {}) })
+      const { at: _at, ...whose } = f
+      const path = normalizeStored(stored)
+      left.push({ path, size, ...whose, sha256: f.sha256 ?? await fileSha256(resolveStored(path, orgId)) })
       continue
     }
     taken += size
@@ -150,7 +161,7 @@ async function filesThatFit(paths: ReadonlyMap<string, NamedFile>, orgId: Object
   }
   return { take: take.sort(), taken, left }
 }
-const sumOf = (left: readonly LeftOutFile[]): LeftOut => ({ files: left.length, bytes: left.reduce((n, f) => n + f.size, 0) })
+const sumOf = (left: readonly LeftOutFile[]): LeftOut => ({ files: left.length, bytes: left.reduce((n, f) => n + f.size, 0), root: resolve(config.upload.dir) })
 async function sizeOf(stored: string, orgId: ObjectId): Promise<number> {
   try {
     return (await stat(resolveStored(normalizeStored(stored), orgId))).size
@@ -227,7 +238,7 @@ export async function writeFencedExport(
           for (const p of pathsOf(e.collection, doc)) {
             const was = paths.get(p)
             // A document's current file is its document's, though a row of its upload names it too.
-            const whose = was?.coll === 'docfiles' ? was : { coll: e.collection, name: nameOf(e.collection, doc) }
+            const whose = was?.coll === 'docfiles' ? was : whoseOf(e.collection, doc)
             paths.set(p, { ...whose, at: Math.max(was?.at ?? 0, writtenAt(doc)) })
           }
         }
@@ -365,7 +376,7 @@ export async function* readFencedExport(path: string, expect: { orgId?: string; 
       if (!sameSection(ours.files, t.files)) bad.push('files')
       if (bad.length) throw new FencedExportError(`the export does not match its own digests: ${bad.join(', ')}`)
       const documents = Object.values(got).reduce((n, d) => n + d.count, 0)
-      return { header, documents, digests: got, deleted: ours.deleted.count, files: ours.files.count, missingFiles: Number(t.missingFiles) || 0, ...(t.leftOut ? { leftOut: { files: Number(t.leftOut.files) || 0, bytes: Number(t.leftOut.bytes) || 0 }, leftOutFiles: leftOutIn(t.leftOut.list, header.orgId) } : {}) }
+      return { header, documents, digests: got, deleted: ours.deleted.count, files: ours.files.count, missingFiles: Number(t.missingFiles) || 0, ...(t.leftOut ? { leftOut: { files: Number(t.leftOut.files) || 0, bytes: Number(t.leftOut.bytes) || 0, ...(typeof t.leftOut.root === 'string' ? { root: t.leftOut.root.slice(0, 400) } : {}) }, leftOutFiles: leftOutIn(t.leftOut.list, header.orgId) } : {}) }
     }
     if (part === 'deleted') {
       deleted.h.update(`${line}\n`)
@@ -472,8 +483,10 @@ export interface FencedStatus {
   error?: string
   /** #1690: refused by its size alone, so a smaller one is taken in its place. */
   tooLarge?: true
+  /** lgrai.app's disk had no room for the last piece of it, or for its check. */
+  noRoom?: true
 }
-const statusOf = (row: any): FencedStatus => ({ state: row.state, received: row.received, size: row.size, sha256: row.sha256, ...(row.error ? { error: row.error } : {}), ...(row.tooLarge ? { tooLarge: true as const } : {}) })
+const statusOf = (row: any): FencedStatus => ({ state: row.state, received: row.received, size: row.size, sha256: row.sha256, ...(row.error ? { error: row.error } : {}), ...(row.tooLarge ? { tooLarge: true as const } : {}), ...(row.noRoom ? { noRoom: true as const } : {}) })
 
 /** Where global stands with a promotion's export: the master resumes from `received`. */
 export async function fencedExportStatus(nodeId: string, moveId: string): Promise<FencedStatus> {
@@ -499,6 +512,14 @@ async function refuseTooLarge(m: any, nodeId: string, at: { size: number; sha256
     if (e?.code !== 11000) throw e
     return statusOf(await FencedExport.findOne({ moveId: m._id }).lean())
   }
+}
+
+/** #1690: a full disk while `row` arrives: its review says so, and so does the server, which sends the piece again. */
+async function sayNoRoom(row: any, e: unknown): Promise<never> {
+  if (!isNoRoom(e)) throw e
+  await FencedExport.updateOne({ _id: row._id, state: 'receiving' }, { $set: { noRoom: true } })
+  logger.error({ orgId: String(row.orgId), moveId: String(row.moveId), nodeId: row.nodeId, received: row.received, size: row.size }, 'Fenced export: this disk has no room for the rest of it; the server sends it again')
+  throw new MoveError(507, 'no_room', 'lgrai.app\'s disk has no room for the rest of this export. Nothing is lost: send it again.')
 }
 
 /**
@@ -538,19 +559,23 @@ export async function receiveFencedChunk(nodeId: string, moveId: string, at: { o
   if (row.state !== 'receiving') return { state: row.state, received: row.received, size: row.size, sha256: row.sha256 }
   if (at.offset !== row.received) return { state: 'receiving', received: row.received, size: row.size, sha256: row.sha256, offsetMismatch: true }
   const part = `${fencedExportPath(String(m.orgId), String(m._id))}.part`
-  await mkdir(dirname(part), { recursive: true })
-  // Never truncated: a slow retry of an earlier chunk must not cut off the ones after it.
-  const fh = await open(part, fsConstants.O_RDWR | fsConstants.O_CREAT)
   try {
-    // ⚠ On the disk before it is counted: a chunk that a full disk took a part of, or that a power cut lost, would have the
-    // whole export refused for good. An error here leaves it uncounted, and the server sends it again.
-    await writeAll(fh, bytes, at.offset)
-    await fh.datasync()
-  } finally {
-    await fh.close()
+    await mkdir(dirname(part), { recursive: true })
+    // Never truncated: a slow retry of an earlier chunk must not cut off the ones after it.
+    const fh = await open(part, fsConstants.O_RDWR | fsConstants.O_CREAT)
+    try {
+      // ⚠ On the disk before it is counted: a chunk that a full disk took a part of, or that a power cut lost, would have the
+      // whole export refused for good. An error here leaves it uncounted, and the server sends it again.
+      await writeAll(fh, bytes, at.offset)
+      await disk.sync(fh)
+    } finally {
+      await fh.close()
+    }
+  } catch (e) {
+    await sayNoRoom(row, e)
   }
   const end = at.offset + bytes.length
-  const moved = await FencedExport.updateOne({ _id: row._id, state: 'receiving', received: at.offset }, { $set: { received: end } })
+  const moved = await FencedExport.updateOne({ _id: row._id, state: 'receiving', received: at.offset }, { $set: { received: end }, $unset: { noRoom: 1 } })
   if (!moved.modifiedCount) {
     const now: any = await FencedExport.findById(row._id).lean()
     return { state: now.state, received: now.received, size: now.size, sha256: now.sha256 }
@@ -579,20 +604,24 @@ async function finishFencedExport(id: string): Promise<FencedStatus> {
     const got = await fileSha256(part)
     if (got !== row.sha256) return refuse(`it arrived with another sha256 (${got.slice(0, 12)}…) than the one announced`)
     await rename(part, final)
+    await disk.syncDir(dirname(final))
   }
   let summary
   try {
     summary = await summarizeFencedExport(final, { orgId: String(row.orgId), moveId: String(row.moveId) }, docs => notHeldAsTheyAre(row.orgId, docs))
     await keepLeftOut(final, summary.leftOutFiles ?? [])
+    await keepCarried(final, summary.carried)
+    await disk.syncDir(dirname(final))
   } catch (e: any) {
     // The disk or the database, never the export: another ask checks it again (`CHECK_MS`).
-    if (isNoRoom(e) || e?.syscall || String(e?.name).startsWith('Mongo')) throw e
+    if (isNoRoom(e)) await sayNoRoom(row, e)
+    if (e?.syscall || String(e?.name).startsWith('Mongo')) throw e
     return refuse(e instanceof FencedExportError ? e.message : `it could not be read: ${e?.message ?? e}`)
   }
-  const { header, leftOutFiles: _list, ...rest } = summary
+  const { header, leftOutFiles: _list, carried: _carried, ...rest } = summary
   await FencedExport.updateOne(
     { _id: row._id },
-    { $set: { state: 'received', receivedAt: new Date(), cutoff: header.cutoff, ...(typeof header.journalEpoch === 'number' ? { journalEpoch: header.journalEpoch } : {}), head: header.head, exportedAt: new Date(header.exportedAt), ...(header.everything ? { everything: true } : {}), summary: rest } },
+    { $set: { state: 'received', receivedAt: new Date(), cutoff: header.cutoff, ...(typeof header.journalEpoch === 'number' ? { journalEpoch: header.journalEpoch } : {}), head: header.head, exportedAt: new Date(header.exportedAt), ...(header.everything ? { everything: true } : {}), summary: rest }, $unset: { noRoom: 1 } },
   )
   logger.warn({ orgId: String(row.orgId), moveId: String(row.moveId), nodeId: row.nodeId, documents: rest.documents, legal: rest.legal.length }, 'Fenced export: what the replaced server did after the cutoff has arrived, for review')
   return { state: 'received', received: row.size, size: row.size, sha256: row.sha256 }
@@ -606,6 +635,8 @@ export interface FencedSummary {
   missingFiles: number
   leftOut?: LeftOut
   leftOutFiles?: LeftOutFile[]
+  /** Each file it carries, without its bytes. */
+  carried: CarriedFile[]
   byColl: Record<string, number>
   legal: FencedLegalDoc[]
   earlier?: FencedLegalDoc[]
@@ -625,6 +656,7 @@ async function notHeldAsTheyAre(orgId: ObjectId, docs: FencedLegalDoc[]): Promis
 export async function summarizeFencedExport(path: string, expect: { orgId?: string; moveId?: string } = {}, look?: (docs: FencedLegalDoc[]) => Promise<FencedLegalDoc[]>): Promise<FencedSummary> {
   const byColl: Record<string, number> = {}
   const legal: FencedLegalDoc[] = []
+  const carried: CarriedFile[] = []
   let legalTruncated = false
   const earlier: FencedLegalDoc[] = []
   let passed: FencedLegalDoc[] = []
@@ -638,9 +670,10 @@ export async function summarizeFencedExport(path: string, expect: { orgId?: stri
     if (next.done) {
       await lookAtPassed()
       const t = next.value
-      return { header: t.header, documents: t.documents, deleted: t.deleted, files: t.files, missingFiles: t.missingFiles, ...(t.leftOut ? { leftOut: t.leftOut, leftOutFiles: t.leftOutFiles } : {}), byColl, legal, ...(earlier.length ? { earlier } : {}), ...(legalTruncated ? { legalTruncated } : {}) }
+      return { header: t.header, documents: t.documents, deleted: t.deleted, files: t.files, missingFiles: t.missingFiles, ...(t.leftOut ? { leftOut: t.leftOut, leftOutFiles: t.leftOutFiles } : {}), carried, byColl, legal, ...(earlier.length ? { earlier } : {}), ...(legalTruncated ? { legalTruncated } : {}) }
     }
     const it = next.value
+    if (it.kind === 'file') carried.push({ path: it.path, size: it.size, sha256: it.sha256 })
     if (it.kind !== 'doc') continue
     byColl[it.coll] = (byColl[it.coll] ?? 0) + 1
     if (it.coll !== 'invoices') continue
@@ -742,11 +775,11 @@ async function progressOf(r: any): Promise<{ done: number; of: number; files: { 
   return { done: Math.min(of, await FencedImportItem.countDocuments({ exportId: r._id })), of, files }
 }
 
-/** #1690: each file that did not fit an export of the org and stayed on the server, and whether lgrai.app holds it all the same. */
-export async function leftOutFilesOf(orgId: string, exportId: string): Promise<Array<LeftOutFile & { here: boolean }>> {
-  const row: any = /^[0-9a-f]{24}$/.test(exportId) ? await FencedExport.findOne({ _id: exportId, orgId }, { orgId: 1, moveId: 1 }).lean() : null
+/** #1690: each file that did not fit an export of the org and stayed on the server, and what lgrai.app has of it all the same. */
+export async function leftOutFilesOf(orgId: string, exportId: string): Promise<{ files: Array<LeftOutFile & { here: Here }>; root?: string }> {
+  const row: any = /^[0-9a-f]{24}$/.test(exportId) ? await FencedExport.findOne({ _id: exportId, orgId }, { orgId: 1, moveId: 1, 'summary.leftOut': 1 }).lean() : null
   if (!row) throw new MoveError(404, 'not_found', 'No such export.')
-  return (await leftOutOf(fencedExportPath(String(row.orgId), String(row.moveId)))).map(f => ({ ...f, here: isHere(f.path, orgId) }))
+  return { files: await hereOf(await leftOutOf(fencedExportPath(String(row.orgId), String(row.moveId))), orgId), root: row.summary?.leftOut?.root }
 }
 
 /** An org's fenced exports, newest first, each sale checked against what global holds now. */
@@ -759,7 +792,7 @@ export async function fencedExportsOf(orgId: string) {
     const node: any = await ServerNode.findById(r.nodeId, { name: 1 }).lean()
     const tally: Tally | null = r.import?.counts ? tallyOf(r.import.counts) : null
     out.push({
-      id: String(r._id), moveId: String(r.moveId), nodeId: r.nodeId, nodeName: node?.name ?? null, state: r.state, tooLarge: !!r.tooLarge, size: r.size, received: r.received,
+      id: String(r._id), moveId: String(r.moveId), nodeId: r.nodeId, nodeName: node?.name ?? null, state: r.state, tooLarge: !!r.tooLarge, noRoom: !!r.noRoom, size: r.size, received: r.received,
       import: r.import ? { state: r.import.state, requestedAt: r.import.requestedAt ?? null, doneAt: r.import.doneAt ?? null, counts: r.import.counts ?? null, tally, error: r.import.error ?? null, progress: await progressOf(r) } : null,
       receivedAt: r.receivedAt ?? null, exportedAt: r.exportedAt ?? null, cutoff: r.cutoff ?? null, head: r.head ?? null, everything: !!r.everything, error: r.error ?? null,
       summary: r.summary ? { documents: r.summary.documents, deleted: r.summary.deleted, files: r.summary.files, missingFiles: r.summary.missingFiles, leftOut: r.summary.leftOut ?? null, byColl: r.summary.byColl, legalTruncated: !!r.summary.legalTruncated } : null,

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
@@ -10,6 +10,7 @@ import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { Contact, FencedExport, NodeState, Org, OrgHome } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
+import { readFirstSheet } from 'reporting/excel/read-sheet.excel'
 import { OLD_COPY_WORDS, oldCopyRound, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
 import { moveController } from '../../../api/src/controllers/move.controller'
 import { serverStatusController } from '../../../api/src/controllers/server-status.controller'
@@ -125,6 +126,14 @@ async function call(method: string, path: string, token: string | null, body?: u
   return { status: res.status, json }
 }
 
+/** The table of the sheet a page downloads: the row of its headings, and those under it. */
+async function sheet(path: string, token: string) {
+  const res = await app.handle(new Request(`http://localhost${path}`, { headers: { authorization: `Bearer ${token}` } }))
+  expect([res.status, res.headers.get('content-disposition')?.split('.').at(-1)]).toEqual([200, 'xlsx"'])
+  const { rows } = await readFirstSheet(new Uint8Array(await res.arrayBuffer()), { maxRows: 100 })
+  return rows.map(r => r.cells).slice(2)
+}
+
 const page = (orgId: string) => `/org/${orgId}/server/old-copy`
 
 describe('GET /org/:orgId/server/old-copy: what the server holds of the org, and what was asked', () => {
@@ -179,8 +188,7 @@ describe('GET /org/:orgId/server/old-copy: what the server holds of the org, and
     mkdirSync(dir, { recursive: true })
     try {
       await keepLeftOut(join(dir, `fenced-${moveId}.ndjson.zst`), list)
-      const left = await call('GET', `${page(orgId)}/left-out`, admin)
-      expect([left.status, left.json]).toEqual([200, { files: list }])
+      expect(await sheet(`${page(orgId)}/left-out`, admin)).toEqual([['File', 'Kind', 'Size (bytes)', 'Where it lies on the server', 'How to bring it over'], ['a.pdf', 'kind.docfiles', 2000, resolve(config.upload.dir, ...list[0]!.path.split('/')), 'how.upload']])
       expect((await call('GET', `${page(orgId)}/left-out`, member)).status).toBe(403)
       Object.assign(config.node, { role: 'global' })
       const url = `/org/${orgId}/moves/fenced-exports`
@@ -188,8 +196,18 @@ describe('GET /org/:orgId/server/old-copy: what the server holds of the org, and
       expect((await call('GET', `${url}/${moveId}/left-out`, admin)).status).toBe(404)
       expect((await call('GET', `${url}/${moveId}/left-out`, member)).status).toBe(403)
       const row: any = await FencedExport.create({ orgId, moveId, nodeId: SERVER, state: 'received', size: 1, received: 1, sha256: 'a'.repeat(64) })
-      const there = await call('GET', `${url}/${String(row._id)}/left-out`, admin)
-      expect([there.status, there.json]).toEqual([200, { files: [{ ...list[0]!, here: false }] }])
+      // On lgrai.app with what it has of each, in the page's words. A name that begins as a formula is text, and one with every sign that
+      // parts columns stays in its own.
+      const odd = '=1+1;x,"y"\t.pdf'
+      await keepLeftOut(join(dir, `fenced-${moveId}.ndjson.zst`), [{ ...list[0]!, name: odd }, { path: `${orgId}/attachments/x1.pdf`, size: 3, coll: 'files', name: '-2+3' }])
+      await FencedExport.updateOne({ _id: row._id }, { $set: { summary: { leftOut: { files: 2, bytes: 2003, root: 'C:\\LGR\\uploads' } } } })
+      const labels = encodeURIComponent(JSON.stringify({ name: 'Файл', 'here.none': 'Няма го', 'how.upload': 'Качете го', 'how.disk': 'Не с качване', size: 7, path: { x: 1 } }))
+      const [head, ...rows] = await sheet(`${url}/${String(row._id)}/left-out?labels=${labels}`, admin)
+      expect(head).toEqual(['Файл', 'Kind', 'Size (bytes)', 'Where it lies on the server', 'On lgrai.app', 'How to bring it over'])
+      expect(rows).toEqual([
+        [odd, 'kind.docfiles', 2000, `C:\\LGR\\uploads\\${orgId}\\docs\\2026-10-27\\a.pdf`, 'Няма го', 'Качете го'],
+        ['-2+3', 'kind.files', 3, `C:\\LGR\\uploads\\${orgId}\\attachments\\x1.pdf`, 'Няма го', 'Не с качване'],
+      ])
     } finally {
       rmSync(join(config.upload.dir, orgId), { recursive: true, force: true })
     }

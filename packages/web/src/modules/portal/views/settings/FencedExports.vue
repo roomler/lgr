@@ -11,6 +11,7 @@
           <template v-else-if="ex.state === 'refused'">{{ $t('servers.fenced.state.refused') }}</template>
           <template v-else>{{ $t('servers.fenced.state.receiving', { pct: Math.floor((100 * ex.received) / Math.max(1, ex.size)) }) }}</template>
         </v-chip>
+        <v-alert v-if="ex.state === 'receiving' && ex.noRoom" type="warning" variant="tonal" density="compact" class="mb-2" data-test="fenced-arrival-no-room">{{ $t('servers.fenced.arrivalNoRoom') }}</v-alert>
         <div v-if="ex.error && !ex.tooLarge" class="text-caption text-error mb-2">{{ ex.error }}</div>
         <template v-if="ex.summary">
           <div class="text-body-2">{{ $t('servers.fenced.counts', { documents: formatNumber(ex.summary.documents), deleted: formatNumber(ex.summary.deleted), files: formatNumber(ex.summary.files) }) }}</div>
