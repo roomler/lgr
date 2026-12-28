@@ -14,25 +14,23 @@ const INSERT_BATCH = 500
 /** A unique index refused the row: the one refusal that is an answer, and not a failure. */
 const DUPLICATE_KEY = 11000
 
-export const collectionOf = (name: string) => mongoose.models[name]?.collection
-
 /** Insert in bounded batches, unordered, counting what the unique indexes refused. Throws unless every row is one or the other. */
 export async function insertDocs(modelName: string, docs: any[]): Promise<{ inserted: number; conflicts: number }> {
-  const collection = collectionOf(modelName)
-  if (!collection || !docs.length) return { inserted: 0, conflicts: 0 }
+  const model = mongoose.models[modelName]
+  if (!model || !docs.length) return { inserted: 0, conflicts: 0 }
   let inserted = 0
   let conflicts = 0
 
   for (let i = 0; i < docs.length; i += INSERT_BATCH) {
     // #929: what this server derives (an invoice's running number) from the row, never as the bundle had it.
-    const batch = docs.slice(i, i + INSERT_BATCH).map(d => withDerivedFields(collection.collectionName, castForModel(modelName, d)))
+    const batch = docs.slice(i, i + INSERT_BATCH).map(d => withDerivedFields(model.collection.collectionName, castForModel(modelName, d)))
     let written: number
     let refused = 0
     try {
       // `ordered: false`: one document refused by a unique index must not stop the other 499.
       // Bypassing validation is deliberate: these documents were valid when written, and a schema that has tightened
       // since must not silently drop history on the way back in. The bundle's own checksums are the integrity story.
-      written = (await collection.insertMany(batch, { ordered: false })).insertedCount
+      written = (await model.collection.insertMany(batch, { ordered: false })).insertedCount
     } catch (e: any) {
       // The driver's error for refused rows says how many landed. ⚠ It wraps a lost connection in the same class, with a
       // `result` and no refusals: what the server then wrote of the batch is not known here.
@@ -56,18 +54,19 @@ const ANSWER_MS = 10_000
 /** How often one collection is begun again. */
 const TRIES = 5
 
-const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
-
 /** Waits until the database answers. Throws what it said last once `until` has passed. */
 async function databaseAnswers(until: number): Promise<void> {
   for (;;) {
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      const silent = pause(ANSWER_MS).then(() => { throw new Error('the database does not answer') })
+      const silent = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('the database does not answer')), ANSWER_MS) })
       await Promise.race([mongoose.connection.db!.command({ ping: 1 }), silent])
       return
     } catch (e) {
       if (Date.now() >= until) throw e
-      await pause(1000)
+      await new Promise(resolve => setTimeout(resolve, 1000))
+    } finally {
+      clearTimeout(timer)
     }
   }
 }
@@ -78,13 +77,13 @@ async function databaseAnswers(until: number): Promise<void> {
  * same rows however often they run. Throws when a row could not be put back.
  */
 export async function putBack(modelName: string, orgId: string, docs: any[], until = Date.now() + DATABASE_BACK_MS): Promise<number> {
-  const collection = collectionOf(modelName)
-  if (!collection) return 0
+  const model = mongoose.models[modelName]
+  if (!model) return 0
   for (let tries = 1; ; tries++) {
     await databaseAnswers(until)
     let done: { inserted: number; conflicts: number }
     try {
-      await collection.deleteMany({ orgId: new mongoose.Types.ObjectId(String(orgId)) })
+      await model.collection.deleteMany({ orgId: new mongoose.Types.ObjectId(String(orgId)) })
       done = await insertDocs(modelName, docs)
     } catch (e: any) {
       if (tries >= TRIES) throw e
