@@ -234,6 +234,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   the single-instance plugin releases its mutex before the relaunch). Not followed: `status.orgMoved`
   and the Overview's `org-moved` banner; the next connection brings the instruction again.
   ⚠ `save_settings` keeps the on-disk `homeEpoch`, as it keeps `master`.
+  ⚠ The version that starts is the same, so `reopen::after_update` opens no window: the till stands on its Overview until "Open LGR"
+  is pressed, unless `openLgrOnLaunch` is on. `servers.move.desktopsNote` and `servers.moveBack.desktopsNote` say so (#1738): change
+  what a till does here and change them, in four languages. A move back is told by the master, so it has to stay on until they followed.
+
+- ⚠ **A desktop's row here is no till here** (#1738): the rows move with the org. Count the tills a master has by `lastSeenAt`, a
+  node's own field no move carries (`node/setup-facts.ts`).
 
 - ⚠ The shell and global verify ONE vector (`desktop/src-tauri/src/repoint-vector.json`, signed by
   global's own signer with a throwaway key): change either verifier and the other's test says so.

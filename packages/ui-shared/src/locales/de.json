@@ -6417,7 +6417,7 @@
         "done": "Fertig: die Organisation wird jetzt auf dem Server geschrieben",
         "aborted": "Abgebrochen: die Organisation bleibt auf lgrai.app"
       },
-      "desktopsNote": "Die Desktops im Geschäft öffnen noch lgrai.app, das die Organisation schreibgeschützt zeigt: koppeln Sie sie mit dem Server.",
+      "desktopsNote": "Die Desktops im Geschäft wechseln von selbst zum Server, binnen Minuten, sobald sie online sind. LGR Desktop startet neu und bleibt auf der Übersicht: Drücken Sie dort „LGR öffnen“, sofern es nicht so eingestellt ist, dass es LGR beim Start öffnet. Meldet einer weiterhin, dass die Organisation umgezogen ist, koppeln Sie ihn per Code mit dem Server.",
       "started": "Der Umzug hat begonnen",
       "aborted": "Der Umzug wurde abgebrochen",
       "done": "{name} ist jetzt das Zuhause der Organisation",
@@ -6463,7 +6463,7 @@
       "salesMore": "{numbers} und {more} weitere",
       "salesHold": "Der Umzug zurück kann nicht abgeschlossen werden, solange sie auf dem Server fehlen.",
       "salesToday": "Was Sie heute tun können: den Umzug zurück mit „{abort}“ abbrechen und auf dem Server weiterarbeiten.",
-      "desktopsNote": "Die Desktops im Geschäft melden, dass die Organisation umgezogen ist: Koppeln Sie sie wieder mit lgrai.app.",
+      "desktopsNote": "Die Desktops im Geschäft kehren von selbst zu lgrai.app zurück, binnen Minuten, sobald sie online sind. Der Server sagt es ihnen: Lassen Sie ihn eingeschaltet, bis sie zurück sind. LGR Desktop startet neu und bleibt auf der Übersicht: Drücken Sie dort „LGR öffnen“, sofern es nicht so eingestellt ist, dass es LGR beim Start öffnet. Meldet einer weiterhin, dass die Organisation umgezogen ist, koppeln Sie ihn per Code mit lgrai.app.",
       "live": "Ein Umzug zurück zu lgrai.app läuft: {state}",
       "done": "lgrai.app ist wieder das Zuhause der Organisation"
     },
