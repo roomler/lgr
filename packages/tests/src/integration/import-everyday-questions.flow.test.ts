@@ -3,8 +3,9 @@ import { analyzeDocFilesBatch, commitDocFile } from 'services/biz/files/doc-pipe
 import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
 import { warningKey } from 'ui-shared/composables/docWarningText'
 import { next, supplier, world, type World } from '../helpers/import-papers'
-import { stored, version, note } from '../helpers/import-shop'
-import { DocFile } from 'db/models'
+import { bookedFromPaper } from 'services/biz/doc-import/hand-delivery'
+import { moved, note, stored, version } from '../helpers/import-shop'
+import { DocFile, StockMovement } from 'db/models'
 import { setupTestDB, teardownTestDB } from '../setup'
 
 /**
@@ -24,7 +25,7 @@ type Asked = { review: number; import: number; plan: number }
 async function through(w: World, id: string, asked: Asked, changed = false) {
   await analyzeDocFilesBatch(w.orgId, w.uid, [id])
   const row: any = await DocFile.findById(id).lean()
-  if (/Unsure/.test(warningKey(`${row.analysis?.duplicate?.reason} (x)`)?.key ?? '')) asked.review++
+  if (/Unsure|Alike/.test(warningKey(`${row.analysis?.duplicate?.reason} (x)`)?.key ?? '')) asked.review++
   if (changed) {
     const p: any = await reconcileDocFile(w.orgId, w.uid, id)
     asked.plan += (p.others ?? []).length
@@ -116,3 +117,44 @@ it('a number two suppliers share: never asked where both are on file, and where 
   console.log(`asked, a number two suppliers share, one not on file: ${JSON.stringify(asked)} of ${TIMES}`)
   expect(asked).toEqual({ review: TIMES, import: TIMES, plan: 0 })
 })
+
+/**
+ * #1763: about one receipt in six is entered by hand in the live shops, and none of them was a paper of Files. Each here is of
+ * the paper's day, goods and quantity, so that the number alone decides: what a person writes beside a number, or instead of one.
+ */
+const NEXT = (n: string, by: number) => String(Number(n) + by)
+const WRITTEN: Array<[string, (n: string) => Record<string, unknown>]> = [
+  ['nothing', () => ({})],
+  ['the paper before it', n => ({ reference: NEXT(n, 400) })],
+  ['the paper after it, in the note', n => ({ notes: `фактура № ${NEXT(n, 401)}/27.08.2026 г.` })],
+  ['a longer number', n => ({ reference: `${n}1`, notes: `разписка 1${n}` })],
+  ['its order', n => ({ notes: `по поръчка № ${n}` })],
+  ['the day', () => ({ reference: '27.08.2026', notes: 'доставка от 27.08.2026, 10 бр' })],
+  ['a phone and a sum', () => ({ notes: 'Иван 0888 123 456, платено 1 240,50 лв' })],
+  ['two other papers', n => ({ notes: `ф-ри ${NEXT(n, 402)}, ${NEXT(n, 403)}` })],
+]
+const OWN: Array<[string, (n: string) => Record<string, unknown>]> = [
+  ['the reference', n => ({ reference: n })], ['zeros before it', n => ({ reference: `000${n}` })], ['the note', n => ({ notes: `ф-ра ${n} от Иван` })], ['one of a list', n => ({ notes: `ф-ри ${NEXT(n, 402)}, ${n}` })],
+]
+const receiptOf = (w: World, over: Record<string, unknown>) => ({ type: 'receipt', fromWarehouseId: undefined, toWarehouseId: w.warehouseId, date: new Date('2026-08-27'), ...over })
+
+for (const [what, texts, each] of [['of its own', WRITTEN, 0], ['with the paper’s number', OWN, 1]] as const) {
+  it(`a delivery entered by hand ${what}: ${each ? 'asked once, by whichever comes second' : 'never asked, whichever comes second'}`, async () => {
+    const w = await world(), asked: Asked = { review: 0, import: 0, plan: 0 }
+    await supplier(w, WHO[0][1], '555555551')
+    let confirmed = 0, of = 0
+    for (const [, from] of WHO) for (const [, text] of texts) {
+      of++
+      const n = String(3000910000 + 1000 * of)
+      await moved(w, 'Болт', 10, receiptOf(w, text(n)), { unitCost: 2, totalCost: 20 })
+      await through(w, await paper(w, n, from, 10), asked)
+      // And the other way round: the paper is booked, then the receipt is entered.
+      const second = String(Number(n) + 500)
+      await through(w, await paper(w, second, from, 10), asked)
+      const draft: any = await StockMovement.create({ orgId: w.orgId, movementNumber: `SM-E${next()}`, status: 'draft', lines: [{ productId: w.ids['Болт'], quantity: 10, unitCost: 2, totalCost: 20 }], totalAmount: 20, createdBy: w.uid, ...receiptOf(w, text(second)) })
+      confirmed += (await bookedFromPaper(w.orgId, draft)).length ? 1 : 0
+    }
+    console.log(`asked, a delivery entered by hand ${what}: ${JSON.stringify({ ...asked, confirmed })} of ${of} each way`)
+    expect([asked, confirmed]).toEqual([{ review: of * each, import: of * each, plan: 0 }, of * each])
+  })
+}

@@ -895,3 +895,11 @@ holder's search read every document whatever its status.
   revert and the edit that nobody claimed it since they read it.
 - The DELETE of a draft movement keeps refusing under a voided document: it keeps that document's links whole.
 - Tests: `integration/movement-revert-after-void.flow.test.ts`.
+
+## A receipt by hand whose paper is booked (2026-12-28, FR-20.133, #1763)
+
+- ⚠ **Confirming a receipt can answer 409 `delivery_booked`**: Files has booked a paper whose number stands in its reference or note.
+  Nothing moved. A page confirms through `composables/confirm-delivery.ts`, which asks and sends `anotherDelivery: true` or deletes the
+  draft, never through `api/movements` itself. A script that confirms receipts by hand sends the word only where it knows.
+- ⚠ **The mark in the note of a movement that a file is kept with is the import's own** (`stokrazp:<number>`): such a movement refuses an
+  edit and a revert until the file is let go of in Files. What tells it from an import's is `DocFile.handIds`, not the note.

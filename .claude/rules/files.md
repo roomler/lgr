@@ -287,6 +287,14 @@ lines. For the same reason the receipts are NOT imported as bills: the books' su
 - ⚠ **A person moved the booking of a row to another supplier, and a corrected scan comes** (#1714): asked (`OWN_UNSURE`), whatever its goods
   and total. That it was moved is what makes it a question (`movedSince`: `committedContactId`, and the trail). Never ask it of
   every other supplier in the row: Files keeps one row for a number, and two suppliers share numbers every day.
+- ⚠ **A delivery entered by hand carries no mark of an import** (#1763): its number is read out of its reference or its note, as a person
+  writes it (`written-number.ts`), and whichever comes second is asked about: the paper (`HAND_UNSURE`), or the receipt as it is confirmed
+  (`hand-delivery.ts#bookedFromPaper`). ⚠ Never widen the reading without a case in `unit/written-number.test.ts` for what only looks
+  alike, and count again (`import-everyday-questions`). A number of up to three digits needs the day or the goods beside it; whose it is,
+  is judged by `senders` alone, so a paper whose supplier is not on file asks.
+- ⚠ **A row of Files can name a movement it did not make** (`DocFile.handIds`, a part of `committedIds`): the file is kept with it. Whatever takes
+  back what a row booked leaves those (`doc-delete`), and „let go" takes only the mark out of the note (`doc-keep.ts`), never the goods.
+  Only a row of Files can be kept so: the import dialog has none, and leads to Files.
 - ⚠ **Zeros before a sender's number are nothing** (`bareNumber`: 1001 is 0000001001); in a number of ours they are part of it, and it
   is never compared so. A received document's `invoiceNumber` may be of our own series: its sender's number is `reference`, and the
   other one says something only with the paper's total.

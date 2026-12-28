@@ -37,12 +37,14 @@ import type { DuplicateHit, MappedMovement } from './types.js'
 export const SUPPLIER_UNSURE = 'a document with this number is here, and it could not be told whether its supplier is the same'
 export const PAPER_UNSURE = 'a document with this number is here, and it may be this same paper'
 export const OWN_UNSURE = 'an earlier version of this file is booked, and what it booked says something else now'
-export const asksWhose = (reason: unknown): boolean => [SUPPLIER_UNSURE, PAPER_UNSURE, OWN_UNSURE].some(q => String(reason ?? '').startsWith(q))
+/** #1763: of a delivery that a person entered in Movements, whose reference or note has the paper's number (`hand-delivery.ts`). */
+export const HAND_UNSURE = 'a delivery entered by hand has this number, and it may be this same one'
+export const asksWhose = (reason: unknown): boolean => [SUPPLIER_UNSURE, PAPER_UNSURE, OWN_UNSURE, HAND_UNSURE].some(q => String(reason ?? '').startsWith(q))
 
 /** What an import knows of who sent its document. */
-interface Paper { contactId?: string; contactGuess?: string; contactName?: string; contactFill?: ContactFill; newContact?: { name?: string; eik?: string; vat?: string } }
+export interface Paper { contactId?: string; contactGuess?: string; contactName?: string; contactFill?: ContactFill; newContact?: { name?: string; eik?: string; vat?: string } }
 /** What the paper's own file booked: the file names it, and so does its row in Files (`committedIds`), whose new version is a new file. */
-export interface Own { fileId?: string; booked?: unknown[] }
+export interface Own { fileId?: string; booked?: unknown[]; /** #1763: deliveries entered by hand that a person said are not this one. */ another?: string[] }
 
 /** The company numbers a party holds: ЕИК, or VAT number (BG and the ЕИК). A branch's 13 digits begin with its company's 9. */
 const companyNumbers = (...values: unknown[]): string[] =>
@@ -82,9 +84,10 @@ interface Likeness {
  *   unsure   the rest: nothing says who sent one of the two, or it may be one supplier read or entered twice: its name
  *            again under another number or none, or the document itself again under another name. `asks`: the question.
  * `apart`: two contacts, each with a company number of its own.
+ * `differs`: what differs or is not known.
  * `own`: unsure, and the paper's own row booked it: a person moved it to another supplier since, or gave it another number.
  */
-interface Verdict { is: 'same' | 'other' | 'unsure'; asks: string; apart: boolean; own: boolean }
+interface Verdict { is: 'same' | 'other' | 'unsure'; asks: string; apart: boolean; own: boolean; differs: string[] }
 
 /**
  * #1714: those of a row's own bookings that a person moved to another supplier: by the one the row keeps of its booking, and
@@ -96,16 +99,18 @@ async function movedSince(orgId: string, its: any[]): Promise<Set<string>> {
   if (!ids.length) return new Set()
   const [rows, trail]: [any[], any[]] = await Promise.all([
     DocFile.find({ orgId, committedIds: { $in: ids } }).select('committedIds +committedContactId').lean(),
-    AuditLog.find({ orgId, entityType: { $in: ['invoice', 'stock_movement'] }, entityId: { $in: ids }, 'changes.field': 'contactId' }, { entityId: 1, changes: 1 }).lean(),
+    AuditLog.find({ orgId, entityType: { $in: ['invoice', 'stock_movement'] }, entityId: { $in: ids }, action: { $ne: 'create' }, 'changes.field': 'contactId' }, { entityId: 1, changes: 1 }).lean(),
   ])
+  // A row that kept no supplier does not say that its booking named none: only the trail does (#1764), as a bill made from it writes it.
+  // ⚠ Never its first entry: that says what it was made with, as a change from nothing.
   const before = (id: string): unknown[] => [
-    ...rows.filter(r => r.committedIds.some((b: unknown) => String(b) === id)).map(r => r.committedContactId),
+    ...rows.filter(r => r.committedIds.some((b: unknown) => String(b) === id)).map(r => r.committedContactId).filter(Boolean),
     ...trail.filter(e => String(e.entityId) === id).flatMap(e => e.changes ?? []).filter((c: any) => c.field === 'contactId').map((c: any) => c.oldValue),
   ]
-  return new Set(named.filter(d => before(String(d._id)).some(was => was && String(was) !== String(d.contactId))).map(d => String(d._id)))
+  return new Set(named.filter(d => before(String(d._id)).some(was => String(was ?? '') !== String(d.contactId))).map(d => String(d._id)))
 }
 
-async function senders(orgId: string, paper: Paper, stored: any[], own: Own = {}): Promise<(doc: any, like: Likeness) => Verdict> {
+export async function senders(orgId: string, paper: Paper, stored: any[], own: Own = {}): Promise<(doc: any, like: Likeness) => Verdict> {
   const ids = [paper.contactId, ...stored.map(d => d.contactId)].map(id => String(id ?? '')).filter(id => /^[0-9a-f]{24}$/i.test(id))
   const contacts = new Map((await Contact.find({ orgId, _id: { $in: ids } }, { companyName: 1, taxNumber: 1, vatNumber: 1 }).lean()).map(c => [String(c._id), c]))
   const file = own.fileId && /^[0-9a-f]{24}$/i.test(own.fileId) ? await FileModel.findOne({ _id: own.fileId, orgId }, { entityId: 1 }).lean() : null
@@ -142,7 +147,7 @@ async function senders(orgId: string, paper: Paper, stored: any[], own: Own = {}
       [!!its && !!from && !one && !guess && !strange, 'the supplier twice on file'],
     ]
     const list = [...says.filter(([so]) => so).map(([, what]) => what), ...differs]
-    return { is, apart, own: mine, asks: `${mine ? OWN_UNSURE : strange && !alike ? SUPPLIER_UNSURE : PAPER_UNSURE}${list.length ? `: ${list.join(', ')}` : ''}` }
+    return { is, apart, own: mine, differs: list, asks: `${mine ? OWN_UNSURE : strange && !alike ? SUPPLIER_UNSURE : PAPER_UNSURE}${list.length ? `: ${list.join(', ')}` : ''}` }
   }
 }
 
@@ -159,8 +164,8 @@ const waysOf = (number: string): string[] => {
   return [...new Set([number, ...Array.from({ length: Math.max(1, 21 - bare.length) }, (_, zeros) => '0'.repeat(zeros) + bare)])]
 }
 
-const sameDay = (a: unknown, b: unknown): boolean => Math.abs(new Date(a as string).getTime() - new Date(b as string).getTime()) < 86_400_000
-const byAge = (a: any, b: any): number => (String(a._id) < String(b._id) ? -1 : 1)
+export const sameDay = (a: unknown, b: unknown): boolean => Math.abs(new Date(a as string).getTime() - new Date(b as string).getTime()) < 86_400_000
+export const byAge = (a: any, b: any): number => (String(a._id) < String(b._id) ? -1 : 1)
 
 const HIT_FIELDS = { invoiceNumber: 1, status: 1, reference: 1, contactId: 1, total: 1, issueDate: 1 }
 
@@ -294,7 +299,7 @@ async function whoseMovements(orgId: string, movements: MappedMovement[], rows: 
 }
 
 /** A new version's movements, an article made since they were read by its name: the first import of the paper makes it. */
-async function withArticles(orgId: string, movements: MappedMovement[]): Promise<MappedMovement[]> {
+export async function withArticles(orgId: string, movements: MappedMovement[]): Promise<MappedMovement[]> {
   const names = movements.flatMap(m => m.lines).filter(l => !l.productId).map(l => clean(l.productName))
   if (!names.length) return movements
   const made = new Map((await matchProductsExact(orgId, names)).map((hit, i) => [names[i], hit?.productId]))

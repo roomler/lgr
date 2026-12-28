@@ -305,3 +305,11 @@ moment").
 - ⚠ **A restore from Pending Changes (`?restore=`) reads the movement's state first** (`fetchItem({ stateOnly: true })`
   before `tryRestore()`): the restore brings back the fields alone, and the page kept `{ status: 'draft' }`, so a
   restored completed movement offered Save and Save and confirm with a full body.
+
+## A receipt by hand whose paper is booked (2026-12-28, FR-20.133, #1763)
+
+- ⚠ **Confirming a receipt can answer 409 `delivery_booked`**: Files has booked a paper whose number stands in its reference or note.
+  Nothing moved. A page confirms through `composables/confirm-delivery.ts`, which asks and sends `anotherDelivery: true` or deletes the
+  draft, never through `api/movements` itself. A script that confirms receipts by hand sends the word only where it knows.
+- ⚠ **The mark in the note of a movement that a file is kept with is the import's own** (`stokrazp:<number>`): such a movement refuses an
+  edit and a revert until the file is let go of in Files. What tells it from an import's is `DocFile.handIds`, not the note.

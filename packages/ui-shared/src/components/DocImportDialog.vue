@@ -130,7 +130,7 @@
                 {{ $t('docImport.nothingAnalyzed') }}
               </v-alert>
               <template v-else>
-                <DocWarnings :doc="singleDoc" />
+                <DocWarnings :doc="singleDoc" single />
 
                 <div class="d-flex align-center mb-2">
                   <span class="text-subtitle-2">{{ $t('docImport.fieldsToApply') }}</span>
@@ -238,7 +238,7 @@
                 <template #[`item.status`]="{ item }">
                   <v-chip v-if="item.doc.error" size="x-small" color="error" variant="tonal">{{ item.doc.error }}</v-chip>
                   <template v-else>
-                    <v-chip v-if="item.doc.duplicate" size="x-small" color="warning" variant="tonal" prepend-icon="mdi-content-duplicate">
+                    <v-chip v-if="item.doc.duplicate && !item.doc.duplicate.hand" size="x-small" color="warning" variant="tonal" prepend-icon="mdi-content-duplicate">
                       {{ $t('docImport.duplicate') }}
                     </v-chip>
                     <v-chip
@@ -315,6 +315,7 @@
                   <div>{{ filenameFor(r.fileId) }}<span v-if="r.issuedNumber || r.number"> · {{ r.issuedNumber || r.number }}</span></div>
                   <span v-if="r.ok && !r.error" class="text-success">{{ $t('docImport.ok') }}</span>
                   <span v-else class="text-error">{{ refusedText(r, t) }}</span>
+                  <HandInFiles :hand="r.hand" />
                   <div v-for="(w, j) in r.warnings || []" :key="j" class="text-warning">{{ warningText(w, t) }}</div>
                 </div>
               </template>
@@ -333,6 +334,7 @@
                     <td class="text-body-2">
                       <span v-if="r.ok && !r.error" class="text-success">{{ $t('docImport.ok') }}</span>
                       <span v-else class="text-error">{{ refusedText(r, t) }}</span>
+                      <HandInFiles :hand="r.hand" />
                       <!-- Booked, and to be seen: goods at a cost far from their average (#1602). -->
                       <div v-for="(w, j) in r.warnings || []" :key="j" class="text-warning">{{ warningText(w, t) }}</div>
                     </td>
@@ -400,6 +402,7 @@ import ProductPickerDialog from './ProductPickerDialog.vue'
 import DocWarnings from './doc-import/DocImportWarnings.vue'
 import LineReview from './doc-import/DocImportLines.vue'
 import DocReadFrom from './doc-import/DocReadFrom.vue'
+import HandInFiles from './doc-import/HandInFiles.vue'
 
 const props = withDefaults(defineProps<{
   modelValue: boolean

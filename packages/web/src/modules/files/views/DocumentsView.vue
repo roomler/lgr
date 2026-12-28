@@ -72,6 +72,7 @@
       </template>
       <template #item.actions="{ item }">
         <v-btn size="x-small" variant="text" icon="mdi-clipboard-text-search-outline" :title="$t('files.batch.review')" @click="reviewOne(item)" />
+        <v-btn v-if="item.handIds?.length" v-cap="'files.manage'" size="x-small" variant="text" icon="mdi-link-off" :title="$t('files.hand.letGo')" :aria-label="$t('files.hand.letGo')" :disabled="busy" @click="letGo(item)" />
         <v-btn v-if="canReconcile(item)" v-cap="'files.manage'" size="x-small" variant="text" color="deep-purple" icon="mdi-sync-alert" :title="$t('files.reconcile.action')" @click="reconcileOne(item)" />
         <v-btn :aria-label="$t('common.download')" :title="$t('common.download')" size="x-small" variant="text" icon="mdi-download" @click="download(downloadUrl(item))" />
       </template>
@@ -123,6 +124,7 @@
                   <td>v{{ doc.version }}</td>
                   <td class="text-no-wrap">
                     <v-btn size="x-small" variant="text" icon="mdi-clipboard-text-search-outline" :title="$t('files.batch.review')" @click="reviewOne(doc)" />
+                    <v-btn v-if="doc.handIds?.length" v-cap="'files.manage'" size="x-small" variant="text" icon="mdi-link-off" :title="$t('files.hand.letGo')" :aria-label="$t('files.hand.letGo')" :disabled="busy" @click="letGo(doc)" />
                     <v-btn v-if="canReconcile(doc)" v-cap="'files.manage'" size="x-small" variant="text" color="deep-purple" icon="mdi-sync-alert" :title="$t('files.reconcile.action')" @click="reconcileOne(doc)" />
                     <v-btn :aria-label="$t('common.download')" :title="$t('common.download')" size="x-small" variant="text" icon="mdi-download" @click="download(downloadUrl(doc))" />
                   </td>
@@ -186,11 +188,12 @@
                   <v-chip v-if="(r.booked || []).length" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ (r.booked || []).join(', ') }}</v-chip>
                   <v-chip v-if="r.bookedHidden" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ $t('files.review.bookedHidden') }}</v-chip>
                   <span v-if="r.analyzed === false" class="text-grey">{{ r.hasText ? $t('files.review.notAnalyzedText') : $t('files.review.notAnalyzed') }}</span>
-                  <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
+                  <v-chip v-if="r.duplicate && !r.hand" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
                   <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
+                  <HandDeliveries :hand="r.hand" :answers="handAnswers[r.docFileId]" :disabled="busy" @answer="sayHand(r, $event)" />
                   <v-checkbox
                     v-if="r.statedCosts && r.committable"
                     :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts }, r.statedCosts)"
@@ -206,11 +209,12 @@
                   <v-chip v-if="(r.booked || []).length" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ (r.booked || []).join(', ') }}</v-chip>
                   <v-chip v-if="r.bookedHidden" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ $t('files.review.bookedHidden') }}</v-chip>
                   <span v-if="r.analyzed === false" class="text-grey">{{ r.hasText ? $t('files.review.notAnalyzedText') : $t('files.review.notAnalyzed') }}</span>
-                  <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
+                  <v-chip v-if="r.duplicate && !r.hand" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
                   <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
+                  <HandDeliveries :hand="r.hand" :answers="handAnswers[r.docFileId]" :disabled="busy" @answer="sayHand(r, $event)" />
                   <v-checkbox
                     v-if="r.statedCosts && r.committable"
                     :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts }, r.statedCosts)"
@@ -459,12 +463,12 @@
               <tbody>
                 <tr v-for="d in reconcileResult.deltas" :key="d.productId">
                   <td><span class="text-caption text-grey mr-1">{{ d.sku }}</span>{{ d.name }}
-                    <div v-if="xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></div>
+                    <div v-if="xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ $t(`files.reconcile.${d.change}Change`) }}</v-chip></div>
                   </td>
                   <td class="text-right">{{ d.bookedNet }}</td>
                   <td class="text-right">{{ d.newNet }}</td>
                   <td class="text-right font-weight-medium">{{ d.delta > 0 ? '+' : '' }}{{ d.delta }}</td>
-                  <td v-if="!xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></td>
+                  <td v-if="!xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ $t(`files.reconcile.${d.change}Change`) }}</v-chip></td>
                 </tr>
               </tbody>
             </v-table>
@@ -476,7 +480,7 @@
           <v-btn
             v-if="bookable(reconcileResult) && !reconcileResult?.unmatchedLines && !reconcileResult?.executed" color="deep-purple" variant="flat" :disabled="unanswered(reconcileResult)"
             :loading="busy" prepend-icon="mdi-sync" @click="applyReconcile"
-          >{{ $t('files.reconcile.execute') }}</v-btn>
+          >{{ $t(reconcileResult?.deltas?.length ? 'files.reconcile.execute' : 'files.reconcile.settle') }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -488,7 +492,9 @@
 <script setup lang="ts">
 import { formatDateTime } from 'ui-shared/format'
 import ReconcileOthers from '../components/ReconcileOthers.vue'
-import { bookable, othersQuery, unanswered, type OtherMovement } from '../reconcile-others'
+import HandDeliveries from '../components/HandDeliveries.vue'
+import { handAnswered, type HandAnswers } from '../hand-deliveries'
+import { bookable, othersQuery, reconcileDone, unanswered, type OtherMovement } from '../reconcile-others'
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -690,7 +696,7 @@ const reviewCounts = computed(() => ({
   pending: analyzeResults.value.filter((r) => r.analyzed === false && r.status !== 'committed').length,
   done: analyzeResults.value.filter((r) => r.status === 'committed').length,
   warn: analyzeResults.value.filter((r) => (r.warnings?.length || 0) > 0 || (r.arithmetic?.length || 0) > 0 || r.noTotal || r.unmatched > 0).length,
-  dup: analyzeResults.value.filter((r) => r.duplicate).length,
+  dup: analyzeResults.value.filter((r) => r.duplicate && !r.hand).length,
   err: analyzeResults.value.filter((r) => r.error).length,
 }))
 const allReviewSelected = computed(() => { const c = analyzeResults.value.filter((r) => r.committable); return !!c.length && c.every((r) => commitSel.has(r.docFileId)) })
@@ -823,7 +829,7 @@ async function applyReconcile() {
     const notBooked = reconcileRefusedText(res, t)
     if (notBooked) { showError(notBooked); return }
     if (res.verified === false) showError(t('files.reconcile.unverified'))
-    else showSuccess(t('files.reconcile.done', { n: (res.bookedNow || []).length }))
+    else showSuccess(reconcileDone(res, t))
     // What it has to say of the costs stays in sight.
     reconcileOpen.value = !!res.warnings?.length
     await reloadAll()
@@ -846,6 +852,7 @@ async function commitReviewed() {
     const res = await runJob(`${appStore.orgUrl()}/files/commit-batch`, {
       docFileIds: [...commitSel], adjustStock: options.adjustStock, allowDuplicate: options.allowDuplicate,
       takeStatedCosts: [...takenCosts].filter((id) => commitSel.has(id)),
+      hand: [...commitSel].flatMap((id) => Object.entries(handAnswers[id] ?? {}).map(([movementId, says]) => ({ docFileId: id, movementId, same: says === 'same' }))),
     })
     const results = res.results || []
     const ok = results.filter((r: any) => r.ok).length
@@ -857,11 +864,36 @@ async function commitReviewed() {
       ...(r.ok ? {} : { error: refusedText({ ...r, reference: undefined }, t) || t('common.operationFailed') }),
       warnings: (r.warnings || []).map((w: string) => warningText(w, t)),
     }))
-    noticesHeadline.value = failed.length ? t('files.review.commitPartial', { ok, fail: failed.length }) : t('files.review.commitDone', { n: ok }, ok)
+    // #1763: a document kept with a delivery entered by hand booked nothing, and is not said to have.
+    const kept = results.filter((r: any) => r.ok && r.kept), booked = ok - kept.length
+    noticesHeadline.value = [
+      ...(failed.length ? [t('files.review.commitPartial', { ok: booked, fail: failed.length })] : booked ? [t('files.review.commitDone', { n: booked }, booked)] : []),
+      ...(kept.length ? [t('files.hand.kept', { number: kept.map((r: any) => r.number).join(', ') }, kept.length)] : []),
+    ].join(' · ')
     noticesOpen.value = notices.value.length > 0
     if (!notices.value.length) showSuccess(noticesHeadline.value)
     reviewOpen.value = false
     clearSelection()
+    reloadAll()
+    // #1763: kept with a delivery entered by hand that says something else: the plan shows what, and books it if the person wants.
+    // Of several the first opens, all are named, and each says „needs reconcile" in the list until it is done.
+    const differs = kept.filter((r: any) => r.differs)
+    if (differs.length) { showSuccess(t('files.hand.keptDiffers', { number: differs.map((r: any) => r.number).join(', ') }, differs.length)); await reconcileOne(differs[0]) }
+  } catch (e: any) { showError(failText(e)) } finally { busy.value = false }
+}
+
+/** #1763: what the person says of the deliveries entered by hand; a document that is answered is ticked. */
+const handAnswers = reactive<Record<string, HandAnswers>>({})
+function sayHand(r: any, answers: HandAnswers) {
+  handAnswers[r.docFileId] = answers
+  if (handAnswered(r.hand, answers) && r.committable) commitSel.add(r.docFileId)
+}
+async function letGo(item: any) {
+  busy.value = true
+  try {
+    await httpClient.post(`${appStore.orgUrl()}/files/${item.docFileId}/let-go`)
+    delete handAnswers[item.docFileId]
+    showSuccess(t('files.hand.letGoDone'))
     reloadAll()
   } catch (e: any) { showError(failText(e)) } finally { busy.value = false }
 }

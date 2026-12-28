@@ -65,6 +65,7 @@ const READS_NO_BODY: Record<string, string> = {
   'POST /api/org/:orgId/files/:id/compare': ACTION,
   'POST /api/org/:orgId/files/:id/analyze': ACTION,
   'POST /api/org/:orgId/files/:id/reconcile': ACTION,
+  'POST /api/org/:orgId/files/:id/let-go': ACTION,
   'POST /api/org/:orgId/files/archives/:id': ACTION,
   'POST /api/org/:orgId/files/archives/:id/unarchive': ACTION,
   'POST /api/org/:orgId/fiscal/device/:id/connect': ACTION,

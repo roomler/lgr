@@ -176,7 +176,7 @@ export async function updateMovement(id: string, body: MovementUpdateBody): Prom
  * Books a draft. `createCount` (FR-04, #11): confirming a manual adjustment also makes its completed inventory count.
  * Only the UI asks for it; imports and skills that confirm through the API stay count-free.
  */
-export async function confirmMovement(id: string, body: { createCount?: boolean }): Promise<{ stockMovement: StockMovement }> {
+export async function confirmMovement(id: string, body: { createCount?: boolean; anotherDelivery?: boolean }): Promise<{ stockMovement: StockMovement }> {
   const { data } = await httpClient.post(orgPath(`${BASE}/${id}/confirm`), body)
   return data
 }

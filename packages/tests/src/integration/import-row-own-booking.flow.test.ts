@@ -5,7 +5,9 @@ import { Refused } from 'services/biz/document/refused'
 import { commitDocFile, storedAnalyses } from 'services/biz/files/doc-pipeline.service'
 import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
 import { createBillFromReceipts } from 'services/biz/receipt-bill.service'
+import { isStaleBooking } from 'services/biz/files/doc-store.service'
 import { warningKey } from 'ui-shared/composables/docWarningText'
+import { bookable, unanswered } from '../../../web/src/modules/files/reconcile-others'
 import { delivery, fileOf, next, paper, said, send, supplier, world, type World } from '../helpers/import-papers'
 import { booked, version } from '../helpers/import-shop'
 import { setupTestDB, teardownTestDB } from '../setup'
@@ -47,6 +49,17 @@ describe('a changed delivery is compared with what its own row booked (#1713)', 
     expect([done.executed, done.verified, deltas(done)]).toEqual([true, true, [2]])
     expect(await w.level()).toEqual([119, 2])
     expect((await DocFile.findById(id).lean() as any).committedIds.map(String)).not.toContain(other)
+  })
+
+  it('#1764: the same goods in the new version, beside another movement: nothing to book, and the answer settles it', async () => {
+    const w = await world(), n = number(), id = await booked(w, [['Болт', 10, 2]], { number: n }), other = await beside(w, n, 7), before = await w.level()
+    await change(w, id, 2, 10, n)
+    const p = await plan(w, id), stale = async () => isStaleBooking(await DocFile.findById(id).lean() as any)
+    expect([p.deltas, asked(p), bookable(p), unanswered(p), await stale()]).toEqual([[], [other], true, true, true])
+    const said = await plan(w, id, { theirs: [other] })
+    expect([said.deltas, bookable(said), unanswered(said)]).toEqual([[], true, false])
+    expect((await plan(w, id, { execute: true, theirs: [other] })).executed).toBe(true)
+    expect([await w.level(), await stale()]).toEqual([before, false])
   })
 
   it('the person says it is this document’s: it counts, it is kept, and is not asked about again', async () => {
