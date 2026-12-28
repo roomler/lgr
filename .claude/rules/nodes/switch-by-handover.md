@@ -73,6 +73,9 @@ The way back (`by_handover.rs#back`, FR-20.140):
 - ⚠ **Only under the version before's own supervisor.** Under the new version's, handing back would leave the old API under a
   supervisor nobody watches: a restart there.
 - ⚠ **An API that does not run, or answers nothing, is no reason to refuse a way back**, though it is one for an update.
+- ⚠ **A person's yes is to the way that was said** (row 56, `back_over_with`, `by_handover.rs#asked_back`): one by a handover that is not
+  made puts the attempt back whole (`GoingBack.over`), and a restart is asked for anew. `turn` settles that mark BEFORE `reconcile`,
+  which would make it by a stop. The mark names the version before with nothing attempted: the supervisor hands back only then.
 - A standby that was called off is still ending for a moment, and an ask made then is refused with "stands by already".
 - ⚠ **Only a run, a task or a request is ever passed over in a drain** (row 60, `handover.rs#Past`), by when it began, and the stop's
   own look is told the same. Never a receipt or a move, and nothing at all by a time that is not past (a clock set back).

@@ -576,6 +576,9 @@ pub struct UpdateState {
     /// (`migration_hold.rs#decide_after`). Each until the service names it, all until a version is confirmed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub served_and_left: Vec<String>,
+    /// FR-20.140 (row 56): until the next way back is marked, or a version confirmed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub back_not_made: Option<BackNotMade>,
 }
 
 /// FR-20.137: the kind of switch the helper chose for a version, once its bundle was unpacked. It stands
@@ -643,6 +646,41 @@ impl UpdateState {
     /// FR-20.138: an attempt by a handover is marked, and its pointer is not known to be moved.
     pub fn handover_unsettled(&self) -> bool {
         self.attempting.as_ref().and_then(|a| self.prepared(&a.version)).is_some_and(|p| p.handover && !p.switched)
+    }
+
+    /// FR-20.140 (row 56): the attempt at a version handed over to, which the service names and which is watched.
+    pub fn watched_after_a_handover(&self) -> Option<&Attempt> {
+        self.attempting.as_ref().filter(|a| self.going_back.is_none() && self.prepared(&a.version).is_some_and(|p| p.handover && p.switched))
+    }
+
+    /// FR-20.140 (row 56): a person's way back by the handover in reverse, marked before it is made ([`GoingBack::over`]). ⚠ The
+    /// supervisor hands back only to a version the state names with nothing attempted, and the version left is on the failed
+    /// list by then: the version before lists the steps it may misread by it.
+    pub fn back_by_handover_marked(&self, mark: GoingBack) -> UpdateState {
+        let mut s = self.going_back_marked(mark);
+        s.attempting = None;
+        s.back_not_made = None;
+        s
+    }
+
+    /// It is made: the version before serves, and is the known good one, as it was all along.
+    pub fn back_by_handover_made(&self, mark: &GoingBack) -> UpdateState {
+        let mut s = self.clone();
+        s.going_back = None;
+        s.preparing = s.preparing.filter(|p| p.version != mark.left);
+        s
+    }
+
+    /// It is not: the version left serves on, attempted and watched as before the ask, and off the failed list.
+    pub fn back_by_handover_not_made(&self, mark: &GoingBack, why: &str, held: Vec<Held>) -> UpdateState {
+        let mut s = self.clone();
+        s.going_back = None;
+        s.current = mark.left.clone();
+        s.attempting = mark.over.clone();
+        s.failed.retain(|f| f.version != mark.left);
+        s.ways_back = s.ways_back.saturating_sub(1);
+        s.back_not_made = Some(BackNotMade { asked_at: mark.at, to: mark.to.clone(), why: why.into(), held });
+        s
     }
 
     /// FR-20.140: nothing is attempted, and the state names another version than the one whose API serves: it went back
@@ -811,6 +849,22 @@ pub struct GoingBack {
     /// The ask from the shop's page or the cloud it answers, by its name (B48); none at the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ask: Option<String>,
+    /// FR-20.140 (row 56): asked inside the watch of a handover, so it is made by the handover in reverse: the attempt it
+    /// leaves, put back when it cannot be made so ([`UpdateState::back_not_made`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub over: Option<Attempt>,
+}
+
+/// FR-20.140 (row 56): a person's way back by a handover that was not made. The version it was to leave serves on.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BackNotMade {
+    /// The mark's own time ([`GoingBack::at`]): which ask it answers.
+    pub asked_at: i64,
+    pub to: String,
+    pub why: String,
+    /// What was still at work at the last try.
+    pub held: Vec<Held>,
 }
 
 /// B47 (FR-20.126): the return to the version left ([`UpdateState::returned`]).
@@ -1244,6 +1298,9 @@ impl UpdateState {
     /// disk, and never while another way back is watched. The release's own line is judged apart
     /// ([`ReleaseLines::back_refused`]), and the version's home on disk by the caller.
     pub fn back_to(&self) -> std::result::Result<String, String> {
+        if let Some(m) = self.going_back.as_ref().filter(|m| m.over.is_some()) {
+            return Err(format!("a way back from {} to {} by a handover is under way, asked by {}", m.left, m.to, m.by));
+        }
         if let Some(m) = &self.going_back {
             return Err(format!("a way back from {} to {} is under way, asked by {}: the update helper watches {} and returns to {} by itself if it does not run", m.left, m.to, m.by, m.to, m.left));
         }
@@ -1633,6 +1690,7 @@ pub fn confirmed(state: &UpdateState, attempt: &Attempt) -> UpdateState {
         s.attempting = None;
         s.preparing = s.preparing.filter(|p| p.version != attempt.version);
         s.served_and_left.clear();
+        s.back_not_made = None;
         let now = now_secs();
         s.confirmation = Some(Confirmation { version: attempt.version.clone(), at: now, ..Default::default() });
         // B47 mend 4 (finding 2): a later version confirmed: the return's record, and its alarm, end.
@@ -2165,7 +2223,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(open.back_to(), Ok("1.0.0".to_string()));
-        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 10, by: "person:x".into(), reason: "r".into(), ask: None };
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 10, by: "person:x".into(), reason: "r".into(), ask: None, over: None };
         let returned = open.going_back_marked(mark.clone()).returned_to_left(&mark, "its API exited 3 times within 10 minutes", 20);
         assert!(returned.return_pending().is_some());
         let back = returned.back_to().unwrap_err();
@@ -2199,7 +2257,7 @@ mod tests {
     #[test]
     fn a_return_retried_while_nothing_runs_says_until_when_and_what_comes_after() {
         let open = UpdateState { current: "1.1.0".into(), last_known_good: "1.1.0".into(), previous: "1.0.0".into(), ..Default::default() };
-        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 10, by: "person:x".into(), reason: "r".into(), ask: None };
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 10, by: "person:x".into(), reason: "r".into(), ask: None, over: None };
         let returned = open.going_back_marked(mark.clone()).returned_to_left(&mark, "its API exited 3 times within 10 minutes", 20);
         let refused = returned.return_restarted(20, 30, "no version runs, and the restart for it was refused (bus)");
         let waits = refused.return_waits(20, Some(1_766_224_800));
@@ -2225,7 +2283,7 @@ mod tests {
         let open = confirmed(&s, s.attempting.as_ref().unwrap());
         assert_eq!(open.ask_verdict("ask-1", "1.1.0"), Ok(()));
         assert!(open.ask_verdict("ask-1", "1.0.0").unwrap_err().contains("goes back from 1.0.0, and 1.1.0 runs"));
-        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 1, by: "page:admin".into(), reason: "r".into(), ask: Some("ask-1".into()) };
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 1, by: "page:admin".into(), reason: "r".into(), ask: Some("ask-1".into()), over: None };
         let marked = open.going_back_marked(mark.clone());
         assert_eq!((marked.ways_back, marked.asks_taken.clone()), (1, vec!["ask-1".to_string()]));
         // The return: the mark ends, the ask's name stays, and a copy of it is acknowledged.

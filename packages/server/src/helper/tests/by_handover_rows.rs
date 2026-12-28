@@ -541,3 +541,132 @@ fn a_word_lost_on_both_sides_of_a_sleep_fails_no_version() {
     w.step(1, up(7), Some(Health { handed_over: false, ..watches().unwrap() }), &T);
     assert!(matches!(w.step(3700, up(7), None, &T), Verdict::Failed(_)));
 }
+
+type Said = Result<Option<(String, Option<HandedOver>)>>;
+
+/// Row 56: a person asks at the server while the version handed over to is watched, with `says` as the supervisor's status.
+fn asks_back(root: &Root, w: &Recorded, by_restart: bool, quiet: Quiet) -> (Said, String) {
+    let (mut words, mut waited) = (String::new(), false);
+    let mut yes = |text: &str| {
+        words = text.into();
+        true
+    };
+    let mut wait = || {
+        waited = true;
+        quiet
+    };
+    let asked = BackAsked { by: "person:goran", reason: "a wrong total", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true };
+    let state = state(root);
+    let said = if by_restart { back_over_with(root, w, asked, &state, handed_back_from(&state, w).unwrap(), true) } else { back_with(root, w, asked) };
+    assert_eq!(waited, by_restart, "a handover's own drain waits");
+    (said, words)
+}
+
+/// Row 56: a person's way back inside the watch of a handover is the handover in reverse, by the helper, with nothing stopped.
+#[test]
+fn a_person_goes_back_from_a_version_handed_over_to_with_nothing_stopped() {
+    let (_dir, root) = a_pair();
+    let attempt = watched(&root);
+    let w = Recorded { says: handed_over(), service: Some(NEW.into()), answers: Some(BEFORE.into()), ..shop(&root, &[serves(NEW), serves(BEFORE)]) };
+    // A run of the helper that watches does not keep the person out.
+    let _watches = Lock::helper_run(&root).unwrap();
+    let (said, words) = asks_back(&root, &w, false, Quiet::Idle);
+    assert!(said.unwrap().unwrap().0.starts_with("Going back from 1.0.1 to 1.0.0: marked."));
+    assert!(words.contains("by a handover: nothing is stopped") && words.contains("not confirmed yet") && !words.contains("restart"), "{words}");
+    let s = state(&root);
+    assert!(s.went_back_from(NEW) && s.has_failed(NEW), "what the supervisor and the version before read");
+    assert_eq!((s.going_back.as_ref().unwrap().over.as_ref(), s.back_to().is_err()), (Some(&attempt), true));
+    assert_eq!(back_ended(&s, s.going_back.as_ref().unwrap()), None);
+
+    assert_eq!(turns_to(&root, &w), Turn::Done);
+    let made = state(&root);
+    assert_eq!((made.current.as_str(), made.last_known_good.as_str(), mark(&root), made.going_back.is_none(), made.ways_back), (BEFORE, BEFORE, None, true, 1));
+    assert!(made.has_failed(NEW) && made.failed.iter().any(|f| f.reason.contains("person:goran: a wrong total")));
+    assert_eq!(w.service_version(&root).as_deref(), Some(BEFORE));
+    no_gap(&w);
+    assert!(back_ended(&made, s.going_back.as_ref().unwrap()).unwrap().contains("nothing was stopped"));
+}
+
+/// Row 56: what is at work holds it for a minute of tries; the version serves on and is watched as before, the person is told
+/// what held it, and a restart is made only on a yes that was told of its gap.
+#[test]
+fn a_persons_way_back_that_is_held_is_taken_back_and_a_restart_is_asked_for() {
+    let (_dir, root) = a_pair();
+    let attempt = watched(&root);
+    let before = state(&root);
+    let held = Off { held: vec![install::Held { what: "run".into(), name: "backup".into(), since: Some(1) }], ..off("a backup runs") };
+    let w = Recorded { says: handed_over(), service: Some(NEW.into()), handed: Some(Err(held)), ..shop(&root, &[serves(NEW)]) };
+    asks_back(&root, &w, false, Quiet::Idle).0.unwrap();
+    let asked = state(&root).going_back.unwrap();
+    assert_eq!(turns_to(&root, &w), Turn::Attempt(attempt.clone()), "watched on");
+    assert_eq!(w.paused.get(), Duration::from_secs(60));
+    let s = state(&root);
+    let not = s.back_not_made.clone().unwrap();
+    assert_eq!(UpdateState { back_not_made: None, ..s.clone() }, before, "as before the ask");
+    assert_eq!((not.asked_at, not.to.as_str()), (65, BEFORE));
+    let word = not_made_word(&not, NEW);
+    assert!(word.contains("a scheduled run (backup)") && word.contains("Nothing was stopped, and 1.0.1 serves on"), "{word}");
+    assert!(back_line(&root, &s).contains("a scheduled run (backup)") && back_ended(&s, &asked).unwrap().contains("not made"));
+    no_gap(&w);
+
+    // A receipt that prints for the whole minute: nothing changed.
+    let (said, words) = asks_back(&root, &w, true, Quiet::GaveUp { fiscal: 1, tasks: 0 });
+    assert!(said.unwrap_err().to_string().contains("nothing was changed") && state(&root) == s);
+    assert!(words.contains("the server is away for that restart") && words.contains("not returned to by itself"), "{words}");
+    let w = Recorded { says: handed_over(), service: Some(NEW.into()), answers: Some(BEFORE.into()), ..shop(&root, &[serves(NEW)]) };
+    asks_back(&root, &w, true, Quiet::Idle).0.unwrap();
+    assert_eq!((mark(&root), state(&root).going_back.is_none(), state(&root).has_failed(NEW), state(&root).ways_back), (None, true, true, 1));
+    let mut back_to = String::new();
+    assert_eq!(turn(&root, &w, &mut |v| back_to = v.into()).unwrap(), Turn::Done);
+    assert_eq!(back_to, BEFORE);
+    let asked = w.asked();
+    assert!(asked.iter().any(|a| a == "stop") && !asked.iter().any(|a| a.starts_with("stand-by")), "{asked:?}");
+}
+
+/// Row 56: a run that ended between the handover and its record; and the restart that follows, after which nothing is handed back.
+#[test]
+fn a_persons_way_back_is_settled_by_who_serves() {
+    let marked = || {
+        let (dir, root) = a_pair();
+        let attempt = watched(&root);
+        let w = Recorded { says: handed_over(), service: Some(NEW.into()), ..shop(&root, &[serves(NEW)]) };
+        asks_back(&root, &w, false, Quiet::Idle).0.unwrap();
+        (dir, root, attempt)
+    };
+    let (_dir, root, _) = marked();
+    let says = serde_json::json!({ "homeVersion": BEFORE, "apiVersion": BEFORE });
+    let w = Recorded { says, service: Some(NEW.into()), answers: Some(BEFORE.into()), ..shop(&root, &[serves(BEFORE)]) };
+    assert_eq!(turns_to(&root, &w), Turn::Done);
+    assert_eq!((mark(&root), w.service_version(&root).as_deref()), (None, Some(BEFORE)));
+    assert!(!w.asked().iter().any(|a| a.starts_with("stand-by")));
+    no_gap(&w);
+
+    let (_dir, root, attempt) = marked();
+    let whole = || serde_json::json!({ "homeVersion": NEW, "apiVersion": NEW });
+    let w = Recorded { says: whole(), service: Some(NEW.into()), ..shop(&root, &[serves(NEW)]) };
+    assert_eq!(turns_to(&root, &w), Turn::Attempt(attempt));
+    assert!(state(&root).back_not_made.is_some_and(|n| n.why.contains("not 1.0.0's own")));
+    no_gap(&w);
+    // And asked then: as built, once it is confirmed.
+    let mut no = |_: &str| -> bool { panic!("nothing is asked") };
+    let mut wait = || Quiet::Idle;
+    let asked = BackAsked { by: "x", reason: "x", now: 70, yes: &mut no, wait: &mut wait, patience: Duration::ZERO, restarts: true };
+    assert!(back_with(&root, &w, asked).unwrap_err().to_string().contains("asked once it is confirmed"));
+    // The watch of a run ends for the mark, with no verdict.
+    assert_eq!(watch_until(&Tuning { down_secs: 0, ..T }, NEW, 0, &|| true), Verdict::Wait);
+}
+
+/// Row 25: refused inside the watch too, where the release says that the version before cannot read what it writes.
+#[test]
+fn a_persons_way_back_by_a_handover_is_refused_by_the_releases_own_line() {
+    let (_dir, root) = a_pair();
+    watched(&root);
+    line(&root, NEW, "readsBack", NEW.into());
+    let w = Recorded { says: handed_over(), service: Some(NEW.into()), ..shop(&root, &[serves(NEW)]) };
+    let before = state(&root);
+    let mut no = |_: &str| -> bool { panic!("nothing is asked") };
+    let mut wait = || Quiet::Idle;
+    let asked = BackAsked { by: "x", reason: "x", now: 70, yes: &mut no, wait: &mut wait, patience: Duration::ZERO, restarts: true };
+    assert!(back_with(&root, &w, asked).unwrap_err().to_string().starts_with("not gone back: "));
+    assert!(state(&root) == before && back_line(&root, &before).starts_with("refused: "));
+}

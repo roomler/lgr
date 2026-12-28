@@ -95,7 +95,7 @@ impl Served {
             let state = UpdateState::load(root).unwrap();
             let next = install::rolled_back(&state, state.attempting.as_ref().unwrap(), "it exited 3 times");
             next.save(root).unwrap();
-            let Some(pointed) = by_handover::back(root, &next.current, NEW, w) else {
+            let Ok(pointed) = by_handover::back(root, &next.current, NEW, w) else {
                 eprintln!("not handed back: {:#}", w.says());
                 return false;
             };

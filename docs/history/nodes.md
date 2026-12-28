@@ -4565,6 +4565,9 @@ by the service again with nothing stopped, as long as the supervisor that runs i
 - **The helper** records the failure first. What is at work holds a try, and there is another every 10 s for 60 s. Any other failure,
   or a supervisor of another version, is followed by the restart as before. An API that waits for its next start or answers nothing is
   handed back from too (rows 11 and 12). A pointer that cannot be moved after a handover is handed back from the same way (row 52).
+- **A person** goes back the same way at the server (`lgr-server update back`), while the version is watched too (row 56). What is at
+  work holds it for a minute; then it is taken back, the person reads what held it, and a restart is offered with its gap said.
+  After the restart that follows it is a restart, as before.
 - **The supervisor** judges the version it handed over to by the helper's own numbers for as long as it runs it, says the verdict
   (`apiWatch.failed`) and wakes the helper. Before, the helper's one run watched on for days, and its unit ends a run after hours.
 - **What held a whole update window** is not waited for in the next one: a scheduled run, a background task or a request (row 60).

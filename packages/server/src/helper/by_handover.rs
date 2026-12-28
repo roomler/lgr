@@ -278,18 +278,19 @@ fn point_for_a_minute(root: &Root, version: &str, world: &dyn World) -> Result<(
 }
 
 /// FR-20.140: the handover in reverse, from `left`, whose API serves, to the version the state names, which it already names.
-/// `None`: it was not made, and the way back is a restart's. Else `to` serves, and what became of the service's pointer.
+/// `Err`: it was not made, why, and what was at work. Else `to` serves, and what became of the service's pointer.
 ///
 /// - Only while the supervisor that runs is `to`'s own, so nothing of `left` stays: after the restart that follows, the
 ///   way back is the one of a restart (the page's "What back costs").
 /// - What is at work holds a try, and there is another every 10 s for 60 s. Any other failure ends them: a version that
 ///   failed must not stay.
 /// - ⚠ Who serves decides, as in [`settle_the_mark`].
-pub(super) fn back(root: &Root, to: &str, left: &str, world: &dyn World) -> Option<Result<()>> {
+pub(super) fn back(root: &Root, to: &str, left: &str, world: &dyn World) -> std::result::Result<Result<()>, Off> {
     let says = world.says();
     if says["homeVersion"] != to || says["apiVersion"] != left {
-        return None;
+        return Err(Off::attempt(format!("the server that runs is not {to}'s own, with {left}'s API")));
     }
+    let mut last = Off::default();
     for n in 0..BACKS {
         if n > 0 {
             world.pause(BACK_EVERY);
@@ -300,17 +301,39 @@ pub(super) fn back(root: &Root, to: &str, left: &str, world: &dyn World) -> Opti
                 let off = world.hand_over_api().and_then(|a| a.err());
                 if judge(world, 0) == Who::Version(to.into()) {
                     tracing::warn!(version = to, left, "handed back to the version before: nothing was stopped");
-                    return Some(point_for_a_minute(root, to, world));
+                    return Ok(point_for_a_minute(root, to, world));
                 }
                 off.unwrap_or_else(|| Off::attempt("the supervisor gave no answer, and the version left serves"))
             }
         };
         tracing::warn!(version = to, left, why = %off.why, "not handed back to the version before");
-        if off.held.is_empty() || STOP.load(Ordering::SeqCst) {
+        let ends = off.held.is_empty() || STOP.load(Ordering::SeqCst);
+        last = off;
+        if ends {
             break;
         }
     }
-    None
+    Err(last)
+}
+
+/// FR-20.140 (row 56): the way back a person asked inside the watch of a handover, made by the handover in reverse, or taken
+/// back with nothing stopped: a restart, and its gap, are the person's to say yes to. `true`: made.
+/// ⚠ Who serves first: a run may have ended between the handover and this record of it.
+pub(super) fn asked_back(root: &Root, state: &UpdateState, mark: &install::GoingBack, world: &dyn World) -> Result<bool> {
+    let made = if judge(world, 0) == Who::Version(mark.to.clone()) { Ok(point_for_a_minute(root, &mark.to, world)) } else { back(root, &mark.to, &mark.left, world) };
+    match made {
+        Ok(pointed) => {
+            state.back_by_handover_made(mark).save(root)?;
+            tracing::warn!(left = %mark.left, to = %mark.to, by = %mark.by, reason = %mark.reason, "the way back a person asked is made by a handover: nothing was stopped");
+            handed_back(root, &mark.left, pointed, world)?;
+            Ok(true)
+        }
+        Err(off) => {
+            state.back_by_handover_not_made(mark, &off.why, off.held).save(root)?;
+            tracing::warn!(left = %mark.left, to = %mark.to, by = %mark.by, why = %off.why, "the way back a person asked was not made by a handover: the version serves on, and is watched as before");
+            Ok(false)
+        }
+    }
 }
 
 /// The supervisor that runs and its API are both `version`'s.
@@ -331,7 +354,7 @@ pub(super) fn handed_back(root: &Root, left: &str, pointed: Result<()>, world: &
 fn back_to_the_one_before(root: &Root, marked: &UpdateState, attempt: &Attempt, off: &Off, (served, stop): (bool, bool), world: &dyn World) -> Result<()> {
     let data = data_dir()?;
     called_off(marked, &attempt.version, off, world.says()["updateWindow"].as_str(), served).save(root)?;
-    if let Some(pointed) = stop.then(|| back(root, &attempt.from, &attempt.version, world)).flatten() {
+    if let Some(pointed) = stop.then(|| back(root, &attempt.from, &attempt.version, world)).and_then(|made| made.ok()) {
         handed_back(root, &attempt.version, pointed, world)?;
     } else if stop {
         world.quiet();
