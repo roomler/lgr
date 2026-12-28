@@ -4453,11 +4453,14 @@
     },
     "reference": "Reference",
     "paperBooked": {
+      "draft": "This draft",
+      "differs": "The goods are not the same. Check before you delete the draft: what is deleted does not come back.",
+      "leave": "Leave it as a draft",
       "title": "This delivery may be booked already",
       "text": "A document with the number you wrote was booked from Files. If it is the same delivery, its goods are in stock already.",
       "same": "It is the same delivery: delete this draft",
-      "another": "It is another delivery: confirm it",
-      "deleted": "The draft was deleted. The delivery is booked from Files, and its goods are in stock."
+      "another": "It is another delivery: confirm it, its goods come into stock",
+      "deleted": "The draft was deleted. The delivery is booked from Files."
     },
     "noWarehouseConfirm": {
       "title": "No warehouse selected",

@@ -8,11 +8,14 @@
           <a :href="router.resolve({ name: 'inventory.movements.view', params: { id: d.id } }).href" target="_blank" rel="noopener" class="font-weight-medium">{{ d.number }}</a>
           · {{ formatDate(d.date) }} · {{ d.supplier || $t('files.reconcile.whoseNoSupplier') }} · {{ $t('files.reconcile.whoseGoods', { quantity: formatQuantity(d.quantity), n: d.articles }, d.articles) }}<span v-if="d.warehouse"> · {{ d.warehouse }}</span>
         </div>
+        <p v-if="paperBooked.draft" class="mt-2 mb-0" data-testid="paper-booked-draft">{{ $t('warehouse.paperBooked.draft') }} · {{ $t('files.reconcile.whoseGoods', { quantity: formatQuantity(paperBooked.draft.quantity), n: paperBooked.draft.articles }, paperBooked.draft.articles) }}</p>
+        <p v-if="paperBooked.draft?.differs" class="mt-2 mb-0 font-weight-medium" data-testid="paper-booked-differs">{{ $t('warehouse.paperBooked.differs') }}</p>
       </v-card-text>
       <v-card-actions class="flex-column align-stretch ga-2 px-4 pb-4">
-        <v-btn color="primary" variant="flat" class="wrap ml-0" @click="paperBooked.answer('same')">{{ $t('warehouse.paperBooked.same') }}</v-btn>
-        <v-btn color="warning" variant="tonal" class="wrap ml-0" @click="paperBooked.answer('another')">{{ $t('warehouse.paperBooked.another') }}</v-btn>
-        <v-btn variant="text" class="ml-0" @click="paperBooked.answer(null)">{{ $t('common.cancel') }}</v-btn>
+        <!-- ⚠ None stands out, and the one that deletes is the last: what was typed in is gone for good. -->
+        <v-btn variant="outlined" class="wrap ml-0" @click="paperBooked.answer(null)">{{ $t('warehouse.paperBooked.leave') }}</v-btn>
+        <v-btn variant="outlined" class="wrap ml-0" @click="paperBooked.answer('another')">{{ $t('warehouse.paperBooked.another') }}</v-btn>
+        <v-btn color="error" variant="outlined" class="wrap ml-0" @click="paperBooked.answer('same')">{{ $t('warehouse.paperBooked.same') }}</v-btn>
       </v-card-actions>
     </v-card>
   </v-dialog>

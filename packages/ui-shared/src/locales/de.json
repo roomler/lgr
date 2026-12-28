@@ -4453,11 +4453,14 @@
     },
     "reference": "Referenz",
     "paperBooked": {
+      "draft": "Dieser Entwurf",
+      "differs": "Die Ware ist nicht dieselbe. Bitte prüfen, bevor der Entwurf gelöscht wird: Gelöschtes kommt nicht zurück.",
+      "leave": "Als Entwurf lassen",
       "title": "Diese Lieferung ist vielleicht schon gebucht",
       "text": "Ein Beleg mit der eingetragenen Nummer wurde unter „Dateien“ gebucht. Ist es dieselbe Lieferung, ist die Ware schon im Bestand.",
       "same": "Es ist dieselbe Lieferung: diesen Entwurf löschen",
-      "another": "Es ist eine andere Lieferung: bestätigen",
-      "deleted": "Der Entwurf wurde gelöscht. Die Lieferung ist aus „Dateien“ gebucht und die Ware ist auf Lager."
+      "another": "Es ist eine andere Lieferung: bestätigen, die Ware kommt in den Bestand",
+      "deleted": "Der Entwurf wurde gelöscht. Die Lieferung ist aus „Dateien“ gebucht."
     },
     "noWarehouseConfirm": {
       "title": "Kein Lager ausgewählt",
