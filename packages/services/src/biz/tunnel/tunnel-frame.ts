@@ -31,8 +31,11 @@ export const TUN_FLAG_END = 1
 export const TUN_CHUNK = 64 * 1024
 /** What each side may have in flight per stream before the other grants more. */
 export const TUN_WINDOW = 256 * 1024
-/** FR-20.73: a stream that moves no byte for this long is closed. */
-export const TUN_IDLE_MS = 120_000
+/**
+ * FR-20.73: a stream that moves no byte for this long is closed. ⚠ Longer than a request waits its turn on the org's server
+ * (120 s, `api/src/lib/request-bodies.ts#Share`), whose words would come too late otherwise.
+ */
+export const TUN_IDLE_MS = 150_000
 /** Streams one server may have open through lgrai.app at once. */
 export const TUN_MAX_STREAMS = 256
 

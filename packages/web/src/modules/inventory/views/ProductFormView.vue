@@ -16,6 +16,7 @@
       <ProductDocActions v-if="isEdit" :product="storedProduct" />
     </template>
 
+    <LongWait :busy="loading" />
     <v-form ref="formRef" :disabled="!writes" @submit.prevent="handleSubmit">
       <ProductTabBar :active-tab="urlTab" :is-new="!isEdit" :product-id="(route.params.id as string) || ''" />
       <!-- Edit, Price and Settings: ONE form with the New Product dialog of every document line (owner, 2026-12-14). -->
@@ -37,6 +38,7 @@ import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { useProductForm } from 'ui-shared/composables/product-form/useProductForm'
 import { PRODUCT_FORM_TABS, type ProductFormTab } from 'ui-shared/composables/product-form/tabs'
 import ProductFormTabs from 'ui-shared/components/product-form/ProductFormTabs.vue'
+import LongWait from 'ui-shared/components/LongWait.vue'
 import EntityFormShell from 'ui-shared/components/EntityFormShell.vue'
 import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
 import ProductTabBar from '../components/ProductTabBar.vue'

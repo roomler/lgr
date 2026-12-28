@@ -37,6 +37,7 @@
           class="mb-3"
           clearable
         />
+        <LongWait :busy="uploading" />
         <div class="d-flex align-center">
           <span class="text-caption text-grey">{{ $t('files.upload.hint') }}</span>
           <v-spacer />
@@ -229,6 +230,7 @@ import { useDisplay } from 'vuetify'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAccess } from 'ui-shared/access/useAccess'
+import LongWait from 'ui-shared/components/LongWait.vue'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'

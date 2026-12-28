@@ -101,7 +101,7 @@ function newSid(): number {
 function touch(s: Stream): void {
   if (s.kind !== 'http') return
   if (s.idle) clearTimeout(s.idle)
-  s.idle = setTimeout(() => fail(s, 'idle', 'The server moved nothing for 120 s.'), idleMs)
+  s.idle = setTimeout(() => fail(s, 'idle', `The server moved nothing for ${Math.round(idleMs / 1000)} s.`), idleMs)
 }
 
 function finish(s: Stream): void {
