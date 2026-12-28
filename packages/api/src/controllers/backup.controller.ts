@@ -4,7 +4,7 @@ import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { AuthService } from '../auth/auth.service.js'
 import { BackupRun, Org, RestoreRun } from 'db/models'
 import { mongoose } from 'db/connection'
-import { config } from 'config'
+import { config, nodeRole } from 'config'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { bundleDir, verifyBundle, BUNDLE_DATE_RE } from 'services/biz/backup/backup-bundle.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
@@ -141,6 +141,27 @@ function requireRestorer(user: any, orgId: string, status: any) {
 /** A member of THIS org whose live grant holds the owner-granted `backup.restore` (FR-13.26 P2). */
 function restorerOf(user: any, orgId: string): boolean {
   return !!user && String(user.orgId || '') === String(orgId) && can(user, 'backup.restore')
+}
+
+/**
+ * On lgrai.app an uploaded bundle is the platform administrator's to restore (`isSysAdmin`), on request: every other
+ * restorer restores what this server made itself. On an on-prem master its own restorers upload as before.
+ */
+function uploadsAreTheOperators(user: any): boolean {
+  return nodeRole() === 'global' && !isSysAdmin(user)
+}
+
+/** Whether this restore is refused for that: what `source` names is not a bundle this server made (`isOwnBundle`). */
+async function refusedAsUpload(user: any, orgId: string, source: ReturnType<typeof sourceFromBody>): Promise<boolean> {
+  if (!uploadsAreTheOperators(user)) return false
+  const { isOwnBundle } = await import('services/biz/backup/own-bundle')
+  return !(await isOwnBundle(orgId, source))
+}
+
+/** The screen says it in the reader's language, by the `code`. */
+const UPLOAD_BY_ADMIN = {
+  code: 'backup_upload_by_admin',
+  message: "An uploaded backup is restored by the platform's administrator, on request",
 }
 
 /** A bundle a person asked for: `POST /create` gives each one a claim of its own, `manual-<variant>-<time>`. */
@@ -369,6 +390,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
    * none, so it is absent for one. Nothing is authorised by this route.
    * `restore` (FR-13.26 P2): whether §5.7 answers this caller (`requireRestorer`): a system administrator, or a role
    * holding `backup.restore`. Such a role-holder who is not this org's Administrator is answered too, `create: false`.
+   * `upload`: whether that restorer may also restore a file of their own (`uploadsAreTheOperators`).
    */
   .get('/access', async ({ params: { orgId }, user, status }) => {
     const restorer = restorerOf(user, orgId)
@@ -381,6 +403,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
       configured: config.backup.sysAdmins.length > 0,
       create: admin,
       restore: sysAdmin || restorer,
+      upload: (sysAdmin || restorer) && !uploadsAreTheOperators(user),
       ...(sysAdmin || !admin ? {} : { createPerDay: config.backup.manualPerDay }),
     }
   }, { isSignIn: true })
@@ -534,24 +557,22 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
    *
    * The file lands in `backups/uploads/`, inside the tree `resolveSource` will accept and
    * outside the one nightly retention prunes.
+   *
+   * ⚠ `parse: 'none'`: who may upload is decided before the body is read.
    */
   .post(
     '/upload',
-    async ({ params: { orgId }, body, request, user, status }) => {
+    async ({ params: { orgId }, request, user, status }) => {
       const denied = requireRestorer(user, orgId, status)
       if (denied) return denied
+      if (uploadsAreTheOperators(user)) return status(403, UPLOAD_BY_ADMIN)
 
-      // Same shape as `api/src/files/controllers/file.controller.ts:40-51`: Elysia's `t.Files()`
-      // validator is brittle, so take what it parsed and otherwise re-read the form.
-      const raw = (body as any)?.file || (body as any)?.files
-      let file: File | null = raw instanceof File ? raw : Array.isArray(raw) && raw[0] instanceof File ? raw[0] : null
-      if (!file) {
-        try {
-          const form = await request.formData()
-          const got = form.get('file') || form.get('files')
-          if (got instanceof File) file = got
-        } catch { /* not multipart */ }
-      }
+      let file: File | null = null
+      try {
+        const form = await request.formData()
+        const got = form.get('file') || form.get('files')
+        if (got instanceof File) file = got
+      } catch { /* not multipart */ }
       if (!file) return status(400, { message: 'No bundle was uploaded' })
       if (file.size > config.backup.restoreMaxUploadBytes) {
         return status(413, {
@@ -579,7 +600,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
       // `resolveSource` needs and the only one worth putting in front of a browser.
       return { path: join('uploads', filename), filename: safe, bytes: file.size }
     },
-    { isSignIn: true },
+    { isSignIn: true, parse: 'none' },
   )
 
   /**
@@ -596,6 +617,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
       const b = (body || {}) as any
       const { inspectBundle } = await import('services/biz/backup/backup-restore.service')
       try {
+        if (await refusedAsUpload(user, orgId, sourceFromBody(b))) return status(403, UPLOAD_BY_ADMIN)
         const run = await inspectBundle(orgId, sourceFromBody(b), { userId: user!.id, email: user!.email }, { bounded: !sysAdminHere(user, orgId) })
         return forViewer(run, user, orgId)
       } catch (e: any) {
@@ -631,6 +653,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
       const mode = b.mode === 'replace' ? 'replace' : 'merge'
       const { applyRestore } = await import('services/biz/backup/backup-restore.service')
       try {
+        if (await refusedAsUpload(user, orgId, sourceFromBody(b))) return status(403, UPLOAD_BY_ADMIN)
         const run = await applyRestore(orgId, sourceFromBody(b), {
           mode,
           remap: b.remap === true,
