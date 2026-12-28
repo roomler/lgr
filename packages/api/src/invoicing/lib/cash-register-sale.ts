@@ -14,7 +14,8 @@ import { statusEntry } from 'services/biz/document/document-checks'
 import { refuse } from 'services/biz/document/refused'
 import { syncOrderForInvoice } from 'services/biz/reservation.service'
 import { upsertTags } from 'services/biz/tag.service'
-import { assertJoinedSaleTender, awayReceipt, assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, noOpenSession, openSessionOf, saleRetryContext, tillContext, tillSettings } from './cash-register-till.js'
+import { awayReceipt } from './away-receipt.js'
+import { assertJoinedSaleTender, assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, noOpenSession, openSessionOf, saleRetryContext, tillContext, tillSettings } from './cash-register-till.js'
 
 /**
  * FR-32.21 (#797): the cash-register part of `POST /invoices`, which `services/biz/document#createDocument` hands a cash

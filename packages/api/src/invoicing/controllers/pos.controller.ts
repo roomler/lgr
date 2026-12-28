@@ -17,6 +17,7 @@ import {
 import { SALE_CANCELLED, SESSION_CLOSED, neverSent, resumeKeyedSale } from 'services/biz/cash-register/unsent-sale'
 import { cancelSale, keyIsRefused } from 'services/biz/cash-register/cancel-sale'
 import { unsentSales } from 'services/biz/cash-register/print-later'
+import { awayReceipt } from '../lib/away-receipt.js'
 import { saleInDoubt, saleProgress } from 'services/biz/cash-register/in-doubt'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { buildSessionReport, reportErrorCode, reportErrorRef, type SessionReport } from 'services/biz/cash-register/session-report'
@@ -38,7 +39,7 @@ import { IdempotencyError, clientKeyIs, readIdempotencyKey, requestHash, isDupli
 import { withVisibleTrails } from 'services/biz/access/price-trails'
 import { typedPriceRefusal } from 'services/biz/sales-lines'
 import {
-  awayReceipt, assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, assertTillTender, deviceRefusal, findKeyedTillDocument, floatInItsOwnTurn, getFiscalContext, owesDeviceFloat, saleResponse, saleRetryContext, stornoDoor, tillContext, tillSettings, zIsTheDevices,
+  assertOperatorFor, assertPrinterConnected, assertSaleMayOpen, assertTillTender, deviceRefusal, findKeyedTillDocument, floatInItsOwnTurn, getFiscalContext, owesDeviceFloat, saleResponse, saleRetryContext, stornoDoor, tillContext, tillSettings, zIsTheDevices,
 } from '../lib/cash-register-till.js'
 
 // FR-21: the till's device, its receipts and the price a device is given live with the cash-register

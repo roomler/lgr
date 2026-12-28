@@ -20,7 +20,6 @@ import { hasReceiptNumber, saleProgress } from 'services/biz/cash-register/in-do
 import { asEntity } from 'services/biz/cash-register/pos-union'
 import { assertNotPrintedSince, endUnsentPrintOf, endUnsentPrints } from 'services/biz/cash-register/print-later'
 import { saleNumberMissing } from 'services/biz/cash-register/by-hand'
-import { receiptAwayIn, type ReceiptAway } from 'services/biz/cash-register/printer-away'
 import { stornoDeviceAway, stornoDeviceOf } from 'services/biz/cash-register/storno-device'
 import { STILL_AT_WORK, madeWithPrinterAway, neverSent, waitsForItsDevice } from 'services/biz/cash-register/unsent-sale'
 import { RECEIPT_DEVICE_AWAY, auditStoppedSettlement } from 'services/biz/cash-register/settle.service'
@@ -351,14 +350,6 @@ function assertFiscalMethods(methods: string[]): void {
       throw new RegisterRefusal(422, { code: 'payment_method_not_fiscal', method, message: e.message })
     }
   }
-}
-
-/** #1712: the receipt a sale with no printer is owed, or null. Cash on delivery is refused as with it connected, where no device of the shop takes it: its print later would fail with the receipt open. */
-export async function awayReceipt(orgId: string, warehouseId: unknown, methods: string[]): Promise<ReceiptAway | null> {
-  const away = await receiptAwayIn(orgId, warehouseId)
-  const refusals = away && methods.includes('cash_on_delivery') ? away.devices.map(d => unsupportedReason(d.manufacturer, d.connectionType, 'cashOnDelivery')) : []
-  if (refusals.length && refusals.every(Boolean)) throw new RegisterRefusal(422, { code: 'cod_not_supported', message: refusals[0]! })
-  return away
 }
 
 /** The device the receipt prints on has somewhere to print this tender. */
