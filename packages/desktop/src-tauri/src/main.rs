@@ -26,6 +26,8 @@ mod enroll;
 mod framing;
 mod identity;
 mod kept_sale;
+#[cfg(windows)]
+mod keeper;
 mod keystore;
 mod presence;
 mod repoint;
@@ -2685,6 +2687,20 @@ fn main() {
         std::process::exit(verify_update_cli(&args[i + 1..]));
     }
 
+    // lgr#1752: the keeper of an install, which is no shell; and a shell opened while an installer of ours is at
+    // work, which leaves. ⚠ Before the start guard: it is no start of this version.
+    #[cfg(windows)]
+    {
+        let own: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        if own.first().is_some_and(|a| a == keeper::FLAG) {
+            std::process::exit(keeper::run(&own[1..]));
+        }
+        // ⚠ Looked at again after a wait: the shell waited for may have left for its installer.
+        if leaves_for_an_installer() || (keeper::alone() && leaves_for_an_installer()) {
+            return;
+        }
+    }
+
     // lgr#999 — before anything that could fail to start. On the third start in a row of an update
     // that never reached its UI, this does not return: the kept installer of the last good version
     // is running, and this process has exited for it.
@@ -2764,6 +2780,11 @@ fn main() {
                 std::env::consts::OS,
                 std::env::consts::ARCH
             ));
+            // lgr#1752: the shell before may have left for its installer after this one's first look. Nothing is open yet.
+            #[cfg(windows)]
+            if leaves_for_an_installer() {
+                std::process::exit(0);
+            }
             // lgr#1014 — the desktop's own Proxy override, in force before the first call it carries.
             // `settings::save` keeps it in step after this.
             if let Err(e) = sysproxy::set_override(&settings::load(&handle).proxy) {
@@ -2831,18 +2852,15 @@ fn main() {
 
             restore_refusal(&handle);
             // FR-20.131: a version that is fetched and waits installs here, before the till's window and before a
-            // bridge opens; and while the installer of the start before this one runs, neither opens. Every other
-            // start opens the till at once, on this thread, as it always did.
+            // bridge opens. Every other start opens the till at once, on this thread, as it always did. One that finds an
+            // installer at work has left (`leaves_for_an_installer`).
             let (h, again) = (handle.clone(), handle.clone());
             // Its question may have told of a turn of this till's own, which refuses.
             let before = move || restore_refusal(&again);
             let after = move || start_install::GATE.opens(opens_window, |window| open_the_till(&h, window));
-            let running = handle.package_info().version.to_string();
-            let awaited = update::change_turn(&handle, |t| start_install::awaited(t, &running).cloned());
-            match (awaited, start_install::due_here(&handle, stored_registered())) {
-                (Some(held), _) => start_install::await_installer(&handle, held, before, after),
-                (None, Ok(version)) => start_install::begin(&handle, version, opens_window, before, after),
-                (None, Err(why)) => {
+            match start_install::due_here(&handle, stored_registered()) {
+                Ok(version) => start_install::begin(&handle, version, opens_window, before, after),
+                Err(why) => {
                     handle.state::<AppState>().logger.info(&format!("update at the start: none ({why})"));
                     open_the_till(&handle, opens_window);
                 }
@@ -3073,6 +3091,14 @@ fn log_dir_without_app(local: &std::path::Path) -> std::path::PathBuf {
     local.join("logs")
 }
 
+/// lgr#1752: whether this start leaves for an installer at work (`keeper::leaves`).
+#[cfg(windows)]
+fn leaves_for_an_installer() -> bool {
+    let Some(dir) = local_data_dir_without_app() else { return false };
+    let logger = logs::Logger::new(log_dir_without_app(&dir));
+    keeper::leaves(&dir, env!("CARGO_PKG_VERSION"), &logger)
+}
+
 /// lgr#999 — the start guard: count this start while the running version is an update on trial,
 /// and on the third start in a row that has not reached the UI, put the last known good version
 /// back with its kept installer, or say why that cannot be done. `update::UpdateState::on_start`
@@ -3160,6 +3186,9 @@ fn start_guard_inner() {
                 (Some(turn), Some(k)) => install::keep_installer_path(&turn_file, turn, &k.installer.display().to_string()),
                 _ => Ok(()),
             };
+            // lgr#1752: the keeper beside it, as `install::spawn_installer_if`.
+            #[cfg(windows)]
+            let keeper = keeper::prepare(&dir);
             let started = match (&to_run, kept) {
                 (Some(k), Ok(())) => rollback::run_installer(&k.installer),
                 (Some(_), Err(e)) => Err(format!("installer_not_started: {e}")),
@@ -3167,6 +3196,10 @@ fn start_guard_inner() {
             };
             match started {
                 Ok(pid) => {
+                    #[cfg(windows)]
+                    if let Err(e) = keeper.and_then(|k| keeper::begin(&k, &dir, &std::env::args_os().skip(1).collect::<Vec<_>>())) {
+                        logger.warn(&format!("update: no keeper beside the installer ({e})"));
+                    }
                     if let Some(turn) = &turn {
                         if let Err(e) = install::keep_installer(&turn_file, turn, install::procs::identify(pid)) {
                             install::installer_not_kept(&|m| logger.warn(&format!("update: {m}")), turn, pid, &e);

@@ -579,7 +579,7 @@ fn an_installer_that_runs_has_the_machine_whatever_hangs_or_fails_after_it() {
 // ── The shell opened again while the installer of its last start runs (F2) ───────────────────────
 
 #[test]
-fn a_start_beside_the_installer_of_the_last_one_waits_for_it() {
+fn the_installer_a_start_began_is_known_until_its_word() {
     let (end, t, _) = start(hub((0, yes()), (0, true)), FakeTill::new("second"));
     assert_eq!(end, End::Installing);
     let s = t.state();
@@ -596,29 +596,6 @@ fn a_start_beside_the_installer_of_the_last_one_waits_for_it() {
     // Its word is decided: no installer of it runs, and that was seen.
     assert_eq!(t.word(X), (Some(WordStep::GiveBack), true));
     assert!(awaited(&{ let mut d = s; d.decide(X, "", |_| true, T0); d }, X).is_none());
-}
-
-#[test]
-fn the_wait_for_an_installer_ends_with_it_or_after_its_two_minutes() {
-    let shown = Arc::new(AtomicU32::new(0));
-    let waits = |gone_at: u32, left: Duration| {
-        let (looks, up) = (AtomicU32::new(0), shown.clone());
-        shown.store(0, Ordering::SeqCst);
-        let began = Instant::now();
-        let ended = installer_ends(move || looks.fetch_add(1, Ordering::SeqCst) + 1 >= gone_at, move || { up.fetch_add(1, Ordering::SeqCst); }, left, MS(20));
-        (ended, shown.load(Ordering::SeqCst), began.elapsed())
-    };
-    let (ended, notices, _) = waits(1, Duration::from_secs(5));
-    assert_eq!((ended, notices), (true, 0), "gone already: no notice, no wait");
-    let (ended, notices, took) = waits(6, Duration::from_secs(5));
-    assert_eq!((ended, notices), (true, 1));
-    assert!(took < MS(2500), "{took:?}");
-    let (ended, notices, took) = waits(u32::MAX, MS(300));
-    assert_eq!((ended, notices), (false, 1));
-    assert!(took >= MS(300) && took < MS(2500), "{took:?}");
-    // From the installer's own start, and never longer by a clock that was set.
-    let secs = Duration::from_secs;
-    assert_eq!([0, 30, 120, 9000, -9000].map(|after| installer_wait(T0, T0 + after)), [secs(120), secs(90), secs(0), secs(0), secs(120)]);
 }
 
 #[test]
@@ -639,7 +616,7 @@ fn a_window_asked_for_meanwhile_opens_with_the_till() {
 #[test]
 fn a_start_counts_its_end_before_the_till_opens_and_shares_one_first_with_its_installer() {
     let src = include_str!("start_install.rs").replace("\r\n", "\n");
-    let begin = &src[src.find("\npub fn begin(").unwrap()..src.find("\npub fn await_installer(").unwrap()];
+    let begin = &src[src.find("\npub fn begin(").unwrap()..];
     assert!(begin.find("counted(t, &version, end)").unwrap() < begin.find("before();").unwrap());
     assert!(begin.contains("proven: Mutex::new(None), first };") && begin.contains("conclude(&first, WAITS, start, late, leave, said, opens);"));
     let install = include_str!("install.rs").replace("\r\n", "\n");
@@ -647,21 +624,17 @@ fn a_start_counts_its_end_before_the_till_opens_and_shares_one_first_with_its_in
     assert_eq!(install.matches("self.first.till_opened()").count(), 3, "before the notice and `installing`, before the installer, and when it could not be ended");
 }
 
-/// What the two starts that wait do around the pieces tested above. ⚠ Whole lines: a call commented out or only named is none.
+/// What the start that waits does around the pieces tested above. ⚠ Whole lines: a call commented out or only named is none.
 #[test]
 fn the_window_is_shut_before_a_start_waits_and_the_till_opens_before_its_line_in_the_log() {
     let src = include_str!("start_install.rs").replace("\r\n", "\n");
-    let (begins, awaits) = (src.find("\npub fn begin(").unwrap(), src.find("\npub fn await_installer(").unwrap());
-    let begin: Vec<&str> = src[begins..awaits].lines().map(str::trim).collect();
-    let wait: Vec<&str> = src[awaits..src.find("\n#[cfg(test)]").unwrap()].lines().map(str::trim).collect();
+    let begin: Vec<&str> = src[src.find("\npub fn begin(").unwrap()..src.find("\n#[cfg(test)]").unwrap()].lines().map(str::trim).collect();
     let once = |body: &[&str], line: &str| {
         let at: Vec<usize> = body.iter().enumerate().filter(|(_, l)| **l == line).map(|(i, _)| i).collect();
         assert_eq!(at.len(), 1, "{line}");
         at[0]
     };
-    for body in [&begin, &wait] {
-        assert!(once(body, "GATE.shut();") < once(body, "std::thread::spawn(move || {"), "else the tray opens the window beside the installer");
-    }
+    assert!(once(&begin, "GATE.shut();") < once(&begin, "std::thread::spawn(move || {"), "else the tray opens the window beside the installer");
     // `begin`: what is written before the till opens, in its wait; then the closure that opens it.
     let (said, opens, leave) = (once(&begin, "let said = {"), once(&begin, "let opens = {"), once(&begin, "let leave = {"));
     assert!((said..opens).contains(&once(&begin, "before();")));
@@ -669,9 +642,6 @@ fn the_window_is_shut_before_a_start_waits_and_the_till_opens_before_its_line_in
     let opened = once(&begin, "open();");
     assert!((opens..leave).contains(&opened));
     assert!(!begin[opens..opened].iter().any(|l| l.contains("log_to(")), "the till opens, then the log says so");
-    let (before, opened) = (once(&wait, "before_it_opens(WAITS.before_open, before);"), once(&wait, "open();"));
-    assert!(before < opened);
-    assert!(!wait[before..opened].iter().any(|l| l.contains("log_to(")), "here too");
 }
 
 /// A fetch ahead is one of the installs that go one at a time, and is counted before it begins.
@@ -693,9 +663,7 @@ fn the_window_and_the_bridges_open_in_one_place_at_a_start() {
     for opener in ["open_lgr_blocking(", "web::open(", "start_registered_services(", "start_bridges(", "start_auto_update("] {
         assert!(!setup.contains(opener), "{opener} in setup");
     }
-    assert_eq!(setup.matches("open_the_till(").count(), 2, "after an install put off or awaited, or at once");
-    let (waits, due) = (setup.find("(Some(held), _) => start_install::await_installer(").unwrap(), setup.find("start_install::begin(").unwrap());
-    assert!(waits < due, "an installer that runs is waited for before anything else is thought of");
+    assert_eq!(setup.matches("open_the_till(").count(), 2, "after an install put off, or at once");
     let window = &src[src.find("fn open_lgr_blocking(").unwrap()..];
     let look = window.find("    if start_install::GATE.window_waits() {\n        return Ok(());").unwrap();
     assert!(look < window.find("web::open(").unwrap(), "a person who opens the window meanwhile");

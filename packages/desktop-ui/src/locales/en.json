@@ -321,6 +321,11 @@
       "closeLoses": "The LGR window does not answer. If a question is open in it, answer that one. Closed from here, it loses what is not finished in it: a cart, a sale just begun, a form.",
       "closeAnyway": "Close it all the same"
     },
+    "updating": {
+      "title": "LGR Desktop is being updated",
+      "text": "It takes a few seconds, then LGR Desktop opens by itself. You do not have to open it again.",
+      "stuck": "The update did not finish, and LGR Desktop could not be opened. Restart this computer, then open LGR Desktop. If it still does not open, install it again."
+    },
     "closing": {
       "title": "Close LGR?",
       "text": "The page in the LGR window does not answer. Closed now, it loses what is not finished in it: a cart, a sale just begun, a form. If a question is open in the LGR window, keep it open and answer that one.",

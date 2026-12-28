@@ -1396,6 +1396,9 @@ pub fn spawn_installer_if(dir: &std::path::Path, turn: Option<&str>, installer: 
     if let Some(turn) = turn {
         keep_installer_path(&path, turn, &installer.display().to_string()).map_err(|e| if e == crate::way_back::CALLED_OFF { e } else { format!("installer_not_started: {e}") })?;
     }
+    // lgr#1752: made before the installer has the app's file. Without one the installer runs all the same.
+    #[cfg(windows)]
+    let keeper = crate::keeper::prepare(dir);
     let mut command = std::process::Command::new(installer);
     #[cfg(windows)]
     {
@@ -1417,6 +1420,10 @@ pub fn spawn_installer_if(dir: &std::path::Path, turn: Option<&str>, installer: 
         if let Err(e) = keep_installer(&path, turn, run.clone()) {
             installer_not_kept(warn, turn, run.pid, &e);
         }
+    }
+    #[cfg(windows)]
+    if let Err(e) = keeper.and_then(|k| crate::keeper::begin(&k, dir, &std::env::args_os().skip(1).collect::<Vec<_>>())) {
+        warn(&format!("no keeper beside the installer ({e})"));
     }
     drop(child);
     Ok(run)
@@ -1775,6 +1782,35 @@ pub mod procs {
             Ok(false)
         }
 
+        /// The processes that run from a file of the folder `dir`: (id, file name). One that cannot be read is left out.
+        pub fn in_folder(dir: &std::path::Path) -> Vec<(u32, String)> {
+            let of = |pid: u32| image(&open(pid).ok()??).ok();
+            let here = |path: &str| std::path::Path::new(path).parent().is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(dir.as_os_str()));
+            let all = snapshot().unwrap_or_default();
+            all.into_iter().filter(|(_, _, name)| crate::keeper::installs(name).is_some()).filter(|(pid, _, _)| of(*pid).is_some_and(|p| here(&p))).map(|(pid, _, name)| (pid, name)).collect()
+        }
+
+        /// How long the process `pid` runs.
+        pub fn age(pid: u32) -> Option<std::time::Duration> {
+            let began = created(&open(pid).ok()??).ok()?;
+            // A FILETIME: 100 ns since 1601.
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64 / 100 + 116_444_736_000_000_000;
+            Some(std::time::Duration::from_nanos(now.saturating_sub(began).saturating_mul(100)))
+        }
+
+        /// End the process `pid`.
+        pub fn end(pid: u32) {
+            use windows_sys::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};
+            // SAFETY: plain calls; a null handle is checked, and an opened one closed.
+            unsafe {
+                let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+                if !h.is_null() {
+                    TerminateProcess(h, 1);
+                    CloseHandle(h);
+                }
+            }
+        }
+
         /// `GetTickCount64` (milliseconds since boot, sleep and hibernation included), in seconds:
         /// monotonic, never the wall clock.
         pub fn uptime() -> Option<i64> {
@@ -1820,6 +1856,9 @@ pub mod procs {
             (ns != 0).then(|| (ns / 1_000_000_000) as i64)
         }
     }
+
+    #[cfg(windows)]
+    pub use win::{age, end, in_folder};
 
     #[cfg(windows)]
     pub fn start_of(pid: u32) -> Result<Option<String>, String> {

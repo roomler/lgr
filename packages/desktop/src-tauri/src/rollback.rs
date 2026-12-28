@@ -346,7 +346,7 @@ pub fn another_instance_running() -> bool {
 }
 
 #[cfg(windows)]
-fn named_mutex_exists(name: &str) -> bool {
+pub fn named_mutex_exists(name: &str) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
     use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
     let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
