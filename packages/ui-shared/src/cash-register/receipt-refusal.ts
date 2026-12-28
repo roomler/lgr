@@ -160,6 +160,7 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'sale_receipt_printing': return 'cashRegister.receipt.stornoWhilePrinting'
     case 'sale_never_sent': return 'cashRegister.receipt.neverSentRefused'
     case 'receipt_by_hand_not_answered': return 'cashRegister.receipt.printByHandNotAnswered' // #1712
+    case 'by_hand_which_device': return 'cashRegister.byHand.refused.whichDevice' // #1742
     case 'by_hand_stands': return 'cashRegister.byHand.takeBack.refused'
     case 'receipt_not_waiting': return 'cashRegister.receipt.printNotWaiting'
     case 'receipt_session_closed': return 'cashRegister.receipt.printSessionClosed'
