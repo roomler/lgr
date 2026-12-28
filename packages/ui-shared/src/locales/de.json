@@ -6171,7 +6171,8 @@
     "errors": {
       "backup_running": "Für diese Organisation wird gerade eine Sicherung erstellt. Warten Sie, bis sie fertig ist.",
       "backup_daily_limit": "Diese Organisation hat ihr Limit von {n} Sicherungen in 24 Stunden erreicht. Versuchen Sie es später erneut.",
-      "backup_full_needs_sys_admin": "Eine Sicherung mit den Dokumentdateien kann nur ein Systemadministrator erstellen."
+      "backup_full_needs_sys_admin": "Eine Sicherung mit den Dokumentdateien kann nur ein Systemadministrator erstellen.",
+      "backup_upload_by_admin": "Eine hochgeladene Sicherung stellt der Administrator der Plattform auf Anfrage wieder her."
     },
     "col": {
       "started": "Beginn",
