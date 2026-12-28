@@ -442,10 +442,13 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const force = query.force === 'true'
       // #1602: a person takes the costs the average did not take unasked.
       const takeStatedCosts = query.takeStatedCosts === 'true'
+      // #1713: whose the other movements of its number are, as the person said of each.
+      const ids = (v: unknown) => String(v ?? '').split(',').filter(x => /^[0-9a-f]{24}$/i.test(x))
+      const mine = ids(query.mine), theirs = ids(query.theirs)
       const refused = await booksRefusal(orgId, user!, [id], { kind: 'reconcile' }); if (refused) return status(403, refused)
-      const task = await startJob(orgId, user!.id, 'files-reconcile', { docFileId: id, execute, force, takeStatedCosts })
+      const task = await startJob(orgId, user!.id, 'files-reconcile', { docFileId: id, execute, force, takeStatedCosts, mine, theirs })
       void (async () => {
-        try { await completeJob(task.id, await reconcileDocFile(orgId, user!, id, { execute, force, takeStatedCosts })) }
+        try { await completeJob(task.id, await reconcileDocFile(orgId, user!, id, { execute, force, takeStatedCosts, mine, theirs })) }
         catch (e: any) { await failJob(task.id, String(e?.message || e)) }
       })()
       return { taskId: task.id }
