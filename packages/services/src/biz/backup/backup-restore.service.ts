@@ -34,29 +34,34 @@
  */
 
 import { planPersonalDataRestore } from '../personal-data/restore.js'
-import { createHash } from 'node:crypto'
 import { join, resolve, sep } from 'node:path'
-import { stat } from 'node:fs/promises'
+import { rm, stat } from 'node:fs/promises'
 import { config, nodeRole } from 'config'
-import { withOneTaxNumber } from 'config/contact-tax-number'
 import { mongoose } from 'db/connection'
 import { assertHomeIsHere } from 'db/home/home'
-import { withDerivedFields } from 'db/plugins/invoice-number-parts'
 import { lockLegalSeries, replaceRefusedHere } from '../home/series-lock.service.js'
-import { BackupRun, FiscalDevice, FiscalYear, Identity, Org, RestoreRun } from 'db/models'
+import { BackupRun, FiscalDevice, FiscalYear, Identity, Invoice, Org, RestoreRun } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import {
-  PEOPLE_MODEL, buildBundle, bundledRows, bundleDir, iterateBundleLines, readBundlePlain, tenantCollections, bundleExclusion, verifyBundle,
+  PEOPLE_MODEL, buildBundle, bundledRows, bundleDir, shaOfFile, tenantCollections, bundleExclusion,
 } from './backup-bundle.service.js'
 import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.js'
 import { orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { copyCashRegisterOrg } from '../cash-register/copy-org.js'
-import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptWarning, sectionToWrite, untrustedPlan, withoutCredentials } from './restore-bounds.js'
+import { hashDoc } from './row-hash.js'
+import { rewritten } from './restore-remap.js'
+import { openBundle, ReaderEndedError, type OpenedBundle } from './bundle-rows.js'
+import { inTurn, personOf, timeFor } from './restore-queue.js'
+import { asKept } from './restore-report.js'
+import { pruneSafety } from './backup-uploads.js'
+import { insertDocs, putBack } from './restore-insert.js'
+import { assertOnlyRestore, keepAlive } from './restore-alive.js'
+import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptWarning, liveInviteCodes, membershipWarnings, rowsToWrite, sectionKept, untrustedPlan, withoutCredentials } from './restore-bounds.js'
 
-/** Documents per `insertMany`. Large enough to be worth batching, small enough to stay bounded. */
-const INSERT_BATCH = 500
+/** #1729: zstd's level for the copy a restore waits for: 19, the nightly's, is most of a restore's time over a large org. */
+const SAFETY_LEVEL = 3
 
 /** How many dangling paths are listed on the report before it stops naming them (FR-13.37). */
 const DANGLING_SAMPLE = 50
@@ -72,11 +77,6 @@ export interface RestoreSourceRef {
 export interface RestoreActor {
   userId?: string
   email?: string
-}
-
-/** `<UPLOAD_DIR>/<orgId>/backups/uploads` — where an operator-supplied artifact lands. */
-export function uploadStagingDir(orgId: string): string {
-  return join(bundleDir(orgId), 'uploads')
 }
 
 /**
@@ -128,121 +128,34 @@ function assertUnder(root: string, target: string): void {
   }
 }
 
-/**
- * A document's identity, independent of key order.
- *
- * ⚠ `JSON.stringify` of two equal documents can differ if the keys were inserted in a
- * different order — which happens across a schema change, a `$set` that added a field, or
- * simply a different mongoose version. Using raw stringify would report half the org as
- * `differing` and make the Inspect diff worthless. Sorting the keys is what makes "differs"
- * mean differs.
- */
-function canonical(value: any): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null)
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
-  const keys = Object.keys(value).sort()
-  return `{${keys.map(k => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`
+/** The bundle's ids as the model holds them. One it cannot hold names no document of it. */
+function idsFor(model: mongoose.Model<any>, given: unknown[]): any[] {
+  const path: any = model.schema.path('_id')
+  return given.flatMap(id => { try { return id == null ? [] : [path.cast(id)] } catch { return [] } })
 }
 
-/**
- * Hash a document the way the BUNDLE sees it.
- *
- * ⚠ The `JSON.parse(JSON.stringify(...))` is not defensive copying — it is the only way the
- * two sides are comparable. A bundle line is whatever `JSON.stringify` made of a lean
- * document (`backup-bundle.service.ts`): an `ObjectId` became a hex string, a `Date` became an
- * ISO string. A live lean document still holds the real BSON objects, and `Object.keys()` on
- * an `ObjectId` yields its internal buffer, so hashing the two directly compares a hex string
- * against a byte array and reports every single document as `differing`. Round-tripping the
- * live side through JSON puts both in the bundle's own representation.
- */
-const hashDoc = (d: any) =>
-  createHash('sha256').update(canonical(JSON.parse(JSON.stringify(d)))).digest('hex').slice(0, 16)
-
-/**
- * Turn a bundle line back into a document with real BSON types.
- *
- * ⚠ Inserting a parsed bundle line directly is the subtlest bug in this whole file, and it is
- * silent: `_id` arrives as the string `"68b1…"` rather than an `ObjectId`, `orgId` likewise,
- * and every `Date` as an ISO string. Mongo accepts all of it happily. What then happens is
- * that `Model.find({ orgId })` — which mongoose CASTS to an ObjectId — matches none of it. The
- * documents exist, occupy the volume, ride along in every future backup, and are invisible to
- * the application: exactly the failure FR-13.32 describes for a wrong `orgId`, arrived at from
- * a completely different direction.
- *
- * `castObject` applies the model's own schema to the plain object, which is the only authority
- * on which paths are ObjectIds and which are Dates — a hand-rolled list would be wrong the
- * first time a model gained a field. `ignoreCastErrors` keeps one unparseable path from
- * costing the whole document: a restore that drops a field is recoverable, a restore that
- * refuses the row is not.
- */
-function castForModel(modelName: string, raw: any): any {
-  const doc = modelName === 'Contact' ? withOneTaxNumber(raw) : raw   // #1588: the cast would drop an older bundle's `taxId`
-  const model: any = mongoose.models[modelName]
-  if (!model?.castObject) return doc
-  try {
-    const cast = model.castObject(doc, { ignoreCastErrors: true })
-    // `castObject` honours `strict` and can drop `_id`; preserving identity is the whole
-    // basis of both the Merge diff and the reference integrity remap relies on.
-    if (doc._id !== undefined && cast._id === undefined) {
-      cast._id = mongoose.Types.ObjectId.isValid(doc._id) ? new mongoose.Types.ObjectId(String(doc._id)) : doc._id
-    }
-    return cast
-  } catch {
-    return doc
-  }
-}
-
-interface BundleContents {
-  manifest: BackupBundleManifest
-  /** Model name → the documents it holds, as parsed objects. */
-  byCollection: Map<string, any[]>
-}
-
-/**
- * Parse a whole bundle into memory, one line at a time.
- *
- * ⚠ The ROWS are held; the artifact and its plaintext are not kept alongside them. §2.3 caps
- * a ten-year bundle at ~1.76 GB uncompressed, which is the ceiling this design accepts in
- * exchange for a restore that can compute a real diff and insert in `_id` order. The `docs/`
- * bytes — the half that reaches 6.9 GB — deliberately never come through here; they stream
- * (`backup-files.service.ts`).
- */
-async function readBundle(absolutePath: string): Promise<BundleContents> {
-  const plain = await readBundlePlain(absolutePath)
-  const byCollection = new Map<string, any[]>()
-  let manifest: BackupBundleManifest | null = null
-  let current: any[] | null = null
-
-  for (const line of iterateBundleLines(plain)) {
-    if (!manifest) {
-      const header = JSON.parse(line)
-      if (header?.format !== BUNDLE_FORMAT) throw new Error(`not an ${BUNDLE_FORMAT} bundle`)
-      manifest = header.manifest
-      continue
-    }
-    if (line.startsWith('{"$collection":')) {
-      const head = JSON.parse(line)
-      current = []
-      byCollection.set(head.$collection, current)
-      continue
-    }
-    if (!current) continue
-    current.push(JSON.parse(line))
-  }
-
-  if (!manifest) throw new Error('the bundle has no header')
-  return { manifest, byCollection }
-}
-
-/** Live documents of one collection for this org, hashed by `_id`, read through a cursor. */
-async function liveHashes(modelName: string, orgId: string): Promise<Map<string, string>> {
+/** The org's live documents among a batch of the bundle's, hashed by `_id`, read through a cursor. */
+async function liveHashes(modelName: string, orgId: string, bundled: unknown[]): Promise<Map<string, string>> {
   const model = mongoose.models[modelName]
   const out = new Map<string, string>()
-  if (!model) return out
-  for await (const doc of bundledRows(modelName, orgId) as any) {
-    out.set(String((doc as any)._id), hashDoc(doc))
-  }
+  const ids = model ? idsFor(model, bundled) : []
+  if (!ids.length) return out
+  for await (const doc of bundledRows(modelName, orgId, ids) as any) out.set(String(doc._id), hashDoc(doc))
   return out
+}
+
+/** #1773: how many of these invoices have a line with the cost of its day. For those the bundle has without one: a Replace takes it from them. */
+async function costedLive(orgId: string, bundled: unknown[]): Promise<number> {
+  const ids = idsFor(Invoice, bundled)
+  return ids.length ? Invoice.countDocuments({ orgId, _id: { $in: ids }, 'lines.unitCost': { $type: 'number' } }).exec() : 0
+}
+
+/** Which documents of a batch of the bundle's the org has live. */
+async function liveIds(modelName: string, orgId: string, docs: any[]): Promise<Set<string>> {
+  const model = mongoose.models[modelName]
+  const ids = idsFor(model, docs.map(d => d?._id))
+  const live = ids.length ? await model.find({ orgId, _id: { $in: ids } }, { _id: 1 }).lean().exec() : []
+  return new Set(live.map((d: any) => String(d._id)))
 }
 
 /**
@@ -253,10 +166,10 @@ async function liveHashes(modelName: string, orgId: string): Promise<Map<string,
  * this bundle carries. Read through the driver so `select: false` does not hide the password,
  * which would make every person look different from their bundled copy.
  */
-async function livePeopleHashes(bundleDocs: any[]): Promise<Map<string, string>> {
+async function livePeopleHashes(bundled: unknown[]): Promise<Map<string, string>> {
   const out = new Map<string, string>()
-  const ids = bundleDocs
-    .map(d => String(d?._id ?? ''))
+  const ids = bundled
+    .map(id => String(id ?? ''))
     .filter(id => mongoose.Types.ObjectId.isValid(id))
     .map(id => new mongoose.Types.ObjectId(id))
   if (!ids.length) return out
@@ -306,17 +219,44 @@ export async function inspectBundle(
     actorEmail: actor?.email,
     startedAt: new Date(),
   })
-
+  const alive = keepAlive(row._id)
   try {
-    // FR-13.31 step 1 — integrity BEFORE anything else. A bundle whose own manifest does not
-    // reproduce is not evidence of anything, and one flipped byte must stop the process here,
-    // not at the first insert.
-    const verified = await verifyBundle(resolved.absolutePath, resolved.expectedSha)
-    if (!verified.ok) {
-      throw new Error(`bundle failed verification: ${verified.problems.slice(0, 3).join('; ')}`)
-    }
+    return await inTurn(await placeOf(orgId, row._id, actor), () => inspectInTurn({ orgId, actor, opts, started, resolved, row }))
+  } catch (e: any) {
+    if (e instanceof ReaderEndedError) e.message += '. Nothing was changed'
+    await RestoreRun.updateOne({ _id: row._id }, {
+      $set: asKept({ status: 'failed', error: e?.message || 'inspect failed', completedAt: new Date() }), $unset: { ahead: 1 },
+    }).exec()
+    throw e
+  } finally {
+    alive.stop()
+  }
+}
 
-    const { manifest, byCollection } = await readBundle(resolved.absolutePath)
+/** A run's place in line, and its row, which says how many are before it for as long as it waits. */
+async function placeOf(orgId: string, runId: unknown, actor?: RestoreActor) {
+  return {
+    orgId,
+    person: await personOf(orgId, actor),
+    moved: (ahead: number) => void RestoreRun.updateOne({ _id: runId, status: 'running' }, ahead ? { $set: { ahead } } : { $unset: { ahead: 1 } }).exec()
+      .catch((e: any) => logger.warn({ runId: String(runId), err: e?.message }, 'A restore could not write its place in line')),
+  }
+}
+
+/** Everything a run does is done by then, or its bundle is no longer read and it ends as one that failed. */
+const boundTime = (rows: OpenedBundle) => rows.endsAt(performance.now() + timeFor({ bytes: rows.bytes, rows: rows.names().reduce((n, name) => n + rows.count(name), 0) }))
+
+/** What an inspection and a restore begin with: the bundle, and the row that tells of the run. */
+interface Begun { orgId: string; started: number; resolved: Awaited<ReturnType<typeof resolveSource>>; row: any }
+
+async function inspectInTurn({ orgId, actor, opts, started, resolved, row }: Begun & { actor?: RestoreActor; opts: { bounded?: boolean } }): Promise<any> {
+  // FR-13.31 step 1 — integrity BEFORE anything else. A bundle whose own manifest does not
+  // reproduce is not evidence of anything, and one flipped byte must stop the process here,
+  // not at the first insert.
+  const rows = await openBundle(resolved.absolutePath, { expectedSha: resolved.expectedSha })
+  try {
+    boundTime(rows)
+    const { manifest } = rows
     const warnings: string[] = []
 
     // FR-13.31 step 3 — the version gate. A bundle written by NEWER code can carry fields and
@@ -349,53 +289,53 @@ export async function inspectBundle(
       )
     }
 
-    if (opts.bounded) warnings.push(...boundsWarnings(orgId, manifest, byCollection), ...keptWarning(byCollection))   // FR-13.26 P2, said before apply
+    if (opts.bounded) warnings.push(...await boundsWarnings(orgId, manifest, rows), ...keptWarning(rows))   // FR-13.26 P2, said before apply
     const collections: any[] = []
-    for (const name of new Set([...byCollection.keys(), ...tenantCollections()])) {
+    let costsLacking = 0
+    for (const name of new Set([...rows.names(), ...tenantCollections()])) {
       // Never restored (see `applyRestore`): an older bundle may still carry them.
       if (bundleExclusion(name) || (opts.bounded && !isOrgSection(name))) continue
-      const docs = byCollection.get(name) || []
+      const people = name === PEOPLE_MODEL
+      const model = mongoose.models[name]
       // For the people section, `inLive` counts only the bundle's own people that exist live:
       // every other person in the database is outside this org's backup by design.
-      const live = name === PEOPLE_MODEL ? await livePeopleHashes(docs) : await liveHashes(name, orgId)
-      if (!docs.length && !live.size) continue
+      let inLive = people || !model ? 0 : await model.countDocuments({ orgId }).exec()
+      const inBundle = rows.count(name)
+      if (!inBundle && !inLive) continue
 
       let missing = 0
       let differing = 0
-      for (const d of docs) {
-        // ⚠ Compared on the bundle's OWN ids, even for a cross-org bundle. A remap mints new
-        // ids (see `buildIdMap`), so every document in a cross-org bundle is genuinely
-        // missing from the target and the diff below says so — which is the honest answer,
-        // not a degraded one: a remap inserts everything, and an operator reading "0 missing"
-        // before one would be reading a lie.
-        const liveHash = live.get(String(d?._id))
-        if (liveHash === undefined) missing++
-        else if (liveHash !== hashDoc(d)) differing++
+      for await (const hashed of rows.hashes(name)) {
+        const bundled = hashed.map(([id]) => id)
+        const live = people ? await livePeopleHashes(bundled) : await liveHashes(name, orgId, bundled)
+        if (people) inLive += live.size
+        if (name === 'Invoice') costsLacking += await costedLive(orgId, hashed.filter(([, , costed]) => !costed).map(([id]) => id))
+        for (const [id, hash] of hashed) {
+          // ⚠ Compared on the bundle's OWN ids, even for a cross-org bundle. A remap mints new
+          // ids (`OpenedBundle#giveIds`), so every document in a cross-org bundle is genuinely
+          // missing from the target and the diff below says so — which is the honest answer,
+          // not a degraded one: a remap inserts everything, and an operator reading "0 missing"
+          // before one would be reading a lie.
+          const liveHash = live.get(String(id))
+          if (liveHash === undefined) missing++
+          else if (liveHash !== hash) differing++
+        }
       }
-      collections.push({
-        name,
-        inBundle: docs.length,
-        inLive: live.size,
-        missing,
-        differing,
-        inserted: 0,
-        deleted: 0,
-        skipped: 0,
-      })
+      collections.push({ name, inBundle, inLive, missing, differing, inserted: 0, deleted: 0, skipped: 0 })
     }
     collections.sort((a, b) => a.name.localeCompare(b.name))
 
-    if (!byCollection.has('DocFile')) {
+    if (!rows.count('DocFile')) {
       // Not a warning about this bundle so much as about the mode: say it before the operator
       // chooses, not in the report afterwards.
       warnings.push('this bundle carries no DocFile rows')
     }
 
-    const bundleSha = verified.bundleShaOk && resolved.expectedSha ? resolved.expectedSha : await shaOfFile(resolved.absolutePath)
+    const bundleSha = rows.sha256
     // #1411, as the apply says it; mend 4: with the people and roles it adds (`admits`).
-    const untrusted = opts.bounded ? null : await untrustedPlan(bundleSha, manifest, byCollection, warnings, { orgId, inserted: [], refuse: false })
+    const untrusted = opts.bounded ? null : await untrustedPlan(bundleSha, manifest, rows, warnings, { orgId, inserted: [], refuse: false })
     await RestoreRun.updateOne({ _id: row._id }, {
-      $set: {
+      $set: asKept({
         status: 'completed',
         manifestOrgId: String(manifest.orgId),
         bundleSha256: bundleSha,
@@ -404,11 +344,12 @@ export async function inspectBundle(
         bundleAppImageTag: manifest.appImageTag,
         runningAppImageTag: runningTag,
         collections,
+        ...(costsLacking ? { costsLacking } : {}),
         warnings,
         ...(untrusted ? { admits: untrusted.admits } : {}),
         completedAt: new Date(),
         durationMs: Date.now() - started,
-      },
+      }),
     }).exec()
 
     // FR-13.37 — even the mode that writes nothing is an operator reaching into live data,
@@ -421,22 +362,14 @@ export async function inspectBundle(
     }
 
     return RestoreRun.findById(row._id).lean().exec()
-  } catch (e: any) {
-    await RestoreRun.updateOne({ _id: row._id }, {
-      $set: { status: 'failed', error: e?.message || 'inspect failed', completedAt: new Date() },
-    }).exec()
-    throw e
+  } finally {
+    await rows.close()
   }
 }
 
-async function shaOfFile(absolutePath: string): Promise<string> {
-  const buf = Buffer.from(await Bun.file(absolutePath).arrayBuffer())
-  return createHash('sha256').update(buf).digest('hex')
-}
-
 /**
- * FR-13.32 — the `_id` map a remap needs, built across the WHOLE bundle before anything is
- * written.
+ * FR-13.32 — a document of another organisation's bundle, as it is written into this one. Every `_id` in the bundle is
+ * replaced (`OpenedBundle#giveIds`, before anything is written), and the references are rewritten to match.
  *
  * ⚠ Every `_id` is replaced, and it took a failing test to establish that it has to be. The
  * tempting design is to keep the ids — then every cross-collection reference stays correct by
@@ -447,73 +380,9 @@ async function shaOfFile(absolutePath: string): Promise<string> {
  * keeping `_id` collides with B's own live rows on the `_id` index — silently, as a
  * `writeErrors` entry inside an unordered bulk insert, which reads as "0 documents inserted"
  * and nothing else.
- *
- * So: new ids, and the references rewritten to match. The map is built across every
- * collection FIRST, because a reference in `invoices` points at an `_id` in `contacts` and
- * the two are rewritten in whatever order the bundle happens to list them.
  */
-function buildIdMap(byCollection: Map<string, any[]>): Map<string, any> {
-  const map = new Map<string, any>()
-  for (const [name, docs] of byCollection) {
-    // People keep their ids, and so every `User.identityId` that points at them keeps pointing at
-    // them: a copied membership stays the membership of the same person. A person is global, not
-    // a row of the origin org that needs a copy of its own.
-    if (name === PEOPLE_MODEL) continue
-    for (const d of docs) {
-      const id = String(d?._id ?? '')
-      if (id && !map.has(id)) map.set(id, new mongoose.Types.ObjectId())
-    }
-  }
-  return map
-}
-
-/**
- * Rewrite one document onto the target org: its `_id`, its `orgId`, every reference to
- * another document in the same bundle, and the paths that embed the origin org's identity.
- *
- * ⚠ The reference rewrite is by VALUE, recursively, rather than by a list of known ref paths.
- * A hand-maintained list of "fields that hold an ObjectId" across 83 models is wrong the
- * first time a model gains a field — the same latent bug `tenantCollections()` exists to
- * avoid on the write side. Matching on the value means only ids that are actually in this
- * bundle are touched; a 24-hex string that is not one is left exactly as it was.
- *
- * `DocFile.currentPath` and `File.storagePath` are handled separately because they are PATHS,
- * not references: they start with the org's id (`<orgId>/docs/…`, or under `<UPLOAD_DIR>` in a
- * bundle an older release wrote), and would otherwise keep pointing into another tenant's
- * directory on the volume. Both come out in the stored form (`storedPaths`).
- */
-export function remapDoc(
-  doc: any,
-  targetOrgId: string | null,
-  originOrgId: string,
-  idMap?: Map<string, any>,
-): any {
-  if (!targetOrgId) return storedPaths(doc)
-
-  const rewrite = (value: any): any => {
-    if (value === null || value === undefined) return value
-    if (Array.isArray(value)) return value.map(rewrite)
-    if (typeof value === 'string') {
-      const mapped = idMap?.get(value)
-      return mapped !== undefined ? mapped : value
-    }
-    if (typeof value === 'object') {
-      const out: any = {}
-      for (const [k, v] of Object.entries(value)) out[k] = rewrite(v)
-      return out
-    }
-    return value
-  }
-
-  const out = rewrite(doc)
-  out.orgId = new mongoose.Types.ObjectId(targetOrgId)
-  for (const key of ['currentPath', 'storagePath', 'path', 'filePath']) {
-    if (key === 'storagePath' && out.storageProvider && out.storageProvider !== 'local') continue // a provider's key
-    if (typeof out[key] === 'string' && out[key].includes(originOrgId)) {
-      out[key] = out[key].split(originOrgId).join(targetOrgId)
-    }
-  }
-  return storedPaths(out)
+export function remapDoc(doc: any, targetOrgId: string | null, originOrgId: string, idMap?: Map<string, any>): any {
+  return storedPaths(targetOrgId ? rewritten(doc, targetOrgId, originOrgId, idMap) : doc)
 }
 
 /**
@@ -572,11 +441,14 @@ export async function replaceBlockedReason(
  * restore that cannot take one MUST abort (FR-13.34) rather than proceed hopefully — this is
  * the one moment where refusing to act is unambiguously the safe choice.
  *
+ * #1729: it is verified by being opened, and stays open until the restore has ended: the way back then needs no room on the
+ * disk and no memory that it has not already. A disk with no room for it refuses the restore, before anything is changed.
+ *
  * Written to `backups/safety/`, outside the directory `pruneBundles` walks, so nightly
  * retention can never evict the copy taken immediately before an operator changed live data.
  */
 async function takeSafetyBundle(orgId: string): Promise<{
-  path: string; filename: string; absolutePath: string; bytes: number; sha256: string; documentCount: number
+  path: string; filename: string; absolutePath: string; bytes: number; sha256: string; documentCount: number; copy: OpenedBundle
 }> {
   const now = new Date()
   const date = now.toISOString().slice(0, 10)
@@ -584,16 +456,21 @@ async function takeSafetyBundle(orgId: string): Promise<{
     kind: 'full',
     date,
     subdir: 'safety',
+    onDisk: true,
+    level: SAFETY_LEVEL,
     filenameSuffix: `pre-restore-${now.toISOString().replace(/[:.]/g, '-')}`,
   })
-  const verified = await verifyBundle(built.absolutePath, built.sha256)
-  if (!verified.ok) {
-    throw new Error(
-      `the pre-restore safety bundle failed its own verification (${verified.problems.slice(0, 2).join('; ')}) — ` +
-      `refusing to restore`,
-    )
+  let copy: OpenedBundle | undefined
+  try {
+    copy = await openBundle(built.absolutePath, { expectedSha: built.sha256, own: true })
+    await copy.rehearse()
+  } catch (e: any) {
+    await copy?.close()
+    await rm(built.absolutePath, { force: true })   // nothing was changed that it could undo, and it may be what fills the disk
+    throw new Error(`the pre-restore safety bundle failed its own verification (${e?.message}) — refusing to restore`)
   }
   return {
+    copy,
     path: built.path,
     filename: built.filename,
     absolutePath: built.absolutePath,
@@ -601,37 +478,6 @@ async function takeSafetyBundle(orgId: string): Promise<{
     sha256: built.sha256,
     documentCount: built.manifest.documentCount,
   }
-}
-
-/** Insert in bounded batches, unordered, counting what the unique indexes refused. */
-async function insertDocs(
-  modelName: string,
-  docs: any[],
-): Promise<{ inserted: number; conflicts: number }> {
-  const model = mongoose.models[modelName]
-  if (!model || !docs.length) return { inserted: 0, conflicts: 0 }
-  let inserted = 0
-  let conflicts = 0
-
-  for (let i = 0; i < docs.length; i += INSERT_BATCH) {
-    // #929: what this server derives (an invoice's running number) from the row, never as the bundle had it.
-    const batch = docs.slice(i, i + INSERT_BATCH).map(d => withDerivedFields(model.collection.collectionName, castForModel(modelName, d)))
-    try {
-      // `rawResult: false` + `ordered: false`: one document refused by a unique index must not stop the other 499.
-      // Bypassing validation is deliberate: these documents were valid when written, and a schema that has tightened
-      // since must not silently drop history on the way back in. The bundle's own checksums are the integrity story.
-      const res: any = await model.collection.insertMany(batch, { ordered: false })
-      inserted += res?.insertedCount ?? batch.length
-    } catch (e: any) {
-      // A bulk write error still inserts everything that did not conflict; the count of what
-      // landed is on the error, not the exception being an all-or-nothing signal.
-      inserted += e?.result?.nInserted ?? e?.insertedCount ?? 0
-      const writeErrors = e?.writeErrors || e?.result?.result?.writeErrors || []
-      conflicts += Array.isArray(writeErrors) ? writeErrors.length : 1
-      if (!writeErrors.length && !e?.result) throw e
-    }
-  }
-  return { inserted, conflicts }
 }
 
 /**
@@ -645,25 +491,23 @@ async function insertDocs(
  */
 async function reconcileSequences(
   orgId: string,
-  bundleRows: any[],
-  remapTo: string | null,
-  originOrgId: string,
-  idMap?: Map<string, any>,
+  rows: OpenedBundle,
+  onto: (raw: any[]) => Promise<any[]>,
 ): Promise<{ clamps: any[]; inserted: number }> {
   const model = mongoose.models.Sequence
+  const bundleRows = await rows.whole('Sequence')
   if (!model || !bundleRows.length) return { clamps: [], inserted: 0 }
   const clamps: any[] = []
   let inserted = 0
 
-  for (const raw of bundleRows) {
-    const row = remapDoc(raw, remapTo, originOrgId, idMap)
+  for (const row of await onto(bundleRows)) {
     const live: any = await model.findOne(
       { orgId: row.orgId, prefix: row.prefix, year: row.year },
       { lastNumber: 1 },
     ).lean().exec()
 
     if (!live) {
-      await model.collection.insertOne(castForModel('Sequence', row))
+      await model.collection.insertOne((await rows.cast('Sequence', [row]))[0])
       inserted++
       continue
     }
@@ -692,23 +536,23 @@ async function reconcileSequences(
  *
  * Returns the ids it inserted, so a rollback removes exactly those and nobody else.
  */
-async function restorePeople(bundleDocs: any[], opts: { trusted: boolean }): Promise<{
+async function restorePeople(rows: OpenedBundle, bundleDocs: any[], opts: { trusted: boolean }): Promise<{
   inBundle: number
   present: number
   inserted: number
   conflicts: number
   insertedIds: any[]
 }> {
-  const live = await livePeopleHashes(bundleDocs)
+  const live = await livePeopleHashes(bundleDocs.map(d => d?._id))
   // A restored person starts with no live sessions: with the bundle's `tokenVersion` unchanged, a
   // token issued before they were lost would validate again the moment they reappear.
   const absent = bundleDocs
     .filter(d => !live.has(String(d?._id)))
     .map(d => ({ ...(opts.trusted ? d : withoutCredentials(d)), tokenVersion: (Number(d?.tokenVersion) || 0) + 1 }))
-  const { inserted, conflicts } = await insertDocs(PEOPLE_MODEL, absent)
+  const { inserted, conflicts } = await insertDocs(PEOPLE_MODEL, absent, rows)
   // Which of the absent ones exist NOW. One refused by the unique email index (the person exists
   // under another record) did not land, and must not be rolled back either.
-  const landed = await livePeopleHashes(absent)
+  const landed = await livePeopleHashes(absent.map(d => d?._id))
   return {
     inBundle: bundleDocs.length,
     present: live.size,
@@ -765,19 +609,22 @@ async function countDangling(orgId: string): Promise<{ count: number; sample: st
  */
 async function rollbackFromSafety(
   orgId: string,
-  safetyPath: string,
+  safety: { absolutePath: string; copy: OpenedBundle },
   touched: string[],
   insertedPeople: any[] = [],
 ): Promise<string> {
-  const { byCollection } = await readBundle(safetyPath)
   const notes: string[] = []
   for (const name of touched) {
-    const model = mongoose.models[name]
-    if (!model) continue
-    const docs = byCollection.get(name) || []
-    await model.collection.deleteMany({ orgId: new mongoose.Types.ObjectId(String(orgId)) })
-    const { inserted } = await insertDocs(name, docs)
-    notes.push(`${name}: ${inserted}`)
+    if (!mongoose.models[name]) continue
+    const back = () => putBack(name, orgId, safety.copy)
+    const rows = await back().catch(async e => {
+      // Its reader was ended from outside: the file is still there, and is opened once more.
+      if (!(e instanceof ReaderEndedError)) throw e
+      await safety.copy.close()
+      safety.copy = await openBundle(safety.absolutePath, { own: true })
+      return back()
+    })
+    notes.push(`${name}: ${rows}`)
   }
   // A restore never deletes or changes a person, so the safety copy has nothing to put back for
   // them. What a rollback owes is removing the people THIS restore added, and nobody else.
@@ -840,27 +687,39 @@ export async function applyRestore(
     actorEmail: opts.actor?.email,
     startedAt: new Date(),
   })
+  const alive = keepAlive(row._id)
+  try {
+    // One at a time in this server (#1729), its rollback too: that is as much work as the restore.
+    return await inTurn(await placeOf(orgId, row._id, opts.actor), () => restoreInTurn({ orgId, opts, started, resolved, row, actualSha }))
+  } catch (e: any) {
+    // Refused its turn: nothing else has told the row.
+    if (['restore_in_line', 'restore_person_in_line', 'restore_line_full'].includes(e?.code)) await RestoreRun.updateOne({ _id: row._id }, { $set: { status: 'failed', error: e.message, completedAt: new Date() } }).exec()
+    throw e
+  } finally {
+    alive.stop()
+  }
+}
 
+async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }: Begun & { opts: RestoreOptions; actualSha: string }): Promise<any> {
   const warnings: string[] = []
   const touched: string[] = []
   /** People this restore inserted: the only ones a rollback may remove. */
   const insertedPeople: any[] = []
   let safety: Awaited<ReturnType<typeof takeSafetyBundle>> | null = null
+  let opened: OpenedBundle | undefined
 
   try {
+    await assertOnlyRestore(orgId, row._id)   // #1729
     // ── FR-13.31: integrity, again, on the artifact as it is RIGHT NOW ──────────
-    const verified = await verifyBundle(resolved.absolutePath, resolved.expectedSha)
-    if (!verified.ok) {
-      throw new Error(`bundle failed verification: ${verified.problems.slice(0, 3).join('; ')}`)
-    }
-
-    const { manifest, byCollection } = await readBundle(resolved.absolutePath)
+    const rows = opened = await openBundle(resolved.absolutePath, { expectedSha: actualSha })
+    boundTime(rows)
+    const { manifest } = rows
     if (manifest.schemaVersion !== BUNDLE_FORMAT) {
       throw new Error(`bundle schema ${manifest.schemaVersion} is not ${BUNDLE_FORMAT}`)
     }
 
-    if (opts.bounded) assertBounded(orgId, manifest, byCollection)   // FR-13.26 P2: a role-holder's stays inside this org
-    const untrusted = opts.bounded ? null : await untrustedPlan(actualSha, manifest, byCollection, warnings, { orgId, inserted: insertedPeople, refuse: true })   // #1411 (mend 2)
+    if (opts.bounded) await assertBounded(orgId, manifest, rows)   // FR-13.26 P2: a role-holder's stays inside this org
+    const untrusted = opts.bounded ? null : await untrustedPlan(actualSha, manifest, rows, warnings, { orgId, inserted: insertedPeople, refuse: true })   // #1411 (mend 2)
     // ── FR-13.32: the cross-tenant refusal ─────────────────────────────────────
     const crossOrg = String(manifest.orgId) !== String(orgId)
     if (crossOrg && !opts.remap) {
@@ -872,7 +731,7 @@ export async function applyRestore(
     const remapTo = crossOrg ? String(orgId) : null
 
     // FR-25 §3.12: before anything is written. A bundle this server's key cannot open is refused.
-    const personalData = await planPersonalDataRestore(byCollection, remapTo)
+    const personalData = await planPersonalDataRestore(rows, remapTo)
 
     const org: any = await Org.findById(orgId, { slug: 1, name: 1 }).lean().exec()
     if (!org) throw new Error('no such organisation')
@@ -885,7 +744,7 @@ export async function applyRestore(
       const blocked = await replaceBlockedReason(orgId, {
         from: manifest.coversFrom ? new Date(manifest.coversFrom) : undefined, to: manifest.coversTo ? new Date(manifest.coversTo) : undefined,
       })
-      const refused = blocked ?? await (await import('./restore-newer.js')).refusedForNewer(orgId, resolved.filename, byCollection.keys(), manifest)   // FR-20.126 (B47)
+      const refused = blocked ?? await (await import('./restore-newer.js')).refusedForNewer(orgId, resolved.filename, rows.names(), manifest)   // FR-20.126 (B47)
       if (refused) throw new Error(refused)
     }
 
@@ -909,7 +768,10 @@ export async function applyRestore(
 
     // ── Write ──────────────────────────────────────────────────────────────────
     // FR-13.32 — built once, across every collection, before a single document is rewritten.
-    const idMap = remapTo ? buildIdMap(byCollection) : undefined
+    // People keep their ids, and so every `User.identityId` that points at them keeps pointing at them: a copied membership
+    // stays the membership of the same person. A person is global, not a row of the origin org that needs a copy of its own.
+    if (remapTo) await rows.giveIds([PEOPLE_MODEL])
+    const onto = async (raw: any[]) => (remapTo ? await rows.remap(raw, remapTo, String(manifest.orgId)) : raw).map(storedPaths)
 
     const results: any[] = []
     let documentsInserted = 0
@@ -917,10 +779,10 @@ export async function applyRestore(
     let sequenceClamps: any[] = []
 
     // People first, so every membership written below has its person (see `restorePeople`).
-    const peopleDocs = byCollection.get(PEOPLE_MODEL) || []
-    if (opts.bounded) await boundedPeople(byCollection, warnings, results)   // FR-13.26 P2: no person, and what it keeps
+    const peopleDocs = opts.bounded ? [] : await rows.whole(PEOPLE_MODEL)
+    if (opts.bounded) await boundedPeople(rows, warnings, results)   // FR-13.26 P2: no person, and what it keeps
     else if (peopleDocs.length) {
-      const people = await restorePeople(peopleDocs, { trusted: !untrusted })   // #1411
+      const people = await restorePeople(rows, peopleDocs, { trusted: !untrusted })   // #1411
       insertedPeople.push(...people.insertedIds)
       documentsInserted += people.inserted
       if (people.conflicts) {
@@ -935,36 +797,37 @@ export async function applyRestore(
       })
     }
 
-    for (const [name, bundled] of byCollection) {
+    const how = { bounded: !!opts.bounded, untrusted }
+    for (const name of rows.names()) {
       // FR-13.26 P2 (a bounded restore's kept sections) and #1411 mend 2 (an untrusted bundle's credentials): not written.
-      const rawDocs = name === PEOPLE_MODEL ? null : await sectionToWrite(name, bundled, { bounded: !!opts.bounded, untrusted }, String(orgId), results, warnings)
-      if (!rawDocs) continue
+      const inBundle = rows.count(name)
+      if (name === PEOPLE_MODEL || await sectionKept(name, inBundle, how, String(orgId), results)) continue
       // ⚠ A section this deployment no longer bundles, from a bundle made before it stopped: node
       // state (FR-20.3) or the scheduler's bookkeeping. Restoring it would rewrite who the org's
       // home is, or revive a job owned by a process that is not here. Reported, never written.
       const excluded = bundleExclusion(name)
       if (excluded) {
-        if (rawDocs.length) warnings.push(`${name}: ${rawDocs.length} documents in the bundle are ${excluded === 'node_state' ? 'node state' : 'operational records'} and were not restored`)
+        if (inBundle) warnings.push(`${name}: ${inBundle} documents in the bundle are ${excluded === 'node_state' ? 'node state' : 'operational records'} and were not restored`)
         continue
       }
       const model = mongoose.models[name]
       if (!model) {
         // A collection this deployment no longer has. Reported, never silently dropped: the
         // operator restoring a two-year-old bundle needs to know what did not come back.
-        warnings.push(`${name}: ${rawDocs.length} documents in the bundle have no model in this deployment`)
+        warnings.push(`${name}: ${inBundle} documents in the bundle have no model in this deployment`)
         continue
       }
 
       // FR-13.35 — sequences never take the ordinary path in either mode.
       if (name === 'Sequence') {
         touched.push(name)
-        const seq = await reconcileSequences(orgId, rawDocs, remapTo, String(manifest.orgId), idMap)
+        const seq = await reconcileSequences(orgId, rows, onto)
         sequenceClamps = seq.clamps
         documentsInserted += seq.inserted
         results.push({
-          name, inBundle: rawDocs.length, inLive: await model.countDocuments({ orgId }).exec(),
+          name, inBundle, inLive: await model.countDocuments({ orgId }).exec(),
           missing: 0, differing: seq.clamps.length, inserted: seq.inserted, deleted: 0,
-          skipped: rawDocs.length - seq.inserted,
+          skipped: inBundle - seq.inserted,
         })
         continue
       }
@@ -975,51 +838,54 @@ export async function applyRestore(
         const applied = await personalData.applyKeyRow(String(orgId))
         documentsInserted += applied.inserted
         results.push({
-          name, inBundle: rawDocs.length, inLive: await model.countDocuments({ orgId }).exec(),
+          name, inBundle, inLive: await model.countDocuments({ orgId }).exec(),
           missing: 0, differing: applied.merged, inserted: applied.inserted, deleted: 0,
-          skipped: rawDocs.length - applied.inserted,
+          skipped: inBundle - applied.inserted,
         })
         continue
       }
 
-      const docs = await personalData.prepare(name, rawDocs, rawDocs.map(d => remapDoc(d, remapTo, String(manifest.orgId), idMap)))
       touched.push(name)
-
-      if (opts.mode === 'replace' && !(untrusted && name === 'User')) {   // #1411 mend 5 (N6): `liveMembershipsKept`
+      // A batch at a time (#1729): the rows of a large organisation are never all in memory.
+      const memberships = { kept: 0, unlinked: 0 }
+      const replacing = opts.mode === 'replace' && !(untrusted && name === 'User')   // #1411 mend 5 (N6): `liveMembershipsKept`
+      const inLive = replacing ? 0 : await model.countDocuments({ orgId }).exec()
+      const liveCodes: Map<string, string> = name === 'Invite' ? await liveInviteCodes(String(orgId)) : new Map()   // before they are deleted
+      let deleted = 0
+      if (replacing) {
         const del: any = await model.collection.deleteMany({
           orgId: new mongoose.Types.ObjectId(String(orgId)),
         })
-        const deleted = del?.deletedCount || 0
+        deleted = del?.deletedCount || 0
         documentsDeleted += deleted
-        const { inserted, conflicts } = await insertDocs(name, docs)
-        documentsInserted += inserted
-        if (conflicts) warnings.push(`${name}: ${conflicts} documents were refused by a unique index`)
-        results.push({
-          name, inBundle: docs.length, inLive: inserted, missing: 0, differing: 0,
-          inserted, deleted, skipped: docs.length - inserted,
-        })
-        continue
       }
-
-      // Merge: insert ONLY what live does not have. Never update, never delete — that is the
-      // whole promise of the mode, and it is what makes it safe enough to be the answer to
-      // "something was deleted by mistake".
-      const live = await liveHashes(name, orgId)
-      const absent = docs.filter(d => !live.has(String(d?._id)))
-      const { inserted, conflicts } = await insertDocs(name, absent)
+      let read = 0
+      let missing = 0
+      let inserted = 0
+      let conflicts = 0
+      for await (const bundled of rows.batches(name)) {
+        const rawDocs = rowsToWrite(name, bundled, how, liveCodes, memberships)
+        const docs = await personalData.prepare(name, rawDocs, await onto(rawDocs))
+        read += docs.length
+        let absent = docs
+        if (!replacing) {
+          // Merge: insert ONLY what live does not have. Never update, never delete — that is the
+          // whole promise of the mode, and it is what makes it safe enough to be the answer to
+          // "something was deleted by mistake".
+          const live = await liveIds(name, orgId, docs)
+          absent = docs.filter(d => !live.has(String(d?._id)))
+        }
+        missing += absent.length
+        const wrote = await insertDocs(name, absent, rows)
+        inserted += wrote.inserted
+        conflicts += wrote.conflicts
+      }
       documentsInserted += inserted
+      warnings.push(...membershipWarnings(memberships))
       if (conflicts) warnings.push(`${name}: ${conflicts} documents were refused by a unique index`)
-      const differing = docs.length - absent.length
-      results.push({
-        name,
-        inBundle: docs.length,
-        inLive: live.size,
-        missing: absent.length,
-        differing: 0,
-        inserted,
-        deleted: 0,
-        skipped: differing,
-      })
+      results.push(replacing
+        ? { name, inBundle: read, inLive: inserted, missing: 0, differing: 0, inserted, deleted, skipped: read - inserted }
+        : { name, inBundle: read, inLive, missing, differing: 0, inserted, deleted: 0, skipped: read - missing })
     }
     results.sort((a, b) => a.name.localeCompare(b.name))
     personalData.finished(String(orgId))
@@ -1032,7 +898,7 @@ export async function applyRestore(
     // set). ⚠ A copy it cannot make is REPORTED, not fatal: the readers union both stores, so an
     // uncopied row is still read, and a preflight blocker in a two-year-old bundle must not cost
     // the operator the restore. `scripts/cash-register-preflight.ts` names what blocks it.
-    if ((byCollection.get('POSTransaction') || []).length) {
+    if (rows.count('POSTransaction')) {
       try {
         // The preflight's warnings (a parallel run, a duplicate УНП, …) reach the operator.
         const copy = await copyCashRegisterOrg(mongoose.connection.db as any, String(orgId), (message, extra) => {
@@ -1082,7 +948,7 @@ export async function applyRestore(
     }
 
     await RestoreRun.updateOne({ _id: row._id }, {
-      $set: {
+      $set: asKept({
         status: 'completed',
         manifestOrgId: String(manifest.orgId),
         bundleDate: manifest.date,
@@ -1099,7 +965,7 @@ export async function applyRestore(
         ...(untrusted ? { admits: untrusted.admits } : {}),   // #1411 (mend 4)
         completedAt: new Date(),
         durationMs: Date.now() - started,
-      },
+      }),
     }).exec()
 
     logger.warn(
@@ -1126,9 +992,11 @@ export async function applyRestore(
     // ── FR-13.34: undo, then report what the undo did ──────────────────────────
     let rolledBack = false
     let rollbackDetail = ''
+    await opened?.close()   // its rows' room on the disk, and its memory, are the way back's now
+    if (e instanceof ReaderEndedError && !touched.length && !insertedPeople.length) e.message += '. Nothing was changed'
     if (safety && (touched.length || insertedPeople.length)) {
       try {
-        rollbackDetail = await rollbackFromSafety(orgId, safety.absolutePath, touched, insertedPeople)
+        rollbackDetail = await rollbackFromSafety(orgId, safety, touched, insertedPeople)
         rolledBack = true
       } catch (re: any) {
         // The worst case, and it must be stated in the loudest terms available rather than
@@ -1140,7 +1008,7 @@ export async function applyRestore(
     }
 
     await RestoreRun.updateOne({ _id: row._id }, {
-      $set: {
+      $set: asKept({
         status: rolledBack ? 'rolled_back' : 'failed',
         error: e?.message || 'restore failed',
         rolledBack,
@@ -1148,10 +1016,15 @@ export async function applyRestore(
         warnings,
         completedAt: new Date(),
         durationMs: Date.now() - started,
-      },
+      }),
     }).exec()
 
     logger.error({ orgId, mode: opts.mode, err: e?.message, rolledBack }, 'Restore failed')
-    throw Object.assign(e, { restoreRunId: String(row._id), rolledBack, rollbackDetail })
+    const halfWritten = !!rollbackDetail && !rolledBack   // the page says so, and names the safety copy
+    throw Object.assign(e, { restoreRunId: String(row._id), rolledBack, rollbackDetail, ...(halfWritten ? { code: 'restore_way_back_failed', safetyFilename: safety?.filename } : {}) })
+  } finally {
+    await opened?.close()
+    await safety?.copy.close()
+    if (safety) await pruneSafety(orgId)
   }
 }

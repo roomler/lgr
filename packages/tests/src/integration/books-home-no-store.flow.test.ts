@@ -27,6 +27,7 @@ import { clearVaultCache, forOrg } from 'services/biz/personal-data/personal-dat
 import { PERSONAL_DATA_MODELS, personalDataHeldIn } from 'services/biz/personal-data/sealed-paths'
 import { buildBundle } from 'services/biz/backup/backup-bundle.service'
 import { generateBackupKeyPair, sealBundle } from 'services/biz/backup/backup-crypto'
+import { applyRestore, inspectBundle } from 'services/biz/backup/backup-restore.service'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { BOOKS_NEVER_CLONED } from 'services/biz/org-clone/policy'
 import { preflightMove } from 'services/biz/move/move.service'
@@ -208,6 +209,25 @@ describe('the evening: a home that is no store takes the books of a store (#1718
     expect((await planBooksOut(request())).rows).toMatchObject({ FixedAsset: 1, EmploymentContract: 1, Employee: 1, PayrollRun: 1, TaxReturn: 1, PersonalDataKey: 1 })
     await runBackupForOrg(String(home._id), '2026-12-30', { source: 'manual', mail: false, offsite: false })
     expect(await planBooksOut(request())).toMatchObject({ refusals: [], shadow: { entries: 1, vatRows: 2 }, proof: { trialBalance: { years: [2026], differs: [] }, declarations: { months: 1, differs: [] } } })
+  }, 60_000)
+
+  it('2a. the home restored from its own backup is still the same to the proof, and a source really gone is seen (#1730)', async () => {
+    const orgId = String(home._id)
+    const source = { type: 'run' as const, runId: String((await BackupRun.findOne({ orgId }).sort({ startedAt: -1 }).lean())!._id) }
+    // An imported row holds an empty source: the case the restore lost.
+    expect(await VatRegisterEntry.collection.countDocuments({ orgId: home._id, source: {} })).toBeGreaterThan(0)
+    const inspection = await inspectBundle(orgId, source)
+    const restored = await applyRestore(orgId, source, { mode: 'replace', confirmSlug: home.slug, inspectionId: String(inspection._id) })
+    expect([restored.status, restored.documentsDeleted > 0]).toEqual(['completed', true])
+    expect((await planBooksOut(request())).refusals).toEqual([])
+    const again = await inspectBundle(orgId, source)
+    expect(again.collections.filter((c: any) => c.missing || c.differing).map((c: any) => c.name)).toEqual([])
+
+    const row: any = await VatRegisterEntry.collection.findOne({ orgId: home._id, source: {} })
+    await VatRegisterEntry.collection.updateOne({ _id: row._id }, { $unset: { source: '' } })
+    expect((await planBooksOut(request())).refusals.map(r => [r.code, r.detail.split(':')[0]])).toContainEqual(['not_the_same', 'VAT register rows'])
+    await VatRegisterEntry.collection.replaceOne({ _id: row._id }, row)
+    expect(await codes()).toEqual([])
   }, 60_000)
 
   it('3. the proof reads content: one amount, one VAT cell, one sealed pay, one entry too many, each named by its part', async () => {

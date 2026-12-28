@@ -131,8 +131,12 @@ describe('a legal number is never drawn on a cached "active"', () => {
  */
 const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
   'services/src/biz/backup/backup-restore.service.ts': {
-    count: 5,
-    why: 'applyRestore() calls assertHomeIsHere(orgId) first; 1 of the 5 deletes Identity rows (people, not org data)',
+    count: 3,
+    why: 'applyRestore() calls assertHomeIsHere(orgId) first; 1 of the 3 deletes Identity rows (people, not org data)',
+  },
+  'services/src/biz/backup/restore-insert.ts': {
+    count: 2,
+    why: 'the rows of a restore and of its way back: only from applyRestore(), after its assertHomeIsHere(orgId)',
   },
   'services/src/biz/personal-data/restore.ts': {
     count: 1,

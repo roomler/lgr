@@ -1,9 +1,9 @@
 /**
- * How long a route whose own work may outrun Elysia's limit lets its request run: 300 s, what the front nginx of
- * lgrai.app waits for an answer (`proxy_read_timeout 300` in `/gjovanov/nginx/conf.d/lgrai.app.conf` on the build
- * host, 2026-12-14). More buys nothing behind it.
+ * How long a route whose own work may outrun Elysia's limit lets its request run: 255 s, the most Bun takes. ⚠ It keeps
+ * the number in one byte: asked for 300, Bun 1.4.4 cut the request at 255 (measured, 2026-12-28, #1729). The front nginx
+ * of lgrai.app waits 300 (`proxy_read_timeout 300`), so the server is the one that ends it.
  */
-export const LONG_REQUEST_SECONDS = 300
+export const LONG_REQUEST_SECONDS = 255
 
 /** What this needs of Bun's server: Elysia's context hands it as `server`, null when a test calls `app.handle`. */
 interface PerRequestTimeout {

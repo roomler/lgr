@@ -18,6 +18,8 @@ import { BackupRun, Identity, Invite, RestoreRun, Role, User } from 'db/models'
 import { isWithheldInviteCode, newInviteCode } from '../../dao/invite.dao.js'
 import { PEOPLE_MODEL, bundleExclusion, tenantCollections } from './backup-bundle.service.js'
 import type { BackupBundleManifest } from './backup-bundle.types.js'
+import type { BundleRows } from './bundle-rows.js'
+import { breather } from './restore-alive.js'
 
 /** Whether a bundle section is an org's data (or its people), the only sections a bounded restore reads or writes. */
 export function isOrgSection(name: string): boolean {
@@ -71,16 +73,15 @@ export function keptByBoundedRestore(name: string): boolean {
 }
 
 /** The sections of this bundle with rows that a bounded restore leaves as they are: its people, and what it keeps. */
-export function keptSections(byCollection: Map<string, any[]>): string[] {
-  return [...byCollection.entries()]
-    .filter(([name, docs]) => docs.length && (name === PEOPLE_MODEL || (isOrgSection(name) && keptByBoundedRestore(name))))
-    .map(([name]) => name)
+export function keptSections(rows: BundleRows): string[] {
+  return rows.names()
+    .filter(name => rows.count(name) && (name === PEOPLE_MODEL || (isOrgSection(name) && keptByBoundedRestore(name))))
     .sort()
 }
 
 /** The one warning naming what a bounded restore kept (said by the inspection before, and by the report after). */
-export function keptWarning(byCollection: Map<string, any[]>): string[] {
-  const kept = keptSections(byCollection)
+export function keptWarning(rows: BundleRows): string[] {
+  const kept = keptSections(rows)
   return kept.length
     ? [`people, roles, sign-in data and the audit log were kept as they are; a system administrator restores those: ${kept.join(', ')}`]
     : []
@@ -97,38 +98,43 @@ export function keptWarning(byCollection: Map<string, any[]>): string[] {
  * The people are global and are skipped rather than refused (`boundedPeople`): every bundle carries them. A section this
  * deployment no longer restores (`bundleExclusion`) or has no model for is skipped as for everyone.
  */
-export function boundsRefusal(orgId: string, manifest: BackupBundleManifest, byCollection: Map<string, any[]>): string | null {
+export async function boundsRefusal(orgId: string, manifest: BackupBundleManifest, rows: BundleRows): Promise<string | null> {
   if (String(manifest.orgId) !== String(orgId)) {
     return `this bundle belongs to organisation ${manifest.orgId}, not this one; only a system administrator restores another organisation's backup here`
   }
-  return ownRowsRefusal(String(orgId), byCollection, 'only a system administrator restores')
+  return ownRowsRefusal(String(orgId), rows, 'only a system administrator restores')
 }
 
 /**
  * Every section of the bundle is an org's data, and every row of it names `orgId`: else the reason, ending in `who`.
  * The people are skipped (global, every bundle carries them), and so is a section this deployment does not restore.
  */
-function ownRowsRefusal(orgId: string, byCollection: Map<string, any[]>, who: string): string | null {
-  for (const [name, docs] of byCollection) {
+async function ownRowsRefusal(orgId: string, rows: BundleRows, who: string): Promise<string | null> {
+  const breathe = breather()
+  for (const name of rows.names()) {
     if (name === PEOPLE_MODEL || bundleExclusion(name) || !mongoose.models[name]) continue
     if (!isOrgSection(name)) {
       return `this bundle has a section "${name}", which is not this organisation's data; ${who} it`
     }
-    const foreign = docs.filter(d => typeof d?.orgId !== 'string' || d.orgId !== String(orgId)).length
+    let foreign = 0
+    for await (const docs of rows.batches(name)) {
+      await breathe()
+      foreign += docs.filter(d => typeof d?.orgId !== 'string' || d.orgId !== String(orgId)).length
+    }
     if (foreign) return `${foreign} ${name} rows in this bundle do not belong to this organisation; ${who} them`
   }
   return null
 }
 
 /** `boundsRefusal` as a refusal of the apply: thrown before the safety bundle and before a single write. */
-export function assertBounded(orgId: string, manifest: BackupBundleManifest, byCollection: Map<string, any[]>): void {
-  const why = boundsRefusal(orgId, manifest, byCollection)
+export async function assertBounded(orgId: string, manifest: BackupBundleManifest, rows: BundleRows): Promise<void> {
+  const why = await boundsRefusal(orgId, manifest, rows)
   if (why) throw new Error(why)
 }
 
 /** `boundsRefusal` for an inspection, which writes nothing and says up front what an apply would refuse. */
-export function boundsWarnings(orgId: string, manifest: BackupBundleManifest, byCollection: Map<string, any[]>): string[] {
-  const why = boundsRefusal(orgId, manifest, byCollection)
+export async function boundsWarnings(orgId: string, manifest: BackupBundleManifest, rows: BundleRows): Promise<string[]> {
+  const why = await boundsRefusal(orgId, manifest, rows)
   return why ? [why] : []
 }
 
@@ -136,9 +142,9 @@ export function boundsWarnings(orgId: string, manifest: BackupBundleManifest, by
  * A bounded restore writes no person: one is shared by every org they work in, and signs in with what the row holds.
  * Adds the people section's line to the report, and the one warning naming everything it keeps (`keptWarning`).
  */
-export async function boundedPeople(byCollection: Map<string, any[]>, warnings: string[], results: any[]): Promise<void> {
-  warnings.push(...keptWarning(byCollection))
-  const docs = byCollection.get(PEOPLE_MODEL) || []
+export async function boundedPeople(rows: BundleRows, warnings: string[], results: any[]): Promise<void> {
+  warnings.push(...keptWarning(rows))
+  const docs = await rows.whole(PEOPLE_MODEL)
   if (!docs.length) return
   const ids = docs.map(d => String(d?._id ?? '')).filter(id => mongoose.Types.ObjectId.isValid(id))
   const present = ids.length ? await Identity.countDocuments({ _id: { $in: ids } }).exec() : 0
@@ -150,11 +156,11 @@ export async function boundedPeople(byCollection: Map<string, any[]>, warnings: 
  * and true. Never in the restore's `touched`, so a rollback has nothing to undo there. False for a section it writes,
  * and for one every restore skips (excluded, or with no model here), which the restore reports itself.
  */
-export async function keptSection(name: string, docs: any[], orgId: string, results: any[]): Promise<boolean> {
+export async function keptSection(name: string, inBundle: number, orgId: string, results: any[]): Promise<boolean> {
   const model = mongoose.models[name]
   if (!keptByBoundedRestore(name) || bundleExclusion(name) || !model) return false
   const inLive = await model.countDocuments({ orgId }).exec()
-  results.push({ name, inBundle: docs.length, inLive, missing: 0, differing: 0, inserted: 0, deleted: 0, skipped: docs.length })
+  results.push({ name, inBundle, inLive, missing: 0, differing: 0, inserted: 0, deleted: 0, skipped: inBundle })
   return true
 }
 
@@ -237,15 +243,15 @@ function roleShape(role: any): string {
  * bundle the org does not hold). Each person comes in with no credential (`withoutCredentials`), and each role reaches
  * only this org; the operator still decides whether these people belong in it.
  */
-export async function untrustedAdmits(byCollection: Map<string, any[]>, orgId: string): Promise<UntrustedAdmits> {
+export async function untrustedAdmits(rows: BundleRows, orgId: string): Promise<UntrustedAdmits> {
   const valid = (docs: any[]) => docs.map(d => String(d?._id ?? '')).filter(id => mongoose.Types.ObjectId.isValid(id))
-  const people = byCollection.get(PEOPLE_MODEL) ?? []
+  const people = await rows.whole(PEOPLE_MODEL)
   const held = new Set((await Identity.find({ _id: { $in: valid(people) } }, { _id: 1 }).lean().exec()).map(p => String(p._id)))
   const absent = people.filter(d => !held.has(String(d?._id ?? '')))
   const emails = [...new Set(absent.map(d => String(d?.email ?? '').trim().toLowerCase()).filter(Boolean))]
   const taken = new Set((emails.length ? await Identity.find({ email: { $in: emails } }, { email: 1 }).lean().exec() : []).map(p => p.email))
   const addresses = emails.filter(e => !taken.has(e)).sort()
-  const roles = byCollection.get('Role') ?? []
+  const roles = await rows.whole('Role')
   const live = new Map((await Role.find({ orgId, _id: { $in: valid(roles) } }).lean().exec()).map(r => [String(r._id), r]))
   const named = (r: any) => ({ id: String(r?._id ?? ''), name: String(r?.name ?? '') })
   return {
@@ -313,8 +319,8 @@ export function unlinkedByUntrusted(docs: any[], links: UntrustedLinks): number 
  * section that is not an org's data, or a row of another org than the bundle's own (`manifest.orgId`; a remap then
  * moves it onto this org). Written as it stands, such a row would land in an organisation the operator never chose.
  */
-export function untrustedRefusal(manifest: BackupBundleManifest, byCollection: Map<string, any[]>): string | null {
-  return ownRowsRefusal(String(manifest.orgId), byCollection, 'this server did not make this bundle, so it restores none of')
+export async function untrustedRefusal(manifest: BackupBundleManifest, rows: BundleRows): Promise<string | null> {
+  return ownRowsRefusal(String(manifest.orgId), rows, 'this server did not make this bundle, so it restores none of')
 }
 
 const UNTRUSTED_ACCESS =
@@ -328,10 +334,10 @@ const UNTRUSTED_ACCESS =
  * an operator's restore of it does differently (people and memberships without credentials, credential sections not
  * written), for the sections it carries. The inspection asks it too, and says the same before the apply.
  */
-export async function bundleTrusted(sha256: string, byCollection: Map<string, any[]>, warnings: string[]): Promise<boolean> {
+export async function bundleTrusted(sha256: string, rows: BundleRows, warnings: string[]): Promise<boolean> {
   if (await madeHere(sha256)) return true
-  if (byCollection.get(PEOPLE_MODEL)?.length) warnings.push(UNTRUSTED_PEOPLE)
-  const access = ['User', ...UNTRUSTED_RESTORE_SKIPS].some(name => byCollection.get(name)?.length)
+  if (rows.count(PEOPLE_MODEL)) warnings.push(UNTRUSTED_PEOPLE)
+  const access = ['User', ...UNTRUSTED_RESTORE_SKIPS].some(name => rows.count(name))
   if (access) warnings.push(UNTRUSTED_ACCESS)
   return false
 }
@@ -356,44 +362,50 @@ export function withoutCredentials(doc: any): any {
 export async function untrustedPlan(
   sha256: string,
   manifest: BackupBundleManifest,
-  byCollection: Map<string, any[]>,
+  rows: BundleRows,
   warnings: string[],
   opts: { orgId: string; inserted: readonly unknown[]; refuse: boolean },
 ): Promise<UntrustedLinks | null> {
-  if (await bundleTrusted(sha256, byCollection, warnings)) return null
-  const why = untrustedRefusal(manifest, byCollection)
+  if (await bundleTrusted(sha256, rows, warnings)) return null
+  const why = await untrustedRefusal(manifest, rows)
   if (why && opts.refuse) throw new Error(why)
   if (why) warnings.push(why)
   const members = await User.find({ orgId: opts.orgId }, { identityId: 1 }).lean().exec()
-  const admits = await untrustedAdmits(byCollection, opts.orgId)
+  const admits = await untrustedAdmits(rows, opts.orgId)
   const said = admitsWarning(admits)
   if (said) warnings.push(said)
   return { inserted: opts.inserted, live: new Map(members.map(u => [String(u._id), String(u.identityId ?? '')])), admits }
 }
 
-/**
- * A section of the bundle as the restore writes it: null when it writes none of it (a bounded restore's kept section,
- * FR-13.26 P2, and an untrusted bundle's credential, #1411 mend 2: `keptSection` reports either), else its rows, a
- * membership of an untrusted bundle without its credentials ({@link untrustedMembership}).
- */
-export async function sectionToWrite(
-  name: string,
-  docs: any[],
-  how: { bounded: boolean; untrusted: UntrustedLinks | null },
-  orgId: string,
-  results: any[],
-  warnings: string[],
-): Promise<any[] | null> {
-  if (how.bounded && (await keptSection(name, docs, orgId, results))) return null
-  if (how.untrusted && UNTRUSTED_RESTORE_SKIPS.has(name) && (await keptSection(name, docs, orgId, results))) return null
-  if (name === 'Invite') return restoredInvites(docs, orgId)   // #1411 (mend 4), any restore
+/** How a restore writes this bundle: a role-holder's (FR-13.26 P2), and what an untrusted one may link to (#1411). */
+export interface WrittenHow { bounded: boolean; untrusted: UntrustedLinks | null }
+
+/** Whether the restore writes none of a section: a bounded restore's kept one, or an untrusted bundle's credential (#1411 mend 2). Reported here. */
+export async function sectionKept(name: string, inBundle: number, how: WrittenHow, orgId: string, results: any[]): Promise<boolean> {
+  if (!how.bounded && !(how.untrusted && UNTRUSTED_RESTORE_SKIPS.has(name))) return false
+  return keptSection(name, inBundle, orgId, results)
+}
+
+/** The memberships of an untrusted bundle that were not written as they stand, counted over a section's batches. */
+export interface MembershipTally { kept: number; unlinked: number }
+
+/** A batch of a section as the restore writes it: a membership of an untrusted bundle without its credentials ({@link untrustedMembership}). */
+export function rowsToWrite(name: string, docs: any[], how: WrittenHow, liveCodes: ReadonlyMap<string, string>, tally: MembershipTally): any[] {
+  if (name === 'Invite') return restoredInvites(docs, liveCodes)   // #1411 (mend 4), any restore
   if (!how.untrusted || name !== 'User') return docs
   // #1411 (mend 5, N6): a live membership is never the bundle's to change (role, status, person, anything).
   const { absent, kept } = liveMembershipsKept(docs, how.untrusted)
-  if (kept) warnings.push(`User: ${kept} memberships of this bundle are live in this organisation and were left exactly as they are`)
-  const unlinked = unlinkedByUntrusted(absent, how.untrusted)
-  if (unlinked) warnings.push(`User: ${unlinked} memberships of this bundle name a person who is already on this server, and were restored with no person: invite them again`)
+  tally.kept += kept
+  tally.unlinked += unlinkedByUntrusted(absent, how.untrusted)
   return absent.map(d => untrustedMembership(d, how.untrusted!))
+}
+
+/** What {@link rowsToWrite} did with the memberships, for the report. */
+export function membershipWarnings({ kept, unlinked }: MembershipTally): string[] {
+  return [
+    ...(kept ? [`User: ${kept} memberships of this bundle are live in this organisation and were left exactly as they are`] : []),
+    ...(unlinked ? [`User: ${unlinked} memberships of this bundle name a person who is already on this server, and were restored with no person: invite them again`] : []),
+  ]
 }
 
 /**
@@ -409,9 +421,12 @@ export async function sectionToWrite(
  * shows it, and sends it again). A revoked row would end every join a server still waits to take under it. The code
  * mailed before is gone with the old row: its holder asks for the invitation again, as after any lost invitation.
  */
-export async function restoredInvites(docs: any[], orgId: string): Promise<any[]> {
-  const ids = docs.map(d => String(d?._id ?? '')).filter(id => mongoose.Types.ObjectId.isValid(id))
-  const live = ids.length ? await Invite.find({ orgId, _id: { $in: ids } }, { code: 1 }).lean().exec() : []
-  const kept = new Map(live.filter(r => r.code && !isWithheldInviteCode(r.code)).map(r => [String(r._id), r.code]))
-  return docs.map(d => ({ ...d, code: kept.get(String(d?._id ?? '')) ?? newInviteCode() }))
+export function restoredInvites(docs: any[], liveCodes: ReadonlyMap<string, string>): any[] {
+  return docs.map(d => ({ ...d, code: liveCodes.get(String(d?._id ?? '')) ?? newInviteCode() }))
+}
+
+/** The codes of the invitations the org holds, for {@link restoredInvites}. ⚠ Read before a replace deletes them. */
+export async function liveInviteCodes(orgId: string): Promise<Map<string, string>> {
+  const live = await Invite.find({ orgId }, { code: 1 }).lean().exec()
+  return new Map(live.filter(r => r.code && !isWithheldInviteCode(r.code)).map(r => [String(r._id), r.code]))
 }

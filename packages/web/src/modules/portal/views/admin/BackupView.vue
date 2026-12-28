@@ -158,6 +158,10 @@
             <div v-else class="text-body-2 text-medium-emphasis" data-testid="backup-upload-by-admin">{{ $t('backup.errors.backup_upload_by_admin') }}</div>
           </v-col>
         </v-row>
+        <template v-if="store.uploadPercent !== null">
+          <v-progress-linear :model-value="store.uploadPercent" height="6" class="mt-3" color="primary" />
+          <div class="text-caption mt-1" data-testid="backup-uploading">{{ $t('backup.uploading', { n: store.uploadPercent }) }}</div>
+        </template>
 
         <!-- 2. Inspect -->
         <div class="text-subtitle-2 mt-5 mb-2">{{ $t('backup.step2') }}</div>
@@ -247,6 +251,12 @@
           />
           <div class="text-caption text-medium-emphasis ml-8">{{ $t('backup.restoreFilesHint') }}</div>
 
+          <!-- #1773: a backup made before 2026-12-29 holds no cost of an imported sale, and a replace takes it from the live one. -->
+          <v-alert
+            v-if="mode === 'replace' && store.inspection.costsLacking"
+            type="warning" variant="tonal" density="compact" class="mt-3" data-testid="restore-costs-lacking"
+          >{{ $t('backup.costsLacking', { n: store.inspection.costsLacking }) }}</v-alert>
+
           <v-text-field
             v-if="mode === 'replace'"
             v-model="confirmSlug"
@@ -270,6 +280,16 @@
             <span class="text-caption text-medium-emphasis ml-3">{{ $t('backup.safetyNote') }}</span>
           </div>
         </template>
+
+        <!-- #1729: a long inspection or restore says that it goes on, and that a cut connection did not end it. Under the button that began it. -->
+        <v-alert v-if="store.working" type="info" variant="tonal" class="mt-4" density="comfortable" data-testid="backup-working">
+          <div class="font-weight-medium">{{ $t(store.working === 'inspect' ? 'backup.workingInspect' : 'backup.workingRestore') }}</div>
+          <div v-if="store.ahead" data-testid="backup-working-ahead">{{ $t('backup.workingAhead', { n: store.ahead }, store.ahead) }}</div>
+          <div class="text-caption mt-1">
+            {{ !store.cutOff ? $t('backup.workingHint') : store.cutOff.startedAt ? $t('backup.cutOffSince', { at: formatDateTime(store.cutOff.startedAt) }) : $t('backup.cutOff') }}
+          </div>
+          <v-progress-linear indeterminate height="4" class="mt-2" color="primary" />
+        </v-alert>
       </v-card-text>
     </v-card>
 
@@ -330,6 +350,10 @@
           </template>
           <template #item.status="{ item }">
             <v-chip :color="statusColor(item.status)" size="x-small" label>{{ named('backup.status', item.status) }}</v-chip>
+            <!-- #1729: what to do about a half-written one, said here too: the page that followed it may be gone. -->
+            <div v-if="adviceInHistory(item, store.restores)" class="text-caption" style="overflow-wrap: anywhere">
+              {{ $t(`backup.errors.${adviceInHistory(item, store.restores)}`, { file: item.safetyFilename }) }}
+            </div>
           </template>
         </v-data-table>
       </v-card-text>
@@ -355,6 +379,7 @@ import { formatDateTime as dateTime } from 'ui-shared/format'
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useBackupStore } from '../../store/backup.store'
+import { adviceInHistory } from '../../store/restore-follow'
 import { useAppStore } from '../../store/app.store'
 import { backupTaskMessage } from './backup-task-message'
 
@@ -371,7 +396,8 @@ const named = (group: string, word: string) => (te(`${group}.${word}`) ? t(`${gr
 /** A refusal the server gave a `code` reads in the reader's language; any other is the server's own sentence. */
 const errorText = computed(() => {
   const key = `backup.errors.${store.errorCode}`
-  return store.errorCode && te(key) ? t(key, { n: store.createPerDay ?? '' }) : store.error
+  if (!store.errorCode || !te(key)) return store.error
+  return t(key, { n: store.errorCode === 'backup_upload_too_large' ? humanBytes(store.uploadMaxBytes) : store.createPerDay ?? '', file: store.stopped?.safetyFilename ?? '' })
 })
 
 const variant = ref<'data' | 'full'>('data')
@@ -421,7 +447,7 @@ const reached = (run: any) =>
   (run.destinations || []).filter((d: any) => d.status === 'reached').map((d: any) => d.name)
 
 const statusColor = (s: string) =>
-  s === 'completed' ? 'success' : s === 'rolled_back' ? 'warning' : s === 'failed' ? 'error' : 'info'
+  s === 'completed' ? 'success' : s === 'rolled_back' ? 'warning' : s === 'failed' || s === 'stopped' ? 'error' : 'info'
 
 function humanBytes(n?: number): string {
   if (!n) return '—'
