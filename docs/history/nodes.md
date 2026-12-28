@@ -4632,3 +4632,6 @@ the basket up again made a second sale with a second receipt.
   server has it on the disk before the sale is sent.
 - Known limit: a sale the server can no longer answer for (the cashier's right taken away, the org moved) stays, held, until it can.
 - Tests: `unit/kept-sales`, `integration/cancel-sale`, `integration/kept-import`, `e2e/till-kept-sale`, `kept_sale.rs` and `proxy.rs`. No real till was restarted with one: the lane is owed.
+- The e2e of the second cashier was red on the night of 2026-12-28 (#1723), by the test and not the till: it cleared the session under the
+  first cashier's running page, whose tab then signed itself out for good. A person who signs out by the button and in by the form reaches
+  the till, also when a refusal of the first one's question comes after the second signed in (walked in a browser).

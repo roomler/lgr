@@ -60,6 +60,11 @@ Every section stands here as it stood in `CLAUDE.md` until #1197, which keeps on
     (`getByRole('link', { name, exact: true })`, `tests/helpers/row-actions.ts#rowOf`), never `hasText`. What a spec
     issued stands after every draft the night left, past a page of them off page one: open the list with
     `?q=<number>`, or, in a walk, keep a few drafts (`tests/helpers/ux-budget.ts#fewDraftsAhead`).
+12. **Another person in one browser gets a page of their own**: close the first page, clear the cookies, open a new one,
+    then `loginForApp`. A page whose session is cleared under it is refused, marks its tab signed out
+    (`lgr_signed_out`), and that tab never takes the session `loginForApp` leaves in localStorage (#1723).
+13. **A field that opens with `autofocus` takes the focus a moment after it is drawn**: wait for it (`toBeFocused`)
+    before filling a field beside it, or what is typed lands in the first (`product-suppliers-recorded.spec.ts`, #1723).
 
 ## Post-Implementation Testing
 
