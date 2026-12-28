@@ -226,6 +226,21 @@ describe('all requests together', () => {
     all()
     await next
   })
+  it('do not wait without end: a line that would take more than twice the share is refused at once', async () => {
+    const share = new Share(100, 5000)
+    const all = await share.take(100, 'a')
+    const waits = [share.take(90, 'b'), share.take(90, 'c')]
+    const said = await share.take(30, 'd').then(() => null, e => e)
+    expect(said?.code).toBe('server_busy')
+    all()
+    for (const w of waits) (await w)()
+    // The line is empty again: one larger than twice the share may wait in it.
+    const again = await share.take(100, 'a')
+    const large = share.take(1000, 'b')
+    again()
+    ;(await large)()
+    ;(await share.take(100, 'c'))()
+  })
   it('say so to one that has waited too long, and let the next one in', async () => {
     const share = new Share(100, 30)
     const all = await share.take(100, 'a')

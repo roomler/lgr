@@ -90,8 +90,8 @@ export function asBodyRefusal(e: unknown): BodyRefusedError | null {
 function answer(e: BodyRefusedError): Response {
   const headers: Record<string, string> = { 'cache-control': 'no-store' }
   if (e.status === 503) headers['retry-after'] = '10'
-  // It is still being sent, and slowly: what comes after this answer is read by nobody.
-  if (e.status === 408) headers.connection = 'close'
+  // It may still be being sent: what comes after this answer is read by nobody.
+  if (e.status === 408 || e.status === 503) headers.connection = 'close'
   return Response.json(bodyRefusal(e), { status: e.status, headers })
 }
 
@@ -100,11 +100,14 @@ function answer(e: BodyRefusedError): Response {
 /**
  * A share of memory that requests take in turn. One caller has at most half of it while others ask, and what is larger
  * than the whole of it is let in alone: a request is never refused for being the largest, only for waiting too long.
+ * The line has an end too: Bun takes a body in while its request waits, so those that wait hold memory as well.
  */
 export class Share {
   private held = 0
   private readonly of = new Map<string, number>()
   private readonly line: Array<{ take: number; who: string; go: () => void }> = []
+  /** What all that wait would take. */
+  private waiting = 0
 
   constructor(readonly total: number, readonly waitMs = 120_000) {}
 
@@ -124,15 +127,19 @@ export class Share {
     const take = Math.min(bytes, this.total)
     if (this.line.length === 0 && this.fits(take, who) === 'yes') this.give(take, who)
     else {
+      // One may always wait, however large; more than twice the share does not.
+      if (this.line.length > 0 && this.waiting + take > 2 * this.total) throw busy()
       waiting?.()
       await new Promise<void>((resolve, reject) => {
         const me = { take, who, go: () => { clearTimeout(timer); resolve() } }
         const timer = setTimeout(() => {
           this.line.splice(this.line.indexOf(me), 1)
+          this.waiting -= take
           this.next()
           reject(busy())
         }, this.waitMs)
         this.line.push(me)
+        this.waiting += take
         this.next()
       })
     }
@@ -156,6 +163,7 @@ export class Share {
       if (fits === 'full') return
       if (fits === 'theirs') { i++; continue }
       this.line.splice(i, 1)
+      this.waiting -= one.take
       this.give(one.take, one.who)
       one.go()
     }
