@@ -191,6 +191,20 @@ const USUAL_WEIGHT = 16 * MIB
 const ROW = 8 * KIB
 /** And of the rest: the framework's checked copy, and the route's own. */
 const COPIES = 3
+/** What a large one leaves is tens to hundreds of MB that the engine would not collect for a while. */
+const COLLECT_AFTER = 64 * MIB
+let collected = -1000
+/**
+ * Asks for a collection once the request is answered. ⚠ Never `Bun.gc(true)`: that one stops everybody until it has ended,
+ * 0.1 to 0.5 s, longer the more this server holds. And at most once a second, however many large ones there are.
+ */
+function collect(): void {
+  setTimeout(() => {
+    if (performance.now() - collected < 1000) return
+    collected = performance.now()
+    Bun.gc(false)
+  })
+}
 const workOf = (w: { weight: number; objects: number }) => COPIES * w.weight + ROW * w.objects
 
 // ── Reading ─────────────────────────────────────────────────────────────────────────────────
@@ -375,8 +389,8 @@ async function admit(request: Request, waiting: () => void): Promise<() => void>
     if (work > SMALL_WEIGHT) {
       const share = !who ? strangers.parsed : work > USUAL_WEIGHT ? parsed.large : parsed.usual
       const place = await share.take(work, who ?? 'stranger', waiting)
-      // What a large one leaves is hundreds of MB that the engine has not collected yet: the next one is let in after that.
-      back.push(share !== parsed.large ? place : () => { setTimeout(() => { Bun.gc(true); place() }) })
+      back.push(place)
+      if (work > COLLECT_AFTER) back.push(collect)
     }
     const held = () => new Response(bytes as Uint8Array<ArrayBuffer>, { headers: { 'content-type': type } })
     readThrough(request, {
