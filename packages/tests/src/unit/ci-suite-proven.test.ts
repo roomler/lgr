@@ -121,7 +121,11 @@ describe.skipIf(!runnable)('which run a tree may stand on, asked of the action\'
     ['another tree: master moved meanwhile', () => commit({ 'a.ts': 'b' })],
     ['another tree: the pinned Bun changed', () => commit({ '.bun-version': '1.4.5' })],
     ['another runner image', () => ({ ImageVersion: '20261220.31.1' })],
-    ['a runner that names no image', () => ({ ImageVersion: '' })],
+    // Even where a marker of an unnamed image exists: two of those need not be the same image.
+    ['a runner that names no image', () => {
+      artifacts[0].name = artifacts[0].name.replace('20261129.29.1', 'unknown')
+      return { ImageVersion: '' }
+    }],
     ['a marker that expired', () => { artifacts[0].expired = true }],
     ['a marker a fork\'s run left', () => { artifacts[0].workflow_run.head_repository_id = 13 }],
     ['a run of a fork', () => { runs = { 700: { ...green(), head_repository: { id: 13 } } } }],
