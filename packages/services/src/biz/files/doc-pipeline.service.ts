@@ -12,7 +12,7 @@ import { parseSpreadsheet } from '../doc-import/xlsx.js'
 import { mapWithConcurrency } from '../doc-import/ocr-client.js'
 import type { ImportTarget, DocKind } from '../doc-import/types.js'
 import { keepWithMovement, letGo } from './doc-keep.js'
-import { DocFileBusyError, withDocClaim, type DocClaim } from './doc-claim.js'
+import { DocClaimLostError, DocFileBusyError, withDocClaim, type DocClaim } from './doc-claim.js'
 import { ocrDocument, isStaleBooking } from './doc-store.service.js'
 import { draftFromLayoutText } from '../doc-import/parse-table.js'
 import { findTillOverlap, loadCommittedTillDay, tillOverlapWarning, type TillDay } from '../doc-import/till-overlap.js'
@@ -560,8 +560,14 @@ export async function commitDocFile(orgId: string, by: string | ImportActor, doc
   }
 }
 
-/** #1763: the paper is no longer kept with the delivery entered by hand. */
-export const letGoDocFile = (orgId: string, userId: string, docFileId: string) => withDocClaim(orgId, docFileId, (doc, claim) => letGo(orgId, userId, doc, claim))
+/** #1763: the paper is no longer kept with the delivery entered by hand. Null: the organisation has no such document. */
+export async function letGoDocFile(orgId: string, userId: string, docFileId: string) {
+  if (!/^[0-9a-f]{24}$/i.test(docFileId) || !await DocFile.exists({ orgId, _id: docFileId })) return null
+  return withDocClaim(orgId, docFileId, (doc, claim) => letGo(orgId, userId, doc, claim)).catch((e) => {
+    if (e instanceof DocFileBusyError || e instanceof DocClaimLostError) return { ok: false as const, code: e.code, error: e.message }
+    throw e
+  })
+}
 
 /**
  * Batch OCR — extract text for every selected PDF that has none yet, in the canonical order.

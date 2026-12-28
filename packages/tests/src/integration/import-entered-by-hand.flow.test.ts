@@ -126,7 +126,7 @@ describe('it is the same delivery', () => {
   it('taken back: the delivery is as it was entered, and the paper is asked about again', async () => {
     const w = await world(), n = number(), hand = await byHand(w, { reference: n, notes: 'от Иван' }), id = await scan(w, n)
     await answered(w, id, { same: hand })
-    expect((await letGoDocFile(w.orgId, w.uid, id)).ok).toBe(true)
+    expect((await letGoDocFile(w.orgId, w.uid, id))?.ok).toBe(true)
     const row = await rowOf(id)
     expect([(await movementOf(hand)).notes, row.committedIds, row.handIds, row.status, await w.level()]).toEqual(['от Иван', [], undefined, 'extracted', [110, 2]])
     await analyzeDocFilesBatch(w.orgId, w.uid, [id])
@@ -144,7 +144,7 @@ describe('it is the same delivery', () => {
     await DocFile.updateOne({ _id: copy }, { $set: { analysis: (await rowOf(id)).analysis } })
     const both = await Promise.all([answered(w, id, { same: hand }), answered(w, copy, { same: hand })])
     expect(both.filter(r => r.ok).length).toBe(1)
-    expect((await letGoDocFile(w.orgId, w.uid, both[0]!.ok ? id : copy)).ok).toBe(true)
+    expect((await letGoDocFile(w.orgId, w.uid, both[0]!.ok ? id : copy))?.ok).toBe(true)
     await StockMovement.updateOne({ _id: hand }, { $set: { reversedBy: w.uid } })
     await analyzeDocFilesBatch(w.orgId, w.uid, [id], { force: true })
     expect((await answered(w, id, { same: hand })).code).toBe('hand_gone')

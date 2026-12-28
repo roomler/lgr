@@ -1,4 +1,5 @@
 import { bookedFromPaper } from 'services/biz/doc-import/hand-delivery'
+import { mayReadMovements } from 'services/biz/doc-import/target-access'
 import { Elysia, t } from 'elysia'
 import { AnObject } from 'services/http/body-schemas'
 import { movementQuantityRefusal, movementWarehouseRefusal } from 'config/movement-warehouses'
@@ -745,7 +746,11 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
 
     // #1763: a delivery whose paper is booked from Files already would come into stock twice.
     const papers = body?.anotherDelivery === true ? [] : await bookedFromPaper(orgId, movement)
-    if (papers.length) return status(409, { code: 'delivery_booked', message: `${papers.map(p => p.number).join(', ')} was booked from a document with this number: it may be this same delivery. Nothing was booked.`, deliveries: papers })
+    if (papers.length) {
+      // Named only to who reads movements.
+      const named = mayReadMovements(user!) ? papers : []
+      return status(409, { code: 'delivery_booked', message: `${named.map(p => p.number).join(', ') || 'A delivery'} was booked from a document with this number: it may be this same delivery. Nothing was booked.`, deliveries: named })
+    }
 
     // FR-04 (#11): confirming a MANUAL adjustment can auto-create its completed inventory
     // count (the reverse of count-complete → adjustment). Opt-in via createCount — the UI

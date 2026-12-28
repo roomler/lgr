@@ -1745,6 +1745,8 @@
         "in_use": "Still in use",
         "invoiced": "Invoiced",
         "issue_overlap_acknowledged": "Issue overlap acknowledged",
+        "keep": "Kept with a delivery entered by hand",
+        "let_go": "Separated from the delivery entered by hand",
         "login": "Signed in",
         "logout": "Signed out",
         "mismatch": "Number mismatch",
@@ -5591,6 +5593,7 @@
     "analyze": "Analyze",
     "commit": "Commit",
     "committed": "Committed as {n}",
+    "toAllowDuplicates": "“Allow duplicates” is on the Documents page: open it",
     "hand": {
       "title": "A delivery with this number was entered by hand. Choose before you book. | {n} deliveries with this number were entered by hand. Choose before you book.",
       "same": "It is the same delivery: the file is kept with it, nothing is booked",

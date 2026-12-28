@@ -115,7 +115,11 @@
             {{ $t('files.reconcile.duplicate') }}
           </v-alert>
           <!-- #1764: what the import would ask is said here, not only after „Commit". -->
-          <v-alert v-if="questionOf(current._analysis)" type="warning" density="compact" variant="tonal" class="mb-1" data-testid="analysis-question">{{ warningText(questionOf(current._analysis)!, t) }}</v-alert>
+          <v-alert v-if="questionOf(current._analysis)" type="warning" density="compact" variant="tonal" class="mb-1" data-testid="analysis-question">
+            {{ warningText(questionOf(current._analysis)!, t) }}
+            <!-- What answers it is not on this page: „Allow duplicates" is on Documents. A delivery entered by hand is answered under this. -->
+            <div v-if="!current._analysis.duplicate.hand?.length"><router-link :to="{ name: 'files.documents' }" class="font-weight-medium">{{ $t('files.toAllowDuplicates') }}</router-link></div>
+          </v-alert>
           <HandDeliveries :hand="current._analysis?.duplicate?.hand" :answers="current._hand" :disabled="current._busy" @answer="current._hand = $event" />
           <v-alert v-if="current._analysis?.readFrom === 'scan' || current._analysis?.readFrom === 'unknown'" type="warning" density="compact" variant="tonal" class="mb-1">
             <DocReadFrom :from="current._analysis.readFrom" :prices="showsPrices" class="mr-1" />
@@ -244,7 +248,7 @@ import ReconcileOthers from '../components/ReconcileOthers.vue'
 import HandDeliveries from '../components/HandDeliveries.vue'
 import { handAnswered, type HandAnswers } from '../hand-deliveries'
 import { bookable, othersQuery, unanswered, type OtherMovement } from '../reconcile-others'
-import { kindText, notComparedText, asksSupplier, reconcileRefusedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
+import { kindText, notComparedText, questionOf, reconcileRefusedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import BookedNotices, { type BookedNotice } from '../components/BookedNotices.vue'
 import { useBatchDay } from '../batch-day'
@@ -370,11 +374,6 @@ async function analyze(item: any) {
   } finally { item._busy = false }
 }
 
-/** What the import would ask of the document, or null: there it is refused with these words. */
-function questionOf(a: any): string | null {
-  const said = a?.duplicate && `${a.duplicate.reason}${a.duplicate.number ? ` (${a.duplicate.number})` : ''}`
-  return said && asksSupplier([said]) ? said : null
-}
 async function reconcileInstead(item: any) { analysisDialog.value = false; await reconcile(item) }
 /** The person's word goes along: the costs that are not certain, and whether a delivery entered by hand is this one (#1763). */
 function commitBody(item: any): Record<string, unknown> | undefined {

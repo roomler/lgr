@@ -70,15 +70,18 @@ export async function keepWithMovement(orgId: string, userId: string, doc: any, 
   })
 }
 
-/** The movements of a row that a person entered: their mark goes with the row's word that they are its own. */
-export async function unmarkByHand(orgId: string, userId: string, doc: any): Promise<void> {
-  if (!doc.handIds?.length) return
+/** The movements of a row that a person entered: their mark goes with the row's word that they are its own. Answers their numbers. */
+export async function unmarkByHand(orgId: string, userId: string, doc: any): Promise<string[]> {
+  if (!doc.handIds?.length) return []
+  const numbers: string[] = []
   for (const m of await StockMovement.find({ orgId, _id: { $in: doc.handIds } }).select('notes movementNumber').lean()) {
+    numbers.push(m.movementNumber)
     const notes = (doc.markers ?? []).reduce(unmarked, String(m.notes ?? ''))
     if (notes === String(m.notes ?? '')) continue
     await StockMovement.updateOne({ orgId, _id: m._id }, { $set: { notes }, $inc: { revision: 1 } })
     createAuditEntry({ orgId, userId, action: 'update', module: 'warehouse', entityType: 'stock_movement', entityId: String(m._id), entityName: m.movementNumber, changes: [{ field: 'notes', oldValue: m.notes ?? null, newValue: notes }] })
   }
+  return numbers
 }
 
 /** Taken back: the paper is a document that is not booked again, and the delivery is as it was entered. `doc` is claimed. */
@@ -87,12 +90,12 @@ export async function letGo(orgId: string, userId: string, doc: any, claim: DocC
   if (!own.length) return refused(doc, 'hand_none')
   if (doc.committedIds.some((id: unknown) => !own.includes(String(id))) || (await reconcileMovementsOf(orgId, doc)).length) return refused(doc, 'hand_reconciled')
   await claim.hold()
-  await unmarkByHand(orgId, userId, doc)
+  const numbers = await unmarkByHand(orgId, userId, doc)
   await FileModel.updateOne({ orgId, _id: doc.fileId, entityId: { $in: own } }, { $unset: { entityType: 1, entityId: 1 } })
   await DocFile.updateOne({ orgId, _id: doc._id }, {
     $set: { status: doc.extractedText ? 'extracted' : 'uploaded', committedIds: [], markers: [], analysis: null },
     $unset: { handIds: 1, committedTarget: 1, committedChecksum: 1, committedVersion: 1, committedContactId: 1 },
   })
-  createAuditEntry({ orgId, userId, action: 'let_go', module: 'files', entityType: 'DocFile', entityId: String(doc._id), entityName: doc.originalName, changes: [{ field: 'keptWith', oldValue: own.join(', '), newValue: null }] })
+  createAuditEntry({ orgId, userId, action: 'let_go', module: 'files', entityType: 'DocFile', entityId: String(doc._id), entityName: doc.originalName, changes: [{ field: 'number', oldValue: numbers.join(', '), newValue: null }] })
   return { fileId: String(doc.fileId), ok: true as const }
 }

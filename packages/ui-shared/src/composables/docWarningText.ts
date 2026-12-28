@@ -141,6 +141,12 @@ export function warningKey(warning: string): { key: string; params: Record<strin
 /** #1700: the review asks whose document this is: it is not said to be in the system already. */
 export const asksSupplier = (warnings: string[] | null | undefined): boolean => !!warnings?.some(w => /^(?:supplier|paper|own|hand)(?:Unsure|Alike)/.test(warningKey(w)?.key ?? ''))
 
+/** #1764: what the import would ask of an analysed document, in the words it would refuse it with; null where it asks nothing. */
+export function questionOf(a: { duplicate?: { reason: string; number?: string } | null } | null | undefined): string | null {
+  const said = a?.duplicate && `${a.duplicate.reason}${a.duplicate.number ? ` (${a.duplicate.number})` : ''}`
+  return said && asksSupplier([said]) ? said : null
+}
+
 /** What differs between the two papers of such a question, or is not known (`dedupe.ts#senders`): its words are under `docImport.differs`. */
 const DIFFERS: Record<string, string> = {
   'supplier guessed': 'supplierGuessed', 'supplier not read': 'supplierNotRead', 'supplier not on file': 'supplierNotOnFile', 'no supplier in the system': 'noSupplierHere',

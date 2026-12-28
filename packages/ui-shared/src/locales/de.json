@@ -2634,6 +2634,8 @@
         "in_use": "Noch in Verwendung",
         "invoiced": "Fakturiert",
         "issue_overlap_acknowledged": "Überschneidung bei Ausgabe bestätigt",
+        "keep": "Bei einer von Hand erfassten Lieferung abgelegt",
+        "let_go": "Von der von Hand erfassten Lieferung getrennt",
         "login": "Angemeldet",
         "logout": "Abgemeldet",
         "mismatch": "Nummernabweichung",
@@ -5591,6 +5593,7 @@
     "analyze": "Analysieren",
     "commit": "Buchen",
     "committed": "Gebucht als {n}",
+    "toAllowDuplicates": "„Duplikate zulassen“ steht auf der Seite „Dokumente“: Seite öffnen",
     "hand": {
       "title": "Eine Lieferung mit dieser Nummer wurde von Hand erfasst. Wählen Sie, bevor Sie buchen. | {n} Lieferungen mit dieser Nummer wurden von Hand erfasst. Wählen Sie, bevor Sie buchen.",
       "same": "Es ist dieselbe Lieferung: Die Datei wird bei ihr abgelegt, nichts wird gebucht",

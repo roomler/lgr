@@ -439,6 +439,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const denied = writeGate(user, status); if (denied) return denied
       const refused = await booksRefusal(orgId, user!, [id], { kind: 'reconcile' }); if (refused) return status(403, refused)
       const result = await letGoDocFile(orgId, user!.id, id)
+      if (!result) return status(404, { message: 'DocFile not found' })
       return result.ok ? result : status(409, { code: result.code, message: result.error })
     },
     { isSignIn: true },
