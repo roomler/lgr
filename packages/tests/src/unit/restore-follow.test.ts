@@ -22,7 +22,7 @@ describe('a restore whose answer never came (#1729)', () => {
   it('is followed while it runs, through looks that fail, to how it ended', async () => {
     const done = row({ status: 'completed' })
     expect(await follow([[], 'fails', [row()], 'fails', [row()], [done]])).toEqual({ result: { ended: 'finished', run: done }, heard: ['running', 'running'], looks: 6 })
-    for (const status of ['failed', 'rolled_back']) expect((await follow([[row({ status })]])).result).toMatchObject({ ended: 'finished', run: { status } })
+    for (const status of ['failed', 'rolled_back', 'stopped']) expect((await follow([[row({ status })]])).result).toMatchObject({ ended: 'finished', run: { status } })
   })
 
   it('that no look finds was not begun; a server that does not answer says nothing of that', async () => {

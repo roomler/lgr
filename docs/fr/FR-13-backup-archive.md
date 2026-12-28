@@ -701,7 +701,8 @@ from `GET /backup/runs`, a path on the backup volume, and an uploaded file.
 Built since #1729: the upload takes `BACKUP_RESTORE_MAX_UPLOAD_BYTES` (1 GiB) on this route alone, to the disk and never
 whole in memory, nothing of it read before the caller is known; over the limit the answer is in words. An inspection or a
 restore **MUST** refuse in words a bundle whose rows the server has not the memory for, and one whose connection is cut
-**MUST** be followed by the screen to its end.
+**MUST** be followed by the screen to its end. One whose server ended **MUST** be told as stopped within two minutes, with its
+safety copy and what to do; a second restore of the same organisation **MUST** be refused while one works.
 
 **FR-13.31 — validate everything before writing anything.** Mirror the desktop sequence
 (`archive.rs:78-146`), which is the in-tree precedent and is correct: decompress → check the

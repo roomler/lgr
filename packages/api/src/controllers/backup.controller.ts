@@ -10,6 +10,7 @@ import { mongoose } from 'db/connection'
 import { config } from 'config'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { bundleDir, verifyBundle, BUNDLE_DATE_RE } from 'services/biz/backup/backup-bundle.service'
+import { asTold } from 'services/biz/backup/restore-alive'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { isSysAdmin } from 'services/biz/sys-admin'
 import { can, grantOf } from 'services/biz/access/evaluate'
@@ -652,6 +653,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
         // live data is where it started — but the rollback state has to travel with it, since
         // "it failed" and "it failed and your data is back" are different facts.
         return status(422, {
+          ...(e?.code === 'restore_running' ? { code: e.code } : {}),
           message: 'The restore did not complete',
           detail: e?.message,
           restoreRunId: e?.restoreRunId,
@@ -683,7 +685,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     if (denied) return denied
     const size = Math.min(Number(query.size) || 20, 100)
     const runs = await RestoreRun.find({ orgId }).sort({ startedAt: -1 }).limit(size).lean().exec()
-    return { runs: runs.map(r => forViewer(r, user, orgId)), total: runs.length }
+    return { runs: (await asTold(runs)).map(r => forViewer(r, user, orgId)), total: runs.length }
   }, { isSignIn: true })
 
   /** One restore's full report: counts, clamps, dangling files, rollback state. */
@@ -693,5 +695,5 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     if (badId(id)) return status(404, { message: 'No such restore' })
     const run = await RestoreRun.findOne({ _id: id, orgId }).lean().exec()
     if (!run) return status(404, { message: 'No such restore' })
-    return forViewer(run, user, orgId)
+    return forViewer((await asTold([run]))[0], user, orgId)
   }, { isSignIn: true })

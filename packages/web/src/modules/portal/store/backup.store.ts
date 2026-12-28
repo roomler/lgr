@@ -51,6 +51,8 @@ export const useBackupStore = defineStore('backup', () => {
   const working = ref<RestoreAsk['mode'] | null>(null)
   /** #1729: its connection was cut and the server works on: the run as the server last told of it, or true before it has. */
   const cutOff = ref<any>(null)
+  /** #1729: the run whose server went away while it worked: a half-written restore's names its safety copy. */
+  const stopped = ref<any>(null)
   /** The last Inspect, which is what authorises an apply (FR-13.33). */
   const inspection = ref<any>(null)
   const lastRestore = ref<any>(null)
@@ -65,6 +67,7 @@ export const useBackupStore = defineStore('backup', () => {
   async function guarded<T>(fn: () => Promise<T>): Promise<T | null> {
     error.value = ''
     errorCode.value = ''
+    stopped.value = null
     busy.value = true
     try {
       return await fn()
@@ -194,6 +197,10 @@ export const useBackupStore = defineStore('backup', () => {
       const followed = await followRestore(ask, before, async () => (orgId() === org ? read() : null), r => { cutOff.value = r })
       if (followed.ended !== 'finished') throw coded(followed.ended === 'not_begun' ? 'restore_not_begun' : 'restore_outcome_unknown')
       if (followed.run.status === 'completed') return followed.run
+      if (followed.run.status === 'stopped') {
+        stopped.value = followed.run
+        throw coded(ask.mode === 'inspect' ? 'inspect_stopped' : followed.run.safetyFilename ? 'restore_stopped' : 'restore_stopped_before')
+      }
       throw { response: { data: { message: ask.mode === 'inspect' ? 'The bundle could not be inspected' : 'The restore did not complete', detail: followed.run.error } } }
     } finally {
       working.value = null
@@ -236,7 +243,7 @@ export const useBackupStore = defineStore('backup', () => {
 
   return {
     runs, restores, sysAdmin, configured, canCreate, createPerDay, canRestore, loading, busy, error, errorCode, inspection, lastRestore,
-    uploadMaxBytes, uploadPercent, working, cutOff,
+    uploadMaxBytes, uploadPercent, working, cutOff, stopped,
     checkAccess, listArchives, listRestores, createArchive, taskStatus, download,
     verifyArchive, uploadBundle, inspect, restoreArchive,
   }

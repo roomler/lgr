@@ -54,6 +54,7 @@ import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { copyCashRegisterOrg } from '../cash-register/copy-org.js'
 import { castForModel } from './restore-cast.js'
 import { assertRowsFit } from './restore-memory.js'
+import { assertOnlyRestore, breather, keepAlive } from './restore-alive.js'
 import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptWarning, sectionToWrite, untrustedPlan, withoutCredentials } from './restore-bounds.js'
 
 /** Documents per `insertMany`. Large enough to be worth batching, small enough to stay bounded. */
@@ -179,8 +180,10 @@ async function readBundle(absolutePath: string): Promise<BundleContents> {
   const byCollection = new Map<string, any[]>()
   let manifest: BackupBundleManifest | null = null
   let current: any[] | null = null
+  const breathe = breather()
 
   for (const line of iterateBundleLines(plain)) {
+    await breathe()
     if (!manifest) {
       const header = JSON.parse(line)
       if (header?.format !== BUNDLE_FORMAT) throw new Error(`not an ${BUNDLE_FORMAT} bundle`)
@@ -274,6 +277,7 @@ export async function inspectBundle(
     actorEmail: actor?.email,
     startedAt: new Date(),
   })
+  const alive = keepAlive(row._id)
 
   try {
     // FR-13.31 step 1 — integrity BEFORE anything else. A bundle whose own manifest does not
@@ -320,6 +324,7 @@ export async function inspectBundle(
 
     if (opts.bounded) warnings.push(...boundsWarnings(orgId, manifest, byCollection), ...keptWarning(byCollection))   // FR-13.26 P2, said before apply
     const collections: any[] = []
+    const breathe = breather()
     for (const name of new Set([...byCollection.keys(), ...tenantCollections()])) {
       // Never restored (see `applyRestore`): an older bundle may still carry them.
       if (bundleExclusion(name) || (opts.bounded && !isOrgSection(name))) continue
@@ -332,6 +337,7 @@ export async function inspectBundle(
       let missing = 0
       let differing = 0
       for (const d of docs) {
+        await breathe()
         // ⚠ Compared on the bundle's OWN ids, even for a cross-org bundle. A remap mints new
         // ids (see `buildIdMap`), so every document in a cross-org bundle is genuinely
         // missing from the target and the diff below says so — which is the honest answer,
@@ -395,6 +401,8 @@ export async function inspectBundle(
       $set: { status: 'failed', error: e?.message || 'inspect failed', completedAt: new Date() },
     }).exec()
     throw e
+  } finally {
+    alive.stop()
   }
 }
 
@@ -809,6 +817,7 @@ export async function applyRestore(
     actorEmail: opts.actor?.email,
     startedAt: new Date(),
   })
+  const alive = keepAlive(row._id)
 
   const warnings: string[] = []
   const touched: string[] = []
@@ -817,6 +826,7 @@ export async function applyRestore(
   let safety: Awaited<ReturnType<typeof takeSafetyBundle>> | null = null
 
   try {
+    await assertOnlyRestore(orgId, row._id)   // #1729
     // ── FR-13.31: integrity, again, on the artifact as it is RIGHT NOW ──────────
     await assertRowsFit(resolved.absolutePath)   // #1729
     const verified = await verifyBundle(resolved.absolutePath, resolved.expectedSha)
@@ -1123,5 +1133,7 @@ export async function applyRestore(
 
     logger.error({ orgId, mode: opts.mode, err: e?.message, rolledBack }, 'Restore failed')
     throw Object.assign(e, { restoreRunId: String(row._id), rolledBack, rollbackDetail })
+  } finally {
+    alive.stop()
   }
 }

@@ -149,6 +149,26 @@ test.describe('a restore on a cut connection, and an upload (#1729)', () => {
     await expect(page.getByTestId('backup-error')).toHaveCount(0)
   })
 
+  test('a restore whose server ended is said to have stopped, with its safety copy, and to be done again', async ({ page }) => {
+    await pick(page, 1000)
+    await expect.poll(() => uploaded.length).toBe(1)
+    await page.route('**/backup/restore/inspect', route => route.fulfill({ json: run({ status: 'completed', warnings: [], collections: [{ name: 'Contact', inBundle: 7, inLive: 5, missing: 2, differing: 0 }] }) }))
+    await page.getByRole('button', { name: 'Inspect', exact: true }).click()
+    await expect(page.getByRole('cell', { name: 'Contact', exact: true })).toBeVisible()
+
+    let sent = false
+    await page.route('**/backup/restores**', route => route.fulfill({ json: { runs: sent
+      ? [run({ _id: '6a99000000000000000000f2', mode: 'merge', status: 'stopped', inspectionId: '6a99000000000000000000f1', safetyFilename: 'lgr-shop-full-pre-restore.ndjson.zst' })]
+      : [] } }))
+    await page.route('**/backup/restore/apply', route => { sent = true; return route.abort('connectionreset') })
+    await page.getByRole('button', { name: 'Restore missing documents', exact: true }).click()
+
+    await expect(page.getByTestId('backup-error')).toContainText(/stopped half way.*restore it again.*lgr-shop-full-pre-restore\.ndjson\.zst/i, { timeout: 15_000 })
+    await expect(page.getByTestId('backup-working')).toHaveCount(0)
+    // The history says it too, for who comes to the page later.
+    await expect(page.getByRole('row').filter({ hasText: 'stopped half way' })).toContainText('stopped')
+  })
+
   test('a refusal of a restore is said as before, and nothing is followed', async ({ page }) => {
     await pick(page, 1000)
     await expect.poll(() => uploaded.length).toBe(1)

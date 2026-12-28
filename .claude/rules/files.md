@@ -382,3 +382,7 @@ nightly run. Requires the Drive API enabled on the client's project.
   (1 GiB) says nothing of what can be restored: a pod of 2 GiB with 500 MB in use restores about 220 MB of rows.
 - ⚠ **An inspection or a restore outlives its connection** (300 s at lgrai.app, 30 s through an org's address): the page follows
   its `RestoreRun` to the end (`restore-follow.ts`), told from older ones by the ids it read before it asked, never by a clock.
+- ⚠ **A `running` RestoreRun may be dead** (`restore-alive.ts`): the run writes `aliveAt` every 5 s, and one silent for 90 s is told as
+  `stopped` (`asTold`), never written so: a server that was only cut off from the database finishes it. Never call all of them dead when a
+  server starts, since the old one of a rollout still works. A loop over a bundle's rows awaits `breather()`, or it holds back that
+  sign of life and every other answer. A second restore of an org is refused while one is alive (`assertOnlyRestore`).

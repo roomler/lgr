@@ -6179,7 +6179,11 @@
       "backup_upload_refused_on_the_way": "Die Datei ist zu groß für den Weg, auf dem sie gesendet wird: Ein Server zwischen dieser Seite und LGR hat sie abgelehnt. Senden Sie sie aus dem Netz des Geschäfts oder fragen Sie den Administrator.",
       "backup_upload_cut": "Der Upload wurde unterbrochen, die Datei kam nicht vollständig an. Versuchen Sie es erneut.",
       "restore_not_begun": "Die Verbindung wurde getrennt, und nichts zeigt, dass der Server begonnen hat. Sehen Sie im Wiederherstellungsverlauf unten nach, bevor Sie es erneut versuchen.",
-      "restore_outcome_unknown": "Die Verbindung wurde getrennt, und der Server hat nicht gemeldet, wie es ausging. Sehen Sie im Wiederherstellungsverlauf unten nach; starten Sie es nicht erneut, solange es läuft."
+      "restore_outcome_unknown": "Die Verbindung wurde getrennt, und der Server hat nicht gemeldet, wie es ausging. Sehen Sie im Wiederherstellungsverlauf unten nach; starten Sie es nicht erneut, solange es läuft.",
+      "inspect_stopped": "Der Server wurde beendet, während er das Paket prüfte. Es wurde nichts geändert. Prüfen Sie es erneut.",
+      "restore_stopped": "Die Wiederherstellung brach auf halbem Weg ab, weil der Server beendet wurde, und die Daten der Organisation sind unvollständig. Prüfen Sie das Paket und stellen Sie es auf dieselbe Weise erneut wieder her. Die Daten von vor der Wiederherstellung liegen in der Sicherheitskopie {file}.",
+      "restore_stopped_before": "Die Wiederherstellung brach ab, bevor sie etwas geändert hat, weil der Server beendet wurde. Prüfen Sie das Paket und stellen Sie es erneut wieder her.",
+      "restore_running": "Gerade läuft eine andere Wiederherstellung dieser Organisation. Es wurde nichts geändert. Warten Sie, bis sie beendet ist, und prüfen Sie das Paket dann erneut."
     },
     "col": {
       "started": "Beginn",
@@ -6197,7 +6201,8 @@
       "running": "läuft",
       "completed": "abgeschlossen",
       "failed": "fehlgeschlagen",
-      "rolled_back": "zurückgerollt"
+      "rolled_back": "zurückgerollt",
+      "stopped": "abgebrochen"
     },
     "variantName": {
       "data": "nur Datenbankzeilen",

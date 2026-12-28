@@ -459,3 +459,8 @@ apart a person is asked, and the file stays in the list until its document is bo
 - The upload, the inspection and the restore may take 300 s (`allowLongRequest`); they were cut at 30 s, and 103 MiB of rows take 157 s to
   restore on one processor. Where the connection is cut all the same, the page says that the server works on, follows the run and shows how
   it ended.
+- A restore whose server ended left its run `running` for good, and the page said for an hour that the server works on it and not to start it
+  again, over a half-written organisation. The run says now every 5 s that it is alive; silent for 90 s it is told as `stopped`, and the page
+  says that it stopped half way, names the safety copy and says to restore again (or, where nothing was written yet, that nothing was changed).
+- Two restores of one organisation at once were both let through, and each reported the other's rows as refused by a unique index. The second
+  is refused in words while the first is alive.

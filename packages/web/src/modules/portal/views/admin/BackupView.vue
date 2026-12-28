@@ -341,6 +341,10 @@
           </template>
           <template #item.status="{ item }">
             <v-chip :color="statusColor(item.status)" size="x-small" label>{{ named('backup.status', item.status) }}</v-chip>
+            <!-- #1729: what to do about a half-written one, said here too: the page that followed it may be gone. -->
+            <div v-if="item.status === 'stopped' && item.mode !== 'inspect'" class="text-caption" style="overflow-wrap: anywhere">
+              {{ item.safetyFilename ? $t('backup.errors.restore_stopped', { file: item.safetyFilename }) : $t('backup.errors.restore_stopped_before') }}
+            </div>
           </template>
         </v-data-table>
       </v-card-text>
@@ -382,7 +386,8 @@ const named = (group: string, word: string) => (te(`${group}.${word}`) ? t(`${gr
 /** A refusal the server gave a `code` reads in the reader's language; any other is the server's own sentence. */
 const errorText = computed(() => {
   const key = `backup.errors.${store.errorCode}`
-  return store.errorCode && te(key) ? t(key, { n: store.errorCode === 'backup_upload_too_large' ? humanBytes(store.uploadMaxBytes) : store.createPerDay ?? '' }) : store.error
+  if (!store.errorCode || !te(key)) return store.error
+  return t(key, { n: store.errorCode === 'backup_upload_too_large' ? humanBytes(store.uploadMaxBytes) : store.createPerDay ?? '', file: store.stopped?.safetyFilename ?? '' })
 })
 
 const variant = ref<'data' | 'full'>('data')
@@ -432,7 +437,7 @@ const reached = (run: any) =>
   (run.destinations || []).filter((d: any) => d.status === 'reached').map((d: any) => d.name)
 
 const statusColor = (s: string) =>
-  s === 'completed' ? 'success' : s === 'rolled_back' ? 'warning' : s === 'failed' ? 'error' : 'info'
+  s === 'completed' ? 'success' : s === 'rolled_back' ? 'warning' : s === 'failed' || s === 'stopped' ? 'error' : 'info'
 
 function humanBytes(n?: number): string {
   if (!n) return '—'

@@ -41,6 +41,7 @@ import { mongoose } from 'db/connection'
 import { NODE_STATE_MODELS } from 'db/home/node-state'
 import { Identity, Org, User } from 'db/models'
 import { logger } from '../../logger/logger.js'
+import { breather } from './restore-alive.js'
 import {
   BUNDLE_FORMAT,
   type BackupBundleManifest,
@@ -622,7 +623,11 @@ export async function verifyBundle(absolutePath: string, expectedBundleSha?: str
   // exact moment a process must not die of memory pressure: `runBackupForOrg` verifies every
   // bundle it builds, and a restore verifies before it writes anything (FR-13.31).
   const verifier = bundleVerifier()
-  for (const line of iterateBundleLines(plain)) if (!verifier.line(line)) break
+  const breathe = breather()
+  for (const line of iterateBundleLines(plain)) {
+    await breathe()   // #1729: seconds over a large bundle, in which the server answered nobody
+    if (!verifier.line(line)) break
+  }
   return verifier.finish()
 }
 

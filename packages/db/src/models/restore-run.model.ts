@@ -128,6 +128,8 @@ export interface IRestoreRun extends Document {
   actorUserId?: Types.ObjectId
   actorEmail?: string
   startedAt: Date
+  /** #1729: when it last said that it works, by the database's clock. Silent for long, a `running` run has stopped (`restore-alive.ts`). */
+  aliveAt?: Date
   completedAt?: Date
   durationMs?: number
   createdAt: Date
@@ -207,6 +209,7 @@ const restoreRunSchema = new Schema<IRestoreRun>(
     actorUserId: { type: Schema.Types.ObjectId, ref: 'User' },
     actorEmail: String,
     startedAt: { type: Date, required: true, default: Date.now },
+    aliveAt: Date,
     completedAt: Date,
     durationMs: Number,
   },
