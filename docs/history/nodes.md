@@ -16,6 +16,9 @@ this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one are
   books', which `regal` has none of: `shop` writes 32,500 journal entries and 79,800 VAT rows straight to the database, each entry balanced.
 - An organisation with employees or payroll does not pass the move's check `personal_data_stays` (#1387). The runbook asks for it first,
   since where the payroll lives instead takes days to change, not an evening.
+- **A backup opened on a spare PC** (2026-12-28): a linked server holds no organisation before the move, so its own backup is opened after
+  it (evening, step 9), and the setup day opens one downloaded from lgrai.app. The spare must have finished setup, since the person who may
+  restore is written only then; `lgr-server setup reset` gives it a page again. The rehearsal's piece `spare` walks it.
 
 ## A Windows server that lost its fixed address says what brings it back (2026-12-27, FR-20.130, #1701)
 

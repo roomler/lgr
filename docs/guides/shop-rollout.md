@@ -63,13 +63,28 @@ The shop trades on lgrai.app all day; nothing of it waits for this work.
 | 1 | 09:00 | The package checked and installed ([Windows](server-install.md#windows)) | Engineer | `lgr-server status` lists its children as running | |
 | 2 | 10:00 | `lgr-server setup-token`; on its page the server is registered at **Full**, with a one-time code from the Servers page | Engineer, Admin | the Servers page shows it active, at Full | |
 | 3 | 10:30 | On the same page: LAN access on, the folder on the backup drive | Engineer | `https://<server>:4443` answers from a till | |
-| 4 | 11:00 | A backup now, to the drive; its file **opened on a spare PC** with an LGR Server of its own, air-gapped | Engineer | Backups reads it there and names the organization and its counts; then the spare is wiped | |
+| 4 | 11:00 | A backup of the organization made and downloaded on lgrai.app, and its file **opened on a spare PC** with an LGR Server of its own, air-gapped ([how](#a-backup-opened-on-a-spare-pc)) | Engineer, Admin | Backups reads it there and names the organization and its counts; the spare is kept for the evening | |
 | 5 | 11:30 | "Address on the internet" asked for on the Servers page, and approved | Admin, Operator | it is approved; it answers from the server only after the move | |
 | 6 | 12:00 | Each person sets a **local password** on lgrai.app (Account, "Servers in your shops"), and whoever sells a PIN | Staff | the move's check names nobody | |
 | 7 | 15:00 | The move's checks are read, and each red line has a name and a date beside it | Engineer, Admin | the list is empty, or the date moves | |
 | 8 | 16:00 | The staff page is read together | Admin, Staff | everybody knows whom to call | |
 
 A server that waits linked for two days is normal. Look at it once on each of them.
+
+⚠ Before the move the shop's server holds no organization, so a backup made on it now has nothing in it. Its own
+first backup is step 9 of the evening, and that file is opened on the spare the same way.
+
+### A backup opened on a spare PC
+
+1. Install LGR Server on the spare, choose air-gapped, make an organization of its own and **finish** setup: only then
+   may its first administrator restore.
+2. A finished air-gapped server has no page on its own computer. `lgr-server setup reset` prints a new link: open it
+   and sign in, then open Backups (`/admin/backup`).
+3. Under "Restore from a bundle" choose the file and press "Inspect". The page names the organization it was made from and the rows of each collection.
+4. To see the documents too, restore it with "Merge (additive)" and "Rewrite this bundle onto this organisation". An
+   invoice then opens there. The people in it come without their passwords. The files stored with the
+   documents (PDFs, scans) are a second file of the backup and are not opened this way.
+5. Wipe the spare when it is no longer needed: it holds the shop's data.
 
 ## 3. The evening of the move
 
@@ -85,7 +100,7 @@ A Saturday with no trade on the Sunday. Booked from closing (here 19:00). Nobody
 | 6 | after 5 | On one till, **with the internet cable out of the router**: sign in with the local password, open a session, one sale with its receipt, its storno, close | Engineer, Staff | two receipts, and the session's Z | |
 | 7 | after 6 | The cable back. From a phone on mobile data: the shop's address, "Sign in with LGR", an old invoice and the test sale | Admin | both are there | |
 | 8 | after 7 | The next number of each series is one above the sheet of step 2, or above the test sale | Engineer | compared, line by line | |
-| 9 | after 8 | A backup on the server, to the drive | Engineer | completed, with today's date | |
+| 9 | after 8 | A backup on the server, to the drive; its file opened on the spare PC, which is then wiped | Engineer | completed, with today's date; the spare names the organization and its counts | |
 
 **The two stops of the evening.**
 - **22:00:** if step 4 is not done, "Abort the move". The organization stays on lgrai.app, the shop opens on
