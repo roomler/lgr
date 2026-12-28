@@ -15,10 +15,13 @@ ended after 2 minutes and a till opens, or the person is told what to do.
 
 - **The cause**, shown on the shop host and then with Tauri's own template around a stand-in: the installer closes the app, waits half a
   second and copies the new file. A shell started in that half second runs from that file. The copy fails and the installer asks "Abort,
-  Retry, Ignore", which nobody answers; the shell waited for the installer. The silent installer of a crash loop's way back skips the
-  file instead, and ends as if it had installed.
+  Retry, Ignore", which nobody answers; the shell waited for the installer. The silent installer of a crash loop's way back skipped the
+  file instead, and ended as if it had installed: the crash-looping version started again, and the way back was spent.
+- **The way back runs with a window** (`/P`, `rollback.rs#INSTALLER_ARGS`), as every update does, so that it asks and the keeper answers. The
+  version gone back to may be 0.1.18, whose installer has no guard of its own.
 - **The shell leaves** (`keeper.rs#leaves`), and a copy of it under another name stays: the keeper, with a small window in the four languages.
-  It answers that question with Retry, and does not end before a till runs. The wait beside the installer (`await_installer`) is gone.
+  It answers that question with Retry, and does not end before a till runs. A file that another program holds
+  is tried again each second, and behind the word to the person every 10 seconds. The wait beside the installer (`await_installer`) is gone.
 - **The installer guards the file** (`windows/installer-hooks.nsh`): from before it closes the app until its last step nobody can start
   it. That is what helps a till on 0.1.18, whose shell knows nothing of this. A file that something else holds for 15 seconds is left as it is, and the
   version before opens again. By hand it asks before it closes the app, as before, and guards the file from there.

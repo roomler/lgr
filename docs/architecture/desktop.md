@@ -273,12 +273,13 @@ Linux.
 - A start is counted at the top of `main()`, before anything else, while the running build is the
   one on trial, so a build that dies in setup or in a plugin's init counts too. On the third start
   in a row without the UI, X's kept installer is verified again exactly as an update is (minisign
-  against `updater.pub`, its `file:` naming X's installer, then Authenticode) and run per-user and
-  silently: `<installer> /S /UPDATE /R`, through `CreateProcess`, which fails rather than asks when
+  against `updater.pub`, its `file:` naming X's installer, then Authenticode) and run per-user, as
+  every update is: `<installer> /P /UPDATE /R`, through `CreateProcess`, which fails rather than asks when
   an installer wants elevation. The Tauri NSIS template installs over the newer build (it allows
-  downgrades by default and asks nothing under `/S`), closes this user's running app, and starts
-  the installed one again (`/R`). Opened again meanwhile, the shell leaves at once, and its keeper
-  stays (`keeper.rs`, #1752; [the turn's protocol](the-turn-protocol.md), "At the shell's start").
+  downgrades by default and asks nothing about one under `/P`), shows its progress, closes this user's running app,
+  and starts the installed one again (`/R`). ⚠ Never `/S`: that skips a file in use, ends with 0 and starts Y again.
+  Opened again meanwhile, the shell leaves at once, and its keeper stays and answers the installer
+  (`keeper.rs`, #1752; [the turn's protocol](the-turn-protocol.md), "At the shell's start").
 - Y is then refused on that machine: not offered or installed again until a newer release appears.
 - The hub is told once, on `PUT /api/desktop/v1/self` (`updateRecovery`), and the shell keeps the
   report until the answer says `updateRecovery: 'received'`. A crash loop that cannot be rolled

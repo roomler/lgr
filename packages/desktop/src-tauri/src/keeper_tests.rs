@@ -2,15 +2,24 @@ use super::*;
 
 const S: fn(u64) -> Duration = Duration::from_secs;
 
-/// The keeper over a script of (at, installer, till): every act that is not a wait, and when.
-fn acts(script: &[(u64, bool, bool)]) -> Vec<(u64, Act)> {
-    let mut w = Watch::default();
-    script.iter().map(|&(at, installer, till)| (at, w.step(installer, till, S(at)))).filter(|(_, a)| *a != Act::Wait).collect()
+/// The keeper every second up to `to`, with (installer, till) as `see` says and each try at a till as `open` does:
+/// every act that is not a wait, and when.
+fn watched(to: u64, see: impl Fn(u64) -> (bool, bool), mut open: impl FnMut(u64) -> bool) -> Vec<(u64, Act)> {
+    let (mut w, mut acts) = (Watch::default(), vec![]);
+    for at in 0..=to {
+        let act = w.step(see(at).0, see(at).1, S(at));
+        if act == Act::StartTill {
+            w.tried(open(at), S(at));
+        }
+        if act != Act::Wait {
+            acts.push((at, act));
+        }
+    }
+    acts
 }
 
-/// Every second up to `to`, as `see` says.
 fn seconds(to: u64, see: impl Fn(u64) -> (bool, bool)) -> Vec<(u64, Act)> {
-    acts(&(0..=to).map(|at| (at, see(at).0, see(at).1)).collect::<Vec<_>>())
+    watched(to, see, |_| true)
 }
 
 #[test]
@@ -33,8 +42,48 @@ fn an_installer_that_hangs_is_ended_and_a_till_started_at_once() {
     assert_eq!(seconds(121, |at| (at <= 120, false)), [(120, Act::EndInstaller), (121, Act::StartTill)]);
     // With the new version open already, nothing is started beside it.
     assert_eq!(seconds(121, |at| (at <= 120, true)), [(120, Act::EndInstaller), (121, Act::Done)]);
-    // One that cannot be ended: said, not waited for.
-    assert_eq!(seconds(125, |_| (true, false)), [(120, Act::EndInstaller), (125, Act::Say)]);
+    // One that cannot be ended: said once. It goes in the end, and a till is started then.
+    assert_eq!(seconds(140, |at| (at < 140, false)), [(120, Act::EndInstaller), (125, Act::Say), (140, Act::StartTill)]);
+}
+
+/// A till that could not be started is tried again each second for 30 s; then the person is told, once, and it is tried on.
+#[test]
+fn a_till_that_cannot_be_started_is_tried_again_and_goes_on_behind_the_word() {
+    let acts = watched(200, |at| (at < 3, at > 180), |at| at >= 170);
+    let tries: Vec<u64> = acts.iter().filter(|(_, a)| *a == Act::StartTill).map(|(at, _)| *at).collect();
+    let said: Vec<u64> = acts.iter().filter(|(_, a)| *a == Act::Say).map(|(at, _)| *at).collect();
+    assert_eq!(tries[..30], (13..43).collect::<Vec<_>>());
+    assert_eq!(said, [43]);
+    assert_eq!(tries[30..], (52..=172).step_by(10).collect::<Vec<_>>());
+    assert_eq!(acts.iter().find(|(_, a)| *a == Act::Done), Some(&(181, Act::Done)));
+}
+
+/// The installer hangs with the app's file torn, and another program holds that file for 8 s around its end.
+#[test]
+fn a_file_that_another_program_holds_for_8_s_is_put_right_as_it_is_let_go() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = folder("held");
+    let (app, mine) = (d.join("app.exe"), d.join("mine.exe"));
+    std::fs::write(&app, b"the n").unwrap();
+    std::fs::write(&mine, b"before").unwrap();
+    // It lets others read alone, as a backup does.
+    let mut holder = Some(std::fs::OpenOptions::new().read(true).share_mode(1).open(&app).unwrap());
+    // ⚠ Found held before a copy is begun: a sharing violation, not that there is nothing to copy.
+    let held = mend(&app, &d.join("none.exe"), |_| false).unwrap_err();
+    assert!(held.contains("os error 32"), "{held}");
+    let mut puts = vec![];
+    let acts = watched(130, |at| (at <= 120, false), |at| {
+        if at == 129 {
+            holder = None;
+        }
+        let put = mend(&app, &mine, |_| false);
+        puts.push((at, put.is_ok()));
+        put.is_ok()
+    });
+    assert_eq!(puts, (121..=129).map(|at| (at, at == 129)).collect::<Vec<_>>());
+    assert!(acts.iter().all(|(_, a)| *a != Act::Say));
+    assert_eq!(std::fs::read(&app).unwrap(), b"before");
+    std::fs::remove_dir_all(&d).unwrap();
 }
 
 fn folder(name: &str) -> PathBuf {
@@ -96,11 +145,14 @@ fn an_installer_at_work_is_found_and_can_be_ended() {
     assert!(procs::age(child.id()).unwrap() < S(20));
     // ⚠ The version it installs stays, whatever else holds: its file is in place.
     let log = Logger::new(d.join("logs"));
-    assert!(!leaves(&d, "9.9.9", &log));
+    assert!(!leaves(&d, "9.9.9", true, &log));
+    // ⚠ A build that installs nothing by itself (a machine-wide one) starts no program from this folder.
+    assert!(!leaves(&d, "1.0.0", false, &log));
+    assert!(!d.join(EXE).exists());
     procs::end(child.id());
     child.wait().unwrap();
     assert_eq!(at_work(&d), []);
-    assert!(!leaves(&d, "1.0.0", &log), "none runs: the start goes on");
+    assert!(!leaves(&d, "1.0.0", true, &log), "none runs: the start goes on");
     for d in [d, other] {
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -110,6 +162,8 @@ fn an_installer_at_work_is_found_and_can_be_ended() {
 fn the_keeper_speaks_the_four_languages() {
     let all = ["en", "bg", "de", "mk"].map(|l| words(l, "en"));
     for (i, w) in all.iter().enumerate() {
+        // ⚠ What helps where the file is torn, which a restart alone does not put right.
+        assert!(w.stuck.contains(["server's download page", "страницата за изтегляне", "Download-Seite", "страницата за преземање"][i]), "{}", w.stuck);
         for text in [&w.title, &w.text, &w.stuck] {
             assert!(text.contains("LGR Desktop") && !["title", "text", "stuck"].contains(&text.as_str()), "{text}");
         }
@@ -127,6 +181,7 @@ fn a_shell_leaves_before_it_is_a_start_and_every_installer_has_its_keeper() {
     let at = |s: &str, what: &str| s.find(what).unwrap_or_else(|| panic!("{what}"));
     let look = at(body, "if leaves_for_an_installer() || (keeper::alone() && leaves_for_an_installer()) {\n            return;");
     assert!(at(body, "std::process::exit(keeper::run(&own[1..]))") < look && look < at(body, "\n    start_guard();"));
+    assert!(main.contains("keeper::leaves(&dir, env!(\"CARGO_PKG_VERSION\"), install::can_install_at_start(), &logger)"));
     let setup = &body[at(body, ".setup(move |app| {")..];
     let again = at(setup, "if leaves_for_an_installer() {\n                std::process::exit(0);");
     for later in ["restore_refusal(", "start_install::begin(", "open_the_till(", "restore_master_pin("] {

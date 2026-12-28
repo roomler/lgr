@@ -83,7 +83,7 @@ pub fn artifact_suffix(platform: &str, version: &str) -> Option<String> {
 }
 
 /// lgr#999 — the tail of a kept installer's name on the one platform whose installer a crash loop
-/// re-runs: Windows' per-user NSIS installer, silently and without elevating
+/// re-runs: Windows' per-user NSIS installer, with no question and without elevating
 /// (`rollback::INSTALLER_ARGS`). `None` elsewhere, where a crash loop is reported instead.
 pub fn rollback_tail() -> Option<&'static str> {
     platform().filter(|p| *p == "windows-x86_64").and_then(artifact_tail)

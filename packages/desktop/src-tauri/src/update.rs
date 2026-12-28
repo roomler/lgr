@@ -846,7 +846,7 @@ pub enum Guard {
     Trial(u32),
     /// The kept installer put this version back in place of `from`, which crash-looped.
     RolledBack { from: String },
-    /// The crash loop's limit: run the kept installer of `fallback`, silently, and exit.
+    /// The crash loop's limit: run the kept installer of `fallback`, and exit.
     RollBack { fallback: String, starts: u32 },
     /// The crash loop's limit, and nothing here can put the last good version back: start as
     /// usual (it may well fail again) and report it.
@@ -858,7 +858,7 @@ pub enum Guard {
 pub struct StartEnv {
     /// A per-user install (`InstallKind::may_self_install`). A per-machine one only reports.
     pub may_self_install: bool,
-    /// This platform's installer can be re-run silently, per user: Windows' NSIS only.
+    /// This platform's installer can be re-run with no question, per user: Windows' NSIS only.
     pub can_roll_back: bool,
 }
 

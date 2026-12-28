@@ -4,7 +4,7 @@
 //! file: the copy fails, and the installer asks "Abort, Retry, Ignore", which nobody answers. So a shell that finds
 //! its installer at work leaves at once (`leaves`), and what stays is the keeper: a copy of the shell's program under
 //! another name, which the installer neither closes nor replaces. It tells the person that an update is made, presses
-//! the installer's Retry, and does not end before a till runs, or before it has said what to do.
+//! the installer's Retry, and does not end before a till runs. Where it cannot open one it says what to do, and tries on.
 //!
 //! ⚠ An installer that is at work after `LIMIT` is ended, half way through too: the app is one file, and the keeper
 //! is a whole copy of the one before (`mend`).
@@ -30,6 +30,11 @@ const TILL_WAIT: Duration = Duration::from_secs(10);
 const STARTED_WAIT: Duration = Duration::from_secs(30);
 /// How long an installer that was ended may take to be gone.
 const ENDED_WAIT: Duration = Duration::from_secs(5);
+/// How long it tries to put the file right and start a till before the person is told, and how often; and how often
+/// after that. ⚠ Another program (a virus scan, a backup) may hold the file for seconds, or for an hour.
+const TRIES: Duration = Duration::from_secs(30);
+const AGAIN: Duration = Duration::from_secs(1);
+const AGAIN_LATER: Duration = Duration::from_secs(10);
 
 /// What the keeper does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +44,7 @@ pub enum Act {
     EndInstaller,
     /// None runs and none comes: put the file right, and start the till.
     StartTill,
-    /// The person is told what to do.
+    /// The person is told what to do, once. The keeper goes on.
     Say,
     /// A till runs.
     Done,
@@ -51,6 +56,9 @@ pub struct Watch {
     gone: Option<Duration>,
     ended: Option<Duration>,
     started: Option<Duration>,
+    /// The first try that failed, and the last.
+    failed: Option<(Duration, Duration)>,
+    said: bool,
 }
 
 impl Watch {
@@ -62,7 +70,7 @@ impl Watch {
                     self.ended = Some(at);
                     Act::EndInstaller
                 }
-                Some(t) if at - t >= ENDED_WAIT => Act::Say,
+                Some(t) if at - t >= ENDED_WAIT => self.say(),
                 _ => Act::Wait,
             };
         }
@@ -70,14 +78,31 @@ impl Watch {
             return Act::Done;
         }
         let gone = *self.gone.get_or_insert(at);
-        match self.started {
+        match (self.started, self.failed) {
+            (Some(t), _) if at - t >= STARTED_WAIT => self.say(),
+            (Some(_), _) => Act::Wait,
+            (None, Some((first, _))) if !self.said && at - first >= TRIES => self.say(),
+            (None, Some((_, last))) if at - last >= if self.said { AGAIN_LATER } else { AGAIN } => Act::StartTill,
             // One that was ended starts nothing any more.
-            None if self.ended.is_some() || at - gone >= TILL_WAIT => {
-                self.started = Some(at);
-                Act::StartTill
-            }
-            Some(t) if at - t >= STARTED_WAIT => Act::Say,
+            (None, None) if self.ended.is_some() || at - gone >= TILL_WAIT => Act::StartTill,
             _ => Act::Wait,
+        }
+    }
+
+    fn say(&mut self) -> Act {
+        if std::mem::replace(&mut self.said, true) {
+            Act::Wait
+        } else {
+            Act::Say
+        }
+    }
+
+    /// What `Act::StartTill` came to.
+    pub fn tried(&mut self, started: bool, at: Duration) {
+        if started {
+            self.started = Some(at);
+        } else {
+            self.failed = Some((self.failed.map_or(at, |(first, _)| first), at));
         }
     }
 }
@@ -109,10 +134,21 @@ fn same(a: &Path, b: &Path) -> bool {
     size(a).is_some_and(|n| size(b) == Some(n)) && matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
 }
 
+/// Whether nothing keeps `file` from being replaced. ⚠ Asked before the copy, which would write a whole program at
+/// every try.
+fn free(file: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
+    match std::fs::OpenOptions::new().access_mode(DELETE).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).open(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// `to` is `from`, whole or not at all.
 fn replace(from: &Path, to: &Path) -> Result<(), String> {
     let part = to.with_extension("exe.part");
-    let done = std::fs::copy(from, &part).and_then(|_| std::fs::rename(&part, to));
+    let done = free(to).and_then(|()| std::fs::copy(from, &part)).and_then(|_| std::fs::rename(&part, to));
     done.map_err(|e| {
         let _ = std::fs::remove_file(&part);
         format!("{}: {e}", to.display())
@@ -151,7 +187,12 @@ fn at_work(dir: &Path) -> Vec<(u32, String)> {
 /// Whether this start leaves: an installer of another version is at work. The keeper has the person then; one is
 /// started where none runs. ⚠ Before anything of this shell opens, and before it counts as a start of its version.
 /// ⚠ The version it installs stays: its file is in place, and the installer itself starts it.
-pub fn leaves(dir: &Path, running: &str, log: &Logger) -> bool {
+/// ⚠ `installs_here`: this build installs by itself (`install::can_install_at_start`). A machine-wide one has no installer
+/// of its own; started as administrator, it must start no program from a folder that the user's other programs can write.
+pub fn leaves(dir: &Path, running: &str, installs_here: bool, log: &Logger) -> bool {
+    if !installs_here {
+        return false;
+    }
     let others: Vec<_> = at_work(dir).into_iter().filter(|(_, v)| !crate::update::same_version(v, running)).collect();
     let Some((pid, v)) = others.first() else { return false };
     if win::show_again() {
@@ -190,6 +231,7 @@ pub fn run(args: &[std::ffi::OsString]) -> i32 {
     let locale = std::fs::read(dir.join("settings.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|s| s["locale"].as_str().map(str::to_string));
     let ui = win::Ui::open(words(locale.as_deref().unwrap_or_default(), &crate::closing::system_language()));
     let (began, mut watch, mut pressed) = (Instant::now(), Watch::default(), Instant::now());
+    let mut failure = String::new();
     log.info(&format!("keeper: an update is made; waiting for its installer {:?}", at_work(&dir)));
     loop {
         let work = at_work(&dir);
@@ -214,17 +256,20 @@ pub fn run(args: &[std::ffi::OsString]) -> i32 {
                 let mine = std::env::current_exe().unwrap_or_default();
                 let put = mend(&app, &mine, |p| crate::install::authenticode(p).is_ok_and(|a| a.trusted()));
                 let started = put.and_then(|put| std::process::Command::new(&app).args(own).spawn().map(|c| (put, c.id())).map_err(|e| e.to_string()));
+                watch.tried(started.is_ok(), began.elapsed());
                 match started {
                     Ok((put, pid)) => log.warn(&format!("keeper: no till came after the installer; started one (pid {pid}, its file: {put:?})")),
-                    Err(e) => {
-                        log.error(&format!("keeper: no till came after the installer, and none could be started: {e}"));
-                        return ui.say_and_wait();
+                    // Each reason once, not each try.
+                    Err(e) if e != failure => {
+                        log.error(&format!("keeper: no till came after the installer, and none could be started, it is tried again: {e}"));
+                        failure = e;
                     }
+                    Err(_) => {}
                 }
             }
             Act::Say => {
-                log.error("keeper: no till opens; the person is told what to do");
-                return ui.say_and_wait();
+                log.error("keeper: no till opens; the person is told what to do, and the keeper goes on");
+                ui.say();
             }
             Act::Done => {
                 log.info(&format!("keeper: a till runs, {:.1} s after the keeper began", began.elapsed().as_secs_f32()));
@@ -376,9 +421,6 @@ mod win {
                 dialog(&words, shown, &s);
                 // Put away by the person: it comes back when LGR Desktop is opened again, or with another word.
                 while s.load(Ordering::SeqCst) == shown {
-                    if shown == STUCK {
-                        return;
-                    }
                     // SAFETY: the event's handle is never closed.
                     if unsafe { WaitForSingleObject(again as HANDLE, 200) } == WAIT_OBJECT_0 {
                         break;
@@ -388,18 +430,13 @@ mod win {
             Ui { state, thread: Some(thread) }
         }
 
-        pub fn close(self) {
-            self.end(OVER);
+        /// The other text, until a till runs.
+        pub fn say(&self) {
+            self.state.store(STUCK, Ordering::SeqCst);
         }
 
-        /// The other text, until the person has read it. The exit code of a keeper that could not open a till.
-        pub fn say_and_wait(self) -> i32 {
-            self.end(STUCK);
-            1
-        }
-
-        fn end(mut self, state: u8) {
-            self.state.store(state, Ordering::SeqCst);
+        pub fn close(mut self) {
+            self.state.store(OVER, Ordering::SeqCst);
             if let Some(t) = self.thread.take() {
                 let _ = t.join();
             }

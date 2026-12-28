@@ -324,7 +324,7 @@
     "updating": {
       "title": "LGR Desktop is being updated",
       "text": "It takes a few seconds, then LGR Desktop opens by itself. You do not have to open it again.",
-      "stuck": "The update did not finish, and LGR Desktop could not be opened. Restart this computer, then open LGR Desktop. If it still does not open, install it again."
+      "stuck": "The update did not finish, and LGR Desktop is not open yet. Leave this window open: if another program, such as a virus scan or a backup, is using the file of LGR Desktop, it opens by itself once that ends. If it is not open after 5 minutes, restart this computer and install LGR Desktop again from the server's download page."
     },
     "closing": {
       "title": "Close LGR?",

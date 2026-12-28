@@ -3111,7 +3111,7 @@ fn log_dir_without_app(local: &std::path::Path) -> std::path::PathBuf {
 fn leaves_for_an_installer() -> bool {
     let Some(dir) = local_data_dir_without_app() else { return false };
     let logger = logs::Logger::new(log_dir_without_app(&dir));
-    keeper::leaves(&dir, env!("CARGO_PKG_VERSION"), &logger)
+    keeper::leaves(&dir, env!("CARGO_PKG_VERSION"), install::can_install_at_start(), &logger)
 }
 
 /// lgr#999 — the start guard: count this start while the running version is an update on trial,
