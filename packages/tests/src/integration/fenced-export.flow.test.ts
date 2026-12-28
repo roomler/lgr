@@ -275,7 +275,7 @@ describe('the fenced export (FR-20.84)', () => {
     // It was in no list of the page: changed on both sides, and far from the last ones.
     expect(after.changed).toMatchObject({ number: 'CS-2026-00003', type: 'cash_sale', total: 10, onGlobal: 'same_id', needsPerson: true, imported: { outcome: 'skipped', reason: 'same_id' } })
     expect(after.clash).toMatchObject({ onGlobal: 'collision', needsPerson: true, imported: { outcome: 'imported', reason: 'number_clash' } })
-    expect(after.ex.import!.tally).toEqual({ broughtIn: 2, here: 5_007, person: 1, notBooked: 0, nobody: 0 })
+    expect(after.ex.import!.tally).toEqual({ broughtIn: 1, here: 5_007, person: 2, notBooked: 0, nobody: 0 })
     expect(after.ex.legal.slice(0, 2).map(l => l.needsPerson)).toEqual([true, true])
     expect(after.ex.legal.filter(l => l.needsPerson)).toHaveLength(2)
   }, 180_000)

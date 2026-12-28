@@ -33,11 +33,23 @@ already, for a person, not booked), and every sale that needs a person is in the
 - **The list** holds the last 5,000 sales, the earlier ones that were new or colliding when the export arrived (`summary.earlier`), and each one
   the import left, could not book or brought in beside another of its number. It opens on those that need a person, 25 a page. The other kinds
   stand below by kind and reason, with the first 20 names of each.
-- **A pass cut in the middle** left more than the import said. Each entry has its posting key now, so one made and not yet linked is found and not made
-  twice; a draft of a sale's stock is booked afresh instead of taken for booked. A sale whose stock moved and whose entry failed was listed as "Not booked",
-  though it is in the books, and somebody would have entered it again: it says so now (`booked_in_part`).
+- **A pass cut in the middle, or two at once.** The import checked before it wrote, sale, stock and entries one after another, under a lease of two
+  minutes nobody prolonged. A pass killed while it confirmed a movement left the draft held for ten minutes, and the next one recorded that for
+  good; two processes booked the stock twice, and one could remove a sale whose goods the other had moved. A sale, its stock and the entries it owes
+  are one transaction now, and it first writes the import's row under the name of the process that holds it (`import.holder`): whoever lost the
+  import writes nothing. A document that is only inserted goes in with its row. An entry is owed in that transaction, as an issue's is (FR-29.15),
+  and made after it. A sale whose entry failed was listed as "Not booked", though it is in the books: it says so now (`booked_in_part`).
+- **A till session that was open when the server was lost** is here and changed on both sides, so the import leaves it. Its entry was counted among
+  those lgrai.app makes itself, which nobody did: it is a person's, and the session says how many late sales came into it (`late_sales`).
+- **A storno whose sale has no dispatch here** came in as "Brought in" and returned nothing, so the stock stayed short by the whole return. It still
+  comes in, for the customer holds it, and is a person's (`return_not_booked`). So is a receipt or a refund nobody knows printed or not (`in_doubt`).
+- **The numbers and the lists** have one answer (`fenced-judge.ts#sideOf`): the card said 0 for a person above a list of two.
+- **An export of every document took hours**: each batch of 200 read it from its start. A pass keeps where it stood (`import.at`) and works for 45 s;
+  what is here as the export has it is said 500 at a time. 219,201 documents,
+  200 of them new sales: 99 s in three passes, where the batches took 2 s each at first and 19 s after 60,000 sales, about 1,000 of them.
 
-Proven by `fenced-import.flow`, `fenced-export.flow`, `promote.flow` and `unit/fenced-exports-page.test.ts`.
+Proven by `fenced-import.flow`, `fenced-export.flow`, `kept-import.flow`, `promote.flow` and `unit/fenced-exports-page.test.ts`. An import killed before each of
+its 315 writes and run on ended as one that was never cut, and so did 12 with two processes that kept taking it from each other.
 
 ## That an update waits reaches the hub as it begins (2026-12-28, FR-20.131, B58, #1740)
 

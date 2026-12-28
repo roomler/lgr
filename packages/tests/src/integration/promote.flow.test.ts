@@ -201,8 +201,10 @@ describe('promoting the mirror (FR-20.81)', () => {
     // The three, the late one and the document of `lost()`.
     expect(((await OrgMove.findById(move._id).lean()) as any).held).toMatchObject({ documents: 5, at: expect.any(Date) })
     const held = await heldAtPromotion(move._id)
-    for (const [coll, id] of [['contacts', own.contact], ['contacts', late], ['invoices', own.draft], ['invoices', own.issued]] as const) expect(await held.had(coll, id)).toBe(true)
-    expect(await held.had('contacts', oid())).toBe(false)
+    for (const id of [own.contact, late]) expect(await held.deleted('contacts', { _id: id })).toBe('deleted_here')
+    expect(await held.deleted('contacts', { _id: oid() })).toBeNull()
+    // The list made before that page is gone.
+    expect(await PromotionHeld.distinct('list', { moveId: move._id })).toHaveLength(1)
     expect(await held.deleted('invoices', { _id: own.draft, status: 'draft', invoiceNumber: 'DRF-1' })).toBe('deleted_here')
     // Issued at the site since: its own work. Issued here before, and gone: a person looks.
     expect(await held.deleted('invoices', { _id: own.draft, status: 'sent', invoiceNumber: 'INV-2' })).toBeNull()

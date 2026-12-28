@@ -396,6 +396,8 @@ async function recordImport(ctx: Ctx, doc: Doc, name: string, clashedWith: strin
   }], session)
 }
 
+class NoDraftSeriesError extends Error {}
+
 export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
   const number = String(doc.invoiceNumber ?? '')
   /** The other document of this number, when the number was issued twice (AC 51). */
@@ -413,6 +415,8 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
   let name = String(there?.invoiceNumber ?? number)
   /** The sale as it goes in; none when it is in place. */
   let kept: Doc | null = null
+  /** A draft whose number another document has: it gets the next one, drawn with it, so a cut leaves no gap. */
+  let takesNext = false
   if (!there) {
     const gone = await deletedHere(ctx, 'invoices', doc, number)
     if (gone) return gone
@@ -429,19 +433,22 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
         kept = { ...kept, numberClash: { withId: clash._id, withNumber: number, source: ctx.source.kind, at: ctx.at } }
         clashed = String(clash._id)
       } else {
-        const next = await getNextDraftInvoiceNumber(ctx.orgId, doc.direction, doc.type, doc.issueDate)
-        if (!next) return skipped('number_taken', `no draft series for ${doc.type}`, number)
-        kept = { ...asKept(doc, ctx, number), invoiceNumber: next }
+        takesNext = true
       }
     }
     // ⚠ Before it goes in: from here on no document issued here takes its number, or one below it.
-    await continueSeries(ctx.orgId, kept)
-    name = String(kept.invoiceNumber)
+    if (!takesNext) await continueSeries(ctx.orgId, kept)
   }
   let inserting = false
   let owed: string[] = []
   try {
     const booked = await write(ctx, async (session) => {
+      if (takesNext) {
+        const next = await getNextDraftInvoiceNumber(ctx.orgId, doc.direction, doc.type, doc.issueDate, { session })
+        if (!next) throw new NoDraftSeriesError()
+        kept = { ...asKept(doc, ctx, number), invoiceNumber: next }
+        name = next
+      }
       if (kept) {
         inserting = true
         // #929: its running number from its number as kept here (a draft may have taken the next draft number),
@@ -457,6 +464,7 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
     for (const m of booked) announceMovementConfirmed(m)
   } catch (e: any) {
     if (saysNothing(e)) throw e
+    if (e instanceof NoDraftSeriesError) return skipped('number_taken', `no draft series for ${doc.type}`, number)
     if (inserting) {
       // Before migration 0010 the key holds one document per number; or a pair already holds it.
       if (e?.code === 11000 && /invoiceNumber/.test(String(e?.message))) return skipped('number_taken', `lgrai.app gave ${number} to another document`, number)
