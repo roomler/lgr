@@ -10,7 +10,9 @@ this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one are
 ## A replaced server's documents always fit its export; what does not is said on both sides (2026-12-28, FR-20.84, #1690)
 
 **The requirement (FR-20.84):** the export of a replaced server always carries every document. The files that do not fit stay on the server, and
-their number and size are said once, on lgrai.app and on the server. An export lgrai.app does not take is said the same way, and is not sent again.
+their number and size are said once, on lgrai.app and on the server, and each of them is in a list to download there. An export lgrai.app does not take is said
+the same way, and is not sent again. The import of the largest export ends within minutes, and the page says how many of its documents are done. A full disk, on
+either side, refuses nothing and loses nothing: it is said, and tried again.
 
 - **Before.** An export over 4 GB was answered 422 `bad_size`: the server asked again every 10 seconds, for good, and no page said it. No server
   was that large: an organisation's files are counted in megabytes a night, so this is for later years.
@@ -21,8 +23,15 @@ their number and size are said once, on lgrai.app and on the server. An export l
   | 1 GB | 2,103 MB, 69 s | 611 MB, 19 s |
   | 2 GB | 3,031 MB, 238 s | 547 MB, 33 s |
 
-  The import held every file at once, and read the whole export again for each kind of document. It reads the files one at a time now, and only
-  in the pass that puts them in place.
+  The import held every file at once, and read the whole export again for each kind of document. It reads the files one at a time now.
+- **The files are read once** (`fenced-files.ts`). Each pass of 45 s used to look for its files from the export's start. With 3.2 GB, which takes 65 s to read,
+  and 3,153 files left out, a pass did one document: days. Now the first pass that needs them puts the files into a folder beside the export, in one reading
+  no pass's time cuts, and every later pass takes them from there; the import's end removes the folder. An index of offsets was the other way: it needs a
+  second format of the export, or an unpacked copy a third larger, and then writes each file a second time. A file in the folder is moved to its place.
+  A kill during the reading leaves whole files, which the next reading keeps.
+- **A left-out file is brought over by hand**: opened in Files on the old server, downloaded, uploaded in Files on lgrai.app. That upload was "identical, nothing
+  to do", as the document there carries the file's checksum already, and the file stayed away. The same bytes now put a document's missing file back
+  (`doc-store.service.ts#putMissingBack`). An attachment or an earlier version has no such way: the list names it, with its path.
 - **The server** puts the newest files into the export, up to 3 GB (`fencedLimits.files`), and all documents. When both are over 4 GB, no file goes.
 - **A server from before this** sends every file. Over the limit it is answered `refused`, at which its version (0.1.17 too, read in its tag) stops asking. The
   Servers page says the size, and to update that server: it then makes the export again, and lgrai.app takes the smaller one in place of the

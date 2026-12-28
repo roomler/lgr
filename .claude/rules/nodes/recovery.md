@@ -293,7 +293,12 @@ the server: `move-worker.service.ts#reseedHere`.
 - ⚠ **Never answer a server's export with an error it can do nothing about** (#1690): it asks again every 10 seconds, for good. `refused` with a row is what
   every version stops at. A `tooLarge` row held nothing, so only that one is ever replaced.
 
-- ⚠ **Read an export's files one at a time, and stop at the first `file` item in a pass that needs none**: they are its last and largest part.
+- ⚠ **An export's files are read once** (`fenced-files.ts#putApart`, #1690): into a folder beside it, named by its sha256, from which every pass takes them.
+  zstd has no way into its middle, so a pass that looked for a file in the export read gigabytes from the start: one document a pass, for days. `fencedLines`
+  with `files` belongs to that reading alone. A file goes to its place by a rename, never by a write: a full disk or a kill leaves no cut file.
+- ⚠ **A full disk says nothing of a document or of an export** (`isNoRoom`): the import waits (`import.error: 'no_room'`), a chunk stays uncounted, a check is made
+  again. ⚠ `fh.write` on a disk that fills takes a part and reports no error: `writeAll`.
+- ⚠ The first export of a replaced server (`….zst.whole`) is evidence: nothing is ever renamed onto it.
 
 - ⚠ **Every write of the import goes through `write(ctx, …)`** (`fenced-import.service.ts`): a transaction that first writes the import's own row under
   this process's name, so one that lost the import changes nothing. A check before the write is no substitute: another process takes over in between.
