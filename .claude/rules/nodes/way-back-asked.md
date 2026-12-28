@@ -31,6 +31,10 @@ The wire: [`the-turn-protocol.md`](../../../docs/architecture/the-turn-protocol.
   held for ever and every other till at `turn_held`.
 - ⚠ **`back_not_made` is said only to a hub whose yes said `notMade`**: an unknown step costs the whole report. What brought that way
   back must not bring the next by itself (`notMade` on the check, the ask ended).
+- ⚠ **`back_not_made` is placed by its report, not by the turn's name alone** (`lateNotMade`, #1724): the till's own turn keeps one
+  name through several ways back. Late only when numbered below `turn.seq` AND made before `wayBackAt` by the till's clock. Never by
+  the number alone, nor an equal one: the shell's counter repeats on a disk that takes nothing and begins again without its file,
+  and a word wrongly held late is acknowledged, never said again, and leaves a till that prints nothing.
 - ⚠ **A way back not made stays on the record after *Release again*** (`backNotMade.over`: hidden, not unset): the check of that turn,
   passed later, counts only by it, or every till with a device hears `printer_unproven` with no way on.
 - ⚠ **A word at a `going_back` that is not sealed is not acknowledged** (but `back` and `started`): the yes may still be undone, and an

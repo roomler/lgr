@@ -7,6 +7,24 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A late copy of "the way back was not made" ends no later way back (2026-12-28, FR-20.139, B57, #1724)
+
+**The requirement (FR-20.139):** a till's word that its way back was not made ends the yes it answers and no later one; a word that
+answers the yes that stands always ends it, also after the shell's report counter began again.
+
+A till's own turn keeps one name through several ways back. A press called off, then a second press or a failed check: a copy of the
+first `back_not_made`, held up on the line, came after the second yes was sealed. The hub ended that yes and let the till print, while
+its shell was about to close the port for the installer. Found by the verifier of B57 on the hub's real route; the chance was low, and
+no second till took the version by it.
+
+- The hub places the word by its report: late is one numbered below the second question of the yes that stands, and made before that
+  yes by the till's clock. It is acknowledged, and nothing is done. No shell changes.
+- The number alone was not enough. The shell keeps it in `turn-state.json`: on a disk that takes nothing the question and the word get
+  the same number, and without that file, or with an earlier one after a power cut, it is lower than a question already asked. Such
+  a word, taken as late, would leave a till that prints nothing, so in every doubt it counts.
+- A second question said again gives the yes its own number, a lower one too.
+- Held by `integration/till-turn-late-not-made.flow.test.ts`, and by a test of the shell's counter in `update.rs`.
+
 ## A Windows server that lost its fixed address says what brings it back (2026-12-27, FR-20.130, #1701)
 
 **The requirement (FR-20.130, a second part):** a Windows server whose fixed address another device had when the computer started says that
@@ -4632,3 +4650,6 @@ the basket up again made a second sale with a second receipt.
   server has it on the disk before the sale is sent.
 - Known limit: a sale the server can no longer answer for (the cashier's right taken away, the org moved) stays, held, until it can.
 - Tests: `unit/kept-sales`, `integration/cancel-sale`, `integration/kept-import`, `e2e/till-kept-sale`, `kept_sale.rs` and `proxy.rs`. No real till was restarted with one: the lane is owed.
+- The e2e of the second cashier was red on the night of 2026-12-28 (#1723), by the test and not the till: it cleared the session under the
+  first cashier's running page, whose tab then signed itself out for good. A person who signs out by the button and in by the form reaches
+  the till, also when a refusal of the first one's question comes after the second signed in (walked in a browser).
