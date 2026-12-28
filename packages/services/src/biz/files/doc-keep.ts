@@ -2,7 +2,7 @@ import { DocFile, File as FileModel, StockMovement } from 'db/models'
 import { createAuditEntry } from '../audit-log.service.js'
 import { enteredByHand, sameBooking } from '../doc-import/hand-delivery.js'
 import { withArticles } from '../doc-import/dedupe.js'
-import { importKey, withImportClaim } from '../doc-import/import-claim.js'
+import { ImportBusyError, importKey, withImportClaim } from '../doc-import/import-claim.js'
 import { linkFile } from '../doc-import/persist.js'
 import { inTransaction } from '../transaction.js'
 import { reconcileMovementsOf } from './doc-booked.js'
@@ -63,6 +63,10 @@ export async function keepWithMovement(orgId: string, userId: string, doc: any, 
     createAuditEntry({ orgId, userId, action: 'keep', module: 'files', entityType: 'DocFile', entityId: String(doc._id), entityName: doc.originalName, changes: [{ field: 'number', oldValue: null, newValue: m.movementNumber }] })
     createAuditEntry({ orgId, userId, action: 'update', module: 'warehouse', entityType: 'stock_movement', entityId: String(m._id), entityName: m.movementNumber, changes: [{ field: 'notes', oldValue: m.notes ?? null, newValue: notes }] })
     return { fileId: String(doc.fileId), ok: true, id: String(m._id), ids: [String(m._id)], number: m.movementNumber, kept: true, differs: !same }
+  }).catch((e) => {
+    // Another file of the number is in hand: said as an answer, as an import says it.
+    if (e instanceof ImportBusyError) return { fileId: String(doc.fileId), ok: false, code: e.code, error: e.message }
+    throw e
   })
 }
 

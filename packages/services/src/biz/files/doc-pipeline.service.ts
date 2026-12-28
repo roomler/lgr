@@ -318,7 +318,7 @@ export async function analyzeDocFile(orgId: string, userId: string, docFileId: s
   await doc.save()
   createAuditEntry({ orgId, userId, action: 'analyze', module: 'files', entityType: 'DocFile', entityId: docFileId, entityName: doc.originalName, changes: [{ field: 'target', oldValue: null, newValue: target }, { field: 'docKind', oldValue: null, newValue: analyzed.docKind }, { field: 'lines', oldValue: null, newValue: (analyzed.diagnostics?.perLine || []).length }] })
   const from = readFrom(doc, item.draft || item.deterministic ? 'parsed' : 'llm')
-  return { target, analyzed, readFrom: from, noTotal: noTotalOf(from, analyzed) }
+  return { target, analyzed, readFrom: from, noTotal: noTotalOf(from, analyzed), staleBooking: isStaleBooking(doc) && target === 'movement' }
 }
 
 /**
