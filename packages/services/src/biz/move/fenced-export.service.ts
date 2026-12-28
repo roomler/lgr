@@ -408,15 +408,18 @@ export interface FencedLine { part: 'docs' | 'deleted' | 'files'; coll: string; 
 /**
  * The lines of a RECEIVED export that `want` names, in order, and nothing read of the others. ⚠ It checks nothing: the whole
  * export was checked when it arrived (`readFencedExport`), and is kept as it was. It stops where nothing more can come, so
- * the files, by far the largest part, are gone through only for a reader that wants them.
+ * the files, by far the largest part, are gone through only for a reader that wants them. ⚠ One that ends before its trailer, or cannot be
+ * read, is an error: taken for the end, the rest of its files would be said to be missing.
  */
 export async function* fencedLines(path: string, want: { docs?: ReadonlySet<string>; deleted?: boolean; files?: boolean }): AsyncGenerator<FencedLine> {
   const source = createReadStream(path)
+  const unzipped = zlib.createZstdDecompress()
+  pipeline(source, unzipped).catch(() => { /* the reader below meets it: its stream is ended with it */ })
   let part: FencedLine['part'] = 'docs'
   let coll = ''
   let header = false
   try {
-    for await (const line of splitLines(source.pipe(zlib.createZstdDecompress()))) {
+    for await (const line of splitLines(unzipped)) {
       if (!header) { header = true; continue }
       if (line.startsWith('{"$')) {
         if (line.startsWith('{"$end":')) return
@@ -428,6 +431,7 @@ export async function* fencedLines(path: string, want: { docs?: ReadonlySet<stri
       }
       if (part === 'docs' ? want.docs?.has(coll) : part === 'deleted' ? want.deleted : want.files) yield { part, coll, line }
     }
+    throw new FencedExportError('the export ends without its trailer')
   } finally {
     source.destroy()
   }

@@ -726,6 +726,30 @@ describe('the audited import of a fenced export (FR-20.84)', () => {
       expect(beside(w)).toEqual([])
     }, 120_000)
 
+    it('an export cut on this disk is an error, never its end: no file is said to be missing (#1690)', async () => {
+      const w = await world({ more: papers(6, 200_000) })
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      const path = fencedExportPath(w.orgId, String(w.ex.moveId))
+      const all = readFileSync(path)
+      // Four files were put apart when a pass was cut; the export then ends inside one of them.
+      let writes = 0
+      disk.write = (fh, bytes, pos) => {
+        if (++writes > 4) throw new Error('killed')
+        return room.write(fh, bytes, pos)
+      }
+      await fencedImportTick()
+      Object.assign(disk, room)
+      truncateSync(path, 500_000)
+      for (let i = 0; i < 3; i++) await fencedImportTick()
+      expect((await FencedExport.findById(w.ex._id).lean() as any).import).toMatchObject({ state: 'running', at: { phase: 4 } })
+      expect((await FencedExport.findById(w.ex._id).lean() as any).import.error).toBeTruthy()
+      expect(await FencedImportItem.countDocuments({ exportId: w.ex._id, coll: 'docfiles' })).toBe(0)
+      writeFileSync(path, all)
+      await runToEnd(w.ex._id)
+      expect(await FencedImportItem.countDocuments({ exportId: w.ex._id, reason: 'without_file' })).toBe(0)
+      expect(Object.entries(onDisk(w.orgId)).filter(([p]) => p.includes('paper-'))).toEqual(atSite(w.orgId, 6) as any)
+    }, 120_000)
+
     it('killed at each of its writes and taken up again, an import ends as an uncut one does (#1690)', async () => {
       /** What became of each document, the files in their places, and the stock. */
       const end = async (w: Awaited<ReturnType<typeof world>>) => ({
