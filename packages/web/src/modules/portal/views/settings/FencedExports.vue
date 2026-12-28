@@ -4,15 +4,15 @@
     <v-card v-for="ex in fencedExports" :key="ex.id" variant="outlined" class="mb-3" data-test="fenced-export">
       <v-card-title class="text-subtitle-1 text-wrap">{{ $t('servers.fenced.title', { name: nameOf(ex) }) }}</v-card-title>
       <v-card-text>
-        <p class="text-body-2 mb-2">{{ ex.import?.state === 'done' ? $t('servers.fenced.introImported') : $t('servers.fenced.intro') }}</p>
+        <p v-if="ex.tooLarge" class="text-body-2 mb-2" data-test="fenced-too-large">{{ $t('servers.fenced.tooLarge') }}</p>
+        <p v-else class="text-body-2 mb-2">{{ ex.import?.state === 'done' ? $t('servers.fenced.introImported') : $t('servers.fenced.intro') }}</p>
         <v-chip size="small" :color="ex.state === 'received' ? 'success' : ex.state === 'refused' ? 'error' : 'info'" variant="tonal" class="mb-2" data-test="fenced-state">
           <template v-if="ex.state === 'received'">{{ $t('servers.fenced.state.received', { when: fmtDate(ex.receivedAt) }) }}</template>
           <template v-else-if="ex.tooLarge">{{ $t('servers.fenced.state.tooLarge', { size: sizeWords(ex.size, formatNumber) }) }}</template>
           <template v-else-if="ex.state === 'refused'">{{ $t('servers.fenced.state.refused') }}</template>
           <template v-else>{{ $t('servers.fenced.state.receiving', { pct: Math.floor((100 * ex.received) / Math.max(1, ex.size)) }) }}</template>
         </v-chip>
-        <div v-if="ex.tooLarge" class="text-body-2 mb-2" data-test="fenced-too-large">{{ $t('servers.fenced.tooLarge') }}</div>
-        <div v-else-if="ex.error" class="text-caption text-error mb-2">{{ ex.error }}</div>
+        <div v-if="ex.error && !ex.tooLarge" class="text-caption text-error mb-2">{{ ex.error }}</div>
         <template v-if="ex.summary">
           <div class="text-body-2">{{ $t('servers.fenced.counts', { documents: formatNumber(ex.summary.documents), deleted: formatNumber(ex.summary.deleted), files: formatNumber(ex.summary.files) }) }}</div>
           <div v-if="ex.summary.missingFiles" class="text-caption text-warning">{{ $t('servers.fenced.missingFiles', { n: ex.summary.missingFiles }) }}</div>

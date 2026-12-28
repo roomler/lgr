@@ -6617,10 +6617,10 @@
         "receiving": "Trifft ein: {pct} %",
         "received": "Eingetroffen {when}",
         "refused": "Abgelehnt: Es ist nicht, was der Server zu senden angab. Es wird hier und auf dem Server aufbewahrt.",
-        "tooLarge": "Nicht angenommen: {size} ist mehr, als lgrai.app annimmt"
+        "tooLarge": "Nicht angenommen: {size}"
       },
       "counts": "Dokumente: {documents} · gelöscht: {deleted} · Dateien: {files}",
-      "tooLarge": "Nichts davon wurde angenommen, und nichts ist verloren: Es liegt auf dem Server. Aktualisieren Sie diesen Server und lassen Sie ihn eingeschaltet. Er sendet dann alle seine Belege noch einmal, mit den neuesten Dateien, die Platz haben, und sie treffen hier ein.",
+      "tooLarge": "Der Server kam zurück, nachdem die Kopie auf lgrai.app das Zuhause der Organisation wurde. Was er gesendet hat, ist mehr, als lgrai.app annimmt, deshalb wurde nichts davon angenommen. Nichts ist verloren: Es liegt auf dem Server. Aktualisieren Sie diesen Server und lassen Sie ihn eingeschaltet. Er sendet dann alle seine Belege noch einmal, mit den neuesten Dateien, die Platz haben, und sie treffen hier ein.",
       "leftOut": "Alle Belege sind eingetroffen. Dateien, die keinen Platz hatten: {n}, zusammen {size}. Sie bleiben auf der Festplatte des Servers. Ein Dokument in Dateien, das ohne seine Datei übernommen wurde, ist unten genannt.",
       "missingFiles": "{n} Dateien, die der Server nicht senden konnte",
       "everything": "Die Aufzeichnung der Änderungen auf dem Server war nicht vollständig, deshalb hat er alle Dokumente der Organisation gesendet. Ein am Standort gelöschtes Dokument kann hier unter den gelöschten fehlen: Fragen Sie dort nach, was gelöscht wurde.",

@@ -161,6 +161,18 @@ describe('GET /org/:orgId/server/old-copy: what the server holds of the org, and
     expect([res.status, res.json.oldCopy]).toEqual([200, { state: 'lives_here', name: 'Lives Here Ltd', open: null, last: null }])
   })
 
+  it('a server lgrai.app took over from also says what became of what was done here after that (#1690)', async () => {
+    const { orgId, admin } = await oldCopy()
+    await homeRow(orgId, 'global', 'fenced', 4)
+    const none = await call('GET', page(orgId), admin)
+    expect([none.status, none.json.oldCopy]).toEqual([200, { state: 'fenced', name: 'Old Copy Ltd', open: null, last: null, sent: null }])
+    const moveId = new mongoose.Types.ObjectId().toHexString()
+    await NodeState.collection.insertOne({ _id: `fenced-export:${moveId}`, value: { orgId, at: new Date(), size: 3000, documents: 5, files: 2, leftOut: { files: 1, bytes: 2000 }, path: 'x' } } as never)
+    const some = await call('GET', page(orgId), admin)
+    expect(some.json.oldCopy).toMatchObject({ state: 'fenced', sent: { state: 'sending', size: 3000, leftOut: { files: 1, bytes: 2000 } } })
+    expect(some.json.oldCopy).not.toHaveProperty('sent.path')
+  })
+
   it('answers removable for an old copy, with the name to type and nothing asked yet', async () => {
     const { orgId, admin } = await oldCopy()
     const res = await call('GET', page(orgId), admin)

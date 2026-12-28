@@ -6617,10 +6617,10 @@
         "receiving": "Arriving: {pct}%",
         "received": "Arrived {when}",
         "refused": "Refused: it is not what the server said it sent. It is kept here and on the server.",
-        "tooLarge": "Not taken: {size} is more than lgrai.app takes"
+        "tooLarge": "Not taken: {size}"
       },
       "counts": "Documents: {documents} · deleted: {deleted} · files: {files}",
-      "tooLarge": "Nothing of it was taken, and nothing is lost: it is on the server. Update that server and leave it on. It then sends all its documents again, with the newest files that fit, and they arrive here.",
+      "tooLarge": "The server came back after lgrai.app's copy became the organization's home. What it sent is more than lgrai.app takes, so nothing of it was taken. Nothing is lost: it is on the server. Update that server and leave it on. It then sends all its documents again, with the newest files that fit, and they arrive here.",
       "leftOut": "Every document arrived. Files that did not fit: {n}, {size} in all. They stay on the server's disk. A document of Files that came in without its file is named below.",
       "missingFiles": "{n} files the server could not send",
       "everything": "The server's record of its changes was not complete, so it sent every document of the organization. A document deleted at the site may be missing from the deletions listed here: ask there what was deleted.",

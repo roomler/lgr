@@ -146,7 +146,7 @@ export const serverStatusController = new Elysia({ prefix: '/org/:orgId/server' 
       try {
         const { state, name } = await oldCopyState(orgId)
         const { open, last } = await oldCopyHere(orgId)
-        return { oldCopy: { state, name, open: oldCopyView(open), last: oldCopyView(last), sent: state === 'fenced' ? await fencedSentOf(orgId) : null } }
+        return { oldCopy: { state, name, open: oldCopyView(open), last: oldCopyView(last), ...(state === 'fenced' ? { sent: await fencedSentOf(orgId) } : {}) } }
       } catch (e) {
         if (e instanceof MoveError) return refused(e)
         throw e

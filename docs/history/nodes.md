@@ -27,8 +27,6 @@ their number and size are said once, on lgrai.app and on the server. An export l
 - **A server from before this** sends every file. Over the limit it is answered `refused`, at which its version (0.1.17 too, read in its tag) stops asking. The
   Servers page says the size, and to update that server: it then makes the export again, and lgrai.app takes the smaller one in place of the
   refused one, of which it held nothing. The first export stays on the server (`….zst.whole`).
-- **One process at a time.** A pass over gigabytes outlasted the import's lease of two minutes, and a second pod would have booked beside the first. The lease is
-  prolonged while a batch works, and asked for before each document.
 - **The check of a whole export** ran inside the last chunk's request. When that process died the export stayed at "arriving 100%" for good; the server's next ask starts the check again.
 
 Proven by `fenced-export.flow`, `fenced-import.flow` and `unit/fenced-exports-page.test.ts`.
