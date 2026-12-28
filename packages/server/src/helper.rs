@@ -2814,19 +2814,48 @@ pub fn back(yes: bool, reason: Option<String>) -> Result<i32> {
     // FR-20.140 (row 56): the person is told what held it, and offered the restart, with its gap said before the yes.
     let state = UpdateState::load(&root)?;
     let Some(not) = state.back_not_made.as_ref().filter(|n| n.asked_at == now) else { return Ok(0) };
-    println!("{}", not_made_word(not, &state.current));
-    let Some(attempt) = handed_back_from(&state, &Live) else { return Ok(1) };
-    if yes {
-        println!("It can be made by a restart of the service: ask again without --yes to be asked for that.");
+    let asked = BackAsked { by: &by, reason: &reason, now, yes: &mut confirm, wait: &mut wait, patience: SETTLE_PATIENCE, restarts: false };
+    after_not_made(&root, &Live, asked, &state, not, yes, &mut |line| println!("{line}"))
+}
+
+/// FR-20.140 (row 56): a person's way back by a handover was not made: what held it is said, and a restart is offered where
+/// [`restart_offered`] says so; nothing is changed otherwise. The command's exit code. `unattended`: a yes given beforehand was to the
+/// handover, and is none to a restart.
+fn after_not_made(root: &Root, world: &dyn World, asked: BackAsked, state: &UpdateState, not: &install::BackNotMade, unattended: bool, say: &mut dyn FnMut(&str)) -> Result<i32> {
+    say(&not_made_word(not, &state.current));
+    if !restart_offered(not) {
+        say(&no_restart_word(not, &state.current));
         return Ok(1);
     }
-    let asked = BackAsked { by: &by, reason: &reason, now, yes: &mut confirm, wait: &mut wait, patience: SETTLE_PATIENCE, restarts: false };
-    let Some((said, handed)) = back_over_with(&root, &Live, asked, &state, attempt, true)? else {
-        println!("Not gone back: nothing was changed.");
+    let Some(attempt) = handed_back_from(state, world) else { return Ok(1) };
+    if unattended {
+        say("It can be made by a restart of the service: ask again without --yes to be asked for that.");
+        return Ok(1);
+    }
+    let Some((said, handed)) = back_over_with(root, world, asked, state, attempt, true)? else {
+        say("Not gone back: nothing was changed.");
         return Ok(1);
     };
-    println!("{said}");
+    say(&said);
     Ok(if handed == Some(HandedOver::TakenUp) { 0 } else { NOT_TAKEN_UP })
+}
+
+/// FR-20.140 (row 56): whether a restart onto the version before is offered once the handover to it was not made: only where the
+/// version before stood beside the one that serves, proven, and what a restart waits for or may cut was all that held it.
+///
+/// ⚠ A list of what is offered, never of what is not: onto a version that did not start a minute ago, a restart leaves the
+/// shop with no server. So a reason nobody thought of offers nothing, and neither does a move of an organization (its step is
+/// not waited for by a restart) nor a contract step under way (the version before could not read what it leaves).
+fn restart_offered(not: &install::BackNotMade) -> bool {
+    not.proven && !not.held.is_empty() && not.held.iter().all(|h| matches!(h.what.as_str(), "fiscal" | "request" | "answer" | "run" | "task" | "timer" | "event" | "audit" | "control"))
+}
+
+/// And why none is, for the person who asked.
+fn no_restart_word(not: &install::BackNotMade, serves: &str) -> String {
+    if not.proven && !not.held.is_empty() {
+        return "No restart is offered over that: ask again once it has ended.".into();
+    }
+    format!("{} was not proven to run beside {serves}. A restart onto a version that does not run would leave the shop with no server, so none is offered.", not.to)
 }
 
 /// What a person reads before the yes: from which version to which, since when it is confirmed, that

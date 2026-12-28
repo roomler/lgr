@@ -670,3 +670,104 @@ fn a_persons_way_back_by_a_handover_is_refused_by_the_releases_own_line() {
     assert!(back_with(&root, &w, asked).unwrap_err().to_string().starts_with("not gone back: "));
     assert!(state(&root) == before && back_line(&root, &before).starts_with("refused: "));
 }
+
+/// What a try of a person's way back ended with, and whether a restart is then offered: each reason a handover in reverse is not
+/// made for (`handover.rs`, `standby.rs`, `by_handover.rs#back`), as the supervisor says it.
+#[test]
+fn a_restart_is_offered_only_over_what_was_at_work_and_onto_a_version_that_was_proven() {
+    let says = |what: &str| Off { held: vec![install::Held { what: what.into(), name: "x".into(), since: None }], ..off("something was still at work") };
+    let told = |why: &str| Off { failed_to_serve: true, ..off(why) };
+    let of_restart = |why: &str| Off { restart: true, ..off(why) };
+    // The standby's answer, the handover's, and the version whose supervisor runs.
+    let stands = |off: Off| (Err(off), None, BEFORE);
+    let handed = |off: Option<Off>| (Ok(()), off.map(Err), BEFORE);
+    let cases = [
+        // At work, beside a version before that was proven a moment ago.
+        (handed(Some(says("fiscal"))), true),
+        (handed(Some(says("request"))), true),
+        (handed(Some(says("run"))), true),
+        (handed(Some(says("task"))), true),
+        (handed(Some(says("answer"))), true),
+        (handed(Some(says("audit"))), true),
+        (handed(Some(says("event"))), true),
+        (handed(Some(says("timer"))), true),
+        (handed(Some(says("control"))), true),
+        // At work too, and not a restart's to wait for, or not known here.
+        (handed(Some(says("move"))), false),
+        (handed(Some(says("migrations"))), false),
+        (handed(Some(says("something new"))), false),
+        (handed(Some(Off { held: [says("run").held, says("something new").held].concat(), ..off("two") })), false),
+        // The version before did not start, or was never proven.
+        (stands(off("it could not be started: The system cannot find the file specified.")), false),
+        (stands(off("it exited with 1")), false),
+        (stands(off("it was not proven within 180 s: its database does not answer")), false),
+        (stands(of_restart("its marked migration steps still ran when their time ended")), false),
+        (stands(off("the supervisor gave no answer to the ask for a standby")), false),
+        (stands(off("the update helper was stopped")), false),
+        // Before it was started: something is at work, and the version before is not proven.
+        (stands(says("move")), false),
+        (stands(says("run")), false),
+        // Told to serve, and it did not.
+        (handed(Some(told("told to serve, version 1.0.0 exited with 1"))), false),
+        (handed(Some(told("version 1.0.0 did not say that it serves within 30 s"))), false),
+        (handed(Some(Off { failed_to_serve: true, ..says("run") })), false),
+        (handed(Some(off("version 1.0.0 has exited"))), false),
+        (handed(Some(of_restart("the API that runs cannot say whether a move is in work"))), false),
+        (handed(Some(off("the update state does not mark an attempt at version 1.0.0"))), false),
+        // No answer, and a supervisor of the version left.
+        (handed(None), false),
+        ((Ok(()), None, NEW), false),
+    ];
+    for (n, ((stands, handed, home), offered)) in cases.into_iter().enumerate() {
+        let (_dir, root) = a_pair();
+        watched(&root);
+        let mut says = handed_over();
+        says["homeVersion"] = home.into();
+        let w = Recorded { says, stands, handed, service: Some(NEW.into()), ..shop(&root, &[serves(NEW)]) };
+        let ask = Recorded { says: handed_over(), service: Some(NEW.into()), ..shop(&root, &[serves(NEW)]) };
+        asks_back(&root, &ask, false, Quiet::Idle).0.unwrap();
+        turns_to(&root, &w);
+        let s = state(&root);
+        let not = s.back_not_made.clone().unwrap();
+        assert_eq!(restart_offered(&not), offered, "case {n}: {not:?}");
+        // What the person reads and is asked, on the machine as it stands; a yes to every question.
+        let (mut said, mut questions) = (vec![], 0);
+        let mut yes = |_: &str| {
+            questions += 1;
+            true
+        };
+        let mut wait = || Quiet::Idle;
+        let asked = BackAsked { by: "person:goran", reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: false };
+        let code = after_not_made(&root, &ask, asked, &s, &not, false, &mut |line| said.push(line.to_string())).unwrap();
+        assert_eq!((code, questions), if offered { (0, 1) } else { (1, 0) }, "case {n}: {said:?}");
+        assert_eq!(state(&root) == s, !offered, "case {n}");
+        if !offered {
+            assert!(said[0].contains("Nothing was stopped, and 1.0.1 serves on"), "case {n}: {said:?}");
+            assert_eq!(said[1].contains("would leave the shop with no server"), !(not.proven && !not.held.is_empty()), "case {n}: {said:?}");
+        }
+    }
+}
+
+/// A yes given beforehand (`--yes`) is to the handover, never to the restart; and a restart that is offered may be refused.
+#[test]
+fn a_restart_is_never_made_without_a_yes_of_its_own() {
+    let (_dir, root) = a_pair();
+    watched(&root);
+    let held = Off { held: vec![install::Held { what: "task".into(), name: "import".into(), since: None }], ..off("an import runs") };
+    let w = Recorded { says: handed_over(), service: Some(NEW.into()), handed: Some(Err(held)), ..shop(&root, &[serves(NEW)]) };
+    asks_back(&root, &w, false, Quiet::Idle).0.unwrap();
+    turns_to(&root, &w);
+    let s = state(&root);
+    for unattended in [true, false] {
+        let mut said = vec![];
+        let mut yes = |_: &str| -> bool {
+            assert!(!unattended, "nothing is asked");
+            false
+        };
+        let mut wait = || -> Quiet { panic!("nothing is waited for") };
+        let asked = BackAsked { by: "x", reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: false };
+        assert_eq!(after_not_made(&root, &w, asked, &s, s.back_not_made.as_ref().unwrap(), unattended, &mut |line| said.push(line.to_string())).unwrap(), 1);
+        assert!(state(&root) == s && said.len() == 2, "{said:?}");
+    }
+    no_gap(&w);
+}

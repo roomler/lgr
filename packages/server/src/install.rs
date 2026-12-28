@@ -672,14 +672,14 @@ impl UpdateState {
     }
 
     /// It is not: the version left serves on, attempted and watched as before the ask, and off the failed list.
-    pub fn back_by_handover_not_made(&self, mark: &GoingBack, why: &str, held: Vec<Held>) -> UpdateState {
+    pub fn back_by_handover_not_made(&self, mark: &GoingBack, not: BackNotMade) -> UpdateState {
         let mut s = self.clone();
         s.going_back = None;
         s.current = mark.left.clone();
         s.attempting = mark.over.clone();
         s.failed.retain(|f| f.version != mark.left);
         s.ways_back = s.ways_back.saturating_sub(1);
-        s.back_not_made = Some(BackNotMade { asked_at: mark.at, to: mark.to.clone(), why: why.into(), held });
+        s.back_not_made = Some(BackNotMade { asked_at: mark.at, to: mark.to.clone(), ..not });
         s
     }
 
@@ -865,6 +865,8 @@ pub struct BackNotMade {
     pub why: String,
     /// What was still at work at the last try.
     pub held: Vec<Held>,
+    /// The version before stood beside it at the last try, proven, and never failed the word to serve.
+    pub proven: bool,
 }
 
 /// B47 (FR-20.126): the return to the version left ([`UpdateState::returned`]).

@@ -35,6 +35,8 @@ pub(super) struct Off {
     pub why: String,
     /// What was still at work.
     pub held: Vec<install::Held>,
+    /// In a way back ([`back`]): the version before stood by, proven, and never failed the word to serve.
+    pub proven: bool,
 }
 
 impl Off {
@@ -49,7 +51,7 @@ impl Off {
             name: w["name"].as_str().unwrap_or("?").into(),
             since: w["ms"].as_i64().map(|ms| now - ms / 1000),
         });
-        Off { restart: said["fault"] == "restart", failed_to_serve: said["kind"].is_string(), why: said["reason"].as_str().unwrap_or("the supervisor does not say why").into(), held: held.collect() }
+        Off { restart: said["fault"] == "restart", failed_to_serve: said["kind"].is_string(), why: said["reason"].as_str().unwrap_or("the supervisor does not say why").into(), held: held.collect(), proven: false }
     }
 }
 
@@ -303,7 +305,8 @@ pub(super) fn back(root: &Root, to: &str, left: &str, world: &dyn World) -> std:
                     tracing::warn!(version = to, left, "handed back to the version before: nothing was stopped");
                     return Ok(point_for_a_minute(root, to, world));
                 }
-                off.unwrap_or_else(|| Off::attempt("the supervisor gave no answer, and the version left serves"))
+                let off = off.unwrap_or_else(|| Off::attempt("the supervisor gave no answer, and the version left serves"));
+                Off { proven: !off.failed_to_serve, ..off }
             }
         };
         tracing::warn!(version = to, left, why = %off.why, "not handed back to the version before");
@@ -329,8 +332,9 @@ pub(super) fn asked_back(root: &Root, state: &UpdateState, mark: &install::Going
             Ok(true)
         }
         Err(off) => {
-            state.back_by_handover_not_made(mark, &off.why, off.held).save(root)?;
             tracing::warn!(left = %mark.left, to = %mark.to, by = %mark.by, why = %off.why, "the way back a person asked was not made by a handover: the version serves on, and is watched as before");
+            let not = install::BackNotMade { why: off.why, held: off.held, proven: off.proven, ..Default::default() };
+            state.back_by_handover_not_made(mark, not).save(root)?;
             Ok(false)
         }
     }
