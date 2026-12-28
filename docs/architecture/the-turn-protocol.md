@@ -353,7 +353,11 @@ goes on refusing, its page says why, and an administrator ends the turn. In this
 
 The hub, at `going_back` of that turn: the turn and its refusal end, the tills that wait are told, the rollout of Y stays as it was,
 and the Desktops page says that this till's way back was not made, and why, until it runs another version or *Release again*
-(`acted: true`). At any other step, or of a turn it ended: `ack: true`, `acted: false`. After *Release again* the page says it no more. What brought it does not try again by
+(`acted: true`). At any other step, or of a turn it ended: `ack: true`, `acted: false`. So is a copy that comes late, in the NEXT way
+back of the same turn (the till's own turn keeps its name through several, #1724): its report's `seq` is below that of the second
+question whose yes stands (the latest one answered yes), and by its `clientTime`, less the skew the hub keeps of the till's clock, it was
+made before that yes. In every doubt the word counts: a number that is equal (a disk that takes nothing), lower but made after the yes
+(the counter began again) or not there, and a time more than a day back (the clock was set back). After *Release again* the page says it no more. What brought it does not try again by
 itself: an administrator's ask ends as `cannot` with the reason, the failed check gets `back_not_due`. A person may press again. The
 check of a till that was asked inside it still passes it.
 
@@ -948,6 +952,7 @@ again (#1434 mend 3).
 | A kept word said again (`give_back` on the bridges too, #1540) | every 15 s | the shell |
 | With no install begun, the printer opened by itself, from its second question sent (#1540) | 105 s, by the uptime | the shell |
 | An ask older than a yes, by its `seq`, ends nothing (#1540) | 2 min from that yes | the hub |
+| A `back_not_made` numbered below its yes and older than this by the till's clock is no late copy: that clock was set back (#1724) | 24 h | the hub |
 | A sealed yes's refusal, after its turn is taken back (#1540) | until the till is heard | the hub |
 | A refusal's `retryAfterSec` | 60 s | the hub's answer |
 | `busy` | 10 s, or 0 | the hub's answer |
@@ -967,6 +972,14 @@ again (#1434 mend 3).
 
 ## Known limits
 
+- **A way back not made, said by a till whose report counter and clock are both wrong** (#1724): the file with the counter lost or an
+  earlier one back, and the clock behind by more than the time since the yes and less than a day (set back, or always behind with no
+  skew kept). Its `back_not_made` reads as a late copy, and the hub goes on refusing the till's printer. The way out: *Go back* pressed
+  at that till again. Or an administrator: *End this till's turn* (after 15 min without a word) and then the release of its devices;
+  ⚠ the End alone does not free the printer.
+- **Two late messages at once can still let a till print before its way back** (#1724): the kept skew is itself late (a held-up report
+  taken as the newest, or a heartbeat 10 s late), or an earlier second question comes late, and then a late `back_not_made`. No second
+  till takes the version by it.
 - **An open receipt known only to another process of the cloud** (FR-20.131). At a start no bridge is open, so no process holds the
   till's device, and the process that is asked answers by its own count. A receipt that the other process saw cut off is not seen,
   unless a page's word says that its sale or storno is in hand (90 seconds). The install closes no port on it: it is left
