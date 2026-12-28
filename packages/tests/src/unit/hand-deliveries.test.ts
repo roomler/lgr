@@ -5,7 +5,7 @@ import { HAND_UNSURE, OWN_UNSURE } from 'services/biz/doc-import/dedupe'
 import { questionOf } from 'ui-shared/composables/docWarningText'
 import { expandedDocs, preselectedDocs, type AnalyzedDoc } from 'ui-shared/composables/useDocImport'
 import { answerHand, handAnswered, type HandDelivery } from '../../../web/src/modules/files/hand-deliveries'
-import { bookable, unanswered, type OtherMovement } from '../../../web/src/modules/files/reconcile-others'
+import { bookable, reconcileDone, unanswered, type OtherMovement } from '../../../web/src/modules/files/reconcile-others'
 
 /** #1763 and #1764: what the pages of Files and the import dialog make of the questions, before anything is sent. */
 const PACKAGES = resolve(import.meta.dir, '..', '..', '..')
@@ -45,6 +45,11 @@ describe('#1764: the Upload page and the plan', () => {
     const other = (whose: OtherMovement['whose']): OtherMovement => ({ id: 'a', number: 'SM-1', date: '', supplier: null, quantity: 1, articles: 1, whose })
     expect([null, 'mine', 'theirs'].map(w => { const p = { deltas: [], others: [other(w as any)] }; return [bookable(p), unanswered(p)] })).toEqual([[true, true], [true, false], [true, false]])
     expect([bookable({ deltas: [] }), bookable({ deltas: [{}] }), bookable(null)]).toEqual([false, true, false])
+  })
+  it('a plan that only kept an answer is not said to have booked something', () => {
+    const t = (key: string, p: Record<string, unknown>) => `${key} ${p.n ?? ''}`.trim()
+    expect([reconcileDone({ bookedNow: ['SM-1', 'SM-2'] }, t), reconcileDone({ bookedNow: [] }, t), reconcileDone({}, t)]).toEqual(['files.reconcile.done 2', 'files.reconcile.settled', 'files.reconcile.settled'])
+    for (const w of words) expect([w.files.reconcile.settle, w.files.reconcile.settled, w.warehouse.paperBooked.deleted].every(s => s?.length > 5)).toBe(true)
   })
   it('every mark a changed line can have is a word of its own in each language', () => {
     const kinds = [...(/change: ('create'[^}]*)\}/.exec(source('services/src/biz/files/doc-reconcile.service.ts'))?.[1] ?? '').matchAll(/'(\w+)'/g)].map(m => m[1]!)

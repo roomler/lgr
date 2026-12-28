@@ -188,7 +188,7 @@
                   <v-chip v-if="(r.booked || []).length" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ (r.booked || []).join(', ') }}</v-chip>
                   <v-chip v-if="r.bookedHidden" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ $t('files.review.bookedHidden') }}</v-chip>
                   <span v-if="r.analyzed === false" class="text-grey">{{ r.hasText ? $t('files.review.notAnalyzedText') : $t('files.review.notAnalyzed') }}</span>
-                  <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
+                  <v-chip v-if="r.duplicate && !r.hand" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
@@ -209,7 +209,7 @@
                   <v-chip v-if="(r.booked || []).length" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ (r.booked || []).join(', ') }}</v-chip>
                   <v-chip v-if="r.bookedHidden" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ $t('files.review.bookedHidden') }}</v-chip>
                   <span v-if="r.analyzed === false" class="text-grey">{{ r.hasText ? $t('files.review.notAnalyzedText') : $t('files.review.notAnalyzed') }}</span>
-                  <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
+                  <v-chip v-if="r.duplicate && !r.hand" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
@@ -480,7 +480,7 @@
           <v-btn
             v-if="bookable(reconcileResult) && !reconcileResult?.unmatchedLines && !reconcileResult?.executed" color="deep-purple" variant="flat" :disabled="unanswered(reconcileResult)"
             :loading="busy" prepend-icon="mdi-sync" @click="applyReconcile"
-          >{{ $t('files.reconcile.execute') }}</v-btn>
+          >{{ $t(reconcileResult?.deltas?.length ? 'files.reconcile.execute' : 'files.reconcile.settle') }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -494,7 +494,7 @@ import { formatDateTime } from 'ui-shared/format'
 import ReconcileOthers from '../components/ReconcileOthers.vue'
 import HandDeliveries from '../components/HandDeliveries.vue'
 import { handAnswered, type HandAnswers } from '../hand-deliveries'
-import { bookable, othersQuery, unanswered, type OtherMovement } from '../reconcile-others'
+import { bookable, othersQuery, reconcileDone, unanswered, type OtherMovement } from '../reconcile-others'
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -696,7 +696,7 @@ const reviewCounts = computed(() => ({
   pending: analyzeResults.value.filter((r) => r.analyzed === false && r.status !== 'committed').length,
   done: analyzeResults.value.filter((r) => r.status === 'committed').length,
   warn: analyzeResults.value.filter((r) => (r.warnings?.length || 0) > 0 || (r.arithmetic?.length || 0) > 0 || r.noTotal || r.unmatched > 0).length,
-  dup: analyzeResults.value.filter((r) => r.duplicate).length,
+  dup: analyzeResults.value.filter((r) => r.duplicate && !r.hand).length,
   err: analyzeResults.value.filter((r) => r.error).length,
 }))
 const allReviewSelected = computed(() => { const c = analyzeResults.value.filter((r) => r.committable); return !!c.length && c.every((r) => commitSel.has(r.docFileId)) })
@@ -829,7 +829,7 @@ async function applyReconcile() {
     const notBooked = reconcileRefusedText(res, t)
     if (notBooked) { showError(notBooked); return }
     if (res.verified === false) showError(t('files.reconcile.unverified'))
-    else showSuccess(t('files.reconcile.done', { n: (res.bookedNow || []).length }))
+    else showSuccess(reconcileDone(res, t))
     // What it has to say of the costs stays in sight.
     reconcileOpen.value = !!res.warnings?.length
     await reloadAll()
@@ -864,15 +864,21 @@ async function commitReviewed() {
       ...(r.ok ? {} : { error: refusedText({ ...r, reference: undefined }, t) || t('common.operationFailed') }),
       warnings: (r.warnings || []).map((w: string) => warningText(w, t)),
     }))
-    noticesHeadline.value = failed.length ? t('files.review.commitPartial', { ok, fail: failed.length }) : t('files.review.commitDone', { n: ok }, ok)
+    // #1763: a document kept with a delivery entered by hand booked nothing, and is not said to have.
+    const kept = results.filter((r: any) => r.ok && r.kept), booked = ok - kept.length
+    noticesHeadline.value = [
+      ...(failed.length ? [t('files.review.commitPartial', { ok: booked, fail: failed.length })] : booked ? [t('files.review.commitDone', { n: booked }, booked)] : []),
+      ...(kept.length ? [t('files.hand.kept', { number: kept.map((r: any) => r.number).join(', ') }, kept.length)] : []),
+    ].join(' · ')
     noticesOpen.value = notices.value.length > 0
     if (!notices.value.length) showSuccess(noticesHeadline.value)
     reviewOpen.value = false
     clearSelection()
     reloadAll()
     // #1763: kept with a delivery entered by hand that says something else: the plan shows what, and books it if the person wants.
-    const differs = results.find((r: any) => r.kept && r.differs)
-    if (differs) { showSuccess(t('files.hand.keptDiffers', { number: differs.number })); await reconcileOne(differs) }
+    // Of several the first opens, all are named, and each says „needs reconcile" in the list until it is done.
+    const differs = kept.filter((r: any) => r.differs)
+    if (differs.length) { showSuccess(t('files.hand.keptDiffers', { number: differs.map((r: any) => r.number).join(', ') }, differs.length)); await reconcileOne(differs[0]) }
   } catch (e: any) { showError(failText(e)) } finally { busy.value = false }
 }
 

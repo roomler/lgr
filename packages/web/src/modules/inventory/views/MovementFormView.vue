@@ -880,9 +880,9 @@ async function saveAndConfirm() {
     id = await save()
     if (!id) throw new Error(t('common.operationFailed'))
     // FR-04 (#11): a manual adjustment makes its completed inventory count (`createCount` is UI-only).
-    await confirmMovement(id, form.value.type === 'adjustment' ? { createCount: true } : {})
+    const done = await confirmMovement(id, form.value.type === 'adjustment' ? { createCount: true } : {})
     succeeded()
-    showSuccess(t('common.completedSuccessfully'))
+    showSuccess(t(done))
     await backToList()
   } catch (e: any) {
     refused(stockRefusalMessage(e, t))

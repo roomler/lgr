@@ -4456,7 +4456,8 @@
       "title": "Diese Lieferung ist vielleicht schon gebucht",
       "text": "Ein Beleg mit der eingetragenen Nummer wurde unter „Dateien“ gebucht. Ist es dieselbe Lieferung, ist die Ware schon im Bestand.",
       "same": "Es ist dieselbe Lieferung: diesen Entwurf löschen",
-      "another": "Es ist eine andere Lieferung: bestätigen"
+      "another": "Es ist eine andere Lieferung: bestätigen",
+      "deleted": "Der Entwurf wurde gelöscht. Die Lieferung ist aus „Dateien“ gebucht und die Ware ist auf Lager."
     },
     "noWarehouseConfirm": {
       "title": "Kein Lager ausgewählt",
@@ -5599,8 +5600,8 @@
       "same": "Es ist dieselbe Lieferung: Die Datei wird bei ihr abgelegt, nichts wird gebucht",
       "another": "Es ist eine andere Lieferung: Dieser Beleg wird gebucht",
       "draft": "Es ist dieselbe Lieferung, aber sie ist nicht bestätigt: Bestätigen oder löschen Sie sie zuerst",
-      "kept": "Die Datei gehört zu {number}. Es wurde nichts gebucht.",
-      "keptDiffers": "Die Datei gehört zu {number}. Der Beleg weicht ab: Sehen Sie sich die Unterschiede an.",
+      "kept": "Die Datei gehört zu {number}. Es wurde nichts gebucht. | Die Dateien gehören zu {number}. Es wurde nichts gebucht.",
+      "keptDiffers": "Die Datei gehört zu {number}. Der Beleg weicht ab: Sehen Sie sich die Unterschiede an. | Die Dateien gehören zu {number}. Die Belege weichen ab: Sehen Sie sich bei jedem die Unterschiede an.",
       "letGo": "Von der von Hand erfassten Lieferung trennen",
       "letGoDone": "Die Datei ist getrennt. Die Lieferung bleibt, wie sie erfasst wurde."
     },
@@ -5624,6 +5625,8 @@
       "delta": "Δ",
       "noChange": "Keine Unterschiede — nichts zu buchen.",
       "execute": "Differenz buchen",
+      "settle": "Antwort speichern",
+      "settled": "Gespeichert. Es wurde nichts gebucht.",
       "done": "{n} Ausgleichsbewegung(en) gebucht",
       "unverified": "Prüfen Sie die Buchung: Der Bestand oder die Durchschnittskosten entsprechen nicht dieser Version",
       "duplicate": "Dieses Dokument ist bereits im System.",

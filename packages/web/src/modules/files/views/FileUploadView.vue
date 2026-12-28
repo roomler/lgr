@@ -203,7 +203,7 @@
             {{ $t('files.reconcile.unverified') }}
           </v-alert>
           <v-alert v-else-if="current._reconcile?.executed" type="success" density="compact" variant="tonal" class="mt-2">
-            {{ $t('files.reconcile.booked') }}: {{ (current._reconcile.bookedNow || []).join(', ') || '—' }}
+            {{ current._reconcile.bookedNow?.length ? `${$t('files.reconcile.booked')}: ${current._reconcile.bookedNow.join(', ')}` : $t('files.reconcile.settled') }}
           </v-alert>
           <v-alert v-if="current._reconcile?.warnings?.length" type="warning" density="compact" variant="tonal" class="mt-2">
             <div v-for="(w, i) in current._reconcile.warnings" :key="i">{{ warningText(w, t) }}</div>
@@ -222,7 +222,7 @@
             v-cap="'files.manage'" :disabled="unanswered(current._reconcile)"
             color="deep-purple" :loading="current._busy" prepend-icon="mdi-database-sync"
             @click="reconcile(current, true, !!current._reconcileTake, current._reconcile.others)"
-          >{{ $t('files.reconcile.execute') }}</v-btn>
+          >{{ $t(current._reconcile?.deltas?.length ? 'files.reconcile.execute' : 'files.reconcile.settle') }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -247,7 +247,7 @@ import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, shownWa
 import ReconcileOthers from '../components/ReconcileOthers.vue'
 import HandDeliveries from '../components/HandDeliveries.vue'
 import { handAnswered, type HandAnswers } from '../hand-deliveries'
-import { bookable, othersQuery, unanswered, type OtherMovement } from '../reconcile-others'
+import { bookable, othersQuery, reconcileDone, unanswered, type OtherMovement } from '../reconcile-others'
 import { kindText, notComparedText, questionOf, reconcileRefusedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import BookedNotices, { type BookedNotice } from '../components/BookedNotices.vue'
@@ -389,7 +389,7 @@ async function commit(item: any) {
     item.status = 'committed'
     analysisDialog.value = false
     if (data.kept) {
-      showSuccess(t(data.differs ? 'files.hand.keptDiffers' : 'files.hand.kept', { number: data.number }))
+      showSuccess(t(data.differs ? 'files.hand.keptDiffers' : 'files.hand.kept', { number: data.number }, 1))
       if (data.differs) await reconcile(item)
       return
     }
@@ -417,7 +417,7 @@ async function reconcile(item: any, execute = false, take = false, others?: Othe
       const notBooked = reconcileRefusedText(data, t)
       if (notBooked) showError(notBooked)
       else if (data.verified === false) showError(t('files.reconcile.unverified'))
-      else showSuccess(t('files.reconcile.done', { n: (data.bookedNow || []).length }))
+      else showSuccess(reconcileDone(data, t))
     }
   } catch (e: any) {
     showError(warningText(e?.response?.data?.message || e?.message || t('common.operationFailed'), t))

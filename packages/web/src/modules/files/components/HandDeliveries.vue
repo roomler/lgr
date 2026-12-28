@@ -1,7 +1,8 @@
 <template>
   <v-alert v-if="hand?.length" type="warning" variant="tonal" density="compact" class="my-2 text-left" data-testid="hand-deliveries">
-    <div class="text-body-2">{{ $t('files.hand.title', { n: hand.length }, hand.length) }}</div>
-    <div v-for="h in hand" :key="h.id" class="mt-2">
+    <!-- The page's own ink: the alert's orange is hard to read on white. -->
+    <div class="text-body-2 text-high-emphasis">{{ $t('files.hand.title', { n: hand.length }, hand.length) }}</div>
+    <div v-for="h in hand" :key="h.id" class="mt-2 text-high-emphasis">
       <div class="text-body-2 one">
         <a :href="router.resolve({ name: 'inventory.movements.view', params: { id: h.id } }).href" target="_blank" rel="noopener" class="font-weight-medium">{{ h.number }}</a>
         · {{ formatDate(h.date) }} · {{ h.supplier || $t('files.reconcile.whoseNoSupplier') }} · {{ $t('files.reconcile.whoseGoods', { quantity: formatQuantity(h.quantity), n: h.articles }, h.articles) }}<span v-if="h.warehouse"> · {{ h.warehouse }}</span>

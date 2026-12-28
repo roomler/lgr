@@ -4456,7 +4456,8 @@
       "title": "This delivery may be booked already",
       "text": "A document with the number you wrote was booked from Files. If it is the same delivery, its goods are in stock already.",
       "same": "It is the same delivery: delete this draft",
-      "another": "It is another delivery: confirm it"
+      "another": "It is another delivery: confirm it",
+      "deleted": "The draft was deleted. The delivery is booked from Files, and its goods are in stock."
     },
     "noWarehouseConfirm": {
       "title": "No warehouse selected",
@@ -5599,8 +5600,8 @@
       "same": "It is the same delivery: the file is kept with it, nothing is booked",
       "another": "It is another delivery: this document is booked",
       "draft": "It is the same delivery, but it is not confirmed: confirm it or delete it first",
-      "kept": "The file is kept with {number}. Nothing was booked.",
-      "keptDiffers": "The file is kept with {number}. The document says something else: see the differences.",
+      "kept": "The file is kept with {number}. Nothing was booked. | The files are kept with {number}. Nothing was booked.",
+      "keptDiffers": "The file is kept with {number}. The document says something else: see the differences. | The files are kept with {number}. The documents say something else: see the differences of each.",
       "letGo": "Separate from the delivery entered by hand",
       "letGoDone": "The file is separated. The delivery stays as it was entered."
     },
@@ -5624,6 +5625,8 @@
       "delta": "Δ",
       "noChange": "No differences — nothing to book.",
       "execute": "Book the delta",
+      "settle": "Save the answer",
+      "settled": "Saved. Nothing was booked.",
       "done": "Booked {n} compensating movement(s)",
       "unverified": "Check what was booked: the stock or the average cost is not what this version says",
       "duplicate": "This document is already in the system.",

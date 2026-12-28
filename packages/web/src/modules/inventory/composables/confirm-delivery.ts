@@ -11,8 +11,9 @@ export const paperBooked = ref<{ deliveries: BookedDelivery[]; answer: (says: De
 /**
  * Confirms a movement. A receipt whose paper Files has booked is asked about first: another delivery is booked; of the same
  * one the draft goes, since its goods are in stock. Closed without an answer it stays a draft, and the refusal is thrown.
+ * Answers what happened, as a key of the words to say it with.
  */
-export async function confirmMovement(id: string, body: { createCount?: boolean }): Promise<void> {
+export async function confirmMovement(id: string, body: { createCount?: boolean }): Promise<'common.completedSuccessfully' | 'warehouse.paperBooked.deleted'> {
   try {
     await confirm(id, body)
   } catch (e: any) {
@@ -21,7 +22,8 @@ export async function confirmMovement(id: string, body: { createCount?: boolean 
     const says = await new Promise<DeliveryAnswer>((resolve) => { paperBooked.value = { deliveries: said.deliveries, answer: resolve } })
     paperBooked.value = null
     if (says === 'another') await confirm(id, { ...body, anotherDelivery: true })
-    else if (says === 'same') await deleteMovement(id)
+    else if (says === 'same') { await deleteMovement(id); return 'warehouse.paperBooked.deleted' }
     else throw e
   }
+  return 'common.completedSuccessfully'
 }
