@@ -20,6 +20,7 @@ import { weighJson } from 'services/http/json-weight'
 import { SESSION_COOKIE } from 'services/biz/session-token'
 import { verifyDesktopToken } from 'services/biz/desktop/desktop.service'
 import { verifyNodeToken } from 'services/biz/node/node.service'
+import { clientIp } from '../auth/client-ip.js'
 import { verifyToken } from '../auth/verify-token.js'
 import { addressLabel } from '../tunnel/router.js'
 
@@ -100,14 +101,18 @@ function answer(e: BodyRefusedError): Response {
 /**
  * A share of memory that requests take in turn. One caller has at most half of it while others ask, and what is larger
  * than the whole of it is let in alone: a request is never refused for being the largest, only for waiting too long.
- * The line has an end too: Bun takes a body in while its request waits, so those that wait hold memory as well.
+ *
+ * The line has an end too: Bun takes a body in while its request waits, so those that wait hold memory as well. It is
+ * counted for each caller ({@link callerOf}): who has half a share waiting already is refused the next, and nobody else
+ * is, however much one sends. All that wait together are four shares at most.
  */
 export class Share {
   private held = 0
   private readonly of = new Map<string, number>()
   private readonly line: Array<{ take: number; who: string; go: () => void }> = []
-  /** What all that wait would take. */
+  /** What all that wait would take, and each caller of them. */
   private waiting = 0
+  private readonly waitingOf = new Map<string, number>()
 
   constructor(readonly total: number, readonly waitMs = 120_000) {}
 
@@ -122,24 +127,33 @@ export class Share {
     this.of.set(who, (this.of.get(who) ?? 0) + take)
   }
 
+  private waits(take: number, who: string): void {
+    this.waiting += take
+    const theirs = (this.waitingOf.get(who) ?? 0) + take
+    if (theirs > 0) this.waitingOf.set(who, theirs)
+    else this.waitingOf.delete(who)
+  }
+
   /** Waits for `bytes`, and answers how to give them back. `waiting` is called where it has to wait. */
   async take(bytes: number, who: string, waiting?: () => void): Promise<() => void> {
     const take = Math.min(bytes, this.total)
     if (this.line.length === 0 && this.fits(take, who) === 'yes') this.give(take, who)
     else {
-      // One may always wait, however large; more than twice the share does not.
-      if (this.line.length > 0 && this.waiting + take > 2 * this.total) throw busy()
+      // One of each caller may wait, however large.
+      const theirs = this.waitingOf.get(who) ?? 0
+      if (theirs > 0 && theirs + take > this.total / 2) throw busy()
+      if (this.waiting > 0 && this.waiting + take > 4 * this.total) throw busy()
       waiting?.()
       await new Promise<void>((resolve, reject) => {
         const me = { take, who, go: () => { clearTimeout(timer); resolve() } }
         const timer = setTimeout(() => {
           this.line.splice(this.line.indexOf(me), 1)
-          this.waiting -= take
+          this.waits(-take, who)
           this.next()
           reject(busy())
         }, this.waitMs)
         this.line.push(me)
-        this.waiting += take
+        this.waits(take, who)
         this.next()
       })
     }
@@ -163,7 +177,7 @@ export class Share {
       if (fits === 'full') return
       if (fits === 'theirs') { i++; continue }
       this.line.splice(i, 1)
-      this.waiting -= one.take
+      this.waits(-one.take, one.who)
       this.give(one.take, one.who)
       one.go()
     }
@@ -183,7 +197,8 @@ const strangers = { reading: new Share(32 * MIB, 10_000), parsed: new Share(64 *
 /** Under these a request takes no place in line: a sale and a sign-in never do. */
 const SMALL_BODY = 64 * KIB
 const SMALL_WEIGHT = 1 * MIB
-const USUAL_WEIGHT = 16 * MIB
+/** A document of some 650 lines, each with how its price came about: it waits for no import, and for no larger one. */
+const USUAL_WEIGHT = 32 * MIB
 /**
  * What a route makes of one object: a document of the database, checked and written. Measured with an invoice of 10,000
  * lines and a contact of 60,000 addresses in a server of 2 GiB (2026-12-28): 7.5 and 9 KB each, all of it together.
@@ -299,13 +314,18 @@ const tokensOf = (request: Request): string[] =>
 const hasToken = (request: Request) => tokensOf(request).length > 0
 
 /**
+ * The caller: the one whom the shares and their lines are counted for. A person, in all their organisations together and on
+ * every device they are signed in on; a till or a shop's server where it speaks for itself, with its own token. ⚠ Never the
+ * organisation: a colleague who sends twenty files must not cost the till its sale. And with no token the address it comes
+ * from, which the front writes.
+ *
  * Who signed this request's token, or null. The signature alone, for the size of a body and nothing else: whether the
  * session still holds and what it may do is the route's own question, asked after this as before.
  */
-async function signer(request: Request): Promise<string | null> {
+async function callerOf(request: Request): Promise<string | null> {
   for (const token of tokensOf(request)) {
     const session = await verifyToken(token)
-    if (session) return String(session.id ?? session.iid ?? 'session')
+    if (session) return String(session.iid ?? session.id ?? 'session')
     const desktop = verifyDesktopToken(token)
     if (desktop) return `desktop:${desktop.desktopId}`
     const node = verifyNodeToken(token)
@@ -329,7 +349,7 @@ async function admit(request: Request, waiting: () => void): Promise<() => void>
   let limits = path === WEBHOOK ? { ...ANONYMOUS, bytes: MIB } : ANONYMOUS
   let who: string | null = null
   const ask = async () => {
-    who = await signer(request)
+    who = await callerOf(request)
     if (!who) return
     limits = IMPORT_ROUTES.some(r => r.test(path)) ? IMPORTS : LIST_ROUTES.some(r => r.test(path)) ? LISTS : SIGNED
     if (file) limits = { ...limits, bytes: FILE_BYTES }
@@ -346,8 +366,9 @@ async function admit(request: Request, waiting: () => void): Promise<() => void>
   try {
     const expected = length ?? limits.bytes
     const line = who ? (file || expected > SIGNED.bytes ? files : documents) : strangers.reading
+    const caller = who ?? `address:${clientIp(Object.fromEntries(request.headers)) ?? ''}`
     const takeBody = async (bytes: number) => {
-      if (bytes > SMALL_BODY) back.push(await line.take(bytes, who ?? 'stranger', waiting))
+      if (bytes > SMALL_BODY) back.push(await line.take(bytes, who ?? caller, waiting))
     }
     if (file) {
       // A form or a file is read by its route, if at all: its place is taken for as long as the route works on it.
@@ -388,7 +409,7 @@ async function admit(request: Request, waiting: () => void): Promise<() => void>
     back.push(() => { bytes = new Uint8Array() }) // the request object may outlive its answer
     if (work > SMALL_WEIGHT) {
       const share = !who ? strangers.parsed : work > USUAL_WEIGHT ? parsed.large : parsed.usual
-      const place = await share.take(work, who ?? 'stranger', waiting)
+      const place = await share.take(work, who ?? caller, waiting)
       back.push(place)
       if (work > COLLECT_AFTER) back.push(collect)
     }

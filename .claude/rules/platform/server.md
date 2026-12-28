@@ -59,8 +59,10 @@ objects: a route makes a row of each, 8 to 9 KB.
   header's (a token has `TOKEN_MAX`), a BSON document (`bsonKeysTooHeavy`).
 - ⚠ The gate stands only on the listening server: a test that builds its own app from `createApiApp` does not have it.
 - The costs are the engine's: **measure them again when Bun is raised** (the rows are in `unit/json-weight.test.ts`).
-- Large bodies wait for their turn (`Share`), documents, files and strangers each in a line of their own; a 503
-  `server_busy` was never run. Whoever holds a place among the parsed never waits for one among the bodies.
+- Large bodies wait for their turn (`Share`), documents, files and strangers each in a line of their own, counted for each
+  caller: a person, a till, a shop's server, never the organisation. A 503 `server_busy` was never run. ⚠ What holds a
+  body past its answer (a timer, a promise, a listener) is a leak that no single request shows: send many in a row. And
+  never `Bun.gc(true)` in a request: it stops everybody. Whoever holds a place among the parsed never waits for one among the bodies.
 
 ## Auth Pattern
 
