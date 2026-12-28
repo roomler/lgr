@@ -73,3 +73,11 @@ export function restartLine(n: NightRestart | null | undefined, t: Translate): s
   if (!n.alarm) return waits
   return `${waits} · ${n.byWindows ? t('servers.restartAlarmWindows', { n: n.blockedNights }) : t('servers.restartAlarm', { n: n.blockedNights })}`
 }
+
+/**
+ * FR-20.140: the answers of 5xx since the server's update by a handover, beside the hour before it, while the version before's
+ * server still runs it. For a person to read: a broken report asked again and again is no reason to go back.
+ */
+export function errorsLine(e: { sinceHandover: number; secs: number; hourBefore: number } | null | undefined, t: Translate): string | null {
+  return e ? t('servers.errorAnswers', { n: e.sinceHandover, hours: Math.max(1, Math.ceil(e.secs / 3600)), before: e.hourBefore }) : null
+}

@@ -6324,6 +6324,7 @@
     "updateAlarm": "kept out by open tills for {n} nights",
     "updateFailing": "{version} fails to install: {error}",
     "updateNextTry": "next try {when}",
+    "errorAnswers": "{n} server errors in the {hours} h since the update, {before} in the hour before it",
     "restartAlarm": "replaced system libraries wait for the night restart, kept out by open tills for {n} nights",
     "restartAlarmWindows": "a restart of the machine by Windows has waited for {n} nights",
     "cloneAlarm": "Clone alarm",

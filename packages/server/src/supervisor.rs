@@ -514,6 +514,13 @@ pub fn api_watch_line(status: &serde_json::Value) -> Option<String> {
     Some(format!("  api      {serving}, {exits} exits since the start{watched}"))
 }
 
+/// FR-20.140: `lgr-server status`'s line for the 5xx answers since a handover; none without one.
+pub fn error_answers_line(status: &serde_json::Value) -> Option<String> {
+    let e = &status["errorAnswers"];
+    let (n, secs, before) = (e["sinceHandover"].as_u64()?, e["secs"].as_u64()?, e["hourBefore"].as_u64()?);
+    Some(format!("  errors   {n} answers of 5xx in the {} min since the handover, {before} in the hour before it", secs / 60))
+}
+
 /// Whether the API's status says it serves: its own `ok`, which a stopping API says `false`.
 fn says_it_serves(answer: &anyhow::Result<(u16, String)>) -> bool {
     match answer {
@@ -1274,6 +1281,8 @@ impl Supervisor {
             // B52 (row 83): the requests on their way to the API and not answered yet, and how long the longest is. Null
             // with no ingress.
             "onTheWay": self.way.lock().unwrap().as_ref().map(|w| serde_json::json!({ "count": w.on_the_way(), "longestMs": w.longest_on_the_way().map(|t| t.as_millis() as u64) })),
+            // FR-20.140: the 5xx answers of the version handed over to, beside the hour before it ([`crate::ingress::Way::error_answers`]).
+            "errorAnswers": self.way.lock().unwrap().as_ref().map_or(serde_json::Value::Null, |w| w.error_answers()),
             // #356: another machine claiming this server's LAN address (null off Linux).
             "addressCheck": crate::arp::status(),
             // B44: the API's exits and time not served since the switch, and whether the version that
@@ -1346,13 +1355,14 @@ impl Supervisor {
         let (running, front, before) = taken.adopt();
         let port = front.port;
         let (serving, way) = (self.serving.clone(), self.way.lock().unwrap().clone());
+        let another = self.home.lock().unwrap().as_ref().is_none_or(|(home, _)| *home != version);
         let serves = Box::new(move || {
             serving.handed_over(api, paths);
             if let Some(way) = way {
                 way.send_to(front.port, &front.secret);
+                way.handed_over(another);
             }
         });
-        let another = self.home.lock().unwrap().as_ref().is_none_or(|(home, _)| *home != version);
         let (kept, is_kept) = tokio::sync::oneshot::channel();
         if let Err(mpsc::error::SendError(Ctl::Adopt(back))) = keeper.send(Ctl::Adopt(Box::new(Adopted { running, spec, serves, kept, another, _before: before }))).await {
             back.running.kill().await;
@@ -2206,6 +2216,9 @@ mod tests {
         assert_eq!(api_watch_line(&serde_json::json!({ "apiWatch": { "exits": 0 } })).as_deref(), Some("  api      not served yet, 0 exits since the start; under watch: unknown"));
         assert_eq!(api_watch_line(&serde_json::json!({ "apiWatch": null })), None);
         assert_eq!(api_watch_line(&serde_json::json!({})), None);
+        let errors = serde_json::json!({ "errorAnswers": { "sinceHandover": 3, "secs": 7260, "hourBefore": 1 } });
+        assert_eq!(error_answers_line(&errors).as_deref(), Some("  errors   3 answers of 5xx in the 121 min since the handover, 1 in the hour before it"));
+        assert_eq!((error_answers_line(&serde_json::json!({ "errorAnswers": null })), error_answers_line(&serde_json::json!({}))), (None, None));
     }
 
     /// B44: the word the tills' turn reads. Under watch until the API has served its clean time with
@@ -2531,9 +2544,10 @@ mod tests {
         w.looked(290, true);
         w.asked_to_stop(290, API_GRACE);
         w.stop_ended(291);
+        w.looked(290 + 180, false);
         w.looked(291 + 180, false);
         w.looked(291 + 181, true);
-        w.looked(291 + 192, true);
+        w.looked(291 + 240, true);
         assert!(w.under_watch());
     }
 

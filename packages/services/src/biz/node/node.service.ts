@@ -596,6 +596,12 @@ function sanitizeNightRestart(v: any, at: Date) {
   return { pending: true, since: when(v.since, at), waiting: str(v.waiting, 160), blockedNights: num(v.blockedNights, 1e5), alarm: bool(v.alarm) }
 }
 
+/** FR-20.140: the 5xx answers of a version its master handed over to, for how long, and those of the hour before. Shown, and no alarm. */
+function sanitizeErrorAnswers(v: any) {
+  const [sinceHandover, secs, hourBefore] = [num(v?.sinceHandover, 1e9), num(v?.secs, 1e10), num(v?.hourBefore, 1e9)]
+  return sinceHandover === undefined || secs === undefined || hourBefore === undefined ? undefined : { sinceHandover, secs, hourBefore }
+}
+
 /**
  * FR-20.20 (plan step P1-8e): what a master says about its own updates, kept for the Servers page:
  * what runs, what waits, why, and the alarm after seven windows kept out by open tills.
@@ -655,6 +661,7 @@ export function sanitizeHealth(frame: any, at = new Date()): Record<string, unkn
     // open tills keep out (an alarm after seven nights).
     address: sanitizeAddress(frame?.address, at),
     nightRestart: sanitizeNightRestart(frame?.nightRestart, at),
+    errorAnswers: sanitizeErrorAnswers(frame?.errorAnswers),
     // FR-20.82 (P3-6b): where its LAN ingress answers, and the pin of its CA: what a re-point names
     // for an org's desktops when the org moves here. Kept only in the shape a desktop would take.
     lan: typeof frame?.lan?.url === 'string' && LAN_URL.test(frame.lan.url) && typeof frame?.lan?.caFingerprint === 'string' && CA_PIN.test(frame.lan.caFingerprint)
@@ -768,6 +775,7 @@ export function nodeToWire(n: any) {
           nightRestart: n.health.nightRestart
             ? { since: n.health.nightRestart.since, waiting: n.health.nightRestart.waiting, blockedNights: n.health.nightRestart.blockedNights, alarm: !!n.health.nightRestart.alarm }
             : undefined,
+          errorAnswers: n.health.errorAnswers,
         }
       : null,
   }

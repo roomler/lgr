@@ -698,6 +698,8 @@ word and its clock, never the seconds the API says it is up. A supervisor that s
 The supervisor also counts the 5xx answers the ingress passed since the handover, beside the hour
 before it. The status and the cloud's page of the node show both. That count is for people, and no
 rule goes back on it: one broken report asked again and again would throw out a good version.
+Built (FR-20.140): `ingress.rs#ErrorAnswers`, the status's `errorAnswers`, a line of `lgr-server status`, and the servers' pages of
+lgrai.app. It counts the API's own answers, never the ingress's, and ends with the restart that follows or a way back.
 
 **After the five clean minutes, until the restart that follows**, the supervisor goes on counting
 the new API's exits and the minutes it does not serve, by the same numbers. The version is not

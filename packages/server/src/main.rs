@@ -980,6 +980,9 @@ fn real_main(cli: Cli) -> Result<i32> {
                 if let Some(line) = supervisor::api_watch_line(&status) {
                     println!("{line}");
                 }
+                if let Some(line) = supervisor::error_answers_line(&status) {
+                    println!("{line}");
+                }
                 // #370: a library the server runs on was replaced, and the restart that runs the new one. #356: another
                 // machine claiming this server's LAN address.
                 for line in [night_restart::status_line(&status["nightRestart"]), arp::status_line(&status["addressCheck"])].into_iter().flatten() {

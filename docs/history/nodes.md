@@ -4494,6 +4494,9 @@ The first review of the switch by a handover found two ways to harm a shop, befo
 - A way back whose run ended before the service's pointer moved wakes another run. A start that takes over three minutes after a power
   cut is not stopped and begun again. A clock set back leaves nothing out of a drain.
 
+The answers of 5xx since a handover are counted beside the hour before it, for `lgr-server status` and the servers' pages of lgrai.app.
+A person reads them; no rule acts on them.
+
 ## The way back is the handover in reverse, and the supervisor's own watch (2026-12-28, FR-20.140, B53 step 3, #1284)
 
 A version switched to by a handover was gone back from by a restart. Now the version before's API stands by, takes over and is named
@@ -4509,7 +4512,7 @@ by the service again with nothing stopped, as long as the supervisor that runs i
 
 Proven with the helper's own code against a supervisor that runs, over its real pipe or socket, with two real processes for APIs
 (`helper/tests/by_handover_pipe.rs`). Before that test the pipe's two asks had never run. No shop sees it: no supervisor says the word
-of #1285. Not built: the count of 5xx answers, and a person's way back by a handover (row 56).
+of #1285. Not built: a person's way back by a handover (row 56).
 
 ## The update helper switches by a handover (2026-12-27, FR-20.138, B53 step 2, #1284)
 

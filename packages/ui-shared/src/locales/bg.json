@@ -6324,6 +6324,7 @@
     "updateAlarm": "{n} нощи задържано от отворени каси",
     "updateFailing": "{version} не се инсталира: {error}",
     "updateNextTry": "нов опит {when}",
+    "errorAnswers": "{n} сървърни грешки за {hours} ч от обновяването, {before} в часа преди него",
     "restartAlarm": "заменени системни библиотеки чакат нощния рестарт, задържан от отворени каси {n} нощи",
     "restartAlarmWindows": "рестартиране на машината от Windows чака от {n} нощи",
     "cloneAlarm": "Аларма за клонинг",

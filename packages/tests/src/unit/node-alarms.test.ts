@@ -163,6 +163,13 @@ describe('what lgrai.app keeps of a health frame for them (P3-8)', () => {
     expect((sanitizeHealth({ update: { state: 'installing', available: '0.1.913' } }, at) as any).update).toEqual({ state: 'installing', available: '0.1.913' })
   })
 
+  it('the 5xx answers since a handover: whole and bounded, or not at all (FR-20.140)', () => {
+    const said = (errorAnswers: unknown) => (sanitizeHealth({ errorAnswers }, new Date()) as any).errorAnswers
+    expect(said({ sinceHandover: 3, secs: 7200, hourBefore: 1, path: '/api/x' })).toEqual({ sinceHandover: 3, secs: 7200, hourBefore: 1 })
+    expect(said({ sinceHandover: 1e12, secs: 0, hourBefore: 0 })).toEqual({ sinceHandover: 1e9, secs: 0, hourBefore: 0 })
+    for (const none of [null, undefined, {}, { sinceHandover: 3 }, { sinceHandover: 'x', secs: 1, hourBefore: 1 }]) expect(said(none)).toBeUndefined()
+  })
+
   it('the night restart: only while something waits, its count bounded (#373)', () => {
     const at = new Date('2026-10-30T02:00:00Z')
     const h: any = sanitizeHealth({ nightRestart: { pending: true, since: '2026-10-22T07:00:00Z', waiting: 'waits: 2 POS session(s) open', blockedNights: 7, alarm: true, libraries: ['/usr/lib/libssl.so.3'] } }, at)

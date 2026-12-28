@@ -6,7 +6,7 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { formatDateTime } from 'ui-shared/format'
-import { addressIsWrong, addressLine, restartLine } from '../../../web/src/modules/portal/views/settings/server-lines'
+import { addressIsWrong, addressLine, errorsLine, restartLine } from '../../../web/src/modules/portal/views/settings/server-lines'
 
 const LANGUAGES = ['en', 'bg', 'de', 'mk'] as const
 
@@ -116,6 +116,17 @@ describe('a server\'s own status page (FR-20.130)', () => {
     expect(addressIsWrong({ on: true, notUsed: null, conflict: { ...old, current: false } })).toBe(false)
     expect(addressIsWrong({ on: true, conflict: null })).toBe(false)
     expect(addressIsWrong(null)).toBe(false)
+  })
+
+  it('says the 5xx answers since an update beside the hour before it, and nothing without one (FR-20.140)', () => {
+    for (const locale of LANGUAGES) {
+      const t = wordsOf(locale)
+      const line = errorsLine({ sinceHandover: 31, secs: 7201, hourBefore: 17 }, t)!
+      for (const n of ['31', '3', '17']) expect(line).toContain(n)
+      expect(line).not.toContain('{')
+      expect(errorsLine({ sinceHandover: 0, secs: 0, hourBefore: 0 }, t)).toBe(t('servers.errorAnswers', { n: 0, hours: 1, before: 0 }))
+      expect(errorsLine(undefined, t)).toBeNull()
+    }
   })
 
   it('says since when a restart waits only where that is known', () => {

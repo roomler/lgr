@@ -132,6 +132,7 @@ async fn two_processes_an_update_and_its_way_back_over_the_pipe_stop_nothing() {
     let (made, asked) = s.goes_back().await;
     assert!(made);
     assert_eq!(asked, ["state: 1.0.0 runs", "stand-by 1.0.0", "hand-over", "point-service 1.0.0"]);
+    assert!(s.shop.sup.status()["errorAnswers"].is_null(), "its own version serves again");
     s.serves(BEFORE).await;
     assert_eq!((s.starts(BEFORE), s.starts(NEW)), (2, 1));
     s.shop.sup.shutdown().await;
