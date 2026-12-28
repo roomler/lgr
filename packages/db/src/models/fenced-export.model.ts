@@ -87,6 +87,8 @@ export interface IFencedExport {
     holder?: string
     /** Where the last pass stood: its phase, and how many of that phase's documents are done. */
     at?: { phase: number; n: number }
+    /** How many of the export's files the reading that puts them apart has gone through (#1690); null once they all are. */
+    apart?: number | null
     startedAt?: Date
     doneAt?: Date
     /** Per outcome and reason, how many documents. */
@@ -123,6 +125,7 @@ const fencedExportSchema = new Schema<IFencedExport>(
       leaseUntil: Date,
       holder: String,
       at: { type: new Schema({ phase: Number, n: Number }, { _id: false }), default: undefined },
+      apart: Number,
       startedAt: Date,
       doneAt: Date,
       counts: { type: Schema.Types.Mixed },

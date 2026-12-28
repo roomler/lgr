@@ -5,7 +5,7 @@ import { DocFile, AuditLog } from 'db/models'
 import { config } from 'config'
 import { storeDocument, storeDocuments, getVersions, listDocuments, parseDocMeta, batchDocDate } from 'services/biz/files/doc-store.service'
 import { join } from 'path'
-import { existsSync, readdirSync, rmSync } from 'fs'
+import { existsSync, readdirSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 
 let TMP: string
@@ -130,6 +130,23 @@ describe('Files — a re-upload that CHANGED, versus one that did not', () => {
       },
     })
   }
+
+  it('the same bytes put a document\'s missing file back in its place, and nothing else of it changes (#1690)', async () => {
+    const org = await createTestOrg()
+    const [orgId, userId] = [String(org._id), String((await createTestUser(org._id))._id)]
+    const file = () => fakeFile('invoicem_3000703691.pdf', 'as it was')
+    const first = await storeDocument(orgId, userId, file(), { docDate: '2026-10-27' })
+    const at = join(TMP, ...first.docFile.currentPath.split('/'))
+    rmSync(at)
+    // Uploaded under another day: the document says where its file belongs.
+    const again = await storeDocument(orgId, userId, file())
+    expect(again).toMatchObject({ isNew: false, duplicate: false, updated: false, restored: true })
+    expect(readFileSync(at, 'utf8')).toBe('as it was')
+    const [doc, more] = await DocFile.find({ orgId }).lean()
+    expect(more).toBeUndefined()
+    expect(doc).toMatchObject({ version: 1, docDate: '2026-10-27', currentPath: first.docFile.currentPath })
+    expect(await storeDocument(orgId, userId, file())).toMatchObject({ duplicate: true, restored: false })
+  })
 
   it('an identical re-upload is a duplicate and changes nothing', async () => {
     const org = await createTestOrg(); const user = await createTestUser(org._id)

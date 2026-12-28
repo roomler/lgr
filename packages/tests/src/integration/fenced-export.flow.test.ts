@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import zlib from 'node:zlib'
@@ -521,6 +521,9 @@ describe('the fenced export (FR-20.84)', () => {
     await asGlobal(() => receiveFencedChunk(NODE, moveId, { offset: 0, size: kept.size, sha256: kept.sha256 }, new Uint8Array(10)))
     await NodeState.updateOne({ _id: `move:${moveId}` }, { $set: { value: { phase: 'refused_by_global', at: new Date() } } })
     expect(await fencedSentOf(s.orgId)).toMatchObject({ state: 'refused', size: kept.size })
+    // Killed once it was made and before that was noted: the first export stays the one kept (`.whole`).
+    renameSync(local, `${local}.whole`)
+    writeFileSync(local, 'the smaller one, not noted yet')
     // This version makes it again, smaller, and it is taken. The first one stays beside it.
     expect(await moveWorkerTick(new Date(), fetchImpl)).toBe(1)
     expect(await fencedSentOf(s.orgId)).toMatchObject({ state: 'sending', leftOut: { files: 1, bytes: 3000 } })

@@ -305,7 +305,7 @@ const showsPrices = computed(() => analysisLines.value.some(l => l.price != null
 const unmatchedCount = computed(() => analysisLines.value.filter((l: any) => !l.matched).length)
 
 function outcomeColor(o: string) {
-  if (o === 'created') return 'success'
+  if (o === 'created' || o === 'restored') return 'success'
   if (o === 'duplicate') return 'grey'
   return 'warning' // overwrote vN
 }

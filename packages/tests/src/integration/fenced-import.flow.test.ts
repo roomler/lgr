@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
@@ -687,6 +687,59 @@ describe('the audited import of a fenced export (FR-20.84)', () => {
       for (const id of [w.ids.invoice50, w.ids.cashSale, w.ids.paid52]) expect(await StockMovement.countDocuments({ invoiceId: id })).toBe(1)
       expect(await stockOf(w.oid, w.bolt._id, w.wh._id)).toBe(10 - 2 - 1 - 1 + 5)
     }, 60_000)
+
+    /** `n` documents with a file each of `bytes`, at the site and in its export; `stay` more whose files are on no disk. */
+    const papers = (n: number, bytes: number, stay = 0) => (r: any) => ({ docfiles: Array.from({ length: n + stay }, (_, i) => {
+      const currentPath = `${String(r.orgId)}/docs/2026-10-27/paper-${String(i).padStart(3, '0')}.jpg`
+      if (i < n) {
+        mkdirSync(dirname(join(root, 'site', ...currentPath.split('/'))), { recursive: true })
+        writeFileSync(join(root, 'site', ...currentPath.split('/')), randomBytes(bytes))
+      }
+      return { _id: oid(), orgId: r.orgId, docType: 'invoice', docNumber: `p${i}`, docDate: '2026-10-27', originalName: `paper-${i}.jpg`, currentPath, currentChecksum: 'x', version: 1, mimeType: 'image/jpeg', size: bytes, status: 'uploaded', uploadedAt: r.at }
+    }) })
+    /** Every file of the org on lgrai.app but the export itself, by its path and sha256. */
+    const onDisk = (orgId: string) => Object.fromEntries((readdirSync(join(root, 'global', orgId), { recursive: true, withFileTypes: true }) as any[])
+      .filter(e => e.isFile() && !String(e.name).startsWith('fenced-')).map(e => join(e.parentPath, e.name))
+      .map(f => [f.split(orgId)[1]!.replaceAll('\\', '/'), sha(readFileSync(f))]).sort())
+    const atSite = (orgId: string, n: number) => Array.from({ length: n }, (_, i) => `/docs/2026-10-27/paper-${String(i).padStart(3, '0')}.jpg`).map(p => [p, sha(readFileSync(join(root, 'site', orgId, ...p.slice(1).split('/'))))])
+    const beside = (w: { orgId: string }) => readdirSync(join(root, 'global', w.orgId, 'docs', 'fenced')).filter(f => !f.endsWith('.zst') && !f.endsWith('.left-out.jsonl'))
+
+    it('reads the files of the export once, whatever the passes: a later one takes nothing from them again (#1690)', async () => {
+      const w = await world({ more: papers(12, 200_000, 3) })
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      const placed = () => FencedImportItem.countDocuments({ exportId: w.ex._id, coll: 'docfiles' })
+      for (let i = 0; i < 60 && !(await placed()); i++) await fencedImportTick(new Date(), 1)
+      expect(await placed()).toBe(1)
+      // The files' part of the export can be read no more; its documents, before it, can.
+      const path = fencedExportPath(w.orgId, String(w.ex.moveId))
+      truncateSync(path, 1_000_000)
+      let passes = 0
+      for (; (await fencedImportTick(new Date(), 1)) && passes < 60; passes++);
+      expect(passes).toBeGreaterThan(10)
+      expect((await FencedExport.findById(w.ex._id).lean() as any).import).toMatchObject({ state: 'done' })
+      expect(Object.entries(onDisk(w.orgId)).filter(([p]) => p.includes('paper-'))).toEqual(atSite(w.orgId, 12) as any)
+      expect(await FencedImportItem.countDocuments({ exportId: w.ex._id, coll: 'docfiles', reason: 'without_file' })).toBe(3)
+      expect(beside(w)).toEqual([])
+    }, 120_000)
+
+    it('the review says how many of its documents an import has done (#1690)', async () => {
+      const w = await world({ more: papers(4, 1000) })
+      expect((await fencedExportsOf(w.orgId))[0]!.import).toBeNull()
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      const of = (await fencedExportsOf(w.orgId))[0]!.summary!
+      const seen: number[] = []
+      for (let i = 0; i < 60; i++) {
+        const { import: at } = (await fencedExportsOf(w.orgId))[0]! as any
+        expect(at.progress.of).toBe(of.documents + of.deleted)
+        seen.push(at.progress.done)
+        if (at.state === 'done') break
+        await fencedImportTick(new Date(), 1)
+      }
+      expect(seen[0]).toBe(0)
+      expect(new Set(seen).size).toBeGreaterThan(5)
+      expect(seen).toEqual([...seen].sort((a, b) => a - b))
+      expect(seen.at(-1)).toBe(of.documents + of.deleted)
+    }, 120_000)
 
     it('before the import the review says it already of a draft', async () => {
       let draft: any

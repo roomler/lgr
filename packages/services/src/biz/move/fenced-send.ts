@@ -9,12 +9,15 @@ import { NodeState, OrgHome } from 'db/models'
 import { thisNode } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { exportFrom } from './export-wait.js'
+import { isNoRoom, leftOutOf, type LeftOutFile } from './fenced-files.js'
 import { FENCED_CHUNK, fencedExportPath, fencedLimits, writeFencedExport, type LeftOut } from './fenced-export.service.js'
 import { isIdShape, oid, phaseOf, refuseMalformed, setPhase, type Call, type MoveView, type Phase } from './move-worker.service.js'
 
 const exportKey = (moveId: string) => `fenced-export:${moveId}`
 /** At most this many chunks of an export a tick: the link is the shop's, and other work waits. */
 const CHUNKS_PER_TICK = 16
+/** A disk without room for the export is tried again after this long: each try reads every document. */
+const ROOM_WAIT_MS = 10 * 60_000
 
 /**
  * FR-20.84 (P3-6e): once fenced, everything this server captured above the cutoff, exported for
@@ -24,7 +27,7 @@ const CHUNKS_PER_TICK = 16
  * holds everything the org wrote here (`exportFrom`).
  *
  * #1690: one made before exports had a size limit, and larger than lgrai.app takes, is made again: with every document, and the
- * newest files that fit. The first one stays beside it (`.whole`).
+ * newest files that fit. The first one stays beside it (`.whole`). A disk without room for the export is said on this server's page.
  */
 export async function exportFenced(call: Call, m: MoveView, at: Phase | null, now: Date): Promise<boolean> {
   // K9: both ids name the export's file here and its address on lgrai.app: first their shape.
@@ -43,11 +46,19 @@ export async function exportFenced(call: Call, m: MoveView, at: Phase | null, no
   if (home?.state !== 'fenced' || home.epoch !== m.epochTo) return false
   const path = fencedExportPath(m.orgId, m.id)
   if (!kept?.sha256 || outgrown) {
+    if (kept?.noRoom && now.getTime() - new Date(kept.at).getTime() < ROOM_WAIT_MS) return false
     const from = kept?.everything ? 'everything' : await exportFrom(mongoose.connection.db!, m, at, home.since, now)
     if (!from) return false
-    if (outgrown && existsSync(path)) await rename(path, `${path}.whole`)
+    // ⚠ Once: after a kill the one in its place is the smaller one already, and the first one is the evidence.
+    if (outgrown && existsSync(path) && !existsSync(`${path}.whole`)) await rename(path, `${path}.whole`)
     const everything = from === 'everything'
-    const w = await writeFencedExport(mongoose.connection.db!, { orgId, nodeId: thisNode(), moveId: m.id, cutoff: m.fenceCutoff ?? 0, journalEpoch: m.fenceJournalEpoch, everything }, path)
+    const w = await writeFencedExport(mongoose.connection.db!, { orgId, nodeId: thisNode(), moveId: m.id, cutoff: m.fenceCutoff ?? 0, journalEpoch: m.fenceJournalEpoch, everything }, path).catch(async (e) => {
+      if (!isNoRoom(e)) throw e
+      await NodeState.updateOne({ _id: exportKey(m.id) }, { $set: { value: { ...kept, orgId: m.orgId, ...(everything ? { everything } : {}), noRoom: e.bytes, at: now } } }, { upsert: true })
+      logger.error({ orgId: m.orgId, moveId: m.id, bytes: e.bytes }, 'Fenced export: this server\'s disk has no room for it; it is tried again')
+      return null
+    })
+    if (!w) return false
     const value = { orgId: m.orgId, fits: true, ...(everything ? { everything } : {}), ...(w.leftOut ? { leftOut: w.leftOut } : {}), sha256: w.sha256, size: w.size, documents: w.documents, deleted: w.deleted, files: w.files, missingFiles: w.missingFiles, at: new Date() }
     await NodeState.updateOne({ _id: exportKey(m.id) }, { $set: { value } }, { upsert: true })
     await setPhase(m.id, 'exported')
@@ -90,14 +101,27 @@ export async function exportFenced(call: Call, m: MoveView, at: Phase | null, no
 }
 
 /** What this server's page says of the export of what the org did here after lgrai.app took it over. */
-export interface FencedSent { state: 'sending' | 'sent' | 'refused'; size: number; documents: number; files: number; leftOut: LeftOut | null }
+export interface FencedSent { state: 'no_room' | 'sending' | 'sent' | 'refused'; size: number; documents?: number; files?: number; leftOut: LeftOut | null }
 
 /** The org's last export made here, null when there is none. One made before #1690 does not say whose it is. */
-export async function fencedSentOf(orgId: string): Promise<FencedSent | null> {
+const lastOf = async (orgId: string): Promise<{ moveId: string; value: any } | null> => {
   const row: any = await NodeState.findOne({ _id: /^fenced-export:/, 'value.orgId': orgId }).sort({ 'value.at': -1 }).lean()
-  if (!row) return null
-  const v = row.value
-  const phase = (await phaseOf(String(row._id).slice('fenced-export:'.length)))?.phase
+  return row ? { moveId: String(row._id).slice('fenced-export:'.length), value: row.value } : null
+}
+
+export async function fencedSentOf(orgId: string): Promise<FencedSent | null> {
+  const last = await lastOf(orgId)
+  if (!last) return null
+  const v = last.value
+  // The bytes it needs. What stays is known once it is made.
+  if (v.noRoom) return { state: 'no_room', size: v.noRoom, leftOut: null }
+  const phase = (await phaseOf(last.moveId))?.phase
   const state = phase === 'uploaded' ? 'sent' : phase === 'refused_by_global' ? 'refused' : 'sending'
   return { state, size: v.size, documents: v.documents, files: v.files, leftOut: v.leftOut ?? null }
+}
+
+/** Each file that did not fit that export. */
+export async function fencedLeftHere(orgId: string): Promise<LeftOutFile[]> {
+  const last = await lastOf(orgId)
+  return last && isIdShape(orgId) && isIdShape(last.moveId) ? leftOutOf(fencedExportPath(orgId, last.moveId)) : []
 }

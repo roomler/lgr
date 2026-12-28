@@ -7,7 +7,7 @@ import { MoveError, abortMove, currentMove, preflightMove, startMove } from 'ser
 import { preflightMoveBack, startMoveBack } from 'services/biz/move/move-back.service'
 import { preflightPromote, promote } from 'services/biz/move/promote.service'
 import { preflightReseed, startReseed } from 'services/biz/move/reseed.service'
-import { fencedExportsOf } from 'services/biz/move/fenced-export.service'
+import { fencedExportsOf, leftOutFilesOf } from 'services/biz/move/fenced-export.service'
 import { requestFencedImport } from 'services/biz/move/fenced-import.service'
 import { rewelcomeNode } from '../websocket/uplink.js'
 
@@ -185,6 +185,21 @@ export const moveController = new Elysia({ prefix: '/org/:orgId/moves' })
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
       return { exports: await fencedExportsOf(orgId) }
+    },
+    { isSignIn: true },
+  )
+
+  /** #1690: each file that did not fit that export and stayed on the server, for the list a person downloads. */
+  .get(
+    '/fenced-exports/:exportId/left-out',
+    async ({ params: { orgId, exportId }, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
+      try {
+        return { files: await leftOutFilesOf(orgId, exportId) }
+      } catch (e) {
+        return fail(status, e)
+      }
     },
     { isSignIn: true },
   )
