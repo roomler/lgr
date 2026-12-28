@@ -6625,12 +6625,42 @@
     "fenced": {
       "title": "What {name} did after it was replaced",
       "intro": "The server came back after lgrai.app's copy became the organization's home. Everything it wrote after the cutoff arrived here, unchanged, for review. None of it is written into the organization.",
+      "introLeftOut": "The server came back after lgrai.app's copy became the organization's home. Every document it wrote after the cutoff arrived here, unchanged, for review. Some of its files did not. None of it is written into the organization.",
+      "introRunning": "What this server wrote after the cutoff is being brought into the books now; the count below says how much of it is done.",
+      "introRunningLeftOut": "What this server wrote after the cutoff is being brought into the books now; the count below says how much of it is done. Some of its files did not arrive.",
+      "arrivalNoRoom": "lgrai.app's disk has no room for the rest of it. Nothing is lost: it is on the server, which sends the rest by itself once there is room.",
       "state": {
         "receiving": "Arriving: {pct}%",
         "received": "Arrived {when}",
-        "refused": "Refused: it is not what the server said it sent. It is kept here and on the server."
+        "refused": "Refused: it is not what the server said it sent. It is kept here and on the server.",
+        "tooLarge": "Not taken: {size}"
       },
       "counts": "Documents: {documents} · deleted: {deleted} · files: {files}",
+      "tooLarge": "The server came back after lgrai.app's copy became the organization's home. What it sent is more than lgrai.app takes, so nothing of it was taken. Nothing is lost: it is on the server. Update that server and leave it on. It then sends all its documents again, with the newest files that fit, and they arrive here.",
+      "leftOut": "Files that did not fit: {n}, {size} in all. They stay on the server's disk, and the list names each one.",
+      "leftOutHow": "To bring a document of Files over once the import is done: open it in Files on that server, download it, and upload it in Files here; the file takes its place in the document. An attachment or an earlier version cannot be brought back by an upload: the list says where it lies on the server's disk. Keep the server until you have those you need.",
+      "leftOutList": "List of these files",
+      "leftOutColumns": {
+        "name": "File",
+        "kind": "Kind",
+        "size": "Size (bytes)",
+        "path": "Where it lies on the server",
+        "here": "On lgrai.app",
+        "how": "How to bring it over"
+      },
+      "leftOutHere": {
+        "this": "This version",
+        "older": "An older version",
+        "another": "Another version",
+        "none": "No"
+      },
+      "leftOutWay": {
+        "upload": "Download it in Files on the server and upload it in Files on lgrai.app",
+        "newer": "Download it in Files on the server and upload it in Files on lgrai.app. If that makes a second document, remove the older one there",
+        "compare": "It was changed on lgrai.app too: compare the two first",
+        "disk": "Not by an upload: it lies on the server's disk, at this path",
+        "nothing": "Nothing to do"
+      },
       "missingFiles": "{n} files the server could not send",
       "everything": "The server's record of its changes was not complete, so it sent every document of the organization. A document deleted at the site may be missing from the deletions listed here: ask there what was deleted.",
       "collisions": "Numbers lgrai.app has since given to other documents: {n}. Each is resolved by a credit note and a new number, never by an edit.",
@@ -6659,6 +6689,9 @@
         "confirm": "Bring it in",
         "started": "lgrai.app is bringing it into the books",
         "running": "Bringing it into the books…",
+        "progress": "Documents: {done} of {of}",
+        "files": "Unpacking the files: {done} of {of}",
+        "noRoom": "lgrai.app's disk has no room for the files. Nothing is lost: the import goes on by itself once there is room.",
         "done": "In the books {when}",
         "counts": "Brought in: {broughtIn} · here already: {here} · for a person: {person} · not booked: {notBooked}",
         "label": "Import",
@@ -6695,6 +6728,7 @@
         "return_not_booked": "in the books; its goods did not come back into the stock, as the sale it cancels has no dispatch here"
       },
       "introImported": "The server came back after lgrai.app's copy became the organization's home. Everything it wrote after the cutoff arrived here unchanged; what could be was brought into the books, and the rest is listed for a person.",
+      "introImportedLeftOut": "The server came back after lgrai.app's copy became the organization's home. Every document it wrote after the cutoff arrived here unchanged, and some of its files did not. What could be was brought into the books, and the rest is listed for a person.",
       "show": {
         "person": "Needs a person: {n}",
         "all": "All: {n}"
@@ -7038,6 +7072,15 @@
       "noAnswer": "no answer",
       "byUnknown": "an administrator",
       "moving": "A move or a restore holds the organization now. Nothing can be removed until that has ended.",
+      "sent": {
+        "no_room": "This server's disk has no room for the export of what the organization did here after that: it needs {size}. Nothing is lost, and lgrai.app does not have it yet. Make room on the disk; the server tries again every 10 minutes.",
+        "no_room_there": "lgrai.app's disk has no room for all of what the organization did here after that: {size}. Nothing is lost: it is kept on this server, which sends the rest by itself once there is room there. Leave this server on.",
+        "sending": "What the organization did here after that is on its way to lgrai.app: {size}.",
+        "sent": "What the organization did here after that is on lgrai.app, where a person brings it into the books: {size}.",
+        "refused": "lgrai.app did not take what the organization did here after that: {size}. It is kept on this server's disk.",
+        "leftOut": "Every document went. Files that did not fit: {n}, {size} in all. They stay on this server's disk.",
+        "how": "To bring a document of Files over once the import on lgrai.app is done: open it in Files here, download it, and upload it in Files on lgrai.app; the file takes its place in the document. An attachment or an earlier version cannot be brought back by an upload: the list says where it lies on this server's disk. Keep this server until you have those you need."
+      },
       "fenced": "This server fenced the organization when lgrai.app's copy was promoted. An old copy left by a promotion cannot be removed on this page in this release.",
       "nothingHere": "Nothing of the organization is in this server's database.",
       "lastTitle": "The last removal",

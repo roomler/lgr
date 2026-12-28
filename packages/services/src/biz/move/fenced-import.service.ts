@@ -32,10 +32,8 @@
  * - ⚠ **One process at a time, and the write itself asks**: every transaction here first writes the import's own row under the
  *   name of the process that holds it (`Ctx.fence`). One that lost it to another changes nothing more, whatever it had checked before.
  */
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
 import type { ClientSession, mongo } from 'mongoose'
 import type { IStockMovement } from 'dal/entities'
 import { nodeRole } from 'config'
@@ -59,7 +57,8 @@ import { ensureSequenceAtLeast, isContinuousSeries } from '../sequence.service.j
 import { numberYear } from '../org-day.js'
 import { announceMovementConfirmed, confirmMovement, MovementClaimedError, unclaimedMovement } from '../warehouse.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
-import { fencedDocOf, fencedExportPath, fencedFileOf, fencedLines } from './fenced-export.service.js'
+import { fencedDocOf, fencedExportPath, fencedLines } from './fenced-export.service.js'
+import { dropApart, inPlace, intoPlace, isNoRoom, NotWholeError, putApart, type Apart } from './fenced-files.js'
 import { judgeLeft, legalDocOf, nameOf, namesOf, stockOfSale, unchanged, type LeftItem } from './fenced-judge.js'
 import { APPLIED, heldAtPromotion, keyOf, type HeldAtPromotion } from './promotion-held.service.js'
 import { moveCollections } from './move-bundle.js'
@@ -77,8 +76,10 @@ export const IMPORT_LEASE_MS = 2 * 60_000
 
 /** Documents looked up together. */
 const CHUNK = 500
-/** Rows that wait for their files together: the files are the export's last part and its largest, read once for all of them. */
-const FILE_CHUNK = 5_000
+/** A disk without room is tried again after this long. */
+const ROOM_WAIT_MS = 10 * 60_000
+/** The page hears this often how many files were put apart. */
+const SAY_MS = 2_000
 
 const MASTER = ['contacts', 'productcategories', 'products', 'warehouses', 'tags']
 /** In this order: what a sale names before the sale, a session before its sales, the files with their rows. */
@@ -91,7 +92,6 @@ const DEAD = new Set(['voided', 'cancelled', 'converted'])
 
 const oid = (v: unknown) => new mongoose.Types.ObjectId(String(v)) as unknown as ObjectId
 const db = () => mongoose.connection.db as any
-const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex')
 export { keyOf }
 
 export interface Outcome {
@@ -589,20 +589,22 @@ function fileOf(coll: string, doc: Doc): string | null {
   return local && typeof stored === 'string' ? normalizeStored(stored) : null
 }
 
-/** A document row and its bytes, put where the row says; a file there with other bytes is not overwritten. */
-async function importDocument(ctx: Ctx, coll: string, doc: Doc, content?: Buffer): Promise<Outcome> {
+/**
+ * A document row and its file, moved from where the export's files were put apart to where the row says; a file there with other
+ * bytes is not overwritten. ⚠ A pass killed after the move finds it in place, and nothing apart: it is in, as the row will say.
+ */
+async function importDocument(ctx: Ctx, coll: string, doc: Doc, apart: Apart | null): Promise<Outcome> {
   const rel = fileOf(coll, doc)
   let note: string | undefined
   // ⚠ Before its bytes: one deleted here leaves no file behind either.
   const gone = (await db().collection(coll).findOne({ _id: doc._id }, { projection: { _id: 1 } })) ? null : await deletedHere(ctx, coll, doc)
   if (gone) return gone
   if (rel) {
-    const abs = resolveStored(rel, ctx.orgId)
-    if (existsSync(abs)) {
-      if (content && sha(Buffer.from(await Bun.file(abs).arrayBuffer())) !== sha(content)) return skipped('file_conflict', `${rel} holds other bytes on lgrai.app`)
-    } else if (content) {
-      await mkdir(dirname(abs), { recursive: true })
-      await writeFile(abs, content)
+    const came = apart?.carried.get(rel)
+    if (existsSync(resolveStored(rel, ctx.orgId))) {
+      if (came && !(await inPlace(came, ctx.orgId))) return skipped('file_conflict', `${rel} holds other bytes on lgrai.app`)
+    } else if (apart && came) {
+      await intoPlace(apart, came, ctx.orgId)
     } else {
       note = 'without_file'
     }
@@ -693,6 +695,8 @@ export interface Hold {
   stand: (at: { phase: number; n: number }) => Promise<void>
   /** Before each document: prolongs a lease that runs out, and throws once another process has it. */
   ask: () => Promise<void>
+  /** How many files of the export were put apart so far; null once they all are. */
+  apart: (files: number | null) => Promise<void>
 }
 
 /**
@@ -762,29 +766,31 @@ export async function runImportBatch(row: any, hold: Hold, forMs = IMPORT_TICK_M
     }
     return true
   }
-  /** Rows of documents, each put with its bytes as the files go by: one file in memory at a time (#1690). */
+  /**
+   * #1690: the export's files, put apart in one reading that no pass's time cuts: the lease is prolonged through it, and it is what
+   * every pass after it goes on from.
+   */
+  const apart = once(async () => {
+    let saidAt = 0
+    const files = await putApart(path, row.sha256, ctx.orgId, hold.ask, async (n) => {
+      if (Date.now() - saidAt < SAY_MS) return
+      saidAt = Date.now()
+      await hold.apart(n)
+    })
+    if (saidAt || typeof row.import.apart === 'number') await hold.apart(null)
+    return files
+  })
+  /** Rows of documents, each with its file. */
   const bringFiles = async (rows: Array<{ coll: string; doc: Doc }>) => {
-    const waiting = new Map<string | null, Array<{ coll: string; doc: Doc }>>()
+    const waiting: typeof rows = []
     for (const coll of new Set(rows.map(r => r.coll))) {
-      for (const doc of await open(coll, rows.filter(r => r.coll === coll).map(r => r.doc))) {
-        const rel = fileOf(coll, doc)
-        waiting.set(rel, [...(waiting.get(rel) ?? []), { coll, doc }])
-      }
+      for (const doc of await open(coll, rows.filter(r => r.coll === coll).map(r => r.doc))) waiting.push({ coll, doc })
     }
-    // Read only while a row waits for a file.
-    if ([...waiting.keys()].some(k => k !== null)) {
-      for await (const l of fencedLines(path, { files: true })) {
-        if (processed && Date.now() > until) return false
-        const f = fencedFileOf(l, ctx.orgId, p => waiting.has(p))
-        if (!f) continue
-        for (const r of waiting.get(f.path)!) await one(r.coll, r.doc, () => importDocument(ctx, r.coll, r.doc, f.bytes))
-        waiting.delete(f.path)
-        if (!waiting.size) break
-      }
-    }
-    for (const r of [...waiting.values()].flat()) {
+    // Read only when a row waits for a file.
+    const from = waiting.some(r => fileOf(r.coll, r.doc)) ? await apart() : null
+    for (const r of waiting) {
       if (processed && Date.now() > until) return false
-      await one(r.coll, r.doc, () => importDocument(ctx, r.coll, r.doc))
+      await one(r.coll, r.doc, () => importDocument(ctx, r.coll, r.doc, from))
     }
     return true
   }
@@ -818,8 +824,8 @@ export async function runImportBatch(row: any, hold: Hold, forMs = IMPORT_TICK_M
     }
     for await (const l of fencedLines(path, last ? { docs: OTHERS, deleted: true } : { docs: new Set(PHASES[phase]!) })) {
       if (skip-- > 0) continue
-      // One kind at a time, but for the rows of files, which wait for one reading of the files.
-      if (chunk.length >= (files ? FILE_CHUNK : CHUNK) || (!last && !files && chunk.length && chunk[0]!.coll !== l.coll)) if (!(await flush())) return { processed, finished: false }
+      // One kind at a time, but for the rows of files.
+      if (chunk.length >= CHUNK || (!last && !files && chunk.length && chunk[0]!.coll !== l.coll)) if (!(await flush())) return { processed, finished: false }
       const doc = fencedDocOf(l, ctx.orgId) as Doc
       chunk.push(l.part === 'deleted' ? { kind: 'deleted', coll: String(doc.coll), id: doc.id } : { kind: 'doc', coll: l.coll, doc })
     }
@@ -879,7 +885,7 @@ async function finishImport(row: any, hold: Hold, ours: Record<string, unknown>)
   const by = String(row.import.requestedBy)
   const counts = await finishRun(String(row.orgId), row._id, by, hold)
   await write(hold, async (session) => {
-    await FencedExport.updateOne(ours, { $set: { 'import.state': 'done', 'import.doneAt': new Date(), 'import.counts': counts, 'import.leaseUntil': null }, $unset: { 'import.error': '', 'import.at': '', 'import.holder': '' } }, { session })
+    await FencedExport.updateOne(ours, { $set: { 'import.state': 'done', 'import.doneAt': new Date(), 'import.counts': counts, 'import.leaseUntil': null }, $unset: { 'import.error': '', 'import.at': '', 'import.holder': '', 'import.apart': '' } }, { session })
     await insertAuditEntries([{
       orgId: String(row.orgId), userId: by, action: 'import', module: 'admin', entityType: 'fenced_export', entityId: String(row._id), entityName: `from ${row.nodeId}`,
       changes: Object.entries(counts).map(([field, n]) => ({ field, oldValue: null, newValue: n })),
@@ -906,6 +912,7 @@ function holdOf(ours: Record<string, unknown>, from: Date): Hold & { end: () => 
     fence: session => prolong({}, session),
     stand: at => prolong({ 'import.at': at }),
     ask: async () => { if (Date.now() >= renewAt) await prolong() },
+    apart: files => prolong({ 'import.apart': files }),
     end: () => clearInterval(timer),
   }
 }
@@ -925,9 +932,10 @@ export async function fencedImportTick(now = new Date(), forMs = IMPORT_TICK_MS)
   try {
     const r = await runImportBatch(row, hold, forMs)
     if (!r.finished) {
-      await FencedExport.updateOne(ours, { $set: { 'import.leaseUntil': null } })
+      await FencedExport.updateOne(ours, { $set: { 'import.leaseUntil': null }, $unset: { 'import.error': '' } })
       return r.processed
     }
+    await dropApart(sourceOf(row))
     const counts = await finishImport(row, hold, ours)
     logger.warn({ ...about, counts }, 'Fenced import: what the replaced server did after the cutoff is in the books, the rest listed for a person')
     return r.processed + 1
@@ -936,11 +944,13 @@ export async function fencedImportTick(now = new Date(), forMs = IMPORT_TICK_MS)
       logger.warn(about, 'Fenced import: another process went on with it')
       return 0
     }
-    // A movement somebody confirms just now: nothing is wrong, and nothing is said.
-    const waits = e instanceof MovementClaimedError
-    if (waits) logger.info({ ...about, movement: e.movementNumber }, 'Fenced import: waits for a movement that is being confirmed')
+    // A movement somebody confirms just now, a file that is unpacked again: nothing is wrong with the export, and nothing is said.
+    const waits = e instanceof MovementClaimedError || e instanceof NotWholeError
+    const noRoom = isNoRoom(e)
+    if (e instanceof NotWholeError) logger.warn({ ...about, err: e.message }, 'Fenced import: a file was not whole on this disk; the next tick unpacks it again')
+    else if (e instanceof MovementClaimedError) logger.info({ ...about, movement: e.movementNumber }, 'Fenced import: waits for a movement that is being confirmed')
     else logger.error({ ...about, err: e?.message ?? String(e) }, 'Fenced import: a pass failed; it goes on at the next tick')
-    await FencedExport.updateOne(ours, { $set: { 'import.leaseUntil': null, ...(waits ? {} : { 'import.error': String(e?.message ?? e).slice(0, 2000) }) } })
+    await FencedExport.updateOne(ours, { $set: { 'import.leaseUntil': noRoom ? new Date(Date.now() + ROOM_WAIT_MS) : null, ...(noRoom ? { 'import.apart': null } : {}), ...(waits ? {} : { 'import.error': noRoom ? 'no_room' : String(e?.message ?? e).slice(0, 2000) }) } })
     return 0
   } finally {
     hold.end()

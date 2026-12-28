@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'bun:test'
-import { kindWords, outcomeOf, reasonWords, saysWhy, tallyLines, type FencedLegal } from '../../../web/src/modules/portal/views/settings/fenced-exports'
+import { introOf, kindWords, leftOutLabels, outcomeOf, progressLines, reasonWords, saysWhy, sizeWords, tallyLines, type FencedLegal } from '../../../web/src/modules/portal/views/settings/fenced-exports'
+import { wayOf } from 'services/biz/move/left-out-sheet'
 import { keptCounts } from '../../../web/src/modules/portal/views/settings/kept-cloud'
+import { oldCopySent } from '../../../web/src/modules/portal/views/settings/old-copy-card'
 import { FOR_A_PERSON, SAID_THOUGH_IN, sideOf, tallyOf } from 'services/biz/move/fenced-judge'
 import en from '../../../ui-shared/src/locales/en.json'
 import bg from '../../../ui-shared/src/locales/bg.json'
@@ -44,6 +46,64 @@ describe('the import\'s numbers (#1694)', () => {
       expect(reasons.filter(r => !teOf(cat)(`servers.fenced.reason.${r}`))).toEqual([])
       for (const o of ['absent', 'deleted_here', 'same', 'same_id', 'collision']) expect(teOf(cat)(`servers.fenced.onGlobal.${o}`)).toBe(true)
       for (const o of ['partly', 'imported', 'here', 'failed', 'skipped']) expect(teOf(cat)(`servers.fenced.outcome.${o}`)).toBe(true)
+    })
+  }
+})
+
+describe('what was not taken, and its size (#1690)', () => {
+  const plain = (n: number) => String(Math.round(n * 10) / 10)
+  it('a size is in gigabytes from one up, and never 0 of what is there', () => {
+    expect([5.25 * 1024 ** 3, 700 * 1024 ** 2, 12].map(b => sizeWords(b, plain))).toEqual(['5.3 GB', '700 MB', '1 MB'])
+  })
+  for (const [lang, cat] of Object.entries(CATALOGUES)) {
+    it(`${lang}: is said on lgrai.app and on the server`, () => {
+      const t = tOf(cat)
+      const size = sizeWords(5 * 1024 ** 3, plain)
+      const said = [t('servers.fenced.state.tooLarge', { size }), t('servers.fenced.leftOut', { n: '7', size })]
+      for (const state of ['no_room', 'no_room_there', 'sending', 'sent', 'refused'] as const) {
+        const [line, left, how, more] = oldCopySent({ state, size: 5 * 1024 ** 3, leftOut: { files: 7, bytes: 5 * 1024 ** 3 } }, t as Parameters<typeof oldCopySent>[1], plain)
+        expect([how, more]).toEqual([t('serverStatus.oldCopy.sent.how'), undefined])
+        said.push(line!, left!)
+      }
+      for (const line of said) expect(line).toContain('5 GB')
+      expect([...said, t('servers.fenced.tooLarge'), t('servers.fenced.leftOutHow'), t('serverStatus.oldCopy.sent.how'), t('servers.fenced.import.noRoom'), t('servers.fenced.arrivalNoRoom')].join(' ')).not.toMatch(/undefined|\{|servers?(Status)?\.[a-z]/)
+      expect(oldCopySent(null, t as Parameters<typeof oldCopySent>[1], plain)).toEqual([])
+    })
+
+    it(`${lang}: the first line says that everything arrived only when every file did`, () => {
+      const t = tOf(cat)
+      const card = (leftOut: boolean, state?: 'requested' | 'running' | 'done', tooLarge = false) => t(introOf({ tooLarge, import: state ? { state } : null, summary: { leftOut: leftOut ? { files: 1, bytes: 1 } : null } } as Parameters<typeof introOf>[0]))
+      const all = [card(false), card(false, 'done'), card(true), card(true, 'done'), card(false, undefined, true)]
+      // ⚠ While an import writes, never that nothing is written.
+      const running = [card(false, 'running'), card(true, 'running')]
+      expect(new Set([...all, ...running]).size).toBe(7)
+      expect(running[1]!.startsWith(running[0]!)).toBe(true)
+      expect(card(true, 'requested')).toBe(running[1]!)
+      const nothing = { en: /none of it/i, bg: /нищо/i, de: /nichts/i, mk: /ништо/i }[lang]!
+      expect([...all.slice(0, 1), ...running].map(s => nothing.test(s))).toEqual([true, false, false])
+      expect(running.join(' ')).not.toMatch(/undefined|servers\./)
+      const everything = { en: /everything/i, bg: /всичко/i, de: /alles/i, mk: /сè/i }[lang]!
+      expect(all.map(s => everything.test(s))).toEqual([true, true, false, false, false])
+      expect(all.join(' ')).not.toMatch(/undefined|servers\./)
+    })
+
+    it(`${lang}: how far an import is, and its files while they are unpacked`, () => {
+      const lines = progressLines({ done: 3400, of: 10147, files: { done: 12, of: 99 } }, tOf(cat), String)
+      expect(lines.map(l => l.match(/\d+/g))).toEqual([['3400', '10147'], ['12', '99']])
+      expect(lines.join(' ')).not.toMatch(/undefined|\{|servers\./)
+      expect(progressLines({ done: 1, of: 2, files: null }, tOf(cat), String)).toHaveLength(1)
+      expect(progressLines(null, tOf(cat), String)).toEqual([])
+    })
+
+    it(`${lang}: the list of the files that did not fit has its words, each its own`, () => {
+      const words = leftOutLabels(tOf(cat), teOf(cat))
+      const ways = (['docfiles', 'files'] as const).flatMap(coll => ([undefined, 'this', 'older', 'another', 'none'] as const).map(here => wayOf({ coll, here })))
+      const keys = ['title', 'name', 'kind', 'size', 'path', 'here', 'how', 'kind.docfiles', 'kind.files', 'here.this', 'here.older', 'here.another', 'here.none', ...new Set(ways.map(w => `how.${w}`))]
+      expect(Object.keys(words).sort()).toEqual([...keys].sort())
+      expect(Object.values(words).join(' ')).not.toMatch(/undefined|\{|servers\./)
+      expect(new Set(Object.entries(words).flatMap(([k, w]) => (/^(here|how)\./.test(k) ? [w] : []))).size).toBe(9)
+      // They go with the address, which a server takes up to 8 kB of.
+      expect(encodeURIComponent(JSON.stringify(words)).length).toBeLessThan(7000)
     })
   }
 })

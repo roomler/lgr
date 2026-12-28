@@ -6,6 +6,9 @@ import { serverStatus, tunnelReach } from 'services/biz/node/server-status'
 import { InspectionError, inspectionOf, inspectionView, setInspection } from 'services/biz/node/inspection.service'
 import { cloudKeptOf, keptOf, requestCloudKeptImport, requestKeptImport } from 'services/biz/move/kept-import.service'
 import { oldCopyHere, oldCopyState, oldCopyView, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
+import { fencedLeftHere, fencedSentOf } from 'services/biz/move/fenced-send'
+import { leftOutSheet } from 'services/biz/move/left-out-sheet'
+import { getRepos } from 'services/context'
 import { MoveError } from 'services/biz/move/move.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { thisNode } from 'db/home/home'
@@ -145,11 +148,22 @@ export const serverStatusController = new Elysia({ prefix: '/org/:orgId/server' 
       try {
         const { state, name } = await oldCopyState(orgId)
         const { open, last } = await oldCopyHere(orgId)
-        return { oldCopy: { state, name, open: oldCopyView(open), last: oldCopyView(last) } }
+        return { oldCopy: { state, name, open: oldCopyView(open), last: oldCopyView(last), ...(state === 'fenced' ? { sent: await fencedSentOf(orgId) } : {}) } }
       } catch (e) {
         if (e instanceof MoveError) return refused(e)
         throw e
       }
+    },
+    { isSignIn: true },
+  )
+  // #1690: each file of a replaced organization that did not fit its export and is only here.
+  .get(
+    '/old-copy/left-out',
+    async ({ params: { orgId }, query, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (nodeRole() !== 'master') return status(404, { message: 'This page is on the organization\'s server' })
+      if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
+      return leftOutSheet(await fencedLeftHere(orgId), { orgName: (await getRepos().orgs.findById(orgId))?.name ?? '', labels: query.labels })
     },
     { isSignIn: true },
   )

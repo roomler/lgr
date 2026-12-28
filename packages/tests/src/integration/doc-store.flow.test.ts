@@ -3,9 +3,9 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { DocFile, AuditLog } from 'db/models'
 import { config } from 'config'
-import { storeDocument, storeDocuments, getVersions, listDocuments, parseDocMeta, batchDocDate } from 'services/biz/files/doc-store.service'
+import { assignDateAfterOcr, storeDocument, storeDocuments, getVersions, listDocuments, parseDocMeta, batchDocDate } from 'services/biz/files/doc-store.service'
 import { join } from 'path'
-import { existsSync, readdirSync, rmSync } from 'fs'
+import { existsSync, readdirSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 
 let TMP: string
@@ -130,6 +130,76 @@ describe('Files — a re-upload that CHANGED, versus one that did not', () => {
       },
     })
   }
+
+  it('the same bytes put a document\'s missing file back in its place, and nothing else of it changes (#1690)', async () => {
+    const org = await createTestOrg()
+    const [orgId, userId] = [String(org._id), String((await createTestUser(org._id))._id)]
+    const file = () => fakeFile('invoicem_3000703691.pdf', 'as it was')
+    const first = await storeDocument(orgId, userId, file(), { docDate: '2026-10-27' })
+    const at = join(TMP, ...first.docFile.currentPath.split('/'))
+    rmSync(at)
+    // Uploaded under another day: the document says where its file belongs.
+    const again = await storeDocument(orgId, userId, file())
+    expect(again).toMatchObject({ isNew: false, duplicate: false, updated: false, restored: true })
+    expect(readFileSync(at, 'utf8')).toBe('as it was')
+    const [doc, more] = await DocFile.find({ orgId }).lean()
+    expect(more).toBeUndefined()
+    expect(doc).toMatchObject({ version: 1, docDate: '2026-10-27', currentPath: first.docFile.currentPath })
+    expect(await storeDocument(orgId, userId, file())).toMatchObject({ duplicate: true, restored: false })
+  })
+
+  describe('a document OCR gave its type takes its missing file back, and no second one is made (#1690)', () => {
+    /** Uploaded under a name that says nothing, then read by OCR. */
+    async function read(orgId: string, userId: string, name: string, content: string, type: 'invoice' | 'goods_receipt') {
+      const { docFile } = await storeDocument(orgId, userId, fakeFile(name, content))
+      expect(docFile.docType).toBe('unknown')
+      await assignDateAfterOcr(orgId, String(docFile._id), '2026-10-27', type)
+      const doc = await DocFile.findById(docFile._id).lean()
+      return { id: String(docFile._id), at: join(TMP, ...doc!.currentPath.split('/')), doc: doc! }
+    }
+
+    for (const [name, type] of [['scan-4711.pdf', 'invoice'], ['Фактура 88 Доставчик.pdf', 'goods_receipt'], ['IMG_20261220_101112.jpg', 'invoice']] as const) {
+      it(`${name}, read as ${type}`, async () => {
+        const org = await createTestOrg()
+        const [orgId, userId] = [String(org._id), String((await createTestUser(org._id))._id)]
+        const was = await read(orgId, userId, name, 'its bytes', type)
+        rmSync(was.at)
+        const again = await storeDocument(orgId, userId, fakeFile(name, 'its bytes'))
+        expect({ ...again, docFile: String(again.docFile._id) }).toEqual({ docFile: was.id, isNew: false, replacedVersion: null, duplicate: false, restored: true, updated: false, staleBooking: false })
+        expect(readFileSync(was.at, 'utf8')).toBe('its bytes')
+        expect(await DocFile.find({ orgId }).lean()).toEqual([was.doc])
+      })
+    }
+
+    it('of two of the same bytes the one of this name first; another organisation\'s, an archived one and one no longer shown never', async () => {
+      const org = await createTestOrg()
+      const [orgId, userId] = [String(org._id), String((await createTestUser(org._id))._id)]
+      const other = String((await createTestOrg({ slug: 'another-store' } as any))._id)
+      const [a, b] = [await read(orgId, userId, 'a-1.pdf', 'same', 'invoice'), await read(orgId, userId, 'b-2.pdf', 'same', 'invoice')]
+      const theirs = await read(other, userId, 'b-2.pdf', 'same', 'invoice')
+      for (const d of [a, b, theirs]) rmSync(d.at)
+      const up = async (name: string) => { const r = await storeDocument(orgId, userId, fakeFile(name, 'same')); return [String(r.docFile._id), r.restored] }
+      expect(await up('b-2.pdf')).toEqual([b.id, true])
+      expect([existsSync(b.at), existsSync(a.at), existsSync(theirs.at)]).toEqual([true, false, false])
+      // Under any name: the bytes say whose they are.
+      expect(await up('from my phone.pdf')).toEqual([a.id, true])
+      for (const $set of [{ archived: true }, { isActive: false }]) {
+        const c = await read(orgId, userId, `c-${Object.keys($set)[0]}.pdf`, JSON.stringify($set), 'invoice')
+        await DocFile.updateOne({ _id: c.id }, { $set })
+        rmSync(c.at)
+        expect(await storeDocument(orgId, userId, fakeFile('new.pdf', JSON.stringify($set)))).toMatchObject({ restored: false })
+        expect(existsSync(c.at)).toBe(false)
+      }
+    })
+
+    it('its file there, the answer is what it always was', async () => {
+      const org = await createTestOrg()
+      const [orgId, userId] = [String(org._id), String((await createTestUser(org._id))._id)]
+      const was = await read(orgId, userId, 'scan-4711.pdf', 'its bytes', 'invoice')
+      expect(await storeDocument(orgId, userId, fakeFile('scan-4711.pdf', 'its bytes'))).toMatchObject({ isNew: true, restored: false, duplicate: false })
+      expect(await DocFile.findById(was.id).lean()).toEqual(was.doc)
+    })
+  })
 
   it('an identical re-upload is a duplicate and changes nothing', async () => {
     const org = await createTestOrg(); const user = await createTestUser(org._id)

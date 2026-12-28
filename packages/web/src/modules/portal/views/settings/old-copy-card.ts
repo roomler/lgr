@@ -5,6 +5,7 @@
  * typed to ask is the copy's. The view places what these return and decides nothing of its own.
  */
 import type { useI18n } from 'vue-i18n'
+import { sizeWords } from './fenced-exports'
 
 type Translate = ReturnType<typeof useI18n>['t']
 
@@ -45,10 +46,20 @@ export interface OldCopy {
   name?: string | null
   open?: OldCopyRequest | null
   last?: OldCopyRequest | null
+  /** #1690: the export of what the organization did here after lgrai.app took it over. */
+  sent?: { state: 'no_room' | 'no_room_there' | 'sending' | 'sent' | 'refused'; size: number; leftOut?: { files: number; bytes: number } | null } | null
 }
 
 /** The refusals the page says in its own words. Any other says the server's message. */
 const REFUSED = new Set(['name_differs', 'lives_here', 'moving', 'fenced', 'nothing_here', 'already_requested'])
+
+/** What became of what the organization did here after lgrai.app took it over: a line, and for the files that stayed theirs and how to bring one over. */
+export function oldCopySent(sent: OldCopy['sent'], t: Translate, format: Parameters<typeof sizeWords>[1]): string[] {
+  if (!sent) return []
+  const lines = [t(`serverStatus.oldCopy.sent.${sent.state}`, { size: sizeWords(sent.size, format) })]
+  if (sent.leftOut) lines.push(t('serverStatus.oldCopy.sent.leftOut', { n: format(sent.leftOut.files), size: sizeWords(sent.leftOut.bytes, format) }), t('serverStatus.oldCopy.sent.how'))
+  return lines
+}
 
 /** Whether the card is there: once the read answered, unless the organization lives here and no removal was asked for. */
 export function oldCopyShown(copy: OldCopy | null | undefined): boolean {
