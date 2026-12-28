@@ -35,7 +35,7 @@
           <template v-else-if="oldCopySaid.state === 'fenced'">
             <p class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.fenced') }}</p>
             <p v-for="line in oldCopySaid.sent" :key="line" class="text-body-2 mb-2" data-test="old-copy-sent">{{ line }}</p>
-            <LeftOutList v-if="oldCopySaid.leftOut" :url="`/org/${orgId}/server/old-copy/left-out`" class="mb-2" />
+            <LeftOutList v-if="oldCopySaid.leftOutUrl" :url="oldCopySaid.leftOutUrl" class="mb-2" />
           </template>
           <p v-else-if="oldCopySaid.state === 'nothing_here'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.nothingHere') }}</p>
           <template v-if="oldCopySaid.last">
@@ -661,7 +661,7 @@ const oldCopySaid = computed(() => {
   return {
     state: copy.state,
     sent: oldCopySent(copy.sent, t, formatNumber),
-    leftOut: !!copy.sent?.leftOut,
+    leftOutUrl: copy.sent?.leftOut ? `/org/${appStore.currentOrg?.id}/server/old-copy/left-out` : null,
     open: open ? { line: oldCopyLine(open, t, when), tried: oldCopyLastTry(open.reportTry, t, when) } : null,
     last: last
       ? {
