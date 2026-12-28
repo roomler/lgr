@@ -1,0 +1,103 @@
+import { readdir, rm, stat, statfs } from 'node:fs/promises'
+import { join } from 'node:path'
+import { config } from 'config'
+import { logger } from '../../logger/logger.js'
+import { RestoreRun } from 'db/models'
+import { bundleDir } from './backup-bundle.service.js'
+
+/**
+ * #1729: the uploaded bundles on the disk. An organisation keeps the newest few for a few days: the person has the file, and can
+ * send it again.
+ */
+export const UPLOADS_KEPT = 3
+const UPLOAD_DAYS = 3
+/** A file still arriving is written to all the while; one untouched for this long was left by a server that died. */
+const LEFT_BEHIND_MS = 60 * 60 * 1000
+/** What an upload leaves free on the disk, whatever it holds. */
+const LEAVE_FREE_BYTES = 5 * 1024 ** 3
+const LEAVE_FREE_PART = 0.1
+
+/** `<UPLOAD_DIR>/<orgId>/backups/uploads`: where an uploaded bundle lands. */
+export function uploadStagingDir(orgId: string): string {
+  return join(bundleDir(orgId), 'uploads')
+}
+
+/** Takes away the organisation's old uploads, all but the newest `keep`, and what a server that died left half written. */
+export async function pruneUploads(orgId: string, keep = UPLOADS_KEPT, now = Date.now()): Promise<string[]> {
+  const removed: string[] = []
+  // A restore's unpacked rows stand beside its bundle, wherever that is.
+  for (const dir of [uploadStagingDir(orgId), bundleDir(orgId), join(bundleDir(orgId), 'safety')]) {
+    const names = await readdir(dir).catch(() => /* nothing was ever put there */ [] as string[])
+    const files = (await Promise.all(names.map(async name => ({ name, at: await stat(join(dir, name)).then(s => (s.isFile() ? s.mtimeMs : NaN), () => NaN) }))))
+      .filter(f => !Number.isNaN(f.at)).sort((a, b) => b.at - a.at)
+    const half = (name: string) => /^\..+\.(part|rows)$/.test(name)
+    // The unpacked rows of a long restore are only read: a day, where an upload is an hour.
+    const gone = files.filter(f => half(f.name) && now - f.at > (f.name.endsWith('.rows') ? 24 : 1) * LEFT_BEHIND_MS)
+    if (dir === uploadStagingDir(orgId)) {
+      gone.push(...files.filter(f => !half(f.name)).filter((f, i) => i >= keep || now - f.at > UPLOAD_DAYS * 24 * 60 * 60 * 1000))
+    }
+    for (const f of gone) {
+      try {
+        await rm(join(dir, f.name))
+        removed.push(f.name)
+      } catch (e) {
+        logger.warn({ orgId, file: f.name, err: e instanceof Error ? e.message : String(e) }, 'An old upload could not be removed')
+      }
+    }
+  }
+  return removed
+}
+
+/** How many safety copies an organisation keeps: every restore takes one. */
+export const SAFETY_KEPT = 5
+
+/**
+ * Takes away an organisation's old safety copies, all but the newest, and as many again of those a restore needs that did not end
+ * well: it stopped half way, or its way back failed, and a person restores that copy by hand.
+ */
+export async function pruneSafety(orgId: string): Promise<string[]> {
+  const dir = join(bundleDir(orgId), 'safety')
+  const copies = (await readdir(dir).catch(() => /* it never restored */ [] as string[])).filter(f => f.endsWith('.ndjson.zst'))
+  // Their name ends in the instant they were taken at, the same length in all of them.
+  const old = copies.sort((a, b) => (a.slice(-STAMPED) < b.slice(-STAMPED) ? 1 : -1)).slice(SAFETY_KEPT)
+  if (!old.length) return []
+  const needed = new Set(await RestoreRun.distinct('safetyFilename', { orgId, safetyFilename: { $in: old }, status: { $in: ['failed', 'running'] } }).exec())
+  const kept = new Set(old.filter(f => needed.has(f)).slice(0, SAFETY_KEPT))
+  const removed: string[] = []
+  for (const f of old.filter(name => !kept.has(name))) {
+    try {
+      await rm(join(dir, f))
+      removed.push(f)
+    } catch (e) {
+      logger.warn({ orgId, file: f, err: e instanceof Error ? e.message : String(e) }, 'An old safety copy could not be removed')
+    }
+  }
+  return removed
+}
+const STAMPED = '2026-01-01T00-00-00-000Z.ndjson.zst'.length
+
+/** The organisations with an upload on its way, and what it says it will take. */
+const arriving = new Map<string, number>()
+/** All of it, this one's too: what of it has come already is counted twice, on the side of the disk. */
+const onTheirWay = () => [...arriving.values()].reduce((a, b) => a + b, 0)
+const refusal = (code: string, message: string) => Object.assign(new Error(message), { code })
+
+/**
+ * Makes room for one more upload and lets it in, or refuses in words: one at a time for an organisation, and only while the disk
+ * keeps its reserve. Call what it answers when the upload has ended, however it did.
+ */
+export async function admitUpload(orgId: string, bytes: number): Promise<() => void> {
+  if (arriving.has(orgId)) throw refusal('backup_upload_running', 'Another bundle of this organisation is being uploaded right now. Wait until it has arrived')
+  arriving.set(orgId, bytes)
+  try {
+    await pruneUploads(orgId, UPLOADS_KEPT - 1)
+    const disk = await statfs(config.upload.dir).catch(() => /* a disk that does not say its room is not asked for it */ null)
+    if (disk && disk.bavail * disk.bsize - onTheirWay() < Math.min(LEAVE_FREE_BYTES, disk.blocks * disk.bsize * LEAVE_FREE_PART)) {
+      throw refusal('backup_upload_no_room', 'This server has not the free disk space for that bundle')
+    }
+  } catch (e) {
+    arriving.delete(orgId)
+    throw e
+  }
+  return () => { arriving.delete(orgId) }
+}

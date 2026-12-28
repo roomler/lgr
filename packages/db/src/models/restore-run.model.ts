@@ -114,6 +114,8 @@ export interface IRestoreRun extends Document {
   /** Set when a part-way failure was undone from the safety bundle (FR-13.34). */
   rolledBack?: boolean
   rollbackDetail?: string
+  /** #1773: of an inspection: the invoices whose lines have a cost here and none in the bundle. A Replace takes it from them. */
+  costsLacking?: number
   /** Non-fatal observations: an older bundle, a `differing` count Merge left alone, and so on. */
   warnings: string[]
   /**
@@ -128,6 +130,10 @@ export interface IRestoreRun extends Document {
   actorUserId?: Types.ObjectId
   actorEmail?: string
   startedAt: Date
+  /** #1729: when it last said that it works, by the database's clock. Silent for long, a `running` run has stopped (`restore-alive.ts`). */
+  aliveAt?: Date
+  /** #1729: how many inspections and restores of this server are before it, for as long as it waits (`restore-queue.ts`). */
+  ahead?: number
   completedAt?: Date
   durationMs?: number
   createdAt: Date
@@ -193,6 +199,7 @@ const restoreRunSchema = new Schema<IRestoreRun>(
     safetySha256: String,
     rolledBack: Boolean,
     rollbackDetail: String,
+    costsLacking: Number,
     warnings: [String],
     admits: {
       type: new Schema({
@@ -207,6 +214,8 @@ const restoreRunSchema = new Schema<IRestoreRun>(
     actorUserId: { type: Schema.Types.ObjectId, ref: 'User' },
     actorEmail: String,
     startedAt: { type: Date, required: true, default: Date.now },
+    aliveAt: Date,
+    ahead: Number,
     completedAt: Date,
     durationMs: Number,
   },

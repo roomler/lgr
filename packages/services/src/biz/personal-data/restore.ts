@@ -2,6 +2,7 @@ import { mongoose } from 'db/connection'
 import { PersonalDataKey } from 'db/models'
 import { nodeRole } from 'config'
 import { clearVaultCache, forOrg, keyRowOpens, PersonalDataLockedError, PersonalDataOffMasterError, vaultFromRow, type OrgVault } from './personal-data.service.js'
+import { rowsOf, type BundleRows } from '../backup/bundle-rows.js'
 import { holdsValue, KEY_MODEL, PERSONAL_DATA_MODELS, SEALED_PATHS, type SealedLocation } from './sealed-paths.js'
 
 /**
@@ -26,36 +27,25 @@ export interface PersonalDataRestore {
 }
 
 /**
- * The bundle's key row as the database holds one. A bundle line is JSON, so its ids and dates come back as strings.
- * Written that way, the row would match no `findOne({ orgId })`, because mongoose casts the query and not what is
- * stored. The org's vault would then make a key of its own, and every value restored with the row would never open.
- * Cast by the model, as the restore casts every other section (`backup-restore.service.ts#castForModel`).
- */
-function keyRowAsStored(row: any): any {
-  const stored: any = PersonalDataKey.castObject(row, { ignoreCastErrors: true })
-  const id = stored._id ?? row._id
-  stored._id = typeof id === 'string' && mongoose.Types.ObjectId.isValid(id) ? new mongoose.Types.ObjectId(id) : id
-  return stored
-}
-
-/**
  * Called before a single write. Refuses a bundle whose personal data would come back unreadable on
  * this server, rather than restoring a company's payroll into something nobody can open.
  */
 export async function planPersonalDataRestore(
-  byCollection: Map<string, any[]>,
+  given: Map<string, any[]> | BundleRows,
   /** The org the documents are being rewritten onto, or null when they keep their ids. */
   remapTo: string | null,
 ): Promise<PersonalDataRestore> {
   // FR-25 §3.11 (#1387): a store's server never holds personal data, so a bundle that carries any document of
   // `PERSONAL_DATA_MODELS` (a timesheet or a leave balance too) is refused before a single write, whatever key it has.
-  if (nodeRole() === 'master' && PERSONAL_DATA_MODELS.some(model => (byCollection.get(model) ?? []).length)) {
+  const rows = given instanceof Map ? rowsOf(given) : given
+  if (nodeRole() === 'master' && PERSONAL_DATA_MODELS.some(model => rows.count(model))) {
     throw new PersonalDataOffMasterError()
   }
-  const bundleRow = (byCollection.get(KEY_MODEL) ?? [])[0]
-  const holdsSealed = Object.entries(SEALED_PATHS).some(([model, locations]) =>
-    (byCollection.get(model) ?? []).some(doc => locations.some(location => holdsValue(doc, location))))
-  if (holdsSealed && !bundleRow) {
+  // ⚠ A bundle line is JSON, so its ids and dates are texts. Written that way, the row would match no `findOne({ orgId })`,
+  // because mongoose casts the query and not what is stored. The org's vault would then make a key of its own, and every value
+  // restored with the row would never open. So it is cast before it is written, as every other section is.
+  const bundleRow = (await rows.whole(KEY_MODEL))[0]
+  if (!bundleRow && await holdsSealed(rows)) {
     throw new PersonalDataLockedError('this bundle holds sealed personal data but not the keys for it')
   }
   if (bundleRow && !keyRowOpens(bundleRow)) {
@@ -70,7 +60,7 @@ export async function planPersonalDataRestore(
       if (!bundleRow || remapTo) return { inserted: 0, merged: 0 }
       const live: any = await PersonalDataKey.findOne({ orgId }).lean().exec()
       if (!live) {
-        await PersonalDataKey.collection.insertOne(keyRowAsStored(bundleRow))
+        await PersonalDataKey.collection.insertOne((await rows.cast(KEY_MODEL, [bundleRow]))[0])
         return { inserted: 1, merged: 0 }
       }
       // The org's keys were replaced since this bundle. Both sets stay, or its values would not open.
@@ -93,6 +83,15 @@ export async function planPersonalDataRestore(
       clearVaultCache(orgId)
     },
   }
+}
+
+async function holdsSealed(rows: BundleRows): Promise<boolean> {
+  for (const [model, locations] of Object.entries(SEALED_PATHS)) {
+    for await (const docs of rows.batches(model)) {
+      if (docs.some(doc => locations.some(location => holdsValue(doc, location)))) return true
+    }
+  }
+  return false
 }
 
 function resealed(name: string, location: SealedLocation, raw: any, doc: any, from: OrgVault, to: OrgVault): any {

@@ -8,6 +8,7 @@ import { bundledHiddenPaths, tenantCollections } from 'services/biz/backup/backu
 import { applyRestore, inspectBundle } from 'services/biz/backup/backup-restore.service'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
+import { captureRejection } from '../helpers/capture-rejection'
 import { createTestContact, createTestInvoice, createTestOrg, createTestUser } from '../helpers/factories'
 
 /**
@@ -77,6 +78,36 @@ describe('a backup and what no read shows', () => {
     expect(differing(inspection)).toEqual([])
     await Invoice.collection.updateOne({ _id: s.invoice._id }, { $set: { 'lines.0.unitCost': 5 } })
     expect(differing(await inspectBundle(s.orgId, source, s.actor))).toEqual([['Invoice', 1]])
+  }, 60_000)
+
+  it('a restore that goes back leaves them: the way back writes the rows as the safety copy has them', async () => {
+    const s = await shop()
+    const { source, inspection } = await backedUp(s)
+    const insertMany = Invoice.collection.insertMany
+    let first = true
+    // The invoices are deleted, and their first insert ends as a lost connection does.
+    ;(Invoice.collection as any).insertMany = function (...args: any[]) {
+      if (!first) return (insertMany as any).apply(this, args)
+      first = false
+      throw new Error('connection closed')
+    }
+    try {
+      const failed = await captureRejection(applyRestore(s.orgId, source, { mode: 'replace', confirmSlug: 'hidden-co', inspectionId: String(inspection._id), actor: s.actor }))
+      expect([failed.message, failed.rolledBack, first]).toEqual(['connection closed', true, false])
+    } finally { Invoice.collection.insertMany = insertMany }
+    expect(await s.read()).toEqual(s.whole)
+  }, 60_000)
+
+  it('an inspection counts the invoices whose cost the backup does not have, and says none where it has', async () => {
+    const s = await shop()
+    const { inspection } = await backedUp(s)
+    expect(inspection.costsLacking).toBeUndefined()
+    // A backup from before they were carried: the same row without its cost.
+    await Invoice.collection.updateOne({ _id: s.invoice._id }, { $unset: { 'lines.0.unitCost': '' } })
+    expect((await runBackupForOrg(s.orgId, '2026-09-11', { kind: 'full' }))?.status).toBe('completed')
+    await Invoice.collection.updateOne({ _id: s.invoice._id }, { $set: { 'lines.0.unitCost': 3.4567 } })
+    const older: any = await BackupRun.findOne({ orgId: s.orgId, date: '2026-09-11' }).lean()
+    expect((await inspectBundle(s.orgId, { type: 'run', runId: String(older._id) }, s.actor) as any).costsLacking).toBe(1)
   }, 60_000)
 
   it('no ordinary read shows them for that', async () => {

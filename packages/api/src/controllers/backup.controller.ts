@@ -1,12 +1,17 @@
 import { Elysia, t } from 'elysia'
 import { join } from 'node:path'
-import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, rename, stat } from 'node:fs/promises'
 import { AuthService } from '../auth/auth.service.js'
+import { BodyTooLargeError, receiveFormFile, type ReceivedFile } from '../lib/form-file.js'
+import { allowLongRequest } from '../lib/long-request.js'
 import { BackupRun, Org, RestoreRun } from 'db/models'
 import { mongoose } from 'db/connection'
 import { config, nodeRole } from 'config'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { bundleDir, verifyBundle, BUNDLE_DATE_RE } from 'services/biz/backup/backup-bundle.service'
+import { admitUpload, uploadStagingDir } from 'services/biz/backup/backup-uploads'
+import { asTold } from 'services/biz/backup/restore-alive'
+import { shownRuns } from 'services/biz/backup/restore-report'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { isSysAdmin } from 'services/biz/sys-admin'
 import { can, grantOf } from 'services/biz/access/evaluate'
@@ -100,6 +105,9 @@ function requireSysAdmin(user: any, orgId: string, status: any) {
   }
   return null
 }
+
+/** #1729: why a run got no place in line (`restore-queue.ts`). The page has its own words for each. */
+const IN_LINE = ['restore_in_line', 'restore_person_in_line', 'restore_line_full']
 
 /** Whether the caller passes `requireSysAdmin` in this org: the unbounded restore, an operator's (FR-13.26 P1). */
 function sysAdminHere(user: any, orgId: string): boolean {
@@ -403,6 +411,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
       configured: config.backup.sysAdmins.length > 0,
       create: admin,
       restore: sysAdmin || restorer,
+      ...(sysAdmin || restorer ? { uploadMaxBytes: config.backup.restoreMaxUploadBytes } : {}),
       upload: (sysAdmin || restorer) && !uploadsAreTheOperators(user),
       ...(sysAdmin || !admin ? {} : { createPerDay: config.backup.manualPerDay }),
     }
@@ -555,41 +564,52 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
    * upload fail on exactly the artifacts it exists to carry. Restoring the org's own most
    * recent bundle needs no upload at all — `restore/inspect` takes a `runId`.
    *
+   * ⚠ `parse: 'none'` (#1729): the body is not read until the caller is known, and then a piece at a time onto the disk
+   * (`receiveFormFile`), never whole in memory: so it takes one small place at the gate, with its own limit (`TO_DISK` in `lib/request-bodies.ts`).
+   *
    * The file lands in `backups/uploads/`, inside the tree `resolveSource` will accept and
    * outside the one nightly retention prunes.
-   *
-   * ⚠ `parse: 'none'`: who may upload is decided before the body is read.
    */
   .post(
     '/upload',
-    async ({ params: { orgId }, request, user, status }) => {
+    async ({ params: { orgId }, request, server, user, status }) => {
       const denied = requireRestorer(user, orgId, status)
       if (denied) return denied
       if (uploadsAreTheOperators(user)) return status(403, UPLOAD_BY_ADMIN)
+      allowLongRequest(server, request)
 
-      let file: File | null = null
-      try {
-        const form = await request.formData()
-        const got = form.get('file') || form.get('files')
-        if (got instanceof File) file = got
-      } catch { /* not multipart */ }
-      if (!file) return status(400, { message: 'No bundle was uploaded' })
-      if (file.size > config.backup.restoreMaxUploadBytes) {
-        return status(413, {
-          message: 'That bundle is larger than this server accepts',
-          detail: `${file.size} bytes; the limit is ${config.backup.restoreMaxUploadBytes}`,
-        })
-      }
-
-      const { uploadStagingDir } = await import('services/biz/backup/backup-restore.service')
       const dir = uploadStagingDir(orgId)
       await mkdir(dir, { recursive: true })
+      // Under a name of the server's own while it comes: what has not come whole is no bundle, and is taken away again.
+      const arriving = join(dir, `.${crypto.randomUUID()}.part`)
+      let file: ReceivedFile | null
+      // The disk is everybody's: one upload at a time for an organisation, which keeps the newest few.
+      let ended: () => void
+      try {
+        ended = await admitUpload(orgId, Number(request.headers.get('content-length')) || config.backup.restoreMaxUploadBytes)
+      } catch (e: any) {
+        if (!e?.code?.startsWith?.('backup_upload_')) throw e
+        return status(e.code === 'backup_upload_running' ? 409 : 507, { code: e.code, message: e.message })
+      }
+      try {
+        file = await receiveFormFile(request, arriving, config.backup.restoreMaxUploadBytes)
+      } catch (e) {
+        if (!(e instanceof BodyTooLargeError)) throw e
+        return status(413, {
+          code: 'backup_upload_too_large',
+          message: 'That bundle is larger than this server accepts',
+          detail: `the limit is ${Math.floor(e.max / 1024 / 1024)} MB`,
+          maxBytes: e.max,
+        })
+      } finally {
+        ended()
+      }
+      if (!file) return status(400, { message: 'No bundle was uploaded' })
       // The uploaded name is attacker-controlled text that becomes a path. Reduced to a safe
       // alphabet and stamped, so two uploads of `backup.zst` cannot silently replace each other.
       const safe = String(file.name || 'bundle').replace(/[^A-Za-z0-9._-]/g, '-').slice(-120)
       const filename = `${Date.now()}-${safe}`
-      const absolute = join(dir, filename)
-      await writeFile(absolute, Buffer.from(await file.arrayBuffer()))
+      await rename(arriving, join(dir, filename))
 
       createAuditEntry({
         orgId, userId: user!.id, action: 'create', module: 'admin',
@@ -598,7 +618,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
 
       // The path is returned RELATIVE to the org's backup directory, which is the only form
       // `resolveSource` needs and the only one worth putting in front of a browser.
-      return { path: join('uploads', filename), filename: safe, bytes: file.size }
+      return { path: join('uploads', filename), filename: safe, bytes: file.bytes }
     },
     { isSignIn: true, parse: 'none' },
   )
@@ -610,9 +630,10 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
    */
   .post(
     '/restore/inspect',
-    async ({ params: { orgId }, body, user, status }) => {
+    async ({ params: { orgId }, body, request, server, user, status }) => {
       const denied = requireRestorer(user, orgId, status)
       if (denied) return denied
+      allowLongRequest(server, request)   // #1729: minutes over a large org
 
       const b = (body || {}) as any
       const { inspectBundle } = await import('services/biz/backup/backup-restore.service')
@@ -621,7 +642,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
         const run = await inspectBundle(orgId, sourceFromBody(b), { userId: user!.id, email: user!.email }, { bounded: !sysAdminHere(user, orgId) })
         return forViewer(run, user, orgId)
       } catch (e: any) {
-        return status(422, { message: 'The bundle could not be inspected', detail: e?.message })
+        return status(422, { ...(IN_LINE.includes(e?.code) ? { code: e.code } : {}), message: 'The bundle could not be inspected', detail: e?.message })
       }
     },
     {
@@ -645,9 +666,10 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
    */
   .post(
     '/restore/apply',
-    async ({ params: { orgId }, body, user, status }) => {
+    async ({ params: { orgId }, body, request, server, user, status }) => {
       const denied = requireRestorer(user, orgId, status)
       if (denied) return denied
+      allowLongRequest(server, request)   // #1729: minutes over a large org
 
       const b = (body || {}) as any
       const mode = b.mode === 'replace' ? 'replace' : 'merge'
@@ -670,11 +692,13 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
         // live data is where it started — but the rollback state has to travel with it, since
         // "it failed" and "it failed and your data is back" are different facts.
         return status(422, {
+          ...(['restore_running', 'restore_way_back_failed', ...IN_LINE].includes(e?.code) ? { code: e.code } : {}),
           message: 'The restore did not complete',
           detail: e?.message,
           restoreRunId: e?.restoreRunId,
           rolledBack: e?.rolledBack,
           rollbackDetail: e?.rollbackDetail,
+          safetyFilename: e?.safetyFilename,
         })
       }
     },
@@ -700,8 +724,9 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     const denied = requireRestorer(user, orgId, status)
     if (denied) return denied
     const size = Math.min(Number(query.size) || 20, 100)
-    const runs = await RestoreRun.find({ orgId }).sort({ startedAt: -1 }).limit(size).lean().exec()
-    return { runs: runs.map(r => forViewer(r, user, orgId)), total: runs.length }
+    const newest = await RestoreRun.find({ orgId }, { _id: 1 }).sort({ startedAt: -1 }).limit(size).lean().exec()
+    const runs = await shownRuns(orgId, newest.map(r => r._id))
+    return { runs: (await asTold(runs)).map(r => forViewer(r, user, orgId)), total: runs.length }
   }, { isSignIn: true })
 
   /** One restore's full report: counts, clamps, dangling files, rollback state. */
@@ -709,7 +734,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     const denied = requireRestorer(user, orgId, status)
     if (denied) return denied
     if (badId(id)) return status(404, { message: 'No such restore' })
-    const run = await RestoreRun.findOne({ _id: id, orgId }).lean().exec()
+    const [run] = await shownRuns(orgId, [new mongoose.Types.ObjectId(id)])
     if (!run) return status(404, { message: 'No such restore' })
-    return forViewer(run, user, orgId)
+    return forViewer((await asTold([run]))[0], user, orgId)
   }, { isSignIn: true })

@@ -99,3 +99,125 @@ test('restore is offered only to a backup administrator, and the page says why',
   await expect(page.getByText(/restore from a bundle/i)).toHaveCount(0)
   await expect(page.getByText(/a restore writes to live data/i)).toHaveCount(0)
 })
+
+/**
+ * #1729: a restore outlives its connection, and an upload has a limit. The restore half answers a backup administrator
+ * only, and this machine names none, so the server's answers are the spec's own here: what is under test is the screen.
+ */
+test.describe('a restore on a cut connection, and an upload (#1729)', () => {
+  const MB = 1024 * 1024
+  const run = (over: Record<string, unknown> = {}) => ({
+    _id: '6a99000000000000000000f1', mode: 'inspect', status: 'running', startedAt: '2026-12-28T10:00:00.000Z',
+    source: { type: 'upload', filename: '1-shop.ndjson.zst' }, ...over,
+  })
+  const uploaded: number[] = []
+
+  test.beforeEach(async ({ page }) => {
+    uploaded.length = 0
+    await page.route('**/backup/access', route => route.fulfill({ json: { sysAdmin: true, configured: true, create: true, restore: true, uploadMaxBytes: 2 * MB } }))
+    await page.route('**/backup/restores**', route => route.fulfill({ json: { runs: [] } }))
+    await page.route('**/backup/upload', route => {
+      uploaded.push(1)
+      return route.fulfill({ json: { path: 'uploads/1-shop.ndjson.zst', filename: 'shop.ndjson.zst', bytes: 10 } })
+    })
+    await page.reload({ waitUntil: 'networkidle' })
+  })
+
+  const pick = (page: any, size: number) =>
+    page.locator('input[type=file]').setInputFiles({ name: 'shop.ndjson.zst', mimeType: 'application/zstd', buffer: Buffer.alloc(size, 1) })
+
+  test('an inspection whose connection is cut is followed to its end, and the page says so meanwhile', async ({ page }) => {
+    await pick(page, 1000)
+    await expect.poll(() => uploaded.length).toBe(1)
+
+    // An older inspection of the same file is there before: it is not taken for this one.
+    const older = run({ _id: '6a99000000000000000000f0', status: 'completed', collections: [{ name: 'Older', inBundle: 1, inLive: 1, missing: 0, differing: 0 }] })
+    let cut = false
+    let looks = 0
+    await page.route('**/backup/restores**', route => {
+      if (cut) looks++
+      const mine = looks < 2 ? run() : run({ status: 'completed', warnings: [], collections: [{ name: 'Contact', inBundle: 7, inLive: 5, missing: 2, differing: 0 }] })
+      return route.fulfill({ json: { runs: cut ? [mine, older] : [older] } })
+    })
+    await page.route('**/backup/restore/inspect', route => { cut = true; return route.abort('connectionreset') })
+    await page.getByRole('button', { name: 'Inspect', exact: true }).click()
+
+    await expect(page.getByTestId('backup-working')).toContainText(/connection was cut, but the server has been working on it since/i)
+    await expect(page.getByRole('cell', { name: 'Contact', exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByRole('cell', { name: 'Older', exact: true })).toHaveCount(0)
+    await expect(page.getByTestId('backup-working')).toHaveCount(0)
+    await expect(page.getByTestId('backup-error')).toHaveCount(0)
+  })
+
+  test('a restore whose server ended is said to have stopped, with its safety copy, and to be done again', async ({ page }) => {
+    await pick(page, 1000)
+    await expect.poll(() => uploaded.length).toBe(1)
+    await page.route('**/backup/restore/inspect', route => route.fulfill({ json: run({ status: 'completed', warnings: [], collections: [{ name: 'Contact', inBundle: 7, inLive: 5, missing: 2, differing: 0 }] }) }))
+    await page.getByRole('button', { name: 'Inspect', exact: true }).click()
+    await expect(page.getByRole('cell', { name: 'Contact', exact: true })).toBeVisible()
+
+    let sent = false
+    await page.route('**/backup/restores**', route => route.fulfill({ json: { runs: sent
+      ? [run({ _id: '6a99000000000000000000f2', mode: 'merge', status: 'stopped', inspectionId: '6a99000000000000000000f1', safetyFilename: 'lgr-shop-full-pre-restore.ndjson.zst' })]
+      : [] } }))
+    await page.route('**/backup/restore/apply', route => { sent = true; return route.abort('connectionreset') })
+    await page.getByRole('button', { name: 'Restore missing documents', exact: true }).click()
+
+    await expect(page.getByTestId('backup-error')).toContainText(/stopped half way.*restore it again.*lgr-shop-full-pre-restore\.ndjson\.zst/i, { timeout: 15_000 })
+    await expect(page.getByTestId('backup-working')).toHaveCount(0)
+    // The history says it too, for who comes to the page later.
+    await expect(page.getByRole('row').filter({ hasText: 'stopped half way' })).toContainText('stopped')
+
+    // Restored again since: the row stays, its advice goes.
+    await page.route('**/backup/restores**', route => route.fulfill({ json: { runs: [
+      run({ _id: '6a99000000000000000000f3', mode: 'merge', status: 'completed', startedAt: '2026-12-28T11:00:00.000Z' }),
+      run({ _id: '6a99000000000000000000f2', mode: 'merge', status: 'stopped', safetyFilename: 'before.zst' }),
+    ] } }))
+    await page.reload({ waitUntil: 'networkidle' })
+    await expect(page.getByRole('cell', { name: 'stopped', exact: true })).toBeVisible()
+    await expect(page.getByText('stopped half way')).toHaveCount(0)
+  })
+
+  test('a replace from a backup without the cost of imported sales says so before; a way back that failed names the safety copy', async ({ page }) => {
+    await pick(page, 1000)
+    await expect.poll(() => uploaded.length).toBe(1)
+    const inspected = run({ status: 'completed', warnings: [], collections: [{ name: 'Invoice', inBundle: 7, inLive: 7, missing: 0, differing: 7 }], costsLacking: 7 })
+    await page.route('**/backup/restore/inspect', route => route.fulfill({ json: inspected }))
+    await page.getByRole('button', { name: 'Inspect', exact: true }).click()
+    await expect(page.getByRole('cell', { name: 'Invoice', exact: true })).toBeVisible()
+    await expect(page.getByTestId('restore-costs-lacking')).toHaveCount(0)
+    await page.getByRole('radio', { name: /replace this organisation/i }).check()
+    await expect(page.getByTestId('restore-costs-lacking')).toContainText(/cost of imported sales is not in this backup.*invoices this concerns: 7/i)
+    await page.getByRole('radio', { name: /merge \(additive\)/i }).check()
+    await expect(page.getByTestId('restore-costs-lacking')).toHaveCount(0)
+
+    const failed = run({ _id: '6a99000000000000000000f4', mode: 'merge', status: 'failed', rolledBack: false, rollbackDetail: 'THE ROLLBACK ALSO FAILED', safetyFilename: 'before-it.zst' })
+    await page.route('**/backup/restores**', route => route.fulfill({ json: { runs: [failed] } }))
+    await page.route('**/backup/restore/apply', route => route.fulfill({ status: 422, json: { code: 'restore_way_back_failed', message: 'The restore did not complete', detail: 'closed', rolledBack: false, safetyFilename: 'before-it.zst' } }))
+    await page.getByRole('button', { name: 'Restore missing documents', exact: true }).click()
+    await expect(page.getByTestId('backup-error')).toContainText(/putting the data back from the safety copy failed too.*incomplete.*before-it\.zst/i)
+    await expect(page.getByRole('row').filter({ hasText: 'before-it.zst' })).toContainText('failed')
+  })
+
+  test('a refusal of a restore is said as before, and nothing is followed', async ({ page }) => {
+    await pick(page, 1000)
+    await expect.poll(() => uploaded.length).toBe(1)
+    await page.route('**/backup/restore/inspect', route => route.fulfill({ status: 422, json: { message: 'The bundle could not be inspected', detail: 'bundle failed verification' } }))
+    await page.getByRole('button', { name: 'Inspect', exact: true }).click()
+    await expect(page.getByTestId('backup-error')).toContainText('bundle failed verification')
+    await expect(page.getByTestId('backup-working')).toHaveCount(0)
+  })
+
+  test('a file over the limit is refused before it is sent; one cut or refused on the way says which', async ({ page }) => {
+    await pick(page, 2 * MB + 1)
+    await expect(page.getByTestId('backup-error')).toContainText('this server accepts at most 2.0 MB')
+    expect(uploaded).toEqual([])
+
+    await page.route('**/backup/upload', route => route.fulfill({ status: 413, contentType: 'text/html', body: '<h1>413 Request Entity Too Large</h1>' }))
+    await pick(page, 1000)
+    await expect(page.getByTestId('backup-error')).toContainText(/a server between this page and LGR refused it/i)
+    await page.route('**/backup/upload', route => route.abort('connectionreset'))
+    await pick(page, 1001)
+    await expect(page.getByTestId('backup-error')).toContainText(/did not arrive whole/i)
+  })
+})

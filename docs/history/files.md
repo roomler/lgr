@@ -464,6 +464,48 @@ its paper is booked again.
   and total. That it was moved is what makes it a question (`movedSince`: `committedContactId`, and the trail). Never ask it of
   every other supplier in the row: Files keeps one row for a number, and two suppliers share numbers every day.
 
+## What a restore wrote of an empty field (2026-12-28, #1730)
+
+- A restored row was written without what was empty in it: each `null` (any field of any model), and each object of the schema with nothing
+  in it, in eleven models (a desktop's `os` and its presence, an employee's `salary`, a contract's `experienceAtStart` and `termination`, an
+  invoice's `importedFrom`, `recurringConfig` and `issue.tender`, a till sale's `fiscal`, a payroll run's and a payslip's `period` and totals,
+  a product's `dimensions`, a tax return's `period`, `rowCounts`, `ack` and `declarant.vies`, a warehouse's `address`, a VAT register row's
+  `source`). Nothing a person reads was lost, but the row was no longer the one it came from: the books' proof said `not_the_same`, and no
+  import mends that. Now it is written as it was (`restore-cast.ts#keepEmpty`); the proof is unchanged and still sees a source that is gone.
+- A row restored before this keeps what it lost: only a new restore of the same backup brings it back.
+
+## A large bundle uploaded, and a restore on a cut connection (2026-12-29, FR-13.30, #1729)
+
+- **The upload** is written to the disk as it comes (`form-file.ts`), at most 127 MiB, what any form may be. Without a session or the
+  right nothing of it is read. A file over the limit is refused by the page before it is sent, and by the server in words. One that did
+  not come whole leaves nothing. An organisation sends one at a time, and keeps its newest three for three days.
+- **What stands before it:** lgrai.app's front nginx takes 50 MB (`client_max_body_size`, roomler/lgr-deploy `scripts/setup-nginx.sh`, both
+  servers); its 413 is said in words. A master's own front, the tunnel and the desktop pass a body on as it comes, with no limit of their
+  own.
+- **A restore reads its backup in a process of its own, in pieces, with a limit of memory (768 MiB) and time.** Past either it says so in
+  words, and goes back. A bundle over 4 GiB or 3 million records unpacked, and a record larger than the database stores, are refused. Long
+  lists are cast 500 at a time (`restore-cast.ts#castInPieces`).
+- Measured in a container of 2 GiB with one processor (Bun 1.4.4), `/api/health` asked ten times a second all the while, both processes together:
+
+  | made-up shop | inspected | replaced | at most |
+  |---|---|---|---|
+  | 312 MiB, 196,148 rows | 36 to 50 s | 132 to 135 s | 717 MiB |
+  | 222 MiB, 143,012 rows | 27 to 43 s | 77 to 102 s | 758 MiB |
+
+  The slowest answer meanwhile took 173 ms.
+- One inspection or restore works at a time in a server, and the page says how many are before it. The safety copy is opened, read and
+  tried before the first write, and compressed at level 3, since a person waits for it; the newest five are kept.
+- The upload, the inspection and the restore may take 255 s (`allowLongRequest`, the most Bun takes). Where the connection is cut all the
+  same, the page says that the server works on, follows the run and shows how it ended.
+- A run says every 5 s that it is alive. Silent for 90 s it is told as `stopped`, and the page says that it stopped half way, names the
+  safety copy and says to restore again (or, where nothing was written yet, that nothing was changed).
+- A restore says "completed" where each row was written or refused by a unique index; else it goes back. The way back waits up to five
+  minutes for the database. Where it fails as well, the page says so and names the safety copy, and so does the history until a later
+  restore completes (`restore_way_back_failed`).
+- A second restore of an organisation is refused in words while the first is alive.
+- Before a Replace the page says how many invoices have a cost of their lines here and none in the backup (`costsLacking`, #1773): a backup
+  made before 2026-12-29 holds none, and a Replace takes it from the live rows.
+
 ## A delivery entered by hand, and its paper (2026-12-28, FR-20.133, #1763, #1764)
 
 A shop enters about one receipt in six by hand (57 of 283 and 40 of 331 since 1 November). Its paper, scanned later, was ticked for booking

@@ -42,8 +42,9 @@ then, the handler still running: the person sees a failure (a 502 behind nginx) 
 finish. Measured in production's scripts pod on 2026-12-14 (Bun 1.4.4): a handler answering after 40 s was cut at
 32 s. A request to an org's address is given 300 s at lgrai.app (`tunnel/router.ts`), and the tunnel ends one that moves
 nothing for 150 s: longer than a request waits its turn on the org's server. ⚠ A route whose own work may pass that over a large org calls **`lib/long-request.ts#allowLongRequest(server,
-request)`** first thing, which gives that request 300 s, what the front nginx of lgrai.app waits
-(`proxy_read_timeout 300`, `client_max_body_size 50m`): the Products import and Update Prices do. Never raise
+request)`** first thing, which gives that request 255 s, the most Bun takes (more is cut there all the
+same; the front nginx of lgrai.app waits 300: `proxy_read_timeout 300`, `client_max_body_size 50m`): the Products import, Update Prices and the backup's upload,
+inspection and restore do. Never raise
 `idleTimeout` for the whole server: it is what frees the connections of clients that went away. In a test that
 calls `app.handle`, `server` is null and the call does nothing.
 
@@ -56,6 +57,10 @@ memory once parsed is counted over its bytes first (`services/http/json-weight.t
 objects: a route makes a row of each, 8 to 9 KB.
 - ⚠ **A route that takes a whole list or a file's rows as JSON goes into `LIST_ROUTES` or `IMPORT_ROUTES`** (50 MB, what lgrai.app's front
   takes), or a large org is refused with 413 where a small one is not. Prefer a request in parts.
+- ⚠ **A route that takes a large file writes it onto the disk as it comes** (#1729, the backup's upload): `parse: 'none'`, its own
+  check of who asks, then `lib/form-file.ts#receiveFormFile`; never `formData()` or `arrayBuffer()`, which hold it whole.
+- ⚠ **An answer in the middle of an upload may not arrive**: the bytes still coming reset the connection. A page checks a
+  file's size before it sends it.
 - ⚠ Never parse foreign text that did not pass there without `weighJson` first: a text inside a text, a file's own JSON, a
   header's (a token has `TOKEN_MAX`), a BSON document (`bsonKeysTooHeavy`).
 - ⚠ The gate stands only on the listening server: a test that builds its own app from `createApiApp` does not have it.

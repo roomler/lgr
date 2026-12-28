@@ -81,6 +81,8 @@ export function serverBuildOptions(entry: string, outdir: string, name: string):
 export const ENTRIES = [
   { name: 'server', source: 'packages/api/src/unified.ts' },
   { name: 'migrate', source: 'packages/migrations/src/cli.ts' },
+  // Started by the server for each restore, by this name beside its own file (`bundle-rows.ts#reader`).
+  { name: 'bundle-reader', source: 'packages/services/src/biz/backup/bundle-reader.ts' },
 ] as const
 
 /**

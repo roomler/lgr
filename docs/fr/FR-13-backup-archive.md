@@ -698,6 +698,13 @@ around **year 8**. The route **MUST** therefore either carry its own higher cap 
 artifact already on the server — and restoring the org's own most recent bundle **MUST NOT**
 require a round trip through the browser at all. Sources the UI **MUST** offer: a listed run
 from `GET /backup/runs`, a path on the backup volume, and an uploaded file.
+Built since #1729: the upload takes `BACKUP_RESTORE_MAX_UPLOAD_BYTES` (at most 127 MiB, what any form may be), to the disk and never
+whole in memory, nothing of it read before the caller is known; over the limit the answer is in words. An inspection or a
+restore **MUST NOT** take more memory for a larger bundle, and **MUST** refuse in words one that holds more than it reads. A restore
+**MUST** read its bundle in a process of its own, in pieces, with no secret, and with a limit of memory and time. One who waits behind
+others **MUST** be told so; a person has one place in the line, and so has an organisation. One whose
+connection is cut **MUST** be followed by the screen to its end. One whose server ended **MUST** be told as stopped within two minutes, with its
+safety copy and what to do; a second restore of the same organisation **MUST** be refused while one works.
 
 *Whose file (2026-12-28).* On lgrai.app an uploaded file is restored by a system administrator only, on
 request; a role-holder there restores the bundles this server made (a listed run, a safety copy). On an
@@ -739,6 +746,12 @@ exactly what the desktop does by renaming the live database to `.db.pre-restore`
 installing the restored one, and renaming it back if the install fails (`archive.rs:120-133`).
 A restore that cannot first back up **MUST** abort. A restore that fails part-way **MUST** roll
 back from that safety bundle and say so.
+It is `completed` only where every row of the bundle was written or refused by a unique index (#1729): a lost
+connection is a failure, never "nothing refused". The way back waits for the database, checks that every row of the
+safety bundle is there again, and says which are not. It is opened and checked before the first write, and stays open to the
+end: a disk that fills up in between **MUST NOT** take the way back. The newest five are kept, and those a failed restore needs.
+Where the way back failed as well the page **MUST** say so, with the safety bundle's name, there and in the history.
+An inspection **MUST** say, before a Replace, how many invoices have a cost of their lines here and none in the bundle (#1773).
 
 **FR-13.35 — sequences never move backwards.** §8 already forbids resetting `Sequence` rows; a
 restore button makes violating it a two-click operation. On any writing restore each
