@@ -21,7 +21,7 @@ const ROOT = resolve(import.meta.dir, '..', '..', '..', '..')
 const PACKAGES = join(ROOT, 'packages')
 
 const CONTROLLER_MODEL_CALLS = 231
-const AS_ANY = 1891
+const AS_ANY = 1888
 
 const COPY = 'copies, compares or replays documents as they are stored, which Mongoose would cast, default and hook'
 const HOME = "writes the org's home or legal-series state below the home guard, on purpose (home-write-guard's RAW_WRITE_SITES)"
@@ -50,6 +50,8 @@ const RAW_DRIVER_FILES: Record<string, string> = {
   'services/src/biz/accounting-books/books-out.service.ts': 'reads raw documents, to compare them with a bundle and to prove the rows it leaves untouched; every delete goes through a model (#1718)',
   'services/src/biz/move/fenced-import.service.ts': COPY,
   'services/src/biz/move/kept-import.service.ts': COPY,
+  'services/src/biz/move/fenced-judge.ts': 'reads only (FR-20.84, #1694): the documents an export names, of any kind a move carries, as they are stored, to compare them with the export type for type',
+  'services/src/biz/move/promotion-held.service.ts': 'reads only (FR-20.84, #1691): the ids of the kinds the import inserts, by the org, and where its mirror stands, in the flip\'s own transaction',
   'services/src/biz/move/old-copy-removal.service.ts': "hands the database to orgHasData (move-bundle.ts), which asks every collection a move carries whether the org has a document, and to discardMoveImport (move-bundle.ts), through which the removal deletes the org's documents by its id as a take-over does; the fence on the home row, the deletes of the org's desktop enrollment keys, codes and their uses, and the emptying of its mirror pages run on the models' raw collections",
   'services/src/biz/move/kept-sales.service.ts': COPY,
   'services/src/biz/move/move-back.service.ts': COPY,
@@ -80,14 +82,13 @@ const RAW_DRIVER_FILES: Record<string, string> = {
  */
 const MAX_LINES = 1000
 const LARGE_FILES: Record<string, number> = {
-  'services/src/biz/cash-register/register.service.ts': 1533,
+  'services/src/biz/cash-register/register.service.ts': 1454,
   'web/src/modules/inventory/views/MovementFormView.vue': 1213,
   'services/src/biz/cash-sale-invoice.service.ts': 1379,
   'fiscal/src/eltrade.ts': 1351,
   'services/src/biz/oauth.service.ts': 1162,
   'services/src/biz/backup/backup-restore.service.ts': 1158,
   'services/src/biz/reservation-ops.service.ts': 1133,
-  'web/src/modules/portal/views/settings/ServersView.vue': 1080,
   'api/src/websocket/fiscal-bridge.ts': 1083,
   'config/src/index.ts': 1065,
   'services/src/biz/cash-register/payment-receipt.service.ts': 1061,

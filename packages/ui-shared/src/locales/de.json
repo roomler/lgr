@@ -6173,7 +6173,8 @@
     "errors": {
       "backup_running": "Für diese Organisation wird gerade eine Sicherung erstellt. Warten Sie, bis sie fertig ist.",
       "backup_daily_limit": "Diese Organisation hat ihr Limit von {n} Sicherungen in 24 Stunden erreicht. Versuchen Sie es später erneut.",
-      "backup_full_needs_sys_admin": "Eine Sicherung mit den Dokumentdateien kann nur ein Systemadministrator erstellen."
+      "backup_full_needs_sys_admin": "Eine Sicherung mit den Dokumentdateien kann nur ein Systemadministrator erstellen.",
+      "backup_upload_by_admin": "Eine hochgeladene Sicherung stellt der Administrator der Plattform auf Anfrage wieder her."
     },
     "col": {
       "started": "Beginn",
@@ -6635,27 +6636,31 @@
         "absent": "Neu",
         "same": "Schon hier",
         "same_id": "Schon hier, nach der Grenze geändert",
-        "collision": "Nummer von einem anderen Dokument belegt"
+        "collision": "Nummer von einem anderen Dokument belegt",
+        "deleted_here": "Hier seither gelöscht"
       },
-      "truncated": "Hier sind nur die letzten 5.000 von {total} aufgeführt. Der Import geht alle durch.",
+      "truncated": "Von {total} Verkäufen stehen hier die letzten 5.000 und jeder frühere, der auf lgrai.app neu war, dessen Nummer ein anderer Beleg hat oder der auf einen Menschen wartet. Die Übernahme geht durch alle.",
       "import": {
         "action": "In die Buchhaltung übernehmen",
         "title": "Was {name} nach der Grenze getan hat, in die Buchhaltung übernehmen",
         "intro": "lgrai.app geht den Export Dokument für Dokument durch:",
         "kept": "ein hier neuer Verkauf oder ein neues Dokument wird genau so aufbewahrt, wie der Server es geschrieben hat, mit Nummer, Zeiten und Herkunft;",
         "booked": "lgrai.app bucht es, wie es selbst gebucht hätte: den Bestand, notfalls unter null, die Buchung und die Buchungen der Zahlungen;",
-        "left": "was lgrai.app schon hat, eine inzwischen anders vergebene Nummer, eine Löschung und was es nicht buchen kann, bleiben für einen Menschen, jeweils mit Grund.",
+        "left": "was lgrai.app bereits hat, was hier seit der Übernahme gelöscht wurde, eine inzwischen anderweitig vergebene Nummer, eine Löschung und alles, was sich nicht buchen lässt, bleibt für einen Menschen, jeweils mit dem Grund. Ein hier gelöschter Kunde oder Artikel kommt nur zurück, wenn ein Verkauf des Servers ihn nennt.",
         "confirm": "Übernehmen",
         "started": "lgrai.app übernimmt es in die Buchhaltung",
         "running": "Wird in die Buchhaltung übernommen…",
         "done": "In der Buchhaltung seit {when}",
-        "counts": "In der Buchhaltung: {imported} · für einen Menschen: {skipped} · nicht gebucht: {failed}",
-        "label": "Übernahme"
+        "counts": "Übernommen: {broughtIn} · bereits hier: {here} · für einen Menschen: {person} · nicht gebucht: {notBooked}",
+        "label": "Übernahme",
+        "nobody": "Bei {nobody} weiteren ist nichts zu tun: lgrai.app erstellt sie selbst aus den Belegen oder hatte das Gelöschte nie."
       },
       "outcome": {
         "imported": "In der Buchhaltung",
         "skipped": "Für einen Menschen",
-        "failed": "Nicht gebucht"
+        "failed": "Nicht gebucht",
+        "here": "Bereits hier",
+        "partly": "In den Büchern, nicht vollständig"
       },
       "reason": {
         "number_taken": "seine Nummer ist hier vergeben",
@@ -6665,9 +6670,57 @@
         "booking_failed": "es ließ sich nicht buchen",
         "unique_conflict": "es kollidiert mit etwas hier",
         "not_imported_kind": "wird von einem Menschen übernommen",
-        "deletion": "eine Löschung wird nie angewendet"
+        "deletion": "eine Löschung wird nie angewendet",
+        "deleted_here": "lgrai.app hatte es bei der Übernahme, und es wurde hier seither gelöscht",
+        "maybe_deleted_here": "neu vom Server oder hier seither gelöscht: lgrai.app kann es nicht unterscheiden",
+        "brought_back": "übernommen: es war hier gelöscht, und ein Beleg des Servers nennt es",
+        "without_file": "ohne seine Datei übernommen, die der Server nicht senden konnte",
+        "file_conflict": "an seiner Stelle liegt hier eine andere Datei",
+        "session_not_journaled": "übernommen; der Buchungssatz wartet auf einen Menschen",
+        "booked_in_part": "er steht in den Büchern: nicht noch einmal erfassen. Bestand und Buchungssatz prüfen",
+        "stock_not_here": "der Verkauf war schon hier, aber diese Lagerbewegung kam nie an: Menge prüfen",
+        "sale_not_here": "die Lagerbewegung eines Verkaufs, der weder hier noch in der Sendung des Servers ist",
+        "number_clash": "in den Büchern neben dem anderen Beleg mit derselben Nummer",
+        "late_sales": "auch hier geändert, und es kamen späte Verkäufe hinzu: Summen und Buchungssatz prüfen",
+        "in_doubt": "in den Büchern; niemand weiß, ob der Bon gedruckt wurde: bitte klären",
+        "return_not_booked": "in den Büchern; die Ware kam nicht in den Bestand zurück, da der stornierte Verkauf hier keinen Warenausgang hat"
       },
-      "introImported": "Der Server kam zurück, nachdem die Kopie auf lgrai.app das Zuhause der Organisation wurde. Alles, was er nach der Grenze geschrieben hat, ist hier unverändert eingetroffen; was ging, wurde in die Buchhaltung übernommen, der Rest ist für einen Menschen aufgeführt."
+      "introImported": "Der Server kam zurück, nachdem die Kopie auf lgrai.app das Zuhause der Organisation wurde. Alles, was er nach der Grenze geschrieben hat, ist hier unverändert eingetroffen; was ging, wurde in die Buchhaltung übernommen, der Rest ist für einen Menschen aufgeführt.",
+      "show": {
+        "person": "Für einen Menschen: {n}",
+        "all": "Alle: {n}"
+      },
+      "othersTitle": "Weitere Belege zum Prüfen",
+      "kindLabel": "Art",
+      "howMany": "Anzahl",
+      "why": "Grund",
+      "kindOther": "Weitere Datensätze ({kind})",
+      "kind": {
+        "contacts": "Kontakte",
+        "products": "Artikel",
+        "productcategories": "Artikelkategorien",
+        "warehouses": "Lager",
+        "tags": "Schlagwörter",
+        "possessions": "Kassensitzungen",
+        "invoices": "Verkäufe und Rechnungen",
+        "stockmovements": "Lagerbewegungen",
+        "docfiles": "Dokumente in Dateien",
+        "files": "Angehängte Dateien",
+        "auditlogs": "Einträge im Änderungsprotokoll",
+        "journalentries": "Buchungssätze",
+        "orders": "Bestellungen",
+        "reservations": "Reservierungen",
+        "cashorders": "Kassenbelege",
+        "paymentorders": "Zahlungsaufträge",
+        "deliveries": "Lieferungen",
+        "deliverycertificates": "Übergabeprotokolle",
+        "inventorycounts": "Inventuren",
+        "productsuppliers": "Lieferanten der Artikel",
+        "pricelists": "Preislisten",
+        "employees": "Mitarbeiter",
+        "users": "Benutzer",
+        "orgs": "Einstellungen der Organisation"
+      }
     },
     "reconcile": {
       "running": "{name} hat am {since} die Aufzeichnung seiner Änderungen verloren. Die Kopie der Datensätze auf lgrai.app wird wieder mit ihm abgeglichen: was er inzwischen gelöscht hat, wird auch hier entfernt.",
@@ -6917,7 +6970,12 @@
         "missing_reference": "es nennt etwas, das keine der Kopien hat",
         "kept_draft": "ein Entwurf: ein Mensch entscheidet",
         "booking_failed": "es konnte nicht verbucht werden",
-        "session_not_journaled": "der Buchungssatz der Schicht wartet auf ihre anderen Verkäufe"
+        "session_not_journaled": "der Buchungssatz der Schicht wartet auf ihre anderen Verkäufe",
+        "booked_in_part": "er steht in den Büchern: nicht noch einmal erfassen. Bestand und Buchungssatz prüfen",
+        "number_clash": "in den Büchern neben dem anderen Beleg mit derselben Nummer: eine Gutschrift und eine neue Rechnung lösen es",
+        "in_doubt": "in den Büchern; niemand weiß, ob der Bon gedruckt wurde: bitte klären",
+        "return_not_booked": "in den Büchern; die Ware kam nicht in den Bestand zurück, da der stornierte Verkauf hier keinen Warenausgang hat",
+        "late_sales": "auch hier geändert, und es kamen späte Verkäufe hinzu: Summen und Buchungssatz prüfen"
       },
       "cloud": {
         "title": "Verkäufe, die die Kopie auf lgrai.app aufbewahrt hat",

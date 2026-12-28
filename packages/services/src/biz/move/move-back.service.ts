@@ -26,7 +26,7 @@
  */
 import type { mongo } from 'mongoose'
 import { mongoose } from 'db/connection'
-import { LIVE_MOVE_STATES, MirrorState, Org, OrgHome, OrgMove, POSSession, ServerNode } from 'db/models'
+import { LIVE_MOVE_STATES, MirrorState, Org, OrgHome, OrgMove, POSSession, PromotionHeld, ServerNode } from 'db/models'
 import { forgetHome, homeOf } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { recordAuditEntry } from '../audit-log.service.js'
@@ -38,6 +38,7 @@ import { meetsMinimum } from '../desktop/version.js'
 import { HOME_LINE_VERSION, homeDigests } from './home-digest.js'
 import { TAKE_OVER_MASTER_VERSION, masterVersionOf } from './master-version.js'
 import { digestMismatch, type Digests } from './move-bundle.js'
+import { keepHeld, stillHeld, type HeldList } from './promotion-held.service.js'
 import { MoveError, abortMove, type PreflightCheck } from './move.service.js'
 import { oldCopyRemovedAt } from './old-copy.service.js'
 import { ISSUED_SALE_FIELDS, issuedSale } from '../replication/issued-sales.js'
@@ -312,7 +313,7 @@ export async function moveBackTick(now = new Date(), hooks: { flippedBack?: (nod
       const placed = await placeFilesBack(String(m.orgId))
       if (placed.missing && !m.allowMissingFiles) throw new Error(`${placed.missing} files are not on lgrai.app to put back`)
       await OrgMove.updateOne({ _id: m._id }, { $set: { placed: { placed: placed.placed, present: placed.present, missing: placed.missing } }, $push: { steps: step('files_placed', true, `${placed.placed} placed, ${placed.present} already there, ${placed.missing} left behind, ${placed.conflicts} conflicting rows`) } })
-      if (await flipBack(m)) {
+      if (await flip(m)) {
         hooks.flippedBack?.(m.from, String(m.orgId))
         // Every file is where its row says now: the content store has done its work.
         const dropped = await dropMirrorBlobs(String(m.orgId)).catch(() => 0)
@@ -344,15 +345,20 @@ export async function moveBackTick(now = new Date(), hooks: { flippedBack?: (nod
  * FR-20.80 steps 4–6, in one transaction that first claims the move: a flip that lost to an abort, or
  * a second one, changes nothing.
  */
-async function flipBack(m: any): Promise<boolean> {
+async function flipBack(m: any, held: HeldList | null = null): Promise<'flipped' | 'lost' | 'moved'> {
   const session = await mongoose.startSession()
-  let flipped = false
+  let flipped = 'lost' as 'flipped' | 'lost' | 'moved'
   try {
     await session.withTransaction(async () => {
-      flipped = false
+      flipped = 'lost'
       const now = new Date()
       const promoted = m.kind === 'promote'
-      const claimed = await OrgMove.updateOne({ _id: m._id, state: 'verifying' }, { $set: { state: 'done', endedAt: now }, $push: { steps: { $each: [step('flip', true, `epoch ${m.epochTo}, home lgrai.app${promoted ? ', legal series frozen' : ''}`), step('done')] } } }, { session })
+      // #1691: a page arrived since the list was made, so it lacks what that page brought.
+      if (held && !(await stillHeld(m.orgId, held, session))) {
+        flipped = 'moved'
+        return
+      }
+      const claimed = await OrgMove.updateOne({ _id: m._id, state: 'verifying' }, { $set: { state: 'done', endedAt: now, ...(held ? { held: { at: held.at, documents: held.documents, list: held.list } } : {}) }, $push: { steps: { $each: [step('flip', true, `epoch ${m.epochTo}, home lgrai.app${promoted ? ', legal series frozen' : ''}`), step('done')] } } }, { session })
       if (!claimed.modifiedCount) return
       // ⚠ A promotion freezes the legal series in the same write: from the flip on, global could
       // otherwise issue a number the lost site already gave another customer (FR-20.81).
@@ -363,13 +369,30 @@ async function flipBack(m: any): Promise<boolean> {
       await mongoose.connection.db!.collection('mirror_state').deleteOne({ orgId: m.orgId }, { session })
       // B40 (mend 5): no server takes a member's join now: its open invitations end.
       await endMemberInvitations(m.orgId, session)
-      flipped = true
+      flipped = 'flipped'
     })
   } finally {
     await session.endSession()
   }
-  if (flipped) forgetHome(m.orgId)
+  if (flipped === 'flipped') forgetHome(m.orgId)
   return flipped
+}
+
+/**
+ * The flip of a move back, or of a promotion with the list of what lgrai.app held (#1691), made again when a page
+ * arrived meanwhile. ⚠ A promotion never fails for its list: after three tries it flips without one.
+ */
+async function flip(m: any): Promise<boolean> {
+  if (m.kind === 'promote') {
+    for (let i = 0; i < 3; i++) {
+      const held = await keepHeld(m)
+      if (!held) break
+      const flipped = await flipBack(m, held)
+      if (flipped !== 'moved') return flipped === 'flipped'
+      await PromotionHeld.deleteMany({ moveId: m._id, list: held.list })
+    }
+  }
+  return (await flipBack(m)) === 'flipped'
 }
 
 /** Why a move to a server that held the org before is no take-over (B31). */

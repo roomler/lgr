@@ -164,7 +164,7 @@ export async function keptSection(name: string, docs: any[], orgId: string, resu
  * put in the backup directory by other means, that this server did not write is NOT trusted, whatever its own manifest
  * says (`verifyBundle` proves only that the file agrees with itself, and anyone can write one that does).
  */
-async function madeHere(sha256: string): Promise<boolean> {
+export async function madeHere(sha256: string): Promise<boolean> {
   if (!sha256) return false
   if (await BackupRun.exists({ sha256 }).exec()) return true
   return !!(await RestoreRun.exists({ safetySha256: sha256 }).exec())

@@ -42,6 +42,7 @@ import { linkedFull } from '../replication/engine.js'
 import { ISSUED_SALE_FIELDS, issuedSale } from '../replication/issued-sales.js'
 import { BSON } from '../replication/pages.js'
 import { finishRun, importMovement, importPlain, importSale, importSession, isListedByItsDocument, keyOf, noteListedMovements, record, type Ctx, type Outcome } from './fenced-import.service.js'
+import { FOR_A_PERSON, tallyOf } from './fenced-judge.js'
 import { KEPT_NAMED, type KeptSalesPage } from './kept-sales.service.js'
 import { readMoveBundle } from './move-bundle.js'
 import { MoveError } from './move.service.js'
@@ -97,9 +98,9 @@ async function stateOf(moveId: string): Promise<KeptImportState | null> {
   return row?.value?.state ? (row.value as KeptImportState) : null
 }
 
-/** What a run did not bring in, as a person is shown it: the first LISTED_MAX rows by kind and key. */
+/** What a run did not bring in, and what it brought in and a person still has to look at, as a person is shown it: the first LISTED_MAX rows by kind and key. */
 async function leftOf(runId: string) {
-  const rows = await FencedImportItem.find({ exportId: oid(runId), outcome: { $ne: 'imported' } }, { coll: 1, docKey: 1, outcome: 1, reason: 1, detail: 1, number: 1 })
+  const rows = await FencedImportItem.find({ exportId: oid(runId), $or: [{ outcome: { $ne: 'imported' } }, FOR_A_PERSON] }, { coll: 1, docKey: 1, outcome: 1, reason: 1, detail: 1, number: 1 })
     .sort({ coll: 1, docKey: 1 })
     .limit(LISTED_MAX)
     .lean<Array<{ coll: string; docKey: string; outcome: string; reason?: string | null; detail?: string | null; number?: string | null }>>()
@@ -128,7 +129,7 @@ export async function keptOf(orgId: string) {
       // Only a re-seed that finished replaced the data; an aborted one put back what it held.
       done: phase?.phase === 'active',
       kept: phase?.kept ? { documents: phase.kept.documents ?? 0, onlyThere: phase.kept.onlyThere ?? 0, sales: phase.kept.sales ?? 0, salesNumbers: phase.kept.salesNumbers ?? [] } : null,
-      import: st ? { state: st.state, requestedAt: st.requestedAt, doneAt: st.doneAt ?? null, counts: st.counts ?? null, keptOnly: st.keptOnly ?? null, error: st.error ?? null } : null,
+      import: st ? { state: st.state, requestedAt: st.requestedAt, doneAt: st.doneAt ?? null, counts: st.counts ?? null, tally: st.counts ? tallyOf(st.counts) : null, keptOnly: st.keptOnly ?? null, error: st.error ?? null } : null,
       left: st ? await leftOf(moveId) : [],
     })
   }
@@ -250,6 +251,7 @@ export async function cloudKeptOf(orgId: string) {
       doneAt: st.doneAt ?? null,
       endedAt: st.endedAt ?? null,
       counts: st.counts ?? null,
+      tally: st.counts ? tallyOf(st.counts) : null,
       error: st.error ?? null,
       code: st.code ?? null,
       left: await leftOf(runId),

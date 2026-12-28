@@ -432,3 +432,9 @@ apart a person is asked, and the file stays in the list until its document is bo
   added there. ⚠ Neither guess is safe, so what cannot be told is asked (`asksWhose`): refused, named, and never `superseded`.
 - ⚠ **A stock marker no longer names one document, and its number begins longer ones**: read movements by it only through
   `movementsMarked` and leave out another supplier's (`withoutOtherSuppliers`), as a new version in Files does.
+
+## Whose uploaded backup (2026-12-28)
+
+On lgrai.app a backup that a person uploads is taken, inspected and restored for the platform's administrator only; every other
+restorer is told so, and the upload is answered before its body is read. What the server made itself (a night's, one made by hand, a
+safety copy) is restored as before by who may. On an on-prem master nothing changed.
