@@ -521,8 +521,8 @@ first, and letting go gives every part back as it was. A real shortage keeps its
 
 - **One press.** The question about the paper names every receipt by hand with its number, and says under them "Together they are this delivery: quantity 10".
   That is one step for the person. Asking only in the plan of the difference would have been three: the answer, the plan, the answer again.
-- **The plan asks too**, for whoever answered of one part, and for a page of before this change: each other receipt of the number stands in it with "Mine" and
-  "Another delivery", and it books nothing until each is answered. A part that is not confirmed yet is named, and counted nowhere.
+- **The plan asks too**, for whoever answered of one part, and for a page of before this change: each other receipt of the number stands in it, to be counted
+  or left out, and it books nothing until each is answered. A part that is not confirmed yet is named, and counted nowhere.
 - **All or none.** The parts are marked in one transaction: one that was changed meanwhile keeps the others unmarked too.
 - **What is no part** is remembered with the row (`handApart`), so a later version of the paper does not ask it again. Letting go forgets it.
 - **A receipt confirmed after the difference was booked** is asked about with everything the paper brought, the difference included.
