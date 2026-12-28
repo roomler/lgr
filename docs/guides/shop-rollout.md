@@ -53,7 +53,8 @@ Begin it only if it ends before the night's jobs, at 04:00. The way back is the 
 never the shop's bundle, which would take its documents back to that evening too.
 
 ⚠ The preflight of the move can be read at any time and changes nothing. Read it on the day the server is
-linked, not on the evening: every line that fails is work for a day, not for a night.
+linked, not on the evening: every line that fails is work for a day, not for a night. Two lines are red only because the
+shop is selling, see the setup day, step 7.
 
 ## 2. The setup day
 
@@ -66,11 +67,11 @@ Every command here is typed on the server, in PowerShell opened as administrator
 |---|---|---|---|---|---|
 | 1 | 09:00 | The package checked and installed ([Windows](server-install.md#windows)) | Engineer | `lgr-server status` lists its children as running | |
 | 2 | 10:00 | `lgr-server setup-token`; on its page the server is registered at **Full**, with a one-time code from the Servers page | Engineer, Admin | the Servers page shows it active, at Full | |
-| 3 | 10:30 | The server opened to the tills, and a folder made on the backup drive: [four commands](#the-server-opened-to-the-tills). The setup page stays at "2. The organization" until the evening | Engineer | a browser on **each till** opens `https://<the server's address>:4443/api/ready`, warns of the certificate, and then shows `{"ready":true}` | |
+| 3 | 10:30 | The server opened to the tills, and a folder made on the backup drive: [four commands](#the-server-opened-to-the-tills). The setup page stays at "2. The organization" until the evening. A till that shows nothing: [two usual causes](#a-till-that-does-not-reach-the-server) | Engineer | a browser on **each till** opens `https://<the server's address>:4443/api/ready`, warns of the certificate, and then shows `{"ready":true}` | |
 | 4 | 11:00 | A backup of the organization made and downloaded on lgrai.app, and its file **opened on a spare PC** with an LGR Server of its own, air-gapped ([how](#a-backup-opened-on-a-spare-pc)) | Engineer, Admin | Backups reads it there and names the organization and its counts; the spare is kept for the evening | |
 | 5 | 11:30 | "Address on the internet" asked for on the Servers page, and approved | Admin, Operator | it is approved; it answers from the server only after the move | |
 | 6 | 12:00 | Each person sets a **local password** on lgrai.app (Account, "Servers in your shops"), and whoever sells a PIN | Staff | the move's check names nobody | |
-| 7 | 15:00 | The move's checks are read, and each red line has a name and a date beside it | Engineer, Admin | the list is empty, or the date moves | |
+| 7 | 15:00 | The move's checks are read, and each red line has a name and a date beside it | Engineer, Admin | every line is green but these two, which are red while the shop sells and do not count: "No till session is open", "No fiscal device is printing". Any other red line that cannot be put right in time moves the date | |
 | 8 | 16:00 | The staff page is read together | Admin, Staff | everybody knows whom to call | |
 
 A server that waits linked for two days is normal. Look at it once on each of them.
@@ -96,12 +97,22 @@ New-Item -ItemType Directory E:\LGRBackup
 icacls E:\LGRBackup /grant 'NT SERVICE\LGRServer:(OI)(CI)M'
 ```
 
+### A till that does not reach the server
+
+Look in this order, and do not go on to the evening with one till that fails:
+
+1. **The address is not the server's.** `ipconfig` on the server: its IPv4 address is the one typed, with `https://` before it and `:4443` after it.
+2. **The till is on another network**, most often the guest Wi-Fi. `ipconfig` on the till names the same default gateway as on the server.
+
+If no till reaches it, the server is not open yet: `lgr-server status` on the server, then the two commands above again.
+
 ### A backup opened on a spare PC
 
 1. Install LGR Server on the spare, choose air-gapped, make an organization of its own and **finish** setup: only then
    may its first administrator restore.
-2. A finished air-gapped server has no page on its own computer. `lgr-server setup reset` prints a new link: open it
-   and sign in, then open Backups (`/admin/backup`).
+2. A finished air-gapped server has no page on its own computer. `lgr-server setup reset` prints a new link: open it once.
+   It shows the setup page, which has no way to the backups: do not sign in there. In the same browser type
+   `http://127.0.0.1:4480/admin/backup`, and sign in with the administrator made in point 1.
 3. Under "Restore from a bundle" choose the file and press "Inspect". The page names the organization it was made from and the rows of each collection.
 4. To see the documents too, restore it with "Merge (additive)" and "Rewrite this bundle onto this organisation". An
    invoice then opens there. The people in it come without their passwords. The files stored with the
@@ -113,23 +124,44 @@ icacls E:\LGRBackup /grant 'NT SERVICE\LGRServer:(OI)(CI)M'
 A Saturday with no trade on the Sunday. Booked from closing (here 19:00). Nobody sells from step 1 to step 8.
 LGR Desktop stays open on every till, and the setup page open on the server.
 
+**At 18:00, before closing: nothing may restart the server tonight.** From 22:00 Windows and the server install their own updates.
+- Windows Update on the server, and `lgr-server status`: if either says that a restart of the machine waits, restart it now.
+- `lgr-server status`: if a line `update` names a version as "available", it is not for tonight. Type
+  `Add-Content C:\ProgramData\LGR\config\api.env 'UPDATE_AUTO=off'`, then `Restart-Service LGRServer`. Take that line out of the file on Monday.
+
 | # | Hour | Step | Who | Done when | Measured |
 |---|---|---|---|---|---|
 | 1 | 19:00 | Every till's session closed, its Z printed and kept | Staff | no session is open | |
 | 2 | 19:15 | **The last numbers written on paper**: last invoice, note and cash sale; for each fiscal device its last receipt and УНП | Engineer | the sheet is signed | |
 | 3 | 19:30 | A backup of the organization on lgrai.app | Operator | it is listed as completed | |
-| 4 | 19:45 | Servers page, "Move here", the checks read, "Start the move" | Admin | "Done: the organization is written on the server now" | |
-| 5 | after 4 | Each till goes to the server by itself: LGR Desktop starts again, nobody types a code. One that still says "Pair with the server" after five minutes gets its code in step 6 | Engineer | the till's window opens from the server | |
-| 6 | after 5 | **[Setup finished](#setup-finished)** on the server's own page: the backup folder, a code for a till that stayed behind, "Finish setup" | Engineer, Admin | the page says "Setup is complete." | |
+| 4 | 19:45 | Servers page, "Move here", the checks read, "Start the move" | Admin | the page says "<the server's name> is the organization's home now" | |
+| 5 | after 4 | **[Each till goes to the server by itself](#a-till-that-followed)**: LGR Desktop starts again and stays on its page "Overview". Nobody types a code, whatever the Servers page says. Then press "Open LGR" on it | Engineer | on every till, but one that waits for its code: "Server" is `https://<the server's address>:4443`, "Connection" is "Connected", and "Open LGR" shows the sign-in | |
+| 6 | after 5 | **[Setup finished](#setup-finished)** on the server's own page: the backup folder, a code for a till that stayed behind, "Finish setup". Look at each till, not at the page's "Tills paired with this server": that number may count tills that have not come yet | Engineer, Admin | the page says "Setup is complete." | |
 | 7 | after 6 | On one till, **with the internet cable out of the router**: sign in with the local password, open a session, one sale with its receipt, its storno, close | Engineer, Staff | two receipts, and the session's Z | |
 | 8 | after 7 | The cable back. From a phone on mobile data: the shop's address, "Sign in with LGR", an old invoice and the test sale | Admin | both are there | |
 | 9 | after 8 | The next number of each series is one above the sheet of step 2, or above the test sale | Engineer | compared, line by line | |
-| 10 | after 9 | A backup on the server, to the drive; its file opened on the spare PC, which is then wiped | Engineer | completed, with today's date; the spare names the organization and its counts | |
+| 10 | after 9 | **[A backup on the server](#the-first-backup-of-the-server)**, to the drive; its file opened on the spare PC, which is then wiped | Engineer | "completed", with today's date; the spare names the organization and its counts | |
 
-**The two stops of the evening.**
-- **22:00:** if step 4 is not done, "Abort the move". The organization stays on lgrai.app, the shop opens on
+**The three stops of the evening.** Nobody has to agree first.
+- **22:00: step 4 is not done.** Press "Abort the move". The organization stays on lgrai.app, the shop opens on
   Monday as on any other day, and the reserve date is taken.
-- **After step 9:** any line that does not agree is the first criterion of section 5. Move back the same evening.
+- **23:00: any of steps 5 to 8 is not done**, on any till, whatever the reason. Close the tills' sessions, put the internet cable back,
+  and press "Move back to lgrai.app" on the Servers page. Do not go on looking for the cause.
+- **Step 9: any number does not agree.** The same, at once.
+
+⚠ **How long a move back takes is not measured.** Promise nobody that it ends tonight: the Sunday is there for it. Leave the server and the
+internet on until the page says "lgrai.app is the organization's home again" and every till has gone back. The server has 30 minutes to
+stop writing, and lgrai.app 6 hours to catch up. Past either, the move back ends by itself and the shop **stays on the server**: call the
+operator.
+
+### A till that followed
+
+| On the till | In Bulgarian | What it means |
+|---|---|---|
+| "Overview", with "Server" `https://<the server's address>:4443` and "Connection" "Connected" | „Преглед“, „Сървър“, „Връзка“: „Свързан“ | It is there. Press "Open LGR" („Отвори LGR“) |
+| LGR itself, at its sign-in | | The same: this till is set to open LGR as soon as the app starts |
+| "This organisation now runs on its own server", with a button "Pair with the server" | „Тази организация вече работи на свой сървър“, „Сдвояване със сървъра“ | It has not come yet, and tries again about once a minute. After five minutes it gets a code, in step 6 |
+| "Server" is still `https://lgrai.app`, and none of the above | | Quit LGR Desktop from its icon beside the clock and open it again. After five minutes, a code |
 
 ### Setup finished
 
@@ -144,6 +176,13 @@ The page went on by itself when the organization arrived. If it was closed, `lgr
 
 A till that is found missing after that gets its code on the Desktops page of a till that is on the server already. If no
 till is, `lgr-server setup reset` opens the page again; finish it once more after.
+
+### The first backup of the server
+
+Type `lgr-server backup now` on the server. It ends with one line: the organization's short name, "completed", and the name of the file.
+Then look for that file on the drive, in `E:\LGRBackup\LGR\Backups\<short name>\full\`:
+"completed" alone does not say that the drive took it. Take it to the spare PC and open it as
+[on the setup day](#a-backup-opened-on-a-spare-pc), from point 2.
 
 ## 4. The first trading days
 
@@ -168,8 +207,8 @@ till is, `lgr-server setup reset` opens the page again; finish it once more afte
 |---|---|---|---|
 | Before "Start the move" | "Remove" the server on the Servers page | nothing: the shop never left lgrai.app | |
 | While it moves | "Abort the move" | nothing: it stays on lgrai.app | |
-| After the move, **as long as the server works** | Close the tills, "Move back to lgrai.app". Its checks want the server connected, its copy whole and the numbering not locked | an evening; the tills go back by themselves, as they came. One that does not is paired with lgrai.app by a code from its Desktops page | |
-| After a move back | The move to the same server again, once the cause is found. Nothing on the server is deleted by hand | an evening | |
+| After the move, **as long as the server works** | Close the tills, "Move back to lgrai.app". Its checks want the server connected, its copy whole and the numbering not locked | the time it takes, which is not measured: nobody sells meanwhile. The tills go back by themselves, as they came, while the server stays on; then "Open LGR" on each. One that does not is paired with lgrai.app by a code from its Desktops page | |
+| After a move back | The move to the same server again, once the cause is found. Nothing on the server is deleted by hand | another evening like this one | |
 | The server is **destroyed** | "Promote lgrai.app's copy", at once: the Operator decides it, a person of section 1, line 13 presses it | what the server had not sent yet, see below; and **every till is paired again by hand**, a code each from lgrai.app's Desktops page: a dead server sends no till anywhere | |
 | The server is **switched off** and stays so | The same, after 24 hours of silence | the same | |
 

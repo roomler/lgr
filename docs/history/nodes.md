@@ -41,6 +41,10 @@ no second till took the version by it.
   backup folder are out of reach before the move, and Finish answers 409 `org_first`. The runbook opens the LAN on the setup day by
   `LAN_INGRESS=on` in `config/api.env`: the server's health then names its LAN address, and at the flip lgrai.app re-points every till by
   itself (FR-20.82). Finish is a step of the evening: until it the organisation's address answers `setup_incomplete`, and nobody may restore.
+- **What the second review changed** (2026-12-28): a till that followed stands on its Overview, since it restarts at the same version
+  (`reopen.rs`), so the step ends at "Open LGR", not at a window that opens. `no_till_open` is red all through the setup day, because the shop
+  sells. Steps 5 to 8 have one latest hour, 23:00, and then "Move back"; how long that takes is not measured, and the runbook says so. The
+  hours after 22:00 are the update window of the server and of Windows: both are looked at before closing.
 
 ## A Windows server that lost its fixed address says what brings it back (2026-12-27, FR-20.130, #1701)
 
