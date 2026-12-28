@@ -103,7 +103,7 @@ function answer(e: BodyRefusedError): Response {
  * than the whole of it is let in alone: a request is never refused for being the largest, only for waiting too long.
  *
  * The line has an end too: Bun takes a body in while its request waits, so those that wait hold memory as well. It is
- * counted for each caller ({@link callerOf}): who has half a share waiting already is refused the next, and nobody else
+ * counted for each caller ({@link callerOf}): who has a whole share waiting already is refused the next, and nobody else
  * is, however much one sends. All that wait together are four shares at most.
  */
 export class Share {
@@ -141,7 +141,7 @@ export class Share {
     else {
       // One of each caller may wait, however large.
       const theirs = this.waitingOf.get(who) ?? 0
-      if (theirs > 0 && theirs + take > this.total / 2) throw busy()
+      if (theirs > 0 && theirs + take > this.total) throw busy()
       if (this.waiting > 0 && this.waiting + take > 4 * this.total) throw busy()
       waiting?.()
       await new Promise<void>((resolve, reject) => {
@@ -208,17 +208,13 @@ const ROW = 8 * KIB
 const COPIES = 3
 /** What a large one leaves is tens to hundreds of MB that the engine would not collect for a while. */
 const COLLECT_AFTER = 64 * MIB
-let collected = -1000
 /**
  * Asks for a collection once the request is answered. ⚠ Never `Bun.gc(true)`: that one stops everybody until it has ended,
- * 0.1 to 0.5 s, longer the more this server holds. And at most once a second, however many large ones there are.
+ * 0.1 to 0.5 s, longer the more this server holds. After every large one: once a second at most, the heavy runs took a
+ * quarter more memory. Never after what is not large, of which one account can send hundreds a second.
  */
 function collect(): void {
-  setTimeout(() => {
-    if (performance.now() - collected < 1000) return
-    collected = performance.now()
-    Bun.gc(false)
-  })
+  setTimeout(() => Bun.gc(false))
 }
 const workOf = (w: { weight: number; objects: number }) => COPIES * w.weight + ROW * w.objects
 
@@ -314,10 +310,9 @@ const tokensOf = (request: Request): string[] =>
 const hasToken = (request: Request) => tokensOf(request).length > 0
 
 /**
- * The caller: the one whom the shares and their lines are counted for. A person, in all their organisations together and on
- * every device they are signed in on; a till or a shop's server where it speaks for itself, with its own token. ⚠ Never the
- * organisation: a colleague who sends twenty files must not cost the till its sale. And with no token the address it comes
- * from, which the front writes.
+ * The caller: the one whom the shares and their lines are counted for. An account, on every device it is signed in on; a
+ * till or a shop's server where it speaks for itself, with its own token. ⚠ Never the organisation: a colleague who sends
+ * twenty files must not cost the till its sale. And with no token the address it comes from, which the front writes.
  *
  * Who signed this request's token, or null. The signature alone, for the size of a body and nothing else: whether the
  * session still holds and what it may do is the route's own question, asked after this as before.
@@ -325,7 +320,7 @@ const hasToken = (request: Request) => tokensOf(request).length > 0
 async function callerOf(request: Request): Promise<string | null> {
   for (const token of tokensOf(request)) {
     const session = await verifyToken(token)
-    if (session) return String(session.iid ?? session.id ?? 'session')
+    if (session) return String(session.id ?? session.iid ?? 'session')
     const desktop = verifyDesktopToken(token)
     if (desktop) return `desktop:${desktop.desktopId}`
     const node = verifyNodeToken(token)
@@ -366,7 +361,7 @@ async function admit(request: Request, waiting: () => void): Promise<() => void>
   try {
     const expected = length ?? limits.bytes
     const line = who ? (file || expected > SIGNED.bytes ? files : documents) : strangers.reading
-    const caller = who ?? `address:${clientIp(Object.fromEntries(request.headers)) ?? ''}`
+    const caller = who ?? `address:${clientIp(request.headers.toJSON()) ?? ''}`
     const takeBody = async (bytes: number) => {
       if (bytes > SMALL_BODY) back.push(await line.take(bytes, who ?? caller, waiting))
     }

@@ -16,10 +16,10 @@ import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 const digits = (n: number) => `[${'{"999":0},'.repeat(n)}{}]`
 let app: any, base = '', token = '', reached: string[] = [], messages: unknown[] = []
 
-/** A session of this member; `iid` is the person, who may be a member of several organisations. */
-function tokenOf(id: string, iid?: string): string {
+/** A session of this account. */
+function tokenOf(id: string): string {
   const part = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url')
-  const claims = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ id, orgId: 'o1', ...(iid ? { iid } : {}), exp: Math.floor(Date.now() / 1000) + 600 })}`
+  const claims = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ id, orgId: 'o1', exp: Math.floor(Date.now() / 1000) + 600 })}`
   return `${claims}.${createHmac('sha256', config.jwt.secret).update(claims).digest('base64url')}`
 }
 
@@ -232,19 +232,18 @@ describe('all requests together', () => {
     all()
     await next
   })
-  /** Sends one body over and over from one person, so many at a time, until it is told to stop. */
-  function flood(body: string, as: string[], width: number): () => Promise<void> {
+  /** Sends one body over and over from one account, so many at a time, until it is told to stop. */
+  function flood(body: string, as: string, width: number): () => Promise<void> {
     let on = true
-    const all = Array.from({ length: width }, async (_, i) => {
-      while (on) await fetch(`http://${base}/api/works`, { method: 'POST', body, headers: { 'content-type': 'application/json', authorization: `Bearer ${as[i % as.length]}` } }).then(r => r.text())
+    const all = Array.from({ length: width }, async () => {
+      while (on) await fetch(`http://${base}/api/works`, { method: 'POST', body, headers: { 'content-type': 'application/json', authorization: `Bearer ${as}` } }).then(r => r.text())
     })
     return async () => { on = false; await Promise.all(all) }
   }
   const invoice = (lines: number) => JSON.stringify({ lines: Array.from({ length: lines }, (_, i) => ({ description: `Болт M8x${i}`, quantity: 1, unitPrice: 1.25, priceExplanation: Array.from({ length: 5 }, () => ({ type: 'tier', price: 1.25 })) })) })
 
-  it('a shop\'s invoices and sales go through beside one person who sends large ones without end', async () => {
-    // One person, a member of two organisations: one caller.
-    const stop = flood(`[${'{},'.repeat(SIGNED.objects - 2)}{}]`, [tokenOf('m1', 'person'), tokenOf('m2', 'person')], 6)
+  it('a shop\'s invoices and sales go through beside one account that sends large ones without end', async () => {
+    const stop = flood(`[${'{},'.repeat(SIGNED.objects - 2)}{}]`, tokenOf('m1'), 6)
     try {
       await Bun.sleep(100)
       for (const lines of [200, 400, 2000]) {
@@ -255,16 +254,14 @@ describe('all requests together', () => {
   }, 60_000)
 
   it('nobody is held up by a collection: none in one stretch, and none for what is not large', async () => {
+    await Bun.sleep(100) // what the test before this one left to be collected
     const gc = spyOn(Bun, 'gc')
     try {
       for (let i = 0; i < 20; i++) await send('/api/works', `[${'{},'.repeat(5000)}{}]`, { signed: true })
       expect(gc.mock.calls).toEqual([])
-      const began = Date.now()
       for (let i = 0; i < 12; i++) await send('/api/works', `[${'{},'.repeat(50_000)}{}]`, { signed: true })
       await Bun.sleep(20)
-      expect(gc.mock.calls.length).toBeGreaterThan(0)
-      expect(gc.mock.calls.length).toBeLessThanOrEqual(1 + Math.ceil((Date.now() - began) / 1000))
-      expect(gc.mock.calls.every(c => c[0] === false)).toBe(true)
+      expect(gc.mock.calls).toEqual(Array(12).fill([false]))
     } finally { gc.mockRestore() }
   })
 
@@ -272,13 +269,12 @@ describe('all requests together', () => {
     const share = new Share(100, 5000)
     const all = await share.take(100, 'a')
     const refused = (bytes: number, who: string) => share.take(bytes, who).then(() => null, e => e.code)
-    const waits = [share.take(30, 'b')]
+    const waits = [share.take(80, 'b')]
     expect(await refused(30, 'b')).toBe('server_busy')
     // One may always wait, however large; four shares in all.
     for (const who of ['c', 'd', 'e']) waits.push(share.take(100, who))
-    waits.push(share.take(20, 'b'))
     expect(await refused(60, 'f')).toBe('server_busy')
-    waits.push(share.take(50, 'f'))
+    waits.push(share.take(20, 'f'))
     all()
     for (const w of waits) void w.then(back => back())
     await Promise.all(waits)
