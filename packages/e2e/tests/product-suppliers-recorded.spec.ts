@@ -84,6 +84,15 @@ async function openTab(page: any) {
 }
 const rowOf = (tab: any, key: string) => tab.getByTestId('product-supplier-row').filter({ hasText: nameOf(key) })
 const input = (row: any, testId: string) => row.getByTestId(testId).locator('input')
+/**
+ * The row is open and its code field has the focus. The field takes it a moment after it is drawn (Vuetify's `autofocus`): what is
+ * typed into another field before that lands in the code (#1723).
+ */
+const opened = (row: any) => expect(input(row, 'recorded-sku-input')).toBeFocused()
+async function edit(row: any) {
+  await row.getByTestId('recorded-edit').click()
+  await opened(row)
+}
 const preferredOf = (row: any) => row.getByTestId('recorded-preferred')
 
 /** Record a supplier through the field under the table: type its name, choose the option. */
@@ -112,7 +121,7 @@ test('a supplier recorded with no document behind it is listed with a badge, and
   await expect(tab.getByTestId('product-supplier-row')).toHaveCount(2)
   await expect(rowB.getByTestId('recorded-no-documents')).toBeVisible()
   // The new row opens for editing, and the field lets go of the choice: the supplier is not offered a second time.
-  await expect(input(rowB, 'recorded-sku-input')).toBeVisible()
+  await opened(rowB)
   await expect(tab.getByTestId('recorded-add').locator('input')).toHaveValue('')
 
   await input(rowB, 'recorded-sku-input').fill('B-100')
@@ -187,7 +196,7 @@ test('the pencil edits the code and the lead time in the row: Escape cancels, En
   const rowB = rowOf(tab, 'B')
 
   // Escape drops what was typed.
-  await rowB.getByTestId('recorded-edit').click()
+  await edit(rowB)
   await expect(input(rowB, 'recorded-sku-input')).toHaveValue('B-100')
   await expect(input(rowB, 'recorded-lead-input')).toHaveValue('14')
   await input(rowB, 'recorded-sku-input').fill('B-DISCARDED')
@@ -196,13 +205,13 @@ test('the pencil edits the code and the lead time in the row: Escape cancels, En
   await expect(rowB.getByTestId('recorded-sku-input')).toHaveCount(0)
 
   // The cancel button does the same.
-  await rowB.getByTestId('recorded-edit').click()
+  await edit(rowB)
   await input(rowB, 'recorded-lead-input').fill('99')
   await rowB.getByTestId('recorded-cancel').click()
   await expect(rowB.getByTestId('recorded-lead')).toHaveText('14')
 
   // Enter saves.
-  await rowB.getByTestId('recorded-edit').click()
+  await edit(rowB)
   await input(rowB, 'recorded-sku-input').fill('B-200')
   await input(rowB, 'recorded-lead-input').fill('21')
   await input(rowB, 'recorded-lead-input').press('Enter')
@@ -212,7 +221,7 @@ test('the pencil edits the code and the lead time in the row: Escape cancels, En
   await expect(rowB.getByTestId('recorded-note')).toHaveText('Ships on Tuesdays')
 
   // The check saves too; an emptied code and lead time are cleared, not stored as blanks.
-  await rowB.getByTestId('recorded-edit').click()
+  await edit(rowB)
   await input(rowB, 'recorded-sku-input').fill('')
   await input(rowB, 'recorded-lead-input').fill('')
   await rowB.getByTestId('recorded-save').click()
@@ -224,7 +233,7 @@ test('the pencil edits the code and the lead time in the row: Escape cancels, En
   expect(stored).not.toHaveProperty('leadTimeDays')
 
   // A value the server refuses (a lead time is whole days) is said, and the row stays open with what was typed.
-  await rowB.getByTestId('recorded-edit').click()
+  await edit(rowB)
   await input(rowB, 'recorded-lead-input').fill('2.5')
   await input(rowB, 'recorded-lead-input').press('Enter')
   await expect(page.getByText('The lead time is a whole number of days, 0 to 3650.')).toBeVisible()
@@ -239,7 +248,7 @@ test('clearing what is recorded leaves a supplier the documents name listed with
   const rowA = rowOf(tab, 'A')
 
   // A: record a code and a lead time on the supplier of the bill.
-  await rowA.getByTestId('recorded-edit').click()
+  await edit(rowA)
   await input(rowA, 'recorded-sku-input').fill('A-1')
   await input(rowA, 'recorded-lead-input').fill('3')
   await input(rowA, 'recorded-lead-input').press('Enter')

@@ -9,7 +9,7 @@ import { LEGACY_TRIAL_MS, checksOf, isHeld, isStopped, readStop, silentCheck } f
 import { backAfterItsTurn, checkGoesOn, givenBack, leftVersion, notMade, operators, stopForWord } from './till-turn-left'
 
 export { LEGACY_TRIAL_MS }
-import { deviceTillTookIt, keepShut, legacyTook, shutByYes, tookAfter, tookAfterEnd, freeTakenBack, olderThanYes } from './till-turn-shut'
+import { deviceTillTookIt, keepShut, legacyTook, shutByYes, tookAfter, tookAfterEnd, freeTakenBack, lateNotMade, olderThanYes, type WordMade } from './till-turn-shut'
 
 /**
  * #1287, "The turn" (FR-20 B56, `docs/architecture/updates-without-a-gap.md`, "When a till installs" and "One till at a
@@ -736,8 +736,9 @@ export async function liveTurnOf(orgId: string, desktopId: string, now = Date.no
 /**
  * One of the holder's words, of the turn it names. `at`: the hub's clock for a test; without it every read of the time
  * is fresh, so `installing` is written only while its turn is not taken back at the moment of the write (N1).
+ * `made`: the report that says it (`lateNotMade`).
  */
-export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at?: number): Promise<WordTaken> {
+export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at?: number, made: WordMade = {}): Promise<WordTaken> {
   const answer = (ack: boolean, acted: boolean, notify?: string[]): WordTaken => ({ step: word.step, turn: word.turn, ack, acted, ...(notify?.length ? { notify } : {}) })
   const clock = () => at ?? Date.now()
   for (let i = 0; i < TRIES; i++) {
@@ -861,7 +862,7 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
         break
       case 'back_not_made':
         // Only of a yes that was said; of any other step the shell sells on.
-        if (!ofVersion || t.step !== 'going_back' || t.sealed === false) return answer(true, false)
+        if (!ofVersion || t.step !== 'going_back' || t.sealed === false || lateNotMade(t, made, now)) return answer(true, false)
         set = notMade(r, t, word.reason, now)
         notify = await waitersOf(r.orgId, till._id)
         break
