@@ -35,8 +35,8 @@ export async function printedHere(orgId: string, warehouseId: unknown): Promise<
   const drawn = (await Sequence.find({ orgId, prefix: /^UNP-/, lastNumber: { $gt: 0 } }, { prefix: 1 }).lean().exec()).map((s: any) => String(s.prefix).split('-')[1])
   if (!drawn.length) return false
   if (await printedIn(String(warehouseId), { orgId, warehouseId })) return true
-  const own = await FiscalDevice.find({ orgId, warehouseId, deviceNumber: { $in: drawn } }, { deviceNumber: 1 }).lean().exec()
-  for (const { deviceNumber } of own as any[]) {
+  const own: any[] = await FiscalDevice.find({ orgId, warehouseId, deviceNumber: { $in: drawn } }, { deviceNumber: 1 }).lean().exec()
+  for (const { deviceNumber } of own) {
     if (await printedIn(`${orgId} ${deviceNumber}`, { orgId }, { 'register.fiscalDeviceNumber': deviceNumber })) return true
   }
   return false
@@ -48,7 +48,8 @@ const readWithNone = new Map<string, Set<string>>()
 /** Whether LGR printed one in these sessions. ⚠ Each closed one is read once: 10 000 sales with none took half a second, at every sale. */
 async function printedIn(question: string, sessions: { orgId: string; warehouseId?: unknown }, where: Record<string, unknown> = {}): Promise<boolean> {
   const none = readWithNone.get(question) ?? new Set<string>()
-  const unread = (await POSSession.find(sessions, { status: 1 }).lean().exec() as any[]).filter(s => !none.has(String(s._id)))
+  const read: any[] = await POSSession.find(sessions, { status: 1 }).lean().exec()
+  const unread = read.filter(s => !none.has(String(s._id)))
   if (!unread.length) return false
   const found = await Invoice.findOne({ orgId: sessions.orgId, ...PRINTED_BY_LGR, ...where, 'register.sessionId': { $in: unread.map(s => s._id) } }, { _id: 1 })
     .sort({ 'register.sessionId': -1 }).lean().exec()
@@ -60,7 +61,7 @@ async function printedIn(question: string, sessions: { orgId: string; warehouseI
 
 /** The warehouse's device that is away, for a sale about to be made with no printer; null where it has none, or LGR never printed there. */
 export async function receiptAwayIn(orgId: string, warehouseId: unknown): Promise<ReceiptAway | null> {
-  const devices = await FiscalDevice.find({ orgId, warehouseId, isActive: true }, { deviceNumber: 1, manufacturer: 1, connectionType: 1 }).lean().exec() as any[]
+  const devices: any[] = await FiscalDevice.find({ orgId, warehouseId, isActive: true }, { deviceNumber: 1, manufacturer: 1, connectionType: 1 }).lean().exec()
   if (!devices.length || !await printedHere(orgId, warehouseId)) return null
   return { devices, ...(devices.length === 1 ? { deviceNumber: String(devices[0].deviceNumber) } : {}) }
 }

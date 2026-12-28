@@ -5,7 +5,8 @@ import { loginForApp } from './helpers/login'
 
 /**
  * #1712: a shop that sells without its printer, and has one. acme-corp has the setting off. The warehouse, its device (which
- * nothing ever connects), the cashier and the sales are real; what the server does with such a sale once the printer is back is
+ * nothing ever connects), the cashier and the sales are real. ⚠ No printer prints here, and a receipt is owed only where LGR has
+ * printed one: so `owed` gives the page the server's answers of such a shop. What the server itself does is
  * `integration/sale-printer-away.flow.test.ts`.
  */
 const API = process.env.BASE_URL || 'http://localhost:4001'
@@ -51,6 +52,35 @@ test.describe('A sale made while the printer is away', () => {
     await call(admin, 'PUT', `/fiscal/device/${deviceId}`, { isActive: false })
   })
 
+  /** From here on the server answers as in a shop where LGR has printed before: each sale is owed its receipt. */
+  async function owed(page: Page, presses: unknown[] = []) {
+    const sales: Record<string, unknown>[] = []
+    let seller = ''
+    await page.route(/\/trade\/pos\/session\/[0-9a-f]{24}\/transaction$/, async (route) => {
+      const response = await route.fetch()
+      const json = await response.json()
+      const x = json.transaction
+      seller = x.createdBy
+      x.fiscal = { state: 'failed', mode: 'fiscal' }
+      sales.push({ id: x._id || x.id, number: x.transactionNumber, total: x.total, currency: 'EUR', at: new Date().toISOString(), away: true })
+      await route.fulfill({ response, json: { ...json, receiptCode: 'printer_away', receiptError: 'The fiscal printer was not connected.' } })
+    })
+    await page.route(/\/trade\/pos\/session\?.*unsent=true/, async (route) => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...await response.json(), unsentSales: sales } })
+    })
+    await page.route(/\/cash-register\/documents\/[0-9a-f]{24}$/, async (route) => {
+      const response = await route.fetch()
+      const json = await response.json()
+      Object.assign(json.row.fiscal, { state: 'failed', notSent: true, printerAway: true, failedReceipt: true, printableBy: seller })
+      await route.fulfill({ response, json })
+    })
+    await page.route(/\/print-receipt$/, (route) => {
+      presses.push(route.request().postDataJSON())
+      return route.fulfill({ status: 409, json: { code: 'receipt_not_now', why: 'fiscal_device_not_connected', message: 'x' } })
+    })
+  }
+
   /** One sale: its answer, as the till got it. */
   async function sell(page: Page) {
     const answered = page.waitForResponse(r => r.url().endsWith('/transaction') && r.request().method() === 'POST')
@@ -59,7 +89,16 @@ test.describe('A sale made while the printer is away', () => {
     return (await answered).json()
   }
 
+  test('a shop where LGR never printed a receipt is told nothing: a green card and no list', async ({ page }) => {
+    const answer = await sell(page)
+    expect([answer.receiptCode, answer.receiptError, answer.transaction.fiscal.state]).toEqual([undefined, undefined, 'none'])
+    await expect(page.getByTestId('last-sale')).toHaveClass(/text-success|bg-success/)
+    await expect(page.getByTestId('unsent-sale')).toHaveCount(0)
+  })
+
   test('the card warns, the sale is listed, and nobody prints it without saying that it has no receipt by hand', async ({ page }) => {
+    const presses: unknown[] = []
+    await owed(page, presses)
     const { transaction } = await sell(page)
     const card = page.getByTestId('last-sale')
     await expect(card).toContainText('няма касов бон: фискалният принтер не беше свързан')
@@ -69,31 +108,30 @@ test.describe('A sale made while the printer is away', () => {
     await expect(listed).toContainText(transaction.transactionNumber)
     await shot(page, 'card-light')
 
-    let presses = 0
-    page.on('request', r => { if (r.url().endsWith('/print-receipt')) presses++ })
     await page.getByTestId('unsent-sale-print').click()
     await expect(page.getByTestId('by-hand-first')).toContainText('не печатайте втори')
     await shot(page, 'by-hand-first')
     await page.getByTestId('by-hand-first-cancel').click()
     await expect(page.getByTestId('by-hand-first')).toHaveCount(0)
-    expect(presses).toBe(0)
+    expect(presses).toEqual([])
     await page.getByTestId('unsent-sale-print').click()
     await page.getByTestId('by-hand-first-print').click()
     await expect(page.locator('.v-snackbar').filter({ hasText: 'фискалният принтер не е свързан' })).toBeVisible()
-    expect(presses).toBe(1)
+    expect(presses).toEqual([{ noReceiptByHand: true }])
     await expect(listed).toBeVisible()
 
     // The same on the sale's page.
     await page.goto(`/invoicing/cash-sales/${transaction._id}/view`)
     await page.getByTestId('receipt-print-later').click({ timeout: 15000 })
     await page.getByTestId('by-hand-first-cancel').click()
-    expect(presses).toBe(1)
+    expect(presses).toHaveLength(1)
   })
 
   test('a day of them does not push the catalogue away: the last three, and the rest by a press', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('lgr_theme', 'dark'))
     await page.reload()
     await expect(page.getByTestId('register-card').first()).toBeVisible({ timeout: 15000 })
+    await owed(page)
     for (let n = 1; n <= 4; n++) {
       await sell(page)
       await expect(page.getByTestId('unsent-sale')).toHaveCount(Math.min(n, 3))
