@@ -518,3 +518,11 @@ safety copy) is restored as before by who may. On an on-prem master nothing chan
 The upload page fills in the day from the picked files' names (`web/src/modules/files/batch-day.ts`). Its pattern had lost
 its backslashes, so it never matched. A number that is no day is not taken for one, and a day filled in goes with its
 batch: kept, it would have put the next batch under the day of the one before.
+
+## A backup without two fields (2026-12-29)
+
+`Invoice.lines[].unitCost` (what a line of an imported sale cost on its day) and `DocFile.committedContactId` are
+`select: false`, and a bundle read its rows through Mongoose: no backup held them. A restore in "Replace" took them from
+the live rows and said "completed"; the contact ledger then reckons the profit of those sales from today's purchase price.
+The bundle now names every such path (`bundledHiddenPaths`). The move to a server, the mirror and the test copies read
+through the driver and always carried them. A bundle made before this day still lacks them.

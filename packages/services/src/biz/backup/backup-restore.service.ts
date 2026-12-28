@@ -47,7 +47,7 @@ import { BackupRun, FiscalDevice, FiscalYear, Identity, Org, RestoreRun } from '
 import { logger } from '../../logger/logger.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import {
-  PEOPLE_MODEL, buildBundle, bundleDir, iterateBundleLines, readBundlePlain, tenantCollections, bundleExclusion, verifyBundle,
+  PEOPLE_MODEL, buildBundle, bundledRows, bundleDir, iterateBundleLines, readBundlePlain, tenantCollections, bundleExclusion, verifyBundle,
 } from './backup-bundle.service.js'
 import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.js'
 import { orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
@@ -239,8 +239,7 @@ async function liveHashes(modelName: string, orgId: string): Promise<Map<string,
   const model = mongoose.models[modelName]
   const out = new Map<string, string>()
   if (!model) return out
-  const cursor = model.find({ orgId }).lean().cursor()
-  for await (const doc of cursor as any) {
+  for await (const doc of bundledRows(modelName, orgId) as any) {
     out.set(String((doc as any)._id), hashDoc(doc))
   }
   return out
