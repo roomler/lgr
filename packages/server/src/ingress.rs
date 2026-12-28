@@ -34,7 +34,7 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -173,7 +173,8 @@ pub struct Way {
 
 /// FR-20.140: the requests an API was sent, and those of them it answered with an error of its own or did not answer at all.
 /// ⚠ A 503 is none: the API says it on purpose (a receipt that did not print, a VAT number that cannot be looked up now, a stop,
-/// a standby). Nor is what the ingress answers with no API there: the API's exits say that (`supervisor.rs#ApiWatch`).
+/// a standby). Nor is what the ingress answers with no API there: the API's exits say that (`supervisor.rs#ApiWatch`). A request
+/// whose client broke its own body off is not counted at all, whatever became of it.
 #[derive(Debug, Default, Clone, Copy)]
 struct Answers {
     errors: u64,
@@ -644,8 +645,11 @@ pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAdd
     let upgrade = is_websocket_upgrade(req.headers());
     let from_client = upgrade.then(|| hyper::upgrade::on(&mut req));
     let (mut parts, incoming) = req.into_parts();
+    // The client broke its own request off, as it was sent on.
+    let cut = Arc::new(AtomicBool::new(false));
+    let cuts = cut.clone();
     let (stream, place, going, body) = match held.now().await {
-        Some((stream, place, going)) => (stream, place, going, incoming.boxed()),
+        Some((stream, place, going)) => (stream, place, going, incoming.inspect_err(move |_| cuts.store(true, Ordering::Relaxed)).boxed()),
         None => {
             // Its client's socket is watched for as long as it is held, and no longer.
             let watching = client.as_ref().map(|c| c.watching());
@@ -658,7 +662,11 @@ pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAdd
         }
     };
     let turn = way.errors_turn();
-    let count = |error: bool| way.errors.lock().unwrap_or_else(|p| p.into_inner()).one(turn, error);
+    let count = |error: bool| {
+        if !cut.load(Ordering::Relaxed) {
+            way.errors.lock().unwrap_or_else(|p| p.into_inner()).one(turn, error);
+        }
+    };
     let mut headers = stamp(&parts.headers, source, peer.ip(), &place.secret, tls);
     if upgrade {
         headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
@@ -2517,6 +2525,35 @@ pub(crate) mod tests {
         way.hold();
         assert_eq!(raw(lan, "GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n").await.0, 503);
         assert_eq!(said(), (Some(2), Some(5)), "the hold's own 503");
+    }
+
+    /// An upload its own client breaks off (a phone on weak wifi) is no silence of the API, nor is what the API says to it.
+    #[tokio::test]
+    async fn an_upload_its_client_breaks_off_is_no_error_of_the_api() {
+        let api = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let (lan, way) = held_ingress(api.local_addr().unwrap().port(), "w-cut", Duration::from_millis(300), 8).await;
+        way.handed_over(true);
+        let said = || (way.error_answers()["errors"].as_u64(), way.error_answers()["answers"].as_u64());
+        const HEAD: &str = "POST /api/files HTTP/1.1\r\nHost: kasa-1\r\nContent-Length: 10\r\nConnection: close\r\n\r\n";
+        for _ in 0..3 {
+            let mut c = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
+            c.write_all(format!("{HEAD}abc").as_bytes()).await.unwrap();
+            let (mut s, _) = takes_one(&api).await;
+            drop(c);
+            let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut vec![])).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(said(), (Some(0), Some(0)));
+        // One that came whole, with no answer or a 500, is the API's still.
+        for answer in ["", "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n"] {
+            let asked = tokio::spawn(async move { raw(lan, &format!("{HEAD}0123456789")).await });
+            let (mut s, _) = takes_one(&api).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            s.write_all(answer.as_bytes()).await.unwrap();
+            drop(s);
+            asked.await.unwrap();
+        }
+        assert_eq!(said(), (Some(2), Some(2)));
     }
 
     #[tokio::test]

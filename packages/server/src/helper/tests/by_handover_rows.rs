@@ -810,3 +810,25 @@ fn a_restart_is_never_made_without_a_yes_of_its_own() {
     }
     no_gap(&w);
 }
+
+/// Row 87, under a person's mark: the machine starts again before the way back is made, and the service still names the version
+/// left. The version before may run on this data in a minute, so its contract steps stay held, as they were before the ask.
+#[test]
+fn a_start_of_the_version_left_under_a_persons_mark_holds_its_contract_steps() {
+    for by_restart in [false, true] {
+        let (_dir, root) = a_pair();
+        let attempt = watched(&root);
+        let decided = |v: &str| crate::migration_hold::decide(&Ok(state(&root)), v);
+        assert!(decided(NEW).hold);
+        let w = Recorded { says: handed_over(), service: Some(NEW.into()), ..shop(&root, &[serves(NEW)]) };
+        asks_back(&root, &w, by_restart, Quiet::Idle).0.unwrap();
+        assert!(decided(NEW).hold, "by a restart: {by_restart}");
+        assert!(!decided(BEFORE).hold, "the version gone back to is settled");
+        if !by_restart {
+            // Put back by the run after that start, and held on.
+            let w = Recorded { says: serde_json::json!({ "homeVersion": NEW, "apiVersion": NEW }), service: Some(NEW.into()), ..shop(&root, &[serves(NEW)]) };
+            assert_eq!(turns_to(&root, &w), Turn::Attempt(attempt));
+            assert!(decided(NEW).hold);
+        }
+    }
+}
