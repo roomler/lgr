@@ -186,6 +186,16 @@ fn a_third_version_installs_after_a_return_that_failed() {
     assert_eq!(install::plan(&s, "1.0.3", true), from_new, "over one that is still watched too");
     assert!(crate::migration_hold::decide(&Ok(s.clone()), NEW).hold, "a start of the version left meanwhile");
 
+    // A clean run of the version stayed on, judged only now, says nothing of the one that took its place.
+    assert_eq!(s.return_served(NEW, 100), None);
+
+    // A person goes back from it the same way, to the version stayed on, which does not run either: the one of the two that
+    // is left stays, and all three are kept until one is confirmed.
+    let mark = install::GoingBack { left: NEXT.into(), to: NEW.into(), at: 90, over: Some(attempt.clone()), by_restart: true, ..Default::default() };
+    let again = s.back_from_attempt_marked(mark.clone()).returned_to_left(&mark, DEAD, 95).return_judged(95, Err(DEAD.into()), 99);
+    assert_eq!((again.current.as_str(), again.last_known_good.as_str(), again.keep()), (NEXT, BEFORE, vec![BEFORE.to_string(), NEW.into(), NEXT.into()]));
+    assert_eq!(install::plan(&again, "1.0.3", true), Plan::Attempt { from: NEXT.into() });
+
     let failed = install::rolled_back(&s, &attempt, "it exited");
     assert_eq!((failed.current.as_str(), failed.keep()), (NEW, vec![BEFORE.to_string(), NEW.into()]));
     assert!(failed.return_live().is_some_and(install::Returned::person_needed));
