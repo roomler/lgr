@@ -29,6 +29,16 @@ of the till or of lgrai.app. The update itself was not touched.
 - At a start the window no longer brings a report of its own beside the connection's; without a connection it comes after 30 seconds.
 - The hub needed no change: the report has the fields it had. The list of serial ports is still read only when a report is made.
 
+## After a move, the Servers page says that the tills follow, and the setup page counts the ones that did (2026-12-28, FR-20.82, FR-20.80, #1738)
+
+**The requirement (FR-20.82, FR-20.80, their words):** under a finished move and a finished move back, lgrai.app says what a till does: it
+follows by itself, stands on its Overview until "Open LGR" is pressed, and is paired by a code only if it still says the organisation moved.
+
+- Both lines still said, in four languages, that the tills are paired by hand, as before P3-6b. Read on the evening of a move they send a
+  person to every till with a code nobody needs. The way back also says to leave the server on: it is the server that tells its tills.
+- The server's setup page said "Tills paired with this server: 3" with no till there, since the rows came with the organisation, and its
+  warning "No till is paired yet" never came. It counts the tills the server has heard from (`integration/setup-tills-heard.flow.test.ts`).
+
 ## A late copy of "the way back was not made" ends no later way back (2026-12-28, FR-20.139, B57, #1724)
 
 **The requirement (FR-20.139):** a till's word that its way back was not made ends the yes it answers and no later one; a word that
