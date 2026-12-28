@@ -758,7 +758,7 @@ function showSold(data: PosSaleAnswer, body: PosSaleBody, also: string[] = []): 
   const warnings = [
     ...also,
     open && t('pos.kept.receiptOpen', { journal: t('nav.crSales') }),
-    data.receiptError && saleReceiptMessage(t, { state: txn.fiscal?.state, isFiscal: txn.isFiscal }, data.receiptError),
+    data.receiptError && saleReceiptMessage(t, { state: txn.fiscal?.state, isFiscal: txn.isFiscal, code: data.receiptCode }, data.receiptError),
     data.stockError && t('pos.stockNotMoved', { reason: data.stockError }),
   ].filter(Boolean) as string[]
   if (data.receiptError) void lookUnsent()

@@ -248,8 +248,9 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
  * is known: of an `unknown` one never "not printed", and nothing of the device's own words, which say both. A slip has no
  * settle door, so nobody is sent to one.
  */
-export function saleReceiptMessage(t: (key: string, params?: Record<string, unknown>) => string, fiscal: { state?: string; isFiscal?: boolean } | null | undefined, reason: string | undefined): string {
+export function saleReceiptMessage(t: (key: string, params?: Record<string, unknown>) => string, fiscal: { state?: string; isFiscal?: boolean; code?: string } | null | undefined, reason: string | undefined): string {
   if (fiscal?.state === 'unknown') return t(fiscal.isFiscal === false ? 'pos.receiptUnknownSlip' : 'pos.receiptUnknown')
+  if (fiscal?.state === 'failed' && fiscal.code === 'printer_away') return t('pos.receiptPrinterAway') // #1712
   return t(fiscal?.state === 'printed' ? 'pos.receiptPrintedCheck' : 'pos.receiptNotPrinted', { reason: reason ?? '' })
 }
 

@@ -16,6 +16,12 @@ import { RegisterRefusal, SESSION_CLOSING, rollBack, runSaleSteps, setRegister, 
 /** What stands on a sale finished with nothing sent (its close, its storno, a shop that sells without a printer). */
 export const NOTHING_SENT = 'The sale stopped before anything was sent to the fiscal printer, so its receipt was not printed.'
 
+/** #1712: what stands on a sale made while the shop's printer was away, where the org sells without it. The till says it by `receiptCode`. */
+export const PRINTER_AWAY = 'The fiscal printer was not connected when the sale was made, so its receipt was not printed.'
+
+/** That sale, while its receipt is still not out. ⚠ The device may have printed one by hand meanwhile, so whoever prints it is asked first. */
+export const madeWithPrinterAway = (doc: any): boolean => doc?.register?.receiptError === PRINTER_AWAY
+
 /** Nothing of this sale was ever sent to a printer, and nothing has decided that it will not be. */
 export function neverSent(doc: any): boolean {
   return doc?.type === 'cash_sale' && doc.register?.fiscal?.state === 'pending' && !doc.register.fiscal.attemptedAt

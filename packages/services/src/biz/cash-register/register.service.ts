@@ -58,11 +58,12 @@ import { deviceTotals } from './receipt-lines.js'
 import { movementLineValue } from '../line-rounding.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
 import { datedAsItPrints, isMoneyDocument, numberDayOf } from './dated-as-it-prints.js'
-import { giveWayToACancel, NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, assertLeaseOurs, assertOurs, beginPrint, endFailed, keepDrawn, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, noFurther, notOverPrinted, printingLater, sameAttempt, withMemory } from './unsent-sale.js'
+import { giveWayToACancel, NOTHING_SENT, PRINTER_AWAY, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, assertLeaseOurs, assertOurs, beginPrint, endFailed, keepDrawn, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, noFurther, notOverPrinted, printingLater, sameAttempt, withMemory } from './unsent-sale.js'
 import { recordPrinted, recordUnproved } from './record-printed.js'
 import { takeBackReturned } from './storno-goods.js'
 import { giveWay, givingUp, putBackVoided, voidGivenUp } from './give-up.js'
 import { givesWayToOwedZ, notStarted, numberInTurn } from './owed-z-sale.js'
+import { itsDevice, receiptOf, type ReceiptAway } from './printer-away.js'
 
 export { PENDING_NUMBER, isPendingNumber }
 
@@ -163,6 +164,8 @@ export interface TillSaleInput {
   payments: { method: string; amount: number; reference?: string }[]
   /** The device the receipt prints on, which says how, in the sale's turn (`decideSaleMode`). */
   printer: RegisterPrinter | null
+  /** With none: the warehouse's, which is away (#1712). */
+  away?: ReceiptAway | null
 }
 
 /**
@@ -198,10 +201,7 @@ export async function tillSaleDocument(input: TillSaleInput): Promise<Record<str
     total: totals.total,
     payments: input.payments,
     changeDue: totals.changeDue,
-    ...(printer ? { fiscalDeviceNumber: printer.deviceNumber } : {}),
-    // Until its turn on the device, which decides (`decideSaleMode`).
-    isFiscal: !!printer,
-    fiscal: printer ? { state: 'pending', mode: 'fiscal' } : { state: 'none' },
+    ...receiptOf(printer, input.away),
     createdBy: oid(user.id),
     createdAt: now,
     updatedAt: now,
@@ -468,7 +468,7 @@ export async function asFiscal(c: RegisterContext, printer: RegisterPrinter, doc
   if (!operatorCode) throw new Error('This user has no operator code, and a fiscal receipt names its operator.')
   if ('fiscal.attemptedAt' in also) attemptIs(null)
   return setRegister(doc._id, {
-    isFiscal: true, 'fiscal.mode': 'fiscal', ...also,
+    isFiscal: true, 'fiscal.mode': 'fiscal', ...also, ...itsDevice(doc, printer),
     ...(doc.register?.unp ? {} : { unp: await generateUNP(c.orgId, printer.deviceNumber, operatorCode as string) }),
   }, sameAttempt(doc))
 }
@@ -496,16 +496,16 @@ export async function decideSaleMode(c: RegisterContext, printer: RegisterPrinte
     if (c.user.operatorCode || doc.register?.operatorCode) await asFiscal(c, printer, doc)
     return endFailed(doc, `The device could not say how it prints, so the receipt was not printed: ${e?.message}`)
   }
-  if (mode === 'text') return fiscal?.mode === 'text' ? doc : setRegister(doc._id, { isFiscal: false, 'fiscal.mode': 'text' }, sameAttempt(doc))
+  if (mode === 'text') return fiscal?.mode === 'text' ? doc : setRegister(doc._id, { isFiscal: false, 'fiscal.mode': 'text', ...itsDevice(doc, printer) }, sameAttempt(doc))
   if (!c.user.operatorCode && !doc.register?.operatorCode) return endFailed(doc, 'This user has no operator code, and a fiscal receipt names its operator.')
   return asFiscal(c, printer, doc, fiscal?.attemptedAt ? { 'fiscal.attemptedAt': null } : {})
 }
 
-/** The sale's receipt: fiscal or text, at most once. */
-export async function printSaleStep(c: RegisterContext, doc: any): Promise<any> {
+/** The sale's receipt: fiscal or text, at most once. `unsent`: what stands on one with no printer to send it to. */
+export async function printSaleStep(c: RegisterContext, doc: any, unsent: string = NOTHING_SENT): Promise<any> {
   const printer = c.printer
   if (!printer) {
-    if (neverSent(doc)) return couldNotPrint(doc, NOTHING_SENT) // #1553: proved, so nobody is asked
+    if (neverSent(doc)) return couldNotPrint(doc, unsent) // #1553: proved, so nobody is asked
     return setRegister(doc._id, { 'fiscal.state': 'unknown', receiptError: 'The fiscal device is no longer connected — check whether the receipt printed.' }, sameAttempt(doc))
   }
   if (doc.register?.fiscal?.mode === 'text') {
@@ -777,7 +777,7 @@ export async function runSaleSteps(c: RegisterContext, id: string, opts: { finis
         const decided = assertOurs(fresh, await decideSaleMode(c, printer, fresh))
         return decided.register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
       }, { refuseOwedZ: opts.kept ? undefined : true, resumed: opts.resumed })
-      : await printSaleStep(c, doc)
+      : await printSaleStep(c, doc, opts.finishing || opts.resumed ? NOTHING_SENT : PRINTER_AWAY) // #1712
     assertDecided(doc)
   }
 

@@ -1,12 +1,14 @@
 <template>
   <v-alert v-if="waiting.length" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="unsent-sales">
     {{ $t(text) }}
-    <div v-for="s in waiting" :key="s.id" class="d-flex align-center flex-wrap ga-2 mt-2" data-testid="unsent-sale">
+    <div v-for="s in shown" :key="s.id" class="d-flex align-center flex-wrap ga-2 mt-2" data-testid="unsent-sale">
       <span>{{ s.number || $t('cashRegister.receipt.saleAt', { time: timeOf(s) }) }} · {{ money(s) }}</span>
       <v-btn size="small" variant="outlined" prepend-icon="mdi-printer" :loading="printing === s.id" :disabled="!!printing" data-testid="unsent-sale-print" @click="print(s)">
         {{ $t('cashRegister.receipt.printLater') }}
       </v-btn>
     </div>
+    <v-btn v-if="shown.length < waiting.length" size="small" variant="text" class="mt-2 px-0" data-testid="unsent-sales-all" @click="all = true">{{ $t('cashRegister.receipt.unsentShowAll', { n: waiting.length }) }}</v-btn>
+    <ByHandFirst ref="byHandFirst" />
   </v-alert>
 </template>
 
@@ -22,6 +24,7 @@ import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { printReceiptLater } from 'ui-shared/cash-register/print-later'
 import { receiptRefusalMessage, saleReceiptMessage } from 'ui-shared/cash-register/receipt-refusal'
+import ByHandFirst from 'ui-shared/components/cash-register/ByHandFirst.vue'
 import type { UnsentSale } from '../../api/pos'
 
 const props = defineProps<{ sales: UnsentSale[]; orgUrl: string; text: string }>()
@@ -32,11 +35,17 @@ const { formatCurrency } = useCurrency()
 const { showSuccess, showError } = useSnackbar()
 
 const waiting = computed(() => props.sales.filter(s => !s.running))
+/** #1712: a printer away for a day leaves a day's sales here, above the catalogue: the last few, and the rest by a press. */
+const FEW = 3
+const all = ref(false)
+const shown = computed(() => (all.value ? waiting.value : waiting.value.slice(-FEW)))
+const byHandFirst = ref<InstanceType<typeof ByHandFirst>>()
 const money = (s: UnsentSale) => formatCurrency(s.total, s.currency, intlLocale(locale.value))
 const timeOf = (s: UnsentSale) => timeInZone(s.at)
 
 const printing = ref('')
 async function print(s: UnsentSale) {
+  if (s.away && !(await byHandFirst.value?.ask())) return
   printing.value = s.id
   try {
     const r = await printReceiptLater(props.orgUrl, s.id)

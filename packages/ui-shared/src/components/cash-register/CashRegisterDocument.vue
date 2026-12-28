@@ -56,6 +56,7 @@
           <v-btn v-if="canPrintLater" size="small" variant="outlined" prepend-icon="mdi-printer" :loading="printingLater" data-testid="receipt-print-later" @click="printLater">{{ $t('cashRegister.receipt.printLater') }}</v-btn>
           <v-btn v-if="canSayByHand" size="small" variant="outlined" :disabled="printingLater" class="by-hand" data-testid="receipt-by-hand" @click="openByHand">{{ $t('cashRegister.byHand.button') }}</v-btn>
         </div>
+        <ByHandFirst ref="byHandFirst" />
       </v-alert>
       <!-- #1583: sent, and the printer did not print it: no printing later here, but a person may have printed it by hand. -->
       <v-alert v-else-if="doc.row.fiscal.failedReceipt && (!doc.row.fiscal.alsoPrinted || doc.row.fiscal.alsoPrinted.said)" type="warning" variant="tonal" class="mb-4" data-testid="receipt-failed">
@@ -310,6 +311,7 @@ import ByHandDialog from './ByHandDialog.vue'
 import { httpClient } from '../../composables/useHttpClient'
 import { useCurrency } from '../../composables/useCurrency'
 import { useSnackbar } from '../../composables/useSnackbar'
+import ByHandFirst from './ByHandFirst.vue'
 import { paymentMethodKey } from '../../composables/usePaymentMethods'
 import { canStornoJournalRow } from '../../cash-register/storno'
 import { can } from 'config/access'
@@ -437,7 +439,9 @@ function onByHand() {
   void load()
 }
 const printingLater = ref(false)
+const byHandFirst = ref<InstanceType<typeof ByHandFirst>>()
 async function printLater() {
+  if (doc.value?.row.fiscal.printerAway && !(await byHandFirst.value?.ask())) return // #1712
   printingLater.value = true
   try {
     const r = await printReceiptLater(props.orgUrl, props.id)

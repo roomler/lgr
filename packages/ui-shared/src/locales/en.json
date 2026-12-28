@@ -1652,6 +1652,14 @@
       "title": "Cash register",
       "requireConnectedDevice": "A sale needs a connected fiscal printer",
       "requireConnectedDeviceHint": "On, a sale and a cash or card invoice need an open session and a connected fiscal printer, and LGR prints the fiscal receipt. Off, LGR prints nothing: cash and card invoices are paid as they are issued, with no receipt. A new organization starts off.",
+      "gateQuestion": {
+        "title": "Is it still allowed to sell without the printer?",
+        "text": "This is your first fiscal printer, and your organization allows sales with no printer connected. A sale made while the printer is not connected has no receipt until somebody prints it.",
+        "also": "If you choose \"Only with a connected printer\", LGR also prints a receipt for cash and card invoices. You can change this later in Settings → Organization → Cash register.",
+        "who": "An administrator can change this in Settings → Organization → Cash register.",
+        "keep": "Yes, without it too",
+        "require": "Only with a connected printer"
+      },
       "autoClose": "Close a session left open by itself",
       "autoCloseHint": "For a session somebody forgot to close. At the time below, a session still open (opened before that time) closes by itself, with its Z-report when the fiscal device answers. When it does not, the session closes without one, and the Z-report prints first when the device is back. Nobody counted the drawer, so no difference is booked. People close their sessions as before.",
       "autoCloseTime": "Closes at",
@@ -3347,6 +3355,7 @@
     },
     "printerDisconnected": "Disconnected",
     "receiptNotPrinted": "Sale saved, but the receipt was NOT printed: {reason}",
+    "receiptPrinterAway": "The sale is saved, but it has no receipt: the fiscal printer was not connected. Once it is, print the receipt from the list above. Do not ring the sale up again.",
     "receiptUnknown": "The sale is saved. It is not known whether its receipt was printed. Look at the paper, then settle it on the document's page.",
     "receiptUnknownSlip": "The sale is saved. It is not known whether its slip was printed. Look at the paper.",
     "receiptPrintedCheck": "The sale is saved and its receipt printed, but check the fiscal printer: {reason}",
@@ -3930,6 +3939,12 @@
       "printNotYours": "This sale is of another cashier's session. A manager or an admin prints its receipt.",
       "noNumber": "no number yet",
       "unsentAtTill": "These sales are recorded, but nothing of them was sent to the fiscal printer: they have no receipt. Print it here. Do not ring the sale up again.",
+      "unsentShowAll": "Show all ({n})",
+      "byHandFirst": {
+        "title": "Does this sale have a receipt already?",
+        "text": "The printer was not connected to LGR when this sale was made. If its receipt was printed by hand on the device itself, do not print a second one: a manager notes it on the sale's page.",
+        "print": "No, print the receipt"
+      },
       "unsentRunning": "A sale of {total} from {time} has not finished yet, and may still be printing. Do not ring it up again: in a minute or two this page says whether it has a receipt.",
       "saleAt": "Sale from {time}",
       "stornoInProgress": "This sale is already being reversed. Nothing new was started. Wait a moment, then look at it again.",
