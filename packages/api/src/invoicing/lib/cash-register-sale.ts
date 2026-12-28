@@ -7,7 +7,7 @@ import { deviceTotals } from 'services/biz/cash-register/receipt-lines'
 import {
   RegisterRefusal, insertRegisterDocument, originOf, runSaleSteps, type RegisterContext,
 } from 'services/biz/cash-register/register.service'
-import { receiptOf } from 'services/biz/cash-register/printer-away'
+import { receiptOf, type ReceiptAway } from 'services/biz/cash-register/printer-away'
 import { resumeKeyedSale } from 'services/biz/cash-register/unsent-sale'
 import type { CashSaleRequest, CashSaleTill, CreateCtx } from 'services/biz/document/create-document.service'
 import { statusEntry } from 'services/biz/document/document-checks'
@@ -123,6 +123,8 @@ async function createCashSale(sale: CashSaleRequest) {
   // never comes this far, and where LGR prints nothing it still takes asking.
   createCtx.receipt = body.receipt ?? (createCtx.joined && requireConnectedDevice ? 'fiscal' : undefined)
   let context: RegisterContext
+  // #1712: one that asked for its receipt while the printer is away is owed it. One that asked for none is not.
+  let away: ReceiptAway | null = null
   try {
     context = await cashSaleContext(createCtx)
     // A sale that asked its session's device for a receipt is refused when nothing would
@@ -134,6 +136,7 @@ async function createCashSale(sale: CashSaleRequest) {
       // FR-20.49 — Прил. 29 т. 8, as at the till: no receipt opens on a device not reached in two hours. A NEW
       // sale only: a keyed retry was settled above, and refusing it now would strand its receipt.
       await assertSaleMayOpen(orgId, createCtx.joined.warehouseId, context.printer)
+      if (!context.printer) away = await awayReceipt(orgId, createCtx.joined.warehouseId, [body.paymentMethod || 'cash'])
     }
   } catch (e: any) {
     if (e instanceof RegisterRefusal) {
@@ -144,8 +147,6 @@ async function createCashSale(sale: CashSaleRequest) {
   }
   const joined = createCtx.joined
   const printer = context.printer ?? null
-  // #1712: one that asked for its receipt while the printer is away is owed it. One that asked for none is not.
-  const away = joined && createCtx.receipt && !printer ? await awayReceipt(orgId, joined.warehouseId, [body.paymentMethod || 'cash']) : null
   const fields = {
     ...body,
     lines: saleLines,
