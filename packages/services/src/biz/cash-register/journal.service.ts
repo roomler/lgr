@@ -16,7 +16,7 @@
 import { Contact, FiscalDevice, Invoice, POSSession, StockMovement, User, Warehouse } from 'db/models'
 import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
-import { slipDevicesOf, type SlipDevice } from './by-hand-device.js'
+import { numberOfDeviceLeft, slipDevicesOf, type SlipDevice } from './by-hand-device.js'
 import { whyNotByHand, mayTakeBackByHand } from './by-hand.js'
 import { alsoPrintedCorrectable, cameOutOf, mayHaveOf, mayTakeBack, typedAndReversed } from './own-receipt.js'
 import { receiptNumberCited, type CameOutAnswer } from './settle.service.js'
@@ -140,6 +140,8 @@ export interface JournalRow {
     failedReceipt?: boolean
     /** #1742, on the page of such a sale made with the printer away: the devices its receipt by hand can be of. More than one: the person says which. */
     slipDevices?: SlipDevice[]
+    /** #1751, on the page: the sale has no receipt, and its УНП is of this device, which does not stand in its warehouse any more. */
+    numberOf?: SlipDevice
     /** #1553: a sale nothing was ever sent of to the printer: no receipt, and nobody has to look at the device. */
     notSent?: boolean
     /** #1712: it was made while the shop's printer was away, so its receipt may be one by hand: whoever prints it is asked first. */
@@ -510,6 +512,8 @@ export async function getJournalDocument(orgId: string, id: string): Promise<Jou
   if ((journalRow.fiscal.numberTyped || journalRow.fiscal.numberMissing) && await receiptNumberCited(doc)) journalRow.fiscal.numberCited = true
   const slipDevices = journalRow.fiscal.failedReceipt ? await slipDevicesOf(doc) : null
   if (slipDevices?.length) journalRow.fiscal.slipDevices = slipDevices
+  const numberOf = journalRow.fiscal.failedReceipt && journalRow.fiscal.notSent ? await numberOfDeviceLeft(doc) : null
+  if (numberOf) journalRow.fiscal.numberOf = numberOf
   const budget = doc.type === 'cash_sale' ? new Map(saleLines(doc).map(l => [l.index, l])) : null
   const lines: JournalLine[] = (doc.lines || []).map((l: any, i: number) => {
     const b = budget?.get(i)

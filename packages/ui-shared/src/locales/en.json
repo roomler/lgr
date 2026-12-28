@@ -4041,7 +4041,20 @@
     "view": "Open",
     "byHand": {
       "whichDevice": "Which device printed it",
-      "whichDeviceHint": "Look at the slip. The storno of this sale prints on that device only, and this cannot be changed later.",
+      "whichDeviceHint": "The slip shows the device's number. If that number is not in the list, choose none and tell an administrator. The storno of this sale prints on that device only, and this cannot be changed later.",
+      "deviceNow": {
+        "inactive": "This device is not active in LGR.",
+        "inactiveSince": "This device has not been active in LGR since {date}.",
+        "moved": "This device is set to warehouse {warehouse} now.",
+        "movedAway": "This device is set to another warehouse now.",
+        "missing": "LGR has no device with this number any more.",
+        "chosen": "Continue only if the slip shows the number {number}."
+      },
+      "numberOf": {
+        "itsDevice": "This sale already has its УНП from device {device}, and LGR prints its receipt on that device only.",
+        "stillHere": "If the device is still in the shop, an administrator puts it back in use here on its page. Then connect it and print the receipt.",
+        "gone": "If the device is gone and there is no receipt on paper, storno this sale: nothing prints. Then make it again on the device in use now."
+      },
       "takeBack": {
         "button": "It was not printed by hand",
         "title": "The receipt was not printed by hand?",
