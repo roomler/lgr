@@ -32,13 +32,13 @@ const RECORDED = {
   told: [
     'HOST', 'HTTPS_PROXY', 'HTTP_PROXY', 'LGR_API_GONE', 'LGR_API_INSTANCE', 'LGR_API_MODE', 'LGR_CONTROL_SOCKET', 'LGR_DESKTOP_RELEASES_DIR',
     'LGR_FISCAL_STOP_WAIT_MS', 'LGR_FRONT_HOSTS', 'LGR_FRONT_SECRET', 'LGR_LAN_CA_FINGERPRINT', 'LGR_LAN_STATE_FILE', 'LGR_LAN_URL',
-    'LGR_LICENCE_DIR', 'LGR_MIGRATIONS_CONTRACT', 'LGR_MIGRATIONS_FAILED_VERSIONS', 'LGR_NODE_CREATED_AT', 'LGR_NODE_ID', 'LGR_NODE_ROLE',
-    'LGR_NODE_SEAL_PUB_FILE', 'LGR_NODE_TOKEN_FILE', 'LGR_PDF_TOOLS_DIR', 'LGR_REGISTRATION_FILE', 'LGR_SERVER_VERSION', 'LGR_STOP_WAIT_MS',
+    'LGR_LICENCE_DIR', 'LGR_MIGRATIONS_CONTRACT', 'LGR_MIGRATIONS_FAILED_VERSIONS', 'LGR_MIGRATIONS_LEFT_VERSION', 'LGR_NODE_CREATED_AT', 'LGR_NODE_ID',
+    'LGR_NODE_ROLE', 'LGR_NODE_SEAL_PUB_FILE', 'LGR_NODE_TOKEN_FILE', 'LGR_PDF_TOOLS_DIR', 'LGR_REGISTRATION_FILE', 'LGR_SERVER_VERSION', 'LGR_STOP_WAIT_MS',
     'LGR_UI_ROOT', 'MIGRATIONS_AUTO', 'MONGODB_URI', 'NODE_ENV', 'NODE_EXTRA_CA_CERTS', 'NO_PROXY', 'PORT', 'PUPPETEER_EXECUTABLE_PATH', 'UPLOAD_DIR',
   ],
   /** What it reads in the answers of a standby and of a handover's asks. */
   read: [
-    'check', 'count', 'error', 'idle', 'inWork', 'indexes', 'migrations', 'missing', 'mode', 'name', 'ok', 'paused', 'phase', 'problems', 'ready',
+    'check', 'count', 'error', 'idle', 'inWork', 'indexes', 'migrations', 'missing', 'mode', 'ms', 'name', 'ok', 'paused', 'phase', 'problems', 'ready',
     'serving', 'standby', 'steps', 'version', 'waiting', 'what', 'work',
   ],
 }
