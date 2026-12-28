@@ -125,6 +125,8 @@ pub struct ApiCounts {
     /// its count for: how long ago it was asked, and how long the pause may last
     /// (`stopAskedSecs`, `stopAskedLimitSecs`). `None` with none.
     pub stop_asked: Option<(u64, u64)>,
+    /// FR-20.139: the supervisor judges the version it handed over to by itself (`Some`), and why that version failed.
+    pub judged: Option<Option<String>>,
 }
 
 /// B44: whether the status says the version that runs is still under watch (`apiWatch.underWatch`),
@@ -143,6 +145,9 @@ pub enum Verdict {
     /// moved the pointer and restarted nothing. Neither a confirmation nor a failure: the version
     /// watched runs from the service's next start, and is watched then.
     AwaitsRestart { runs: String },
+    /// FR-20.139: handed over to, it has served its clean minutes under the supervisor of the version before, which watches
+    /// it on by itself and wakes a run when it fails. Its confirmation waits for the restart that follows.
+    LeftToTheSupervisor,
 }
 
 /// A duration as a person reads it: whole minutes, or seconds (a tuned watch is shorter than one).
@@ -430,8 +435,15 @@ impl Watch {
                     }
                 }
                 // ⚠ Never confirmed under the supervisor of the version before: its own has not started yet.
+                let judged = h.api.as_ref().and_then(|a| a.judged.as_ref()).filter(|_| h.handed_over);
+                if let Some(Some(why)) = judged {
+                    return Verdict::Failed(why.clone());
+                }
                 if h.handed_over {
                     self.clean_there |= h.api_serving_secs.is_some_and(|s| s >= t.clean_secs);
+                    if self.clean_there && judged.is_some() {
+                        return Verdict::LeftToTheSupervisor;
+                    }
                 } else {
                     if std::mem::take(&mut self.clean_there) {
                         self.deadline_from = now;
@@ -528,6 +540,7 @@ fn health_from(s: &serde_json::Value) -> Option<Health> {
         exits: u32::try_from(exits).unwrap_or(u32::MAX),
         exit_secs_ago: w["exitSecsAgo"].as_array().into_iter().flatten().filter_map(|a| a.as_u64()).collect(),
         not_serving_secs: w["notServingSecs"].as_u64(),
+        judged: w.get("failed").map(|f| f.as_str().map(str::to_string)),
         stop_asked: w["stopAskedSecs"].as_u64().zip(w["stopAskedLimitSecs"].as_u64()),
     });
     let (api_version, home) = (s["apiVersion"].as_str(), s["homeVersion"].as_str());
@@ -1343,7 +1356,7 @@ fn watch_after_a_way_back(t: &Tuning, version: &str) {
         Verdict::Confirmed => tracing::info!(version = %version, "switched back: the previous version runs"),
         Verdict::Failed(r) => tracing::error!(version = %version, reason = %r, "switched back, and the previous version does not run either"),
         Verdict::AwaitsRestart { runs } => tracing::error!(version = %version, %runs, "switched back, and the service still runs another version"),
-        Verdict::Wait => {}
+        Verdict::Wait | Verdict::LeftToTheSupervisor => {}
     }
 }
 
@@ -2253,6 +2266,10 @@ fn turns(root: &Root) -> Result<()> {
             continue;
         }
         match verdict {
+            Verdict::LeftToTheSupervisor => {
+                tracing::info!(version = %attempt.version, "handed over to, it ran cleanly: the supervisor watches it on, and wakes this helper when it fails; it is confirmed after the restart that follows");
+                return Ok(());
+            }
             Verdict::Wait => {
                 tracing::info!(version = %attempt.version, "stopped while watching: the next start resumes it");
                 return Ok(());
@@ -2519,7 +2536,7 @@ fn back_watch(root: &Root, mark: &install::GoingBack, world: &dyn World, watch: 
         return Ok(BackEnd::Replaced);
     }
     match verdict {
-        Verdict::Wait | Verdict::AwaitsRestart { .. } => {
+        Verdict::Wait | Verdict::LeftToTheSupervisor | Verdict::AwaitsRestart { .. } => {
             tracing::warn!(left = %mark.left, to = %mark.to, "the watch of the way back did not end here: its mark stands, and the next run of the helper takes it up");
             Ok(BackEnd::Stands)
         }
@@ -2628,7 +2645,7 @@ fn return_watch(root: &Root, r: &install::Returned, restarted: bool, world: &dyn
         return Ok(ReturnEnd::Replaced);
     }
     let end = match after {
-        Verdict::Wait => ReturnEnd::Stands,
+        Verdict::Wait | Verdict::LeftToTheSupervisor => ReturnEnd::Stands,
         Verdict::AwaitsRestart { runs } => {
             state.return_seen(r.at, &format!("{runs} runs instead")).save(root)?;
             tracing::error!(version = %r.version, %runs, "THE WAY BACK FAILED, and the version returned to does not run yet: another still answers; the next run restarts the service for it");
@@ -3156,7 +3173,7 @@ fn return_started_again(root: &Root, world: &dyn World, watch: &mut dyn FnMut(&s
             state.return_failed_again(r.at, why, now(), world.supervisor().or(Some(run))).save(root)?;
             tracing::error!(version = %r.version, reason = %why, "the version returned to, started again, did not run either: a person must still act at the machine");
         }
-        Verdict::Wait | Verdict::AwaitsRestart { .. } => {}
+        Verdict::Wait | Verdict::LeftToTheSupervisor | Verdict::AwaitsRestart { .. } => {}
     }
     Ok(Some(verdict))
 }
@@ -4738,7 +4755,7 @@ mod tests {
             uptime_secs: at,
             api_serving_secs: serving,
             version: Some(V.into()),
-            api: Some(ApiCounts { exits: exits_at.len() as u32, exit_secs_ago: exits_at.iter().map(|e| at - e).collect(), not_serving_secs: not_serving, stop_asked: None }),
+            api: Some(ApiCounts { exits: exits_at.len() as u32, exit_secs_ago: exits_at.iter().map(|e| at - e).collect(), not_serving_secs: not_serving, stop_asked: None, judged: None }),
         })
     }
 
@@ -4858,9 +4875,9 @@ mod tests {
     #[test]
     fn exits_before_the_watch_count_by_their_age_and_a_new_supervisor_starts_its_own() {
         let mut w = Watch::new(V);
-        let h = Some(Health { handed_over: false, uptime_secs: 900, api_serving_secs: Some(5), version: Some(V.into()), api: Some(ApiCounts { exits: 4, exit_secs_ago: vec![800, 700, 300, 20], not_serving_secs: None, stop_asked: None }) });
+        let h = Some(Health { handed_over: false, uptime_secs: 900, api_serving_secs: Some(5), version: Some(V.into()), api: Some(ApiCounts { exits: 4, exit_secs_ago: vec![800, 700, 300, 20], not_serving_secs: None, stop_asked: None, judged: None }) });
         assert_eq!(w.step(0, up(7), h, &T), Verdict::Wait, "800 and 700 s ago are out of the window: two in it");
-        let h = Some(Health { handed_over: false, uptime_secs: 910, api_serving_secs: Some(1), version: Some(V.into()), api: Some(ApiCounts { exits: 5, exit_secs_ago: vec![810, 710, 310, 30, 3], not_serving_secs: None, stop_asked: None }) });
+        let h = Some(Health { handed_over: false, uptime_secs: 910, api_serving_secs: Some(1), version: Some(V.into()), api: Some(ApiCounts { exits: 5, exit_secs_ago: vec![810, 710, 310, 30, 3], not_serving_secs: None, stop_asked: None, judged: None }) });
         assert!(matches!(w.step(10, up(7), h, &T), Verdict::Failed(r) if r.contains("exited 3 times")), "the next exit makes three within the window");
 
         // Another PID: the service restarted, a new supervisor whose count starts at 0. Its two exits
@@ -4916,7 +4933,7 @@ mod tests {
     #[test]
     fn the_counts_of_another_version_or_none_change_nothing() {
         let mut w = Watch::new(V);
-        let other = Some(Health { handed_over: false, uptime_secs: 900, api_serving_secs: None, version: Some("1.0.0".into()), api: Some(ApiCounts { exits: 9, exit_secs_ago: vec![1, 2, 3], not_serving_secs: Some(900), stop_asked: None }) });
+        let other = Some(Health { handed_over: false, uptime_secs: 900, api_serving_secs: None, version: Some("1.0.0".into()), api: Some(ApiCounts { exits: 9, exit_secs_ago: vec![1, 2, 3], not_serving_secs: Some(900), stop_asked: None, judged: None }) });
         assert_eq!(w.step(0, up(7), other, &T), Verdict::Wait);
         let mut w = Watch::new(V);
         assert_eq!(w.step(0, up(7), healthy(1), &T), Verdict::Wait);
@@ -4931,7 +4948,7 @@ mod tests {
             "uptimeSecs": 400, "homeVersion": V, "api": { "ok": true, "uptimeSecs": 100 },
             "apiWatch": { "exits": 2, "exitSecsAgo": [300, 120], "served": true, "notServingSecs": null, "underWatch": true, "cleanSecs": 300 },
         });
-        assert_eq!(health_from(&s).and_then(|h| h.api), Some(ApiCounts { exits: 2, exit_secs_ago: vec![300, 120], not_serving_secs: None, stop_asked: None }));
+        assert_eq!(health_from(&s).and_then(|h| h.api), Some(ApiCounts { exits: 2, exit_secs_ago: vec![300, 120], not_serving_secs: None, stop_asked: None, judged: None }));
         assert_eq!(under_watch(&s), Some(true));
         let clean = serde_json::json!({ "apiWatch": { "exits": 0, "exitSecsAgo": [], "notServingSecs": 4, "underWatch": false } });
         assert_eq!(health_from(&serde_json::json!({ "uptimeSecs": 1, "apiWatch": clean["apiWatch"] })).and_then(|h| h.api).and_then(|a| a.not_serving_secs), Some(4));

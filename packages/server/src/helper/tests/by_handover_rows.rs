@@ -219,7 +219,7 @@ fn the_supervisors_status_says_who_serves() {
 #[test]
 fn a_version_handed_over_to_is_watched_on_and_never_confirmed_under_the_supervisor_before() {
     let t = Tuning::default();
-    let h = |handed_over, secs, exits: u32| Some(Health { uptime_secs: secs, api_serving_secs: Some(secs), version: Some(NEW.into()), handed_over, api: Some(ApiCounts { exits, exit_secs_ago: vec![1; exits as usize], not_serving_secs: None, stop_asked: None }) });
+    let h = |handed_over, secs, exits: u32| Some(Health { uptime_secs: secs, api_serving_secs: Some(secs), version: Some(NEW.into()), handed_over, api: Some(ApiCounts { exits, exit_secs_ago: vec![1; exits as usize], not_serving_secs: None, stop_asked: None, judged: None }) });
     let days = 3 * 86_400;
     let clean = || {
         let mut w = Watch::new(NEW);
@@ -320,4 +320,32 @@ fn a_pointer_that_cannot_be_moved_is_handed_back_from() {
     assert_eq!((mark(&root), state(&root).has_failed(NEW), prepared(&root).map(|p| p.handover)), (None, false, Some(true)));
     assert_eq!(w.asked()[8..], ["state: 1.0.0 runs", "stand-by 1.0.0", "hand-over", "point-service 1.0.0"]);
     no_gap(&w);
+}
+
+/// Past its clean minutes a run leaves the version to a supervisor that judges it, which wakes no run until it failed; the
+/// run it wakes then takes its word.
+#[test]
+fn a_version_that_ran_clean_is_left_to_the_supervisor_until_it_fails() {
+    let t = Tuning::default();
+    let h = |handed_over, secs, judged: Option<Option<&str>>| {
+        let judged = judged.map(|j| j.map(str::to_string));
+        Some(Health { uptime_secs: 9000, api_serving_secs: Some(secs), version: Some(NEW.into()), handed_over, api: Some(ApiCounts { exits: 0, exit_secs_ago: vec![], not_serving_secs: None, stop_asked: None, judged }) })
+    };
+    let mut w = Watch::new(NEW);
+    assert_eq!(w.step(1, up(7), h(true, 1, Some(None)), &t), Verdict::Wait);
+    assert_eq!(w.step(300, up(7), h(true, 300, Some(None)), &t), Verdict::LeftToTheSupervisor);
+    assert_eq!(Watch::new(NEW).step(0, up(7), h(true, 9000, None), &t), Verdict::Wait, "one that does not judge");
+    assert_eq!(Watch::new(NEW).step(0, up(7), h(true, 5, Some(Some("its API exited 3 times"))), &t), Verdict::Failed("its API exited 3 times".into()));
+    // Its own supervisor runs: the watch as built, whatever is said.
+    assert_eq!(Watch::new(NEW).step(0, up(7), h(false, 9000, Some(Some("of another"))), &t), Verdict::Confirmed);
+
+    let (_dir, root) = a_pair();
+    watched(&root);
+    let s = state(&root);
+    let left = |s: &UpdateState, alone| crate::updates::left_to_the_supervisor(Some(s), NEW, alone);
+    assert!(left(&s, true) && !left(&s, false), "woken until it is clean, and once it failed");
+    assert!(!crate::updates::left_to_the_supervisor(Some(&s), BEFORE, true) && !crate::updates::left_to_the_supervisor(None, NEW, true));
+    let not_named = UpdateState { preparing: s.preparing.clone().map(|p| install::Preparing { switched: false, ..p }), ..s.clone() };
+    assert!(!left(&not_named, true), "the pointer is a run's to move");
+    assert!(!left(&UpdateState { serving: Some(Default::default()), ..s }, true));
 }

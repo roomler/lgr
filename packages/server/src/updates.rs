@@ -513,6 +513,13 @@ pub fn apply_wake_due(state: Option<&UpdateState>, running: &str, pointer: &dyn 
     unmade && s.serving.as_ref().is_none_or(|f| f.pointing.is_none()) && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY) && pointer().as_deref() == Some(running)
 }
 
+/// FR-20.139: the version handed over to is watched by this supervisor alone (`supervisor.rs#ApiWatch::watches_alone`), so
+/// its mark wakes no run of the helper, which would find just that, each minute for days. ⚠ Not before the service names the
+/// version, nor while something of the helper's own is not made right: both are a run's to make.
+pub fn left_to_the_supervisor(state: Option<&UpdateState>, running: &str, watches_alone: bool) -> bool {
+    watches_alone && state.is_some_and(|s| s.serving.is_none() && s.going_back.is_none() && s.attempting.as_ref().is_some_and(|a| a.version == running) && s.prepared(running).is_some_and(|p| p.switched))
+}
+
 /// B47 mend (F6): the wake, spawned at the supervisor's own start (`main.rs`) on a versioned home
 /// whose helper a service manager runs, whatever the automatic updates' settings, the HTTPS client
 /// or the boot nonce: a way back is made and watched with none of them.
@@ -530,6 +537,11 @@ async fn wake_while_marked(root: Root, serving: Arc<Serving>, data: PathBuf, own
         let running = serving.version();
         let state = UpdateState::load(&root).ok();
         let since_last = last.map(|t| t.elapsed());
+        let alone = crate::supervisor::process_api_watch().lock().unwrap_or_else(|p| p.into_inner()).watches_alone();
+        if left_to_the_supervisor(state.as_ref(), &running, alone) {
+            tokio::time::sleep(MARK_LOOK).await;
+            continue;
+        }
         if mark_wake_due(state.as_ref(), &running, &own, since_last) || apply_wake_due(state.as_ref(), &running, &|| crate::pointer::service_version(&root), since_last) {
             tracing::info!(version = %running, "the update state marks a switch or a way back: waking the update helper, which takes its watch up");
             match crate::pointer::wake_helper(&data) {

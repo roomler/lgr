@@ -19,6 +19,10 @@ struct Served {
 
 /// Version 1.0.0 as `main.rs` starts it, its endpoint open, with 2.0.0 installed beside it and prepared for a handover.
 async fn served() -> Served {
+    served_by(QUICKLY).await
+}
+
+async fn served_by(policy: crate::backoff::Policy) -> Served {
     let dir = tempfile::tempdir().unwrap();
     let root = Root(dir.path().into());
     let bun = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|p| p.join(if cfg!(windows) { "bun.exe" } else { "bun" })).find(|p| p.is_file()).expect("Bun on the PATH");
@@ -34,7 +38,7 @@ async fn served() -> Served {
     let preparing = Some(install::Preparing { version: NEW.into(), handover: true, ..Default::default() });
     UpdateState { preparing, ..runs(BEFORE) }.save(&root).unwrap();
 
-    let sup = Arc::new(Supervisor::new(QUICKLY));
+    let sup = Arc::new(Supervisor::new(policy));
     sup.set_home(BEFORE.into(), Some(root.clone()));
     let serving = crate::front::prepare(&own, &Default::default()).unwrap();
     let mut spec = crate::config::api_spec(&sup.serving().begin(&own), None, Some(&serving)).unwrap();
@@ -140,11 +144,28 @@ async fn two_processes_an_api_that_exits_again_and_again_is_handed_back_from() {
     s.updates().await;
     std::fs::write(s.root.version_dir(NEW).join("package").join("dies.txt"), "").unwrap();
     until("it exits again and again", || async { s.starts(NEW) > 3 }).await;
+    // The supervisor's own verdict, as the run it wakes reads it.
+    until("the supervisor says that it failed", || async { s.shop.sup.status()["apiWatch"]["failed"].is_string() }).await;
+    let said = health_from(&s.shop.sup.status()).unwrap();
+    assert!(matches!(Watch::new(NEW).step(0, up(7), Some(said), &Tuning::default()), Verdict::Failed(why) if why.contains("exited")));
     assert!(s.goes_back().await.0);
     s.serves(BEFORE).await;
     let was = s.starts(NEW);
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!((s.starts(NEW), s.shop.sup.child_now(API_CHILD).map(|(runs, _)| runs)), (was, Some(true)), "started no more");
+    s.shop.sup.shutdown().await;
+}
+
+/// Row 11, between two starts: nothing runs that memory could be measured by, or that a move could be asked of.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_processes_an_api_that_waits_for_its_next_start_is_handed_back_from() {
+    let s = served_by(crate::backoff::Policy { initial: Duration::from_secs(300), cap: Duration::from_secs(300), ..QUICKLY }).await;
+    s.updates().await;
+    std::fs::write(s.root.version_dir(NEW).join("package").join("dies.txt"), "").unwrap();
+    until("it exited", || async { s.shop.sup.child_now(API_CHILD).is_some_and(|(runs, _)| !runs) }).await;
+    assert!(s.goes_back().await.0);
+    s.serves(BEFORE).await;
+    assert_eq!(s.starts(NEW), 1);
     s.shop.sup.shutdown().await;
 }
 

@@ -114,6 +114,12 @@ pub struct ApiWatch {
     /// B44 (the fresh review's F3): how many times a stop was asked or ended. A look whose ask began
     /// before the latest of them ([`ApiWatch::look_ticket`]) says nothing of the API that runs now.
     stop_marks: u64,
+    /// FR-20.139: the numbers the update helper watches by, of which this keeps the watch of a version handed over to.
+    rules: crate::helper::Tuning,
+    /// Since when another version's API runs under this supervisor, the time of its asked stops left out.
+    over: Option<u64>,
+    /// Why that version failed its watch. Said until another serves.
+    failed: Option<String>,
 }
 
 /// B44: a stop of the API the supervisor asked for: since when, until when at most the stop itself
@@ -155,13 +161,19 @@ impl ApiWatch {
             asked: None,
             start_secs: crate::helper::Tuning::default().down_secs,
             stop_marks: 0,
+            rules: Default::default(),
+            over: None,
+            failed: None,
         }
     }
 
     /// B52: another version's API serves from `now` on, by its own word. What was counted was the one before's: an exit
     /// of that one held against this one would send the shop back from a good version. It is under watch from here, and
     /// a look begun before says nothing of it.
-    pub fn handed_over(&mut self, now: u64) {
+    ///
+    /// `another`: than this supervisor's own. It is judged here ([`ApiWatch::judge`]) until the restart that follows, and
+    /// one's own version, gone back to, is not: there is nothing to go back to from it.
+    pub fn handed_over(&mut self, now: u64, another: bool) {
         *self = Self {
             base: self.base,
             clean_secs: self.clean_secs,
@@ -169,8 +181,48 @@ impl ApiWatch {
             stop_marks: self.stop_marks.wrapping_add(1),
             served: true,
             serving_since: Some(now),
+            rules: self.rules,
+            over: another.then_some(now),
             ..Self::new()
         };
+    }
+
+    pub fn set_rules(&mut self, rules: crate::helper::Tuning) {
+        self.rules = rules;
+    }
+
+    /// FR-20.139 (rows 11, 12 and 80): the watch of the version handed over to, by the update helper's numbers, for as long
+    /// as this supervisor runs it: in a shop that never closes, for days. The verdict is said in the status (`failed`), and
+    /// the helper, woken for it (`updates.rs#wake_while_marked`), goes back.
+    pub fn judge(&mut self, now: u64) {
+        let Some(over) = self.over.filter(|_| self.failed.is_none()) else { return };
+        self.settle(now);
+        let r = &self.rules;
+        let exits = self.exit_at.iter().filter(|at| now.saturating_sub(**at) < r.crash_window_secs).count();
+        let away = self.not_serving_since.map_or(0, |since| self.asked.map_or(now, |a| a.since).saturating_sub(since));
+        self.failed = if exits as u32 >= r.crash_limit {
+            Some(format!("its API exited {exits} times within {} s", r.crash_window_secs))
+        } else if away >= r.down_secs {
+            Some(format!("its API has not served for {away} s"))
+        } else if !self.clean && self.asked.is_none() && now.saturating_sub(over) >= r.deadline_secs {
+            Some(format!("it did not run cleanly for {} s within {} s", self.clean_secs, r.deadline_secs))
+        } else {
+            None
+        };
+        if let Some(why) = &self.failed {
+            tracing::error!(%why, "THE VERSION HANDED OVER TO FAILED ITS WATCH: the update helper goes back from it");
+        }
+    }
+
+    /// Whether the API is asked each second: under watch, and after it for as long as [`ApiWatch::judge`] may fail it.
+    fn looks(&self) -> bool {
+        self.failed.is_none() && (!self.clean || self.over.is_some())
+    }
+
+    /// The version handed over to has served its clean time, and is watched here alone from then on: no run of the update
+    /// helper is needed before it fails or the service starts again.
+    pub fn watches_alone(&self) -> bool {
+        self.clean && self.over.is_some() && self.failed.is_none()
     }
 
     /// Seconds on this watch's clock.
@@ -259,6 +311,7 @@ impl ApiWatch {
     /// The count goes on from where it stood when the stop was asked, with the time since left out.
     fn resume(&mut self, now: u64) {
         if let Some(asked) = self.asked.take() {
+            self.over = self.over.map(|over| over + now.saturating_sub(asked.since));
             self.not_serving_since = self.not_serving_since.map(|since| since + now.saturating_sub(asked.since));
         }
     }
@@ -277,7 +330,7 @@ impl ApiWatch {
         // Under watch the supervisor asks each second, so the exit is when it stopped serving. Once
         // clean nothing asks for it: an exit then says nothing of how long it stays down (a restart
         // 5 s later may serve again), and the next ask that finds it not serving starts the time.
-        if self.served && !self.clean && self.not_serving_since.is_none() {
+        if self.served && (!self.clean || self.over.is_some()) && self.not_serving_since.is_none() {
             self.not_serving_since = Some(now);
         }
     }
@@ -300,7 +353,7 @@ impl ApiWatch {
         self.last_look = Some(now);
         if serving {
             // An API asked to stop serves again: the stop and the start are over.
-            self.asked = None;
+            self.resume(now);
             self.served = true;
             self.not_serving_since = None;
             let since = *self.serving_since.get_or_insert(now);
@@ -320,7 +373,7 @@ impl ApiWatch {
     /// Whether it is time for the supervisor to ask the API: every second while it is under watch,
     /// never when the status asked it within that second, and never again once clean.
     fn due(&self, now: u64) -> bool {
-        !self.clean && self.last_look.is_none_or(|at| now.saturating_sub(at) >= LOOK_EVERY.as_secs())
+        self.looks() && self.last_look.is_none_or(|at| now.saturating_sub(at) >= LOOK_EVERY.as_secs())
     }
 
     /// Still under watch: the API has not yet served its clean time with no exit.
@@ -350,10 +403,12 @@ impl ApiWatch {
     ///   (`Asked::until` less `since`), `null` with it;
     /// - `underWatch`: the version that runs is still under watch, its API has not yet served
     ///   `cleanSecs` with no exit. A status with no `apiWatch` (a supervisor from before it) is
-    ///   unknown, never clean.
+    ///   unknown, never clean;
+    /// - `failed`: why the version handed over to failed its watch ([`ApiWatch::judge`]), `null` while it has not. A status
+    ///   without the word is of a supervisor that does not judge: the update helper then watches on by itself.
     pub fn json(&self, now: u64) -> serde_json::Value {
         // Once clean, as far as the latest ask saw: no ask, no time.
-        let seen = if self.clean { self.last_look.unwrap_or(now).min(now) } else { now };
+        let seen = if self.clean && !self.looks() { self.last_look.unwrap_or(now).min(now) } else { now };
         // An asked stop whose pause ran out, as far as that time was seen.
         let mut me = self.clone();
         me.settle(seen);
@@ -368,6 +423,7 @@ impl ApiWatch {
             "cleanSecs": self.clean_secs,
             "stopAskedSecs": me.asked.map(|asked| now.saturating_sub(asked.since)),
             "stopAskedLimitSecs": me.asked.map(|asked| asked.until() - asked.since),
+            "failed": self.failed,
         })
     }
 }
@@ -421,15 +477,18 @@ pub(crate) async fn look_at_each_api(sup: Arc<Supervisor>) {
 }
 
 /// Ask the API whether it serves, each second while it is under watch, and end once it is clean:
-/// clean is for the rest of the process, and a reload's round ends here at once ([`ApiWatch`]).
+/// clean is for the rest of the process, and a reload's round ends here at once ([`ApiWatch`]). Another version's is asked
+/// until it fails or the process ends.
 async fn look_at_api(sup: &Supervisor) {
     loop {
         tokio::time::sleep(LOOK_EVERY).await;
-        let (clean, due) = {
-            let w = sup.api_watch.lock().unwrap();
-            (!w.under_watch(), w.due(w.now()))
+        let (looks, due) = {
+            let mut w = sup.api_watch.lock().unwrap();
+            let now = w.now();
+            w.judge(now);
+            (w.looks(), w.due(now))
         };
-        if clean {
+        if !looks {
             return;
         }
         if !due {
@@ -503,6 +562,8 @@ struct Adopted {
     /// who serves is as it was.
     serves: Box<dyn FnOnce() + Send>,
     kept: tokio::sync::oneshot::Sender<()>,
+    /// It is of another version than this supervisor.
+    another: bool,
     /// The API before waits, stopped. ⚠ Last, so that it is let go after the process, when this is dropped unread.
     _before: Option<Halted>,
 }
@@ -520,7 +581,7 @@ impl Adopted {
         if let Some(w) = api {
             let mut w = w.lock().unwrap();
             let now = w.now();
-            w.handed_over(now);
+            w.handed_over(now, self.another);
         }
         let _ = self.kept.send(());
         (self.spec, Some(self.running))
@@ -1008,6 +1069,7 @@ impl Supervisor {
             w.set_clean_secs(tuning.clean_secs);
             // B44: and a start after an asked stop is given the helper's down rule.
             w.set_start_secs(tuning.down_secs);
+            w.set_rules(tuning);
         }
         self.serving.set_home(&version);
         *self.home.lock().unwrap() = Some((version, root));
@@ -1224,8 +1286,9 @@ impl Supervisor {
                 way.send_to(front.port, &front.secret);
             }
         });
+        let another = self.home.lock().unwrap().as_ref().is_none_or(|(home, _)| *home != version);
         let (kept, is_kept) = tokio::sync::oneshot::channel();
-        if let Err(mpsc::error::SendError(Ctl::Adopt(back))) = keeper.send(Ctl::Adopt(Box::new(Adopted { running, spec, serves, kept, _before: before }))).await {
+        if let Err(mpsc::error::SendError(Ctl::Adopt(back))) = keeper.send(Ctl::Adopt(Box::new(Adopted { running, spec, serves, kept, another, _before: before }))).await {
             back.running.kill().await;
         }
         is_kept.await.map_err(|_| stopping())?;
@@ -2179,7 +2242,7 @@ mod tests {
         w.looked(30, false);
         w.asked_to_stop(40, API_GRACE);
         let before = w.look_ticket();
-        w.handed_over(50);
+        w.handed_over(50, true);
         let j = w.json(60);
         assert_eq!((j["exits"].as_u64(), j["exitSecsAgo"].as_array().map(Vec::len), j["served"].as_bool(), j["underWatch"].as_bool()), (Some(0), Some(0), Some(true), Some(true)), "{j}");
         assert!(j["notServingSecs"].is_null() && j["stopAskedSecs"].is_null() && j["cleanSecs"] == 100, "{j}");
@@ -2194,11 +2257,85 @@ mod tests {
         w.looked(0, true);
         w.looked(300, true);
         assert!(!w.under_watch());
-        w.handed_over(1000);
+        w.handed_over(1000, true);
         w.looked(1299, true);
         assert!(w.under_watch());
         w.looked(1300, true);
         assert!(!w.under_watch());
+    }
+
+    /// FR-20.139 (rows 11, 12 and 80): a version handed over to is judged by the helper's numbers, past its clean minutes, for
+    /// as long as this supervisor runs; its own version never is, nor one before any handover.
+    #[test]
+    fn the_supervisor_judges_the_version_it_handed_over_to() {
+        let day = 86_400;
+        let over = |another| {
+            let mut w = ApiWatch::new();
+            w.handed_over(100, another);
+            for at in [101, 400, day] {
+                w.looked(at, true);
+                w.judge(at);
+            }
+            assert_eq!((w.under_watch(), w.failed.clone(), w.looks(), w.watches_alone()), (false, None, another, another));
+            w
+        };
+        // Row 80: three exits in ten minutes, a day on; two, and one much later, are none.
+        for (last, fails) in [(day + 500, true), (day + 700, false)] {
+            let mut w = over(true);
+            for at in [day + 5, day + 50, last] {
+                w.exited(at);
+                w.looked(at + 1, true);
+                w.judge(at + 1);
+            }
+            assert_eq!((w.failed.is_some(), w.watches_alone(), w.looks()), (fails, !fails, !fails), "{last}");
+            assert_eq!(w.json(last + 1)["failed"].is_string(), fails);
+        }
+        // Row 12, a day on: from its exit, which nobody has to look for.
+        let mut w = over(true);
+        w.exited(day + 10);
+        w.judge(day + 189);
+        assert_eq!(w.failed, None);
+        w.judge(day + 190);
+        assert_eq!(w.failed.as_deref(), Some("its API has not served for 180 s"));
+        // Said until another serves.
+        w.looked(day + 200, true);
+        w.judge(day + 9000);
+        assert!(w.failed.is_some());
+        w.handed_over(day + 9000, false);
+        assert!(w.failed.is_none());
+
+        // Nothing clean by twenty minutes; the time of a stop that was asked for is not counted.
+        for (stops, fails_at) in [(false, 1300), (true, 1400)] {
+            let mut w = ApiWatch::new();
+            w.handed_over(100, true);
+            if stops {
+                w.asked_to_stop(150, API_GRACE);
+                w.judge(200);
+                w.stop_ended(240);
+                w.looked(250, true);
+            }
+            for at in (260..fails_at).step_by(20) {
+                w.looked(at, at % 40 == 0);
+                w.judge(at);
+                assert_eq!(w.failed, None, "{at}");
+            }
+            w.looked(fails_at - 1, true);
+            w.judge(fails_at - 1);
+            assert_eq!(w.failed, None);
+            w.judge(fails_at);
+            assert!(w.failed.as_ref().is_some_and(|f| f.contains("cleanly")), "{:?}", w.failed);
+        }
+
+        let mut own = over(false);
+        let mut never = ApiWatch::new();
+        never.looked(0, true);
+        for w in [&mut own, &mut never] {
+            for n in 0..5 {
+                w.exited(day + n);
+            }
+            w.judge(day + 9000);
+            assert!(w.failed.is_none() && w.json(day + 9000)["failed"].is_null());
+        }
     }
 
     /// B52: the supervisor's own looks had ended, the API before clean: they begin again for the one handed over to.
@@ -2215,7 +2352,7 @@ mod tests {
         let looking = tokio::spawn(look_at_each_api(sup.clone()));
         tokio::time::sleep(Duration::from_secs(30)).await;
         assert!(!sup.api_watch.lock().unwrap().under_watch() && !looking.is_finished());
-        sup.api_watch.lock().unwrap().handed_over(0);
+        sup.api_watch.lock().unwrap().handed_over(0, true);
         sup.look_again.notify_one();
         tokio::time::sleep(Duration::from_secs(30)).await;
         assert!(sup.api_watch.lock().unwrap().last_look.is_some(), "asked again");
