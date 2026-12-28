@@ -880,6 +880,8 @@ describe('the audited import of a fenced export (FR-20.84)', () => {
       const sale = await site.collection('invoices').findOne({ _id: w.ids.cashSale })
       await db().collection('invoices').insertOne({ ...sale, importedFrom: { kind: 'fenced_export', exportId: w.ex._id, moveId: w.ex.moveId, nodeId: NODE, at: new Date(), by: w.admin._id } })
       const held = await db().collection('stockmovements').insertOne({ _id: oid(), orgId: w.oid, movementNumber: `SM-${year}-00120`, type: 'dispatch', status: 'draft', date: new Date(), fromWarehouseId: w.wh._id, invoiceId: w.ids.cashSale, lines: [{ productId: w.ids.newProduct, quantity: 3, unitCost: 10 }], claimedUntil: new Date(Date.now() + 480_000) })
+      // Its goods of another store have left already: what is held is no reason to call the sale booked in part for good.
+      await db().collection('stockmovements').insertOne({ _id: oid(), orgId: w.oid, movementNumber: `SM-${year}-00121`, type: 'dispatch', status: 'completed', date: new Date(), fromWarehouseId: oid(), invoiceId: w.ids.cashSale, lines: [] })
       await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
       for (let i = 0; i < 3; i++) await fencedImportTick()
       const row: any = await FencedExport.findById(w.ex._id).lean()
