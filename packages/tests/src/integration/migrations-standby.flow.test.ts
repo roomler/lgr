@@ -347,6 +347,45 @@ const BIG = 'b51_standby_fill'
 const DOCS = 100_000
 const WRITTEN = 1_000
 
+describe('FR-20.140: a version that served and was left with no failure', () => {
+  // The supervisor names it among the failed ones at its own next start (`migration_hold.rs#decide_after`, `servedAndLeft`).
+  const docs = () => db().collection('t_left')
+  const fill: Migration = {
+    id: '0001-fill', description: 'fills b', beside: true,
+    async up(ctx) {
+      const since = ctx.sinceFilter?.('createdAt') ?? {}
+      await ctx.db.collection('t_left').updateMany({ b: { $exists: false }, ...since } as any, [{ $set: { b: { $multiply: ['$a', 2] } } }])
+    },
+  }
+  afterEach(async () => { await docs().drop().catch(() => undefined) })
+
+  for (const by of ['a handover', 'a restart']) {
+    it(`by ${by}, what the version before wrote after it was left is filled at its next start`, async () => {
+      const standsBy = (failedVersions: string[] = []) => runMigrations({ db: db(), migrations: [fill], standby: true, appVersion: '0.1.20', failedVersions })
+      await docs().insertOne({ a: 1, createdAt: new Date() })
+      await standsBy()
+      await standsBy()
+      await finishMarked({ db: db(), migrations: [fill] })
+      // It served; its pointer did not move, so the version before sells on.
+      await docs().insertOne({ a: 2, createdAt: new Date() })
+      // Not named, no run of it would take the step again: the reason it is.
+      await standsBy()
+      expect(await docs().countDocuments({ b: { $exists: false } })).toBe(1)
+
+      if (by === 'a handover') {
+        await standsBy(['0.1.20'])
+        await docs().insertOne({ a: 3, createdAt: new Date() })
+        await standsBy(['0.1.20'])
+        await finishMarked({ db: db(), migrations: [fill] })
+      } else {
+        await runMigrations({ db: db(), migrations: [fill], appVersion: '0.1.20', failedVersions: ['0.1.20'] })
+      }
+      expect(await docs().countDocuments({ b: { $exists: false } })).toBe(0)
+      expect((await record('0001-fill')).finishedAt).toBeInstanceOf(Date)
+    })
+  }
+})
+
 describe('B51: the second run of a marked step is bounded by what was written since the first', () => {
   /** A fill the version before cannot write: `b`, from `a`. Found by `updatedAt`, the time field its index holds. */
   const fill: Migration = {

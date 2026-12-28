@@ -953,8 +953,32 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
     pub(crate) fn alive(pid: u32) -> bool {
         #[cfg(target_os = "macos")]
         return unsafe { libc::kill(pid as i32, 0) } == 0;
-        #[cfg(not(target_os = "macos"))]
-        crate::preflight::used_by(pid).is_some()
+        #[cfg(target_os = "linux")]
+        return crate::preflight::used_by(pid).is_some();
+        // ⚠ Not that it can be opened: one that has exited is seen for as long as anyone holds a handle of it, a virus scan's for
+        // a moment too. It runs while it has no exit code.
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+            use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            let mut code = 0;
+            let runs = !process.is_null() && GetExitCodeProcess(process, &mut code) != 0 && code == STILL_ACTIVE as u32;
+            CloseHandle(process);
+            runs
+        }
+    }
+
+    /// FR-20.140: a process that has exited is not alive, though this test still holds it.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_that_exited_is_not_alive_while_a_handle_of_it_is_held() {
+        let mut child = std::process::Command::new("cmd").args(["/C", "set /p x="]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+        assert!(alive(child.id()));
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(!alive(child.id()), "its handle is `child`'s until here");
+        drop(child);
     }
 
     /// Ends a process at once, as a crash would.

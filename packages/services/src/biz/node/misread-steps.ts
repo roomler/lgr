@@ -28,7 +28,7 @@ export interface MisreadStep {
  * (`LGR_SERVER_VERSION`). B47 mend: the first start after a return names the version returned to among them, so its
  * own steps are applied again; it reads them in its own meaning, and they are no step it misreads.
  *
- * `LGR_MIGRATIONS_LEFT_VERSION` (FR-20.139, row 16) names one that did not fail: a power cut during its handover may have
+ * `LGR_MIGRATIONS_LEFT_VERSION` (FR-20.140, row 16) names one that did not fail: a power cut during its handover may have
  * come after it served, and the version before started again. Its steps are listed, and none is applied again.
  */
 export function versionsGoneBackFrom(env: Record<string, string | undefined> = process.env): string[] {

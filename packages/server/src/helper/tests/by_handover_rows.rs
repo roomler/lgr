@@ -327,17 +327,16 @@ fn a_pointer_that_cannot_be_moved_is_handed_back_from() {
 #[test]
 fn a_version_that_ran_clean_is_left_to_the_supervisor_until_it_fails() {
     let t = Tuning::default();
-    let h = |handed_over, secs, judged: Option<Option<&str>>| {
-        let judged = judged.map(|j| j.map(str::to_string));
+    let h = |handed_over, secs, judged: Option<Judged>| {
         Some(Health { uptime_secs: 9000, api_serving_secs: Some(secs), version: Some(NEW.into()), handed_over, api: Some(ApiCounts { exits: 0, exit_secs_ago: vec![], not_serving_secs: None, stop_asked: None, judged }) })
     };
     let mut w = Watch::new(NEW);
-    assert_eq!(w.step(1, up(7), h(true, 1, Some(None)), &t), Verdict::Wait);
-    assert_eq!(w.step(300, up(7), h(true, 300, Some(None)), &t), Verdict::LeftToTheSupervisor);
+    assert_eq!(w.step(1, up(7), h(true, 1, Some(Judged::Watches)), &t), Verdict::Wait);
+    assert_eq!(w.step(300, up(7), h(true, 300, Some(Judged::Clean)), &t), Verdict::LeftToTheSupervisor);
     assert_eq!(Watch::new(NEW).step(0, up(7), h(true, 9000, None), &t), Verdict::Wait, "one that does not judge");
-    assert_eq!(Watch::new(NEW).step(0, up(7), h(true, 5, Some(Some("its API exited 3 times"))), &t), Verdict::Failed("its API exited 3 times".into()));
+    assert_eq!(Watch::new(NEW).step(0, up(7), h(true, 5, Some(Judged::Failed("its API exited 3 times".into()))), &t), Verdict::Failed("its API exited 3 times".into()));
     // Its own supervisor runs: the watch as built, whatever is said.
-    assert_eq!(Watch::new(NEW).step(0, up(7), h(false, 9000, Some(Some("of another"))), &t), Verdict::Confirmed);
+    assert_eq!(Watch::new(NEW).step(0, up(7), h(false, 9000, Some(Judged::Failed("of another".into()))), &t), Verdict::Confirmed);
 
     let (_dir, root) = a_pair();
     watched(&root);
@@ -374,5 +373,145 @@ fn what_held_a_window_is_passed_over_in_the_next() {
     for _ in 0..2 {
         let p = a_try("2027-01-16", held());
         assert_eq!((p.passes, p.held_in.as_str()), (at, "2027-01-16"));
+    }
+}
+
+/// FR-20.140 (the review's P9): the machine's clock is set back an hour a minute after the handover, and the API's own
+/// `uptimeSecs` with it. The supervisor's word and its clock decide, for a good version and for a bad one.
+#[test]
+fn the_supervisors_word_is_taken_whatever_the_apis_clock_says() {
+    let status = |uptime: i64, watch: serde_json::Value| health_from(&serde_json::json!({ "uptimeSecs": 9000, "homeVersion": BEFORE, "apiVersion": NEW, "api": { "ok": true, "uptimeSecs": uptime }, "apiWatch": watch }));
+    let ends = |bad: bool| {
+        let mut sup = crate::supervisor::ApiWatch::new();
+        sup.handed_over(0, true);
+        let mut w = Watch::new(NEW);
+        (1..=1300u64).find_map(|at| {
+            sup.looked(at, !bad || at % 4 != 0);
+            sup.judge(at);
+            let v = w.step(at, up(7), status(if at < 60 { at as i64 } else { at as i64 - 3600 }, sup.json(at)), &T);
+            (v != Verdict::Wait).then_some((at, v))
+        })
+    };
+    assert_eq!(ends(false), Some((300, Verdict::LeftToTheSupervisor)));
+    assert!(matches!(ends(true), Some((1200, Verdict::Failed(why))) if why.contains("cleanly")));
+    // An API that says it has served for a day is not clean by its own word, nor does this watch's own deadline fail it.
+    let watches = || status(86_400, serde_json::json!({ "exits": 0, "exitSecsAgo": [], "notServingSecs": 500, "underWatch": true, "failed": null }));
+    let mut w = Watch::new(NEW);
+    assert_eq!([1, 1300, 5000].map(|at| w.step(at, up(7), watches(), &T)), [Verdict::Wait, Verdict::Wait, Verdict::Wait]);
+    // Its supervisor says nothing any more: twenty minutes from then, whatever this clock did before.
+    assert_eq!([9000, 10_199].map(|at| w.step(at, up(7), None, &T)), [Verdict::Wait, Verdict::Wait]);
+    assert!(matches!(w.step(10_200, up(7), None, &T), Verdict::Failed(_)));
+    assert_eq!(w.step(10_201, up(7), watches(), &T), Verdict::Wait);
+}
+
+/// FR-20.140 (the review's P3): the version before serves after a handover not made, and the state cannot be written. Nothing
+/// is stopped and no gate is needed: the run ends with the mark standing, the supervisor wakes another, and that one settles it.
+#[test]
+fn a_mark_that_cannot_be_taken_back_ends_the_run_with_nothing_stopped() {
+    let (_dir, root) = a_pair();
+    marked(&root);
+    let mut tmp = root.state_file().into_os_string();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::create_dir(&tmp).unwrap();
+    std::fs::write(tmp.join("x"), "").unwrap();
+    for api in [BEFORE, NEW] {
+        let w = shop(&root, &[serves(api)]);
+        let e = turn(&root, &w, &mut |_| panic!("no way back is watched")).unwrap_err().to_string();
+        assert!(e.contains("could not be settled"), "{e}");
+        assert!(!w.asked().iter().any(|a| ["quiet", "stop", "restart", "point-service 1.0.0"].contains(&a.as_str())), "{:?}", w.asked());
+        assert_eq!((mark(&root).as_deref(), w.gates_asked.get()), (Some(NEW), 0));
+    }
+    let due = |running, since| crate::updates::handover_wake_due(Some(&state(&root)), running, &|| panic!("the mark alone says it"), since);
+    assert!(due(BEFORE, None) && !due(BEFORE, Some(Duration::from_secs(59))) && due(BEFORE, Some(Duration::from_secs(60))));
+    assert!(!due(NEW, None), "that one is the attempt's own wake");
+
+    std::fs::remove_file(tmp.join("x")).unwrap();
+    std::fs::remove_dir(&tmp).unwrap();
+    let w = shop(&root, &[serves(BEFORE)]);
+    assert!(matches!(turns_to(&root, &w), Turn::Nothing));
+    assert_eq!((state(&root).current.as_str(), mark(&root)), (BEFORE, None));
+    no_gap(&w);
+    assert!(!crate::updates::handover_wake_due(Some(&state(&root)), BEFORE, &|| Some(BEFORE.into()), None));
+}
+
+/// FR-20.140 (row 21, the review's P5): the run ends after the way back's handover and before its pointer. The supervisor wakes
+/// another, or the next start of the machine would start the version that failed.
+#[test]
+fn a_way_back_whose_pointer_was_not_moved_wakes_a_run() {
+    let (_dir, root) = a_pair();
+    let attempt = watched(&root);
+    let failed = install::rolled_back(&state(&root), &attempt, "it failed");
+    let p = install::Preparing { version: NEW.into(), handover: true, ..Default::default() };
+    let left = UpdateState { preparing: Some(p), ..runs(BEFORE) };
+    let due = |s: &UpdateState, running, names: Option<&str>, since| crate::updates::handover_wake_due(Some(s), running, &|| names.map(str::to_string), since);
+    for s in [&failed, &left] {
+        assert!(due(s, BEFORE, Some(NEW), None) && due(s, BEFORE, Some(NEW), Some(Duration::from_secs(60))));
+        assert!(!due(s, BEFORE, Some(NEW), Some(Duration::from_secs(59))) && !due(s, BEFORE, Some(BEFORE), None) && !due(s, BEFORE, None, None));
+        // One that nobody went back from is another install's to answer for.
+        assert!(!due(s, BEFORE, Some("3.0.0"), None));
+    }
+    let faulty = UpdateState { serving: Some(install::ServingFault { pointing: Some(Default::default()), ..Default::default() }), ..failed };
+    assert!(!due(&faulty, BEFORE, Some(NEW), None), "a pointing that failed has a wait of its own");
+    // Nothing was gone back from: the service is not even asked what it names.
+    assert!(!crate::updates::handover_wake_due(Some(&runs(BEFORE)), BEFORE, &|| panic!("asked"), None));
+    assert!(!crate::updates::handover_wake_due(None, BEFORE, &|| panic!("asked"), None));
+}
+
+/// FR-20.140 (the review's P6): a version that served, or may have, and was gone back from through no fault of its own has its
+/// steps applied again at its next start, by a handover or by a restart: the version before has written since.
+#[test]
+fn a_version_that_served_and_was_left_has_its_steps_applied_again() {
+    let told = |root: &Root, v: &str| crate::migration_hold::decide(&Ok(state(root)), v).failed;
+    let none = Vec::<String>::new();
+    // It served, and its pointer did not move.
+    let (_dir, root) = a_pair();
+    marked(&root);
+    let w = Recorded { says: handed_over(), answers: Some(BEFORE.into()), fail_point: std::cell::Cell::new(7), ..shop(&root, &[serves(NEW), serves(BEFORE)]) };
+    by_handover::settle_the_mark(&root, &state(&root), None, &w).unwrap_err();
+    assert!(!state(&root).has_failed(NEW));
+    assert_eq!((told(&root, NEW), told(&root, "3.0.0")), (vec![NEW.to_string()], vec![NEW.to_string()]), "a later release knows its steps too");
+    // By a restart it is told until it is confirmed.
+    let (plan, before) = (Plan::Attempt { from: BEFORE.into() }, state(&root));
+    let restarted = install::apply(&before, NEW, &plan, "helper");
+    restarted.save(&root).unwrap();
+    assert_eq!(told(&root, NEW), [NEW]);
+    install::confirmed(&restarted, restarted.attempting.as_ref().unwrap()).save(&root).unwrap();
+    assert_eq!(told(&root, NEW), none);
+    // By a handover, until the service names it.
+    before.save(&root).unwrap();
+    assert_eq!(switch_to_offered(&root, NEW, &shop(&root, &[serves(NEW)])).unwrap(), Switch::Made);
+    assert_eq!(told(&root, NEW), none);
+
+    // Whether it may have served: not known after a power cut or with no answer, nor once it was told to; never when the
+    // supervisor says that it was not.
+    let told_to = Off { failed_to_serve: true, ..off("it exited") };
+    for (answer, again) in [(None, true), (Some(Err(told_to)), true), (Some(Err(off("a backup runs"))), false)] {
+        let (_dir, root) = a_pair();
+        let w = Recorded { handed: answer.clone(), ..shop(&root, &[serves(BEFORE)]) };
+        switch_to_offered(&root, NEW, &w).unwrap_err();
+        assert_eq!(told(&root, NEW), if again { vec![NEW.to_string()] } else { vec![] }, "{answer:?}");
+    }
+    let (_dir, root) = a_pair();
+    switch_to_offered(&root, NEW, &Recorded { stands: Err(off("it exited")), ..shop(&root, &[serves(BEFORE)]) }).unwrap_err();
+    assert_eq!(told(&root, NEW), none, "it only stood by");
+    let text = std::fs::read_to_string(root.state_file()).unwrap();
+    assert!(!text.contains("servedAndLeft"), "{text}");
+}
+
+/// FR-20.140 (row 16, the review's P7): after a power cut in a handover the database opens for longer than three minutes. Its own
+/// supervisor answers and will start its own API: nothing is stopped. One of another version, or a handover without an end, is.
+#[test]
+fn a_start_that_takes_longer_than_three_minutes_is_not_begun_again() {
+    let opens = || vec![Api::Starts(None); 240];
+    let another = serde_json::json!({ "homeVersion": NEW, crate::updates::RESTART_THAT_FOLLOWS: true });
+    let hangs = || vec![Api::Between; LONGEST_STOP_SECS as usize + 1];
+    for (says, looks, stops) in [(says_the_word(), opens(), false), (another, opens(), true), (serde_json::Value::Null, opens(), true), (says_the_word(), hangs(), true)] {
+        let (_dir, root) = a_pair();
+        marked(&root);
+        let w = Recorded { says, gate: vec![Err("a till is open".into())], ..shop(&root, &looks) };
+        by_handover::settle_the_mark(&root, &state(&root), None, &w).unwrap_err();
+        assert_eq!((state(&root).current.as_str(), mark(&root)), (BEFORE, None));
+        assert_eq!(w.asked().iter().any(|a| a == "stop"), stops, "{:?}", w.asked());
     }
 }

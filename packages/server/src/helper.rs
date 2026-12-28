@@ -125,8 +125,18 @@ pub struct ApiCounts {
     /// its count for: how long ago it was asked, and how long the pause may last
     /// (`stopAskedSecs`, `stopAskedLimitSecs`). `None` with none.
     pub stop_asked: Option<(u64, u64)>,
-    /// FR-20.139: the supervisor judges the version it handed over to by itself (`Some`), and why that version failed.
-    pub judged: Option<Option<String>>,
+    /// FR-20.140: what the supervisor says of the version it handed over to, which it judges by itself. `None` from one that
+    /// does not.
+    pub judged: Option<Judged>,
+}
+
+/// FR-20.140: the supervisor's word on the version it handed over to (`supervisor.rs#ApiWatch::judge`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Judged {
+    Watches,
+    /// It has served its clean minutes, and is watched on by the supervisor alone.
+    Clean,
+    Failed(String),
 }
 
 /// B44: whether the status says the version that runs is still under watch (`apiWatch.underWatch`),
@@ -145,7 +155,7 @@ pub enum Verdict {
     /// moved the pointer and restarted nothing. Neither a confirmation nor a failure: the version
     /// watched runs from the service's next start, and is watched then.
     AwaitsRestart { runs: String },
-    /// FR-20.139: handed over to, it has served its clean minutes under the supervisor of the version before, which watches
+    /// FR-20.140: handed over to, it has served its clean minutes under the supervisor of the version before, which watches
     /// it on by itself and wakes a run when it fails. Its confirmation waits for the restart that follows.
     LeftToTheSupervisor,
 }
@@ -193,9 +203,9 @@ pub struct Watch {
     /// B47 mend (F2): no confirmation before this many seconds of the watch's clock, however clean the
     /// run: a person's way back is watched through the whole crash window ([`back_numbers`]). 0: none.
     at_least: u64,
-    /// FR-20.138: the version handed over to has served its clean minutes, under the supervisor of the one before: it is
-    /// watched on until the whole of it runs (row 80), and the deadline counts from there.
-    clean_there: bool,
+    /// FR-20.138: under the supervisor of the one before, the version handed over to is judged by that supervisor, or has
+    /// served its clean minutes: it is watched on until the whole of it runs (row 80), and the deadline counts from there.
+    waits_there: bool,
     deadline_from: u64,
 }
 
@@ -284,7 +294,7 @@ impl Watch {
             stopping_since: None,
             stop_hint: None,
             at_least: 0,
-            clean_there: false,
+            waits_there: false,
             deadline_from: 0,
         }
     }
@@ -427,6 +437,16 @@ impl Watch {
                     return Verdict::Wait;
                 }
                 self.elsewhere = None;
+                // ⚠ A supervisor that judges is taken at its word, by its clock (FR-20.140): the API's own `uptimeSecs` may
+                // move with the machine's clock, and this watch's own counts would fail a version the supervisor does not.
+                if let Some(judged) = h.api.as_ref().and_then(|a| a.judged.as_ref()).filter(|_| h.handed_over) {
+                    self.waits_there = true;
+                    return match judged {
+                        Judged::Failed(why) => Verdict::Failed(why.clone()),
+                        Judged::Clean => Verdict::LeftToTheSupervisor,
+                        Judged::Watches => Verdict::Wait,
+                    };
+                }
                 // B44: an API that exits again and again, or does not serve, under a supervisor that
                 // runs fails the version by the same numbers as a service that does.
                 if let Some(a) = &h.api {
@@ -435,23 +455,19 @@ impl Watch {
                     }
                 }
                 // ⚠ Never confirmed under the supervisor of the version before: its own has not started yet.
-                let judged = h.api.as_ref().and_then(|a| a.judged.as_ref()).filter(|_| h.handed_over);
-                if let Some(Some(why)) = judged {
-                    return Verdict::Failed(why.clone());
-                }
                 if h.handed_over {
-                    self.clean_there |= h.api_serving_secs.is_some_and(|s| s >= t.clean_secs);
-                    if self.clean_there && judged.is_some() {
-                        return Verdict::LeftToTheSupervisor;
-                    }
+                    self.waits_there |= h.api_serving_secs.is_some_and(|s| s >= t.clean_secs);
                 } else {
-                    if std::mem::take(&mut self.clean_there) {
+                    if std::mem::take(&mut self.waits_there) {
                         self.deadline_from = now;
                     }
                     if ran_clean(t, h.uptime_secs, h.api_serving_secs) && now >= self.at_least {
                         return Verdict::Confirmed;
                     }
                 }
+            } else if std::mem::take(&mut self.waits_there) {
+                // Nobody judges it while its supervisor says nothing: the deadline runs from here until it does again.
+                self.deadline_from = now;
             }
         } else {
             // Whatever answers next is another process (#1062).
@@ -465,7 +481,7 @@ impl Watch {
                 return Verdict::Failed(format!("it has not been running for {} seconds", now - since));
             }
         }
-        if !self.clean_there && now.saturating_sub(self.deadline_from) >= t.deadline_secs {
+        if !self.waits_there && now.saturating_sub(self.deadline_from) >= t.deadline_secs {
             return Verdict::Failed(format!("it did not run cleanly for {} within {}", span(t.clean_secs), span(t.deadline_secs)));
         }
         Verdict::Wait
@@ -540,7 +556,11 @@ fn health_from(s: &serde_json::Value) -> Option<Health> {
         exits: u32::try_from(exits).unwrap_or(u32::MAX),
         exit_secs_ago: w["exitSecsAgo"].as_array().into_iter().flatten().filter_map(|a| a.as_u64()).collect(),
         not_serving_secs: w["notServingSecs"].as_u64(),
-        judged: w.get("failed").map(|f| f.as_str().map(str::to_string)),
+        judged: w.get("failed").map(|f| match f.as_str() {
+            Some(why) => Judged::Failed(why.into()),
+            None if w["underWatch"] == false => Judged::Clean,
+            None => Judged::Watches,
+        }),
         stop_asked: w["stopAskedSecs"].as_u64().zip(w["stopAskedLimitSecs"].as_u64()),
     });
     let (api_version, home) = (s["apiVersion"].as_str(), s["homeVersion"].as_str());
@@ -1250,7 +1270,7 @@ fn reconcile(root: &Root, state: &UpdateState, world: &dyn World) -> Result<Reco
         // once nothing fiscal and no background task is in flight, five minutes at most: this
         // finishes a way back a crash interrupted after the state was marked, a way back by a restart.
         // B47 mend 6 (F1): a try after a pointing that failed is made with no stop.
-        // FR-20.139: nor where the state's version serves already, its pointer all that is missing: a handover in reverse
+        // FR-20.140: nor where the state's version serves already, its pointer all that is missing: a handover in reverse
         // whose run ended before it moved.
         let running = world.running();
         let stop = running && moved && failed_before.is_none() && !by_handover::runs_whole(&world.says(), &state.current);
@@ -2067,6 +2087,11 @@ fn turn(root: &Root, world: &dyn World, after_way_back: &mut dyn FnMut(&str)) ->
             tracing::warn!(error = %format!("{e:#}"), "a handover that was marked was not made: the update begins again at a later chance");
         }
         state = UpdateState::load(root)?;
+        // ⚠ The state could not be written (FR-20.140). Taken as it stands, `reconcile` would stop the service under open
+        // tills to point it at the version just called off. The supervisor wakes a run for the mark.
+        if by_handover::between(&state) {
+            anyhow::bail!("the mark of a handover could not be settled: nothing is stopped or pointed for it, and the next run settles it");
+        }
     }
     let mut made = reconcile(root, &state, world)?;
     let resumed = resumed_watch(&state, made.moved);
@@ -2428,7 +2453,7 @@ fn go_back(root: &Root, state: &UpdateState, attempt: &Attempt, reason: &str, wo
     // run watches the version gone back to (W5, `resumed_watch`).
     let next = install::rolled_back(state, attempt, reason);
     next.save(root)?;
-    // FR-20.139: with nothing stopped, where the supervisor that runs is the version before's own.
+    // FR-20.140: with nothing stopped, where the supervisor that runs is the version before's own.
     if let Some(pointed) = by_handover::back(root, &next.current, &attempt.version, world) {
         let ensured = by_handover::handed_back(root, &attempt.version, pointed, world)?;
         if let Err(e) = world.point_helper(root, &next.last_known_good) {
@@ -5248,7 +5273,7 @@ mod tests {
         serves: Vec<by_handover::Api>,
         looks: std::cell::Cell<usize>,
         paused: std::cell::Cell<Duration>,
-        /// FR-20.139: a real supervisor's endpoint, asked for all that a handover asks of it.
+        /// FR-20.140: a real supervisor's endpoint, asked for all that a handover asks of it.
         pipe: Option<String>,
         backup: std::result::Result<(), String>,
         /// What the backup does before it answers: nothing, or what a test holds it on, the way a

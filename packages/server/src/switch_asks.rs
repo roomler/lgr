@@ -40,7 +40,7 @@ fn left(now: Option<u32>, (start, end): (u32, u32)) -> Duration {
     Duration::from_secs(u64::from(minutes) * 60)
 }
 
-/// The version the state asks for while the API of `serving` serves, and whether that is a way back (FR-20.139): the version
+/// The version the state asks for while the API of `serving` serves, and whether that is a way back (FR-20.140): the version
 /// the state names, when it went back from the one that serves; else the one it prepares for a handover, with no attempt marked.
 fn wanted(root: &Root, serving: &str) -> Result<(String, bool), CalledOff> {
     let state = UpdateState::load(root).map_err(|e| CalledOff::attempt(format!("the update state cannot be read: {e:#}")))?;
@@ -126,7 +126,7 @@ mod tests {
         }
     }
 
-    /// FR-20.139: the version before stands by only where the state went back to it from the one that serves.
+    /// FR-20.140: the version before stands by only where the state went back to it from the one that serves.
     #[test]
     fn the_version_gone_back_to_stands_by_beside_the_one_it_was_gone_back_from() {
         let dir = tempfile::tempdir().unwrap();

@@ -1083,7 +1083,7 @@ mod tests {
         update_env(&mut env, &paths, Some(&root));
         assert_eq!((env[CONTRACT_ENV].as_str(), env[FAILED_ENV].as_str()), ("hold", "0.0.9"));
         assert!(!env.contains_key(LEFT_ENV));
-        // FR-20.139 (row 16): this version starts under the mark of a handover from it: what the other wrote may be misread,
+        // FR-20.140 (row 16): this version starts under the mark of a handover from it: what the other wrote may be misread,
         // and is not applied again. Not once the service names that one, nor under a restart's mark.
         for (handover, switched, left) in [(true, false, Some("9.0.0")), (true, true, None), (false, false, None)] {
             UpdateState {

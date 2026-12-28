@@ -34,7 +34,7 @@ pub const CONTRACT_ENV: &str = "LGR_MIGRATIONS_CONTRACT";
 /// The versions that failed their confirmation, comma-separated.
 pub const FAILED_ENV: &str = "LGR_MIGRATIONS_FAILED_VERSIONS";
 
-/// FR-20.139 (row 16): a version that may have served for up to a minute before a power cut, though the one before starts:
+/// FR-20.140 (row 16): a version that may have served for up to a minute before a power cut, though the one before starts:
 /// its steps are listed as ones that may be misread, and none is applied again, since it did not fail.
 pub const LEFT_ENV: &str = "LGR_MIGRATIONS_LEFT_VERSION";
 
@@ -105,6 +105,8 @@ pub fn decide_after(state: &anyhow::Result<UpdateState>, version: &str, done: Op
                 .map(|f| f.version.clone())
                 .filter(|v| !v.is_empty() && v != version)
                 .chain(steps_again(s, version, done))
+                // FR-20.140: nor did these fail, and the version before wrote after them all the same.
+                .chain(s.served_and_left.iter().filter(|v| !s.has_failed(v) || *v == version).cloned())
                 .collect(),
         },
     }

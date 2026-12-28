@@ -571,6 +571,11 @@ pub struct UpdateState {
     /// not know the restart that follows a handover (`updates.rs#RESTART_THAT_FOLLOWS`): a restart then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preparing: Option<Preparing>,
+    /// FR-20.140: versions that served, or may have, before a handover to them was gone back from through no fault of theirs.
+    /// The version before has sold since, so their steps are applied again at the next start that knows them, their own too
+    /// (`migration_hold.rs#decide_after`). Each until the service names it, all until a version is confirmed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub served_and_left: Vec<String>,
 }
 
 /// FR-20.137: the kind of switch the helper chose for a version, once its bundle was unpacked. It stands
@@ -591,7 +596,7 @@ pub struct Preparing {
     /// FR-20.138: what held the last try, and since when it runs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<Held>,
-    /// FR-20.139 (row 60): when the last try that something held was called off, and the update window it was in, by the
+    /// FR-20.140 (row 60): when the last try that something held was called off, and the update window it was in, by the
     /// day that began on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_at: Option<i64>,
@@ -619,7 +624,7 @@ pub struct Held {
 }
 
 impl Preparing {
-    /// FR-20.139 (row 60): a try in the update window of `day` begins. What was still at work at the last call-off of a
+    /// FR-20.140 (row 60): a try in the update window of `day` begins. What was still at work at the last call-off of a
     /// window before is not waited for any more, in every try of this one.
     pub fn in_window(mut self, day: Option<&str>) -> Self {
         if day.is_some_and(|day| !self.held_in.is_empty() && self.held_in != day) {
@@ -635,7 +640,12 @@ impl UpdateState {
         self.preparing.as_ref().filter(|p| p.version == version)
     }
 
-    /// FR-20.139: nothing is attempted, and the state names another version than the one whose API serves: it went back
+    /// FR-20.138: an attempt by a handover is marked, and its pointer is not known to be moved.
+    pub fn handover_unsettled(&self) -> bool {
+        self.attempting.as_ref().and_then(|a| self.prepared(&a.version)).is_some_and(|p| p.handover && !p.switched)
+    }
+
+    /// FR-20.140: nothing is attempted, and the state names another version than the one whose API serves: it went back
     /// from that one, and the version it names is handed over to in reverse.
     pub fn went_back_from(&self, serving: &str) -> bool {
         self.attempting.is_none() && !self.current.is_empty() && !serving.is_empty() && self.current != serving
@@ -1129,7 +1139,6 @@ impl UpdateState {
         crate::config::write_durable(&root.state_file(), (serde_json::to_string_pretty(self)? + "\n").as_bytes(), 0o644)
     }
 
-    #[cfg(test)]
     pub fn has_failed(&self, v: &str) -> bool {
         self.failed.iter().any(|f| f.version == v)
     }
@@ -1623,6 +1632,7 @@ pub fn confirmed(state: &UpdateState, attempt: &Attempt) -> UpdateState {
         s.last_known_good = attempt.version.clone();
         s.attempting = None;
         s.preparing = s.preparing.filter(|p| p.version != attempt.version);
+        s.served_and_left.clear();
         let now = now_secs();
         s.confirmation = Some(Confirmation { version: attempt.version.clone(), at: now, ..Default::default() });
         // B47 mend 4 (finding 2): a later version confirmed: the return's record, and its alarm, end.

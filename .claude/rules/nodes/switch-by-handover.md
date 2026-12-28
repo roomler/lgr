@@ -9,7 +9,7 @@ paths:
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: A switch by a handover or by a restart
 
-Part of [`nodes.md`](../nodes.md), the rule of its area: how the helper chooses the kind of a switch, the two gates and the wake (FR-20.137, B53), the switch by a handover (FR-20.138), and its way back (FR-20.139)
+Part of [`nodes.md`](../nodes.md), the rule of its area: how the helper chooses the kind of a switch, the two gates and the wake (FR-20.137, B53), the switch by a handover (FR-20.138), and its way back (FR-20.140)
 Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md), "The kind of a switch, and a gate for each".
 
 - ⚠ **A handover is chosen only under a supervisor whose status says `restartThatFollows: true`** (`updates.rs#RESTART_THAT_FOLLOWS`,
@@ -47,7 +47,20 @@ The switch itself (`helper/by_handover.rs`; what the supervisor is asked, `switc
   (`updates.rs#left_to_the_supervisor`) until `apiWatch.failed` says why. The helper leaves only a supervisor whose status has that key.
 - Each try takes a backup of its own, since the shop has sold since the last; the prepared version stays on disk (`UpdateState::keep`).
 
-The way back (`by_handover.rs#back`, FR-20.139):
+- ⚠ **The supervisor's verdict is for good, so what is not the version's makes none** (`supervisor.rs#ApiWatch`): it looks before it
+  judges, its clock stands still over a gap of more than 15 s between two looks (Windows counts a sleep), and a second not served
+  costs ten of the clean run instead of all of it. Every reader takes the time from `now()`, never from `base`: an exit found on
+  waking, timed by another clock, would hide a dead API for as long as the machine slept.
+- ⚠ **While the supervisor judges (`apiWatch.failed` is a key), the helper adds no count of its own** (`helper.rs#Judged`): the
+  API's `uptimeSecs` is the API's clock. Only a supervisor that says nothing for twenty minutes is failed by the helper.
+- ⚠ **A mark that stands after `settle_the_mark` ends the run** (`turn`): `reconcile` would stop the service under open tills for the
+  version just called off. `updates.rs#handover_wake_due` wakes the next run, and also when the way back's pointer was not moved.
+- ⚠ **A version that served and was left without a failure is named in `servedAndLeft`** and its marked steps are applied again
+  (`migration_hold.rs#decide_after`): they are finished once it says that it serves, and the version before writes on after that.
+  Only the supervisor's word that it was never told to serve keeps it off.
+- **A supervisor that answers and has started no API yet is waited for, never stopped**, when it is the version before's own.
+
+The way back (`by_handover.rs#back`, FR-20.140):
 
 - ⚠ **The failure is saved before it is asked for.** The supervisor starts the version before only when the state names it with
   nothing attempted, and another version's API serves (`UpdateState::went_back_from`): its word, not the pipe's.
@@ -56,4 +69,4 @@ The way back (`by_handover.rs#back`, FR-20.139):
 - ⚠ **An API that does not run, or answers nothing, is no reason to refuse a way back**, though it is one for an update.
 - A standby that was called off is still ending for a moment, and an ask made then is refused with "stands by already".
 - ⚠ **Only a run, a task or a request is ever passed over in a drain** (row 60, `handover.rs#Past`), by when it began, and the stop's
-  own look is told the same. Never a receipt or a move.
+  own look is told the same. Never a receipt or a move, and nothing at all by a time that is not past (a clock set back).

@@ -4479,7 +4479,22 @@ change for that. Nor for the automatic close, whose 2 minutes for a till to come
 - Proven by `integration/device-wait-handover.flow.test.ts`, and under the real supervisor by `two-real/handover-late.test.ts` (a word
   after 26 s) and `handover-switch.test.ts` (ended in the drain). No till with a real printer was behind either: the lane is owed.
 
-## The way back is the handover in reverse, and the supervisor's own watch (2026-12-28, FR-20.139, B53 step 3, #1284)
+## What is not the version's fails no version (2026-12-28, FR-20.140, B53, #1284)
+
+The first review of the switch by a handover found two ways to harm a shop, before any shop had it.
+
+- **A good version could be failed for good**, by a machine that slept within five minutes of the handover, by one look missed every
+  five minutes, or by a clock set back. The watch's clock now stands still over a sleep, a second not served takes ten from the clean
+  run instead of beginning it again, and the helper takes the supervisor's word and never the API's own seconds. A version that does
+  not serve, exits again and again or never runs clean fails at the same times as before, awake.
+- **A handover called off could become a restart under open tills**, where the update state could not be written: the mark stood, and
+  the run went on to make the state true by a stop. The run ends now, and the supervisor wakes another each minute.
+- A version that served and was left for a fault of the machine has its marked steps applied again at its next start. No step is
+  marked yet, so none was ever missed.
+- A way back whose run ended before the service's pointer moved wakes another run. A start that takes over three minutes after a power
+  cut is not stopped and begun again. A clock set back leaves nothing out of a drain.
+
+## The way back is the handover in reverse, and the supervisor's own watch (2026-12-28, FR-20.140, B53 step 3, #1284)
 
 A version switched to by a handover was gone back from by a restart. Now the version before's API stands by, takes over and is named
 by the service again with nothing stopped, as long as the supervisor that runs is its own.

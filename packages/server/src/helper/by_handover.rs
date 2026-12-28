@@ -125,22 +125,32 @@ pub(super) fn hand_over_at(endpoint: &str) -> Option<std::result::Result<(), Off
     a.status.map(|s| Err(Off::read(&s, install::now_secs())))
 }
 
-/// Which version's API serves, waited for. `None`: the supervisor gives no answer, or no API of a version it names.
+/// What [`judge`] came to.
+#[derive(Debug, PartialEq, Eq)]
+enum Who {
+    Version(String),
+    /// The supervisor answers, and has started no API yet: its database is still opening.
+    NoneYet,
+    /// It gives no answer, or its handover does not end.
+    Unsaid,
+}
+
+/// Which version's API serves, waited for.
 /// ⚠ Never judged while a handover is at work: the API before may print for longer than the ask was waited for, and the
 /// mark taken back then would stand under a new version that serves a moment later.
 ///
 /// `start`: how long an API that does not serve yet is waited for. None is in a way back: the version gone back from may
 /// never serve again, and the supervisor's word on whose turn it is stands all the same.
-fn judge(world: &dyn World, start: u64) -> Option<String> {
+fn judge(world: &dyn World, start: u64) -> Who {
     let (mut silent, mut starting, mut between) = (0, 0, 0);
     loop {
         match world.api() {
-            Api::Serves(v) => return Some(v),
-            Api::NoAnswer if silent + 1 >= SILENT => return None,
+            Api::Serves(v) => return Who::Version(v),
+            Api::NoAnswer if silent + 1 >= SILENT => return Who::Unsaid,
             Api::NoAnswer => silent += 1,
-            Api::Between if between >= LONGEST_STOP_SECS => return None,
+            Api::Between if between >= LONGEST_STOP_SECS => return Who::Unsaid,
             Api::Between => (silent, between) = (0, between + 1),
-            Api::Starts(v) if starting >= start => return v,
+            Api::Starts(v) if starting >= start => return v.map_or(Who::NoneYet, Who::Version),
             Api::Starts(_) => (silent, starting) = (0, starting + 1),
         }
         world.pause(Duration::from_secs(1));
@@ -148,8 +158,14 @@ fn judge(world: &dyn World, start: u64) -> Option<String> {
 }
 
 /// The state after a handover that was not made: no mark, and what is known of the try.
-fn called_off(state: &UpdateState, version: &str, off: &Off, day: Option<&str>) -> UpdateState {
+///
+/// `served`: the new version did, or may have. Its marked steps count as finished then, and what the version before writes
+/// from here on lacks them (FR-20.140).
+fn called_off(state: &UpdateState, version: &str, off: &Off, day: Option<&str>, served: bool) -> UpdateState {
     let mut s = state.clone();
+    if served && !s.served_and_left.iter().any(|v| v == version) {
+        s.served_and_left.push(version.into());
+    }
     if let Some(a) = s.attempting.take_if(|a| a.version == version) {
         s.current = a.from;
     }
@@ -168,8 +184,8 @@ fn called_off(state: &UpdateState, version: &str, off: &Off, day: Option<&str>) 
     s
 }
 
-fn not_made(root: &Root, state: &UpdateState, version: &str, off: &Off, world: &dyn World) -> Result<Switch> {
-    called_off(state, version, off, world.says()["updateWindow"].as_str()).save(root)?;
+fn not_made(root: &Root, state: &UpdateState, version: &str, off: &Off, served: bool, world: &dyn World) -> Result<Switch> {
+    called_off(state, version, off, world.says()["updateWindow"].as_str(), served).save(root)?;
     anyhow::bail!("not switched to: {version} was not handed over to: {}", off.why)
 }
 
@@ -187,7 +203,7 @@ pub(super) fn switch(root: &Root, decided: UpdateState, plan: &Plan, version: &s
         return Ok(Switch::Overtaken);
     }
     if let Err(off) = stood {
-        return not_made(root, &decided, version, &off, world);
+        return not_made(root, &decided, version, &off, false, world);
     }
     // The gate once more. ⚠ Not its question of memory: the second API it asks room for is there already.
     if let HandoverGate::Closed(reason) = world.handover_gate() {
@@ -204,7 +220,7 @@ pub(super) fn switch(root: &Root, decided: UpdateState, plan: &Plan, version: &s
 
 /// Whether the state marks an attempt by a handover whose pointer is not known to be moved.
 pub(super) fn between(state: &UpdateState) -> bool {
-    state.attempting.as_ref().and_then(|a| state.prepared(&a.version)).is_some_and(|p| p.handover && !p.switched)
+    state.handover_unsettled()
 }
 
 /// Rows 16, 52 and 68: the mark of a handover, settled by who serves. `Ok`: the new version, which the service now names
@@ -215,23 +231,30 @@ pub(super) fn settle_the_mark(root: &Root, marked: &UpdateState, off: Option<Off
     // Moved before the run ended, and not written down.
     let moved = world.service_version(root).as_deref() == Some(version);
     let serves = judge(world, START);
-    if moved || serves.as_deref() == Some(version) {
+    if moved || serves == Who::Version(version.into()) {
         if moved || point(root, version, world) {
             let mut next = marked.clone();
             if let Some(p) = next.preparing.as_mut() {
                 p.switched = true;
             }
+            // Its next start is its own, with nothing written before it meanwhile.
+            next.served_and_left.retain(|v| v != version);
             next.save(root)?;
             tracing::info!(version, "handed over to an update: the service names it, and nothing was stopped");
             return Ok(());
         }
-        return back_to_the_one_before(root, marked, &attempt, &Off::attempt("the service could not be pointed at it"), true, world);
+        return back_to_the_one_before(root, marked, &attempt, &Off::attempt("the service could not be pointed at it"), (true, true), world);
     }
+    // Only the supervisor's own word that it was not told to serve says that it never did.
+    let served = off.as_ref().is_none_or(|off| off.failed_to_serve);
     let off = off.unwrap_or_else(|| Off::attempt("the update helper or the server ended in the handover, and the version before serves"));
-    if serves.is_none() {
-        return back_to_the_one_before(root, marked, &attempt, &Off { why: format!("{} (the supervisor does not say which version serves)", off.why), ..off }, world.running(), world);
+    // ⚠ A supervisor of the version before that has started no API yet starts its own: after a power cut the database may open
+    // for longer than is waited here, and a stop would begin that again (FR-20.140).
+    let its_own = serves == Who::NoneYet && world.says()["homeVersion"] == attempt.from.as_str();
+    if !its_own && !matches!(serves, Who::Version(_)) {
+        return back_to_the_one_before(root, marked, &attempt, &Off { why: format!("{} (the supervisor does not say which version serves)", off.why), ..off }, (served, world.running()), world);
     }
-    not_made(root, marked, version, &off, world).map(|_| ())
+    not_made(root, marked, version, &off, served, world).map(|_| ())
 }
 
 fn point(root: &Root, version: &str, world: &dyn World) -> bool {
@@ -254,7 +277,7 @@ fn point_for_a_minute(root: &Root, version: &str, world: &dyn World) -> Result<(
     said
 }
 
-/// FR-20.139: the handover in reverse, from `left`, whose API serves, to the version the state names, which it already names.
+/// FR-20.140: the handover in reverse, from `left`, whose API serves, to the version the state names, which it already names.
 /// `None`: it was not made, and the way back is a restart's. Else `to` serves, and what became of the service's pointer.
 ///
 /// - Only while the supervisor that runs is `to`'s own, so nothing of `left` stays: after the restart that follows, the
@@ -275,7 +298,7 @@ pub(super) fn back(root: &Root, to: &str, left: &str, world: &dyn World) -> Opti
             Err(off) => off,
             Ok(()) => {
                 let off = world.hand_over_api().and_then(|a| a.err());
-                if judge(world, 0).as_deref() == Some(to) {
+                if judge(world, 0) == Who::Version(to.into()) {
                     tracing::warn!(version = to, left, "handed back to the version before: nothing was stopped");
                     return Some(point_for_a_minute(root, to, world));
                 }
@@ -304,10 +327,10 @@ pub(super) fn handed_back(root: &Root, left: &str, pointed: Result<()>, world: &
 
 /// The version before: by the handover in reverse, else by a stop and a start. Its mark first, so a run that ends here is
 /// followed by `reconcile`.
-/// `stop`: something runs. A service that does not run is left to whoever starts it.
-fn back_to_the_one_before(root: &Root, marked: &UpdateState, attempt: &Attempt, off: &Off, stop: bool, world: &dyn World) -> Result<()> {
+/// `served`: see [`called_off`]. `stop`: something runs. A service that does not run is left to whoever starts it.
+fn back_to_the_one_before(root: &Root, marked: &UpdateState, attempt: &Attempt, off: &Off, (served, stop): (bool, bool), world: &dyn World) -> Result<()> {
     let data = data_dir()?;
-    called_off(marked, &attempt.version, off, world.says()["updateWindow"].as_str()).save(root)?;
+    called_off(marked, &attempt.version, off, world.says()["updateWindow"].as_str(), served).save(root)?;
     if let Some(pointed) = stop.then(|| back(root, &attempt.from, &attempt.version, world)).flatten() {
         handed_back(root, &attempt.version, pointed, world)?;
     } else if stop {

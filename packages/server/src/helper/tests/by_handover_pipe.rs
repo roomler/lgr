@@ -1,4 +1,4 @@
-//! FR-20.138 and FR-20.139 (B53): the helper's own order against a supervisor that runs, over its real endpoint, a named
+//! FR-20.138 and FR-20.140 (B53): the helper's own order against a supervisor that runs, over its real endpoint, a named
 //! pipe or a unix socket, with two real processes for APIs (`standby.rs#DOUBLE`). Of the machine only the service's pointer
 //! and its stop are doubles: `asked` shows that nothing was stopped.
 
@@ -153,6 +153,24 @@ async fn two_processes_an_api_that_exits_again_and_again_is_handed_back_from() {
     let was = s.starts(NEW);
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!((s.starts(NEW), s.shop.sup.child_now(API_CHILD).map(|(runs, _)| runs)), (was, Some(true)), "started no more");
+    s.shop.sup.shutdown().await;
+}
+
+/// FR-20.140 (the review's P1) in the supervisor's own loop: the machine sleeps past the deadline while the new version is under
+/// watch, and that fails nothing; it then stops answering, and that does.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_processes_a_machine_that_slept_fails_no_version_and_one_that_hangs_fails() {
+    let s = served().await;
+    s.updates().await;
+    s.shop.sup.watch_by(Tuning { deadline_secs: 60, down_secs: 4, ..Tuning::default() }, 100);
+    for _ in 0..30 {
+        let w = s.shop.sup.status()["apiWatch"].clone();
+        assert!(w["failed"].is_null() && w["underWatch"] == true, "{w}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    s.tells(NEW, serde_json::json!({ "hangs": ["/status"] }));
+    until("the supervisor says that it failed", || async { s.shop.sup.status()["apiWatch"]["failed"].as_str().is_some_and(|why| why.contains("not served")) }).await;
+    s.tells(NEW, serde_json::json!({}));
     s.shop.sup.shutdown().await;
 }
 

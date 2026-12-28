@@ -14,7 +14,7 @@
 //! ⚠ The update state is the helper's: the attempt's mark is read here and never written, and the service's pointer is not
 //! moved. Until the helper has moved it, every start of the service is the version before's.
 //!
-//! Only the update helper asks for a handover (`switch_asks.rs`, B53). In a way back (FR-20.139) the two versions change
+//! Only the update helper asks for a handover (`switch_asks.rs`, B53). In a way back (FR-20.140) the two versions change
 //! places, and an API that runs no more or answers nothing is waited for no longer.
 
 use std::future::Future;
@@ -232,7 +232,7 @@ pub async fn no_move_in_work(sup: &Supervisor) -> Result<(), CalledOff> {
 }
 
 /// The attempt at `version` is marked: the helper's word that it knows of this handover. Without it no later start would
-/// know that the version is under watch. Or the state went back to `version` from the one that serves (FR-20.139): `true`.
+/// know that the version is under watch. Or the state went back to `version` from the one that serves (FR-20.140): `true`.
 fn marked(state: Option<anyhow::Result<UpdateState>>, version: &str, serving: &str) -> Result<bool, CalledOff> {
     match state {
         None => Err(CalledOff::attempt("this server is no versioned install: it has no update state")),
@@ -264,7 +264,7 @@ impl Drop for Hold {
     }
 }
 
-/// FR-20.139 (row 60): what a drain does not count, since it held every try of the update window before: what began by this
+/// FR-20.140 (row 60): what a drain does not count, since it held every try of the update window before: what began by this
 /// unix second. It is cut by the stop, as any stop cuts it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Past(Option<i64>);
@@ -274,8 +274,10 @@ impl Past {
         Past(state.and_then(Result::ok).and_then(|s| s.prepared(version)?.passes))
     }
 
+    /// ⚠ None for a time that is not past (the clock was set back since): nothing is left out then.
     fn age(self) -> Option<Duration> {
-        self.0.map(|by| Duration::from_secs(u64::try_from(crate::install::now_secs() - by).unwrap_or(0)))
+        let secs = u64::try_from(crate::install::now_secs() - self.0?).ok().filter(|secs| *secs > 0)?;
+        Some(Duration::from_secs(secs))
     }
 
     /// What is left of `work`. ⚠ Only a scheduled run, a background task and a request are ever left out: never a receipt,
@@ -819,6 +821,18 @@ mod tests {
             shop.never_two();
             shop.sup.shutdown().await;
         }
+    }
+
+    /// FR-20.140 (row 60, the review's P4): a time of the window before that is not past (the clock was set back since) leaves
+    /// nothing out of a drain; one that is leaves out what began by it, and never a receipt.
+    #[test]
+    fn a_clock_set_back_leaves_nothing_out_of_a_drain() {
+        let of = |what: &str, ms: u64| json!({ "what": what, "name": what, "ms": ms });
+        let work = vec![of("request", 300), of("task", 2000), of("run", 50_000_000), of("fiscal", 50_000_000)];
+        let now = crate::install::now_secs();
+        let left = |by: Option<i64>| Past(by).leaves(work.clone()).len();
+        assert_eq!((left(None), left(Some(now + 40_000)), left(Some(now + 1)), left(Some(now - 40_000))), (4, 4, 4, 3));
+        assert_eq!((Past(Some(now + 40_000)).age(), Past(Some(now)).age().is_none_or(|age| age.as_secs() == 1)), (None, true));
     }
 
     /// Row 81: the API that runs exits by itself in the hold. It is not started again beside the new one, which serves.
