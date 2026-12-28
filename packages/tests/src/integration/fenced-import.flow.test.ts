@@ -16,7 +16,7 @@ import { withNumberParts } from 'db/plugins/invoice-number-parts'
 import { forgetAllHomes } from 'db/home/home'
 import { fencedExportPath, fencedExportsOf, receiveFencedChunk, writeFencedExport } from 'services/biz/move/fenced-export.service'
 import { disk } from 'services/biz/move/fenced-files'
-import { bookingOf, fencedImportTick, requestFencedImport, runImportBatch, type Hold } from 'services/biz/move/fenced-import.service'
+import { bookingOf, fencedImportTick, finishRun, requestFencedImport, runImportBatch, type Hold } from 'services/biz/move/fenced-import.service'
 import { receiptBillingState } from 'services/biz/receipt-bill.service'
 import { freezeRefusal, receiptInDoubt } from 'services/biz/cash-register/payment-receipt.service'; import { settleInDoubt } from 'services/biz/cash-register/settle.service'; import { deviceless, finishInterruptedDocuments } from 'api/src/invoicing/lib/cash-register-till'
 
@@ -1323,7 +1323,23 @@ describe('the audited import of a fenced export (FR-20.84)', () => {
       expect(await stockOf(w.oid, w.ids.newProduct, w.wh._id)).toBe(-3)
     }, 90_000)
 
-    it('stopped before the import\'s end, or between two of the files it puts apart, it leaves both to the next process', async () => {
+    it('stopped at the import\'s end, it makes no further session\'s entry', async () => {
+      const w = await world()
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      await runToEnd(w.ex._id)
+      const owed = { orgId: w.oid, event: 'pos.session.closed' }
+      expect((await PostingJob.deleteMany(owed)).deletedCount).toBe(1)
+      haltSchedulers()
+      try {
+        expect((await captureRejection(finishRun(w.orgId, w.ex._id, String(w.admin._id))))?.name).toBe('ServerStopsError')
+        expect(await PostingJob.countDocuments(owed)).toBe(0)
+      } finally {
+        forgetHalt()
+      }
+      expect(await finishRun(w.orgId, w.ex._id, String(w.admin._id))).toEqual((await FencedExport.findById(w.ex._id).lean() as any).import.counts)
+    }, 90_000)
+
+    it('stopped between two of the files it puts apart, it leaves them and the import\'s end to the next process', async () => {
       const w = await world()
       await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
       const write = disk.write
