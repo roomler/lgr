@@ -1720,7 +1720,9 @@ pub fn plan(state: &UpdateState, candidate: &str, current_exists: bool) -> Plan 
     }
     // B46: two versions are kept, and a newer one would take the place of the version before while
     // the way back to it is open. Never ended by a newer offer by itself: a person settles first.
-    if let Some(why) = state.way_back_open() {
+    // FR-20.140 (row 73): but once that way back and the return both failed, a newer version is what may mend the server, and
+    // `update settle` is refused while no API serves.
+    if let Some(why) = state.way_back_open().filter(|_| !state.return_live().is_some_and(Returned::person_needed)) {
         return Plan::Refused(format!("{candidate} is not switched to while {why}"));
     }
     Plan::Attempt {

@@ -2268,6 +2268,10 @@ fn turns(root: &Root) -> Result<()> {
                     let (after, at_least) = back_numbers(&t);
                     let end = return_watch(root, &r, restarted, &Live, &mut |version| watch_at_least(&after, version, at_least), &install::now_secs)?;
                     tracing::info!(?end, version = %r.version, from = %r.from, "the run that took the return up ended");
+                    // FR-20.140 (row 73): a version a package installed while the return was watched: switched to by this run.
+                    if end == ReturnEnd::Replaced && UpdateState::load(root).is_ok_and(|s| s.attempting.is_some()) {
+                        continue;
+                    }
                     if let ReturnEnd::NothingRuns(due) = end {
                         note_retry_end(root, until());
                         if wait_to_retry(due, &install::now_secs, &|| Live.running(), &|| STOP.load(Ordering::SeqCst), &mut std::thread::sleep) {
@@ -5795,7 +5799,9 @@ mod tests {
         fn pause(&self, d: Duration) {
             self.paused.set(self.paused.get() + d);
             if self.pipe.is_some() {
-                std::thread::sleep(d.min(Duration::from_millis(100)));
+                // Long enough for a standby called off to have ended before the next try asks: with less, a loaded computer
+                // finds it there and the tries end.
+                std::thread::sleep(d.min(Duration::from_secs(3)));
             }
         }
         fn backup(&self) -> Result<()> {

@@ -228,3 +228,62 @@ fn a_start_after_a_return_that_failed_confirms_the_version_when_it_runs_clean() 
     }
     assert_eq!(state(&root).confirmation.as_ref().map(|c| (c.version.as_str(), c.at, c.settled_at)), Some((NEW, 2_000, None)));
 }
+
+/// The version stayed on never served since the return: what the version before wrote is brought to its shape by the third
+/// version's start, once that API serves, and by no start after it.
+#[test]
+fn a_third_version_applies_the_steps_of_the_version_stayed_on_again_until_it_has_served() {
+    use crate::migration_hold::{again_given, decide_after, FAILED_ENV};
+    let (_dir, root) = a_pair();
+    both_failed(&root);
+    let s = state(&root);
+    let third = install::apply(&s, NEXT, &install::plan(&s, NEXT, true), "operator");
+    let runs = install::confirmed(&third, &third.attempting.clone().unwrap());
+    for s in [third, runs] {
+        let s = Ok(s);
+        let failed = decide_after(&s, NEXT, None).failed;
+        assert_eq!(failed, [NEW]);
+        let env = |v: &str| std::collections::BTreeMap::from([("LGR_SERVER_VERSION".to_string(), v.to_string()), (FAILED_ENV.to_string(), failed.join(","))]);
+        let done = again_given(&env(NEXT), &s).expect("owed by the start that applied them");
+        assert_eq!(done.version, NEW);
+        assert_eq!(again_given(&env(BEFORE), &s), None, "the version before has no such step");
+        for later in [NEXT, "1.0.3"] {
+            assert!(decide_after(&s, later, Some(&done)).failed.is_empty(), "{later}: applied once");
+        }
+    }
+    assert!(decide_after(&Ok(s), BEFORE, None).failed.iter().all(|v| v != NEW));
+}
+
+/// A confirmed version whose return failed too may never serve again, and `update settle` asks an API that serves: a newer
+/// one is installed all the same. While the return is not judged, or once it ran clean, the way back is kept.
+#[test]
+fn a_newer_version_is_installed_once_the_way_back_and_the_return_both_failed() {
+    let open = UpdateState { current: NEW.into(), last_known_good: NEW.into(), previous: BEFORE.into(), confirmation: Some(install::Confirmation { version: NEW.into(), at: 1, ..Default::default() }), ..Default::default() };
+    let mark = install::GoingBack { left: NEW.into(), to: BEFORE.into(), at: 2, ..Default::default() };
+    let returned = open.going_back_marked(mark.clone()).returned_to_left(&mark, DEAD, 80);
+    let refused = |s: &UpdateState| matches!(install::plan(s, NEXT, true), Plan::Refused(why) if why.contains("update settle"));
+    assert!(refused(&returned), "not judged yet");
+    assert!(refused(&returned.return_judged(80, Ok(()), 90)), "it ran");
+    let failed = returned.return_judged(80, Err(DEAD.into()), 90);
+    assert_eq!(install::plan(&failed, NEXT, true), Plan::Attempt { from: NEW.into() });
+    assert!(matches!(install::plan(&failed, BEFORE, true), Plan::Refused(_)), "never an older one");
+}
+
+/// A package installs a third version while the return is watched, over a service that runs: no start of it wakes a run, so
+/// the run that watched goes on with it.
+#[test]
+fn a_version_installed_while_the_return_is_watched_is_switched_to_by_that_run() {
+    let (_dir, root) = a_pair();
+    let mark = gone_back(&root);
+    state(&root).returned_to_left(&mark, DEAD, 80).save(&root).unwrap();
+    let r = state(&root).return_pending().cloned().unwrap();
+    let mut installs = |_: &str| {
+        let s = state(&root);
+        install::apply(&s, NEXT, &install::plan(&s, NEXT, true), "package").save(&root).unwrap();
+        Verdict::Confirmed
+    };
+    assert_eq!(return_watch(&root, &r, true, &whole(&root, NEW), &mut installs, &|| 90).unwrap(), ReturnEnd::Replaced);
+    assert_eq!(state(&root).attempting.map(|a| a.version), Some(NEXT.to_string()));
+    let source = include_str!("../../helper.rs").replace("\r\n", "\n");
+    assert!(source.contains("if end == ReturnEnd::Replaced && UpdateState::load(root).is_ok_and(|s| s.attempting.is_some()) {\n                        continue;"));
+}

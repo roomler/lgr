@@ -128,11 +128,19 @@ pub fn hold_until_settled(env: &mut std::collections::BTreeMap<String, String>, 
 /// B47 mend (F1): nor recorded by the supervisor as applied again and served ([`AgainDone`]): the
 /// helper's watch of that start may never end (a restart of the machine inside it, the helper ended,
 /// a failure after the return was saved), and the flag would then stand for every later start.
+///
+/// FR-20.140 (row 73): or a newer one, installed while the version returned to had not served since: what the version before
+/// wrote in its time is in its old shape for that one too.
 fn steps_again(s: &UpdateState, version: &str, done: Option<&AgainDone>) -> Option<String> {
     s.returned
         .as_ref()
-        .filter(|r| r.steps_again && r.version == version && !version.is_empty() && !done.is_some_and(|d| d.answers(r)))
+        .filter(|r| r.steps_again && carries_steps_of(r, version) && !done.is_some_and(|d| d.answers(r)))
         .map(|r| r.version.clone())
+}
+
+/// Whether `version` has the steps of the version `r` returned to: it is that one, or a newer one.
+fn carries_steps_of(r: &crate::install::Returned, version: &str) -> bool {
+    !version.is_empty() && (r.version == version || crate::version::is_upgrade(&r.version, version))
 }
 
 /// B47 mend (F1): the supervisor's record that a start of the version a return went to applied its
@@ -174,13 +182,13 @@ pub fn again_file(data: &std::path::Path) -> std::path::PathBuf {
     data.join("state").join("steps-again.json")
 }
 
-/// B47 mend (F1): the record a start owes once its API serves: its environment names the version it
-/// runs among those whose steps are applied again, which only a return does ([`steps_again`]).
+/// B47 mend (F1): the record a start owes once its API serves: its environment names the version a
+/// return went to among those whose steps are applied again ([`steps_again`]). It runs that version, or a newer one.
 pub fn again_given(env: &std::collections::BTreeMap<String, String>, state: &anyhow::Result<UpdateState>) -> Option<AgainDone> {
     let version = env.get("LGR_SERVER_VERSION").filter(|v| !v.is_empty())?;
-    let named = env.get(FAILED_ENV)?.split(',').any(|v| v == version);
-    let r = state.as_ref().ok()?.returned.as_ref().filter(|r| r.version == *version)?;
-    named.then(|| AgainDone { version: version.clone(), at: r.at })
+    let r = state.as_ref().ok()?.returned.as_ref().filter(|r| carries_steps_of(r, version))?;
+    let named = env.get(FAILED_ENV)?.split(',').any(|v| v == r.version);
+    named.then(|| AgainDone { version: r.version.clone(), at: r.at })
 }
 
 /// B47 mend (F1): whether the API's `/status` says it serves after applying `version`'s steps again.
