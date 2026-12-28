@@ -4650,6 +4650,13 @@ the basket up again made a second sale with a second receipt.
   server has it on the disk before the sale is sent.
 - Known limit: a sale the server can no longer answer for (the cashier's right taken away, the org moved) stays, held, until it can.
 - Tests: `unit/kept-sales`, `integration/cancel-sale`, `integration/kept-import`, `e2e/till-kept-sale`, `kept_sale.rs` and `proxy.rs`. No real till was restarted with one: the lane is owed.
+- **Left from its review** (2026-12-28, #1721). A sale written after its till was told "there is no such sale", by a request that died before its own look for
+  the refused key, stood, and a press from another window finished it with a receipt. Every later run asks for the key now (its retry before
+  it asks for the printer, its print, its session's close, a second cancel), and takes the sale away where a cancel had said that there is none. One
+  whose cancel found it stands. A server that died in the middle of a booking holds the till up to 2 minutes (its lease), and the words say so, and
+  that a reload does not help. "Session is closed" has a code (`session_closed`) and stands in the page's language. A sale with no number yet says
+  that, not `~pending:`. With the disk and the page's storage both full, a sale nothing had kept could be named as one that could not be taken away:
+  the shell is asked to remove only what it may have. And the three rules no test held have one each in `e2e/till-kept-sale`.
 - The e2e of the second cashier was red on the night of 2026-12-28 (#1723), by the test and not the till: it cleared the session under the
   first cashier's running page, whose tab then signed itself out for good. A person who signs out by the button and in by the form reaches
   the till, also when a refusal of the first one's question comes after the second signed in (walked in a browser).
