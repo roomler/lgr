@@ -7,6 +7,28 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## That an update waits reaches the hub as it begins (2026-12-28, FR-20.131, B58, #1740)
+
+**The requirement (FR-20.131):** a wait of a fetched version that begins, names another version, is kept for the next start or ends is
+reported once, within a minute, with no new connection. A report that fails goes again with the next one, and holds neither the update
+nor the till.
+
+Found by a run of the lab with a till on lgrai.app's side: twelve minutes after the till was told to wait for its next start, the hub's row
+said nothing of it. A wait that begins brought no report: it went with the next one made for another reason, as a rule at the next restart
+of the till or of lgrai.app. The update itself was not touched.
+
+- **One way to report** (`main.rs#report_to_hub`) for the connection, for a change and for a word of the turn. What each said is noted in
+  `told.rs`, and the turn's reporter compares it with the till once a second.
+- **The same fault, mended with it:** `wayBackTo`, told only at a connection or beside something else; the till's window and until when it is
+  in use, told as they changed but once, so a report that failed was lost; the update report of a crash loop or a rollback, which the log
+  promised "with the next report" and only the next connection sent; and a wait that `installing` had taken back on an install that then did
+  not begin.
+- **A report of a change has a thread of its own**, one at a time. Before, a hub that hung held the reporter up to a minute, and with it the
+  look at the till's window and the words of the turn.
+- **Two at once** are numbered in the order they looked at the till, so the hub, which keeps the higher number, keeps the newer look.
+- At a start the window no longer brings a report of its own beside the connection's; without a connection it comes after 30 seconds.
+- The hub needed no change: the report has the fields it had. The list of serial ports is still read only when a report is made.
+
 ## After a move, the Servers page says that the tills follow, and the setup page counts the ones that did (2026-12-28, FR-20.82, FR-20.80, #1738)
 
 **The requirement (FR-20.82, FR-20.80, their words):** under a finished move and a finished move back, lgrai.app says what a till does: it
@@ -4767,7 +4789,7 @@ the basket up again made a second sale with a second receipt.
 - **Left from its review** (2026-12-28, #1721). A sale written after its till was told "there is no such sale", by a request that died before its own look for
   the refused key, stood, and a press from another window finished it with a receipt. Every later run asks for the key now (its retry before
   it asks for the printer, its print, its session's close, a second cancel), and takes the sale away where a cancel had said that there is none. One
-  whose cancel found it stands. A server that died in the middle of a booking holds the till up to 2 minutes (its lease), and the words say so, and
+  whose cancel found it stands. A server that died in the middle of a booking holds the till up to 2 minutes (its lease), up to 5 where the sale may have printed and waits for its device (`waitsForItsDevice`), and the words say 5, and
   that a reload does not help. "Session is closed" has a code (`session_closed`) and stands in the page's language. A sale with no number yet says
   that, not `~pending:`. With the disk and the page's storage both full, a sale nothing had kept could be named as one that could not be taken away:
   the shell is asked to remove only what it may have. And the three rules no test held have one each in `e2e/till-kept-sale`.

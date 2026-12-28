@@ -21,7 +21,7 @@ import { asEntity } from 'services/biz/cash-register/pos-union'
 import { assertNotPrintedSince, endUnsentPrintOf, endUnsentPrints } from 'services/biz/cash-register/print-later'
 import { saleNumberMissing } from 'services/biz/cash-register/by-hand'
 import { stornoDeviceAway, stornoDeviceOf } from 'services/biz/cash-register/storno-device'
-import { STILL_AT_WORK, neverSent, waitsForItsDevice } from 'services/biz/cash-register/unsent-sale'
+import { STILL_AT_WORK, madeWithPrinterAway, neverSent, waitsForItsDevice } from 'services/biz/cash-register/unsent-sale'
 import { RECEIPT_DEVICE_AWAY, auditStoppedSettlement } from 'services/biz/cash-register/settle.service'
 import type { RegisterPrinter } from 'services/biz/cash-register/printer'
 import { clientKeyIs, takeLease } from 'services/biz/hot-path-key'
@@ -645,6 +645,7 @@ export function saleResponse(doc: any) {
   if (isPendingNumber(transaction.transactionNumber)) transaction.transactionNumber = ''
   return {
     transaction,
+    ...(madeWithPrinterAway(doc) ? { receiptCode: 'printer_away' } : {}), // #1712: the till says it in its own words
     ...(transaction.receiptError ? { receiptError: transaction.receiptError } : {}),
     ...(transaction.stockError ? { stockError: transaction.stockError } : {}),
   }

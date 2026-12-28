@@ -9,6 +9,9 @@ import { MAY_HAVE_PRINTED, otherDevicesOfClosed, type OtherDevice } from './othe
 
 const STORNOS = ['cash_storno', 'payment_storno']
 
+/** A sale made with the printer away of which nothing was sent and no УНП drawn. */
+const ONLY_NAMED = { 'register.printerAway': true, 'register.fiscal.state': { $in: ['pending', 'failed'] }, 'register.fiscal.attemptedAt': null, 'register.unp': null }
+
 /** `beside`: the numbers of the other devices its documents name. */
 export type AutoCloseDevice = { device: any | null; beside?: string[] } | { ambiguous: true }
 
@@ -26,7 +29,10 @@ export type AutoCloseDevice = { device: any | null; beside?: string[] } | { ambi
 export async function autoCloseDevice(orgId: string, session: any): Promise<AutoCloseDevice> {
   const devices = await getRepos().fiscalDevices.findMany({ orgId, warehouseId: String(session.warehouseId), isActive: true })
   const ofSession = { orgId, 'register.sessionId': session._id ?? session.id }
-  const printedOn = (await Invoice.distinct('register.fiscalDeviceNumber', ofSession).exec()).filter(Boolean).map(String)
+  const named = async (but = {}) => (await Invoice.distinct('register.fiscalDeviceNumber', { ...ofSession, ...but }).exec()).filter(Boolean).map(String)
+  let printedOn = await named()
+  // #1712: a device put out of use holds nothing of a sale made while it was away: such a sale only names it.
+  if (printedOn.some(n => !devices.some(d => String(d.deviceNumber) === n))) printedOn = await named({ $nor: [ONLY_NAMED] })
   const float: string[] = session.deviceFloat?.deviceNumber ? [String(session.deviceFloat.deviceNumber)] : []
   const numbers = [...new Set([...printedOn, ...float])]
   if (!numbers.length) return devices.length <= 1 ? { device: devices[0] ?? null } : { ambiguous: true }

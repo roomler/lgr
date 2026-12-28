@@ -3,6 +3,7 @@ paths:
   - "packages/desktop/src-tauri/src/start_install.rs"
   - "packages/desktop/src-tauri/src/install.rs"
   - "packages/desktop/src-tauri/src/main.rs"
+  - "packages/desktop/src-tauri/src/told.rs"
 ---
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: An install at the shell's start
@@ -31,5 +32,9 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. The turn itself: [`the-
 - ⚠ **`due` is the whole list of what forbids it.** A new state of the shell in which a version must not install goes there.
 - ⚠ **`startInstall` is said only where a start will install** (`installs_at_start`): the cloud then gives that till no other moment. Said
   by a till that will not, it never gets an update.
+- ⚠ **What a report says of the till that can change with no new connection goes in `told.rs#Said`** (#1740), never on a list of
+  "this moved" in `main.rs`: a fetched version that began to wait was told at the next connection alone. Every report is
+  noted there (`begins`, `ends`), one made outside `report_to_hub` too, or the reporter says it twice or never again. A failed report
+  counts as unknown to the hub, never as not had. A report of a change goes on a thread of its own, one at a time.
 - ⚠ **Never `keep_snapshot` at a start**: it looks at the page for up to 5 seconds, and nothing has worked yet.
 - ⚠ **`fetch_ahead` never runs with the running version on trial**: the installer kept as fetched is its own until it is proven.

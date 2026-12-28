@@ -382,14 +382,7 @@
           <template v-if="closedByLgrsZ.length">
             <p class="mt-3 mb-2">{{ t('pos.device.reports.zClosedByLgrsZBody') }}</p>
             <v-list density="compact">
-              <v-list-item
-                v-for="s in closedByLgrsZ"
-                :key="s.id"
-                :title="s.number"
-                :subtitle="lgrsZLine(s)"
-                prepend-icon="mdi-check-decagram-outline"
-                data-testid="z-session-closed-by-lgrs-z"
-              />
+              <v-list-item v-for="s in closedByLgrsZ" :key="s.id" :title="s.number" :subtitle="lgrsZLine(s)" prepend-icon="mdi-check-decagram-outline" data-testid="z-session-closed-by-lgrs-z" />
             </v-list>
           </template>
         </v-card-text>
@@ -421,6 +414,7 @@
         </v-card-actions>
       </v-card>
     </v-dialog>
+    <PrinterGateQuestion ref="printerGate" />
   </EntityFormShell>
 </template>
 
@@ -442,6 +436,7 @@ import { useFiscalBridge } from 'ui-shared/composables/useFiscalBridge'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import EntityFormShell from 'ui-shared/components/EntityFormShell'
+import PrinterGateQuestion from '../components/PrinterGateQuestion.vue'
 import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { grantOfViewer, runsDevices } from 'ui-shared/nav/page-registry'
@@ -460,6 +455,7 @@ const fiscalBridge = useFiscalBridge()
 // FR-26 D-8: whoever does not run the devices reads this page, with nothing that acts on a device, Connect
 // included (#493 item 1). A cashier connects the printer from the till's terminal.
 const runs = runsDevices(sessionViewer())
+const printerGate = ref<InstanceType<typeof PrinterGateQuestion>>()
 
 /**
  * Write the device's status as this page sees it. Only for whoever runs devices: the server refuses
@@ -798,6 +794,7 @@ async function handleSave() {
       markSaved()
       succeeded()
       showSuccess(t('pos.device.created'))
+      await printerGate.value?.askAfterFirst()
       router.replace({ name: 'pos.devices.detail', params: { id: fiscalDevice._id } })
     } else {
       await updateFiscalDevice(deviceId.value, payload)
