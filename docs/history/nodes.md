@@ -25,6 +25,27 @@ no second till took the version by it.
 - A second question said again gives the yes its own number, a lower one too.
 - Held by `integration/till-turn-late-not-made.flow.test.ts`, and by a test of the shell's counter in `update.rs`.
 
+## The runbook of a shop's move, and a synthetic shop of its size (2026-12-27, FR-20 B19, #1050)
+
+- **`docs/guides/shop-rollout.md`**: the prerequisites, the setup day, the evening of the move, the first trading days and the way back at each
+  step. A step's hour is a booking; its "measured" cell stays empty until the rehearsal (`rehearsal-win11`, roomler/lgr-deploy) fills it.
+  `shop-rollout-staff-bg.md` is the one page the shop's staff reads.
+- **The preset `shop`** of `scripts/seed-fieldtest.ts` is the first shop as counted on 27 December 2026. Seven of ten of its rows were the
+  books', which `regal` has none of: `shop` writes 32,500 journal entries and 79,800 VAT rows straight to the database, each entry balanced.
+- An organisation with employees or payroll does not pass the move's check `personal_data_stays` (#1387). The runbook asks for it first,
+  since where the payroll lives instead takes days to change, not an evening.
+- **A backup opened on a spare PC** (2026-12-28): a linked server holds no organisation before the move, so its own backup is opened after
+  it (evening, step 10), and the setup day opens one downloaded from lgrai.app. The spare must have finished setup, since the person who may
+  restore is written only then; `lgr-server setup reset` gives it a page again. The rehearsal's piece `spare` walks it.
+- **What a linked server's setup page can do, and when** (2026-12-28): with no organisation it stays at step 2, so LAN access and the
+  backup folder are out of reach before the move, and Finish answers 409 `org_first`. The runbook opens the LAN on the setup day by
+  `LAN_INGRESS=on` in `config/api.env`: the server's health then names its LAN address, and at the flip lgrai.app re-points every till by
+  itself (FR-20.82). Finish is a step of the evening: until it the organisation's address answers `setup_incomplete`, and nobody may restore.
+- **What the second review changed** (2026-12-28): a till that followed stands on its Overview, since it restarts at the same version
+  (`reopen.rs`), so the step ends at "Open LGR", not at a window that opens. `no_till_open` is red all through the setup day, because the shop
+  sells. Steps 5 to 8 have one latest hour, 23:00, and then "Move back"; how long that takes is not measured, and the runbook says so. The
+  hours after 22:00 are the update window of the server and of Windows: both are looked at before closing.
+
 ## A Windows server that lost its fixed address says what brings it back (2026-12-27, FR-20.130, #1701)
 
 **The requirement (FR-20.130, a second part):** a Windows server whose fixed address another device had when the computer started says that
