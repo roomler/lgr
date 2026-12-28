@@ -277,10 +277,9 @@ describe('what a person says of it, and what becomes of its device (#1712)', () 
 
   it('cash on delivery is refused where the device that is away takes none, and nothing is written', async () => {
     const w = await away()
-    const cod = { payments: [{ method: 'cash_on_delivery', amount: 12 }] }
     await FiscalDevice.updateMany({ orgId: w.oid }, { $set: { manufacturer: 'tremol' } })
     const before = await Invoice.countDocuments({ orgId: w.oid })
-    expect(await w.sell(1, cod)).toMatchObject({ status: 422, json: { code: 'cod_not_supported' } })
+    expect(await w.sell(1, { method: 'cash_on_delivery' })).toMatchObject({ status: 422, json: { code: 'cod_not_supported' } })
     expect(await Invoice.countDocuments({ orgId: w.oid })).toBe(before)
   }, 60_000)
 })
