@@ -48,8 +48,10 @@ The switch itself (`helper/by_handover.rs`; what the supervisor is asked, `switc
 - Each try takes a backup of its own, since the shop has sold since the last; the prepared version stays on disk (`UpdateState::keep`).
 
 - ⚠ **The supervisor's verdict is for good, so what is not the version's makes none** (`supervisor.rs#ApiWatch`): it looks before it
-  judges, its clock stands still over a gap of more than 15 s between two looks (Windows counts a sleep), and a second not served
-  costs ten of the clean run instead of all of it. Every reader takes the time from `now()`, never from `base`: an exit found on
+  judges, a gap of more than 15 s between two looks counts as 15 (Windows counts a sleep), and a second not served
+  costs ten of the clean run instead of all of it. ⚠ Never count a gap as none: a supervisor that seldom runs would judge nothing.
+  One look alone with no answer in its 2 s costs its own time (`Look::Silent`), and the status's ask that met the same hang is not
+  a second one. The helper's `Watch` has the same rule of a gap. Every reader takes the time from `now()`, never from `base`: an exit found on
   waking, timed by another clock, would hide a dead API for as long as the machine slept.
 - ⚠ **While the supervisor judges (`apiWatch.failed` is a key), the helper adds no count of its own** (`helper.rs#Judged`): the
   API's `uptimeSecs` is the API's clock. Only a supervisor that says nothing for twenty minutes is failed by the helper.
@@ -58,6 +60,10 @@ The switch itself (`helper/by_handover.rs`; what the supervisor is asked, `switc
 - ⚠ **A version that served and was left without a failure is named in `servedAndLeft`** and its marked steps are applied again
   (`migration_hold.rs#decide_after`): they are finished once it says that it serves, and the version before writes on after that.
   Only the supervisor's word that it was never told to serve keeps it off.
+- ⚠ **A marked step left unfinished is taken from its last run, of a named version too** (`runner.ts#planBeside`): the run in the
+  hold would else be whole, with every till waiting.
+- ⚠ **`errorAnswers` is of so many answers, with the API's exits beside it** (`ingress.rs#ErrorAnswers`): never an hour against an
+  hour (the one before is a closed shop's), never a 503, never a zero of nothing, never what a version gone back from answered.
 - **A supervisor that answers and has started no API yet is waited for, never stopped**, when it is the version before's own.
 
 The way back (`by_handover.rs#back`, FR-20.140):

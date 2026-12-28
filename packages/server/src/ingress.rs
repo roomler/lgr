@@ -171,45 +171,55 @@ pub struct Way {
     connect: Connect,
 }
 
-/// FR-20.140: the 5xx answers of the API that passed here, of the last hour by the minute, and since a handover. ⚠ For people:
-/// no rule goes back on it, since one broken report asked again and again would throw out a good version. An answer the
-/// ingress gives itself (no API there, a hold past its budget) is none of the API's.
+/// FR-20.140: the requests an API was sent, and those of them it answered with an error of its own or did not answer at all.
+/// ⚠ A 503 is none: the API says it on purpose (a receipt that did not print, a VAT number that cannot be looked up now, a stop,
+/// a standby). Nor is what the ingress answers with no API there: the API's exits say that (`supervisor.rs#ApiWatch`).
+#[derive(Debug, Default, Clone, Copy)]
+struct Answers {
+    errors: u64,
+    answers: u64,
+}
+
+impl Answers {
+    fn json(self) -> serde_json::Value {
+        serde_json::json!({ "errors": self.errors, "answers": self.answers })
+    }
+}
+
+/// FR-20.140: [`Answers`] of the version handed over to, beside those of this supervisor's own version since it began. ⚠ Both
+/// are of so many answers: an hour in a closed shop and a trading day are not alike, one answer and another are. ⚠ For
+/// people: no rule goes back on it, since one broken report asked again and again would throw out a good version.
 #[derive(Default)]
 struct ErrorAnswers {
-    /// The minute, since the first answer counted, and how many were in it; the oldest first, an hour's at most.
-    minutes: std::collections::VecDeque<(u64, u64)>,
-    first: Option<Instant>,
-    /// When another version's API was handed over to, how many since, and how many in the hour before.
-    handover: Option<(Instant, u64, u64)>,
+    /// ⚠ Never those of a version gone back from: they would be the next one's "before".
+    own: Answers,
+    over: Option<(Instant, Answers)>,
+    /// How many times another API took over: a request is counted for the one it was sent to, or not at all.
+    turn: u64,
 }
 
 impl ErrorAnswers {
-    fn forget_older_than_an_hour(&mut self, minute: u64) {
-        while self.minutes.front().is_some_and(|(at, _)| at + 60 <= minute) {
-            self.minutes.pop_front();
+    fn one(&mut self, turn: u64, error: bool) {
+        if turn != self.turn {
+            return;
         }
-    }
-
-    fn one(&mut self, now: Instant) {
-        let minute = now.saturating_duration_since(*self.first.get_or_insert(now)).as_secs() / 60;
-        self.forget_older_than_an_hour(minute);
-        match self.minutes.back_mut() {
-            Some((at, n)) if *at == minute => *n += 1,
-            _ => self.minutes.push_back((minute, 1)),
-        }
-        if let Some((_, since, _)) = &mut self.handover {
-            *since += 1;
-        }
+        let of = self.over.as_mut().map_or(&mut self.own, |(_, a)| a);
+        of.answers += 1;
+        of.errors += u64::from(error);
     }
 
     fn handed_over(&mut self, now: Instant, another: bool) {
-        let minute = self.first.map_or(0, |first| now.saturating_duration_since(first).as_secs() / 60);
-        self.forget_older_than_an_hour(minute);
-        self.handover = another.then(|| (now, 0, self.minutes.iter().map(|(_, n)| n).sum()));
+        self.turn += 1;
+        self.over = another.then(|| (now, Answers::default()));
     }
 
+    /// `before` is null where nothing was counted before it.
     fn json(&self, now: Instant) -> serde_json::Value {
-        self.handover.map_or(serde_json::Value::Null, |(at, since, before)| serde_json::json!({ "sinceHandover": since, "secs": now.saturating_duration_since(at).as_secs(), "hourBefore": before }))
+        let Some((at, since)) = self.over else { return serde_json::Value::Null };
+        let mut said = since.json();
+        said["secs"] = now.saturating_duration_since(at).as_secs().into();
+        said["before"] = if self.own.answers > 0 { self.own.json() } else { serde_json::Value::Null };
+        said
     }
 }
 
@@ -408,10 +418,14 @@ impl Way {
         self.errors.lock().unwrap_or_else(|p| p.into_inner()).handed_over(Instant::now(), another);
     }
 
-    /// FR-20.140: the 5xx answers since the handover, for how many seconds, and those of the hour before it. Null with no
-    /// handover, or once gone back from it.
+    /// FR-20.140: the errors among the answers since the handover, for how many seconds, and those of the version before.
+    /// Null with no handover, or once gone back from it.
     pub fn error_answers(&self) -> serde_json::Value {
         self.errors.lock().unwrap_or_else(|p| p.into_inner()).json(Instant::now())
+    }
+
+    fn errors_turn(&self) -> u64 {
+        self.errors.lock().unwrap_or_else(|p| p.into_inner()).turn
     }
 
     /// Hold every request from now on, until [`Way::release`].
@@ -643,6 +657,8 @@ pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAdd
             (stream, place, going, Full::new(whole).map_err(|never| match never {}).boxed())
         }
     };
+    let turn = way.errors_turn();
+    let count = |error: bool| way.errors.lock().unwrap_or_else(|p| p.into_inner()).one(turn, error);
     let mut headers = stamp(&parts.headers, source, peer.ip(), &place.secret, tls);
     if upgrade {
         headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
@@ -655,7 +671,11 @@ pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAdd
     };
     *outgoing.headers_mut() = headers;
 
-    let unavailable = || text(StatusCode::BAD_GATEWAY, "The server is starting or restarting. Try again in a moment.");
+    // The API took it and gave no answer: it ended, or closed the connection.
+    let unavailable = || {
+        count(true);
+        text(StatusCode::BAD_GATEWAY, "The server is starting or restarting. Try again in a moment.")
+    };
     let Ok((mut sender, conn)) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await else { return unavailable() };
     tokio::spawn(async move {
         let _ = conn.with_upgrades().await;
@@ -664,9 +684,7 @@ pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAdd
     // Its answer begins, or none comes: no longer on its way (row 83).
     drop(going);
     let Ok(mut resp) = answered else { return unavailable() };
-    if resp.status().is_server_error() {
-        way.errors.lock().unwrap_or_else(|p| p.into_inner()).one(Instant::now());
-    }
+    count(resp.status().is_server_error() && resp.status() != StatusCode::SERVICE_UNAVAILABLE);
 
     if let (StatusCode::SWITCHING_PROTOCOLS, Some(from_client)) = (resp.status(), from_client) {
         let from_api = hyper::upgrade::on(&mut resp);
@@ -2455,41 +2473,50 @@ pub(crate) mod tests {
 
     const UPGRADE_ASK: &str = "GET /ws/tasks HTTP/1.1\r\nHost: kasa-1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
 
-    /// FR-20.140: counted by the minute for an hour, and since the handover; the API's own answers alone, and none for a version
-    /// gone back to.
-    #[tokio::test]
-    async fn the_5xx_answers_are_counted_since_the_handover_beside_the_hour_before() {
+    /// FR-20.140: of how many answers, beside those of the version before; none of a version gone back from, and none for one's own.
+    #[test]
+    fn the_errors_of_a_version_are_counted_beside_those_of_the_version_before() {
         let t = Instant::now();
         let at = |secs: u64| t + Duration::from_secs(secs);
         let mut e = ErrorAnswers::default();
+        let many = |e: &mut ErrorAnswers, errors: u64, answers: u64| (0..answers).for_each(|n| e.one(e.turn, n < errors));
         e.handed_over(at(0), true);
-        assert_eq!(e.json(at(5)), serde_json::json!({ "sinceHandover": 0, "secs": 5, "hourBefore": 0 }));
-        for secs in [10, 11, 700, 3600, 3700, 3700] {
-            e.one(at(secs));
-        }
-        assert_eq!(e.json(at(3700))["sinceHandover"], 6);
-        e.handed_over(at(3800), true);
-        assert_eq!(e.json(at(3800)), serde_json::json!({ "sinceHandover": 0, "secs": 0, "hourBefore": 4 }), "the first two are over an hour ago");
-        e.one(at(3900));
-        assert_eq!(e.json(at(9000)), serde_json::json!({ "sinceHandover": 1, "secs": 5200, "hourBefore": 4 }));
-        assert!(e.minutes.len() <= 60);
-        e.handed_over(at(9000), false);
-        assert!(e.json(at(9001)).is_null());
+        assert_eq!(e.json(at(5)), serde_json::json!({ "errors": 0, "answers": 0, "secs": 5, "before": null }), "nothing is known of before");
+        e.handed_over(at(10), false);
+        assert!(e.json(at(11)).is_null());
+        many(&mut e, 3, 40);
+        // One that fails, gone back from; what it was sent and answered later is nobody's.
+        e.handed_over(at(100), true);
+        let sent = e.turn;
+        many(&mut e, 200, 210);
+        assert_eq!(e.json(at(7300)), serde_json::json!({ "errors": 200, "answers": 210, "secs": 7200, "before": { "errors": 3, "answers": 40 } }));
+        e.handed_over(at(7300), false);
+        e.one(sent, true);
+        many(&mut e, 0, 2);
+        e.handed_over(at(7400), true);
+        assert_eq!(e.json(at(7400))["before"], serde_json::json!({ "errors": 3, "answers": 42 }), "the next one's before is the version before's");
+    }
 
+    /// The API's own errors and its silence; never its 503s, nor what the ingress answers.
+    #[tokio::test]
+    async fn an_answer_of_the_api_is_an_error_but_for_its_503() {
         let api = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let (lan, way) = held_ingress(api.local_addr().unwrap().port(), "w-errors", Duration::from_millis(300), 8).await;
         way.handed_over(true);
-        for answer in ["500 Internal Server Error", "200 OK", "404 Not Found", "503 Service Unavailable"] {
+        for (answer, status) in [("500 Internal Server Error", 500), ("200 OK", 200), ("404 Not Found", 404), ("503 Service Unavailable", 503), ("", 502)] {
             let asked = tokio::spawn(raw(lan, "GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n"));
             let (mut s, _) = takes_one(&api).await;
-            s.write_all(format!("HTTP/1.1 {answer}\r\ncontent-length: 0\r\n\r\n").as_bytes()).await.unwrap();
-            asked.await.unwrap();
+            if !answer.is_empty() {
+                s.write_all(format!("HTTP/1.1 {answer}\r\ncontent-length: 0\r\n\r\n").as_bytes()).await.unwrap();
+            }
+            drop(s);
+            assert_eq!(asked.await.unwrap().0, status);
         }
-        assert_eq!(way.error_answers()["sinceHandover"], 2);
-        // The hold's own 503.
+        let said = || (way.error_answers()["errors"].as_u64(), way.error_answers()["answers"].as_u64());
+        assert_eq!(said(), (Some(2), Some(5)));
         way.hold();
-        assert!(raw(lan, "GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n").await.0.to_string().contains("503"));
-        assert_eq!(way.error_answers()["sinceHandover"], 2);
+        assert_eq!(raw(lan, "GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n").await.0, 503);
+        assert_eq!(said(), (Some(2), Some(5)), "the hold's own 503");
     }
 
     #[tokio::test]

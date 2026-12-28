@@ -4,6 +4,7 @@
  */
 import type { useI18n } from 'vue-i18n'
 import { formatDateTime } from 'ui-shared/format'
+import type { ErrorAnswers } from './servers.types'
 
 export interface AddressCheck {
   on?: boolean | null
@@ -75,9 +76,16 @@ export function restartLine(n: NightRestart | null | undefined, t: Translate): s
 }
 
 /**
- * FR-20.140: the answers of 5xx since the server's update by a handover, beside the hour before it, while the version before's
- * server still runs it. For a person to read: a broken report asked again and again is no reason to go back.
+ * FR-20.140: the errors among the answers since the server's update by a handover, beside those of the version before, while
+ * that version's server still runs it. For a person to read: a broken report asked again and again is no reason to go back.
+ * ⚠ The API's exits stand beside them (one that is down answers no error), and nothing is said before it answered or ended.
  */
-export function errorsLine(e: { sinceHandover: number; secs: number; hourBefore: number } | null | undefined, t: Translate): string | null {
-  return e ? t('servers.errorAnswers', { n: e.sinceHandover, hours: Math.max(1, Math.ceil(e.secs / 3600)), before: e.hourBefore }) : null
+export function errorsLine(e: ErrorAnswers | null | undefined, t: Translate): string | null {
+  if (!e || (!e.answers && !e.exits)) return null
+  const n = (of: { errors: number; answers: number }) => ({ n: of.errors, answers: of.answers })
+  return [
+    t('servers.errorAnswers', { ...n(e), hours: Math.max(1, Math.ceil(e.secs / 3600)) }),
+    e.before && t('servers.errorAnswersBefore', n(e.before)),
+    e.exits && t('servers.errorAnswersExits', { n: e.exits }),
+  ].filter(Boolean).join(', ')
 }

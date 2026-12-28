@@ -559,11 +559,19 @@ pub fn api_watch_line(status: &serde_json::Value) -> Option<String> {
     Some(format!("  api      {serving}, {exits} exits since the start{watched}"))
 }
 
-/// FR-20.140: `lgr-server status`'s line for the 5xx answers since a handover; none without one.
+/// FR-20.140: `lgr-server status`'s line for the errors since a handover, of how many answers, and what is known of before. None
+/// without a handover, nor before it answered or exited: a zero of nothing says nothing. ⚠ Its exits stand beside them: an
+/// API that is down answers no error.
 pub fn error_answers_line(status: &serde_json::Value) -> Option<String> {
     let e = &status["errorAnswers"];
-    let (n, secs, before) = (e["sinceHandover"].as_u64()?, e["secs"].as_u64()?, e["hourBefore"].as_u64()?);
-    Some(format!("  errors   {n} answers of 5xx in the {} min since the handover, {before} in the hour before it", secs / 60))
+    let of = |e: &serde_json::Value| Some((e["errors"].as_u64()?, e["answers"].as_u64()?));
+    let ((n, answers), secs, exits) = (of(e)?, e["secs"].as_u64()?, e["exits"].as_u64().unwrap_or(0));
+    if answers == 0 && exits == 0 {
+        return None;
+    }
+    let before = of(&e["before"]).map(|(n, answers)| format!("; before it {n} in {answers}")).unwrap_or_default();
+    let exits = if exits > 0 { format!("; its API ended by itself {exits} times") } else { String::new() };
+    Some(format!("  errors   {n} in {answers} answers in the {} min since the handover{before}{exits} (a 503 is counted as no error)", secs / 60))
 }
 
 /// Whether the API's status says it serves: its own `ok`, which a stopping API says `false`.
@@ -1244,6 +1252,14 @@ impl Supervisor {
         Some(crate::migration_hold::Held { version: api.version, start, socket: api.front.socket, secret: api.front.secret })
     }
 
+    fn error_answers(&self) -> serde_json::Value {
+        let mut said = self.way.lock().unwrap().as_ref().map_or(serde_json::Value::Null, |w| w.error_answers());
+        if said.is_object() {
+            said["exits"] = self.api_watch.lock().unwrap().exits.into();
+        }
+        said
+    }
+
     /// How many times the child `name` has started in this round, the first one included (#980: what
     /// tells one start of the API from the next).
     pub fn starts(&self, name: &str) -> Option<u32> {
@@ -1336,8 +1352,9 @@ impl Supervisor {
             // B52 (row 83): the requests on their way to the API and not answered yet, and how long the longest is. Null
             // with no ingress.
             "onTheWay": self.way.lock().unwrap().as_ref().map(|w| serde_json::json!({ "count": w.on_the_way(), "longestMs": w.longest_on_the_way().map(|t| t.as_millis() as u64) })),
-            // FR-20.140: the 5xx answers of the version handed over to, beside the hour before it ([`crate::ingress::Way::error_answers`]).
-            "errorAnswers": self.way.lock().unwrap().as_ref().map_or(serde_json::Value::Null, |w| w.error_answers()),
+            // FR-20.140: the errors among the answers of the version handed over to, beside those of the version before
+            // ([`crate::ingress::Way::error_answers`]), and how often its API ended by itself.
+            "errorAnswers": self.error_answers(),
             // #356: another machine claiming this server's LAN address (null off Linux).
             "addressCheck": crate::arp::status(),
             // B44: the API's exits and time not served since the switch, and whether the version that
@@ -2271,8 +2288,10 @@ mod tests {
         assert_eq!(api_watch_line(&serde_json::json!({ "apiWatch": { "exits": 0 } })).as_deref(), Some("  api      not served yet, 0 exits since the start; under watch: unknown"));
         assert_eq!(api_watch_line(&serde_json::json!({ "apiWatch": null })), None);
         assert_eq!(api_watch_line(&serde_json::json!({})), None);
-        let errors = serde_json::json!({ "errorAnswers": { "sinceHandover": 3, "secs": 7260, "hourBefore": 1 } });
-        assert_eq!(error_answers_line(&errors).as_deref(), Some("  errors   3 answers of 5xx in the 121 min since the handover, 1 in the hour before it"));
+        let errors = |answers: u64, before: serde_json::Value, exits: u64| error_answers_line(&serde_json::json!({ "errorAnswers": { "errors": answers / 100, "answers": answers, "secs": 7260, "before": before, "exits": exits } }));
+        assert_eq!(errors(300, serde_json::json!({ "errors": 1, "answers": 900 }), 0).as_deref(), Some("  errors   3 in 300 answers in the 121 min since the handover; before it 1 in 900 (a 503 is counted as no error)"));
+        assert_eq!(errors(0, serde_json::Value::Null, 4).as_deref(), Some("  errors   0 in 0 answers in the 121 min since the handover; its API ended by itself 4 times (a 503 is counted as no error)"));
+        assert_eq!(errors(0, serde_json::Value::Null, 0), None);
         assert_eq!((error_answers_line(&serde_json::json!({ "errorAnswers": null })), error_answers_line(&serde_json::json!({}))), (None, None));
     }
 

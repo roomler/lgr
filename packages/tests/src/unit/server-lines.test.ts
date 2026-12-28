@@ -118,13 +118,18 @@ describe('a server\'s own status page (FR-20.130)', () => {
     expect(addressIsWrong(null)).toBe(false)
   })
 
-  it('says the 5xx answers since an update beside the hour before it, and nothing without one (FR-20.140)', () => {
+  it('says the errors since an update of how many answers, beside the version before, and its exits; nothing of nothing (FR-20.140)', () => {
     for (const locale of LANGUAGES) {
       const t = wordsOf(locale)
-      const line = errorsLine({ sinceHandover: 31, secs: 7201, hourBefore: 17 }, t)!
-      for (const n of ['31', '3', '17']) expect(line).toContain(n)
+      const whole = { errors: 31, answers: 12400, secs: 7201, exits: 4, before: { errors: 17, answers: 9000 } }
+      const line = errorsLine(whole, t)!
+      for (const n of ['31', '12400', '3', '17', '9000', '4']) expect(line).toContain(n)
       expect(line).not.toContain('{')
-      expect(errorsLine({ sinceHandover: 0, secs: 0, hourBefore: 0 }, t)).toBe(t('servers.errorAnswers', { n: 0, hours: 1, before: 0 }))
+      // Nothing known of before, no exit: neither is said.
+      expect(errorsLine({ ...whole, secs: 0, exits: 0, before: undefined }, t)).toBe(t('servers.errorAnswers', { n: 31, answers: 12400, hours: 1 }))
+      // One that ends again and again before it answers is no zero.
+      expect(errorsLine({ errors: 0, answers: 0, secs: 60, exits: 3 }, t)).toContain(t('servers.errorAnswersExits', { n: 3 }))
+      expect(errorsLine({ errors: 0, answers: 0, secs: 60, exits: 0 }, t)).toBeNull()
       expect(errorsLine(undefined, t)).toBeNull()
     }
   })

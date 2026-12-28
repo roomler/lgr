@@ -163,11 +163,13 @@ describe('what lgrai.app keeps of a health frame for them (P3-8)', () => {
     expect((sanitizeHealth({ update: { state: 'installing', available: '0.1.913' } }, at) as any).update).toEqual({ state: 'installing', available: '0.1.913' })
   })
 
-  it('the 5xx answers since a handover: whole and bounded, or not at all (FR-20.140)', () => {
+  it('the errors since a handover: whole and bounded, or not at all (FR-20.140)', () => {
     const said = (errorAnswers: unknown) => (sanitizeHealth({ errorAnswers }, new Date()) as any).errorAnswers
-    expect(said({ sinceHandover: 3, secs: 7200, hourBefore: 1, path: '/api/x' })).toEqual({ sinceHandover: 3, secs: 7200, hourBefore: 1 })
-    expect(said({ sinceHandover: 1e12, secs: 0, hourBefore: 0 })).toEqual({ sinceHandover: 1e9, secs: 0, hourBefore: 0 })
-    for (const none of [null, undefined, {}, { sinceHandover: 3 }, { sinceHandover: 'x', secs: 1, hourBefore: 1 }]) expect(said(none)).toBeUndefined()
+    const whole = { errors: 3, answers: 300, secs: 7200, exits: 1, before: { errors: 1, answers: 900 } }
+    expect(said({ ...whole, path: '/api/x', before: { ...whole.before, path: '/api/x' } })).toEqual(whole)
+    expect(said({ ...whole, errors: 1e12, before: null })).toEqual({ ...whole, errors: 1e9, before: undefined })
+    expect(said({ ...whole, before: { errors: 1 } }).before).toBeUndefined()
+    for (const none of [null, undefined, {}, { errors: 3 }, { ...whole, errors: 'x' }, { ...whole, exits: undefined }]) expect(said(none)).toBeUndefined()
   })
 
   it('the night restart: only while something waits, its count bounded (#373)', () => {

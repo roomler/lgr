@@ -596,10 +596,17 @@ function sanitizeNightRestart(v: any, at: Date) {
   return { pending: true, since: when(v.since, at), waiting: str(v.waiting, 160), blockedNights: num(v.blockedNights, 1e5), alarm: bool(v.alarm) }
 }
 
-/** FR-20.140: the 5xx answers of a version its master handed over to, for how long, and those of the hour before. Shown, and no alarm. */
+/**
+ * FR-20.140: the errors among the answers of a version its master handed over to, for how long, its API's exits, and what is
+ * known of the version before. Shown, and no alarm.
+ */
 function sanitizeErrorAnswers(v: any) {
-  const [sinceHandover, secs, hourBefore] = [num(v?.sinceHandover, 1e9), num(v?.secs, 1e10), num(v?.hourBefore, 1e9)]
-  return sinceHandover === undefined || secs === undefined || hourBefore === undefined ? undefined : { sinceHandover, secs, hourBefore }
+  const of = (a: any) => {
+    const [errors, answers] = [num(a?.errors, 1e9), num(a?.answers, 1e10)]
+    return errors === undefined || answers === undefined ? undefined : { errors, answers }
+  }
+  const [since, secs, exits] = [of(v), num(v?.secs, 1e10), num(v?.exits, 1e6)]
+  return since === undefined || secs === undefined || exits === undefined ? undefined : { ...since, secs, exits, before: of(v.before) }
 }
 
 /**

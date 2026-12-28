@@ -687,7 +687,7 @@ mod tests {
         assert_eq!((status["apiVersion"].as_str(), status["handover"]["state"].as_str()), (Some("2.0.0"), Some("done")));
         assert!(status["handover"]["holdMs"].as_u64() >= Some(300));
         assert_eq!(status["apiWatch"]["underWatch"], true);
-        assert_eq!((status["errorAnswers"]["sinceHandover"].as_u64(), status["errorAnswers"]["hourBefore"].as_u64()), (Some(0), Some(0)), "counted from the switch");
+        assert_eq!((status["errorAnswers"]["answers"].as_u64(), status["errorAnswers"]["exits"].as_u64()), (Some(0), Some(0)), "counted from the switch");
         let to = shop.wrote("1.0.0", "asked");
         let order: Vec<&str> = to.iter().map(String::as_str).filter(|p| ["/moves", "/drain", "/stop", "/drain/end"].contains(p)).collect();
         assert_eq!(order, ["/moves", "/drain", "/moves", "/stop"], "refused first, paused, asked again in the drain, stopped");

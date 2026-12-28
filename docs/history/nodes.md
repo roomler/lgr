@@ -4543,8 +4543,19 @@ The first review of the switch by a handover found two ways to harm a shop, befo
 - A way back whose run ended before the service's pointer moved wakes another run. A start that takes over three minutes after a power
   cut is not stopped and begun again. A clock set back leaves nothing out of a drain.
 
-The answers of 5xx since a handover are counted beside the hour before it, for `lgr-server status` and the servers' pages of lgrai.app.
-A person reads them; no rule acts on them.
+The errors among the answers since a handover are counted beside those of the version before, for `lgr-server status` and the
+servers' pages of lgrai.app. A person reads them; no rule acts on them.
+
+The second review found what was left of it, mended the same day:
+
+- **A slow disk could still fail a good version**: a look with no answer about once a minute. One look alone with no answer costs only
+  its own time now. Of 400 runs in which 3 looks in 100 get none, 383 were failed before and none is.
+- **A supervisor that itself ran only every 16 s or more judged nothing.** A gap counts as 15 s. The helper's own watch has the same
+  rule: the supervisor's word, lost in the last look before a sleep and in the first after it, failed the version at once.
+- **The run of the marked steps in the hold could be whole again**, for a version that had served and was left: every till would have
+  waited for it.
+- **The count of errors compared a trading day with an hour of a closed shop**, counted the 503s the API means, read 0 for an API that
+  exits again and again, and gave the next version the errors of the one gone back from. It is of so many answers now.
 
 ## The way back is the handover in reverse, and the supervisor's own watch (2026-12-28, FR-20.140, B53 step 3, #1284)
 
