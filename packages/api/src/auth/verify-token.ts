@@ -1,6 +1,7 @@
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { config } from 'config'
+import { TOKEN_MAX } from 'services/biz/session-token'
 
 /**
  * Verify a JWT from somewhere that is not an HTTP route — a WebSocket message, say.
@@ -28,7 +29,7 @@ const verifier = (new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret 
  * payload object would not be.
  */
 export async function verifyToken(token: unknown): Promise<Record<string, any> | false> {
-  if (typeof token !== 'string' || !token) return false
+  if (typeof token !== 'string' || !token || token.length > TOKEN_MAX) return false
   try {
     const payload = await verifier.verify(token)
     return payload && typeof payload === 'object' ? (payload as Record<string, any>) : false
