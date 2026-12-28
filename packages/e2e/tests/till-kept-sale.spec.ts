@@ -176,23 +176,21 @@ test.describe('A sale whose answer has not come', () => {
     await expect(page.getByTestId('cancel-lost-sale')).toHaveCount(0)
   })
 
-  test('another cashier at the till is told of it and cannot finish it, and it stays for the first', async ({ page }) => {
+  test('another cashier at the till is told of it and cannot finish it, and it stays for the first', async ({ page, context }) => {
     await payUnanswered(page, true)
     const second = await ownCashier('kept2')
     try {
-      await page.goto('/')
-      // Signed out: the browser's default session goes, and what the till kept stays.
-      await page.evaluate(() => {
-        sessionStorage.clear()
-        for (const k of Object.keys(localStorage)) if (!k.startsWith('lgr_kept_sale:')) localStorage.removeItem(k)
-      })
-      await page.context().clearCookies()
-      await loginForApp(page, 'acme-corp', second.username, second.password)
-      await openTill(page)
-      await expect(page.getByTestId('kept-others')).toContainText("Another cashier's sale", { timeout: 15000 })
-      await expect(page.getByTestId('kept-finish')).toHaveCount(0)
-      await expect(page.getByTestId('sale-unknown')).toHaveCount(0)
-      expect(await keptIn(page)).toBe(1)
+      // The first cashier's page ends before their session does: a page that still runs is refused, marks its tab signed out, and that
+      // tab takes no sign-in but the form's (#1723). The browser keeps what the till kept; `loginForApp` replaces its default session.
+      await page.close()
+      await context.clearCookies()
+      const theirs = await context.newPage()
+      await loginForApp(theirs, 'acme-corp', second.username, second.password)
+      await openTill(theirs)
+      await expect(theirs.getByTestId('kept-others')).toContainText("Another cashier's sale", { timeout: 15000 })
+      await expect(theirs.getByTestId('kept-finish')).toHaveCount(0)
+      await expect(theirs.getByTestId('sale-unknown')).toHaveCount(0)
+      expect(await keptIn(theirs)).toBe(1)
     } finally {
       await second.drop()
     }
