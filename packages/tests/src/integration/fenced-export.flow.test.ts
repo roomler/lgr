@@ -320,7 +320,7 @@ describe('the fenced export (FR-20.84)', () => {
   /** `n` files of `bytes` each at the site, the last one the newest, their rows journaled above the cutoff. */
   async function files(s: Awaited<ReturnType<typeof site>>, n: number, bytes: number) {
     const rows = Array.from({ length: n }, (_, i) => ({
-      _id: oid(), orgId: s.oid, docType: 'invoice', docNumber: `f${i}`, docDate: '2026-10-27', originalName: `f${i}.pdf`, currentPath: `${s.orgId}/docs/2026-10-27/f${i}.pdf`, currentChecksum: 'x', version: 1,
+      _id: oid(), orgId: s.oid, docType: 'invoice', docNumber: `f${i}-${bytes}`, docDate: '2026-10-27', originalName: `f${i}.pdf`, currentPath: `${s.orgId}/docs/2026-10-27/f${i}.pdf`, currentChecksum: 'x', version: 1,
       mimeType: 'application/pdf', size: bytes, status: 'uploaded', uploadedAt: new Date(Date.UTC(2030, 0, 1 + i)),
     }))
     for (const r of rows) writeFileSync(join(config.upload.dir, ...r.currentPath.split('/')), randomBytes(bytes))
@@ -355,6 +355,11 @@ describe('the fenced export (FR-20.84)', () => {
     const w = await writeFencedExport(db(), { orgId: s.oid, nodeId: NODE, moveId: String((await promotion(s.oid))._id), cutoff: 10, journalEpoch: 2 }, fencedExportPath(s.orgId, 'a'.repeat(24)))
     expect(w).toMatchObject({ documents: 7, files: 0, leftOut: { files: 3, bytes: 23_000 } })
     expect(w.size).toBeLessThan(15_000)
+    // An empty file takes no room and goes along: the second try is the last one, whatever its size.
+    const empty = await files(s, 1, 0)
+    fencedLimits.export = 100
+    expect(empty).toHaveLength(1)
+    expect(await writeFencedExport(db(), { orgId: s.oid, nodeId: NODE, moveId: 'a'.repeat(24), cutoff: 10, journalEpoch: 2 }, fencedExportPath(s.orgId, 'a'.repeat(24)))).toMatchObject({ documents: 8 })
   }, 60_000)
 
   it('an export over the limit is refused once, with its size, and a smaller one is taken in its place (#1690)', async () => {

@@ -264,7 +264,7 @@ export async function writeFencedExport(
   await rename(part, path)
   const { size } = await stat(path)
   // The documents need more than the room they were left: without any file, then.
-  if (size > fencedLimits.export && files.count) return writeFencedExport(db, h, path, 0)
+  if (size > fencedLimits.export && files.count && room > 0) return writeFencedExport(db, h, path, 0)
   return { path, sha256: await fileSha256(path), size, documents, deleted: deleted.count, files: files.count, missingFiles, ...(left.files ? { leftOut: left } : {}) }
 }
 
