@@ -1924,7 +1924,7 @@ its receipt. Found in the review of #1711.
 - **Nothing prints it by itself**, and before it prints a person is asked whether the device printed one by hand: a fiscal device works without LGR,
   and one shop did print there by hand (#1266). The question is asked only of a sale made with the printer away, at every press, by the sale's own field (`register.printerAway`); the server refuses a print without the answer and keeps it on the trail. A retry by key finishes the sale and prints nothing.
 - **Several devices in the warehouse:** the sale names none, for nobody knows which one comes back, and it takes the number of the one that prints it. Said to be
-  printed by hand before that, it has no device and draws no УНП, as any sale with none.
+  printed by hand before that, it takes the number of the device the person names (#1742, below).
 - **The card** says it in the page's language by `receiptCode: 'printer_away'`; the list above the catalogue shows the last three of these sales and the rest by a press. Any other sale without a receipt always stands there.
 - **A back-office sale that joins a drawer** is owed one only if it asked for its receipt: there the person chooses.
 - **The first fiscal device** registered in an org with the setting off asks whether sales without it stay allowed (`PrinterGateQuestion.vue`).
@@ -1932,3 +1932,18 @@ its receipt. Found in the review of #1711.
 - **Not touched:** an org with the setting on (its sale is refused with nothing written), one with no active device in the session's warehouse (still `none`), and
   the sales booked before this change.
 - Tests: `integration/sale-printer-away.flow.test.ts`, `e2e/till-printer-away.spec.ts`.
+
+### What its second review left (2026-12-28, #1742)
+
+All of an org with the setting off, in a warehouse where LGR has printed. An org with the setting on, and one where LGR never printed, behave as before.
+
+- **A bank transfer from the office** that asked for its receipt is owed none (`away-receipt.ts`): no device prints one of it, so it stood on the till's list until the close, and
+  each press failed, the first after drawing a УНП. With the printer connected it is refused before it is written, as before.
+- **Cash on delivery from the office** on a device that takes none is a 422 in words, and the transfers it asked for are cancelled with it. It was a 500: the refusal was thrown outside the
+  `try` that answers one.
+- **Printed by hand on which device** (`by-hand-device.ts`): a replaced device, or two in one warehouse. The sale took the УНП of the device it named, or none at all, and its storno was refused, or
+  printed on whichever was connected. The dialog asks where there is more than one (`fiscal.slipDevices`: the sale's own and those active in its warehouse), and the server refuses the mark without
+  the answer (422 `by_hand_which_device`). The number off the slip is held against that device's last one, and the trail says old to new.
+- **`readWithNone`** remembers no closed session with a fiscal document LGR began to print: one settled "printed" after the close was not seen by the process until it restarted.
+- **Left as it is:** a sale marked before its device was replaced, whose mark is taken back after, keeps the old device's УНП and prints nowhere else.
+- Tests: `integration/sale-printer-away-leftovers.flow.test.ts`, `e2e/printed-by-hand.spec.ts` (the question, and the mark taken back).
