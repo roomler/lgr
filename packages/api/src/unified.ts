@@ -231,7 +231,9 @@ const stopDeps = {
 const stopNow = (reason: string) => { void gracefulStop(reason, stopDeps) }
 
 if (config.front.controlSocket && config.front.secret) {
-  const startedAt = Date.now()
+  // #1736: on a clock no correction of the machine's moves. The update's watch confirms a version by these seconds, and
+  // one whose clock was set back never got there: a good version failed, for good.
+  const startedAt = performance.now()
   // B51: what a standby's check of itself reads of the migrations: what its run would do now, read only.
   const migrationsNow = async () => (await import('migrations/start')).besideNow({ db: mongoose.connection.db!, env: process.env })
   /**
@@ -293,7 +295,7 @@ if (config.front.controlSocket && config.front.secret) {
         stopping: isStopping(),
         pid: process.pid,
         role: nodeRole(),
-        uptimeSecs: Math.round((Date.now() - startedAt) / 1000),
+        uptimeSecs: Math.round((performance.now() - startedAt) / 1000),
         fiscalInFlight: fiscalInFlight(),
         posOpen,
         // B47 (FR-20.126): the desktop app each till registered here runs, which the gate holds a release's
