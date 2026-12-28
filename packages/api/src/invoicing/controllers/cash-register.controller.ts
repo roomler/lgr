@@ -129,10 +129,10 @@ export const cashRegisterController = new Elysia({ prefix: '/org/:orgId/cash-reg
       ownReceipt: t.Optional(t.Boolean()), corrects: t.Optional(t.String({ maxLength: 20 })), byHand: t.Optional(t.Boolean()), printedAt: t.Optional(t.String({ maxLength: 40 })) }) },
   )
   // #1553: the receipt of a sale nothing was ever sent of, once, while its session is open.
-  .post('/documents/:id/print-receipt', async ({ params: { orgId, id }, user, status }) => {
+  .post('/documents/:id/print-receipt', async ({ params: { orgId, id }, body, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     try {
-      const sale = await printReceiptLater(orgId, user, id)
+      const sale = await printReceiptLater(orgId, user, id, body?.noReceiptByHand)
       if (!sale) return status(404, { message: 'Receipt not found' })
       const { receiptError, fiscal } = sale.register
       return { document: await getJournalDocument(orgId, id), printed: fiscal.state === 'printed', ...(receiptError ? { receiptError } : {}) }
@@ -140,7 +140,7 @@ export const cashRegisterController = new Elysia({ prefix: '/org/:orgId/cash-reg
       if (e instanceof RegisterRefusal) return status(e.statusCode, e.body)
       throw e
     }
-  }, { isSignIn: true, fiscalDevice: deviceFromUnsentSale })
+  }, { isSignIn: true, fiscalDevice: deviceFromUnsentSale, body: t.Optional(t.Object({ noReceiptByHand: t.Optional(t.Boolean()) })) })
   .post(
     '/documents/:id/storno',
     async ({ params: { orgId, id }, body, user, status, headers }) => {

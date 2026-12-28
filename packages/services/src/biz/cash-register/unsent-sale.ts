@@ -19,8 +19,18 @@ export const NOTHING_SENT = 'The sale stopped before anything was sent to the fi
 /** #1712: what stands on a sale made while the shop's printer was away, where the org sells without it. The till says it by `receiptCode`. */
 export const PRINTER_AWAY = 'The fiscal printer was not connected when the sale was made, so its receipt was not printed.'
 
-/** That sale, while its receipt is still not out. ⚠ The device may have printed one by hand meanwhile, so whoever prints it is asked first. */
-export const madeWithPrinterAway = (doc: any): boolean => doc?.register?.receiptError === PRINTER_AWAY
+/**
+ * That sale, while its receipt is still not out. ⚠ The device may have printed one by hand meanwhile, so whoever prints it is asked first.
+ * ⚠ By its own field, never by the error's text: a later print that failed, a retry and a close each write another over that.
+ */
+export const madeWithPrinterAway = (doc: any): boolean =>
+  !!doc?.register?.printerAway && ['pending', 'failed'].includes(doc.register.fiscal?.state) && !doc.register.fiscal.attemptedAt
+
+/** #1712: a print of it asked for without that question answered: from a page left open, or by a program. Nothing is sent. */
+export const BY_HAND_NOT_ANSWERED = {
+  code: 'receipt_by_hand_not_answered',
+  message: 'The fiscal printer was not connected to LGR when this sale was made, so its receipt may have been printed by hand on the device. Nothing was printed now. Look for that receipt first. If there is none, load this page again and print it from there.',
+} as const
 
 /** Nothing of this sale was ever sent to a printer, and nothing has decided that it will not be. */
 export function neverSent(doc: any): boolean {

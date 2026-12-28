@@ -145,6 +145,8 @@ export interface IInvoiceRegister {
   fiscalReceiptNumber?: string
   printedAt?: Date
   isFiscal?: boolean
+  /** #1712: a sale made while the shop's printer was away, its receipt owed. ⚠ It stays, whatever is tried later: the device may have printed one by hand, so whoever prints it is asked. */
+  printerAway?: boolean
   /** The receipt as a step that survives a crash (#155); see `POSTransaction.fiscal`. */
   fiscal?: {
     state: 'pending' | 'printed' | 'failed' | 'unknown' | 'none'
@@ -747,6 +749,7 @@ const invoiceSchema = new Schema<IInvoice>(
           fiscalReceiptNumber: String,
           printedAt: Date,
           isFiscal: Boolean,
+          printerAway: Boolean,
           fiscal: {
             state: { type: String, enum: ['pending', 'printed', 'failed', 'unknown', 'none'] },
             mode: { type: String, enum: ['fiscal', 'text'] },

@@ -58,7 +58,7 @@ import { deviceTotals } from './receipt-lines.js'
 import { movementLineValue } from '../line-rounding.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
 import { datedAsItPrints, isMoneyDocument, numberDayOf } from './dated-as-it-prints.js'
-import { giveWayToACancel, NOTHING_SENT, PRINTER_AWAY, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, assertLeaseOurs, assertOurs, beginPrint, endFailed, keepDrawn, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, noFurther, notOverPrinted, printingLater, sameAttempt, withMemory } from './unsent-sale.js'
+import { giveWayToACancel, NOTHING_SENT, PRINTER_AWAY, madeWithPrinterAway, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, assertLeaseOurs, assertOurs, beginPrint, endFailed, keepDrawn, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, noFurther, notOverPrinted, printingLater, sameAttempt, withMemory } from './unsent-sale.js'
 import { recordPrinted, recordUnproved } from './record-printed.js'
 import { takeBackReturned } from './storno-goods.js'
 import { giveWay, givingUp, putBackVoided, voidGivenUp } from './give-up.js'
@@ -501,11 +501,10 @@ export async function decideSaleMode(c: RegisterContext, printer: RegisterPrinte
   return asFiscal(c, printer, doc, fiscal?.attemptedAt ? { 'fiscal.attemptedAt': null } : {})
 }
 
-/** The sale's receipt: fiscal or text, at most once. `unsent`: what stands on one with no printer to send it to. */
-export async function printSaleStep(c: RegisterContext, doc: any, unsent: string = NOTHING_SENT): Promise<any> {
-  const printer = c.printer
+/** The sale's receipt: fiscal or text, at most once. */
+export async function printSaleStep(c: RegisterContext, doc: any, printer = c.printer): Promise<any> {
   if (!printer) {
-    if (neverSent(doc)) return couldNotPrint(doc, unsent) // #1553: proved, so nobody is asked
+    if (neverSent(doc)) return couldNotPrint(doc, madeWithPrinterAway(doc) ? PRINTER_AWAY : NOTHING_SENT) // #1553: proved, so nobody is asked
     return setRegister(doc._id, { 'fiscal.state': 'unknown', receiptError: 'The fiscal device is no longer connected — check whether the receipt printed.' }, sameAttempt(doc))
   }
   if (doc.register?.fiscal?.mode === 'text') {
@@ -770,14 +769,15 @@ export async function runSaleSteps(c: RegisterContext, id: string, opts: { finis
   // One fiscal operation from the first command to the last, so a graceful stop cannot land
   // between "open receipt" and "close receipt" (FR-20.23). The device says how it prints in that turn.
   if (doc.register?.fiscal?.state === 'pending') {
-    const printer = c.printer
+    // #1712: made with the printer away, it prints when a person says that it has no receipt by hand (`kept`), never by its retry.
+    const printer = madeWithPrinterAway(doc) && !opts.kept ? null : c.printer
     doc = printer
       ? await printInTurn(printer, doc, async (fresh) => {
         if (notStarted(fresh) && !(await sessionIsOpen(fresh))) await (opts.kept ? keepUnsent(fresh) : giveWayToTheClose(fresh, doc))
         const decided = assertOurs(fresh, await decideSaleMode(c, printer, fresh))
         return decided.register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
       }, { refuseOwedZ: opts.kept ? undefined : true, resumed: opts.resumed })
-      : await printSaleStep(c, doc, opts.finishing || opts.resumed ? NOTHING_SENT : PRINTER_AWAY) // #1712
+      : await printSaleStep(c, doc, null)
     assertDecided(doc)
   }
 

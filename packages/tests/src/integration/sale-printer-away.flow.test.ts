@@ -1,14 +1,15 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
-import { AuditLog, FiscalDevice, Invoice } from 'db/models'
+import { AuditLog, FiscalDevice, Invoice, POSSession, Sequence } from 'db/models'
 import { buildDailyDigest } from 'services/biz/digest/daily-digest.service'
 import { localDayOf } from 'services/biz/local-day'
+import { printedHere } from 'services/biz/cash-register/printer-away'
 import { PRINTER_AWAY } from 'services/biz/cash-register/unsent-sale'
 import { createApiApp } from '../../../api/src/api.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { allowSalesWithoutPrinter, createTestFiscalDevice } from '../helpers/factories'
 import { forgetDevices, reconnect, tillWorld, type TillWorld } from '../helpers/till-world'
 import { sessionOf, until } from '../helpers/receipt-world'
-import { dead, opens, print, printed, read } from '../helpers/unsent-world'
+import { dead, opens, print, printNoneByHand, printed, printedBefore, read } from '../helpers/unsent-world'
 
 /**
  * #1712: an org that sells without its printer (the gate off) and has one. A sale made while it is away is named, for the
@@ -31,9 +32,10 @@ const row = async (w: TillWorld, id: string) => (await w.call('GET', `/cash-regi
 const unsent = async (w: TillWorld) => (await w.call('GET', '/trade/pos/session?unsent=true')).json.unsentSales
 const preview = async (w: TillWorld) => (await w.call('GET', `/trade/pos/session/${w.sessionId}/close-preview`)).json
 
-/** The gate off and the printer away. */
+/** The gate off and the printer away, in a shop where LGR has printed before. */
 async function away(): Promise<TillWorld> {
   const w = await tillWorld(app)
+  await printedBefore(w)
   await allowSalesWithoutPrinter(w.oid)
   forgetDevices()
   return w
@@ -81,7 +83,7 @@ describe('a sale made while the printer is away, where that is allowed (#1712)',
     expect([opens(w), printed(w)]).toEqual([1, 1])
     expect((await read(id)).register.fiscal.state).toBe('failed')
 
-    const both = await Promise.all([print(w, id), print(w, id)])
+    const both = await Promise.all([printNoneByHand(w, id), printNoneByHand(w, id)])
     expect(both.map(r => r.status).every(s => s === 200 || s === 409)).toBe(true)
     expect([opens(w), printed(w)]).toEqual([2, 2])
     const sale = await read(id)
@@ -99,7 +101,7 @@ describe('a sale made while the printer is away, where that is allowed (#1712)',
   it('with the printer still away the press says so, and the sale stays named', async () => {
     const w = await away()
     const id = await sold(w)
-    expect(await print(w, id)).toMatchObject({ status: 409, json: { code: 'receipt_not_now', why: 'fiscal_device_not_connected' } })
+    expect(await printNoneByHand(w, id)).toMatchObject({ status: 409, json: { code: 'receipt_not_now', why: 'fiscal_device_not_connected' } })
     expect(await unsent(w)).toMatchObject([{ id, away: true }])
   }, 60_000)
 
@@ -114,15 +116,55 @@ describe('a sale made while the printer is away, where that is allowed (#1712)',
     expect(await sessionOf(w)).toMatchObject({ transactionCount: 1 })
   }, 60_000)
 
-  it('one whose request died before it was finished prints by the same press, once', async () => {
+  it('one whose request died before it was finished is finished by its key, printer back or not, and prints only once the question is answered', async () => {
+    for (const back of [false, true]) {
+      const w = await away()
+      const id = await dead(w, { where: u => u?.$set?.['register.fiscal.state'] === 'failed' })
+      if (back) reconnect(w)
+      const again = await w.sell(1, {}, 'key-of-the-unsent-sale')
+      expect(again).toMatchObject({ status: 200, json: { receiptCode: 'printer_away', receiptError: PRINTER_AWAY } })
+      expect([String(again.json.transaction._id), opens(w)]).toEqual([id, 0])
+      expect(await sessionOf(w)).toMatchObject({ totalCash: 12, transactionCount: 1 })
+      expect(await unsent(w)).toMatchObject([{ id, away: true }])
+      reconnect(w)
+      expect(await print(w, id)).toMatchObject({ status: 409, json: { code: 'receipt_by_hand_not_answered' } })
+      expect(await printNoneByHand(w, id)).toMatchObject({ status: 200, json: { printed: true } })
+      expect([opens(w), printed(w)]).toEqual([1, 1])
+      forgetDevices()
+      await clearCollections()
+    }
+  }, 90_000)
+
+  it('one that died prints from the list too, by a press that answers, and by none that does not', async () => {
     const w = await away()
     const id = await dead(w, { where: u => u?.$set?.['register.fiscal.state'] === 'failed' })
     reconnect(w)
-    const again = await w.sell(1, {}, 'key-of-the-unsent-sale')
-    expect(String(again.json.transaction._id)).toBe(id)
-    expect([again.json.receiptError, opens(w), printed(w)]).toEqual([undefined, 1, 1])
-    expect(await sessionOf(w)).toMatchObject({ totalCash: 12, transactionCount: 1 })
+    expect(await unsent(w)).toMatchObject([{ id, away: true }])
+    expect(await print(w, id)).toMatchObject({ status: 409, json: { code: 'receipt_by_hand_not_answered' } })
+    expect(opens(w)).toBe(0)
+    expect(await printNoneByHand(w, id)).toMatchObject({ status: 200, json: { printed: true } })
+    expect([opens(w), printed(w)]).toEqual([1, 1])
   }, 60_000)
+
+  it('the question is asked again after a print that failed, and the answer stands on the trail', async () => {
+    const w = await away()
+    const id = await sold(w)
+    reconnect(w)
+    w.sim!.disconnected = true
+    expect((await printNoneByHand(w, id)).json.printed).not.toBe(true)
+    await FiscalDevice.updateMany({}, { $set: { status: 'online' } })
+    // Another text stands on it now.
+    expect((await read(id)).register.receiptError).not.toBe(PRINTER_AWAY)
+    expect(await unsent(w)).toMatchObject([{ id, away: true }])
+    expect((await row(w, id)).fiscal).toMatchObject({ notSent: true, printerAway: true })
+    reconnect(w)
+    expect(await print(w, id)).toMatchObject({ status: 409, json: { code: 'receipt_by_hand_not_answered' } })
+    expect(opens(w)).toBe(0)
+    expect(await printNoneByHand(w, id)).toMatchObject({ status: 200, json: { printed: true } })
+    const entry = () => AuditLog.findOne({ entityId: new Invoice.base.Types.ObjectId(id), action: 'print_receipt' }).lean().exec() as Promise<any>
+    await until(async () => !!(await entry()), 'the trail says that it was printed later')
+    expect((await entry()).changes).toContainEqual(expect.objectContaining({ field: 'noReceiptByHand', newValue: 'yes' }))
+  }, 90_000)
 
   it('said to be printed by hand on the device, it is not printed by LGR', async () => {
     const w = await away()
@@ -149,7 +191,7 @@ describe('a sale made while the printer is away, where that is allowed (#1712)',
     expect((await read(id)).register.fiscalDeviceNumber).toBeUndefined()
     expect(await unsent(w)).toMatchObject([{ id, away: true }])
     reconnect(w)
-    expect(await print(w, id)).toMatchObject({ status: 200, json: { printed: true } })
+    expect(await printNoneByHand(w, id)).toMatchObject({ status: 200, json: { printed: true } })
     const sale = await read(id)
     expect(sale.register).toMatchObject({ fiscalDeviceNumber: 'ED123456', fiscal: { state: 'printed' } })
     expect(sale.register.unp).toStartWith('ED123456-')
@@ -161,7 +203,7 @@ describe('a sale made while the printer is away, where that is allowed (#1712)',
     const id = await sold(w)
     w.sim!.unfiscalizedUnit = true
     reconnect(w)
-    expect(await print(w, id)).toMatchObject({ status: 200, json: { printed: true } })
+    expect(await printNoneByHand(w, id)).toMatchObject({ status: 200, json: { printed: true } })
     const { register } = await read(id)
     expect([register.isFiscal, register.fiscal.mode, register.fiscal.state, register.unp]).toEqual([false, 'text', 'printed', undefined])
   }, 60_000)
@@ -198,6 +240,87 @@ describe('who sees nothing of it (#1712)', () => {
   }, 60_000)
 })
 
+describe('a warehouse where LGR never printed a fiscal receipt (#1712, the ruling of 2026-12-28)', () => {
+  /** Everything a person or a report reads of `n` sales of a shop, its close and its digest, without what differs by the run. */
+  async function dayOf(w: TillWorld, n: number) {
+    const sales: any[] = []
+    for (let i = 0; i < n; i++) sales.push(await w.sell(1))
+    const docs = await Promise.all(sales.map(s => read(s.json.transaction._id)))
+    const seen = await preview(w)
+    const list = await unsent(w)
+    const rows = await Promise.all(docs.map(d => row(w, String(d._id))))
+    const failed = (await w.call('GET', '/cash-register/documents?fiscalState=failed')).json.rows
+    const closed = await w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: seen.expected.cash } })
+    const digest: any = await buildDailyDigest(w.orgId, localDayOf(new Date()))
+    return {
+      answers: sales.map(s => [s.status, s.json.receiptCode, s.json.receiptError, s.json.transaction.fiscal]),
+      registers: docs.map(({ register: g }) => [g.isFiscal, g.fiscal, g.fiscalDeviceNumber, g.unp, g.receiptError, g.printerAway]),
+      close: [seen.unsentSales, seen.expected.cash, seen.report.counts, closed.status, closed.json.session.difference],
+      list, rows: rows.map(x => x.fiscal), failed, digest: digest.receipts,
+    }
+  }
+
+  it('sells as a shop with no device does: 9 sales, a close and a digest, with a device that was connected once', async () => {
+    const w = await tillWorld(app)
+    await allowSalesWithoutPrinter(w.oid)
+    // Connected once, on one day, and never since.
+    await FiscalDevice.updateOne({ _id: w.deviceId }, { $set: { isActive: true, status: 'offline', lastCommunicationAt: new Date(Date.now() - 15 * 86_400_000) } })
+    forgetDevices()
+    const day = await dayOf(w, 9)
+    expect(day.answers).toEqual(Array(9).fill([200, undefined, undefined, { state: 'none' }]))
+    expect(day.registers).toEqual(Array(9).fill([false, { state: 'none' }, undefined, undefined, undefined, undefined]))
+    expect([day.list, day.failed, day.close.slice(3)]).toEqual([[], [], [200, 0]])
+    expect(day.close[0] ?? []).toEqual([])
+    await clearCollections()
+    const bare = await tillWorld(app, { device: false })
+    await allowSalesWithoutPrinter(bare.oid)
+    expect(day).toEqual(await dayOf(bare, 9))
+  }, 120_000)
+
+  it('is told by a receipt LGR printed, whatever became of the device', async () => {
+    const w = await tillWorld(app)
+    const here = () => printedHere(w.orgId, w.warehouse._id)
+    expect(await here()).toBe(false)
+    const id = await printedBefore(w)
+    expect(await here()).toBe(true)
+    // Replaced, renumbered, moved away, gone; and one more beside it.
+    for (const now of [{ isActive: false }, { deviceNumber: 'ED555555' }, { warehouseId: new Invoice.base.Types.ObjectId() }]) {
+      await FiscalDevice.updateOne({ _id: w.deviceId }, { $set: now })
+      expect(await here()).toBe(true)
+    }
+    await FiscalDevice.deleteOne({ _id: w.deviceId })
+    await createTestFiscalDevice(w.org._id, w.warehouse._id, { name: 'New', deviceNumber: 'ED777777', manufacturer: 'eltrade', connectionType: 'browser' } as any)
+    expect(await here()).toBe(true)
+    // Another warehouse: not by its org's receipts, but by those of a device that moved there.
+    const other = new Invoice.base.Types.ObjectId()
+    expect(await printedHere(w.orgId, other)).toBe(false)
+    const moved: any = await createTestFiscalDevice(w.org._id, other as any, { name: 'Moved', deviceNumber: 'ED123456', manufacturer: 'eltrade', connectionType: 'browser' } as any)
+    expect(await printedHere(w.orgId, other)).toBe(true)
+    await FiscalDevice.deleteOne({ _id: moved._id })
+    // A receipt a person printed by hand, a slip, and a print that failed are none of LGR's.
+    for (const [is, was] of [
+      [{ 'register.settled': { printed: true, byHand: true, receiptNumber: '12' } }, { 'register.settled': 1 }],
+      [{ 'register.settled': { printed: true } }, { 'register.settled': 1 }],
+      [{ 'register.fiscal.mode': 'text' }, {}],
+      [{ 'register.fiscal.mode': 'fiscal', 'register.fiscal.state': 'failed' }, {}],
+    ] as const) {
+      await Invoice.updateOne({ _id: id }, { $set: is })
+      expect(await here()).toBe(false)
+      if (Object.keys(was).length) await Invoice.updateOne({ _id: id }, { $unset: was })
+    }
+  }, 60_000)
+
+  it('reads by an index: at most what the warehouse itself sold', async () => {
+    const w = await away()
+    const doc: any = await Invoice.findOne({ type: 'cash_sale' }).lean()
+    const plan: any = await Invoice.findOne({ orgId: w.oid, 'register.sessionId': { $in: [doc.register.sessionId] } }).sort({ 'register.sessionId': -1 }).explain('queryPlanner')
+    expect(JSON.stringify(plan.queryPlanner.winningPlan)).toContain('register.sessionId_1')
+    expect(JSON.stringify(plan.queryPlanner.winningPlan)).not.toMatch(/COLLSCAN|"SORT"/)
+    expect(await Sequence.countDocuments({ orgId: w.oid, prefix: /^UNP-/ })).toBe(1)
+    expect(await POSSession.countDocuments({ orgId: w.oid })).toBe(2)
+  }, 60_000)
+})
+
 describe('a back-office sale that joins the drawer (#1712)', () => {
   it('that asked for its receipt is owed it', async () => {
     const w = await away()
@@ -206,7 +329,7 @@ describe('a back-office sale that joins the drawer (#1712)', () => {
     const [{ id, away: asked }] = await unsent(w)
     expect(asked).toBe(true)
     reconnect(w)
-    expect(await print(w, id)).toMatchObject({ status: 200, json: { printed: true } })
+    expect(await printNoneByHand(w, id)).toMatchObject({ status: 200, json: { printed: true } })
     expect([opens(w), printed(w)]).toEqual([1, 1])
   }, 60_000)
 
