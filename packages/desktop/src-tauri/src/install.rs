@@ -171,6 +171,10 @@ impl Authenticode {
     }
 }
 
+/// The longest Windows may take to answer about a signature: a cold PowerShell on a slow till takes seconds.
+#[cfg(windows)]
+const AUTHENTICODE_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Ask Windows (WinVerifyTrust, through `Get-AuthenticodeSignature`) about `path`.
 ///
 /// ⚠ PowerShell rather than raw WinVerifyTrust FFI: it is the exact check the release pipeline
@@ -195,13 +199,28 @@ pub fn authenticode(path: &std::path::Path) -> Result<Authenticode, String> {
                   $s = Get-AuthenticodeSignature -LiteralPath $env:LGR_VERIFY_PATH; \
                   [Console]::Out.WriteLine([string]$s.Status); \
                   [Console]::Out.WriteLine([string]$s.SignerCertificate.Subject)";
-    let out = std::process::Command::new("powershell.exe")
+    let failed = |e: std::io::Error| format!("authenticode_check_failed: {e}");
+    let mut child = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
         .env("LGR_VERIFY_PATH", path)
         .env_remove("PSModulePath")
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("authenticode_check_failed: {e}"))?;
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    // ⚠ Ended after `AUTHENTICODE_LIMIT`: a PowerShell that hangs would hold the start of the till, and the keeper.
+    let began = std::time::Instant::now();
+    while child.try_wait().map_err(failed)?.is_none() {
+        if began.elapsed() >= AUTHENTICODE_LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("authenticode_check_failed: no answer in {} s", AUTHENTICODE_LIMIT.as_secs()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().map_err(failed)?;
     let stderr = || {
         let s = String::from_utf8_lossy(&out.stderr);
         let first = s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no message");
