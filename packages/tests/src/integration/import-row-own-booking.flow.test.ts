@@ -185,9 +185,10 @@ describe('a file in the row of a booking a person moved to another supplier (#17
     })
   }
 
-  for (const [kind, target, make] of BILLS) {
-    it(`${kind}: its number and its total both corrected: asked, also where the supplier is the same`, async () => {
-      const w = await world(), n = next(), file = await fileOf(w, target, make(w, n, { contactId: w.a }))
+  // A number of digits stands in ours too (BILL-1001); with one that has a letter, only the row leads to the bill.
+  for (const [kind, target, make] of BILLS) for (const letter of ['', 'А-']) {
+    it(`${kind} ${letter || 'of digits'}: its number and its total both corrected: asked, also where the supplier is the same`, async () => {
+      const w = await world(), n = `${letter}${next()}`, file = await fileOf(w, target, make(w, n, { contactId: w.a }))
       const first: any = await commitDocFile(w.orgId, w.uid, file.id)
       await Invoice.updateOne({ _id: first.id }, { $set: { reference: `Ф-${n}`, total: 72 } })
       for (const from of [w.a, w.b]) {
