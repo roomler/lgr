@@ -4593,6 +4593,10 @@ by the service again with nothing stopped, as long as the supervisor that runs i
 - **A person** goes back the same way at the server (`lgr-server update back`), while the version is watched too (row 56). What is at
   work holds it for a minute; then it is taken back, the person reads what held it, and a restart is offered with its gap said.
   After the restart that follows it is a restart, as before.
+- **Its third review** (2026-12-28) found that the restart was offered whatever the reason was, also onto a version before that had just
+  failed to start: a yes left the shop with no server. It is offered only over something at work, onto a version proven a minute ago, and
+  should that one not run after all the helper returns once. A receipt in print is said in words; a way back made at once is said to be made.
+  A step a failed version left unfinished ran whole at the next start but one. An upload its client broke off counted as an error.
 - **The supervisor** judges the version it handed over to by the helper's own numbers for as long as it runs it, says the verdict
   (`apiWatch.failed`) and wakes the helper. Before, the helper's one run watched on for days, and its unit ends a run after hours.
 - **What held a whole update window** is not waited for in the next one: a scheduled run, a background task or a request (row 60).
@@ -4600,7 +4604,7 @@ by the service again with nothing stopped, as long as the supervisor that runs i
 
 Proven with the helper's own code against a supervisor that runs, over its real pipe or socket, with two real processes for APIs
 (`helper/tests/by_handover_pipe.rs`). Before that test the pipe's two asks had never run. No shop sees it: no supervisor says the word
-of #1285. Not built: a person's way back by a handover (row 56).
+of #1285.
 
 ## The update helper switches by a handover (2026-12-27, FR-20.138, B53 step 2, #1284)
 

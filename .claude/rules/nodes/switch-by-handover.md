@@ -63,7 +63,8 @@ The switch itself (`helper/by_handover.rs`; what the supervisor is asked, `switc
 - ⚠ **A marked step left unfinished is taken from its last run, of a named version too** (`runner.ts#planBeside`): the run in the
   hold would else be whole, with every till waiting.
 - ⚠ **`errorAnswers` is of so many answers, with the API's exits beside it** (`ingress.rs#ErrorAnswers`): never an hour against an
-  hour (the one before is a closed shop's), never a 503, never a zero of nothing, never what a version gone back from answered.
+  hour (the one before is a closed shop's), never a 503, never a zero of nothing, never what a version gone back from answered,
+  never an upload its own client broke off.
 - **A supervisor that answers and has started no API yet is waited for, never stopped**, when it is the version before's own.
 
 The way back (`by_handover.rs#back`, FR-20.140):
@@ -76,6 +77,8 @@ The way back (`by_handover.rs#back`, FR-20.140):
 - ⚠ **A person's yes is to the way that was said** (row 56, `back_over_with`, `by_handover.rs#asked_back`): one by a handover that is not
   made puts the attempt back whole (`GoingBack.over`), and a restart is asked for anew. `turn` settles that mark BEFORE `reconcile`,
   which would make it by a stop. The mark names the version before with nothing attempted: the supervisor hands back only then.
+- ⚠ **A restart is offered by a list** (`helper.rs#restart_offered`): something at work, and the version before proven at the last try.
+  A new kind of work (`countWork`) is offered none until it is on it. The yes writes `GoingBack.by_restart`: watched, and returned from once.
 - A standby that was called off is still ending for a moment, and an ask made then is refused with "stands by already".
 - ⚠ **Only a run, a task or a request is ever passed over in a drain** (row 60, `handover.rs#Past`), by when it began, and the stop's
   own look is told the same. Never a receipt or a move, and nothing at all by a time that is not past (a clock set back).
