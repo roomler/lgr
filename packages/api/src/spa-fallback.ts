@@ -3,6 +3,7 @@ import { Elysia } from 'elysia'
 import { resolve, sep } from 'node:path'
 import { APP_IDS } from 'config/constants'
 import { logger } from 'services/logger'
+import { asBodyRefusal, bodyRefusal } from './lib/request-bodies.js'
 import { posRedirect } from './lib/pos-redirect.js'
 import { errorRef, schemaRejection, serverErrorMessage } from './lib/server-error.js'
 import { personalDataLockedBody } from './lib/personal-data-answer.js'
@@ -211,6 +212,12 @@ export function spaErrorHandler(given?: OneSpaShell | Record<string, never> | nu
     if (refused) {
       set.status = 422
       return refused
+    }
+    // A form's field that takes more than a request may (`lib/request-bodies.ts`), found while Elysia read the form.
+    const tooMuch = asBodyRefusal(err)
+    if (tooMuch) {
+      set.status = tooMuch.status
+      return bodyRefusal(tooMuch)
     }
     // A body that is not what its content type says (`{bad json`): the caller's mistake, which
     // fell through to the 500 below with the parser's own words.

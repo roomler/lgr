@@ -19,6 +19,7 @@ import { isUpgrade, meetsMinimum, olderVersion, parseVersion } from './version.j
 import { marksOfAnotherVersion, seenNow, takeReport } from './till-sells.service.js'
 import { fingerprintWords } from './fingerprint-words.js'
 import { liveTurnOf, releaseSilentRefused } from './till-turn.service.js'
+import { TOKEN_MAX } from '../session-token.js'
 import { dropBackAsks } from './till-turn-left.js'
 import {
   generateEnrollmentCode,
@@ -438,7 +439,7 @@ export function signDesktopToken(claims: Omit<DesktopTokenClaims, 'aud' | 'iat' 
  * that (`loadActiveDesktop`), and every authenticated route must — the row is the revocation list.
  */
 export function verifyDesktopToken(token: unknown): DesktopTokenClaims | null {
-  if (typeof token !== 'string') return null
+  if (typeof token !== 'string' || token.length > TOKEN_MAX) return null
   const parts = token.split('.')
   if (parts.length !== 3) return null
   const [header, payload, sig] = parts
@@ -536,7 +537,7 @@ export async function issueDesktopToken(
 }
 
 function peekAssertionSub(assertion: unknown): string | null {
-  if (typeof assertion !== 'string') return null
+  if (typeof assertion !== 'string' || assertion.length > TOKEN_MAX) return null
   const parts = assertion.split('.')
   if (parts.length !== 3) return null
   try {

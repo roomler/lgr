@@ -7,6 +7,33 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## LGR Desktop opened again while its update installs (2026-12-28, FR-20.131, B58, #1752)
+
+**The requirement (FR-20.131, a third part):** LGR Desktop opened again, once or many times, at any moment of its own install ends as one
+till that sells and prints, on the new version or on the one before. The person sees that an update is made. An installer that hangs is
+ended after 2 minutes and a till opens, or the person is told what to do.
+
+- **The cause**, shown on the shop host and then with Tauri's own template around a stand-in: the installer closes the app, waits half a
+  second and copies the new file. A shell started in that half second runs from that file. The copy fails and the installer asks "Abort,
+  Retry, Ignore", which nobody answers; the shell waited for the installer. The silent installer of a crash loop's way back skipped the
+  file instead, and ended as if it had installed: the crash-looping version started again, and the way back was spent.
+- **The way back runs with a window** (`/P`, `rollback.rs#INSTALLER_ARGS`), as every update does, so that it asks and the keeper answers. The
+  version gone back to may be 0.1.18, whose installer has no guard of its own.
+- **The shell leaves** (`keeper.rs#leaves`), and a copy of it under another name stays: the keeper, with a small window in the four languages.
+  It answers that question with Retry, and does not end before a till runs. A file that another program holds
+  is tried again each second, and behind the word to the person every 10 seconds. The wait beside the installer (`await_installer`) is gone.
+- **The installer guards the file** (`windows/installer-hooks.nsh`): from before it closes the app until its last step nobody can start
+  it. That is what helps a till on 0.1.18, whose shell knows nothing of this. A file that something else holds for 15 seconds is left as it is, and the
+  version before opens again. By hand it asks before it closes the app, as before, and guards the file from there.
+- **A second start could end the first one**, in every release until this: it reached the first shell before `setup` had made its state, which
+  panicked inside a window procedure. The first was gone, the second had left for it, and no till ran. Found by pressing on through the
+  installer's restart of the app. What such a start brings waits for the state now (`main.rs#second_start`).
+- Two shells started within the same moment could both run, as the single-instance plugin looks for the first one's window before it is
+  made: they go one at a time now (`alone`).
+- **The others, by reading.** Windows Installer (the machine-wide package) asks whoever runs it with its window, and else moves a file in use aside: the open till sells on
+  with the version before until it is opened again. On macOS the app replaces itself, and a second opening shows the running one. On Linux
+  the package manager replaces the file under a running program. None needed a change.
+
 ## A replaced server's documents always fit its export; what does not is said on both sides (2026-12-28, FR-20.84, #1690)
 
 **The requirement (FR-20.84):** the export of a replaced server always carries every document. The files that do not fit stay on the server, and

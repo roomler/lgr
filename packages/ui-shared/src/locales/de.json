@@ -584,6 +584,8 @@
     "roleCheckUnavailable": "Die Rolle konnte gerade nicht geprüft werden. Sie sind weiterhin angemeldet: Versuchen Sie es gleich noch einmal.",
     "tillCheckUnavailable": "Der Server konnte diese Kasse gerade nicht prüfen. Versuchen Sie es gleich noch einmal.",
     "serverUpdating": "Der Server startet gerade neu und hat dies nicht angenommen. Es wurde nichts ausgeführt: Versuchen Sie es gleich noch einmal.",
+    "requestTooLarge": "Das ist mehr, als der Server auf einmal annehmen kann. Es wurde nichts geändert. Teilen Sie es in kleinere Teile auf.",
+    "serverBusy": "Der Server bearbeitet gerade andere große Anfragen. Es wurde nichts geändert. Versuchen Sie es in einer Minute noch einmal.",
     "earlierTryUnanswered": "Ein früherer Versuch blieb ohne Antwort, daher ist dies vielleicht schon ausgeführt. Ändern Sie nichts und versuchen Sie es gleich noch einmal: Es wird nicht zweimal ausgeführt.",
     "sessionChanged": "Dies wurde nicht gesendet: Hier hat sich jemand anderes angemeldet, oder die Organisation wurde gewechselt.",
     "shopServerSilent": "Der Geschäftsserver antwortet nicht. Wenn das länger als zwei Minuten dauert und der Rechner des Servers eingeschaltet ist, starten Sie den Rechner des Servers neu.",

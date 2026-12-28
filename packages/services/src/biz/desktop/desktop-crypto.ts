@@ -1,4 +1,5 @@
 import { createHash, createPublicKey, randomBytes, randomInt, timingSafeEqual, verify } from 'crypto'
+import { TOKEN_MAX } from '../session-token.js'
 
 /**
  * The cryptographic primitives behind desktop registration (FR-14.19, FR-14.20).
@@ -152,7 +153,7 @@ export function verifyAssertion(
 ): AssertionResult {
   if (typeof assertion !== 'string' || !assertion) return { ok: false, reason: 'missing assertion' }
 
-  const parts = assertion.split('.')
+  const parts = assertion.length > TOKEN_MAX ? [] : assertion.split('.')
   if (parts.length !== 3) return { ok: false, reason: 'malformed assertion' }
   const [headerB64, payloadB64, sigB64] = parts
 

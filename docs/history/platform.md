@@ -25,6 +25,18 @@ Production runs **two pods** (`replicas: 2`, lgr-deploy #47) since Phase 6: a ti
 
 ---
 
+## A request's body is bounded before it is read as JSON (2026-12-28, FR-29.37)
+
+`api/src/lib/request-bodies.ts` stands around the whole of the framework: a body is held to a size, weighed over its
+bytes for what it will take once parsed, and waits its turn when many large ones come at once. Before, only Bun's own
+128 MB stood there, and every route parsed what it was sent before it asked for a session. The costs were measured on
+Bun 1.4.4: an empty object or array 84 bytes, a value in a list 13, an object with a key of its own 271, and an object
+whose key is a number a place for each number up to it below 1,000. Looked at beside the bodies and mended with them:
+a form's fields, names and number of parts, a socket's messages as text and as bytes, the header of a token (read before
+its signature can be), a mirror's page. Left as they are, with the reason: the control socket (the supervisor alone,
+1 MB), a query's and a cookie's JSON (Bun takes 16 KB of headers), Stripe's webhook (text, parsed after its signature),
+a request to an org's address (passed on unread to the org's server, which has the same gate).
+
 ## Known Issues, resolved
 
 The entries of `CLAUDE.md`'s Known Issues that are resolved, moved here whole by FR-32.13. The open ones stay in `CLAUDE.md`.

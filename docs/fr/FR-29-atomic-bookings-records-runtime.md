@@ -252,6 +252,12 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 
 **FR-29.31 — The first request after a rollout (SHOULD).** The first request to each new pod is timed from outside after a rollout. If it takes longer than two seconds, readiness waits for the warm-up that `unified.ts` already runs.
 
+**FR-29.37 — A request's body is bounded before it is read as JSON (MUST).**
+- Before the framework parses it, in one place around every route: its size, what it will take in memory once parsed, its depth, and all bodies being read and parsed at one moment together. The same for every message of a socket.
+- Without a signed token little is taken, with one more, and a named list of routes takes a whole list or a file's rows.
+- A refusal is 413 or 422 in words, 503 for one that waited too long for its turn, and nothing of it was done. A token that is no longer good is answered 401, so the web app signs in again.
+- Nothing a shop, a till or a shop's server sends today is refused. The limits stand in `api/src/lib/request-bodies.ts`, the measured costs in `services/src/http/json-weight.ts`.
+
 ### 3.7 Across this FR
 
 **FR-29.32 — Contracts that do not move (MUST).**
