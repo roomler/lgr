@@ -1914,7 +1914,7 @@ its receipt. Found in the review of #1711.
 - **It is owed its receipt now** (`services/biz/cash-register/printer-away.ts`): written `pending` on the warehouse's active device and ended `failed` in
   its own request, with nothing sent and no УНП. What #1553 and #1583 built takes it from there with no word changed: the till's list, the close, the journal, the
   digest, one print while its session is open (on the trail as `print_receipt`), or a person's word that they printed it by hand.
-- ⚠ **Nothing prints it by itself**, and before it prints a person is asked whether the device printed one by hand: a fiscal device works without LGR,
+- **Nothing prints it by itself**, and before it prints a person is asked whether the device printed one by hand: a fiscal device works without LGR,
   and one shop did print there by hand (#1266). The question is asked only of a sale made with the printer away.
 - **Several devices in the warehouse:** the sale names none, for nobody knows which one comes back, and it takes the number of the one that prints it. Said to be
   printed by hand before that, it has no device and draws no УНП, as any sale with none.
