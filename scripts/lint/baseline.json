@@ -62,7 +62,7 @@
     "lgr/no-as-any": 11
   },
   "packages/api/src/controllers/backup.controller.ts": {
-    "lgr/no-as-any": 7
+    "lgr/no-as-any": 5
   },
   "packages/api/src/controllers/dashboard.controller.ts": {
     "lgr/catch-drops-error": 6,

@@ -6171,7 +6171,8 @@
     "errors": {
       "backup_running": "A backup of this organisation is being made right now. Wait for it to finish.",
       "backup_daily_limit": "This organisation has reached its limit of {n} backups in 24 hours. Try again later.",
-      "backup_full_needs_sys_admin": "A backup that includes the document files takes a system administrator."
+      "backup_full_needs_sys_admin": "A backup that includes the document files takes a system administrator.",
+      "backup_upload_by_admin": "An uploaded backup is restored by the platform's administrator on request."
     },
     "col": {
       "started": "Started",
