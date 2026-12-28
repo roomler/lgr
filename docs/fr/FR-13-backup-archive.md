@@ -744,6 +744,9 @@ exactly what the desktop does by renaming the live database to `.db.pre-restore`
 installing the restored one, and renaming it back if the install fails (`archive.rs:120-133`).
 A restore that cannot first back up **MUST** abort. A restore that fails part-way **MUST** roll
 back from that safety bundle and say so.
+It is `completed` only where every row of the bundle was written or refused by a unique index (#1729): a lost
+connection is a failure, never "nothing refused". The way back waits for the database, checks that every row of the
+safety bundle is there again, and says which are not.
 
 **FR-13.35 — sequences never move backwards.** §8 already forbids resetting `Sequence` rows; a
 restore button makes violating it a two-click operation. On any writing restore each
