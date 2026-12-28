@@ -403,6 +403,8 @@ authentication, and PAC off Windows.
     as known good at once), to the release of the binaries that run. ANY attempt in flight withholds
     it, the next version's too; so does a state that cannot be read, and an install nothing watches
     (an image, a home that is not versioned) is never raised by itself.
+  - ⚠ **A version gone back from may start again** before the way back is made (a power cut in its wait or its stop) or when the
+    service cannot be pointed away from it: its contract steps stay held (`migration_hold.rs#left_behind`), though nothing is attempted.
   - ⚠ **Confirmed is not settled** (B46, FR-20.123): the raise, the release of the contract steps
     (`migration_hold.rs#settled`) and a unique index that waits (`db/indexes/unique-indexes.ts`) wait for
     `UpdateState::way_back` = `Settled`: seven dates it ran on (the helper's `count_today`, woken by
