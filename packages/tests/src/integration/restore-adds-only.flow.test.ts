@@ -54,10 +54,10 @@ const paper = (name: string, content: string) => {
 }
 
 /** A shop, and its administrator, whose role may restore. */
-async function shop(slug: string) {
+async function shop(slug: string, may: { all?: boolean; caps: string[] } = { caps: ['sales-docs.view', 'backup.restore'] }) {
   const org = await createTestOrg({ slug, settings: { timezone: 'Europe/Sofia' } } as any)
   const orgId = String(org._id as Types.ObjectId)
-  const role = await Role.create({ orgId: org._id, name: 'Administrator who restores', isBuiltin: false, all: false, caps: ['sales-docs.view', 'backup.restore'], version: 1 })
+  const role = await Role.create({ orgId: org._id, name: 'Administrator who restores', isBuiltin: false, all: false, ...may, version: 1 })
   const email = `ana@${slug}.test`
   const user = await createTestUser(org._id as Types.ObjectId, { email, roleId: role._id } as any)
   const userId = String(user._id)
@@ -73,6 +73,10 @@ async function shop(slug: string) {
     .filter(e => e.isFile()).map(e => join(e.parentPath, e.name)).filter(p => !p.startsWith(join(root, 'backups')))
   return {
     orgId, slug, root, actor: { userId, email },
+    async read(path: string, of = orgId): Promise<any> {
+      const res = await app.handle(new Request(`http://localhost/org/${of}/backup${path}`, { headers: { authorization: `Bearer ${token}` } }))
+      return { status: res.status, json: await res.json() }
+    },
     at: (rel: string) => join(root, 'docs', rel),
     store: async (name: string, content: string, docDate = DAY) => String((await storeDocument(orgId, userId, paper(name, content), { docDate })).docFile._id),
     attach: async (name: string, content: string) => String((await uploadFile(orgId, userId, 'invoicing', paper(name, content)))._id),
@@ -92,10 +96,10 @@ async function shop(slug: string) {
       expect(seen.status).toBe(200)
       return ask('/restore/apply', { source, inspectionId: seen.json._id, mode, confirmSlug: slug, restoreFiles: true })
     },
-    async merged(source: unknown) {
+    async merged(source: unknown, ends = 'completed') {
       const had = new Map(files().map(f => [f, sha(readFileSync(f))]))
       const { status, json } = await this.restore(source)
-      expect([status, json.status]).toEqual([200, 'completed'])
+      expect([status, json.status]).toEqual([200, ends])
       // ⚠ In every merge of this file: what stood before it stands after it.
       for (const [f, was] of had) expect([f, existsSync(f) ? sha(readFileSync(f)) : null]).toEqual([f, was])
       return { left: json.filesLeft ?? 0, own: json.filesOwnName ?? 0, without: json.danglingFileCount, warnings: json.warnings.filter((w: string) => /file/i.test(w) && !w.includes('DocFile rows point at')) }
@@ -306,7 +310,7 @@ describe('a merge, as the page asks for it, by the shop\'s administrator', () =>
     for (const [ends, opens] of [[DocFile, 'not its own: another scan'], [File, 'the first scan']] as const) {
       const update = spyOn(ends as typeof DocFile, 'updateOne').mockImplementation((() => { throw new Error('the server ended here') }) as any)
       try {
-        expect((await s.merged(source)).warnings).toEqual([expect.stringContaining('the server ended here')])
+        expect((await s.merged(source, 'incomplete')).warnings).toEqual([expect.stringContaining('the server ended here')])
       } finally {
         update.mockRestore()
       }
@@ -345,7 +349,7 @@ describe('a merge, as the page asks for it, by the shop\'s administrator', () =>
     writeFileSync(packed, zstdCompressSync(Buffer.from(text.replace(...bent('the first', 'the f?rst')).replace(...bent('the second', 'the s?cond')))))
     rmSync(s.at(`${DAY}/invoicem_1.pdf`))
     writeFileSync(s.at(`${DAY}/invoicem_2.pdf`), 'damaged here')
-    expect(await s.merged(source)).toEqual({ ...NONE, warnings: [expect.stringContaining('2 restored files failed their checksum')] })
+    expect(await s.merged(source)).toEqual({ ...NONE, warnings: [expect.stringContaining('1 restored files failed their checksum')] })
     // The one with nothing here comes as it is, and is named; the other document keeps what it has.
     expect([await s.opens(lost), await s.opens(stands)]).toEqual(['not its own: the f?rst', 'not its own: damaged here'])
     expect(s.names()).toEqual([1, 2].map(n => `docs/${DAY}/invoicem_${n}.pdf`))
@@ -489,7 +493,7 @@ describe('a Replace', () => {
     const find = DocFile.find.bind(DocFile)
     // The count of the documents without a file is the first thing after the files.
     const count = spyOn(DocFile, 'find').mockImplementation(((q: any, fields: any, ...rest: any[]) => {
-      if (fields?.originalName && fields?.docDate && Object.keys(fields).length <= 5) throw new Error('the database went away')
+      if (fields?.originalName && fields?.docDate && Object.keys(fields).length <= 6) throw new Error('the database went away')
       return (find as any)(q, fields, ...rest)
     }) as any)
     try {
@@ -526,6 +530,201 @@ describe('a Replace', () => {
     await RestoreRun.create({ orgId: s.orgId, mode: 'replace', status: 'failed', source: { type: 'run' }, safetyFilename: `${name(1)}.ndjson.zst` } as any)
     await pruneSafety(s.orgId)
     expect(safeties(s.orgId)).toEqual([1, 3, 4, 5, 6, 7].flatMap(n => [`${name(n)}.files.ndjson.zst`, `${name(n)}.ndjson.zst`]))
+  })
+})
+
+/** The files bundle of the shop's one backup, with some of its contents bent: each entry still says the checksum of the good one. */
+function bend(orgId: string, ...bent: Array<[was: string, is: string]>) {
+  const packed = join(bundleDir(orgId), readdirSync(bundleDir(orgId)).find(f => f.endsWith('.files.ndjson.zst'))!)
+  let text = zstdDecompressSync(readFileSync(packed)).toString()
+  for (const [was, is] of bent) text = text.replace(Buffer.from(was).toString('base64'), Buffer.from(is).toString('base64'))
+  writeFileSync(packed, zstdCompressSync(Buffer.from(text)))
+}
+
+describe('the archive of a year that lacks a paper (#1812)', () => {
+  const OLD = '2023-04-11'
+  const UNIT = 'archives/lgr-archive-2023.ndjson.zst'
+  /** Three papers of an old year, a backup that has them loose, and the year archived since. */
+  async function archived(slug: string) {
+    const s = await shop(slug)
+    const ids = [await s.store('invoicem_1.pdf', 'the first', OLD), await s.store('invoicem_2.pdf', 'the second', OLD), await s.store('invoicem_3.pdf', 'the third', OLD)]
+    const year = await FiscalYear.create({ orgId: s.orgId, name: '2023', startDate: new Date('2023-01-01'), endDate: new Date('2023-12-31'), status: 'locked' } as any)
+    const loose = await s.backup('2026-12-27')
+    const pack = async () => expect((await archiveFiscalYear(s.orgId, String(year._id))).status).toBe('packed')
+    await pack()
+    const unit = join(s.root, UNIT)
+    return { s, ids, loose, pack, unit, all: () => Promise.all(ids.map(id => s.opens(id).catch((e: Error) => `refused: ${e.message}`))) }
+  }
+
+  it('damaged on the disk: the papers come back loose and open, and a backup that has none of them is told', async () => {
+    const { s, ids, loose, unit, all } = await archived('broken-unit')
+    const packed = await s.backup()
+    writeFileSync(unit, readFileSync(unit).fill(0x41, 30, 60))
+    // A backup of the rows alone brings no file, and says how many documents are without one.
+    rmSync(join(bundleDir(s.orgId), readdirSync(bundleDir(s.orgId)).find(f => f.includes(NIGHT) && f.endsWith('.files.ndjson.zst'))!))
+    expect((await s.merged(packed)).without).toBe(3)
+    expect(await s.merged(loose)).toEqual(NONE)
+    expect(await all()).toEqual(['the first', 'the second', 'the third'])
+    expect(await s.merged(loose)).toEqual(NONE)
+    expect(s.names()).toEqual([UNIT, ...[1, 2, 3].map(n => `docs/${OLD}/invoicem_${n}.pdf`)])
+    // Another paper at the place of one is not its file.
+    writeFileSync(s.at(`${OLD}/invoicem_2.pdf`), 'another')
+    expect((await s.merged(packed)).without).toBe(1)
+    expect(await s.merged(loose)).toEqual({ ...NONE, own: 1 })
+    expect([await s.opens(ids[1]!), await s.pathOf(ids[1]!)]).toEqual(['the second', `${OLD}/invoicem_2-2.pdf`])
+  })
+
+  it('one paper in it damaged: that one comes, the others stay where they are', async () => {
+    const { s, loose, unit, all } = await archived('broken-paper')
+    const text = zstdDecompressSync(readFileSync(unit)).toString()
+    writeFileSync(unit, zstdCompressSync(Buffer.from(text.replace(Buffer.from('the second').toString('base64'), Buffer.from('the s?cond').toString('base64')))))
+    expect(await s.merged(loose)).toEqual(NONE)
+    expect(s.names()).toEqual([UNIT, `docs/${OLD}/invoicem_2.pdf`])
+    expect(await all()).toEqual(['the first', 'the second', 'the third'])
+  })
+
+  it('packed again without a paper that was removed: it comes back loose with its row', async () => {
+    const { s, ids, loose, pack, all } = await archived('packed-again')
+    await unarchiveUnit(s.orgId, String((await ArchiveUnit.findOne({ orgId: s.orgId }).lean())!._id))
+    const packed = await DocFile.findOne({ orgId: s.orgId, _id: ids[0] }).lean()
+    await s.remove(ids[0]!)
+    await pack()
+    // The row as a backup of the archived year has it: it says that its paper is in the archive.
+    const { archiveRef } = (await DocFile.findOne({ orgId: s.orgId, _id: ids[1] }).lean()) as any
+    await DocFile.collection.insertOne({ ...packed, archived: true, archiveRef } as any)
+    expect(await s.merged(loose)).toEqual(NONE)
+    expect(await all()).toEqual(['the first', 'the second', 'the third'])
+  })
+
+  it('damaged, and a backup that has the archive: the good one comes beside it, and the documents open from it', async () => {
+    const { s, unit, all } = await archived('unit-back')
+    const packed = await s.backup()
+    writeFileSync(unit, readFileSync(unit).fill(0x41, 30, 60))
+    expect(await s.merged(packed)).toEqual({ ...NONE, own: 1 })
+    expect(await all()).toEqual(['the first', 'the second', 'the third'])
+  })
+
+  it('is read once in a restore, however many documents it has', async () => {
+    const { s, loose, unit } = await archived('read-once')
+    const fs = await import('node:fs')
+    const streams = spyOn(fs, 'createReadStream')
+    try {
+      expect(await s.merged(loose)).toEqual(NONE)
+      expect(streams.mock.calls.filter(([p]) => String(p).replace(/\\/g, '/') === unit.replace(/\\/g, '/')).length).toBe(1)
+    } finally {
+      streams.mockRestore()
+    }
+  })
+})
+
+describe('a Replace whose files are not all good, or do not all come (#1812)', () => {
+  it('never writes a damaged file over the one that stands, and names it', async () => {
+    const s = await shop('bent')
+    const [good, corrected, lost] = [await s.store('invoicem_1.pdf', 'the good paper'), await s.store('invoicem_2.pdf', 'as it was'), await s.store('invoicem_3.pdf', 'lost since')]
+    const large = 'L'.repeat(9 * 1024 * 1024)
+    const big = await s.store('invoicem_4.pdf', large)
+    const source = await s.backup()
+    bend(s.orgId, ['the good paper', 'the g??d paper'], ['as it was', 'as ?t was'], ['lost since', 'l?st since'], [large, `?${large.slice(1)}`])
+    await s.store('invoicem_2.pdf', 'corrected')
+    rmSync(s.at(`${DAY}/invoicem_3.pdf`))
+    const { json } = await s.restore(source, 'replace')
+    expect([json.status, json.filesDamaged, json.filesDamagedNames, json.filesReplaced]).toEqual(['completed', 3, [1, 2, 4].map(n => `docs/${DAY}/invoicem_${n}.pdf`), undefined])
+    // The one with nothing here comes as it is, and is named as before.
+    expect(json.warnings.filter((w: string) => w.includes('checksum'))).toEqual([expect.stringMatching(/^1 restored files failed their checksum: .*invoicem_3/)])
+    expect(await s.opens(good)).toBe('the good paper')
+    expect(await s.opens(big)).toBe(large)
+    expect(await s.opens(corrected)).toBe('not its own: corrected')
+    expect(await s.opens(lost)).toBe('not its own: l?st since')
+    expect(readdirSync(bundleDir(s.orgId)).filter(f => f.endsWith('.part'))).toEqual([])
+    const back = await s.restore({ type: 'path', path: `safety/${json.safetyFilename}` }, 'replace')
+    expect([back.json.status, await s.opens(corrected)]).toEqual(['completed', 'corrected'])
+  }, 60_000)
+
+  /** Six documents corrected since the backup, and a restore whose disk takes no more after `after` files. */
+  async function stopped(slug: string, mode: 'merge' | 'replace', after: number) {
+    const s = await shop(slug)
+    const ids: string[] = []
+    for (let n = 1; n <= 6; n++) ids.push(await s.store(`invoicem_${n}.pdf`, `night ${n}`))
+    const source = await s.backup()
+    for (let n = 1; n <= 6; n++) mode === 'replace' ? await s.store(`invoicem_${n}.pdf`, `today ${n}`) : rmSync(s.at(`${DAY}/invoicem_${n}.pdf`))
+    const whole = await import('services/biz/backup/whole-file')
+    const open = whole.openPart
+    let opened = 0
+    const full = spyOn(whole, 'openPart').mockImplementation(async dir => {
+      if (++opened > after) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+      return open(dir)
+    })
+    try {
+      return { s, ids, source, json: (await s.restore(source, mode)).json }
+    } finally {
+      full.mockRestore()
+    }
+  }
+
+  it('that stops half way does not say that it is complete, says how many came, and its safety copy gives all back', async () => {
+    for (const after of [0, 4]) {
+      const { s, ids, json } = await stopped(`half-${after}`, 'replace', after)
+      expect([json.status, json.filesStopped, json.filesReplaced]).toEqual(['incomplete', { done: after, of: 6 }, after || undefined])
+      expect((await Promise.all(ids.map(s.opens))).filter(o => o.startsWith('night')).length).toBe(after)
+      const back = await s.restore({ type: 'path', path: `safety/${json.safetyFilename}` }, 'replace')
+      expect([back.json.status, await Promise.all(ids.map(s.opens))]).toEqual(['completed', [1, 2, 3, 4, 5, 6].map(n => `today ${n}`)])
+    }
+  }, 60_000)
+
+  it('a merge that stops says it too, and the next one brings the rest', async () => {
+    const { s, ids, source, json } = await stopped('half-merge', 'merge', 2)
+    expect([json.status, json.filesStopped, json.danglingFileCount]).toEqual(['incomplete', { done: 2, of: 6 }, 4])
+    expect(await s.merged(source)).toEqual(NONE)
+    expect(await Promise.all(ids.map(s.opens))).toEqual([1, 2, 3, 4, 5, 6].map(n => `night ${n}`))
+  })
+
+  it('a files bundle that does not read is told as none that came', async () => {
+    const s = await shop('no-read')
+    await s.store('invoicem_1.pdf', 'as it was')
+    const source = await s.backup()
+    writeFileSync(join(bundleDir(s.orgId), readdirSync(bundleDir(s.orgId)).find(f => f.endsWith('.files.ndjson.zst'))!), 'no such file')
+    const { json } = await s.restore(source, 'replace')
+    expect([json.status, json.filesStopped]).toEqual(['incomplete', { done: 0 }])
+  })
+})
+
+describe('the safety copies that can be restored (#1812)', () => {
+  it('are listed for who may restore, and for nobody else', async () => {
+    const s = await shop('listed')
+    const id = await s.store('invoicem_1.pdf', 'as it was')
+    const source = await s.backup()
+    expect(await s.read('/safety-copies')).toEqual({ status: 200, json: { copies: [] } })
+    await s.store('invoicem_1.pdf', 'corrected')
+    const first = (await s.restore(source, 'replace')).json
+    const second = (await s.restore(source)).json
+    const { json } = await s.read('/safety-copies')
+    expect(json.copies.map((c: any) => [c.filename, c.mode, c.files, c.by])).toEqual([[second.safetyFilename, 'merge', false, s.actor.email], [first.safetyFilename, 'replace', true, s.actor.email]])
+    expect((await s.restore({ type: 'path', path: json.copies[1].path }, 'replace')).json.status).toBe('completed')
+    expect(await s.opens(id)).toBe('corrected')
+    // One that is gone is not offered, nor one that no restore of this organisation recorded.
+    rmSync(join(bundleDir(s.orgId), 'safety', first.safetyFilename))
+    writeFileSync(join(bundleDir(s.orgId), 'safety', 'x-pre-restore-2026-12-01T00-00-00-000Z.ndjson.zst'), 'x')
+    expect((await s.read('/safety-copies')).json.copies.map((c: any) => c.filename)).not.toContain(first.safetyFilename)
+    expect((await s.read('/safety-copies')).json.copies.length).toBe(2)
+
+    const other = await shop('listed-other')
+    expect((await other.read('/safety-copies', s.orgId)).status).toBe(403)
+    // The Administrator without the owner's grant makes backups, and restores none.
+    for (const may of [{ caps: ['sales-docs.view'] }, { all: true, caps: [] }]) {
+      const one = await shop(`listed-${may.caps.length}`, may)
+      expect([(await one.read('/safety-copies')).status, (await one.read('/restores')).status]).toEqual([403, 403])
+    }
+  })
+
+  it('the copy that a restore did not end from stays, though five newer ones are there', async () => {
+    const s = await shop('source-stays')
+    const dir = join(bundleDir(s.orgId), 'safety')
+    mkdirSync(dir, { recursive: true })
+    const name = (n: number) => `x-pre-restore-2026-12-0${n}T00-00-00-000Z.ndjson.zst`
+    for (let n = 1; n <= 8; n++) writeFileSync(join(dir, name(n)), 'x')
+    for (const [n, status] of [[1, 'completed'], [2, 'running'], [3, 'rolled_back']] as const) await RestoreRun.create({ orgId: s.orgId, mode: 'replace', status, source: { type: 'path', filename: name(n) } } as any)
+    await pruneSafety(s.orgId)
+    expect(readdirSync(dir).sort()).toEqual([2, 3, 4, 5, 6, 7, 8].map(name))
   })
 })
 

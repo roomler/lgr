@@ -9,7 +9,7 @@ import { mongoose } from 'db/connection'
 import { config, nodeRole } from 'config'
 import { runBackupForOrg, toldRuns } from 'services/biz/backup/backup-runner.service'
 import { bundleDir, verifyBundle, BUNDLE_DATE_RE } from 'services/biz/backup/backup-bundle.service'
-import { admitUpload, uploadName, uploadStagingDir } from 'services/biz/backup/backup-uploads'
+import { admitUpload, safetyCopies, uploadName, uploadStagingDir } from 'services/biz/backup/backup-uploads'
 import { roomTold } from 'services/biz/backup/backup-status.service'
 import { asTold } from 'services/biz/backup/restore-alive'
 import { shownRuns } from 'services/biz/backup/restore-report'
@@ -735,6 +735,10 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     const runs = await shownRuns(orgId, newest.map(r => r._id))
     return { runs: (await asTold(runs)).map(r => forViewer(r, user, orgId)), total: runs.length }
   }, { isSignIn: true })
+
+  /** #1812: the safety copies that are there to be restored, for whoever may restore. One is restored as any backup is: inspected first. */
+  .get('/safety-copies', async ({ params: { orgId }, user, status }) =>
+    requireRestorer(user, orgId, status) ?? { copies: await safetyCopies(orgId) }, { isSignIn: true })
 
   /** One restore's full report: counts, clamps, dangling files, rollback state. */
   .get('/restore/:id', async ({ params: { orgId, id }, user, status }) => {

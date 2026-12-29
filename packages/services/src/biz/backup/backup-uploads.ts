@@ -87,7 +87,8 @@ export const SAFETY_KEPT = 5
 
 /**
  * Takes away an organisation's old safety copies, all but the newest, and as many again of those a restore needs that did not end
- * well: it stopped half way, or its way back failed, and a person restores that copy by hand.
+ * well: it stopped half way, or its way back failed, or not all its files came, and a person restores that copy. So too the copy that such
+ * a restore was made from (#1812): the person tries it again.
  */
 export async function pruneSafety(orgId: string): Promise<string[]> {
   const dir = join(bundleDir(orgId), 'safety')
@@ -95,7 +96,10 @@ export async function pruneSafety(orgId: string): Promise<string[]> {
   // Their name ends in the instant they were taken at, the same length in all of them.
   const old = copies.sort((a, b) => (a.slice(-STAMPED) < b.slice(-STAMPED) ? 1 : -1)).slice(SAFETY_KEPT)
   if (!old.length) return []
-  const needed = new Set(await RestoreRun.distinct('safetyFilename', { orgId, safetyFilename: { $in: old }, status: { $in: ['failed', 'running'] } }).exec())
+  const needed = new Set([
+    ...await RestoreRun.distinct('safetyFilename', { orgId, safetyFilename: { $in: old }, status: { $in: ['failed', 'running', 'incomplete'] } }).exec(),
+    ...await RestoreRun.distinct('source.filename', { orgId, 'source.filename': { $in: old }, mode: { $ne: 'inspect' }, status: { $in: ['failed', 'running', 'incomplete', 'rolled_back'] } }).exec(),
+  ])
   const kept = new Set(old.filter(f => needed.has(f)).slice(0, SAFETY_KEPT))
   const removed: string[] = []
   for (const f of old.filter(name => !kept.has(name))) {
@@ -109,6 +113,19 @@ export async function pruneSafety(orgId: string): Promise<string[]> {
     }
   }
   return removed
+}
+
+/** A safety copy a person can restore. `files`: it has those its restore wrote over, or was about to. `mode`: of the restore it was made before. */
+export interface SafetyCopy { filename: string; path: string; at: Date; mode: string; bundleDate?: string; by?: string; files: boolean }
+
+/** #1812: the safety copies that are there, the newest first: only those a restore of this organisation recorded. `path` is what a restore names as its source. */
+export async function safetyCopies(orgId: string): Promise<SafetyCopy[]> {
+  const there = new Set(await readdir(join(bundleDir(orgId), 'safety')).catch(() => /* it never restored */ [] as string[]))
+  const runs = await RestoreRun.find({ orgId, safetyFilename: { $in: [...there] } }, { safetyFilename: 1, mode: 1, startedAt: 1, bundleDate: 1, actorEmail: 1 }).sort({ startedAt: -1 }).lean().exec()
+  return runs.map(r => ({
+    filename: r.safetyFilename!, path: `safety/${r.safetyFilename}`, at: r.startedAt, mode: r.mode, bundleDate: r.bundleDate, by: r.actorEmail,
+    files: there.has(r.safetyFilename!.replace(/\.ndjson\.zst$/, FILES_END)),
+  }))
 }
 const STAMPED = '2026-01-01T00-00-00-000Z.ndjson.zst'.length
 
