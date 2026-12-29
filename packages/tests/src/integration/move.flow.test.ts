@@ -1556,7 +1556,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       // Said in the move's record and in the activation's audit entry.
       expect(await m.phase()).toMatchObject({ phase: 'active', keptFiles: { count: 1, folder } })
       const entry: any = await AuditLog.findOne({ orgId: m.orgId, entityType: 'org_move', entityName: `from lgrai.app, replacing the copy of the move back ${m.back}` }).lean()
-      expect(entry.changes.find((c: any) => c.field === 'files')).toMatchObject({ oldValue: `1 file with other bytes than lgrai.app's, kept in ${folder}`, newValue: "lgrai.app's bytes" })
+      expect(entry.changes.find((c: any) => c.field === 'files')).toMatchObject({ oldValue: expect.stringContaining(`1 file with other bytes than lgrai.app's, kept in ${folder}: docs/`), newValue: "lgrai.app's bytes" })
     }, 90_000)
 
     /** lgrai.app's files for `orgId`: a sidecar of the org's whole tree with each path's bytes. */
@@ -1639,7 +1639,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(record).toMatchObject({ phase: 'active', keptFiles: { count: 1, folder } })
       expect(record.takeOver).toBeUndefined()
       const entry: any = await AuditLog.findOne({ orgId: m.orgId, entityType: 'org_move', entityName: 'from lgrai.app' }).lean()
-      expect(entry.changes.find((c: any) => c.field === 'files')).toMatchObject({ oldValue: `1 file with other bytes than lgrai.app's, kept in ${folder}`, newValue: "lgrai.app's bytes" })
+      expect(entry.changes.find((c: any) => c.field === 'files')).toMatchObject({ oldValue: expect.stringContaining(`1 file with other bytes than lgrai.app's, kept in ${folder}: docs/`), newValue: "lgrai.app's bytes" })
     }, 120_000)
 
     // K7c: a move whose import fails after it kept files says what it kept, and nothing is removed from its folder.

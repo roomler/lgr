@@ -44,7 +44,7 @@
  *   trail. Legal numbering stays locked until a person records the last numbers here.
  * - **Aborted**: what was replaced is put back from the kept copy first, then the org is unfrozen.
  */
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import { mkdir, readdir, rm } from 'node:fs/promises'
 import type { mongo } from 'mongoose'
 import { config, nodeRole } from 'config'
@@ -56,7 +56,7 @@ import { recordAuditEntry } from '../audit-log.service.js'
 import { leaveTheRest, neverCut } from '../../scheduler/run-signal.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken, type NodeToken } from '../relay/outbox-worker.js'
-import { KEEPING_FILE, restoreFilesSidecar } from '../backup/backup-files.service.js'
+import { assertRoomForFiles, KEEPING_FILE, restoreFilesSidecar } from '../backup/backup-files.service.js'
 import { renameOnceFree } from '../backup/whole-file.js'
 import { forgetFeedCursors } from '../identity/identity-feed.service.js'
 import { applyCredentialChanges } from '../identity/onprem-credentials.service.js'
@@ -131,8 +131,8 @@ export interface Phase {
    * A failure or an abort gives the row back so, with a numbering lock on it. Absent: this move made the row.
    */
   rowBefore?: { epoch: number; since?: Date }
-  /** K7, a move from `imported` on, when it kept any: the files here whose other bytes lgrai.app's replaced, kept in `folder` (under the org's folder). */
-  keptFiles?: { count: number; folder: string }
+  /** K7, a move from `imported` on, when it kept any: the files here whose other bytes lgrai.app's replaced, kept in `folder` (under the org's folder). `names`: the first ones (#1812). */
+  keptFiles?: { count: number; folder: string; names?: string[] }
   /**
    * What the move waits on here. A move back's `draining`: lgrai.app's word. L7, a plain move whose half import could
    * not be removed: since when, and what failed, until a round removes it. #1681, a promotion's `fenced`: since when its
@@ -299,25 +299,22 @@ export const removeDownloads = (paths: Paths) => Promise.all([rm(paths.bundle, {
  */
 const keptFilesFolder = (m: MoveView) => `backups/moves/move-${m.id}.kept`
 /**
- * How many files a folder holds at any depth; none when it is not there. Counted, so a resumed import says them all.
+ * The files a folder holds at any depth, by their paths in it; none when it is not there. Read from it, so a resumed import says them all.
  * K7a: a copy that a stop left under its temporary name at the top is no kept file.
  */
-async function filesIn(dir: string, top = true): Promise<number> {
+async function filesIn(dir: string): Promise<string[]> {
   // No folder: this move kept nothing. A count is never a reason to fail an import that is already in.
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => /* nothing to count */ [])
-  let n = 0
-  for (const e of entries) {
-    if (top && e.name === KEEPING_FILE) continue
-    n += e.isDirectory() ? await filesIn(join(dir, e.name), false) : e.isFile() ? 1 : 0
-  }
-  return n
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => /* nothing to count */ [])
+  return entries.filter(e => e.isFile()).map(e => relative(dir, join(e.parentPath, e.name)).split(sep).join('/')).filter(path => path !== KEEPING_FILE).sort()
 }
+/** How many kept files a record says by name. */
+const KEPT_NAMED = 50
 
 /** K7b: what this move's folder keeps, read from it; nothing when it keeps no file, on the plain path and the take-over alike. */
 export async function keptOf(m: MoveView): Promise<Phase['keptFiles']> {
   const folder = keptFilesFolder(m)
-  const count = await filesIn(join(config.upload.dir, m.orgId, folder))
-  return count ? { count, folder } : undefined
+  const names = await filesIn(join(config.upload.dir, m.orgId, folder))
+  return names.length ? { count: names.length, folder, names: names.slice(0, KEPT_NAMED) } : undefined
 }
 
 /**
@@ -449,9 +446,11 @@ export async function sendCopied(call: Call, m: MoveView) {
   logger.info({ orgId: m.orgId, moveId: m.id, ok: answer?.ok !== false, mismatch: answer?.mismatch }, 'Move: lgrai.app answered the copy\'s digests')
 }
 
+/** #1812: which they are, as far as the record names them. */
+const namesOf = ({ count, names = [] }: NonNullable<Phase['keptFiles']>) => names.length ? `: ${names.join(', ')}${count > names.length ? ', …' : ''}` : ''
 /** What the org's own record says of the files whose other bytes lgrai.app's replaced. */
 const replacedFiles = (kept: Phase['keptFiles']) =>
-  kept?.count ? [{ field: 'files', oldValue: `${kept.count} ${kept.count === 1 ? 'file' : 'files'} with other bytes than lgrai.app's, kept in ${kept.folder}`, newValue: 'lgrai.app\'s bytes' }] : []
+  kept?.count ? [{ field: 'files', oldValue: `${kept.count} ${kept.count === 1 ? 'file' : 'files'} with other bytes than lgrai.app's, kept in ${kept.folder}${namesOf(kept)}`, newValue: 'lgrai.app\'s bytes' }] : []
 
 async function activate(m: MoveView, at: Phase) {
   const orgId = oid(m.orgId)
@@ -847,6 +846,9 @@ async function replaceHere(call: Call, m: MoveView, frozenAt: Date, already?: Ke
     if (!seal || !nodeId) throw new Error('this server has no seal key or node id yet')
     await download(call, `/api/node/v1/moves/${m.id}/bundle`, bundlePath, m.bundle!)
     await download(call, `/api/node/v1/moves/${m.id}/files`, filesPath, m.files!)
+    // #1812: before anything is replaced, and for the files it keeps too: a round without the room changes nothing.
+    const keepDiffering = join(config.upload.dir, m.orgId, keptFilesFolder(m))
+    await assertRoomForFiles(filesPath, m.orgId, { keepsReplaced: true, keptIn: keepDiffering })
     if (!kept) {
       // ⚠ Kept ONCE, before the first write: from then on the org here holds the copy's documents.
       const w = await writeMoveBundle(db, orgId, keptPath(m.orgId, m.id))
@@ -857,7 +859,7 @@ async function replaceHere(call: Call, m: MoveView, frozenAt: Date, already?: Ke
     await discardMoveImport(db, orgId)
     const imported = await importMoveBundle(db, orgId, bundlePath, { applyCredentials: items => applyCredentialChanges(items, seal, nodeId) })
     // #1804: a file here whose other bytes lgrai.app's replace is kept, as a move keeps it: it may be only here.
-    const files = await restoreFilesSidecar(filesPath, m.orgId, { keepDiffering: join(config.upload.dir, m.orgId, keptFilesFolder(m)) })
+    const files = await restoreFilesSidecar(filesPath, m.orgId, { keepDiffering, roomAsked: true })
     if (files.checksumFailures.length || files.refused.length || files.blocked.length || files.unreadable || files.cut) {
       throw new Error(`${files.checksumFailures.length + files.unreadable} files arrived damaged and ${files.refused.length + files.blocked.length} were refused${files.cut ? ', and their bundle was cut' : ''}`)
     }

@@ -5,7 +5,8 @@
  * (a document, an attachment, an earlier version, a year's archive) says where its file lies and what its checksum is. The rows are in
  * before the files, those that came back among them, so of each file of the backup it is asked which rows are of these bytes:
  *
- * - They lie where such a row says: nothing is to be done. So too when the document has moved since, or its year is archived.
+ * - They lie where such a row says: nothing is to be done. So too when the document has moved since, or its year is archived and that archive
+ *   holds them whole (#1812).
  * - Nothing lies there: they are put there, where the row says today.
  * - Something else lies there (another document has the name by now, or the file is damaged: it is not of the bytes its row names), or
  *   another row names that place for other bytes: they get the next free name (`scan-2.pdf`), and the row follows.
@@ -18,6 +19,7 @@ import { namesFrom, nameToo } from '../files/place-file.js'
 import { takeName } from '../files/settle-file.js'
 import { normalizeStored, resolveStored, toStored } from '../files/stored-path.js'
 import { shaOf, statOrNull } from './whole-file.js'
+import type { PapersIn } from './backup-files.service.js'
 
 /** A row that names a file. `stored`: its path as it stands in the row; `path`: in the stored form. */
 interface Row {
@@ -27,8 +29,8 @@ interface Row {
   path: string
   /** Empty for an attachment from before checksums were kept. */
   sha256: string
-  /** Of a document in a year's archive: the file of that archive. */
-  unit?: string
+  /** Of a document in a year's archive: the row of that archive. */
+  unit?: Row
   /** Of a document: the row of its upload, which names the same file. */
   upload?: string
 }
@@ -61,14 +63,14 @@ export class MergePlaces {
   private readonly read = new Map<string, string>()
 
   /** `placeFor`: the place on the disk of a path in the organisation's folder, or null where no restore writes. */
-  private constructor(private readonly orgId: string, private readonly placeFor: (path: string) => string | null) {}
+  private constructor(private readonly orgId: string, private readonly placeFor: (path: string) => string | null, private readonly papers: PapersIn) {}
 
-  static async of(orgId: string, placeFor: (path: string) => string | null): Promise<MergePlaces> {
-    const places = new MergePlaces(orgId, placeFor)
-    const units = new Map<string, string>()
+  static async of(orgId: string, placeFor: (path: string) => string | null, papers: PapersIn): Promise<MergePlaces> {
+    const places = new MergePlaces(orgId, placeFor, papers)
+    const units = new Map<string, Row>()
     for await (const u of ArchiveUnit.find({ orgId }, { path: 1, sha256: 1 }).lean().cursor()) {
       const row = u.path && places.add('unit', u._id, u.path, u.sha256)
-      if (row) units.set(String(u._id), resolveStored(row.path, orgId))
+      if (row) units.set(String(u._id), row)
     }
     for await (const d of DocFile.find({ orgId }, { currentPath: 1, currentChecksum: 1, fileId: 1, archived: 1, archiveRef: 1 }).lean().cursor()) {
       const row = places.add('document', d._id, d.currentPath, d.currentChecksum)
@@ -137,9 +139,9 @@ export class MergePlaces {
     return elsewhere.length ? 'same' : { first: abs, free: true, rows: [] }
   }
 
-  /** Whether one of the rows is a document's whose bytes are in the archive of its year, and that archive is here. */
+  /** Whether one of the rows is a document's whose bytes the archive of its year holds. Where that archive is, its row says: it may have come back beside the damaged one. */
   private async archived(rows: Row[]): Promise<boolean> {
-    for (const { unit } of rows) if (unit && (await statOrNull(unit))) return true
+    for (const { unit, sha256 } of rows) if (unit && (await this.papers(resolveStored(unit.path, this.orgId))).has(sha256)) return true
     return false
   }
 

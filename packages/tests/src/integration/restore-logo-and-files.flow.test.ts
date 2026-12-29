@@ -119,7 +119,7 @@ describe('a files bundle uploaded beside its backup', () => {
     // Another organisation's under this one's name.
     s.upload(s.files, join(uploadStagingDir(other.orgId), other.upload(other.files).slice('uploads/'.length)))
     const foreign = await restore(s, { type: 'upload', path }, { restoreFiles: true })
-    expect([foreign.status, s.about(foreign)]).toEqual(['completed', [expect.stringContaining('it is of another organisation than the backup')]])
+    expect([foreign.status, s.about(foreign)]).toEqual(['incomplete', [expect.stringContaining('it is of another organisation than the backup')]])
     expect(s.read(1)).toBeNull()
   })
 

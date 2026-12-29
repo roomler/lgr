@@ -1,6 +1,6 @@
 import { rolesFromSets } from 'migrations/migrations/0015-roles-from-sets'
 import { tokenize } from 'services/biz/auth.service'
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { describe, it, spyOn, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { createHash } from 'node:crypto'
@@ -24,6 +24,7 @@ import { abortMove, copied, copyFor, currentMove, moveTick, movesForNode } from 
 import { preflightReseed, startReseed } from 'services/biz/move/reseed.service'
 import { moveWorkerTick } from 'services/biz/move/move-worker.service'
 import { blobDir, blobPath } from 'services/biz/replication/mirror-blobs'
+import { uploadsDisk } from 'services/biz/backup/upload-disk'
 import { HOME_CACHE_MS } from 'db/home/home'
 import { handleUplinkClose, handleUplinkMessage, handleUplinkOpen } from '../../../api/src/websocket/uplink'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
@@ -439,10 +440,37 @@ describe("the server's side (FR-20.71)", () => {
     expect([readFileSync(at).equals(FILE), readFileSync(kept, 'utf8'), readFileSync(only, 'utf8')]).toEqual([true, 'as this server had it', 'only here'])
     m.lgrai.moves[0].state = 'done'
     await m.tick()
-    expect((await m.phase()).keptFiles).toEqual({ count: 1, folder })
+    const names = [relative(orgDir(m.orgId), at).replace(/\\/g, '/')]
+    expect((await m.phase()).keptFiles).toEqual({ count: 1, folder, names })
     const trail: any = await AuditLog.findOne({ orgId: m.orgId, entityType: 'org_move', entityName: 're-seeded from lgrai.app\'s copy' }).lean()
-    expect(trail.changes.find((c: any) => c.field === 'files')?.oldValue).toBe(`1 file with other bytes than lgrai.app's, kept in ${folder}`)
+    expect(trail.changes.find((c: any) => c.field === 'files')?.oldValue).toBe(`1 file with other bytes than lgrai.app's, kept in ${folder}: ${names[0]}`)
     expect(readFileSync(kept, 'utf8')).toBe('as this server had it')
+  }, 60_000)
+
+  // #1812
+  it('without the room for the files it keeps, a round replaces nothing, and the next one with room goes on', async () => {
+    const m = await onTheServer()
+    const at = join(config.upload.dir, m.rel)
+    mkdirSync(dirname(at), { recursive: true })
+    const mine = Buffer.alloc(8 * 1024 * 1024, 'm')
+    writeFileSync(at, mine)
+    const size = spyOn(uploadsDisk, 'size').mockImplementation(async () => 100 * 1024 * 1024)
+    // The database's part of such a disk is 10 MiB. The copy's own file is small: only the kept one needs more than the 4 MiB beside it.
+    const free = spyOn(uploadsDisk, 'free').mockImplementation(async () => 14 * 1024 * 1024)
+    try {
+      await m.tick()
+      await m.tick(2 * HOME_CACHE_MS + 1_000)
+      expect((await m.phase()).phase).toBe('frozen')
+      expect(readFileSync(at).equals(mine)).toBe(true)
+      expect(await db().collection('contacts').countDocuments({ orgId: m.orgId })).toBe(2)
+      free.mockImplementation(async () => 40 * 1024 * 1024)
+      await m.tick(2 * HOME_CACHE_MS + 2_000)
+      expect((await m.phase()).phase).toBe('reported')
+      expect(readFileSync(at).equals(FILE)).toBe(true)
+    } finally {
+      size.mockRestore()
+      free.mockRestore()
+    }
   }, 60_000)
 
   it('an aborted one gives the files back that it had replaced', async () => {
