@@ -117,11 +117,10 @@ export const INVOICE_LINE_COLUMNS: LineColumn[] = [
   { key: 'unit',        i18n: 'invoicing.unit',      defaultOn: true,                  width: '84px' },
   // the price picker icon + a combobox that shows the price to four decimals ("19.6000")
   { key: 'unitPrice',   i18n: 'invoicing.unitPrice', defaultOn: true,  align: 'end',  width: '168px' },
-  // discount is wired on the documents whose lines carry one: Invoice, the quotes (Proforma, Offer),
+  // discount is on every document type: Invoice, the quotes (Proforma, Offer), a supplier's bill (#1784),
   // the notes that correct an invoice (FR-22.4 — a note copies the invoice's discounted lines) and a
   // cash sale (owner, 2026-12-13: toggled on and off as on an invoice).
-  { key: 'discount',    i18n: 'invoicing.discount',  defaultOn: false, align: 'end',  width: '72px',
-    docs: ['invoice', 'proforma', 'offer', 'credit_note', 'debit_note', 'purchase_credit_note', 'purchase_debit_note', 'cash_sale'] },
+  { key: 'discount',    i18n: 'invoicing.discount',  defaultOn: false, align: 'end',  width: '72px' },
   { key: 'taxRate',     i18n: 'invoicing.taxRate',   defaultOn: false, align: 'end',  width: '100px' },
   { key: 'warehouse',   i18n: 'warehouse.warehouse', defaultOn: false,                 width: '150px' },
   // net line amount (qty × unit price, less the line discount) — the default money column,
@@ -209,7 +208,7 @@ function legacyLineOrder(catalog: readonly string[], saved: readonly string[]): 
  *
  * - The line columns' `{order, hidden}`: every column it knew (`LEGACY_LINE_KEYS`) and does not hide was shown,
  *   whatever its default (the old reading); a column added since starts as its default says (the codes, off). The
- *   older string[]: the shown keys.
+ *   older string[]: the shown keys. `addedSince`: a column that dialog did not list for this document type.
  * - The product columns' string[]: the shown ones. They stood after every line column, in catalog order, so with a
  *   line order saved they go after it; without one, the catalog's order already puts them there.
  */
@@ -218,6 +217,7 @@ export function migrateLineGridPref(
   productColumns: readonly LineGridColumn[],
   oldLine: unknown,
   oldProduct: readonly string[] | null,
+  addedSince: readonly string[] = [],
 ): LineGridPref | null {
   if (oldLine === null && oldProduct === null) return null
   const anchor = lineColumns[0]?.key
@@ -233,7 +233,7 @@ export function migrateLineGridPref(
     for (const col of lineColumns) note(col, shown.has(col.key))
   } else if (oldLine && typeof oldLine === 'object') {
     const hidden = new Set(strings((oldLine as { hidden?: unknown }).hidden))
-    for (const col of lineColumns) note(col, LEGACY_LINE_KEYS.has(col.key) ? !hidden.has(col.key) : col.defaultOn)
+    for (const col of lineColumns) note(col, LEGACY_LINE_KEYS.has(col.key) && !addedSince.includes(col.key) ? !hidden.has(col.key) : col.defaultOn)
     const saved = strings((oldLine as { order?: unknown }).order).filter((k) => lineKeys.includes(k))
     if (saved.length) pref.order = [...legacyLineOrder(lineKeys, saved), ...productColumns.map((c) => c.key)]
   }
@@ -463,6 +463,7 @@ function invoiceLineChoice(docType: InvoiceDocType, opts: UseInvoiceLineColumnsO
       productColumns,
       readJson(`lgr:invoice-line-cols:${userId()}:${orgId()}:${docType}`) ?? readJson(`lgr:invoice-line-cols:anon:${orgId()}:${docType}`),
       productColumns.length ? savedGRSelection(unwrap(opts.userId), unwrap(opts.orgId)) : null,
+      docType === 'purchase_invoice' ? ['discount'] : [], // #1784: the old dialog listed none on a bill
     ),
   }
 }

@@ -10,6 +10,7 @@ import { getRepos } from '../context.js'
 import { closedPeriodReason, ensureFiscalPeriod } from './accounting.service.js'
 import { nextJournalEntryNumber } from './journal-number.js'
 import { HALF_CENT, balanceProblem, baseTotals, documentBound, settledDifference, settleRounding, type BalanceLine } from './journal-balance.js'
+import { wholeDiscountOf } from 'config/document-discount'
 import { roundMoney } from 'config/pos-totals'
 import { documentRate } from 'config/document-rate'
 import { keptByMethod, posRowSign, type MethodTotals } from './cash-register/counting.js'
@@ -196,6 +197,13 @@ export async function createInvoiceJournalEntry(
     const lineAmount = (line.lineTotal || 0) - (line.taxAmount || 0)
     totalRevenue += lineAmount
     totalTax += (line.taxAmount || 0)
+  }
+
+  // #1784: a discount of the whole document is in its header alone, and its lines are before it: the net and the VAT are the
+  // document's. From the lines the entry did not balance and waited as a draft.
+  if (wholeDiscountOf(invoice)) {
+    totalTax = invoice.taxTotal || 0
+    totalRevenue = roundMoney(invoice.total - totalTax)
   }
 
   // For credit notes, reverse the direction

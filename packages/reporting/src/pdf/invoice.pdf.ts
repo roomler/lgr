@@ -9,6 +9,7 @@ import { GRID_CELL_PADDING_X, GRID_EDGE_PADDING_X, GRID_FIT_CLASS, GRID_GUTTER_P
 import { pageMargin } from './page-margins.js'
 import { formFootTemplate } from './page-foot.js'
 import { documentLineFigures } from 'config/line-amounts'
+import { discountRowsOf } from '../discount-rows.js'
 import { shownAmount } from 'config/money-sign'
 import { money, price, trimQty } from './line-format.js'
 import { PRINT_LINE_CSS, bandableKeys, printLineTableHtml, type PrintLinePlan, type PrintLineSpec } from './print-line-table.js'
@@ -379,6 +380,10 @@ export function buildInvoiceHtml(
   // A credit note's totals with their minus, as its page shows them (#1340, `config/money-sign`). „Словом" beside them
   // stays the words its form wrote: the amount, under the note's own title.
   const shown = (n: unknown) => money(shownAmount(inv.type, Number(n) || 0))
+  const off = discountRowsOf(inv)
+  const discountRows = off && `
+              <tr><td class="tk">${esc(L.discountTotal)}</td><td class="tv">${shown(-off.discount)} ${esc(cur)}</td></tr>
+              <tr><td class="tk">${esc(L.taxBase)}</td><td class="tv">${shown(off.taxBase)} ${esc(cur)}</td></tr>`
   const totals = `
     <table class="totals">
       <tr>
@@ -388,7 +393,7 @@ export function buildInvoiceHtml(
             <table class="tbox">
               <tr>
                 <td class="tk">${esc(L.subtotal)}</td><td class="tv">${shown(inv.subtotal)} ${esc(cur)}</td>
-              </tr>
+              </tr>${discountRows || ''}
               <tr><td class="tk">${esc(vatRateLabel)}</td><td class="tv">${shown(inv.taxTotal)} ${esc(cur)}</td></tr>
               <tr class="grand"><td class="tk">${esc(L.total)}</td><td class="tv">${shown(inv.total)} ${esc(cur)}</td></tr>
             </table>

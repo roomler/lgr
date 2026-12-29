@@ -33,6 +33,24 @@ describe('what a line costs after the discounts of its bill', () => {
     expect(prices({ lines, discountTotal: 0, ...at20(90) })).toEqual([undefined, undefined])
   })
 
+  it('lines that are net already and name the percent too: not taken off again (#1784, L1)', () => {
+    const lines = [{ quantity: 10, unitPrice: 5.4, discount: 10 }, { quantity: 1, unitPrice: 20 }]
+    expect(prices({ lines, ...at20(74) })).toEqual([undefined, undefined])
+    expect(prices({ lines, discountTotal: 6, ...at20(74) })).toEqual([undefined, undefined])
+    // The total takes it off: the prices are before it. And a bill that says no total: as its lines say.
+    expect(prices({ lines, discountTotal: 5.4, ...at20(68.6) })).toEqual([4.86, undefined])
+    expect(prices({ lines })).toEqual([4.86, undefined])
+  })
+
+  it('of the whole bill beside an advance taken off: the goods bear the discount, not the advance (#1784, L2)', () => {
+    const of = (advance: number, discount: number) =>
+      prices({ lines: [{ quantity: 10, unitPrice: 10 }, { quantity: 1, unitPrice: advance }], discountTotal: discount, ...at20(100 + advance - discount) })
+    expect(of(-95, 4)).toEqual([9.6, undefined])
+    expect(of(-50, 10)).toEqual([9, undefined])
+    expect(of(-90, 10)).toEqual([9, undefined])
+    expect(of(-12, 10)).toEqual([9, undefined])
+  })
+
   it('both: the line first, then the whole', () => {
     const bill = { lines: [{ quantity: 10, unitPrice: 10, discount: 20 }, { quantity: 10, unitPrice: 2 }], discountTotal: 30, ...at20(90) }
     expect(prices(bill)).toEqual([7.2, 1.8])

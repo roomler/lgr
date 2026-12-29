@@ -2586,6 +2586,8 @@
     "taxRate": "Данъчна ставка",
     "subtotal": "Междинна сума",
     "discountTotal": "Общо отстъпки",
+    "wholeDiscount": "Отстъпка от целия документ",
+    "wholeDiscountTooLarge": "Отстъпката е повече от стойността на редовете.",
     "taxTotal": "Общо ДДС",
     "taxTotalWithRate": "Общо ДДС ({rate}%)",
     "tree": {

@@ -16,7 +16,7 @@ import { DOCUMENT_CHANGED, DOCUMENT_CLAIMED, freezeRefusal, owedByMovingToDelive
 import { movesPrintedMoney } from '../cash-register/receipt-lines.js'
 import { originOf } from '../cash-register/register.service.js'
 import { DispatchInvoiceError, checkLinkedInvoiceEdit, isDispatchLinked } from '../dispatch-invoice.service.js'
-import { editedAmounts } from '../document-amounts.js'
+import { editedAmounts, leavesDiscountOut } from '../document-amounts.js'
 import { InvoiceWriteLost, updateInvoiceWithProductUpdates } from '../invoice-with-update.service.js'
 import { retakeDocumentPrices } from '../movement-prices.service.js'
 import { dueFollowsTotal, heldOn, isBeingVoided, issueLeaseFree, notBeingVoided, unclaimedDraft } from '../invoice-payment.js'
@@ -52,6 +52,16 @@ export interface UpdateRequest {
    * the device, which `services` does not.
    */
   finishInterrupted: () => Promise<unknown>
+}
+
+/**
+ * #1784: the edit comes from a page that does not know the document's discount, and would raise what is owed. In two
+ * languages: such a page was loaded before this code, so it has no words of its own and shows these.
+ */
+const DISCOUNT_LEFT_OUT = {
+  code: 'discount_left_out',
+  message: 'This document has a discount and the page did not send it, so nothing was saved. Reload the page and save again. / '
+    + 'Документът има отстъпка, а страницата не я изпрати, затова нищо не е записано. Презаредете страницата и запишете отново.',
 }
 
 /** Update a document. The answer is `{ invoice }`, or a `Refused` with the route's status and body. */
@@ -131,7 +141,10 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
     body.lines = body.lines.map((l: any) => ({ ...l, ...cashSaleLineAmounts(l, documentRoundsLines(existing)) }))
   }
   delete body.roundsLines // #1537: a document keeps the rule it was made with.
-  if (!existing.cashSaleRef?.cashSaleId) Object.assign(body, editedAmounts(existing, body))
+  if (!existing.cashSaleRef?.cashSaleId) {
+    if (leavesDiscountOut(existing, body)) return refuse(409, { ...DISCOUNT_LEFT_OUT })
+    Object.assign(body, editedAmounts(existing, body))
+  }
   // FR-23 §2.7: a printed receipt cannot change, so what it printed cannot either. Anything else
   // on the document stays editable, as on every other.
   const movesMoney = existing.direction === 'outgoing' && existing.status !== 'draft' && (movesPrintedMoney(existing, body) || correctsAnother(existing, body))
@@ -345,9 +358,11 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
 
   // #1365: the movements the document booked itself are booked again as its lines say now. The document is saved by now,
   // and what could refuse was refused above: a failure here is logged, and the next save of its lines puts it right.
-  // #1782: so is a received bill's whose header alone gave or took back a discount: its goods cost what it charges.
-  const discountEdited = !linesEdited && existing.status !== 'draft' && round2(updated?.discountTotal ?? 0) !== round2(existing.discountTotal ?? 0)
-  if ((linesEdited || discountEdited) && updated) {
+  // #1782: so is a received bill's whose header alone gave or took back a discount: its goods cost what it charges. And one
+  // whose rate or currency alone changed (#1784).
+  const costEdited = !linesEdited && existing.status !== 'draft' && round2(updated?.discountTotal ?? 0) !== round2(existing.discountTotal ?? 0)
+    || !linesEdited && existing.status !== 'draft' && (updated?.currency !== existing.currency || (updated?.exchangeRate || 1) !== (existing.exchangeRate || 1))
+  if ((linesEdited || costEdited) && updated) {
     await followDocumentStock(orgId, existing, updated, user.id)
       .catch(e => logger.error({ orgId, documentId: id, err: e?.message }, 'document-stock: the edited document\'s stock was not booked again'))
   }
