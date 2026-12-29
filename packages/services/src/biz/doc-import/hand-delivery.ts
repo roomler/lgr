@@ -86,6 +86,10 @@ export async function goodsByOther(orgId: string, movements: MappedMovement[], b
     if (right) return [right.m]
     const whole = rows.find(r => together(need, [r])), parts = whole ? [whole.m] : together(need, rows)
     if (parts) return parts
+    // As it came, and not as the paper says: a delivery that was short is entered by hand, and that is why its document is removed.
+    // One that shares fewer than half of the articles is another delivery. Those that brought most of them are named first.
+    const covered = [...need.keys()].filter(a => rows.some(r => (r.goods.get(a) ?? 0) > NEAR))
+    if (covered.length * 2 >= need.size) return [...rows].sort((a, b) => b.goods.size - a.goods.size).map(r => r.m)
   }
   return []
 }

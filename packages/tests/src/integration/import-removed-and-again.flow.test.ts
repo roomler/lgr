@@ -169,6 +169,10 @@ describe('undone by the removal, and the same goods in stock by another way', ()
     ['in two parts, after', PAPER, nothing, nothing, async (s) => { await byHand(s, 6); await byHand(s, 4) }],
     ['one part before and one after, and another delivery between', PAPER, s => byHand(s, 6), s => byHand(s, 5), s => byHand(s, 4)],
     ['a part by hand and the rest by a correction', PAPER, nothing, nothing, async (s) => { await correction(s, 4); await byHand(s, 6) }],
+    ['one piece short', PAPER, s => byHand(s, 9), nothing, nothing],
+    ['more of them than the paper says', PAPER, nothing, nothing, s => byHand(s, 11)],
+    ['two that do not make it up', PAPER, nothing, nothing, async (s) => { await byHand(s, 6); await byHand(s, 3) }],
+    ['one of its two articles, and less of the other', two, s => count(s, { Болт: 10, Гайка: -4 }), nothing, nothing],
     ['each article by a receipt of its own', two, nothing, nothing, async (s) => { await byHand(s, 10); await moved(s, 'Гайка', 4, { type: 'receipt', fromWarehouseId: undefined, toWarehouseId: s.warehouseId }) }],
   ] as Array<[string, Row[], Act, Act, Act]>) it(`${how}: asked, never ticked, and nothing is booked`, async () => {
     const s = await filesPage()
@@ -183,6 +187,30 @@ describe('undone by the removal, and the same goods in stock by another way', ()
     expect([again.said.ok, warningKey(again.said.error)?.key, await s.level(), (await s.doc(again.id)).status]).toEqual([false, 'goodsByOther', right, 'analyzed'])
     // A person who says that it is another delivery is heard.
     expect((await s.book([again.id], { allowDuplicate: true }))[0].ok).toBe(true)
+  })
+
+  // Such a paper is removed because the delivery was not what it says, and the goods are entered by hand as they came.
+  it('a long delivery entered as it came: asked while half of its articles or more came by hand, and the receipt with most of them is named first', async () => {
+    const s = await filesPage(), names = Array.from({ length: 20 }, (_, i) => `Артикул ${i + 1}`)
+    for (const name of names) await s.article(name, 3, 100)
+    const paper = receiptOf(N, names.map(name => [name, 10, 3])), { id } = await s.enter(paper)
+    await s.remove([id])
+    const enter = (lines: Array<[string, number]>) => byHand(s, 0, { lines: lines.map(([name, quantity]) => ({ productId: s.ids[name], quantity, unitCost: 3, totalCost: quantity * 3 })) })
+    const number = async (movement: string) => (await StockMovement.findById(movement).lean() as any).movementNumber as string
+    const asks = async (...by: string[]) => {
+      const again = await s.enter(paper), numbers = await Promise.all(by.map(number))
+      expect([again.row.recommended, key(again.said), await s.level(names[0])]).toEqual([false, [false, numbers.join(', '), 'goodsByOther'], [110, 3]])
+      await s.remove([again.id])
+    }
+    const one = await enter([[names[0]!, 10]])
+    const { row, said, id: booked } = await s.enter(paper)
+    expect([row.recommended, said.error]).toEqual([true, undefined])
+    await s.remove([booked])
+    const nine = await enter(names.slice(1, 10).map(name => [name, 9]))
+    await asks(nine, one)
+    await revert(s, nine)
+    await enter(names.slice(1, 9).map(name => [name, 10]))
+    expect((await s.enter(paper)).said.error).toBeUndefined()
   })
 
   it('the paper comes corrected, and what stands by hand is what it said before: asked', async () => {
@@ -213,10 +241,7 @@ describe('undone by the removal, and the same goods in stock by another way', ()
 
   // Nothing of these has the paper's goods in stock: it is booked, as it was before anybody asked.
   for (const [how, first, after, paper = PAPER] of [
-    ['a delivery of other quantities', s => byHand(s, 9), nothing],
-    ['two that do not make it up', nothing, async (s) => { await byHand(s, 6); await byHand(s, 3) }],
     ['a delivery of long before', async (s) => { const m: any = await StockMovement.findById(await byHand(s)); await StockMovement.collection.updateOne({ _id: m._id }, { $set: { createdAt: new Date(Date.now() - 200 * 86_400_000) } }) }, nothing],
-    ['a correction from before that took of another of its articles', s => count(s, { Болт: 10, Гайка: -4 }), nothing, [['Болт', 10, 3], ['Гайка', 4, 3]]],
     ['a count that found less', nothing, s => count(s, { Болт: -10 })],
     ['the paper of another number', nothing, async (s) => { expect((await s.enter(receiptOf('3000702999', PAPER))).said.ok).toBe(true) }],
     ['a bill that was voided: its goods are out again', nothing, async (s) => { const b = await bill(s); await s.call('POST', `/invoices/${b.said.id}/void`, { reason: 'x' }) }],

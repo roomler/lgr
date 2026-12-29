@@ -55,7 +55,8 @@ folder, a worktree, a plan), open it by hand before you change what it covers.**
   reversal, and only while everything that removal booked stands. `reversedBy` alone is not enough: a person's own revert is asked about. Before a paper is
   booked again, its goods by any other movement are asked about (`hand-delivery.ts#goodsByOther`). Loosen neither: each keeps a paper from being booked twice.
 - ⚠ **That look begins before the paper, not at its removal**: goods that a document doubled are why somebody removes it. It takes bills, corrections, counts and
-  parts together, from a week before the paper or its first booking. A count's line is the difference, signed, never the count: one that found any of them
+  parts together, from a week before the paper or its first booking, and asks from half of the paper's articles on, in any quantity (a short delivery is entered
+  as it came: by the piece alone, one bolt too few booked 20 articles twice). A count's line is the difference, signed, never the count: one that found any of them
   after the removal is asked about, whatever the quantity. Voided documents, sales and papers of another number are not.
 - ⚠ **A "replaced" file is ticked by itself only where a removal took the winner back** (`doc-pipeline.service.ts#replacedSince`): a bill or a till day is not looked for by its goods.
 - ⚠ **Never take a name that a row still has** (`settle-file.ts#leaveName`): two documents can be of equal bytes. `takeName` alone only for a name made just now.

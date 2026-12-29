@@ -39,7 +39,8 @@ earlier booking back, or replaced it, **MUST** be named to the person before any
 | sales invoice | not booked: the voided one keeps its number. Said before the removal, and at the import; it was the database's own error | refused, all equal |
 
 - **How far the look for the same goods goes.** From a week before the paper's day or its first booking, whichever is earlier, and no more than 90 days before the
-  booking. A movement counts by what it brought of the paper's articles, as the paper says them now or as it was booked; parts have to make up the paper to the piece. A count's line is the difference it found:
+  booking. A movement counts by what it brought of the paper's articles, as the paper says them now or as it was booked; parts that make up the paper to the piece are named alone. Else, others that brought at least half of its articles, in any quantity, are asked about too: a
+  delivery that was short is entered by hand as it came. A count's line is the difference it found:
   after the removal any of it is enough, since the shelf was counted. What a voided document moved, and what a sale moved, is nobody's delivery.
 - **A file that lost to a booking which was taken back since** can be ticked in the review. It is looked at as the review is read, so those from before are too. It
   is ticked by itself only where a removal took that booking back; where a person voided or changed it, the row says so (`replacedSince`).
