@@ -1,4 +1,6 @@
 import { afterAll, describe, expect, it } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { Vue, memoryStorage, mountRoutes, settle } from '../helpers/vue-harness'
 import en from '../../../ui-shared/src/locales/en.json'
 
@@ -10,7 +12,7 @@ const { useAppStore } = await import('ui-shared/stores/app.store')
 const { usePendingChangesStore } = await import('ui-shared/stores/pending-changes.store')
 const { useDocumentForm } = await import('../../../web/src/modules/invoicing/composables/document-form/useDocumentForm')
 const { DOCUMENT_CONFIGS } = await import('../../../web/src/modules/invoicing/composables/document-form/configs')
-const { keptDocumentType } = await import('../../../web/src/modules/invoicing/composables/document-form/kept-type')
+const { keptDocumentType, newDocumentType } = await import('../../../web/src/modules/invoicing/composables/document-form/kept-type')
 const vueI18n: any = await import(Bun.resolveSync('vue-i18n', Bun.resolveSync('ui-shared/package.json', import.meta.dir)))
 
 /**
@@ -37,14 +39,14 @@ httpClient.defaults.adapter = (async (config: any) => {
 afterAll(() => { httpClient.defaults.adapter = hadAdapter; storage.restore() })
 
 type Kept = { entityType: string; formData: Record<string, unknown> }
-/** The form of `docType` for a new document at `/new?<query>`, with `kept` in the panel as entry `e1`. */
+/** The form of `docType` for a new document at `/new?<query>` (`/doc/<id>` for a stored one), with `kept` in the panel as entry `e1`. */
 async function open(docType: string, query: string, kept?: Kept) {
   let doc: any
   const config = (DOCUMENT_CONFIGS as any)[docType]
   const Page = Vue.defineComponent({ setup() { doc = useDocumentForm(config); return () => null } })
   const empty = { render: () => null }
   const i18n = vueI18n.createI18n({ legacy: false, locale: 'en', messages: { en }, missingWarn: false, fallbackWarn: false })
-  const m = await mountRoutes([{ path: '/new', component: Page }, { path: '/:rest(.*)*', component: empty }], `/new${query}`, undefined, [i18n], (pinia) => {
+  const m = await mountRoutes([{ path: '/new', component: Page }, { path: '/doc/:id', component: Page }, { path: '/:rest(.*)*', component: empty }], query.startsWith('/') ? query : `/new${query}`, undefined, [i18n], (pinia) => {
     useAppStore(pinia).currentOrg = { id: 'org1', name: 'Fixture', slug: 'fixture' } as any
     const store = usePendingChangesStore(pinia)
     store.load('org1', 'u1')
@@ -113,6 +115,12 @@ describe('#1793: what the form shows of a kept document', () => {
     f.unmount()
   })
 
+  it('the next number of its series, as a new document\'s', async () => {
+    const f = await open('credit_note', '?restore=e1', { entityType: 'creditNote', formData: note() })
+    expect(f.doc.documentNumber.value).toBe('N-1')
+    f.unmount()
+  })
+
   it('a new note opened from its invoice still starts as that invoice', async () => {
     const f = await open('credit_note', '?relatedInvoiceId=inv1')
     expect(f.lines()).toEqual([['a', 10, 6], ['b', 2, 5]])
@@ -127,6 +135,16 @@ describe('#1793: kept before the deploy', () => {
     const typeOf = (entityType: string, direction: 'incoming' | 'outgoing') => keptDocumentType(kept(entityType)[0], direction)
     expect(['salesInvoice', 'creditNote', 'debitNote'].map(t => typeOf(t, 'outgoing'))).toEqual(['invoice', 'credit_note', 'debit_note'])
     expect(['purchaseInvoice', 'purchaseCreditNote', 'purchaseDebitNote'].map(t => typeOf(t, 'incoming'))).toEqual(['invoice', 'credit_note', 'debit_note'])
+  })
+
+  it('a new document is what its entry says, before its address; without an entry, what the address says', async () => {
+    const f = await open('credit_note', '', { entityType: 'creditNote', formData: note() })
+    const asks = (query: object) => newDocumentType(query, 'outgoing')
+    expect([{ restore: 'e1' }, { restore: 'e1', type: 'invoice' }, { type: 'debit_note' }, { restore: 'gone', type: 'debit_note' }, {}].map(asks)).toEqual(['credit_note', 'credit_note', 'debit_note', 'debit_note', ''])
+    f.unmount()
+    for (const [view, direction] of [['InvoiceFormView', 'outgoing'], ['PurchaseInvoiceFormView', 'incoming']]) {
+      expect(readFileSync(join(import.meta.dir, `../../../web/src/modules/invoicing/views/${view}.vue`), 'utf8')).toContain(`const q = newDocumentType(route.query, '${direction}')`)
+    }
   })
 
   it('an entry of the other side, of another form or of none says nothing', () => {
@@ -146,9 +164,9 @@ describe('#1793: kept before the deploy', () => {
     }
   })
 
-  it('an invoice, and a note, are not', async () => {
-    for (const [docType, entityType, over] of [['invoice', 'salesInvoice', { relatedInvoiceId: '' }], ['credit_note', 'creditNote', {}]] as const) {
-      const f = await open(docType, '?restore=e1', { entityType, formData: note(over) })
+  it('an invoice, a note, and an invoice that is stored are not', async () => {
+    for (const [docType, entityType, over, at] of [['invoice', 'salesInvoice', { relatedInvoiceId: '' }, ''], ['credit_note', 'creditNote', {}, ''], ['invoice', 'salesInvoice', {}, '/doc/inv2']] as const) {
+      const f = await open(docType, `${at}?restore=e1`, { entityType, formData: note(over) })
       expect(f.doc.keptFromNote.value).toBe(false)
       f.unmount()
     }

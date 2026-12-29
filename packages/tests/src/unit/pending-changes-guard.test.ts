@@ -445,6 +445,18 @@ describe('a move onto another record under the same route is a leave (#1274)', (
       h.unmount()
     })
 
+    it('with the question answered for good, and by the form that was itself restored from it: it stays too', async () => {
+      localStorage.setItem('lgr_pending_changes_no-org_anon', JSON.stringify([kept('e1', 'Kept')]))
+      localStorage.setItem('lgr:pending-changes:dialog-ack:anon', 'true')
+      const h = await openForm('/items/new?restore=e1')
+      await settle()
+      h.form.name = 'Kept, changed'
+      expect(await moveTo(h, '/items/new?restore=e1')).toEqual({ asked: false, moved: true })
+      expect(names(h)).toEqual([['new', 'Kept, changed'], ['e1', 'Kept']])
+      h.unmount()
+      localStorage.clear()
+    })
+
     it('from another page of the module too: a leave does not drop the entry that is asked for', async () => {
       const h = await openForm('/items/new')
       h.store.load('no-org', 'anon')

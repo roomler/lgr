@@ -31,8 +31,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DocumentForm from '../components/document-form/DocumentForm.vue'
 import { DOCUMENT_CONFIGS } from '../composables/document-form/configs'
 import { useDocumentRouteKey } from '../composables/document-form/useDocumentRouteKey'
-import { keptDocumentType } from '../composables/document-form/kept-type'
-import { keptEntry } from 'ui-shared/composables/usePendingChanges'
+import { newDocumentType } from '../composables/document-form/kept-type'
 import { handOverDocument, takeHandedDocument } from '../composables/document-form/document-preread'
 import type { DocType } from '../composables/document-form/types'
 import { getDocument } from '../api/documents'
@@ -56,7 +55,7 @@ const ready = ref(false)
 
 function typeFromQuery(): PurchaseApiType {
   // #1793: a kept document is what its entry says, though its address may not.
-  const q = keptDocumentType(keptEntry(route.query.restore), 'incoming') || String(route.query.type || '')
+  const q = newDocumentType(route.query, 'incoming')
   return (TYPES as string[]).includes(q) ? (q as PurchaseApiType) : 'invoice'
 }
 
