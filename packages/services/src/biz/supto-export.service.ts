@@ -13,6 +13,7 @@ import { UNPROVED_STORNO_STATES, receiptTookMoney, refundGaveMoney, stornoUnprov
 import { originOf } from './cash-register/register.service.js'
 import { Invoice, User } from 'db/models'
 import { roleDisplaysOf } from './identity/session.service.js'
+import { BOOKED_MOVEMENT_STATUSES } from './movement-prices.service.js'
 
 /**
  * The period the tables cover, from the query's `dateFrom` / `dateTo` (FR-21 B-7).
@@ -132,12 +133,20 @@ export async function exportCancelledSales(filters: SuptoExportFilters, _repos?:
   return tillRows(filters, t => t.status === 'cancelled' && !claimed.has(String(t._id)), false)
 }
 
+/**
+ * #1775: a receipt somebody is still writing is no delivery. ⚠ A cancelled one (a draft given up, it moved nothing) still
+ * stands in 18.6 and 18.7: the ordinance does not say, so it is the owner's to rule. A receipt that was booked and undone
+ * afterwards stays `completed`, and stands.
+ */
+const NOT_A_DRAFT = { $ne: 'draft' }
+
 /** 18.6 — Delivery summary (incoming stock movements) */
 export async function exportDeliverySummary(filters: SuptoExportFilters, repos?: RepositoryRegistry) {
   const r = repos ?? getRepos()
   const query: any = {
     orgId: filters.orgId,
     type: 'receipt',
+    status: NOT_A_DRAFT,
     date: { $gte: filters.dateFrom, $lte: filters.dateTo },
   }
   if (filters.warehouseId) query.toWarehouseId = filters.warehouseId
@@ -160,6 +169,7 @@ export async function exportDeliveryDetails(filters: SuptoExportFilters, repos?:
   const query: any = {
     orgId: filters.orgId,
     type: 'receipt',
+    status: NOT_A_DRAFT,
     date: { $gte: filters.dateFrom, $lte: filters.dateTo },
   }
   if (filters.warehouseId) query.toWarehouseId = filters.warehouseId
@@ -189,6 +199,8 @@ export async function exportStockMovementSummary(filters: SuptoExportFilters, re
   const mvFilter: any = {
     orgId: filters.orgId,
     date: { $gte: filters.dateFrom, $lte: filters.dateTo },
+    // #1775: the turnover stands beside the stock, so it counts what moved it: a draft and a cancelled one did not.
+    status: { $in: BOOKED_MOVEMENT_STATUSES },
     // A record-only movement repeats goods another movement moved (FR-21.4).
     recordOnly: { $ne: true },
   }
