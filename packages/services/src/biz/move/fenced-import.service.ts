@@ -605,10 +605,11 @@ async function importDocument(ctx: Ctx, coll: string, doc: Doc, apart: Apart | n
   if (gone) return gone
   if (rel) {
     const came = apart?.carried.get(rel)
+    const conflict = skipped('file_conflict', `${rel} holds other bytes on lgrai.app`)
     if (existsSync(resolveStored(rel, ctx.orgId))) {
-      if (came && !(await inPlace(came, ctx.orgId))) return skipped('file_conflict', `${rel} holds other bytes on lgrai.app`)
+      if (came && !(await inPlace(came, ctx.orgId))) return conflict
     } else if (apart && came) {
-      await intoPlace(apart, came, ctx.orgId)
+      if (!(await intoPlace(apart, came, ctx.orgId))) return conflict
     } else {
       note = 'without_file'
     }

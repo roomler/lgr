@@ -41,10 +41,12 @@ folder, a worktree, a plan), open it by hand before you change what it covers.**
   upload root is missing). It repoints a `File` row the inbox move left behind to its document, and LISTS rows
   with no bytes and no document, never deletes them.
 
-- ⚠ **An upload never writes over a file that stands** (`doc-store.service.ts#placeNew`, #1766): it is made under a name of its own and linked to its
-  place, which fails where a file is. What stands there is moved among the versions first, and its rows with it (`setAside`). A `rename` or a
-  `Bun.write` onto the place left the bytes of one upload under the row of another. A document is never matched by its file name alone: scans share names.
-  Not so yet: the move after OCR (`moveToDateFolder`) is a `rename` onto the day's folder, over a file of the same name there.
+- ⚠ **No stored file is ever put over one that stands** (`files/place-file.ts`, #1766, #1797): it gets its place by a link, which fails where a file is, or
+  the next free name (`scan-2.pdf`), and its rows name what it got. Two papers often have one name, and a `rename` or a `Bun.write` onto it
+  left one paper under both rows. A name is not a paper: match by checksum or id, in an archive unit too, never by day and file name.
+- ⚠ **A move is a second name, then the rows, then the first name goes** (`doc-store.service.ts#moveToDateFolder`): a server that ends in between leaves a
+  row that opens its paper. After the row is written, ask that the file there is still yours (`fileAt`): an upload can have put it aside before a row
+  named it. Write a path into a row by its old path, never by `save()` of a document read before.
 
 - ⚠ **Once 0003 has run, roll back only to a release that has #177's readers.**
 

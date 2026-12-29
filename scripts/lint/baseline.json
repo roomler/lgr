@@ -496,7 +496,7 @@
     "lgr/no-as-any": 18
   },
   "packages/services/src/biz/files/doc-store.service.ts": {
-    "lgr/no-as-any": 5
+    "lgr/no-as-any": 4
   },
   "packages/services/src/biz/fiscal-presence.service.ts": {
     "lgr/no-as-any": 1

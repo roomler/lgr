@@ -18,11 +18,11 @@ import { File as FileModel } from 'db/models'
 import { ocrExtract, ocrDraft } from 'services/biz/doc-import/ocr-client'
 import { toStored } from 'services/biz/files/stored-path'
 import { createDraftInvoice, convertDraftInvoice } from '../lib/bill-import.js'
-import { containedJoin, stampedUploadPath } from 'services/biz/files/safe-path'
+import { placeStamped } from 'services/biz/files/place-file'
+import { containedJoin } from 'services/biz/files/safe-path'
 import { documentRefusal, mayRead } from 'services/biz/doc-import/target-access'
 import { orderLinkRefusal } from 'services/biz/document/document-checks'
 import { getRepos } from 'services/context'
-import { mkdirSync, writeFileSync } from 'node:fs'
 
 export const billImportController = new Elysia({ prefix: '/org/:orgId/bills/import' })
   .use(AppAuthService)
@@ -44,14 +44,12 @@ export const billImportController = new Elysia({ prefix: '/org/:orgId/bills/impo
       }
       if (!files.length) return status(400, { message: 'No PDF files provided' })
       const dir = containedJoin(config.upload.dir, orgId, 'bill-ocr')
-      mkdirSync(dir, { recursive: true })
 
       const results: any[] = []
       for (const f of files) {
         const buf = Buffer.from(await f.arrayBuffer())
         // ⚠ `f.name` is the caller's: a path in it must never reach the filesystem.
-        const storagePath = stampedUploadPath(dir, f.name)
-        writeFileSync(storagePath, buf)
+        const storagePath = await placeStamped(dir, f.name, buf)
         let extract: { text: string; method: string; pages: number } | undefined
         let error: string | undefined
         try {

@@ -39,8 +39,8 @@ import { movementWarehouseRefusal } from 'config/movement-warehouses'
 import { movementExternalSides } from 'services/biz/external-warehouses'
 import { documentRefusal, mayRead, mayReadMovements, targetRefusal } from 'services/biz/doc-import/target-access'
 import type { ImportTarget } from 'services/biz/doc-import/types'
-import { containedJoin, stampedUploadPath } from 'services/biz/files/safe-path'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { placeStamped } from 'services/biz/files/place-file'
+import { containedJoin } from 'services/biz/files/safe-path'
 
 const TARGETS = ['sales_invoice', 'bill', 'cash_sale', 'movement'] as const
 
@@ -97,14 +97,12 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
       const forceOcr = String((body as any)?.forceOcr ?? '') === 'true'
 
       const dir = containedJoin(config.upload.dir, orgId, 'doc-import')
-      mkdirSync(dir, { recursive: true })
 
       const results = await mapWithConcurrency(files, EXTRACT_CONCURRENCY, async (f) => {
         const kind = fileKind(f.name)
         const buf = Buffer.from(await f.arrayBuffer())
         // ⚠ `f.name` is the caller's: a path in it must never reach the filesystem.
-        const storagePath = stampedUploadPath(dir, f.name)
-        writeFileSync(storagePath, buf)
+        const storagePath = await placeStamped(dir, f.name, buf)
 
         let text = ''
         let method: string | undefined
