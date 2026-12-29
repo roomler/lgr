@@ -8,6 +8,7 @@ import { getRepos } from '../context.js'
 import { confirmMovement, costsAt, MovementClaimedError, unclaimedMovement } from './warehouse.service.js'
 import { loadAllocationSupply } from './reservation.service.js'
 import { restoreCostLayers } from './costing.service.js'
+import { netPriceOf } from './bill-net-price.js'
 import { createNumberedMovement } from './movement-number.js'
 import { movementLineValue, movementTotal, orgRoundsLines } from './line-rounding.js'
 import { exchangeRateFor } from './cash-register/mapping.js'
@@ -568,6 +569,8 @@ export interface InvoiceStockOptions {
    * books, as every other caller wants.
    */
   resume?: boolean
+  /** The whole document, where the one booked holds only a part of its lines: a discount of the whole bill is spread over all (#1782). */
+  whole?: IInvoice
 }
 
 /** A movement the stock already holds: `confirmMovement` leaves `completed`, older paths `confirmed`. */
@@ -619,8 +622,8 @@ function bookedAt(m: Pick<IStockMovement, 'lines'> | undefined, productId: strin
 }
 
 /**
- * What a received line's goods are worth, where the line's price does not say it as it stands: the price in the org's
- * currency (`costRateOf`); and of a line whose document printed no price (#1580) what `costsAt` answers, the average the
+ * What a received line's goods are worth, where the line's price does not say it as it stands: what the bill charges once
+ * its discounts are off (#1782, `bill-net-price`), in the org's currency (`costRateOf`); and of a line whose document printed no price (#1580) what `costsAt` answers, the average the
  * article has there, else its purchase price, so that such a line moves no average. With neither it comes in at 0, which
  * the import's review asked a person about (`doc-import/bill-costs`). The bill keeps its 0: it is what the supplier charges.
  *
@@ -629,13 +632,18 @@ function bookedAt(m: Pick<IStockMovement, 'lines'> | undefined, productId: strin
  */
 export async function receiptCostOf(bill: IInvoice, byWarehouse: Map<string, IInvoice['lines']>, r: RepositoryRegistry, { session, booked }: { session?: ClientSession; booked?: Map<string, IStockMovement> } = {}): Promise<(l: IInvoiceLine, warehouseId: string) => { resolvedUnitCost?: number }> {
   const rate = await costRateOf(bill)
+  const net = netPriceOf(bill)
   const costs = new Map<string, Map<string, number>>()
   for (const [warehouseId, lines] of byWarehouse) {
     const open = lines.filter(lacksPrice)
     if (open.length) costs.set(warehouseId, await costsAt(String(bill.orgId), warehouseId, open.map(l => l.productId), r, session))
   }
   return (l, warehouseId) => {
-    const cost = lacksPrice(l) ? bookedAt(booked?.get(warehouseId), String(l.productId)) ?? costs.get(warehouseId)?.get(String(l.productId)) : rate !== 1 ? roundPrice((Number(l.unitPrice) || 0) * rate) : undefined
+    const said = () => {
+      const price = net(l)
+      return price === undefined && rate === 1 ? undefined : roundPrice((price ?? (Number(l.unitPrice) || 0)) * rate)
+    }
+    const cost = lacksPrice(l) ? bookedAt(booked?.get(warehouseId), String(l.productId)) ?? costs.get(warehouseId)?.get(String(l.productId)) : said()
     return cost === undefined ? {} : { resolvedUnitCost: cost }
   }
 }
@@ -690,7 +698,7 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
   const comesBackAt = movementType === 'return' && stockSide === 'to' ? await returnCostOf(invoice, r) : null
 
   const rounds = await orgRoundsLines(orgId) // #1537
-  const receivedAt = movementType === 'receipt' ? await receiptCostOf(invoice, byWarehouse, r, { session }) : null
+  const receivedAt = movementType === 'receipt' ? await receiptCostOf(opts?.whole ?? invoice, byWarehouse, r, { session }) : null
   const booked: IStockMovement[] = []
   // Its reads (`comesBackAt`) are outside the session, so they may run at once.
   for (const [warehouseId, lines] of byWarehouse) {

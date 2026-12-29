@@ -4,6 +4,7 @@ import { getRepos } from '../../context.js'
 import { documentStockLines, orgAllowsNegativeStock, returnCostOf, stockKindOf, validateStockAvailability, createInvoiceStockMovement, receiptCostOf } from '../invoicing.service.js'
 import { IMPORT_MARKER, editBookedMovement, type EditedLine } from '../movement-edit.service.js'
 import { revertMovement } from '../movement-revert.service.js'
+import { discountMoved } from '../bill-net-price.js'
 import { isSupplierBill } from '../bill-stock-receipt.service.js'
 import { receiptsOverlapping } from '../receipt-bill.service.js'
 import { logger } from '../../logger/logger.js'
@@ -27,7 +28,9 @@ import { logger } from '../../logger/logger.js'
  *   without a warehouse, an external warehouse, an imported line without an article) and, where the org does not allow
  *   negative stock, goods the warehouse does not hold.
  * - **What is compared.** A dispatch's or return's quantities by article; a receipt's quantities and costs, which are its
- *   prices. A price changed on an invoice moves no goods and books nothing again.
+ *   prices and its discounts (#1782). A price changed on an invoice moves no goods and books nothing again.
+ *   ⚠ A discount is compared with the document as it was, not with its movement: goods booked before a discount counted
+ *   keep their cost on a save that changes nothing.
  */
 
 /** Statuses whose stock is not the document's any more, or never was. */
@@ -165,7 +168,7 @@ export async function stockFollowSteps(orgId: string, before: IInvoice, after: I
   for (const [warehouseId, m] of booked) {
     const lines = target.get(warehouseId)
     if (!lines?.length) steps.push({ warehouseId, movementNumber: m.movementNumber, action: 'revert', was: quantitiesOf(m.lines), now: {} })
-    else if (keyOf(lines, withCost) !== keyOf(m.lines, withCost)) steps.push({ warehouseId, movementNumber: m.movementNumber, action: 'edit', was: quantitiesOf(m.lines), now: quantitiesOf(lines) })
+    else if (keyOf(lines, withCost) !== keyOf(m.lines, withCost) || (withCost && discountMoved(before, after, warehouseId))) steps.push({ warehouseId, movementNumber: m.movementNumber, action: 'edit', was: quantitiesOf(m.lines), now: quantitiesOf(lines) })
   }
   for (const [warehouseId, lines] of target) if (!booked.has(warehouseId)) steps.push({ warehouseId, action: 'book', was: {}, now: quantitiesOf(lines) })
   return steps
@@ -206,20 +209,21 @@ export async function followDocumentStock(orgId: string, before: IInvoice, after
       if (reverted) done.reverted.push(m.movementNumber)
       continue
     }
-    if (keyOf(lines, withCost) === keyOf(m.lines, withCost)) continue
+    const recost = withCost && discountMoved(before, after, warehouseId)
+    if (!recost && keyOf(lines, withCost) === keyOf(m.lines, withCost)) continue
     const edited: EditedLine[] = await Promise.all(lines.map(async l => ({
       productId: String(l.productId),
       quantity: Number(l.quantity),
       unitCost: Number(l.unitPrice) || 0,
       ...(comesBackAt ? { resolvedUnitCost: await comesBackAt(String(l.productId), warehouseId) } : receivedAt?.(l, warehouseId)),
     })))
-    const saved = await editBookedMovement(orgId, String(m.id), { lines: edited }, userId, { forDocument: String(after.id) }, r)
+    const saved = await editBookedMovement(orgId, String(m.id), { lines: edited }, userId, { forDocument: String(after.id), recost }, r)
     if (saved) done.edited.push(m.movementNumber)
   }
   for (const [warehouseId, lines] of target) {
     if (booked.has(warehouseId)) continue
     // Checked before the document was written (`documentStockRefusal`); what a warehouse lacks now is let below zero.
-    const made = await createInvoiceStockMovement({ ...after, lines }, userId, r, { allowNegative: true })
+    const made = await createInvoiceStockMovement({ ...after, lines }, userId, r, { allowNegative: true, whole: after })
     done.booked.push(...made.map(x => x.movementNumber))
   }
   if (done.edited.length || done.reverted.length || done.booked.length) {

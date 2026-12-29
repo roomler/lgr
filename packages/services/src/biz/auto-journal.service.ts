@@ -413,7 +413,9 @@ export async function createMovementValuationEntry(
     totalCost = await costOfSoldGoods(orgId, movement.fromWarehouseId || movement.toWarehouseId, lines, repos)
   } else {
     for (const line of lines) {
-      totalCost += (line.resolvedUnitCost || line.unitCost || 0) * (line.quantity || 0)
+      // ⚠ Goods a bill gives free (a discount of 100 %, #1782) came in at 0, not at the price before the discount.
+      const cost = movement.type === 'receipt' ? line.resolvedUnitCost ?? line.unitCost : line.resolvedUnitCost || line.unitCost
+      totalCost += (cost || 0) * (line.quantity || 0)
     }
   }
   totalCost = Math.round(totalCost * 100) / 100

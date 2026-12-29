@@ -1616,3 +1616,25 @@ or deleted; a supplier's documents keep working as before.
 - The importer books such a note as a `transfer` out of the warehouse, and an invoice made from a movement's page takes a
   `dispatch` alone: from an imported note the next invoice is the imported one.
 - Tests: `integration/doc-conversion.flow.test.ts`.
+
+## The goods of a bill come in at what it charges, its discounts off (2026-12-29, #1782)
+
+- ⚠ **What bought goods cost is `bill-net-price#netPriceOf(bill)(line)`, never a bill line's `unitPrice`**: the line's own
+  discount, and one of the whole bill (what `discountTotal` holds beyond the lines' own, where the bill's total takes it),
+  spread over all its lines by their worth. Its readers: `receiptCostOf`, `applyLinkedBillPrices`, the supplier facts. It
+  answers undefined where no discount touches the line, and then the price stands to its last digit. ⚠ Ask it with the
+  whole bill, never a part of its lines (`createInvoiceStockMovement`'s `whole`).
+- ⚠ **Never take a discount off an imported line**: the import worked it into the price (`discount: 0`, no `discountTotal`).
+- ⚠ **An edit that only gives or takes back a discount books the goods again** (`discountMoved`, `editBookedMovement`'s
+  `recost`: the movement's own columns read the same). It is told from the bill as it was, not from the movement, so a save
+  that changes nothing moves no average. A bill made from receipts re-costs nothing (D-2).
+- Until this a bill's goods came in at the price before its discount: 10 % off 6.00 came in at 6.00, and the average, the
+  value of the stock and the profit followed. No bill of either live shop had a discount, so nothing stored was changed.
+- **A cent of rounding** between the lines and the net the bill charges goes onto the discounted lines, so the valuation
+  entry is the payable's net to the cent. Without a discount every figure is what it was, to the last digit.
+- **Free goods** (100 % off) come in at 0 in the books too: the entry read a cost of 0 as none and took the price.
+- The bill, its print and the movement's `unitCost` and `totalCost` keep the price before the discount, and what reads
+  those columns (the product ledger, the purchases report) shows it.
+- A discount typed as a line below zero is not told from an advance, and touches no cost.
+- Tests: `integration/bill-discount-cost.flow.test.ts`, `unit/bill-net-price.test.ts`, and an imported bill's in
+  `integration/import-bill-no-price.flow.test.ts`.

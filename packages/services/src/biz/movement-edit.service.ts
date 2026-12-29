@@ -111,6 +111,8 @@ export interface BookedMovementEditOptions {
    * stays as posted, as the document's own does after an edit (`invoicing.md`, Draft+Issued Invoice Numbering).
    */
   forDocument?: string
+  /** #1782: with `forDocument`, what the goods cost moved (a discount of their bill) though the lines read the same: booked again. */
+  recost?: boolean
 }
 
 /** The marker an import writes into `notes` (`doc-import`), which is also what keeps it from booking a document twice. */
@@ -343,7 +345,7 @@ export async function editBookedMovement(
         l.totalCost = round2(Number(l.quantity) * l.unitCost)
       }
     }
-    const linesChanged = lineKey(lines) !== lineKey(original.lines.map(cleanLine))
+    const linesChanged = opts.recost === true || lineKey(lines) !== lineKey(original.lines.map(cleanLine))
     const restock = sidesChanged || linesChanged
 
     if (original.inventoryCountId && sidesChanged) {

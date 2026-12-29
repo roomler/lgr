@@ -111,6 +111,8 @@ export interface IStockMovement extends TenantEntity {
 
 ## Costs between two of the org's own warehouses
 
+Goods a bill brings in arrive at what the bill charges for them, its discounts off (`resolvedUnitCost`, #1782); the line's `unitCost` and `totalCost` keep the price before the discount.
+
 A movement that books both sides (a transfer between two warehouses that keep stock) moves goods that are already valued (#778). On confirm the goods arrive at what they cost where they left: the source level's average for a weighted-average article, the cost of the layers consumed for FIFO/LIFO/FEFO, the standard cost for a standard one. The line's `unitCost` is only what the form showed; `resolvedUnitCost` records what was booked. The org's stock value is the same before and after. Only a source with no level to consume from (the goods went below zero there) falls back to the line's cost.
 
 ## External warehouses
