@@ -1,5 +1,5 @@
 import { readdir, rm, stat, statfs } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { config } from 'config'
 import { logger } from '../../logger/logger.js'
 import { RestoreRun } from 'db/models'
@@ -20,6 +20,24 @@ const LEAVE_FREE_PART = 0.1
 /** `<UPLOAD_DIR>/<orgId>/backups/uploads`: where an uploaded bundle lands. */
 export function uploadStagingDir(orgId: string): string {
   return join(bundleDir(orgId), 'uploads')
+}
+
+/** An uploaded bundle's name on the disk: when it came, and its own, which is somebody's text, in a safe alphabet. */
+export function uploadName(given: string, now = Date.now()): string {
+  return `${now}-${String(given || 'bundle').replace(/[^A-Za-z0-9._-]/g, '-').slice(-200)}`
+}
+const FILES_END = '.files.ndjson.zst'
+
+/**
+ * #1744: the files bundles that may belong to a bundle, the newest first: the one beside it under its name, and for an uploaded one
+ * those uploaded under its name, whichever came first. Each upload's own time stands before its name.
+ */
+export async function filesBundlesOf(orgId: string, bundlePath: string): Promise<Array<{ path: string; uploaded: boolean }>> {
+  const beside = bundlePath.replace(/(\.ndjson)?\.zst$/, FILES_END)
+  if (dirname(resolve(bundlePath)) !== resolve(uploadStagingDir(orgId))) return [{ path: beside, uploaded: false }]
+  const own = (name: string) => name.replace(/^\d+-/, '')
+  const names = (await readdir(uploadStagingDir(orgId)).catch(() => /* nothing was ever put there */ [] as string[])).filter(name => own(name) === own(basename(beside)))
+  return names.sort((a, b) => parseInt(b) - parseInt(a)).map(name => ({ path: join(uploadStagingDir(orgId), name), uploaded: true }))
 }
 
 /** Takes away the organisation's old uploads, all but the newest `keep`, and what a server that died left half written. */

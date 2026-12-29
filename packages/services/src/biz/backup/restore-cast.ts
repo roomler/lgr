@@ -24,10 +24,19 @@ export function castForModel(modelName: string, raw: any): any {
   const model: any = mongoose.models[modelName]
   if (!model?.castObject) return doc
   try {
-    return castInPieces(model, doc)
+    return castInPieces(model, withBytes(model.schema, doc))
   } catch {
     return doc
   }
+}
+
+/**
+ * #1744: a field of bytes stands in a bundle as base64, and the model's own cast takes the letters of that text for the bytes: an
+ * organisation's logo was restored so. `unit/restore-keeps-bytes.test.ts` lists every such field.
+ */
+function withBytes(schema: any, row: any): any {
+  const texts = Object.keys(row).filter(key => typeof row[key] === 'string' && schema.path(key)?.instance === 'Buffer')
+  return texts.length ? { ...row, ...Object.fromEntries(texts.map(key => [key, Buffer.from(row[key], 'base64')])) } : row
 }
 
 function castWhole(model: any, doc: any): any {

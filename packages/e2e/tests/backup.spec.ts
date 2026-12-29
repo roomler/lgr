@@ -199,6 +199,30 @@ test.describe('a restore on a cut connection, and an upload (#1729)', () => {
     await expect(page.getByRole('row').filter({ hasText: 'before-it.zst' })).toContainText('failed')
   })
 
+  test('before a restore starts the page says that nobody may work meanwhile; a files bundle is no backup to choose (#1744)', async ({ page }) => {
+    // The files bundle first, as a person may: nothing is chosen by it, and its files are asked for.
+    await page.route('**/backup/upload', route => route.fulfill({ json: { path: 'uploads/1-shop.files.ndjson.zst', filename: 'shop.files.ndjson.zst', bytes: 10 } }))
+    await page.locator('input[type=file]').setInputFiles({ name: 'shop.files.ndjson.zst', mimeType: 'application/zstd', buffer: Buffer.alloc(10, 1) })
+    await expect(page.getByTestId('backup-files-uploaded')).toContainText('shop.files.ndjson.zst')
+    await expect(page.getByRole('button', { name: 'Inspect', exact: true })).toBeDisabled()
+
+    await page.route('**/backup/upload', route => { uploaded.push(1); return route.fulfill({ json: { path: 'uploads/2-shop.ndjson.zst', filename: 'shop.ndjson.zst', bytes: 10 } }) })
+    await pick(page, 1000)
+    await expect.poll(() => uploaded.length).toBe(1)
+    await page.route('**/backup/restore/inspect', route => route.fulfill({ json: run({ status: 'completed', warnings: [], collections: [{ name: 'Contact', inBundle: 7, inLive: 5, missing: 2, differing: 0 }] }) }))
+    await page.getByRole('button', { name: 'Inspect', exact: true }).click()
+    // In both modes: a merge that goes back takes it too.
+    await expect(page.getByTestId('restore-nobody-works')).toContainText(/nobody may work in this organisation until the restore has ended.*lost/i)
+    await page.getByRole('radio', { name: /replace this organisation/i }).check()
+    await expect(page.getByTestId('restore-nobody-works')).toBeVisible()
+    await page.getByRole('radio', { name: /merge \(additive\)/i }).check()
+
+    let asked: any
+    await page.route('**/backup/restore/apply', route => { asked = route.request().postDataJSON(); return route.fulfill({ json: run({ _id: '6a99000000000000000000f5', mode: 'merge', status: 'completed', warnings: [] }) }) })
+    await page.getByRole('button', { name: 'Restore missing documents', exact: true }).click()
+    await expect.poll(() => asked).toMatchObject({ source: { type: 'upload', path: 'uploads/2-shop.ndjson.zst' }, restoreFiles: true })
+  })
+
   test('a refusal of a restore is said as before, and nothing is followed', async ({ page }) => {
     await pick(page, 1000)
     await expect.poll(() => uploaded.length).toBe(1)
