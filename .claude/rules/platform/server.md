@@ -40,11 +40,12 @@ scans server code and fails on any `fetch(` call without one.
 Elysia starts `Bun.serve` with `idleTimeout: 30`, and Bun closes a connection whose handler has not answered by
 then, the handler still running: the person sees a failure (a 502 behind nginx) for work the server goes on to
 finish. Measured in production's scripts pod on 2026-12-14 (Bun 1.4.4): a handler answering after 40 s was cut at
-32 s. A request to an org's address is given 300 s at lgrai.app (`tunnel/router.ts`), and the tunnel ends one that moves
-nothing for 150 s: longer than a request waits its turn on the org's server. ⚠ A route whose own work may pass that over a large org calls **`lib/long-request.ts#allowLongRequest(server,
+32 s. A request to an org's address is given 255 s at lgrai.app (`tunnel/router.ts`), and the tunnel ends one that moves
+nothing for 150 s: longer than a request waits its turn on the org's server. ⚠ A route whose own work may pass Bun's 30 s over a large org calls **`lib/long-request.ts#allowLongRequest(server,
 request)`** first thing, which gives that request 255 s, the most Bun takes (more is cut there all the
 same; the front nginx of lgrai.app waits 300: `proxy_read_timeout 300`, `client_max_body_size 50m`): the Products import, Update Prices and the backup's upload,
-inspection and restore do. Never raise
+inspection and restore do. ⚠ Its path goes into `LONG_ROUTES` beside it: by that alone the tunnel gives it 250 s of
+silence (#1765; `unit/long-routes.test.ts`). Never raise
 `idleTimeout` for the whole server: it is what frees the connections of clients that went away. In a test that
 calls `app.handle`, `server` is null and the call does nothing.
 

@@ -109,6 +109,42 @@ describe('#1789: a note for a part of a discounted document', () => {
     expect([form.documentDiscount, form.invoiceDiscount, form.lines.length]).toEqual([0, null, 1])
   })
 
+  // The lines and the discount came before the currency and the rate: in between the share was another number, and the
+  // amount was taken for the person's own (1.20 for 6.88, the review of #1791).
+  it('an invoice in another currency picked by hand, before its customer: the note takes its share there too', async () => {
+    for (const [docType, of] of TYPES) for (const [currency, exchangeRate] of [['USD', 0.9], ['BGN', 0.511292]] as const) {
+      db = { inv1: stored(of, 'inv1', [row('a', 10, 6), row('b', 10, 5)], 5, { currency, exchangeRate }) }
+      const { form, total } = await noteForm(docType)
+      form.relatedInvoiceId = 'inv1'
+      await settle()
+      expect([docType, form.currency, form.exchangeRate, form.documentDiscount, form.invoiceDiscount.own]).toEqual([docType, currency, exchangeRate, 5, false])
+      form.lines = [{ ...form.lines[0], quantity: 1 }]
+      await settle()
+      expect([docType, form.documentDiscount, total()]).toEqual([docType, 0.27, 6.88])
+    }
+  })
+
+  it('a line of text whose words the person changes keeps its share; one they add, and one they empty, has none', async () => {
+    const text = (description: string, quantity: number, unitPrice: number) => ({ ...row('', quantity, unitPrice), productId: undefined, description })
+    db.inv1 = stored('purchase_invoice', 'inv1', [text('Монтаж', 10, 10), row('b', 10, 10)], 20)
+    const { form, total } = await opened('purchase_credit_note')
+    form.lines.splice(1, 1)
+    await settle()
+    expect([form.documentDiscount, total()]).toEqual([10, 108])
+    form.lines[0].description = 'Монтаж, върнат'
+    await settle()
+    expect([form.documentDiscount, total()]).toEqual([10, 108])
+    form.lines.push(text('Друго', 1, 50))
+    await settle()
+    expect(form.documentDiscount).toBe(10)
+    form.lines[0].description = ''
+    await settle()
+    expect(form.documentDiscount).toBe(0)
+    // What the note stores names only its own words.
+    form.lines[0].description = 'Монтаж, върнат'
+    expect(Object.keys(buildPayload({ lines: form.lines, documentDiscount: 0 } as any, (DOCUMENT_CONFIGS as any).purchase_credit_note, false).lines[0]!)).not.toContain('invoiceText')
+  })
+
   it('an amount the person typed stays, 0 too, whatever they do to the lines after', async () => {
     db.inv1 = bill()
     for (const typed of [3, 0]) {
@@ -175,6 +211,31 @@ describe('#1789: several notes for one document', () => {
     expect(await start(4, 10)).toBe(3.38)
     db.n1 = part('n1', 3, 0, 3.5)
     expect(await start(3, 0)).toBe(0)
+  })
+
+  it('credited whole, debited whole, and credited whole again: the discount is given back each time', async () => {
+    for (const [docType, other] of [['purchase_credit_note', 'purchase_debit_note'], ['purchase_debit_note', 'purchase_credit_note']] as const) {
+      const of = (id: string, type: string, qa: number, qb: number, whole: number, over = {}) => stored(type, id, [row('a', qa, 6, 10), row('b', qb, 5)].filter(l => l.quantity), whole, { relatedInvoiceId: 'inv1', ...over })
+      db = { inv1: bill(), n1: of('n1', docType, 10, 10, 4) }
+      expect(await start(10, 10, docType)).toBe(0)
+      db.n2 = of('n2', other, 10, 10, 4)
+      expect(await start(10, 10, docType)).toBe(4)
+      expect(await start(1, 0, docType)).toBe(0.21)
+      db.n3 = of('n3', docType, 3, 0, 0.62)
+      expect(await start(7, 10, docType)).toBe(3.38)
+      // Not by one that charges nothing yet, nor by a void one.
+      delete db.n3
+      for (const status of ['draft', 'voided']) {
+        db.n2 = of('n2', other, 10, 10, 4, { status })
+        expect([status, await start(10, 10, docType)]).toEqual([status, 0])
+      }
+      // Never more than the invoice's own, where a person gave none back.
+      db = { inv1: bill(), n1: of('n1', docType, 10, 10, 0), n2: of('n2', other, 10, 10, 4) }
+      expect(await start(10, 10, docType)).toBe(4)
+      // Beside notes that fit into the invoice it changes nothing: the last still takes the rest to the cent.
+      db = { inv1: bill(), n1: of('n1', docType, 6, 0, 1.26), n2: of('n2', other, 1, 0, 0.21) }
+      expect(await start(4, 10, docType)).toBe(2.74)
+    }
   })
 
   it('a void note took nothing, and a debit note takes nothing from a credit note', async () => {
@@ -258,7 +319,7 @@ describe('#1789: several notes for one document', () => {
         if (!take.some(q => q > 0)) continue
         take.forEach((q, n) => { left[n]! -= q })
         const own = lines.map((l, n) => ({ ...l, quantity: take[n]! })).filter(l => l.quantity > 0)
-        const share = noteShareOf(invoiceDiscountOf(doc, notes, 'EUR')!, own, rounds, doc, 'EUR')
+        const share = noteShareOf(invoiceDiscountOf(doc, { same: notes, other: [] }, 'EUR')!, own, rounds, doc, 'EUR')
         notes.push(stored(docType, `n${k}`, own, share, { relatedInvoiceId: 'inv1' }, rounds))
         const took = notes.reduce((s, n) => s + wholeDiscountOf(n), 0)
         expect(took).toBeLessThanOrEqual(whole + 1e-9)

@@ -24,7 +24,7 @@ import { cashSaleLineAmounts, discountOnLine, lineAmounts } from 'config/line-am
 import { documentRoundsLines } from 'config/line-rounding'
 import { documentRate } from 'config/document-rate'
 import { buildProductUpdates as buildGRProductUpdates, type GRBase, type GRTier } from 'ui-shared/composables/gr-product-update'
-import { invoiceDiscountOf, noteShareOf, type InvoiceDiscount } from './note-discount'
+import { NO_NOTES, invoiceDiscountOf, noteShareOf, type InvoiceDiscount, type InvoiceNotes } from './note-discount'
 
 /**
  * Price-tier slots a product can hold. The number lives in config, where the Product model and
@@ -280,7 +280,7 @@ export function buildPayloadLines(
  * Only another article on the line, or a price the user chooses, replaces it. Order and reservation
  * references stay behind — only a sales invoice may consume a reservation (the API refuses them on a note).
  */
-export function linesFromRelatedInvoice(lines: any[] | undefined): Array<LineInput & { loaded: true; chargedPrice: number }> {
+export function linesFromRelatedInvoice(lines: any[] | undefined): Array<LineInput & { loaded: true; chargedPrice: number; invoiceText?: string }> {
   return (lines || []).map((l: any) => ({
     productId: l.productId ? String(l.productId) : undefined,
     description: l.description || '',
@@ -293,6 +293,7 @@ export function linesFromRelatedInvoice(lines: any[] | undefined): Array<LineInp
     resolvedPrice: num(l.unitPrice),
     loaded: true as const,
     chargedPrice: num(l.unitPrice),
+    ...(l.productId ? {} : { invoiceText: l.description || '' }), // #1789: a line of text is told by them, whatever it says on the note
   }))
 }
 
@@ -314,9 +315,9 @@ function contactIdOf(contact: unknown): string {
  * The currency is the invoice's: a note corrects amounts in the currency they were charged in,
  * and starting from the org's base currency put a USD invoice's note in EUR.
  *
- * `notes`: the other notes of its type, where the invoice has a discount of the whole: what they took is theirs (#1789).
+ * `notes`: the invoice's other notes, where it has a discount of the whole: what they took is theirs (#1789).
  */
-export function noteFromInvoice(invoice: any, baseCurrency: string | undefined, notes: any[] = []): Required<Pick<DocumentFormState, 'contactId' | 'relatedInvoiceId' | 'currency' | 'exchangeRate' | 'paymentMethod' | 'documentDiscount' | 'lines'>> & { sourceRoundsLines: boolean; invoiceDiscount: InvoiceDiscount | null } {
+export function noteFromInvoice(invoice: any, baseCurrency: string | undefined, notes: InvoiceNotes = NO_NOTES): Required<Pick<DocumentFormState, 'contactId' | 'relatedInvoiceId' | 'currency' | 'exchangeRate' | 'paymentMethod' | 'documentDiscount' | 'lines'>> & { sourceRoundsLines: boolean; invoiceDiscount: InvoiceDiscount | null } {
   const lines = linesFromRelatedInvoice(invoice?.lines)
   const invoiceDiscount = invoice ? invoiceDiscountOf(invoice, notes, baseCurrency) : null
   return {

@@ -35,6 +35,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DocumentForm from '../components/document-form/DocumentForm.vue'
 import { DOCUMENT_CONFIGS } from '../composables/document-form/configs'
 import { useDocumentRouteKey } from '../composables/document-form/useDocumentRouteKey'
+import { newDocumentType } from '../composables/document-form/kept-type'
 import { handOverDocument, takeHandedDocument } from '../composables/document-form/document-preread'
 import { getDocument } from '../api/documents'
 
@@ -51,7 +52,8 @@ const docTypeKey = ref<SalesDocType>('invoice')
 const ready = ref(false)
 
 function typeFromQuery(): SalesDocType {
-  const q = String(route.query.type || '')
+  // #1793: a kept document is what its entry says, though its address may not.
+  const q = newDocumentType(route.query, 'outgoing')
   return (TYPES as string[]).includes(q) ? (q as SalesDocType) : 'invoice'
 }
 

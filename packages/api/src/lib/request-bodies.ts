@@ -308,10 +308,10 @@ const readDeadline = (max: number) => 30_000 + (max / (64 * KIB)) * 1000
 
 /**
  * The whole body, given up after `deadlineMs`. One that says no length asks `room` for a place for what has come so far:
- * the time it waits there is not the sender's. ⚠ The timer is cleared as soon as the body is there: one that runs on keeps
+ * the time it waits there is not the sender's. `over`: what is said of one that brings more than `max`. ⚠ The timer is cleared as soon as the body is there: one that runs on keeps
  * the body until it ends, minutes after the request has given its place back.
  */
-export async function readAll(request: Request, length: number | null, max: number, deadlineMs = readDeadline(length ?? max), room?: Room): Promise<Uint8Array> {
+export async function readAll(request: Request, length: number | null, max: number, deadlineMs = readDeadline(length ?? max), room?: Room, over = () => tooLarge(max)): Promise<Uint8Array> {
   let timer: ReturnType<typeof setTimeout> | undefined
   let fail!: (e: Error) => void
   const late = new Promise<never>((_, reject) => { fail = reject })
@@ -330,7 +330,7 @@ export async function readAll(request: Request, length: number | null, max: numb
         const { done, value } = await Promise.race([reader.read(), late])
         if (done) break
         taken += value.byteLength
-        if (taken > max) throw tooLarge(max)
+        if (taken > max) throw over()
         pieces.push(value)
         const wait = room?.(taken)
         if (!wait) continue
@@ -471,6 +471,8 @@ async function admit(request: Request, waiting: () => void, goesOn: () => void):
     if (!who && length <= fileBytes && hasToken(request)) throw signInFirst()
     throw tooLarge(limits.bytes)
   }
+  /** Said once more has come than was stated or may be. With a token that is no longer good, whoever is there signs in again (#1765). */
+  const over = () => (!who && hasToken(request) ? signInFirst() : tooLarge(limits.bytes))
 
   const back: Array<() => void> = []
   const giveBack = () => { for (const b of back) b() }
@@ -506,7 +508,7 @@ async function admit(request: Request, waiting: () => void, goesOn: () => void):
     if (file) {
       // A form or a file is read by its route, if at all: its place is taken for as long as the route works on it.
       const brokenOff = (e: BodyRefusedError) => { admitted.brokenOff = e }
-      const bounded = length === null && request.body ? new Response(request.body.pipeThrough(atMost(limits.bytes, room, brokenOff)), { headers: { 'content-type': type } }) : null
+      const bounded = length === null && request.body ? new Response(request.body.pipeThrough(atMost(limits.bytes, room, brokenOff, over)), { headers: { 'content-type': type } }) : null
       // A route that refuses before it reads leaves the passed-on body half way: it is let go with the request.
       if (bounded) back.push(() => { if (!bounded.bodyUsed) void bounded.body?.cancel().catch(() => { /* it is being read, or has ended */ }) })
       const all = bounded ? () => bounded.arrayBuffer() : request.arrayBuffer.bind(request)
@@ -525,8 +527,8 @@ async function admit(request: Request, waiting: () => void, goesOn: () => void):
       return admitted
     }
 
-    let bytes = await readAll(request, length, limits.bytes, undefined, room)
-    if (bytes.byteLength > limits.bytes) throw tooLarge(limits.bytes)
+    let bytes = await readAll(request, length, limits.bytes, undefined, room, over)
+    if (bytes.byteLength > limits.bytes) throw over()
     let work = isFields(type) ? FIELDS_WEIGHT * bytes.byteLength : bytes.byteLength
     if (isJson(type) && path !== WEBHOOK) {
       const weigh = () => { const w = weighJson(bytes, limits.weight); return { ...w, over: !!w.over || w.objects > limits.objects } }
@@ -568,13 +570,13 @@ function parseWeighed(bytes: Uint8Array, limit: BodyLimits): unknown {
  * Passes a body on as there is `room` for it, and breaks it off once more than `max` has come. While a piece waits, Bun
  * takes no more of the body from its sender (measured: 0.1 to 6 MB stand between them, in Bun 1.4.4 and 1.4.5).
  */
-function atMost(max: number, room: Room, brokenOff: (e: BodyRefusedError) => void): TransformStream<Uint8Array, Uint8Array> {
+function atMost(max: number, room: Room, brokenOff: (e: BodyRefusedError) => void, over = () => tooLarge(max)): TransformStream<Uint8Array, Uint8Array> {
   let taken = 0
   return new TransformStream({
     async transform(piece, out) {
       taken += piece.byteLength
       try {
-        if (taken > max) throw tooLarge(max)
+        if (taken > max) throw over()
         await room(taken)
         out.enqueue(piece)
       } catch (e) {

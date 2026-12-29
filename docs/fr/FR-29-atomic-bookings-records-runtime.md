@@ -258,7 +258,9 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 - A refusal is 413 or 422 in words, 503 for one that waited too long for its turn, and nothing of it was done. A token that is no longer good is answered 401, so the web app signs in again.
 - A request that says no length (one through an org's address, #1758) is counted by what it brings, as it comes, and holds up nobody for more than that.
 - A route that writes its file to the disk as it comes takes a small, fixed place, with its own limit in force.
-- One that waits its turn is given the time to (120 s), through an org's address too. The upload page and a product's save say in words that it waits, and that it was not taken.
+- One that waits its turn is given the time to (120 s), through an org's address too. The upload page says in words that it waits, and that it was not taken; a product's save, which never waits, only that it takes long (#1765).
+- A session that ran out is answered 401 whatever the request brings and whether it says its length, so what the person typed is kept and they sign in again (#1765).
+- A route that is allowed 255 s has them through an org's address too, less the 5 s in which lgrai.app says that it ended it (#1765).
 - Nothing a shop, a till or a shop's server sends today is refused. The limits stand in `api/src/lib/request-bodies.ts`, the measured costs in `services/src/http/json-weight.ts`.
 
 ### 3.7 Across this FR

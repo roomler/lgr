@@ -586,6 +586,7 @@
     "serverUpdating": "Der Server startet gerade neu und hat dies nicht angenommen. Es wurde nichts ausgeführt: Versuchen Sie es gleich noch einmal.",
     "requestTooLarge": "Das ist mehr, als der Server auf einmal annehmen kann. Es wurde nichts geändert. Teilen Sie es in kleinere Teile auf.",
     "serverBusy": "Der Server bearbeitet gerade andere große Anfragen. Es wurde nichts geändert. Versuchen Sie es in einer Minute noch einmal.",
+    "longSave": "Das dauert länger als gewöhnlich. Bleiben Sie auf dieser Seite.",
     "longWait": "Das dauert länger als gewöhnlich. Wenn der Server andere große Anfragen bearbeitet, wartet Ihre, bis sie an der Reihe ist, höchstens zwei Minuten. Bleiben Sie auf dieser Seite.",
     "earlierTryUnanswered": "Ein früherer Versuch blieb ohne Antwort, daher ist dies vielleicht schon ausgeführt. Ändern Sie nichts und versuchen Sie es gleich noch einmal: Es wird nicht zweimal ausgeführt.",
     "sessionChanged": "Dies wurde nicht gesendet: Hier hat sich jemand anderes angemeldet, oder die Organisation wurde gewechselt.",
@@ -3352,6 +3353,8 @@
   },
   "invoicing": {
     "priceUnstated": "Der Beleg nennt keinen Preis für: {items}. Die Ware wird mit ihren Durchschnittskosten bewertet, sonst mit dem Einkaufspreis des Artikels. Fehlt beides, wird sie mit 0 bewertet.",
+    "keptFromNote": "Das war eine Gutschrift oder eine Lastschrift und kam aus „Ausstehende Änderungen“ als Rechnung zurück. Nichts davon sagt, welche der beiden es war. Speichern Sie es nicht als Rechnung, sondern beginnen Sie den Beleg neu aus der Rechnung, die er berichtigt.",
+    "keptFromNoteOpen": "Diese Rechnung öffnen",
     "documentType": "Belegart",
     "docType": {
       "invoice": "Rechnung",
@@ -6767,7 +6770,6 @@
       },
       "leftOutWay": {
         "upload": "Auf dem Server in Dateien herunterladen und auf lgrai.app in Dateien hochladen",
-        "newer": "Auf dem Server in Dateien herunterladen und auf lgrai.app in Dateien hochladen. Entsteht dabei ein zweites Dokument, entfernen Sie dort das ältere",
         "compare": "Auch auf lgrai.app geändert: Vergleichen Sie zuerst die beiden",
         "disk": "Nicht durch Hochladen: Sie liegt auf der Festplatte des Servers, unter diesem Pfad",
         "nothing": "Nichts zu tun"
@@ -6803,6 +6805,7 @@
         "progress": "Belege: {done} von {of}",
         "files": "Dateien werden entpackt: {done} von {of}",
         "noRoom": "Auf der Festplatte von lgrai.app ist kein Platz für die Dateien. Nichts ist verloren: Die Übernahme geht von selbst weiter, sobald Platz ist.",
+        "elsewhere": "Die Daten der Organisation werden jetzt nicht auf lgrai.app geschrieben: Sie liegen auf ihrem eigenen Server, oder ein Umzug oder eine Wiederherstellung hält sie. Deshalb wartet die Übernahme. Nichts ist verloren: Sie geht von selbst weiter, sobald die Daten wieder auf lgrai.app geschrieben werden.",
         "done": "In der Buchhaltung seit {when}",
         "counts": "Übernommen: {broughtIn} · bereits hier: {here} · für einen Menschen: {person} · nicht gebucht: {notBooked}",
         "label": "Übernahme",
@@ -7192,6 +7195,7 @@
         "sent": "Was die Organisation danach hier getan hat, liegt auf lgrai.app, wo es ein Mensch in die Buchhaltung übernimmt: {size}.",
         "refused": "lgrai.app hat nicht angenommen, was die Organisation danach hier getan hat: {size}. Es wird auf der Festplatte dieses Servers aufbewahrt.",
         "leftOut": "Alle Belege wurden gesendet. Dateien, die keinen Platz hatten: {n}, zusammen {size}. Sie bleiben auf der Festplatte dieses Servers.",
+        "leftOutYet": "Dateien, die keinen Platz hatten: {n}, zusammen {size}. Sie bleiben auf der Festplatte dieses Servers.",
         "how": "So holen Sie ein Dokument aus Dateien hinüber, sobald die Übernahme auf lgrai.app fertig ist: Öffnen Sie es hier in Dateien, laden Sie es herunter und laden Sie es auf lgrai.app in Dateien hoch; die Datei kommt an ihren Platz im Dokument. Ein Anhang oder eine frühere Version lässt sich durch Hochladen nicht zurückholen: Die Liste nennt, wo die Datei auf der Festplatte dieses Servers liegt. Behalten Sie diesen Server, bis Sie die nötigen Dateien haben."
       },
       "fenced": "Dieser Server hat die Organisation gesperrt, als die Kopie auf lgrai.app hochgestuft wurde. Eine alte Kopie, die eine Hochstufung zurückgelassen hat, lässt sich in dieser Version nicht auf dieser Seite entfernen.",

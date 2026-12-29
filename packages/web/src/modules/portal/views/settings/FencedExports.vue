@@ -41,7 +41,7 @@
             <div v-if="ex.import && ex.import.state !== 'done'" class="text-body-2" data-test="fenced-import-progress">
               <div v-for="line in progressLines(ex.import.progress, $t, formatNumber)" :key="line">{{ line }}</div>
             </div>
-            <span v-if="ex.import?.error" class="text-caption text-error" data-test="fenced-import-error">{{ ex.import.error === 'no_room' ? $t('servers.fenced.import.noRoom') : ex.import.error }}</span>
+            <span v-if="ex.import?.error" class="text-caption text-error" data-test="fenced-import-error">{{ importError(ex.import.error, $t) }}</span>
           </div>
 
           <div class="text-subtitle-2 mt-3">{{ $t('servers.fenced.legalTitle') }}</div>
@@ -128,7 +128,7 @@ import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
 import LeftOutList from './LeftOutList.vue'
-import { introOf, kindWords, outcomeOf, progressLines, reasonWords, saysWhy, sizeWords, tallyLines, type FencedExportRow } from './fenced-exports'
+import { importError, introOf, kindWords, outcomeOf, progressLines, reasonWords, saysWhy, sizeWords, tallyLines, type FencedExportRow } from './fenced-exports'
 
 const props = defineProps<{ nodeName: (id: string) => string }>()
 const { t, te } = useI18n()

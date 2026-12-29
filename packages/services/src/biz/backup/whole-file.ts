@@ -76,12 +76,13 @@ export async function writeZstdFile(absolutePath: string, plain: AsyncIterable<B
 
 /** Windows refuses a rename for a moment while another program (a virus scanner, the indexer) reads either file. */
 const HELD_FOR_A_MOMENT = new Set(['EACCES', 'EBUSY', 'EPERM'])
-async function renameOnceFree(from: string, to: string): Promise<void> {
+export const isHeldForAMoment = (e: any): boolean => process.platform === 'win32' && HELD_FOR_A_MOMENT.has(e?.code)
+export async function renameOnceFree(from: string, to: string): Promise<void> {
   for (let tries = 0; ; tries++) {
     try {
       return await rename(from, to)
     } catch (e: any) {
-      if (process.platform !== 'win32' || tries === 8 || !HELD_FOR_A_MOMENT.has(e?.code)) throw e
+      if (tries === 8 || !isHeldForAMoment(e)) throw e
       await new Promise(resolve => setTimeout(resolve, 10 * 2 ** tries))
     }
   }

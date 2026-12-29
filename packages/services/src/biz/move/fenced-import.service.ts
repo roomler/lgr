@@ -80,6 +80,8 @@ export const IMPORT_LEASE_MS = 2 * 60_000
 const CHUNK = 500
 /** A disk without room is tried again after this long. */
 const ROOM_WAIT_MS = 10 * 60_000
+/** The codes of `import.error` the page has words for: a full disk, and an organisation that is written elsewhere (#1766). */
+const WAITS = { room: 'no_room', elsewhere: 'elsewhere' } as const
 /** The page hears this often how many files were put apart. */
 const SAY_MS = 2_000
 
@@ -603,10 +605,11 @@ async function importDocument(ctx: Ctx, coll: string, doc: Doc, apart: Apart | n
   if (gone) return gone
   if (rel) {
     const came = apart?.carried.get(rel)
+    const conflict = skipped('file_conflict', `${rel} holds other bytes on lgrai.app`)
     if (existsSync(resolveStored(rel, ctx.orgId))) {
-      if (came && !(await inPlace(came, ctx.orgId))) return skipped('file_conflict', `${rel} holds other bytes on lgrai.app`)
+      if (came && !(await inPlace(came, ctx.orgId))) return conflict
     } else if (apart && came) {
-      await intoPlace(apart, came, ctx.orgId)
+      if (!(await intoPlace(apart, came, ctx.orgId))) return conflict
     } else {
       note = 'without_file'
     }
@@ -965,11 +968,16 @@ export async function fencedImportTick(now = new Date(), forMs = IMPORT_TICK_MS)
     }
     // A movement somebody confirms just now, a file that is unpacked again: nothing is wrong with the export, and nothing is said.
     const waits = e instanceof MovementClaimedError || e instanceof NotWholeError
-    const noRoom = isNoRoom(e)
+    // What it waits for, minutes at a time: a try before that would find the same, and holds up the other imports.
+    const wait = isNoRoom(e) ? WAITS.room : e instanceof HomeElsewhereError ? WAITS.elsewhere : null
+    // Moved to a server: its unpacked files would lie here for good. They are unpacked again if it comes back. ⚠ Not while it only moves.
+    const left = e instanceof HomeElsewhereError && e.info.home !== 'global'
+    if (left) await dropApart(sourceOf(row))
     if (e instanceof NotWholeError) logger.warn({ ...about, err: e.message }, 'Fenced import: a file was not whole on this disk; the next tick unpacks it again')
     else if (e instanceof MovementClaimedError) logger.info({ ...about, movement: e.movementNumber }, 'Fenced import: waits for a movement that is being confirmed')
+    else if (wait === WAITS.elsewhere) logger.warn({ ...about, err: e.message }, 'Fenced import: the organisation is not written here now; it waits')
     else logger.error({ ...about, err: e?.message ?? String(e) }, 'Fenced import: a pass failed; it goes on at the next tick')
-    await FencedExport.updateOne(ours, { $set: { 'import.leaseUntil': noRoom ? new Date(Date.now() + ROOM_WAIT_MS) : null, ...(noRoom ? { 'import.apart': null } : {}), ...(waits ? {} : { 'import.error': noRoom ? 'no_room' : String(e?.message ?? e).slice(0, 2000) }) } })
+    await FencedExport.updateOne(ours, { $set: { 'import.leaseUntil': wait ? new Date(Date.now() + ROOM_WAIT_MS) : null, ...(wait === WAITS.room || left ? { 'import.apart': null } : {}), ...(waits ? {} : { 'import.error': wait ?? String(e?.message ?? e).slice(0, 2000) }) } })
     return 0
   } finally {
     hold.end()

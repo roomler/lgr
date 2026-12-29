@@ -13,7 +13,7 @@ import { getProduct } from '../../../api/products'
 import { listWarehouses } from '../../../api/warehouses'
 import { reportError } from 'ui-shared/composables/report-error'
 import { copyOfDocument, noteFromInvoice, round2 } from '../document-payload'
-import { invoiceDiscountOf, noteShareOf, type InvoiceDiscount } from '../note-discount'
+import { NO_NOTES, invoiceDiscountOf, noteShareOf, type InvoiceDiscount, type InvoiceNotes } from '../note-discount'
 import { repricesOnContactChange } from '../contact-change'
 import type { FormState, Line } from './state'
 import type { FormLines } from './lines'
@@ -81,9 +81,12 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   }
 
   // ── a note's share of its invoice's discount (#1789, `note-discount.ts`) ──
-  /** The invoice's other notes of this type; read only where it has a discount of the whole document to share. */
-  async function otherNotesOf(invoice: any): Promise<any[]> {
-    return wholeDiscountOf(invoice) ? (await listNotesOf(String(invoice._id), config.apiType, config.direction)).invoices : []
+  /** The invoice's other notes, of both types; read only where it has a discount of the whole document to share. */
+  async function otherNotesOf(invoice: any): Promise<InvoiceNotes> {
+    if (!wholeDiscountOf(invoice)) return NO_NOTES
+    const of = async (type: string) => (await listNotesOf(String(invoice._id), type, config.direction)).invoices
+    const [same, other] = await Promise.all([of(config.apiType), of(config.apiType === 'credit_note' ? 'debit_note' : 'credit_note')])
+    return { same, other }
   }
   const shareOf = (invoice: InvoiceDiscount) => noteShareOf(invoice, form.lines, roundsLines.value, form, baseCurrency.value)
   if (config.relatedInvoiceAutofill) {
@@ -107,8 +110,17 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   }
 
   // ── related-invoice autofill (credit / debit) ──
-  /** The invoice `prefillFromInvoice` already copied: the watcher below must not copy it again. */
+  /** The invoice the form's lines already come from (copied, or kept with them): the watcher below must not copy it again. */
   let prefilledFrom = ''
+  /**
+   * #1793: the form was just filled from Pending Changes (`load.ts`), its invoice with it. The lines and the amounts are
+   * the person's: the invoice is not copied over them. Its party and its invoice are read, for the pickers to name them.
+   */
+  function takeKept() {
+    prefilledFrom = form.relatedInvoiceId
+    void ensureSelectedContactLoaded(form.contactId)
+    if (config.showRelatedInvoice) void fetchInvoices()
+  }
   if (config.relatedInvoiceAutofill) {
     watch(
       () => form.relatedInvoiceId,
@@ -128,6 +140,10 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
           if (form.relatedInvoiceId !== newId) return
           const note = noteFromInvoice(invoice, baseCurrency.value, notes)
           form.sourceRoundsLines = note.sourceRoundsLines
+          // Before anything is awaited, with the lines and the discount: in the form's own currency its share of the
+          // invoice's discount is another number, and the amount was taken for the person's (#1789).
+          if (note.currency) form.currency = note.currency
+          form.exchangeRate = note.exchangeRate
           if (note.lines.length) {
             form.lines = note.lines as Line[]
             form.documentDiscount = note.documentDiscount
@@ -144,8 +160,6 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
             await ensureSelectedContactLoaded(invoice.contactId)
             void fetchInvoices() // the related-invoice candidates narrow to this customer
           }
-          if (note.currency) form.currency = note.currency
-          form.exchangeRate = note.exchangeRate
           // #1247: and its payment method. A note started in cash kept cash for an invoice paid by bank, and its issue
           // tried to give back cash nobody took.
           if (note.paymentMethod) form.paymentMethod = note.paymentMethod
@@ -353,7 +367,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   }
 
   return {
-    onContactChange, onContactCreated, onContactUpdated, followInvoiceDiscount, prefillFromInvoice, prefillFromCopy, prefillFromProduct,
+    onContactChange, onContactCreated, onContactUpdated, followInvoiceDiscount, takeKept, prefillFromInvoice, prefillFromCopy, prefillFromProduct,
     fetchContacts, onContactSearch, contactPickerOpen, onContactPicked, ensureSelectedContactLoaded,
     fetchWarehouses, fetchInvoices, onRelatedInvoiceSearch, ensureSelectedRelatedInvoiceLoaded,
   }

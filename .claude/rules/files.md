@@ -41,6 +41,13 @@ folder, a worktree, a plan), open it by hand before you change what it covers.**
   upload root is missing). It repoints a `File` row the inbox move left behind to its document, and LISTS rows
   with no bytes and no document, never deletes them.
 
+- ⚠ **No stored file is ever put over one that stands** (`files/place-file.ts`, #1766, #1797): it gets its place by a link, which fails where a file is, or
+  the next free name (`scan-2.pdf`), and its rows name what it got. Two papers often have one name, and a `rename` or a `Bun.write` onto it
+  left one paper under both rows. A name is not a paper: match by checksum or id, in an archive unit too, never by day and file name.
+- ⚠ **A move is a second name, then the rows, then the first name goes** (`doc-store.service.ts#moveToDateFolder`): a server that ends in between leaves a
+  row that opens its paper. After the row is written, ask that the file there is still yours (`fileAt`): an upload can have put it aside before a row
+  named it. Write a path into a row by its old path, never by `save()` of a document read before.
+
 - ⚠ **Once 0003 has run, roll back only to a release that has #177's readers.**
 
 ## Document Import (2026-08-21)

@@ -1,7 +1,8 @@
-import { loadRouteLocation, type Router } from 'vue-router'
+import { loadRouteLocation, parseQuery, type Router } from 'vue-router'
 import { APP_NAV_META, type PageDef } from './page-registry'
 import { ref } from 'vue'
 import { goTo, routerPathFor } from './navigate'
+import type { PendingChangeEntry } from '../stores/pending-changes.types'
 
 export { routerPathFor } from './navigate'
 
@@ -33,6 +34,30 @@ export function pendingRestoreUrl(entry: { appId: string; routePath?: string; id
   const base = APP_NAV_META[entry.appId]?.base ?? `/${entry.appId}`
   const path = entry.routePath === base || entry.routePath.startsWith(`${base}/`) ? entry.routePath : base + entry.routePath
   return `${path}${path.includes('?') ? '&' : '?'}restore=${encodeURIComponent(entry.id)}`
+}
+
+type KeptEntry = Pick<PendingChangeEntry, 'id' | 'appId' | 'mode' | 'routeName' | 'routeParams' | 'routePath'>
+
+/**
+ * #1793: the route a Pending-changes entry reopens at, by its name. A new document keeps the query it was left with,
+ * which says what it is and what it was made from (`?type=credit_note&relatedInvoiceId=`, `?copyOf=`, `?productId=`):
+ * without it a credit note came back as an invoice. A stored one is told by its id.
+ */
+export function keptRoute(entry: KeptEntry) {
+  const kept = entry.mode === 'create' ? parseQuery((entry.routePath ?? '').split('#')[0]!.split('?')[1] ?? '') : {}
+  return { name: entry.routeName, params: entry.routeParams, query: { ...kept, restore: entry.id } }
+}
+
+/** Open an entry of the Pending Changes panel: the one way both shells take (`ModuleLayout`, the portal's `DefaultLayout`). */
+export function openKept(entry: KeptEntry, router: Router): void {
+  // A route this router knows, by name: an entry from before a page moved (`appId: 'pos'`, the till's old paths)
+  // reopens at the page's new home.
+  if (entry.routeName && router.hasRoute(entry.routeName)) {
+    void router.push(keptRoute(entry))
+    return
+  }
+  const url = pendingRestoreUrl(entry)
+  if (url) goTo(url, { router })
 }
 
 type RouteLike = { matched: ReadonlyArray<{ components?: Record<string, unknown> | null }> }

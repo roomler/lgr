@@ -302,6 +302,8 @@ the server: `move-worker.service.ts#reseedHere`.
 - ⚠ **A full disk says nothing of a document or of an export** (`isNoRoom`): the import waits (`import.error: 'no_room'`), a chunk stays uncounted (507 `no_room`, said on both pages), a check is made
   again. Ask for the room before the first write. ⚠ `fh.write` on a disk that fills takes a part and reports no error: `writeAll`.
 - ⚠ The first export of a replaced server (`….zst.whole`) is evidence: nothing is ever renamed onto it.
+- ⚠ **An import that waits says so by a code** (`import.error`: `no_room`, `elsewhere`; `fenced-exports.ts#importError` has the words) and lets go for 10 minutes. The unpacked
+  files go only once the organisation's home is a server, never while a move is on its way: one that is aborted goes on from them (#1766).
 
 - ⚠ **Every write of the import goes through `write(ctx, …)`** (`fenced-import.service.ts`): a transaction that first writes the import's own row under
   this process's name, so one that lost the import changes nothing. A check before the write is no substitute: another process takes over in between.

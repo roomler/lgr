@@ -60,6 +60,11 @@ export function progressLines(p: FencedProgress | null | undefined, t: Translate
   return [say('progress', p), ...(p.files ? [say('files', p.files)] : [])]
 }
 
+/** Why an import waits, in the page's words where it has them; else what the server says. */
+export function importError(error: string, t: Translate): string {
+  return error === 'no_room' ? t('servers.fenced.import.noRoom') : error === 'elsewhere' ? t('servers.fenced.import.elsewhere') : error
+}
+
 /** The words of the list of files that did not fit, which the server makes (`left-out-sheet.ts`). */
 export function leftOutLabels(t: Translate, te: Has): Record<string, string> {
   const of = (group: string, keys: readonly string[], as: string) => Object.fromEntries(keys.map(k => [`${as}${k}`, t(`servers.fenced.${group}.${k}`)]))
@@ -68,7 +73,7 @@ export function leftOutLabels(t: Translate, te: Has): Record<string, string> {
     ...of('leftOutColumns', ['name', 'kind', 'size', 'path', 'here', 'how'], ''),
     ...Object.fromEntries(['docfiles', 'files'].map(k => [`kind.${k}`, kindWords(k, t, te)])),
     ...of('leftOutHere', ['this', 'older', 'another', 'none'], 'here.'),
-    ...of('leftOutWay', ['upload', 'newer', 'compare', 'disk', 'nothing'], 'how.'),
+    ...of('leftOutWay', ['upload', 'compare', 'disk', 'nothing'], 'how.'),
   }
 }
 

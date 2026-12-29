@@ -15,7 +15,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, open, readdir, readFile, rename, rm, stat, statfs, type FileHandle } from 'node:fs/promises'
+import { link, mkdir, open, readdir, readFile, rename, rm, stat, statfs, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { DocFile } from 'db/models'
 import { normalizeStored, resolveStored, validateStored } from '../files/stored-path.js'
@@ -183,8 +183,11 @@ export class NotWholeError extends Error {
   }
 }
 
-/** Moves a file from where it was put apart to its place, where none is. ⚠ Only one that is what the export says, byte for byte. */
-export async function intoPlace(apart: Apart, f: CarriedFile, orgId: string): Promise<void> {
+/**
+ * Moves a file from where it was put apart to its place. False when a file stands there, which an upload can have put there since the
+ * caller looked: it is never written over (#1797). ⚠ Only one that is what the export says, byte for byte.
+ */
+export async function intoPlace(apart: Apart, f: CarriedFile, orgId: string): Promise<boolean> {
   const from = apartFile(apart.dir, f.path)
   if (!(await holds(from, f))) {
     // The mark first: without it the next pass reads the export, and puts there what is missing.
@@ -194,10 +197,18 @@ export async function intoPlace(apart: Apart, f: CarriedFile, orgId: string): Pr
   }
   const to = resolveStored(f.path, orgId)
   const made = await mkdir(dirname(to), { recursive: true })
-  await rename(from, to)
+  try {
+    await link(from, to)
+    await rm(from, { force: true })
+  } catch (e: any) {
+    if (e?.code === 'EEXIST') return false
+    // A disk that knows no second name for a file.
+    await rename(from, to)
+  }
   // On the disk before the document's row says that it is there.
   await disk.syncDir(dirname(to))
   if (made) await disk.syncDir(dirname(made))
+  return true
 }
 
 /** The import's end: what is left apart goes, of this export and of any other under its name. */

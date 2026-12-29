@@ -9,7 +9,7 @@ import { DOCUMENT_CONFIGS } from '../../../web/src/modules/invoicing/composables
 import { buildPayload } from '../../../web/src/modules/invoicing/composables/document-form/document-payload'
 import { invoiceDiscountOf, noteShareOf } from '../../../web/src/modules/invoicing/composables/document-form/note-discount'
 import { clearCollections, setupTestDB, teardownTestDB } from '../setup'
-import { createTestContact, createTestProduct } from '../helpers/factories'
+import { createTestContact, createTestProduct, createTestWarehouse } from '../helpers/factories'
 import { TODAY } from '../helpers/receipt-world'
 import { forgetDevices, tillApp, tillWorld, type TillWorld } from '../helpers/till-world'
 
@@ -69,7 +69,7 @@ describe('#1789: a note for a part of a discounted document', () => {
           return json.invoices as any[]
         }
         const note = async (docType: Kind, lines: any[]) => {
-          const share = noteShareOf(invoiceDiscountOf(wire(doc), await notesOf(docType), 'EUR')!, lines, rounds, doc, 'EUR')
+          const share = noteShareOf(invoiceDiscountOf(wire(doc), { same: await notesOf(docType), other: await notesOf(docType === credit ? debit : credit) }, 'EUR')!, lines, rounds, doc, 'EUR')
           return make(w, docType, lines, share, { ...over, relatedInvoiceId: String(doc._id), reason: 'върнато' })
         }
         const before = await level(w)
@@ -182,6 +182,35 @@ describe('#1789: goods whose re-booking failed after a discount or a rate change
     await w.call('PUT', `/invoices/${id}`, { ...body, recostDue: 'x' })
     await save(lines(), 6, { notes: 'x' })
     expect([(await stored(id)).recostDue, await cost(id)]).toEqual([undefined, [6]])
+  })
+
+  // The review of #1791: with more of the article sold since than was there beside the bill's goods, booking them again
+  // at the cost they had moved the average (6.11 to 5.40).
+  it('a mark on goods that were booked right moves nothing, though more were sold since; and is taken off', async () => {
+    const { w, id, lines, save } = await received({}, 6)
+    expect([await cost(id), await level(w)]).toEqual([[5.4], [20, 4.7]])
+    const customer: any = await createTestContact(w.oid, { companyName: 'Клиент ООД', type: 'customer' } as any)
+    await make(w, 'invoice', [row(w, w.product._id, 15, 12)], 0, { contactId: String(customer._id) })
+    await Invoice.updateOne({ _id: id }, { $set: { recostDue: 'left' } })
+    await save(lines(), 6, { notes: 'x' })
+    expect([await cost(id), await level(w), await revision(id), (await stored(id)).recostDue]).toEqual([[5.4], [5, 4.7], 0, undefined])
+  })
+
+  it('a bill of two warehouses of which one failed: its next save books that one, and the other not again', async () => {
+    const { w, id } = await received()
+    const two: any = await createTestProduct(w.org._id, { name: 'Гайка' } as any)
+    const second: any = await createTestWarehouse(w.org._id, { name: 'Втори' } as any)
+    const lines = [row(w, w.product._id, 10, 6), { ...row(w, two._id, 10, 6), warehouseId: String(second._id) }]
+    const contactId = String((await stored(id)).contactId)
+    const d = await make(w, 'purchase_invoice', lines, 0, { contactId })
+    const put = async (whole: number, notes: string) => (await w.call('PUT', `/invoices/${d._id}`, page('purchase_invoice', lines, whole, { contactId, notes }, await stored(d._id)))).status
+    const costs = async () => (await StockMovement.find({ invoiceId: String(d._id) }).sort({ _id: 1 }).lean().exec() as any[]).map(m => [String(m.lines[0].productId) === String(two._id) ? 'second' : 'first', m.revision ?? 0, +m.lines[0].resolvedUnitCost.toFixed(4)]).sort()
+    await Product.updateOne({ _id: two._id }, { $set: { costingMethod: 'fifo' } })
+    for (const n of ['a', 'b', 'c']) expect(await put(12, n)).toBe(200)
+    expect([await costs(), !!(await stored(d._id)).recostDue]).toEqual([[['first', 1, 5.4], ['second', 0, 6]], true])
+    await Product.updateOne({ _id: two._id }, { $unset: { costingMethod: 1 } })
+    expect(await put(12, 'd')).toBe(200)
+    expect([await costs(), (await stored(d._id)).recostDue]).toEqual([[['first', 1, 5.4], ['second', 1, 5.4]], undefined])
   })
 
   it("a re-booking takes off its own edit's mark, never one made meanwhile", async () => {
