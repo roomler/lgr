@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from 'bun:test'
 import { Vue, VueRouter, mountRoutes, memoryStorage, settle, type Mounted } from '../helpers/vue-harness'
-import { usePendingChanges, editsSince, RECORD_LOAD_PENDING } from 'ui-shared/composables/usePendingChanges'
-import { usePendingChangesStore } from 'ui-shared/stores/pending-changes.store'
+import { usePendingChanges, editsSince, RECORD_LOAD_PENDING, type PendingChangesConfig } from 'ui-shared/composables/usePendingChanges'
+import { MAX_ENTRIES, usePendingChangesStore } from 'ui-shared/stores/pending-changes.store'
+import { openPage, viewKey } from 'ui-shared/nav/open-page'
+import type { PageDef } from 'ui-shared/nav/page-registry'
 import { hasUnsavedWork } from 'ui-shared/session/switch-guards'
 import { captureRejection } from '../helpers/capture-rejection'
 
@@ -29,7 +31,7 @@ interface Harness extends Mounted {
  */
 async function openForm(
   path: string,
-  opts: { load?: (id: string) => Promise<Record<string, any>>; reloadsOnIdChange?: boolean } = {},
+  opts: { load?: (id: string) => Promise<Record<string, any>>; reloadsOnIdChange?: boolean; opensAnother?: PendingChangesConfig['opensAnother'] } = {},
 ): Promise<Harness> {
   let form!: Harness['form']
   let guard!: Harness['guard']
@@ -53,6 +55,8 @@ async function openForm(
         isEdit: () => !!route.params.id,
         entityId: () => route.params.id as string | undefined,
         reloadsOnIdChange: opts.reloadsOnIdChange,
+        opensAnother: opts.opensAnother,
+        getRecord: () => ({ revision: 4 }),
       })
       Vue.onMounted(async () => {
         if (guard.tryRestore()) return
@@ -82,7 +86,8 @@ async function openForm(
     return { asked, left: mounted.router.currentRoute.value.fullPath !== before }
   }
   const waiting = () => ({ guard: guard.recordLoadPending.value, shell: shellSees?.value ?? null })
-  return { ...mounted, form, guard, store, leave, waiting }
+  // The form on the page now: a leave and a way back mount another one.
+  return { ...mounted, get form() { return form }, get guard() { return guard }, store, leave, waiting }
 }
 
 function deferred<T>() {
@@ -445,14 +450,39 @@ describe('a move onto another record under the same route is a leave (#1274)', (
       h.unmount()
     })
 
-    it('with the question answered for good, and by the form that was itself restored from it: it stays too', async () => {
+    // #1801: opened again over its own edits, the one document stood in the panel twice, and could be saved twice.
+    it('the entry the form already is: it stays on the page with what was typed since, and leaving replaces that entry', async () => {
       localStorage.setItem('lgr_pending_changes_no-org_anon', JSON.stringify([kept('e1', 'Kept')]))
-      localStorage.setItem('lgr:pending-changes:dialog-ack:anon', 'true')
       const h = await openForm('/items/new?restore=e1')
       await settle()
       h.form.name = 'Kept, changed'
+      expect(await moveTo(h, '/items/new?restore=e1')).toEqual({ asked: false, moved: false })
+      expect(h.form.name).toBe('Kept, changed')
+      expect(names(h)).toEqual([['e1', 'Kept']])
+      expect(await h.leave('ok')).toEqual({ asked: true, left: true })
+      expect(names(h)).toEqual([['new', 'Kept, changed']])
+      h.unmount()
+      localStorage.clear()
+    })
+
+    it('with the question answered for good, what was typed is kept beside it without one', async () => {
+      const h = await openForm('/items/new')
+      h.store.load('no-org', 'anon')
+      h.store.entries = [kept('e1', 'Kept')]
+      h.store.acknowledgeDialog()
+      h.form.name = 'Typed since'
       expect(await moveTo(h, '/items/new?restore=e1')).toEqual({ asked: false, moved: true })
-      expect(names(h)).toEqual([['new', 'Kept, changed'], ['e1', 'Kept']])
+      expect(names(h)).toEqual([['new', 'Typed since'], ['e1', 'Kept']])
+      h.unmount()
+      localStorage.clear()
+    })
+
+    it('its lines are its own: an edit of the restored form does not change the entry', async () => {
+      localStorage.setItem('lgr_pending_changes_no-org_anon', JSON.stringify([kept('e1', 'Kept', { formData: { name: 'Kept', code: '', lines: ['three'] } })]))
+      const h = await openForm('/items/new?restore=e1')
+      await settle()
+      h.form.lines[0] = 'seven'
+      expect(h.store.entries[0].formData.lines).toEqual(['three'])
       h.unmount()
       localStorage.clear()
     })
@@ -491,5 +521,177 @@ describe('a move onto another record under the same route is a leave (#1274)', (
       h.unmount()
       localStorage.clear()
     })
+  })
+})
+
+describe('unsaved work is not lost in silence (#1801)', () => {
+  const stored = (n: number) => Array.from({ length: n }, (_, i) => ({
+    id: `k${n - i}`, orgId: 'no-org', userId: 'anon', appId: 'inventory', entityType: 'warehouse', mode: 'create' as const, formData: { name: `K${n - i}` }, previewFields: [], capturedAt: '',
+  }))
+  const NEW: PageDef = { id: '/items/new', path: '/items/new', app: 'inventory' } as unknown as PageDef
+  /** `openPage`, and how the person answers when asked. */
+  async function plusNew(h: Harness, page = NEW, answer: 'cancel' | 'ok' = 'ok') {
+    const key = viewKey.value
+    const moving = openPage(page, h.router)
+    await settle()
+    const asked = h.store.leaveDialogOpen
+    if (asked) h.store.resolveLeaveDecision(answer)
+    await moving
+    return { asked, afresh: viewKey.value !== key, at: h.router.currentRoute.value.fullPath }
+  }
+
+  it('two new ones left one after the other are both kept, with what each knew of its record', async () => {
+    const h = await openForm('/items/new')
+    h.form.name = 'First'
+    await h.leave()
+    await h.router.push('/items/new')
+    await settle()
+    h.form.name = 'Second'
+    await h.leave()
+    expect(h.store.entries.map((e) => [e.formData.name, e.record])).toEqual([['Second', { revision: 4 }], ['First', { revision: 4 }]])
+    h.unmount()
+  })
+
+  it('„+ New" over a new one that was typed into asks: Cancel stays with it, OK keeps it and opens a new one', async () => {
+    for (const at of ['/items/new?copyOf=x', '/items/new']) {
+      const h = await openForm(at)
+      h.form.name = 'Typed'
+      expect(await plusNew(h, NEW, 'cancel')).toEqual({ asked: true, afresh: false, at })
+      expect([h.form.name, h.store.count]).toEqual(['Typed', 0])
+      expect(await plusNew(h)).toEqual({ asked: true, afresh: true, at: '/items/new' })
+      expect(h.store.entries.map((e) => [e.formData.name, e.routePath])).toEqual([['Typed', at]])
+      h.unmount()
+    }
+  })
+
+  it('„+ New" over one nobody typed into never asks; on its own address it changes nothing', async () => {
+    const h = await openForm('/items/new?copyOf=x')
+    expect(await plusNew(h)).toEqual({ asked: false, afresh: true, at: '/items/new' })
+    expect(await plusNew(h)).toEqual({ asked: false, afresh: false, at: '/items/new' })
+    expect(h.store.count).toBe(0)
+    h.unmount()
+  })
+
+  it('„+ New" over a kept one opened again and left as it was opens a new one, unasked, and the entry stays', async () => {
+    localStorage.setItem('lgr_pending_changes_no-org_anon', JSON.stringify([{ ...stored(1)[0], formData: { name: 'Kept', code: '', lines: [] } }]))
+    const h = await openForm('/items/new?restore=k1')
+    await settle(5)
+    expect(h.router.currentRoute.value.fullPath).toBe('/items/new')
+    expect(await plusNew(h)).toEqual({ asked: false, afresh: true, at: '/items/new' })
+    expect(h.store.entries.map((e) => e.id)).toEqual(['k1'])
+    h.unmount()
+    localStorage.clear()
+  })
+
+  it('a move the form calls another new record asks; any other change of its query does not', async () => {
+    const h = await openForm('/items/new?type=a', { opensAnother: (to, from) => to.query.type !== from.query.type })
+    h.form.name = 'Typed'
+    await h.router.push('/items/new?type=a&line=2')
+    expect(h.store.leaveDialogOpen).toBe(false)
+    const moving = h.router.push('/items/new?type=b')
+    await settle()
+    expect(h.store.leaveDialogOpen).toBe(true)
+    h.store.resolveLeaveDecision('cancel')
+    await moving
+    expect(h.router.currentRoute.value.query.type).toBe('a')
+    h.unmount()
+  })
+
+  it('a full panel: the person is asked though they said never again, the entry that goes is named, and Cancel drops nothing', async () => {
+    const h = await openForm('/items/new')
+    h.store.load('no-org', 'anon')
+    h.store.entries = stored(MAX_ENTRIES)
+    h.store.acknowledgeDialog()
+    h.form.name = 'One more'
+    expect(await h.leave('cancel')).toEqual({ asked: true, left: false })
+    expect(h.store.leaveNotice.going.map((e) => e.id)).toEqual(['k1'])
+    expect([h.store.count, h.store.entries.at(-1)!.id]).toEqual([MAX_ENTRIES, 'k1'])
+    expect(await h.leave('ok')).toEqual({ asked: true, left: true })
+    expect([h.store.count, h.store.entries[0].formData.name, h.store.entries.at(-1)!.id]).toEqual([MAX_ENTRIES, 'One more', 'k2'])
+    h.unmount()
+    localStorage.clear()
+  })
+
+  it('one over the number (a tab that closed): two are named before two go, never the one the move opens', async () => {
+    const h = await openForm('/items/new')
+    h.store.load('no-org', 'anon')
+    h.store.entries = stored(MAX_ENTRIES + 1)
+    h.form.name = 'One more'
+    const moving = h.router.push('/items?restore=k1')
+    await settle()
+    expect(h.store.leaveNotice.going.map((e) => e.id)).toEqual(['k2', 'k3'])
+    h.store.resolveLeaveDecision('ok')
+    await moving
+    expect([h.store.count, h.store.entries.slice(-2).map((e) => e.id)]).toEqual([MAX_ENTRIES, ['k4', 'k1']])
+    h.unmount()
+    localStorage.clear()
+  })
+
+  it('a browser that stores no more: the oldest are named one by one, and with none left the person hears that leaving loses it', async () => {
+    const h = await openForm('/items/new')
+    h.store.load('no-org', 'anon')
+    h.store.entries = stored(1)
+    h.form.name = 'Too much'
+    const real = localStorage.setItem
+    localStorage.setItem = () => { throw new Error('QuotaExceededError') }
+    const moving = h.router.push('/items')
+    const said: unknown[] = []
+    for (const answer of ['ok', 'ok', 'cancel'] as const) {
+      await settle()
+      said.push([h.store.leaveDialogOpen, h.store.leaveNotice.going.map((e) => e.id), h.store.leaveNotice.lost])
+      h.store.resolveLeaveDecision(answer)
+    }
+    await moving
+    localStorage.setItem = real
+    expect(said).toEqual([[true, [], false], [true, ['k1'], false], [true, ['k1'], true]])
+    expect([h.router.currentRoute.value.path, h.form.name, h.store.count]).toEqual(['/items/new', 'Too much', 1])
+    h.unmount()
+    localStorage.clear()
+  })
+
+  it('what is stored, read again in place of a kept edit: the entry is no longer this form, and a save leaves it', async () => {
+    localStorage.setItem('lgr_pending_changes_no-org_anon', JSON.stringify([{ ...stored(1)[0], mode: 'edit', entityId: 'w1', formData: { name: 'Kept', code: '', lines: [] } }]))
+    const h = await openForm('/items/w1?restore=k1')
+    await settle(5)
+    h.form.name = 'Typed since'
+    h.guard.discard()
+    await h.guard.markLoaded(() => { h.form.name = 'Stored' })
+    expect(h.form.name).toBe('Stored')
+    h.form.name = 'Edited again'
+    h.guard.markSaved()
+    expect(h.store.entries.map((e) => e.formData.name)).toEqual(['Kept'])
+    h.unmount()
+    localStorage.clear()
+  })
+
+  it('a tab that closes keeps the form once, however often it is asked, and a save after it takes that entry away', async () => {
+    const handlers: ((e: unknown) => void)[] = []
+    const g = globalThis as unknown as { window?: unknown }
+    const had = g.window
+    g.window = { addEventListener: (type: string, f: (e: unknown) => void) => { if (type === 'beforeunload') handlers.push(f) }, removeEventListener: () => {} }
+    const h = await openForm('/items/new')
+    h.store.load('no-org', 'anon')
+    let stopped = 0
+    const close = () => handlers.forEach((f) => f({ preventDefault: () => { stopped++ } }))
+    close()
+    expect(h.store.count).toBe(0)
+    h.form.name = 'Typed'
+    close()
+    h.form.name = 'Typed on'
+    close()
+    expect(h.store.entries.map((e) => e.formData.name)).toEqual(['Typed on'])
+    expect(stopped).toBe(0)
+    h.guard.markSaved()
+    expect(h.store.count).toBe(0)
+    // Nowhere to keep it: the browser's own question.
+    h.form.name = 'Too much'
+    const real = localStorage.setItem
+    localStorage.setItem = () => { throw new Error('QuotaExceededError') }
+    close()
+    localStorage.setItem = real
+    expect(stopped).toBe(1)
+    h.unmount()
+    g.window = had
+    localStorage.clear()
   })
 })

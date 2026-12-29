@@ -7,11 +7,12 @@
         <span class="text-overline text-medium-emphasis">{{ $t('invoicing.documentType') }}</span>
         <v-btn-toggle
           v-if="!isEdit"
-          v-model="apiType"
+          :model-value="apiType"
           mandatory
           density="comfortable"
           variant="outlined"
           divided
+          @update:model-value="pickType"
         >
           <v-btn v-for="t in TYPES" :key="t" :value="t" size="small">{{ $t(`invoicing.docType.${t}`) }}</v-btn>
         </v-btn-toggle>
@@ -82,6 +83,14 @@ async function resolveType() {
     apiType.value = typeFromQuery()
   }
   ready.value = true
+}
+
+/**
+ * The type buttons over a new document. The address moves first and the form follows it (the watch on the type below), so
+ * the open form asks about what was typed in it, as on any leave (#1801): another type is another document.
+ */
+function pickType(type: PurchaseApiType) {
+  void router.replace({ query: { ...route.query, type: type === 'invoice' ? undefined : type } })
 }
 
 onMounted(resolveType)

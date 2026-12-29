@@ -459,6 +459,7 @@ import { useAppStore } from '../../invoicing/store/app.store'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { createOrder, exportOrderGroup, getOrder, supplierOrderRoutes, updateOrder } from '../../invoicing/api/orders'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
+import { firstLineText } from 'ui-shared/composables/kept-preview'
 import { triggerBlobDownload } from 'ui-shared/composables/useInvoicingExport'
 import { upsertAmountInWords } from 'config/amount-in-words'
 import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/components/EntityFormShell.vue'
@@ -746,8 +747,10 @@ const { markSaved, markClean, tryRestore, isDirty, snapshot: snapshotPending } =
   // What is open is the tree's own state, not the form's: opening a row is looking, not editing.
   getFormData: () => JSON.parse(JSON.stringify({ ...form, _stagedReservations: staged })),
   getPreviewFields: () => [
+    { label: t('invoicing.orderNumber'), value: orderNumber.value },
+    { label: t('invoicing.suppliers'), value: form.supplierGroups.map((g) => contactNames.value[g.supplierId || '']).filter(Boolean).join(', ') },
+    { label: t('common.description'), value: firstLineText(form.supplierGroups.flatMap((g) => g.lines)) },
     { label: t('common.date'), value: form.issueDate || '' },
-    { label: t('invoicing.suppliers'), value: String(form.supplierGroups.length) },
   ],
   setFormData: (data) => {
     const { _stagedReservations, ...rest } = data as any

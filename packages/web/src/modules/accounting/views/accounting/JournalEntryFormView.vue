@@ -272,6 +272,7 @@ const { markSaved: takeSaved, markLoaded, tryRestore, isDirty } = usePendingChan
   getPreviewFields: () => [
     { label: t('common.date'), value: form.date },
     { label: t('accounting.reference'), value: form.reference },
+    { label: t('common.description'), value: form.description },
   ],
   setFormData: (data) => {
     const { header: savedHeader, ...rest } = data as any

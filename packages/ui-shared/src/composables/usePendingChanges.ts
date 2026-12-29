@@ -1,10 +1,11 @@
 import { inject, provide, readonly, ref, watch, nextTick, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
-import { useRoute, useRouter, matchedRouteKey, type NavigationGuard, type RouteRecordNormalized } from 'vue-router'
+import { useRoute, useRouter, matchedRouteKey, type NavigationGuard, type RouteLocationNormalized, type RouteRecordNormalized } from 'vue-router'
 import { usePendingChangesStore } from '../stores/pending-changes.store'
-import { registerUnsavedCheck } from '../session/switch-guards'
+import type { PendingChangeEntry } from '../stores/pending-changes.types'
+import { registerOpenForm, registerUnsavedCheck } from '../session/switch-guards'
 import { jwtUserId, orgIdFromStorage } from './useStorageIdentity'
 import { RECORD_LOAD_PENDING } from './record-load'
-import { movesToAnotherRecord, restoreArrives } from '../nav/record-view-key'
+import { movesToAnotherRecord, opensAfresh, restoreArrives } from '../nav/record-view-key'
 
 export { RECORD_LOAD_PENDING }
 
@@ -17,6 +18,13 @@ export interface PendingChangesConfig {
   setFormData: (data: Record<string, any>) => void
   isEdit: () => boolean
   entityId?: () => string | undefined
+  /** #1801: what the form knows of its record beside its fields, kept with them (a movement: its status, its revision). */
+  getRecord?: () => Record<string, unknown>
+  /**
+   * #1801: this move within the form's own route opens another new record in its place (a new document of another type,
+   * or made from something else): the view then mounts another form, so it is a leave, and asked about.
+   */
+  opensAnother?: (to: RouteLocationNormalized, from: RouteLocationNormalized) => boolean
   /**
    * The view loads another record itself when its route moves onto that record's id, and only then does the form wait
    * again for its record (`recordLoadPending`, #1260). Since #1274 the shell mounts a view afresh when it moves from
@@ -105,10 +113,9 @@ export function usePendingChanges(config: PendingChangesConfig) {
 
   // null until the form has taken its clean state: there is nothing to compare with yet.
   let initialSnapshot: string | null = null
-  // The pending-changes entry id this form was restored from (if any). Kept around so
-  // we can remove it on successful save instead of on tryRestore — letting users
-  // navigate in/out of a restored form without losing the entry until they save or
-  // explicitly remove it from the right panel.
+  // The entry of the panel that is this form's own: the one it was restored from, or the one it was last kept as (a tab
+  // that closes keeps the form, and the page may stay). It goes on a successful save, not on tryRestore, so a person
+  // moves in and out of a restored form without losing it; kept again, the form takes this entry's place, and no other's.
   let restoredEntryId: string | null = null
 
   function isDirty(): boolean {
@@ -132,9 +139,9 @@ export function usePendingChanges(config: PendingChangesConfig) {
     }
   }
 
-  function captureIfDirty(beside?: string) {
-    if (!isDirty()) return
-    store.capture({
+  /** Keeps what the form holds under Pending Changes; false when there was no room for it. */
+  function keep(room: { beside?: string; giveUp?: string[]; over?: boolean }): boolean {
+    const id = store.capture({
       appId: config.appId,
       entityType: config.entityType,
       mode: config.isEdit() ? 'edit' : 'create',
@@ -143,9 +150,13 @@ export function usePendingChanges(config: PendingChangesConfig) {
       routeParams: { ...route.params } as Record<string, string>,
       routePath: route.fullPath,
       formData: config.getFormData(),
+      record: config.getRecord?.(),
       previewFields: config.getPreviewFields(),
       icon: config.icon,
-    }, { from: restoredEntryId, beside })
+    }, { from: restoredEntryId, ...room })
+    if (!id) return false
+    restoredEntryId = id
+    return true
   }
 
   /**
@@ -165,8 +176,14 @@ export function usePendingChanges(config: PendingChangesConfig) {
 
   /** What the form shows now is what is stored (it was just read again); an edit from here is unsaved. */
   function markClean() {
+    restoredEntryId = null // the entry it came from stays in the panel: this is no longer it
     snapshot()
     recordLoaded()
+  }
+
+  /** What was typed is given up (a Cancel): the load that follows puts the stored values in, and carries no edit over. */
+  function discard() {
+    initialSnapshot = null
   }
 
   /** What the form shows now is its clean state: a form that takes it at the end of its own load (the orders). */
@@ -191,6 +208,9 @@ export function usePendingChanges(config: PendingChangesConfig) {
     const sameRecord = cleanOf === config.entityId?.()
     const clean = initialSnapshot === null || !sameRecord ? null : JSON.parse(initialSnapshot)
     const before = apply && clean ? copyOf(config.getFormData()) : null
+    // The record as it is stored takes the place of a kept entry (a cancelled edit, a reload): the entry stays in the panel,
+    // and a save from here is not its save (#1801).
+    if (apply) restoredEntryId = null
     if (apply) await apply()
     // The watchers the loaded values set off run first: what they settle is part of the load.
     await nextTick()
@@ -204,11 +224,10 @@ export function usePendingChanges(config: PendingChangesConfig) {
   function tryRestore() {
     const entry = keptEntry(route.query.restore)
     if (!entry) return false
-    config.setFormData(entry.formData)
+    // A copy (#1801): the form's edits are its own until it is kept again, not the entry's.
+    config.setFormData(copyOf(entry.formData) ?? entry.formData)
     // The form holds the person's kept edits, and the views read no record over them: this is its record's load.
     recordLoaded()
-    // Remember the source entry — it will be removed on successful save (markSaved).
-    // Until then, navigating away without saving must keep the entry visible.
     restoredEntryId = entry.id
     // Remove the restore query param silently
     const { restore: _, ...rest } = route.query
@@ -222,29 +241,48 @@ export function usePendingChanges(config: PendingChangesConfig) {
   // explanatory dialog ("your work is saved under Pending Changes"). After they
   // acknowledge with the "don't show again" checkbox, future leaves go straight
   // to capture. The capture itself always runs — we never silently drop changes.
-  // An entry the move itself opens (`?restore=`) stays beside what is captured, though both are of one kind (#1793).
+  // An entry the move itself opens (`?restore=`) stays beside what is captured (#1793).
+  // #1801: when the panel is full, or the browser stores no more, it is always asked, and the entries that go are named.
   async function askOrKeep(to: { query: { restore?: unknown } }): Promise<false | undefined> {
     if (!isDirty()) return
-    const opens = String(to.query.restore || '')
-    if (store.isDialogAcknowledged()) {
-      captureIfDirty(opens)
-      return
+    const beside = String(to.query.restore || '')
+    const own = restoredEntryId === beside ? null : restoredEntryId
+    const going: PendingChangeEntry[] = []
+    const giveUp = () => going.map(e => e.id)
+    const makeRoom = (): boolean => {
+      const next = store.oldestBut([restoredEntryId, beside, ...giveUp()])
+      if (next) going.push(next)
+      return !!next
     }
-    const decision = await store.requestLeaveDecision()
-    if (decision === 'cancel') return false
-    if (decision === 'ack') store.acknowledgeDialog()
-    captureIfDirty(opens)
+    let lost = false
+    while (!lost && store.isFull([own, ...giveUp()])) lost = !makeRoom()
+    for (;;) {
+      if (going.length || lost || !store.isDialogAcknowledged()) {
+        const decision = await store.requestLeaveDecision({ going: [...going], lost })
+        if (decision === 'cancel') return false
+        if (decision === 'ack') store.acknowledgeDialog()
+      }
+      if (lost || keep({ beside, giveUp: giveUp() })) return
+      lost = !makeRoom()
+    }
   }
   const leaveGuard: NavigationGuard = to => askOrKeep(to)
   /**
    * The same question on a move that stays on the route record and takes its `:id` from one stored record onto another
    * (#1274). vue-router runs a record's leave guards only when the move leaves that record, and the shell then mounts
    * the other record's view afresh (`nav/record-view-key`): the edits went with the form, and nothing was said. So does
-   * a restore from the panel onto the form that is open (#1793). A change of tab or of another query, and a create moving
-   * onto its own edit route, keep the form and are no leave.
+   * a restore from the panel onto the form that is open (#1793), and a new record opened in place of this one, by „+ New"
+   * or by the form's own type buttons (#1801). A change of tab or of another query, and a create moving onto its own edit
+   * route, keep the form and are no leave.
    */
-  const moveGuard: NavigationGuard = (to, from) =>
-    (movesToAnotherRecord(from.params.id, to.params.id) || restoreArrives(from.query.restore, to.query.restore) ? askOrKeep(to) : undefined)
+  const moveGuard: NavigationGuard = (to, from) => {
+    const restores = restoreArrives(from.query.restore, to.query.restore)
+    // The panel asks for the entry this form already is: it stays, with what was typed since (#1801). Opened again over
+    // itself, the one document stood in the panel twice, and could be saved twice.
+    if (restores && to.query.restore === restoredEntryId) return false
+    const leaves = restores || movesToAnotherRecord(from.params.id, to.params.id) || opensAfresh(to) || config.opensAnother?.(to, from)
+    return leaves ? askOrKeep(to) : undefined
+  }
 
   /**
    * `onBeforeRouteLeave` and `onBeforeRouteUpdate`, except that the guards follow the route record the form is shown
@@ -281,16 +319,19 @@ export function usePendingChanges(config: PendingChangesConfig) {
     })
   }
 
-  // Browser close / tab close
-  function handleBeforeUnload() {
-    captureIfDirty()
+  // Browser close / tab close: nobody can be asked in our words, so the panel holds one more than it does; where the
+  // browser stores nothing more, its own question is asked (#1801).
+  function handleBeforeUnload(e: BeforeUnloadEvent) {
+    if (isDirty() && !keep({ over: true })) e.preventDefault()
   }
 
   // The org menu asks before a switch while this form has unsaved edits.
   let unregisterUnsaved: (() => void) | null = null
+  let unregisterForm: (() => void) | null = null
 
   onMounted(() => {
     unregisterUnsaved = registerUnsavedCheck(isDirty)
+    unregisterForm = registerOpenForm(() => active && (isDirty() || restoredEntryId !== null))
     if (typeof window !== 'undefined') window.addEventListener('beforeunload', handleBeforeUnload)
     // What the form starts with, once its mount has run (a new record's defaults, a restored entry): the clean state
     // until a load or a save takes another. Never a timer: one fired before a slow load and counted the load as an
@@ -302,8 +343,9 @@ export function usePendingChanges(config: PendingChangesConfig) {
 
   onUnmounted(() => {
     unregisterUnsaved?.()
+    unregisterForm?.()
     if (typeof window !== 'undefined') window.removeEventListener('beforeunload', handleBeforeUnload)
   })
 
-  return { markSaved, markClean, markLoaded, tryRestore, isDirty, snapshot: snapshotLoaded, recordLoadPending: readonly(recordLoadPending) }
+  return { markSaved, markClean, markLoaded, discard, tryRestore, isDirty, snapshot: snapshotLoaded, recordLoadPending: readonly(recordLoadPending) }
 }
