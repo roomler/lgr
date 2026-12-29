@@ -52,6 +52,7 @@
       <!-- #1553: nothing was ever sent of it, so nobody looks at the device: it has no receipt, and can have one while its session is open. -->
       <v-alert v-if="doc.row.fiscal.notSent" type="warning" variant="tonal" class="mb-4" data-testid="receipt-not-sent">
         {{ $t(doc.row.fiscal.printableBy ? 'cashRegister.receipt.notSent' : 'cashRegister.receipt.notSentClosed') }}
+        <SaleNumberDevice :device="doc.row.fiscal.numberOf" :printable="!!doc.row.fiscal.printableBy" />
         <div v-if="canPrintLater || canSayByHand" class="mt-2 d-flex flex-wrap ga-2">
           <v-btn v-if="canPrintLater" size="small" variant="outlined" prepend-icon="mdi-printer" :loading="printingLater" data-testid="receipt-print-later" @click="printLater">{{ $t('cashRegister.receipt.printLater') }}</v-btn>
           <v-btn v-if="canSayByHand" size="small" variant="outlined" :disabled="printingLater" class="by-hand" data-testid="receipt-by-hand" @click="openByHand">{{ $t('cashRegister.byHand.button') }}</v-btn>
@@ -314,6 +315,7 @@ import { useCurrency } from '../../composables/useCurrency'
 import { useSnackbar } from '../../composables/useSnackbar'
 import ByHandFirst from './ByHandFirst.vue'
 import ByHandBack from './ByHandBack.vue'
+import SaleNumberDevice from './SaleNumberDevice.vue'
 import { paymentMethodKey } from '../../composables/usePaymentMethods'
 import { canStornoJournalRow } from '../../cash-register/storno'
 import { can } from 'config/access'

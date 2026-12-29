@@ -228,6 +228,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 Its rules are in the part [`nodes/the-turn.md`](nodes/the-turn.md) (#1434 mend 2 moved them there); the protocol a shell
 aligns to, whole: [`docs/architecture/the-turn-protocol.md`](../../docs/architecture/the-turn-protocol.md).
 
+- ⚠ **What a till's latest report says is written with its number, in one write** (`desktop.service.ts#reportSelf`, `takeReport`'s `latest`, #1745):
+  in a second write, a report that stood still between the two took back what a newer one had said, and the till, answered 200, never said it again.
+
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 
 - ⚠ WebSocket close codes 1005/1006/1015 are only ever REPORTED: passing one to `close()` throws, and

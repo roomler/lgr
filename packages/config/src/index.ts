@@ -817,13 +817,12 @@ export const config = {
      * FR-13.30 (#24) — the ceiling for an UPLOADED bundle, which is not `upload.maxFileSize`.
      *
      * ⚠ `config.upload.maxFileSize` is 50 MB, and a `full` bundle exceeds it TODAY (~80 MB of
-     * `docs/` at current volumes) while a `data` bundle crosses it around year 8. Sharing the
-     * documents cap would make the restore path fail on exactly the artifacts it exists to
-     * restore. The browser round trip is also never mandatory: `restore/inspect` accepts a
+     * `docs/`), so sharing that cap would make the restore fail on what it exists to restore. The browser round trip is also never mandatory: `restore/inspect` accepts a
      * `runId` or a server-side `path`, so the org's own most recent bundle is restored without
      * moving a byte through a browser.
+     * #1729: at most what the server takes of any form, 128 MB, less the form round it. The shops' bundles are a fifth of that.
      */
-    restoreMaxUploadBytes: Number(process.env.BACKUP_RESTORE_MAX_UPLOAD_BYTES) || 1024 * 1024 * 1024,
+    restoreMaxUploadBytes: Math.min(Number(process.env.BACKUP_RESTORE_MAX_UPLOAD_BYTES) || Infinity, 127 * 1024 * 1024),
     /**
      * FR-13.23/13.56 (#24) — the public half of the key that seals a bundle before it leaves
      * the cluster.

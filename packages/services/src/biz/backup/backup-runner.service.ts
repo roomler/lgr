@@ -21,6 +21,7 @@ import { orgLocalParts, digestHourReached } from '../digest/digest-time.js'
 import { zoneOrBulgarian } from '../local-day.js'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
+import { pruneUploads } from './backup-uploads.js'
 import { buildBundle, bundleDir, pruneBundles, readBundleManifest, verifyBundle } from './backup-bundle.service.js'
 import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.js'
 import { driveEnabled, pushToDestinations, type BackupDestinationResult } from './backup-destinations.service.js'
@@ -367,6 +368,7 @@ export async function runBackupForOrg(
     // Prune AFTER the new bundle is written and verified, never before: the retention rule
     // must never be able to remove an old copy on a night that then fails to produce a new one.
     const pruned = await pruneBundles(orgId, kind)
+    await pruneUploads(orgId)   // #1729
     if (pruned.length) {
       // The rows stay — they are the history and the audit trail — but they must stop
       // claiming an artifact that is gone, or `/download` becomes a lie.

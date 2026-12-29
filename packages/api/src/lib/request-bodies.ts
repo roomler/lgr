@@ -15,7 +15,7 @@
  * ⚠ A request to an org's address goes to that org's server as it comes, unread here: that server has this same gate.
  */
 import type { AnyElysia } from 'elysia'
-import { nodeRole } from 'config'
+import { config, nodeRole } from 'config'
 import { logger } from 'services/logger'
 import { weighJson } from 'services/http/json-weight'
 import { SESSION_COOKIE } from 'services/biz/session-token'
@@ -67,11 +67,11 @@ const LIST_ROUTES = [
  * The routes that write a file to the disk as it comes: they never hold it, however large, so each takes one small place
  * for as long as its sender needs, and has a limit of its own. ⚠ Only a route that reads `request.body` piece by piece and
  * lets each go: any other way to read is an error here, since it would hold what nobody has counted.
- *
- * None on master yet: `backup/upload` still holds its file (`request.formData()`). It goes here together with #1743, which
- * writes it to the disk, and never before.
  */
-export const TO_DISK: Array<{ path: RegExp; bytes(): number }> = []
+export const TO_DISK: Array<{ path: RegExp; bytes(): number }> = [
+  // The file, and the form round it.
+  { path: /^\/api\/org\/[^/]+\/backup\/upload$/, bytes: () => config.backup.restoreMaxUploadBytes + 64 * KIB },
+]
 /** Stripe signs what it sends, and no token comes with it. Its handler checks the signature over the text, then parses. */
 const WEBHOOK = '/api/stripe/webhook'
 

@@ -180,7 +180,7 @@ describe('who reaches §5.7 (FR-13.26 P2)', () => {
     expect((await call(`/org/${a.orgId}/backup/runs`, { token: a.restorerToken })).status).toBe(200)
     expect((await call(`/org/${a.orgId}/backup/6a99000000000000000000ff/download`, { token: a.restorerToken })).status).toBe(403)
     expect((await call(`/org/${a.orgId}/backup/access`, { token: a.restorerToken })).json)
-      .toEqual({ sysAdmin: false, configured: false, create: false, restore: true, upload: false })
+      .toEqual({ sysAdmin: false, configured: false, create: false, restore: true, upload: false, uploadMaxBytes: config.backup.restoreMaxUploadBytes })
 
     // Live: taken from the role, the next request is refused, with the same token.
     await Role.updateOne({ _id: a.role._id }, { $set: { caps: ['sales-docs.view'] }, $inc: { version: 1 } }).exec()

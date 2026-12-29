@@ -217,9 +217,12 @@ export async function waitForWork(deps: StopDeps, started?: number): Promise<{ f
   }
 }
 
-/** #1584: what goes on with no request in flight and is waited for as one: audit entries, and what a timer began. */
+/**
+ * #1584: what goes on with no request in flight and is waited for as one: audit entries, what a timer began, and the document an
+ * import has in hand (#1756, `scheduler/registry.ts#pieceOfRun`), which begins no other once the schedulers are halted.
+ */
 function afterAnswers(): number {
-  return workInFlight().filter(w => w.kind === 'audit' || w.kind === 'timer').length
+  return workInFlight().filter(w => w.kind === 'audit' || w.kind === 'timer' || w.kind === 'import').length
 }
 
 /**

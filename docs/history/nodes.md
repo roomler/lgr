@@ -80,6 +80,23 @@ older one, another one, none), where it lies on the server, and how it is brough
 
 Proven by `fenced-export.flow`, `fenced-import.flow`, `doc-store.flow`, `old-copy-routes.flow` and `unit/fenced-exports-page.test.ts`.
 
+## An import ends between two documents when its server stops (2026-12-28, FR-20.84, #1756)
+
+The import books a sale in one transaction, which also holds the number of the next stock movement. A server that stopped inside those 0.1 to 0.6 s left the
+transaction open in MongoDB until its limit of 60 s, and the shop's other sales waited 65 to 68 s (measured, 4 of 4).
+
+**The requirement (FR-20.84):** a server that stops finishes the document an import has in hand, begins no other, and lets the import go at once. The next
+process goes on after it, and each document comes in once. Nothing is said to have failed. Each reason on the server's page of what a re-seed kept is
+said in the person's language.
+
+- **The stop waits for the document in hand**, as it waits for an audit entry, inside the wait it has (25 s, 180 s on lgrai.app). There is no new step.
+  An import's end, its sessions' entries, is stopped between two sessions, and the files of an export between two files.
+- **Both imports**: of a replaced server's export, and of what a re-seed or lgrai.app's copy kept.
+- **Not covered**: a process that is killed, or a power cut. The transaction then stays open until MongoDB's limit, as before.
+- **The words**: `same_id` and `unique_conflict` stood in English in every language on the page of what a re-seed kept.
+
+Proven by `fenced-import.flow`, `kept-import.flow` and `unit/kept-cloud.test.ts`.
+
 ## The import of a replaced server's export brings back nothing deleted here, and says whose business each document is (2026-12-28, FR-20.84, #1691, #1694)
 
 **The requirement (FR-20.84):** a document lgrai.app held at the promotion and deleted since is not inserted by the import: it is listed, with
@@ -123,6 +140,24 @@ already, for a person, not booked), and every sale that needs a person is in the
 
 Proven by `fenced-import.flow`, `fenced-export.flow`, `kept-import.flow`, `promote.flow` and `unit/fenced-exports-page.test.ts`. An import killed before each of
 its 315 writes and run on ended as one that was never cut, and so did 12 with two processes that kept taking it from each other.
+
+## A till's report never leaves the hub with an older word (2026-12-28, FR-20.131, B58, #1745)
+
+**The requirement (FR-20.131, its words on reports):** of two reports made or taken at the same time, the hub and the till keep the same one,
+the newer. A report that goes on failing is tried less and less often, within 5 minutes at most.
+
+What the review of #1741 left. None of the three changed when an update installs, only what the Desktops page said for a while.
+
+- **Two made at once:** `installing` drew its number outside the lock of the other reports. A window's report made in the same moments could be
+  noted after it with a lower number: the hub kept "nothing waits", and the till believed that the wait was heard. Every report is made in
+  `told.rs#compose` now. On an install that was then put off the page was without the wait until the next change or connection.
+- **Two taken at once:** the hub wrote a report's number first, and what it said in a second write. One that stood still between them
+  overwrote a newer one's wait, way back, version left and crash loop, with both answered 200. It is one write now (`takeReport`). This one is the hub's:
+  it helps every till, of every version, once the server runs it. 3,000 reports in the shapes of 0.1.16 to 0.1.18 and of this shell, one
+  after the other, leave the same row as before, field by field.
+- **One that goes on failing** while the socket is up went every 30 seconds, 2,880 a day with a line in the till's log each. It waits as long
+  again as they have failed, from 30 seconds to 5 minutes: about 290 a day. Something new is still said at once, and a new connection begins
+  anew. A crash loop's report, which stops a rollout, rides on the same reports: 5 minutes is what it can wait for a hub that takes them again.
 
 ## That an update waits reaches the hub as it begins (2026-12-28, FR-20.131, B58, #1740)
 

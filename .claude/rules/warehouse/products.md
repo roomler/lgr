@@ -154,7 +154,7 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
   `priceArticleEntry`). A keyed run (below) writes them in each batch's transaction. Without a key the article entries
   are written AFTER the answer, like every `createAuditEntry` (`recordAuditEntries`, insertMany in thousands): a whole
   catalogue (25 000 articles, three prices) took 13 s for the prices and 10 s more for the entries on the dev PC. Bun
-  cuts a request at Elysia's 30 s (`idleTimeout`, measured on production 2026-12-14), so the route gives its own 300 s
+  cuts a request at Elysia's 30 s (`idleTimeout`, measured on production 2026-12-14), so the route gives its own 255 s
   (`lib/long-request.ts#allowLongRequest`, platform/server.md).
 
 - **A confirmed run is applied once** (#1231, `services/biz/price-update-run.service.ts`, the run is `PriceUpdateRun`).
@@ -211,6 +211,6 @@ service `services/biz/product-import.service.ts`, parsing `product-import-parse.
 - **One request, no background job.** Measured on 25,000 articles with 13 tiers (in-memory Mongo, 2026-12-14): a
   preview 7 s, an apply of 1,000 rows changed 12 s, an apply of every row changed in one field 59 s. ⚠ Past Elysia's
   30 s: Bun cuts the connection with the handler still running (measured in production's scripts pod, 2026-12-14: a
-  40 s handler cut at 32 s), so the route calls `lib/long-request.ts#allowLongRequest` first, 300 s, the front
-  nginx's `proxy_read_timeout` (platform/server.md). An import that outruns even that reads as failed while the server
+  40 s handler cut at 32 s), so the route calls `lib/long-request.ts#allowLongRequest` first, 255 s, the most Bun
+  takes (platform/server.md). An import that outruns even that reads as failed while the server
   finishes it; the same file run again applies only what still differs.

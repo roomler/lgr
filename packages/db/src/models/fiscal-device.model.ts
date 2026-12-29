@@ -51,6 +51,8 @@ export interface IFiscalDevice extends Document {
   firmwareVersion?: string
   isActive: boolean
   deactivatedAt?: Date
+  /** #1751: the warehouses it was set to before this one, and until when: a sale made there may have its receipt on it. The last 20. */
+  stoodIn?: { warehouseId: Types.ObjectId; until: Date }[]
   createdAt: Date
   updatedAt: Date
 }
@@ -104,6 +106,7 @@ const fiscalDeviceSchema = new Schema<IFiscalDevice>(
     firmwareVersion: String,
     isActive: { type: Boolean, default: true },
     deactivatedAt: Date,
+    stoodIn: { type: [new Schema({ warehouseId: { type: Schema.Types.ObjectId, ref: 'Warehouse' }, until: Date }, { _id: false })], default: undefined },
   },
   { timestamps: true },
 )
@@ -117,7 +120,7 @@ replicate(fiscalDeviceSchema, {
   // The configuration is the home's; whether the device answers is true only where it is plugged in, and so is what
   // its clock read (#450: read by the node that holds it), when its bridge last went away (#869), and that its server
   // holds it over TCP (B51, row 94): a move never carries it.
-  home: ['deviceNumber', 'name', 'manufacturer', 'connectionType', 'connectionParams', 'warehouseId', 'workstationId', 'firmwareVersion', 'isActive', 'deactivatedAt', 'createdAt', 'updatedAt'],
+  home: ['deviceNumber', 'name', 'manufacturer', 'connectionType', 'connectionParams', 'warehouseId', 'workstationId', 'firmwareVersion', 'isActive', 'deactivatedAt', 'stoodIn', 'createdAt', 'updatedAt'],
   global: [],
   node: ['status', 'lastCommunicationAt', 'bridgeLostAt', 'serverHeldAt', 'clockHeld'],
 })

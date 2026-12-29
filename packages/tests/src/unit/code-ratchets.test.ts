@@ -20,8 +20,8 @@ import { join, resolve } from 'node:path'
 const ROOT = resolve(import.meta.dir, '..', '..', '..', '..')
 const PACKAGES = join(ROOT, 'packages')
 
-const CONTROLLER_MODEL_CALLS = 231
-const AS_ANY = 1886
+const CONTROLLER_MODEL_CALLS = 230
+const AS_ANY = 1885
 
 const COPY = 'copies, compares or replays documents as they are stored, which Mongoose would cast, default and hook'
 const HOME = "writes the org's home or legal-series state below the home guard, on purpose (home-write-guard's RAW_WRITE_SITES)"
@@ -65,6 +65,7 @@ const RAW_DRIVER_FILES: Record<string, string> = {
   'services/src/biz/cash-register/freeze-check.ts': UNNAMED,
   'services/src/biz/cash-register/payment-receipt.service.ts': UNNAMED,
   'services/src/biz/backup/backup-restore.service.ts': UNNAMED,
+  'services/src/biz/backup/restore-insert.ts': COPY,
   'services/src/biz/backup/backup-status.service.ts': "reads the database's own statistics, which no model has",
   'services/src/biz/access/live.ts': UNNAMED,
   'api/src/api.ts': UNNAMED,
@@ -88,7 +89,7 @@ const LARGE_FILES: Record<string, number> = {
   'services/src/biz/cash-sale-invoice.service.ts': 1379,
   'fiscal/src/eltrade.ts': 1351,
   'services/src/biz/oauth.service.ts': 1162,
-  'services/src/biz/backup/backup-restore.service.ts': 1158,
+  'services/src/biz/backup/backup-restore.service.ts': 1084,
   'services/src/biz/reservation-ops.service.ts': 1133,
   'api/src/websocket/fiscal-bridge.ts': 1083,
   'config/src/index.ts': 1065,

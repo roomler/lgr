@@ -2200,7 +2200,20 @@
     "view": "Öffnen",
     "byHand": {
       "whichDevice": "Welches Gerät hat ihn gedruckt",
-      "whichDeviceHint": "Sehen Sie auf dem Beleg nach. Das Storno dieses Verkaufs wird nur auf diesem Gerät gedruckt, und das lässt sich später nicht ändern.",
+      "whichDeviceHint": "Auf dem Beleg steht die Nummer des Geräts. Steht diese Nummer nicht in der Liste, wählen Sie nichts und wenden Sie sich an einen Administrator. Das Storno dieses Verkaufs wird nur auf diesem Gerät gedruckt, und das lässt sich später nicht ändern.",
+      "deviceNow": {
+        "inactive": "Dieses Gerät ist in LGR nicht aktiv.",
+        "inactiveSince": "Dieses Gerät ist in LGR seit {date} nicht aktiv.",
+        "moved": "Dieses Gerät ist jetzt dem Lager {warehouse} zugewiesen.",
+        "movedAway": "Dieses Gerät ist jetzt einem anderen Lager zugewiesen.",
+        "missing": "In LGR gibt es kein Gerät mit dieser Nummer mehr.",
+        "chosen": "Fahren Sie nur fort, wenn auf dem Beleg die Nummer {number} steht."
+      },
+      "numberOf": {
+        "itsDevice": "Dieser Verkauf hat seine УНП schon vom Gerät {device}, und LGR druckt seinen Beleg nur auf diesem Gerät.",
+        "stillHere": "Ist das Gerät noch im Geschäft, nimmt ein Administrator es auf seiner Seite hier wieder in Betrieb. Verbinden Sie es danach und drucken Sie den Beleg.",
+        "gone": "Ist das Gerät weg und gibt es keinen Beleg auf Papier, stornieren Sie diesen Verkauf: Es wird nichts gedruckt. Machen Sie ihn danach auf dem Gerät neu, das jetzt in Betrieb ist."
+      },
       "takeBack": {
         "button": "Nicht von Hand gedruckt",
         "title": "Der Beleg wurde nicht von Hand gedruckt?",
@@ -3236,6 +3249,7 @@
         "statusHistory": "Statusverlauf",
         "statutoryHours": "Gesetzliche Arbeitszeit",
         "stockSource": "Bestandsquelle",
+        "stoodIn": "Frühere Lager",
         "subType": "Untertyp",
         "subtotal": "Zwischensumme",
         "supersededBy": "Ersetzt durch",
@@ -6219,6 +6233,7 @@
     "clampsTitle": "Nummernkreise auf ihrem aktuellen Wert belassen",
     "clampLine": "aktuell {live}, Paket {bundle} — behalten {kept}",
     "admitsPeople": "Personen, die diese Sicherung hinzufügt ({n})",
+    "costsLacking": "Die Kosten der importierten Verkäufe sind nicht in dieser Sicherung, und ein Ersetzen entfernt sie auch aus den Live-Daten: Der Gewinn daraus wird dann nach dem heutigen Einkaufspreis berechnet. Betroffene Rechnungen: {n}.",
     "admitsChangedRoles": "Rollen dieser Organisation, die diese Sicherung ändert ({n})",
     "dangling": "{n} Dokumentzeilen zeigen auf Dateien, die nicht auf dem Volume liegen",
     "safetyTaken": "Sicherheitskopie erstellt",
@@ -6228,12 +6243,34 @@
     "orgAdminTitle": "Hier können Sie Sicherungen dieser Organisation erstellen und herunterladen.",
     "orgAdminHint": "Eine hier erstellte Sicherung enthält die Datenbankzeilen ohne die Dokumentdateien und bleibt auf diesem Server. In 24 Stunden sind höchstens {n} möglich.",
     "adminOnly": "Dieser Bildschirm ist für die Administratoren der Organisation.",
+    "uploading": "Die Datei wird gesendet: {n} %. Lassen Sie diese Seite geöffnet.",
+    "workingInspect": "Der Server prüft das Paket",
+    "workingRestore": "Der Server stellt aus dem Paket wieder her",
+    "workingHint": "Bei einer großen Organisation dauert das Minuten. Es läuft auf dem Server weiter, auch wenn Sie diese Seite schließen; der Wiederherstellungsverlauf unten zeigt, wie es ausging.",
+    "workingAhead": "Wartet auf die Reihe: {n} andere Prüfung oder Wiederherstellung auf diesem Server ist davor. | Wartet auf die Reihe: {n} andere Prüfungen und Wiederherstellungen auf diesem Server sind davor.",
+    "cutOff": "Die Verbindung wurde getrennt, der Server arbeitet möglicherweise weiter. Diese Seite fragt weiter nach und zeigt, wie es ausging. Starten Sie es nicht erneut.",
+    "cutOffSince": "Die Verbindung wurde getrennt, aber der Server arbeitet seit {at} daran. Diese Seite fragt weiter nach und zeigt, wie es ausging. Starten Sie es nicht erneut.",
     "createFailed": "Die Sicherung ist fehlgeschlagen",
     "verifyOk": "{file}: in Ordnung ({n} Dokumente)",
     "errors": {
       "backup_running": "Für diese Organisation wird gerade eine Sicherung erstellt. Warten Sie, bis sie fertig ist.",
       "backup_daily_limit": "Diese Organisation hat ihr Limit von {n} Sicherungen in 24 Stunden erreicht. Versuchen Sie es später erneut.",
       "backup_full_needs_sys_admin": "Eine Sicherung mit den Dokumentdateien kann nur ein Systemadministrator erstellen.",
+      "backup_upload_too_large": "Die Datei ist zu groß: Dieser Server nimmt höchstens {n} an.",
+      "backup_upload_refused_on_the_way": "Die Datei ist zu groß für den Weg, auf dem sie gesendet wird: Ein Server zwischen dieser Seite und LGR hat sie abgelehnt. Senden Sie sie aus dem Netz des Geschäfts oder fragen Sie den Administrator.",
+      "backup_upload_cut": "Der Upload wurde unterbrochen, die Datei kam nicht vollständig an. Versuchen Sie es erneut.",
+      "restore_not_begun": "Die Verbindung wurde getrennt, und nichts zeigt, dass der Server begonnen hat. Sehen Sie im Wiederherstellungsverlauf unten nach, bevor Sie es erneut versuchen.",
+      "restore_outcome_unknown": "Die Verbindung wurde getrennt, und der Server hat nicht gemeldet, wie es ausging. Sehen Sie im Wiederherstellungsverlauf unten nach; starten Sie es nicht erneut, solange es läuft.",
+      "inspect_stopped": "Der Server wurde beendet, während er das Paket prüfte. Es wurde nichts geändert. Prüfen Sie es erneut.",
+      "restore_stopped": "Die Wiederherstellung brach auf halbem Weg ab, weil der Server beendet wurde, und die Daten der Organisation sind unvollständig. Prüfen Sie das Paket und stellen Sie es auf dieselbe Weise erneut wieder her. Die Daten von vor der Wiederherstellung liegen in der Sicherheitskopie {file}.",
+      "restore_stopped_before": "Die Wiederherstellung brach ab, bevor sie etwas geändert hat, weil der Server beendet wurde. Prüfen Sie das Paket und stellen Sie es erneut wieder her.",
+      "restore_way_back_failed": "Die Wiederherstellung wurde nicht abgeschlossen, und auch das Zurückholen aus der Sicherheitskopie schlug fehl: Die Daten der Organisation sind unvollständig. Prüfen Sie das Paket und stellen Sie es auf dieselbe Weise erneut wieder her. Die Daten von vor der Wiederherstellung liegen in der Sicherheitskopie {file}.",
+      "restore_running": "Gerade läuft eine andere Wiederherstellung dieser Organisation. Es wurde nichts geändert. Warten Sie, bis sie beendet ist, und prüfen Sie das Paket dann erneut.",
+      "restore_in_line": "Für diese Organisation läuft oder wartet bereits eine Prüfung oder Wiederherstellung. Es wurde nichts geändert. Warten Sie, bis sie beendet ist.",
+      "restore_person_in_line": "Sie haben eine Prüfung oder Wiederherstellung einer anderen Organisation, die läuft oder auf die Reihe wartet. Es wurde nichts geändert. Warten Sie, bis sie beendet ist.",
+      "restore_line_full": "Zu viele Prüfungen und Wiederherstellungen warten auf diesem Server. Es wurde nichts geändert. Versuchen Sie es später erneut.",
+      "backup_upload_running": "Gerade wird eine andere Datei dieser Organisation hochgeladen. Warten Sie, bis sie angekommen ist.",
+      "backup_upload_no_room": "Auf dem Server ist nicht genug Speicherplatz für die Datei frei. Wenden Sie sich an den Administrator.",
       "backup_upload_by_admin": "Eine hochgeladene Sicherung stellt der Administrator der Plattform auf Anfrage wieder her."
     },
     "col": {
@@ -6252,7 +6289,8 @@
       "running": "läuft",
       "completed": "abgeschlossen",
       "failed": "fehlgeschlagen",
-      "rolled_back": "zurückgerollt"
+      "rolled_back": "zurückgerollt",
+      "stopped": "abgebrochen"
     },
     "variantName": {
       "data": "nur Datenbankzeilen",
@@ -7062,6 +7100,8 @@
         "number_taken": "die Kopie auf lgrai.app gab diese Nummer einem anderen Dokument: eine Gutschrift und eine Neuausstellung lösen das",
         "sent_again": "die Kasse hat diesen Verkauf seither erneut gesendet: Er steht unter der anderen Nummer in den Büchern",
         "missing_reference": "es nennt etwas, das keine der Kopien hat",
+        "same_id": "dieser Server hat es bereits, hier geändert",
+        "unique_conflict": "es kollidiert mit einem Dokument, das dieser Server hat",
         "kept_draft": "ein Entwurf: ein Mensch entscheidet",
         "booking_failed": "es konnte nicht verbucht werden",
         "session_not_journaled": "der Buchungssatz der Schicht wartet auf ihre anderen Verkäufe",

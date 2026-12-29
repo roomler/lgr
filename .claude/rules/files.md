@@ -344,6 +344,13 @@ nightly run. Requires the Drive API enabled on the client's project.
   reached. ⚠ A send cut or unanswered may have gone: it is not sent again (`uncertain`; the run says
   `emailed: false`, `mail_may_have_gone`).
 
+## What no read shows is in a backup all the same (2026-12-29)
+
+A bundle reads its rows with `bundledRows`, which names each `select: false` path of the model. ⚠ Never a plain
+`find().lean()` for a bundle or for what is compared with one: it leaves those fields out in silence, and a Replace then
+takes them from the live rows. A new `select: false` field fails `backup-hidden-fields.flow.test.ts` until it is listed
+there; a secret's model stays out of a bundle (`bundleExclusion`). A bundle made before that day has none of them.
+
 ## The backup screen: the org's admin backs up, an operator restores (2026-11-15)
 
 - ⚠ **A bundle holds no one-time code or token** (#1411 mend 3): an org's administrator downloads it, and an activation
@@ -392,3 +399,37 @@ nightly run. Requires the Drive API enabled on the client's project.
   (`BACKUP_KEEP_MANUAL_PER_ORG`, 5). ⚠ `isManualBundle` reads the END of the filename
   (`…-<date>-manual-<variant>-<HHMMSS>.ndjson.zst`): the slug comes first and is the org's own
   text, so looking for `-manual-` anywhere would misfile an org named `acme-manual-co`.
+
+- ⚠ **A restored row is the row that was backed up, what is empty in it too** (#1730): Mongoose's `castObject` leaves out every
+  `null` and every empty nested object, and `restore-cast.ts#keepEmpty` puts them back (`unit/restore-keeps-empty.test.ts`).
+
+- ⚠ **A restore reads its bundle in a process of its own, in pieces** (#1729, `bundle-rows.ts#openBundle` starts `bundle-reader.ts`), with
+  a limit of memory (768 MiB, `ulimit -d`; on Windows and macOS a thread that looks) and of time (`restore-queue.ts#timeFor`). Past either it
+  is ended, and the restore hears a `ReaderEndedError`. **Read, cast and rewrite a bundle's rows through `batches`, `whole`, `hashes`, `cast`
+  and `remap` only**, which keep to both limits.
+  - ⚠ `ulimit -d` counts what is reserved, not what is used. Unless `BUN_JSC_jitMemoryReservationSize` is small the engine has no room
+    for its compiler and reads fifty times slower, in silence. **Measure a restore again when Bun is raised.**
+  - ⚠ It gets no secret (`readerEnv`): a file it imports may read no config that production demands, and its stdout carries the frames.
+  - ⚠ Long lists are cast in pieces (`castInPieces`), and long rows one at a time with a full collection after each: a cast's memory must
+    not grow with the row. The safety copy's long rows are cast once before the first write (`rehearse`).
+  - A server package has it as `app/bundle-reader.js` (`scripts/lib/server-package.ts`).
+  - `whole` is for the people, the roles and the numbering, and refuses more than an organisation has.
+  - ⚠ What a `RestoreRun` keeps goes through `restore-report.ts#asKept`, and a page reads runs by `shownRuns`: each text has a length.
+- An inspection counts the invoices with a cost of their lines live and none in the bundle (`costsLacking`, #1773): said before a Replace.
+- **One inspection or restore at a time in a server** (`restore-queue.ts`): the next waits, and its row says how many are `ahead`. One place
+  for an organisation and one for a person; ten in all.
+- ⚠ **The way back is opened before the first write** (`takeSafetyBundle`'s `copy`), so it needs no more room. The bundle's own rows take at
+  most half of the free disk. An organisation keeps its newest five safety copies (`pruneSafety`), and
+  five more that a restore which failed or stopped still needs.
+- **An organisation keeps its newest three uploads for three days** (`backup-uploads.ts`), pruned by the next upload and by the nightly
+  backup, with what a dead server left. An upload leaves the disk its
+  reserve.
+- ⚠ **An inspection or a restore outlives its connection** (255 s at lgrai.app, 30 s through an org's address): the page follows
+  its `RestoreRun` to the end (`restore-follow.ts`), told from older ones by the ids it read before it asked, never by a clock.
+- ⚠ **A way back that failed is `failed` with a `rollbackDetail`**, which nothing else leaves: the page and the history then name the
+  safety copy (`restore-follow.ts#adviceFor`, `restore_way_back_failed`).
+- ⚠ **A lost connection is not "nothing refused"** (`restore-insert.ts`): the driver throws the same `MongoBulkWriteError` for both, with
+  no `writeErrors` for the first. Only a unique index's refusal is counted; anything else ends the restore (`putBack` is the way back).
+- ⚠ **A `running` RestoreRun may be dead** (`restore-alive.ts`): the run writes `aliveAt` every 5 s, and one silent for 90 s is told as
+  `stopped` (`asTold`), never written so: a server that was only cut off from the database finishes it, and the old one of a rollout
+  still works. A second restore of an org is refused while one is alive (`assertOnlyRestore`).
