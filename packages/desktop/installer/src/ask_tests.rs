@@ -198,22 +198,21 @@ fn an_installer_that_gave_up_or_went_on_is_not_told_to_go_on() {
 #[test]
 fn held_while_the_till_sells_and_75_seconds_after_a_command() {
     let mut hold = Hold::default();
-    assert!(!hold.held(s(0)), "with no word of a hub and no command, it holds nothing");
-    hold.hub_says(true);
-    assert!(hold.held(s(10_000)));
-    hold.hub_says(false);
-    assert!(!hold.held(s(10_000)));
-    hold.command_begins();
-    hold.command_begins();
-    hold.command_ends(s(100));
-    assert!(hold.held(s(9_000)), "one still runs");
-    hold.command_ends(s(9_000));
-    assert!(hold.held(s(9_074)));
-    assert!(!hold.held(s(9_075)));
-    hold.command_begins();
-    hold.command_ends(s(9_100));
-    hold.hub_says(false);
-    assert!(hold.held(s(9_101)), "the hub's word lets go of its own reason only");
+    assert!(!hold.look(s(0), false, false, None), "with no word of a hub and no command, it holds nothing");
+    assert!(hold.look(s(1), true, false, None));
+    assert!(hold.look(s(9_000), true, false, None), "for as long as the hub's word stands");
+    assert!(!hold.look(s(9_001), false, false, None), "let go with that word");
+
+    assert!(hold.look(s(10_000), false, true, Some(s(500))), "a command in flight");
+    assert!(hold.look(s(10_074), false, false, None), "its device registered again and forgot it");
+    assert!(!hold.look(s(10_075), false, false, None));
+
+    assert!(hold.look(s(20_000), false, false, Some(s(0))), "one that ended between two looks");
+    assert!(hold.look(s(20_074), false, false, Some(s(74))));
+    assert!(!hold.look(s(20_075), false, false, Some(s(75))));
+
+    assert!(hold.look(s(30_000), true, true, None));
+    assert!(hold.look(s(30_001), false, false, Some(s(1))), "the hub's word lets go of its own reason only");
 }
 
 #[cfg(windows)]

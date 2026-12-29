@@ -170,24 +170,18 @@ pub fn answer(word: &AtomicU32, version: &str, question: &str, hub: &dyn Hub, ti
 /// or one ended less than 75 seconds ago. With no word of a hub, the commands alone.
 #[derive(Default)]
 pub struct Hold {
-    sells: bool,
-    in_flight: u32,
-    ended: Option<Duration>,
+    until: Option<Duration>,
 }
 
 impl Hold {
-    pub fn hub_says(&mut self, sells: bool) {
-        self.sells = sells;
-    }
-    pub fn command_begins(&mut self) {
-        self.in_flight += 1;
-    }
-    pub fn command_ends(&mut self, now: Duration) {
-        self.in_flight = self.in_flight.saturating_sub(1);
-        self.ended = Some(now);
-    }
-    pub fn held(&self, now: Duration) -> bool {
-        self.sells || self.in_flight > 0 || self.ended.is_some_and(|at| now.saturating_sub(at) < AFTER_COMMAND)
+    /// One look, many a second. `since_command`: since the last one that ended, seen here even when it began and ended
+    /// between two looks. ⚠ Kept as an end of its own: a device registered again forgets its last command.
+    pub fn look(&mut self, now: Duration, hub_says_sells: bool, in_flight: bool, since_command: Option<Duration>) -> bool {
+        let since = if in_flight { Some(Duration::ZERO) } else { since_command };
+        if let Some(until) = since.and_then(|s| AFTER_COMMAND.checked_sub(s)).map(|left| now + left) {
+            self.until = self.until.max(Some(until));
+        }
+        hub_says_sells || self.until.is_some_and(|until| now < until)
     }
 }
 

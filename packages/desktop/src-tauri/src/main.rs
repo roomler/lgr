@@ -39,6 +39,7 @@ mod socket;
 mod start_install;
 mod status;
 mod sysproxy;
+mod till_object;
 mod told;
 mod trust;
 mod update;
@@ -1969,6 +1970,8 @@ fn start_presence(app: &AppHandle) {
         *slot = Some(stop.clone());
     }
     let handle = app.clone();
+    let logger = app.clone();
+    till_object::keep(state.bridge.clone(), move |m| logger.state::<AppState>().logger.warn(&format!("update: {m}")));
 
     std::thread::spawn(move || {
         // Remembers the last reason LOGGED, so a long outage does not fill the log with copies.
