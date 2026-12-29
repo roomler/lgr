@@ -5599,6 +5599,7 @@
       "costNotBooked": "“{text}”: this version states a cost of {cost}. It is not booked: this article is not costed at an average, and it keeps the cost of its first booking.",
       "costNotBookedWithheld": "“{text}”: this version states another cost. It is not booked: this article is not costed at an average, and it keeps the cost of its first booking.",
       "documentBusy": "Document {number}: somebody is booking, reconciling or removing it right now. Nothing was booked. It is free again when that is done, by {until} at the latest.",
+      "documentNewer": "Document {number}: a newer version of it was uploaded while it was being removed. What was booked before is taken back, and the newer version stays as a document that is not booked.",
       "documentLate": "Document {number}: this took longer than ten minutes, and somebody else may have the document in hand. Nothing was booked. Reload the page and try again.",
       "stockBusy": "Goods of this document are being sold or moved without a pause, so it could not be booked. Nothing was booked. Try again in a quieter moment.",
       "stockBusyOf": "Document {number}: its goods are being sold or moved without a pause, so it could not be removed. Nothing was booked. Try again in a quieter moment.",

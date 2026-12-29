@@ -5599,6 +5599,7 @@
       "costNotBooked": "„{text}“: Diese Version nennt Kosten von {cost}. Sie werden nicht gebucht: Der Artikel wird nicht zu Durchschnittskosten bewertet und behält die Kosten der ersten Buchung.",
       "costNotBookedWithheld": "„{text}“: Diese Version nennt andere Kosten. Sie werden nicht gebucht: Der Artikel wird nicht zu Durchschnittskosten bewertet und behält die Kosten der ersten Buchung.",
       "documentBusy": "Beleg {number}: Jemand bucht, gleicht ab oder entfernt ihn gerade. Es wurde nichts gebucht. Er ist wieder frei, sobald das fertig ist, spätestens um {until} Uhr.",
+      "documentNewer": "Beleg {number}: Während er entfernt wurde, wurde eine neuere Version hochgeladen. Was vorher gebucht war, ist zurückgenommen, und die neuere Version bleibt als nicht gebuchter Beleg.",
       "documentLate": "Beleg {number}: Das hat länger als zehn Minuten gedauert, und jemand anderes hat den Beleg vielleicht schon in Arbeit. Es wurde nichts gebucht. Laden Sie die Seite neu und versuchen Sie es noch einmal.",
       "stockBusy": "Waren dieses Belegs werden gerade ununterbrochen verkauft oder bewegt, deshalb konnte er nicht gebucht werden. Es wurde nichts gebucht. Versuchen Sie es in einem ruhigeren Moment noch einmal.",
       "stockBusyOf": "Beleg {number}: Seine Waren werden gerade ununterbrochen verkauft oder bewegt, deshalb konnte er nicht entfernt werden. Es wurde nichts gebucht. Versuchen Sie es in einem ruhigeren Moment noch einmal.",

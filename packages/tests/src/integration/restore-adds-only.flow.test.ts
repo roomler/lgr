@@ -17,7 +17,8 @@ import { applyRestore, inspectBundle } from 'services/biz/backup/backup-restore.
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { pruneSafety, uploadStagingDir } from 'services/biz/backup/backup-uploads'
 import { uploadFile } from 'services/biz/file.service'
-import { assignDateAfterOcr, resolveDownload, storeDocument, trashDocumentFile } from 'services/biz/files/doc-store.service'
+import { assignDateAfterOcr, resolveDownload, storeDocument } from 'services/biz/files/doc-store.service'
+import { removeDocument } from 'services/biz/files/doc-trash'
 import * as placing from 'services/biz/files/place-file'
 import { resolveStored, toStored } from 'services/biz/files/stored-path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
@@ -77,10 +78,7 @@ async function shop(slug: string) {
     attach: async (name: string, content: string) => String((await uploadFile(orgId, userId, 'invoicing', paper(name, content)))._id),
     /** As a person removes a document in Files. */
     async remove(id: string) {
-      const doc = (await DocFile.findOne({ orgId, _id: id }).lean())!
-      const to = await trashDocumentFile(orgId, doc)
-      if (to) await File.updateOne({ orgId, _id: doc.fileId }, { $set: { storagePath: toStored(to) } })
-      await DocFile.deleteOne({ orgId, _id: id })
+      await removeDocument(orgId, (await DocFile.findOne({ orgId, _id: id }).lean())!)
     },
     /** Last night's backup, with every file of the shop, as its own server makes one. */
     async backup(night = NIGHT) {

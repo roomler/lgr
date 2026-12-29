@@ -17,8 +17,8 @@ import { normalizeStored, resolveStored, StoredPathError } from './stored-path.j
  *   node state because the bytes are on this node's disk. The retention tick retries it
  *   (`retryPendingFileRemovals`) until the bytes are gone, or another row names them again.
  *
- * ⚠ Nothing here ever removes bytes a row still names, and nothing walks the upload folder: the only bytes it
- * removes are ones whose row a person has just deleted.
+ * ⚠ Nothing here ever removes bytes a row still names, and nothing here walks the upload folder: the only bytes it
+ * removes are ones whose row a person has just deleted. What a stopped server left is `private-names.ts`'s.
  */
 export type RemovalOutcome = 'removed' | 'absent' | 'shared' | 'not_local' | 'outside' | 'pending'
 
