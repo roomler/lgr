@@ -194,19 +194,27 @@ export async function roomForBackup(orgId: string, ask: RoomAsk): Promise<Backup
   let written = 0
   /** What may be written before the disk is asked again. */
   let granted = 0
+  /** What was written since the margin was looked after: at every step, as before #1799, so that a night never goes for it alone where none went. */
+  let since = step
   return {
     needBytes,
     floorBytes,
     async beforeWriting(bytes) {
-      if (bytes > granted) {
-        if (mayTake && await uploadsDisk.free() < floorBytes + marginBytes + bytes) {
-          const margin = await alone(async () => makeRoom(await giversTo(orgId, ask), orgId, { floorBytes, nextBytes: bytes, restBytes: needBytes - written, marginBytes }))
-          if (margin === 'stuck') mayTake = false
-          if (margin !== 'yes') marginBytes = 0
+      since += bytes
+      const look = since >= step
+      if (look) since = 0
+      if (look || bytes > granted) {
+        const restBytes = needBytes - written
+        const margin = look ? marginBytes : 0
+        const nextBytes = look ? Math.max(bytes, Math.min(step, restBytes)) : bytes
+        if (mayTake && await uploadsDisk.free() < floorBytes + margin + nextBytes) {
+          const kept = await alone(async () => makeRoom(await giversTo(orgId, ask), orgId, { floorBytes, nextBytes, restBytes, marginBytes: margin }))
+          if (kept === 'stuck') mayTake = false
+          if (kept !== 'yes') marginBytes = 0
         }
         const freeBytes = await uploadsDisk.free()
         if (freeBytes - bytes < floorBytes) throw new NoRoomError({ needBytes: Math.max(needBytes, written + bytes), freeBytes, floorBytes }, false)
-        granted = Math.max(bytes, Math.min(step, freeBytes - floorBytes - (mayTake ? marginBytes : 0)))
+        granted = Math.max(bytes, Math.min(step, freeBytes - floorBytes))
       }
       granted -= bytes
       written += bytes
