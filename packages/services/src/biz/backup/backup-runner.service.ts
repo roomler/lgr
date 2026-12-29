@@ -30,6 +30,16 @@ import { driveEnabled, pushToDestinations, type BackupDestinationResult } from '
 export const STALE_CLAIM_MS = 60 * 60 * 1000
 
 /**
+ * The runs as they are told to a person: one that says `running` after {@link STALE_CLAIM_MS} ended with its server, and has no file
+ * (#1744). Only told, never written: a night's claim is taken over by the next try, and one that works on all the same says how it ended.
+ */
+export function toldRuns<T extends { status?: string; startedAt?: Date }>(runs: T[], now = Date.now()): T[] {
+  return runs.map(r => (r.status === 'running' && now - new Date(r.startedAt ?? 0).getTime() > STALE_CLAIM_MS
+    ? { ...r, status: 'failed', reason: 'the server ended while this backup was made' }
+    : r))
+}
+
+/**
  * The `claimKey` of the run that OWNS an org-day — the nightly one, and a forced re-run of
  * it. Anything carrying a different key owns only itself and competes with nobody.
  *

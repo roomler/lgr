@@ -25,8 +25,9 @@ export function uploadStagingDir(orgId: string): string {
 /** Takes away the organisation's old uploads, all but the newest `keep`, and what a server that died left half written. */
 export async function pruneUploads(orgId: string, keep = UPLOADS_KEPT, now = Date.now()): Promise<string[]> {
   const removed: string[] = []
-  // A restore's unpacked rows stand beside its bundle, wherever that is.
-  for (const dir of [uploadStagingDir(orgId), bundleDir(orgId), join(bundleDir(orgId), 'safety')]) {
+  // A restore's unpacked rows stand beside its bundle, and a backup's half beside where it was going (#1744), wherever that is.
+  const folders = (await readdir(bundleDir(orgId), { withFileTypes: true }).catch(() => /* it has no backups */ [])).filter(e => e.isDirectory())
+  for (const dir of [bundleDir(orgId), ...folders.map(e => join(bundleDir(orgId), e.name))]) {
     const names = await readdir(dir).catch(() => /* nothing was ever put there */ [] as string[])
     const files = (await Promise.all(names.map(async name => ({ name, at: await stat(join(dir, name)).then(s => (s.isFile() ? s.mtimeMs : NaN), () => NaN) }))))
       .filter(f => !Number.isNaN(f.at)).sort((a, b) => b.at - a.at)
