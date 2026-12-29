@@ -38,7 +38,7 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { mkdir, unlink } from 'node:fs/promises'
-import { join, resolve, sep } from 'node:path'
+import { basename, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 import { ArchiveUnit, DocFile, File as FileModel, FiscalYear } from 'db/models'
@@ -233,7 +233,9 @@ export async function archiveFiscalYear(
 
     const dir = orgArchiveDir(orgId)
     await mkdir(dir, { recursive: true })
-    const filename = `lgr-archive-${fy.name.replace(/[^A-Za-z0-9._-]/g, '-')}.ndjson.zst`
+    // ⚠ The year's id is in it: two names in Cyrillic can read the same here, and the second archive went over the first. Its name is cut,
+    // as a file's can only be so long.
+    const filename = `lgr-archive-${fy.name.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 80)}-${String(fy._id)}.ndjson.zst`
     const absolutePath = join(dir, filename)
 
     const gz = zstdStream(config.archive.compressionLevel)
@@ -244,6 +246,7 @@ export async function archiveFiscalYear(
     // just to learn its own checksum.
     gz.on('data', (chunk: Buffer) => { hash.update(chunk); bytes += chunk.length })
     const done = pipeline(gz, outStream)
+    done.catch(() => { /* awaited below, after the last document: a write that fails before that is met by `write` */ })
 
     const write = (line: string) => new Promise<void>((res, rej) => {
       gz.write(line + '\n', (e: any) => (e ? rej(e) : res()))
@@ -452,19 +455,32 @@ async function pushArchiveOffsite(orgId: string, a: {
 
 /** Yield one NDJSON line at a time from a unit, without holding the whole thing in memory. */
 async function* iterateUnitLines(absolutePath: string): AsyncGenerator<string> {
-  const source = createReadStream(absolutePath).pipe(unzstdStream())
+  const file = createReadStream(absolutePath)
+  const source = unzstdStream()
+  // ⚠ `pipe` does not hand a read error on.
+  file.on('error', e => source.destroy(e))
+  file.pipe(source)
   let carry = ''
-  for await (const chunk of source as any) {
-    carry += (chunk as Buffer).toString('utf8')
-    let nl = carry.indexOf('\n')
-    while (nl !== -1) {
-      const line = carry.slice(0, nl)
-      carry = carry.slice(nl + 1)
-      if (line) yield line
-      nl = carry.indexOf('\n')
+  try {
+    for await (const chunk of source as any) {
+      carry += (chunk as Buffer).toString('utf8')
+      let nl = carry.indexOf('\n')
+      while (nl !== -1) {
+        const line = carry.slice(0, nl)
+        carry = carry.slice(nl + 1)
+        if (line) yield line
+        nl = carry.indexOf('\n')
+      }
     }
+    if (carry.trim()) yield carry
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw e
+    throw new Error(`The archive that holds this document is not on this server (${basename(absolutePath)}). Put the file back into the organisation's archives folder, then open the document again.`)
+  } finally {
+    // Also where the reader stops early: a file left open cannot be replaced on Windows.
+    file.destroy()
+    source.destroy()
   }
-  if (carry.trim()) yield carry
 }
 
 /**
@@ -531,6 +547,7 @@ async function putBack(orgId: string, doc: { _id: unknown; currentPath: string; 
  * hold them. ⚠ Found by their content, never by day and name, which two papers can share (#1797). Streams until it finds them; writes nothing.
  */
 export async function readUnitMember(absolutePath: string, doc: { currentChecksum: string }): Promise<Buffer | null> {
+  let damaged = false
   for await (const line of iterateUnitLines(absolutePath)) {
     let rec: any
     try { rec = JSON.parse(line) } catch { continue }
@@ -541,11 +558,11 @@ export async function readUnitMember(absolutePath: string, doc: { currentChecksu
     // PV for years; bit rot and a truncated restore are both real, and handing back silently
     // wrong bytes for a fiscal document is the worst outcome this feature can produce.
     const got = createHash('sha256').update(buf).digest('hex')
-    if (rec.sha256 && got !== rec.sha256) {
-      throw new Error('the archived bytes do not match their recorded checksum')
-    }
-    return buf
+    if (got === rec.sha256) return buf
+    // The same paper can have been stored twice, and then it is here twice (#1812).
+    damaged = true
   }
+  if (damaged) throw new Error('the archived bytes do not match their recorded checksum')
   return null
 }
 

@@ -133,6 +133,7 @@ export interface DigestStrings {
   backupRestoreReplaced: string
   backupRestoreRolledBack: string
   backupRestoreFailedRun: string
+  backupRestoreIncomplete: string
   backupRestoreRunning: string
   backupRestoreRemapped: string
   backupRestoreClamped: string
@@ -210,6 +211,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupRestoreReplaced: 'THIS ORGANISATION’S DATA WAS REPLACED from a backup',
     backupRestoreRolledBack: 'A restore failed and was rolled back from the safety backup',
     backupRestoreFailedRun: 'A restore failed',
+    backupRestoreIncomplete: 'not all of its files came',
     backupRestoreRunning: 'A restore is running',
     backupRestoreRemapped: 'from another organisation’s bundle',
     backupRestoreClamped: '{n} sequences held at their live value',
@@ -282,6 +284,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupRestoreReplaced: 'ДАННИТЕ НА ТАЗИ ОРГАНИЗАЦИЯ СА ЗАМЕНЕНИ от архив',
     backupRestoreRolledBack: 'Възстановяване се провали и беше върнато от предпазния архив',
     backupRestoreFailedRun: 'Възстановяване се провали',
+    backupRestoreIncomplete: 'не всички файлове са върнати',
     backupRestoreRunning: 'Тече възстановяване',
     backupRestoreRemapped: 'от архив на друга организация',
     backupRestoreClamped: '{n} номерации са запазени на текущата си стойност',
@@ -354,6 +357,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupRestoreReplaced: 'DIE DATEN DIESER ORGANISATION WURDEN aus einer Sicherung ERSETZT',
     backupRestoreRolledBack: 'Eine Wiederherstellung schlug fehl und wurde aus der Sicherheitskopie zurückgenommen',
     backupRestoreFailedRun: 'Eine Wiederherstellung schlug fehl',
+    backupRestoreIncomplete: 'nicht alle Dateien sind zurückgekommen',
     backupRestoreRunning: 'Eine Wiederherstellung läuft',
     backupRestoreRemapped: 'aus dem Paket einer anderen Organisation',
     backupRestoreClamped: '{n} Nummernkreise auf ihrem aktuellen Wert belassen',
@@ -426,6 +430,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupRestoreReplaced: 'ПОДАТОЦИТЕ НА ОВАА ОРГАНИЗАЦИЈА СЕ ЗАМЕНЕТИ од бекап',
     backupRestoreRolledBack: 'Враќањето не успеа и беше вратено од безбедносниот бекап',
     backupRestoreFailedRun: 'Враќањето не успеа',
+    backupRestoreIncomplete: 'не се вратени сите датотеки',
     backupRestoreRunning: 'Во тек е враќање',
     backupRestoreRemapped: 'од пакет на друга организација',
     backupRestoreClamped: '{n} нумерации задржани на моменталната вредност',
@@ -758,12 +763,13 @@ function renderBackups(b: DigestBackups, L: DigestStrings): string {
 
     const counts = `+${r.documentsInserted}${r.documentsDeleted ? ` / −${r.documentsDeleted}` : ''}`
     const extras = [
+      r.status === 'incomplete' ? L.backupRestoreIncomplete : '',
       r.remap ? L.backupRestoreRemapped : '',
       r.sequenceClamps ? fmt(L.backupRestoreClamped, { n: r.sequenceClamps }) : '',
       r.danglingFileCount ? fmt(L.backupRestoreDangling, { n: r.danglingFileCount }) : '',
     ].filter(Boolean).join(' · ')
 
-    if (r.status === 'completed') {
+    if (r.status === 'completed' || r.status === 'incomplete') {
       out.push(banner(
         `${r.mode === 'replace' ? L.backupRestoreReplaced : L.backupRestoreMerged}${who}${from} · ${counts}` +
         (extras ? ` · ${extras}` : ''),

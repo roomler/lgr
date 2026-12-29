@@ -751,6 +751,12 @@ name another file has, or whose file here is not the one its row names, **MUST**
 backup has; the files it writes over **MUST** be kept with its safety backup before the first is replaced, and **MUST** come back with the
 rows when it fails, and when the safety backup is restored with its files.
 
+*What a restore says of its files (2026-12-29, #1812).* A paper in the archive of its year **MUST** count as here only where that archive holds it whole;
+a merge brings it back beside the archive otherwise. A file that is damaged in the backup **MUST NOT** be written over one that stands, in a Replace too,
+and is named. A restore whose files stop half way, are cut or do not read **MUST NOT** say that it is complete (`incomplete`): it says how many of how many
+were gone through. The page **MUST** let whoever may restore choose a safety copy that is there, by the same inspection, warnings and refusals as any other.
+A move and a re-seed **MUST** ask for the room of the files they keep before they write one, and their record names them (the first 50).
+
 *What a stopped server left (2026-12-29, #1812).* A name of the server's own among an organisation's files (`.<id>.part`) **MUST NOT** be packed, moved or
 counted by a backup or a move. A backup made before that holds one is restored as before.
 

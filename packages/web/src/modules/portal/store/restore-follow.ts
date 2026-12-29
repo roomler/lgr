@@ -23,6 +23,8 @@ export function isRunOf(ask: RestoreAsk, before: ReadonlySet<string>, run: any):
 export function adviceFor(run: any): string | null {
   if (run?.mode === 'inspect') return null
   if (run?.status === 'stopped') return run.safetyFilename ? 'restore_stopped' : 'restore_stopped_before'
+  // #1812: the rows came, and not all of the files.
+  if (run?.status === 'incomplete') return 'restore_incomplete'
   // It failed, and so did its way back: only that leaves a detail on a run that failed.
   return run?.status === 'failed' && run.rollbackDetail ? 'restore_way_back_failed' : null
 }

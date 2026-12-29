@@ -54,7 +54,13 @@ What was built, release by release: [`docs/history/files.md`](../../../docs/hist
 - A new model with a stored path and a checksum belongs in `MergePlaces.of`, or its lost file comes back only where nothing else is.
 - ⚠ **The safety copy of a Replace has a files bundle** where files are written over: only those (`assertRoomForFiles`' `keepsReplaced`), made and read
   back before the first write. A list of the `safety/` folder counts `.ndjson.zst` without `.files.ndjson.zst`; `pruneSafety` takes both.
-- The report's three counts (`filesLeft`, `filesOwnName`, `filesReplaced`) are said by the page, never as a server's sentence in `warnings`.
+- What the report says of files (`filesLeft`, `filesOwnName`, `filesReplaced`, `filesDamaged`, `filesStopped`) is said by the page, never as a server's sentence in `warnings`.
+- ⚠ **That a year's archive is on the disk says nothing of what is in it** (#1812). Ask `papersOnce` (one for a restore: it reads each archive once), and
+  give the same one to the merge and to `countDangling`, or the two judge differently.
+- ⚠ **A file that is damaged in the backup never goes over one that stands** (#1812). Only a move's branch (`keepDiffering`) writes it: it kept the other first and begins again.
+- ⚠ **`incomplete` is not `completed`** (#1812): the rows are the backup's and the files are not all. Whatever reads `RestoreRun.status` says so or
+  treats it as unfinished; `pruneSafety` keeps its safety copy, and the copy that a failed restore was made from.
+- A safety copy is chosen on the page like any source (`safetyCopies`, only for `requireRestorer`). ⚠ No way round the inspection for it, and no mode chosen for the person.
 
 ## A backup leaves the database its room (2026-12-29, #1790)
 
