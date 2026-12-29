@@ -1,5 +1,5 @@
 import { stornoDeliveriesOfDocument } from '../deliveries/delivery.service.js'
-import { DocFile, File as FileModel, Invoice, StockMovement, Product, StockLevel } from 'db/models'
+import { DocFile, Invoice, StockMovement, Product, StockLevel } from 'db/models'
 import { getRepos } from '../../context.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { reverseInvoiceStockMovement } from '../invoicing.service.js'
@@ -21,8 +21,7 @@ import { averagesOf } from './doc-average.js'
 import { reconcileMovementsOf } from './doc-booked.js'
 import { unmarkByHand } from './doc-keep.js'
 import { DocClaimLostError, DocFileBusyError, withDocClaim, type DocClaim } from './doc-claim.js'
-import { trashDocumentFile } from './doc-store.service.js'
-import { toStored } from './stored-path.js'
+import { removeDocument } from './doc-trash.js'
 
 /**
  * Files app — batch removal of uploaded documents WITH rollback of everything their commit
@@ -329,6 +328,9 @@ async function voidInvoice(orgId: string, userId: string, invId: string): Promis
   await stornoDeliveriesOfDocument(orgId, invId, userId)
 }
 
+/** #1812: a removal of which a newer version came while it took back the bookings. */
+export const newerStays = (docNumber: string) => `${docNumber}: a newer version of it was uploaded meanwhile, and stays as a document that is not booked`
+
 /** Plan only — reads nothing but the manifest. */
 export async function planDeleteDocFiles(orgId: string, docFileIds: string[], opts: DocDeleteOptions = {}): Promise<DocDeleteResult> {
   return deleteDocFiles(orgId, '', docFileIds, { ...opts, execute: false })
@@ -381,12 +383,10 @@ export async function deleteDocFiles(
           deactivated.push(p.sku || p.id)
         }
         await unmarkByHand(orgId, userId, doc)
-        const trashed = await trashDocumentFile(orgId, doc).catch(() => null)
-        if (!trashed) warnings.push(`${plan.docNumber}: file bytes could not be moved to the trash folder`)
-        // The File row follows the bytes into the trash, where a wrong deletion is recovered from (#180).
-        else if (doc.fileId) await FileModel.updateOne({ orgId, _id: doc.fileId } as any, { $set: { storagePath: toStored(trashed) } })
         // HARD delete: the unique {orgId,docType,docNumber} index must not block a corrected re-upload.
-        await DocFile.deleteOne({ orgId, _id: plan.docFileId } as any)
+        const { trashed, newer } = await removeDocument(orgId, doc)
+        if (newer) warnings.push(newerStays(plan.docNumber))
+        else if (!trashed) warnings.push(`${plan.docNumber}: file bytes could not be moved to the trash folder`)
         deleted.push(plan.docNumber)
         createAuditEntry({
           orgId, userId, action: 'delete', module: 'files', entityType: 'DocFile', entityId: plan.docFileId, entityName: plan.originalName,

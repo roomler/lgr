@@ -25,6 +25,7 @@ import { homeScope } from 'db/home/home'
 import { config } from 'config'
 import { logger } from '../../logger/logger.js'
 import { retryPendingFileRemovals } from '../files/file-removal.service.js'
+import { sweepPrivateNames } from '../files/private-names.js'
 
 /**
  * The complete set of collections this module may write to, and the only field it may remove
@@ -48,6 +49,11 @@ export interface RetentionOutcome {
    * the row of, recorded at that moment (`files/file-removal.service.ts`): no row, fiscal or not, is touched.
    */
   fileRemovalsRetried: number
+  /**
+   * #1812: second names of papers that a stopped server left, taken away (`files/private-names.ts`): only ones whose bytes a row
+   * opens under a real name.
+   */
+  privateNamesTaken: number
   /** True when a cap was hit, so the caller knows the next tick still has work. */
   more: boolean
 }
@@ -135,6 +141,7 @@ export async function retentionTick(now = new Date()): Promise<RetentionOutcome>
     emailLogsDeleted: 0,
     compareSummariesStripped: 0,
     fileRemovalsRetried: 0,
+    privateNamesTaken: 0,
     more: false,
   }
 
@@ -146,11 +153,15 @@ export async function retentionTick(now = new Date()): Promise<RetentionOutcome>
     logger.warn({ err }, 'retention: the pending file removals could not be read')
     return { removed: 0, stillPending: 0 }
   })).removed
+  out.privateNamesTaken = await sweepPrivateNames(now).catch((err: unknown) => {
+    logger.warn({ err }, 'retention: the names a stopped server left could not be looked at')
+    return 0
+  })
   out.more = out.emailLogsDeleted >= limit ||
     out.emailBodiesStripped >= limit ||
     out.compareSummariesStripped >= limit
 
-  if (out.emailLogsDeleted || out.emailBodiesStripped || out.compareSummariesStripped || out.fileRemovalsRetried) {
+  if (out.emailLogsDeleted || out.emailBodiesStripped || out.compareSummariesStripped || out.fileRemovalsRetried || out.privateNamesTaken) {
     logger.info({ ...out, touchable: Object.keys(TOUCHABLE) }, 'Retention sweep')
   }
   return out

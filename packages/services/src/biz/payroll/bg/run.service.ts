@@ -77,10 +77,11 @@ export function runTotals(results: readonly BgPersonResult[]) {
 
 const iso = (date: Date | string | undefined | null) => (date ? new Date(date).toISOString().slice(0, 10) : undefined)
 
-/** `YYYYMM` of a run: its own, or the month its period starts in. */
+const monthOf = (run: { period?: { from: Date | string } }) => (iso(run.period?.from) ?? '').slice(0, 7).replace('-', '')
+
+/** `YYYYMM` of a run that has its amounts: its own, or the month its period starts in. */
 export function periodCodeOf(run: { periodCode?: string; period?: { from: Date | string } }): string {
-  if (run.periodCode) return run.periodCode
-  return (iso(run.period?.from) ?? '').slice(0, 7).replace('-', '')
+  return run.periodCode || monthOf(run)
 }
 
 /** What one person's calculation needs that is not in `BgPersonInput`'s derived part. */
@@ -153,7 +154,8 @@ function calculateOne(input: BgPersonInput, p: BgParameters, employeeNumber: str
 
 export async function calculateBgRun(orgId: unknown, run: any, inputs: readonly BgMonthInput[] = []) {
   if (run.kind === 'advance') throw new UnsupportedPayrollCaseError('an advance run is not implemented')
-  const period = periodCodeOf(run)
+  // ⚠ Never the run's `periodCode`: it is what the last calculation left, and the dates may have changed since (#1814).
+  const period = monthOf(run)
   const p = await loadParameters(period)
   const asOf = periodStart(period)
   const year = Number(period.slice(0, 4))

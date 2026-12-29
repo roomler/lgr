@@ -7,6 +7,30 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/files.md`](../../.claude/rules/files.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A removal takes the document's own file, and what a stopped server left goes (2026-12-29, #1812)
+
+**The requirement:** a removal **MUST** put the document's own file into the trash, told by the document and its checksum, whatever lies at its path by then.
+What is not its own stays, and the person is told. A name of our own (`.<id>.part`) that a stopped server left **MUST NOT** be in a backup or a move, and
+**MUST** go a day later where a row opens the same bytes under a real name; every other one stays.
+
+- **Before.** A removal read the path as it began, gave back what was booked, and then moved whatever lay at that path. Another paper of that name uploaded in
+  between went to the trash, and its row opened nothing: 14 of 250 forced tries. For a booked document the time between is as long as its voiding.
+- **Now** (`files/doc-trash.ts`): the row is read again, its file is held and compared, and then the name in the trash, the document's row, the row of its
+  upload, and only then the name it had. A server that ends in between leaves a document that opens its paper, or none. Two of one name removed in one
+  millisecond by two servers are both in the trash. Getting one back is by the row of its upload (`/file/:id`), or by uploading it again.
+- **A newer version that comes while the older one is taken back** stays, as a document that is not booked, and the person reads so in their language. Until now it
+  went to the trash with the document. One that is on its way when the document goes is stored as a new document; it was refused with the database's error.
+- **Two documents of equal bytes on one file**: a paper read into a day while the same paper was uploaded there. Removing one took the other's paper. The last
+  one to write takes the next name now (`isShared`), and a name that another document has is not taken away (`leaveName`), so those from before are safe too.
+- **An upload that sets a paper aside** waits a moment for the rows of a first upload that has its place already (`follow`): a server that ended just after
+  left a row that opened nothing. A fifth of a second at the most, as that upload's own server can have ended.
+- **The sweep** (`files/private-names.ts`), by the daily retention tick, only at the organisation's home and never while a restore, a move or an import works.
+  What stays is logged once; `node_state` `private-names:<org>` holds the day of the last look and what stayed.
+- **Shown.** Removals beside an upload, a reading, a newer version or another removal, one step at a time in random orders, on ext4: 2,000, and no row on wrong
+  bytes. 1,112 more with a server ended at a random step: one upload's row of a removed paper named a place where it is no more; its bytes are in the trash.
+  Two real processes, 700 tries on ext4 and 420 on Windows, and 193 with one of them killed: none.
+- Proven by `one-name-two-papers.flow`, `private-names.flow` and `import-claims.flow`.
+
 ## A merge only adds files, and a Replace keeps those it writes over (2026-12-29, #1804)
 
 **The requirement** is FR-13.33's "A merge only adds files" in [`FR-13`](../fr/FR-13-backup-archive.md).

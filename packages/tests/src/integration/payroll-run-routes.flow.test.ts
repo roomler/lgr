@@ -11,7 +11,7 @@ import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS, type Role } from 'config/constants'
 import { mongoose } from 'db/connection'
 import { AuditLog, Employee, Org, PayrollRun, Payslip } from 'db/models'
-import { approvePayroll } from 'services/biz/payroll.service'
+import { approvePayroll, calculatePayroll, editPayrollRun } from 'services/biz/payroll.service'
 import { getRepos } from 'services/context'
 
 /**
@@ -354,5 +354,142 @@ describe('POST /run/:id/approve', () => {
 
     expect((await w.call('POST', `/${run.id}/approve`)).status).toBe(200)
     expect(await Payslip.countDocuments({ payrollRunId: run.id })).toBe(1)
+  })
+})
+
+describe('#1814: amounts belong to the period they were calculated for', () => {
+  const NOVEMBER = { from: '2026-11-01', to: '2026-11-30' }
+  const DECEMBER = { from: '2026-12-01', to: '2026-12-31' }
+  const novemberRun = async (w: Awaited<ReturnType<typeof makeWorld>>) => {
+    const { json } = await w.call('POST', '', { name: 'Ноември', period: NOVEMBER, currency: 'EUR' })
+    return (await w.call('POST', `/${json.payrollRun.id}/calculate`)).json.payrollRun
+  }
+  const stored = async (id: string) => await PayrollRun.findById(id).lean() as any
+
+  it('another period puts a calculated run back to draft, without the old amounts', async () => {
+    const w = await makeWorld()
+    const run = await novemberRun(w)
+
+    const { status, json } = await w.call('PUT', `/${run.id}`, { name: 'Декември', period: DECEMBER, currency: 'EUR' })
+
+    expect(status).toBe(200)
+    expect(json.payrollRun.status).toBe('draft')
+    expect(json.payrollRun.totals).toEqual({ grossPay: 0, totalDeductions: 0, netPay: 0, totalEmployerCost: 0, employeeCount: 0 })
+    const after = await stored(run.id)
+    expect([after.status, after.items.length, after.period.from.toISOString().slice(0, 10)]).toEqual(['draft', 0, '2026-12-01'])
+    expect((await auditRow(w.orgId, run.id, 'update') as any).changes.find((c: any) => c.field === 'status')).toMatchObject({ oldValue: 'calculated', newValue: 'draft' })
+  })
+
+  it('is approved only once it is calculated again, and the payslips are of the new period', async () => {
+    const w = await makeWorld()
+    const run = await novemberRun(w)
+    await w.call('PUT', `/${run.id}`, { period: DECEMBER })
+    await Employee.updateOne({ _id: w.employee._id }, { $set: { 'salary.baseSalary': 2000 } })
+
+    expect((await w.call('POST', `/${run.id}/approve`)).status).toBe(400)
+    expect(await Payslip.countDocuments({ payrollRunId: run.id })).toBe(0)
+
+    expect((await w.call('POST', `/${run.id}/calculate`)).status).toBe(200)
+    expect((await w.call('POST', `/${run.id}/approve`)).status).toBe(200)
+    const slip = await Payslip.findOne({ payrollRunId: run.id }).lean() as any
+    expect([slip.grossPay, slip.period.from.toISOString().slice(0, 10)]).toEqual([2000, '2026-12-01'])
+  })
+
+  for (const [what, body] of [
+    ['only the last day', { period: { from: '2026-11-01', to: '2026-11-15' } }],
+    ['only the first day', { period: { from: '2026-11-10', to: '2026-11-30' } }],
+    ['the currency', { currency: 'BGN' }],
+  ] as const) {
+    it(`so does ${what}`, async () => {
+      const w = await makeWorld()
+      const run = await novemberRun(w)
+      expect((await w.call('PUT', `/${run.id}`, body)).json.payrollRun.status).toBe('draft')
+    })
+  }
+
+  it('a new name, and the same period sent back, leave it calculated', async () => {
+    const w = await makeWorld()
+    const run = await novemberRun(w)
+
+    const { json } = await w.call('PUT', `/${run.id}`, { name: 'Друго име', period: NOVEMBER, currency: 'EUR' })
+
+    expect([json.payrollRun.name, json.payrollRun.status, json.payrollRun.totals.netPay]).toEqual(['Друго име', 'calculated', 900])
+    expect((await w.call('POST', `/${run.id}/approve`)).status).toBe(200)
+  })
+
+  it('refuses to approve amounts of another period, or of no known one, and says why', async () => {
+    const w = await makeWorld()
+    // What a page and a server of before left: the dates changed under the amounts.
+    const moved = await novemberRun(w)
+    await PayrollRun.updateOne({ _id: moved.id }, { $set: { 'period.from': new Date(DECEMBER.from), 'period.to': new Date(DECEMBER.to) } })
+    const older = await novemberRun(w)
+    await PayrollRun.updateOne({ _id: older.id }, { $unset: { calculatedFor: 1 } })
+
+    for (const run of [moved, older]) {
+      const { status, json } = await w.call('POST', `/${run.id}/approve`)
+      expect([status, json.code]).toEqual([400, 'amounts_not_of_period'])
+      expect((await stored(run.id)).status).toBe('calculated')
+      expect(await Payslip.countDocuments({ payrollRunId: run.id })).toBe(0)
+
+      expect((await w.call('POST', `/${run.id}/calculate`)).status).toBe(200)
+      expect((await w.call('POST', `/${run.id}/approve`)).status).toBe(200)
+    }
+  })
+
+  it('an approved, a paid and an imported run keep their period and their amounts', async () => {
+    const w = await makeWorld()
+    for (const status of ['approved', 'paid', 'imported', 'posted']) {
+      const run = await novemberRun(w)
+      await PayrollRun.updateOne({ _id: run.id }, { $set: { status } })
+      const before = await stored(run.id)
+
+      const { status: refused, json } = await w.call('PUT', `/${run.id}`, { period: DECEMBER })
+      expect([refused, json.message]).toEqual([400, 'Can only edit draft or calculated payroll runs'])
+      expect((await w.call('POST', `/${run.id}/calculate`)).status).toBe(400)
+      expect(await stored(run.id)).toEqual(before)
+    }
+  })
+
+  /** Lets `meanwhile` in between the first read of the run and what is written after it. */
+  const between = (meanwhile: () => Promise<unknown>) => {
+    const real = getRepos()
+    const payrollRuns = Object.create(real.payrollRuns)
+    payrollRuns.findById = async (id: string) => {
+      const run = await real.payrollRuns.findById(id)
+      await meanwhile()
+      return run
+    }
+    return { ...real, payrollRuns }
+  }
+
+  it('a period changed while the run is being calculated is not given the old one\'s amounts', async () => {
+    const w = await makeWorld()
+    const run = await w.newRun()
+
+    expectRejection(await captureRejection(calculatePayroll(run.id, between(() => w.call('PUT', `/${run.id}`, { period: DECEMBER })))), 'changed meanwhile')
+
+    expect([(await stored(run.id)).status, (await stored(run.id)).items.length]).toEqual(['draft', 0])
+  })
+
+  it('nor is one approved whose period changes in the same moment', async () => {
+    const w = await makeWorld()
+    const run = await novemberRun(w)
+    const again = async () => { await w.call('PUT', `/${run.id}`, { period: DECEMBER }); await w.call('POST', `/${run.id}/calculate`) }
+
+    expectRejection(await captureRejection(approvePayroll(run.id, String(w.admin._id), between(again))), 'changed meanwhile')
+
+    expect((await stored(run.id)).status).toBe('calculated')
+    expect(await Payslip.countDocuments({ payrollRunId: run.id })).toBe(0)
+  })
+
+  it('and a save that comes after the approval changes nothing', async () => {
+    const w = await makeWorld()
+    const run = await novemberRun(w)
+    const before = await getRepos().payrollRuns.findById(run.id) as any
+    await w.call('POST', `/${run.id}/approve`)
+
+    expectRejection(await captureRejection(editPayrollRun(before, { period: DECEMBER })), 'changed meanwhile')
+
+    expect([(await stored(run.id)).status, (await stored(run.id)).period.from.toISOString().slice(0, 10)]).toEqual(['approved', '2026-11-01'])
   })
 })

@@ -224,7 +224,7 @@
   },
   "packages/api/src/payroll/controllers/run.controller.ts": {
     "lgr/catch-drops-error": 2,
-    "lgr/no-as-any": 10
+    "lgr/no-as-any": 9
   },
   "packages/api/src/payroll/controllers/timesheet.controller.ts": {
     "lgr/no-as-any": 5
@@ -489,8 +489,7 @@
     "lgr/no-as-any": 12
   },
   "packages/services/src/biz/files/doc-delete.service.ts": {
-    "lgr/catch-drops-error": 1,
-    "lgr/no-as-any": 9
+    "lgr/no-as-any": 7
   },
   "packages/services/src/biz/files/doc-pipeline.service.ts": {
     "lgr/no-as-any": 18

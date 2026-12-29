@@ -145,27 +145,31 @@ async function lookAndMend(orgId: string, rows: Rows, held: Held): Promise<{ at:
   await mkdir(dirname(abs), { recursive: true })
   for (const to of namesFrom(abs)) {
     const made = await giveName(held, to)
-    if (!made && !isHeld(held, await fileAt(to))) continue
+    // Never one that another document names too: two rows on one file, and a removal of one would take the other's paper (#1812).
+    if (!made && (!isHeld(held, await fileAt(to)) || await isShared(orgId, doc?._id, to))) continue
     if (to !== abs && !(await names(toStored(to), at)) && made) await takeName(orgId, to, made)
     return null
   }
   return null
 }
 
+/** Whether another document than this one opens the file there. One in the archive of its year does not, though it names the place; an earlier version (`doc` is none) has no document's place. */
+const isShared = async (orgId: string, doc: unknown, abs: string) => !!doc && !!(await DocFile.exists({ orgId, currentPath: toStored(abs), _id: { $ne: doc }, archived: { $ne: true } }))
+
 /** Whether the file at `abs` is the one of a row with the checksum `sum`. */
 async function isThere(orgId: string, doc: unknown, abs: string, sum: string | undefined, held: Held): Promise<boolean> {
   const there = await fileAt(abs)
   if (!there || !sum) return !!there
-  if (isHeld(held, there)) return sum === held.sum
+  if (isHeld(held, there)) return sum === held.sum && !(await isShared(orgId, doc, abs))
   // Equal bytes can be another document's file.
   return await sha256At(abs) === sum && (held.given.has(there.id) || !(await isAnothers(orgId, doc, abs)))
 }
 
 /** The rows of `File` of these bytes. An older one has no checksum. */
-const ofBytes = (sum: string) => ({ sha256: { $in: [sum, null] } }) as FilterQuery<IFile>
+export const ofBytes = (sum: string) => ({ sha256: { $in: [sum, null] } }) as FilterQuery<IFile>
 
 /** The rows of these bytes that name one of these paths. */
-async function rowsNaming(orgId: string, sum: string, paths: string[]): Promise<Rows[]> {
+export async function rowsNaming(orgId: string, sum: string, paths: string[]): Promise<Rows[]> {
   const [docs, files] = await Promise.all([
     DocFile.find({ orgId, currentPath: { $in: paths }, currentChecksum: sum }, { fileId: 1 }).lean(),
     FileModel.find({ orgId, storagePath: { $in: paths }, ...ofBytes(sum) }, { _id: 1 }).lean(),
@@ -196,6 +200,16 @@ export async function takeName(orgId: string, abs: string, id: string): Promise<
 }
 
 /**
+ * Takes the name `abs` from the file we hold once its rows name another, and not while a row still names it there: another document can be
+ * of the same bytes (#1812). One that came to name it meanwhile is looked at.
+ */
+export async function leaveName(orgId: string, abs: string, held: Held): Promise<void> {
+  const named = () => rowsNaming(orgId, held.sum, [toStored(abs)])
+  if (!(await named()).length) await takeName(orgId, abs, held.id)
+  for (const rows of await named()) await settle(orgId, rows, held)
+}
+
+/**
  * Whether the name `abs` among the earlier versions is one too many: no row names it, and the file is a document's own under another name,
  * or is among the earlier versions already. ⚠ A file that no row names stays: it can be all there is of a paper.
  */
@@ -215,6 +229,25 @@ async function isNeedless(orgId: string, abs: string, held: Held): Promise<boole
 }
 
 /**
+ * The rows of the file we hold that name `from` name `there`. ⚠ Until none is left, and none can come any more (#1812): a server that ends
+ * once the name is taken away looks at no row again. A first upload has its place before its rows, and holds its file until they are
+ * written: its name of its own is one more than ours. Waited for only while no row was found, and never long: its server can have ended.
+ */
+async function follow(orgId: string, held: Held, from: string, there: string): Promise<void> {
+  let found = false
+  for (let tries = 0; ; tries++) {
+    // `from`, `there` and ours. ⚠ Asked before the rows are: who let go by then had written them.
+    const alone = ((await fileAt(held.path))?.names ?? 1) <= 3
+    const docs = await DocFile.updateMany({ orgId, currentPath: from, currentChecksum: held.sum }, { $set: { currentPath: there } })
+    const files = await FileModel.updateMany({ orgId, storagePath: from, ...ofBytes(held.sum) }, { $set: { storagePath: there } })
+    const moved = docs.matchedCount + files.matchedCount > 0
+    found ||= moved
+    if (!moved && (alone || found || tries === 40)) return
+    if (!found) await Bun.sleep(5)
+  }
+}
+
+/**
  * Moves the file at `abs` to `to`, or to the next name that is free, and the rows that name it: the second name, the rows, then the first
  * name goes, so that a server that ends in between leaves rows that open their papers. False when nothing is there.
  */
@@ -226,8 +259,7 @@ export async function setAside(orgId: string, abs: string, to: string): Promise<
     let now = to
     for (now of namesFrom(to)) if (await giveName(held, now)) break
     const [from, there] = [toStored(abs), toStored(now)]
-    await DocFile.updateMany({ orgId, currentPath: from, currentChecksum: held.sum }, { $set: { currentPath: there } })
-    await FileModel.updateMany({ orgId, storagePath: from, ...ofBytes(held.sum) }, { $set: { storagePath: there } })
+    await follow(orgId, held, from, there)
     await takeName(orgId, abs, held.id)
     for (const rows of await rowsNaming(orgId, held.sum, [from, there])) await settle(orgId, rows, held)
     if (await isNeedless(orgId, now, held)) {
