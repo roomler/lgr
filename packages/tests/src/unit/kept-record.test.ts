@@ -193,6 +193,24 @@ describe('#1808: typed while a form fills itself in', () => {
 })
 
 describe('#1808: two tabs keep at the same moment', () => {
+  it('closed at once, neither having seen the other\'s: each writes its own alone, and the next tab holds both', async () => {
+    localStorage.clear()
+    const entry = (id: string) => ({ appId: 'orders', entityType: 'order', mode: 'edit' as const, entityId: id, routeName: 'o', routeParams: { id }, routePath: `/o/${id}`, formData: {}, previewFields: [] })
+    const [a, b] = [await open('/o/1', fresh()), await open('/o/2', fresh())]
+    const before = a.store.capture(entry('1'))!
+    b.store.load('o1', 'u1')
+    const list = localStorage.getItem(KEY)
+    // The first one's form was kept already: closed, it takes its own entry's place.
+    a.store.capture(entry('1'), { from: before, over: true })
+    b.store.capture(entry('2'), { over: true })
+    expect(localStorage.getItem(KEY)).toBe(list)
+    const c = await open('/o/3', fresh())
+    expect(c.store.entries.map(e => e.entityId).sort()).toEqual(['1', '2'])
+    expect(c.store.entries.some(e => e.id === before)).toBe(false)
+    expect([JSON.parse(localStorage.getItem(KEY)!).length, localStorage.length]).toEqual([2, localStorage.getItem('lgr:pending-changes:dialog-ack:u1') ? 2 : 1])
+    for (const h of [a, b, c]) h.unmount()
+  })
+
   it('each reads the stored list before it writes: both entries stay, and a removal takes its own alone', async () => {
     localStorage.clear()
     const [a, b] = [await open('/o/1', fresh()), await open('/o/2', fresh())]

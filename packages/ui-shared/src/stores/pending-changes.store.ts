@@ -19,6 +19,11 @@ function storageKey(orgId: string, userId: string) {
   return `lgr_pending_changes_${orgId}_${userId}`
 }
 
+/** #1808: what a tab kept as it closed, each under a key of its own until a tab puts it in the list (`readAgain`). */
+function closingKey(orgId: string, userId: string, id = '') {
+  return `lgr_pending_change_${orgId}_${userId}_${id}`
+}
+
 // Leave-dialog decisions: 'cancel' = stay on page; 'ok' = leave (dialog persists);
 // 'ack' = leave AND don't show this dialog again (persisted to localStorage).
 export type LeaveDecision = 'cancel' | 'ok' | 'ack'
@@ -49,12 +54,8 @@ export const usePendingChangesStore = defineStore('pendingChanges', () => {
     currentOrgId.value = orgId
     currentUserId.value = userId
     loaded.value = true
-    try {
-      const raw = localStorage.getItem(storageKey(orgId, userId))
-      entries.value = raw ? JSON.parse(raw) : []
-    } catch {
-      entries.value = []
-    }
+    entries.value = []
+    readAgain()
   }
 
   /** Writes the list down; false when the browser refuses (its storage is full), and then what is stored stays as it was. */
@@ -69,14 +70,22 @@ export const usePendingChangesStore = defineStore('pendingChanges', () => {
   }
 
   /**
-   * #1808: the list as the browser holds it now. Each tab writes the whole list, and hears of another tab's only after the
-   * event has reached it: two tabs closed at once wrote each their own, and one of the two entries was gone.
+   * #1808: the list as the browser holds it now, with what closing tabs kept. Two tabs closed at once wrote each the whole
+   * list, and one of the two entries was gone; reading it first does not help, since a tab sees another's write only some
+   * milliseconds later. So a tab that closes writes its entry alone (`capture`), and the next one to read puts it in.
    */
   function readAgain() {
     if (!loaded.value || !currentOrgId.value) return
     try {
       const raw = localStorage.getItem(storageKey(currentOrgId.value, currentUserId.value))
-      if (raw !== JSON.stringify(entries.value)) entries.value = raw ? JSON.parse(raw) : []
+      let list: PendingChangeEntry[] = raw ? JSON.parse(raw) : []
+      const mine = closingKey(currentOrgId.value, currentUserId.value)
+      const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).filter((k): k is string => !!k?.startsWith(mine))
+      const closed = keys.map(k => JSON.parse(localStorage.getItem(k)!) as { entry: PendingChangeEntry; from?: string | null })
+        .sort((a, b) => a.entry.capturedAt.localeCompare(b.entry.capturedAt))
+      for (const { entry, from } of closed) list = [entry, ...list.filter(e => e.id !== from && e.id !== entry.id)]
+      if (keys.length && persist(list)) keys.forEach(k => localStorage.removeItem(k))
+      if (JSON.stringify(list) !== JSON.stringify(entries.value)) entries.value = list
     } catch { /* What cannot be read is not taken: this tab keeps its own list. */ }
   }
 
@@ -92,7 +101,7 @@ export const usePendingChangesStore = defineStore('pendingChanges', () => {
     entry: NewEntry,
     { from, beside, giveUp = [], over = false }: { from?: string | null; beside?: string; giveUp?: string[]; over?: boolean } = {},
   ): string | null {
-    readAgain()
+    if (!over) readAgain()
     const rest = entries.value.filter(e => !(e.id === from && from !== beside) && !giveUp.includes(e.id))
     if (!over && rest.length >= MAX_ENTRIES) return null
     const full: PendingChangeEntry = {
@@ -104,9 +113,19 @@ export const usePendingChangesStore = defineStore('pendingChanges', () => {
       capturedAt: new Date().toISOString(),
     }
     const next = [full, ...rest]
-    if (!persist(next)) return null
+    if (!(over ? persistClosing(full, from) : persist(next))) return null
     entries.value = next
     return full.id
+  }
+
+  function persistClosing(entry: PendingChangeEntry, from?: string | null): boolean {
+    if (!loaded.value || !currentOrgId.value) return true
+    try {
+      localStorage.setItem(closingKey(currentOrgId.value, currentUserId.value, entry.id), JSON.stringify({ entry, from }))
+      return true
+    } catch {
+      return false
+    }
   }
 
   const but = (ids: readonly (string | null)[]) => entries.value.filter(e => !ids.includes(e.id))
@@ -127,6 +146,7 @@ export const usePendingChangesStore = defineStore('pendingChanges', () => {
   }
 
   function removeAll() {
+    readAgain() // what a closing tab kept goes too
     entries.value = []
     persist()
   }
@@ -138,6 +158,7 @@ export const usePendingChangesStore = defineStore('pendingChanges', () => {
   // Cross-tab sync
   if (typeof window !== 'undefined') {
     window.addEventListener('storage', (e) => {
+      if (e.newValue && currentOrgId.value && e.key?.startsWith(closingKey(currentOrgId.value, currentUserId.value))) readAgain()
       if (e.key?.startsWith('lgr_pending_changes_') && currentOrgId.value && currentUserId.value) {
         if (e.key === storageKey(currentOrgId.value, currentUserId.value)) {
           try {
