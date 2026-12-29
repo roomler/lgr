@@ -6,10 +6,10 @@ import { homeScope } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { bundleDir } from './backup-bundle.service.js'
 import { sizeToPack } from './backup-files.service.js'
-import { mayGiveWay, nightsAmong, takeAway } from './backup-retention.js'
+import { mayGiveWay, NIGHTS_THAT_STAY, nightsAmong, takeAway } from './backup-retention.js'
 import { pruneSafety, pruneUploads } from './backup-uploads.js'
 import { STOPPED_AFTER_MS } from './restore-alive.js'
-import { leftForDatabase, roomSaid, uploadsDisk, type RoomNumbers } from './upload-disk.js'
+import { leftForDatabase, leftForUpdate, roomSaid, uploadsDisk, type RoomNumbers } from './upload-disk.js'
 
 /**
  * #1790: a backup never takes the room the database needs, and where the disk has none for the next one the oldest give way.
@@ -18,6 +18,8 @@ import { leftForDatabase, roomSaid, uploadsDisk, type RoomNumbers } from './uplo
  * nothing was written or removed. Where it can, nothing goes yet either. An old backup goes at the moment the disk needs its room, while the new
  * one is being written, one at a time. So a backup that fails for another reason has cost none, or no more than it had written, and the
  * room is there for the next try. The rows are made and read back first, which is where most of that would show.
+ *
+ * #1799: and none goes for nothing. What is needed is what is still to be written, no more; where all that may go cannot give it, none goes.
  */
 
 /** A backup, or a restore's safety copy, for which the disk has no room. Its words have the numbers on a shop's own server: lgrai.app's disk is nobody's to know. */
@@ -30,6 +32,8 @@ export class NoRoomError extends Error {
 
 export interface BackupRoom {
   needBytes: number
+  /** What it leaves free for the database. */
+  floorBytes: number
   /** Asked before each piece is written. Makes room where that is this backup's to do, and throws a {@link NoRoomError} where there is none. */
   beforeWriting(bytes: number): Promise<void>
 }
@@ -43,11 +47,13 @@ export interface RoomAsk {
    * they are refused in words, and the person decides.
    */
   olderGiveWay: boolean
+  /** A backup before an update: it may go down to {@link leftForUpdate}, since the version it is taken for lies on the disk by then (#1799). */
+  beforeUpdate?: boolean
   /** The backup itself, by its day and what stands behind it in its name. */
   making?: { day: string; suffix: string }
 }
 
-/** The disk is asked again after so many bytes; sooner where what stays free is less than eight times that. */
+/** The disk is asked again after so many bytes at most; sooner where what stays free is less than eight times that, and near the floor. */
 const STEP_BYTES = 4 * 1024 ** 2
 const stepFor = (floorBytes: number) => Math.min(STEP_BYTES, floorBytes / 8)
 
@@ -106,33 +112,51 @@ function alone<T>(work: () => Promise<T>): Promise<T> {
   return turn
 }
 
+/** What room is made for. */
+interface Wanted {
+  floorBytes: number
+  /** What is written next. */
+  nextBytes: number
+  /** All that is still to be written, as far as it is known. */
+  restBytes: number
+  /** What is left alone besides, where older backups can give it. */
+  marginBytes: number
+}
+
+/** `yes`: what may go gives the margin too, or it is there. `no`: it cannot. `stuck`: one was removed and its room did not come free. */
+type MarginKept = 'yes' | 'no' | 'stuck'
+
 /**
- * Takes older backups away until `wanted` bytes are free or none may go: each time the next one of the organisation whose backups take the
+ * Takes older backups away until there is room for what is wanted: each time the next one of the organisation whose backups take the
  * most room, so that those that share a disk come to about the same, and nobody pays for another's files.
+ *
+ * ⚠ None goes where all of them together cannot give what is still to be written, nor for the margin where they cannot give that besides
+ * (#1799): on a disk within a few MB of the floor a small organisation lost eleven nights for it, and the backup failed all the same.
  */
-async function makeRoom(orgId: string, ask: RoomAsk, wanted: number): Promise<void> {
-  if (await uploadsDisk.free() >= wanted) return
-  const givers = await giversTo(orgId, ask)
+async function makeRoom(givers: Giver[], forOrg: string, want: Wanted): Promise<MarginKept> {
   for (;;) {
     const free = await uploadsDisk.free()
-    if (free >= wanted) return
+    const mayGo = givers.flatMap(g => g.ways).reduce((n, way) => n + way.bytes, 0)
+    const canGive = (margin: number) => free + mayGo >= want.floorBytes + margin + Math.max(want.nextBytes, want.restBytes)
+    const kept = canGive(want.marginBytes)
+    const wanted = want.floorBytes + (kept ? want.marginBytes : 0) + want.nextBytes
+    if (free >= wanted || !(kept || canGive(0))) return kept ? 'yes' : 'no'
     const giver = givers.filter(g => g.ways.length).sort((a, b) => b.takes - a.takes)[0]
     const way = giver?.ways.shift()
-    if (!giver || !way) return
+    if (!giver || !way) return kept ? 'yes' : 'no'
     const removed = await takeAway(giver.orgId, way.names)
     if (removed.length < way.names.length) continue
     giver.takes -= way.bytes
-    logger.warn({ orgId: giver.orgId, for: orgId, removed, bytes: way.bytes, freeBytes: free, wantedBytes: wanted }, 'Backup: an older one gave way, the disk had no room for the next')
+    logger.warn({ orgId: giver.orgId, for: forOrg, removed, bytes: way.bytes, freeBytes: free, wantedBytes: wanted }, 'Backup: an older one gave way, the disk had no room for the next')
     if (!(await cameFree(free, way.bytes))) {
       logger.error({ orgId: giver.orgId, removed }, 'Backup: a backup was removed and its room did not come free (a snapshot of the disk, or a program that reads it): no other goes for this one')
-      return
+      return 'stuck'
     }
   }
 }
 
 /** Whether the disk has the room of what was removed. Some say it only after a moment. */
 async function cameFree(before: number, bytes: number): Promise<boolean> {
-  if (bytes < STEP_BYTES / 16) return true // so little that a sale beside it hides it
   for (let tries = 0; tries < 20; tries++) {
     if (await uploadsDisk.free() >= before + bytes / 2) return true
     await new Promise(resolve => setTimeout(resolve, 250))
@@ -146,7 +170,7 @@ async function cameFree(before: number, bytes: number): Promise<boolean> {
  */
 export async function roomForBackup(orgId: string, ask: RoomAsk): Promise<BackupRoom | undefined> {
   if (await uploadsDisk.free() === Infinity) return undefined
-  const floorBytes = await leftForDatabase()
+  const floorBytes = ask.beforeUpdate ? await leftForUpdate() : await leftForDatabase()
   const rows = await roomForRows(orgId)
   // The rows no longer wait when the files are packed.
   const needBytes = Math.max(rows.making, rows.bundle + (ask.files ? await roomForFiles(orgId, ask.files) : 0))
@@ -164,28 +188,74 @@ export async function roomForBackup(orgId: string, ask: RoomAsk): Promise<Backup
   }
 
   // It leaves the room of one more backup of the rows alone too, where older ones can give it: a person's, or a restore's safety copy.
-  const comfortable = floorBytes + rows.making
+  let marginBytes = ask.beforeUpdate ? 0 : rows.making
+  let mayTake = ask.olderGiveWay
   const step = stepFor(floorBytes)
-  let since = step
+  let written = 0
+  /** What may be written before the disk is asked again. */
+  let granted = 0
   return {
     needBytes,
+    floorBytes,
     async beforeWriting(bytes) {
-      since += bytes
-      if (since < step) return
-      since = 0
-      const next = Math.max(bytes, step)
-      if (await uploadsDisk.free() - next >= comfortable) return
-      if (ask.olderGiveWay) await alone(() => makeRoom(orgId, ask, comfortable + next))
-      const freeBytes = await uploadsDisk.free()
-      if (freeBytes - next < floorBytes) throw new NoRoomError({ needBytes: Math.max(needBytes, next), freeBytes, floorBytes }, false)
+      if (bytes > granted) {
+        if (mayTake && await uploadsDisk.free() < floorBytes + marginBytes + bytes) {
+          const margin = await alone(async () => makeRoom(await giversTo(orgId, ask), orgId, { floorBytes, nextBytes: bytes, restBytes: needBytes - written, marginBytes }))
+          if (margin === 'stuck') mayTake = false
+          if (margin !== 'yes') marginBytes = 0
+        }
+        const freeBytes = await uploadsDisk.free()
+        if (freeBytes - bytes < floorBytes) throw new NoRoomError({ needBytes: Math.max(needBytes, written + bytes), freeBytes, floorBytes }, false)
+        granted = Math.max(bytes, Math.min(step, freeBytes - floorBytes - (mayTake ? marginBytes : 0)))
+      }
+      granted -= bytes
+      written += bytes
     },
   }
 }
 
-/** What stopped a backup, as a {@link NoRoomError} where the disk was full all the same: something else wrote to it faster than it is asked. */
+/**
+ * #1799: the room for an update, asked by the update helper before it downloads the version: what the version takes at most while it is
+ * unpacked (`peakBytes`) and once it is (`staysBytes`), both 0 where it goes to another disk, and the backups before the switch. Older
+ * backups give way for it as for a night, where they can give all of it. Null when there is room, else the numbers of what is missing.
+ */
+export async function roomBeforeUpdate(orgIds: string[], version: { peakBytes: number; staysBytes: number }): Promise<RoomNumbers | null> {
+  if (await uploadsDisk.free() === Infinity) return null
+  const floorBytes = await leftForUpdate()
+  // One backup is made after the other, and each stays.
+  let bundles = 0
+  let waits = 0
+  for (const id of orgIds) {
+    const rows = await roomForRows(id)
+    bundles += rows.bundle
+    waits = Math.max(waits, rows.making - rows.bundle)
+  }
+  const needBytes = Math.max(version.peakBytes, version.staysBytes + bundles + waits)
+  const lacks = async () => needBytes + floorBytes - await uploadsDisk.free()
+  if (await lacks() > 0 && orgIds[0]) {
+    for (const id of orgIds) {
+      await pruneUploads(id)
+      await pruneSafety(id)
+    }
+    const first = orgIds[0]
+    await alone(async () => makeRoom(await giversTo(first, { kind: 'full', olderGiveWay: true }), first, { floorBytes, nextBytes: needBytes, restBytes: needBytes, marginBytes: 0 }))
+  }
+  return await lacks() > 0 ? { needBytes, freeBytes: await uploadsDisk.free(), floorBytes } : null
+}
+
+/** The system's own word that the disk, or the part of it that a quota gives this server, is full. */
+const FULL = new Set(['ENOSPC', 'EDQUOT'])
+export const isNoRoom = (e: any): boolean => e instanceof NoRoomError || FULL.has(e?.code)
+
+/**
+ * What stopped a backup, as a {@link NoRoomError} where the disk was full all the same: something else wrote to it faster than it is asked.
+ * Asked once what the backup had written is gone, so that what is free is what the next try finds (#1799). Behind a quota that is nothing,
+ * whatever the disk has.
+ */
 export async function whyItFailed(e: any, room: BackupRoom | undefined): Promise<any> {
-  if (e?.code !== 'ENOSPC' || !room) return e
-  return new NoRoomError({ needBytes: room.needBytes, freeBytes: await uploadsDisk.free(), floorBytes: await leftForDatabase() }, false)
+  if (e instanceof NoRoomError) return e.before ? e : new NoRoomError({ ...e.room, freeBytes: await uploadsDisk.free() }, false)
+  if (!isNoRoom(e) || !room) return e
+  return new NoRoomError({ needBytes: room.needBytes, freeBytes: e.code === 'EDQUOT' ? 0 : await uploadsDisk.free(), floorBytes: room.floorBytes }, false)
 }
 
 /** Makes the safety copy of a restore within the room there is. It takes no backup away: the one that is restored may be among them. */
@@ -221,6 +291,8 @@ export async function roomOfNights(orgId: string, kind: 'full' | 'delta', tonigh
     nightBytes += (last?.bytes ?? 0) + (last?.filesBytes ?? 0)
   }
   const keep = Math.max(config.backup.keepPerOrg, 1)
-  const more = nightBytes ? Math.floor((freeBytes - floorBytes - (await roomForRows(orgId)).making - stepFor(floorBytes)) / nightBytes) : keep
-  return { freeBytes, totalBytes: await uploadsDisk.size(), floorBytes, nightBytes, nights, keep, fits: Math.min(keep, Math.max(nights + more, 0)) }
+  const more = nightBytes ? Math.floor((freeBytes - floorBytes - (await roomForRows(orgId)).making) / nightBytes) : keep
+  // Never told as fewer than those that stay whatever happens (#1799).
+  const stay = Math.min(nights, NIGHTS_THAT_STAY)
+  return { freeBytes, totalBytes: await uploadsDisk.size(), floorBytes, nightBytes, nights, keep, fits: Math.min(keep, Math.max(nights + more, stay)) }
 }

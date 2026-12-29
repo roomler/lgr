@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -102,6 +102,57 @@ describe('the local copy (FR-20.21)', () => {
     // The copy IS the bundle, byte for byte.
     const bundle = readFileSync(join(config.upload.dir, orgId, 'backups', run.filename))
     expect(sha(readFileSync(join(dir, run.filename)))).toBe(sha(bundle))
+  })
+
+  it('a drive with no room: older copies give way, never the newest three, and a copy that failed leaves nothing (#1799)', async () => {
+    const orgId = await seedOrg('full-usb')
+    const dir = join(freshLocal(), 'LGR', 'Backups', 'full-usb', 'full')
+    const day = (n: number) => `2026-09-${String(n).padStart(2, '0')}`
+    const night = async (n: number) => {
+      await runBackupForOrg(orgId, day(n))
+      const run: any = await BackupRun.findOne({ orgId, date: day(n) }).lean().exec()
+      return run.destinations.find((d: any) => d.name === 'local_path')
+    }
+    const days = () => readdirSync(dir).filter(n => /^lgr-.*zst$/.test(n)).map(n => Number(/2026-09-(\d\d)/.exec(n)![1])).sort((a, b) => a - b)
+    const used = () => readdirSync(dir).reduce((n, f) => n + statSync(join(dir, f)).size, 0)
+    const was = localDisk.free
+    try {
+      for (let n = 1; n <= 6; n++) expect((await night(n)).status).toBe('reached')
+      // Room for half a copy: one goes, the oldest.
+      const one = used() / 6
+      let size = used() + one / 2
+      localDisk.free = async () => size - used()
+      writeFileSync(join(dir, 'photo.jpg'), '')
+      expect((await night(7)).status).toBe('reached')
+      expect(days()).toEqual([2, 3, 4, 5, 6, 7])
+      // Something else filled it past what they can give: none goes, and it says how much to free.
+      size = used() - one * 4 // below nothing: more than what is there to give
+      expect(await night(8)).toMatchObject({ status: 'failed', reason: expect.stringMatching(/^the backup drive has no room for this copy: it needs .+ have to be freed/) })
+      expect(days()).toEqual([2, 3, 4, 5, 6, 7])
+      // A drive whose room does not come free: one goes, no other.
+      localDisk.free = async () => one / 2
+      expect((await night(9)).status).toBe('failed')
+      expect(days()).toEqual([3, 4, 5, 6, 7])
+      // Only the newest three: they stay.
+      for (const n of [3, 4]) rmSync(join(dir, readdirSync(dir).find(f => f.includes(day(n)))!))
+      size = used() + one / 2
+      localDisk.free = async () => Math.max(size - used(), 0)
+      expect((await night(10)).status).toBe('failed')
+      expect(days()).toEqual([5, 6, 7])
+      // One that fails while it is written leaves no half; what a server that ended left goes, and one being written stays.
+      localDisk.free = was
+      for (const [name, age] of [['dead', 3600], ['alive', 0]] as const) {
+        const f = join(dir, `lgr-full-usb-full-2026-09-01-${name}.ndjson.zst.partial`)
+        writeFileSync(f, 'half')
+        utimesSync(f, new Date(), new Date(Date.now() - age * 1000))
+      }
+      mkdirSync(join(dir, `lgr-full-usb-full-${day(11)}.ndjson.zst`))
+      expect((await night(11)).status).toBe('failed')
+      expect(readdirSync(dir).filter(n => n.endsWith('.partial'))).toEqual(['lgr-full-usb-full-2026-09-01-alive.ndjson.zst.partial'])
+      expect(readdirSync(dir)).toContain('photo.jpg')
+    } finally {
+      localDisk.free = was
+    }
   })
 
   it('a location that is not there is a failed destination, never a failed run, and is not created', async () => {

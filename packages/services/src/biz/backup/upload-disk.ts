@@ -26,6 +26,14 @@ export async function leftForDatabase(): Promise<number> {
   return Math.min(DATABASE_BYTES, (await uploadsDisk.size()) * DATABASE_PART)
 }
 
+/**
+ * What stays free while the server is updated (#1799): half of that. The new version lies on the disk beside the two that are kept until it
+ * is confirmed, about an hour, and what was counted for a month of days is not needed for it: the journal and a checkpoint are 0.8 GiB, and
+ * an index is built with more than its 0.5 GiB free. The nights go no lower than {@link leftForDatabase}, so a disk that has settled there
+ * has the room for an update of 250 MB, packed, and its backup.
+ */
+export const leftForUpdate = async () => (await leftForDatabase()) / 2
+
 /** What a refusal for want of room says in numbers. */
 export interface RoomNumbers {
   needBytes: number
@@ -33,12 +41,24 @@ export interface RoomNumbers {
   floorBytes: number
 }
 
+const MB = 1024 ** 2
+const GB = 1024 ** 3
+
+/**
+ * How much a person has to free, never told as less than it is: to the next MB, from a GB on to the next tenth of one. At least 1 MB, since
+ * a disk that something else filled for a moment may have the room again by now.
+ */
+export function toFree(r: RoomNumbers): number {
+  const lacks = Math.max(r.needBytes + r.floorBytes - r.freeBytes, MB)
+  return lacks > 1023 * MB ? Math.ceil(lacks / GB * 10) / 10 * GB : Math.ceil(lacks / MB) * MB
+}
+
 /** A size as a person reads it, for the server's own English sentences. */
 export function sizeSaid(bytes: number): string {
-  const mb = bytes / 1024 ** 2
+  const mb = bytes / MB
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : mb < 1 ? 'less than 1 MB' : `${Math.round(mb)} MB`
 }
 
-/** "… 8 MB, and 16 MB are free on this server's disk, of which 2 GB stay for the database". */
+/** "… 8 MB, and 1.5 GB are free on this server's disk, where 2.0 GB have to stay free for the database: at least 520 MB have to be freed". */
 export const roomSaid = (r: RoomNumbers) =>
-  `${sizeSaid(r.needBytes)}, and ${sizeSaid(r.freeBytes)} are free on this server's disk, of which ${sizeSaid(r.floorBytes)} stay for the database`
+  `${sizeSaid(r.needBytes)}, and ${sizeSaid(r.freeBytes)} are free on this server's disk, where ${sizeSaid(r.floorBytes)} have to stay free for the database: at least ${sizeSaid(toFree(r))} have to be freed`

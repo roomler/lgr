@@ -1315,7 +1315,7 @@ fn prune(root: &Root, state: &UpdateState) {
 /// FR-20.20's order: a backup first, then migrations (the new version's start), then the health
 /// check (the watch). The OLD version's API takes it, of the data the new one is about to migrate.
 /// ⚠ No backup, no switch: the version is tried again at a later chance, and downloaded again for
-/// it, because the helper's next run removes every version the state does not keep (`prune`).
+/// it, because every version the state does not keep is removed (`drop_not_switched`, `prune`).
 fn backup_now(rt: &tokio::runtime::Runtime) -> Result<()> {
     let answer = rt
         .block_on(async { tokio::time::timeout(Duration::from_secs(2 * 3600 + 60), crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::BackupNow)).await })
@@ -1342,6 +1342,60 @@ fn why_no_backup(status: &serde_json::Value) -> String {
         .filter_map(|r| Some(format!("{}: {}", r["slug"].as_str().or(r["orgId"].as_str())?, r["reason"].as_str()?)))
         .collect();
     if whys.is_empty() { status.to_string() } else { whys.join("; ") }
+}
+
+/// How a version is installed that no backup can be taken before: said where the disk has no room.
+const WITHOUT_A_BACKUP: &str = "Without a backup it is installed only by hand: `lgr-server update apply` with --no-backup";
+
+/// #1799: is there room for a version whose bundle has `size` bytes, and for the backup before it? Asked
+/// before the bundle is written anywhere. The version used to be unpacked first, on a disk whose backups had
+/// settled at what stays free for the database: the backup then found no room, and so again at every try,
+/// each with its download.
+/// - The API answers for the data's disk (`ask`: what the version takes there at most, and what stays): it
+///   knows what stays free for the database and which old backups may give way.
+/// - None: a supervisor or an API from before the question, or one that cannot say. Then, and where the
+///   versions lie on a disk of their own, only that there is room to unpack (`free`: on their disk).
+fn room_for(size: u64, same_disk: bool, free: Option<u64>, ask: &mut dyn FnMut(u64, u64) -> Option<std::result::Result<(), String>>) -> Result<()> {
+    let (peak, stays) = if same_disk { (size.saturating_mul(4), size.saturating_mul(3)) } else { (0, 0) };
+    let asked = ask(peak, stays);
+    if let Some(Err(reason)) = &asked {
+        anyhow::bail!("no room for the update: {reason}. {WITHOUT_A_BACKUP}");
+    }
+    // The bundle, and what `install::install_bundle_checked` then wants free beside it.
+    let needed = size.saturating_mul(5);
+    if let Some(free) = free.filter(|&free| free < needed && !(same_disk && asked.is_some())) {
+        anyhow::bail!("no room for the update: {} MB are free where the versions are kept, and it needs about {} MB: at least {} MB have to be freed", free / 1_000_000, needed.div_ceil(1_000_000), (needed - free).div_ceil(1_000_000));
+    }
+    Ok(())
+}
+
+/// [`room_for`] of this machine.
+fn room_here(rt: &tokio::runtime::Runtime, root: &Root, size: u64) -> Result<()> {
+    let same = data_dir().map_or(true, |data| install::same_disk(&root.versions(), &data));
+    room_for(size, same, crate::preflight::free_disk(&root.versions()), &mut |peak, stays| {
+        let asked = crate::ipc::Request::UpdateRoom { peak, stays };
+        let answer = rt.block_on(async { tokio::time::timeout(Duration::from_secs(120), crate::ipc::request(&crate::ipc::default_endpoint(), &asked)).await }).ok()?.ok()?;
+        room_from(&answer)
+    })
+}
+
+/// An `update-room` answer: there is room, or why not. `None` for a refusal, which is what a supervisor or
+/// an API from before the request gives, and for an answer that says neither.
+fn room_from(answer: &crate::ipc::Response) -> Option<std::result::Result<(), String>> {
+    let status = answer.status.as_ref().filter(|_| answer.ok)?;
+    Some(if status["ok"].as_bool()? { Ok(()) } else { Err(status["reason"].as_str().unwrap_or("the disk is full").chars().take(1000).collect()) })
+}
+
+/// #1799: what was unpacked for an update that was then not made goes at once, not at the helper's next run:
+/// until then it takes room that the nights' backups give way for. ⚠ Only what the state does not keep
+/// ([`prune`]), so never the version before (B46), and only under the update lock: another install that holds
+/// it may have unpacked a version its state does not name yet.
+fn drop_not_switched(root: &Root) {
+    match Lock::take_within(root, Duration::from_secs(5)).and_then(|lock| Ok((lock, UpdateState::load(root)?))) {
+        Ok((Some(_lock), state)) => prune(root, &state),
+        Ok((None, _)) => tracing::info!("another install holds the update lock: what was not switched to goes at the next run"),
+        Err(e) => tracing::warn!(error = %format!("{e:#}"), "what was not switched to could not be removed: it goes at the next run"),
+    }
 }
 
 /// The supervisor's answer to `update-context`. Untrusted, every field: the gate decides only WHEN,
@@ -1507,12 +1561,15 @@ fn try_update(root: &Root, tried: &mut Option<String>) -> Result<bool> {
     if install::verify_home(&root.version_dir(&offer.version)).is_err() {
         let staging = root.staging();
         install::remove_tree(&staging)?;
+        room_here(&rt, root, offer.size)?;
         std::fs::create_dir_all(&staging)?;
         let dest = staging.join(&offer.name);
         tracing::info!(version = %offer.version, bytes = offer.size, "downloading an update");
         let url = format!("{}/api/node/v1/server-release/{}/{}", ctx.server, offer.version, offer.name);
         // ⚠ With the node's token, as the offer: without it global answers 401 (`NodeAuth`).
-        let got = rt.block_on(https.download(&url, Some(&ctx.token), &dest, offer.size, Duration::from_secs(2 * 3600)))?;
+        let got = rt.block_on(https.download(&url, Some(&ctx.token), &dest, offer.size, Duration::from_secs(2 * 3600))).inspect_err(|_| {
+            let _ = install::remove_tree(&staging); // what came of it: up to the whole bundle (#1799)
+        })?;
         let result = (|| -> Result<()> {
             if got != offer.size {
                 anyhow::bail!("the bundle came as {got} bytes, not the {} offered", offer.size);
@@ -1563,8 +1620,8 @@ fn current_is_whole(root: &Root, state: &UpdateState) -> bool {
 enum Switch {
     /// Made: the version is in flight, and watched next.
     Made,
-    /// Not made now, and nothing was changed. The version stays on disk only until the helper next
-    /// runs (`prune`), and a later chance downloads it again.
+    /// Not made now, and nothing was changed. The version is removed ([`drop_not_switched`]), and a later
+    /// chance downloads it again.
     NotNow,
     /// Not made: another install changed the update state while the backup was taken. What it left,
     /// its own switch most often, is watched next.
@@ -2038,6 +2095,9 @@ fn turns(root: &Root) -> Result<()> {
                     let before = install::LastAttempt::load(root);
                     let result = try_update(root, &mut tried);
                     record_attempt(root, tried.as_deref(), &result, before.as_ref());
+                    if tried.is_some() && !matches!(result, Ok(true)) {
+                        drop_not_switched(root);
+                    }
                     match result {
                         Ok(true) => continue,
                         Ok(false) => {}
@@ -3461,6 +3521,11 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
     let mut lock = Some(Lock::take(&root, Duration::from_secs(600))?);
     let staging = root.staging();
     install::remove_tree(&staging)?;
+    // #1799: before anything is copied, as the automatic update asks before it downloads.
+    if !no_backup {
+        let size = std::fs::metadata(&bundle).with_context(|| format!("reading {}", bundle.display()))?.len();
+        room_here(&tokio::runtime::Builder::new_current_thread().enable_all().build()?, &root, size)?;
+    }
     std::fs::create_dir_all(&staging)?;
     let name = bundle.file_name().context("the bundle has no file name")?;
     let copy = staging.join(name);
@@ -3560,7 +3625,8 @@ fn switch_by_hand(root: &Root, version: &str, data: &Path, no_backup: bool, worl
     if no_backup {
         println!("No backup is taken first (--no-backup).");
     } else {
-        world.backup().context("not switched: no backup was taken first (a server that is not running needs --no-backup)")?;
+        // #1799: with no backup the version is not kept on the disk either.
+        world.backup().inspect_err(|_| prune(root, &state)).context("not switched: no backup was taken first (a server that is not running needs --no-backup)")?;
     }
     let mut next = install::apply(&state, version, &plan, "operator");
     // B47 mend 7 (F3): what was recorded of the pointing at the version before is over with this switch.
@@ -3939,6 +4005,68 @@ mod tests {
         assert_eq!(why_no_backup(&status), "two: this backup needs 80 MB, and 2.0 GB are free on this server's disk; 3: x");
         // An answer that names nobody is shown as it came.
         assert_eq!(why_no_backup(&serde_json::json!({ "ok": false })), r#"{"ok":false}"#);
+    }
+
+    /// #1799: the room is asked for before the bundle is written anywhere, for the disk the version goes to.
+    #[test]
+    fn an_update_asks_for_its_room_before_its_download() {
+        const MB: u64 = 1_000_000;
+        let ask = |size: u64, same: bool, free: Option<u64>, answer: Option<std::result::Result<(), String>>| {
+            let mut asked = vec![];
+            let made = room_for(size, same, free, &mut |peak, stays| {
+                asked.push((peak / MB, stays / MB));
+                answer.clone()
+            });
+            (made.map_err(|e| format!("{e:#}")), asked)
+        };
+        let no = || Some(Err("the new version and the backup before it need 871 MB: at least 300 MB have to be freed".to_string()));
+        // The bundle and three times that unpacked, on the data's own disk; the server's answer holds, both ways.
+        assert_eq!(ask(217 * MB, true, Some(0), Some(Ok(()))), (Ok(()), vec![(868, 651)]));
+        let (why, _) = ask(217 * MB, true, Some(u64::MAX), no());
+        assert_eq!(why.unwrap_err(), "no room for the update: the new version and the backup before it need 871 MB: at least 300 MB have to be freed. Without a backup it is installed only by hand: `lgr-server update apply` with --no-backup");
+        // Versions on a disk of their own take none of the data's: the backup alone is asked for, and their own disk looked at.
+        assert_eq!(ask(200 * MB, false, Some(1000 * MB), Some(Ok(()))), (Ok(()), vec![(0, 0)]));
+        assert!(ask(200 * MB, false, Some(u64::MAX), no()).0.is_err());
+        let (why, _) = ask(200 * MB, false, Some(999 * MB), Some(Ok(())));
+        assert_eq!(why.unwrap_err(), "no room for the update: 999 MB are free where the versions are kept, and it needs about 1000 MB: at least 1 MB have to be freed");
+        // A server from before the question: as before, but nothing is downloaded that cannot be unpacked.
+        assert_eq!(ask(200 * MB, true, Some(1000 * MB), None).0, Ok(()));
+        assert_eq!(ask(200 * MB, true, None, None).0, Ok(()));
+        assert!(ask(200 * MB, true, Some(999 * MB), None).0.is_err());
+    }
+
+    #[test]
+    fn an_answer_that_does_not_say_is_no_answer_about_the_room() {
+        let said = |status: serde_json::Value| room_from(&crate::ipc::Response::status(status));
+        assert_eq!(said(serde_json::json!({ "ok": true })), Some(Ok(())));
+        assert_eq!(said(serde_json::json!({ "ok": false, "reason": "full" })), Some(Err("full".into())));
+        assert_eq!(said(serde_json::json!({ "code": "not_found" })), None);
+        // What a supervisor from before it says ("not a request"), and one whose API is.
+        assert_eq!(room_from(&crate::ipc::Response::error("not a request")), None);
+    }
+
+    /// #1799: what was unpacked for an update that was not made goes at once. ⚠ Never the version that runs, the one
+    /// before it (the way back, B46) or one under watch, and nothing while another install holds the update lock.
+    #[test]
+    fn what_was_not_switched_to_goes_and_the_version_before_stays() {
+        let two = UpdateState { previous: "1.0.0".into(), ..runs("1.0.1") };
+        let (_dir, root) = installed(&HOMES, &two);
+        let there = |v: &str| root.version_dir(v).is_dir();
+        std::fs::create_dir_all(root.versions().join(".incoming-1").join("lgr-server")).unwrap();
+        let held = Lock::take(&root, Duration::ZERO).unwrap();
+        drop_not_switched(&root);
+        assert!(there("1.1.0"));
+        drop(held);
+        drop_not_switched(&root);
+        assert!(there("1.0.1") && there("1.0.0") && !there("1.1.0") && !root.versions().join(".incoming-1").exists());
+        // One that a package marked while the update was tried is watched next.
+        let (_dir, root) = installed(&HOMES, &UpdateState { current: "1.1.0".into(), attempting: Some(Attempt { version: "1.1.0".into(), from: "1.0.1".into(), at: 1, by: "package".into() }), ..two });
+        drop_not_switched(&root);
+        assert!(["1.0.0", "1.0.1", "1.1.0"].iter().all(|v| root.version_dir(v).is_dir()) && !root.version_dir("1.2.0").exists());
+        // A state that cannot be read keeps everything.
+        std::fs::write(root.state_file(), "{").unwrap();
+        drop_not_switched(&root);
+        assert!(root.version_dir("1.0.0").is_dir());
     }
 
     #[test]
@@ -5755,6 +5883,8 @@ mod tests {
         assert!(why.starts_with("not switched: no backup was taken first"), "{why}");
         assert_eq!(world.asked(), ["data-compatibility", "backup"]);
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
+        // #1799: nor does it stay on the disk.
+        assert!(!root.version_dir("1.1.0").exists() && root.version_dir("1.0.0").is_dir());
 
         // The version that runs already: nothing to do, and nothing asked.
         let world = Recorded::on(&root);

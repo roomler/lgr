@@ -273,6 +273,13 @@ if (config.front.controlSocket && config.front.secret) {
       logger.info({ ok: result.ok, runs: result.runs.map(r => `${r.slug ?? r.orgId}:${r.status}`) }, 'Backup before an update')
       return { ...result }
     },
+    // #1799: and before it downloads the version, whether there is room for both.
+    updateRoom: async version => {
+      const { roomForUpdate } = await import('services/biz/backup/pre-update-backup.service')
+      const room = await roomForUpdate(version)
+      if (!room.ok) logger.warn({ reason: room.reason }, 'No room for an update')
+      return { ...room }
+    },
     // #1283 (FR-20 B52): a handover's drain pauses the schedulers. A master's alone: global has no supervisor to ask.
     ...(nodeRole() === 'master' ? {
       drain: {
