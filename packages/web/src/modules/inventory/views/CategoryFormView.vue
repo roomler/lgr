@@ -123,6 +123,7 @@ async function handleSubmit() {
       const { productCategory } = await updateProductCategory(route.params.id as string, deleted.value ? { ...fields, isActive } : fields)
       noteRead(productCategory)
       deleted.value = productCategory.isActive === false
+      form.value.isActive = !deleted.value // somebody may have deleted it while it stood open here
     } else {
       const { productCategory } = await createProductCategory(fields)
       const newId = productCategory._id
