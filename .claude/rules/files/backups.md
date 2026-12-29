@@ -41,6 +41,18 @@ What was built, release by release: [`docs/history/files.md`](../../../docs/hist
 - ⚠ A shop's own server needs twice the room for its backups that it took: it packs its files every night. Where there is less, fewer nights stay (below).
 - The files bundle is downloaded by who is Administrator and may restore, both: on a master it holds the whole upload tree.
 
+## A merge only adds files, and a Replace keeps those it writes over (2026-12-29, #1804)
+
+- ⚠ **A merge never writes over a file that stands** (`merge-places.ts`, `onlyMissing`). Where a file goes is asked of the rows of its checksum, once
+  the bundle's rows are in: never of its path alone, which another document can have by now.
+- ⚠ **A file whose place is taken gets the next name, and every row of these bytes there follows** (`follow`), each only while it is as it was read. A
+  damaged file is told by its row: it is not of the checksum the row names. It stays on the disk, and the row names the backup's from then on.
+- ⚠ **A row can have come with an uploaded backup**: none leads a file into `backups/` or out of the organisation's folder (`placeFor`).
+- A new model with a stored path and a checksum belongs in `MergePlaces.of`, or its lost file comes back only where nothing else is.
+- ⚠ **The safety copy of a Replace has a files bundle** where files are written over: only those (`assertRoomForFiles`' `keepsReplaced`), made and read
+  back before the first write. A list of the `safety/` folder counts `.ndjson.zst` without `.files.ndjson.zst`; `pruneSafety` takes both.
+- The report's three counts (`filesLeft`, `filesOwnName`, `filesReplaced`) are said by the page, never as a server's sentence in `warnings`.
+
 ## A backup leaves the database its room (2026-12-29, #1790)
 
 On a shop's own server the database and the backups stand on one disk, and a database whose disk is full stops, and the till with it.

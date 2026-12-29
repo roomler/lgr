@@ -141,10 +141,13 @@ describe('a files bundle uploaded beside its backup', () => {
     mkdirSync(s.docs, { recursive: true })
     writeFileSync(join(s.docs, 'фактура-1.pdf'), 'changed since')
     const done = await restore(s, { type: 'upload', path }, { restoreFiles: true, bounded: true })
-    expect([done.status, s.about(done)]).toEqual(['completed', ['1 files of the uploaded files bundle are here already and were left as they are']])
+    expect([done.status, s.about(done), done.filesLeft]).toEqual(['completed', [], 1])
     expect([s.read(1), s.read(2)]).toEqual(['changed since', 'the second'])
-    // An operator's puts back what was backed up, as from this server's own backup.
-    await restore(s, { type: 'upload', path }, { restoreFiles: true })
+    // In a Replace too; and an operator's merge (#1804). An operator's Replace puts back what was backed up.
+    expect((await restore(s, { type: 'upload', path }, { restoreFiles: true, bounded: true, mode: 'replace' })).filesLeft).toBe(1)
+    expect((await restore(s, { type: 'upload', path }, { restoreFiles: true })).filesLeft).toBe(1)
+    expect(s.read(1)).toBe('changed since')
+    expect((await restore(s, { type: 'upload', path }, { restoreFiles: true, mode: 'replace' })).filesReplaced).toBe(1)
     expect(s.read(1)).toBe('the first')
   })
 

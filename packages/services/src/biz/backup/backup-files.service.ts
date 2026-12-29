@@ -36,7 +36,8 @@ import zlib from 'node:zlib'
 import { config } from 'config'
 import { logger } from '../../logger/logger.js'
 import { leftForDatabase, roomSaid, uploadsDisk } from './upload-disk.js'
-import { flushToDisk, hasItsEnd, openPart, writeZstdFile, type BeforeWriting, type PartFile } from './whole-file.js'
+import { MergePlaces, type Place } from './merge-places.js'
+import { flushToDisk, hasItsEnd, openPart, shaOf, statOrNull, writeZstdFile, type BeforeWriting, type PartFile } from './whole-file.js'
 
 export const FILES_SIDECAR_FORMAT = 'lgr-backup-files-1'
 
@@ -166,7 +167,7 @@ export async function buildFilesSidecar(
    * `entries` packs exactly those files instead, each at its path under the org's tree, read from
    * wherever it lies (FR-20.71: a mirror's content store, by hash, for a re-seed).
    */
-  opts: { subdir?: string; root?: 'docs' | 'org'; entries?: ReadonlyArray<{ path: string; abs: string }>; beforeWriting?: BeforeWriting } = {},
+  opts: { subdir?: string; root?: 'docs' | 'org'; entries?: ReadonlyArray<{ path: string; abs: string }>; beforeWriting?: BeforeWriting; level?: number; mode?: number } = {},
 ): Promise<BuiltFilesSidecar> {
   const wholeTree = opts.root === 'org' || !!opts.entries
   const files = opts.entries ?? await filesToPack(orgId, wholeTree)
@@ -214,7 +215,7 @@ export async function buildFilesSidecar(
     }
   }
 
-  const { bytes, sha256 } = await writeZstdFile(absolutePath, lines(), { level: 19, mayReplace: true, beforeWriting: opts.beforeWriting })
+  const { bytes, sha256 } = await writeZstdFile(absolutePath, lines(), { level: opts.level ?? 19, mode: opts.mode, mayReplace: true, beforeWriting: opts.beforeWriting })
 
   logger.info({ orgId, count, bytes, contentBytes }, 'Backup files sidecar written')
   return {
@@ -453,8 +454,10 @@ export interface FilesRestoreResult {
   refused: string[]
   /** Files that did not come because a folder stands where they belong, or a file where their folder does (#1790). The others came. */
   blocked: string[]
-  /** How many were left as they are because a file is there (`onlyMissing`). */
+  /** `onlyMissing`: how many did not come, because where they lay another file is, or a row says that another should be. */
   left: number
+  /** `onlyMissing`: how many of `written` got a name of their own, because another file has theirs. Their rows name it. */
+  ownName: number
   /** Lines that are no entry, and so name no file. */
   unreadable: number
   /** The bundle has no end (`hasItsEnd`): what stood after the cut did not come, and nothing here can say what that was. */
@@ -466,11 +469,11 @@ export interface FilesRestoreOptions {
    * B31 (K7), passed by every move to a server, the plain one and the take-over: before an entry is written over a file
    * that holds OTHER bytes, that file is kept in this folder at its path under the org's upload tree. A kept file is
    * written once and whole, before the entry (`keepIfDiffering`), and never replaced; equal bytes are not kept. The
-   * move's record says how many the folder holds, its failed record too. Without it a restore overwrites, as a backup
+   * move's record says how many the folder holds, its failed record too. Without it a restore overwrites: a Replace, whose
    * restore and the re-seed do.
    */
   keepDiffering?: string
-  /** #1744: a file that is there is left as it is: the files bundle a role-holder uploaded adds files and changes none. */
+  /** #1804: only adds: what stands is never written over, and each file goes where the row of its bytes says (`merge-places.ts`). A merge, and the files bundle a role-holder uploaded. */
   onlyMissing?: boolean
   /** `assertRoomForFiles` was asked already, before the restore wrote anything at all. */
   roomAsked?: boolean
@@ -482,20 +485,6 @@ export interface FilesRestoreOptions {
  * `docs`), so no kept file can have it. One that a stop left is no kept file, and the next copy writes over it.
  */
 export const KEEPING_FILE = 'backups'
-
-/** A file's checksum, read in pieces. */
-async function shaOf(path: string): Promise<string> {
-  const hash = createHash('sha256')
-  for await (const piece of createReadStream(path) as AsyncIterable<Buffer>) hash.update(piece)
-  return hash.digest('hex')
-}
-
-/** A path's stat, or null when nothing is there. */
-const statOrNull = (path: string) =>
-  stat(path).catch((e: any) => {
-    if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return null
-    throw e
-  })
 
 /** Whether a folder stands where a file is to come, or a file where one of its folders is. */
 async function inTheWay(target: string): Promise<boolean> {
@@ -558,13 +547,15 @@ export async function restoreFilesSidecar(
 ): Promise<FilesRestoreResult> {
   if (!opts.roomAsked) await assertRoomForFiles(absolutePath, targetOrgId, opts)
   let roots: FilesRoot | undefined
-  const res: FilesRestoreResult = { written: 0, bytes: 0, checksumFailures: [], refused: [], blocked: [], left: 0, unreadable: 0, cut: !(await hasItsEnd(absolutePath)) }
+  const res: FilesRestoreResult = { written: 0, bytes: 0, checksumFailures: [], refused: [], blocked: [], left: 0, ownName: 0, unreadable: 0, cut: !(await hasItsEnd(absolutePath)) }
   const keepRoot = opts.keepDiffering ? resolve(opts.keepDiffering) : undefined
   const partsDir = join(orgUploadDir(targetOrgId), 'backups')
   await mkdir(partsDir, { recursive: true })
 
-  /** Where an entry goes, or null where it does not: refused, or left as it is. */
-  const placeOf = async (entry: any): Promise<string | null> => {
+  let places: MergePlaces | undefined
+  const org = resolve(orgUploadDir(targetOrgId))
+  /** Where an entry goes, or null where it does not: refused, here already, or left as it is. */
+  const placeOf = async (entry: any, read?: EntryRead): Promise<{ target: string; place?: Place } | null> => {
     const target = typeof entry?.path === 'string' ? restoreTarget(roots!.root, entry.path, roots!.wholeTree) : null
     if (!target) {
       res.refused.push(String(entry?.path || '(nameless entry)'))
@@ -574,15 +565,21 @@ export async function restoreFilesSidecar(
       res.blocked.push(entry.path)
       return null
     }
-    if (opts.onlyMissing && (await statOrNull(target))) {
-      res.left++
+    if (!opts.onlyMissing) return { target }
+    // Read once the rows are in, and of an organisation's whole folder, whatever the bundle holds.
+    places ??= await MergePlaces.of(targetOrgId, path => restoreTarget(org, path, true))
+    const place = await places.decide(target, comesOf(entry, read))
+    if (place === 'left') res.left++
+    if (typeof place === 'string') return null
+    if (place.first !== target && await inTheWay(place.first)) {
+      res.blocked.push(entry.path)
       return null
     }
-    return target
+    return { target: place.first, place }
   }
 
-  let coming: { target: string; part: PartFile } | undefined
-  const begun = async (target: string) => (coming = { target, part: await openPart(partsDir) }).part
+  let coming: { target: string; place?: Place; part: PartFile } | undefined
+  const begun = async (to: { target: string; place?: Place }) => (coming = { ...to, part: await openPart(partsDir) }).part
   try {
     const entries = readEntries(unpackedSidecar(absolutePath), async entry => {
       const target = roots && (await placeOf(entry))
@@ -605,20 +602,36 @@ export async function restoreFilesSidecar(
           res.refused.push(String(entry?.path || '(nameless entry)'))
           continue
         }
-        const target = await placeOf(entry)
+        const target = await placeOf(entry, read)
         if (target) await (await begun(target)).write(read.held)
       }
       if (!coming) continue
-      const { target, part } = coming
-      if (entry.sha256 && read.sha256 !== entry.sha256) {
+      const { target, place, part } = coming
+      const damaged = !!entry.sha256 && read.sha256 !== entry.sha256
+      if (damaged) {
         // Written anyway: a corrupted document is still evidence, and withholding it turns a
         // reported problem into a missing file nobody can chase. The list is the point.
         res.checksumFailures.push(entry.path)
       }
+      if (place) {
+        // On the disk before it has its name, unless a row says what belongs there: then the next restore sees a half one for what it is.
+        const at = await part.whole(!read.held || !place.free || !place.rows.length)
+        // A damaged one takes no row from the file that it names.
+        const how = damaged && !place.free ? null : await places!.put(at, place, comesOf(entry, read))
+        await part.drop()
+        coming = undefined
+        if (how === 'left') res.left++
+        if (how === 'own') res.ownName++
+        if (how === 'put' || how === 'own') {
+          res.written++
+          res.bytes += read.size
+        }
+        continue
+      }
       await mkdir(dirname(target), { recursive: true })
-      if (keepRoot) await keepIfDiffering(target, read, keepRoot, relative(resolve(orgUploadDir(targetOrgId)), target))
-      // On the disk before it has its name, where a second try would leave it as it is, and where it is large.
-      await part.become(target, !!opts.onlyMissing || !read.held)
+      if (keepRoot) await keepIfDiffering(target, read, keepRoot, relative(org, target))
+      // On the disk before it has its name, where it is large.
+      await part.become(target, !read.held)
       coming = undefined
       res.written++
       res.bytes += read.size
@@ -628,6 +641,9 @@ export async function restoreFilesSidecar(
   }
   return res
 }
+
+/** What an entry says it is; an entry that does not say it is what was read of it. */
+const comesOf = (entry: any, read?: EntryRead) => ({ size: typeof entry.size === 'number' ? entry.size : read?.size, sha256: String(entry.sha256 || read?.sha256 || '') })
 
 interface FilesRoot { root: string; wholeTree: boolean }
 
@@ -677,12 +693,16 @@ async function* headsOf(source: AsyncIterable<Buffer>): AsyncGenerator<{ entry: 
 
 /**
  * Throws, in words, where the disk has no room for the files of a bundle (#1744): asked before anything is written. A file that is
- * there already takes only what it grows by, and the largest is there twice for a moment. `besides`: what the restore writes on that
- * disk before them.
+ * there already takes only what it grows by, and the largest is there twice for a moment; where files are only added, one of another
+ * size can need all of it, under a name of its own. `besides`: what the restore writes on that disk before them.
+ *
+ * `keepsReplaced`: answers with the files here whose other bytes the bundle's replace (#1804), which the restore keeps first.
  */
-export async function assertRoomForFiles(absolutePath: string, targetOrgId: string, opts: { onlyMissing?: boolean; besides?: number } = {}): Promise<void> {
+export async function assertRoomForFiles(absolutePath: string, targetOrgId: string, opts: { onlyMissing?: boolean; besides?: number; keepsReplaced?: boolean } = {}): Promise<Array<{ path: string; abs: string }>> {
+  const replaced: Array<{ path: string; abs: string }> = []
   const free = await uploadsDisk.free()
-  if (free === Infinity) return
+  if (free === Infinity && !opts.keepsReplaced) return replaced
+  const org = resolve(orgUploadDir(targetOrgId))
   let roots: FilesRoot | undefined
   let grows = 0
   let largest = 0
@@ -692,15 +712,20 @@ export async function assertRoomForFiles(absolutePath: string, targetOrgId: stri
       continue
     }
     const target = typeof entry?.path === 'string' ? restoreTarget(roots.root, entry.path, roots.wholeTree) : null
-    const there = target && (await statOrNull(target))
-    if (!target || (there && opts.onlyMissing)) continue
-    grows += Math.max(0, bytes - (there ? there.size : 0))
+    const there = target ? await statOrNull(target) : null
+    if (!target || (there && opts.onlyMissing && there.size === entry.size)) continue
+    if (there?.isFile() && opts.keepsReplaced && (there.size !== entry.size || (await shaOf(target)) !== entry.sha256)) {
+      replaced.push({ path: relative(org, target).split(sep).join('/'), abs: target })
+      grows += there.size
+    }
+    grows += opts.onlyMissing ? bytes : Math.max(0, bytes - (there ? there.size : 0))
     largest = Math.max(largest, bytes)
   }
   const room = { needBytes: grows + largest + (opts.besides ?? 0), freeBytes: free, floorBytes: await leftForDatabase() }
-  if (room.needBytes > free - room.floorBytes) {
+  if (free !== Infinity && room.needBytes > free - room.floorBytes) {
     throw Object.assign(new Error(`the files of this backup need ${roomSaid(room)}`), { code: 'restore_files_no_room', room })
   }
+  return replaced
 }
 
 /** What a files bundle says of itself in its first line, or null where that line is none of ours. */

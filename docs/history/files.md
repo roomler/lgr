@@ -7,6 +7,25 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/files.md`](../../.claude/rules/files.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A merge only adds files, and a Replace keeps those it writes over (2026-12-29, #1804)
+
+**The requirement** is FR-13.33's "A merge only adds files" in [`FR-13`](../fr/FR-13-backup-archive.md).
+
+- **Before.** A merge left today's rows and wrote every file of the backup over today's. A document corrected since the backup opened last night's paper,
+  and the corrected one was gone. A removed document that came back could name another's file. No restore has ever run on lgrai.app.
+- **A merge** (`merge-places.ts`) asks for each file which rows are of its bytes. They have it: nothing is done, also when the document has moved to the
+  folder of its day since, or its year is archived. It is missing: it is put where the row says today. Its place is taken, or what lies there is
+  damaged: it gets the next free name, and its rows follow. No row is of these bytes: it comes back only to a place where nothing is and nothing else should be. A document
+  whose newer file is gone does not get the older one; it is counted among those without a file.
+- **Again after a cut** it does the same: a file under a name of its own that no row names yet is found by its bytes, and no second one is made.
+- **A Replace** never kept the files it wrote over: the safety copy had rows only, and the way back left last night's papers under today's rows. They go
+  into a files bundle beside the safety copy now, before the first is replaced. A failure puts them back, and so does a restore of the safety copy with its files.
+- **A re-seed** from lgrai.app keeps the files that differ, as a move does, says how many in the organisation's trail, and gives them back when it is aborted.
+- The count of documents without a file no longer counts those in a year's archive.
+- **Not covered:** a document removed after its year was archived, whose year was unpacked and archived again since: the backup's archive has the paper, the one
+  that stands has not. The row comes back and says so when it is opened.
+- Proven by `restore-adds-only.flow` (through the page's requests, by a shop's administrator) and `reseed.flow`.
+
 ## Two papers with one name: each row opens its own (2026-12-29, #1797)
 
 **The requirement:** two papers may have one name (`scan.pdf`, as a scanner calls them). Whatever is done with them, read, corrected, archived,

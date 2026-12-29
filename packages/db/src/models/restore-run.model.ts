@@ -118,6 +118,12 @@ export interface IRestoreRun extends Document {
   costsLacking?: number
   /** #1744: of a restore whose files bundle was cut: how many files stood before the cut and came back. Absent for a whole one. */
   filesCut?: number
+  /** #1804: of a restore that only adds: files of the backup that did not come, as another file, or a row of other bytes, has their place. */
+  filesLeft?: number
+  /** #1804: files that came under a name of their own, as another file has theirs; their documents name it. */
+  filesOwnName?: number
+  /** #1804: files whose other bytes a Replace wrote over; they are beside its safety copy. */
+  filesReplaced?: number
   /** Non-fatal observations: an older bundle, a `differing` count Merge left alone, and so on. */
   warnings: string[]
   /**
@@ -203,6 +209,9 @@ const restoreRunSchema = new Schema<IRestoreRun>(
     rollbackDetail: String,
     costsLacking: Number,
     filesCut: Number,
+    filesLeft: Number,
+    filesOwnName: Number,
+    filesReplaced: Number,
     warnings: [String],
     admits: {
       type: new Schema({
