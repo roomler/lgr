@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import type { Elysia } from 'elysia'
 import { lineNet } from 'config/pos-totals'
-import { Contact, Invoice, Org, Product, StockLevel, StockMovement } from 'db/models'
+import { Contact, Invoice, Order, Org, Product, StockLevel, StockMovement } from 'db/models'
 import { getRepos } from 'services/context'
 import { stockFollowSteps } from 'services/biz/document/document-stock'
 import { createMovementValuationEntry } from 'services/biz/auto-journal.service'
@@ -93,6 +93,24 @@ describe('a bill with a discount is received', () => {
     expect(await costs(id)).toEqual([[10, 6, 5.4]])
     const both = await bill(w, header([off(w, 10, 10, 20)], 8))
     expect(await costs(both)).toEqual([[10, 10, 7.2]])
+  })
+
+  it("a bill made from a supplier's order: a line's discount and one of the whole, at the net (#1784)", async () => {
+    const w = await shop()
+    const supplier = await createTestContact(w.oid, { companyName: 'Поръчан ООД', type: 'supplier' } as any)
+    const order: any = await Order.create({
+      orgId: w.org._id, orderNumber: 'ORDO-2026-00001', status: 'sent', issueDate: new Date(), createdBy: w.org._id,
+      supplierGroups: [{ supplierId: supplier._id, lines: [{ productId: w.product._id, description: w.product.name, quantity: 20, unit: 'pcs', expectedUnitPrice: 6, allocations: [{ warehouseId: w.warehouse._id, quantity: 20 }] }] }],
+    } as any)
+    const g = order.supplierGroups[0], l = g.lines[0]
+    const orderRef = { orderId: String(order._id), groupId: String(g._id), lineId: String(l._id), allocationId: String(l.allocations[0]._id) }
+    const ordered = (whole: number, discount: number) => bill(w, { ...header([off(w, 10, 6, discount, { orderRef })], whole), contactId: String(supplier._id), orderId: orderRef.orderId, orderGroupId: orderRef.groupId })
+    const ids = [await ordered(0, 10), await ordered(6, 0)]
+    for (const id of ids) {
+      expect(await costs(id)).toEqual([[10, 6, 5.4]])
+      expect(String((await raw(id)).lines[0].orderRef.lineId)).toBe(orderRef.lineId)
+      expect(await worthInBooks(w, id)).toBe(54)
+    }
   })
 
   it('a discount the total does not take is none', async () => {
