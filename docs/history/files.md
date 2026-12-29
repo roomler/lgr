@@ -27,8 +27,8 @@ What is not its own stays, and the person is told. A name of our own (`.<id>.par
 - **The sweep** (`files/private-names.ts`), by the daily retention tick, only at the organisation's home and never while a restore, a move or an import works.
   What stays is logged once; `node_state` `private-names:<org>` holds the day of the last look and what stayed.
 - **Shown.** Removals beside an upload, a reading, a newer version or another removal, one step at a time in random orders, on ext4: 2,000, and no row on wrong
-  bytes. 1,800 more with a server ended at a random step: one upload's row of a removed paper named a place where it is no more; its bytes are in the trash.
-  Two real processes, 700 tries on ext4 and 420 on Windows, and 190 with one of them killed: none.
+  bytes. 1,112 more with a server ended at a random step: one upload's row of a removed paper named a place where it is no more; its bytes are in the trash.
+  Two real processes, 700 tries on ext4 and 420 on Windows, and 193 with one of them killed: none.
 - Proven by `one-name-two-papers.flow`, `private-names.flow` and `import-claims.flow`.
 
 ## A merge only adds files, and a Replace keeps those it writes over (2026-12-29, #1804)
