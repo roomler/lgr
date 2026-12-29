@@ -104,6 +104,13 @@ describe('a body is bounded before it is parsed', () => {
     expect((await send('/api/optional', text)).status).toBe(413)
     expect((await send('/api/optional', chunks(text))).status).toBe(413)
     expect((await send('/api/optional', text, { headers: { authorization: 'Bearer a.b.c' } })).status).toBe(401)
+    // Through an organisation's address no length is said (#1765): a document, and a form its route reads.
+    const form = { type: 'multipart/form-data; boundary=b', headers: { authorization: 'Bearer a.b.c' } }
+    const file = `--b\r\ncontent-disposition: form-data; name="files"; filename="a.pdf"\r\n\r\n${text}\r\n--b--`
+    for (const said of [await send('/api/optional', chunks(text), { headers: { authorization: 'Bearer a.b.c' } }), await send('/api/form', chunks(file), form), await send('/api/form-parsed', chunks(file), form)]) {
+      expect([said.status, said.body.code]).toEqual([401, 'unauthenticated'])
+    }
+    expect((await send('/api/form', chunks(file), { type: form.type })).status).toBe(413)
     expect((await send('/api/optional', text, { signed: true })).status).toBe(200)
     expect((await send('/api/optional', text, { headers: { cookie: `x=1; __Host-auth=${token}` } })).status).toBe(200)
   })
