@@ -228,4 +228,6 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   that changes nothing moves no average. A bill made from receipts re-costs nothing (D-2).
 - ⚠ **Such an edit, and one of the rate, writes `Invoice.recostDue` with itself** (`recostMark`, #1789), and only the re-booking
   that finished takes it off, by its key: a save that finds one books the goods whatever it changed. In no answer (`select: false`).
+  ⚠ Only those whose cost is not the bill's: goods booked again at the cost they have move the average, once more of the
+  article was sold since than was there beside them.
   Never set it on a document that no edit touched: goods booked before a discount counted would be costed again.
