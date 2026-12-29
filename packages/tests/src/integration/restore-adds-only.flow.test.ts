@@ -83,9 +83,9 @@ async function shop(slug: string) {
       await DocFile.deleteOne({ orgId, _id: id })
     },
     /** Last night's backup, with every file of the shop, as its own server makes one. */
-    async backup() {
-      expect((await runBackupForOrg(orgId, NIGHT, { variant: 'full', force: true }))?.status).toBe('completed')
-      const run = (await BackupRun.findOne({ orgId, date: NIGHT }).lean())!
+    async backup(night = NIGHT) {
+      expect((await runBackupForOrg(orgId, night, { variant: 'full', force: true }))?.status).toBe('completed')
+      const run = (await BackupRun.findOne({ orgId, date: night }).lean())!
       await buildFilesSidecar(orgId, run.filename!.replace(/\.ndjson\.zst$/, ''), { root: 'org' })
       return { type: 'run', runId: String(run._id) }
     },
@@ -251,7 +251,7 @@ describe('a merge, as the page asks for it, by the shop\'s administrator', () =>
     const old = '2023-04-11'
     const [a, b] = [await s.store('invoicem_1.pdf', 'of an old year', old), await s.store('invoicem_2.pdf', 'and another', old)]
     const year = await FiscalYear.create({ orgId: s.orgId, name: '2023', startDate: new Date('2023-01-01'), endDate: new Date('2023-12-31'), status: 'locked' } as any)
-    const before = await s.backup()
+    const before = await s.backup('2026-12-27')
     const pack = async () => expect((await archiveFiscalYear(s.orgId, String(year._id))).status).toBe('packed')
     await pack()
     const unit = 'archives/lgr-archive-2023.ndjson.zst'
@@ -402,6 +402,8 @@ describe('a merge, as the page asks for it, by the shop\'s administrator', () =>
       link.mockRestore()
     }
     expect([await s.opens(id), await s.pathOf(id)]).toEqual(['corrected', `${DAY}/invoicem_1.pdf`])
+    // No paper stays behind that no row names: the correction, and what it put among the earlier versions.
+    expect(s.names().map(n => n.replace(/_1_.*/, '_1_…'))).toEqual([`docs/${DAY}/invoicem_1.pdf`, `docs/${DAY}/versions/invoicem_1_…`])
   })
 
   it('a row never leads a file into the backups, or out of the organisation', async () => {
@@ -411,7 +413,7 @@ describe('a merge, as the page asks for it, by the shop\'s administrator', () =>
     rmSync(s.at(DAY), { recursive: true })
     await DocFile.updateOne({ orgId: s.orgId, _id: a }, { $set: { currentPath: `${s.orgId}/backups/one.zst` } })
     await DocFile.updateOne({ orgId: s.orgId, _id: b }, { $set: { currentPath: `${'a'.repeat(24)}/docs/two.pdf` } })
-    await File.deleteMany({ orgId: s.orgId })
+    for (const [content, to] of [['one', `${s.orgId}/backups/one.zst`], ['two', `${'a'.repeat(24)}/docs/two.pdf`]] as const) await File.updateOne({ orgId: s.orgId, sha256: sha(content) }, { $set: { storagePath: to } })
     expect(await s.merged(source)).toEqual({ ...NONE, without: 2 })
     expect([existsSync(join(bundleDir(s.orgId), 'one.zst')), existsSync(join(TMP, 'a'.repeat(24)))]).toEqual([false, false])
     expect(s.names()).toEqual([`docs/${DAY}/invoicem_1.pdf`, `docs/${DAY}/invoicem_2.pdf`])
