@@ -97,6 +97,8 @@ describe('a name another row of the list holds', () => {
   it('every list of the table is asked below, and the other way round', () => {
     expect(LISTS.map(l => l.name).sort()).toEqual(Object.keys(TAKEN_LISTS).sort())
     for (const l of LISTS) expect([l.name, TAKEN_LISTS[l.name]!.fields.includes(l.field), !!mongoose.models[l.name]]).toEqual([l.name, true, true])
+    // The lists with a page that makes a row active again: the Users page does not show who was deactivated.
+    expect(Object.keys(TAKEN_LISTS).filter(k => TAKEN_LISTS[k]!.back).sort()).toEqual(['Account', 'BankAccount', 'Employee', 'FiscalDevice', 'Product', 'ProductCategory', 'Warehouse'])
   })
 
   it('a model whose rows can be switched off, with a unique key of its org, is in the table, or no person names its rows', () => {
