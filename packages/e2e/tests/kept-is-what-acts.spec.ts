@@ -134,3 +134,43 @@ test('two kept edits of one draft: after the newer is saved, the older says that
   await expect(page.getByTestId('record-kept-differences')).toContainText('8')
   await apiDelete(s, `/invoicing/internal-orders/${id}`)
 })
+
+test('a colleague\'s discount of the whole invoice is said and stays; a payment is no change (#1815)', async ({ page }) => {
+  const s = await apiLogin()
+  const g = await goods(s, 'customer')
+  const line = { productId: g.product, description: g.name, quantity: 5, unit: 'pcs', unitPrice: 6, taxRate: 20, taxAmount: 6, lineTotal: 36 }
+  const body = { type: 'invoice', direction: 'outgoing', contactId: g.contact, issueDate: '2026-12-20', dueDate: '2027-01-20', currency: 'EUR', paymentMethod: 'bank_transfer', lines: [line], subtotal: 30, taxTotal: 6, total: 36 }
+  const id = idOf((await okJson(await apiPost(s, '/invoices', body))).invoice)
+  await loginForApp(page)
+  await page.goto(`/invoicing/invoices/${id}/edit`)
+  await keepThree(page)
+  await okJson(await apiPut(s, `/invoices/${id}`, { discountTotal: 10, subtotal: 30, taxTotal: 4, total: 24 }))
+  await reopen(page)
+  await expect(page.getByTestId('record-kept-differences')).toContainText('Discount on the whole document')
+  await page.getByRole('button', { name: /^save$/i }).first().click()
+  await expect(page.getByTestId('record-kept')).toBeVisible()
+  expect((await apiGet(s, `/invoices/${id}`)).invoice.discountTotal).toBe(10)
+  await apiDelete(s, `/invoices/${id}`)
+})
+
+test('a record that does not load at first takes its kept edit once Retry has read it (#1815)', async ({ page }) => {
+  const s = await apiLogin()
+  const id = idOf((await okJson(await apiPost(s, '/invoicing/contact', { companyName: `Party ${tag()}`, type: 'customer' }))).contact)
+  await loginForApp(page)
+  await page.goto(`/invoicing/contacts/${id}/edit`)
+  const phone = page.getByLabel(/^phone/i).first()
+  await phone.fill('0888')
+  await page.getByTestId('form-back').click()
+  await page.locator('.v-overlay--active .v-card').getByRole('button', { name: 'Confirm' }).click()
+  await expect(page).not.toHaveURL(/\/edit/)
+  let down = true
+  await page.route(new RegExp(`/contact/${id}$`), r => (down ? r.fulfill({ status: 503, json: {} }) : r.continue()))
+  await openPanel(page)
+  await kept(page).first().click()
+  const retry = page.getByRole('button', { name: 'Try again' })
+  await expect(retry).toBeVisible()
+  down = false
+  await retry.click()
+  await expect(phone).toHaveValue('0888')
+  await expect(page).not.toHaveURL(/restore=/)
+})
