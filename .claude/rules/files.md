@@ -311,6 +311,10 @@ lines. For the same reason the receipts are NOT imported as bills: the books' su
   and goods) are asked about, however sound both ЕИК are, and so is a number the document had before (`numberedBefore`, the trail).
 - ⚠ **The advice names „Allow duplicates" only under `SUPPLIER_UNSURE`** (the paper names somebody else, nothing else is alike), and where the earlier booking was taken back (`TAKEN_BACK`, `GOODS_UNSURE`, #1818), never
   under `PAPER_UNSURE`: a second copy would be booked. What differs is said after it; a new word needs its row in `DIFFERS` (`docWarningText`).
+- ⚠ **A file that lost to a booking voided or changed since (`replacedSince`) is held back by the review page, not by the server** (`web/modules/files/held-back.ts`, #1828):
+  the server books it on a plain request. „Allow duplicates" is of one review: `openReview` clears it.
+- ⚠ **What `goodsByOther`'s query leaves out is only what the code would drop** (`NOT_MARKED_PLAINLY` against `MARKED`, #1828): ASCII signs before a mark, no `\b` and no
+  letter classes, which the database reads another way. `goods-by-other-query.flow` holds the two to one answer on random notes.
 - ⚠ **A stock marker no longer names one document, and its number begins longer ones**: read movements by it only through
   `movementsMarked` (whole, no limit) and leave out another supplier's, as a new version in Files does (`ownMovements`).
 - ⚠ **A row of Files is compared with what it booked itself** (`committedIds`, `dedupe.ts#ownMovements`, #1713), never with everything that

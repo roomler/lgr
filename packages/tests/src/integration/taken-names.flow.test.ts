@@ -99,6 +99,15 @@ describe('a name another row of the list holds', () => {
     for (const l of LISTS) expect([l.name, TAKEN_LISTS[l.name]!.fields.includes(l.field), !!mongoose.models[l.name]]).toEqual([l.name, true, true])
   })
 
+  it('a model whose rows can be switched off, with a unique key of its org, is in the table, or no person names its rows', () => {
+    // A stored document's number and an analytic's path come from its paper or the import, an article of posting and a payroll element from the seed.
+    const unnamed = ['AccountingAnalytic', 'DocFile', 'PayrollElement', 'PostingRule']
+    const unique = (m: mongoose.Model<any>) => m.schema.indexes().some(([keys, how]) => how?.unique && 'orgId' in keys && Object.keys(keys).length > 1)
+    const found = Object.values(mongoose.models).filter(m => m.schema.path('isActive') && unique(m)).map(m => m.modelName)
+    const listed = Object.keys(TAKEN_LISTS).filter(name => mongoose.models[name]!.schema.path('isActive'))
+    expect(found.sort()).toEqual([...listed, ...unnamed].sort())
+  })
+
   for (const L of LISTS) it(`${L.name}: an active one and a deleted one, on a create and on a rename`, async () => {
     const first = L.make(`T${1000 + n()}`), second = L.make(`T${1000 + n()}`)
     const held = first[L.field], list = TAKEN_LISTS[L.name]!
