@@ -13,8 +13,9 @@ import { config } from 'config'
 import { AuditLog, BackupRun, Invoice, Org, Product } from 'db/models'
 import { generateBackupKeyPair, unsealBundle } from 'services/biz/backup/backup-crypto'
 import {
-  buildBundle, verifyBundle, verifyBundleInParts, readBundleManifest, tenantCollections, bundleDir, pruneBundles,
+  buildBundle, verifyBundle, verifyBundleInParts, readBundleManifest, tenantCollections, bundleDir,
 } from 'services/biz/backup/backup-bundle.service'
+import { pruneBundles } from 'services/biz/backup/backup-retention'
 import {
   runBackupForOrg, backupTick, MAX_ATTACHMENT_BINARY_BYTES, STALE_CLAIM_MS,
 } from 'services/biz/backup/backup-runner.service'

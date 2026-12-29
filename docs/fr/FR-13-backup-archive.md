@@ -564,6 +564,15 @@ files **MUST** stay and go together. A bundle taken before an update **MUST NOT*
 as many of them at most. What a run whose server ended left on the disk **MUST** be cleared by the next run an hour later,
 whether that one succeeds or not.
 
+*Room for the database (2026-12-29, #1790).* On a shop's own server the backups stand on the database's disk. No backup, safety copy, restored
+file or upload **MUST** take the last 2 GiB of it (a tenth of a disk smaller than 20 GiB). Where the next night, or the backup before an
+update, does not fit, the oldest nights **MUST** give way, one at a time and only as the new one needs their room; an organisation's
+newest three nights with their files **MUST** stay, and so **MUST** its newest backup by hand and before an update. Of several organisations on
+one server, the one whose backups take the most gives first. Where it cannot fit whatever goes, nothing is written or removed, the run fails in
+words with the numbers, and an update **MUST NOT** go on. A backup by hand, a restore and an upload take no other backup away. The
+administrator **MUST** read for how many nights there is room, and why that is fewer than are set, before the disk is full: on the backup page, on
+This server and in the daily mail. A night of rows alone, where nights have files, is no night.
+
 **FR-13.15** Endpoints, admin-only, following the FR-11 digest controller's raw role guard:
 `POST /org/:orgId/backup/run` (kind, force), `GET /org/:orgId/backup/runs` (history + sizes +
 checksums), `GET /org/:orgId/backup/:id/download` (streams the artifact), `POST

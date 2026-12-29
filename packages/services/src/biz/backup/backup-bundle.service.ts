@@ -30,7 +30,7 @@
 
 import { createHash, type Hash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { mkdir, open, readFile, readdir, rm, unlink, type FileHandle } from 'node:fs/promises'
+import { mkdir, open, readFile, rm, type FileHandle } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { type Duplex, Readable, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -42,7 +42,7 @@ import { Identity, Org, User } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { manifestProblems } from './bundle-manifest.js'
 import { breather } from './restore-alive.js'
-import { writeZstdFile, zstdPacker } from './whole-file.js'
+import { writeZstdFile, zstdPacker, type BeforeWriting } from './whole-file.js'
 import {
   BUNDLE_FORMAT,
   type BackupBundleManifest,
@@ -213,6 +213,8 @@ export interface BuildBundleOptions {
   level?: number
   /** FR-20.126 (B47 mend): written into the manifest: `pre-update` for the backup before an update (`restore-newer.ts`). */
   reason?: 'pre-update'
+  /** #1790: asked before each piece is written, the rows' own that wait on the disk too (`backup-room.ts`). */
+  beforeWriting?: BeforeWriting
 }
 
 export interface BuiltBundle {
@@ -310,7 +312,7 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
   await rm(spoolPath, { force: true }).catch(() => { /* Windows: its name stays until the end */ })
 
   try {
-    const sections = await spoolRows(orgId, spool)
+    const sections = await spoolRows(orgId, spool, opts.beforeWriting)
     const documentCount = sections.reduce((n, s) => n + s.count, 0)
 
     const manifest: BackupBundleManifest = {
@@ -353,6 +355,7 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
       size: heads.reduce((n, h) => n + h.length, 0) + sections.reduce((n, s) => n + s.bytes, 0),
       mode: opts.workDir || opts.subdir === 'safety' ? 0o600 : undefined,
       mayReplace: !opts.workDir,
+      beforeWriting: opts.beforeWriting,
     })
 
     logger.info(
@@ -384,7 +387,7 @@ const SPOOL_LEVEL = 1
  * ⚠ A cursor, `.lean()` and pieces of a megabyte: what is in memory does not grow with the organisation (§2.3 expects 737,000
  * documents and 1.76 GB of BSON after ten years). Each section's sha256 is taken over its lines as they pass, their newlines too.
  */
-async function spoolRows(orgId: string, spool: FileHandle): Promise<BackupCollectionSection[]> {
+async function spoolRows(orgId: string, spool: FileHandle, beforeWriting?: BeforeWriting): Promise<BackupCollectionSection[]> {
   const sections: BackupCollectionSection[] = []
   const breathe = breather()
 
@@ -426,7 +429,7 @@ async function spoolRows(orgId: string, spool: FileHandle): Promise<BackupCollec
   }
 
   await pipeline(Readable.from(all()), zstdPacker(SPOOL_LEVEL), new Writable({
-    write(piece, _encoding, done) { spool.appendFile(piece).then(() => done(), done) },
+    write(piece, _encoding, done) { Promise.resolve(beforeWriting?.(piece.length)).then(() => spool.appendFile(piece)).then(() => done(), done) },
   }))
   return sections
 }
@@ -468,94 +471,6 @@ async function* filePieces(file: FileHandle): AsyncGenerator<Buffer> {
     yield buffer.subarray(0, bytesRead)
     at += bytesRead
   }
-}
-
-/**
- * Is this the artifact of a bundle a person asked for? `POST /create` suffixes those
- * `manual-<variant>-<HHMMSS>`, straight after the date.
- *
- * ⚠ Read off the END of the name, never by looking for `-manual-` anywhere in it: the slug comes
- * first and is the org's own text, so an org called `acme-manual-co` would have had every one of
- * its nights counted as somebody's button press.
- */
-const MANUAL_BUNDLE_RE = /-\d{4}-\d{2}-\d{2}-manual-[a-z]+-\d{6}\.ndjson\.zst$/
-export const isManualBundle = (filename: string) => MANUAL_BUNDLE_RE.test(filename)
-
-/** `lgr-<slug>-<kind>-<day>[-<what it was made for>]`, of the rows' bundle and of its files' (`.files`) alike. */
-const BUNDLE_NAME_RE = /^.+-(full|delta)-(\d{4}-\d{2}-\d{2})(?:-(.+?))?(\.files)?\.ndjson\.zst$/
-
-/**
- * The bundles of one kind that retention takes away. FR-13.8's rule, applied to Layer 2: keep N GENERATIONS, never delete by age.
- *
- * ⚠ `find -mtime +N -delete` — or its JavaScript equivalent — can delete the last good copy
- * after a run of failed nights, which is exactly the scenario a backup exists for. Counting
- * generations cannot: if only one bundle exists, it survives whatever its date.
- *
- * ⚠ **A backup is one generation, with its files or without** (#1744): its two files stay together and go together. Counted as
- * files, a night with its files was two, and a shop's own server, which always packs them, kept half of the nights it was set to.
- *
- * - The nights count by their day, `keep` of them. A bundle taken before an update takes no night's place: it stays while a night as
- *   old does, `keep` of them at most.
- * - The bundles a person asked for are a class of their own (`keepManual`): neither counts against the other.
- * - A name that is none of ours is left alone.
- */
-export function bundlesPastKeeping(names: string[], kind: 'full' | 'delta', keep: number, keepManual: number): string[] {
-  const made = new Map<string, { day: string; suffix: string; manual: boolean; rows: boolean; names: string[] }>()
-  for (const name of names) {
-    const [, its, day, suffix = '', files] = BUNDLE_NAME_RE.exec(name) ?? []
-    if (its !== kind || !day) continue
-    const both = name.replace(/(\.files)?\.ndjson\.zst$/, '')
-    const one = made.get(both) ?? { day, suffix, manual: isManualBundle(`${both}.ndjson.zst`), rows: false, names: [] }
-    one.rows ||= !files
-    one.names.push(name)
-    made.set(both, one)
-  }
-  // The time ends a suffix a person's bundle has, and stands in the same place in all the others.
-  const when = (g: { day: string; suffix: string; manual: boolean }) => `${g.day} ${g.manual ? g.suffix.slice(-6) : g.suffix}`
-  const newest = [...made.values()].sort((a, b) => (when(a) < when(b) ? 1 : -1))
-
-  const nights = newest.filter(g => !g.suffix)
-  const kept = [...new Set(nights.filter(g => g.rows).map(g => g.day))].slice(0, Math.max(keep, 1))
-  const oldest = kept.length >= Math.max(keep, 1) ? kept.at(-1)! : ''
-  return [
-    ...nights.filter(g => g.day < oldest),
-    ...newest.filter(g => g.suffix && !g.manual).filter((g, i) => i >= Math.max(keep, 1) || g.day < oldest),
-    // Floored at 1 like the nights: the bundle this very run has just written must outlive its prune.
-    ...newest.filter(g => g.manual).slice(Math.max(keepManual, 1)),
-  ].flatMap(g => g.names)
-}
-
-/**
- * Takes away what {@link bundlesPastKeeping} names. Returns the filenames removed, so the caller can mark their runs and the operator
- * can see it happened.
- */
-export async function pruneBundles(
-  orgId: string,
-  kind: 'full' | 'delta',
-  keep = config.backup.keepPerOrg,
-): Promise<string[]> {
-  const dir = bundleDir(orgId)
-  let entries: string[]
-  try {
-    entries = await readdir(dir)
-  } catch {
-    return []   // nothing written yet
-  }
-
-  const victims = bundlesPastKeeping(entries, kind, keep, config.backup.keepManualPerOrg)
-  const removed: string[] = []
-  for (const f of victims) {
-    try {
-      await unlink(join(dir, f))
-      removed.push(f)
-    } catch (e: any) {
-      logger.warn({ orgId, file: f, err: e?.message }, 'Backup prune failed for one artifact')
-    }
-  }
-  if (removed.length) {
-    logger.info({ orgId, kind, kept: keep, removed: removed.length }, 'Pruned old backup bundles')
-  }
-  return removed
 }
 
 /**

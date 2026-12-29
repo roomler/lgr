@@ -20,6 +20,8 @@ import {
   type DigestServer,
   type Section,
 } from './daily-digest.types.js'
+import { ROOM, noRoomText, roomText, type RoomStrings } from './daily-digest.room.js'
+import { bytes, fmt } from './daily-digest.text.js'
 
 // ── i18n ×4 (FR-11.17) ──────────────────────────────────────────────────────
 
@@ -154,6 +156,7 @@ export interface DigestStrings {
   serverBackup: string
   serverBackupNone: string
   serverBackupAge: string
+  room: RoomStrings
   serverQueued: string
   serverQueuedText: string
 }
@@ -227,6 +230,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     serverBackup: 'Last backup on the server',
     serverBackupNone: 'NO BACKUP of this organisation on the server',
     serverBackupAge: '{h} h ago',
+    room: ROOM.en,
     serverQueued: 'Waiting for the internet',
     serverQueuedText: '{n}, the oldest {h} h old',
   },
@@ -298,6 +302,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     serverBackup: 'Последен архив на сървъра',
     serverBackupNone: 'НЯМА архив на организацията на сървъра',
     serverBackupAge: 'преди {h} ч.',
+    room: ROOM.bg,
     serverQueued: 'Чака интернет',
     serverQueuedText: '{n}, най-старото чака от {h} ч.',
   },
@@ -369,6 +374,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     serverBackup: 'Letzte Sicherung auf dem Server',
     serverBackupNone: 'KEINE Sicherung der Organisation auf dem Server',
     serverBackupAge: 'vor {h} h',
+    room: ROOM.de,
     serverQueued: 'Wartet auf das Internet',
     serverQueuedText: '{n}, das älteste seit {h} h',
   },
@@ -440,6 +446,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     serverBackup: 'Последна резервна копија на серверот',
     serverBackupNone: 'НЕМА резервна копија на организацијата на серверот',
     serverBackupAge: 'пред {h} ч.',
+    room: ROOM.mk,
     serverQueued: 'Чека интернет',
     serverQueuedText: '{n}, најстарото чека {h} ч.',
   },
@@ -453,9 +460,6 @@ export function digestStrings(locale?: string): DigestStrings {
 
 function esc(s: unknown): string {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-function fmt(template: string, vars: Record<string, unknown>): string {
-  return template.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ''))
 }
 function num(n: number, digits = 2): string {
   return (n ?? 0).toFixed(digits)
@@ -573,15 +577,6 @@ function renderMaterialBlock(b: DigestMaterialBlock, title: string, L: DigestStr
 }
 
 /** 3,355,443 → "3.2 MB". Two significant places is all a size line is worth here. */
-function bytes(n: number): string {
-  if (!n) return '0 B'
-  const u = ['B', 'KB', 'MB', 'GB', 'TB']
-  let i = 0
-  let v = n
-  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++ }
-  return `${v.toFixed(i === 0 ? 0 : 1)} ${u[i]}`
-}
-
 /**
  * FR-13.6 — backups, rendered so that a failure is impossible to mistake for an absence.
  *
@@ -611,6 +606,7 @@ function renderServer(v: DigestServer, L: DigestStrings): string {
     h2(L.server),
     line(L.serverMirror, mirror, has('unheard') || has('mirror_lag')),
     line(L.serverBackup, backup, has('backup_stale') || has('backup_none')),
+    ...(v.backupRoom ? [line(L.room.label, roomText(v.backupRoom, L.room), true)] : []),
     line(L.serverQueued, queued, has('queued_old')),
   ].join('\n')
 }
@@ -697,7 +693,8 @@ function renderBackups(b: DigestBackups, L: DigestStrings): string {
       const attempts = r.attempts && r.maxAttempts
         ? ` · ${fmt(L.backupOrgBundleAttempts, { n: r.attempts, max: r.maxAttempts })}`
         : ''
-      const reason = r.serverEnded ? L.backupOrgBundleServerEnded : r.reason
+      const reason = r.serverEnded ? L.backupOrgBundleServerEnded
+        : r.noRoom ? noRoomText(r.noRoom, L.room) : r.reason
       out.push(banner(
         `${L.backupOrgBundleFailed}: ${detail}${attempts}${reason ? ` — ${reason}` : ''}`,
         true,

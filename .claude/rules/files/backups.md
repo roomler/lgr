@@ -35,11 +35,29 @@ What was built, release by release: [`docs/history/files.md`](../../../docs/hist
 - ⚠ **The runtime unpacks a zstd file that was cut and says nothing**: it gives what is there and ends. Ask `whole-file.ts#hasItsEnd`; a cut
   between two entries shows nowhere else. The page says a cut in its own words, by `RestoreRun.filesCut`.
 - ⚠ **Room for the files is asked before the rows are written** (`assertRoomForFiles`, `restore_files_no_room`), once more by a move.
-- ⚠ **Retention counts backups, not files** (`bundlesPastKeeping`): a night's two files stay and go together, a bundle before an update takes
+- ⚠ **Retention counts backups, not files** (`backup-retention.ts#bundlesPastKeeping`): a night's two files stay and go together, a bundle before an update takes
   no night's place. **It deletes: a change to it is proven by the table and the random folders of `unit/backup-retention.test.ts`**, never
   fewer nights than before in any row.
-- ⚠ A shop's own server needs twice the room for its backups that it took: it packs its files every night.
+- ⚠ A shop's own server needs twice the room for its backups that it took: it packs its files every night. Where there is less, fewer nights stay (below).
 - The files bundle is downloaded by who is Administrator and may restore, both: on a master it holds the whole upload tree.
+
+## A backup leaves the database its room (2026-12-29, #1790)
+
+On a shop's own server the database and the backups stand on one disk, and a database whose disk is full stops, and the till with it.
+
+- ⚠ **Whatever writes to the uploads' disk at length leaves `upload-disk.ts#leftForDatabase` free**: 2 GiB, or a tenth of a disk under 20 GiB.
+  A backup asks `backup-room.ts#roomForBackup` first, and gives its `beforeWriting` to `writeZstdFile`, which asks again as it writes.
+- ⚠ **An older backup goes only when the disk needs its room, and only for one that is being written** (`makeRoom`), one at a time. Never one
+  before it is known that the new one can fit at all: a disk that something else filled costs no backup.
+- ⚠ **What may go is `backup-retention.ts#mayGiveWay` alone**: the oldest nights, never the newest three whole ones; then what stands from
+  before updates and by hand, never the newest of each. Add a name to it and `unit/backup-retention.test.ts` has to say why.
+- ⚠ **Only a night and a backup before an update take from others** (`olderGiveWay`). A press of the button, a restore's safety copy and an
+  upload are refused, with the numbers. On a master the organisation whose backups take the most gives first; on lgrai.app only one's own.
+- ⚠ **A night of rows alone is no night where nights have files**: it is what a failed night left. On lgrai.app no night has files, and the
+  rule is what it was.
+- What is said of it is `backup-status.service.ts#roomTold` (the page, This server, the digest), only on a master. lgrai.app gives no
+  number of its disk.
+- `BACKUP_LOCAL_PATH` has no such rule: the second drive is thinned after a copy, not before it.
 
 ## One mail for one backup (2026-12-27, #1684)
 
@@ -127,8 +145,8 @@ there; a secret's model stays out of a bundle (`bundleExclusion`). A bundle made
 - An inspection counts the invoices with a cost of their lines live and none in the bundle (`costsLacking`, #1773): said before a Replace.
 - **One inspection or restore at a time in a server** (`restore-queue.ts`): the next waits, and its row says how many are `ahead`. One place
   for an organisation and one for a person; ten in all.
-- ⚠ **The way back is opened before the first write** (`takeSafetyBundle`'s `copy`), so it needs no more room. The bundle's own rows take at
-  most half of the free disk. An organisation keeps its newest five safety copies (`pruneSafety`), and
+- ⚠ **The way back is opened before the first write** (`takeSafetyBundle`'s `copy`), so it needs no more room; the copy itself is made within the room there is
+  (`withinSafetyRoom`, `restore_safety_no_room`). The bundle's own rows take at most half of the free disk. An organisation keeps its newest five safety copies (`pruneSafety`), and
   five more that a restore which failed or stopped still needs.
 - **An organisation keeps its newest three uploads for three days** (`backup-uploads.ts`), pruned by the next upload and by the nightly
   backup, with what a dead server left. An upload leaves the disk its
