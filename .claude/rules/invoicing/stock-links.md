@@ -200,7 +200,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   holder refusal and the posted one (its valuation entry stays as posted, as the document's own entry does after an
   edit). A warehouse the document names no more gets its movement reverted (`revertMovement`, `forDocument`), one it
   names for the first time gets a movement booked. A dispatch or a return is compared by its quantities per article, a
-  receipt by its costs too: a price changed on an invoice books nothing again.
+  receipt by its costs too: a price changed on an invoice books nothing again, a rate or a currency changed on a bill books its
+  goods at the new one (#1784).
 - ⚠ **Only a document whose own movements are its booking and nothing else** follows: every movement with its id of
   the type its issue books (`stockKindOf`), booked, no reversal, no import's marker, one per warehouse. A draft, a voided
   document, one that moves no stock (`movesNoStock`: a quote, an invoice made from notes or for a till sale), the
@@ -217,8 +218,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 ## The goods of a bill come in at what it charges, its discounts off (2026-12-29, #1782)
 
 - ⚠ **What bought goods cost is `bill-net-price#netPriceOf(bill)(line)`, never a bill line's `unitPrice`**: the line's own
-  discount, and one of the whole bill (what `discountTotal` holds beyond the lines' own, where the bill's total takes it),
-  spread over all its lines by their worth. Its readers: `receiptCostOf`, `applyLinkedBillPrices`, the supplier facts. It
+  discount, and one of the whole bill (`config/document-discount`, #1784),
+  spread over its lines above zero by their worth. Lines whose prices the total was made with as they stand are net already. Its readers: `receiptCostOf`, `applyLinkedBillPrices`, the supplier facts. It
   answers undefined where no discount touches the line, and then the price stands to its last digit. ⚠ Ask it with the
   whole bill, never a part of its lines (`createInvoiceStockMovement`'s `whole`).
 - ⚠ **Never take a discount off an imported line**: the import worked it into the price (`discount: 0`, no `discountTotal`).
