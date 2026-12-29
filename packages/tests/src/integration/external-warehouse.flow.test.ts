@@ -699,7 +699,7 @@ describe('the engine books nothing on one, whatever reaches it', () => {
       await Bun.write(path, '%PDF-1.4 a note')
       return DocFile.create({
         orgId: w.orgId, docType: 'stock_note', docNumber, docDate: '2026-11-16', originalName: `${docNumber}.pdf`,
-        currentPath: path, currentChecksum: docNumber, mimeType: 'application/pdf', size: 15,
+        currentPath: path, currentChecksum: new Bun.CryptoHasher('sha256').update('%PDF-1.4 a note').digest('hex'), mimeType: 'application/pdf', size: 15,
         uploadedBy: w.admin.user._id, uploadedAt: new Date(Date.now() - 3_600_000), status: 'committed', committedIds: ids,
       } as any)
     }
