@@ -392,7 +392,6 @@ async function buildMaterials(orgId: string, date: string, zone: string): Promis
           $switch: {
             branches: [
               { case: { $eq: ['$type', 'transfer'] }, then: 'transferred' },
-              // #1827: a voided bill's goods going back out come off what was loaded.
               { case: VOIDS_A_BILL, then: 'loaded' },
               { case: { $eq: ['$type', 'dispatch'] }, then: 'sold' },
               { case: { $eq: ['$type', 'receipt'] }, then: 'loaded' },

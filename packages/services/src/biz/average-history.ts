@@ -128,7 +128,7 @@ export interface TakenBack {
  * 10 at 30.00, 50 sold, taken back: 254.54 apart for good), and of two lines the first alone moved the average.
  *
  * ⚠ What was booked since is read only where it can matter (#1827): the article stood at 0 or below before the goods, or will
- * after them, or a movement was undone or edited since, whose goods what these found may have held.
+ * after them, or a movement booked before them was undone or edited since, whose goods what they found may have held.
  */
 export async function averagesAround(
   orgId: string, original: IStockMovement, averaged: (productId: string) => boolean, session?: ClientSession,
@@ -175,9 +175,10 @@ export async function averagesAround(
   }
 
   let touched: boolean | undefined
+  /** Something booked before these goods, which what they found held, was undone or edited since. */
   const touchedSince = async (): Promise<boolean> => {
     const at = new Date(stepOf(original, ids[0]!, warehouseId)!.at)
-    return touched ??= !!await StockMovement.exists({ ...ofThese(at.getTime()), $and: [{ $or: [{ reversedAt: { $gte: at } }, { editedAt: { $gte: at } }] }] } as any).session(session ?? null).exec()
+    return touched ??= !!await StockMovement.exists({ ...ofThese(at.getTime()), createdAt: { $lte: at }, $and: [{ $or: [{ reversedAt: { $gte: at } }, { editedAt: { $gte: at } }] }] }).session(session ?? null).exec()
   }
 
   const atAverage = new Set<string>(), kept: string[] = []

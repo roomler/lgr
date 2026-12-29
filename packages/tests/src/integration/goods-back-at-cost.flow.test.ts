@@ -168,6 +168,17 @@ describe('a line below zero on a sale (#1826)', () => {
     expect(await books(w)).toBe(500)
   })
 
+  it('⚠ voided from a shelf that holds less than went back: what comes in goes first, and no value is lost', async () => {
+    const w = await shop(100)
+    const id = await sale(w, ln(w, -20, 10), ln(w, 30, 10))
+    await sale(w, ln(w, 85, 10))
+    await bill(w, ln(w, 5, 10))
+    expect(await level(w)).toEqual([10, 6])
+    await voidIt(w, id)
+    expect(await level(w)).toEqual([20, 4])
+    await same(w)
+  })
+
   it('⚠ by an edit of an issued invoice, and an edit of another line moves nothing', async () => {
     const w = await shop(120)
     await sale(w, ln(w, 20, 10))
@@ -315,7 +326,7 @@ describe('goods taken back after their value was sold (#1827)', () => {
 describe('random orders against a plain model (#1826, #1827)', () => {
   const rng = (seed: number) => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
   interface Act { kind: 'bill' | 'receipt' | 'sale'; id: string; net: number; worth: number; lines: Array<[number, number]>; gone?: boolean }
-  const seeds = Number(process.env.RANDOM_ORDERS ?? 8), from = Number(process.env.RANDOM_FROM ?? 1)
+  const seeds = Number(process.env.RANDOM_ORDERS ?? 8), from = Number(process.env.RANDOM_FROM ?? 1000)
 
   it('⚠ quantity, average and books, step by step', async () => {
     const seen = { steps: 0, back: 0, backMoved: 0, undone: 0, dry: 0 }
