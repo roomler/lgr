@@ -588,6 +588,9 @@ pub mod platform {
             sh("useradd", &["--system", "--home-dir", &data.to_string_lossy(), "--shell", "/usr/sbin/nologin", USER])?;
         }
         std::fs::create_dir_all(data.join("keys"))?;
+        // The folder of the file launchd wakes the helper by: there before launchd looks for it.
+        #[cfg(target_os = "macos")]
+        std::fs::create_dir_all(data.join("run"))?;
         sh("chown", &["-R", &format!("{USER}:{USER}"), &data.to_string_lossy()])?;
         sh("chmod", &["0750", &data.to_string_lossy()])?;
         sh("chmod", &["0700", &data.join("keys").to_string_lossy()])?;

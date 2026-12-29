@@ -42,14 +42,10 @@ bundle() { # <version> [<a program in place of the supervisor's service run>]
   cp "$BIN" "$top/lgr-server"; cp "$BUN" "$top/bin/bun"; cp "$MONGOD" "$top/bin/mongod"; cp -R "$PACKAGE" "$top/package"
   if [ -n "${2:-}" ]; then printf '%s\n' "$2" > "$top/lgr-server"; fi
   chmod 755 "$top/lgr-server" "$top/bin/bun" "$top/bin/mongod"
-  local json files bytes size=0 next
+  local files bytes
   files=$(($(find "$top" -type f | wc -l) + 1)); bytes=$(find "$top" -type f -exec stat -f %z {} + | awk '{s+=$1} END {printf "%.0f", s}')
-  # HOME.json counts itself.
-  while :; do
-    json=$(printf '{"name":"lgr-server","version":"%s","target":"macos-arm64","mongod":"7.0.30","mongodOpens":["6.0","7.0"],"files":%d,"bytes":%d}' "$v" "$files" $((bytes + size)))
-    next=${#json}; [ "$next" = "$size" ] && break; size=$next
-  done
-  printf %s "$json" > "$top/HOME.json"
+  # The manifest is one of the files, and its own bytes are not counted (`install.rs#measure`).
+  printf '{"name":"lgr-server","version":"%s","target":"macos-arm64","mongod":"7.0.30","mongodOpens":["6.0","7.0"],"files":%d,"bytes":%d}' "$v" "$files" "$bytes" > "$top/HOME.json"
   COPYFILE_DISABLE=1 tar -czf "$WORK/$v.tar.gz" --uid 0 --gid 0 -C "$WORK" "lgr-server-$v"
   rm -rf "$top"
 }
