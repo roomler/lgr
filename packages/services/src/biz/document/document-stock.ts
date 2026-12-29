@@ -32,7 +32,7 @@ import { logger } from '../../logger/logger.js'
  *   prices, its discounts (#1782) and the rate they are turned into the org's currency by (#1784). A price changed on an invoice moves no goods and books nothing again.
  *   ⚠ A discount and a rate are compared with the document as it was, not with its movement: goods booked before either counted
  *   keep their cost on a save that changes nothing. So an edit that moves one leaves a mark (`recostDue`, #1789) until its
- *   goods are booked again, and a save that finds one books them, whatever it changed itself.
+ *   goods are booked again, and a save that finds one books those whose cost is another, whatever it changed itself.
  */
 
 /** Statuses whose stock is not the document's any more, or never was. */
@@ -130,6 +130,10 @@ function keyOf(lines: { productId?: unknown; quantity: number; unitCost?: number
   return JSON.stringify([...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([id, v]) => [id, r4(v.qty), withCost ? r4(v.value) : 0]))
 }
 
+/** Lines by what their goods are worth where they arrive, for `keyOf`. */
+const worthOf = (lines: { productId?: unknown; quantity: number; unitCost?: number; resolvedUnitCost?: number }[]) =>
+  lines.map(l => ({ ...l, unitCost: l.resolvedUnitCost ?? l.unitCost }))
+
 /** How much more each article the edit takes out of each warehouse, as availability lines. */
 function takenMore(plan: Plan): { productId: string; warehouseId: string; quantity: number; description?: string }[] {
   const sign = plan.kind.side === 'from' ? -1 : 1
@@ -211,8 +215,8 @@ export interface StockFollowed {
  * Book the document's stock again as its edited lines say (after the document is written). Null when its stock does
  * not follow; what it did otherwise, each movement by its number.
  *
- * `mark`: the one the document carries now, taken off once this has finished; `due`: an earlier edit's goods were never
- * booked again, so they are now (#1789).
+ * `mark`: the one the document carries now, taken off once this has finished; `due`: an earlier edit's goods may never have
+ * been booked again, so those whose cost is not the document's are now (#1789).
  */
 export async function followDocumentStock(orgId: string, before: IInvoice, after: IInvoice, userId: string, { mark, due = false }: { mark?: string; due?: boolean } = {}): Promise<StockFollowed | null> {
   const finished = async <T>(done: T): Promise<T> => {
@@ -231,7 +235,7 @@ export async function followDocumentStock(orgId: string, before: IInvoice, after
   // A return into our stock arrives at what the goods left at, never at its price (`returnCostOf`).
   const comesBackAt = kind.type === 'return' && kind.side === 'to' ? await returnCostOf(after, r) : null
   const withCost = kind.type === 'receipt'
-  const reRated = withCost && (due || await rateMoved(before, after))
+  const reRated = withCost && await rateMoved(before, after)
   const receivedAt = withCost ? await receiptCostOf(after, target, r, { booked }) : null
 
   for (const [warehouseId, m] of booked) {
@@ -241,14 +245,20 @@ export async function followDocumentStock(orgId: string, before: IInvoice, after
       if (reverted) done.reverted.push(m.movementNumber)
       continue
     }
-    const recost = reRated || (withCost && discountMoved(before, after, warehouseId))
-    if (!recost && keyOf(lines, withCost) === keyOf(m.lines, withCost)) continue
+    const moved = reRated || (withCost && discountMoved(before, after, warehouseId))
+    const same = keyOf(lines, withCost) === keyOf(m.lines, withCost)
+    if (!moved && !(due && withCost) && same) continue
     const edited: EditedLine[] = await Promise.all(lines.map(async l => ({
       productId: String(l.productId),
       quantity: Number(l.quantity),
       unitCost: Number(l.unitPrice) || 0,
       ...(comesBackAt ? { resolvedUnitCost: await comesBackAt(String(l.productId), warehouseId) } : receivedAt?.(l, warehouseId)),
     })))
+    // #1789: a mark says the goods may wait, not that these do. Booked again at the cost they have, they would move the
+    // average of what is left of the article, where more of it was sold since than was there beside them.
+    const waits = due && withCost && keyOf(worthOf(edited), true) !== keyOf(worthOf(m.lines), true)
+    if (!moved && !waits && same) continue
+    const recost = moved || waits
     const saved = await editBookedMovement(orgId, String(m.id), { lines: edited }, userId, { forDocument: String(after.id), recost }, r)
     if (saved) done.edited.push(m.movementNumber)
   }
