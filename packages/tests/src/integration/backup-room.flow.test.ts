@@ -452,7 +452,7 @@ describe('an update on a disk that has settled', () => {
     d.other = d.free() / U
     const none = await roomForUpdate({ peakBytes: 12 * U, staysBytes: 9 * U }, at)
     expect(none).toEqual({ ok: false, reason: "the new version and the backup before it need 3 MB, and less than 1 MB are free on this server's disk, where 1 MB have to stay free for the database: at least 5 MB have to be freed" })
-    expect(await roomForUpdate({ peakBytes: 12 * U, staysBytes: 9 * U }, new Date())).toEqual(none)
+    expect(await roomForUpdate({ peakBytes: 12 * U, staysBytes: 9 * U }, at)).toEqual(none)
     expect(s.names()).toEqual(was)
     for (const x of [s, other]) {
       expect(await BackupRun.countDocuments({ orgId: x.id, claimKey: /^pre-update-/ })).toBe(1)
@@ -465,7 +465,7 @@ describe('an update on a disk that has settled', () => {
     // Room came: the update goes, and the page says so by its backup.
     d.other = d.free() / U - 20 + d.other
     expect(await roomForUpdate(version, at)).toEqual({ ok: true })
-    expect((await backupBeforeUpdate(new Date())).ok).toBe(true)
+    expect((await backupBeforeUpdate(at)).ok).toBe(true)
     expect((await roomTold(s.id))?.state).not.toBe('none')
   })
 
