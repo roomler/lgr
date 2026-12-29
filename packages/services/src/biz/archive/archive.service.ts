@@ -37,14 +37,15 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, unlink, stat } from 'node:fs/promises'
+import { mkdir, unlink } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
-import { ArchiveUnit, DocFile, FiscalYear } from 'db/models'
+import { ArchiveUnit, DocFile, File as FileModel, FiscalYear } from 'db/models'
 import { config } from 'config'
 import { logger } from '../../logger/logger.js'
-import { resolveStored } from '../files/stored-path.js'
+import { namesFrom, placeNew } from '../files/place-file.js'
+import { resolveStored, toStored } from '../files/stored-path.js'
 
 export const ARCHIVE_FORMAT = 'lgr-archive-1'
 
@@ -312,10 +313,11 @@ export async function archiveFiscalYear(
       try { rec = JSON.parse(line) } catch { continue }
       if (!rec?.b64 || !rec?.path) continue
       const buf = Buffer.from(rec.b64, 'base64')
-      seen.set(rec.path, createHash('sha256').update(buf).digest('hex'))
+      // By its document: two papers of one day can have one name (#1797).
+      seen.set(String(rec.docFileId), createHash('sha256').update(buf).digest('hex'))
     }
     for (const p of packed) {
-      const got = seen.get(p.path.split(sep).join('/'))
+      const got = seen.get(p.id)
       // Does the artifact reproduce what was put into it? Catches a truncated write, a full
       // disk, a compression bug — anything between "intended to write" and "wrote".
       if (got !== p.sha256) { out.checksumFailures.push(p.path); continue }
@@ -487,37 +489,52 @@ export async function rehydrateDocFile(orgId: string, docFileId: string): Promis
 
   // Already on disk — the archive said so but the byte never left, or a previous rehydrate
   // put it back. Either way there is nothing to do.
-  try {
-    await stat(onDisk)
-    return { path: onDisk, rehydrated: false }
-  } catch { /* not there, which is the expected case */ }
+  // ⚠ Its own bytes, that is: its name was free while they were in the archive, and another paper may have it now (#1797).
+  if (await isItsOwn(orgId, onDisk, doc)) return { path: onDisk, rehydrated: false }
 
   const unit: any = await ArchiveUnit.findOne({ orgId, _id: doc.archiveRef }).lean().exec()
   if (!unit?.filename) throw new Error('the archive unit for this document is missing')
   const absolutePath = join(orgArchiveDir(orgId), unit.filename)
-  const buf = await readUnitMember(absolutePath, memberPathOf(doc))
+  const buf = await readUnitMember(absolutePath, doc)
   if (!buf) throw new Error('this document is not present in its archive unit')
   assertInsideDocs(orgId, onDisk)
-  await mkdir(join(orgDocsDir(orgId), doc.docDate), { recursive: true })
-  await Bun.write(onDisk, buf)
+  const path = await putBack(orgId, doc, buf)
   logger.info({ orgId, doc: docFileId, unit: String(unit._id) }, 'Document rehydrated from archive')
-  return { path: onDisk, rehydrated: true }
+  return { path, rehydrated: true }
 }
 
-/** Where a document sits inside its archive unit: `<docDate>/<originalName>`. */
-export function memberPathOf(doc: { docDate: string; originalName: string }): string {
-  return `${doc.docDate}/${doc.originalName}`.split(sep).join('/')
+/** Whether the file at a document's path is that document's: of its bytes, and no other row names it (the same paper can be stored twice). */
+const isItsOwn = async (orgId: string, path: string, doc: { _id: unknown; currentPath: string; currentChecksum: string }) =>
+  (await Bun.file(path).arrayBuffer().then(b => createHash('sha256').update(new Uint8Array(b)).digest('hex'), () => null)) === doc.currentChecksum
+  && !(await DocFile.exists({ orgId, currentPath: doc.currentPath, _id: { $ne: doc._id } }))
+
+/** Writes a document's bytes back where its row says, or, where another paper has that name by now, under the next one, and the row says so. */
+async function putBack(orgId: string, doc: { _id: unknown; currentPath: string; currentChecksum: string; fileId?: unknown }, buf: Buffer): Promise<string> {
+  const first = resolveStored(doc.currentPath, orgId)
+  for (const path of namesFrom(first)) {
+    if (!(await placeNew(path, buf))) {
+      // Another reading of the same document was first.
+      if (path === first && await isItsOwn(orgId, path, doc)) return path
+      continue
+    }
+    if (path === first) return path
+    const stored = toStored(path)
+    await DocFile.updateOne({ orgId, _id: doc._id, currentChecksum: doc.currentChecksum }, { $set: { currentPath: stored } }).exec()
+    if (doc.fileId) await FileModel.updateOne({ orgId, _id: doc.fileId }, { $set: { storagePath: stored } }).exec()
+    return path
+  }
+  throw new Error('no name is free for this document')
 }
 
 /**
- * One member of the unit at `absolutePath`, checked against the checksum recorded beside it, or null
- * when the unit has no such member. Streams until it finds it; writes nothing.
+ * A document's bytes from the unit at `absolutePath`, checked against the checksum recorded beside them, or null when the unit does not
+ * hold them. ⚠ Found by their content, never by day and name, which two papers can share (#1797). Streams until it finds them; writes nothing.
  */
-export async function readUnitMember(absolutePath: string, wanted: string): Promise<Buffer | null> {
+export async function readUnitMember(absolutePath: string, doc: { currentChecksum: string }): Promise<Buffer | null> {
   for await (const line of iterateUnitLines(absolutePath)) {
     let rec: any
     try { rec = JSON.parse(line) } catch { continue }
-    if (rec?.path !== wanted) continue
+    if (!rec?.b64 || rec.sha256 !== doc.currentChecksum) continue
 
     const buf = Buffer.from(rec.b64, 'base64')
     // ⚠ Checked on the way OUT as well as on the way in. The artifact has been sitting on a
@@ -544,6 +561,7 @@ export async function unarchiveUnit(orgId: string, unitId: string): Promise<{ re
   if (!unit?.filename) throw new Error('archive unit not found')
   const absolutePath = join(orgArchiveDir(orgId), unit.filename)
 
+  const rows = await DocFile.find({ orgId, archiveRef: unit._id }, { currentPath: 1, currentChecksum: 1, fileId: 1 }).lean().exec()
   let restored = 0
   const failures: string[] = []
   for await (const line of iterateUnitLines(absolutePath)) {
@@ -563,8 +581,10 @@ export async function unarchiveUnit(orgId: string, unitId: string): Promise<{ re
       failures.push(rec.path)
       continue
     }
-    await mkdir(join(dest, '..'), { recursive: true })
-    await Bun.write(dest, buf)
+    const doc = rows.find(d => String(d._id) === String(rec.docFileId)) ?? rows.find(d => d.currentChecksum === rec.sha256)
+    // A document that is no longer here, or was corrected since: its paper of then is put where it was, if that place is free.
+    if (doc?.currentChecksum !== rec.sha256 || !doc) await placeNew(dest, buf)
+    else await putBack(orgId, doc, buf)
     restored++
   }
 

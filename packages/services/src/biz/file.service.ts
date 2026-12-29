@@ -1,10 +1,10 @@
 import { File as FileModel, type IFile } from 'db/models'
 import { createHash } from 'node:crypto'
 import { config } from 'config'
-import { mkdir } from 'fs/promises'
 import { logger } from '../logger/logger.js'
 import { toStored } from './files/stored-path.js'
-import { containedJoin, safeFileName, stampedUploadPath } from './files/safe-path.js'
+import { placeStamped } from './files/place-file.js'
+import { containedJoin, safeFileName } from './files/safe-path.js'
 
 export async function uploadFile(
   orgId: string,
@@ -18,11 +18,8 @@ export async function uploadFile(
   // ⚠ `module` and `file.name` are both the caller's: neither may carry a path.
   const dir = containedJoin(config.upload.dir, orgId, safeFileName(module), String(year), month)
 
-  await mkdir(dir, { recursive: true })
-
-  const filePath = stampedUploadPath(dir, file.name)
   const buffer = await file.arrayBuffer()
-  await Bun.write(filePath, buffer)
+  const filePath = await placeStamped(dir, file.name, new Uint8Array(buffer))
 
   const doc = await FileModel.create({
     orgId,

@@ -7,6 +7,25 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/files.md`](../../.claude/rules/files.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## Two papers with one name: each row opens its own (2026-12-29, #1797)
+
+**The requirement:** two papers may have one name (`scan.pdf`, as a scanner calls them). Whatever is done with them, read, corrected, archived,
+removed, one after the other or at the same moment, each row opens its own paper, and no paper is gone from the disk. One whose name is free is
+stored as it always was: same folder, same name.
+
+- **Before.** Two scans of one day, read as different types: the second one's file was renamed over the first one's, and both rows opened it. None of
+  the 3,209 files of the live shops was so (read on 2026-12-29). A second upload at the same moment was refused with the database's own error.
+- **The move into the folder of a day** (`moveToDateFolder`). The file gets a second name there, its own or the next that is free (`scan-2.pdf`), then the rows,
+  and only then its first name goes. A server that ends in between leaves a row that opens its paper, and the next reading finds the
+  second name by the file's number on the disk. One that an older release moved and never named is found by its bytes, where no other row names it.
+- **At the same moment.** After its row is written, an upload and a move ask whether the file there is still theirs. If another upload has put it
+  aside before the row named it, the bytes are written again under a free name, or the move begins again. Two first uploads of one name: the second is the
+  next version of the first, as it is a moment later.
+- **The other places** use the same (`files/place-file.ts`): the archive of a year finds a paper by its checksum and document, never by day and name, and one that
+  comes back does not go over a paper that took its name meanwhile; attachments under the time and their name (two of one millisecond were one file); the
+  trash; the import of a replaced server's files.
+- Proven by `one-name-two-papers.flow`, its races 800 times each.
+
 ## Stored file paths (FR-20.24, plan step P0b-8)
 
 `File.storagePath` and `DocFile.currentPath` hold a path RELATIVE to `UPLOAD_DIR`: `<orgId>/…`, `/`
