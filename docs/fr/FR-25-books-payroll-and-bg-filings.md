@@ -592,6 +592,8 @@ Everything above writes `ledger: 'shadow'`. The accountant's month keeps arrivin
 
 **Shadow.** While PlusMinus is live, its output feeds each new month's inputs (D12), the engine calculates, and `ЗАП` posts to `ledger: 'shadow'` through `PostingRule`. The comparison page (§6.3) gains a payroll block: per fund and per account, books against shadow. Per-person differences need `payroll.personal`.
 
+**A run's amounts are of one period (#1814).** A calculated run saved with another period or currency is a draft again, without amounts, and its page says so and offers Calculate again. Approval takes only a run whose amounts were calculated for the period and currency it has (`PayrollRun.calculatedFor`). An approved, paid, posted or imported run keeps its period.
+
 **After the switch.** Calculated → approved (`Payslip`s generated, on the one path) → posted (`ЗАП`) → paid. The bank's lines settle 421, 455 and 454 through R5's rules. A correction is a new run for the same period, with the declaration's correction code; a filed run is frozen, like a filed VAT row. The annual recalculation, due by 31 January, is its own run kind and needs the whole year's items, which is why those are imported per person.
 
 ## 7. Filings

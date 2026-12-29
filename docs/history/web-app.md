@@ -398,3 +398,15 @@ never applied (`tryRestore` runs on mount).
   leaving. The form is not locked for it: a request that never ends would have kept it shut.
 - Two tabs closed in the same instant keep both entries. The words in bg, de and mk no longer speak of a bell.
 - Tests: `unit/kept-record.test.ts`, `e2e/tests/kept-is-what-acts.spec.ts`.
+
+## A kept edit sees every field somebody changed (#1815, FR-31.25, 2026-12-29)
+
+- A field the form names differently than the record was compared with nothing: a colleague's discount of the whole document,
+  an asset's useful life, and a journal entry's whole header (document, VAT, payment, links). Each form names them now.
+- "Changed since" where nobody edited: after a payment, and after the person's own save while the computer's clock was behind
+  the server's. The form takes the time from its save's answer. An edit kept before #1808 knows nothing of its record: both
+  are shown, once, and the words say that it is not known.
+- A record that did not load as its kept edit was opened: Retry brings the edit back, and so does pressing it in the panel.
+- A draft movement confirmed while its kept edit was open goes by the booked movement's rule: no bill is offered over it.
+- "Take the payment again" saves the screen first.
+- Tests: `unit/kept-record-names.test.ts`, `unit/kept-record.test.ts`, `e2e/tests/kept-is-what-acts.spec.ts`.

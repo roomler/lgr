@@ -283,7 +283,7 @@ const { markSaved, markLoaded, tryRestore, unsaved, mayWrite, noteRead } = usePe
   entityId: () => route.params.id as string,
   // A link to another entry loads it in this same view (the watch on the id below): the form waits for it (#1260).
   reloadsOnIdChange: true,
-  record: { load: () => loadEntry(route.params.id as string), read: () => store.fetchJournalEntry(route.params.id as string) }, // #1808
+  record: { load: () => loadEntry(route.params.id as string), read: () => store.fetchJournalEntry(route.params.id as string), heldAs: { header: Object.keys(emptyHeaderForm()) } }, // #1808
   locked: () => entryStatus.value !== 'draft',
 })
 

@@ -220,7 +220,12 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
    */
   const keptFromNote = ref(false)
 
+  function fillKept() {
+    syncDocLevelFromLines()
+    void seedUnseededLines()
+  }
   reader.load = loadDocument
+  reader.keptBack = () => { takeKept(); fillKept() }
 
   /** Registers the form's `onMounted`. Called once, last, by `useDocumentForm` (see the head of this file). */
   function mountForm() {
@@ -233,13 +238,12 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       userDefaultWarehouseId.value = loadUserDefaultWarehouse()
       // #1808: a stored document is read first, a kept edit of it too, which then goes over what is stored (`tryRestore`): its
       // status (#1391), what it may still do and where the two differ are the document's own.
-      if (isEdit.value && !(await loadDocument())) return
+      if (isEdit.value && !(await loadDocument())) return void tryRestore() // it waits for Retry (#1815)
       if (tryRestore()) {
         takeKept()
         keptFromNote.value = !isEdit.value && !config.showRelatedInvoice && !!form.relatedInvoiceId
         if (!isEdit.value) void fetchPeekedNumber() // as a new document's own start does
-        syncDocLevelFromLines()
-        void seedUnseededLines()
+        fillKept()
         return
       }
       if (!isEdit.value) {

@@ -47,13 +47,15 @@ const LABELS: Record<string, string> = {
   reference: 'accounting.reference', tags: 'common.tags', email: 'common.email', phone: 'common.phone', paymentMethod: 'invoicing.paymentMethod',
   quantity: 'warehouse.quantity', countedQuantity: 'warehouse.countedQty', unitPrice: 'invoicing.unitPrice', expectedUnitPrice: 'invoicing.expectedPrice',
   unitCost: 'warehouse.unitCost', discount: 'invoicing.discount', debit: 'accounting.debit', credit: 'accounting.credit',
+  documentDiscount: 'invoicing.wholeDiscount', usefulLifeYears: 'accounting.usefulLife',
 }
 /** Shown as they are typed; an id, a code or a list only differs. */
-const TEXTS = ['notes', 'reason', 'terms', 'currency', 'name', 'companyName', 'rate', 'description', 'reference', 'email', 'phone']
+const TEXTS = ['notes', 'reason', 'terms', 'currency', 'name', 'companyName', 'rate', 'description', 'reference', 'email', 'phone', 'usefulLifeYears', 'documentDiscount']
 
 function show(d: RecordDifference, value: unknown): string {
   if (value === null || value === undefined || value === '') return '—'
   if (/date$/i.test(d.field)) return formatDate(String(value))
+  if (d.field === 'documentDiscount') return formatPrice(Number(value))
   if (d.name === undefined) return String(value)
   return /quantity$/i.test(d.field) ? formatQuantity(Number(value)) : formatPrice(Number(value))
 }

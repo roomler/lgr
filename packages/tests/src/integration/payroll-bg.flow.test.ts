@@ -557,6 +557,34 @@ describe('calculating a month', () => {
     await PayrollRun.updateOne({ _id: runId }, { $set: { kind: 'salary' } })
   })
 
+  it('#1814: another period puts it back to draft, and calculated again it is that month, not the old one', async () => {
+    await call('POST', `run/${runId}/calculate`, hrToken, {})
+    const april = { from: '2026-04-01', to: '2026-04-30' }
+    const { payrollRun: draft } = await (await call('PUT', `run/${runId}`, hrToken, { period: april })).json()
+    expect([draft.status, draft.periodCode, draft.people, draft.totals.grossPay]).toEqual(['draft', undefined, undefined, 0])
+    expect(((await PayrollRun.findById(runId).lean()) as any).sealedItems).toEqual([])
+
+    const { payrollRun: again } = await (await call('POST', `run/${runId}/calculate`, hrToken, {})).json()
+    expect([again.status, again.periodCode, again.parametersAsOf]).toEqual(['calculated', '202604', '2026-04-01'])
+
+    // A run whose dates were changed before this: its `periodCode` is still the old month's.
+    await PayrollRun.updateOne({ _id: runId }, { $set: { 'period.from': new Date('2026-03-01'), 'period.to': new Date('2026-03-31') } })
+    expect((await (await call('POST', `run/${runId}/approve`, hrToken)).json()).code).toBe('amounts_not_of_period')
+    expect((await (await call('POST', `run/${runId}/calculate`, hrToken, {})).json()).payrollRun.periodCode).toBe('202603')
+  })
+
+  it('#1814: calculated without the Bulgarian engine it keeps nothing of it, so its payslips are of the new amounts', async () => {
+    const { calculatePayroll } = await import('services/biz/payroll.service')
+    const { getRepos } = await import('services/context')
+    const real = getRepos()
+    const orgs = Object.create(real.orgs)
+    orgs.findById = async (id: string) => { const org = await real.orgs.findById(id); return { ...org, settings: { ...org!.settings, payroll: undefined } } }
+    await calculatePayroll(runId, { ...real, orgs })
+    const run: any = await PayrollRun.findById(runId).lean()
+    expect([run.engine, run.periodCode, run.source, run.parametersAsOf, run.sealedItems]).toEqual([undefined, undefined, undefined, undefined, []])
+    expect((await call('POST', `run/${runId}/calculate`, hrToken, {})).status).toBe(200)
+  })
+
   it('answers 503 by name with no key, and stores nothing in clear instead', async () => {
     ;(config.personalData as any).kek = undefined
     clearVaultCache()

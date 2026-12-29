@@ -113,11 +113,12 @@ async function handleSubmit() {
   try {
     if (isEdit.value) {
       if (!(await mayWrite())) return
-      await updateProductCategory(route.params.id as string, form.value)
+      noteRead((await updateProductCategory(route.params.id as string, form.value)).productCategory)
     } else {
       const { productCategory } = await createProductCategory(form.value)
       const newId = productCategory._id
       if (newId) {
+        noteRead(productCategory)
         markSaved()
         succeeded()
         showSuccess(t('common.savedSuccessfully'))

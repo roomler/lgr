@@ -493,12 +493,13 @@ async function save(quiet = false): Promise<boolean> {
     const payload = countPayload(form.value)
     if (isEdit.value) {
       if (!(await mayWrite())) return false
-      await updateInventoryCount(route.params.id as string, payload)
+      noteRead((await updateInventoryCount(route.params.id as string, payload)).inventoryCount)
       storedLineCount.value = payload.lines.length
     } else {
       const { inventoryCount } = await createInventoryCount(payload)
       const newId = inventoryCount._id
       if (newId) {
+        noteRead(inventoryCount)
         markSaved()
         succeeded()
         if (!quiet) showSuccess(t('common.savedSuccessfully'))

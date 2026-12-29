@@ -39,9 +39,9 @@ describe('how a kept edit stands to the movement as it is now', () => {
     expect(keptStanding(entry({ status: 'draft', revision: 0, editing: false }), now({ status: 'draft', revision: undefined }), false)).toEqual({ changed: false, revision: 0, editing: false })
   })
 
-  it('kept before the deploy, it says nothing of the movement: the later of the two times tells', () => {
+  it('kept before the deploy, it says nothing of the movement: one edited since it was booked may have changed (#1815)', () => {
     expect(keptStanding(entry(), now({ editedAt: later }), true)).toEqual({ changed: true, revision: -1, editing: true })
-    expect(keptStanding(entry(), now({ editedAt: earlier }), true)).toEqual({ changed: false, revision: 2, editing: true })
+    expect(keptStanding(entry(), now({ editedAt: earlier }), true).changed).toBe(true) // the kept entry's time is this computer's clock
     expect(keptStanding(entry(), now({ revision: undefined }), true)).toEqual({ changed: false, revision: 0, editing: true })
   })
 
