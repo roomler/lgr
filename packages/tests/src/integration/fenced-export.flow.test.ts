@@ -501,6 +501,23 @@ describe('the fenced export (FR-20.84)', () => {
     expect(readdirSync(dirname(path))).toEqual([])
   }, 60_000)
 
+  it('a disk that refuses the very end of a small export: it is still said to be full, with the bytes of the whole (#1766)', async () => {
+    const s = await site()
+    await files(s, 2, 1000)
+    const path = join(root, 'end', 'e.zst')
+    const h = { orgId: s.oid, nodeId: NODE, moveId: 'a'.repeat(24), cutoff: 10, journalEpoch: 2 }
+    disk.free = async () => 0
+    const asked: any = await captureRejection(writeFencedExport(db(), h, path))
+    Object.assign(disk, room)
+    // An export this small is packed to its end before anything of it is written: every section has its digest by then.
+    const spy = spyOn(fsWrite, 'write').mockImplementation(((...a: any[]) => void setImmediate(() => a.at(-1)(full()))) as any)
+    let e: any
+    try { e = await captureRejection(writeFencedExport(db(), h, path)) } finally { spy.mockRestore() }
+    expect(e).toBeInstanceOf(NoRoomError)
+    expect(e.bytes).toBe(asked.bytes)
+    expect(readdirSync(dirname(path))).toEqual([])
+  }, 60_000)
+
   it('an export over the limit is refused once, with its size, and a smaller one is taken in its place (#1690)', async () => {
     const s = await site()
     const move = await promotion(s.oid)
