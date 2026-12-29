@@ -65,7 +65,7 @@ const formRef = ref()
 const emptyForm = () => ({ name: '', description: '', icon: '', color: '', sortOrder: 0 })
 const form = ref(emptyForm())
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, mayWrite, noteRead } = usePendingChanges({
   appId: 'inventory',
   entityType: 'category',
   icon: 'mdi-shape',
@@ -74,6 +74,7 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => fetchItem(), read: async () => (await getProductCategory(route.params.id as string)).productCategory }, // #1808
 })
 
 const rules = { required: (v: string) => !!v || t('validation.required') }
@@ -88,6 +89,7 @@ async function fetchItem() {
   loadStarted()
   try {
     const { productCategory: item } = await getProductCategory(route.params.id as string)
+    noteRead(item)
     await markLoaded(() => {
       form.value = {
         name: item.name,
@@ -110,6 +112,7 @@ async function handleSubmit() {
   saving.value = true
   try {
     if (isEdit.value) {
+      if (!(await mayWrite())) return
       await updateProductCategory(route.params.id as string, form.value)
     } else {
       const { productCategory } = await createProductCategory(form.value)
@@ -133,7 +136,7 @@ async function handleSubmit() {
 }
 
 onMounted(async () => {
-  if (tryRestore()) return
-  fetchItem()
+  if (isEdit.value) await fetchItem()
+  tryRestore()
 })
 </script>

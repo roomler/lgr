@@ -3160,6 +3160,7 @@
       "fromStock": "Of them, from stock: {count}",
       "supplierOrders": "On supplier orders: {numbers}",
       "nothing": "It holds no open reservations, so nothing is released.",
+      "unsavedLost": "The changes to the order you have not saved are dropped.",
       "stagedLost": "The reservation changes you have not saved are dropped.",
       "cancelledReleased": "Order cancelled. Customer orders that lost reservations: {numbers}"
     },
@@ -5265,6 +5266,13 @@
     "sync": "Sync from TickyTack",
     "synced": "Timesheets synced",
     "disabled": "Time tracking integration is not enabled"
+  },
+  "keptRecord": {
+    "changed": "This was changed after you made this edit. What you see here is yours, and it is not saved. This is where the two differ:",
+    "issued": "This is no longer a draft: it was issued or confirmed after you made this edit. What you see here is yours, and it is not saved. If you save it, what is already issued changes, its stock too.",
+    "unsaved": "What you see here is your unsaved edit, and it can no longer be saved: the status does not allow it. Open what is stored to go on.",
+    "otherField": "Another field",
+    "differs": "differs"
   },
   "pendingChanges": {
     "title": "Pending Changes",

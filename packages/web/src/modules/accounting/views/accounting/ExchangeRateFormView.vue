@@ -101,7 +101,7 @@ const form = ref({
   source: 'manual',
 })
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, mayWrite, noteRead } = usePendingChanges({
   appId: 'accounting',
   entityType: 'exchangeRate',
   icon: 'mdi-currency-usd',
@@ -114,6 +114,7 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => loadExchangeRate(), read: async () => (({ data }) => data.exchangeRate || data)(await httpClient.get(`${orgUrl()}/accounting/exchange-rate/${route.params.id}`)) }, // #1808
 })
 
 const rules = {
@@ -135,6 +136,7 @@ async function handleSubmit() {
   loading.value = true
   try {
     if (isEdit.value) {
+      if (!(await mayWrite())) return
       await httpClient.put(`${orgUrl()}/accounting/exchange-rate/${route.params.id}`, form.value)
     } else {
       await httpClient.post(`${orgUrl()}/accounting/exchange-rate`, form.value)
@@ -156,6 +158,7 @@ async function loadExchangeRate() {
   try {
     const { data } = await httpClient.get(`${orgUrl()}/accounting/exchange-rate/${route.params.id}`)
     const rate = data.exchangeRate || data
+    noteRead(data.exchangeRate || data)
     await markLoaded(() => {
       form.value = {
         fromCurrency: rate.fromCurrency || '',
@@ -173,9 +176,7 @@ async function loadExchangeRate() {
 }
 
 onMounted(async () => {
-  if (tryRestore()) return
-  if (isEdit.value) {
-    await loadExchangeRate()
-  }
+  if (isEdit.value) await loadExchangeRate()
+  tryRestore()
 })
 </script>

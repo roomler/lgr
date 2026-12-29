@@ -86,7 +86,7 @@ function keepStored(p: Product) {
   }
 }
 
-const { markSaved, markLoaded, tryRestore, snapshot } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, mayWrite, noteRead } = usePendingChanges({
   appId: 'inventory',
   entityType: 'product',
   icon: 'mdi-package-variant',
@@ -106,6 +106,7 @@ const { markSaved, markLoaded, tryRestore, snapshot } = usePendingChanges({
   },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => loadProduct(), read: async () => (await getProduct(route.params.id as string)).product }, // #1808
 })
 
 // ── EntityFormShell actions & smart buttons ──
@@ -151,6 +152,7 @@ async function handleSubmit() {
     // Every field and tier, the category's name following the chosen one, and no figure the role does not see.
     const payload = pf.payload()
     if (isEdit.value) {
+      if (!(await mayWrite())) return
       const { product } = await updateProduct(route.params.id as string, payload)
       // The form stays open on what it saved, on the current tab: an edit from here is unsaved again (FR-31.1).
       markSaved()
@@ -177,27 +179,13 @@ onMounted(async () => {
   // Helpers the form offers, never a condition of reading the article: a role without contacts or categories (a role
   // made for products alone, FR-27.4) still opens it. `Promise.all` left the form empty on the first refusal.
   await Promise.allSettled([pf.tierContacts.search(), pf.fetchCategories()])
+  // A kept edit goes over the article as it is stored, its tiers among it (#1808); the header's actions read the stored one.
+  if (isEdit.value) await loadProduct()
   if (tryRestore()) {
-    // The form holds the restored edits; the header's actions still read the article as stored.
-    if (isEdit.value) {
-      getProduct(route.params.id as string)
-        .then(({ product }) => {
-          keepStored(product)
-          // Edits kept before the tiers were kept with them: the table shows the stored tiers, not nothing.
-          if (!priceTiers.value.length) {
-            pf.showTiers(product)
-            snapshot()
-          }
-        })
-        .catch(() => { /* no actions until it can be read */ })
-    } else if (!priceTiers.value.length) {
-      pf.startNew()
-    }
+    if (!isEdit.value && !priceTiers.value.length) pf.startNew()
     return
   }
-  if (isEdit.value) {
-    await loadProduct()
-  } else {
+  if (!isEdit.value) {
     // What a new article starts with is its clean state.
     await markLoaded(async () => {
       pf.startNew()
@@ -211,6 +199,7 @@ async function loadProduct() {
   loadStarted()
   try {
     const { product: p } = await getProduct(route.params.id as string)
+    noteRead(p)
     // The clean state is the loaded article, taken once the field watchers have run (FR-22.13, FR-31.2).
     await markLoaded(() => {
       pf.fillFrom(p)

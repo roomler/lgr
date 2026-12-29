@@ -264,7 +264,7 @@ const form = reactive({
   lines: [] as EntryFormLine[],
 })
 
-const { markSaved: takeSaved, markLoaded, tryRestore, isDirty } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, unsaved, mayWrite, noteRead } = usePendingChanges({
   appId: 'accounting',
   entityType: 'journalEntry',
   icon: 'mdi-book-open-page-variant',
@@ -283,23 +283,9 @@ const { markSaved: takeSaved, markLoaded, tryRestore, isDirty } = usePendingChan
   entityId: () => route.params.id as string,
   // A link to another entry loads it in this same view (the watch on the id below): the form waits for it (#1260).
   reloadsOnIdChange: true,
+  record: { load: () => loadEntry(route.params.id as string), read: () => store.fetchJournalEntry(route.params.id as string) }, // #1808
+  locked: () => entryStatus.value !== 'draft',
 })
-
-/** Kept edits put back into the form: not saved, though `isDirty` counts from them. */
-const restored = ref(false)
-/** Bumped when the form takes a fresh clean state, so `unsaved` reads it again. */
-const cleanTick = ref(0)
-/** The form differs from the entry as stored. */
-const unsaved = computed(() => {
-  void cleanTick.value
-  return restored.value || isDirty()
-})
-
-function markSaved() {
-  takeSaved()
-  restored.value = false
-  cleanTick.value++
-}
 
 const accountOptions = computed(() =>
   store.activeAccounts.map(a => ({ _id: a._id, label: `${a.code} - ${a.name}` }))
@@ -453,6 +439,7 @@ async function loadEntry(id: string) {
     entryNumber.value = existing.entryNumber || ''
     entryStatus.value = existing.status || 'draft'
     entryData.value = existing
+    noteRead(existing)
     await markLoaded(() => {
       Object.assign(form, {
         date: existing.date?.split('T')[0] || '',
@@ -462,8 +449,6 @@ async function loadEntry(id: string) {
       })
       header.value = headerFormOf(existing)
     })
-    restored.value = false
-    cleanTick.value++
   } catch (e: any) {
     loadFailed(e)
   } finally {
@@ -475,13 +460,9 @@ onMounted(async () => {
   // The chart feeds the lines' account pickers, never a condition of reading the entry: refused, it left the form
   // waiting for a load that never started, and it takes no typing until its load has ended (#1260).
   await Promise.allSettled([store.fetchAccounts()])
-  if (tryRestore()) {
-    restored.value = true
-    loaded.value = true
-    return
-  }
   if (isEdit.value) await loadEntry(route.params.id as string)
   else loaded.value = true
+  tryRestore()
 })
 
 // A link to another entry: the shell mounts this view afresh for it (#1274); where the view stays, it loads it here.

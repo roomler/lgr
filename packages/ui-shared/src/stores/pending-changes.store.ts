@@ -69,6 +69,18 @@ export const usePendingChangesStore = defineStore('pendingChanges', () => {
   }
 
   /**
+   * #1808: the list as the browser holds it now. Each tab writes the whole list, and hears of another tab's only after the
+   * event has reached it: two tabs closed at once wrote each their own, and one of the two entries was gone.
+   */
+  function readAgain() {
+    if (!loaded.value || !currentOrgId.value) return
+    try {
+      const raw = localStorage.getItem(storageKey(currentOrgId.value, currentUserId.value))
+      if (raw !== JSON.stringify(entries.value)) entries.value = raw ? JSON.parse(raw) : []
+    } catch { /* What cannot be read is not taken: this tab keeps its own list. */ }
+  }
+
+  /**
    * Keep what a form holds: the new entry's id, or null when there is no room for it, and then nothing changed.
    *
    * #1801: it stands beside every other entry, of its kind and of its record too. Only `from`, the entry the form was
@@ -80,6 +92,7 @@ export const usePendingChangesStore = defineStore('pendingChanges', () => {
     entry: NewEntry,
     { from, beside, giveUp = [], over = false }: { from?: string | null; beside?: string; giveUp?: string[]; over?: boolean } = {},
   ): string | null {
+    readAgain()
     const rest = entries.value.filter(e => !(e.id === from && from !== beside) && !giveUp.includes(e.id))
     if (!over && rest.length >= MAX_ENTRIES) return null
     const full: PendingChangeEntry = {
@@ -108,6 +121,7 @@ export const usePendingChangesStore = defineStore('pendingChanges', () => {
   }
 
   function remove(id: string) {
+    readAgain()
     entries.value = entries.value.filter(e => e.id !== id)
     persist()
   }

@@ -592,7 +592,7 @@ function onGrSwitch(on: boolean | null) {
 watch(() => form.value.type, (t) => { if (t !== 'receipt') grWithUpdate.value = false })
 
 const { lineValue, computedTotal, noteLoaded } = useMovementValues(() => appStore.currentOrg, () => form.value.lines)
-const { markSaved, markLoaded, tryRestore, discard } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, discard, unsaved, mayWrite, noteRead } = usePendingChanges({
   appId: 'inventory',
   entityType: 'stockMovement',
   icon: 'mdi-swap-horizontal',
@@ -613,6 +613,10 @@ const { markSaved, markLoaded, tryRestore, discard } = usePendingChanges({
   },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string, reloadsOnIdChange: true,
+  // #1808: a draft's kept edit is compared as every form's is; a booked movement has its revision (`useBookedEdit`).
+  record: { load: () => fetchItem(), read: async () => (await getMovement(route.params.id as string)).stockMovement, ownRule: () => stored.value?.status !== 'draft' },
+  // The draft or the article it starts from fills itself in: what is typed meanwhile was dropped on leaving (#1808).
+  fillsItself: () => !route.params.id && !route.query.restore && typeof route.query.productId === 'string',
 })
 
 const rules = { required: (v: string) => !!v || t('validation.required') }
@@ -632,14 +636,14 @@ const run: Record<MovementActionKey, () => void> = {
   'save-and-confirm': saveAndConfirm,
   'save': handleSubmit,
   'import': () => { importDialogOpen.value = true },
-  'incoming-invoice': () => invoicingPanel.value?.incomingInvoice({ id: String(route.params.id), needsSupplier: movement.value.needsSupplier }),
-  'sales-invoice': () => invoicingPanel.value?.salesInvoice({ id: String(route.params.id), needsCustomer: movement.value.needsCustomer }),
+  'incoming-invoice': () => onStored(() => invoicingPanel.value?.incomingInvoice({ id: String(route.params.id), needsSupplier: movement.value.needsSupplier })),
+  'sales-invoice': () => onStored(() => invoicingPanel.value?.salesInvoice({ id: String(route.params.id), needsCustomer: movement.value.needsCustomer })),
   'edit-booked': () => { bookedEditing.value = true },
   'booked-save': handleSubmit,
   'booked-cancel': () => { discard(); void fetchItem() }, // #1801: without it the typed figures stayed, read-only, as if stored
-  'revert': () => reversalPanel.value?.ask(),
+  'revert': () => onStored(() => reversalPanel.value?.ask()),
   // Owner, 2026-12-10: „Print Stock Movement" asks which prices to show (`MovementPrintDialog`), as the list's does.
-  'print': () => askPrint({ _id: String(route.params.id), number: movement.value.number, type: form.value.type, fromWarehouseId: form.value.fromWarehouseId }),
+  'print': () => onStored(() => askPrint({ _id: String(route.params.id), number: movement.value.number, type: form.value.type, fromWarehouseId: form.value.fromWarehouseId })),
   'party-save': saveParty,
 }
 /** What shows an action busy: a save under way, its bill or invoice being made, its sheet being printed. */
@@ -652,7 +656,9 @@ const busy: Partial<Record<MovementActionKey, () => boolean>> = {
   'sales-invoice': () => !!invoicingPanel.value?.invoicing,
   'print': () => !!printing.value,
 }
-const formActions = computed<FormAction[]>(() => movementActionKeys({
+/** #1808: a kept edit nobody can save any more is on the screen: nothing is offered that would act on the stored movement. */
+const onlyShown = computed(() => !!kept.value && !bookedEditing.value && !movement.value.movesParty)
+const formActions = computed<FormAction[]>(() => onlyShown.value ? [] : movementActionKeys({
   saved: isEdit.value, status: movement.value.status, type: form.value.type, billable: movement.value.billable,
   invoiceable: movement.value.invoiceable, revert: movement.value.revert, editsBooked: bookedEditable.value, bookedEditing: bookedEditing.value,
   partyChanged: partyChanged(movement.value, form.value.contactId),
@@ -724,9 +730,8 @@ function syncGrWithUpdateFromLines() {
   if (any) grWithUpdate.value = true
 }
 
-/** Read the movement; true when read. #1391: `stateOnly` (a restore from Pending Changes) leaves the form's fields:
- *  without it a restored completed movement kept `{ status: 'draft' }` and offered Save with a full body. */
-async function fetchItem(opts?: { stateOnly?: boolean }): Promise<boolean> {
+/** Read the movement; true when read. A kept edit then goes over it (#1808): its status and what it offers are its own (#1391). */
+async function fetchItem(): Promise<boolean> {
   if (!isEdit.value) return false
   loading.value = true
   loadStarted()
@@ -735,7 +740,7 @@ async function fetchItem(opts?: { stateOnly?: boolean }): Promise<boolean> {
     // The page names the movement by its SM- number (FR-22.29): the one read sends it as `number` too.
     movement.value = movementStateOf(detail, viewer)
     bookedLoaded(detail); noteLoaded(detail)
-    if (opts?.stateOnly) return true
+    noteRead(detail)
     // ⚠ A booked movement names an external side in `externalFromWarehouseId` / `externalToWarehouseId`:
     // its stock fields name only the warehouses whose stock it moved. The page shows the side either way.
     await markLoaded(async () => {
@@ -806,6 +811,7 @@ async function save(): Promise<string | null> {
     updateBody.toWarehouseId = form.value.toWarehouseId || null
     updateBody.contactId = form.value.contactId || null
     if (bookedEditing.value) updateBody.revision = bookedRevision.value
+    if (!(await mayWrite())) return null
     await updateMovement(route.params.id as string, updateBody)
     markSaved()
     return route.params.id as string
@@ -837,13 +843,48 @@ async function handleSubmit() {
   if (hasNoWarehouse() && !(await askNoWarehouse('save'))) return
   saving.value = true
   try {
-    await save()
+    if (!(await save())) return
     succeeded()
     showSuccess(t('common.savedSuccessfully'))
     await backToList()
   } catch (e: any) {
     refused(stockRefusalMessage(e, t))
     await booked.changedSince(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+/**
+ * #1808: what is on the screen is what an action acts on: a draft's unsaved edit, or a completed movement's partner
+ * changed on its page, is saved first, and the page stays. Refused, the action does not run.
+ */
+async function onStored(act: () => unknown) {
+  if (saving.value) return
+  if (unsaved.value && !(await saveStep())) return
+  await act()
+}
+async function saveStep(): Promise<boolean> {
+  const completed = movement.value.status !== 'draft'
+  if (completed && !partyChanged(movement.value, form.value.contactId)) return true
+  if (!completed) {
+    if (!(await formRef.value.validate()).valid) return false
+    const misfit = warehouseRefusal()
+    if (misfit) { refused(misfit); return false }
+    if (hasNoWarehouse() && !(await askNoWarehouse('save'))) return false
+  }
+  saving.value = true
+  try {
+    if (completed) {
+      await updateMovement(route.params.id as string, { contactId: form.value.contactId || null, revision: bookedRevision.value })
+      markSaved()
+    } else if (!(await save())) return false
+    succeeded()
+    return await fetchItem()
+  } catch (e: any) {
+    refused(stockRefusalMessage(e, t))
+    await booked.changedSince(e)
+    return false
   } finally {
     saving.value = false
   }
@@ -877,7 +918,7 @@ async function saveAndConfirm() {
   let id: string | null = null
   try {
     id = await save()
-    if (!id) throw new Error(t('common.operationFailed'))
+    if (!id) return
     // FR-04 (#11): a manual adjustment makes its completed inventory count (`createCount` is UI-only).
     const done = await confirmMovement(id, form.value.type === 'adjustment' ? { createCount: true } : {})
     succeeded()
@@ -1178,14 +1219,11 @@ async function prefillFromProduct(id: string) {
 
 onMounted(async () => {
   await Promise.all([fetchWarehouses(), partners.search(), fetchCategories()])
-  // #1391: a stored movement restored from the panel reads its state first, while the form takes no typing.
+  // #1391, #1808: a stored movement is read first, and a kept edit goes over it.
   const entry = isEdit.value ? keptEntry(route.query.restore) : undefined
-  if (entry && !(await fetchItem({ stateOnly: true }))) return
+  if (isEdit.value && !(await fetchItem())) return
   if (tryRestore()) return entry && booked.keptBack(entry)
-  if (isEdit.value) {
-    await fetchItem()
-    return
-  }
+  if (isEdit.value) return
   // A new receipt's defaults (and the article it was started from) are what it starts with, not an edit.
   const productId = typeof route.query.productId === 'string' ? route.query.productId : ''
   await markLoaded(async () => {

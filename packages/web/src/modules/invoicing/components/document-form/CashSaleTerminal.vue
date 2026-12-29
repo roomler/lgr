@@ -82,11 +82,12 @@
         variant="outlined"
         color="primary"
         prepend-icon="mdi-file-document-plus-outline"
+        :disabled="isEdit && isDirtyNow"
         @click="invoiceDialog = true"
       >
         {{ $t('invoicing.cashSaleInvoice.action') }}
       </v-btn>
-      <v-btn variant="outlined" prepend-icon="mdi-printer" :loading="exportLoading" @click="showExportDialog = true">
+      <v-btn variant="outlined" prepend-icon="mdi-printer" :loading="exportLoading" :disabled="isEdit && isDirtyNow" @click="showExportDialog = true">
         {{ $t('common.print') }}
       </v-btn>
     </div>
@@ -395,7 +396,7 @@ const {
   config, isEdit, route, invoiceNumber, documentNumber, statusDef, formActions,
   formRef, loading, form, contacts, loadingContacts, rules,
   onContactChange, onContactCreated, onContactSearch, contactPickerOpen, onContactPicked,
-  notesModel, appStore, ledgerDialog, showExportDialog, exportLoading, onExportSingle, companionNote, lineChoice,
+  notesModel, isDirtyNow, appStore, ledgerDialog, showExportDialog, exportLoading, onExportSingle, companionNote, lineChoice,
   onSave, onSaveParty, submitCreate, onAddLedgerLines, orgUrl, warehouses,
   docWarehouseId, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
   paymentMethods, fmtCurrency, subtotal, discountTotal, taxTotal, documentTotal, uniformTaxRate,

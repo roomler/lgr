@@ -95,7 +95,7 @@ const employees = ref<any[]>([])
 
 const form = ref({ _id: '', name: '', periodStart: '', periodEnd: '', currency: 'EUR' })
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, saveFirst, mayWrite, noteRead } = usePendingChanges({
   appId: 'payroll',
   entityType: 'payrollRun',
   icon: 'mdi-calculator',
@@ -107,6 +107,7 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => fetchItem(), read: async () => (({ data }) => data.payrollRun || data)(await httpClient.get(`${appStore.orgUrl()}/payroll/run/${route.params.id}`)) }, // #1808
 })
 
 const formActions = computed<FormAction[]>(() => {
@@ -129,6 +130,7 @@ async function fetchItem() {
   try {
     const { data } = await httpClient.get(`${appStore.orgUrl()}/payroll/run/${route.params.id}`)
     const item = data.payrollRun || data
+    noteRead(item)
     await markLoaded(() => {
       form.value = { _id: item._id, name: item.name || '', periodStart: item.period?.from?.slice(0, 10) || '', periodEnd: item.period?.to?.slice(0, 10) || '', currency: item.currency || 'EUR' }
     })
@@ -142,11 +144,13 @@ async function fetchItem() {
   }
 }
 
-async function handleSubmit() {
+/** True when the run is stored as the form shows it. */
+async function handleSubmit(): Promise<boolean> {
   saving.value = true
   try {
     const payload = { name: form.value.name, period: { from: form.value.periodStart, to: form.value.periodEnd }, currency: form.value.currency }
     if (isEdit.value) {
+      if (!(await mayWrite())) return false
       await httpClient.put(`${appStore.orgUrl()}/payroll/run/${route.params.id}`, payload)
     } else {
       const { data } = await httpClient.post(`${appStore.orgUrl()}/payroll/run`, payload)
@@ -158,20 +162,24 @@ async function handleSubmit() {
         // The same form stays mounted, so nothing else reads the run's status for the next step.
         await router.replace({ name: 'payroll.runs.edit', params: { id: newId } })
         await fetchItem()
-        return
+        return true
       }
     }
     markSaved()
     succeeded()
     showSuccess(t('common.savedSuccessfully'))
+    return true
   } catch (e: any) {
     refused(e?.response?.data?.message || t('common.operationFailed'))
+    return false
   } finally {
     saving.value = false
   }
 }
 
+// #1808: what is calculated or approved is the run on the screen: its period used to be the stored one.
 async function calculate() {
+  if (!(await saveFirst(handleSubmit))) return
   try {
     await store.calculatePayroll(route.params.id as string)
     await fetchItem()
@@ -183,6 +191,7 @@ async function calculate() {
 }
 
 async function approve() {
+  if (!(await saveFirst(handleSubmit))) return
   try {
     await store.approvePayroll(route.params.id as string)
     await fetchItem()
@@ -194,7 +203,7 @@ async function approve() {
 }
 
 onMounted(async () => {
-  if (tryRestore()) return
-  fetchItem()
+  if (isEdit.value) await fetchItem()
+  tryRestore()
 })
 </script>
