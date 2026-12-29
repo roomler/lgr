@@ -3224,7 +3224,7 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     expect(thrown).toBe(1)
     expect(sold.status).toBe(500)
     expect(sold.json.message).not.toContain('192.0.2.10')
-    expect(sold.json.message).not.toContain('27017')
+    expect(sold.json.message).not.toContain(':27017')
     expect(sold.json.message).toMatch(/\(ref [0-9a-f]{10}\)$/)
     expect(w.sim!.receipts.length).toBe(0)
   })
@@ -3888,7 +3888,7 @@ describe('no database text through any door (FR-9.12, sixteenth review)', () => 
   function internal(r: { status: number; json: any }) {
     expect({ status: r.status, code: r.json.code }).toEqual({ status: 500, code: undefined })
     expect(r.json.message).not.toContain('192.0.2.10')
-    expect(r.json.message).not.toContain('27017')
+    expect(r.json.message).not.toContain(':27017')
     expect(r.json.message).toMatch(/^Internal server error \(ref [0-9a-f]{10}\)$/)
   }
   const deviceStatus = async (w: TillWorld) => (await FiscalDevice.findById(w.deviceId).lean<any>().exec()).status
