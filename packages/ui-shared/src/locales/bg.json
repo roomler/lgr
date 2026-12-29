@@ -2588,6 +2588,7 @@
     "discountTotal": "Общо отстъпки",
     "wholeDiscount": "Отстъпка от целия документ",
     "wholeDiscountTooLarge": "Отстъпката е повече от стойността на редовете.",
+    "wholeDiscountNegative": "Отстъпката не може да е под нула.",
     "taxTotal": "Общо ДДС",
     "taxTotalWithRate": "Общо ДДС ({rate}%)",
     "tree": {

@@ -24,6 +24,7 @@ import { cashSaleLineAmounts, discountOnLine, lineAmounts } from 'config/line-am
 import { documentRoundsLines } from 'config/line-rounding'
 import { documentRate } from 'config/document-rate'
 import { buildProductUpdates as buildGRProductUpdates, type GRBase, type GRTier } from 'ui-shared/composables/gr-product-update'
+import { invoiceDiscountOf, noteShareOf, type InvoiceDiscount } from './note-discount'
 
 /**
  * Price-tier slots a product can hold. The number lives in config, where the Product model and
@@ -312,16 +313,22 @@ function contactIdOf(contact: unknown): string {
  *
  * The currency is the invoice's: a note corrects amounts in the currency they were charged in,
  * and starting from the org's base currency put a USD invoice's note in EUR.
+ *
+ * `notes`: the other notes of its type, where the invoice has a discount of the whole: what they took is theirs (#1789).
  */
-export function noteFromInvoice(invoice: any, baseCurrency: string | undefined): Required<Pick<DocumentFormState, 'contactId' | 'relatedInvoiceId' | 'currency' | 'exchangeRate' | 'paymentMethod' | 'documentDiscount' | 'lines'>> & { sourceRoundsLines: boolean } {
+export function noteFromInvoice(invoice: any, baseCurrency: string | undefined, notes: any[] = []): Required<Pick<DocumentFormState, 'contactId' | 'relatedInvoiceId' | 'currency' | 'exchangeRate' | 'paymentMethod' | 'documentDiscount' | 'lines'>> & { sourceRoundsLines: boolean; invoiceDiscount: InvoiceDiscount | null } {
+  const lines = linesFromRelatedInvoice(invoice?.lines)
+  const invoiceDiscount = invoice ? invoiceDiscountOf(invoice, notes, baseCurrency) : null
   return {
     contactId: contactIdOf(invoice?.contactId),
     relatedInvoiceId: String(invoice?._id ?? ''),
     currency: invoice?.currency || '',
     exchangeRate: documentRate(invoice ?? {}, baseCurrency), // #1587: a new document in the org's own currency has none
     paymentMethod: invoice?.paymentMethod || '',
-    lines: linesFromRelatedInvoice(invoice?.lines),
-    documentDiscount: wholeDiscountOf(invoice), // #1784: a note over the whole invoice comes to what it charged
+    lines,
+    // #1784: a note over the whole invoice comes to what it charged; one for a part takes its lines' share (#1789).
+    documentDiscount: invoiceDiscount ? noteShareOf(invoiceDiscount, lines, documentRoundsLines(invoice), invoice, baseCurrency) : 0,
+    invoiceDiscount,
     // #1537: a note is reckoned by its invoice's rule, so a full credit equals the invoice.
     sourceRoundsLines: documentRoundsLines(invoice),
   }

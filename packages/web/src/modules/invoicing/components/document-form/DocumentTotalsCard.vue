@@ -79,10 +79,11 @@ const showDiscount = computed(() =>
 )
 
 // On a document read with one it stays while it is typed away, and comes back while a note's invoice brings one.
-const showWhole = computed(() => config.totals.takesWholeDiscount || Number(form.documentDiscount) > 0 || wholeDiscountOf(invoiceData.value) > 0)
+const showWhole = computed(() => config.totals.takesWholeDiscount || Number(form.documentDiscount) > 0 || wholeDiscountOf(invoiceData.value) > 0 || !!form.invoiceDiscount)
 const wholeFits = () => {
   const whole = Number(form.documentDiscount) || 0
-  return whole === 0 || (whole > 0 && whole <= Math.round(linesNet.value * 100) / 100) || t('invoicing.wholeDiscountTooLarge')
+  if (whole < 0) return t('invoicing.wholeDiscountNegative')
+  return whole === 0 || (whole <= Math.round(linesNet.value * 100) / 100) || t('invoicing.wholeDiscountTooLarge')
 }
 
 const amountPaid = computed(() => Number(invoiceData.value?.amountPaid) || 0)

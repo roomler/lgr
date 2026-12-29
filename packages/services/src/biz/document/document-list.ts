@@ -143,6 +143,9 @@ export async function listFilter(orgId: string, query: any, user: any): Promise<
   }
   const contactId = listContactId(query.contactId)
   if (contactId) filter.contactId = contactId
+  // #1789: the notes that correct one invoice, for the discount they share.
+  const relatedInvoiceId = listContactId(query.relatedInvoiceId)
+  if (relatedInvoiceId) filter.relatedInvoiceId = relatedInvoiceId
   if (query.tags) {
     const tagList = Array.isArray(query.tags) ? query.tags : (query.tags as string).split(',')
     filter.tags = { $in: tagList }

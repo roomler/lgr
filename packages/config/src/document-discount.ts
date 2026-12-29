@@ -57,6 +57,15 @@ export function readDiscounts<L extends DiscountedLine>(doc: DiscountedDocument<
 export const wholeDiscountOf = (doc: DiscountedDocument | null | undefined): number =>
   (doc && num(doc.discountTotal) > 0 ? readDiscounts(doc).whole : 0)
 
+/** What a discount of the whole document leaves of each line above zero, as a part of one: 1 where it has none. */
+export function shareLeftOf(doc: DiscountedDocument): number {
+  const whole = wholeDiscountOf(doc)
+  if (!whole) return 1
+  const { lines, worth, sum } = readDiscounts(doc)
+  const bearing = sum(l => Math.max(0, worth(l)))
+  return bearing > 0 ? Math.max(0, 1 - whole / bearing) : 1
+}
+
 /** Whether the document has a discount, of a line or of the whole. */
 export const hasDiscounts = (doc: DiscountedDocument | null | undefined): boolean =>
   !!doc && ((doc.lines ?? []).some(l => num(l.discount) !== 0) || wholeDiscountOf(doc) > 0)

@@ -1,4 +1,5 @@
 import { MOVEMENT_TYPES, QUOTE_TYPES, isQuoteType } from 'config/constants'
+import { shareLeftOf } from 'config/document-discount'
 import { Invoice, Product, StockMovement } from 'db/models'
 import { isDateOnly, knownTimeZone, localDayEnd, localDayStart } from './local-day.js'
 import { orgTimeZone } from './org-day.js'
@@ -24,6 +25,9 @@ const { Types } = mongoose
 
 /** The type a stock movement no document carries is listed under: a value of `documentTypes`, and its rows' own. */
 export const STOCK_MOVEMENT_TYPE = 'stock_movement'
+
+/** What `shareLeftOf` reads of a document. */
+const DISCOUNT_READS = { type: 1, 'lines.quantity': 1, 'lines.unitPrice': 1, 'lines.discount': 1, roundsLines: 1, discountTotal: 1, taxTotal: 1, total: 1 }
 
 /** A movement that moved stock: a draft never did, and a cancelled one never will. */
 const BOOKED = ['confirmed', 'completed']
@@ -364,7 +368,7 @@ export async function getContactLedger(
     // an unwound line carried its whole document along (a movement's line its staged prices too).
     {
       $project: {
-        issueDate: 1, invoiceNumber: 1, type: 1, _line: 1, 'stockSource.movementIds': 1,
+        issueDate: 1, invoiceNumber: 1, type: 1, _line: 1, discountTotal: 1, 'stockSource.movementIds': 1,
         'lines.productId': 1, 'lines.quantity': 1, 'lines.unitPrice': 1, 'lines.taxRate': 1, 'lines.lineTotal': 1, 'lines.warehouseId': 1,
       },
     },
@@ -416,6 +420,7 @@ export async function getContactLedger(
         issueDate: 1,
         invoiceNumber: 1,
         type: 1,
+        discountTotal: 1,
         _movement: 1,
         movementNumber: 1,
         reference: 1,
@@ -445,6 +450,10 @@ export async function getContactLedger(
 
   const docs = await Invoice.aggregate(pipeline)
   const movementsOf = await movementsOfLines(orgOid, docs.filter(d => !d._movement))
+  // #1789: a line's row is what it comes to, a discount of its whole document off, so a document's rows are its total.
+  const discounted = [...new Set(docs.filter(d => d.discountTotal > 0 && !/^cash_/.test(d.type)).map(d => String(d._id)))]
+  const leaves = new Map((discounted.length ? await Invoice.find({ orgId: orgOid, _id: { $in: discounted } }, DISCOUNT_READS).lean().exec() : [])
+    .map((d: any) => [String(d._id), shareLeftOf(d)]))
 
   const entries: ContactLedgerEntry[] = docs.map(d => {
     const line = {
@@ -485,7 +494,7 @@ export async function getContactLedger(
       unitPrice: sign * (d.unitPrice || 0) || 0,
       taxRate: d.taxRate || 0,
       ...warehouse,
-      lineTotal: sign * (d.lineTotal || 0) || 0,
+      lineTotal: sign * (d.lineTotal || 0) * (d.lineTotal > 0 ? leaves.get(String(d._id)) ?? 1 : 1) || 0,
     }
   })
 

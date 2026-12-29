@@ -3490,6 +3490,7 @@
     "discountTotal": "Rabatt gesamt",
     "wholeDiscount": "Rabatt auf den ganzen Beleg",
     "wholeDiscountTooLarge": "Der Rabatt ist höher als die Summe der Positionen.",
+    "wholeDiscountNegative": "Ein Rabatt kann nicht unter null liegen.",
     "taxTotal": "Steuer gesamt",
     "taxTotalWithRate": "Steuer gesamt ({rate} %)",
     "tree": {

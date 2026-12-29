@@ -9,6 +9,7 @@
 import { onMounted, watch } from 'vue'
 import { wholeDiscountOf } from 'config/document-discount'
 import { getDocument, peekNextDocumentNumber } from '../../../api/documents'
+import { reportError } from 'ui-shared/composables/report-error'
 import { takeHandedDocument } from '../document-preread'
 import { recordStateOf } from '../contact-change'
 import { emptyBillingAddress, type FormState, type Line } from './state'
@@ -27,7 +28,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
   const { seedUnseededLines, fetchGRCategories } = gr
   const {
     ensureSelectedContactLoaded, ensureSelectedRelatedInvoiceLoaded, fetchContacts, fetchWarehouses, fetchInvoices,
-    prefillFromCopy, prefillFromInvoice, prefillFromProduct,
+    followInvoiceDiscount, prefillFromCopy, prefillFromInvoice, prefillFromProduct,
   } = party
 
   /**
@@ -80,7 +81,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       const kept = payload.lineMode === 'append' ? filledFormLines() : []
       form.lines = [...kept, ...mapped, emptyLine()]
       // The paper's own discount is in its lines' prices; the one of the lines it replaced went with them (#1784).
-      if (payload.lineMode === 'replace') form.documentDiscount = 0
+      if (payload.lineMode === 'replace') Object.assign(form, { documentDiscount: 0, invoiceDiscount: null })
     }
 
     syncDocLevelFromLines()
@@ -142,6 +143,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     invoiceData.value = inv
     // Here, and not with the form's other fields: a restore brings back a form kept before it had this one (#1784).
     form.documentDiscount = wholeDiscountOf(inv)
+    form.invoiceDiscount = null
   }
 
   /**
@@ -223,6 +225,8 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
         // A bill's lines take their product's current values before the clean state is taken:
         // seeding is loading, not an edit, and must not leave an untouched bill "unsaved".
         await seedUnseededLines()
+        // #1789: not read, the amount stays as it is stored, and the person is told.
+        await followInvoiceDiscount(inv).catch(reportError)
       })
       noteLoaded()
       return true
