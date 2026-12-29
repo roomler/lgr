@@ -614,8 +614,8 @@ const { markSaved, markLoaded, tryRestore, discard, unsaved, mayWrite, noteRead 
   },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string, reloadsOnIdChange: true,
-  // #1808: a draft's kept edit is compared as every form's is; a booked movement has its revision (`useBookedEdit`).
-  record: { load: () => fetchItem(), read: async () => (await getMovement(route.params.id as string)).stockMovement, ownRule: () => stored.value?.status !== 'draft' },
+  record: { load: () => fetchItem(), read: async () => (await getMovement(route.params.id as string)).stockMovement, ownRule: () => stored.value?.status !== 'draft',
+    heldAs: { fromWarehouseId: ['fromWarehouseId', 'externalFromWarehouseId'], toWarehouseId: ['toWarehouseId', 'externalToWarehouseId'], toGuessed: null }, keptBack: entry => booked.keptBack(entry) }, // #1808: a draft's; a booked movement has its revision (`useBookedEdit`)
 })
 
 const rules = { required: (v: string) => !!v || t('validation.required') }
@@ -1183,7 +1183,7 @@ onMounted(async () => {
   await Promise.all([fetchWarehouses(), partners.search(), fetchCategories()])
   // #1391, #1808: a stored movement is read first, and a kept edit goes over it.
   const entry = isEdit.value ? keptEntry(route.query.restore) : undefined
-  if (isEdit.value && !(await fetchItem())) return
+  if (isEdit.value && !(await fetchItem())) return void tryRestore() // it waits for Retry (#1815)
   if (tryRestore()) return entry && booked.keptBack(entry)
   if (isEdit.value) return
   // A new receipt's defaults (and the article it was started from) are what it starts with, not an edit.

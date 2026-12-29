@@ -117,7 +117,7 @@ const { markSaved, markLoaded, tryRestore, saveFirst, mayWrite, noteRead, unsave
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
-  record: { load: () => fetchItem(), read: async () => (({ data }) => data.payrollRun || data)(await httpClient.get(`${appStore.orgUrl()}/payroll/run/${route.params.id}`)) }, // #1808
+  record: { load: () => fetchItem(), read: async () => (({ data }) => data.payrollRun || data)(await httpClient.get(`${appStore.orgUrl()}/payroll/run/${route.params.id}`)), heldAs: { periodStart: 'period', periodEnd: 'period' } }, // #1808
 })
 
 const periodChanged = computed(() => form.value.periodStart !== storedPeriod.value.from || form.value.periodEnd !== storedPeriod.value.to)
@@ -174,6 +174,7 @@ async function handleSubmit(): Promise<boolean> {
       const calculated = runStatus.value === 'calculated'
       takeState(data.payrollRun || data)
       if (calculated && runStatus.value === 'draft') backToDraft.value = true
+      noteRead(data.payrollRun || data)
     } else {
       const { data } = await httpClient.post(`${appStore.orgUrl()}/payroll/run`, payload)
       const newId = data.payrollRun?._id || data._id

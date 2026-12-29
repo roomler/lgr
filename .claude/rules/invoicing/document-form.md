@@ -313,6 +313,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   importer and the till name no revision. Without `mayWrite` the notice shows and the save writes over all the same (the
   journal entry did). Two reads are compared by the keys the form fills (`kept-record#stampOf`): a field that changes by
   itself (a name looked up, a balance) stays out of `getFormData`, or every kept edit is called changed.
+- ⚠ **A form's field the record keeps under another name is said in `record.heldAs`** (#1815; `null`: the page's own). Compared
+  under the form's name alone, a colleague's discount of the whole document, an asset's useful life and an entry's whole header
+  were compared with nothing: no word of the change, and Save undid it. `unit/kept-record-names.test.ts` reads every form.
+- ⚠ **No clock of the computer decides whether a record was changed** (#1815): the server's `updatedAt` and the stamp do. A form
+  that stays open after its save hands the answer to `noteRead` before `markSaved()`; without it the next kept edit knows
+  nothing of its record, and says so (`unknown`). A status that moves by itself (a payment) goes through `statusOf`.
 - ⚠ **A kept entry is named by `getPreviewFields`**: number, party, first article (`kept-preview`), never
   a type, a currency or a count, which two of a kind share. A new form's `entityType` needs its word under
   `pendingChanges.kinds` in the four languages (`unit/kept-preview.test.ts`).

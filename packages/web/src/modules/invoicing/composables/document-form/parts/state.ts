@@ -35,6 +35,9 @@ import { newDocumentKey } from '../useDocumentRouteKey'
 import { firstLineText } from 'ui-shared/composables/kept-preview'
 import type { CompanionDoc } from 'ui-shared/composables/useInvoicingExport'
 
+/** #1815: a payment, a receipt of it or a due date moves an issued document among these, and nobody edited it. */
+const ISSUED_STATUSES = ['sent', 'received', 'partially_paid', 'paid', 'overdue']
+
 export type Line = Record<string, any>
 
 /** Concrete (non-optional) shape of the reactive form so template bindings are well-typed. */
@@ -88,7 +91,7 @@ export function useFormState(config: DocumentTypeConfig) {
 
   const isEdit = computed(() => !!route.params.id)
   /** #1808: `load.ts#loadDocument`, which is built after the guard that asks for it. */
-  const reader = { load: async (): Promise<unknown> => undefined }
+  const reader = { load: async (): Promise<unknown> => undefined, keptBack: () => {} }
 
   // ── refs / collections ──
   const formRef = ref<any>()
@@ -341,7 +344,10 @@ export function useFormState(config: DocumentTypeConfig) {
     isEdit: () => isEdit.value,
     entityId: () => route.params.id as string,
     // #1808: a kept edit goes over the document as it is now, and says when somebody changed or issued it since.
-    record: { load: () => reader.load(), read: async () => (await getDocument(String(route.params.id))).invoice },
+    record: { load: () => reader.load(), read: async () => (await getDocument(String(route.params.id))).invoice,
+      heldAs: { supplierInvoiceNumber: 'reference', documentDiscount: 'discountTotal', validUntil: 'dueDate', invoiceDiscount: null, sourceRoundsLines: null },
+      statusOf: status => (ISSUED_STATUSES.includes(status) ? 'issued' : status),
+      keptBack: () => reader.keptBack() },
     // #1801: another type, or made from something else, is another new document: its form takes this one's place.
     opensAnother: (to, from) => !to.params.id && !from.params.id && newDocumentKey(to.query) !== newDocumentKey(from.query),
   })

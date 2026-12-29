@@ -5,7 +5,7 @@ import type { PendingChangeEntry } from '../stores/pending-changes.types'
 import { registerOpenForm, registerUnsavedCheck } from '../session/switch-guards'
 import { jwtUserId, orgIdFromStorage } from './useStorageIdentity'
 import { RECORD_LOAD_PENDING } from './record-load'
-import { KEPT_RECORD, changedSince, recordDifferences, shapeOf, stampOf, type MadeOn, type RecordDifference, type Shape } from './kept-record'
+import { KEPT_RECORD, changedSince, recordDifferences, shapeOf, stampOf, type HeldAs, type HowKept, type MadeOn, type RecordDifference, type Shape } from './kept-record'
 import { movesToAnotherRecord, opensAfresh, restoreArrives } from '../nav/record-view-key'
 
 export { RECORD_LOAD_PENDING }
@@ -45,6 +45,12 @@ export interface PendingChangesConfig {
     read: () => Promise<unknown>
     /** The form tells by itself how a kept edit stands to this record (a booked movement: its revision). */
     ownRule?: () => boolean
+    /** #1815: what the form names differently than the record. */
+    heldAs?: HeldAs
+    /** #1815: the status as an edit is compared by it: a payment moves an invoice's by itself, and is no edit. */
+    statusOf?: (status: string) => string
+    /** #1815: what the form does once a kept edit is back in it, when it comes back without the form's own mount: a Retry. */
+    keptBack?: (entry: PendingChangeEntry) => void
   }
   /** #1808: the record takes no such edit any more (a completed count), so a kept one can only be looked at. */
   locked?: () => boolean
@@ -209,15 +215,16 @@ export function usePendingChanges(config: PendingChangesConfig) {
   let shape: Shape = null
   /** What the edit on the screen was made on: the last read's, or the kept entry's own. */
   let madeOn: MadeOn | undefined
-  const changed = ref<null | 'changed' | 'issued'>(null)
+  const changed = ref<null | HowKept>(null)
   const showsKept = ref(false)
   const asked = ref(0)
 
   const factsOf = (read: unknown): MadeOn => {
     const { updatedAt, status } = (read ?? {}) as MadeOn
-    return { stamp: stampOf(read, shape), updatedAt, status }
+    const compared = status && config.record?.statusOf ? { ...(read as object), status: config.record.statusOf(status) } : read
+    return { stamp: stampOf(compared, shape, config.record?.heldAs), updatedAt, status }
   }
-  /** The record as the form's load just read it. */
+  /** The record as the form's load just read it, or as the answer of its own save gave it (then before `markSaved()`). */
   function noteRead(read: unknown) {
     raw = read
   }
@@ -230,7 +237,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
     changed.value = null
     showsKept.value = false
   }
-  const howChanged = (on: MadeOn | undefined, now: MadeOn) => (on?.status === 'draft' && now.status !== 'draft' ? 'issued' : 'changed')
+  const howChanged = (on: MadeOn | undefined, now: MadeOn): HowKept => (!on?.stamp ? 'unknown' : on?.status === 'draft' && now.status !== 'draft' ? 'issued' : 'changed')
 
   /**
    * May the form be written over its record? A kept edit asks the record first, each time: changed since the edit was
@@ -248,14 +255,17 @@ export function usePendingChanges(config: PendingChangesConfig) {
     return false
   }
   /** Reads the record as it is now under the person's edit, which stays on the screen and is still the kept entry's. */
-  async function showBeside(how: 'changed' | 'issued') {
+  async function showBeside(how: HowKept) {
     const mine = copyOf(config.getFormData())
     const keptAs = { initialSnapshot, restoredEntryId, madeOn }
+    const entry = restoredEntryId ? store.getById(restoredEntryId) : undefined
     await config.record!.load()
     if (mine) config.setFormData(mine)
     ;({ initialSnapshot, restoredEntryId, madeOn } = keptAs)
     showsKept.value = true
-    changed.value = how
+    // #1815: a draft movement booked meanwhile goes by its own rule from here (`ownRule`), which has its own notice.
+    if (!config.record!.ownRule?.()) changed.value = how
+    else if (entry) config.record!.keptBack?.(entry)
     tick.value++
   }
   function goOnWithMine() {
@@ -301,11 +311,13 @@ export function usePendingChanges(config: PendingChangesConfig) {
       store.remove(restoredEntryId)
       restoredEntryId = null
     }
-    // Saved by this form: what it was read as is no longer what is stored, until it is read again.
+    // Saved by this form: what it was read as is no longer what is stored. A form that stays open hands over the save's
+    // answer (`noteRead`), else the next edit it keeps knows nothing of the record it was made on (#1815).
     madeOn = undefined
     changed.value = null
     showsKept.value = false
     snapshot()
+    readTaken()
     recordLoaded()
   }
 
@@ -327,6 +339,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
     snapshot()
     readTaken()
     recordLoaded()
+    restoreLate()
   }
 
   /**
@@ -374,6 +387,19 @@ export function usePendingChanges(config: PendingChangesConfig) {
       config.setFormData({ ...config.getFormData(), ...edits })
     }
     recordLoaded()
+    restoreLate()
+  }
+
+  // #1815: the record did not load when the kept edit was to go over it. Once it has (Retry), the edit does.
+  let restoreWaits = false
+  function restoreLate() {
+    if (!restoreWaits) return
+    restoreWaits = false
+    // After what the form's load still does once this has resolved.
+    setTimeout(() => {
+      const entry = keptEntry(route.query.restore)
+      if (entry && !isDirty() && tryRestore()) config.record?.keptBack?.(entry)
+    }, 0)
   }
 
   // Restore from pending changes if ?restore= query param
@@ -382,7 +408,10 @@ export function usePendingChanges(config: PendingChangesConfig) {
     if (!entry) return false
     // #1808: a stored record is read first, and the edit goes over it: its status, its figures and what may be done with it
     // are the record's own. Not read, the form says why, and the entry stays in the panel.
-    if (config.isEdit() && config.record && recordLoadPending.value) return false
+    if (config.isEdit() && config.record && recordLoadPending.value) {
+      restoreWaits = true
+      return false
+    }
     // A copy (#1801): the form's edits are its own until it is kept again, not the entry's.
     config.setFormData(copyOf(entry.formData) ?? entry.formData)
     // The form holds the person's kept edits, and the views read no record over them: this is its record's load.
@@ -391,7 +420,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
     if (config.isEdit() && config.record && lastRead) {
       showsKept.value = true
       madeOn = entry.record as MadeOn | undefined
-      if (!changedSince(madeOn, entry.capturedAt, lastRead)) madeOn = lastRead
+      if (changedSince(madeOn, lastRead) === false) madeOn = lastRead
       else if (!config.record.ownRule?.()) changed.value = howChanged(madeOn, lastRead)
     }
     // Remove the restore query param silently

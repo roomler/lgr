@@ -673,5 +673,9 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
   `unit/kept-movement`, `unit/kept-document`, e2e `kept-side-by-side.spec.ts`.
   #1808: `ui-shared/composables/kept-record.ts` compares two reads by what the form holds of them (a print, a reservation or an
   article's new name is no change) and by the status; `usePendingChanges` has `unsaved`, `saveFirst` and `mayWrite`;
-  `KeptRecordAlert` says it. 17 forms; the fiscal device's page is the one without. An entry from before has no stamp, so its
-  time decides. Tests: `unit/kept-record`, e2e `kept-is-what-acts.spec.ts`.
+  `KeptRecordAlert` says it. 17 forms; the fiscal device's page is the one without. An entry from before has no stamp.
+  Tests: `unit/kept-record`, e2e `kept-is-what-acts.spec.ts`.
+  #1815: a field the form names differently than the record (`heldAs`: a document's whole discount, an asset's useful life, a
+  journal entry's header) is compared too; a payment is no change; no clock of the computer decides, and an entry that knows
+  nothing of its record says so and shows both; a kept edit goes over its record once Retry has read it; a draft movement
+  booked meanwhile goes by the booked movement's rule. Test: `unit/kept-record-names`.

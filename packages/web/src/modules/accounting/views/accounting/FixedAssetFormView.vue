@@ -444,7 +444,7 @@ const { markSaved, markLoaded, tryRestore, mayWrite, noteRead } = usePendingChan
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
-  record: { load: () => loadFixedAsset(), read: async () => (({ data }) => data.fixedAsset || data)(await httpClient.get(`${orgUrl()}/accounting/fixed-asset/${route.params.id}`)) }, // #1808
+  record: { load: () => loadFixedAsset(), read: async () => (({ data }) => data.fixedAsset || data)(await httpClient.get(`${orgUrl()}/accounting/fixed-asset/${route.params.id}`)), heldAs: { usefulLifeYears: 'usefulLifeMonths' } }, // #1808
 })
 
 const rules = {
