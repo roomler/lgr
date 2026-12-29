@@ -266,6 +266,28 @@ hand, and the built wait for a command in flight, its own look), after the notic
   printing was refused, so the answer is `turn_ended` naming it (#1434 mend 4; section 6, "A kept turn the hub has
   ended").
 
+### The second question of a till with no turn (FR-20.141, B59, #1290)
+
+A till that somebody else installs (the per-machine build) takes no turn. Its installer waits for the shell's word, and
+the shell asks this first. **Built at the hub; no shell asks it yet.**
+
+`{ "step": "confirm", "version": Y, "question": string(16 to 64), "window": … }`: `question` is a name the shell draws
+for this question, and there is no `turn`. The answers are those of section 3, `turn` in them being the question's name.
+
+- `yes`: kept in the rollout's record (`yeses`) by that name. Asked again by the same name it is the same yes, while it
+  stands: 2 minutes with no `installing`, then `taken_back`. After `installing` it is `stale`: one yes, one installer.
+- `sells`, `server_on_trial`, `receipt_open`, `busy`: as for an install. Nothing is left refused.
+- A new question of the till ends its earlier ones.
+- Its words go on `PUT /self` as a turn's do, the question's name in `turn`: `installing` (acknowledged only while the
+  yes stands; from then nothing but the till's word ends the refusal), `started`, `give_back`. A word of another question
+  is acknowledged and does nothing, but `installing`, which then gets `ack: false`.
+- **An older hub** drops `question` and answers `stale`: no yes, so the installer ends with "try later" while a shell runs.
+
+**Whether the till sells**, on the presence socket: a shell that says `"sells": true` in its `desktop:auth` is sent
+`{ "type": "desktop:sells", "sells": boolean }` at its sign-in and when the answer changes (looked at every 15 seconds).
+An answer the hub cannot read is told as `true`. It only decides which object the shell holds: the question above
+decides the install. An older hub ignores the field and says nothing.
+
 ### A way back that is asked (FR-20.128, #1288)
 
 A person at the till, or an administrator on the Desktops page, sends a till back from the version it runs (`Y`) to the one it

@@ -203,6 +203,15 @@ follows by itself, stands on its Overview until "Open LGR" is pressed, and is pa
 - The server's setup page said "Tills paired with this server: 3" with no till there, since the rows came with the organisation, and its
   warning "No till is paired yet" never came. It counts the tills the server has heard from (`integration/setup-tills-heard.flow.test.ts`).
 
+## A till that somebody else installs asks the hub before its installer goes on: the hub's side (2026-12-29, FR-20.141, B59, #1290)
+
+**The requirement (FR-20.141):** before the installer of a per-machine till closes its shell, the hub has said yes to that
+till's own question, given only while it does not sell and no receipt is open on its devices; from that yes until the till
+says `started`, gives it back, or 2 minutes pass with no `installing`, nothing prints on its devices.
+Built: the question, its words and the word that the till sells (`till-yes-alone.service.ts`, `websocket/desktop.ts`;
+[the protocol](../architecture/the-turn-protocol.md), section 3). **Not built yet:** the shell's end, the installer's own
+action and the start guard's third way. No shell asks it, so nothing changes at a till.
+
 ## A late copy of "the way back was not made" ends no later way back (2026-12-28, FR-20.139, B57, #1724)
 
 **The requirement (FR-20.139):** a till's word that its way back was not made ends the yes it answers and no later one; a word that
