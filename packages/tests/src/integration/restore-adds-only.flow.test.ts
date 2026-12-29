@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun:test'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
@@ -582,6 +582,34 @@ describe('the archive of a year that lacks a paper (#1812)', () => {
     expect(await s.merged(loose)).toEqual(NONE)
     expect(s.names()).toEqual([UNIT, `docs/${OLD}/invoicem_2.pdf`])
     expect(await all()).toEqual(['the first', 'the second', 'the third'])
+    // One that the archive names otherwise is not found in it, though its content is good.
+    writeFileSync(unit, zstdCompressSync(Buffer.from(text.replace(sha('the third'), sha('x')))))
+    const packed = await s.backup()
+    rmSync(join(s.root, 'docs'), { recursive: true })
+    rmSync(join(bundleDir(s.orgId), readdirSync(bundleDir(s.orgId)).find(f => f.includes(NIGHT) && f.endsWith('.files.ndjson.zst'))!))
+    expect((await s.merged(packed)).without).toBe(1)
+    expect(await s.merged(loose)).toEqual(NONE)
+    expect(s.names()).toEqual([UNIT, `docs/${OLD}/invoicem_3.pdf`])
+  })
+
+  it('damaged after its first papers: none of it counts, so all of them come', async () => {
+    const { s, loose, unit, all } = await archived('broken-end')
+    const more = zstdCompressSync(randomBytes(4 * 1024 * 1024))
+    writeFileSync(unit, Buffer.concat([readFileSync(unit), more.subarray(0, 1024 * 1024), Buffer.alloc(1024 * 1024, 0xff), more.subarray(2 * 1024 * 1024)]))
+    expect(await s.merged(loose)).toEqual(NONE)
+    expect(s.names().length).toBe(4)
+    expect(await all()).toEqual(['the first', 'the second', 'the third'])
+  })
+
+  it('a paper that is in it twice, once damaged, is opened from the good one', async () => {
+    const s = await shop('twice')
+    const ids = [await s.store('scan.pdf', 'the same paper', OLD), await s.store('other.pdf', 'the same paper', OLD)]
+    const year = await FiscalYear.create({ orgId: s.orgId, name: '2023', startDate: new Date('2023-01-01'), endDate: new Date('2023-12-31'), status: 'locked' } as any)
+    expect((await archiveFiscalYear(s.orgId, String(year._id))).fileCount).toBe(2)
+    const unit = join(s.root, UNIT)
+    const text = zstdDecompressSync(readFileSync(unit)).toString()
+    writeFileSync(unit, zstdCompressSync(Buffer.from(text.replace(Buffer.from('the same paper').toString('base64'), Buffer.from('the s?me paper').toString('base64')))))
+    expect(await Promise.all(ids.map(s.opens))).toEqual(['the same paper', 'the same paper'])
   })
 
   it('packed again without a paper that was removed: it comes back loose with its row', async () => {
@@ -751,10 +779,11 @@ describe('the safety copies that can be restored (#1812)', () => {
     const dir = join(bundleDir(s.orgId), 'safety')
     mkdirSync(dir, { recursive: true })
     const name = (n: number) => `x-pre-restore-2026-12-0${n}T00-00-00-000Z.ndjson.zst`
-    for (let n = 1; n <= 8; n++) writeFileSync(join(dir, name(n)), 'x')
+    for (let n = 1; n <= 9; n++) writeFileSync(join(dir, name(n)), 'x')
+    await RestoreRun.create({ orgId: s.orgId, mode: 'replace', status: 'incomplete', source: { type: 'run' }, safetyFilename: name(4) } as any)
     for (const [n, status] of [[1, 'completed'], [2, 'running'], [3, 'rolled_back']] as const) await RestoreRun.create({ orgId: s.orgId, mode: 'replace', status, source: { type: 'path', filename: name(n) } } as any)
     await pruneSafety(s.orgId)
-    expect(readdirSync(dir).sort()).toEqual([2, 3, 4, 5, 6, 7, 8].map(name))
+    expect(readdirSync(dir).sort()).toEqual([2, 3, 4, 5, 6, 7, 8, 9].map(name))
   })
 })
 
