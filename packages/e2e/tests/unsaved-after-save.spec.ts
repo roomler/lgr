@@ -36,6 +36,7 @@ async function session() {
 
 type Api = Awaited<ReturnType<typeof session>>
 const idOf = (doc: any) => String(doc?._id || doc?.id)
+// ⚠ A list with a unique name takes it once: what a case saves is a name of its own run (#1805).
 const stamp = () => `${Date.now()}${Math.floor(Math.random() * 1000)}`
 
 async function defaultWarehouseId(api: Api) {
@@ -70,7 +71,7 @@ const cases: FormCase[] = [
       return `/inventory/categories/${idOf(productCategory)}/edit`
     },
     field: { role: 'textbox', label: 'Name' },
-    values: ['E2E Категория saved', 'E2E Категория edited after the save'],
+    values: [`E2E Категория saved ${stamp()}`, 'E2E Категория edited after the save'],
   },
   {
     name: 'inventory count',

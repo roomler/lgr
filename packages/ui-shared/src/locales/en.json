@@ -594,6 +594,11 @@
     "tillUpdating": "This till is updating. Nothing was written and nothing printed; try again in a minute, once it is back.",
     "tillUpdateWaits": "This till waits for its update to be ended. Nothing was written and nothing printed. If it does not sell again within a few minutes, an administrator can release its devices on the Desktops page.",
     "queryTimeout": "This took too long and was stopped. Try again, or narrow what you asked for.",
+    "nameTaken": {
+      "other": "\"{value}\" is already used by another record in {list}. Choose another one.",
+      "deleted": "\"{value}\" is already used by a deleted or inactive record in {list}. Choose another one.",
+      "deletedBack": "\"{value}\" is already used by a deleted or inactive record in {list}. Choose another one, or open that record and make it active again."
+    },
     "noSuchRecord": "Not found: this address names no record. The link it came from may have had none.",
     "apply": "Apply"
   },
@@ -5802,6 +5807,7 @@
       "commitSelected": "Commit {n}",
       "reused": "cached",
       "commitDone": "Booked {n} document | Booked {n} documents",
+      "allowToImport": "Not imported: the booking this file lost to was voided or changed since. If it is to be booked, tick only this file and “Allow duplicates”, and import it.",
       "commitPartial": "Committed {ok}, {fail} failed",
       "parsed": "read directly",
       "parsedHint": "Read from the document layout — no model call",
