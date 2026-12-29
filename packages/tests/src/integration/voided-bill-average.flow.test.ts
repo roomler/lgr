@@ -181,6 +181,11 @@ describe('a purchase bill is voided', () => {
     const w = await shop(100)
     await voidIt(w, await bill(w, [off(w, 10, 30), off(w, -4, 30)]))
     expect(await level(w)).toEqual([100, 2])
+    // Sold from since, so by its own cost alone: 56 at 2.0909 less 10 at 3.00, and 4 more at the 2.0909 they left at.
+    const id = await bill(w, [off(w, 10, 3), off(w, -4, 3)])
+    await sale(w, 50)
+    await voidIt(w, id)
+    expect(await level(w)).toEqual([50, 1.909091])
   })
 
   it('booked before a booking kept what it found: its own cost all the same, and an empty shelf stays as it was left', async () => {
