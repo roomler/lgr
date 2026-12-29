@@ -7,6 +7,8 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { orgYearNow, createTestAccount, createTestContact, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
 import { heldAtPromotion, keepHeld } from 'services/biz/move/promotion-held.service'
 import { captureRejection } from '../helpers/capture-rejection'
+import { stopInTheHandOf } from '../helpers/stop-mid-import'
+import { haltSchedulers, forgetHalt } from 'services/scheduler/registry'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { AuditLog, FencedExport, FencedImportItem, Invoice, Journal, JournalEntry, OrgHome, OrgMove, POSSession, PostingJob, PromotionHeld, Sequence, StockLevel, StockMovement } from 'db/models'
@@ -14,7 +16,7 @@ import { withNumberParts } from 'db/plugins/invoice-number-parts'
 import { forgetAllHomes } from 'db/home/home'
 import { fencedExportPath, fencedExportsOf, receiveFencedChunk, writeFencedExport } from 'services/biz/move/fenced-export.service'
 import { disk } from 'services/biz/move/fenced-files'
-import { bookingOf, fencedImportTick, requestFencedImport, runImportBatch, type Hold } from 'services/biz/move/fenced-import.service'
+import { bookingOf, fencedImportTick, finishRun, requestFencedImport, runImportBatch, type Hold } from 'services/biz/move/fenced-import.service'
 import { receiptBillingState } from 'services/biz/receipt-bill.service'
 import { freezeRefusal, receiptInDoubt } from 'services/biz/cash-register/payment-receipt.service'; import { settleInDoubt } from 'services/biz/cash-register/settle.service'; import { deviceless, finishInterruptedDocuments } from 'api/src/invoicing/lib/cash-register-till'
 
@@ -1285,6 +1287,77 @@ describe('the audited import of a fenced export (FR-20.84)', () => {
       expect(await FencedImportItem.countDocuments({ exportId: w.ex._id })).toBe(w.ex.summary.documents + w.ex.summary.deleted)
       expect(await stockOf(w.oid, w.bolt._id, w.wh._id)).toBe(11)
     }, 120_000)
+  })
+
+  describe('a server that stops in the middle of an import (#1756)', () => {
+    const importOf = async (w: any) => ((await FencedExport.findById(w.ex._id).lean()) as any).import
+    const rowsOf = async (w: any) => (await FencedImportItem.find({ exportId: w.ex._id, coll: 'invoices' }, { docKey: 1 }).lean()).map(r => String(r.docKey))
+
+    it('finishes the sale in hand before it goes, begins no other, lets the import go, and the next process brings the rest in once', async () => {
+      const w = await world()
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      const stop = stopInTheHandOf(w.ids.invoice50, async () => ({
+        said: await rowsOf(w), booked: await StockMovement.countDocuments({ orgId: w.oid, invoiceId: w.ids.invoice50 }), lease: (await importOf(w)).leaseUntil,
+      }))
+      try {
+        const pass = fencedImportTick()
+        const atExit = await stop.ended
+        expect(atExit.booked).toBe(1)
+        expect(atExit.said).toContain(String(w.ids.invoice50))
+        expect(atExit.lease).toBeNull()
+        await pass
+        // Nothing after it, and no failure said of the import or of a sale.
+        expect(await rowsOf(w)).toEqual(atExit.said)
+        expect(await Invoice.countDocuments({ _id: { $in: [w.ids.cashSale, w.ids.paid52] } })).toBe(0)
+        const imp = await importOf(w)
+        expect([imp.state, imp.error, imp.leaseUntil]).toEqual(['running', undefined, null])
+        // A tick that comes all the same begins nothing.
+        await fencedImportTick()
+        expect(await rowsOf(w)).toEqual(atExit.said)
+      } finally {
+        stop.forget()
+      }
+      await runToEnd(w.ex._id)
+      for (const id of [w.ids.invoice50, w.ids.cashSale]) expect(await StockMovement.countDocuments({ orgId: w.oid, invoiceId: id })).toBe(1)
+      expect((await rowsOf(w)).length).toBe(new Set(await rowsOf(w)).size)
+      expect(await stockOf(w.oid, w.ids.newProduct, w.wh._id)).toBe(-3)
+    }, 90_000)
+
+    it('stopped at the import\'s end, it makes no further session\'s entry', async () => {
+      const w = await world()
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      await runToEnd(w.ex._id)
+      const owed = { orgId: w.oid, event: 'pos.session.closed' }
+      expect((await PostingJob.deleteMany(owed)).deletedCount).toBe(1)
+      haltSchedulers()
+      try {
+        expect((await captureRejection(finishRun(w.orgId, w.ex._id, String(w.admin._id))))?.name).toBe('ServerStopsError')
+        expect(await PostingJob.countDocuments(owed)).toBe(0)
+      } finally {
+        forgetHalt()
+      }
+      expect(await finishRun(w.orgId, w.ex._id, String(w.admin._id))).toEqual((await FencedExport.findById(w.ex._id).lean() as any).import.counts)
+    }, 90_000)
+
+    it('stopped between two of the files it puts apart, it leaves them and the import\'s end to the next process', async () => {
+      const w = await world()
+      await requestFencedImport(w.orgId, String(w.ex._id), { id: String(w.admin._id) })
+      const write = disk.write
+      disk.write = async (...a) => { haltSchedulers(); return write(...a) }
+      try {
+        await fencedImportTick()
+        // The first file's bytes were under way: neither its row nor the import's end.
+        expect(await FencedImportItem.countDocuments({ exportId: w.ex._id, coll: 'docfiles' })).toBe(0)
+        const imp = await importOf(w)
+        expect([imp.state, imp.error, imp.leaseUntil]).toEqual(['running', undefined, null])
+      } finally {
+        disk.write = write
+        forgetHalt()
+      }
+      const done = await runToEnd(w.ex._id)
+      expect(existsSync(join(root, 'global', ...w.rel.split('/')))).toBe(true)
+      expect(done.import.error).toBeUndefined()
+    }, 90_000)
   })
 
   it('imports only a received export, of its own org', async () => {

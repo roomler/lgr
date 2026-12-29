@@ -43,7 +43,9 @@ import { AuditLog, FencedExport, FencedImportItem, Invoice, PostingJob, StockMov
 import { assertHomeIsHere, HomeElsewhereError } from 'db/home/home'
 import { withNumberParts } from 'db/plugins/invoice-number-parts'
 import { getRepos } from '../../context.js'
+import { countWork } from '../../background/work-in-flight.js'
 import { logger } from '../../logger/logger.js'
+import { endIfStopping, pieceOfRun, ServerStopsError } from '../../scheduler/registry.js'
 import type { OwedPosting } from '../postings/posting-rules.js'
 import { enqueuePosting, runPosting } from '../postings/posting.service.js'
 import { insertAuditEntries, recordAuditEntry } from '../audit-log.service.js'
@@ -155,7 +157,7 @@ function write<T>(ctx: Pick<Ctx, 'fence'>, fn: (session: ClientSession) => Promi
  * a confirm is one (it lapses by itself), and so is a commit whose answer was lost: called "not booked", the sale may be in the books.
  */
 function saysNothing(e: any): boolean {
-  if (e instanceof ImportLostError || e instanceof MovementClaimedError || e instanceof HomeElsewhereError || e instanceof TransactionContendedError) return true
+  if (e instanceof ImportLostError || e instanceof ServerStopsError || e instanceof MovementClaimedError || e instanceof HomeElsewhereError || e instanceof TransactionContendedError) return true
   if (e?.hasErrorLabel?.('TransientTransactionError') || e?.hasErrorLabel?.('UnknownTransactionCommitResult')) return true
   return /^Mongo(Network|ServerSelection|NotConnected|Pool|ConnectionPool|TopologyClosed|WaitQueue|ClientClosed)/.test(String(e?.name))
 }
@@ -670,6 +672,7 @@ async function namedByTheSite(ctx: Ctx, row: any): Promise<ReadonlySet<string>> 
     batch = []
   }
   for await (const l of fencedLines(sourceOf(row), { docs: new Set(['productcategories', 'products', 'invoices', 'stockmovements']) })) {
+    endIfStopping()
     const doc = fencedDocOf(l, ctx.orgId) as Doc
     if (l.coll === 'invoices') noteListedMovements(doc, listed)
     else if (l.coll === 'stockmovements' && doc.invoiceId && !isListedByItsDocument(doc, listed)) continue
@@ -716,6 +719,11 @@ export async function runImportBatch(row: any, hold: Hold, forMs = IMPORT_TICK_M
   }
   ctx.since = { held: await heldAtPromotion(row.moveId), named: once(() => namedByTheSite(ctx, row)) }
   let processed = 0
+  /** Before each document and each file: whether this process still holds the import, and goes on itself (#1756). */
+  const ask = async () => {
+    endIfStopping()
+    await hold.ask()
+  }
 
   /** Those of one kind with no row yet. A pass cut short left rows past where it stood. */
   const open = async (coll: string, docs: Doc[]) => {
@@ -723,7 +731,7 @@ export async function runImportBatch(row: any, hold: Hold, forMs = IMPORT_TICK_M
     return docs.filter(d => !said.has(keyOf(d._id)))
   }
   const one = async (coll: string, doc: Doc, run: () => Promise<Outcome>) => {
-    await hold.ask()
+    await ask()
     await record(ctx, coll, keyOf(doc._id), await run(), sessionKeyOf(coll, doc), doc)
     processed++
   }
@@ -731,7 +739,10 @@ export async function runImportBatch(row: any, hold: Hold, forMs = IMPORT_TICK_M
   // missing) moved no stock either.
   const listed = once(async () => {
     const out = new Set<string>()
-    for await (const l of fencedLines(path, { docs: new Set(['invoices']) })) if (l.line.includes('"movementIds"')) noteListedMovements(fencedDocOf(l, ctx.orgId), out)
+    for await (const l of fencedLines(path, { docs: new Set(['invoices']) })) {
+      endIfStopping()
+      if (l.line.includes('"movementIds"')) noteListedMovements(fencedDocOf(l, ctx.orgId), out)
+    }
     return out
   })
   /** Documents of one kind: what is here as the export has it is said together, the rest one by one. */
@@ -772,7 +783,7 @@ export async function runImportBatch(row: any, hold: Hold, forMs = IMPORT_TICK_M
    */
   const apart = once(async () => {
     let saidAt = 0
-    const files = await putApart(path, row.sha256, ctx.orgId, hold.ask, async (n) => {
+    const files = await putApart(path, row.sha256, ctx.orgId, ask, async (n) => {
       if (Date.now() - saidAt < SAY_MS) return
       saidAt = Date.now()
       await hold.apart(n)
@@ -810,9 +821,9 @@ export async function runImportBatch(row: any, hold: Hold, forMs = IMPORT_TICK_M
     let n = phase === from.phase ? from.n : 0
     let skip = n
     let chunk: LeftItem[] = []
-    const flush = async (): Promise<boolean> => {
+    const flush = () => pieceOfRun('fenced', async (): Promise<boolean> => {
       if (chunk.length) {
-        await hold.ask()
+        await ask()
         const docs = chunk as Array<{ kind: 'doc'; coll: string; doc: Doc }>
         if (last) await judge(chunk)
         else if (!(files ? await bringFiles(docs) : await bring(docs[0]!.coll, docs.map(d => d.doc)))) return false
@@ -821,8 +832,9 @@ export async function runImportBatch(row: any, hold: Hold, forMs = IMPORT_TICK_M
         await hold.stand({ phase, n })
       }
       return Date.now() <= until
-    }
+    })
     for await (const l of fencedLines(path, last ? { docs: OTHERS, deleted: true } : { docs: new Set(PHASES[phase]!) })) {
+      endIfStopping()
       if (skip-- > 0) continue
       // One kind at a time, but for the rows of files.
       if (chunk.length >= CHUNK || (!last && !files && chunk.length && chunk[0]!.coll !== l.coll)) if (!(await flush())) return { processed, finished: false }
@@ -854,6 +866,7 @@ export async function finishRun(orgId: string, runId: ObjectId, by: string, held
   }
   const say = (s: any, reason: string, detail: string) => write(held, session => FencedImportItem.updateOne({ _id: s._id }, { $set: { reason, detail: detail.slice(0, 2000) } }, { session }))
   for (const s of sessions) {
+    endIfStopping()
     const its = sales.get(s.docKey)
     if (s.reason === 'same_id') {
       // ⚠ It was open here when the server was lost: nobody makes its entry again, and its totals lack what came in since.
@@ -936,12 +949,18 @@ export async function fencedImportTick(now = new Date(), forMs = IMPORT_TICK_MS)
       return r.processed
     }
     await dropApart(sourceOf(row))
-    const counts = await finishImport(row, hold, ours)
+    const counts = await pieceOfRun('fenced', () => finishImport(row, hold, ours))
     logger.warn({ ...about, counts }, 'Fenced import: what the replaced server did after the cutoff is in the books, the rest listed for a person')
     return r.processed + 1
   } catch (e: any) {
     if (e instanceof ImportLostError) {
       logger.warn(about, 'Fenced import: another process went on with it')
+      return 0
+    }
+    if (e instanceof ServerStopsError) {
+      // Let go of at once: the next process, or another that runs, goes on where this one stood.
+      await countWork('import', 'fenced', () => FencedExport.updateOne(ours, { $set: { 'import.leaseUntil': null } }))
+      logger.info(about, 'Fenced import: this server stops; the next one goes on with it')
       return 0
     }
     // A movement somebody confirms just now, a file that is unpacked again: nothing is wrong with the export, and nothing is said.
