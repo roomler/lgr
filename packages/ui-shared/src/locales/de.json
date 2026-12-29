@@ -4311,7 +4311,8 @@
       "mine": "Ihre",
       "now": "Jetzt gespeichert",
       "keepMine": "Mit meiner weitermachen",
-      "showStored": "Gespeichertes zeigen (meine bleibt unter „Ausstehende Änderungen“)"
+      "showStored": "Gespeichertes zeigen",
+      "stays": "Wenn Sie das Gespeicherte ansehen, wartet Ihre unter „Ausstehende Änderungen“ auf Sie."
     },
     "bookedEdit": {
       "action": "Bearbeiten",

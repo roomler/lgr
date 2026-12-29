@@ -4311,7 +4311,8 @@
       "mine": "Yours",
       "now": "Stored now",
       "keepMine": "Go on with mine",
-      "showStored": "Show what is stored (mine stays under Pending Changes)"
+      "showStored": "Show what is stored",
+      "stays": "If you look at what is stored, yours waits for you under Pending Changes."
     },
     "bookedEdit": {
       "action": "Edit",

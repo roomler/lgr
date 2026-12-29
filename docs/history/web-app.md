@@ -359,3 +359,23 @@ never applied (`tryRestore` runs on mount).
   was typed waits in the panel.
 - Tests: `unit/kept-document.test.ts`, `unit/pending-changes-guard.test.ts`, `unit/record-view-key.test.ts`,
   `unit/module-manifests.test.ts`, `e2e/tests/kept-document.spec.ts`.
+
+## Unsaved work is not lost in silence (#1801, FR-31.25, 2026-12-29)
+
+- A second new invoice left for the Pending Changes panel took the place of the first, whose lines were gone; so did a second
+  edit of one record. Now each stands beside the others, named by its number, its party, its first article and its time, with
+  its kind in the person's language. One opened and left again takes its own place.
+- „+ New" and the document's type buttons dropped a new document that was typed into. They ask as every leave does, and never
+  over a form nobody typed into: what an invoice, a copy, an article, the next number or the warehouse filled in is its start,
+  also when it is left while it still fills itself in. What was typed before that filling ended counts as typed.
+- The panel holds fifty (it held twenty, and the oldest went unsaid). It says how many it holds. When it is full, or the
+  browser stores no more, the person is asked, also one who chose not to be asked again: the dialog names what goes, and Cancel
+  drops nothing. A tab that closes cannot ask in our words, so it goes one over; where nothing is stored, the browser asks.
+- The panel's entry for the document that is on the page already leaves the page as it is: opened over itself it stood in the
+  panel twice, and could be saved twice. An entry is a copy: the form's edits are not in it until it is kept again.
+- A document's print note and its companions' note are kept with it. A stored document's kept edit is saved before it is issued,
+  printed or sent: the stored figures were used under the ones on the screen.
+- The booked movement's edit: `docs/history/warehouse.md`.
+- Entries kept before this open as they did.
+- Tests: `unit/pending-changes-guard.test.ts`, `unit/form-composables.test.ts`, `unit/kept-preview.test.ts`,
+  `unit/kept-document.test.ts`, `e2e/tests/kept-side-by-side.spec.ts`.

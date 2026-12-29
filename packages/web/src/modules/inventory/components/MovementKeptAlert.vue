@@ -17,6 +17,7 @@
       <v-btn v-if="changed && mayKeep" size="small" variant="outlined" data-testid="movement-kept-mine" @click="$emit('mine')">{{ $t('warehouse.keptEdit.keepMine') }}</v-btn>
       <v-btn size="small" variant="outlined" data-testid="movement-kept-stored" @click="$emit('stored')">{{ $t('warehouse.keptEdit.showStored') }}</v-btn>
     </div>
+    <div class="text-caption mt-2">{{ $t('warehouse.keptEdit.stays') }}</div>
   </v-alert>
 </template>
 
@@ -61,5 +62,10 @@ function show(d: Difference, value: string | number | null): string {
 <style scoped>
 .kept-differences {
   background: transparent;
+}
+/* A phone's width: three columns, and a word longer than its own breaks. */
+.kept-differences :is(th, td) {
+  padding: 4px 6px !important;
+  overflow-wrap: anywhere;
 }
 </style>

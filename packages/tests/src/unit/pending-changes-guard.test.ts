@@ -572,6 +572,30 @@ describe('unsaved work is not lost in silence (#1801)', () => {
     h.unmount()
   })
 
+  it('left while a load is still writing: its values are no edit, and what was typed before it is', async () => {
+    for (const typed of [false, true]) {
+      const h = await openForm('/items/new')
+      const rest = deferred<void>()
+      if (typed) h.form.name = 'Typed'
+      const loading = h.guard.markLoaded(async () => { h.form.code = 'PREFILLED'; await rest.promise })
+      await settle()
+      expect([h.guard.isDirty(), hasUnsavedWork()]).toEqual([typed, typed])
+      expect(await h.leave('cancel')).toEqual({ asked: typed, left: !typed })
+      rest.resolve()
+      await loading
+      expect(h.guard.isDirty()).toBe(typed)
+      h.unmount()
+    }
+  })
+
+  it('a load that fails half way leaves the guard on', async () => {
+    const h = await openForm('/items/new')
+    await captureRejection(h.guard.markLoaded(async () => { throw new Error('down') }))
+    h.form.name = 'Typed'
+    expect(h.guard.isDirty()).toBe(true)
+    h.unmount()
+  })
+
   it('„+ New" over a kept one opened again and left as it was opens a new one, unasked, and the entry stays', async () => {
     localStorage.setItem('lgr_pending_changes_no-org_anon', JSON.stringify([{ ...stored(1)[0], formData: { name: 'Kept', code: '', lines: [] } }]))
     const h = await openForm('/items/new?restore=k1')

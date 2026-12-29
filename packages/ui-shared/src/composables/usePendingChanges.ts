@@ -118,7 +118,12 @@ export function usePendingChanges(config: PendingChangesConfig) {
   // moves in and out of a restored form without losing it; kept again, the form takes this entry's place, and no other's.
   let restoredEntryId: string | null = null
 
+  // While a load writes its values, whether something was typed before it began; null: no load is writing. A prefill that
+  // had written its lines and still waited for their stock was asked about, though nobody had typed (#1801).
+  let writing: boolean | null = null
+
   function isDirty(): boolean {
+    if (writing !== null) return writing
     if (initialSnapshot === null) return false
     try {
       return JSON.stringify(config.getFormData()) !== initialSnapshot
@@ -211,12 +216,26 @@ export function usePendingChanges(config: PendingChangesConfig) {
     // The record as it is stored takes the place of a kept entry (a cancelled edit, a reload): the entry stays in the panel,
     // and a save from here is not its save (#1801).
     if (apply) restoredEntryId = null
-    if (apply) await apply()
-    // The watchers the loaded values set off run first: what they settle is part of the load.
-    await nextTick()
     const edits = before && clean ? editsSince(before, clean) : null
+    if (apply) writing = edits !== null
+    try {
+      if (apply) await apply()
+      // The watchers the loaded values set off run first: what they settle is part of the load.
+      await nextTick()
+    } finally {
+      writing = null
+    }
     snapshot()
-    if (edits) config.setFormData({ ...config.getFormData(), ...edits })
+    if (edits && clean && initialSnapshot !== null) {
+      // A field the load did not write still holds what was typed: its clean value is the one before (#1801). Taken as
+      // loaded, a text typed while a new document filled itself in was dropped on leaving without a word.
+      const loaded = JSON.parse(initialSnapshot)
+      for (const key of Object.keys(edits)) {
+        if (JSON.stringify(loaded[key]) === JSON.stringify(edits[key])) loaded[key] = clean[key]
+      }
+      initialSnapshot = JSON.stringify(loaded)
+      config.setFormData({ ...config.getFormData(), ...edits })
+    }
     recordLoaded()
   }
 
