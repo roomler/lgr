@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestFiscalYear } from '../helpers/factories'
+import { captureRejection } from '../helpers/capture-rejection'
 import { config } from 'config'
 import { ArchiveUnit, DocFile, FiscalYear } from 'db/models'
 import {
@@ -401,5 +402,48 @@ describe('un-archiving', () => {
     // rewritten every file in a year, with no way back if the PV write was wrong.
     const unit: any = await ArchiveUnit.findById(out.unitId).lean().exec()
     expect(existsSync(join(orgArchiveDir(String(orgId)), unit.filename))).toBe(true)
+  })
+})
+
+describe('an archive that cannot be read or written fails what asked for it, and nothing else', () => {
+  const fileOf = (orgId: unknown, fy: any) => join(orgArchiveDir(String(orgId)), `lgr-archive-${fy.name.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 80)}-${fy._id}.ndjson.zst`)
+
+  it('its file is gone: the document and the un-archiving say so', async () => {
+    const org = await createTestOrg(); const user = await createTestUser(org._id)
+    const fy: any = await lockedYear(org._id)
+    const doc = await docWithBytes(org._id, user._id, { docDate: '2022-03-04', name: 'a.pdf', content: 'one' })
+    const out = await archiveFiscalYear(String(org._id), String(fy._id), { now: NOW } as any)
+    expect(existsSync(fileOf(org._id, fy))).toBe(true)
+    rmSync(fileOf(org._id, fy))
+    for (const open of [() => resolveDownload(String(org._id), String(doc._id)), () => unarchiveUnit(String(org._id), out.unitId)]) {
+      expect((await captureRejection(open())).message).toContain('is not on this server')
+    }
+    // An error that nobody met would come now.
+    await Bun.sleep(50)
+    expect((await DocFile.findById(doc._id).lean())!.archived).toBe(true)
+  })
+
+  it('its file cannot be written: the year is not archived, and its papers stay', async () => {
+    const org = await createTestOrg(); const user = await createTestUser(org._id)
+    const fy: any = await lockedYear(org._id)
+    const doc = await docWithBytes(org._id, user._id, { docDate: '2022-03-04', name: 'a.pdf', content: 'one' })
+    mkdirSync(fileOf(org._id, fy), { recursive: true })
+    const out: any = await archiveFiscalYear(String(org._id), String(fy._id), { now: NOW } as any).catch(e => ({ status: 'failed', thrown: e.message }))
+    expect(out.status).toBe('failed')
+    await Bun.sleep(50)
+    expect(existsSync(doc.currentPath)).toBe(true)
+  })
+
+  it('a very long name, and two that differ only in Cyrillic letters, are three archives', async () => {
+    const org = await createTestOrg(); const user = await createTestUser(org._id)
+    const names = ['Я'.repeat(300), 'Първа', 'Втора']
+    const docs = []
+    for (const [i, name] of names.entries()) {
+      const y = 2020 + i
+      const fy = await createTestFiscalYear(org._id, { name, startDate: new Date(`${y}-01-01`), endDate: new Date(`${y}-12-31`), status: 'locked' } as any)
+      docs.push(await docWithBytes(org._id, user._id, { docDate: `${y}-03-04`, name: `${y}.pdf`, content: `paper of ${y}` }))
+      expect(await archiveFiscalYear(String(org._id), String(fy._id), { now: NOW } as any)).toMatchObject({ status: 'packed', fileCount: 1 })
+    }
+    for (const [i, d] of docs.entries()) expect(readFileSync((await resolveDownload(String(org._id), String(d._id)))!.path!, 'utf8')).toBe(`paper of ${2020 + i}`)
   })
 })

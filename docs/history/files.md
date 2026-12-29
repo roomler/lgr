@@ -383,7 +383,7 @@ The off-site backup destination (FR-13.48–13.59) writes to exactly one folder 
 the connected Drive and nothing beside it:
 
     LGR/Backups/<org slug>/<kind>/lgr-<slug>-<kind>-<date>.ndjson.zst.sealed
-    LGR/Archive/<org slug>/<fiscal year>/lgr-archive-<year>.ndjson.zst.sealed
+    LGR/Archive/<org slug>/<fiscal year>/lgr-archive-<year>-<its id>.ndjson.zst.sealed
 
 ⚠ The SECTION sits above the org. Backups and archives rotate on completely
 different rules — 14 kept generations against a ten-year legal retention (ЗСч
