@@ -357,6 +357,12 @@ describe('no night goes for nothing', () => {
     expect(d.free() / U).toBeGreaterThanOrEqual(100 + 21)
   })
 
+  it('between two looks at the margin a night goes for what is written, never for the margin', async () => {
+    const { s, write } = await settled('off-step', 1, 1, 4.3)
+    await write(5)
+    expect(s.nights().length).toBe(13)
+  })
+
   it('what fills the disk meanwhile past what they can give costs none, and the night fails', async () => {
     const { s, d } = await settled('filled', 1, 20, 50)
     const room = (await roomForBackup(s.id, { kind: 'full', olderGiveWay: true, making: { day: day(15), suffix: '' } }))!
