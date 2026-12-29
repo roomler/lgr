@@ -109,6 +109,7 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   getPreviewFields: () => [
     { label: t('accounting.fromCurrency'), value: form.value.fromCurrency || '' },
     { label: t('accounting.toCurrency'), value: form.value.toCurrency || '' },
+    { label: t('common.date'), value: form.value.date || '' },
   ],
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,

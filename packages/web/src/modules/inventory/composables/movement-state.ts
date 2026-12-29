@@ -61,3 +61,12 @@ export function movementStateOf(detail: StockMovementDetail, who: MovementViewer
 export function partyChanged(state: MovementState, contactId: string | null | undefined): boolean {
   return !!state.movesParty && (contactId || '') !== (state.contactId || '')
 }
+
+/** FR-22.31a, FR-22.61: why no bill or invoice can be made from the movement, in the words of the page; '' when nothing says so. */
+export function notDocumentText(t: (key: string, named: Record<string, string>) => string, kind: 'notBillable' | 'notInvoiceable', state: MovementState): string {
+  const why = state[kind]
+  if (!why) return ''
+  // A voided document names itself; one that is gone has nothing to name.
+  if (why.code === (kind === 'notBillable' ? 'receipt_not_billable' : 'dispatch_not_invoiceable') && !why.number) return t(`warehouse.${kind}.orphan`, {})
+  return t(`warehouse.${kind}.${why.code}`, { number: why.number || '' })
+}

@@ -4306,6 +4306,15 @@
       "reversedBy": "This movement was reverted by",
       "reversalOf": "This movement reverts"
     },
+    "keptEdit": {
+      "changed": "{number} was changed after you made this edit. What you see here is yours, and it is not saved. This is where the two differ:",
+      "unsaved": "What you see here is your unsaved edit. {number} itself is unchanged.",
+      "mine": "Yours",
+      "now": "Stored now",
+      "keepMine": "Go on with mine",
+      "showStored": "Show what is stored",
+      "stays": "If you look at what is stored, yours waits for you under Pending Changes."
+    },
     "bookedEdit": {
       "action": "Edit",
       "hint": "Change this completed movement. Saving books it again, under the same number.",
@@ -5271,8 +5280,42 @@
     "hoursAgo": "{n}h ago",
     "daysAgo": "{n}d ago",
     "leaveTitle": "Unsaved changes",
-    "leaveBody": "You have unsaved changes. They will be saved under \"Pending Changes\" and you can come back to them anytime via the bell icon in the top bar.",
-    "dontShowAgain": "Don't show this again"
+    "leaveBody": "You have unsaved changes. They will be kept under \"Pending Changes\", and you can come back to them anytime from the icon in the top bar.",
+    "dontShowAgain": "Don't show this again",
+    "holds": "{n} of {max}",
+    "full": "The list is full: {n} of {max}. When you leave another form unsaved, the oldest entry goes. You are asked first.",
+    "leaveFull": "You have unsaved changes, and the list of pending changes is full. To keep these, this goes from it:",
+    "leaveFullHow": "Cancel to stay here, and save this or remove something from the list.",
+    "leaveLost": "You have unsaved changes, and this browser has no room to keep them. If you leave now, they are lost. Cancel to stay here and save them.",
+    "leaveWithout": "Leave without them",
+    "kinds": {
+      "account": "Account",
+      "bankAccount": "Bank account",
+      "cashSale": "Cash sale",
+      "category": "Category",
+      "contact": "Contact",
+      "creditNote": "Credit note",
+      "debitNote": "Debit note",
+      "employee": "Employee",
+      "exchangeRate": "Exchange rate",
+      "fixedAsset": "Fixed asset",
+      "internal_order": "Customer order",
+      "inventoryCount": "Inventory count",
+      "journalEntry": "Journal entry",
+      "offer": "Offer",
+      "order": "Supplier order",
+      "payrollRun": "Payroll run",
+      "posDevice": "Fiscal device",
+      "product": "Product",
+      "proformaInvoice": "Proforma",
+      "purchaseCreditNote": "Supplier credit note",
+      "purchaseDebitNote": "Supplier debit note",
+      "purchaseInvoice": "Purchase invoice",
+      "salesInvoice": "Sales invoice",
+      "stockMovement": "Stock movement",
+      "timesheet": "Timesheet",
+      "warehouse": "Warehouse"
+    }
   },
   "reporting": {
     "export": {

@@ -100,6 +100,7 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   icon: 'mdi-clock-outline',
   getFormData: () => ({ ...form.value }),
   getPreviewFields: () => [
+    { label: t('payroll.employee'), value: employees.value.find(e => e._id === form.value.employeeId)?.name || '' },
     { label: t('common.date'), value: form.value.date || '' },
     { label: t('payroll.hoursWorked'), value: String(form.value.hoursWorked || 0) },
   ],

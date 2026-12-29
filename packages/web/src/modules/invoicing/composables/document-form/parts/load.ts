@@ -22,7 +22,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     config, t, route, showSuccess, feedback, baseCurrency, defaultVatRate, isEdit, warehouses,
     invoiceStatus, invoiceNumber, invoiceData, peekedNumber, docTaxRate, userDefaultWarehouseId, loadUserDefaultWarehouse,
     form, emptyLine, rememberedPaymentMethod, markLoaded, tryRestore, grColumnsVisible, printNote, companionNote,
-    companionNumbers, deliveryState, noteLoaded,
+    companionNumbers, deliveryState, noteLoaded, showsKept,
   } = s
   const { filledFormLines, syncDocLevelFromLines, onDocWarehouseChange, seedPlaceOfDeal } = lines
   const { seedUnseededLines, fetchGRCategories } = gr
@@ -144,6 +144,9 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     // Here, and not with the form's other fields: a restore brings back a form kept before it had this one (#1784).
     form.documentDiscount = wholeDiscountOf(inv)
     form.invoiceDiscount = null
+    // The same: an entry kept before #1801 has no notes of its own.
+    printNote.value = inv.printNote || ''
+    companionNote.value = inv.companionNote || ''
   }
 
   /**
@@ -196,9 +199,6 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
         form.exchangeRate = inv.exchangeRate || 1
         form.paymentMethod = inv.paymentMethod || config.paymentMethodDefault
         form.notes = inv.notes || ''
-        // The print note is stored with the document, so it comes back on every later print.
-        printNote.value = inv.printNote || ''
-        companionNote.value = inv.companionNote || ''
         companionNumbers.value = { certificate: inv.certificateNumber || '', ppprotocol: inv.ppProtocolNumber || '' }
         deliveryState.value = { deliveryStatus: inv.deliveryStatus || 'none', deliveryCount: inv.deliveryCount || 0, certificateCount: inv.certificateCount || 0 }
         form.terms = inv.terms || ''
@@ -254,6 +254,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       // #1391: a stored document restored from the panel reads its state first (`readRecordState`).
       if (isEdit.value && route.query.restore && !(await readRecordState())) return
       if (tryRestore()) {
+        showsKept.value = isEdit.value
         takeKept()
         keptFromNote.value = !isEdit.value && !config.showRelatedInvoice && !!form.relatedInvoiceId
         if (!isEdit.value) void fetchPeekedNumber() // as a new document's own start does

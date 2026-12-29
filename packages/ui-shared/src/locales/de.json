@@ -4306,6 +4306,15 @@
       "reversedBy": "Diese Bewegung wurde zurückgenommen mit",
       "reversalOf": "Diese Bewegung nimmt zurück:"
     },
+    "keptEdit": {
+      "changed": "{number} wurde geändert, nachdem Sie diese Bearbeitung gemacht haben. Sie sehen hier Ihre, und sie ist nicht gespeichert. Hier unterscheiden sich die beiden:",
+      "unsaved": "Sie sehen hier Ihre nicht gespeicherte Bearbeitung. {number} selbst ist unverändert.",
+      "mine": "Ihre",
+      "now": "Jetzt gespeichert",
+      "keepMine": "Mit meiner weitermachen",
+      "showStored": "Gespeichertes zeigen",
+      "stays": "Wenn Sie das Gespeicherte ansehen, wartet Ihre unter „Ausstehende Änderungen“ auf Sie."
+    },
     "bookedEdit": {
       "action": "Bearbeiten",
       "hint": "Diese abgeschlossene Bewegung ändern. Beim Speichern wird sie unter derselben Nummer neu gebucht.",
@@ -5272,7 +5281,41 @@
     "daysAgo": "vor {n}T",
     "leaveTitle": "Ungespeicherte Änderungen",
     "leaveBody": "Sie haben ungespeicherte Änderungen. Diese werden unter \"Ausstehende Änderungen\" gespeichert und sind jederzeit über das Glockensymbol in der oberen Leiste erreichbar.",
-    "dontShowAgain": "Diese Meldung nicht mehr anzeigen"
+    "dontShowAgain": "Diese Meldung nicht mehr anzeigen",
+    "holds": "{n} von {max}",
+    "full": "Die Liste ist voll: {n} von {max}. Wenn Sie ein weiteres Formular ungespeichert verlassen, entfällt der älteste Eintrag. Sie werden vorher gefragt.",
+    "leaveFull": "Sie haben ungespeicherte Änderungen, und die Liste der ausstehenden Änderungen ist voll. Damit diese bleiben, entfällt daraus:",
+    "leaveFullHow": "Mit „Abbrechen“ bleiben Sie hier und können speichern oder etwas aus der Liste entfernen.",
+    "leaveLost": "Sie haben ungespeicherte Änderungen, und dieser Browser hat keinen Platz dafür. Wenn Sie jetzt gehen, sind sie verloren. Mit „Abbrechen“ bleiben Sie hier und können sie speichern.",
+    "leaveWithout": "Ohne sie verlassen",
+    "kinds": {
+      "account": "Konto",
+      "bankAccount": "Bankkonto",
+      "cashSale": "Barverkauf",
+      "category": "Kategorie",
+      "contact": "Kontakt",
+      "creditNote": "Gutschrift",
+      "debitNote": "Lastschrift",
+      "employee": "Mitarbeiter",
+      "exchangeRate": "Wechselkurs",
+      "fixedAsset": "Anlagegut",
+      "internal_order": "Kundenauftrag",
+      "inventoryCount": "Inventur",
+      "journalEntry": "Buchungssatz",
+      "offer": "Angebot",
+      "order": "Lieferantenbestellung",
+      "payrollRun": "Lohnlauf",
+      "posDevice": "Kassengerät",
+      "product": "Produkt",
+      "proformaInvoice": "Proforma",
+      "purchaseCreditNote": "Eingangsgutschrift",
+      "purchaseDebitNote": "Eingangslastschrift",
+      "purchaseInvoice": "Eingangsrechnung",
+      "salesInvoice": "Ausgangsrechnung",
+      "stockMovement": "Lagerbewegung",
+      "timesheet": "Zeiterfassung",
+      "warehouse": "Lager"
+    }
   },
   "reporting": {
     "export": {

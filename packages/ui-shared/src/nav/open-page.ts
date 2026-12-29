@@ -2,6 +2,8 @@ import { loadRouteLocation, parseQuery, type Router } from 'vue-router'
 import { APP_NAV_META, type PageDef } from './page-registry'
 import { ref } from 'vue'
 import { goTo, routerPathFor } from './navigate'
+import { openingAfresh } from './record-view-key'
+import { formHoldsWork } from '../session/switch-guards'
 import type { PendingChangeEntry } from '../stores/pending-changes.types'
 
 export { routerPathFor } from './navigate'
@@ -74,14 +76,27 @@ function leafView(route: RouteLike): unknown {
 export const viewKey = ref(0)
 
 /**
+ * Move to `address`, whose view is the one on screen, and mount it afresh. The form on it asks first, as on any leave
+ * (#1801): refused, nothing moves. The address may be the one the page is on already: `force` has the guards asked all
+ * the same, and `replace` leaves no second step in the browser's history.
+ */
+export async function openAfresh(address: string, router: Router): Promise<void> {
+  const { path, query, hash, fullPath } = router.resolve(address)
+  const again = fullPath === router.currentRoute.value.fullPath
+  const failure = await openingAfresh(fullPath, () => router.push({ path, query, hash, force: again, replace: again }))
+  if (!failure) viewKey.value++
+}
+
+/**
  * Open a registry page from wherever the person is (★, „+ Нов", a favourite tile).
  *
  * It is a router push, with no page load: one SPA serves every page (FR-24.21).
  *
  * A target that renders the SAME view component as the current route (from /invoices/123/edit to
  * /invoices/new) is a push too, followed by a remount (`viewKey`): Vue Router keeps the component
- * instance, so the "new" form would otherwise go on showing the document that was open. The form's
- * leave guard has already put any unsaved edits under Pending changes. It used to be a page load,
+ * instance, so the "new" form would otherwise go on showing the document that was open. The form asks
+ * about its unsaved edits first, from a new document to a new one too (#1801), and on the address it is
+ * already on: „+ Нов" over a new invoice that was typed into starts another. It used to be a page load,
  * which drops the till's printer (FR-24).
  */
 export async function openPage(page: PageDef, router?: Router | null): Promise<void> {
@@ -90,13 +105,11 @@ export async function openPage(page: PageDef, router?: Router | null): Promise<v
     try {
       const target = router.resolve(inHere)
       const current = router.currentRoute.value
-      if (target.fullPath === current.fullPath) return
+      if (target.fullPath === current.fullPath && !formHoldsWork()) return
       if (target.matched.length) {
         await loadRouteLocation(target)
-        const sameView = leafView(target) === leafView(current)
-        const failure = await router.push(target.fullPath)
-        // Refused (a leave guard said cancel) or redundant: nothing to remount.
-        if (sameView && !failure) viewKey.value++
+        if (leafView(target) === leafView(current)) await openAfresh(target.fullPath, router)
+        else await router.push(target.fullPath)
         return
       }
     } catch {

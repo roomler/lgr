@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'bun:test'
 import { Vue, Pinia, memoryStorage, settle } from '../helpers/vue-harness'
-import { usePendingChangesStore } from 'ui-shared/stores/pending-changes.store'
+import { MAX_ENTRIES, usePendingChangesStore } from 'ui-shared/stores/pending-changes.store'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
 import { useContactSearch } from 'ui-shared/composables/useContactSearch'
 import { useGridNavigation } from 'ui-shared/composables/useGridNavigation'
@@ -27,27 +27,67 @@ const entry = (over: Record<string, any> = {}) => ({
 describe('the pending-changes store', () => {
   beforeEach(() => { localStorage.clear() })
 
-  it('keeps one entry per record, and one new record per kind', () => {
+  // #1801: a second new invoice took the place of the first, whose lines were gone without a word.
+  it('keeps every entry beside the others: two new ones of a kind, and two of a record', () => {
     const s = freshStore()
     s.load('o1', 'u1')
     s.capture(entry({ formData: { name: 'a' } }))
     s.capture(entry({ formData: { name: 'b' } }))
-    s.capture(entry({ entityId: 'w2' }))
     s.capture(entry({ mode: 'create', entityId: undefined, formData: { name: 'n1' } }))
     s.capture(entry({ mode: 'create', entityId: undefined, formData: { name: 'n2' } }))
     expect(s.entries.map((e) => [e.mode, e.entityId, e.formData.name])).toEqual([
-      ['create', undefined, 'n2'], ['edit', 'w2', 'x'], ['edit', 'w1', 'b'],
+      ['create', undefined, 'n2'], ['create', undefined, 'n1'], ['edit', 'w1', 'b'], ['edit', 'w1', 'a'],
     ])
     expect(s.entries.every((e) => e.orgId === 'o1' && e.userId === 'u1')).toBe(true)
   })
 
-  it('keeps the newest twenty', () => {
+  it('an entry takes the place of the one its form came from, and of no other', () => {
     const s = freshStore()
     s.load('o1', 'u1')
-    for (let i = 0; i < 25; i++) s.capture(entry({ entityId: `w${i}` }))
-    expect(s.count).toBe(20)
-    expect(s.entries[0].entityId).toBe('w24')
-    expect(s.entries.at(-1)!.entityId).toBe('w5')
+    const [a, b, c] = ['a', 'b', 'c'].map((name) => s.capture(entry({ formData: { name } })))
+    const again = s.capture(entry({ formData: { name: 'b2' } }), { from: b })
+    expect(s.entries.map((e) => e.id)).toEqual([again!, c!, a!])
+    // The entry a move opens stays, though the form came from it.
+    s.capture(entry({ formData: { name: 'a2' } }), { from: a, beside: a! })
+    expect(s.entries.map((e) => e.formData.name)).toEqual(['a2', 'b2', 'c', 'a'])
+  })
+
+  it('is a copy: what the form changes afterwards is not in it', () => {
+    const s = freshStore()
+    s.load('o1', 'u1')
+    const lines = [{ quantity: 3 }]
+    s.capture(entry({ formData: { lines } }))
+    lines[0].quantity = 7
+    expect(s.entries[0].formData.lines).toEqual([{ quantity: 3 }])
+  })
+
+  it('holds fifty; one more is refused and nothing goes, until the oldest is given up', () => {
+    const s = freshStore()
+    s.load('o1', 'u1')
+    for (let i = 0; i < MAX_ENTRIES; i++) expect(s.capture(entry({ entityId: `w${i}` }))).toBeString()
+    expect([MAX_ENTRIES, s.count, s.isFull(), s.isFull([s.entries[3].id])]).toEqual([50, 50, true, false])
+    expect(s.capture(entry({ entityId: 'more' }))).toBeNull()
+    expect([s.entries[0].entityId, s.entries.at(-1)!.entityId]).toEqual(['w49', 'w0'])
+    // Its own entry kept again takes no more room.
+    expect(s.capture(entry({ entityId: 'w9' }), { from: s.entries[40].id })).toBeString()
+    const oldest = s.oldestBut([])!
+    expect([oldest.entityId, s.oldestBut([oldest.id])!.entityId]).toEqual(['w0', 'w1'])
+    expect(s.capture(entry({ entityId: 'more' }), { giveUp: [oldest.id] })).toBeString()
+    expect([s.count, s.entries[0].entityId, s.entries.at(-1)!.entityId]).toEqual([50, 'more', 'w1'])
+    // A tab that closes asks nobody: it goes over, and nothing is dropped.
+    expect(s.capture(entry({ entityId: 'closing' }), { over: true })).toBeString()
+    expect([s.count, s.entries.at(-1)!.entityId]).toEqual([51, 'w1'])
+  })
+
+  it('a browser that stores no more refuses it, and what is kept stays as it was', () => {
+    const s = freshStore()
+    s.load('o1', 'u1')
+    s.capture(entry())
+    const real = localStorage.setItem
+    localStorage.setItem = () => { throw new Error('QuotaExceededError') }
+    expect(s.capture(entry({ entityId: 'w2' }), { from: s.entries[0].id, over: true })).toBeNull()
+    localStorage.setItem = real
+    expect(s.entries.map((e) => e.entityId)).toEqual(['w1'])
   })
 
   it('is kept per org and person in the browser, and read back', () => {
