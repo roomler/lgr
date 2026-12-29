@@ -16,6 +16,16 @@ paths:
 Part of [`files.md`](../files.md), the rule of its area: the nightly backup and its mail, what a bundle carries, the backup screen, a restore.
 What was built, release by release: [`docs/history/files.md`](../../../docs/history/files.md).
 
+## A backup is written in pieces (2026-12-29, #1744)
+
+- ⚠ **A backup's file has its name only once it is whole** (`whole-file.ts#writeZstdFile`): it is `.<id>.part` until its bytes are on the
+  disk. Whatever writes a file of a backup goes through it; `pruneUploads` takes what a dead server left.
+- ⚠ **What makes a backup holds no list of an organisation's rows and no file whole.** The rows go to a file beside the bundle first,
+  since the header says each section's count and checksum; a file over 8 MiB is read twice, for its checksum and then for its content.
+- ⚠ **The bytes a bundle unpacks to are its format** (`backup-in-pieces.flow.test.ts` holds them): servers of older releases read it.
+- ⚠ **A `running` BackupRun may be dead** (`backup-runner.service.ts#toldRuns`): an hour after its start a page reads it as failed. It is
+  told so and never written so, and the next try of a night takes a night over.
+
 ## One mail for one backup (2026-12-27, #1684)
 
 - ⚠ **A run is tried again after a cut, so its mail has an id** (`backup-runner.service.ts#backupMailId`:

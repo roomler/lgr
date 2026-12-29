@@ -456,7 +456,6 @@ async function takeSafetyBundle(orgId: string): Promise<{
     kind: 'full',
     date,
     subdir: 'safety',
-    onDisk: true,
     level: SAFETY_LEVEL,
     filenameSuffix: `pre-restore-${now.toISOString().replace(/[:.]/g, '-')}`,
   })

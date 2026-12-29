@@ -7,7 +7,7 @@ import { allowLongRequest } from '../lib/long-request.js'
 import { BackupRun, Org, RestoreRun } from 'db/models'
 import { mongoose } from 'db/connection'
 import { config, nodeRole } from 'config'
-import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
+import { runBackupForOrg, toldRuns } from 'services/biz/backup/backup-runner.service'
 import { bundleDir, verifyBundle, BUNDLE_DATE_RE } from 'services/biz/backup/backup-bundle.service'
 import { admitUpload, uploadName, uploadStagingDir } from 'services/biz/backup/backup-uploads'
 import { asTold } from 'services/biz/backup/restore-alive'
@@ -299,7 +299,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     if (denied) return denied
 
     const size = Math.min(Number(query.size) || 30, 100)
-    const runs = await BackupRun.find({ orgId }).sort({ startedAt: -1 }).limit(size).lean().exec()
+    const runs = toldRuns(await BackupRun.find({ orgId }).sort({ startedAt: -1 }).limit(size).lean().exec())
     return { runs, total: runs.length }
   }, { isSignIn: true })
 

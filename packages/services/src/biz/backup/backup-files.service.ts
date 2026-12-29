@@ -28,15 +28,15 @@
  */
 
 import { createHash } from 'node:crypto'
-import { createReadStream, createWriteStream } from 'node:fs'
+import { createReadStream } from 'node:fs'
 import { copyFile, mkdir, open, readdir, readFile, rename, stat, writeFile, type FileHandle } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
-import { pipeline } from 'node:stream/promises'
 import { StringDecoder } from 'node:string_decoder'
 import zlib from 'node:zlib'
 import { statfs } from 'node:fs/promises'
 import { config } from 'config'
 import { logger } from '../../logger/logger.js'
+import { flushToDisk, writeZstdFile } from './whole-file.js'
 
 export const FILES_SIDECAR_FORMAT = 'lgr-backup-files-1'
 
@@ -91,14 +91,6 @@ export function restoreTarget(root: string, path: string, wholeTree: boolean): s
   const top = relative(root, target).split(sep)[0]
   if (wholeTree && NOT_UPLOADS.has(CASE_FOLDS ? top.toLowerCase() : top)) return null
   return target
-}
-
-function zstdStream(level: number) {
-  const z: any = zlib
-  if (typeof z.createZstdCompress !== 'function') {
-    throw new Error('zlib.createZstdCompress is unavailable in this runtime')
-  }
-  return z.createZstdCompress({ params: { [z.constants.ZSTD_c_compressionLevel]: level } })
 }
 
 function unzstdStream() {
@@ -165,52 +157,45 @@ export async function buildFilesSidecar(
   const filename = `${baseName}.files.ndjson.zst`
   const absolutePath = join(dir, filename)
 
-  const gz = zstdStream(19)
-  const out = createWriteStream(absolutePath)
-  const hash = createHash('sha256')
-  let bytes = 0
-  // Hash the COMPRESSED stream as it goes past, so the artifact never has to be read a second
-  // time to learn its own checksum.
-  gz.on('data', (chunk: Buffer) => { hash.update(chunk); bytes += chunk.length })
-  const done = pipeline(gz, out)
-
-  const write = (line: string) => new Promise<void>((res, rej) => {
-    gz.write(line + '\n', (e: any) => (e ? rej(e) : res()))
-  })
-
-  await write(JSON.stringify({
-    format: wholeTree ? FILES_SIDECAR_FORMAT_ORG : FILES_SIDECAR_FORMAT,
-    orgId: String(orgId),
-    createdAt: new Date().toISOString(),
-  }))
-
   let count = 0
   let contentBytes = 0
-  for (const { path: rel, abs } of files) {
-    let content: Buffer
-    try {
-      content = Buffer.from(await Bun.file(abs).arrayBuffer())
-    } catch (e: any) {
-      // A file that vanished between the walk and the read is a real event on a live PV
-      // (retention, a concurrent delete). Recording it and continuing beats failing the whole
-      // backup over one document.
-      logger.warn({ orgId, file: rel, err: e?.message }, 'Backup: a docs file could not be read; skipping it')
-      continue
+  async function* lines(): AsyncGenerator<Buffer> {
+    yield Buffer.from(JSON.stringify({
+      format: wholeTree ? FILES_SIDECAR_FORMAT_ORG : FILES_SIDECAR_FORMAT,
+      orgId: String(orgId),
+      createdAt: new Date().toISOString(),
+    }) + '\n')
+    for (const { path: rel, abs } of files) {
+      let file: ReadFile
+      try {
+        file = await readForPacking(abs)
+      } catch (e: any) {
+        // A file that vanished between the walk and the read is a real event on a live PV
+        // (retention, a concurrent delete). Recording it and continuing beats failing the whole
+        // backup over one document.
+        logger.warn({ orgId, file: rel, err: e?.message }, 'Backup: a docs file could not be read; skipping it')
+        continue
+      }
+      try {
+        // POSIX separators inside the artifact regardless of the host that wrote it — a bundle
+        // taken on one platform must restore on another.
+        yield Buffer.from(JSON.stringify({ path: rel.split(sep).join('/'), size: file.size, sha256: file.sha256 }).slice(0, -1) + ',"b64":"')
+        const packed = createHash('sha256')
+        for await (const piece of file.pieces()) {
+          packed.update(piece)
+          yield Buffer.from(piece.toString('base64'), 'latin1')
+        }
+        if (packed.digest('hex') !== file.sha256) throw new Error(`a file was changed while it was packed: ${rel}`)
+        yield Buffer.from('"}\n')
+      } finally {
+        await file.close()
+      }
+      count++
+      contentBytes += file.size
     }
-    await write(JSON.stringify({
-      // POSIX separators inside the artifact regardless of the host that wrote it â€” a bundle
-      // taken on one platform must restore on another.
-      path: rel.split(sep).join('/'),
-      size: content.length,
-      sha256: createHash('sha256').update(content).digest('hex'),
-      b64: content.toString('base64'),
-    }))
-    count++
-    contentBytes += content.length
   }
 
-  gz.end()
-  await done
+  const { bytes, sha256 } = await writeZstdFile(absolutePath, lines(), { level: 19, mayReplace: true })
 
   logger.info({ orgId, count, bytes, contentBytes }, 'Backup files sidecar written')
   return {
@@ -218,9 +203,59 @@ export async function buildFilesSidecar(
     path: join(String(orgId), 'backups', opts.subdir || '', filename),
     absolutePath,
     bytes,
-    sha256: hash.digest('hex'),
+    sha256,
     count,
     contentBytes,
+  }
+}
+
+/** A file up to this size is read whole, and a line of a sidecar up to it is. A larger one is never whole in memory (#1744). */
+const WHOLE_BYTES = 8 * 1024 * 1024
+/** Each piece but the last is whole in base64: a multiple of three. */
+const PIECE_BYTES = 768 * 1024
+
+interface ReadFile { size: number; sha256: string; pieces(): AsyncGenerator<Buffer>; close(): Promise<void> }
+
+/** A file, its size and its checksum, which its entry says before its content. A large one is read twice, through one handle. */
+async function readForPacking(abs: string): Promise<ReadFile> {
+  const file = await open(abs, 'r')
+  try {
+    if ((await file.stat()).size <= WHOLE_BYTES) {
+      const content = await file.readFile()
+      await file.close()
+      return {
+        size: content.length,
+        sha256: createHash('sha256').update(content).digest('hex'),
+        async *pieces() { yield content },
+        async close() { /* it is closed already */ },
+      }
+    }
+    const hash = createHash('sha256')
+    let size = 0
+    for await (const piece of filePieces(file, Infinity)) {
+      hash.update(piece)
+      size += piece.length
+    }
+    return { size, sha256: hash.digest('hex'), pieces: () => filePieces(file, size), close: () => file.close() }
+  } catch (e) {
+    await file.close().catch(() => { /* closed already */ })
+    throw e
+  }
+}
+
+/** A file's first `size` bytes, in pieces of {@link PIECE_BYTES}, each full but the last. */
+async function* filePieces(file: FileHandle, size: number): AsyncGenerator<Buffer> {
+  for (let at = 0; at < size;) {
+    const piece = Buffer.allocUnsafe(Math.min(PIECE_BYTES, size - at))
+    let held = 0
+    while (held < piece.length) {
+      const { bytesRead } = await file.read(piece, held, piece.length - held, at + held)
+      if (!bytesRead) break
+      held += bytesRead
+    }
+    if (held) yield piece.subarray(0, held)
+    if (held < piece.length) return
+    at += held
   }
 }
 
@@ -256,13 +291,10 @@ export async function* splitLines(source: AsyncIterable<Buffer>): AsyncGenerator
 }
 
 /**
- * Yield one NDJSON line at a time from a compressed sidecar, without holding the whole thing.
+ * A compressed sidecar's bytes as they unpack, without holding the whole thing.
  * `onCompressed` sees every byte read from the disk, so a checksum can be taken in the same pass.
  */
-async function* iterateSidecarLines(
-  absolutePath: string,
-  onCompressed?: (chunk: Buffer) => void,
-): AsyncGenerator<string> {
+async function* unpackedSidecar(absolutePath: string, onCompressed?: (chunk: Buffer) => void): AsyncGenerator<Buffer> {
   const file = createReadStream(absolutePath)
   if (onCompressed) file.on('data', chunk => onCompressed(chunk as Buffer))
   const source = unzstdStream()
@@ -271,10 +303,112 @@ async function* iterateSidecarLines(
   file.on('error', (e: Error) => source.destroy(e))
   file.pipe(source)
   try {
-    yield* splitLines(source as AsyncIterable<Buffer>)
+    yield* source as AsyncIterable<Buffer>
   } finally {
     file.destroy()
     source.destroy()
+  }
+}
+
+/** An entry as it was read back: what it says of itself, and what its content is. `content` is false where it has none. */
+interface EntryRead { entry: any; content: boolean; size: number; sha256: string }
+
+const CONTENT = Buffer.from(',"b64":"')
+
+/** The entries of a sidecar, its header first, each read and none kept (#1744). Null for a line that is no entry. */
+async function* readEntries(source: AsyncIterable<Buffer>): AsyncGenerator<EntryRead | null> {
+  let line: Buffer[] = []
+  let held = 0
+  let large: LargeEntry | undefined
+  const ended = (): EntryRead | null | undefined => {
+    const read = large ? large.end() : held ? wholeEntry(Buffer.concat(line).toString('utf8')) : undefined
+    line = []
+    held = 0
+    large = undefined
+    return read
+  }
+  for await (const chunk of source) {
+    for (let at = 0; at < chunk.length;) {
+      const newline = chunk.indexOf(0x0a, at)
+      const piece = chunk.subarray(at, newline === -1 ? chunk.length : newline)
+      if (large) large.take(piece)
+      else {
+        // A copy: a line cut by the chunk's end must not hold the whole chunk.
+        line.push(Buffer.from(piece))
+        held += piece.length
+        if (held > WHOLE_BYTES) {
+          large = new LargeEntry(Buffer.concat(line))
+          line = []
+        }
+      }
+      if (newline === -1) break
+      at = newline + 1
+      const read = ended()
+      if (read !== undefined) yield read
+    }
+  }
+  const last = ended()
+  if (last !== undefined) yield last
+}
+
+function wholeEntry(text: string): EntryRead | null {
+  let entry: any
+  try {
+    entry = JSON.parse(text)
+  } catch {
+    return null
+  }
+  const content = Buffer.from(typeof entry?.b64 === 'string' ? entry.b64 : '', 'base64')
+  return { entry, content: typeof entry?.b64 === 'string', size: content.length, sha256: createHash('sha256').update(content).digest('hex') }
+}
+
+/** An entry too long to be held: its content, which `buildFilesSidecar` writes last, is decoded as it passes. */
+class LargeEntry {
+  private entry: any = null
+  private readonly hash = createHash('sha256')
+  private size = 0
+  /** Letters of a group of four that is not whole yet. */
+  private rest = ''
+  private closed = false
+  private after = ''
+
+  constructor(start: Buffer) {
+    // A quote inside a text is written \", so these letters stand nowhere else in a line.
+    const at = start.indexOf(CONTENT)
+    if (at === -1) return
+    try {
+      this.entry = JSON.parse(start.toString('utf8', 0, at) + '}')
+    } catch {
+      return
+    }
+    this.take(start.subarray(at + CONTENT.length))
+  }
+
+  take(piece: Buffer): void {
+    if (!this.entry) return
+    if (!this.closed) {
+      const quote = piece.indexOf(0x22)
+      const letters = this.rest + piece.toString('latin1', 0, quote === -1 ? piece.length : quote)
+      const whole = letters.length - (letters.length % 4)
+      this.decode(letters.slice(0, whole))
+      this.rest = letters.slice(whole)
+      if (quote === -1) return
+      this.closed = true
+      piece = piece.subarray(quote + 1)
+    }
+    if (this.after.length < 2) this.after += piece.toString('latin1', 0, 2)
+  }
+
+  private decode(letters: string): void {
+    const content = Buffer.from(letters, 'base64')
+    this.hash.update(content)
+    this.size += content.length
+  }
+
+  end(): EntryRead | null {
+    if (!this.entry || !this.closed || this.after !== '}') return null
+    this.decode(this.rest)
+    return { entry: this.entry, content: true, size: this.size, sha256: this.hash.digest('hex') }
   }
 }
 
@@ -315,23 +449,6 @@ const statOrNull = (path: string) =>
     if (e?.code === 'ENOENT') return null
     throw e
   })
-
-/** K7a: what a platform answers when it cannot flush a folder; the file in it is flushed already. */
-const CANNOT_FLUSH_FOLDER = new Set(['EISDIR', 'EINVAL', 'ENOTSUP', 'EPERM'])
-
-/** K7a: a file's bytes, or a folder's entries, on the disk. A folder only where the platform can: never on Windows, and never a failure. */
-async function flushToDisk(path: string, folder = false): Promise<void> {
-  if (folder && WINDOWS) return
-  let fh: FileHandle | undefined
-  try {
-    fh = await open(path, folder ? 'r' : 'r+')
-    await fh.sync()
-  } catch (e: any) {
-    if (!folder || !CANNOT_FLUSH_FOLDER.has(e?.code)) throw e
-  } finally {
-    await fh?.close()
-  }
-}
 
 /**
  * K7a: the file at `target` kept at `rel` in `keepRoot` when it holds other bytes than `content`, written once and
@@ -385,7 +502,7 @@ export async function restoreFilesSidecar(
   const keepRoot = opts.keepDiffering ? resolve(opts.keepDiffering) : undefined
   let header = true
 
-  for await (const line of iterateSidecarLines(absolutePath)) {
+  for await (const line of splitLines(unpackedSidecar(absolutePath))) {
     let entry: any
     try {
       entry = JSON.parse(line)
@@ -511,14 +628,12 @@ export async function verifyFilesSidecar(
   const root = resolve(config.upload.dir, '.verify')
   let wholeTree: boolean | undefined
   try {
-    for await (const line of iterateSidecarLines(absolutePath, chunk => onDisk.update(chunk))) {
-      let entry: any
-      try {
-        entry = JSON.parse(line)
-      } catch {
+    for await (const read of readEntries(unpackedSidecar(absolutePath, chunk => onDisk.update(chunk)))) {
+      if (!read) {
         res.problems.push('an unparseable line')
         continue
       }
+      const { entry } = read
       if (wholeTree === undefined) {
         if (entry?.format === FILES_SIDECAR_FORMAT_ORG) wholeTree = true
         else if (entry?.format === FILES_SIDECAR_FORMAT) wholeTree = false
@@ -529,7 +644,7 @@ export async function verifyFilesSidecar(
         continue
       }
       const path = typeof entry?.path === 'string' ? entry.path : ''
-      if (!path || typeof entry?.b64 !== 'string') {
+      if (!path || !read.content) {
         res.problems.push(`${path || '(nameless entry)'}: no content`)
         continue
       }
@@ -537,12 +652,11 @@ export async function verifyFilesSidecar(
         res.problems.push(`${path}: a restore would refuse this path`)
         continue
       }
-      const content = Buffer.from(entry.b64, 'base64')
-      if (content.length !== entry.size || createHash('sha256').update(content).digest('hex') !== entry.sha256) {
+      if (read.size !== entry.size || read.sha256 !== entry.sha256) {
         res.problems.push(`${path}: does not match its checksum`)
       }
       res.count++
-      res.contentBytes += content.length
+      res.contentBytes += read.size
     }
   } catch (e: any) {
     res.problems.push(`does not read back: ${e?.message || e}`)

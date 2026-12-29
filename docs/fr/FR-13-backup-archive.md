@@ -545,14 +545,19 @@ image tag. The manifest **MUST** be reproducible from the bundle so a restore ca
 completeness rather than assume it.
 
 **FR-13.13** Compression **MUST** be `zstd` level 19 for full bundles and level 3 for deltas,
-via the natively available `node:zlib` zstd (§1.3), and through the asynchronous
-`zlib.zstdCompress`, never the `Sync` call: a whole org at level 19 is seconds of work, and
+via the natively available `node:zlib` zstd (§1.3), and through its stream
+(`zlib.createZstdCompress`), never the `Sync` call: a whole org at level 19 is seconds of work, and
 done on the event loop it stops the process answering for that long (#694). Where brotli is preferred it
 **MUST** pin quality **5** explicitly (§3.2) — the library default of 11 takes 45 minutes on
 this data and will read as a hung job.
 
 **FR-13.14** Bundles **MUST** be written under `<UPLOAD_DIR>/<orgId>/backups/` so they inherit
 the existing PV, the existing per-org isolation, and the Layer-1 uploads rotation for free.
+
+Making a backup, with the files or without, and a restore's safety copy too, **MUST NOT** take more memory for a larger
+organisation or a larger file (#1744). Its file **MUST** have its name only once all of it is on the disk: a run that is cut,
+or that finds no room, leaves no file that looks whole, and **MUST** be told as failed. What a bundle unpacks to stays what it
+was, so a server of an older release reads it.
 
 **FR-13.15** Endpoints, admin-only, following the FR-11 digest controller's raw role guard:
 `POST /org/:orgId/backup/run` (kind, force), `GET /org/:orgId/backup/runs` (history + sizes +

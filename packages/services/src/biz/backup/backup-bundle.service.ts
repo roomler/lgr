@@ -23,17 +23,16 @@
  * every document, and compares against what the header claims. A restore can therefore prove
  * completeness instead of assuming it.
  *
- * **Compression** is zstd, level 19 for a full and 3 for a delta (FR-13.13), through the
- * ASYNCHRONOUS `zlib.zstdCompress`, so the work is done off the event loop (#694, see
- * `compress`). ⚠ If brotli is ever preferred here it MUST pin quality 5: the library default
+ * **Compression** is zstd, level 19 for a full and 3 for a delta (FR-13.13), as a STREAM
+ * (`whole-file.ts`), so the work is done off the event loop (#694) and in pieces (#1744). ⚠ If brotli is ever preferred here it MUST pin quality 5: the library default
  * of 11 costs 2,734 s to save 8 % over zstd-19's 37.5 s on this data, and reads as a hung job.
  */
 
 import { createHash, type Hash } from 'node:crypto'
-import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, open, readFile, readdir, rm, unlink, writeFile, type FileHandle } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { mkdir, open, readFile, readdir, rm, unlink, type FileHandle } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
-import { Readable, Transform } from 'node:stream'
+import { type Duplex, Readable, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 import { config } from 'config'
@@ -43,6 +42,7 @@ import { Identity, Org, User } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { manifestProblems } from './bundle-manifest.js'
 import { breather } from './restore-alive.js'
+import { writeZstdFile, zstdPacker } from './whole-file.js'
 import {
   BUNDLE_FORMAT,
   type BackupBundleManifest,
@@ -139,37 +139,6 @@ export function bundledRows(modelName: string, orgId: string, ids?: unknown[]) {
  */
 export const PEOPLE_MODEL = 'Identity'
 
-/**
- * zstd, with the level the FR pins per kind, done OFF the event loop.
- *
- * ⚠ `zlib.zstdCompress`, never `zstdCompressSync`. Level 19 over a whole organisation is seconds
- * of work, and one synchronous call is seconds in which this process answers nothing: no request,
- * no WebSocket frame, no readiness probe (#694). A pod left the Service for as long as one
- * org's nightly bundle took to compress, and an offline master is ONE process, so there every
- * till waits.
- *
- * Measured in the production image under the pod's own limits (Bun 1.4.4, one CPU), on a 30 MB
- * bundle: the synchronous call silenced a 5 ms timer for 17.5 s. This one silenced it for 39 ms
- * at most, a sign-in's password check was still answered in a third of a second while it ran,
- * and it wrote the same bytes, so an artifact is what it always was.
- */
-async function compress(plain: Buffer, kind: 'full' | 'delta'): Promise<Buffer> {
-  const level = kind === 'full' ? 19 : 3
-  const z: any = zlib
-  if (typeof z.zstdCompress !== 'function') {
-    // Present in the one Bun this repo runs on (`.bun-version`). If a runtime ever lacks it,
-    // fail loudly rather than silently write a different format, or go back to blocking.
-    throw new Error('zlib.zstdCompress is unavailable in this runtime')
-  }
-  return new Promise<Buffer>((done, fail) => {
-    z.zstdCompress(
-      plain,
-      { params: { [z.constants.ZSTD_c_compressionLevel]: level } },
-      (err: Error | null, out: Buffer) => (err ? fail(err) : done(out)),
-    )
-  })
-}
-
 function decompress(buf: Buffer): Buffer {
   const z: any = zlib
   if (typeof z.zstdDecompressSync !== 'function') {
@@ -234,15 +203,12 @@ export interface BuildBundleOptions {
   filenameSuffix?: string
   /**
    * #1718: an absolute folder of the CALLER'S own to write into, in place of `<UPLOAD_DIR>/<orgId>/backups/`: for a
-   * script in a pod that has the uploads read-only. It must exist. The bundle is then put together on that disk and
-   * never whole in memory ({@link writeInParts}): the same lines, in the same order, in the same format.
+   * script in a pod that has the uploads read-only. It must exist, and a bundle that is in it already is not replaced.
    *
    * ⚠ A script's option, never a request's: it is not held inside the org's folder, and nothing prunes it. While it runs
    * the folder holds the org's data in the clear, so the caller makes it for itself alone (0700).
    */
   workDir?: string
-  /** #1729: the documents wait on the disk and are compressed from there, so the bundle is never whole in memory: a restore's safety copy. */
-  onDisk?: boolean
   /** zstd's level, where a bundle must be there soon rather than small (FR-13.13 names the kinds' own). */
   level?: number
   /** FR-20.126 (B47 mend): written into the manifest: `pre-update` for the backup before an update (`restore-newer.ts`). */
@@ -336,96 +302,16 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
   const org: any = await Org.findById(orgId, { slug: 1, name: 1 }).lean().exec()
   if (!org) throw new Error(`org ${orgId} not found`)
 
-  const sections: BackupCollectionSection[] = []
-  /** The plaintext, section by section. Index 0 is reserved for the header line. With `workDir`, a section's documents are a range of the spool. */
-  const parts: (Buffer | SpoolRange)[] = [Buffer.alloc(0)]
-  let documentCount = 0
-  const inParts = !!(opts.workDir || opts.onDisk)
   const dir = opts.workDir ?? (opts.subdir ? join(bundleDir(orgId), opts.subdir) : bundleDir(orgId))
   if (!opts.workDir) await mkdir(dir, { recursive: true })
-  const spoolPath = opts.workDir ? join(opts.workDir, `spool-${process.pid}-${Date.now()}.ndjson`) : opts.onDisk ? join(dir, `.${crypto.randomUUID()}.rows`) : undefined
-  const spool = spoolPath ? await open(spoolPath, 'wx+', 0o600) : undefined
+  const spoolPath = join(dir, `.${crypto.randomUUID()}.rows`)
+  const spool = await open(spoolPath, 'wx+', 0o600)
   // On Linux it has no name from here on, so a server that dies leaves none of the organisation's rows behind (#1729).
-  if (spoolPath) await rm(spoolPath, { force: true }).catch(() => { /* Windows: its name stays until the end */ })
-  let spooled = 0
-
-  /** Write one section from a cursor of lean documents. Nothing is written for an empty one. */
-  async function appendSection(modelName: string, cursor: AsyncIterable<unknown>): Promise<void> {
-    const model = mongoose.models[modelName]
-    // ⚠ A CURSOR, and `.lean()`, and per-line Buffers — each removes one full copy of the
-    // organisation from memory, and the three together are what keep this function viable at
-    // the §2.3 year-10 projection (737k documents, 1.76 GB of BSON).
-    //
-    //  - `.find().lean().exec()` materialised EVERY document of a collection at once. At
-    //    23,246 products that is the single largest allocation in the process.
-    //  - `.map(JSON.stringify).join('\n')` then built one JavaScript string per collection —
-    //    and V8 refuses a string over ~512 MB, so a large org would not have degraded, it
-    //    would have THROWN, on the night it crossed the line.
-    //  - `lines.join('\n')` at the end built a second copy of the entire bundle.
-    //
-    // Buffers are concatenated instead, and each section's sha256 is computed as the lines go
-    // past rather than over a retained copy. ⚠ The output bytes are byte-for-byte what the
-    // previous implementation produced — the section hashes in every existing bundle, and the
-    // tests asserting them, are the proof.
-    const hash = createHash('sha256')
-    let lines: Buffer[] = []
-    let count = 0
-    let bytes = 0
-    let held = 0
-    const start = spooled
-    const toSpool = async () => {
-      await spool!.appendFile(Buffer.concat(lines))
-      spooled += held
-      held = 0
-      lines = []
-    }
-
-    for await (const doc of cursor) {
-      const line = Buffer.from(JSON.stringify(doc) + '\n', 'utf8')
-      hash.update(line)
-      lines.push(line)
-      bytes += line.length
-      held += line.length
-      count++
-      if (spool && held > SPOOL_CHUNK) await toSpool()
-    }
-    if (spool && held) await toSpool()
-    if (!count) return
-
-    const section: BackupCollectionSection = {
-      name: modelName,
-      collection: model.collection.name,
-      count,
-      bytes,
-      sha256: hash.digest('hex'),
-    }
-    sections.push(section)
-    documentCount += count
-
-    parts.push(Buffer.from(
-      JSON.stringify({ $collection: modelName, count: section.count, sha256: section.sha256 }) + '\n',
-      'utf8',
-    ))
-    // ⚠ `Buffer.concat(lines)`, never `parts.push(...lines)`: spreading an array of hundreds
-    // of thousands of elements into a call overflows the stack.
-    parts.push(spool ? { file: spool, start, end: spooled } : Buffer.concat(lines))
-  }
+  await rm(spoolPath, { force: true }).catch(() => { /* Windows: its name stays until the end */ })
 
   try {
-    for (const modelName of tenantCollections()) {
-      const cursor = bundledRows(modelName, orgId)
-      await appendSection(modelName, modelName === 'Invite' ? withoutInviteCodes(cursor) : modelName === 'EmailLog' ? withoutMailedLinks(cursor) : cursor)
-    }
-
-    // The people behind the memberships (see PEOPLE_MODEL). ⚠ `+password`: it is `select: false`
-    // on the model, and a backup that quietly left it out would restore people who cannot sign in.
-    const people = (await User.distinct('identityId', { orgId, identityId: { $ne: null } }).exec()).filter(Boolean)
-    if (people.length) {
-      await appendSection(
-        PEOPLE_MODEL,
-        Identity.find({ _id: { $in: people } }).select('+password').sort({ _id: 1 }).lean().cursor(),
-      )
-    }
+    const sections = await spoolRows(orgId, spool)
+    const documentCount = sections.reduce((n, s) => n + s.count, 0)
 
     const manifest: BackupBundleManifest = {
       format: BUNDLE_FORMAT,
@@ -446,8 +332,6 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
       documentCount,
       collections: sections,
     }
-    parts[0] = Buffer.from(JSON.stringify({ format: BUNDLE_FORMAT, manifest }) + '\n', 'utf8')
-
     // The slug is org-controlled text and also lands in a path, so it is reduced to a safe
     // alphabet rather than trusted. Retention sorts these names lexically, so the shape
     // `lgr-<slug>-<kind>-<date>` must stay stable — only the characters are constrained.
@@ -459,15 +343,17 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
       : ''
     const filename = `lgr-${safeSlug}-${kind}-${opts.date}${suffix}.ndjson.zst`
     const absolutePath = join(dir, filename)
-    let written: { bytes: number; sha256: string }
     if (!opts.workDir) assertInsideBundleDir(orgId, absolutePath)
-    if (inParts) {
-      written = await writeInParts(parts, absolutePath, opts.level ?? (kind === 'full' ? 19 : 3))
-    } else {
-      const artifact = await compress(Buffer.concat(parts as Buffer[]), kind)
-      await writeFile(absolutePath, artifact)
-      written = { bytes: artifact.length, sha256: sha256(artifact) }
-    }
+    const heads = [
+      Buffer.from(JSON.stringify({ format: BUNDLE_FORMAT, manifest }) + '\n', 'utf8'),
+      ...sections.map(s => Buffer.from(JSON.stringify({ $collection: s.name, count: s.count, sha256: s.sha256 }) + '\n', 'utf8')),
+    ]
+    const written = await writeZstdFile(absolutePath, bundlePieces(heads, sections, spool), {
+      level: opts.level ?? (kind === 'full' ? 19 : 3),
+      size: heads.reduce((n, h) => n + h.length, 0) + sections.reduce((n, s) => n + s.bytes, 0),
+      mode: opts.workDir || opts.subdir === 'safety' ? 0o600 : undefined,
+      mayReplace: !opts.workDir,
+    })
 
     logger.info(
       { orgId: String(orgId), kind, collections: sections.length, documentCount, bytes: written.bytes },
@@ -482,45 +368,106 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
       manifest,
     }
   } finally {
-    await spool?.close()
-    if (spoolPath) await rm(spoolPath, { force: true })
+    await spool.close()
+    await rm(spoolPath, { force: true })
   }
 }
 
-/** Where a section's documents stand in the spool. */
-interface SpoolRange { file: FileHandle; start: number; end: number }
-const SPOOL_CHUNK = 1024 * 1024
+const PIECE_BYTES = 1024 * 1024
+/** The rows wait on the disk only for their header: quickly packed, they take about a tenth of their size. */
+const SPOOL_LEVEL = 1
 
-/** #1718: a bundle whose documents are on disk, compressed straight into its file: never whole in memory. */
-async function writeInParts(parts: (Buffer | SpoolRange)[], absolutePath: string, level: number): Promise<{ bytes: number; sha256: string }> {
-  const z: any = zlib
-  const hash = createHash('sha256')
-  let bytes = 0
-  const counted = new Transform({ transform(chunk, _encoding, done) { hash.update(chunk); bytes += chunk.length; done(null, chunk) } })
-  await pipeline(
-    Readable.from((async function* () {
-      for (const part of parts) {
-        if (Buffer.isBuffer(part)) yield part
-        else {
-          for (let at = part.start; at < part.end;) {
-            const chunk = Buffer.allocUnsafe(Math.min(SPOOL_CHUNK, part.end - at))
-            const { bytesRead } = await part.file.read(chunk, 0, chunk.length, at)
-            if (!bytesRead) throw new Error('the rows of this backup are not whole on the disk')
-            yield chunk.subarray(0, bytesRead)
-            at += bytesRead
-          }
-        }
+/**
+ * The organisation's rows as a bundle's lines, onto the disk, and the sections they are in. A bundle's first line says the checksum of
+ * each section, so it is written after the last row was read (#1744).
+ *
+ * ⚠ A cursor, `.lean()` and pieces of a megabyte: what is in memory does not grow with the organisation (§2.3 expects 737,000
+ * documents and 1.76 GB of BSON after ten years). Each section's sha256 is taken over its lines as they pass, their newlines too.
+ */
+async function spoolRows(orgId: string, spool: FileHandle): Promise<BackupCollectionSection[]> {
+  const sections: BackupCollectionSection[] = []
+  const breathe = breather()
+
+  /** One section from a cursor of lean documents. Nothing is written for an empty one. */
+  async function* rows(modelName: string, cursor: AsyncIterable<unknown>): AsyncGenerator<Buffer> {
+    const hash = createHash('sha256')
+    let lines: Buffer[] = []
+    let held = 0
+    let count = 0
+    let bytes = 0
+    for await (const doc of cursor) {
+      const line = Buffer.from(JSON.stringify(doc) + '\n', 'utf8')
+      hash.update(line)
+      lines.push(line)
+      held += line.length
+      bytes += line.length
+      count++
+      if (held >= PIECE_BYTES) {
+        yield Buffer.concat(lines)
+        lines = []
+        held = 0
       }
-    })()),
-    z.createZstdCompress({ params: { [z.constants.ZSTD_c_compressionLevel]: level } }),
-    counted,
-    createWriteStream(absolutePath, { flags: 'wx', mode: 0o600 }),
-  ).catch(async e => {
-    // Half a bundle is the org's data in the clear, and no bundle. One that was there before is not this run's to take.
-    if (e?.code !== 'EEXIST') await rm(absolutePath, { force: true })
-    throw e
-  })
-  return { bytes, sha256: hash.digest('hex') }
+      await breathe()
+    }
+    if (!count) return
+    if (held) yield Buffer.concat(lines)
+    sections.push({ name: modelName, collection: mongoose.models[modelName].collection.name, count, bytes, sha256: hash.digest('hex') })
+  }
+
+  async function* all(): AsyncGenerator<Buffer> {
+    for (const modelName of tenantCollections()) {
+      const cursor = bundledRows(modelName, orgId)
+      yield* rows(modelName, modelName === 'Invite' ? withoutInviteCodes(cursor) : modelName === 'EmailLog' ? withoutMailedLinks(cursor) : cursor)
+    }
+    // The people behind the memberships (see PEOPLE_MODEL). ⚠ `+password`: it is `select: false`
+    // on the model, and a backup that quietly left it out would restore people who cannot sign in.
+    const people = (await User.distinct('identityId', { orgId, identityId: { $ne: null } }).exec()).filter(Boolean)
+    if (people.length) yield* rows(PEOPLE_MODEL, Identity.find({ _id: { $in: people } }).select('+password').sort({ _id: 1 }).lean().cursor())
+  }
+
+  await pipeline(Readable.from(all()), zstdPacker(SPOOL_LEVEL), new Writable({
+    write(piece, _encoding, done) { spool.appendFile(piece).then(() => done(), done) },
+  }))
+  return sections
+}
+
+/** A bundle from its lines of its own (the header, then each section's) and the rows that wait on the disk, in one walk. */
+async function* bundlePieces(heads: Buffer[], sections: BackupCollectionSection[], spool: FileHandle): AsyncGenerator<Buffer> {
+  const z: any = zlib
+  const opened: Duplex = z.createZstdDecompress()
+  const filled = pipeline(Readable.from(filePieces(spool)), opened)
+  filled.catch(() => { /* the walk below hears it from `opened` */ })
+  try {
+    const plain = opened[Symbol.asyncIterator]()
+    let rest: Buffer = Buffer.alloc(0)
+    yield heads[0]!
+    for (const [i, section] of sections.entries()) {
+      yield heads[i + 1]!
+      for (let left = section.bytes; left > 0;) {
+        if (!rest.length) {
+          const next = await plain.next()
+          if (next.done) throw new Error('the rows of this backup are not whole on the disk')
+          rest = next.value
+        }
+        const piece = rest.subarray(0, left)
+        rest = rest.subarray(piece.length)
+        left -= piece.length
+        yield piece
+      }
+    }
+  } finally {
+    opened.destroy()
+  }
+}
+
+/** A file from its beginning, a piece at a time. */
+async function* filePieces(file: FileHandle): AsyncGenerator<Buffer> {
+  for (let at = 0; ;) {
+    const { bytesRead, buffer } = await file.read(Buffer.allocUnsafe(PIECE_BYTES), 0, PIECE_BYTES, at)
+    if (!bytesRead) return
+    yield buffer.subarray(0, bytesRead)
+    at += bytesRead
+  }
 }
 
 /**
@@ -620,11 +567,24 @@ export async function readBundlePlain(absolutePath: string): Promise<Buffer> {
   return decompress(await readFile(absolutePath))
 }
 
-/** Read a bundle's manifest without materialising its documents. */
+/** A bundle's manifest: its first line, and no more of the file is read than that takes. */
 export async function readBundleManifest(absolutePath: string): Promise<BackupBundleManifest> {
-  const plain = decompress(await readFile(absolutePath)).toString('utf8')
-  const nl = plain.indexOf('\n')
-  const header = JSON.parse(plain.slice(0, nl === -1 ? undefined : nl))
+  const z: any = zlib
+  const file = createReadStream(absolutePath)
+  const opened: Readable = file.pipe(z.createZstdDecompress())
+  file.on('error', e => opened.destroy(e))
+  const line: Buffer[] = []
+  try {
+    for await (const piece of opened as AsyncIterable<Buffer>) {
+      const end = piece.indexOf(0x0a)
+      line.push(end === -1 ? piece : piece.subarray(0, end))
+      if (end !== -1) break
+    }
+  } finally {
+    file.destroy()
+    opened.destroy()
+  }
+  const header = JSON.parse(Buffer.concat(line).toString('utf8'))
   if (header?.format !== BUNDLE_FORMAT) throw new Error(`not an ${BUNDLE_FORMAT} bundle`)
   return header.manifest
 }
