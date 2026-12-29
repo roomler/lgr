@@ -123,6 +123,26 @@ describe('a disk with room for fewer nights than are kept', () => {
     }, 120_000)
   }
 
+  it('what is still on its way to the disk when it is asked: an older night goes, and none fails', async () => {
+    asMaster()
+    const d = disk(44), s = await shop('small', 6)
+    for (let n = 1; n <= 5; n++) await night(s, n)
+    const floor = await leftForDatabase(), piece = U / 2
+    // By the first reading there is just the room that is asked for (an eighth of the floor, and a little); then the piece before this one lands.
+    for (const landsAfter of [1, 2]) {
+      const room = (await roomForBackup(s.id, { kind: 'full', files: 'org', olderGiveWay: true, making: { day: day(6), suffix: '' } }))!
+      const nights = s.nights().length
+      d.other += (d.free() - floor - floor / 8 - 4096) / U
+      let asked = 0
+      const free = spyOn(uploadsDisk, 'free').mockImplementation(async () => { if (++asked === landsAfter) queueMicrotask(() => { d.other += piece / U }); return Math.max(d.free(), 0) })
+      expect(await room.beforeWriting(piece).then(() => 'written', e => e.message)).toBe('written')
+      free.mockRestore()
+      expect(nights - s.nights().length).toBeLessThanOrEqual(1)
+      expect(s.nights().length).toBeGreaterThanOrEqual(3)
+      d.other = 0
+    }
+  }, 60_000)
+
   it('that is full already heals by itself, and a smaller setting works on it', async () => {
     asMaster()
     const d = disk(100)
