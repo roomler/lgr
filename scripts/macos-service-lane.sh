@@ -58,7 +58,7 @@ echo '{"cleanSecs":20,"deadlineSecs":240,"downSecs":60,"crashLimit":3,"crashWind
 sudo $ROOT/installer/lgr-server update install-bundle "$WORK/1.0.0.tar.gz"
 sudo $ROOT/installer/lgr-server service install
 until_true 120 "1.0.0 runs under launchd, its database and its API with it" serves 1.0.0
-status | jq '{homeVersion, api, children: [.children[] | {name, state, pid}]}'
+status | jq -c '{homeVersion, api: (.api | {ok, pid, role}), children: [.children[] | {name, state, pid}]}'
 until_true 90 "1.0.0 is known good" good 1.0.0
 
 say "whose it is"
@@ -81,6 +81,8 @@ if sudo test -e $ROOT/update/helper-restart; then sleep 5; fi
 if sudo test -e $ROOT/update/helper-restart; then fail "the helper's restart mark stays with nothing marked"; fi
 
 say "a version that crashes: the way back"
+# The way back from 1.0.1 stays open for days and holds the next version: closed as a person closes it.
+sudo $ROOT/installer/lgr-server update settle
 bundle 1.0.2 $'#!/bin/bash\nsleep 1; exit 3'
 sudo $ROOT/installer/lgr-server update install-bundle --start "$WORK/1.0.2.tar.gz"
 until_true 30 "the service is pointed at 1.0.2" is_current 1.0.2
