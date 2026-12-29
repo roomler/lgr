@@ -113,10 +113,13 @@ until_true 120 "1.0.1 serves again" serves 1.0.1
 sudo jq '{current, lastKnownGood, failed}' $ROOT/update/state.json
 
 say "a supervisor that is killed: what it left is ended, and it serves again"
-sudo kill -9 "$(pid)"; sleep 1
+left=$(pgrep -u _lgrserver -x mongod)
+sudo kill -9 "$(pid)"
+sudo kill -0 "$left" || fail "the database went with the supervisor: this proves nothing"
 until_true 120 "1.0.1 serves after the kill" serves 1.0.1
 [ "$(pgrep -u _lgrserver -x mongod | wc -l)" -eq 1 ] || fail "not one database runs"
-sudo grep -h "ended without its children" "$DATA"/logs/*.log | tail -1 || true
+if sudo kill -0 "$left" 2>/dev/null; then fail "the killed supervisor's database still runs"; fi
+echo "ok: the database it left ($left) was ended"
 
 say "removed, the data kept"
 sudo $ROOT/installer/lgr-server service uninstall
