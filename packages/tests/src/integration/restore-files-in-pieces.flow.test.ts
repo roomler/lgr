@@ -183,7 +183,13 @@ describe('a disk with no room for the files', () => {
       expect((await restore(s, source)).status).toBe('completed')
       s.put('b.bin', 'x')
       expect((await captureRejection(restore(s, source))).code).toBe('restore_files_no_room')
-      await filesOf.assertRoomForFiles(join(bundleDir(s.orgId), `lgr-full-disk-full-${DAY}.files.ndjson.zst`), s.orgId, { onlyMissing: true })
+      // Where files are only added, those that stay take none; one with another file in its place can need all of it (#1804).
+      const path = join(bundleDir(s.orgId), `lgr-full-disk-full-${DAY}.files.ndjson.zst`)
+      expect((await captureRejection(filesOf.assertRoomForFiles(path, s.orgId, { onlyMissing: true }))).code).toBe('restore_files_no_room')
+      s.put('b.bin', randomBytes(2 * MB))
+      await filesOf.assertRoomForFiles(path, s.orgId, { onlyMissing: true })
+      // A Replace keeps what it writes over, and says so before it begins.
+      expect((await captureRejection(filesOf.assertRoomForFiles(path, s.orgId, { keepsReplaced: true }))).code).toBe('restore_files_no_room')
     } finally {
       again.mockRestore()
       size.mockRestore()

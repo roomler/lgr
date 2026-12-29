@@ -344,6 +344,13 @@
           {{ $t('backup.filesCut', { n: store.lastRestore.filesCut }) }}
         </v-alert>
 
+        <!-- #1804: what stayed, what has another name now, and what a replace took and keeps. -->
+        <template v-for="told in (['filesLeft', 'filesOwnName', 'filesReplaced'] as const)" :key="told">
+          <v-alert v-if="store.lastRestore[told]" type="info" variant="tonal" density="compact" class="mb-2" :data-testid="`restore-${told}`">
+            {{ $t(`backup.${told}`, { n: store.lastRestore[told] }) }}
+          </v-alert>
+        </template>
+
         <v-alert v-for="(w, i) in store.lastRestore.warnings" :key="i" type="warning" variant="tonal" density="compact" class="mb-2">
           {{ w }}
         </v-alert>

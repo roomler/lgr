@@ -4,9 +4,9 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import zlib from 'node:zlib'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg } from '../helpers/factories'
@@ -421,6 +421,46 @@ describe("the server's side (FR-20.71)", () => {
     expect(await m.tick()).toBe(0)
     expect(m.reported('/copied')).toHaveLength(1)
     expect(m.reported('/failed')).toHaveLength(0)
+  }, 60_000)
+
+  // #1804: what this server alone has of a file is not gone with a re-seed, and an abort gives it back.
+  it('keeps the files whose other bytes lgrai.app\'s replace, and says how many', async () => {
+    const m = await onTheServer()
+    const at = join(config.upload.dir, m.rel)
+    const only = join(dirname(at), 'only-here.pdf')
+    mkdirSync(dirname(at), { recursive: true })
+    writeFileSync(at, 'as this server had it')
+    writeFileSync(only, 'only here')
+    await m.tick()
+    await m.tick(2 * HOME_CACHE_MS + 1_000)
+    expect((await m.phase()).phase).toBe('reported')
+    const folder = `backups/moves/move-${m.moveId}.kept`
+    const kept = join(orgDir(m.orgId), folder, relative(orgDir(m.orgId), at))
+    expect([readFileSync(at).equals(FILE), readFileSync(kept, 'utf8'), readFileSync(only, 'utf8')]).toEqual([true, 'as this server had it', 'only here'])
+    m.lgrai.moves[0].state = 'done'
+    await m.tick()
+    expect((await m.phase()).keptFiles).toEqual({ count: 1, folder })
+    const trail: any = await AuditLog.findOne({ orgId: m.orgId, entityType: 'org_move', entityName: 're-seeded from lgrai.app\'s copy' }).lean()
+    expect(trail.changes.find((c: any) => c.field === 'files')?.oldValue).toBe(`1 file with other bytes than lgrai.app's, kept in ${folder}`)
+    expect(readFileSync(kept, 'utf8')).toBe('as this server had it')
+  }, 60_000)
+
+  it('an aborted one gives the files back that it had replaced', async () => {
+    const m = await onTheServer()
+    const at = join(config.upload.dir, m.rel)
+    mkdirSync(dirname(at), { recursive: true })
+    writeFileSync(at, 'as this server had it')
+    m.lgrai.answer = { ok: false, mismatch: ['contacts'] }
+    await m.tick()
+    await m.tick(2 * HOME_CACHE_MS + 1_000)
+    expect(readFileSync(at).equals(FILE)).toBe(true)
+    // A copy that a stop cut short is no file of anybody's.
+    const folder = join(orgDir(m.orgId), 'backups', 'moves', `move-${m.moveId}.kept`)
+    writeFileSync(join(folder, 'backups'), 'half')
+    m.lgrai.moves[0].state = 'aborted'
+    expect(await m.tick()).toBe(1)
+    expect((await m.phase()).phase).toBe('unfrozen')
+    expect([readFileSync(at, 'utf8'), existsSync(folder), readdirSync(join(orgDir(m.orgId), 'backups'))]).toEqual(['as this server had it', false, ['moves']])
   }, 60_000)
 
   it('refuses when its database did not go back, whatever lgrai.app asked, and changes nothing', async () => {

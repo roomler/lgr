@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
+import { createReadStream, createWriteStream } from 'node:fs'
 import { open, rename, rm, stat, type FileHandle } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
+import { fileAt } from '../files/place-file.js'
 
 /** #1744: a backup's file, and a file a restore puts back: written in pieces, with its name only once all of it is there. */
 
@@ -24,6 +25,20 @@ export async function flushToDisk(path: string, folder = false): Promise<void> {
     await fh?.close()
   }
 }
+
+/** A file's checksum, read in pieces. */
+export async function shaOf(path: string): Promise<string> {
+  const hash = createHash('sha256')
+  for await (const piece of createReadStream(path) as AsyncIterable<Buffer>) hash.update(piece)
+  return hash.digest('hex')
+}
+
+/** A path's stat, or null when nothing is there. */
+export const statOrNull = (path: string) =>
+  stat(path).catch((e: any) => {
+    if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return null
+    throw e
+  })
 
 /** zstd as a stream, at a level. `size`: what it will be given in all; it refuses any other, and says it at the head of what it writes. */
 export function zstdPacker(level: number, size?: number): Transform {
@@ -93,6 +108,8 @@ export interface PartFile {
   write(piece: Buffer): Promise<void>
   /** `flush`: its bytes are on the disk before it has its name, so that a power cut leaves none of that name with nothing in it. */
   become(target: string, flush: boolean): Promise<void>
+  /** All of it is written: where it waits and which file it is (`fileAt`), for a place that is never written over (`merge-places.ts`). */
+  whole(flush: boolean): Promise<{ path: string; id: string }>
   /** Takes it away. After `become` it does nothing. */
   drop(): Promise<void>
 }
@@ -113,6 +130,11 @@ export async function openPart(dir: string): Promise<PartFile> {
       await file.close()
       await renameOnceFree(path, target)
       there = false
+    },
+    async whole(flush) {
+      if (flush) await file.sync()
+      await file.close()
+      return { path, id: (await fileAt(path))!.id }
     },
     async drop() {
       if (!there) return

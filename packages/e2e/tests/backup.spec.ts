@@ -249,6 +249,14 @@ test.describe('a restore on a cut connection, and an upload (#1729)', () => {
     await page.route('**/backup/restore/apply', route => route.fulfill({ json: run({ _id: '6a99000000000000000000f6', mode: 'merge', status: 'completed', warnings: [], filesCut: 0 }) }))
     await page.getByRole('button', { name: 'Restore missing documents', exact: true }).click()
     await expect(page.getByTestId('restore-files-cut')).toContainText(/its end is missing.*from what is there: 0/i)
+    await expect(page.getByTestId('restore-filesLeft')).toHaveCount(0)
+    // #1804: what a restore left as it was, what has another name now, and what a replace took.
+    await inspect()
+    await page.route('**/backup/restore/apply', route => route.fulfill({ json: run({ _id: '6a99000000000000000000f7', mode: 'merge', status: 'completed', warnings: [], filesLeft: 3, filesOwnName: 2, filesReplaced: 1 }) }))
+    await page.getByRole('button', { name: 'Restore missing documents', exact: true }).click()
+    await expect(page.getByTestId('restore-filesLeft')).toContainText(/newer version of the document has their place: 3.*stayed as it was/i)
+    await expect(page.getByTestId('restore-filesOwnName')).toContainText(/a name of their own.*: 2/i)
+    await expect(page.getByTestId('restore-filesReplaced')).toContainText(/were replaced: 1.*safety backup/i)
   })
 
   test('the room for the backups is told with its numbers, and a failed one says why (#1790)', async ({ page }) => {

@@ -91,7 +91,7 @@ export const SAFETY_KEPT = 5
  */
 export async function pruneSafety(orgId: string): Promise<string[]> {
   const dir = join(bundleDir(orgId), 'safety')
-  const copies = (await readdir(dir).catch(() => /* it never restored */ [] as string[])).filter(f => f.endsWith('.ndjson.zst'))
+  const copies = (await readdir(dir).catch(() => /* it never restored */ [] as string[])).filter(f => f.endsWith('.ndjson.zst') && !f.endsWith(FILES_END))
   // Their name ends in the instant they were taken at, the same length in all of them.
   const old = copies.sort((a, b) => (a.slice(-STAMPED) < b.slice(-STAMPED) ? 1 : -1)).slice(SAFETY_KEPT)
   if (!old.length) return []
@@ -100,6 +100,8 @@ export async function pruneSafety(orgId: string): Promise<string[]> {
   const removed: string[] = []
   for (const f of old.filter(name => !kept.has(name))) {
     try {
+      // The files it holds (#1804) go with it, and first: without the copy nobody asks for them again.
+      await rm(join(dir, f.replace(/\.ndjson\.zst$/, FILES_END)), { force: true })
       await rm(join(dir, f))
       removed.push(f)
     } catch (e) {

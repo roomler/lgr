@@ -223,7 +223,8 @@ the server: `move-worker.service.ts#reseedHere`.
   the server wrote that lgrai.app never received exists only there and on paper), with what the copy
   lacks (`notInCopy`: documents only there, issued sales and their numbers); then
   `discardMoveImport` + `importMoveBundle` + the files + `forgetFeedCursors`, and `copied` with
-  `replaced`. A failed round is tried again; the org stays frozen.
+  `replaced`. A failed round is tried again; the org stays frozen. ⚠ A file here with other bytes than lgrai.app's is kept as a move
+  keeps it (`backups/moves/move-<id>.kept`, #1804), and an abort gives it back with the rows (`giveFilesBack`).
 
 - **The flip** (`reseedCopied`): the server's digests are compared with the COPY's (`m.digests`),
   never with the mirror's as it is now (global's own fields of a split document may change

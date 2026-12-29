@@ -44,7 +44,7 @@
  *   trail. Legal numbering stays locked until a person records the last numbers here.
  * - **Aborted**: what was replaced is put back from the kept copy first, then the org is unfrozen.
  */
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { mkdir, readdir, rm } from 'node:fs/promises'
 import type { mongo } from 'mongoose'
 import { config, nodeRole } from 'config'
@@ -57,6 +57,7 @@ import { leaveTheRest, neverCut } from '../../scheduler/run-signal.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken, type NodeToken } from '../relay/outbox-worker.js'
 import { KEEPING_FILE, restoreFilesSidecar } from '../backup/backup-files.service.js'
+import { renameOnceFree } from '../backup/whole-file.js'
 import { forgetFeedCursors } from '../identity/identity-feed.service.js'
 import { applyCredentialChanges } from '../identity/onprem-credentials.service.js'
 import { masterSealKey } from '../node/node-seal-key.js'
@@ -448,6 +449,10 @@ export async function sendCopied(call: Call, m: MoveView) {
   logger.info({ orgId: m.orgId, moveId: m.id, ok: answer?.ok !== false, mismatch: answer?.mismatch }, 'Move: lgrai.app answered the copy\'s digests')
 }
 
+/** What the org's own record says of the files whose other bytes lgrai.app's replaced. */
+const replacedFiles = (kept: Phase['keptFiles']) =>
+  kept?.count ? [{ field: 'files', oldValue: `${kept.count} ${kept.count === 1 ? 'file' : 'files'} with other bytes than lgrai.app's, kept in ${kept.folder}`, newValue: 'lgrai.app\'s bytes' }] : []
+
 async function activate(m: MoveView, at: Phase) {
   const orgId = oid(m.orgId)
   // ⚠ Captured before it may be written: a stop between the two leaves it frozen, and the next round goes on.
@@ -460,8 +465,7 @@ async function activate(m: MoveView, at: Phase) {
       // B31: a take-over says which copy it replaced, the one its move back left here.
       const entityName = at.takeOver ? `from lgrai.app, replacing the copy of the move back ${at.takeOver.moveBackId}` : 'from lgrai.app'
       // K7: and where it kept the files whose other bytes lgrai.app's replaced.
-      const kept = at.keptFiles?.count ? [{ field: 'files', oldValue: `${at.keptFiles.count} ${at.keptFiles.count === 1 ? 'file' : 'files'} with other bytes than lgrai.app's, kept in ${at.keptFiles.folder}`, newValue: 'lgrai.app\'s bytes' }] : []
-      await recordAuditEntry({ orgId: m.orgId, userId: m.startedBy, action: 'update', module: 'admin', entityType: 'org_move', entityId: m.id, entityName, changes: [{ field: 'home', oldValue: 'global', newValue: thisNode() }, ...kept] })
+      await recordAuditEntry({ orgId: m.orgId, userId: m.startedBy, action: 'update', module: 'admin', entityType: 'org_move', entityId: m.id, entityName, changes: [{ field: 'home', oldValue: 'global', newValue: thisNode() }, ...replacedFiles(at.keptFiles)] })
     }
     logger.info({ orgId: m.orgId, epoch: m.epochTo }, 'Move: the org is home here now')
     // B31 (R2a): an earlier tenure's went-back record goes. It is recorded once, so a surviving one would keep the next unrecorded.
@@ -705,12 +709,35 @@ async function notInCopy(db: any, orgId: ObjectId, bundlePath: string): Promise<
   return { onlyThere, sales, salesNumbers }
 }
 
-/** Put back what a re-seed replaced, from the copy it kept: an aborted re-seed changes nothing. */
+/**
+ * #1804: the files that a re-seed replaced go back over lgrai.app's, each in one step. One that a stop left in the folder goes back in the
+ * next round. The folder of an aborted re-seed is then empty.
+ */
+async function giveFilesBack(m: MoveView): Promise<number> {
+  const folder = join(config.upload.dir, m.orgId, keptFilesFolder(m))
+  const kept = (await readdir(folder, { recursive: true, withFileTypes: true }).catch(() => /* it replaced none */ [])).filter(e => e.isFile()).map(e => join(e.parentPath, e.name))
+  let back = 0
+  for (const from of kept) {
+    const path = relative(folder, from)
+    // K7a: a copy that a stop cut short is no kept file.
+    if (path === KEEPING_FILE) continue
+    const to = join(config.upload.dir, m.orgId, path)
+    await mkdir(dirname(to), { recursive: true })
+    await renameOnceFree(from, to)
+    back++
+  }
+  await rm(folder, { recursive: true, force: true })
+  return back
+}
+
+/** Put back what a re-seed replaced, from the copy it kept, and its files: an aborted re-seed changes nothing. */
 async function rollBackReseed(m: MoveView): Promise<void> {
   const db = mongoose.connection.db as any
   const orgId = oid(m.orgId)
   await discardMoveImport(db, orgId)
   await importMoveBundle(db, orgId, keptPath(m.orgId, m.id))
+  const files = await giveFilesBack(m)
+  if (files) logger.warn({ orgId: m.orgId, moveId: m.id, files }, 'Re-seed: aborted; the files it had replaced are back')
 }
 
 /**
@@ -733,6 +760,7 @@ async function reseedHere(call: Call, m: MoveView, at: Phase | null, now: Date, 
   const kept = (at as any)?.kept as Kept | undefined
   if (m.state === 'done') {
     if (!frozenHere || (phase !== 'imported' && phase !== 'reported')) return false
+    const keptFiles = await keptOf(m)
     const r = await OrgHome.updateOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo }, { $set: { state: 'active', since: new Date() } })
     forgetHome(orgId)
     if (r.modifiedCount) {
@@ -740,11 +768,11 @@ async function reseedHere(call: Call, m: MoveView, at: Phase | null, now: Date, 
       await ReplOrg.collection.updateOne({ orgId }, { $unset: { wentBack: '' } })
       await resetJournalHwm(m.orgId).catch(() => {})
       if (m.startedBy) {
-        await recordAuditEntry({ orgId: m.orgId, userId: m.startedBy, action: 'update', module: 'admin', entityType: 'org_move', entityId: m.id, entityName: 're-seeded from lgrai.app\'s copy', changes: [{ field: 'data', oldValue: kept ? `${kept.documents} documents, kept in ${kept.file}` : 'this server\'s copy', newValue: 'lgrai.app\'s copy' }] }).catch(() => {})
+        await recordAuditEntry({ orgId: m.orgId, userId: m.startedBy, action: 'update', module: 'admin', entityType: 'org_move', entityId: m.id, entityName: 're-seeded from lgrai.app\'s copy', changes: [{ field: 'data', oldValue: kept ? `${kept.documents} documents, kept in ${kept.file}` : 'this server\'s copy', newValue: 'lgrai.app\'s copy' }, ...replacedFiles(keptFiles)] }).catch(() => {})
       }
       logger.warn({ orgId: m.orgId, kept: kept?.file, onlyThere: kept?.onlyThere, sales: kept?.sales }, 'Re-seed: the organisation holds lgrai.app\'s copy here; legal numbering waits for the site\'s last numbers')
     }
-    await setPhase(m.id, 'active', { kept })
+    await setPhase(m.id, 'active', { kept, ...(keptFiles && { keptFiles }) })
     return true
   }
   if (m.state === 'aborted') {
@@ -828,14 +856,16 @@ async function replaceHere(call: Call, m: MoveView, frozenAt: Date, already?: Ke
     // From the start each time: the org's documents out, the copy's in.
     await discardMoveImport(db, orgId)
     const imported = await importMoveBundle(db, orgId, bundlePath, { applyCredentials: items => applyCredentialChanges(items, seal, nodeId) })
-    const files = await restoreFilesSidecar(filesPath, m.orgId)
+    // #1804: a file here whose other bytes lgrai.app's replace is kept, as a move keeps it: it may be only here.
+    const files = await restoreFilesSidecar(filesPath, m.orgId, { keepDiffering: join(config.upload.dir, m.orgId, keptFilesFolder(m)) })
     if (files.checksumFailures.length || files.refused.length || files.blocked.length || files.unreadable || files.cut) {
       throw new Error(`${files.checksumFailures.length + files.unreadable} files arrived damaged and ${files.refused.length + files.blocked.length} were refused${files.cut ? ', and their bundle was cut' : ''}`)
     }
     // What changed about these people on lgrai.app while this server was behind reaches them next.
     await forgetFeedCursors()
     await setPhase(m.id, 'imported', { frozenAt, kept, copy: { digests: imported.digests, people: imported.people, credentials: imported.credentials } })
-    logger.warn({ orgId: m.orgId, moveId: m.id, documents: imported.documents, files: files.written, kept: kept.file, onlyThere: kept.onlyThere, sales: kept.sales }, 'Re-seed: lgrai.app\'s copy replaced the organisation here; what it replaced is kept')
+    const keptFiles = await keptOf(m)
+    logger.warn({ orgId: m.orgId, moveId: m.id, documents: imported.documents, files: files.written, kept: kept.file, onlyThere: kept.onlyThere, sales: kept.sales, ...(keptFiles && { keptFiles: keptFiles.count, keptIn: keptFiles.folder }) }, 'Re-seed: lgrai.app\'s copy replaced the organisation here; what it replaced is kept')
   } catch (e: any) {
     // Tried again on the next tick: the copy stays on lgrai.app until the move ends, and the org stays frozen.
     logger.error({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e) }, 'Re-seed: this round failed; the next one tries again')

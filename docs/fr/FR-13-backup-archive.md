@@ -744,6 +744,13 @@ only once it is whole, so a restore that is cut leaves none that looks whole and
 for the files that **MUST** be said before anything is written, the rows too. A files bundle that was cut **MUST** be told as cut, with how
 many files came back. The page **MUST** offer both files of a backup to download to who may restore it.
 
+*A merge only adds files (2026-12-29, #1804).* A merge **MUST NOT** write over a file that stands, whatever the backup has: it puts back
+what is missing. Which file is missing **MUST** be told by the checksum a row names, never by a name alone. A document that comes back, whose
+name another file has, or whose file here is not the one its row names, **MUST** open its own paper, under a name of its own. The report
+**MUST** say, in the reader's language, how many files stayed as they were and how many have another name. A Replace puts back what the
+backup has; the files it writes over **MUST** be kept with its safety backup before the first is replaced, and **MUST** come back with the
+rows when it fails, and when the safety backup is restored with its files.
+
 *Nobody works meanwhile (2026-12-29, #1744).* Before a restore starts the page **MUST** say that nobody may work in the organisation until
 it has ended, and why.
 

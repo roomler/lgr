@@ -40,15 +40,15 @@ import { config, nodeRole } from 'config'
 import { mongoose } from 'db/connection'
 import { assertHomeIsHere } from 'db/home/home'
 import { lockLegalSeries, replaceRefusedHere } from '../home/series-lock.service.js'
-import { BackupRun, FiscalDevice, FiscalYear, Identity, Invoice, Org, RestoreRun } from 'db/models'
+import { BackupRun, FiscalDevice, FiscalYear, Identity, Invoice, Org, RestoreRun, type IRestoreRun } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import {
   PEOPLE_MODEL, buildBundle, bundledRows, bundleDir, shaOfFile, tenantCollections, bundleExclusion,
 } from './backup-bundle.service.js'
 import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.js'
-import { assertRoomForFiles, assertUploadedSidecar, orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
-import { normalizeStored, resolveStored } from '../files/stored-path.js'
+import { assertRoomForFiles, assertUploadedSidecar, buildFilesSidecar, restoreFilesSidecar, verifyFilesSidecar } from './backup-files.service.js'
+import { normalizeStored } from '../files/stored-path.js'
 import { copyCashRegisterOrg } from '../cash-register/copy-org.js'
 import { hashDoc } from './row-hash.js'
 import { rewritten } from './restore-remap.js'
@@ -57,15 +57,13 @@ import { inTurn, personOf, timeFor } from './restore-queue.js'
 import { asKept } from './restore-report.js'
 import { roomForRows, withinSafetyRoom } from './backup-room.js'
 import { filesBundlesOf, pruneRestoreHalves, pruneSafety } from './backup-uploads.js'
+import { countDangling } from './restore-dangling.js'
 import { insertDocs, putBack } from './restore-insert.js'
 import { assertOnlyRestore, keepAlive } from './restore-alive.js'
 import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptWarning, liveInviteCodes, membershipWarnings, rowsToWrite, sectionKept, untrustedPlan, withoutCredentials } from './restore-bounds.js'
 
 /** #1729: zstd's level for the copy a restore waits for: 19, the nightly's, is most of a restore's time over a large org. */
 const SAFETY_LEVEL = 3
-
-/** How many dangling paths are listed on the report before it stops naming them (FR-13.37). */
-const DANGLING_SAMPLE = 50
 
 export interface RestoreSourceRef {
   type: 'run' | 'path' | 'upload'
@@ -445,11 +443,14 @@ export async function replaceBlockedReason(
  * #1729: it is verified by being opened, and stays open until the restore has ended: the way back then needs no room on the
  * disk and no memory that it has not already. A disk with no room for it refuses the restore, before anything is changed.
  *
+ * #1804: `replaced`, the files whose bytes a Replace writes over, go beside it as its files bundle, before the first is replaced: the way
+ * back puts them back, and so does a restore of the safety copy with its files.
+ *
  * Written to `backups/safety/`, outside the directory `pruneBundles` walks, so nightly
  * retention can never evict the copy taken immediately before an operator changed live data.
  */
-async function takeSafetyBundle(orgId: string): Promise<{
-  path: string; filename: string; absolutePath: string; bytes: number; sha256: string; documentCount: number; copy: OpenedBundle
+async function takeSafetyBundle(orgId: string, replaced: FilesPlan['replaced'] = []): Promise<{
+  path: string; filename: string; absolutePath: string; bytes: number; sha256: string; documentCount: number; copy: OpenedBundle; files?: string
 }> {
   const now = new Date()
   const date = now.toISOString().slice(0, 10)
@@ -459,16 +460,24 @@ async function takeSafetyBundle(orgId: string): Promise<{
     filenameSuffix: `pre-restore-${now.toISOString().replace(/[:.]/g, '-')}`,
   }))
   let copy: OpenedBundle | undefined
+  const files = replaced.length ? built.absolutePath.replace(/\.ndjson\.zst$/, '.files.ndjson.zst') : undefined
   try {
     copy = await openBundle(built.absolutePath, { expectedSha: built.sha256, own: true })
     await copy.rehearse()
+    if (files) {
+      const kept = await withinSafetyRoom(orgId, beforeWriting => buildFilesSidecar(orgId, built.filename.replace(/\.ndjson\.zst$/, ''), { subdir: 'safety', entries: replaced, level: SAFETY_LEVEL, mode: 0o600, beforeWriting }))
+      const read = await verifyFilesSidecar(files, { sha256: kept.sha256, count: replaced.length })
+      if (!read.ok) throw new Error(read.problems[0])
+    }
   } catch (e: any) {
     await copy?.close()
-    await rm(built.absolutePath, { force: true })   // nothing was changed that it could undo, and it may be what fills the disk
+    for (const made of [built.absolutePath, files]) if (made) await rm(made, { force: true })   // nothing was changed that it could undo, and it may be what fills the disk
+    if (e?.code === 'restore_safety_no_room') throw e
     throw new Error(`the pre-restore safety bundle failed its own verification (${e?.message}) — refusing to restore`)
   }
   return {
     copy,
+    files,
     path: built.path,
     filename: built.filename,
     absolutePath: built.absolutePath,
@@ -560,56 +569,22 @@ async function restorePeople(rows: OpenedBundle, bundleDocs: any[], opts: { trus
   }
 }
 
-/**
- * FR-13.37 — `DocFile` rows whose bytes are not on the PV.
- *
- * A data-only restore reinstates the document index and not one document. Counting this is
- * the difference between an operator who knows the PDFs are still missing and one who finds
- * out when a customer asks for an invoice.
- */
-async function countDangling(orgId: string): Promise<{ count: number; sample: string[] }> {
-  const model = mongoose.models.DocFile
-  if (!model) return { count: 0, sample: [] }
-  const root = resolve(orgDocsDir(orgId))
-  let count = 0
-  const sample: string[] = []
-
-  const cursor = model.find({ orgId }, { currentPath: 1, originalName: 1, docDate: 1 }).lean().cursor()
-  for await (const doc of cursor as any) {
-    const p = (doc as any).currentPath
-    if (!p) continue
-    // Only the org's own tree is checked; a path pointing anywhere else is dangling by
-    // definition here, and saying so is more useful than following it. Either form of stored
-    // path (FR-20.24); one that resolves nowhere is dangling too.
-    let abs: string
-    try { abs = resolve(resolveStored(String(p), orgId)) } catch { abs = '' }
-    const inside = abs === root || abs.startsWith(root + sep)
-    let exists = false
-    if (inside) {
-      try { await stat(abs); exists = true } catch { exists = false }
-    }
-    if (!exists) {
-      count++
-      if (sample.length < DANGLING_SAMPLE) {
-        sample.push(`${(doc as any).docDate || ''}/${(doc as any).originalName || abs}`)
-      }
-    }
-  }
-  return { count, sample }
-}
+/** `replaced`: the files here that a Replace writes over. */
+interface FilesPlan { path?: string; onlyMissing: boolean; replaced?: Array<{ path: string; abs: string }>; problem?: Error }
 
 /**
  * #1744: the files bundle beside a backup, an uploaded one's too, looked at before anything is written. Throws only where the disk has
  * no room for it. A bundle that cannot be used for another reason (`problem`) costs nobody the rows: the report says it.
  */
-async function filesPlan(orgId: string, bundlePath: string, ofOrg: string, bounded: boolean): Promise<{ path?: string; onlyMissing: boolean; problem?: Error }> {
+async function filesPlan(orgId: string, bundlePath: string, ofOrg: string, opts: RestoreOptions): Promise<FilesPlan> {
   const [sidecar] = await filesBundlesOf(orgId, bundlePath)
-  if (!sidecar || !(await stat(sidecar.path).then(() => true, () => false))) return { onlyMissing: false }
-  const plan = { path: sidecar.path, onlyMissing: sidecar.uploaded && bounded }
+  // #1804: a merge only adds, and so does a files bundle that a role-holder uploaded.
+  const onlyMissing = opts.mode === 'merge' || (!!sidecar?.uploaded && !!opts.bounded)
+  if (!sidecar || !(await stat(sidecar.path).then(() => true, () => false))) return { onlyMissing }
+  const plan = { path: sidecar.path, onlyMissing }
   try {
     if (sidecar.uploaded) await assertUploadedSidecar(sidecar.path, ofOrg)
-    await assertRoomForFiles(sidecar.path, orgId, { ...plan, besides: (await roomForRows(orgId)).making })
-    return plan
+    return { ...plan, replaced: await assertRoomForFiles(sidecar.path, orgId, { onlyMissing, keepsReplaced: !onlyMissing, besides: (await roomForRows(orgId)).making }) }
   } catch (e: any) {
     if (e?.code === 'restore_files_no_room') throw Object.assign(e, { message: `${e.message}. Nothing was changed` })
     return { ...plan, problem: e }
@@ -625,9 +600,10 @@ async function filesPlan(orgId: string, bundlePath: string, ofOrg: string, bound
  */
 async function rollbackFromSafety(
   orgId: string,
-  safety: { absolutePath: string; copy: OpenedBundle },
+  safety: { absolutePath: string; copy: OpenedBundle; files?: string },
   touched: string[],
-  insertedPeople: any[] = [],
+  insertedPeople: any[],
+  filesBegun: boolean,
 ): Promise<string> {
   const notes: string[] = []
   for (const name of touched) {
@@ -647,6 +623,12 @@ async function rollbackFromSafety(
   if (insertedPeople.length) {
     const removed: any = await Identity.collection.deleteMany({ _id: { $in: insertedPeople } })
     notes.push(`${PEOPLE_MODEL}: ${removed?.deletedCount ?? 0} added by this restore removed`)
+  }
+  if (filesBegun && safety.files) {
+    const back = await restoreFilesSidecar(safety.files, orgId, { roomAsked: true })
+    const lost = back.checksumFailures.length + back.refused.length + back.blocked.length + back.unreadable
+    if (lost || back.cut) throw new Error(`the rows are back, and ${lost || 'some'} of the files it had replaced are not`)
+    notes.push(`${back.written} files`)
   }
   return `restored from the pre-restore safety bundle — ${notes.join(', ')}`
 }
@@ -723,6 +705,7 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
   const insertedPeople: any[] = []
   let safety: Awaited<ReturnType<typeof takeSafetyBundle>> | null = null
   let opened: OpenedBundle | undefined
+  let filesBegun = false
 
   try {
     await assertOnlyRestore(orgId, row._id)   // #1729
@@ -766,10 +749,10 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
     }
 
     // #1744: where the disk has no room for the files, that is said now, and nothing is written.
-    const files = opts.restoreFiles ? await filesPlan(orgId, resolved.absolutePath, String(manifest.orgId), !!opts.bounded) : undefined
+    const files = opts.restoreFiles ? await filesPlan(orgId, resolved.absolutePath, String(manifest.orgId), opts) : undefined
 
     // ── FR-13.34: the safety bundle, before a single write ─────────────────────
-    safety = await takeSafetyBundle(orgId)
+    safety = await takeSafetyBundle(orgId, files?.replaced)
     await RestoreRun.updateOne({ _id: row._id }, {
       $set: {
         safetyPath: safety.path,
@@ -935,6 +918,8 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
     let filesNote = ''
     /** How many files came back from a files bundle that was cut. The page says it in its reader's language. */
     let filesCut: number | undefined
+    /** #1804: what the page says of the files besides, in its reader's language too. */
+    let filesTold: Pick<IRestoreRun, 'filesLeft' | 'filesOwnName' | 'filesReplaced'> = {}
     if (files) {
       // A sidecar that is missing and one that is there but will not read back are different
       // problems, and one catch used to report both as "no files sidecar".
@@ -943,10 +928,11 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
       } else {
         try {
           if (files.problem) throw files.problem
+          filesBegun = true
           const fr = await restoreFilesSidecar(files.path, String(orgId), { onlyMissing: files.onlyMissing, roomAsked: true })
           filesNote = `${fr.written} files restored`
           if (fr.cut) filesCut = fr.written
-          if (fr.left) warnings.push(`${fr.left} files of the uploaded files bundle are here already and were left as they are`)
+          filesTold = { ...(fr.left && { filesLeft: fr.left }), ...(fr.ownName && { filesOwnName: fr.ownName }), ...(files.replaced?.length && { filesReplaced: files.replaced.length }) }
           if (fr.checksumFailures.length) {
             warnings.push(
               `${fr.checksumFailures.length} restored files failed their checksum: ` +
@@ -989,6 +975,7 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
         danglingFileCount: dangling.count,
         warnings,
         ...(filesCut === undefined ? {} : { filesCut }),
+        ...filesTold,
         ...(untrusted ? { admits: untrusted.admits } : {}),   // #1411 (mend 4)
         completedAt: new Date(),
         durationMs: Date.now() - started,
@@ -1023,7 +1010,7 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
     if (e instanceof ReaderEndedError && !touched.length && !insertedPeople.length) e.message += '. Nothing was changed'
     if (safety && (touched.length || insertedPeople.length)) {
       try {
-        rollbackDetail = await rollbackFromSafety(orgId, safety, touched, insertedPeople)
+        rollbackDetail = await rollbackFromSafety(orgId, safety, touched, insertedPeople, filesBegun)
         rolledBack = true
       } catch (re: any) {
         // The worst case, and it must be stated in the loudest terms available rather than

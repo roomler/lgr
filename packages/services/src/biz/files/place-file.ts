@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { copyFile, link, mkdir, rm, stat } from 'node:fs/promises'
-import { dirname, extname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import { stampedUploadPath } from './safe-path.js'
 
 const codeOf = (e: unknown) => (e as NodeJS.ErrnoException)?.code
@@ -63,11 +63,15 @@ export async function placeNew(abs: string, bytes: Uint8Array): Promise<string |
   }
 }
 
-/** The names a file may take: `scan.pdf`, then `scan-2.pdf`, `scan-3.pdf`. */
+/** The names a file may take: `scan.pdf`, then `scan-2.pdf`, `scan-3.pdf`. A long one is cut for the number: a disk takes 255 bytes. */
 export function* namesFrom(abs: string): Generator<string> {
   const ext = extname(abs)
   yield abs
-  for (let n = 2; ; n++) yield `${abs.slice(0, abs.length - ext.length)}-${n}${ext}`
+  const letters = [...basename(abs, ext)]
+  for (let n = 2; ; n++) {
+    while (letters.length > 1 && Buffer.byteLength(`${letters.join('')}-${n}${ext}`) > 255) letters.pop()
+    yield join(dirname(abs), `${letters.join('')}-${n}${ext}`)
+  }
 }
 
 /** The first of a file's names (`namesFrom`) that nothing has. */
