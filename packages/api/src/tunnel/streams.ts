@@ -7,8 +7,9 @@
  *   back as the browser reads them. A slow browser holds back its own stream, never the socket.
  * - **WebSocket**: the browser's socket is accepted here; its messages wait until the server says its
  *   API accepted the upgrade (`tun-ws-open`), then travel both ways as whole messages.
- * - **Idle**: an HTTP stream that moves no byte for 120 s is closed (FR-20.73). A WebSocket is not
- *   timed: it may wait for news for hours, and ends with either side or the link.
+ * - **Idle**: an HTTP stream that moves no byte for 150 s (`TUN_IDLE_MS`) is closed (FR-20.73), 250 s where its route may
+ *   work that long before it answers (`TUN_LONG_IDLE_MS`). A WebSocket is not timed: it may wait for news for hours, and
+ *   ends with either side or the link.
  * - **The link drops**: every stream on it fails. A GET or HEAD that had no answer yet is tried once
  *   more on the server's next socket (FR-20.73: idempotent GETs are retried once); nothing else is.
  */
@@ -16,12 +17,19 @@ import {
   TUN_CHUNK, TUN_IDLE_MS, TUN_KIND, TUN_MAX_STREAMS, TUN_WINDOW,
   decodeTunFrame, encodeTunFrame, requestHeadersForTunnel, responseHeadersFromTunnel,
 } from 'services/biz/tunnel/tunnel-frame'
+import { mayBeLong } from '../lib/long-request.js'
 import { tunnelSocketOf } from './sockets.js'
 
 /** The largest WebSocket message carried: the app's are small (progress, notices). */
 const WS_MESSAGE_MAX = 1024 * 1024
 /** Browser messages held while the server's API has not yet accepted the upgrade. */
 const WS_PENDING_MAX = 256 * 1024
+
+/**
+ * How long a route that is allowed 255 s (`lib/long-request.ts`) may be silent before it answers (#1765). ⚠ A little less
+ * than those: lgrai.app's own server ends the browser's request then, with no word.
+ */
+export const TUN_LONG_IDLE_MS = 250_000
 
 export class TunnelError extends Error {
   constructor(readonly code: string, message: string) {
@@ -38,6 +46,8 @@ interface Base {
 }
 interface Http extends Base {
   kind: 'http'
+  /** Its route may work for minutes before it answers. */
+  long: boolean
   /** Bytes of the request body the server still lets us send. */
   sendCredit: number
   waiters: Array<() => void>
@@ -59,10 +69,12 @@ const key = (ws: any) => ws?.raw ?? ws
 const byWs = new WeakMap<any, Map<number, Stream>>()
 let nextSid = 0
 let idleMs = TUN_IDLE_MS
+let longIdleMs = TUN_LONG_IDLE_MS
 
-/** Tests only: a shorter idle limit. */
-export function setTunnelIdleMs(ms: number): void {
+/** Tests only: shorter idle limits. */
+export function setTunnelIdleMs(ms: number, longMs = TUN_LONG_IDLE_MS): void {
   idleMs = ms
+  longIdleMs = longMs
 }
 
 function streamsOf(ws: any): Map<number, Stream> {
@@ -101,7 +113,8 @@ function newSid(): number {
 function touch(s: Stream): void {
   if (s.kind !== 'http') return
   if (s.idle) clearTimeout(s.idle)
-  s.idle = setTimeout(() => fail(s, 'idle', `The server moved nothing for ${Math.round(idleMs / 1000)} s.`), idleMs)
+  const ms = s.long && s.head ? longIdleMs : idleMs
+  s.idle = setTimeout(() => fail(s, 'idle', `The server moved nothing for ${Math.round(ms / 1000)} s.`), ms)
 }
 
 function finish(s: Stream): void {
@@ -178,7 +191,7 @@ async function tryHttp({ nodeId, request, clientIp }: TunnelRequest, body: Reada
   const streams = streamsOf(ws)
   if (streams.size >= TUN_MAX_STREAMS) throw new TunnelError('busy', 'The server has too many requests open.')
   const url = new URL(request.url)
-  const s: Http = { kind: 'http', sid: newSid(), nodeId, ws, idle: null, closed: false, sendCredit: TUN_WINDOW, waiters: [], head: null, body: null, ungranted: 0 }
+  const s: Http = { kind: 'http', long: mayBeLong(url.pathname), sid: newSid(), nodeId, ws, idle: null, closed: false, sendCredit: TUN_WINDOW, waiters: [], head: null, body: null, ungranted: 0 }
   const answer = new Promise<Response>((resolve, reject) => {
     s.head = { resolve, reject, noBody: request.method === 'HEAD' }
   })
@@ -272,7 +285,6 @@ export function onTunnelControl(ws: any, msg: any): void {
         return
       }
       if (!s.head) return
-      touch(s)
       const headers = responseHeadersFromTunnel(msg.headers)
       const noBody = s.head.noBody || status === 204 || status === 304
       const stream = noBody
@@ -287,6 +299,7 @@ export function onTunnelControl(ws: any, msg: any): void {
           )
       s.head.resolve(new Response(stream, { status, headers }))
       s.head = null
+      touch(s)
       return
     }
     case 'tun-credit': {

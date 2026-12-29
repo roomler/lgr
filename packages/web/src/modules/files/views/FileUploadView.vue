@@ -37,7 +37,7 @@
           class="mb-3"
           clearable
         />
-        <LongWait :busy="uploading" />
+        <LongWait :busy="uploading" takes-turn />
         <div class="d-flex align-center">
           <span class="text-caption text-grey">{{ $t('files.upload.hint') }}</span>
           <v-spacer />

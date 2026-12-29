@@ -32,12 +32,16 @@ export function zstdPacker(level: number, size?: number): Transform {
   return z.createZstdCompress({ params: { [z.constants.ZSTD_c_compressionLevel]: level }, ...(size === undefined ? {} : { pledgedSrcSize: size }) })
 }
 
+/** Asked before bytes are written; where the disk has no room for them it throws, and nothing of the file stays (#1790). */
+export type BeforeWriting = (bytes: number) => Promise<void> | void
+
 export interface WholeFileOptions {
   level: number
   size?: number
   mode?: number
   /** Whether a file of that name may be replaced. It is, in one step, and only by a whole one. */
   mayReplace: boolean
+  beforeWriting?: BeforeWriting
 }
 
 /**
@@ -48,7 +52,13 @@ export async function writeZstdFile(absolutePath: string, plain: AsyncIterable<B
   const part = join(dirname(absolutePath), `.${crypto.randomUUID()}.part`)
   const hash = createHash('sha256')
   let bytes = 0
-  const counted = new Transform({ transform(chunk, _encoding, done) { hash.update(chunk); bytes += chunk.length; done(null, chunk) } })
+  const counted = new Transform({
+    transform(chunk, _encoding, done) {
+      hash.update(chunk)
+      bytes += chunk.length
+      Promise.resolve(opts.beforeWriting?.(chunk.length)).then(() => done(null, chunk), done)
+    },
+  })
   try {
     await pipeline(Readable.from(plain), zstdPacker(opts.level, opts.size), counted, createWriteStream(part, { flags: 'wx', mode: opts.mode ?? 0o666 }))
     await flushToDisk(part)
@@ -86,8 +96,11 @@ export interface PartFile {
   drop(): Promise<void>
 }
 
+/** What a restore's half files begin with: one restore of an organisation works at a time, so the next takes away what is left (#1790). */
+export const RESTORE_PART = '.restore-'
+
 export async function openPart(dir: string): Promise<PartFile> {
-  const path = join(dir, `.${crypto.randomUUID()}.part`)
+  const path = join(dir, `${RESTORE_PART}${crypto.randomUUID()}.part`)
   const file = await open(path, 'wx')
   let there = true
   return {

@@ -185,14 +185,16 @@ export async function writeFencedExport(
   const head = ((await db.collection<any>(ORGS).findOne({ orgId }, { projection: { seq: 1 } })) as any)?.seq ?? 0
   const above = aboveCutoff(h.cutoff, h.journalEpoch)
   const digests: Digests = {}
-  const deleted = section()
-  const files = section()
+  let deleted = section()
+  let files = section()
   const deletions: string[] = []
   const paths = new Map<string, NamedFile>()
   let left: LeftOutFile[] = []
   let needs = 0
   let documents = 0
   let missingFiles = 0
+  /** After a full disk: the same reading once more, which only counts, as `needs` had only what was read by then (#1766). */
+  let counting = false
   async function* lines(): AsyncGenerator<Buffer> {
     const header: FencedHeader = {
       format: FENCED_FORMAT, orgId: String(orgId), nodeId: h.nodeId, moveId: h.moveId, cutoff: h.cutoff,
@@ -234,7 +236,7 @@ export async function writeFencedExport(
           s.h.update(line)
           s.count++
           yield Buffer.from(line)
-          needs += line.length
+          needs += Buffer.byteLength(line)
           for (const p of pathsOf(e.collection, doc)) {
             const was = paths.get(p)
             // A document's current file is its document's, though a row of its upload names it too.
@@ -253,6 +255,7 @@ export async function writeFencedExport(
       for (const line of deletions) {
         deleted.h.update(line)
         deleted.count++
+        needs += Buffer.byteLength(line)
         yield Buffer.from(line)
       }
     }
@@ -261,6 +264,7 @@ export async function writeFencedExport(
       const fit = await filesThatFit(paths, orgId, room)
       left = fit.left
       needs += fit.taken
+      if (counting) return
       if (fit.taken > await disk.free(dirname(path))) throw new NoRoomError(needs)
       for (const stored of fit.take) {
         let rel: string
@@ -292,7 +296,16 @@ export async function writeFencedExport(
   } catch (e) {
     // What was written of it would keep a full disk full.
     await rm(part, { force: true })
-    throw isNoRoom(e) ? new NoRoomError(needs) : e
+    if (e instanceof NoRoomError || !isNoRoom(e)) throw e
+    counting = true
+    needs = 0
+    deletions.length = 0
+    paths.clear()
+    // A small export has these closed before the first byte of it is written.
+    deleted = section()
+    files = section()
+    for await (const _ of lines()) { /* counted, written nowhere */ }
+    throw new NoRoomError(needs)
   }
   const { size } = await stat(path)
   // The documents need more than the room they were left: without any file, then.
@@ -780,6 +793,13 @@ export async function leftOutFilesOf(orgId: string, exportId: string): Promise<{
   const row: any = /^[0-9a-f]{24}$/.test(exportId) ? await FencedExport.findOne({ _id: exportId, orgId }, { orgId: 1, moveId: 1, 'summary.leftOut': 1 }).lean() : null
   if (!row) throw new MoveError(404, 'not_found', 'No such export.')
   return { files: await hereOf(await leftOutOf(fencedExportPath(String(row.orgId), String(row.moveId))), orgId), root: row.summary?.leftOut?.root }
+}
+
+/** The documents of Files whose file, of this sha256, did not fit an export of `orgId`: each with its id and the version the server had. */
+export async function leftOutByHash(orgId: string, sha256: string): Promise<Array<{ id: string; version: number }>> {
+  const rows: any[] = await FencedExport.find({ orgId, 'summary.leftOut.files': { $gt: 0 } }, { orgId: 1, moveId: 1 }).sort({ createdAt: -1 }).lean()
+  const lists = await Promise.all(rows.map(r => leftOutOf(fencedExportPath(String(r.orgId), String(r.moveId)))))
+  return lists.flat().flatMap(f => (f.coll === 'docfiles' && f.sha256 === sha256 && f.id && f.version ? [{ id: f.id, version: f.version }] : []))
 }
 
 /** An org's fenced exports, newest first, each sale checked against what global holds now. */

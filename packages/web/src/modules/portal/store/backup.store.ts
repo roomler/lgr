@@ -4,6 +4,7 @@ import { httpClient, quietly, saysLost } from 'ui-shared/composables/useHttpClie
 import { isOutcomeUnknown } from 'ui-shared/composables/idempotency'
 import { downloadAsSession } from 'ui-shared/composables/useSessionDownload'
 import { useAppStore } from './app.store'
+import type { RoomTold } from '../views/admin/backup-room-line'
 import { adviceFor, followRestore, type RestoreAsk } from './restore-follow'
 
 /**
@@ -45,6 +46,10 @@ export const useBackupStore = defineStore('backup', () => {
   const error = ref('')
   /** The refusal's `code`, when the server gave one: the screen says those in the reader's language. */
   const errorCode = ref('')
+  /** #1790: the numbers of a refusal for want of room on the disk. */
+  const errorRoom = ref<Partial<RoomTold> | null>(null)
+  /** #1790: what the server says of the room for its backups; null where there is nothing to say. */
+  const room = ref<RoomTold | null>(null)
   /** The largest bundle the server takes, in bytes; 0 while it has not said. */
   const uploadMaxBytes = ref(0)
   /** How much of an upload has been sent, in percent; null when none is on its way. */
@@ -71,6 +76,7 @@ export const useBackupStore = defineStore('backup', () => {
   async function guarded<T>(fn: () => Promise<T>): Promise<T | null> {
     error.value = ''
     errorCode.value = ''
+    errorRoom.value = null
     stopped.value = null
     busy.value = true
     try {
@@ -79,6 +85,7 @@ export const useBackupStore = defineStore('backup', () => {
       const d = e?.response?.data
       error.value = [d?.message, d?.detail].filter(Boolean).join(' — ') || e?.message || 'Request failed'
       errorCode.value = typeof d?.code === 'string' ? d.code : ''
+      errorRoom.value = d?.room ?? null
       if (d?.safetyFilename) stopped.value = d
       return null
     } finally {
@@ -113,8 +120,10 @@ export const useBackupStore = defineStore('backup', () => {
     try {
       const { data } = await httpClient.get(`${base()}/runs`, { params: { size: 50 } })
       runs.value = data.runs || []
+      room.value = data.room ?? null
     } catch {
       runs.value = []
+      room.value = null
     } finally {
       loading.value = false
     }
@@ -260,7 +269,7 @@ export const useBackupStore = defineStore('backup', () => {
   }
 
   return {
-    runs, restores, sysAdmin, configured, canCreate, createPerDay, canRestore, canUpload, loading, busy, error, errorCode, inspection, lastRestore,
+    runs, restores, sysAdmin, configured, canCreate, createPerDay, canRestore, canUpload, loading, busy, error, errorCode, errorRoom, room, inspection, lastRestore,
     uploadMaxBytes, uploadPercent, working, ahead, cutOff, stopped,
     checkAccess, listArchives, listRestores, createArchive, taskStatus, download,
     verifyArchive, uploadBundle, inspect, restoreArchive,

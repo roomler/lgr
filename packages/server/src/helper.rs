@@ -1326,11 +1326,22 @@ fn backup_now(rt: &tokio::runtime::Runtime) -> Result<()> {
     }
     let status = answer.status.unwrap_or_default();
     if status["ok"].as_bool() != Some(true) {
-        anyhow::bail!("the backup did not complete: {status}");
+        anyhow::bail!("the backup did not complete: {}", why_no_backup(&status));
     }
     let runs = status["runs"].as_array().map(|r| r.len()).unwrap_or(0);
     tracing::info!(orgs = runs, "backed up before the switch");
     Ok(())
+}
+
+/// Each organisation whose backup failed and why, as a person reads it on the status page (#1790): the disk that has no room for it.
+fn why_no_backup(status: &serde_json::Value) -> String {
+    let runs = status["runs"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let whys: Vec<String> = runs
+        .iter()
+        .filter(|r| r["status"].as_str() != Some("completed"))
+        .filter_map(|r| Some(format!("{}: {}", r["slug"].as_str().or(r["orgId"].as_str())?, r["reason"].as_str()?)))
+        .collect();
+    if whys.is_empty() { status.to_string() } else { whys.join("; ") }
 }
 
 /// The supervisor's answer to `update-context`. Untrusted, every field: the gate decides only WHEN,
@@ -3918,6 +3929,18 @@ mod tests {
     /// watched. It is neither a confirmation nor a failure, however long it lasts. Past a switch's
     /// own restart (a moment on Linux, where it is `--no-block`) the watch says the version waits for
     /// one. A supervisor that does not say its version is one from before #1062: never the one watched.
+    #[test]
+    fn a_switch_without_a_backup_says_whose_failed_and_why() {
+        let status = serde_json::json!({ "ok": false, "runs": [
+            { "orgId": "1", "slug": "one", "status": "completed" },
+            { "orgId": "2", "slug": "two", "status": "failed", "reason": "this backup needs 80 MB, and 2.0 GB are free on this server's disk" },
+            { "orgId": "3", "status": "not_run", "reason": "x" },
+        ] });
+        assert_eq!(why_no_backup(&status), "two: this backup needs 80 MB, and 2.0 GB are free on this server's disk; 3: x");
+        // An answer that names nobody is shown as it came.
+        assert_eq!(why_no_backup(&serde_json::json!({ "ok": false })), r#"{"ok":false}"#);
+    }
+
     #[test]
     fn the_version_before_still_answering_neither_confirms_nor_fails_the_one_watched() {
         let before = |now: u64, version: Option<&str>| Some(Health { uptime_secs: 86_400 + now, api_serving_secs: Some(86_000 + now), version: version.map(str::to_string), api: None });

@@ -202,7 +202,12 @@ describe('GET /org/:orgId/server/old-copy: what the server holds of the org, and
       await keepLeftOut(join(dir, `fenced-${moveId}.ndjson.zst`), [{ ...list[0]!, name: odd }, { path: `${orgId}/attachments/x1.pdf`, size: 3, coll: 'files', name: '-2+3' }])
       await FencedExport.updateOne({ _id: row._id }, { $set: { summary: { leftOut: { files: 2, bytes: 2003, root: 'C:\\LGR\\uploads' } } } })
       const labels = encodeURIComponent(JSON.stringify({ name: 'Файл', 'here.none': 'Няма го', 'how.upload': 'Качете го', 'how.disk': 'Не с качване', size: 7, path: { x: 1 } }))
+      const given: number[] = []
+      Reflect.set(app, 'server', { timeout: (_r: Request, seconds: number) => { given.push(seconds) } })
       const [head, ...rows] = await sheet(`${url}/${String(row._id)}/left-out?labels=${labels}`, admin)
+      Reflect.set(app, 'server', null)
+      // It hashes what lgrai.app holds of the files: longer than Bun's 30 s over many (#1766).
+      expect(given).toEqual([255])
       expect(head).toEqual(['Файл', 'Kind', 'Size (bytes)', 'Where it lies on the server', 'On lgrai.app', 'How to bring it over'])
       expect(rows).toEqual([
         [odd, 'kind.docfiles', 2000, `C:\\LGR\\uploads\\${orgId}\\docs\\2026-10-27\\a.pdf`, 'Няма го', 'Качете го'],

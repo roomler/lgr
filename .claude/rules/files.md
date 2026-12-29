@@ -41,6 +41,11 @@ folder, a worktree, a plan), open it by hand before you change what it covers.**
   upload root is missing). It repoints a `File` row the inbox move left behind to its document, and LISTS rows
   with no bytes and no document, never deletes them.
 
+- ⚠ **An upload never writes over a file that stands** (`doc-store.service.ts#placeNew`, #1766): it is made under a name of its own and linked to its
+  place, which fails where a file is. What stands there is moved among the versions first, and its rows with it (`setAside`). A `rename` or a
+  `Bun.write` onto the place left the bytes of one upload under the row of another. A document is never matched by its file name alone: scans share names.
+  Not so yet: the move after OCR (`moveToDateFolder`) is a `rename` onto the day's folder, over a file of the same name there.
+
 - ⚠ **Once 0003 has run, roll back only to a release that has #177's readers.**
 
 ## Document Import (2026-08-21)
