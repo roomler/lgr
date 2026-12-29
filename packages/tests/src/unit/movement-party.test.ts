@@ -96,7 +96,7 @@ describe('a stored movement restored from Pending Changes reads its state first 
 
   it('the page reads the movement\'s state before it restores, and the read assigns no field of the form', () => {
     const mount = view.slice(view.lastIndexOf('onMounted(async () => {'))
-    const reads = mount.indexOf('if (isEdit.value && route.query.restore && !(await fetchItem({ stateOnly: true }))) return')
+    const reads = mount.indexOf('if (entry && !(await fetchItem({ stateOnly: true }))) return')
     expect(reads).toBeGreaterThan(-1)
     expect(reads).toBeLessThan(mount.indexOf('tryRestore()'))
     // The state is taken, and a state-only read returns before the form's fields are assigned.

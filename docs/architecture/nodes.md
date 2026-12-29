@@ -748,8 +748,12 @@ Updates that come by themselves (plan step P1-8c, `updates.rs`, `helper.rs`, `si
   first look, which fetches the offer, asks `update-context`, and a supervisor from before
   `update-gate` is asked for its whole `update-context` every time.
   ⚠ No backup, no switch: the version is tried again at a later chance, and downloaded again for it,
-  because the helper's next run removes every version the state does not keep (`prune`). The same
-  holds for a version not switched to because the gate closed. A backup that ends after the window
+  because what was unpacked for a switch that was not made is removed at once (`drop_not_switched`, #1799).
+  The same holds for a version not switched to because the gate closed. So that a full disk does not
+  cost a download at every try, the helper asks first (IPC `update-room`, the API's `POST /backup/room`):
+  is there room for the version, unpacked, and for that backup, down to half of what stays free for the
+  database? The API may let old nights give way for it. `update apply` asks the same before it copies
+  the bundle. An older supervisor or API does not know the question, and the helper goes on without it. A backup that ends after the window
   is one, and nothing says so: the attempt is recorded as `ok`, and where `UPDATE_WINDOW` is
   shorter than a download and a backup an update never lands while the status says only
   `installing` or `deferred`. `update apply` takes the backup too,

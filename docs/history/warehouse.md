@@ -903,3 +903,16 @@ holder's search read every document whatever its status.
   draft, never through `api/movements` itself. A script that confirms receipts by hand sends the word only where it knows.
 - ⚠ **The mark in the note of a movement that a file is kept with is the import's own** (`stokrazp:<number>`): such a movement refuses an
   edit and a revert until the file is let go of in Files. What tells it from an import's is `DocFile.handIds`, not the note.
+
+## A booked movement's kept edit does not write over a colleague's (#1801, 2026-12-29)
+
+- An edit of a completed movement, left for the Pending Changes panel and opened after a colleague had changed the movement,
+  came back read-only, as if it were stored; Edit and Save then wrote it over the colleague's figures, and nobody was told.
+- It comes back in editing, and its save names the revision it was made at, so the server refuses it as it refuses any edit of
+  a movement changed since. The page says so at once, shows both side by side (warehouses, day, partner, notes, each line's
+  quantity, and its cost for a role that sees costs), and offers two ways on: go on with mine, or show what is stored, with the
+  edit waiting in the panel. The same is shown when a save is refused for a change made while the page was open.
+- A person who may not edit it (any more) sees their figures with the words that they are not saved.
+- „Запази контрагента" names the revision too. Cancel of an edit shows the stored figures: it left the typed ones, read-only.
+- Kept before this, an entry says no revision: the movement's last edit, when it is later than the entry, tells.
+- Tests: `unit/kept-movement.test.ts`, `e2e/tests/kept-side-by-side.spec.ts`.

@@ -298,13 +298,19 @@ moment").
   (`movement-actions#movesParty`: `movements.edit-booked`, `movements.create` or `movements.edit`, the three the
   server's PUT takes for a `contactId` alone, else 403 `edit_booked_forbidden`; a transfer-only session its transfers).
   Once the field names another partner the bar offers „Запази контрагента" (`party-save`, Ctrl+S too), which sends
-  `PUT /warehouse/movement/:id` with `{ contactId }` ALONE: no lines, no revision, nothing booked again. A movement a
+  `PUT /warehouse/movement/:id` with `{ contactId, revision }` ALONE: no lines, nothing booked again. A movement a
   document holds keeps the field closed and says it follows its document (`partyFollowsDocument`): the document's
   save carries its party there (`document/movement-party.ts`). What the page holds of its read is
   `composables/movement-state.ts` (`movementStateOf`), moved out of the view to pay for this.
 - ⚠ **A restore from Pending Changes (`?restore=`) reads the movement's state first** (`fetchItem({ stateOnly: true })`
   before `tryRestore()`): the restore brings back the fields alone, and the page kept `{ status: 'draft' }`, so a
   restored completed movement offered Save and Save and confirm with a full body.
+- ⚠ **A kept edit's save names the revision it was made at, never the one just read** (#1801): `getRecord` keeps the status,
+  the revision and whether it was being edited; `useBookedEdit#keptBack` puts them back. Read afresh, the revision let the
+  edit write over a colleague's without a word, and the page showed it read-only, as if stored. Changed since, or refused with
+  `movement_changed`, both are shown (`MovementKeptAlert`); only „go on with mine" takes the revision stored now.
+- ⚠ **Cancel of a booked edit calls the guard's `discard()` before it reads the movement again** (#1801): a load carries over
+  what was typed, so the cancelled figures stayed on the page, read-only.
 
 ## A receipt by hand whose paper is booked (2026-12-28, FR-20.133, #1763)
 

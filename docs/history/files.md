@@ -596,6 +596,23 @@ its paper is booked again.
 - **The digest** went on saying "still running" of a backup whose server had ended; it says so now, as the page does. What such a run left on
   the disk goes before the next one begins, once it is an hour old, so a disk with little room does not fail every night after it.
 
+## On a small disk the update goes through too, and no night goes for nothing (2026-12-29, FR-13.14, FR-20.20, #1799)
+
+On a disk that had settled at the 2 GiB that stay free the nights went on and the update did not: the new version was unpacked first, its 0.6 GB came
+out of those 2 GiB, and the backup before the switch, of 3 MB, was refused. Each try downloaded the version again.
+
+- **The room is asked for before the download**: the version unpacked and its backup. While a server is updated 1 GiB stays free instead of
+  2, since what was counted for a month of days is not needed for an hour; so an update of 250 MB fits on a settled disk and costs no
+  night. Where it does not, old nights give way, and where they cannot give it nothing is downloaded or removed.
+- **What was unpacked for an update that was not made goes at once**, and so does half a download. The versions kept for the way back stay.
+- **No night goes for nothing.** Within a few MB of the floor a small organisation lost eleven nights of 0.1 MB for 4 MB of looking ahead, and the
+  backup failed all the same; on a disk with snapshots, where removed room does not come free, fourteen became three in one run. Now none goes
+  where all of them cannot give what is needed, and after one that gave nothing no other.
+- **The words say how much to free**, on the page, This server, in the mail and where a restore or an upload is refused. "1.5 GB are free, and 2 GB of
+  that stay for the database" was no sentence.
+- The second drive makes room as the first does, and a copy that failed leaves no half file there. A quota that is reached is told as no room.
+- Left: the supervisor's own alarm on a small disk (`disk_low`, under 10 GiB). Its floor bounds the oplog's growth, which the thirty days of history depend on.
+
 ## A backup leaves the database its room (2026-12-29, FR-13.14, #1790)
 
 On a shop's own server the backups fill the disk the database writes to. Fourteen nights with their files, on a disk with room for twelve: the

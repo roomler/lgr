@@ -4306,6 +4306,15 @@
       "reversedBy": "This movement was reverted by",
       "reversalOf": "This movement reverts"
     },
+    "keptEdit": {
+      "changed": "{number} was changed after you made this edit. What you see here is yours, and it is not saved. This is where the two differ:",
+      "unsaved": "What you see here is your unsaved edit. {number} itself is unchanged.",
+      "mine": "Yours",
+      "now": "Stored now",
+      "keepMine": "Go on with mine",
+      "showStored": "Show what is stored",
+      "stays": "If you look at what is stored, yours waits for you under Pending Changes."
+    },
     "bookedEdit": {
       "action": "Edit",
       "hint": "Change this completed movement. Saving books it again, under the same number.",
@@ -5271,8 +5280,42 @@
     "hoursAgo": "{n}h ago",
     "daysAgo": "{n}d ago",
     "leaveTitle": "Unsaved changes",
-    "leaveBody": "You have unsaved changes. They will be saved under \"Pending Changes\" and you can come back to them anytime via the bell icon in the top bar.",
-    "dontShowAgain": "Don't show this again"
+    "leaveBody": "You have unsaved changes. They will be kept under \"Pending Changes\", and you can come back to them anytime from the icon in the top bar.",
+    "dontShowAgain": "Don't show this again",
+    "holds": "{n} of {max}",
+    "full": "The list is full: {n} of {max}. When you leave another form unsaved, the oldest entry goes. You are asked first.",
+    "leaveFull": "You have unsaved changes, and the list of pending changes is full. To keep these, this goes from it:",
+    "leaveFullHow": "Cancel to stay here, and save this or remove something from the list.",
+    "leaveLost": "You have unsaved changes, and this browser has no room to keep them. If you leave now, they are lost. Cancel to stay here and save them.",
+    "leaveWithout": "Leave without them",
+    "kinds": {
+      "account": "Account",
+      "bankAccount": "Bank account",
+      "cashSale": "Cash sale",
+      "category": "Category",
+      "contact": "Contact",
+      "creditNote": "Credit note",
+      "debitNote": "Debit note",
+      "employee": "Employee",
+      "exchangeRate": "Exchange rate",
+      "fixedAsset": "Fixed asset",
+      "internal_order": "Customer order",
+      "inventoryCount": "Inventory count",
+      "journalEntry": "Journal entry",
+      "offer": "Offer",
+      "order": "Supplier order",
+      "payrollRun": "Payroll run",
+      "posDevice": "Fiscal device",
+      "product": "Product",
+      "proformaInvoice": "Proforma",
+      "purchaseCreditNote": "Supplier credit note",
+      "purchaseDebitNote": "Supplier debit note",
+      "purchaseInvoice": "Purchase invoice",
+      "salesInvoice": "Sales invoice",
+      "stockMovement": "Stock movement",
+      "timesheet": "Timesheet",
+      "warehouse": "Warehouse"
+    }
   },
   "reporting": {
     "export": {
@@ -6278,14 +6321,14 @@
       "restore_stopped_before": "The restore stopped before it changed anything, because the server stopped. Inspect the bundle and restore it again.",
       "restore_way_back_failed": "The restore did not complete, and putting the data back from the safety copy failed too: the organisation’s data is incomplete. Inspect the bundle and restore it again, the same way as before. The data from before the restore is in the safety copy {file}.",
       "restore_running": "Another restore of this organisation is working right now. Nothing was changed. Wait until it has ended, then inspect the bundle again.",
-      "restore_files_no_room": "The files of this backup need {need} on the server's disk. {free} are free, and {floor} of that stay for the database. Nothing was changed. Free some space, or restore without the files.",
+      "restore_files_no_room": "The files of this backup need {need} on the server's disk. {free} are free, and {floor} have to stay free for the database. Nothing was changed. Free at least {more}, or restore without the files.",
       "restore_in_line": "An inspection or a restore of this organisation is working or waiting its turn already. Nothing was changed. Wait until it has ended.",
       "restore_person_in_line": "You have an inspection or a restore of another organisation that is working or waiting its turn. Nothing was changed. Wait until it has ended.",
       "restore_line_full": "Too many inspections and restores are waiting on this server. Nothing was changed. Try again later.",
       "backup_upload_running": "Another file of this organisation is being uploaded right now. Wait until it has arrived.",
-      "backup_upload_no_room": "The file needs {need} on the server's disk. {free} are free, and {floor} of that stay for the database and the shop's files. Free some space, or ask the administrator.",
+      "backup_upload_no_room": "The file needs {need} on the server's disk. {free} are free, and {floor} have to stay free for the database and the shop's files. Free at least {more}, or ask the administrator.",
       "backup_upload_by_admin": "An uploaded backup is restored by the platform's administrator on request.",
-      "restore_safety_no_room": "A safety backup is taken before a restore, and it needs {need} on the server's disk. {free} are free, and {floor} of that stay for the database. Nothing was changed. Free some space and try again."
+      "restore_safety_no_room": "A safety backup is taken before a restore, and it needs {need} on the server's disk. {free} are free, and {floor} have to stay free for the database. Nothing was changed. Free at least {more} and try again."
     },
     "col": {
       "started": "Started",
@@ -6319,11 +6362,12 @@
     "crossOrgOperatorOnly": "This backup belongs to another organization. Only a system administrator can restore it here.",
     "room": {
       "short": "The disk has room for about {fits} nightly backups, and {keep} are set.",
-      "shortHint": "There are {nights} now. One night's backups take {night}. {free} are free, and {floor} of that stay for the database, so that the shop can go on selling. When there is no room for the next backup, the oldest one is deleted; the last three nights always stay. A larger disk keeps more nights.",
+      "shortHint": "There are {nights} now. One night's backups take {night}. {free} are free, and {floor} have to stay free for the database, so that the shop can go on selling. When there is no room for the next backup, the oldest one is deleted; the last three nights always stay. A larger disk keeps more nights.",
       "noneNight": "The nightly backup was not made: the disk has no room for it.",
-      "noneUpdate": "The server was not updated: the disk has no room for the backup that is made before an update.",
-      "noneHint": "It needs {need}. {free} are free, and {floor} of that stay for the database. The older backups that may be deleted are not enough: the last three nights always stay. Free some space on the server's disk, or give it a larger one. It is then tried again by itself.",
-      "reason": "No room on the disk: it needs {need}, and {free} are free, of which {floor} stay for the database.",
+      "noneUpdate": "The server was not updated: the disk has no room for the new version and the backup that is made before it.",
+      "noneHint": "It needs {need}. {free} are free, and {floor} have to stay free for the database. The older backups that may be deleted are not enough: the last three nights always stay. Free at least {more} on the server's disk, or give it a larger one. It is then tried again by itself.",
+      "noneUpdateHint": "It needs {need}. {free} are free, and {floor} have to stay free for the database. The older backups that may be deleted are not enough: the last three nights always stay. Free at least {more} on the server's disk, or give it a larger one. The server is then updated by itself. Without a backup it is updated only by hand, by the server's administrator: lgr-server update apply with --no-backup.",
+      "reason": "No room on the disk: it needs {need}, {free} are free, and {floor} have to stay free for the database. Free at least {more}.",
       "reasonPlain": "This server has not enough free disk space for this backup.",
       "serverEnded": "The server ended while the backup was being made."
     }

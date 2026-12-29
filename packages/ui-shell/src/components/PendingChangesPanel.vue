@@ -25,6 +25,14 @@
 
     <v-divider />
 
+    <!-- #1801: how many it holds, and what happens when it is full, said before anything goes. -->
+    <v-alert v-if="entries.length >= MAX_ENTRIES" type="warning" variant="tonal" density="compact" class="ma-2" data-testid="pending-full">
+      {{ $t('pendingChanges.full', { n: entries.length, max: MAX_ENTRIES }) }}
+    </v-alert>
+    <div v-else-if="entries.length > 0" class="text-caption text-medium-emphasis px-4 pt-2" data-testid="pending-count">
+      {{ $t('pendingChanges.holds', { n: entries.length, max: MAX_ENTRIES }) }}
+    </div>
+
     <div v-if="entries.length === 0" class="text-center text-medium-emphasis pa-8">
       <v-icon size="48" class="mb-4">mdi-check-circle-outline</v-icon>
       <div>{{ $t('pendingChanges.empty') }}</div>
@@ -40,7 +48,7 @@
         @click="emit('restore', entry)"
       >
         <v-list-item-title class="d-flex align-center ga-2">
-          <span class="text-body-2 font-weight-medium">{{ entityLabel(entry.entityType) }}</span>
+          <span class="text-body-2 font-weight-medium">{{ kindOf(entry) }}</span>
           <v-chip
             :color="entry.mode === 'create' ? 'success' : 'info'"
             size="x-small"
@@ -49,13 +57,10 @@
             {{ entry.mode === 'create' ? $t('pendingChanges.new') : $t('pendingChanges.edit') }}
           </v-chip>
         </v-list-item-title>
-        <v-list-item-subtitle>
-          <span v-for="(field, i) in entry.previewFields.slice(0, 2)" :key="i">
-            {{ field.value }}<span v-if="i < Math.min(entry.previewFields.length, 2) - 1"> &middot; </span>
-          </span>
-        </v-list-item-subtitle>
+        <!-- Two of a kind stand side by side (#1801): what the person knows each by, and when it was kept. -->
+        <v-list-item-subtitle data-testid="pending-name">{{ keptName(entry) }}</v-list-item-subtitle>
         <v-list-item-subtitle class="text-caption text-medium-emphasis mt-1">
-          {{ relativeTime(entry.capturedAt) }}
+          {{ keptAt(entry) }} &middot; {{ relativeTime(entry.capturedAt) }}
         </v-list-item-subtitle>
         <template #append>
           <v-btn :aria-label="$t('common.close')" :title="$t('common.close')"
@@ -86,6 +91,8 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PendingChangeEntry } from 'ui-shared/stores/pending-changes.types'
+import { MAX_ENTRIES } from 'ui-shared/stores/pending-changes.store'
+import { keptAt, keptKindKey, keptName } from 'ui-shared/composables/kept-preview'
 
 defineProps<{
   modelValue: boolean
@@ -133,10 +140,7 @@ function entityIcon(type: string): string {
   return ENTITY_ICONS[type] || 'mdi-file-edit'
 }
 
-function entityLabel(type: string): string {
-  // Convert camelCase to title case
-  return type.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase())
-}
+const kindOf = (entry: PendingChangeEntry): string => t(keptKindKey(entry))
 
 function relativeTime(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime()

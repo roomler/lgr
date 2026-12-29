@@ -4306,6 +4306,15 @@
       "reversedBy": "Diese Bewegung wurde zurückgenommen mit",
       "reversalOf": "Diese Bewegung nimmt zurück:"
     },
+    "keptEdit": {
+      "changed": "{number} wurde geändert, nachdem Sie diese Bearbeitung gemacht haben. Sie sehen hier Ihre, und sie ist nicht gespeichert. Hier unterscheiden sich die beiden:",
+      "unsaved": "Sie sehen hier Ihre nicht gespeicherte Bearbeitung. {number} selbst ist unverändert.",
+      "mine": "Ihre",
+      "now": "Jetzt gespeichert",
+      "keepMine": "Mit meiner weitermachen",
+      "showStored": "Gespeichertes zeigen",
+      "stays": "Wenn Sie das Gespeicherte ansehen, wartet Ihre unter „Ausstehende Änderungen“ auf Sie."
+    },
     "bookedEdit": {
       "action": "Bearbeiten",
       "hint": "Diese abgeschlossene Bewegung ändern. Beim Speichern wird sie unter derselben Nummer neu gebucht.",
@@ -5272,7 +5281,41 @@
     "daysAgo": "vor {n}T",
     "leaveTitle": "Ungespeicherte Änderungen",
     "leaveBody": "Sie haben ungespeicherte Änderungen. Diese werden unter \"Ausstehende Änderungen\" gespeichert und sind jederzeit über das Glockensymbol in der oberen Leiste erreichbar.",
-    "dontShowAgain": "Diese Meldung nicht mehr anzeigen"
+    "dontShowAgain": "Diese Meldung nicht mehr anzeigen",
+    "holds": "{n} von {max}",
+    "full": "Die Liste ist voll: {n} von {max}. Wenn Sie ein weiteres Formular ungespeichert verlassen, entfällt der älteste Eintrag. Sie werden vorher gefragt.",
+    "leaveFull": "Sie haben ungespeicherte Änderungen, und die Liste der ausstehenden Änderungen ist voll. Damit diese bleiben, entfällt daraus:",
+    "leaveFullHow": "Mit „Abbrechen“ bleiben Sie hier und können speichern oder etwas aus der Liste entfernen.",
+    "leaveLost": "Sie haben ungespeicherte Änderungen, und dieser Browser hat keinen Platz dafür. Wenn Sie jetzt gehen, sind sie verloren. Mit „Abbrechen“ bleiben Sie hier und können sie speichern.",
+    "leaveWithout": "Ohne sie verlassen",
+    "kinds": {
+      "account": "Konto",
+      "bankAccount": "Bankkonto",
+      "cashSale": "Barverkauf",
+      "category": "Kategorie",
+      "contact": "Kontakt",
+      "creditNote": "Gutschrift",
+      "debitNote": "Lastschrift",
+      "employee": "Mitarbeiter",
+      "exchangeRate": "Wechselkurs",
+      "fixedAsset": "Anlagegut",
+      "internal_order": "Kundenauftrag",
+      "inventoryCount": "Inventur",
+      "journalEntry": "Buchungssatz",
+      "offer": "Angebot",
+      "order": "Lieferantenbestellung",
+      "payrollRun": "Lohnlauf",
+      "posDevice": "Kassengerät",
+      "product": "Produkt",
+      "proformaInvoice": "Proforma",
+      "purchaseCreditNote": "Eingangsgutschrift",
+      "purchaseDebitNote": "Eingangslastschrift",
+      "purchaseInvoice": "Eingangsrechnung",
+      "salesInvoice": "Ausgangsrechnung",
+      "stockMovement": "Lagerbewegung",
+      "timesheet": "Zeiterfassung",
+      "warehouse": "Lager"
+    }
   },
   "reporting": {
     "export": {
@@ -6278,14 +6321,14 @@
       "restore_stopped_before": "Die Wiederherstellung brach ab, bevor sie etwas geändert hat, weil der Server beendet wurde. Prüfen Sie das Paket und stellen Sie es erneut wieder her.",
       "restore_way_back_failed": "Die Wiederherstellung wurde nicht abgeschlossen, und auch das Zurückholen aus der Sicherheitskopie schlug fehl: Die Daten der Organisation sind unvollständig. Prüfen Sie das Paket und stellen Sie es auf dieselbe Weise erneut wieder her. Die Daten von vor der Wiederherstellung liegen in der Sicherheitskopie {file}.",
       "restore_running": "Gerade läuft eine andere Wiederherstellung dieser Organisation. Es wurde nichts geändert. Warten Sie, bis sie beendet ist, und prüfen Sie das Paket dann erneut.",
-      "restore_files_no_room": "Die Dateien dieser Sicherung brauchen {need} auf der Festplatte des Servers. Frei sind {free}, davon bleiben {floor} für die Datenbank. Es wurde nichts geändert. Schaffen Sie Platz oder stellen Sie ohne die Dateien wieder her.",
+      "restore_files_no_room": "Die Dateien dieser Sicherung brauchen {need} auf der Festplatte des Servers. Frei sind {free}, und {floor} müssen für die Datenbank frei bleiben. Es wurde nichts geändert. Geben Sie mindestens {more} frei oder stellen Sie ohne die Dateien wieder her.",
       "restore_in_line": "Für diese Organisation läuft oder wartet bereits eine Prüfung oder Wiederherstellung. Es wurde nichts geändert. Warten Sie, bis sie beendet ist.",
       "restore_person_in_line": "Sie haben eine Prüfung oder Wiederherstellung einer anderen Organisation, die läuft oder auf die Reihe wartet. Es wurde nichts geändert. Warten Sie, bis sie beendet ist.",
       "restore_line_full": "Zu viele Prüfungen und Wiederherstellungen warten auf diesem Server. Es wurde nichts geändert. Versuchen Sie es später erneut.",
       "backup_upload_running": "Gerade wird eine andere Datei dieser Organisation hochgeladen. Warten Sie, bis sie angekommen ist.",
-      "backup_upload_no_room": "Die Datei braucht {need} auf der Festplatte des Servers. Frei sind {free}, davon bleiben {floor} für die Datenbank und die Dateien des Geschäfts. Schaffen Sie Platz oder wenden Sie sich an den Administrator.",
+      "backup_upload_no_room": "Die Datei braucht {need} auf der Festplatte des Servers. Frei sind {free}, und {floor} müssen für die Datenbank und die Dateien des Geschäfts frei bleiben. Geben Sie mindestens {more} frei oder wenden Sie sich an den Administrator.",
       "backup_upload_by_admin": "Eine hochgeladene Sicherung stellt der Administrator der Plattform auf Anfrage wieder her.",
-      "restore_safety_no_room": "Vor einer Wiederherstellung wird eine Sicherheitskopie erstellt, und sie braucht {need} auf der Festplatte des Servers. Frei sind {free}, davon bleiben {floor} für die Datenbank. Es wurde nichts geändert. Schaffen Sie Platz und versuchen Sie es erneut."
+      "restore_safety_no_room": "Vor einer Wiederherstellung wird eine Sicherheitskopie erstellt, und sie braucht {need} auf der Festplatte des Servers. Frei sind {free}, und {floor} müssen für die Datenbank frei bleiben. Es wurde nichts geändert. Geben Sie mindestens {more} frei und versuchen Sie es erneut."
     },
     "col": {
       "started": "Beginn",
@@ -6319,11 +6362,12 @@
     "crossOrgOperatorOnly": "Diese Sicherung gehört einer anderen Organisation. Nur ein Systemadministrator kann sie hier wiederherstellen.",
     "room": {
       "short": "Auf der Festplatte ist Platz für etwa {fits} nächtliche Sicherungen, eingestellt sind {keep}.",
-      "shortHint": "Jetzt sind es {nights}. Die Sicherungen einer Nacht brauchen {night}. Frei sind {free}, davon bleiben {floor} für die Datenbank, damit das Geschäft weiter verkaufen kann. Ist für die nächste Sicherung kein Platz, wird die älteste gelöscht; die letzten drei Nächte bleiben immer. Eine größere Festplatte behält mehr Nächte.",
+      "shortHint": "Jetzt sind es {nights}. Die Sicherungen einer Nacht brauchen {night}. Frei sind {free}, und {floor} müssen für die Datenbank frei bleiben, damit das Geschäft weiter verkaufen kann. Ist für die nächste Sicherung kein Platz, wird die älteste gelöscht; die letzten drei Nächte bleiben immer. Eine größere Festplatte behält mehr Nächte.",
       "noneNight": "Die nächtliche Sicherung wurde nicht erstellt: Auf der Festplatte ist kein Platz dafür.",
-      "noneUpdate": "Der Server wurde nicht aktualisiert: Auf der Festplatte ist kein Platz für die Sicherung, die vor einer Aktualisierung erstellt wird.",
-      "noneHint": "Sie braucht {need}. Frei sind {free}, davon bleiben {floor} für die Datenbank. Auch die älteren Sicherungen, die gelöscht werden dürfen, reichen nicht: Die letzten drei Nächte bleiben immer. Schaffen Sie Platz auf der Festplatte des Servers oder setzen Sie eine größere ein. Danach wird es von selbst erneut versucht.",
-      "reason": "Kein Platz auf der Festplatte: Nötig sind {need}, frei sind {free}, davon bleiben {floor} für die Datenbank.",
+      "noneUpdate": "Der Server wurde nicht aktualisiert: Auf der Festplatte ist kein Platz für die neue Version und die Sicherung, die davor erstellt wird.",
+      "noneHint": "Sie braucht {need}. Frei sind {free}, und {floor} müssen für die Datenbank frei bleiben. Auch die älteren Sicherungen, die gelöscht werden dürfen, reichen nicht: Die letzten drei Nächte bleiben immer. Geben Sie mindestens {more} auf der Festplatte des Servers frei oder setzen Sie eine größere ein. Danach wird es von selbst erneut versucht.",
+      "noneUpdateHint": "Nötig sind {need}. Frei sind {free}, und {floor} müssen für die Datenbank frei bleiben. Auch die älteren Sicherungen, die gelöscht werden dürfen, reichen nicht: Die letzten drei Nächte bleiben immer. Geben Sie mindestens {more} auf der Festplatte des Servers frei oder setzen Sie eine größere ein. Danach aktualisiert sich der Server von selbst. Ohne Sicherung geht es nur von Hand, durch den Administrator des Servers: lgr-server update apply mit --no-backup.",
+      "reason": "Kein Platz auf der Festplatte: Nötig sind {need}, frei sind {free}, und {floor} müssen für die Datenbank frei bleiben. Geben Sie mindestens {more} frei.",
       "reasonPlain": "Auf diesem Server ist nicht genug Speicherplatz für diese Sicherung frei.",
       "serverEnded": "Der Server wurde beendet, während die Sicherung erstellt wurde."
     }

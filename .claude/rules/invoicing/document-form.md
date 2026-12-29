@@ -292,3 +292,17 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   restore, before the watcher on `relatedInvoiceId` runs, or the invoice is copied over them. The type of a restored new
   document is its entry's (`kept-type#keptDocumentType`), then the address's. A new invoice restored with a
   `relatedInvoiceId` was a note the panel had brought back as an invoice: the form says so (`keptFromNote`).
+- ⚠ **Pending Changes replaces no entry but the form's own** (#1801, FR-31.25): `capture`'s `from`, the entry the form was
+  restored from or last kept as. By kind or by record a second new invoice took the first one's place. `capture` returns
+  null when there is no room (50 entries, or the browser's storage) and drops nothing; `askOrKeep` asks and names what goes.
+- ⚠ **What tells one new document from another is `useDocumentRouteKey#newDocumentKey`** (type, related invoice, copy,
+  article): a move that changes it is a leave and asks (`opensAnother`). So the type buttons move the address first and the
+  form follows (`pickType`): setting the type first unmounted the form before its guard was asked. A new thing a document
+  starts from goes in that key.
+- ⚠ **A field typed outside `form` goes in the guard's `getFormData`** (#1801: the two print notes), or it is neither asked
+  about nor kept, and out of `setFormData`'s spread into `form`, whose fields go out with a save.
+- ⚠ **A stored document's restored edit is not what is stored** (`showsKept` in `isDirtyNow`): the guard's clean state is the
+  kept one, so Issue, Print and Send took the form for saved and issued the stored figures under those on the screen.
+- ⚠ **A kept entry is named by `getPreviewFields`**: number, party, first article (`kept-preview`), never
+  a type, a currency or a count, which two of a kind share. A new form's `entityType` needs its word under
+  `pendingChanges.kinds` in the four languages (`unit/kept-preview.test.ts`).

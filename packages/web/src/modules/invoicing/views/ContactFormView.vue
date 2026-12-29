@@ -278,8 +278,8 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   icon: 'mdi-contacts',
   getFormData: () => ({ ...form }),
   getPreviewFields: () => [
-    { label: t('invoicing.companyName'), value: form.companyName },
-    { label: t('common.type'), value: form.type },
+    { label: t('invoicing.companyName'), value: form.companyName || `${form.firstName} ${form.lastName}` },
+    { label: t('invoicing.taxNumber'), value: form.taxNumber || form.registrationNumber || form.vatNumber },
   ],
   setFormData: (data) => Object.assign(form, data),
   isEdit: () => isEdit.value,
