@@ -18,15 +18,22 @@ stored as it always was: same folder, same name.
 - **The move into the folder of a day** (`moveToDateFolder`). The file gets a second name there, its own or the next that is free (`scan-2.pdf`), then the rows,
   and only then its first name goes. A server that ends in between leaves a row that opens its paper, and the next reading finds the
   second name by the file's number on the disk. One that an older release moved and never named is found by its bytes, where no other row names it.
-- **At the same moment.** After its row is written, an upload and a move ask whether the file there is still theirs. If another upload has put it
-  aside before the row named it, the bytes are written again under a free name, or the move begins again. Two first uploads of one name: the second is the
-  next version of the first, as it is a moment later.
+- **At the same moment.** Two first uploads of one name: the second is the next version of the first, as it is a moment later. For all the rest there is one rule
+  (`files/settle-file.ts`): who writes a path into a row, or takes a name from a file, holds the file by a name of their own meanwhile, and at the end
+  looks whether the rows open it, until nothing is left to mend.
+- **Why one rule** (2026-12-29, after the merge, before it was live). A test of two at one moment failed once in CI. An upload had put a paper aside, and wrote
+  the rows that named its path a moment later; a reading had just written that path into a row again, so the document followed the first of two
+  names and its upload's row the second. With a third paper of that name the document opened the *other* paper, every time in a test. The rows were moved by the
+  path alone, and each look at the end was one more case. A row now follows only its own bytes (by the checksum), and the last one to write looks last,
+  which holds in every order and between two processes.
+- **A name is taken away under a name of our own** (`takeName`): between the look at a path and its removal another process could store its paper there, and lost
+  the only name of it. Its file is looked at after the rename, and gets its name back.
 - **The other places** use the same (`files/place-file.ts`): the archive of a year finds a paper by its checksum and document, never by day and name, and one that
   comes back does not go over a paper that took its name meanwhile; attachments under the time and their name (two of one millisecond were one file); the
   trash; the import of a replaced server's files.
 - **A very long name** (some 114 to 125 Cyrillic letters, #1766): the time behind an earlier version's name made it longer than a Linux disk takes, and the
   correction was refused. The name is cut for it (`versionBase`), and the list of earlier versions looks for the same.
-- Proven by `one-name-two-papers.flow`, its races 800 times each.
+- Proven by `one-name-two-papers.flow`: each order that went wrong is a test, and the races ran some thousand times on ext4 and on Windows, two processes too.
 
 ## Stored file paths (FR-20.24, plan step P0b-8)
 
