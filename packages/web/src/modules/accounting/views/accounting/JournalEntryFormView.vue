@@ -366,6 +366,7 @@ async function save(): Promise<boolean> {
 
   try {
     if (isEdit.value) {
+      if (!(await mayWrite())) return false
       await store.updateJournalEntry(route.params.id as string, buildPayload())
     } else {
       await store.createJournalEntry(buildPayload())

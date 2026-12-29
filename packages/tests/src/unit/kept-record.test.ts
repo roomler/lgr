@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { Vue, VueRouter, memoryStorage, mountRoutes, settle } from '../helpers/vue-harness'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
@@ -74,9 +76,13 @@ describe('#1808: a kept edit opened again', () => {
     expect([h.form.quantity, h.guard.unsaved.value, h.guard.isDirty(), h.kept.state.value]).toEqual([3, true, false, null])
     expect(await h.guard.saveFirst(h.save)).toBe(true)
     expect([h.puts, db.rec.quantity, h.guard.unsaved.value, h.store.entries.length]).toEqual([[3], 3, false, 0])
+    // Pressed twice: saved once, and one action follows.
+    h.form.quantity = 4
+    expect(await Promise.all([h.guard.saveFirst(h.save), h.guard.saveFirst(h.save)])).toEqual([true, false])
+    expect(h.puts).toEqual([3, 4])
     // Nothing left to save: the next action runs at once.
     expect(await h.guard.saveFirst(h.save)).toBe(true)
-    expect(h.puts).toEqual([3])
+    expect(h.puts).toEqual([3, 4])
     h.unmount()
   })
 
@@ -201,6 +207,39 @@ describe('#1808: two tabs keep at the same moment', () => {
   })
 })
 
+describe('#1808: every form whose guard reads its record', () => {
+  const MODULES = resolve(import.meta.dir, '../../../web/src/modules')
+  const files = (readdirSync(MODULES, { recursive: true }) as string[]).filter(f => /\.(vue|ts)$/.test(f)).map(f => ({ f: f.replace(/\\/g, '/'), text: readFileSync(join(MODULES, f), 'utf8') }))
+  // The document form's save is a part of its own. The fiscal device's page (`PosDeviceDetailView`) is the one form without.
+  const forms = files.filter(({ text }) => /^\s*record: \{ load:/m.test(text)).map(({ f, text }) => (f.endsWith('parts/state.ts') ? files.find(x => x.f.endsWith('document-form/parts/saving.ts'))! : { f, text }))
+
+  it('asks before it writes a kept edit over it', () => {
+    expect(forms.length).toBe(17)
+    expect(forms.filter(({ text }) => !/if \(!\(await mayWrite\(\)\)\) return/.test(text)).map(({ f }) => f)).toEqual([])
+  })
+
+  it('and what acts on the stored record saves the screen first', () => {
+    const acts: Record<string, string[]> = {
+      'invoicing/composables/document-form/useDocumentForm.ts': ["onStored(() => openNote('credit_note'))", "onStored(() => openNote('debit_note'))", 'onStored(() => { paymentDialog', 'onStored(() => { attachDialogOpen', 'onStored(() => { stockReceiptDialog'],
+      'invoicing/components/document-form/DocumentForm.vue': ['onStored(() => { showEmailDialog', 'onStored(() => { deliveriesOpen', 'onStored(printDeliveryReceipt)'],
+      'invoicing/composables/order-form/useOrderFormBase.ts': ['if (!(await spec.saveFirst())) return', "if (path === 'cancel') spec.forget()"],
+      'orders/views/OrderFormView.vue': ['if (!(await saveFirst(() => save(true)))) return\n  if (await doAction(\'send\'', 'if (await saveFirst(() => save(true))) convertDialog'],
+      'orders/views/InternalOrderFormView.vue': ["if (await saveIfNeeded() && await doAction('confirm'", 'onStored(() => shortages?.openCoverDialog())', 'onStored(() => shortages?.openGenerateDialog())', 'async function reserveAvailable() {\n  if (!(await saveIfNeeded())) return'],
+      'inventory/views/MovementFormView.vue': ["'incoming-invoice': () => onStored(", "'sales-invoice': () => onStored(", "'revert': () => onStored(", "'print': () => onStored("],
+      'inventory/views/InventoryCountFormView.vue': ['if (!(await saveFirst(() => save(true)))) return\n    const { inventoryCount } = await complete'],
+      'payroll/views/payroll/PayrollRunFormView.vue': ['async function calculate() {\n  if (!(await saveFirst(handleSubmit))) return', "cap: 'payroll-runs.approve', disabled: unsaved.value"],
+    }
+    for (const [f, calls] of Object.entries(acts)) {
+      const text = files.find(x => x.f === f)!.text.replace(/\r\n/g, '\n')
+      expect([f, calls.filter(call => !text.includes(call))]).toEqual([f, []])
+    }
+  })
+
+  it('and hands what its load read to the guard, else no change is ever seen', () => {
+    expect(files.filter(({ f, text }) => /^\s*record: \{ load:/m.test(text) && !f.endsWith('parts/state.ts') && !/^\s+noteRead\(/m.test(text)).map(({ f }) => f)).toEqual([])
+  })
+})
+
 describe('#1808: how two states of a record are compared', () => {
   const read = { _id: 'x', contactId: { _id: 'c1', companyName: 'A' }, lines: [{ _id: 'l1', productId: 'p1', quantity: 5, reserved: 2 }], printedAt: null, status: 'draft' }
   const shape = shapeOf({ contactId: 'c1', lines: [{ productId: 'p1', quantity: 5 }] })
@@ -231,5 +270,6 @@ describe('#1808: how two states of a record are compared', () => {
       { field: 'quantity', name: 'p2', mine: 1, now: null },
       { field: 'quantity', name: 'p3', mine: null, now: 2 },
     ])
+    expect(recordDifferences({ reason: 'In words : one euro' }, { reason: 'In words : two euro' })).toEqual([])
   })
 })

@@ -186,9 +186,20 @@ export function usePendingChanges(config: PendingChangesConfig) {
     if (!config.isEdit() || storedSnapshot === null) return false
     return typedMeanwhile || JSON.stringify(config.getFormData()) !== storedSnapshot
   })
-  /** The record is stored as the form shows it, saved now when it was not: an action that follows may run. */
+  /**
+   * The record is stored as the form shows it, saved now when it was not: an action that follows may run. Pressed twice, it
+   * runs once: the second press finds the first one's save under way.
+   */
+  let savingFirst = false
   async function saveFirst(save: () => Promise<unknown>): Promise<boolean> {
-    return !unsaved.value || !!(await save())
+    if (savingFirst) return false
+    if (!unsaved.value) return true
+    savingFirst = true
+    try {
+      return !!(await save())
+    } finally {
+      savingFirst = false
+    }
   }
 
   // ── #1808: a kept edit over a record somebody changed since ──

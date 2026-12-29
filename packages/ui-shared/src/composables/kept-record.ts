@@ -85,7 +85,7 @@ export function recordDifferences(mine: Row, now: Row): RecordDifference[] {
   const out: RecordDifference[] = []
   for (const key of Object.keys(mine)) {
     if (key.startsWith('_') || key === 'lines' || key === 'supplierGroups') continue
-    const [own, stored] = key === 'notes' ? [ownWords(mine[key]), ownWords(now[key])] : [mine[key], now[key]]
+    const [own, stored] = key === 'notes' || key === 'reason' ? [ownWords(mine[key]), ownWords(now[key])] : [mine[key], now[key]]
     if (JSON.stringify(own ?? '') !== JSON.stringify(stored ?? '')) out.push({ field: key, mine: own, now: stored })
   }
   const left = linesOf(now)

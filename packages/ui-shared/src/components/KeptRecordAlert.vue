@@ -1,6 +1,6 @@
 <template>
   <v-alert v-if="kept?.state.value" ref="notice" :type="kept.state.value === 'unsaved' ? 'info' : 'warning'" variant="tonal" density="compact" class="ma-3 mb-0" icon="mdi-account-switch-outline" data-testid="record-kept">
-    <div data-testid="record-kept-text">{{ $t(`keptRecord.${kept.state.value}`) }}</div>
+    <div class="text-high-emphasis" data-testid="record-kept-text">{{ $t(`keptRecord.${kept.state.value}`) }}</div>
     <v-table v-if="rows.length" density="compact" class="kept-differences my-2" data-testid="record-kept-differences">
       <thead>
         <tr><th /><th>{{ $t('warehouse.keptEdit.mine') }}</th><th>{{ $t('warehouse.keptEdit.now') }}</th></tr>
@@ -14,10 +14,10 @@
       </tbody>
     </v-table>
     <div class="d-flex flex-wrap ga-2 mt-1">
-      <v-btn v-if="kept.state.value !== 'unsaved'" size="small" variant="outlined" data-testid="record-kept-mine" @click="kept.goOnWithMine()">{{ $t('warehouse.keptEdit.keepMine') }}</v-btn>
-      <v-btn size="small" variant="outlined" data-testid="record-kept-stored" @click="openAfresh(route.fullPath, router)">{{ $t('warehouse.keptEdit.showStored') }}</v-btn>
+      <v-btn v-if="kept.state.value !== 'unsaved'" size="small" variant="outlined" class="text-high-emphasis" data-testid="record-kept-mine" @click="kept.goOnWithMine()">{{ $t('warehouse.keptEdit.keepMine') }}</v-btn>
+      <v-btn size="small" variant="outlined" class="text-high-emphasis" data-testid="record-kept-stored" @click="openAfresh(route.fullPath, router)">{{ $t('warehouse.keptEdit.showStored') }}</v-btn>
     </div>
-    <div class="text-caption mt-2">{{ $t('warehouse.keptEdit.stays') }}</div>
+    <div class="text-caption text-high-emphasis mt-2">{{ $t('warehouse.keptEdit.stays') }}</div>
   </v-alert>
 </template>
 
@@ -43,13 +43,13 @@ const { t } = useI18n()
 const LABELS: Record<string, string> = {
   issueDate: 'invoicing.issueDate', dueDate: 'invoicing.dueDate', date: 'common.date', notes: 'common.notes', reason: 'common.notes',
   terms: 'invoicing.terms', contactId: 'invoicing.contact', warehouseId: 'warehouse.warehouse', fromWarehouseId: 'warehouse.fromWarehouse',
-  toWarehouseId: 'warehouse.toWarehouse', currency: 'common.currency', name: 'common.name', type: 'common.type', description: 'common.description',
+  toWarehouseId: 'warehouse.toWarehouse', currency: 'common.currency', name: 'common.name', companyName: 'invoicing.companyName', rate: 'accounting.exchangeRate', type: 'common.type', description: 'common.description',
   reference: 'accounting.reference', tags: 'common.tags', email: 'common.email', phone: 'common.phone', paymentMethod: 'invoicing.paymentMethod',
   quantity: 'warehouse.quantity', countedQuantity: 'warehouse.countedQty', unitPrice: 'invoicing.unitPrice', expectedUnitPrice: 'invoicing.expectedPrice',
   unitCost: 'warehouse.unitCost', discount: 'invoicing.discount', debit: 'accounting.debit', credit: 'accounting.credit',
 }
 /** Shown as they are typed; an id, a code or a list only differs. */
-const TEXTS = ['notes', 'reason', 'terms', 'currency', 'name', 'description', 'reference', 'email', 'phone']
+const TEXTS = ['notes', 'reason', 'terms', 'currency', 'name', 'companyName', 'rate', 'description', 'reference', 'email', 'phone']
 
 function show(d: RecordDifference, value: unknown): string {
   if (value === null || value === undefined || value === '') return '—'

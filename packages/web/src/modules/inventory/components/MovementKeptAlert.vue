@@ -1,6 +1,6 @@
 <template>
   <v-alert :type="changed ? 'warning' : 'info'" variant="tonal" density="compact" class="mb-3" :icon="changed ? 'mdi-account-switch-outline' : 'mdi-content-save-alert-outline'" data-testid="movement-kept">
-    <div data-testid="movement-kept-text">{{ $t(changed ? 'warehouse.keptEdit.changed' : 'warehouse.keptEdit.unsaved', { number }) }}</div>
+    <div class="text-high-emphasis" data-testid="movement-kept-text">{{ $t(changed ? 'warehouse.keptEdit.changed' : 'warehouse.keptEdit.unsaved', { number }) }}</div>
     <v-table v-if="changed && differences.length" density="compact" class="kept-differences my-2" data-testid="movement-kept-differences">
       <thead>
         <tr><th /><th>{{ $t('warehouse.keptEdit.mine') }}</th><th>{{ $t('warehouse.keptEdit.now') }}</th></tr>
@@ -14,10 +14,10 @@
       </tbody>
     </v-table>
     <div class="d-flex flex-wrap ga-2 mt-1">
-      <v-btn v-if="changed && mayKeep" size="small" variant="outlined" data-testid="movement-kept-mine" @click="$emit('mine')">{{ $t('warehouse.keptEdit.keepMine') }}</v-btn>
-      <v-btn size="small" variant="outlined" data-testid="movement-kept-stored" @click="$emit('stored')">{{ $t('warehouse.keptEdit.showStored') }}</v-btn>
+      <v-btn v-if="changed && mayKeep" size="small" variant="outlined" class="text-high-emphasis" data-testid="movement-kept-mine" @click="$emit('mine')">{{ $t('warehouse.keptEdit.keepMine') }}</v-btn>
+      <v-btn size="small" variant="outlined" class="text-high-emphasis" data-testid="movement-kept-stored" @click="$emit('stored')">{{ $t('warehouse.keptEdit.showStored') }}</v-btn>
     </div>
-    <div class="text-caption mt-2">{{ $t('warehouse.keptEdit.stays') }}</div>
+    <div class="text-caption text-high-emphasis mt-2">{{ $t('warehouse.keptEdit.stays') }}</div>
   </v-alert>
 </template>
 
