@@ -433,6 +433,16 @@ export async function restoreFilesSidecar(
   return res
 }
 
+/** What a files bundle says of itself in its first line, or null where that line is none of ours. */
+function headerOf(line: string): { orgId?: unknown } | null {
+  try {
+    const said = JSON.parse(line)
+    return typeof said?.format === 'string' ? said : null
+  } catch {
+    return null
+  }
+}
+
 /** The longest line of an uploaded files bundle: an entry is read whole, and this is a file of 96 MiB. */
 const UPLOADED_LINE_BYTES = 128 * 1024 * 1024
 
@@ -440,8 +450,8 @@ const UPLOADED_LINE_BYTES = 128 * 1024 * 1024
  * #1744: throws, in words, for an uploaded files bundle that a restore does not read: one of another organisation than its backup's, one
  * with an entry larger than the server reads at once, one that takes more than half of the free disk. Nothing of it is kept in memory.
  */
-export async function assertUploadedSidecar(absolutePath: string, orgId: string, maxLine = UPLOADED_LINE_BYTES): Promise<void> {
-  const room = await statfs(dirname(absolutePath)).then(d => d.bavail * d.bsize / 2, () => /* a disk that does not say its room is not asked for it */ Infinity)
+export async function assertUploadedSidecar(absolutePath: string, orgId: string, maxLine = UPLOADED_LINE_BYTES, mayTake?: number): Promise<void> {
+  const room = mayTake ?? await statfs(dirname(absolutePath)).then(d => d.bavail * d.bsize / 2, () => /* a disk that does not say its room is not asked for it */ Infinity)
   const file = createReadStream(absolutePath)
   const source = unzstdStream()
   file.on('error', (e: Error) => source.destroy(e))
@@ -456,8 +466,9 @@ export async function assertUploadedSidecar(absolutePath: string, orgId: string,
       if (head) {
         head = Buffer.concat([head, first === -1 ? chunk : chunk.subarray(0, first)])
         if (first !== -1 || head.length > 64 * 1024) {
-          const said = JSON.parse(head.toString('utf8'))
-          if (String(said?.orgId) !== orgId) throw new Error('it is of another organisation than the backup')
+          const said = headerOf(head.toString('utf8'))
+          if (!said) throw new Error('it is no files bundle')
+          if (String(said.orgId) !== orgId) throw new Error('it is of another organisation than the backup')
           head = undefined
         }
       }

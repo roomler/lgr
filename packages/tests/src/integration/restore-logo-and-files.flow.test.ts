@@ -150,9 +150,9 @@ describe('a files bundle uploaded beside its backup', () => {
 
   it('is refused in words when the server cannot read it', async () => {
     const path = join(TMP, 'made.files.ndjson.zst')
-    const said = async (text: string) => {
+    const said = async (text: string, room?: number) => {
       writeFileSync(path, zstdCompressSync(Buffer.from(text)))
-      return (await captureRejection(assertUploadedSidecar(path, 'o1', 2_000_000)))?.message
+      return (await captureRejection(assertUploadedSidecar(path, 'o1', 2_000_000, room)))?.message
     }
     const head = '{"format":"lgr-backup-files-1","orgId":"o1"}\n'
     writeFileSync(path, zstdCompressSync(Buffer.from(`${head}${'x'.repeat(1_900_000)}\n${'y'.repeat(1_900_000)}\n`)))
@@ -160,6 +160,9 @@ describe('a files bundle uploaded beside its backup', () => {
     expect(await said(`${head}short\n${'x'.repeat(2_500_000)}\n`)).toBe('it has a file larger than this server restores from an upload')
     expect(await said(`${head}short\n${'x'.repeat(2_500_000)}`)).toBe('it has a file larger than this server restores from an upload')
     expect(await said('{"format":"lgr-backup-files-1","orgId":"o1"}')).toBe('it is no files bundle')
-    expect(await said('{"orgId":"o2"}\n')).toBe('it is of another organisation than the backup')
+    expect(await said(`${head}short\n`, head.length + 5)).toBe('its files need more room than this server has free')
+    expect(await said(`${head}short\n`, head.length + 6)).toBeUndefined()
+    expect(await said('a letter\n')).toBe('it is no files bundle')
+    expect(await said('{"format":"lgr-backup-files-1","orgId":"o2"}\n')).toBe('it is of another organisation than the backup')
   })
 })
