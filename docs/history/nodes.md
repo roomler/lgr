@@ -80,6 +80,23 @@ older one, another one, none), where it lies on the server, and how it is brough
 
 Proven by `fenced-export.flow`, `fenced-import.flow`, `doc-store.flow`, `old-copy-routes.flow` and `unit/fenced-exports-page.test.ts`.
 
+## An import ends between two documents when its server stops (2026-12-28, FR-20.84, #1756)
+
+The import books a sale in one transaction, which also holds the number of the next stock movement. A server that stopped inside those 0.1 to 0.6 s left the
+transaction open in MongoDB until its limit of 60 s, and the shop's other sales waited 65 to 68 s (measured, 4 of 4).
+
+**The requirement (FR-20.84):** a server that stops finishes the document an import has in hand, begins no other, and lets the import go at once. The next
+process goes on after it, and each document comes in once. Nothing is said to have failed. Each reason on the server's page of what a re-seed kept is
+said in the person's language.
+
+- **The stop waits for the document in hand**, as it waits for an audit entry, inside the wait it has (25 s, 180 s on lgrai.app). There is no new step.
+  An import's end, its sessions' entries, is stopped between two sessions, and the files of an export between two files.
+- **Both imports**: of a replaced server's export, and of what a re-seed or lgrai.app's copy kept.
+- **Not covered**: a process that is killed, or a power cut. The transaction then stays open until MongoDB's limit, as before.
+- **The words**: `same_id` and `unique_conflict` stood in English in every language on the page of what a re-seed kept.
+
+Proven by `fenced-import.flow`, `kept-import.flow` and `unit/kept-cloud.test.ts`.
+
 ## The import of a replaced server's export brings back nothing deleted here, and says whose business each document is (2026-12-28, FR-20.84, #1691, #1694)
 
 **The requirement (FR-20.84):** a document lgrai.app held at the promotion and deleted since is not inserted by the import: it is listed, with

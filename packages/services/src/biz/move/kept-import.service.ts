@@ -34,7 +34,9 @@ import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { FencedImportItem, NodeState } from 'db/models'
 import { assertHomeIsHere, HomeElsewhereError, thisNode } from 'db/home/home'
+import { countWork } from '../../background/work-in-flight.js'
 import { logger } from '../../logger/logger.js'
+import { pieceOfRun, ServerStopsError } from '../../scheduler/registry.js'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken } from '../relay/outbox-worker.js'
@@ -383,7 +385,7 @@ async function runKept(moveId: string, st: KeptImportState): Promise<{ counts: R
     if (doc.invoiceId || APPLIED.has(String(doc.status))) continue
     await handle('stockmovements', keyOf(doc._id), async () => ({ outcome: 'skipped', reason: 'kept_draft', detail: 'a movement that moved nothing on the site', ...(doc.movementNumber ? { number: String(doc.movementNumber) } : {}) }))
   }
-  const counts = await finishRun(orgId, runId, st.requestedBy)
+  const counts = await pieceOfRun('kept', () => finishRun(orgId, runId, st.requestedBy))
   return { counts, keptOnly }
 }
 
@@ -392,7 +394,7 @@ async function onceEach(ctx: Ctx) {
   const done = new Set(((await FencedImportItem.find({ exportId: ctx.runId }, { coll: 1, docKey: 1 }).lean()) as any[]).map(i => `${i.coll}|${i.docKey}`))
   return async (coll: string, docKey: string, run: () => Promise<Outcome>, sessionKey?: string): Promise<void> => {
     if (done.has(`${coll}|${docKey}`)) return
-    await record(ctx, coll, docKey, await run(), sessionKey)
+    await pieceOfRun('kept', async () => record(ctx, coll, docKey, await run(), sessionKey))
     done.add(`${coll}|${docKey}`)
   }
 }
@@ -516,7 +518,7 @@ async function runCloudKept(key: string, st: KeptImportState, fetchImpl: typeof 
     if (after !== undefined && next <= after) throw new Error('lgrai.app answered a page that does not move on.')
     after = next
   }
-  return { counts: await finishRun(orgId, runId, st.requestedBy), keptOnly: {} }
+  return { counts: await pieceOfRun('kept', () => finishRun(orgId, runId, st.requestedBy)), keptOnly: {} }
 }
 
 let running = false
@@ -550,6 +552,12 @@ export async function keptImportTick(now = new Date(), fetchImpl: typeof fetch =
       logger.warn({ orgId: st.orgId, moveId, source: cloud ? 'cloud' : 'reseed', counts, keptOnly }, 'Kept import: what was kept is in the books here, the rest listed for a person')
       return 1
     } catch (e: any) {
+      if (e instanceof ServerStopsError) {
+        // Let go of at once: the next process goes on with it, past every document that has its row.
+        await countWork('import', 'kept', () => NodeState.updateOne({ _id: row._id }, { $set: { 'value.leaseUntil': null } }))
+        logger.info({ orgId: st.orgId, moveId }, 'Kept import: this server stops; the next one goes on with it')
+        return 0
+      }
       if (e instanceof CloudTooOld) {
         // Not waited for: the run ends, out of the tick's reach, and its state says what a person does first.
         logger.warn({ orgId: st.orgId, moveId, code: e.code }, 'Kept import: lgrai.app is too old to answer; the run ends')

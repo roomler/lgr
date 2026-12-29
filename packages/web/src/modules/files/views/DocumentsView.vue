@@ -193,7 +193,7 @@
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
                   <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
-                  <HandDeliveries :hand="r.hand" :answers="handAnswers[r.docFileId]" :disabled="busy" @answer="sayHand(r, $event)" />
+                  <HandDeliveries :hand="r.hand" :paper="paperQuantity(r)" :answers="handAnswers[r.docFileId]" :disabled="busy" @answer="sayHand(r, $event)" />
                   <v-checkbox
                     v-if="r.statedCosts && r.committable"
                     :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts }, r.statedCosts)"
@@ -214,7 +214,7 @@
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
                   <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
-                  <HandDeliveries :hand="r.hand" :answers="handAnswers[r.docFileId]" :disabled="busy" @answer="sayHand(r, $event)" />
+                  <HandDeliveries :hand="r.hand" :paper="paperQuantity(r)" :answers="handAnswers[r.docFileId]" :disabled="busy" @answer="sayHand(r, $event)" />
                   <v-checkbox
                     v-if="r.statedCosts && r.committable"
                     :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts }, r.statedCosts)"
@@ -493,7 +493,7 @@
 import { formatDateTime } from 'ui-shared/format'
 import ReconcileOthers from '../components/ReconcileOthers.vue'
 import HandDeliveries from '../components/HandDeliveries.vue'
-import { handAnswered, type HandAnswers } from '../hand-deliveries'
+import { handAnswered, paperQuantity, type HandAnswers } from '../hand-deliveries'
 import { bookable, othersQuery, reconcileDone, unanswered, type OtherMovement } from '../reconcile-others'
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'

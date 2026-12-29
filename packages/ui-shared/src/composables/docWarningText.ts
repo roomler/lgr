@@ -112,6 +112,8 @@ const ROWS: Row[] = [
   ['handBooked', /^this document has booked something already$/],
   ['handReconciled', /^a difference was booked for this document since/],
   ['handNone', /^this document is not kept with a delivery entered by hand$/],
+  // #1770: `doc-keep.ts#partDraftWarning`, in the plan of a difference: the rest of the paper may be a draft.
+  ['handPartDraft', /^(?<number>.+): entered by hand with this number, and not confirmed$/],
   ['handStays', /^(?<number>.+): entered by hand, it stays as it is$/],
   ['supplierUnsureHere', /^a document with this number is here, and it could not be told whether its supplier is the same$/],
   // #1563, `doc-import/standing.ts`: what is in the system and not whole, in the review and in the import's answer.

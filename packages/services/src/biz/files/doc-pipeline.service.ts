@@ -11,7 +11,7 @@ import { judgeStored, storedComparedWithTotal } from '../doc-import/arithmetic.j
 import { parseSpreadsheet } from '../doc-import/xlsx.js'
 import { mapWithConcurrency } from '../doc-import/ocr-client.js'
 import type { ImportTarget, DocKind } from '../doc-import/types.js'
-import { keepWithMovement, letGo } from './doc-keep.js'
+import { keepWithMovements, letGo } from './doc-keep.js'
 import { DocClaimLostError, DocFileBusyError, withDocClaim, type DocClaim } from './doc-claim.js'
 import { ocrDocument, isStaleBooking } from './doc-store.service.js'
 import { draftFromLayoutText } from '../doc-import/parse-table.js'
@@ -516,8 +516,8 @@ async function stampSuperseded(orgId: string, userId: string, doc: any, result: 
 
 export interface CommitDocOptions {
   convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: boolean
-  /** #1763: a person's answers about the deliveries entered by hand, by id: `same` is this one, and nothing is booked; `another` are not. */
-  same?: string
+  /** #1763: a person's answers about the deliveries entered by hand, by id: `same` is this one, or its parts together (#1770), and nothing is booked; `another` are not. */
+  same?: string | string[]
   another?: string[]
 }
 
@@ -533,7 +533,8 @@ async function ownBooking(orgId: string, doc: any, result: any): Promise<boolean
 /** Commit a document's stored analysis via the engine (book stock / issue doc) and stamp it. It is claimed (`withDocClaim`). */
 async function commitClaimed(orgId: string, by: string | ImportActor, doc: any, opts: CommitDocOptions, claim: DocClaim) {
   const a: any = doc.analysis, userId = userIdOf(by)
-  if (opts.same) return keepWithMovement(orgId, userId, doc, opts.same, claim)
+  const same = [opts.same ?? []].flat()
+  if (same.length) return keepWithMovements(orgId, userId, doc, same, opts.another ?? [], claim)
   let [result] = await commitDocuments(orgId, by, a.target, [commitItemFor(doc, opts)], undefined, claim.hold)
   const own = await ownBooking(orgId, doc, result)
   if (own && !result!.unfinished) {
@@ -645,7 +646,7 @@ export async function commitDocFilesBatch(
       }
       if (!a?.mapped) return { docFileId: id, docNumber: doc.docNumber, ok: false, error: 'Analyze the document first' }
       const answers = (opts.hand ?? []).filter(h => h.docFileId === id)
-      const result: any = await commitClaimed(orgId, by, doc, { ...opts, takeStatedCosts: opts.takeStatedCosts?.includes(id), same: answers.find(h => h.same)?.movementId, another: answers.filter(h => !h.same).map(h => h.movementId) }, claim)
+      const result: any = await commitClaimed(orgId, by, doc, { ...opts, takeStatedCosts: opts.takeStatedCosts?.includes(id), same: answers.filter(h => h.same).map(h => h.movementId), another: answers.filter(h => !h.same).map(h => h.movementId) }, claim)
       return { docFileId: id, docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.kept ? { kept: true, differs: result.differs } : {}), ...(result?.code && !result.refused ? { code: result.code } : {}), ...(result?.hand ? { hand: result.hand } : {}), ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities, guessed: result.guessed } : {}), error: result?.error, ...(result?.warnings?.length ? { warnings: result.warnings } : {}) }
       }))
     } catch (e: any) {

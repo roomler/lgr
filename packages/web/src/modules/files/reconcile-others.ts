@@ -1,6 +1,6 @@
 /** #1713: what a plan of a changed delivery says of the other movements of its number (`doc-reconcile.service.ts#OtherMovement`). */
 export type Whose = 'mine' | 'theirs' | null
-export interface OtherMovement { id: string; number: string; date: string; supplier: string | null; quantity: number; articles: number; whose: Whose }
+export interface OtherMovement { id: string; number: string; date: string; supplier: string | null; quantity: number; articles: number; whose: Whose; /** #1770: a person entered it: it may be the rest of the paper. */ hand?: boolean }
 
 /** The answers, as the reconcile's address takes them. */
 export function othersQuery(others: OtherMovement[] | undefined): string {

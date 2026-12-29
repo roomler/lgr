@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { mongoose } from 'db/connection'
 import { AuditLog, DocFile, Invoice, StockMovement, User } from 'db/models'
 import jwt from '@elysiajs/jwt'
 import { Elysia } from 'elysia'
@@ -11,6 +12,7 @@ import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
 import { isStaleBooking } from 'services/biz/files/doc-store.service'
 import { createBillFromReceipts } from 'services/biz/receipt-bill.service'
 import { warningKey } from 'ui-shared/composables/docWarningText'
+import { captureRejection } from '../helpers/capture-rejection'
 import { delivery, next, send, supplier, world, type World } from '../helpers/import-papers'
 import { createTestUser, createTestWarehouse } from '../helpers/factories'
 import { moved, note, stored, version } from '../helpers/import-shop'
@@ -151,6 +153,139 @@ describe('it is the same delivery', () => {
   })
 })
 
+describe('#1770: one paper received by hand in parts', () => {
+  /** A paper of 10 of which 6 and `second` came by hand, one after the other. */
+  async function parts(second = 4, over: Record<string, unknown> = {}) {
+    const w = await world(), n = number(), a = await byHand(w, { reference: n, notes: 'първа' }, 6), b = await byHand(w, { reference: `ф-ра ${n}`, ...over }, second)
+    return { w, n, a, b, id: await scan(w, n, 10), came: 100 + 6 + second }
+  }
+  const at = async (w: World) => (await w.level())[0]
+  const marks = async (...ids: string[]) => Promise.all(ids.map(async i => String((await movementOf(i)).notes ?? '').includes('stokrazp:')))
+
+  it('said to be this delivery together: kept with both, no difference, and both are let go of', async () => {
+    const { w, a, b, id, came } = await parts(), r = await answered(w, id, { same: [a, b] })
+    expect([r.ok, r.kept, r.differs, r.ids]).toEqual([true, true, false, [a, b]])
+    const row = await rowOf(id)
+    expect([row.committedIds.map(String), row.handIds.map(String), isStaleBooking(row), await marks(a, b), await at(w)]).toEqual([[a, b], [a, b], false, [true, true], came])
+    const p = await plan(w, id)
+    expect([p.deltas, p.others]).toEqual([[], undefined])
+    expect((await letGoDocFile(w.orgId, w.uid, id))?.ok).toBe(true)
+    expect([(await movementOf(a)).notes, (await movementOf(b)).notes, (await rowOf(id)).handIds, await at(w)]).toEqual(['първа', '', undefined, came])
+  })
+
+  it('only one is said to be it, whichever: the plan asks about the other before a difference is booked, and counts it', async () => {
+    for (const first of [0, 1]) {
+      const { w, a, b, id, came } = await parts(), one = [a, b][first]!, other = [b, a][first]!
+      expect((await answered(w, id, { same: one })).differs).toBe(true)
+      const p = await plan(w, id)
+      expect(p.others.map((o: any) => [o.id, o.whose, o.hand])).toEqual([[other, null, true]])
+      const refused = await plan(w, id, { execute: true })
+      expect([refused.blocked, refused.executed, await at(w)]).toEqual([true, false, came])
+      expect((await plan(w, id, { mine: [other] })).deltas).toEqual([])
+      expect(await marks(other)).toEqual([false])
+      const done = await plan(w, id, { mine: [other], execute: true })
+      expect([done.executed, done.verified, done.bookedNow, await at(w), isStaleBooking(await rowOf(id)), await marks(other)]).toEqual([true, true, [], came, false, [true]])
+      expect([new Set((await rowOf(id)).handIds.map(String)), (await plan(w, id)).others]).toEqual([new Set([a, b]), undefined])
+      expect((await letGoDocFile(w.orgId, w.uid, id))?.ok).toBe(true)
+      expect([await marks(a, b), await at(w)]).toEqual([[false, false], came])
+    }
+  })
+
+  it('the parts are less than the paper: the difference alone is booked, and a removal takes only that back', async () => {
+    const { w, a, b, id } = await parts(3)
+    expect((await answered(w, id, { same: [a, b] })).differs).toBe(true)
+    expect((await plan(w, id, { execute: true })).verified).toBe(true)
+    expect(await at(w)).toBe(110)
+    const gone = await deleteDocFiles(w.orgId, w.uid, [id], { execute: true, force: true })
+    expect([gone.reversals!.length, await at(w), (await movementOf(a)).reversedBy, (await movementOf(b)).reversedBy, await marks(a, b)]).toEqual([1, 109, undefined, undefined, [false, false]])
+  })
+
+  it('a part counted in the plan, beside a difference: a removal leaves its goods in stock too', async () => {
+    const { w, a, b, id } = await parts(3)
+    await answered(w, id, { same: a })
+    expect([(await plan(w, id, { mine: [b], execute: true })).bookedNow.length, await at(w)]).toEqual([1, 110])
+    await deleteDocFiles(w.orgId, w.uid, [id], { execute: true, force: true })
+    expect([await at(w), (await movementOf(b)).reversedBy, await marks(a, b)]).toEqual([109, undefined, [false, false]])
+  })
+
+  it('said once to be another delivery, at the import or in the plan: it is not asked about again', async () => {
+    const { w, n, a, b, id } = await parts()
+    await answered(w, id, { same: a, another: [b] })
+    const p = await plan(w, id)
+    expect([p.others, p.deltas.map((d: any) => d.delta)]).toEqual([undefined, [4]])
+    const two = await parts()
+    await answered(two.w, two.id, { same: two.a })
+    expect((await plan(two.w, two.id, { theirs: [two.b], execute: true })).bookedNow.length).toBe(1)
+    for (const [x, number, nr] of [[w, n, id], [two.w, two.n, two.id]] as const) {
+      await version(nr, 2, [['Болт', 12, 2]], number)
+      expect((await plan(x, nr)).others).toBeUndefined()
+    }
+    // Let go of, everything is asked anew.
+    expect((await letGoDocFile(w.orgId, w.uid, id))?.ok).toBe(true)
+    expect((await rowOf(id)).handApart).toBeUndefined()
+    await analyzeDocFilesBatch(w.orgId, w.uid, [id])
+    expect((await answered(w, id, {})).hand.length).toBe(2)
+  })
+
+  it('a real shortage, one receipt by hand: its difference, and no question', async () => {
+    const w = await world(), n = number(), hand = await byHand(w, { reference: n }, 6), id = await scan(w, n, 10)
+    await answered(w, id, { same: hand })
+    const p = await plan(w, id)
+    expect([p.others, p.deltas.map((d: any) => d.delta), p.warnings.map((x: string) => warningKey(x)?.key)]).toEqual([undefined, [4], []])
+  })
+
+  it('all or none: with one that is a draft, or taken back since, no other is kept with', async () => {
+    for (const [change, code] of [[{ status: 'draft' }, 'hand_draft'], [{ reversedBy: '64b000000000000000000001' }, 'hand_gone']] as const) {
+      const { w, a, b, id } = await parts()
+      await StockMovement.updateOne({ _id: b }, { $set: change })
+      expect((await answered(w, id, { same: [a, b] })).code).toBe(code)
+      expect([await marks(a, b), (await rowOf(id)).committedIds]).toEqual([[false, false], []])
+    }
+  })
+
+  it('one of them is changed at that very moment: no other is kept with, and in the plan nothing is booked', async () => {
+    const { w, a, b, id } = await parts(3), updateOne = StockMovement.updateOne
+    /** Somebody else's change of `b`, right as the first of the marks is written. */
+    const changeMeanwhile = () => {
+      (StockMovement as any).updateOne = function (this: any, ...args: any[]) {
+        StockMovement.updateOne = updateOne
+        const change = StockMovement.collection.updateOne({ _id: new mongoose.Types.ObjectId(b) } as any, { $inc: { revision: 1 } } as any)
+        return change.then(() => updateOne.apply(this, args as any))
+      }
+    }
+    try {
+      changeMeanwhile()
+      expect((await answered(w, id, { same: [a, b] })).code).toBe('hand_gone')
+      expect([await marks(a, b), (await rowOf(id)).handIds]).toEqual([[false, false], undefined])
+      await answered(w, id, { same: a })
+      changeMeanwhile()
+      const said = await captureRejection(plan(w, id, { mine: [b], execute: true }))
+      expect([!!said, await at(w), await marks(b)]).toEqual([true, 109, [false]])
+    } finally {
+      StockMovement.updateOne = updateOne
+    }
+    expect((await plan(w, id, { mine: [b], execute: true })).verified).toBe(true)
+    expect(await at(w)).toBe(110)
+  })
+
+  it('a part that is not confirmed is named by the plan, and does not hold it up', async () => {
+    const { w, a, b, id } = await parts()
+    await StockMovement.updateOne({ _id: b }, { $set: { status: 'draft' } })
+    await answered(w, id, { same: a })
+    const p = await plan(w, id), m = await movementOf(b)
+    expect([p.others, p.warnings.map((x: string) => warningKey(x))]).toEqual([undefined, [{ key: 'handPartDraft', params: { number: m.movementNumber } }]])
+    expect((await plan(w, id, { mine: [b] })).deltas.map((d: any) => d.delta)).toEqual([4])
+  })
+
+  it('of another supplier, of another organisation, or never named by the question: no part of it', async () => {
+    const { w, n, a, id } = await parts(), foreign = await world(), theirs = await byHand(foreign, { reference: n }, 4), stranger = await byHand(w, { reference: 'x' }, 4)
+    for (const x of [theirs, stranger]) expect((await answered(w, id, { same: [a, x] })).code).toBe('hand_gone')
+    await answered(w, id, { same: a })
+    for (const x of [theirs, stranger]) expect((await plan(w, id, { mine: [x], execute: true })).blocked).toBe(true)
+    expect([await marks(theirs, stranger), (await rowOf(id)).handIds.map(String)]).toEqual([[false, false], [a]])
+  })
+})
+
 describe('it is another delivery', () => {
   it('booked on the person’s word, and only about the one that was asked', async () => {
     const w = await world(), n = number(), one = await byHand(w, { reference: n }, 7), id = await scan(w, n)
@@ -229,6 +364,11 @@ describe('a receipt entered by hand whose number Files has booked', () => {
     expect([(await confirm(id, { anotherDelivery: true }))[0], await w.level()]).toEqual([200, [120, 2]])
     expect((await confirm(await draft(w, { reference: `${n}1` })))[0]).toBe(200)
     expect((await confirm(await draft(w, { reference: n, contactId: w.b })))[0]).toBe(409)
+    // #1770: the first part came by hand, and the paper brought the rest: a second part entered now is asked about beside both.
+    const m = number(), first = await byHand(w, { reference: m }, 6), whole = await scan(w, m, 10)
+    await answered(w, whole, { same: first })
+    await plan(w, whole, { execute: true })
+    expect((await confirm(await draft(w, { reference: m }, 4)))[1].deliveries.map((d: any) => d.quantity)).toEqual([6, 4])
   })
 })
 

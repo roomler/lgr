@@ -16,6 +16,7 @@
  * | `run` | a scheduled job in mid-run | `scheduler/registry.ts` |
  * | `audit` | an audit entry nobody waits for, written after its answer | `biz/audit-log.service.ts` |
  * | `timer` | what a timer of the API began by itself: an owed Z, the ask of a till's printer | `scheduler/registry.ts#beginByItself` |
+ * | `import` | the documents an import has in hand, beside its `run` (#1756) | `scheduler/registry.ts#pieceOfRun` |
  * | `event` | what follows a booking after its answer: its journal entry | `events/event-bus.ts` |
  * | `control` | what this socket was asked to do: a backup, a resend, the serve | `control-socket.ts` |
  * | `migrations` | the held contract steps, which go on after `/migrations/release` answered | `migrations/start.ts` |

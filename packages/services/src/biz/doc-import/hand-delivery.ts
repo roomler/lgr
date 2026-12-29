@@ -8,7 +8,7 @@
  * cancelled or taken back, or one a person said is another delivery (`another`).
  */
 import { MOVEMENT_MARKER_PREFIX, noteSaysNoDelivery } from 'config/movement-notes'
-import { Contact, StockMovement, Warehouse } from 'db/models'
+import { Contact, DocFile, StockMovement, Warehouse } from 'db/models'
 import { byAge, isDelivery, sameDay, sameGoods, senders, withArticles, type Own, type Paper } from './dedupe.js'
 import { clean } from './detect.js'
 import type { HandDelivery, MappedMovement } from './types.js'
@@ -25,10 +25,20 @@ const MARKED = new RegExp(`(?:^|[^\\p{L}\\p{N}_])(?:${['doc', 'reconcile', 'docd
 const DELIVERY = `${MOVEMENT_MARKER_PREFIX.goods_receipt}:`
 const STANDS = { type: 'receipt', status: { $ne: 'cancelled' }, reversedBy: null, reversalOf: null }
 
-/** A delivery's goods and what they cost, to the cent: what an import would have booked is there already. */
-export function sameBooking(movements: MappedMovement[], stored: any): boolean {
+/** One line of each article: a delivery that came in parts has the paper's one line of it in two (#1770). */
+function byArticle(lines: any[]): { lines: any[] } {
+  const sums = new Map<string, number>()
+  for (const l of lines) sums.set(String(l.productId ?? ''), (sums.get(String(l.productId ?? '')) ?? 0) + Number(l.quantity))
+  return { lines: [...sums].map(([productId, quantity]) => ({ productId, quantity })) }
+}
+
+/** The goods of a delivery and what they cost, to the cent: what an import would have booked is there already, in one receipt or in its parts together. */
+export function sameBooking(movements: MappedMovement[], ...stored: any[]): boolean {
   const worth = (lines: any[]) => lines.reduce((s, l) => s + Number(l.quantity) * (Number(l.statedCost ?? l.unitCost) || 0), 0)
-  return movements.length === 1 && sameGoods(movements[0]!, stored) && Math.abs(worth(movements[0]!.lines) - worth(stored.lines ?? [])) < 0.01
+  if (movements.length !== 1) return false
+  const paper = movements[0]!, all = stored.flatMap(m => m.lines ?? [])
+  const goods = stored.length === 1 ? sameGoods(paper, stored[0]) : sameGoods(byArticle(paper.lines), byArticle(all))
+  return goods && Math.abs(worth(paper.lines) - worth(all)) < 0.01
 }
 
 /** How alike the two are, beside the number and the supplier. */
@@ -78,7 +88,14 @@ export async function bookedFromPaper(orgId: string, receipt: any): Promise<Hand
   const found: any[] = await StockMovement.find({ orgId, ...STANDS, status: 'completed', ...around(receipt.date), _id: { $ne: receipt.id ?? receipt._id }, notes: { $regex: DELIVERY } }).lean()
   const rows = found.filter(m => writesNumber(receipt.reference, numberOf(m), 'reference') || writesNumber(receipt.notes, numberOf(m), 'note')).sort(byAge)
   const may = await mayBe(orgId, { contactId: receipt.contactId ? String(receipt.contactId) : undefined }, rows, m => isShort(numberOf(m)), m => ({ day: sameDay(receipt.date, m.date), goods: sameGoods(receipt, m) }), () => [])
-  return shownDeliveries(orgId, may.map(x => x.m))
+  return shownDeliveries(orgId, [...may.map(x => x.m), ...await broughtSince(orgId, may.map(x => x.m))])
+}
+
+/** #1770: what the papers of these deliveries brought beside them, by a difference that was booked: its goods are in stock too. */
+async function broughtSince(orgId: string, movements: any[]): Promise<any[]> {
+  if (!movements.length) return []
+  const ids = movements.map(m => m._id), booked = await DocFile.distinct('committedIds', { orgId, committedIds: { $in: ids } })
+  return StockMovement.find({ orgId, ...STANDS, status: 'completed', _id: { $in: booked, $nin: ids } }).sort({ _id: 1 }).lean()
 }
 
 export async function shownDeliveries(orgId: string, movements: any[]): Promise<HandDelivery[]> {
