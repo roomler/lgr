@@ -34,6 +34,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { StringDecoder } from 'node:string_decoder'
 import zlib from 'node:zlib'
+import { statfs } from 'node:fs/promises'
 import { config } from 'config'
 import { logger } from '../../logger/logger.js'
 
@@ -284,6 +285,8 @@ export interface FilesRestoreResult {
   checksumFailures: string[]
   /** Entries refused for naming outside the org's own `docs/` tree. */
   refused: string[]
+  /** How many were left as they are because a file is there (`onlyMissing`). */
+  left: number
 }
 
 export interface FilesRestoreOptions {
@@ -295,6 +298,8 @@ export interface FilesRestoreOptions {
    * restore and the re-seed do.
    */
   keepDiffering?: string
+  /** #1744: a file that is there is left as it is: the files bundle a role-holder uploaded adds files and changes none. */
+  onlyMissing?: boolean
 }
 
 /**
@@ -376,7 +381,7 @@ export async function restoreFilesSidecar(
   // The format names the root (FR-20.21): `-1` holds `docs/`, `-2` the whole upload tree.
   let root = resolve(orgDocsDir(targetOrgId))
   let wholeTree = false
-  const res: FilesRestoreResult = { written: 0, bytes: 0, checksumFailures: [], refused: [] }
+  const res: FilesRestoreResult = { written: 0, bytes: 0, checksumFailures: [], refused: [], left: 0 }
   const keepRoot = opts.keepDiffering ? resolve(opts.keepDiffering) : undefined
   let header = true
 
@@ -408,6 +413,11 @@ export async function restoreFilesSidecar(
       continue
     }
 
+    if (opts.onlyMissing && (await statOrNull(target))) {
+      res.left++
+      continue
+    }
+
     const content = Buffer.from(entry.b64, 'base64')
     if (entry.sha256 && createHash('sha256').update(content).digest('hex') !== entry.sha256) {
       // Written anyway: a corrupted document is still evidence, and withholding it turns a
@@ -422,6 +432,55 @@ export async function restoreFilesSidecar(
   }
 
   return res
+}
+
+/** What a files bundle says of itself in its first line, or null where that line is none of ours. */
+function headerOf(line: string): { orgId?: unknown } | null {
+  try {
+    const said = JSON.parse(line)
+    return typeof said?.format === 'string' ? said : null
+  } catch {
+    return null
+  }
+}
+
+/** The longest line of an uploaded files bundle: an entry is read whole, and this is a file of 96 MiB. */
+const UPLOADED_LINE_BYTES = 128 * 1024 * 1024
+
+/**
+ * #1744: throws, in words, for an uploaded files bundle that a restore does not read: one of another organisation than its backup's, one
+ * with an entry larger than the server reads at once, one that takes more than half of the free disk. Nothing of it is kept in memory.
+ */
+export async function assertUploadedSidecar(absolutePath: string, orgId: string, maxLine = UPLOADED_LINE_BYTES, mayTake?: number): Promise<void> {
+  const room = mayTake ?? await statfs(dirname(absolutePath)).then(d => d.bavail * d.bsize / 2, () => /* a disk that does not say its room is not asked for it */ Infinity)
+  const file = createReadStream(absolutePath)
+  const source = unzstdStream()
+  file.on('error', (e: Error) => source.destroy(e))
+  file.pipe(source)
+  let head: Buffer | undefined = Buffer.alloc(0)
+  let line = 0
+  let all = 0
+  try {
+    for await (const chunk of source as AsyncIterable<Buffer>) {
+      if ((all += chunk.length) > room) throw new Error('its files need more room than this server has free')
+      const first = chunk.indexOf(0x0a)
+      if (head) {
+        head = Buffer.concat([head, first === -1 ? chunk : chunk.subarray(0, first)])
+        if (first !== -1 || head.length > 64 * 1024) {
+          const said = headerOf(head.toString('utf8'))
+          if (!said) throw new Error('it is no files bundle')
+          if (String(said.orgId) !== orgId) throw new Error('it is of another organisation than the backup')
+          head = undefined
+        }
+      }
+      if ((line += first === -1 ? chunk.length : first) > maxLine) throw new Error('it has a file larger than this server restores from an upload')
+      if (first !== -1) line = chunk.length - 1 - chunk.lastIndexOf(0x0a)
+    }
+    if (head) throw new Error('it is no files bundle')
+  } finally {
+    file.destroy()
+    source.destroy()
+  }
 }
 
 export interface FilesVerifyResult {

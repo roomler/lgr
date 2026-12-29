@@ -134,7 +134,7 @@
 
         <!-- 1. Source -->
         <div class="text-subtitle-2 mb-2">{{ $t('backup.step1') }}</div>
-        <v-row dense align="center">
+        <v-row dense align="start">
           <v-col cols="12" sm="6">
             <v-text-field
               :model-value="sourceLabel"
@@ -149,8 +149,9 @@
               v-if="store.canUpload"
               v-model="uploadFile"
               :label="$t('backup.uploadBundle')"
+              :hint="$t('backup.uploadPairHint')"
+              persistent-hint
               density="compact"
-              hide-details
               prepend-icon="mdi-upload"
               accept=".zst"
               @update:model-value="onUpload"
@@ -162,6 +163,7 @@
           <v-progress-linear :model-value="store.uploadPercent" height="6" class="mt-3" color="primary" />
           <div class="text-caption mt-1" data-testid="backup-uploading">{{ $t('backup.uploading', { n: store.uploadPercent }) }}</div>
         </template>
+        <v-alert v-if="filesUploaded" type="info" variant="tonal" density="compact" class="mt-3" data-testid="backup-files-uploaded">{{ $t('backup.filesUploaded', { file: filesUploaded }) }}</v-alert>
 
         <!-- 2. Inspect -->
         <div class="text-subtitle-2 mt-5 mb-2">{{ $t('backup.step2') }}</div>
@@ -267,6 +269,9 @@
             style="max-width:420px"
             hide-details
           />
+
+          <!-- #1744: a restore stops nobody, and takes what they write meanwhile. -->
+          <v-alert type="warning" variant="tonal" density="compact" class="mt-4" data-testid="restore-nobody-works">{{ $t('backup.nobodyWorks') }}</v-alert>
 
           <div class="mt-4">
             <v-btn
@@ -408,6 +413,8 @@ const taskMessage = ref('')
 const source = ref<{ type: string; runId?: string; path?: string } | null>(null)
 const sourceLabel = ref('')
 const uploadFile = ref<any>(null)
+/** #1744: the files bundle uploaded beside a backup: it is no backup to choose, the server finds it by its name. */
+const filesUploaded = ref('')
 const mode = ref<'merge' | 'replace'>('merge')
 const remap = ref(false)
 const restoreFiles = ref(false)
@@ -520,7 +527,10 @@ async function onUpload(f: any) {
   const file = Array.isArray(f) ? f[0] : f
   if (!file) return
   const res = await store.uploadBundle(file)
-  if (res?.path) {
+  if (res?.path && /\.files\.ndjson\.zst$/.test(res.filename)) {
+    filesUploaded.value = res.filename
+    restoreFiles.value = true
+  } else if (res?.path) {
     source.value = { type: 'upload', path: res.path }
     sourceLabel.value = res.filename
     store.inspection = null

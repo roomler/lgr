@@ -706,6 +706,14 @@ others **MUST** be told so; a person has one place in the line, and so has an or
 connection is cut **MUST** be followed by the screen to its end. One whose server ended **MUST** be told as stopped within two minutes, with its
 safety copy and what to do; a second restore of the same organisation **MUST** be refused while one works.
 
+*A backup and its files (2026-12-29, #1744).* A backup with its files is two files, and both may be uploaded, in either order. The restore
+**MUST** find the files bundle by the backup's name, and **MUST** refuse in words one of another organisation or one larger than the server
+reads. A role-holder's **MUST** only add files that are missing. A field that holds bytes (the logo) **MUST** come back with the same
+bytes, from a backup made before too.
+
+*Nobody works meanwhile (2026-12-29, #1744).* Before a restore starts the page **MUST** say that nobody may work in the organisation until
+it has ended, and why.
+
 *Whose file (2026-12-28).* On lgrai.app an uploaded file is restored by a system administrator only, on
 request; a role-holder there restores the bundles this server made (a listed run, a safety copy). On an
 on-prem master its role-holders upload as before.

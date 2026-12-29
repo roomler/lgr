@@ -112,6 +112,11 @@ there; a secret's model stays out of a bundle (`bundleExclusion`). A bundle made
   its `RestoreRun` to the end (`restore-follow.ts`), told from older ones by the ids it read before it asked, never by a clock.
 - ⚠ **A way back that failed is `failed` with a `rollbackDetail`**, which nothing else leaves: the page and the history then name the
   safety copy (`restore-follow.ts#adviceFor`, `restore_way_back_failed`).
+- ⚠ **A field of bytes stands in a bundle as base64** (#1744), and the model's own cast takes the letters for the bytes:
+  `restore-cast.ts#withBytes` reads it back first, at the top level of a row. One inside a list or a sub-row needs more, and
+  `unit/restore-keeps-bytes.test.ts` fails until it is listed.
+- ⚠ **A files bundle a person uploaded is read only past `assertUploadedSidecar`** (#1744): its organisation, its longest line, its room.
+  `backup-uploads.ts#filesBundlesOf` finds it by the backup's name without the time before it; a role-holder's only adds (`onlyMissing`).
 - ⚠ **A lost connection is not "nothing refused"** (`restore-insert.ts`): the driver throws the same `MongoBulkWriteError` for both, with
   no `writeErrors` for the first. Only a unique index's refusal is counted; anything else ends the restore (`putBack` is the way back).
 - ⚠ **A `running` RestoreRun may be dead** (`restore-alive.ts`): the run writes `aliveAt` every 5 s, and one silent for 90 s is told as

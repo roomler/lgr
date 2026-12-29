@@ -47,7 +47,7 @@ import {
   PEOPLE_MODEL, buildBundle, bundledRows, bundleDir, shaOfFile, tenantCollections, bundleExclusion,
 } from './backup-bundle.service.js'
 import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.js'
-import { orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
+import { assertUploadedSidecar, orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { copyCashRegisterOrg } from '../cash-register/copy-org.js'
 import { hashDoc } from './row-hash.js'
@@ -55,7 +55,7 @@ import { rewritten } from './restore-remap.js'
 import { openBundle, ReaderEndedError, type OpenedBundle } from './bundle-rows.js'
 import { inTurn, personOf, timeFor } from './restore-queue.js'
 import { asKept } from './restore-report.js'
-import { pruneSafety } from './backup-uploads.js'
+import { filesBundlesOf, pruneSafety } from './backup-uploads.js'
 import { insertDocs, putBack } from './restore-insert.js'
 import { assertOnlyRestore, keepAlive } from './restore-alive.js'
 import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptWarning, liveInviteCodes, membershipWarnings, rowsToWrite, sectionKept, untrustedPlan, withoutCredentials } from './restore-bounds.js'
@@ -914,16 +914,18 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
     // ── FR-13.29/13.37: the files, and the ones that are not there ─────────────
     let filesNote = ''
     if (opts.restoreFiles) {
-      const sidecar = resolved.absolutePath.replace(/\.ndjson\.zst$/, '.files.ndjson.zst')
+      const [sidecar] = await filesBundlesOf(orgId, resolved.absolutePath)   // #1744: beside an upload too
       // A sidecar that is missing and one that is there but will not read back are different
       // problems, and one catch used to report both as "no files sidecar".
-      const present = await stat(sidecar).then(() => true, () => false)
+      const present = !!sidecar && await stat(sidecar.path).then(() => true, () => false)
       if (!present) {
         warnings.push('this bundle has no files sidecar — the document rows were restored without their files')
       } else {
         try {
-          const fr = await restoreFilesSidecar(sidecar, String(orgId))
+          if (sidecar.uploaded) await assertUploadedSidecar(sidecar.path, String(manifest.orgId))
+          const fr = await restoreFilesSidecar(sidecar.path, String(orgId), { onlyMissing: sidecar.uploaded && !!opts.bounded })
           filesNote = `${fr.written} files restored`
+          if (fr.left) warnings.push(`${fr.left} files of the uploaded files bundle are here already and were left as they are`)
           if (fr.checksumFailures.length) {
             warnings.push(
               `${fr.checksumFailures.length} restored files failed their checksum: ` +

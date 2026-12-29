@@ -9,7 +9,7 @@ import { mongoose } from 'db/connection'
 import { config, nodeRole } from 'config'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { bundleDir, verifyBundle, BUNDLE_DATE_RE } from 'services/biz/backup/backup-bundle.service'
-import { admitUpload, uploadStagingDir } from 'services/biz/backup/backup-uploads'
+import { admitUpload, uploadName, uploadStagingDir } from 'services/biz/backup/backup-uploads'
 import { asTold } from 'services/biz/backup/restore-alive'
 import { shownRuns } from 'services/biz/backup/restore-report'
 import { createAuditEntry } from 'services/biz/audit-log.service'
@@ -607,8 +607,8 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
       if (!file) return status(400, { message: 'No bundle was uploaded' })
       // The uploaded name is attacker-controlled text that becomes a path. Reduced to a safe
       // alphabet and stamped, so two uploads of `backup.zst` cannot silently replace each other.
-      const safe = String(file.name || 'bundle').replace(/[^A-Za-z0-9._-]/g, '-').slice(-120)
-      const filename = `${Date.now()}-${safe}`
+      const filename = uploadName(file.name)
+      const safe = filename.replace(/^\d+-/, '')
       await rename(arriving, join(dir, filename))
 
       createAuditEntry({
