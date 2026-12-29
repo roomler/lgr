@@ -11,6 +11,7 @@ import { DocFile, File as FileModel } from 'db/models'
 import { archiveFiscalYear, rehydrateDocFile, unarchiveUnit } from 'services/biz/archive/archive.service'
 import { uploadFile } from 'services/biz/file.service'
 import { apartFile, intoPlace } from 'services/biz/move/fenced-files'
+import * as place from 'services/biz/files/place-file'
 import { assignDateAfterOcr, getVersions, resolveDownload, storeDocument, trashDocumentFile } from 'services/biz/files/doc-store.service'
 
 /**
@@ -39,7 +40,7 @@ async function shop() {
   }
   const row = async (id: unknown): Promise<any> => DocFile.findOne({ orgId, _id: id } as any).lean()
   /** What a person who opens the document gets. */
-  const opens = async (id: unknown) => { const got = await resolveDownload(orgId, String(id)); return readFileSync(got!.path!, 'utf8') }
+  const opens = async (id: unknown) => { const got = await resolveDownload(orgId, String(id)); return existsSync(got!.path!) ? readFileSync(got!.path!, 'utf8') : 'nothing' }
   const read = (id: unknown, type: 'invoice' | 'goods_receipt' | 'unknown', day = DAY) => assignDateAfterOcr(orgId, String(id), day, type)
   /** A second `scan.pdf`, beside a first one that was read: ids of both. */
   const two = async (one = 'the first', other = 'the second') => {
@@ -61,7 +62,8 @@ async function shop() {
     if (new Set(docs.map(d => d.currentPath)).size !== docs.length) bad.push('two rows, one file')
     return bad
   }
-  return { orgId, userId, at, up, row, opens, read, two, files, wrong }
+  const clear = async () => { await DocFile.deleteMany({ orgId }); await FileModel.deleteMany({ orgId }); rmSync(join(TMP, orgId), { recursive: true }) }
+  return { orgId, userId, at, up, row, opens, read, two, files, wrong, clear }
 }
 
 describe('the move into the folder of its day', () => {
@@ -189,6 +191,71 @@ describe('the move into the folder of its day', () => {
       expect(await FileModel.countDocuments({ orgId: s.orgId })).toBe(2)
     })
 
+    // Each of these left a row that opened another paper, or named another file than its upload's row, every time (#1797, after its merge).
+    it('a reading ends whole while an upload has set the paper there aside and not yet written the rows: they are not taken for that paper\'s', async () => {
+      const s = await shop()
+      const [c, a] = await s.two()
+      await DocFile.updateOne({ _id: a }, { $set: { docType: 'goods_receipt' } }) // else the upload is its next version
+      const b = await before(DocFile, 'updateMany', () => s.read(a, 'goods_receipt'), () => s.up('uploaded', { docDate: DAY }))
+      // Again, as the upload meets the paper that was read into its place.
+      expect([await s.opens(c), await s.opens(a), await s.opens(b.docFile._id), await s.wrong()]).toEqual(['the first', 'the second', 'uploaded', []])
+    })
+
+    it('a reading ends whole before an upload writes the row of the upload it set aside', async () => {
+      const s = await shop()
+      const [c, a] = await s.two()
+      await DocFile.updateOne({ _id: a }, { $set: { docType: 'goods_receipt' } }) // else the upload is its next version
+      const b = await before(FileModel, 'updateMany', () => s.read(a, 'goods_receipt'), () => s.up('uploaded', { docDate: DAY }))
+      expect([await s.opens(c), await s.opens(a), await s.opens(b.docFile._id), await s.wrong()]).toEqual(['the first', 'the second', 'uploaded', []])
+    })
+
+    it('a newer version is stored whole before a reading\'s row is written: the row opens the newer one', async () => {
+      const s = await shop()
+      const { _id } = (await s.up('old')).docFile
+      await before(DocFile, 'updateOne', () => s.up('new'), () => s.read(_id, 'unknown'))
+      expect([await s.opens(_id), await s.wrong()]).toEqual(['new', []])
+      expect(s.files().map(f => readFileSync(join(TMP, s.orgId, f), 'utf8'))).toEqual(expect.arrayContaining(['old', 'new']))
+    })
+
+    it('two scans come where a read one of that name lies, one of them whole before the other has written the rows', async () => {
+      const s = await shop()
+      const { _id } = (await s.up('read')).docFile
+      await DocFile.updateOne({ _id }, { $set: { docType: 'invoice' } })
+      await before(DocFile, 'updateMany', () => s.up('one'), () => s.up('two'))
+      expect([await s.opens(_id), await s.wrong()]).toEqual(['read', []])
+      expect(new Set(s.files().map(f => readFileSync(join(TMP, s.orgId, f), 'utf8')))).toEqual(new Set(['read', 'one', 'two']))
+    })
+
+    it('two readings and an upload: no name is taken away that a row has come to name', async () => {
+      const s = await shop()
+      const { _id } = (await s.up('one')).docFile
+      // The first reading has written its row; the upload and the other reading run whole before it goes on.
+      await before(FileModel, 'updateOne', async () => { await s.up('uploaded', { docDate: DAY }); await s.read(_id, 'invoice', '2026-10-28') }, () => s.read(_id, 'invoice'))
+      expect(await s.wrong()).toEqual([])
+      expect(new Set(s.files().map(f => readFileSync(join(TMP, s.orgId, f), 'utf8')))).toEqual(new Set(['one', 'uploaded']))
+    })
+
+    it('another process puts its paper there between the look at a name and its removal: that paper keeps its name', async () => {
+      const s = await shop()
+      const { _id, currentPath } = (await s.up('one')).docFile
+      const inbox = s.at(currentPath)
+      const real = place.fileAt
+      let looks = 0
+      // The last look at the first name before it goes: an upload of another process has set the file aside, and stored its own.
+      const spy = spyOn(place, 'fileAt').mockImplementation(async (path: string) => {
+        const said = await real(path)
+        if (path === inbox && (await s.row(_id)).currentPath !== currentPath && !looks++) {
+          renameSync(inbox, join(dirname(inbox), 'aside.pdf'))
+          writeFileSync(inbox, 'of another process')
+        }
+        return said
+      })
+      try { await s.read(_id, 'invoice') } finally { spy.mockRestore() }
+      expect(looks).toBeGreaterThan(0)
+      expect([readFileSync(inbox, 'utf8'), await s.opens(_id), await s.wrong()]).toEqual(['of another process', 'one', []])
+      expect(s.files().filter(f => f.endsWith('.part'))).toEqual([])
+    })
+
     it('one paper is read twice', async () => {
       const s = await shop()
       const [, b] = await s.two()
@@ -209,8 +276,7 @@ describe('the move into the folder of its day', () => {
         const [, b] = await Promise.all([later(x).then(() => s.read(a._id, 'invoice')), later(y).then(() => s.up(`second ${i}`, i % 2 ? { docDate: DAY } : {}))])
         if (await s.opens(a._id) !== `first ${i}` || await s.opens(b.docFile._id) !== `second ${i}`) bad.push(`${i}: ${await s.opens(a._id)}, ${await s.opens(b.docFile._id)}`)
         bad.push(...await s.wrong())
-        await DocFile.deleteMany({ orgId: s.orgId })
-        rmSync(join(TMP, s.orgId), { recursive: true })
+        await s.clear()
       }
       expect(bad).toEqual([])
     }, 300_000)
@@ -224,8 +290,39 @@ describe('the move into the folder of its day', () => {
         bad.push(...said.filter(t => t !== 'stored'), ...await s.wrong())
         const kept = s.files().map(f => readFileSync(join(TMP, s.orgId, f), 'utf8'))
         for (const text of [`one ${i}`, `two ${i}`]) if (!kept.includes(text)) bad.push(`${text} is gone`)
-        await DocFile.deleteMany({ orgId: s.orgId })
-        rmSync(join(TMP, s.orgId), { recursive: true })
+        await s.clear()
+      }
+      expect(bad).toEqual([])
+    }, 300_000)
+
+    it('two scans come where a read one of that name lies', async () => {
+      const s = await shop()
+      const bad: string[] = []
+      for (let i = 0; i < TRIES; i++) {
+        const a = (await s.up(`read ${i}`)).docFile
+        await DocFile.updateOne({ _id: a._id }, { $set: { docType: 'invoice' } })
+        const [x, y] = [i % 3, Math.floor(i / 3) % 3]
+        await Promise.all([later(x).then(() => s.up(`one ${i}`)), later(y).then(() => s.up(`two ${i}`))])
+        if (await s.opens(a._id) !== `read ${i}`) bad.push(`${i}: ${await s.opens(a._id)}`)
+        bad.push(...await s.wrong())
+        const kept = s.files().map(f => readFileSync(join(TMP, s.orgId, f), 'utf8'))
+        for (const text of [`read ${i}`, `one ${i}`, `two ${i}`]) if (!kept.includes(text)) bad.push(`${text} is gone`)
+        await s.clear()
+      }
+      expect(bad).toEqual([])
+    }, 300_000)
+
+    it('one is read while a newer version of it comes', async () => {
+      const s = await shop()
+      const bad: string[] = []
+      for (let i = 0; i < TRIES; i++) {
+        const a = (await s.up(`old ${i}`)).docFile
+        const [x, y] = [i % 3, Math.floor(i / 3) % 3]
+        await Promise.all([later(x).then(() => s.read(a._id, 'unknown')), later(y).then(() => s.up(`new ${i}`))])
+        if (await s.opens(a._id) !== `new ${i}`) bad.push(`${i}: ${await s.opens(a._id)}`)
+        bad.push(...await s.wrong())
+        if (!s.files().some(f => readFileSync(join(TMP, s.orgId, f), 'utf8') === `old ${i}`)) bad.push(`old ${i} is gone`)
+        await s.clear()
       }
       expect(bad).toEqual([])
     }, 300_000)
@@ -237,12 +334,10 @@ describe('the move into the folder of its day', () => {
         await s.up(`old ${i}`)
         const [x, y] = [i % 3, Math.floor(i / 3) % 3]
         await Promise.all([later(x).then(() => s.up(`one ${i}`)), later(y).then(() => s.up(`two ${i}`))])
-        const [doc]: any[] = await DocFile.find({ orgId: s.orgId }).lean()
-        if (sha(readFileSync(s.at(doc.currentPath), 'utf8')) !== doc.currentChecksum) bad.push(`${i}`)
+        bad.push(...await s.wrong())
         const kept = s.files().map(f => readFileSync(join(TMP, s.orgId, f), 'utf8'))
         for (const text of [`old ${i}`, `one ${i}`, `two ${i}`]) if (!kept.includes(text)) bad.push(`${text} is gone`)
-        await DocFile.deleteMany({ orgId: s.orgId })
-        rmSync(join(TMP, s.orgId), { recursive: true })
+        await s.clear()
       }
       expect(bad).toEqual([])
     }, 300_000)
