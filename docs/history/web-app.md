@@ -339,3 +339,23 @@ never applied (`tryRestore` runs on mount).
   home (`ordersLanding`) is the first list the person opens. No org needs a row: the App Hub activates a missing app
   at the org's home.
 - The server's report links send the order sheet's orders to `/orders/supplier-orders/<id>/edit`.
+
+## A kept document comes back as what it was (#1793, 2026-12-29)
+
+- A credit note started, left, and opened again from the Pending Changes panel came back as a new **invoice**: 3 pieces
+  back, -21.60, as "New Invoice" +21.60, and Save stored it as a draft invoice, without its link. On the purchases' side,
+  as a new purchase invoice. The panel went to the page by its name and dropped what the address said.
+- From the Apps page the panel kept the address, and there the invoice was copied over the restored lines (3 pieces
+  became 10).
+- With a form of the same kind open (a page loaded again, a second tab), the panel put nothing back; with an article open,
+  a kept new article showed the open article's fields under "New Product".
+- Now one function opens an entry for both shells (`open-page#openKept`): at the address it was left at. The shell mounts
+  the form afresh for it. The invoice behind a note is not copied over its lines. The edits of the form that was open are
+  asked about, and kept beside the entry. A restored entry changed and left again takes its own place in the panel.
+- Kept before the deploy: the entry names the form it was made in, so its type is known though its address does not say
+  it. A note that had come back as an invoice and was kept again as one says neither credit nor debit: the form tells the
+  person, with a link to the invoice it corrected.
+- As before: a page loaded again, a second tab and the browser's back open the document afresh from its address, and what
+  was typed waits in the panel.
+- Tests: `unit/kept-document.test.ts`, `unit/pending-changes-guard.test.ts`, `unit/record-view-key.test.ts`,
+  `unit/module-manifests.test.ts`, `e2e/tests/kept-document.spec.ts`.

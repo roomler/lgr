@@ -49,7 +49,7 @@
     <NotAvailable v-if="pageAccess.state.value === 'blocked'" :page="pageAccess.page.value" />
     <v-progress-linear v-else-if="pageAccess.state.value === 'waiting'" indeterminate color="primary" data-testid="page-access-waiting" />
     <!-- FR-24.6: `viewKey` remounts the view when a page opens the same view it shows; #1274: the record key, when the
-         view moves from one stored record onto another (`useRecordViewKey`). -->
+         view moves from one stored record onto another, or a kept entry is opened (`useRecordViewKey`). -->
     <router-view v-else :key="`${viewKey}:${recordViewKey}`" />
   </AppShell>
 </template>
@@ -70,7 +70,7 @@ import NotAvailable from './NotAvailable.vue'
 import { untilAccessSettled } from 'ui-shared/access/live-grant'
 import { usePageAccess } from 'ui-shared/access/page-access'
 import { appHomeHref, goTo, portalHref } from 'ui-shared/nav/navigate'
-import { inModule, pendingRestoreUrl, viewKey } from 'ui-shared/nav/open-page'
+import { inModule, openKept, viewKey } from 'ui-shared/nav/open-page'
 import { useRecordViewKey } from 'ui-shared/nav/record-view-key'
 import { useFiscalBridge } from 'ui-shared/composables/useFiscalBridge'
 import { useFiscalBridgeAlerts } from 'ui-shared/composables/useFiscalBridgeAlerts'
@@ -119,14 +119,7 @@ const menuItems = computed<TopMenuItem[] | null>(() => {
 
 function handleRestore(entry: PendingChangeEntry) {
   pendingChangesOpen.value = false
-  // A route this router knows: its own module's, or any module's in one SPA. By name, so an entry
-  // from before a page moved (`appId: 'pos'`, the till's old paths) reopens at the page's new home.
-  if (entry.routeName && router.hasRoute(entry.routeName)) {
-    router.push({ name: entry.routeName, params: entry.routeParams, query: { restore: entry.id } })
-    return
-  }
-  const url = pendingRestoreUrl(entry)
-  if (url) goTo(url)
+  openKept(entry, router)
 }
 
 function handleAppNavigate(app: AppInfo) {

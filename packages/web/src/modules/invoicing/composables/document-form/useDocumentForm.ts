@@ -444,6 +444,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     loadError: feedback.loadError,
     refusal: feedback.refusal,
     dismissRefusal: feedback.dismissRefusal,
+    keptFromNote: load.keptFromNote,
     receiptError, receiptTakesPayment, deliveryReceiptDue, receiptInDoubt, paymentReceipts, printingReceipt,
     printDeliveryReceipt, paymentDialog, payableDoc, onPaymentRecorded,
     transfer: issuer.transfer,

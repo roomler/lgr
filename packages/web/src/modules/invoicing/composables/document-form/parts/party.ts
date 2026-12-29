@@ -110,8 +110,17 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   }
 
   // ── related-invoice autofill (credit / debit) ──
-  /** The invoice `prefillFromInvoice` already copied: the watcher below must not copy it again. */
+  /** The invoice the form's lines already come from (copied, or kept with them): the watcher below must not copy it again. */
   let prefilledFrom = ''
+  /**
+   * #1793: the form was just filled from Pending Changes (`load.ts`), its invoice with it. The lines and the amounts are
+   * the person's: the invoice is not copied over them. Its party and its invoice are read, for the pickers to name them.
+   */
+  function takeKept() {
+    prefilledFrom = form.relatedInvoiceId
+    void ensureSelectedContactLoaded(form.contactId)
+    if (config.showRelatedInvoice) void fetchInvoices()
+  }
   if (config.relatedInvoiceAutofill) {
     watch(
       () => form.relatedInvoiceId,
@@ -358,7 +367,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   }
 
   return {
-    onContactChange, onContactCreated, onContactUpdated, followInvoiceDiscount, prefillFromInvoice, prefillFromCopy, prefillFromProduct,
+    onContactChange, onContactCreated, onContactUpdated, followInvoiceDiscount, takeKept, prefillFromInvoice, prefillFromCopy, prefillFromProduct,
     fetchContacts, onContactSearch, contactPickerOpen, onContactPicked, ensureSelectedContactLoaded,
     fetchWarehouses, fetchInvoices, onRelatedInvoiceSearch, ensureSelectedRelatedInvoiceLoaded,
   }

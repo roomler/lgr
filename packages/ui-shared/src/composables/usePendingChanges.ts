@@ -4,7 +4,7 @@ import { usePendingChangesStore } from '../stores/pending-changes.store'
 import { registerUnsavedCheck } from '../session/switch-guards'
 import { jwtUserId, orgIdFromStorage } from './useStorageIdentity'
 import { RECORD_LOAD_PENDING } from './record-load'
-import { movesToAnotherRecord } from '../nav/record-view-key'
+import { movesToAnotherRecord, restoreArrives } from '../nav/record-view-key'
 
 export { RECORD_LOAD_PENDING }
 
@@ -52,6 +52,16 @@ export function editsSince(before: Record<string, any>, clean: Record<string, an
     }
   }
   return any ? edits : null
+}
+
+/** The kept entry a `?restore=` names. */
+export function keptEntry(restore: unknown) {
+  if (typeof restore !== 'string' || !restore) return undefined
+  const store = usePendingChangesStore()
+  // On a page load a form mounts before the shell that loads the store: the entry would not be
+  // there yet, and the restore was lost with nothing said.
+  if (!store.currentOrgId) store.load(orgIdFromStorage(), jwtUserId())
+  return store.getById(restore)
 }
 
 /**
@@ -122,7 +132,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
     }
   }
 
-  function captureIfDirty() {
+  function captureIfDirty(beside?: string) {
     if (!isDirty()) return
     store.capture({
       appId: config.appId,
@@ -135,7 +145,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
       formData: config.getFormData(),
       previewFields: config.getPreviewFields(),
       icon: config.icon,
-    })
+    }, { from: restoredEntryId, beside })
   }
 
   /**
@@ -192,19 +202,14 @@ export function usePendingChanges(config: PendingChangesConfig) {
 
   // Restore from pending changes if ?restore= query param
   function tryRestore() {
-    const restoreId = route.query.restore as string
-    if (!restoreId) return false
-    // On a page load a form mounts before the shell that loads the store: the entry would not be
-    // there yet, and the restore was lost with nothing said.
-    if (!store.currentOrgId) store.load(orgIdFromStorage(), jwtUserId())
-    const entry = store.getById(restoreId)
+    const entry = keptEntry(route.query.restore)
     if (!entry) return false
     config.setFormData(entry.formData)
     // The form holds the person's kept edits, and the views read no record over them: this is its record's load.
     recordLoaded()
     // Remember the source entry — it will be removed on successful save (markSaved).
     // Until then, navigating away without saving must keep the entry visible.
-    restoredEntryId = restoreId
+    restoredEntryId = entry.id
     // Remove the restore query param silently
     const { restore: _, ...rest } = route.query
     void router.replace({ ...route, query: rest }) // a failed navigation only leaves the query in the address
@@ -217,25 +222,29 @@ export function usePendingChanges(config: PendingChangesConfig) {
   // explanatory dialog ("your work is saved under Pending Changes"). After they
   // acknowledge with the "don't show again" checkbox, future leaves go straight
   // to capture. The capture itself always runs — we never silently drop changes.
-  async function askOrKeep(): Promise<false | undefined> {
+  // An entry the move itself opens (`?restore=`) stays beside what is captured, though both are of one kind (#1793).
+  async function askOrKeep(to: { query: { restore?: unknown } }): Promise<false | undefined> {
     if (!isDirty()) return
+    const opens = String(to.query.restore || '')
     if (store.isDialogAcknowledged()) {
-      captureIfDirty()
+      captureIfDirty(opens)
       return
     }
     const decision = await store.requestLeaveDecision()
     if (decision === 'cancel') return false
     if (decision === 'ack') store.acknowledgeDialog()
-    captureIfDirty()
+    captureIfDirty(opens)
   }
-  const leaveGuard: NavigationGuard = () => askOrKeep()
+  const leaveGuard: NavigationGuard = to => askOrKeep(to)
   /**
    * The same question on a move that stays on the route record and takes its `:id` from one stored record onto another
    * (#1274). vue-router runs a record's leave guards only when the move leaves that record, and the shell then mounts
-   * the other record's view afresh (`nav/record-view-key`): the edits went with the form, and nothing was said. A change
-   * of tab or of query, and a create moving onto its own edit route, keep the form and are no leave.
+   * the other record's view afresh (`nav/record-view-key`): the edits went with the form, and nothing was said. So does
+   * a restore from the panel onto the form that is open (#1793). A change of tab or of another query, and a create moving
+   * onto its own edit route, keep the form and are no leave.
    */
-  const moveGuard: NavigationGuard = (to, from) => (movesToAnotherRecord(from.params.id, to.params.id) ? askOrKeep() : undefined)
+  const moveGuard: NavigationGuard = (to, from) =>
+    (movesToAnotherRecord(from.params.id, to.params.id) || restoreArrives(from.query.restore, to.query.restore) ? askOrKeep(to) : undefined)
 
   /**
    * `onBeforeRouteLeave` and `onBeforeRouteUpdate`, except that the guards follow the route record the form is shown

@@ -119,6 +119,12 @@
     <!-- No row of buttons here: what a document offers (save, issue, print, e-mail, the stock receipt…) is
          ONE list, `barActions`, that the shell draws under the title and again at the foot of the form. -->
 
+    <!-- #1793: a note that Pending Changes had brought back as an invoice, before it kept what a document is. -->
+    <v-alert v-if="keptFromNote" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="kept-from-note">
+      {{ $t('invoicing.keptFromNote') }}
+      <router-link :to="{ name: config.direction === 'incoming' ? 'invoicing.purchases.edit' : 'invoicing.sales.edit', params: { id: form.relatedInvoiceId } }">{{ $t('invoicing.keptFromNoteOpen') }}</router-link>
+    </v-alert>
+
     <!-- #1580: an imported bill, or a copy of one, whose document prints no price for some goods: what they will come in at. -->
     <v-alert v-if="unpriced && isDraftDoc" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="price-unstated">
       {{ $t('invoicing.priceUnstated', { items: unpriced }) }}
@@ -755,6 +761,7 @@ const {
   payableDoc,
   onPaymentRecorded,
   isDraftDoc,
+  keptFromNote,
   confirmTransfers,
   issueWithoutTransfers,
   paymentConfirm,

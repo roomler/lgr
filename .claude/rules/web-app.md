@@ -355,16 +355,23 @@ their next write or the backfill, whose config declares the parts, puts them bac
   its input, which a disabled fieldset does not stop. A browser test types once the field is enabled: `fill` and
   `click` wait for that, `focus()`, `press` and `pressSequentially` do not (`typing-during-load.spec`).
 - ⚠ **A view moved from one stored record onto another is mounted afresh** (#1274): the `<router-view>` of `ModuleLayout`
-  and of the portal's `DefaultLayout` is keyed by `ui-shared/nav/record-view-key#useRecordViewKey`, which changes only
-  when the same route record moves its `:id` from one stored id to another (`new` and no id are not stored). Unkeyed,
+  and of the portal's `DefaultLayout` is keyed by `ui-shared/nav/record-view-key#useRecordViewKey`, which changes
+  when the same route record moves its `:id` from one stored id to another (`new` and no id are not stored), and when a
+  `?restore=` arrives (#1793, the next bullet). Unkeyed,
   Vue Router kept the view, and a form that reads its record on mount went on showing article A under B's address (a
   restore from the Pending Changes panel moved it so); its Save wrote A into B. So a new edit view reads its record on
   mount and needs no watcher on `route.params.id`. The key stays for a create moving onto its own edit route (FR-22.16:
   `useDocumentRouteKey#adopt`, `MovementFormView#showSaved`, a document's issue), for a change of tab or query
-  (`?restore=`, `?line=`), and for a move onto another route record. Two records that show the same component with a
+  (`?line=`), and for a move onto another route record. Two records that show the same component with a
   stored id on each are NOT remounted between them, and a move from a stored record onto `new` is the view's own
   (`useDocumentRouteKey`, `openPage`'s `viewKey`): give an edit view one record. `usePendingChanges` puts its leave
   guard on the record's `updateGuards` too, so such a move asks about unsaved edits, or keeps them, as a leave does.
+- ⚠ **A kept entry reopens at the address it was left at** (#1793): `ui-shared/nav/open-page#openKept`, the one way both
+  shells take, keeps a new document's query (`?type=`, `?relatedInvoiceId=`, `?copyOf=`, `?productId=`) and adds
+  `?restore=`. By its route name alone a credit note came back as an invoice. So a form that takes something from its
+  address needs nothing for the panel, and must not take it again over what was restored. A form reads `?restore=` once,
+  on mount: the shell mounts it afresh when one arrives, also on the form that is already open, whose own edits are asked
+  about and kept beside the entry, never in its place (`capture`'s `beside`).
 
 ### App Hub (Portal UI)
 
