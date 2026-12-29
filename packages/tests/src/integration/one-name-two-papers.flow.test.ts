@@ -11,9 +11,13 @@ import { DocFile, File as FileModel } from 'db/models'
 import { archiveFiscalYear, rehydrateDocFile, unarchiveUnit } from 'services/biz/archive/archive.service'
 import { uploadFile } from 'services/biz/file.service'
 import { apartFile, intoPlace } from 'services/biz/move/fenced-files'
+import * as whole from 'services/biz/backup/whole-file'
 import * as place from 'services/biz/files/place-file'
 import { hold, letGo, settle } from 'services/biz/files/settle-file'
-import { assignDateAfterOcr, getVersions, resolveDownload, storeDocument, trashDocumentFile } from 'services/biz/files/doc-store.service'
+import { assignDateAfterOcr, getVersions, resolveDownload, storeDocument } from 'services/biz/files/doc-store.service'
+import { deleteDocFiles } from 'services/biz/files/doc-delete.service'
+import * as keep from 'services/biz/files/doc-keep'
+import { removeDocument } from 'services/biz/files/doc-trash'
 
 /**
  * Two papers with one name (`scan.pdf`, as a scanner calls them), #1797: whatever is done with them, each row opens its own paper, and
@@ -67,8 +71,11 @@ async function shop() {
     if (new Set(docs.map(d => d.currentPath)).size !== docs.length) bad.push('two rows, one file')
     return bad
   }
+  const remove = (id: string) => deleteDocFiles(orgId, userId, [id], { execute: true })
+  /** What the row of an upload opens. */
+  const upload = async (id: unknown) => { const f: any = await FileModel.findOne({ orgId, _id: id }).lean(); return existsSync(at(f.storagePath)) ? readFileSync(at(f.storagePath), 'utf8') : 'nothing' }
   const clear = async () => { await DocFile.deleteMany({ orgId }); await FileModel.deleteMany({ orgId }); rmSync(join(TMP, orgId), { recursive: true }) }
-  return { orgId, userId, at, up, row, opens, read, two, files, wrong, clear }
+  return { orgId, userId, at, up, row, opens, read, two, files, wrong, clear, remove, upload }
 }
 
 describe('the move into the folder of its day', () => {
@@ -531,7 +538,7 @@ describe('the other places that move or write a paper', () => {
     await s.up('two', {}, name)
     const { versions } = await getVersions(s.orgId, String(_id))
     expect(versions).toHaveLength(1)
-    const trash = await trashDocumentFile(s.orgId, await s.row(_id))
+    const { trashed: trash } = await removeDocument(s.orgId, await s.row(_id))
     for (const f of [versions[0]!.name, basename(trash!)]) expect([Buffer.byteLength(f) <= 255, f.endsWith('Z.pdf'), f.startsWith('ффф')]).toEqual([true, true, true])
     // A shorter one is called as it always was.
     const short = (await s.up('three', {}, 'фактура 12.pdf')).docFile
@@ -539,14 +546,212 @@ describe('the other places that move or write a paper', () => {
     expect((await getVersions(s.orgId, String(short._id))).versions[0]!.name).toMatch(/^фактура 12_20[\dT-]+Z\.pdf$/)
   })
 
-  it('two of one name removed at the same moment are both in the trash', async () => {
+  it('two of one name removed at the same moment are both in the trash, each opened by the row of its upload', async () => {
     const s = await shop()
     const [a, b] = await s.two()
     await s.read(b, 'goods_receipt')
+    const ups = [(await s.row(a)).fileId, (await s.row(b)).fileId]
     const stop = spyOn(Date.prototype, 'toISOString').mockReturnValue('2026-12-29T10:00:00.000Z')
-    let to: Array<string | null>
-    try { to = [await trashDocumentFile(s.orgId, await s.row(a)), await trashDocumentFile(s.orgId, await s.row(b))] } finally { stop.mockRestore() }
-    expect(to.map(p => readFileSync(p!, 'utf8'))).toEqual(['the first', 'the second'])
+    try { await Promise.all([a, b].map(id => s.remove(id))) } finally { stop.mockRestore() }
+    expect(await Promise.all(ups.map(id => s.upload(id)))).toEqual(['the first', 'the second'])
+    expect(s.files().every(f => f.startsWith(`docs/_deleted/${DAY}/scan_`))).toBe(true)
+  })
+})
+
+/** #1812: a removal begins with what was booked, which can take long. `meanwhile` runs whole before it comes to the file. */
+describe('a removal takes the document\'s own file, whatever lies at its path by then', () => {
+  async function during(s: Awaited<ReturnType<typeof shop>>, id: string, meanwhile: () => Promise<unknown>) {
+    const real = keep.unmarkByHand
+    const spy = spyOn(keep, 'unmarkByHand').mockImplementationOnce(async (...a: Parameters<typeof real>) => { await meanwhile(); return real(...a) })
+    try { return await s.remove(id) } finally { expect(spy).toHaveBeenCalledTimes(1); spy.mockRestore() }
+  }
+  const trash = (s: Awaited<ReturnType<typeof shop>>) => s.files().filter(f => f.startsWith('docs/_deleted/')).map(f => readFileSync(join(TMP, s.orgId, f), 'utf8'))
+
+  it('another paper of its name was uploaded there meanwhile: that one stays and opens, and its own is in the trash', async () => {
+    const s = await shop()
+    const { _id, fileId } = (await s.up('one', { docDate: DAY })).docFile
+    await DocFile.updateOne({ _id }, { $set: { docType: 'invoice' } }) // else the upload is its next version
+    let other: unknown
+    const said = await during(s, String(_id), async () => { other = (await s.up('two', { docDate: DAY })).docFile._id })
+    expect([await s.opens(other), await s.upload(fileId), trash(s), await s.wrong(), said.warnings]).toEqual(['two', 'one', ['one'], [], []])
+    expect(await s.row(_id)).toBeNull()
+  })
+
+  it('it was read into another day meanwhile: its file is found there', async () => {
+    const s = await shop()
+    const { _id, fileId } = (await s.up('one')).docFile
+    const said = await during(s, String(_id), () => s.read(_id, 'invoice', '2026-10-28'))
+    expect([await s.upload(fileId), s.files().length, trash(s), await s.wrong(), said.warnings]).toEqual(['one', 1, ['one'], [], []])
+  })
+
+  it('a newer version of it came meanwhile: that one stays, not booked, and the person is told', async () => {
+    const s = await shop()
+    const { _id } = (await s.up('one')).docFile
+    await DocFile.updateOne({ _id }, { $set: { status: 'committed', committedTarget: 'movement', committedIds: [_id], committedChecksum: sha('one'), committedVersion: 1, markers: ['stokrazp:1'] } })
+    const said = await during(s, String(_id), () => s.up('two'))
+    const row = await s.row(_id)
+    expect([await s.opens(_id), await s.wrong(), said.warnings!.filter(w => w.includes('newer version')).length]).toEqual(['two', [], 1])
+    expect([row.status, row.committedIds, row.markers, row.committedChecksum, row.committedTarget, row.claimedUntil]).toEqual(['uploaded', undefined, undefined, undefined, undefined, undefined])
+    expect((await getVersions(s.orgId, String(_id))).versions).toHaveLength(1)
+    // It can be removed as any other.
+    await s.remove(String(_id))
+    expect([await s.row(_id), trash(s)]).toEqual([null, ['two']])
+  })
+
+  it('…and also where it comes when its file has its name in the trash already', async () => {
+    const s = await shop()
+    const { _id } = (await s.up('one')).docFile
+    const real = DocFile.findOneAndDelete
+    const spy = spyOn(DocFile, 'findOneAndDelete').mockImplementationOnce(((...a: unknown[]) => ({ lean: async () => { await s.up('two'); return (real as any).apply(DocFile, a).lean() } })) as any)
+    const said = await s.remove(String(_id)).finally(() => spy.mockRestore())
+    expect([await s.opens(_id), await s.wrong(), trash(s), said.warnings!.length, s.files().length]).toEqual(['two', [], [], 1, 2])
+  })
+
+  it('its file is not there for a moment, as somebody is at work on it: it is waited for', async () => {
+    const s = await shop()
+    const { _id, currentPath, fileId } = (await s.up('one')).docFile
+    const away = join(TMP, 'away')
+    let back: Promise<void> = Promise.resolve()
+    const said = await during(s, String(_id), async () => { renameSync(s.at(currentPath), away); back = later(15).then(() => renameSync(away, s.at(currentPath))) })
+    await back
+    expect([await s.upload(fileId), trash(s), said.warnings]).toEqual(['one', ['one'], []])
+  })
+
+  it('it is removed whole while a newer version of it is on its way: that one is a new document', async () => {
+    const s = await shop()
+    const { _id } = (await s.up('one')).docFile
+    const real = DocFile.prototype.save
+    const spy = spyOn(DocFile.prototype, 'save').mockImplementationOnce(async function (this: any, ...a: unknown[]) { await s.remove(String(_id)); return (real as any).apply(this, a) } as any)
+    const { docFile, isNew } = await s.up('two').finally(() => spy.mockRestore())
+    expect([isNew, docFile.version, await s.opens(docFile._id), await s.wrong(), await s.row(_id), trash(s)]).toEqual([true, 1, 'two', [], null, ['one']])
+  })
+
+  it('two papers under one path from before: the one that opens the other\'s goes, and the other one\'s file stays', async () => {
+    const s = await shop()
+    const [a, b] = await s.two()
+    const { currentPath } = await s.row(a)
+    rmSync(s.at((await s.row(b)).currentPath))
+    await DocFile.updateOne({ _id: b }, { $set: { currentPath } })
+    const said = await s.remove(b)
+    expect([await s.opens(a), trash(s), said.deleted!.length, said.warnings]).toEqual(['the first', [], 1, [expect.stringContaining('could not be moved to the trash folder')]])
+  })
+
+  it('two documents of equal bytes on one file from before: one is removed, and the other still opens it', async () => {
+    const s = await shop()
+    const { _id: a, currentPath, fileId } = (await s.up('one')).docFile
+    const b = await DocFile.create({ orgId: s.orgId, docType: 'invoice', docNumber: '1', docDate: 'inbox', originalName: 'scan.pdf', currentPath, currentChecksum: sha('one'), mimeType: 'application/pdf', size: 3, uploadedBy: s.userId } as any)
+    // Its name is not taken away for a moment either: a server that ends then would leave the other one without its paper.
+    const taken = spyOn(whole, 'renameOnceFree')
+    await s.remove(String(a))
+    expect(taken).not.toHaveBeenCalled()
+    taken.mockRestore()
+    expect([await s.opens(b._id), (await s.row(b._id)).currentPath, await s.upload(fileId), trash(s)]).toEqual(['one', currentPath, 'one', ['one']])
+  })
+
+  it('…and one of them is read into another day: the other still opens it', async () => {
+    const s = await shop()
+    const { _id: a, currentPath } = (await s.up('one')).docFile
+    const b = await DocFile.create({ orgId: s.orgId, docType: 'invoice', docNumber: '1', docDate: 'inbox', originalName: 'scan.pdf', currentPath, currentChecksum: sha('one'), mimeType: 'application/pdf', size: 3, uploadedBy: s.userId } as any)
+    await s.read(b._id, 'invoice')
+    expect([await s.opens(a), (await s.row(a)).currentPath, await s.opens(b._id), (await s.row(b._id)).currentPath]).toEqual(['one', currentPath, 'one', `${s.orgId}/docs/${DAY}/scan.pdf`])
+  })
+
+  it('it is uploaded again after its removal: a document as it was, and the one in the trash stays there', async () => {
+    const s = await shop()
+    const { _id, fileId } = (await s.up('one', { docDate: DAY })).docFile
+    await s.remove(String(_id))
+    const again = await s.up('one', { docDate: DAY })
+    expect([again.isNew, await s.opens(again.docFile._id), await s.upload(fileId), await s.wrong(), s.files().length]).toEqual([true, 'one', 'one', [], 2])
+  })
+
+  it('the server ends at any step: the document opens its paper or is gone, and the paper is there', async () => {
+    const steps: Array<[any, string]> = [[place, 'nameToo'], [DocFile, 'findOneAndDelete'], [FileModel, 'updateOne'], [DocFile, 'deleteOne'], [FileModel, 'find']]
+    let ended = 0
+    for (const [on, method] of steps) for (const after of [false, true]) {
+      const s = await shop()
+      const { _id, fileId } = (await s.up('one', { docDate: DAY })).docFile
+      const real = on[method]
+      let reached = () => {}
+      const there = new Promise<void>(r => { reached = r })
+      // Never answered: what comes after it does not happen.
+      const spy = spyOn(on, method).mockImplementation(((...a: unknown[]) => {
+        const stop = async () => { if (after) await real.apply(on, a); reached(); return new Promise(() => {}) }
+        return on === place ? stop() : { then: (ok: any, no: any) => stop().then(ok, no), lean: () => stop(), exec: () => stop() }
+      }) as any)
+      const done = s.remove(String(_id)).then(() => 'ended')
+      if (await Promise.race([done, there.then(() => 'cut')]) === 'cut') ended++
+      spy.mockRestore()
+      const row = await s.row(_id)
+      expect([method, after, row ? await s.opens(_id) : 'one', await s.upload(fileId)]).toEqual([method, after, 'one', 'one'])
+      if (row) {
+        await DocFile.updateOne({ _id }, { $unset: { claimedUntil: 1 } })
+        await s.remove(String(_id))
+        expect([await s.row(_id), await s.upload(fileId), trash(s).every(t => t === 'one')]).toEqual([null, 'one', true])
+      }
+    }
+    expect(ended).toBeGreaterThanOrEqual(8)
+  })
+})
+
+/** #1812 */
+describe('two at one moment, one of them between its place and its rows', () => {
+  /** The next call of `method` runs `act` and then what `act` waits for, before (or `after`) it is made. */
+  const at = (on: any, method: string, act: () => Promise<unknown>, after = false) => {
+    const real = on[method]
+    return spyOn(on, method).mockImplementationOnce(((...a: unknown[]) => {
+      const run = async () => { if (after) { const said = await real.apply(on, a); await act(); return said } await act(); return real.apply(on, a) }
+      return { then: (ok: any, no: any) => run().then(ok, no) }
+    }) as any)
+  }
+  const gate = () => { let open = () => {}; const opened = new Promise<void>(r => { open = r }); return { open, opened } }
+
+  it('a first upload writes its rows while its file is set aside, and the other server ends once the name is taken: its row opens it', async () => {
+    for (const after of [false, true]) {
+      const s = await shop()
+      const [placed, go, cut] = [gate(), gate(), gate()]
+      const spies = [at(FileModel, 'create', async () => { placed.open(); await go.opened })]
+      const one = s.up('one')
+      await placed.opened
+      spies.push(at(FileModel, 'updateMany', async () => {
+        go.open()
+        await one
+        // It takes the name away, and then is there no more.
+        spies.push(spyOn(DocFile, 'find').mockImplementation((() => ({ lean: () => { cut.open(); return new Promise(() => {}) } })) as any))
+      }, after))
+      void s.up('two')
+      await cut.opened
+      for (const spy of spies) spy.mockRestore()
+      expect(await s.opens((await one).docFile._id)).toBe('one')
+    }
+  })
+
+  it('a first upload that never writes its rows, as its server ended: the next one waits a moment for it, and is stored', async () => {
+    const s = await shop()
+    const placed = gate()
+    const spy = at(FileModel, 'create', async () => { placed.open(); await new Promise(() => {}) })
+    void s.up('one')
+    await placed.opened
+    spy.mockRestore()
+    const { docFile } = await s.up('two')
+    expect([await s.opens(docFile._id), await s.wrong()]).toEqual(['two', []])
+    expect(new Set(s.files().map(f => readFileSync(join(TMP, s.orgId, f), 'utf8')))).toEqual(new Set(['one', 'two']))
+  })
+
+  it('a paper is read into a day while the same paper is uploaded there: each has a file of its own, and one can be removed', async () => {
+    const s = await shop()
+    const a = (await s.up('one')).docFile
+    await DocFile.updateOne({ _id: a._id }, { $set: { docType: 'invoice' } })
+    // The reading has given the file its name there, and its row is written once the upload has the place and no document yet.
+    const [named, go] = [gate(), gate()]
+    const spies = [at(DocFile, 'updateOne', async () => { named.open(); await go.opened })]
+    const read = s.read(a._id, 'invoice')
+    await named.opened
+    spies.push(at(DocFile, 'create', async () => { go.open(); await read }))
+    const b = (await s.up('one', { docDate: DAY })).docFile
+    for (const spy of spies) spy.mockRestore()
+    expect([await s.opens(a._id), await s.opens(b._id), await s.wrong()]).toEqual(['one', 'one', []])
+    await s.remove(String(a._id))
+    expect([await s.opens(b._id), await s.wrong()]).toEqual(['one', []])
   })
 })
 

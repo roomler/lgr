@@ -1,15 +1,19 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, setSystemTime } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import { reconcileMarker, reconcileNote } from 'config/movement-notes'
 import { mongoose } from 'db/connection'
-import { DocFile, Org, StockLevel, StockMovement } from 'db/models'
+import { DocFile, File, Org, StockLevel, StockMovement } from 'db/models'
 import { deleteDocFiles } from 'services/biz/files/doc-delete.service'
 import { DOC_CLAIM_MS, releaseDocClaims, withDocClaim } from 'services/biz/files/doc-claim'
 import { analyzeDocFile, commitDocFile, commitDocFilesBatch } from 'services/biz/files/doc-pipeline.service'
+import { storeDocument } from 'services/biz/files/doc-store.service'
+import { resolveStored } from 'services/biz/files/stored-path'
 import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
 import { eventBus } from 'services/events/event-bus'
 import { warningKey } from 'ui-shared/composables/docWarningText'
 import { gracefulStop, resetGracefulStopForTests } from '../../../api/src/front/graceful-stop'
 import { captureRejection } from '../helpers/capture-rejection'
+import { useTempUploadDir } from '../helpers/upload-path'
 import { booked, modelReads, moved, shop, stored, version, type FileLine, type Shop } from '../helpers/import-shop'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 
@@ -83,6 +87,41 @@ describe('a claim that did not hold until the booking', () => {
     setSystemTime()
     expect([gone.deleted, gone.reversals, gone.warnings!.length, await state(s), !!await row(id)]).toEqual([[], [], 1, V1, true])
     expect(gone.warnings![0]).toMatch(LATE)
+    expect([(await remove(s, id)).deleted, await state(s)]).toEqual([[NUMBER], NONE])
+  })
+})
+
+describe('a document that is removed while its goods are given back, which takes its time (#1812)', () => {
+  const paper = (name: string, text: string) => ({ name, type: 'application/pdf', size: text.length, arrayBuffer: async () => new TextEncoder().encode(text).buffer as ArrayBuffer })
+  const text = (path: string) => readFileSync(resolveStored(path), 'utf8')
+  /** Booked, and its paper stored. */
+  async function withPaper() {
+    undo.push(useTempUploadDir())
+    const s = await start(), id = await booked(s, [[B, 10, 2]])
+    const kept = await storeDocument(s.orgId, s.uid, paper('scan.pdf', 'the one'), { docDate: '2026-08-27' })
+    const { currentPath, currentChecksum, fileId, originalName } = kept.docFile
+    await DocFile.deleteOne({ _id: kept.docFile._id })
+    await DocFile.updateOne({ _id: id }, { $set: { currentPath, currentChecksum, fileId, originalName, committedChecksum: currentChecksum } })
+    return { s, id, upload: async () => text((await File.findById(fileId).lean())!.storagePath) }
+  }
+
+  it('another paper of its name comes meanwhile: it opens its own, and the removed one is in the trash', async () => {
+    const { s, id, upload } = await withPaper()
+    let other: any
+    beforeBooking(async () => { other = (await storeDocument(s.orgId, s.uid, paper('scan.pdf', 'another'), { docDate: '2026-08-27' })).docFile })
+    const gone = await remove(s, id)
+    expect([gone.deleted, gone.warnings, await state(s), await row(id)]).toEqual([[NUMBER], [], NONE, null])
+    expect([text((await row(String(other._id))).currentPath), await upload()]).toEqual(['another', 'the one'])
+  })
+
+  it('a newer version of it comes meanwhile: the goods are back once, and the newer one stays, not booked', async () => {
+    const { s, id } = await withPaper()
+    beforeBooking(() => version(id, 2, [[B, 10, 3]]))
+    const gone = await remove(s, id)
+    expect([gone.warnings!.map(w => warningKey(w)?.key), await state(s)]).toEqual([['documentNewer'], NONE])
+    expect(await row(id)).toMatchObject({ version: 2, currentChecksum: 'c-2', status: 'uploaded' })
+    expect((await row(id)).committedIds).toBeUndefined()
+    // Removed in its turn: nothing goes back twice.
     expect([(await remove(s, id)).deleted, await state(s)]).toEqual([[NUMBER], NONE])
   })
 })

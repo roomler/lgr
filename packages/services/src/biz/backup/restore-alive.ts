@@ -55,13 +55,18 @@ export async function asTold<T extends { _id: unknown; status?: string }>(runs: 
   return runs.map(r => (silent.has(String(r._id)) ? { ...r, status: 'stopped' } : r))
 }
 
+/** Whether a restore that writes, another than `but`, works on the organisation. */
+export async function restoreAtWork(orgId: string, but?: unknown): Promise<boolean> {
+  const runs = await RestoreRun.find({ orgId, ...(but ? { _id: { $ne: but } } : {}), mode: { $in: ['merge', 'replace'] }, status: 'running' }).lean().exec()
+  return (await asTold(runs)).some(r => r.status === 'running')
+}
+
 /**
  * Refuses a writing restore while another one of the organisation is alive: the two would delete each other's rows, and the
  * second's safety copy would hold a half-written organisation. ⚠ Asked after the caller's own row is there, so of two that
  * start in one instant, on two servers too, at least one sees the other.
  */
 export async function assertOnlyRestore(orgId: string, runId: unknown): Promise<void> {
-  const others = await RestoreRun.find({ orgId, _id: { $ne: runId }, mode: { $in: ['merge', 'replace'] }, status: 'running' }).lean().exec()
-  if (!(await asTold(others)).some(r => r.status === 'running')) return
+  if (!(await restoreAtWork(orgId, runId))) return
   throw Object.assign(new Error('another restore of this organisation is working right now. Nothing was changed. Wait until it has ended, then inspect the bundle again'), { code: 'restore_running' })
 }

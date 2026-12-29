@@ -67,6 +67,8 @@ const ROWS: Row[] = [
   ['averageUnknown', /^(?<number>.+): the average cost of these articles could not be put back, check it: (?<names>[^]+)$/],
   // `files/doc-claim.ts`: two people at one document of Files at once.
   ['documentBusy', /^(?<number>.+) is being booked, reconciled or removed right now — it is free again when that is done, by (?<until>.+) at the latest$/],
+  // `files/doc-delete.service.ts#newerStays`
+  ['documentNewer', /^(?<number>.+): a newer version of it was uploaded meanwhile, and stays as a document that is not booked$/],
   ['documentLate', /^(?<number>.+): this took longer than a document is held for one person — nothing was booked$/],
   // `transaction.ts#TransactionContendedError`, and as a removal says it, under the document's number.
   ['stockBusy', /^The same records were changed by others all the while\. Nothing was saved: try again$/],
