@@ -474,6 +474,27 @@ its paper is booked again.
   import mends that. Now it is written as it was (`restore-cast.ts#keepEmpty`); the proof is unchanged and still sees a source that is gone.
 - A row restored before this keeps what it lost: only a new restore of the same backup brings it back.
 
+## A backup written in pieces (2026-12-29, FR-13.13, #1744)
+
+- **How it is made.** The rows go to a file beside the bundle first, lightly compressed, since the bundle's header says each section's count and
+  checksum; then the header and the rows are packed at the level they always were. The files go in one after the other, one over 8 MiB in
+  pieces: it is read twice, for its checksum and for its content, and a file that changes in between fails the backup in words. The nightly
+  backup, one a person asks for and the safety copy of a restore are all made so.
+- **What it unpacks to is what it was**, to the byte, so a server of 0.1.17 reads it, and a backup made before is read as before.
+- **It has its name once it is whole** (`whole-file.ts`): until then it is `.<id>.part`. A run that is cut leaves no file that looks whole. One
+  whose server ended is told as failed an hour after its start (`toldRuns`), and what it left goes with a later backup.
+- Measured in a container of 2 GiB with one processor, `/api/health` asked ten times a second all the while. The memory is the server's own,
+  without what the kernel keeps of files:
+
+  | made-up shop | before | now |
+  |---|---|---|
+  | 324 MiB, 243,973 rows | 274 s, 1243 MiB | 306 s, 326 MiB |
+  | the same, beside a restore | 358 s, 1621 MiB | 374 s, 495 MiB |
+  | 2000 files, 196 MiB | 154 s, 310 MiB | 155 s, 284 MiB |
+  | 2001 files, 596 MiB, one of 400 MiB | ended by the limit of 2 GiB | 601 s, 312 MiB |
+
+  The slowest answer meanwhile took 265 ms (before: 487 ms).
+
 ## A large bundle uploaded, and a restore on a cut connection (2026-12-29, FR-13.30, #1729)
 
 - **The upload** is written to the disk as it comes (`form-file.ts`), at most 127 MiB, what any form may be. Without a session or the

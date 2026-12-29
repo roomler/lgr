@@ -31,7 +31,7 @@ accounting	how should salary contributions be rounded so the filed files match t
 accounting	downloading a filed tax declaration answers stale, what is compared	.claude/rules/accounting.md	VAT files
 accounting	employee details answer 503 locked on a freshly installed server	docs/guides/personal-data-key.md	What happens without it
 files	a unit test fails when my code opens an upload by its saved location	.claude/rules/files.md	Stored file paths
-files	an org administrator's fourth hand-made archive of the day is refused	.claude/rules/files/backup.md	The backup screen
+files	an org administrator's fourth hand-made archive of the day is refused	.claude/rules/files.md	The backup screen
 files	the nightly cloud upload fails with invalid_client after sealing the refresh token	.claude/rules/files.md	Google Drive: one owned root folder
 reporting	starting a dev server in the evening sent the morning summary mail for real	.claude/rules/reporting.md	daily digest email
 reporting	an organisation logo given as a web address does not appear on PDFs	.claude/rules/reporting.md	A printed page runs nothing
