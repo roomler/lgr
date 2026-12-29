@@ -26,6 +26,7 @@ mod lan_clone;
 mod launchd;
 mod install;
 mod ipc;
+mod keychain;
 mod licence;
 mod logs;
 mod mdns_wire;

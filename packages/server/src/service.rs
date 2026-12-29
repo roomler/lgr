@@ -610,6 +610,9 @@ pub mod platform {
                     load(&mut launchctl, HELPER_LABEL, &helper, clock)?;
                 }
             }
+            // Before the service's first start, which makes the node key. Root's to make, the service's to read.
+            let uid = std::process::Command::new("/usr/bin/id").args(["-u", USER]).output().context("running id")?;
+            crate::keychain::make(String::from_utf8_lossy(&uid.stdout).trim().parse().context("the service's user has no id")?)?;
             // Not started: launchd loads both at the next boot.
             if start {
                 load(&mut launchctl, LABEL, &plist, clock)?;

@@ -2,13 +2,13 @@
 # FR-20.141 (B26): a master's server on a real macOS, under the real launchd. Run by
 # .github/workflows/server-macos.yml, as a person who may sudo, on a machine that is thrown away.
 #
-#   scripts/macos-service-lane.sh <lgr-server> <server package> <bun> <mongod>
+#   scripts/macos-service-lane.sh <lgr-server> <server package> <bun> <mongod> <the crate's test program>
 #
 # Installed as a LaunchDaemon; the database and the API up, as the service's own user; a switch to a
 # new version and its confirmation; a version that crashes and the way back; a supervisor killed; a stop
 # by hand; removed with the data kept. No signature is checked here: `update install-bundle` is the package's.
 set -euo pipefail
-BIN=$1 PACKAGE=$2 BUN=$3 MONGOD=$4
+BIN=$1 PACKAGE=$2 BUN=$3 MONGOD=$4 TESTS=$5
 ROOT=/opt/lgr-server DATA="/Library/Application Support/LGR" JOB=system/ai.lgrai.server
 WORK=$(mktemp -d)
 say() { echo; echo "== $(date +%T) $*"; }
@@ -70,6 +70,28 @@ done
 [ -z "$(sudo find $ROOT -user _lgrserver | head -1)" ] || fail "the service's user owns part of the program"
 sudo launchctl print $JOB | grep -E 'exit timeout|username'
 sudo plutil -lint /Library/LaunchDaemons/ai.lgrai.server.plist /Library/LaunchDaemons/ai.lgrai.server.update.plist
+
+say "who is handed the node key's secret"
+ASK="keychain::tests::whether_the_keychain_hands_out_the_secret --exact --ignored --nocapture"
+sudo cp "$TESTS" $ROOT/installer/keychain-check; sudo chmod 755 $ROOT/installer/keychain-check
+asked_by() { sudo -u "$1" $ROOT/installer/keychain-check $ASK 2>&1 | grep 'the secret:'; }
+for who in nobody "$(id -un)" root; do
+  said=$(asked_by "$who"); echo "$who: $said"
+  case "$said" in *refused*) ;; *) fail "$who is handed the secret" ;; esac
+done
+# The service's user, in a daemon: with no session, as the server runs.
+sudo tee /Library/LaunchDaemons/b26.keychain.plist >/dev/null <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>b26.keychain</string>
+<key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>exec $ROOT/installer/keychain-check $ASK</string></array>
+<key>UserName</key><string>_lgrserver</string><key>RunAtLoad</key><true/>
+<key>StandardOutPath</key><string>$DATA/run/keychain-check</string></dict></plist>
+PLIST
+sudo launchctl bootstrap system /Library/LaunchDaemons/b26.keychain.plist
+until_true 15 "the service's user, in a daemon, is handed the secret" sudo grep -q 'the secret: handed out' "$DATA/run/keychain-check"
+sudo launchctl bootout system/b26.keychain 2>/dev/null || true
+sudo rm -f /Library/LaunchDaemons/b26.keychain.plist $ROOT/installer/keychain-check
 
 say "a new version: switched to, watched, confirmed"
 before=$(pid); bundle 1.0.1
