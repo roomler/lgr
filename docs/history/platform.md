@@ -51,8 +51,18 @@ in the bounds' own words: such a route says "no file was sent" of any failure.
 
 The longer time for a request that waits was never given: Elysia calls what stands around it with the request alone. The
 server is asked of the app now. lgrai.app's own server cut a request to an org's address after 30 s too, whatever the
-org's server allowed it: it has 300 s there, and the tunnel's own limit for silence went from 120 to 150 s, so that a
-refusal after 120 s of waiting still arrives with its words.
+org's server allowed it: it has 255 s there (300 were asked for, and Bun keeps no more than 255), and the tunnel's own
+limit for silence went from 120 to 150 s, so that a refusal after 120 s of waiting still arrives with its words.
+
+## Request bodies: what the review left (2026-12-29, FR-29.37, #1765)
+
+- A session that had run out was told 413 "too large" for more than 256 KB through an org's address: such a request says no
+  length, so its end was looked for with a stranger's limit. It is told 401 as one with a length was, and the page does the
+  rest: seen with an invoice of 350 KB in a browser, straight and with its length dropped, the form is under Pending
+  changes, and after signing in the person is back at the document.
+- The tunnel ended every request after 150 s of silence, a products import that is allowed 255 s too. It knows such a route
+  by its path (`lib/long-request.ts#LONG_ROUTES`) and waits 250 s for its answer to begin; then 150 s as for any other.
+- "Waits its turn" is said on the upload page alone. A product's save never waits, and is told only that it takes long.
 
 ## Three tests that failed by chance (2026-12-29, #1787)
 

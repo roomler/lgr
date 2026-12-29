@@ -586,6 +586,7 @@
     "serverUpdating": "The server is restarting and did not take this in. Nothing was done: try again in a moment.",
     "requestTooLarge": "This is more than the server can take at once. Nothing was changed. Do it in smaller parts.",
     "serverBusy": "The server is working on other large requests. Nothing was changed. Try again in a minute.",
+    "longSave": "This is taking longer than usual. Stay on this page.",
     "longWait": "This is taking longer than usual. When the server is working on other large requests, yours waits its turn, for up to two minutes. Stay on this page.",
     "earlierTryUnanswered": "An earlier try had no answer, so this may have been done already. Change nothing and try again in a moment: it will not be done twice.",
     "sessionChanged": "This was not sent: someone else signed in here, or the organization was changed.",

@@ -35,13 +35,13 @@ describe('a request that takes long', () => {
 
   it('has its words in each language, and so has one the server did not take', () => {
     const words = (cat: any) => ({ t: (key: string) => String(key.split('.').reduce((o: any, k) => o?.[k], cat) ?? key), te: () => true })
-    const said = Object.values(LANGUAGES).flatMap(cat => [cat.common.longWait, ...['server_busy', 'body_too_large', 'body_too_complex'].map(code => refusalWords(words(cat), code))])
+    const said = Object.values(LANGUAGES).flatMap(cat => [cat.common.longWait, cat.common.longSave, ...['server_busy', 'body_too_large', 'body_too_complex'].map(code => refusalWords(words(cat), code))])
     expect(said.every(w => typeof w === 'string' && w.includes(' '))).toBe(true)
-    expect(new Set(said).size).toBe(4 * 3)
+    expect(new Set(said).size).toBe(4 * 4)
   })
 
-  it('is shown on the upload page and where a product is saved', () => {
-    expect(page('web/src/modules/files/views/FileUploadView.vue')).toContain('<LongWait :busy="uploading" />')
+  it('is shown on the upload page, and where a product is saved, which never waits its turn (#1765)', () => {
+    expect(page('web/src/modules/files/views/FileUploadView.vue')).toContain('<LongWait :busy="uploading" takes-turn />')
     expect(page('web/src/modules/inventory/views/ProductFormView.vue')).toContain('<LongWait :busy="loading" />')
     expect(page('ui-shared/src/components/product-form/NewProductDialog.vue')).toContain('<LongWait :busy="saving"')
   })
