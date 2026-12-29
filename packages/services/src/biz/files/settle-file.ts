@@ -40,6 +40,8 @@ export interface Held {
   id: string
   /** Ours: another only on a disk that knows no second names, where it is a copy. */
   own: string
+  /** The files its names are that we gave it (`giveName`): on such a disk each is a copy again. */
+  given: Set<string>
   sum: string
   /** It could not be settled: its last name is not taken away. */
   open?: boolean
@@ -47,6 +49,13 @@ export interface Held {
 
 /** Whether a file is the one we hold. */
 export const isHeld = (held: Held, file: { id: string } | null) => file?.id === held.id || file?.id === held.own
+
+/** Gives the file we hold the name `to` as well, where none stands (`nameToo`). */
+export async function giveName(held: Held, to: string): Promise<string | null> {
+  const id = await nameToo(held.path, held.own, to)
+  if (id) held.given.add(id)
+  return id
+}
 
 /** Holds the file at `abs`; null when nothing is there. */
 export async function hold(abs: string): Promise<Held | null> {
@@ -58,7 +67,7 @@ export async function hold(abs: string): Promise<Held | null> {
       await nameToo(abs, was.id, path)
       // The one we looked at, not one that came to its place meanwhile.
       const own = (await fileAt(path))!.id
-      if (own === was.id || (await fileAt(abs))?.id === was.id) return { path, id: was.id, own, sum: (await sha256At(path))! }
+      if (own === was.id || (await fileAt(abs))?.id === was.id) return { path, id: was.id, own, given: new Set(), sum: (await sha256At(path))! }
     } catch (e) {
       if (codeOf(e) !== 'ENOENT') { await rm(path, { force: true }); throw e }
     }
@@ -72,7 +81,7 @@ export async function holdNew(dir: string, bytes: Uint8Array, sum: string): Prom
   try {
     await Bun.write(path, bytes)
     const { id } = (await fileAt(path))!
-    return { path, id, own: id, sum }
+    return { path, id, own: id, given: new Set(), sum }
   } catch (e) {
     await rm(path, { force: true })
     throw e
@@ -135,7 +144,7 @@ async function lookAndMend(orgId: string, rows: Rows, held: Held): Promise<{ at:
   if (sum && sum !== held.sum) return { at: null }
   await mkdir(dirname(abs), { recursive: true })
   for (const to of namesFrom(abs)) {
-    const made = await nameToo(held.path, held.own, to)
+    const made = await giveName(held, to)
     if (!made && !isHeld(held, await fileAt(to))) continue
     if (to !== abs && !(await names(toStored(to), at)) && made) await takeName(orgId, to, made)
     return null
@@ -149,7 +158,7 @@ async function isThere(orgId: string, doc: unknown, abs: string, sum: string | u
   if (!there || !sum) return !!there
   if (isHeld(held, there)) return sum === held.sum
   // Equal bytes can be another document's file.
-  return await sha256At(abs) === sum && !(await isAnothers(orgId, doc, abs))
+  return await sha256At(abs) === sum && (held.given.has(there.id) || !(await isAnothers(orgId, doc, abs)))
 }
 
 /** The rows of `File` of these bytes. An older one has no checksum. */
@@ -181,7 +190,7 @@ export async function takeName(orgId: string, abs: string, id: string): Promise<
   // Two of one moment can both be told yes on Windows: the file goes with the later one.
   if (!got) return
   if (got === id) return rm(path, { force: true })
-  const held: Held = { path, id: got, own: got, sum: (await sha256At(path))! }
+  const held: Held = { path, id: got, own: got, given: new Set(), sum: (await sha256At(path))! }
   for (const to of namesFrom(abs)) if (await nameToo(path, got, to) || (await fileAt(to))?.id === got) break
   try { for (const rows of await rowsNaming(orgId, held.sum, [toStored(abs)])) await settle(orgId, rows, held) } finally { await letGo(held) }
 }
@@ -215,7 +224,7 @@ export async function setAside(orgId: string, abs: string, to: string): Promise<
   try {
     await mkdir(dirname(to), { recursive: true })
     let now = to
-    for (now of namesFrom(to)) if (await nameToo(held.path, held.own, now)) break
+    for (now of namesFrom(to)) if (await giveName(held, now)) break
     const [from, there] = [toStored(abs), toStored(now)]
     await DocFile.updateMany({ orgId, currentPath: from, currentChecksum: held.sum }, { $set: { currentPath: there } })
     await FileModel.updateMany({ orgId, storagePath: from, ...ofBytes(held.sum) }, { $set: { storagePath: there } })

@@ -6,8 +6,8 @@ import { mkdir, readdir, rename, stat } from 'fs/promises'
 import { extname } from 'path'
 import { safeFileName, containedJoin } from './safe-path.js'
 import { createHash } from 'crypto'
-import { fileAt, freeName, nameToo, namesFrom, placeNew } from './place-file.js'
-import { hold, holdNew, isAnothers, isHeld, letGo, setAside, settle, sha256, sha256At, takeName, type Held } from './settle-file.js'
+import { fileAt, freeName, namesFrom, placeNew } from './place-file.js'
+import { giveName, hold, holdNew, isAnothers, isHeld, letGo, setAside, settle, sha256, sha256At, takeName, type Held } from './settle-file.js'
 import ExcelJS from 'exceljs'
 import { logger } from '../../logger/logger.js'
 import { ocrExtract } from '../doc-import/ocr-client.js'
@@ -247,7 +247,8 @@ export async function storeDocument(
   const held = await holdNew(dir, new Uint8Array(buf), checksum)
   try {
     // ⚠ Never over a file that stands there: another upload's of this moment, or another document's of the same name.
-    for (let tries = 0; !(await nameToo(held.path, held.own, canonicalPath)); tries++) {
+    let placed: string | null
+    for (let tries = 0; !(placed = await giveName(held, canonicalPath)); tries++) {
       if (tries === 100) throw new Error(`The place of ${safeName} is taken again and again`)
       await setAside(orgId, canonicalPath, versionPath(orgId, folder, safeName, new Date()))
     }
@@ -293,7 +294,7 @@ export async function storeDocument(
         if ((e as { code?: number })?.code !== 11000 || again) throw e
         // Where they lie now: that upload can have set them aside.
         const ours = await FileModel.findOneAndDelete({ orgId, _id: fileMeta._id })
-        await takeName(orgId, resolveStored(ours?.storagePath ?? storedPath, orgId), held.id)
+        await takeName(orgId, resolveStored(ours?.storagePath ?? storedPath, orgId), placed)
         return storeDocument(orgId, userId, file, opts, true)
       }
       createAuditEntry({ orgId, userId, action: 'upload', module: 'files', entityType: 'DocFile', entityId: String(docFile._id), entityName: safeName, correlationId: opts.correlationId, ipAddress: opts.ip, userAgent: opts.ua, changes: [{ field: 'docType', oldValue: null, newValue: meta.docType }, { field: 'docNumber', oldValue: null, newValue: meta.docNumber }] })
@@ -503,7 +504,7 @@ const exists = (p: string) => stat(p).then(() => true, () => false)
  */
 async function nameInDay(held: Held, first: string): Promise<{ to: string; made: string | null }> {
   for (const to of namesFrom(first)) {
-    const made = await nameToo(held.path, held.own, to)
+    const made = await giveName(held, to)
     if (made || isHeld(held, await fileAt(to))) return { to, made }
   }
   throw new Error('no name is free') // never: the names do not end
