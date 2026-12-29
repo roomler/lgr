@@ -362,6 +362,9 @@ export interface ConvertOptions {
 }
 export type Converted = { ok: boolean; invoiceNumber?: string; direction?: string; error?: string; code?: string; lines?: Array<{ line: number; problem: string }> }
 
+/** #1818: said of a sale whose number a voided document has. Nothing of it is kept. */
+export const numberTaken = (number: string) => `a voided document has the number ${number}, and a voided number is not given again`
+
 /** It left draft while it was being converted: the transaction goes back whole. */
 class NotDraftError extends Error {}
 
@@ -461,6 +464,11 @@ export async function convertDraftIn(orgId: string, invoiceId: string, userId: s
     const frozen = history ? null : await issuableRefusal(orgId, direction, type)
     if (frozen) return { ok: false, error: frozen.message }
     issuedNumber = history ? await nextHistoryNumber(orgId, type, direction, year) : ''
+  }
+
+  // #1818: a sale keeps its paper's number, and so does one that was voided: a number is given once.
+  if (issuedNumber && direction === 'outgoing' && await Invoice.exists({ orgId, invoiceNumber: issuedNumber, status: 'voided', _id: { $ne: invoiceId } }).session(session)) {
+    throw new Error(numberTaken(issuedNumber))
   }
 
   // Stock is skippable: when the inventory baseline (opening-stock / availability

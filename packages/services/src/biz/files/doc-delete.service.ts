@@ -8,6 +8,7 @@ import { releaseReceiptLinks } from '../receipt-bill.service.js'
 import { releaseDispatchLinks } from '../dispatch-invoice.service.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { isImmutableRegisterDocument, REGISTER_DOCUMENT_IMMUTABLE } from '../cash-register/immutability.js'
+import { isImportedDocument } from '../cash-register/imported-document.js'
 import { freezeRefusal } from '../cash-register/payment-receipt.service.js'
 import { removalReversalNote } from 'config/movement-notes'
 import type { IStockMovement } from 'dal/entities'
@@ -119,7 +120,7 @@ async function planOne(orgId: string, doc: any, opts: DocDeleteOptions): Promise
 
   // ── invoices + movements this document booked ──
   for (const id of ids) {
-    const inv: any = await Invoice.findOne({ orgId, _id: id }).select('invoiceNumber type status total issueDate createdAt register.origin register.stornoState').lean()
+    const inv: any = await Invoice.findOne({ orgId, _id: id }).select('invoiceNumber type direction reference statusHistory status total issueDate createdAt register.origin register.stornoState').lean()
     if (inv) {
       const stale = uploadedAt && inv.createdAt && new Date(inv.createdAt) < uploadedAt
       if (stale) plan.provenanceMismatch = true
@@ -142,6 +143,7 @@ async function planOne(orgId: string, doc: any, opts: DocDeleteOptions): Promise
           action = 'skip'
         }
       }
+      if (action === 'void' && inv.direction === 'outgoing' && isImportedDocument(inv) && /^\d+$/.test(String(inv.reference ?? '')) && String(inv.invoiceNumber).endsWith(`-${inv.reference}`)) plan.warnings.push(numberStaysTaken(inv.invoiceNumber))
       plan.invoices.push({
         id: String(inv._id), number: inv.invoiceNumber, status: inv.status, total: inv.total, issueDate: dstr(inv.issueDate),
         action,
@@ -328,8 +330,14 @@ async function voidInvoice(orgId: string, userId: string, invId: string): Promis
   await stornoDeliveriesOfDocument(orgId, invId, userId)
 }
 
-/** #1812: a removal of which a newer version came while it took back the bookings. */
+/** #1812: a removal of which a newer version came while it took back the bookings; #1818: or left them standing. */
 export const newerStays = (docNumber: string) => `${docNumber}: a newer version of it was uploaded meanwhile, and stays as a document that is not booked`
+export const newerStaysBooked = (docNumber: string) => `${docNumber}: a newer version of it was uploaded meanwhile, and stays; what was booked before was not taken back`
+/** #1818: what of its paper's file the person has to know of. */
+export const fileDamaged = (docNumber: string) => `${docNumber}: its file was damaged, and is in the trash folder as it was`
+export const fileNotTrashed = (docNumber: string) => `${docNumber}: file bytes could not be moved to the trash folder`
+/** #1818: a sale of its own number (`persist.ts#numberTaken`). Said in the plan, before it is done. */
+export const numberStaysTaken = (number: string) => `${number}: it is voided and keeps its number, so this document cannot be imported again`
 
 /** Plan only — reads nothing but the manifest. */
 export async function planDeleteDocFiles(orgId: string, docFileIds: string[], opts: DocDeleteOptions = {}): Promise<DocDeleteResult> {
@@ -382,11 +390,14 @@ export async function deleteDocFiles(
           await Product.updateOne({ orgId, _id: p.id } as any, { $set: { isActive: false, deactivatedAt: new Date() } })
           deactivated.push(p.sku || p.id)
         }
-        await unmarkByHand(orgId, userId, doc)
         // HARD delete: the unique {orgId,docType,docNumber} index must not block a corrected re-upload.
-        const { trashed, newer } = await removeDocument(orgId, doc)
-        if (newer) warnings.push(newerStays(plan.docNumber))
-        else if (!trashed) warnings.push(`${plan.docNumber}: file bytes could not be moved to the trash folder`)
+        const standing = [...plan.invoices, ...plan.movements].filter(b => b.action === 'skip').map(b => b.id)
+        const { trashed, newer, damaged } = await removeDocument(orgId, doc, standing)
+        // ⚠ Not of a newer version: its row still names the delivery entered by hand.
+        if (!newer) await unmarkByHand(orgId, userId, doc)
+        if (newer) warnings.push((standing.length ? newerStaysBooked : newerStays)(plan.docNumber))
+        else if (damaged) warnings.push(fileDamaged(plan.docNumber))
+        else if (!trashed) warnings.push(fileNotTrashed(plan.docNumber))
         deleted.push(plan.docNumber)
         createAuditEntry({
           orgId, userId, action: 'delete', module: 'files', entityType: 'DocFile', entityId: plan.docFileId, entityName: plan.originalName,

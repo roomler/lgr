@@ -10,6 +10,7 @@ import { applyDeliveredPrices } from '../doc-import/persist-movement.js'
 import { judgeStored, storedComparedWithTotal } from '../doc-import/arithmetic.js'
 import { parseSpreadsheet } from '../doc-import/xlsx.js'
 import { mapWithConcurrency } from '../doc-import/ocr-client.js'
+import { standingOf } from '../doc-import/standing.js'
 import type { ImportTarget, DocKind } from '../doc-import/types.js'
 import { keepWithMovements, letGo } from './doc-keep.js'
 import { DocClaimLostError, DocFileBusyError, withDocClaim, type DocClaim } from './doc-claim.js'
@@ -298,6 +299,21 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
   }
 }
 
+/**
+ * #1818: a document that lost to another one, where that one's booking was taken back since: it can be booked now, or a
+ * person is asked. ⚠ Asked live, not written by the removal: a document can have lost before #1818, or a person can have
+ * taken the other one back in Movements. Answers whether it is so, and says it on `doc`, which the caller saves or does not.
+ */
+async function isFreeAgain(orgId: string, doc: any): Promise<boolean> {
+  const a = doc.analysis
+  if (doc.status !== 'superseded' || !a?.mapped) return false
+  const found = await standingOf(orgId, a.target, a.mapped, a.extraMovements, { fileId: String(doc.fileId ?? ''), booked: doc.committedIds })
+  if (found && !(found.is === 'unfinished' && asksWhose(found.hit.reason))) return false
+  doc.status = 'analyzed'
+  doc.analysis = { ...a, duplicate: found?.hit ?? null }
+  return true
+}
+
 /** OCR-if-needed → analyze via the engine → persist the mapped form + diff on the DocFile. */
 export async function analyzeDocFile(orgId: string, userId: string, docFileId: string, context: AnalyzeContext = {}) {
   const doc = await DocFile.findOne({ orgId, _id: docFileId })
@@ -349,6 +365,7 @@ export async function storedAnalyses(
   if (filter.docType) q.docType = filter.docType
   if (filter.status) q.status = filter.status
   const docs = inProcessingOrder(await DocFile.find(q))
+  for (const doc of docs) await isFreeAgain(orgId, doc)
 
   // What the committed ones booked, resolved in two queries rather than one per document.
   const ids = docs.flatMap((d: any) => (d.committedIds || []).map(String))
@@ -402,6 +419,7 @@ export async function analyzeDocFilesBatch(
       // Reuse a prior analysis unless forced — skips the ~50s sidecar draft. The stored target is
       // what it was analyzed AS, which for a store_operations export is not derivable from docType.
       if (!opts.force && doc.status !== 'uploaded' && (doc.analysis as any)?.mapped) {
+        if (await isFreeAgain(orgId, doc)) await DocFile.updateOne({ orgId, _id: doc._id, status: 'superseded' }, { $set: { status: 'analyzed', 'analysis.duplicate': doc.analysis.duplicate }, $unset: { supersededBy: 1 } })
         return { ...docSummary(doc, (doc.analysis as any).target || declared, doc.analysis), reused: true }
       }
       const item = await buildAnalyzeItem(orgId, userId, doc)
@@ -492,7 +510,7 @@ async function stampCommitted(orgId: string, userId: string, doc: any, result: a
   // name-match guess (see doc-delete.service).
   if (result.createdProductIds?.length) set.createdProductIds = Array.from(new Set([...(doc.createdProductIds || []).map(String), ...result.createdProductIds]))
   createAuditEntry({ orgId, userId, action: 'commit', module: 'files', entityType: 'DocFile', entityId: String(doc._id), entityName: doc.originalName, changes: [{ field: 'target', oldValue: null, newValue: target }, { field: 'id', oldValue: null, newValue: result.id }, { field: 'number', oldValue: null, newValue: result.issuedNumber || result.number }] })
-  await DocFile.updateOne({ orgId, _id: doc._id }, { $set: set, ...(ids.length && !party ? { $unset: { committedContactId: 1 } } : {}) })
+  await DocFile.updateOne({ orgId, _id: doc._id }, { $set: set, $unset: { supersededBy: 1, ...(ids.length && !party ? { committedContactId: 1 } : {}) } })
 }
 
 /**

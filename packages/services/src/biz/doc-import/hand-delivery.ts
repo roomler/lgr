@@ -25,6 +25,24 @@ const MARKED = new RegExp(`(?:^|[^\\p{L}\\p{N}_])(?:${['doc', 'reconcile', 'docd
 const DELIVERY = `${MOVEMENT_MARKER_PREFIX.goods_receipt}:`
 const STANDS = { type: 'receipt', status: { $ne: 'cancelled' }, reversedBy: null, reversalOf: null }
 
+/**
+ * #1818: goods like this document's own, the same way, that came or went by another movement since its booking was taken
+ * back (`back`): somebody may have entered the paper again, without its number. ⚠ Those of another document of Files, or of
+ * the shop's other imports, say by their mark whose they are.
+ */
+export async function enteredSince(orgId: string, movements: MappedMovement[], back: any[], own: Own = {}): Promise<any | null> {
+  if (!back.length) return null
+  const since = new Date(Math.min(...back.map(m => new Date(m.reversedAt ?? m.createdAt).getTime())))
+  for (const of of await withArticles(orgId, movements)) {
+    const id = of.lines.find(l => l.productId)?.productId
+    if (!id) continue
+    const found: any[] = await StockMovement.find({ orgId, type: of.type, status: { $ne: 'cancelled' }, reversedBy: null, reversalOf: null, createdAt: { $gte: since }, 'lines.productId': id, _id: { $nin: own.another ?? [] } }).sort({ _id: 1 }).lean()
+    const hit = found.find(m => !MARKED.test(String(m.notes ?? '')) && sameGoods(of, m))
+    if (hit) return hit
+  }
+  return null
+}
+
 /** One line of each article: a delivery that came in parts has the paper's one line of it in two (#1770). */
 function byArticle(lines: any[]): { lines: any[] } {
   const sums = new Map<string, number>()
