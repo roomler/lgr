@@ -798,3 +798,22 @@ shop writes by itself is a closed list, counted and said. The home's backup is i
 
 - **The commands.** `scripts/link-books.ts --split --home-no-store --home <new> --at-home <store>:<CODE> … --from <old
   home> [--home-only]`, then `scripts/books-out.ts bundle` and `out`: dry runs by default, counts and months only.
+
+## A payroll run's amounts are of the period they were calculated for (2026-12-29, #1814)
+
+A run calculated for November could be given December's dates, saved and approved: November's amounts on December's
+payslips. Under the Bulgarian engine, calculating it again still took November, from the run's `periodCode`. The
+server's rule since at least February 2026; no organisation in production had a calculated run of its own.
+
+- ⚠ **A run's amounts belong to the period and the currency they were calculated for** (`PayrollRun.calculatedFor`, #1814).
+  `editPayrollRun` is the one way to change a run: another period or currency takes the amounts off and makes it a
+  draft. `approvePayroll` refuses a run whose `calculatedFor` is missing or another (400 `amounts_not_of_period`). A new
+  field a calculation reads from the run joins `basisOf`, or a run keeps amounts it no longer explains.
+
+- ⚠ **A calculation never reads the run's `periodCode`**: that is what the last calculation left. The month is that of
+  `period.from`. Only what reads a run that has its amounts asks `periodCodeOf`.
+
+- **What changes after a calculation without a word** (#1814, known): the people and their salary, deductions,
+  contracts, absences and reliefs, the organisation's rates and engine, a parameter's row. Calculate again takes them
+  in. ⚠ Approval does not compare them on purpose: a run of November is approved in December, and a leaver or a raise of
+  December would refuse it, and calculated again it would lose the leaver.

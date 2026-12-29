@@ -4,7 +4,7 @@ import { payrollStaysOnLgrai } from '../stays-on-lgrai.js'
 import { getRepos } from 'services/context'
 import { config } from 'config'
 import { createAuditEntry, diffChanges, recordAuditEntry } from 'services/biz/audit-log.service'
-import { approvePayroll, calculatePayroll, PayrollRunRefusedError } from 'services/biz/payroll.service'
+import { approvePayroll, calculatePayroll, editPayrollRun, PayrollRunRefusedError } from 'services/biz/payroll.service'
 import { listSort, runListFilter } from 'services/biz/payroll/list-export'
 import { can } from 'services/biz/access/evaluate'
 import { emitImportedDeclaration } from 'services/biz/payroll/bg/import.service'
@@ -126,10 +126,14 @@ export const payrollRunController = new Elysia({ prefix: '/org/:orgId/payroll/ru
 
       const existing = await r.payrollRuns.findOne({ id, orgId } as any)
       if (!existing) return status(404, { message: 'Payroll run not found' })
-      if (!['draft', 'calculated'].includes(existing.status))
-        return status(400, { message: 'Can only edit draft or calculated payroll runs' })
 
-      const updated = await r.payrollRuns.updateInOrg(id, orgId, body as any)
+      let updated
+      try {
+        updated = await editPayrollRun(existing, body)
+      } catch (err) {
+        if (err instanceof PayrollRunRefusedError) return status(400, { message: err.message })
+        throw err
+      }
 
       createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'payroll', entityType: 'payroll_run', entityId: id, entityName: runAuditName(updated), changes: diffChanges(existing as any, updated as any) })
 
@@ -199,7 +203,7 @@ export const payrollRunController = new Elysia({ prefix: '/org/:orgId/payroll/ru
     try {
       updatedRun = await approvePayroll(id, user.id)
     } catch (err) {
-      if (err instanceof PayrollRunRefusedError) return status(400, { message: err.message })
+      if (err instanceof PayrollRunRefusedError) return status(400, { message: err.message, ...(err.code ? { code: err.code } : {}) })
       return payrollAnswer(status, err)
     }
 

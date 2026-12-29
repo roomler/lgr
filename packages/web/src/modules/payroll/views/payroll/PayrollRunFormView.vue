@@ -23,6 +23,14 @@
         </v-col>
       </v-row>
 
+      <!-- #1814: the amounts are of the period they were calculated for: what another one does, before and after it is saved. -->
+      <v-alert v-if="backToDraft" type="warning" variant="tonal" density="compact" class="mt-2" data-testid="run-back-to-draft">
+        {{ $t('payroll.backToDraft') }}
+      </v-alert>
+      <v-alert v-else-if="runStatus === 'calculated' && periodChanged" type="info" variant="tonal" density="compact" class="mt-2" data-testid="run-period-changed">
+        {{ $t('payroll.periodPutsBack') }}
+      </v-alert>
+
       <!-- FR-32.12 (D-5): the generic run computes no overtime, bonuses or allowances, and says so. -->
       <v-alert v-if="isEdit && runEngine !== 'bg'" type="info" variant="tonal" density="compact" class="mt-2" data-testid="legacy-not-computed">
         {{ $t('payroll.legacyNotComputed') }}
@@ -92,6 +100,8 @@ const formRef = ref()
 const runStatus = ref('')
 const runEngine = ref('')
 const employees = ref<any[]>([])
+const storedPeriod = ref({ from: '', to: '' })
+const backToDraft = ref(false)
 
 const form = ref({ _id: '', name: '', periodStart: '', periodEnd: '', currency: 'EUR' })
 
@@ -110,12 +120,22 @@ const { markSaved, markLoaded, tryRestore, saveFirst, mayWrite, noteRead, unsave
   record: { load: () => fetchItem(), read: async () => (({ data }) => data.payrollRun || data)(await httpClient.get(`${appStore.orgUrl()}/payroll/run/${route.params.id}`)) }, // #1808
 })
 
+const periodChanged = computed(() => form.value.periodStart !== storedPeriod.value.from || form.value.periodEnd !== storedPeriod.value.to)
+
+/** What the server says of the run beside its fields: after a load, and after a save, which may put it back to draft. */
+function takeState(item: any) {
+  runStatus.value = item.status || ''
+  runEngine.value = item.engine || ''
+  employees.value = item.employees || []
+  storedPeriod.value = { from: item.period?.from?.slice(0, 10) || '', to: item.period?.to?.slice(0, 10) || '' }
+}
+
 const formActions = computed<FormAction[]>(() => {
   const actions: FormAction[] = [
     { label: t('common.save'), color: 'primary', icon: 'mdi-content-save', handler: handleSubmit, cap: isEdit.value ? ['payroll-runs.create', 'payroll-runs.edit'] : 'payroll-runs.create', loading: saving.value },
   ]
-  if (isEdit.value && runStatus.value === 'draft') {
-    actions.push({ label: t('payroll.calculate'), color: 'info', icon: 'mdi-calculator', handler: calculate, cap: ['payroll-runs.create', 'payroll-runs.edit'] })
+  if (isEdit.value && (runStatus.value === 'draft' || runStatus.value === 'calculated')) {
+    actions.push({ label: t(runStatus.value === 'calculated' || backToDraft.value ? 'payroll.calculateAgain' : 'payroll.calculate'), color: 'info', icon: 'mdi-calculator', handler: calculate, cap: ['payroll-runs.create', 'payroll-runs.edit'] })
   }
   if (isEdit.value && runStatus.value === 'calculated') {
     actions.push({ label: t('payroll.approve'), color: 'success', icon: 'mdi-check-circle', handler: approve, cap: 'payroll-runs.approve', disabled: unsaved.value, disabledHint: unsaved.value ? t('keptRecord.saveFirst') : undefined })
@@ -134,9 +154,8 @@ async function fetchItem() {
     await markLoaded(() => {
       form.value = { _id: item._id, name: item.name || '', periodStart: item.period?.from?.slice(0, 10) || '', periodEnd: item.period?.to?.slice(0, 10) || '', currency: item.currency || 'EUR' }
     })
-    runStatus.value = item.status || ''
-    runEngine.value = item.engine || ''
-    employees.value = item.employees || []
+    takeState(item)
+    backToDraft.value = false
   } catch (e: any) {
     loadFailed(e)
   } finally {
@@ -151,7 +170,10 @@ async function handleSubmit(): Promise<boolean> {
     const payload = { name: form.value.name, period: { from: form.value.periodStart, to: form.value.periodEnd }, currency: form.value.currency }
     if (isEdit.value) {
       if (!(await mayWrite())) return false
-      await httpClient.put(`${appStore.orgUrl()}/payroll/run/${route.params.id}`, payload)
+      const { data } = await httpClient.put(`${appStore.orgUrl()}/payroll/run/${route.params.id}`, payload)
+      const calculated = runStatus.value === 'calculated'
+      takeState(data.payrollRun || data)
+      if (calculated && runStatus.value === 'draft') backToDraft.value = true
     } else {
       const { data } = await httpClient.post(`${appStore.orgUrl()}/payroll/run`, payload)
       const newId = data.payrollRun?._id || data._id
@@ -198,7 +220,7 @@ async function approve() {
     succeeded()
     showSuccess(t('common.completedSuccessfully'))
   } catch (e: any) {
-    refused(e?.response?.data?.message || t('common.operationFailed'))
+    refused(e?.response?.data?.code === 'amounts_not_of_period' ? t('payroll.amountsNotOfPeriod') : e?.response?.data?.message || t('common.operationFailed'))
   }
 }
 

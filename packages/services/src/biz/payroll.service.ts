@@ -6,7 +6,48 @@ import { seedPayrollElements } from './payroll/bg/elements.js'
 import { calculateBgRun, generateBgPayslips, runDocument, type BgMonthInput } from './payroll/bg/run.service.js'
 
 /** The run is not in a state to do this: a person can be told why. */
-export class PayrollRunRefusedError extends Error {}
+export class PayrollRunRefusedError extends Error {
+  constructor(message: string, readonly code?: string) { super(message) }
+}
+
+const CALCULABLE = ['draft', 'calculated']
+const CHANGED_MEANWHILE = 'The payroll run was changed meanwhile: open it again'
+
+type Day = Date | string | null
+/** What the run's form saves: its dates as the page writes them. */
+export interface PayrollRunEdit { name?: string; period?: { from: Day; to: Day }; currency?: string }
+
+const dayOf = (d: Day | undefined) => {
+  const at = d ? new Date(d) : null
+  return at && !Number.isNaN(at.getTime()) ? at.toISOString().slice(0, 10) : ''
+}
+
+/** #1814: what a run's amounts are calculated from and the run itself holds: its first and last day, and its currency. */
+const basisOf = (of: { from?: Day; to?: Day; currency?: string } | undefined) => `${dayOf(of?.from)}|${dayOf(of?.to)}|${of?.currency ?? ''}`
+const basisOfRun = (run: Pick<PayrollRunEdit, 'period' | 'currency'>) => basisOf({ ...run.period, currency: run.currency })
+
+/** A write of a run lands only while the run still has the period and the currency it was read with. */
+const asRead = (run: IPayrollRun, status: string[]) => ({
+  status: { $in: status }, 'period.from': run.period?.from ?? null, 'period.to': run.period?.to ?? null, currency: run.currency ?? null,
+})
+
+const NO_AMOUNTS = { status: 'draft', items: [], sealedItems: [], totals: { grossPay: 0, totalDeductions: 0, netPay: 0, totalEmployerCost: 0, employeeCount: 0 } }
+/** What the Bulgarian calculation leaves on a run. `periodCode` above all: it is read before the dates. */
+const BG_FIELDS = ['engine', 'periodCode', 'source', 'parametersAsOf']
+
+/**
+ * What the run's form saves. Another period or currency, and the run has no amounts: it is a draft, to be calculated
+ * again before it is approved (#1814). `run` is the run as the caller read it.
+ */
+export async function editPayrollRun(run: IPayrollRun, body: PayrollRunEdit, repos?: RepositoryRegistry): Promise<IPayrollRun> {
+  const r = repos ?? getRepos()
+  if (!CALCULABLE.includes(run.status)) throw new PayrollRunRefusedError('Can only edit draft or calculated payroll runs')
+  const rebased = basisOfRun({ ...run, ...body }) !== basisOfRun(run)
+  const updated = await r.payrollRuns.updateInOrg(run.id, run.orgId, { ...body, ...(rebased ? NO_AMOUNTS : {}) } as Partial<IPayrollRun>,
+    asRead(run, CALCULABLE), rebased ? { unset: [...BG_FIELDS, 'calculatedFor'] } : {})
+  if (!updated) throw new PayrollRunRefusedError(CHANGED_MEANWHILE)
+  return updated
+}
 
 /**
  * The one calculation: the `/calculate` route runs this. A calculated run can be calculated again,
@@ -16,9 +57,7 @@ export async function calculatePayroll(payrollRunId: string, repos?: RepositoryR
   const r = repos ?? getRepos()
   const run = await r.payrollRuns.findById(payrollRunId)
   if (!run) throw new Error('Payroll run not found')
-  const calculable = ['draft', 'calculated']
-  const refusal = 'Only draft or calculated payroll runs can be calculated'
-  if (!calculable.includes(run.status)) throw new PayrollRunRefusedError(refusal)
+  if (!CALCULABLE.includes(run.status)) throw new PayrollRunRefusedError('Only draft or calculated payroll runs can be calculated')
 
   const orgId = run.orgId
   const org = await r.orgs.findById(orgId)
@@ -28,8 +67,8 @@ export async function calculatePayroll(payrollRunId: string, repos?: RepositoryR
   if (org.settings?.payroll?.engine === 'bg') {
     await seedPayrollElements(orgId)
     const { update } = await calculateBgRun(orgId, run, options.inputs)
-    const calculated = await r.payrollRuns.updateInOrg(payrollRunId, orgId, update as any, { status: { $in: calculable } })
-    if (!calculated) throw new PayrollRunRefusedError(refusal)
+    const calculated = await r.payrollRuns.updateInOrg(payrollRunId, orgId, { ...update, calculatedFor: { from: run.period.from, to: run.period.to, currency: update.currency } } as any, asRead(run, CALCULABLE))
+    if (!calculated) throw new PayrollRunRefusedError(CHANGED_MEANWHILE)
     logger.info({ payrollRunId, employeeCount: update.totals.employeeCount }, 'Payroll calculated')
     return calculated
   }
@@ -93,7 +132,8 @@ export async function calculatePayroll(payrollRunId: string, repos?: RepositoryR
     totalEmployerCost += employerTotal
   }
 
-  // Only while it can still be calculated: an approval that got in first keeps what it approved.
+  // Only while it can still be calculated, and for the period it was calculated for: an approval that got in first keeps
+  // what it approved, and a changed period is not given these amounts.
   const updated = await r.payrollRuns.updateInOrg(payrollRunId, orgId, {
     items,
     totals: {
@@ -104,8 +144,10 @@ export async function calculatePayroll(payrollRunId: string, repos?: RepositoryR
       employeeCount: employees.length,
     },
     status: 'calculated',
-  } as any, { status: { $in: calculable } })
-  if (!updated) throw new PayrollRunRefusedError(refusal)
+    sealedItems: [],
+    calculatedFor: { from: run.period.from, to: run.period.to, currency: run.currency },
+  } as any, asRead(run, CALCULABLE), { unset: BG_FIELDS })
+  if (!updated) throw new PayrollRunRefusedError(CHANGED_MEANWHILE)
 
   logger.info({ payrollRunId, employeeCount: employees.length }, 'Payroll calculated')
   return updated
@@ -116,14 +158,18 @@ export async function approvePayroll(payrollRunId: string, userId: string, repos
   const run = await r.payrollRuns.findById(payrollRunId)
   if (!run) throw new Error('Payroll run not found')
   if (run.status !== 'calculated') throw new PayrollRunRefusedError('Only calculated payroll runs can be approved')
+  // #1814: also a run calculated before this was kept: nothing says which period its amounts are of.
+  if (basisOf(run.calculatedFor) !== basisOfRun(run)) {
+    throw new PayrollRunRefusedError('These amounts were not calculated for the period of this payroll run: calculate it again, then approve it', 'amounts_not_of_period')
+  }
 
   // Claimed before the payslips: of two approvals at once, one makes them and the other is refused.
   const updated = await r.payrollRuns.updateInOrg(payrollRunId, run.orgId, {
     status: 'approved',
     approvedBy: userId,
     approvedAt: new Date(),
-  } as any, { status: 'calculated' })
-  if (!updated) throw new PayrollRunRefusedError('Only calculated payroll runs can be approved')
+  } as any, asRead(run, ['calculated']))
+  if (!updated) throw new PayrollRunRefusedError(CHANGED_MEANWHILE)
 
   // Generate payslips: one write, however many people the run pays.
   try {

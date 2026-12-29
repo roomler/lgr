@@ -130,6 +130,7 @@ export interface IPayrollRun extends TenantEntity {
   source?: 'engine' | 'imported'
   ledger?: 'shadow'
   parametersAsOf?: string
+  calculatedFor?: { from: Date; to: Date; currency: string }
   sealedItems?: IPayrollRunSealedItem[]
   filed?: string
   fileVersion?: string
