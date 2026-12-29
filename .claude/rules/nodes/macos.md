@@ -1,6 +1,7 @@
 ---
 paths:
   - "packages/server/src/launchd.rs"
+  - "packages/server/src/keychain.rs"
   - "packages/server/src/pointer.rs"
   - "packages/server/src/service.rs"
   - "packages/server/packaging/macos/**"
@@ -20,6 +21,8 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md). 
 - ⚠ A child outlives a killed supervisor (it is a session of its own, and launchd ends one group): `clear_leftovers` runs first.
 - ⚠ `std::env::current_exe()` names the link there. A path of the running version comes from `install::this_exe()`.
 - A rule of an update is never written for macOS: `launchd.rs` answers with an `Observed`, `helper.rs` judges it.
+- ⚠ The keychain's secret is made once and never again: a new one opens no key sealed before. `service uninstall` leaves it, as the data.
+  It is bound to a user id: an account made again under another id is refused, and the server says its key does not open.
 - `cfg(unix)` is macOS too. What asks systemd says `target_os = "linux"`.
 - Lint it from any PC: `cargo clippy --target aarch64-apple-darwin --all-targets`, with a stand-in for `CC_aarch64_apple_darwin` (nothing is
   linked). The tests need a Mac: `gh workflow run server-macos.yml --ref <branch>`, ten times a Linux minute.

@@ -20,6 +20,8 @@ pointed at a version, and a started path was taken for the version's own folder,
   `kickstart` waits out the throttle, `bootout` returns before the process has ended. Each is in the module's head.
 - A request held at a switch whose client goes is never sent on (FR-20.124): nothing watched the client on a Mac, which the first run
   of the crate's tests there showed. The connection's own state is asked there now.
+- The node key is sealed with the System keychain (`keychain.rs`, FR-20.2). A plain key from before is sealed once, and one that does
+  not open is a refusal, as on Windows. The lane asks for the secret as `nobody`, as the runner, as root, and as the service's user.
 - `.github/workflows/server-macos.yml`: the crate's lint and tests on a Mac, then `scripts/macos-service-lane.sh`: installed, a switch
   confirmed, a crashing version gone back from, a killed supervisor, removed with the data kept. A Mac starts once for each content of the crate.
 

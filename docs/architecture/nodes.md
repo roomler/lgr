@@ -950,8 +950,11 @@ The server runs under launchd by the same rules: the update helper, its watch an
 | A supervisor that is killed | systemd ends its children with it | its next start ends them first |
 | The longest stop | an hour | ⚠ 60 s when launchd asks it (a shutdown, `bootout`), so the API waits for a receipt as in the image, not for a Z report |
 
-Not there yet: the package and its signature (B27), the node key in the System keychain (a `0600` file of the service's user, as on
-Linux), the system's proxy, and what is Linux's or Windows's alone: the address check, the night's restart, a second API at a switch.
+The node key stays in `keys/node.key`, sealed as on Windows: with a secret in the System keychain that `service install` makes as root
+and binds to the service's user id, so no other user is handed it, whatever program asks (`keychain.rs`). An update reads it whether
+it is signed or not. A real signing identity would shut out another program of the service's own user too.
+
+Not there yet: the package and its signature (B27), the system's proxy, and what is Linux's or Windows's alone: the address check, the night's restart, a second API at a switch.
 
 ## Licences (FR-20.55)
 
