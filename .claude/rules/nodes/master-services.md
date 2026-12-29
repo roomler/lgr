@@ -252,7 +252,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   ⚠ Callers must say "queued", never "sent": the invoice email route answers 202, the digest run
   says `queued`, and an invoice's `emailedTo` changes only when the mail has gone.
 - ⚠ A mail given the same `outboxId` again is queued once; only an item that `failed` is queued again, under that id and
-  to the recipient of now (#1684, `files.md`, One mail for one backup).
+  to the recipient of now (#1684, `files/backup.md`, One mail for one backup).
 - ⚠ **Whatever lgrai.app mails for a server asks `relayEnabled(node, orgId, 'mail')`** (FR-20.132, #1674), the invitations of
   `invite-relay.service.ts` too, which have a route of their own. Off, a newcomer's invitation is still recorded, not
   mailed, and answered with its link and `mailReason: 'relay_disabled'`: never refuse it, since mail is off by default at

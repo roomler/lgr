@@ -32,7 +32,7 @@ import { createHash, type Hash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { mkdir, open, readFile, readdir, rm, unlink, type FileHandle } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
-import { Readable, Writable } from 'node:stream'
+import { type Duplex, Readable, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 import { config } from 'config'
@@ -434,8 +434,8 @@ async function spoolRows(orgId: string, spool: FileHandle): Promise<BackupCollec
 /** A bundle from its lines of its own (the header, then each section's) and the rows that wait on the disk, in one walk. */
 async function* bundlePieces(heads: Buffer[], sections: BackupCollectionSection[], spool: FileHandle): AsyncGenerator<Buffer> {
   const z: any = zlib
-  const opened: Readable = z.createZstdDecompress()
-  const filled = pipeline(Readable.from(filePieces(spool)), opened as any)
+  const opened: Duplex = z.createZstdDecompress()
+  const filled = pipeline(Readable.from(filePieces(spool)), opened)
   filled.catch(() => { /* the walk below hears it from `opened` */ })
   try {
     const plain = opened[Symbol.asyncIterator]()
