@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,7 +9,7 @@ import { config } from 'config'
 import { BackupRun, Contact, RestoreRun } from 'db/models'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { applyRestore, inspectBundle } from 'services/biz/backup/backup-restore.service'
-import { asTold, breather, keepAlive, STOPPED_AFTER_MS } from 'services/biz/backup/restore-alive'
+import { assertOnlyRestore, asTold, breather, keepAlive, STOPPED_AFTER_MS } from 'services/biz/backup/restore-alive'
 import { backupController } from '../../../api/src/controllers/backup.controller'
 import { clearCollections, setupTestDB, teardownTestDB } from '../setup'
 import { createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
@@ -119,9 +119,28 @@ describe('a second restore of the same organisation (#1729)', () => {
     const w = await world('together-co')
     const inspection = await inspectBundle(w.orgId, w.source)
     const one = () => applyRestore(w.orgId, w.source, { mode: 'replace', confirmSlug: w.slug, inspectionId: String(inspection._id) }).then(r => r.status as string, e => e.code)
-    const ended = await Promise.all([one(), one()])
-    expect(ended).toContain('restore_running')
+    // Neither goes on before both have their row: they do start together, however slow the machine is (#1787).
+    const create = RestoreRun.create.bind(RestoreRun) as (row: unknown) => Promise<unknown>
+    const both = Promise.withResolvers<void>()
+    let rows = 0
+    const spy = spyOn(RestoreRun, 'create').mockImplementation((async (row: unknown) => {
+      const made = await create(row)
+      if (++rows === 2) both.resolve()
+      await both.promise
+      return made
+    }) as any)
+    const ended = await Promise.all([one(), one()]).finally(() => spy.mockRestore())
+    // One finds the other in this server's line. The other restores, or is refused too, when it still reads the first one's row.
+    const other = ended.filter(e => e !== 'restore_in_line')
+    expect({ ended, others: other.length }).toEqual({ ended, others: 1 })
+    expect(['completed', 'restore_running']).toContain(other[0]!)
     expect(await Contact.countDocuments({ orgId: w.orgId })).toBe(1)
+  })
+
+  it('of two that start together on two servers, which share no line, at least one is refused', async () => {
+    const w = await world('servers-co')
+    const one = async () => assertOnlyRestore(w.orgId, (await left(w.orgId, { startedAt: new Date() }))._id).then(() => 'goes on', e => e.code)
+    expect(await Promise.all([one(), one()])).toContain('restore_running')
   })
 })
 
