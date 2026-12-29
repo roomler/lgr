@@ -307,3 +307,85 @@ describe('goods taken back after their value was sold (#1827)', () => {
     }
   })
 })
+
+/**
+ * Orders drawn at random, against a plain model of one shelf: what comes in is weighed in, what leaves leaves at the average,
+ * what is taken back takes its own cost with it, or the average where goods left since and no value would remain.
+ */
+describe('random orders against a plain model (#1826, #1827)', () => {
+  const rng = (seed: number) => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
+  interface Act { kind: 'bill' | 'receipt' | 'sale'; id: string; net: number; worth: number; lines: Array<[number, number]>; gone?: boolean }
+  const seeds = Number(process.env.RANDOM_ORDERS ?? 8), from = Number(process.env.RANDOM_FROM ?? 1)
+
+  it('⚠ quantity, average and books, step by step', async () => {
+    const seen = { steps: 0, back: 0, backMoved: 0, undone: 0, dry: 0 }
+    const out: unknown[] = []
+    for (let seed = from; seed < from + seeds; seed++) {
+      const random = rng(seed), pick = <T>(of: readonly T[]): T => of[Math.floor(random() * of.length)]!
+      const w = await shop(100)
+      let q = 100, a = 2, ledger = 200
+      const acts: Act[] = [], told: string[] = []
+      const comes = (n: number, c: number) => { a = q > 0 ? (q * a + n * c) / (q + n) : c; q += n; ledger += n * c }
+      for (let step = 0; step < 14; step++) {
+        const open = acts.filter(x => !x.gone)
+        const kind = process.env.RANDOM_ORDINARY ? pick(['bill', 'bill', 'receipt', 'sale', 'sale'] as const) : pick(['bill', 'receipt', 'sale', 'sale', 'back', 'back', 'undo', 'undo', 'undo'] as const)
+        if (kind === 'undo') {
+          if (!open.length) continue
+          const x = pick(open)
+          await (x.kind === 'receipt' ? revert(w, x.id) : voidIt(w, x.id))
+          x.gone = true
+          seen.undone++
+          told.push(`undo ${x.kind} ${JSON.stringify(x.lines)}`)
+          if (x.kind === 'sale') for (const [n, c] of [...x.lines].sort((m, o) => o[0] - m[0])) {
+            if (n > 0) comes(n, c)
+            else {
+              const left = q + n, worth = q * a + n * c
+              const dry = x.net > 0 && (q - x.net <= 1e-6 || q * a - x.worth <= 1e-6)
+              if (dry) { ledger += n * a; seen.dry++ } else { if (left > 0 && worth > 0) a = worth / left; ledger += n * c }
+              q = left
+            }
+          }
+          else {
+            const since = acts.slice(acts.indexOf(x) + 1).some(s => !s.gone && s.kind === 'sale' && s.lines.some(l => l[0] > 0))
+            const left = q - x.net, worth = q * a - x.worth
+            if ((left <= 1e-6 || worth <= 1e-6) && since && Math.abs(x.net * a - x.worth) > 1e-6) { ledger -= x.net * a; seen.dry++ } else { if (left > 1e-6 && worth > 1e-6) a = worth / left; ledger -= x.worth }
+            q = left
+          }
+        } else if (kind === 'bill' || kind === 'receipt') {
+          const lines = Array.from({ length: 1 + Math.floor(random() * 2) }, () => [1 + Math.floor(random() * 60), pick([0.1, 0.5, 1.7, 2, 3, 30])] as [number, number])
+          const id = kind === 'bill' ? await bill(w, ...lines.map(([n, p]) => ln(w, n, p))) : await receipt(w, ...lines)
+          if (kind === 'receipt') await books(w)
+          for (const [n, p] of lines) comes(n, p)
+          acts.push({ kind, id, lines, net: lines.reduce((s, l) => s + l[0], 0), worth: lines.reduce((s, l) => s + l[0] * l[1], 0) })
+          told.push(`${kind} ${JSON.stringify(lines)}`)
+        } else {
+          // Never to 0 or below: there a level holds no value, and the single cases above say what happens.
+          const n = 1 + Math.floor(random() * Math.max(1, q * 0.9 - 1))
+          if (n >= q) continue
+          const quantities = kind === 'sale' ? [n] : pick([[-n], [-n, Math.ceil(n / 2)], [n, -Math.ceil(n / 3)]])
+          const sold = [...acts].reverse().find(x => !x.gone && x.kind === 'sale' && x.lines.some(l => l[0] > 0))
+          const c = quantities.some(m => m > 0) ? a : sold?.lines.find(l => l[0] > 0)?.[1] ?? a
+          const id = await sale(w, ...quantities.map(m => ln(w, m, 10)))
+          if (kind === 'back') { seen.back++; if (Math.abs(c - a) > 1e-6) seen.backMoved++ }
+          for (const m of quantities) if (m < 0) comes(-m, c); else { ledger -= m * a; q -= m }
+          const lines = quantities.map(m => [m, m < 0 ? c : a] as [number, number])
+          acts.push({ kind: 'sale', id, lines, net: -quantities.reduce((s, m) => s + m, 0), worth: -lines.reduce((s, l) => s + l[0] * l[1], 0) })
+          told.push(`sale ${JSON.stringify(quantities)}`)
+        }
+        seen.steps++
+        const at = `${seed}/${step}: ${told.join('; ')}`
+        const [quantity, average] = await level(w), booked = await books(w)
+        out.push([seed, step, quantity, average, booked])
+        expect([at, quantity]).toEqual([at, q])
+        if (q <= 0) break
+        expect([at, Math.abs(average - a) < 1e-3 * Math.max(1, a)]).toEqual([at, true])
+        // A cent for the rounding of each entry.
+        expect([at, booked, cents(ledger), Math.abs(booked - ledger) < 0.02 * (step + 2)]).toEqual([at, booked, cents(ledger), true])
+        expect([at, Math.abs(booked - await stock(w)) < 0.02 * (step + 2)]).toEqual([at, true])
+      }
+      await clean()
+    }
+    if (process.env.RANDOM_OUT) await Bun.write(process.env.RANDOM_OUT, JSON.stringify({ seen, out }))
+    expect(Math.min(...Object.values(seen))).toBeGreaterThan(process.env.RANDOM_ORDINARY ? -1 : 0)
+  }, 1_200_000)
+})
