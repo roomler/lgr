@@ -14,7 +14,8 @@
 import { mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { ArchiveUnit, DocFile, File as FileModel } from 'db/models'
-import { namesFrom, nameToo, removeIfStill } from '../files/place-file.js'
+import { namesFrom, nameToo } from '../files/place-file.js'
+import { takeName } from '../files/settle-file.js'
 import { normalizeStored, resolveStored, toStored } from '../files/stored-path.js'
 import { shaOf, statOrNull } from './whole-file.js'
 
@@ -161,7 +162,7 @@ export class MergePlaces {
       // One of these bytes that no row names: an earlier restore put it there, and ended before the rows said so.
       if (!mine) continue
       if (await this.follow(place.rows, toStored(to))) return 'own'
-      if (made) removeIfStill(to, made)
+      if (made) await takeName(this.orgId, to, made)
       return 'left'
     }
     return 'left'

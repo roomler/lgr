@@ -243,9 +243,9 @@ test.describe('a restore on a cut connection, and an upload (#1729)', () => {
       await expect(page.getByRole('cell', { name: 'Contact', exact: true })).toBeVisible()
     }
     await inspect()
-    await page.route('**/backup/restore/apply', route => route.fulfill({ status: 422, json: { code: 'restore_files_no_room', message: 'The restore did not complete', detail: 'need 8 MB', room: { needBytes: 8 * MB, freeBytes: 3 * 1024 * MB, floorBytes: 2 * 1024 * MB } } }))
+    await page.route('**/backup/restore/apply', route => route.fulfill({ status: 422, json: { code: 'restore_files_no_room', message: 'The restore did not complete', detail: 'need 8 MB', room: { needBytes: 8 * MB, freeBytes: 2 * 1024 * MB + 3 * MB, floorBytes: 2 * 1024 * MB } } }))
     await page.getByRole('button', { name: 'Restore missing documents', exact: true }).click()
-    await expect(page.getByTestId('backup-error')).toContainText(/files of this backup need 8 MB.*3 GB are free, and 2 GB of that stay for the database.*nothing was changed/i)
+    await expect(page.getByTestId('backup-error')).toContainText(/files of this backup need 8 MB.*2 GB are free.*2 GB have to stay free for the database.*at least 5 MB.*nothing was changed/i)
     await page.route('**/backup/restore/apply', route => route.fulfill({ json: run({ _id: '6a99000000000000000000f6', mode: 'merge', status: 'completed', warnings: [], filesCut: 0 }) }))
     await page.getByRole('button', { name: 'Restore missing documents', exact: true }).click()
     await expect(page.getByTestId('restore-files-cut')).toContainText(/its end is missing.*from what is there: 0/i)
@@ -267,15 +267,20 @@ test.describe('a restore on a cut connection, and an upload (#1729)', () => {
     await page.route('**/backup/runs**', route => route.fulfill({ json: answer }))
     await page.reload({ waitUntil: 'networkidle' })
     const told = page.getByTestId('backup-room')
-    await expect(told).toContainText(/room for about 12 nightly backups, and 14 are set.*there are 9 now.*take 1\.4 GB.*6\.4 GB are free, and 2 GB of that stay for the database/i)
+    await expect(told).toContainText(/room for about 12 nightly backups, and 14 are set.*there are 9 now.*take 1\.4 GB.*6\.4 GB are free, and 2 GB have to stay free for the database/i)
     // The rows and the files, both.
     await expect(page.getByRole('row').filter({ hasText: '2026-12-02' })).toContainText('1.4 GB')
 
     const failed = { ...made, _id: '6a99000000000000000000c2', date: '2026-12-03', status: 'failed', filename: undefined, bytes: undefined, reason: 'this backup needs', reasonCode: 'no_room', room: { ...room, needBytes: 1.5 * GB, freeBytes: 2.1 * GB } }
     answer = { runs: [failed, { ...failed, _id: '6a99000000000000000000c3', date: '2026-12-01', reasonCode: undefined, room: undefined, reason: 'connection closed' }], total: 2, room: { state: 'none', of: 'night', ...failed.room } }
     await page.reload({ waitUntil: 'networkidle' })
-    await expect(told).toContainText(/nightly backup was not made.*it needs 1\.5 GB\. 2\.1 GB are free/i)
-    await expect(page.getByTestId('backup-failed-why')).toHaveText([/^No room on the disk: it needs 1\.5 GB, and 2\.1 GB are free, of which 2 GB stay for the database\.$/, 'connection closed'])
+    await expect(told).toContainText(/nightly backup was not made.*it needs 1\.5 GB\. 2\.1 GB are free.*free at least 1\.4 GB/i)
+    await expect(page.getByTestId('backup-failed-why')).toHaveText([/^No room on the disk: it needs 1\.5 GB, 2\.1 GB are free, and 2 GB have to stay free for the database\. Free at least 1\.4 GB\.$/, 'connection closed'])
+
+    // #1799: an update that found no room names what to free, and the way without a backup.
+    answer = { runs: [failed], total: 1, room: { state: 'none', of: 'update', ...failed.room, floorBytes: GB, needBytes: 0.9 * GB, freeBytes: 1.2 * GB } }
+    await page.reload({ waitUntil: 'networkidle' })
+    await expect(told).toContainText(/server was not updated.*new version.*it needs 921\.6 MB\. 1\.2 GB are free, and 1 GB have to stay free.*free at least 717 MB.*lgr-server update apply with --no-backup/i)
 
     answer = { runs: [], total: 0, room: null }
     await page.reload({ waitUntil: 'networkidle' })

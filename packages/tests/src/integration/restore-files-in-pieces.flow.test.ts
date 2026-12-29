@@ -163,7 +163,7 @@ describe('a disk with no room for the files', () => {
     const little = free(17.9)
     try {
       const e = await captureRejection(restore(s, source))
-      expect([e.code, e.message, e.rolledBack]).toEqual(['restore_files_no_room', 'the files of this backup need 8 MB, and 18 MB are free on this server\'s disk, of which 10 MB stay for the database. Nothing was changed', false])
+      expect([e.code, e.message, e.rolledBack]).toEqual(['restore_files_no_room', 'the files of this backup need 8 MB, and 18 MB are free on this server\'s disk, where 10 MB have to stay free for the database: at least 1 MB have to be freed. Nothing was changed', false])
       expect([await Contact.countDocuments({ orgId: s.orgId }), s.read('a.bin'), existsSync(join(bundleDir(s.orgId), 'safety'))]).toEqual([0, null, false])
       // Without its files it goes on.
       expect((await restore(s, source, { restoreFiles: false })).status).toBe('completed')

@@ -402,8 +402,30 @@ describe('a merge, as the page asks for it, by the shop\'s administrator', () =>
       link.mockRestore()
     }
     expect([await s.opens(id), await s.pathOf(id)]).toEqual(['corrected', `${DAY}/invoicem_1.pdf`])
-    // No paper stays behind that no row names: the correction, and what it put among the earlier versions.
-    expect(s.names().map(n => n.replace(/_1_.*/, '_1_…'))).toEqual([`docs/${DAY}/invoicem_1.pdf`, `docs/${DAY}/versions/invoicem_1_…`])
+    // The good copy from the backup is the earlier version's: its upload names it. The damaged one went among the earlier versions.
+    const uploads = await File.find({ orgId: s.orgId }).sort({ _id: 1 }).lean()
+    expect(uploads.map(f => [f.storagePath, sha(readFileSync(join(TMP, f.storagePath), 'utf8')) === f.sha256])).toEqual([[`${s.orgId}/docs/${DAY}/invoicem_1-2.pdf`, true], [`${s.orgId}/docs/${DAY}/invoicem_1.pdf`, true]])
+    expect(s.names().map(n => n.replace(/_1_.*/, '_1_…'))).toEqual([`docs/${DAY}/invoicem_1-2.pdf`, `docs/${DAY}/invoicem_1.pdf`, `docs/${DAY}/versions/invoicem_1_…`])
+  })
+
+  it('a document removed while its paper comes back: no copy stays that no row names', async () => {
+    const s = await shop('removed-meanwhile')
+    await s.store('invoicem_1.pdf', 'as it was')
+    const source = await s.backup()
+    writeFileSync(s.at(`${DAY}/invoicem_1.pdf`), 'xx')
+    const { nameToo } = placing
+    let gone = false
+    const link = spyOn(placing, 'nameToo').mockImplementation(async (from, to, at) => {
+      if (!gone) { gone = true; await DocFile.deleteMany({ orgId: s.orgId }); await File.deleteMany({ orgId: s.orgId }) }
+      return nameToo(from, to, at)
+    })
+    try {
+      const { status, json } = await s.restore(source)
+      expect([status, json.status, gone]).toEqual([200, 'completed', true])
+    } finally {
+      link.mockRestore()
+    }
+    expect(s.names()).toEqual([`docs/${DAY}/invoicem_1.pdf`])
   })
 
   it('a row never leads a file into the backups, or out of the organisation', async () => {

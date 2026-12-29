@@ -2,10 +2,11 @@
  * Putting a file where none stands (#1766, #1797). Two papers often have one name (`scan.pdf`, as a scanner calls them), and two people,
  * or two pods, can store at the same moment: a rename or a plain write onto a name leaves the bytes of one under the row of the other.
  *
- * ⚠ Whatever moves or writes a stored file goes through here, and names it in its row only as what it is told here.
+ * ⚠ Whatever moves or writes a stored file goes through here, and names it in its row only as what it is told here. A document's file, which
+ * a reading and an upload can move at the same moment, goes through `settle-file.ts` too.
  */
 import { randomUUID } from 'node:crypto'
-import { constants, statSync, unlinkSync } from 'node:fs'
+import { constants } from 'node:fs'
 import { copyFile, link, mkdir, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { stampedUploadPath } from './safe-path.js'
@@ -46,26 +47,14 @@ export async function nameToo(from: string, id: string, to: string): Promise<str
   }
 }
 
-/**
- * Takes the name `path` away while it is still that of the file `id` (and, with `keepLast`, not that file's only name). ⚠ In one step,
- * so that no upload of this server puts its file there between the look and the removal. Says what went wrong, and throws nothing: a
- * name too many costs nobody a paper.
- */
-export function removeIfStill(path: string, id: string, keepLast = false): string | null {
-  try {
-    const s = statSync(path, { bigint: true, throwIfNoEntry: false })
-    if (s && `${s.dev}:${s.ino}` === id && !(keepLast && s.nlink < 2n)) unlinkSync(path)
-    return null
-  } catch (e) {
-    return (e as Error).message
-  }
-}
+/** A name nobody else has, in this folder. Short, as a name in Cyrillic can be near the longest a disk takes. */
+export const ownName = (dir: string) => join(dir, `.${randomUUID()}.part`)
 
 /** Writes a file whole at `abs`, where none stands: which file it is (`fileAt`), or null when one stands there. */
 export async function placeNew(abs: string, bytes: Uint8Array): Promise<string | null> {
   await mkdir(dirname(abs), { recursive: true })
-  // A name of its own: two uploads never write into one file. Short, as a name in Cyrillic can be near the longest a disk takes.
-  const part = join(dirname(abs), `.${randomUUID()}.part`)
+  // A name of its own: two uploads never write into one file.
+  const part = ownName(dirname(abs))
   try {
     await Bun.write(part, bytes)
     return await nameToo(part, (await fileAt(part))!.id, abs)

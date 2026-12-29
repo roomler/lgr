@@ -59,6 +59,8 @@ export interface ControlHandlers {
    * update helper asks for it, through the supervisor, before it switches to a new version.
    */
   backup?: () => Promise<{ ok: boolean } & Record<string, unknown>>
+  /** #1799: whether the disk has room for a new version (its bytes at most while it is unpacked, and after) and that backup. */
+  updateRoom?: (version: { peakBytes: number; staysBytes: number }) => Promise<{ ok: boolean } & Record<string, unknown>>
   /**
    * FR-20.18 (#350): what the supervisor's setup console needs to know about this server: the orgs
    * homed here with their owner and admins (setup's last step makes them `BACKUP_SYS_ADMINS`), and
@@ -106,7 +108,7 @@ const json = (status: number, body: unknown) =>
  * #1283: the asks that write, each counted as work while it runs (`GET /work`), also when the supervisor has given up on
  * its answer. Not the reads: a mirror's page or a file's chunk cut by a stop is asked again of the next API.
  */
-const WRITES = new Set(['/backup', '/replication/resend', '/serve'])
+const WRITES = new Set(['/backup', '/backup/room', '/replication/resend', '/serve'])
 
 export function startControlSocket(path: string, secret: string, handlers: ControlHandlers): { close: () => void } {
   mkdirSync(dirname(path), { recursive: true })
@@ -137,6 +139,13 @@ export function startControlSocket(path: string, secret: string, handlers: Contr
       // Awaited: the helper switches only on an answer that says the backup is done.
       const result = await handlers.backup()
       return json(result.ok ? 200 : 500, result)
+    }
+    if (request.method === 'POST' && pathname === '/backup/room' && handlers.updateRoom) {
+      const bytes = (name: string) => Number(/^\d{1,15}$/.exec(asked.get(name) ?? '')?.[0] ?? NaN)
+      const version = { peakBytes: bytes('peak'), staysBytes: bytes('stays') }
+      if (Number.isNaN(version.peakBytes + version.staysBytes)) return json(400, { code: 'bad_request' })
+      // No room is an answer, and the API's: the helper then downloads nothing.
+      return json(200, await handlers.updateRoom(version))
     }
     if (handlers.replication && (pathname === '/replication' || pathname.startsWith('/replication/'))) {
       try {

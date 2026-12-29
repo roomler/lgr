@@ -58,8 +58,13 @@ days, free space or give the data a larger disk. Nothing is resized by hand.
 **Room for the backups.** A backup never takes the last **2 GiB** of the disk (a tenth of a disk under 20 GiB): they stay for the
 database, which stops when it finds none. When the next night does not fit, the oldest night goes. The backup page, Settings → This
 server and the daily mail say for how many nights there is room; when that is fewer than you want, free space or give the data a larger
-disk. When there is none for the next even so, the backup fails and says how much it lacks, and the server is not updated until there is. `BACKUP_KEEP_PER_ORG`
+disk. When there is none for the next even so, the backup fails and says how much to free. `BACKUP_KEEP_PER_ORG`
 sets how many nights stay.
+
+**Room for an update.** A new version takes about 0.9 GB while it is installed, beside the two that are kept. The server asks for that room, and for the
+backup it takes first, before it downloads anything: it may go down to **1 GiB** free for it, and old nights give way as above. Where
+that is not enough, it is not updated, and the backup page, This server and the daily mail say how much to free; it then updates by itself. A server
+that has to be updated before there is room takes it by hand, without a backup: `lgr-server update apply … --no-backup` (below).
 
 The database always starts keeping the thirty days, at every start of the service and at every
 restart of the database (after a crash, or `lgr-server restart mongod`): a restart of the database
