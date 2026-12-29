@@ -246,7 +246,7 @@ if (config.front.controlSocket && config.front.secret) {
    * The handlers are read at each ask, so the serve (B51 step 3) adds them with `Object.assign(handlers, serving)`.
    */
   const { pauseSchedulers, resumeSchedulers } = await import('services/scheduler/registry')
-  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup' | 'drain' | 'moves'> = {
+  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup' | 'updateRoom' | 'drain' | 'moves'> = {
     // FR-20.64: the mirror's pages, for the supervisor to send on the bulk socket (P3-2b).
     replication: {
       status: async () => (await import('services/biz/replication/control')).replicationStatus(),

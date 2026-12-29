@@ -55,6 +55,9 @@ On a shop's own server the database and the backups stand on one disk, and a dat
   ahead is never a need: eleven nights went for 4 MB that nobody was about to write.
 - ⚠ **An update asks for its room before its download** (`pre-update-backup.service.ts#roomForUpdate`, the control socket's `POST /backup/room`):
   the version unpacked and its backup. No room is recorded as a failed run of its own, `pre-update-room`, one a day, which the page and the mail read.
+- ⚠ **The helper asks for room before it downloads** (`helper.rs#room_for`, IPC `update-room`, #1799), and what it unpacked for a switch that
+  was not made goes at once (`drop_not_switched`). ⚠ That removes by `prune` alone, under the update lock: never a version the state keeps, the
+  one before (B46) first of all. A supervisor or an API from before the question gives an error, which is no answer: the helper goes on as before.
 - What is said of missing room names how much to free (`upload-disk.ts#toFree`, the same in the web's `backup-room-line.ts`), rounded up.
 - ⚠ **What may go is `backup-retention.ts#mayGiveWay` alone**: the oldest nights, never the newest three whole ones; then what stands from
   before updates and by hand, never the newest of each. Add a name to it and `unit/backup-retention.test.ts` has to say why.

@@ -126,9 +126,7 @@ everything at once let `mongod` go first, under the API's last writes.
   guards only switches made after it is the last known good version: the lanes proved #369 with a
   test-only 0.1.5 over 0.1.4.
 
-- ⚠ **The helper asks for room before it downloads** (`helper.rs#room_for`, IPC `update-room`, #1799), and what it unpacked for a switch that
-  was not made goes at once (`drop_not_switched`). ⚠ That removes by `prune` alone, under the update lock: never a version the state keeps, the
-  one before (B46) first of all. A supervisor or an API from before the question gives an error, which is no answer: the helper goes on as before.
+- The room an update asks for, and what it leaves (#1799): `rules/files/backups.md`.
 
 - ⚠ **Every call to global's `/api/node/v1` carries the node's token, a download too.** `NodeAuth`
   runs before every route there, and only `public-routes.ts` lets one out. Until #949 the helper
