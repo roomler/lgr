@@ -2,13 +2,14 @@
 paths:
   - "packages/desktop/installer/**"
   - "packages/desktop/src-tauri/src/till_object.rs"
+  - "packages/desktop/src-tauri/src/outside.rs"
   - "packages/desktop/src-tauri/tauri.conf.json"
   - ".github/workflows/desktop-installer.yml"
 ---
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: The per-machine installer of LGR Desktop
 
-Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/nodes.md`](../../../docs/history/nodes.md), FR-20.142 (B59, #1290).
+Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/nodes.md`](../../../docs/history/nodes.md), FR-20.142 and FR-20.143 (B59, #1290).
 
 - ⚠ **No release carries the fragment (`wix.fragmentPaths` in `tauri.conf.json`) before the shell answers it** (`ask::answer`): a shell that runs and
   does not acknowledge in 5 seconds is taken for none, and the installer goes on. The release must also build the DLL with a static CRT and sign it
@@ -21,5 +22,11 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/n
   only an elevated installer has: without it the install is refused with words, never let on.
 - ⚠ **The installer's object is changed by compare-and-swap alone, and the shell never keeps it open** beyond one answer: while it is open it exists,
   and the shell could not see that the installer is over.
+- ⚠ **What the shell does after "go on" rests on that object alone** (`outside.rs`): there, nothing is said and nothing printed; gone, the program on
+  the disk is started, once a question. No word is decided before that look (`SETTLED`), or the till would sell for a second and then leave.
+- ⚠ **The new shell is started before the old one leaves, never the other way round**, and waits for its end: a program that does not start
+  must leave a till that runs. An installer this shell only missed (`Missed`) restarts nothing: the till sells meanwhile.
+- ⚠ **Whoever starts the version in `previous\` writes `in_use.rs`'s file first**, an X from before this block too, which writes none itself: else
+  the next installer keeps the version that failed in its place.
 - ⚠ **`previous\` is changed one file at a time, never by renaming the folder**: a till that went back runs X from there.
 - ⚠ **Never run `test-installers.ps1` without `-BuildOnly` on a PC**: it installs and removes LGR Desktop for real. It refuses outside a CI runner.

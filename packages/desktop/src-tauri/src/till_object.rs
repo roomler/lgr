@@ -1,12 +1,12 @@
 //! The shell's object while its till sells (FR-20 B59, #1290): what the installer of the per-machine build looks for
 //! before it changes anything. Only on that build: the per-user one installs by itself, in a turn.
 //!
-//! ⚠ The other half, the shell's answer to an installer that asks (`ask::answer`), is not wired yet: such an installer
-//! reads "no shell" after 5 seconds and goes on, as under a shell from before this. No release may carry an installer
-//! that asks until it is.
+//! The other half, the shell's answer to an installer that asks, is `outside.rs`.
 
 #[path = "../../installer/src/ask.rs"]
 pub mod ask;
+#[path = "../../installer/src/in_use.rs"]
+pub mod in_use;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

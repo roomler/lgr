@@ -37,11 +37,20 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Copies the installed program of X (`from`) to `previous\`. `Ok(false)`: X has no program on the disk, so there is
-/// nothing to keep, and the install that repairs it is not refused for that.
-pub fn keep(from: &Path, install_dir: &Path) -> io::Result<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Did {
+    Kept,
+    /// X has no program on the disk: the install that repairs it is not refused for that.
+    Nothing,
+    /// The till runs the version kept before, so X is one that failed there: the version kept stays.
+    Stays,
+}
+
+/// Copies the installed program of X (`from`) to `previous\`. `runs`: whether the till runs the program there now
+/// (`in_use.rs`).
+pub fn keep(from: &Path, install_dir: &Path, runs: impl Fn(&Path) -> bool) -> io::Result<Did> {
     if !from.is_file() {
-        return Ok(false);
+        return Ok(Did::Nothing);
     }
     let kept = Kept::of(install_dir);
     fs::create_dir_all(&kept.dir)?;
@@ -56,6 +65,10 @@ pub fn keep(from: &Path, install_dir: &Path) -> io::Result<bool> {
             gone?;
         }
     }
+    // ⚠ With no `.old` and no `.first` the undo and the commit change nothing.
+    if kept.program().is_file() && runs(&kept.program()) {
+        return Ok(Did::Stays);
+    }
     fs::copy(from, kept.part("new"))?;
     if kept.program().exists() {
         fs::rename(kept.program(), kept.part("old"))?;
@@ -63,7 +76,7 @@ pub fn keep(from: &Path, install_dir: &Path) -> io::Result<bool> {
         fs::write(kept.part("first"), b"")?;
     }
     fs::rename(kept.part("new"), kept.program())?;
-    Ok(true)
+    Ok(Did::Kept)
 }
 
 /// The install failed: `previous\` as it was before [`keep`], however far that came.
@@ -105,6 +118,51 @@ pub fn forget(install_dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::in_use;
+
+    fn keep(from: &Path, install_dir: &Path) -> io::Result<Did> {
+        super::keep(from, install_dir, |_| false)
+    }
+
+    #[test]
+    fn the_version_a_till_went_back_to_is_never_lost_whatever_comes() {
+        let t = Till::new("back");
+        let data = t.0.join("data");
+        let kept = t.0.join(FOLDER).join(PROGRAM);
+        let next = |version: &str, failed: bool| {
+            let did = super::keep(&t.installed(version), &t.0, |p| in_use::says(&data, p)).unwrap();
+            if failed { undo(&t.0) } else { commit(&t.0) }.unwrap();
+            did
+        };
+        assert_eq!(next("X, which works", false), Did::Kept);
+        // Y failed here, and the till runs X from previous\. Z comes, fails too, comes again, and so does the next one.
+        in_use::say(&data, &kept).unwrap();
+        for (version, failed) in [("Y", true), ("Y", false), ("Z", false)] {
+            assert_eq!(next(version, failed), Did::Stays);
+            assert_eq!(t.previous(), only("X, which works"));
+        }
+        // The installed one is proven: it is kept from the next on.
+        in_use::over(&data).unwrap();
+        in_use::over(&data).unwrap();
+        assert_eq!(next("Z is good", false), Did::Kept);
+        assert_eq!(t.previous(), only("Z is good"));
+    }
+
+    #[test]
+    fn a_word_of_another_file_or_one_that_cannot_be_read_keeps_nothing() {
+        let t = Till::new("stale");
+        let kept = t.installed("X");
+        assert!(!in_use::says(&t.0, &kept));
+        in_use::say(&t.0, &kept).unwrap();
+        assert!(in_use::says(&t.0, &kept));
+        t.installed("another version");
+        assert!(!in_use::says(&t.0, &kept));
+        for text in ["", "one", "1111111111111111111111111111111"] {
+            fs::write(t.0.join("LGR Desktop").join("runs-previous"), text).unwrap();
+            assert!(!in_use::says(&t.0, &kept), "{text}");
+        }
+        assert!(in_use::say(&t.0, &t.0.join("none")).is_err());
+    }
 
     struct Till(PathBuf);
     impl Till {
@@ -141,10 +199,10 @@ mod tests {
     #[test]
     fn keeps_the_version_it_replaces_one_deep() {
         let t = Till::new("deep");
-        assert!(keep(&t.installed("X"), &t.0).unwrap());
+        assert_eq!(keep(&t.installed("X"), &t.0).unwrap(), Did::Kept);
         commit(&t.0).unwrap();
         assert_eq!(t.previous(), only("X"));
-        assert!(keep(&t.installed("Y"), &t.0).unwrap());
+        assert_eq!(keep(&t.installed("Y"), &t.0).unwrap(), Did::Kept);
         commit(&t.0).unwrap();
         assert_eq!(t.previous(), only("Y"));
     }
@@ -187,7 +245,7 @@ mod tests {
     #[test]
     fn nothing_to_keep_is_no_refusal_and_an_uninstall_leaves_nothing() {
         let t = Till::new("none");
-        assert!(!keep(&t.0.join(PROGRAM), &t.0).unwrap());
+        assert_eq!(keep(&t.0.join(PROGRAM), &t.0).unwrap(), Did::Nothing);
         assert!(!t.0.join(FOLDER).exists());
         keep(&t.installed("X"), &t.0).unwrap();
         commit(&t.0).unwrap();

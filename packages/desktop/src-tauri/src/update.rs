@@ -1753,6 +1753,13 @@ pub struct HeldTurn {
     /// The hub ended the turn with the check's verdict while a press held it: given back, it is over.
     #[serde(default)]
     pub check_over: bool,
+    /// FR-20 B59: the question of an installer that somebody else runs (`outside.rs`), `turn` its name. ⚠ No installer of
+    /// this shell's: whether it is over is `outside::over`, and `started` is its last word.
+    #[serde(default)]
+    pub outside: bool,
+    /// The program that installer left was started once.
+    #[serde(default)]
+    pub outside_started: bool,
 }
 
 impl HeldTurn {
@@ -1784,7 +1791,14 @@ impl HeldTurn {
             not_made: None,
             back_spawned: false,
             check_over: false,
+            outside: false,
+            outside_started: false,
         }
+    }
+
+    /// FR-20 B59: the question of an installer that somebody else runs.
+    pub fn outside(question: &str, version: &str, step: HeldStep, now: i64) -> Self {
+        Self { outside: true, ..Self::new(question, version, step, now) }
     }
 
     /// B57 step 3: the first question's yes to a way back; `confirm_sent` right before its second question.
@@ -2102,9 +2116,17 @@ pub struct Question {
     pub window: Option<WindowWord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub back: Option<crate::way_back::BackWord>,
+    /// FR-20 B59: the name of a second question with no turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
 }
 
 impl Question {
+    /// FR-20 B59: the second question of a till that somebody else installs. It names itself, and has no turn.
+    pub fn outside(version: &str, question: &str, window: Option<WindowWord>) -> Self {
+        Self { turn: None, question: Some(question.to_string()), ..Self::confirm(version, question, window) }
+    }
+
     /// The first question, of a till that is open (`at_start`: before it is). ⚠ `startInstall` is the
     /// till's to say (`TurnTill::installs_at_start`), and false is what a till that does not install at its
     /// start says: the cloud then lets it install under the rules as built.
@@ -2120,6 +2142,7 @@ impl Question {
             seq: None,
             window,
             back: None,
+            question: None,
         }
     }
 
@@ -2147,6 +2170,7 @@ impl Question {
             seq: None,
             window,
             back: None,
+            question: None,
         }
     }
 }
@@ -2700,6 +2724,7 @@ impl TurnState {
         };
         let goes_on = said.step == WordStep::Started
             && !h.hub_ended
+            && !h.outside
             && matches!(h.step, HeldStep::Confirmed | HeldStep::Installing)
             && said.version.as_deref().is_some_and(|v| same_version(v, &h.version));
         // A press on the till's own turn, called off: the hub has it at `started` again, and its check goes on.

@@ -2,7 +2,7 @@
 //! anything is changed, and only an immediate action can read the properties. The others run in the script, as SYSTEM,
 //! with the folders `KeepPlan` wrote down for them.
 
-use crate::{ask, keep};
+use crate::{ask, in_use, keep};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -163,9 +163,11 @@ pub extern "system" fn KeepPlan(install: MSIHANDLE) -> u32 {
 pub extern "system" fn KeepPrevious(install: MSIHANDLE) -> u32 {
     guarded(install, "KeepPrevious", |data| {
         let (from, to) = data.split_once('|').ok_or("its folders cannot be read")?;
-        match keep::keep(Path::new(from), Path::new(to)) {
-            Ok(true) => Ok(format!("kept {from}")),
-            Ok(false) => Ok(format!("nothing to keep, no {from}")),
+        let runs = |kept: &Path| in_use::program_data().is_some_and(|dir| in_use::says(&dir, kept));
+        match keep::keep(Path::new(from), Path::new(to), runs) {
+            Ok(keep::Did::Kept) => Ok(format!("kept {from}")),
+            Ok(keep::Did::Nothing) => Ok(format!("nothing to keep, no {from}")),
+            Ok(keep::Did::Stays) => Ok(format!("this till runs the version in {to}{}, so that one stays", keep::FOLDER)),
             Err(e) => Err(e.to_string()),
         }
     })

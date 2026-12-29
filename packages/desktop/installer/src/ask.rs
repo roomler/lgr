@@ -294,6 +294,16 @@ pub mod windows {
             Self::map(Handle(handle)).ok()
         }
 
+        /// Whether one is there. ⚠ Any error but "not found" is one that is there.
+        pub fn there() -> bool {
+            let handle = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide(INSTALLER).as_ptr()) };
+            if handle.is_null() {
+                return unsafe { GetLastError() } != ERROR_FILE_NOT_FOUND;
+            }
+            drop(Handle(handle));
+            true
+        }
+
         fn map(handle: Handle) -> Result<Self, String> {
             let view = unsafe { MapViewOfFile(handle.0, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, SIZE) };
             if view.Value.is_null() {

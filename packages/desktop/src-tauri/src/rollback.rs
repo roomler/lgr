@@ -350,6 +350,27 @@ pub fn another_instance_running() -> bool {
     false
 }
 
+/// The version in the resources of a program, `1.2.3`. None: it is not there, or has none.
+#[cfg(windows)]
+pub fn file_version(program: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
+    let path: Vec<u16> = program.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: both strings end in NUL, and `at` points into `data`, which outlives the read.
+    unsafe {
+        let mut data = vec![0u8; GetFileVersionInfoSizeW(path.as_ptr(), std::ptr::null_mut()) as usize];
+        if data.is_empty() || GetFileVersionInfoW(path.as_ptr(), 0, data.len() as u32, data.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let (mut at, mut len, root) = (std::ptr::null_mut(), 0u32, [u16::from(b'\\'), 0]);
+        if VerQueryValueW(data.as_ptr().cast(), root.as_ptr(), &mut at, &mut len) == 0 || (len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>() {
+            return None;
+        }
+        let v = std::ptr::read_unaligned(at.cast::<VS_FIXEDFILEINFO>());
+        Some(format!("{}.{}.{}", v.dwFileVersionMS >> 16, v.dwFileVersionMS & 0xffff, v.dwFileVersionLS >> 16))
+    }
+}
+
 #[cfg(windows)]
 pub fn named_mutex_exists(name: &str) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};

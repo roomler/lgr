@@ -214,6 +214,22 @@ Built: the question, its words and the word that the till sells (`till-yes-alone
 said nothing for 15 minutes, as silent, and an administrator releases its devices (`till-yes-end.ts`). **Not built yet:** the shell's end, the installer's own
 action and the start guard's third way. No shell asks it, so nothing changes at a till.
 
+## The shell of a per-machine till answers its installer, and starts what it left (2026-12-30, FR-20.143, B59, #1290)
+
+**The requirement (FR-20.143):** a shell that runs answers the installer of another version by the hub's yes to its own question; from
+that yes nothing prints on the till's devices until the shell that runs after the install has said how it ended, or the
+install was called off; and the version a till went back to stays in `previous\`, whatever installer comes.
+
+- `outside.rs`: the question is kept in `turn-state.json` as a turn is, before it is sent, so its hold, its word and its next start are the turn's
+  own. The installer goes on only once the hub's acknowledgement of `installing` is on disk.
+- SYSTEM's install does not end the shell, so the shell waits until the installer's object is gone and starts the program on the disk. It
+  leaves only once that one runs, and that one waits for its end (`--after=<pid>`) before it opens anything. With nothing new on the disk, with
+  the version it went back from there, or with a program that does not start, it carries commands on.
+- `in_use.rs`: a till that went back runs X from `previous\` while the Y that failed is installed; the next installer would have kept Y. The
+  shell writes to `%ProgramData%` that it runs from there, and the installer leaves `previous\` as it is, also with no shell to ask.
+- **Not built yet:** the start guard's third way and a failed check's way back, so nothing runs from `previous\` yet; and the release's build.
+  No installer that ships asks or keeps anything.
+
 ## The per-machine installer keeps the version it replaces, and asks a shell that runs (2026-12-29, FR-20.142, B59, #1290)
 
 **The requirement (FR-20.142):** the installer of a per-machine Y keeps X in `previous\`, one version deep, before it removes X, and an
@@ -228,7 +244,7 @@ once a shell has acknowledged its question: it goes on by that shell's word, or 
 - **Found there:** an install by SYSTEM does not end a program of the user's session, though its log says "Successfully shut down all
   applications". Y's file is put in place beside the running one. So the shell itself has to end and start again once the installer's object is gone.
 - The shell of a per-machine till holds its object while the hub says that the till sells, while a command is in flight and for 75 seconds after it.
-- **Not built yet:** the shell's answer (its rules are in `ask.rs`, with their tests; nothing calls them), the start guard's third way, and the line in
+- **Not built yet:** the start guard's third way, and the line in
   `tauri.conf.json` that puts the fragment into a release. No installer that ships asks or keeps anything.
 
 ## A late copy of "the way back was not made" ends no later way back (2026-12-28, FR-20.139, B57, #1724)

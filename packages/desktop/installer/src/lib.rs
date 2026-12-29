@@ -4,6 +4,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod ask;
+mod in_use;
 mod keep;
 #[cfg(windows)]
 mod msi;

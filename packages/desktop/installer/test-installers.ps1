@@ -185,5 +185,23 @@ Start-Sleep 1
 $run = Invoke-AsSystem 'uninstall' "/x `"$Out\Z.msi`""
 Check 'an uninstall leaves nothing' ($run.Code -eq 0 -and -not (Test-Path $folder) -and (Registered) -eq '')
 
+# A till that went back: X runs from previous\ while the Y that failed there is installed, and no shell answers. Z comes.
+$run = Invoke-AsSystem 'x-again' "/i `"$Out\X.msi`""
+$run = Invoke-AsSystem 'y-again' "/i `"$Out\Y.msi`""
+Check 'Y is over X again' ((Same $exe 'Y') -and (Same $previous 'X'))
+$back = Start-Process $previous -ArgumentList '600' -PassThru
+# As the shell writes it (`in_use.rs`).
+$says = New-Item -ItemType Directory -Force (Join-Path $env:ProgramData 'LGR Desktop')
+Set-Content -LiteralPath (Join-Path $says.FullName 'runs-previous') -Value (Get-Item $previous).Length -NoNewline
+$run = Invoke-AsSystem 'z-fails-over-a-till-gone-back' "/i `"$Out\Z.msi`" LGR_TEST_FAIL=1"
+Check 'a Z that fails leaves Y, and the X that runs' ($run.Code -eq 1603 -and (Same $exe 'Y') -and (Same $previous 'X') -and (Kept) -eq 'lgr-desktop.exe')
+$run = Invoke-AsSystem 'z-over-a-till-gone-back' "/i `"$Out\Z.msi`""
+Check 'Z is installed, and says that X stays' ($run.Code -in 0, 3010 -and (At $run 'KeepPrevious: this till runs the version in') -ge 0 -and (Same $exe 'Z'))
+Check "X, the one that works, is still in previous\ (which holds $(Kept)), and still runs" ((Same $previous 'X') -and (Kept) -eq 'lgr-desktop.exe' -and -not $back.HasExited)
+$back | Where-Object { -not $_.HasExited } | Stop-Process -Force
+Start-Sleep 1
+$run = Invoke-AsSystem 'uninstall-again' "/x `"$Out\Z.msi`""
+Check 'an uninstall leaves nothing again' ($run.Code -eq 0 -and -not (Test-Path $folder) -and (Registered) -eq '')
+
 if ($script:failed) { throw "$script:failed check(s) failed" }
 'all hold'

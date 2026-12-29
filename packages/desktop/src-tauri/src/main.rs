@@ -40,6 +40,7 @@ mod start_install;
 mod status;
 mod sysproxy;
 mod till_object;
+mod outside;
 mod told;
 mod trust;
 mod update;
@@ -2709,6 +2710,10 @@ fn main() {
         std::process::exit(verify_update_cli(&args[i + 1..]));
     }
 
+    // FR-20 B59: the shell that started this one after an install leaves first.
+    #[cfg(windows)]
+    outside::after(&args, |pid| !matches!(install::procs::start_of(pid), Ok(None)));
+
     // lgr#1752: the keeper of an install, which is no shell; and a shell opened while an installer of ours is at
     // work, which leaves. ⚠ Before the start guard: it is no start of this version.
     #[cfg(windows)]
@@ -2867,6 +2872,8 @@ fn main() {
             // (`start_guard`), and cleared at `shell_ready`.
 
             restore_refusal(&handle);
+            // FR-20 B59: before a bridge opens, so that no installer finds a till with nobody to answer.
+            outside::watch(&handle);
             // FR-20.131: a version that is fetched and waits installs here, before the till's window and before a
             // bridge opens. Every other start opens the till at once, on this thread, as it always did. One that finds an
             // installer at work has left (`leaves_for_an_installer`).

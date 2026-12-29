@@ -1295,6 +1295,9 @@ impl crate::way_back::BackTill for TillHere<'_> {
 /// Section 6, on this machine: no installer of `h` runs or can still start. A told turn's by name: its version's,
 /// and at `failed` / `going_back` its way back's too (#1418 mend 1, ruling 5).
 pub fn no_installer_of(h: &crate::update::HeldTurn) -> bool {
+    if h.outside {
+        return crate::outside::over();
+    }
     let suffixes = crate::update::installer_suffixes(h, platform().and_then(artifact_tail));
     crate::update::no_installer_runs(h, &procs::Here, procs::uninstaller().as_deref(), &suffixes)
 }
