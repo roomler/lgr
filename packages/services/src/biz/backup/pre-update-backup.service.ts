@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto'
-import { Org } from 'db/models'
+import { BackupRun, Org } from 'db/models'
 import { homeScope } from 'db/home/home'
+import { roomBeforeUpdate, roomOfNights } from './backup-room.js'
 import { runBackupForOrg } from './backup-runner.service.js'
+import { roomSaid } from './upload-disk.js'
 import { orgLocalParts } from '../digest/digest-time.js'
 import { zoneOrBulgarian } from '../local-day.js'
 
@@ -42,12 +44,44 @@ export function preUpdateStamp(now: Date, tail = randomBytes(3).toString('hex'))
   return `pre-update-${iso.slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}-${iso.slice(20, 23)}-${tail}`
 }
 
+const orgsHere = async (): Promise<any[]> => Org.find({ ...(await homeScope('_id')) }, { _id: 1, slug: 1, settings: 1 }).lean().exec()
+
+/** What the update helper hears of the room, and how much has to be freed where there is none. */
+export type UpdateRoom = { ok: true } | { ok: false; reason: string }
+
+/** Begins as every claim before an update does, so that the page and the mail say it of the update (`roomTold`). One a day, however often it is tried. */
+const NO_ROOM_CLAIM = 'pre-update-room'
+
+/**
+ * #1799: is there room for the new version and the backup before it? The helper asks before it downloads: on a disk that had settled at what
+ * stays free for the database the version was downloaded and unpacked first, the backup found no room, and so again at every try. Older
+ * nights give way for both. Where they cannot give it, nothing is downloaded or removed, and each organisation's page and mail say how much
+ * to free.
+ */
+export async function roomForUpdate(version: { peakBytes: number; staysBytes: number }, now = new Date()): Promise<UpdateRoom> {
+  const orgs = await orgsHere()
+  const room = await roomBeforeUpdate(orgs.map(org => String(org._id)), version)
+  if (!room) return { ok: true }
+  const reason = `the new version and the backup before it need ${roomSaid(room)}`
+  for (const org of orgs) {
+    const orgId = String(org._id)
+    const { date } = orgLocalParts(now, zoneOrBulgarian(org.settings?.timezone))
+    const nights = await roomOfNights(orgId, 'full')
+    await BackupRun.updateOne(
+      { orgId, kind: 'full', date, claimKey: NO_ROOM_CLAIM },
+      { $set: { status: 'failed', source: 'manual', variant: 'data', reason, reasonCode: 'no_room', startedAt: now, failedAt: now, completedAt: null, ...(nights ? { room: { ...nights, ...room } } : {}) } },
+      { upsert: true },
+    ).exec()
+  }
+  return { ok: false, reason }
+}
+
 export async function backupBeforeUpdate(now = new Date()): Promise<PreUpdateBackup> {
-  const orgs = await Org.find({ ...(await homeScope('_id')) }, { _id: 1, slug: 1, settings: 1 }).lean().exec()
+  const orgs = await orgsHere()
   // One stamp for the whole run: the bundles of one update share it, and no other run does.
   const stamp = preUpdateStamp(now)
   const runs: PreUpdateBackup['runs'] = []
-  for (const org of orgs as any[]) {
+  for (const org of orgs) {
     const orgId = String(org._id)
     try {
       const { date } = orgLocalParts(now, zoneOrBulgarian(org.settings?.timezone)) // #1402: never UTC

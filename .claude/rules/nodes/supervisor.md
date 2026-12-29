@@ -126,6 +126,8 @@ everything at once let `mongod` go first, under the API's last writes.
   guards only switches made after it is the last known good version: the lanes proved #369 with a
   test-only 0.1.5 over 0.1.4.
 
+- The room an update asks for, and what it leaves (#1799): `rules/files/backups.md`.
+
 - ⚠ **Every call to global's `/api/node/v1` carries the node's token, a download too.** `NodeAuth`
   runs before every route there, and only `public-routes.ts` lets one out. Until #949 the helper
   asked for the offer with the token and downloaded the bundle with none: global answered 401, and

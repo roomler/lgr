@@ -35,6 +35,7 @@ describe('the control socket: an answer slower than Bun\'s idle limit', () => {
         await Bun.sleep(HELD_MS)
         return { ok: true, runs: [] }
       },
+      updateRoom: async version => ({ ok: version.peakBytes < 10, asked: version }),
       replication: {
         status: async () => ({}),
         page: async () => {
@@ -75,4 +76,11 @@ describe('the control socket: an answer slower than Bun\'s idle limit', () => {
     expect(blob.split('\r\n')[0]).toBe('HTTP/1.1 404 Not Found')
     expect(blob).toContain('not_here')
   }, 30_000)
+
+  it('the room for an update is asked with its two numbers, and no room is an answer (#1799)', async () => {
+    const answers = await Promise.all(['?peak=9&stays=3', '?peak=12&stays=9', '?peak=12', '?peak=1e9&stays=1', '?peak=-1&stays=1', ''].map(q => post(`/backup/room${q}`)))
+    expect(answers.map(a => a.split(' ')[1])).toEqual(['200', '200', '400', '400', '400', '400'])
+    expect(answers[0]).toContain('{"ok":true,"asked":{"peakBytes":9,"staysBytes":3}}')
+    expect(answers[1]).toContain('"ok":false')
+  })
 })

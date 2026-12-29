@@ -573,6 +573,15 @@ words with the numbers, and an update **MUST NOT** go on. A backup by hand, a re
 administrator **MUST** read for how many nights there is room, and why that is fewer than are set, before the disk is full: on the backup page, on
 This server and in the daily mail. A night of rows alone, where nights have files, is no night.
 
+*Room for an update, and no night for nothing (2026-12-29, #1799).* Before a server downloads a new version it **MUST** ask whether its disk
+has room for the version unpacked and for the backup before it. While it is updated the disk may go down to half of what stays free for the
+database; older nights **MUST** give way for both, by the rules above, where that is not there. Where it cannot fit, nothing is downloaded
+or removed, and the administrator **MUST** read how much to free and how a version is installed without a backup. What was unpacked for an
+update that was not made **MUST** go at once, and the versions kept for the way back **MUST** stay. A night **MUST NOT** go where all that
+may go cannot give what is needed, nor for room that is only wished for where they cannot give that too; and once one was removed and its
+room did not come free, no other goes in that run. On the second drive (`BACKUP_LOCAL_PATH`) an organisation's older copies give way by the same rule, and
+a copy that failed leaves nothing.
+
 **FR-13.15** Endpoints, admin-only, following the FR-11 digest controller's raw role guard:
 `POST /org/:orgId/backup/run` (kind, force), `GET /org/:orgId/backup/runs` (history + sizes +
 checksums), `GET /org/:orgId/backup/:id/download` (streams the artifact), `POST
