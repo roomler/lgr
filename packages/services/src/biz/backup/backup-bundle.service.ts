@@ -481,21 +481,53 @@ async function* filePieces(file: FileHandle): AsyncGenerator<Buffer> {
 const MANUAL_BUNDLE_RE = /-\d{4}-\d{2}-\d{2}-manual-[a-z]+-\d{6}\.ndjson\.zst$/
 export const isManualBundle = (filename: string) => MANUAL_BUNDLE_RE.test(filename)
 
+/** `lgr-<slug>-<kind>-<day>[-<what it was made for>]`, of the rows' bundle and of its files' (`.files`) alike. */
+const BUNDLE_NAME_RE = /^.+-(full|delta)-(\d{4}-\d{2}-\d{2})(?:-(.+?))?(\.files)?\.ndjson\.zst$/
+
 /**
- * FR-13.8's rule, applied to Layer 2: keep N GENERATIONS, never delete by age.
+ * The bundles of one kind that retention takes away. FR-13.8's rule, applied to Layer 2: keep N GENERATIONS, never delete by age.
  *
  * ⚠ `find -mtime +N -delete` — or its JavaScript equivalent — can delete the last good copy
  * after a run of failed nights, which is exactly the scenario a backup exists for. Counting
  * generations cannot: if only one bundle exists, it survives whatever its date.
  *
- * Artifacts are named `lgr-<slug>-<kind>-<YYYY-MM-DD>.ndjson.zst`, so within one org and kind
- * lexical order IS chronological. Pruning is per kind, so a run of deltas cannot evict fulls.
+ * ⚠ **A backup is one generation, with its files or without** (#1744): its two files stay together and go together. Counted as
+ * files, a night with its files was two, and a shop's own server, which always packs them, kept half of the nights it was set to.
  *
- * The bundles a person asked for are a class of their own (`config.backup.keepManualPerOrg`): they
- * never count against the nights, and the nights never count against them.
- *
- * Returns the filenames removed, so the caller can mark their runs and the operator can see
- * it happened.
+ * - The nights count by their day, `keep` of them. A bundle taken before an update takes no night's place: it stays while a night as
+ *   old does, `keep` of them at most.
+ * - The bundles a person asked for are a class of their own (`keepManual`): neither counts against the other.
+ * - A name that is none of ours is left alone.
+ */
+export function bundlesPastKeeping(names: string[], kind: 'full' | 'delta', keep: number, keepManual: number): string[] {
+  const made = new Map<string, { day: string; suffix: string; manual: boolean; rows: boolean; names: string[] }>()
+  for (const name of names) {
+    const [, its, day, suffix = '', files] = BUNDLE_NAME_RE.exec(name) ?? []
+    if (its !== kind || !day) continue
+    const both = name.replace(/(\.files)?\.ndjson\.zst$/, '')
+    const one = made.get(both) ?? { day, suffix, manual: isManualBundle(`${both}.ndjson.zst`), rows: false, names: [] }
+    one.rows ||= !files
+    one.names.push(name)
+    made.set(both, one)
+  }
+  // The time ends a suffix a person's bundle has, and stands in the same place in all the others.
+  const when = (g: { day: string; suffix: string; manual: boolean }) => `${g.day} ${g.manual ? g.suffix.slice(-6) : g.suffix}`
+  const newest = [...made.values()].sort((a, b) => (when(a) < when(b) ? 1 : -1))
+
+  const nights = newest.filter(g => !g.suffix)
+  const kept = [...new Set(nights.filter(g => g.rows).map(g => g.day))].slice(0, Math.max(keep, 1))
+  const oldest = kept.length >= Math.max(keep, 1) ? kept.at(-1)! : ''
+  return [
+    ...nights.filter(g => g.day < oldest),
+    ...newest.filter(g => g.suffix && !g.manual).filter((g, i) => i >= Math.max(keep, 1) || g.day < oldest),
+    // Floored at 1 like the nights: the bundle this very run has just written must outlive its prune.
+    ...newest.filter(g => g.manual).slice(Math.max(keepManual, 1)),
+  ].flatMap(g => g.names)
+}
+
+/**
+ * Takes away what {@link bundlesPastKeeping} names. Returns the filenames removed, so the caller can mark their runs and the operator
+ * can see it happened.
  */
 export async function pruneBundles(
   orgId: string,
@@ -510,21 +542,7 @@ export async function pruneBundles(
     return []   // nothing written yet
   }
 
-  const mine = entries
-    .filter(f => f.endsWith('.ndjson.zst') && f.includes(`-${kind}-`))
-    .sort()
-    .reverse()
-
-  // A bundle a person asked for (`POST /create`: `…-manual-<variant>-<time>`) is kept in a class of
-  // its own. ⚠ Counted together with the nights, every press of the button pushed a night out: an
-  // org admin making three a day would have cut fourteen nights of history to under four.
-  const manual = mine.filter(isManualBundle)
-  const nightly = mine.filter(f => !isManualBundle(f))
-  const victims = [
-    ...nightly.slice(Math.max(keep, 1)),
-    // Floored at 1 like the nights: the bundle this very run has just written must outlive its prune.
-    ...manual.slice(Math.max(config.backup.keepManualPerOrg, 1)),
-  ]
+  const victims = bundlesPastKeeping(entries, kind, keep, config.backup.keepManualPerOrg)
   const removed: string[] = []
   for (const f of victims) {
     try {

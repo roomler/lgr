@@ -541,6 +541,33 @@ its paper is booked again.
 - **Before a restore starts** the page says that nobody may work in the organisation until it has ended: what is sold or entered meanwhile
   is lost in a Replace, and in a restore that goes back. The organisation is not closed for that time.
 
+## The files come back in pieces, and a night counts once (2026-12-29, FR-13.14, FR-13.30, #1744)
+
+- **A restore of the files** held each one whole, so a backup with a file of 400 MB, which can be made since the day before, ended the server
+  that restored it. Now the content goes to the disk as it is unpacked, into a file with no name of its own, which gets its name once it is
+  whole. A restore that is cut leaves each file as it was or as it is to be, and the next one ends it. The limit of 96 MiB for a file of an
+  uploaded bundle is gone with its reason. The moves to a server read their files the same way.
+- Measured in production's image, 2 GiB and one processor, while another organisation sold at its till. The memory is the server's own:
+
+  | a file of | before | now | the slowest sale |
+  |---|---|---|---|
+  | 400 MB | ended by the limit of 2 GiB | 19 s, 342 MiB | 0.3 s |
+  | 1 GB | ended by the limit of 2 GiB | 41 to 57 s, 345 MiB | 1.1 to 1.7 s, once 4.3 s |
+
+  No sale was refused. A server ended with 401 MB of the 1 GB written left no file of that name; the next restore brought all of them back.
+  To flush the large file every 32 MiB, and not at its end alone, made the slowest sale no faster (four runs of each), so it is not done.
+- **Room on the disk** is asked before the rows are written: what the files grow by and the largest once more, with 1 GiB left for the database
+  (of a small disk half of what is free). Where there is none, nothing is changed.
+- **Retention** counted files: a night with its files was two of the 14, so a shop's own server, which always packs them, kept 7 nights.
+  Now it counts nights, 14 of 14, and a backup's two files stay and go together. ⚠ A shop's own server needs twice the room for its backups
+  that it took. A backup before an update took a night's place and takes none now. On lgrai.app the nights have no files, and as many stay
+  as before.
+- **A files bundle that was cut** was told as "named a path outside this org", or not at all where the cut fell between two files. It is told as
+  cut, in the page's language, with how many files came back.
+- **Both files of a backup** can be downloaded, the one with the files by an Administrator who may restore.
+- **The digest** went on saying "still running" of a backup whose server had ended; it says so now, as the page does. What such a run left on
+  the disk goes before the next one begins, once it is an hour old, so a disk with little room does not fail every night after it.
+
 ## A delivery entered by hand, and its paper (2026-12-28, FR-20.133, #1763, #1764)
 
 A shop enters about one receipt in six by hand (57 of 283 and 40 of 331 since 1 November). Its paper, scanned later, was ticked for booking

@@ -47,7 +47,7 @@ import {
   PEOPLE_MODEL, buildBundle, bundledRows, bundleDir, shaOfFile, tenantCollections, bundleExclusion,
 } from './backup-bundle.service.js'
 import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.js'
-import { assertUploadedSidecar, orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
+import { assertRoomForFiles, assertUploadedSidecar, orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { copyCashRegisterOrg } from '../cash-register/copy-org.js'
 import { hashDoc } from './row-hash.js'
@@ -600,6 +600,24 @@ async function countDangling(orgId: string): Promise<{ count: number; sample: st
 }
 
 /**
+ * #1744: the files bundle beside a backup, an uploaded one's too, looked at before anything is written. Throws only where the disk has
+ * no room for it. A bundle that cannot be used for another reason (`problem`) costs nobody the rows: the report says it.
+ */
+async function filesPlan(orgId: string, bundlePath: string, ofOrg: string, bounded: boolean): Promise<{ path?: string; onlyMissing: boolean; problem?: Error }> {
+  const [sidecar] = await filesBundlesOf(orgId, bundlePath)
+  if (!sidecar || !(await stat(sidecar.path).then(() => true, () => false))) return { onlyMissing: false }
+  const plan = { path: sidecar.path, onlyMissing: sidecar.uploaded && bounded }
+  try {
+    if (sidecar.uploaded) await assertUploadedSidecar(sidecar.path, ofOrg)
+    await assertRoomForFiles(sidecar.path, orgId, plan)
+    return plan
+  } catch (e: any) {
+    if (e?.code === 'restore_files_no_room') throw Object.assign(e, { message: `${e.message}. Nothing was changed` })
+    return { ...plan, problem: e }
+  }
+}
+
+/**
  * Undo a part-way restore from the safety bundle (FR-13.34).
  *
  * Deliberately narrow: only the collections the restore actually touched are reset, and each
@@ -746,6 +764,9 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
       const refused = blocked ?? await (await import('./restore-newer.js')).refusedForNewer(orgId, resolved.filename, rows.names(), manifest)   // FR-20.126 (B47)
       if (refused) throw new Error(refused)
     }
+
+    // #1744: where the disk has no room for the files, that is said now, and nothing is written.
+    const files = opts.restoreFiles ? await filesPlan(orgId, resolved.absolutePath, String(manifest.orgId), !!opts.bounded) : undefined
 
     // ── FR-13.34: the safety bundle, before a single write ─────────────────────
     safety = await takeSafetyBundle(orgId)
@@ -912,18 +933,19 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
 
     // ── FR-13.29/13.37: the files, and the ones that are not there ─────────────
     let filesNote = ''
-    if (opts.restoreFiles) {
-      const [sidecar] = await filesBundlesOf(orgId, resolved.absolutePath)   // #1744: beside an upload too
+    /** How many files came back from a files bundle that was cut. The page says it in its reader's language. */
+    let filesCut: number | undefined
+    if (files) {
       // A sidecar that is missing and one that is there but will not read back are different
       // problems, and one catch used to report both as "no files sidecar".
-      const present = !!sidecar && await stat(sidecar.path).then(() => true, () => false)
-      if (!present) {
+      if (!files.path) {
         warnings.push('this bundle has no files sidecar — the document rows were restored without their files')
       } else {
         try {
-          if (sidecar.uploaded) await assertUploadedSidecar(sidecar.path, String(manifest.orgId))
-          const fr = await restoreFilesSidecar(sidecar.path, String(orgId), { onlyMissing: sidecar.uploaded && !!opts.bounded })
+          if (files.problem) throw files.problem
+          const fr = await restoreFilesSidecar(files.path, String(orgId), { onlyMissing: files.onlyMissing, roomAsked: true })
           filesNote = `${fr.written} files restored`
+          if (fr.cut) filesCut = fr.written
           if (fr.left) warnings.push(`${fr.left} files of the uploaded files bundle are here already and were left as they are`)
           if (fr.checksumFailures.length) {
             warnings.push(
@@ -934,6 +956,8 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
           if (fr.refused.length) {
             warnings.push(`${fr.refused.length} entries in the files sidecar named a path outside this org and were refused`)
           }
+          // The line a cut went through is one of them, and the cut is said already.
+          if (fr.unreadable && !fr.cut) warnings.push(`${fr.unreadable} entries in the files sidecar could not be read, and their files were not restored`)
         } catch (e: any) {
           warnings.push(`the files sidecar did not read back (${e?.message || e}) — some or all of the files were not restored`)
         }
@@ -963,6 +987,7 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
         danglingFiles: dangling.sample,
         danglingFileCount: dangling.count,
         warnings,
+        ...(filesCut === undefined ? {} : { filesCut }),
         ...(untrusted ? { admits: untrusted.admits } : {}),   // #1411 (mend 4)
         completedAt: new Date(),
         durationMs: Date.now() - started,
