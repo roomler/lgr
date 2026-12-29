@@ -1656,9 +1656,29 @@ or deleted; a supplier's documents keep working as before.
   on any other type only while the document has one; the print's rows „Отстъпка" and „Данъчна основа"
   (`reporting/discount-rows`) stand on a received document with a discount, and on an issued one with a discount of the whole.
 - The supplier's notes take the same: a discount of the whole that they hold is shown and kept. An invoice's copy and its note
-  carry it, and the person sets it where only a part is returned.
+  carry it; a note for a part takes its share (#1789).
 - A line below zero (an advance) bears no discount of the whole bill, and lines whose prices the total was made with as they
   stand are net already, whatever percent they name (`netPriceOf`, the review of #1782).
 - A booked bill whose exchange rate or currency alone changed books its goods again at the new rate (`document-stock#rateMoved`).
 - Tests: `integration/bill-discount-form.flow.test.ts`, `integration/bill-discount-print.flow.test.ts`,
   `unit/bill-discount-payload.test.ts`, `unit/bill-net-price.test.ts`, `e2e/tests/bill-discount.spec.ts`.
+
+## A note for a part of a discounted document takes its lines' share (2026-12-29, #1789)
+
+- ⚠ **A credit or debit note's discount of the whole is the share its lines bear of its invoice's**, `document-form/note-discount`,
+  never the invoice's whole: one piece back of a bill of 120.00 with 4.00 off is 6.23, and started at 1.68. The form keeps it at
+  the share while lines are removed or lowered, until the person types an amount: theirs stays (`invoiceDiscount.own`).
+- ⚠ **An invoice's notes of one type share its discount among them**: what the others took is off first, and the one that
+  completes the invoice takes the rest. A void note took nothing; a draft counts only while both fit into the invoice. So
+  the form reads them (`GET /invoices?relatedInvoiceId=`), and only where the invoice has a discount of the whole.
+- A line the invoice does not have, and one below zero, bears none; a note never takes more than its own lines come to. A
+  stored note whose amount is its lines' share follows them on when it is opened again, and a copy of a note starts at its own.
+  In another currency than its invoice's the share is turned by the two documents' rates.
+- The goods of such a note leave at the warehouse's average, which a bill's goods made at the net price; a customer's come back
+  at what they left at. Neither reads the note's price, so the wrong amount never reached the stock, except on a supplier's
+  debit note, whose goods come in at what it charges.
+- **A bill's goods whose re-booking failed after a discount or a rate changed are booked by its next save** (`Invoice.recostDue`):
+  only the log said so. The edit writes the mark with itself, the finished re-booking takes it off; nothing older has one.
+- **The contact's ledger shows a line with its part of the document's discount off**, so a document's rows are its total.
+- Beside a line's own discount a last rest of a few cents cannot be told from its rounding (`readDiscounts`), and is not written.
+- Tests: `unit/note-discount.test.ts`, `integration/note-discount.flow.test.ts`, `e2e/tests/bill-discount.spec.ts`.
