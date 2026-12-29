@@ -7465,6 +7465,8 @@
       "wentBack": "{names} ist von dieser Version zurückgekehrt und übernimmt sie nicht von selbst noch einmal. Das endet mit einer neueren Version oder wenn jemand diese auf der Kasse von Hand installiert.",
       "noWayBack": "{names} bewahrt keine Version auf, zu der sie zurückkehren kann, und übernimmt diese deshalb nicht als Erste. Sie übernimmt sie, sobald die Aktualisierung einer anderen Kasse als bestanden geendet hat (bei einer Kasse mit Drucker: einer anderen mit Drucker). Prüfen Sie ihren freien Speicherplatz und ihre Verbindung zum Server, oder installieren Sie diese Version auf ihr von Hand.",
       "silentRefused": "Drucken bleibt gesperrt auf {names}, bis jede meldet, wie ihre letzte Aktualisierung ausgegangen ist, oder bis ihre Geräte freigegeben werden",
+      "aloneInstalls": "Ein Installationsprogramm aktualisiert {name} seit {time}. Auf ihren Fiskalgeräten wird nichts gedruckt, bis die Kasse meldet, wie es ausgegangen ist.",
+      "aloneSilent": "Ein Installationsprogramm hat um {time} begonnen, {name} zu aktualisieren, und seitdem hat die Kasse nichts gemeldet. Auf ihren Fiskalgeräten wird nichts gedruckt. Sehen Sie an der Kasse selbst nach: Wenn sie nicht mehr installiert, geben Sie ihre Geräte frei.",
       "releaseDevices": "Geräte von {name} freigeben",
       "endTurn": "Reihe dieser Kasse beenden",
       "endTurnTitle": "Reihe von {name} beenden",

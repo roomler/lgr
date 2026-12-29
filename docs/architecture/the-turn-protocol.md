@@ -281,6 +281,8 @@ for this question, and there is no `turn`. The answers are those of section 3, `
 - Its words go on `PUT /self` as a turn's do, the question's name in `turn`: `installing` (acknowledged only while the
   yes stands; from then nothing but the till's word ends the refusal), `started`, `give_back`. A word of another question
   is acknowledged and does nothing, but `installing`, which then gets `ack: false`.
+- No word for 15 minutes after `installing`: the Desktops page says so, and an administrator may release its devices. Its
+  later `started` is acknowledged and changes nothing. The gate of the server's own update times the install from `installing`.
 - **An older hub** drops `question` and answers `stale`: no yes, so the installer ends with "try later" while a shell runs.
 
 **Whether the till sells**, on the presence socket: a shell that says `"sells": true` in its `desktop:auth` is sent

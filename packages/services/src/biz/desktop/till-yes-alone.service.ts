@@ -1,4 +1,4 @@
-import { Desktop, DesktopRollout, type IDesktopRollout, type IRolloutYes } from 'db/models'
+import { Desktop, DesktopRollout, type IDesktopRollout } from 'db/models'
 import { HomeElsewhereError } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { devicesOfTill } from './till-bridges.service'
@@ -6,6 +6,7 @@ import { TurnDeadlineError, within } from './till-turn-deadline.js'
 import { CONFIRM_ANSWER_MS, RECORD_PART_MS, SEAL_MS, boundedStepFailed, type ConfirmCtx } from './till-turn-confirm.service'
 import { whySells } from './till-turn-left'
 import { TAKE_BACK_MS, YES_BUDGET_MS, busyNo, no, recordOf, same, type Till, type TurnAnswer, type TurnWord, type WordTaken } from './till-turn.service'
+import { NO_END, yesInstalls } from './till-yes-end'
 
 /**
  * FR-20 B59: the second question of a till that somebody else installs (the per-machine build), which takes no turn.
@@ -18,11 +19,9 @@ import { TAKE_BACK_MS, YES_BUDGET_MS, busyNo, no, recordOf, same, type Till, typ
  * ⚠ `until` ends a yes that no `installing` followed (2 minutes, row 78). From `installing` on nothing but the till's
  * own word ends it, since its port may be closed under a receipt otherwise: `NO_END` stands for that.
  */
-export const NO_END = new Date('9999-12-31T00:00:00.000Z')
+export { NO_END, yesInstalls } from './till-yes-end'
 
 const ms = (d: Date | string | null | undefined): number => (d == null ? 0 : new Date(d).getTime())
-/** A yes past its `installing`: only the till's word ends it. */
-export const yesInstalls = (y: Pick<IRolloutYes, 'until'>): boolean => ms(y.until) >= NO_END.getTime()
 
 const cut = (left: () => number) => Math.max(1, Math.floor(left()))
 

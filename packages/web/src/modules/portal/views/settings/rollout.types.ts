@@ -28,6 +28,8 @@ export interface Rollout {
   noWayBack?: string[]
   /** Tills gone on without whose printing stays refused until each says a word naming that turn, or its devices are released. */
   silentRefused?: string[]
+  /** FR-20 B59: tills somebody else installs, from the start of their install; absent from a server from before it. */
+  alone?: AloneInstall[]
   /** #1488: tills that crash-loop on this version with no way back. */
   stuck?: Array<{ desktopId: string; name: string; fallback: string | null; reason: string | null }>
   /** FR-20.128; absent from a server from before it. */
@@ -42,6 +44,8 @@ export interface Rollout {
   /** The tills whose way back could not be made. */
   backNotMade?: { desktopId: string; at: string; reason: string | null; to: string | null }[]
 }
+/** `silent`: no word for 15 minutes, so its devices may be released. */
+export interface AloneInstall { desktopId: string; since: string; silent: boolean }
 /** FR-20.128: an administrator's ask to send a till back: asked, taken by its shell, or ended (`ended` says how). */
 export interface BackAsk {
   id: string

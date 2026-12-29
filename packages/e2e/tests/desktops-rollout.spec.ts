@@ -350,6 +350,22 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await expect.poll(() => sent.map(s => s.split(' ').slice(0, 2).join(' '))).toEqual([`POST /tills/${TILL_B}/release-devices`])
   })
 
+  test('FR-20 B59: a till that somebody else installs is shown whatever its version, and released only once it is silent', async ({ page }) => {
+    await loginAsAdmin(page)
+    const none = { turn: null, firstTillId: null, waiting: [] }
+    const old = rollout({ version: '1.2.1', ...none, alone: [{ desktopId: TILL_B, since: new Date(Date.now() - 20 * 60_000).toISOString(), silent: true }, { desktopId: TILL_C, since: new Date().toISOString(), silent: false }] })
+    const sent = await stub(page, { rollout: rollout({ version: '1.2.4', ...none }), offered: '1.2.4', more: [rollout({ version: '1.2.2', ...none }), old] })
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    const rows = page.locator('[data-testid="desktops-rollout"][data-version="1.2.1"]').getByTestId('rollout-alone')
+    await expect(rows).toHaveCount(2)
+    await expect(rows.first()).toContainText('TILL-B')
+    await expect(rows.last()).toContainText('TILL-C')
+    await expect(rows.last().getByTestId('rollout-alone-release')).toHaveCount(0)
+    await rows.first().getByTestId('rollout-alone-release').click()
+    await expect.poll(() => sent.map(s => s.split(' ').slice(0, 2).join(' '))).toEqual([`POST /tills/${TILL_B}/release-devices`])
+  })
+
   test('FR-20.128: sends a till back with a reason, only where one is kept, and says who asked and where it stands', async ({ page }) => {
     await loginAsAdmin(page)
     const state = {
