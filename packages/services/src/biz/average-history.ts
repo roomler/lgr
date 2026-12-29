@@ -193,7 +193,7 @@ export async function averagesAround(
       kept.push(id)
       if (low || found.quantity <= EPS || its.some(l => l.quantity < 0) || await touchedSince()) await storyOf(id)
     }
-    if (low && quantity > EPS && Math.abs(quantity * held.avgCost - worth) > EPS && (await storyOf(id)).left) atAverage.add(id)
+    if (low && quantity > EPS && parts.some(p => Math.abs((p.cost ?? held.avgCost) - held.avgCost) > EPS) && (await storyOf(id)).left) atAverage.add(id)
   }
 
   return {

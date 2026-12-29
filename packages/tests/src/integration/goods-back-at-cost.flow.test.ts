@@ -262,6 +262,33 @@ describe('goods taken back after their value was sold (#1827)', () => {
     }
   })
 
+  it('⚠ a reverted receipt states its own price, and the purchases come to nothing', async () => {
+    for (const sold of [10, 50]) {
+      const w = await shop(100)
+      const id = await receipt(w, [10, 30])
+      await sale(w, ln(w, sold, 10))
+      await revert(w, id)
+      const report = reportById('warehouse-operations')!
+      const rows = await report.handler!({ orgId: w.orgId, params: validateParams(report, { period: { preset: 'custom', from: TODAY(), to: TODAY() }, operation: 'purchases' }) } as any) as any
+      const all = (Array.isArray(rows) ? rows : rows.rows) as any[]
+      expect([sold, all.reduce((n, r) => n + r.value, 0), (await buildDailyDigest(w.orgId, TODAY())).materials.loaded.totalValue]).toEqual([sold, 0, 0])
+      await same(w)
+      await clean()
+    }
+  })
+
+  it('⚠ two lines of one article on an empty shelf, partly sold: taken back below zero, no line is left in the average', async () => {
+    for (const lines of [[[10, 1], [10, 30]], [[10, 30], [10, 1]]] as Array<Array<[number, number]>>) {
+      const w = await shop(0)
+      const id = await receipt(w, ...lines)
+      await sale(w, ln(w, 5, 10))
+      await revert(w, id)
+      expect([lines, await level(w)]).toEqual([lines, [-5, 15.5]])
+      await same(w)
+      await clean()
+    }
+  })
+
   it('⚠ a bill whose goods were edited: the books keep no more apart than they were', async () => {
     const w = await shop(100)
     const id = await bill(w, ln(w, 10, 3))

@@ -148,7 +148,7 @@ export async function mirrorLines(orgId: string, original: IStockMovement, shape
 export function atTheAverage<L extends { quantity: number; unitCost: number; totalCost: number; resolvedUnitCost?: number }>(lines: L[], original: Pick<IStockMovement, 'lines'>, taken: Pick<TakenBack, 'averageFor'>): L[] {
   return lines.map((l, i) => {
     const cost = taken.averageFor(original.lines[i]!)
-    return cost === undefined ? l : { ...l, unitCost: cost, resolvedUnitCost: cost, totalCost: round2(l.quantity * cost) }
+    return cost === undefined ? l : { ...l, resolvedUnitCost: cost }
   })
 }
 
