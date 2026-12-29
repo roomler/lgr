@@ -19,6 +19,7 @@ paths:
 
 Every ⚠ and every never/always rule of this area's history, copied whole with the bullet it sits in, by section.
 Why each one exists, and what was built around it: [`docs/history/files.md`](../../docs/history/files.md).
+`unit/claude-md.test.ts` fails when a ⚠ of that history is in neither this file nor `CLAUDE.md`.
 
 ## Stored file paths (FR-20.24, plan step P0b-8)
 
@@ -32,11 +33,6 @@ Why each one exists, and what was built around it: [`docs/history/files.md`](../
   with no bytes and no document, never deletes them.
 
 - ⚠ **Once 0003 has run, roll back only to a release that has #177's readers.**
-
-## An uploaded files bundle, and a field of bytes (#1744)
-
-A restore reads an uploaded files bundle only past `assertUploadedSidecar`. Bytes below the top level of a model need
-more than `restore-cast.ts#withBytes`.
 
 ## Document Import (2026-08-21)
 
@@ -75,7 +71,8 @@ fails for a warning without a row there.
 variants are live: `Доставки` (Тип на док. СТ) is a delivery, stock IN, a movement; **`Продажби`
 (СР) is a day of till takings, stock OUT, a CASH SALE** — the same business document as a
 `salesAnalysis` export in a different layout (`Име/Мярка/Количество/Цена/Стойност` vs
-`Артикул/Количество/Стойност`). Both arrive. So `targetForDocType` is refined by `targetForItem(declared, item)` AFTER
+`Артикул/Количество/Стойност`). regal-pz sent three `Доставки` files in July; regal-sf exports its
+register this way daily. So `targetForDocType` is refined by `targetForItem(declared, item)` AFTER
 the sheet is parsed (`StoreOperationsResult.books`), the analyzed target is persisted and preferred
 over the docType on read-back, and `typeOrder` sorts the export with the receipts or the sales
 documents accordingly. `mapCashSaleExport` serves **both** layouts (its parameter asks for
