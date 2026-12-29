@@ -67,11 +67,10 @@ describe('a line\'s figures on its page and on every print (owner, 2026-12-12)',
 
   it('every form takes the discount by the rule the prints read', () => {
     for (const [name, config] of Object.entries(DOCUMENT_CONFIGS)) {
-      expect({ name, hasDiscount: config.line.hasDiscount }).toEqual({ name, hasDiscount: lineHasDiscount(config.apiType, config.direction)! })
+      expect({ name, hasDiscount: config.line.hasDiscount }).toEqual({ name, hasDiscount: lineHasDiscount(config.apiType)! })
     }
-    // A purchase invoice takes none, a cash sale does (owner, 2026-12-13); a kind no form computes has no rule.
-    expect([lineHasDiscount('invoice', 'incoming'), lineHasDiscount('cash_sale', 'outgoing'), lineHasDiscount('credit_note', 'incoming')])
-      .toEqual([false, true, true])
+    // A cash sale takes one since 2026-12-13 (owner), a purchase invoice since #1784; a kind no form computes has no rule.
+    expect([lineHasDiscount('invoice'), lineHasDiscount('cash_sale'), lineHasDiscount('credit_note')]).toEqual([true, true, true])
     expect([lineHasDiscount('cash_storno'), lineHasDiscount('payment_receipt'), lineHasDiscount('payment_storno')]).toEqual([null, null, null])
     expect(lineHasDiscount(undefined)).toBe(true)
   })
@@ -92,11 +91,11 @@ describe('a line\'s figures on its page and on every print (owner, 2026-12-12)',
     expect(Object.is(lineFigures({ quantity: -1, unitPrice: 0.001 }, true).net, 0)).toBe(true)
   })
 
-  it('a discount comes off where the form takes it: not on a bill, and on a cash sale since 2026-12-13', () => {
+  it('a discount comes off where the form takes it: on a cash sale since 2026-12-13, on a bill since #1784', () => {
     const line = { quantity: 2.5, unitPrice: 41, discount: 12.5, taxRate: 20 }
     expect(documentLineFigures(line, { type: 'invoice', direction: 'outgoing' })).toEqual({ net: 89.69, gross: 107.63 })
     expect(documentLineFigures(line, { type: 'credit_note', direction: 'incoming' })).toEqual({ net: 89.69, gross: 107.63 })
-    expect(documentLineFigures(line, { type: 'invoice', direction: 'incoming' })).toEqual({ net: 102.5, gross: 123 })
+    expect(documentLineFigures(line, { type: 'invoice', direction: 'incoming' })).toEqual({ net: 89.69, gross: 107.63 })
     expect(documentLineFigures(line, { type: 'cash_sale', direction: 'outgoing' })).toEqual({ net: 89.69, gross: 107.63 })
   })
 

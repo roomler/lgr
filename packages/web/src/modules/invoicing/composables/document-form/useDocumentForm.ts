@@ -56,7 +56,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow,
   } = state
   const totals = useFormTotals(state)
-  const { subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtAmount, fmtPrice } = totals
+  const { subtotal, discountTotal, taxTotal, documentTotal, taxBase, linesNet, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtAmount, fmtPrice } = totals
   const lines = useFormLines(state)
   const {
     uniformTaxRate, onDocTaxRateChange, onDocWarehouseChange, showPlaceOfDeal, isPinnedDefaultWarehouse,
@@ -409,7 +409,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     withProductUpdate, onWithProductUpdateChange, productUpdateOffered, foreignBillCurrency,
     grColumnsVisible, grCategories, setGRField, setGRTierPrice, uomOptions, paymentMethods, vatRates, defaultVatRate,
     // totals / format
-    roundsLines: state.roundsLines, subtotal, discountTotal, taxBase, taxTotal, documentTotal, computeLineTotal, computeLineSubtotal, uniformTaxRate,
+    roundsLines: state.roundsLines, subtotal, discountTotal, taxBase, linesNet, taxTotal, documentTotal, computeLineTotal, computeLineSubtotal, uniformTaxRate,
     // doc-level single-value controls
     docTaxRate, docWarehouseId, onDocTaxRateChange, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
     fmtCurrency, fmtAmount, fmtPrice, baseCurrency, localeCode,

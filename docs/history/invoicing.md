@@ -1620,8 +1620,8 @@ or deleted; a supplier's documents keep working as before.
 ## The goods of a bill come in at what it charges, its discounts off (2026-12-29, #1782)
 
 - ⚠ **What bought goods cost is `bill-net-price#netPriceOf(bill)(line)`, never a bill line's `unitPrice`**: the line's own
-  discount, and one of the whole bill (what `discountTotal` holds beyond the lines' own, where the bill's total takes it),
-  spread over all its lines by their worth. Its readers: `receiptCostOf`, `applyLinkedBillPrices`, the supplier facts. It
+  discount, and one of the whole bill (`config/document-discount`, #1784),
+  spread over its lines above zero by their worth. Lines whose prices the total was made with as they stand are net already. Its readers: `receiptCostOf`, `applyLinkedBillPrices`, the supplier facts. It
   answers undefined where no discount touches the line, and then the price stands to its last digit. ⚠ Ask it with the
   whole bill, never a part of its lines (`createInvoiceStockMovement`'s `whole`).
 - ⚠ **Never take a discount off an imported line**: the import worked it into the price (`discount: 0`, no `discountTotal`).
@@ -1638,3 +1638,27 @@ or deleted; a supplier's documents keep working as before.
 - A discount typed as a line below zero is not told from an advance, and touches no cost.
 - Tests: `integration/bill-discount-cost.flow.test.ts`, `unit/bill-net-price.test.ts`, and an imported bill's in
   `integration/import-bill-no-price.flow.test.ts`.
+
+## A bill's discounts are shown, kept, printed and booked (2026-12-29, #1784)
+
+- ⚠ **What a document's discounts are is read in one place, `config/document-discount`**: a line's own is its `discount`, one
+  of the whole document is `wholeDiscountOf(doc)`, which has no field of its own (what `discountTotal` holds beyond the
+  lines', where the total takes it). The cost of the goods, the entry, the form, the print and the server's reckoning of a
+  request all ask it. ⚠ Never sum the lines for a document's net or VAT where it has one: the lines are before it, and
+  `total - taxTotal` and `taxTotal` are the document's (`createInvoiceJournalEntry`: from the lines it waited as a draft).
+- ⚠ **A bill without a discount says no word of one**: its request has no `discount`, `discountTotal` or `taxTotal`, and its
+  lines keep the expressions they always had (`discountOnLine`). While it has or had one, the form says them all, 0 too.
+  By that silence the server knows a page loaded before this, whose amounts leave the discount out, and refuses it in
+  words (`leavesDiscountOut`, 409 `discount_left_out`); a body with lines and no total keeps the whole bill's.
+- ⚠ **A discounted bill nobody changed keeps its paper's totals** (`document-payload#keptTotals`): a supplier may charge the
+  VAT before his discount. Changed, it is reckoned: the VAT falls by the VAT of what the discount takes off.
+- ⚠ **A document we issue looks and prints as it did.** The row for a discount of the whole document stands on a bill always,
+  on any other type only while the document has one; the print's rows „Отстъпка" and „Данъчна основа"
+  (`reporting/discount-rows`) stand on a received document with a discount, and on an issued one with a discount of the whole.
+- The supplier's notes take the same: a discount of the whole that they hold is shown and kept. An invoice's copy and its note
+  carry it, and the person sets it where only a part is returned.
+- A line below zero (an advance) bears no discount of the whole bill, and lines whose prices the total was made with as they
+  stand are net already, whatever percent they name (`netPriceOf`, the review of #1782).
+- A booked bill whose exchange rate or currency alone changed books its goods again at the new rate (`document-stock#rateMoved`).
+- Tests: `integration/bill-discount-form.flow.test.ts`, `integration/bill-discount-print.flow.test.ts`,
+  `unit/bill-discount-payload.test.ts`, `unit/bill-net-price.test.ts`, `e2e/tests/bill-discount.spec.ts`.

@@ -190,3 +190,20 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
 The ЕИК is `taxNumber` on a contact, as on an org. A print's party row, the export column `contactTaxId` and a books file's
 row (`AnalyticItem.taxId`) keep the old name and hold the contact's `taxNumber`; an employee's `taxId` is payroll's own.
 A number brought in from an older backup is folded by `config/contact-tax-number`.
+
+## A bill's discounts are shown, kept, printed and booked (2026-12-29, #1784)
+
+- ⚠ **What a document's discounts are is read in one place, `config/document-discount`**: a line's own is its `discount`, one
+  of the whole document is `wholeDiscountOf(doc)`, which has no field of its own (what `discountTotal` holds beyond the
+  lines', where the total takes it). The cost of the goods, the entry, the form, the print and the server's reckoning of a
+  request all ask it. ⚠ Never sum the lines for a document's net or VAT where it has one: the lines are before it, and
+  `total - taxTotal` and `taxTotal` are the document's (`createInvoiceJournalEntry`: from the lines it waited as a draft).
+- ⚠ **A bill without a discount says no word of one**: its request has no `discount`, `discountTotal` or `taxTotal`, and its
+  lines keep the expressions they always had (`discountOnLine`). While it has or had one, the form says them all, 0 too.
+  By that silence the server knows a page loaded before this, whose amounts leave the discount out, and refuses it in
+  words (`leavesDiscountOut`, 409 `discount_left_out`); a body with lines and no total keeps the whole bill's.
+- ⚠ **A discounted bill nobody changed keeps its paper's totals** (`document-payload#keptTotals`): a supplier may charge the
+  VAT before his discount. Changed, it is reckoned: the VAT falls by the VAT of what the discount takes off.
+- ⚠ **A document we issue looks and prints as it did.** The row for a discount of the whole document stands on a bill always,
+  on any other type only while the document has one; the print's rows „Отстъпка" and „Данъчна основа"
+  (`reporting/discount-rows`) stand on a received document with a discount, and on an issued one with a discount of the whole.

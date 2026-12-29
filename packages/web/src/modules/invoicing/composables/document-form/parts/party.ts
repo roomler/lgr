@@ -99,6 +99,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
           form.sourceRoundsLines = note.sourceRoundsLines
           if (note.lines.length) {
             form.lines = note.lines as Line[]
+            form.documentDiscount = note.documentDiscount
             // The doc-level tax-rate / warehouse controls show what the copied lines carry.
             syncDocLevelFromLines()
           }
@@ -139,6 +140,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       form.exchangeRate = note.exchangeRate
       if (note.paymentMethod) form.paymentMethod = note.paymentMethod
       form.lines = note.lines as Line[]
+      form.documentDiscount = note.documentDiscount
       prefilledFrom = note.relatedInvoiceId
       if (!invoices.value.some((i: any) => i._id === note.relatedInvoiceId)) {
         invoices.value = [invoice, ...invoices.value]
@@ -176,6 +178,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       // #1339: a copied note's lines keep the prices they credit or charge, as its source's did.
       const copied = (copy.lines as Line[]).map((l) => (config.relatedInvoiceAutofill ? { ...l, chargedPrice: l.unitPrice } : l))
       form.lines = [...copied, emptyLine()]
+      form.documentDiscount = copy.documentDiscount
       if (config.showRelatedInvoice && copy.relatedInvoiceId) {
         prefilledFrom = copy.relatedInvoiceId
         form.relatedInvoiceId = copy.relatedInvoiceId

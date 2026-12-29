@@ -4,27 +4,34 @@
  */
 import { computed } from 'vue'
 import { formatPrice } from 'ui-shared/format'
-import { lineFigures } from 'config/line-amounts'
+import { discountOnLine, lineFigures } from 'config/line-amounts'
 import { shownAmount } from 'config/money-sign'
 import { computeTotals, round2 } from '../document-payload'
 import type { FormState, Line } from './state'
 
 export function useFormTotals(s: FormState) {
-  const { config, form, roundsLines, baseCurrency, localeCode, formatCurrency } = s
+  const { config, form, storedDocument, roundsLines, baseCurrency, localeCode, formatCurrency } = s
 
   // ── totals + formatting ──
-  const totals = computed(() => computeTotals(form.lines, config, roundsLines.value))
+  const totals = computed(() => computeTotals(form.lines, config, roundsLines.value, { whole: form.documentDiscount, stored: storedDocument.value }))
   const subtotal = computed(() => totals.value.subtotal)
   const discountTotal = computed(() => totals.value.discountTotal)
   const taxTotal = computed(() => totals.value.taxTotal)
   const documentTotal = computed(() => totals.value.total)
 
-  /** What VAT is charged on: the subtotal less the line discounts, from the same rounded parts as the total. */
+  /** What the lines come to after their own discounts: the most a discount of the whole document can take off. */
+  const linesNet = computed(() => {
+    const own = computeTotals(form.lines, config, roundsLines.value)
+    return own.subtotal - own.discountTotal
+  })
+
+  /** What VAT is charged on: the subtotal less the discounts, from the same rounded parts as the total. */
   const taxBase = computed(() => round2(totals.value.subtotal) - round2(totals.value.discountTotal))
 
+  const comesOff = (l: Line) => discountOnLine(l, config.line.hasDiscount, !!config.line.discountWhereGiven)
   /** The line's gross for the lineTotal column, to the cent: the figure every print of the document shows for it. */
   function computeLineTotal(l: Line): number {
-    return lineFigures(l, config.line.hasDiscount, roundsLines.value).gross
+    return lineFigures(l, comesOff(l), roundsLines.value).gross
   }
   /**
    * The line's net amount for the lineSubtotal column: qty × unit price LESS the line discount,
@@ -33,7 +40,7 @@ export function useFormTotals(s: FormState) {
    * document reads (`config/line-amounts#lineFigures`, owner, 2026-12-12), so the page and the PDF say the same.
    */
   function computeLineSubtotal(l: Line): number {
-    return lineFigures(l, config.line.hasDiscount, roundsLines.value).net
+    return lineFigures(l, comesOff(l), roundsLines.value).net
   }
   function fmtCurrency(amount: number): string {
     return formatCurrency(amount, form.currency || baseCurrency.value, localeCode.value)
@@ -51,7 +58,7 @@ export function useFormTotals(s: FormState) {
     return formatPrice(price, form.currency || baseCurrency.value, { lang: localeCode.value })
   }
 
-  return { totals, subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtAmount, fmtPrice }
+  return { totals, subtotal, discountTotal, taxTotal, documentTotal, taxBase, linesNet, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtAmount, fmtPrice }
 }
 
 export type FormTotals = ReturnType<typeof useFormTotals>

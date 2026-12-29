@@ -154,15 +154,15 @@ function pdfTable(html: string): { heads: string[]; rows: string[][] } {
   return { heads, rows }
 }
 
-// A bill's form takes no discount (`config/line-amounts#lineHasDiscount`): its page, and so its print, shows the first
-// line at 2.5 × 41 = 102.50 net, 123.00 gross.
+// A bill's form takes a line's discount since #1784 (`config/line-amounts#lineHasDiscount`): its page, and so its print,
+// shows the first line at 2.5 × 41 less 12.5 % = 89.69 net, 107.63 gross.
 describe('the detailed PDF', () => {
   test('with lineColumns, it alone decides the line table: the legacy columns are not read', () => {
     const { html } = buildInvoiceHtml(INVOICE as any, { name: 'ОРГ' } as any, { companyName: 'ДОСТАВЧИК' } as any,
       ['lineNo', 'description', 'quantity', 'lineTotal'], { locale: 'bg', lineColumns: spec(['tariffCode', 'qty', 'lineTotal', 'code']) })
     const { heads, rows } = pdfTable(html)
     expect(heads).toEqual(['No', 'Име', 'Тарифен код', 'Кол.', 'Общо', 'Код'])
-    expect(rows[0]).toEqual(['1', 'Болт М10х40', '7318159095', '2.5', '123.00', '0001234567890'])
+    expect(rows[0]).toEqual(['1', 'Болт М10х40', '7318159095', '2.5', '107.63', '0001234567890'])
     expect(rows[1]).toEqual(['2', 'Транспорт', '', '1', '12.00', ''])
   })
 
@@ -171,7 +171,7 @@ describe('the detailed PDF', () => {
       ['lineNo', 'description', 'quantity', 'lineTotal'], { locale: 'bg' })
     const { heads, rows } = pdfTable(html)
     expect(heads).toEqual(['No', 'Име', 'Кол.', 'Стойност'])
-    expect(rows[0]).toEqual(['1', 'Болт М10х40', '2.5', '102.50'])
+    expect(rows[0]).toEqual(['1', 'Болт М10х40', '2.5', '89.69'])
   })
 
   test('the totals box is the same with and without lineColumns', () => {
@@ -200,7 +200,7 @@ describe('the detailed Excel sheet', () => {
     const rows = await sheetRows(buf)
     const head = rows.findIndex((r) => r[0] === 'No')
     expect(rows[head]).toEqual(['No', 'Име', 'Тарифен код', 'Кол.', 'Стойност', 'Общо'])
-    expect(rows[head + 1]).toEqual([1, 'Болт М10х40', '7318159095', 2.5, 102.5, 123])
+    expect(rows[head + 1]).toEqual([1, 'Болт М10х40', '7318159095', 2.5, 89.69, 107.63])
     // The legacy `columns` still decides the field block above the table: the number, and nothing else of it.
     expect(rows.some((r) => String(r[0]).startsWith('Номер'))).toBe(true)
     expect(rows.some((r) => String(r[0]).startsWith('Контрагент'))).toBe(false)

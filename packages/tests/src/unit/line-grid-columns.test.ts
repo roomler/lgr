@@ -63,9 +63,10 @@ describe('the defaults', () => {
     expect(localStorage.length).toBe(0)
   })
 
-  it('a column only some documents carry is listed only on them', () => {
+  it('every document lists the discount, off until it is turned on', () => {
     expect(useInvoiceLineColumns('invoice', USER).availableColumns.value.map((c) => c.key)).toContain('discount')
-    expect(useInvoiceLineColumns('purchase_invoice', USER).availableColumns.value.map((c) => c.key)).not.toContain('discount')
+    expect(useInvoiceLineColumns('purchase_invoice', USER).availableColumns.value.map((c) => c.key)).toContain('discount')
+    expect(useInvoiceLineColumns('purchase_invoice', USER).selected.value).not.toContain('discount') // #1784
     // Owner, 2026-12-13: a cash sale takes a discount, its column off until turned on, as on an invoice.
     const cashSale = useInvoiceLineColumns('cash_sale', USER)
     expect(cashSale.availableColumns.value.map((c) => c.key)).toContain('discount')
@@ -242,6 +243,8 @@ describe('the choice', () => {
     localStorage.setItem(OLD_PRODUCT(), JSON.stringify(['type']))
     const { cols } = bill(true)
     expect(cols.selected.value).toContain('taxRate')
+    // #1784: that dialog listed no discount on a bill, so it said nothing of one.
+    expect(cols.selected.value).not.toContain('discount')
     expect(cols.selected.value).toContain('gr:type')
     cols.move('unitPrice', -1)
     cols.resetDefaults()
@@ -250,7 +253,7 @@ describe('the choice', () => {
     const nextLoad = bill(true).cols
     expect(nextLoad.selected.value).toEqual([...LINE_DEFAULTS, ...PRODUCT_DEFAULTS])
     expect(nextLoad.availableColumns.value.map((c) => c.key)).toEqual([
-      ...INVOICE_LINE_COLUMNS.filter((c) => c.key !== 'discount').map((c) => c.key),
+      ...INVOICE_LINE_COLUMNS.map((c) => c.key),
       ...PRODUCT_UPDATE_COLUMNS.map((c) => c.key),
     ])
   })

@@ -7,6 +7,7 @@ import { exportI18n, statusLabel, type ExportLocale } from '../i18n.js'
 import { invoiceDocI18n, invoiceDocTitle, printsOriginalAndCopy } from '../invoice-doc.i18n.js'
 import { unitLabel } from '../unit.i18n.js'
 import { printLineColumns, type PrintLineSpec } from '../print-line-columns.js'
+import { discountRowsOf } from '../discount-rows.js'
 import { documentTexts } from '../document-texts.js'
 import { shownAmount } from 'config/money-sign'
 
@@ -246,8 +247,11 @@ export async function generateInvoicingSingleXLSX(
       const totalCol = lineDefs.length
       const labelStart = totalCol > 2 ? 2 : 1
       const labelEndT = Math.max(labelStart, totalCol - 1)
+      const off = discountRowsOf(row)
+      const words = invoiceDocI18n(locale).label
       const totals: [string, number | null | undefined, boolean][] = [
         [i18n.header.subtotal,   shown(row, row.subtotal),   false],
+        ...(off ? [[words.discountTotal, shown(row, -off.discount), false], [words.taxBase, shown(row, off.taxBase), false]] as [string, number, boolean][] : []),
         [i18n.header.taxTotal,   shown(row, row.taxTotal),   false],
         [i18n.header.total,      shown(row, row.total),      true],
         [i18n.header.amountPaid, shown(row, row.amountPaid), false],

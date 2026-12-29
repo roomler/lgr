@@ -316,6 +316,22 @@ describe('the draft bill, which a person saves and receives', () => {
     expect(await level(id)).toEqual([20, 4.7])
   })
 
+  it('a discount a person gives a scanned bill, on its line or on the whole, comes off its price (#1784)', async () => {
+    for (const [name, line, whole] of [['Редов', 10, 0], ['Общ', 0, 6]] as const) {
+      const id = await article(name, { avgCost: 4 })
+      const [r] = await commit('bill', await analyze('bill', bill([item(name, 10, 6)])), false)
+      const [l] = await linesOf(r.id)
+      const net = 60 * (1 - line / 100)
+      await call('PUT', `/invoices/${r.id}`, {
+        lines: [lineOf(l, { discount: line, taxAmount: net * 0.2, lineTotal: net * 1.2 })], subtotal: 60, discountTotal: 6, taxTotal: 10.8, total: 64.8,
+      })
+      expect((await call('GET', `/invoices/${r.id}`)).invoice).toMatchObject({ subtotal: 60, discountTotal: line ? 6 : whole, total: 64.8 })
+      await call('POST', `/invoices/${r.id}/receive`, {})
+      expect(await received(r.id)).toEqual([[10, 6, 5.4]])
+      expect(await level(id)).toEqual([20, 4.7])
+    }
+  })
+
   it('a price a person puts on the line is its cost', async () => {
     const id = await article('Оценен', { avgCost: 3 })
     const [d] = await analyze('bill', bill([item('Оценен', 10)]))

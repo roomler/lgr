@@ -53,6 +53,9 @@ export interface InvoiceDocI18n {
     address: string
     taxId: string
     vatId: string
+    /** The totals of a document with a discount (`discountRowsOf`, #1784). */
+    discountTotal: string
+    taxBase: string
     subtotal: string
     taxTotal: string
     total: string
@@ -150,6 +153,8 @@ const bg: InvoiceDocI18n = {
     taxId: 'ЕИК',
     vatId: 'ИН по ДДС',
     subtotal: 'Междинна сума',
+    discountTotal: 'Отстъпка',
+    taxBase: 'Данъчна основа',
     taxTotal: 'Общо ДДС',
     total: 'Общо',
     taxEventDate: 'Дата на данъчното събитие',
@@ -240,6 +245,8 @@ const en: InvoiceDocI18n = {
     taxId: 'Reg. No',
     vatId: 'VAT No',
     subtotal: 'Subtotal',
+    discountTotal: 'Discount',
+    taxBase: 'Tax base',
     taxTotal: 'Tax Total',
     total: 'Total',
     taxEventDate: 'Tax event date',
@@ -329,6 +336,8 @@ const de: InvoiceDocI18n = {
     taxId: 'Reg.-Nr.',
     vatId: 'USt-IdNr.',
     subtotal: 'Zwischensumme',
+    discountTotal: 'Rabatt',
+    taxBase: 'Bemessungsgrundlage',
     taxTotal: 'Steuer gesamt',
     total: 'Gesamt',
     taxEventDate: 'Steuerdatum',
@@ -418,6 +427,8 @@ const mk: InvoiceDocI18n = {
     taxId: 'ЕМБС',
     vatId: 'ЕДБ',
     subtotal: 'Меѓузбир',
+    discountTotal: 'Попуст',
+    taxBase: 'Даночна основа',
     taxTotal: 'Вкупен ДДВ',
     total: 'Вкупно',
     taxEventDate: 'Датум на даночен настан',

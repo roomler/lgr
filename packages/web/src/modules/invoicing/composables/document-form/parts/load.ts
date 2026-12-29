@@ -7,6 +7,7 @@
  * after `usePendingChanges`'s own (`state.ts`), so the clean state is taken when the load resolves (FR-31 A1).
  */
 import { onMounted, watch } from 'vue'
+import { wholeDiscountOf } from 'config/document-discount'
 import { getDocument, peekNextDocumentNumber } from '../../../api/documents'
 import { takeHandedDocument } from '../document-preread'
 import { recordStateOf } from '../contact-change'
@@ -78,6 +79,8 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       }))
       const kept = payload.lineMode === 'append' ? filledFormLines() : []
       form.lines = [...kept, ...mapped, emptyLine()]
+      // The paper's own discount is in its lines' prices; the one of the lines it replaced went with them (#1784).
+      if (payload.lineMode === 'replace') form.documentDiscount = 0
     }
 
     syncDocLevelFromLines()
@@ -137,6 +140,8 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     invoiceStatus.value = state.status
     invoiceNumber.value = state.number
     invoiceData.value = inv
+    // Here, and not with the form's other fields: a restore brings back a form kept before it had this one (#1784).
+    form.documentDiscount = wholeDiscountOf(inv)
   }
 
   /**

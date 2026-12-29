@@ -20,6 +20,7 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaymentMethods } from 'ui-shared/composables/usePaymentMethods'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
+import type { StoredDocument } from '../document-payload'
 import { useInvoiceLineColumns, type LineColumnControls } from 'ui-shared/composables/useInvoiceLineColumns'
 import { useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { listProducts } from '../../../api/products'
@@ -54,6 +55,8 @@ export interface DocFormReactive {
   lines: Line[]
   /** #1537: the rule of the invoice a new note corrects (`config/line-rounding`); null on any other document. */
   sourceRoundsLines: boolean | null
+  /** The discount of the whole document, in its currency (#1784). */
+  documentDiscount: number
 }
 
 export function emptyBillingAddress() {
@@ -242,6 +245,7 @@ export function useFormState(config: DocumentTypeConfig) {
     tags: [],
     lines: [emptyLine()],
     sourceRoundsLines: null,
+    documentDiscount: 0,
   })
 
   /**
@@ -251,6 +255,9 @@ export function useFormState(config: DocumentTypeConfig) {
   const roundsLines = computed(() => (isEdit.value
     ? documentRoundsLines(invoiceData.value)
     : form.sourceRoundsLines ?? lineRoundingOf(appStore.currentOrg)))
+
+  /** The document as it was read, on an edit: what a discounted one's totals are while nobody changed it (#1784). */
+  const storedDocument = computed<StoredDocument | null>(() => (isEdit.value ? invoiceData.value : null))
 
   // ── the article's codes for their two line columns (`line-product-codes.ts`): read only while one is shown ──
   const lineCodes = useLineProductCodes({
@@ -374,7 +381,7 @@ export function useFormState(config: DocumentTypeConfig) {
     withProductUpdate, onWithProductUpdateChange, foreignBillCurrency, productUpdateOffered,
     grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
-    emptyLine, form, roundsLines, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
+    emptyLine, form, roundsLines, storedDocument, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
     markSaved, markLoaded, tryRestore, rules, orgUrl,
     printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow, noteLoaded,
   }

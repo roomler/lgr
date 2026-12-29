@@ -1,7 +1,7 @@
 import type { IInvoice, IStockMovement } from 'dal/entities'
 import { StockMovement } from 'db/models'
 import { getRepos } from '../../context.js'
-import { documentStockLines, orgAllowsNegativeStock, returnCostOf, stockKindOf, validateStockAvailability, createInvoiceStockMovement, receiptCostOf } from '../invoicing.service.js'
+import { costRateOf, documentStockLines, orgAllowsNegativeStock, returnCostOf, stockKindOf, validateStockAvailability, createInvoiceStockMovement, receiptCostOf } from '../invoicing.service.js'
 import { IMPORT_MARKER, editBookedMovement, type EditedLine } from '../movement-edit.service.js'
 import { revertMovement } from '../movement-revert.service.js'
 import { discountMoved } from '../bill-net-price.js'
@@ -28,8 +28,8 @@ import { logger } from '../../logger/logger.js'
  *   without a warehouse, an external warehouse, an imported line without an article) and, where the org does not allow
  *   negative stock, goods the warehouse does not hold.
  * - **What is compared.** A dispatch's or return's quantities by article; a receipt's quantities and costs, which are its
- *   prices and its discounts (#1782). A price changed on an invoice moves no goods and books nothing again.
- *   ⚠ A discount is compared with the document as it was, not with its movement: goods booked before a discount counted
+ *   prices, its discounts (#1782) and the rate they are turned into the org's currency by (#1784). A price changed on an invoice moves no goods and books nothing again.
+ *   ⚠ A discount and a rate are compared with the document as it was, not with its movement: goods booked before either counted
  *   keep their cost on a save that changes nothing.
  */
 
@@ -46,6 +46,9 @@ interface Plan {
 }
 
 const r4 = (n: unknown) => Math.round((Number(n) || 0) * 1e4) / 1e4
+
+/** Whether the document's prices are worth another amount in the org's currency than they were (#1784). */
+const rateMoved = async (before: IInvoice, after: IInvoice) => await costRateOf(before) !== await costRateOf(after)
 
 /** The warehouse whose stock a movement of this kind moves. */
 const sideOf = (m: IStockMovement, side: 'from' | 'to') => String((side === 'from' ? m.fromWarehouseId : m.toWarehouseId) ?? '')
@@ -164,11 +167,12 @@ export async function stockFollowSteps(orgId: string, before: IInvoice, after: I
   if (!planned || 'refusal' in planned) return planned
   const { kind, target, booked } = planned.plan
   const withCost = kind.type === 'receipt'
+  const reRated = withCost && await rateMoved(before, after)
   const steps: StockFollowStep[] = []
   for (const [warehouseId, m] of booked) {
     const lines = target.get(warehouseId)
     if (!lines?.length) steps.push({ warehouseId, movementNumber: m.movementNumber, action: 'revert', was: quantitiesOf(m.lines), now: {} })
-    else if (keyOf(lines, withCost) !== keyOf(m.lines, withCost) || (withCost && discountMoved(before, after, warehouseId))) steps.push({ warehouseId, movementNumber: m.movementNumber, action: 'edit', was: quantitiesOf(m.lines), now: quantitiesOf(lines) })
+    else if (keyOf(lines, withCost) !== keyOf(m.lines, withCost) || reRated || (withCost && discountMoved(before, after, warehouseId))) steps.push({ warehouseId, movementNumber: m.movementNumber, action: 'edit', was: quantitiesOf(m.lines), now: quantitiesOf(lines) })
   }
   for (const [warehouseId, lines] of target) if (!booked.has(warehouseId)) steps.push({ warehouseId, action: 'book', was: {}, now: quantitiesOf(lines) })
   return steps
@@ -200,6 +204,7 @@ export async function followDocumentStock(orgId: string, before: IInvoice, after
   // A return into our stock arrives at what the goods left at, never at its price (`returnCostOf`).
   const comesBackAt = kind.type === 'return' && kind.side === 'to' ? await returnCostOf(after, r) : null
   const withCost = kind.type === 'receipt'
+  const reRated = withCost && await rateMoved(before, after)
   const receivedAt = withCost ? await receiptCostOf(after, target, r, { booked }) : null
 
   for (const [warehouseId, m] of booked) {
@@ -209,7 +214,7 @@ export async function followDocumentStock(orgId: string, before: IInvoice, after
       if (reverted) done.reverted.push(m.movementNumber)
       continue
     }
-    const recost = withCost && discountMoved(before, after, warehouseId)
+    const recost = reRated || (withCost && discountMoved(before, after, warehouseId))
     if (!recost && keyOf(lines, withCost) === keyOf(m.lines, withCost)) continue
     const edited: EditedLine[] = await Promise.all(lines.map(async l => ({
       productId: String(l.productId),

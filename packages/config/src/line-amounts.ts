@@ -36,7 +36,7 @@ const num = (v: unknown): number => {
  * Per-line raw (unrounded) amounts.
  * - discount-aware (sales invoice, the quotes — proforma, offer — credit and debit notes): taxable =
  *   net − net·discount%, then tax.
- * - non-discount (purchase invoice, cash sale): legacy expressions reproduced exactly
+ * - non-discount (a purchase invoice's line without one): legacy expressions reproduced exactly
  *   (`qty·price·rate/100` and `qty·price·(1 + rate/100)`).
  * - `rounds` (#1537, `config/line-rounding`): the net, the discount and the taxable are to the cent, and the VAT and
  *   the gross stand on that taxable, unrounded.
@@ -60,18 +60,28 @@ export function lineAmounts(l: LineTerms, hasDiscount: boolean, rounds = false):
 
 /**
  * Whether a document's lines come off their discount, as its form computes them: the one rule the forms
- * (`web/…/document-form/configs.ts`, `line.hasDiscount`) and every print read (owner, 2026-12-12). A purchase invoice's
- * form takes no discount; every other form does, a cash sale's too since 2026-12-13 (owner: a discount on a cash sale,
- * toggled as on an invoice). A document without a type is a sales invoice, as the printed form reads one. Null for a
+ * (`web/…/document-form/configs.ts`, `line.hasDiscount`) and every print read (owner, 2026-12-12). Every
+ * form does, a cash sale's since 2026-12-13 (owner: a discount on a cash sale, toggled as on an invoice), a purchase
+ * invoice's since #1784 (`discountOnLine`). A document without a type is a sales invoice, as the printed form reads one. Null for a
  * kind no form computes (a till's storno, a payment's receipt and its storno): its page shows the amounts it stores.
  */
-export function lineHasDiscount(type: string | null | undefined, direction?: string | null): boolean | null {
+export function lineHasDiscount(type: string | null | undefined): boolean | null {
   switch (type || 'invoice') {
-    case 'invoice': return direction !== 'incoming'
-    case 'cash_sale': case 'proforma': case 'offer': case 'credit_note': case 'debit_note': return true
+    case 'invoice': case 'cash_sale': case 'proforma': case 'offer': case 'credit_note': case 'debit_note': return true
     default: return null
   }
 }
+
+/** A purchase invoice: its lines come off a discount only where one is given (`discountOnLine`). */
+export const isPurchaseInvoice = (doc: { type?: string | null; direction?: string | null }): boolean =>
+  (doc.type || 'invoice') === 'invoice' && doc.direction === 'incoming'
+
+/**
+ * Whether this line is reckoned with a discount (`lineAmounts`). ⚠ A purchase invoice's line without one keeps the
+ * expressions it always had: the two differ in the last digits, and a bill without a discount is what it was (#1784).
+ */
+export const discountOnLine = (l: LineTerms, hasDiscount: boolean, whereGiven: boolean): boolean =>
+  hasDiscount && (!whereGiven || num(l.discount) !== 0)
 
 /** A line's NET (its taxable value) and its GROSS, to the cent. */
 export interface LineFigures {
@@ -117,9 +127,9 @@ export function documentLineAmounts(
   l: LineTerms & { lineTotal?: unknown; taxAmount?: unknown },
   doc: LineDocument,
 ): LineMoney {
-  const hasDiscount = lineHasDiscount(doc.type, doc.direction)
+  const hasDiscount = lineHasDiscount(doc.type)
   if (hasDiscount !== null) {
-    const a = lineAmounts(l, hasDiscount, documentRoundsLines(doc))
+    const a = lineAmounts(l, discountOnLine(l, hasDiscount, isPurchaseInvoice(doc)), documentRoundsLines(doc))
     return { net: fullPrecision(a.taxable), tax: fullPrecision(a.taxAmount), gross: fullPrecision(a.total) }
   }
   const gross = num(l.lineTotal)

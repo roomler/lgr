@@ -11,6 +11,8 @@
  * Import-pure: the freeze (`receipt-lines.ts`) reads a line's total from here too.
  */
 
+import { termsOf, taxUnderDiscount, wholeDiscountOf } from 'config/document-discount'
+import { isPurchaseInvoice } from 'config/line-amounts'
 import { documentRoundsLines } from 'config/line-rounding'
 import { fullPrecision, lineNet, roundMoney } from 'config/pos-totals'
 
@@ -70,8 +72,11 @@ export function withLineAmounts<L extends AmountLine>(l: L, rounds = false): L &
   }
 }
 
-/** Document totals of lines, components rounded first (as `computeTotals` does). */
-export function invoiceTotalsOf(lines: AmountLine[], rounds = false): { subtotal: number; discountTotal: number; taxTotal: number; total: number } {
+/**
+ * Document totals of lines, components rounded first (as `computeTotals` does). `whole`: the discount of the whole document
+ * (`config/document-discount`, #1784), and the VAT its paper says where one was sent.
+ */
+export function invoiceTotalsOf(lines: AmountLine[], rounds = false, whole: WholeDiscount = NO_DISCOUNT): { subtotal: number; discountTotal: number; taxTotal: number; total: number } {
   let subtotal = 0
   let discountTotal = 0
   let taxTotal = 0
@@ -82,9 +87,35 @@ export function invoiceTotalsOf(lines: AmountLine[], rounds = false): { subtotal
     taxTotal += tax
   }
   const s = round2(subtotal)
-  const d = round2(discountTotal)
-  const t = round2(rounds ? fullPrecision(taxTotal) : taxTotal)
+  const d = round2(round2(discountTotal) + whole.amount)
+  const t = (whole.amount ? whole.taxTotal : undefined)
+    ?? round2(taxUnderDiscount(rounds ? fullPrecision(taxTotal) : taxTotal, whole.amount ? lines.map(l => { const r = reckon(l, rounds); return { net: r.net - r.discount, tax: r.tax } }) : [], whole.amount))
   return { subtotal: s, discountTotal: d, taxTotal: t, total: round2(s - d + t) }
+}
+
+/** A discount of the whole document: its amount, and the document's VAT where it was said rather than reckoned. */
+interface WholeDiscount {
+  amount: number
+  taxTotal?: number
+}
+const NO_DISCOUNT: WholeDiscount = { amount: 0 }
+
+/**
+ * The discount of the whole document a request asks for (#1784): what its `discountTotal` holds beyond its lines' own, where
+ * its total takes it. A VAT it leaves out is the lines' with the discount off, or without, whichever its total was made with.
+ */
+export function wholeOf(body: AmountsBody, rounds: boolean): WholeDiscount {
+  const lines = body.lines || []
+  if (!(num(body.discountTotal) > 0)) return NO_DISCOUNT
+  const own = invoiceTotalsOf(lines, rounds)
+  const amount = round2(num(body.discountTotal) - own.discountTotal)
+  const sent = body.taxTotal ?? body.taxAmount
+  for (const taxTotal of sent !== undefined ? [sent] : [invoiceTotalsOf(lines, rounds, { amount }).taxTotal, own.taxTotal]) {
+    const total = body.total ?? own.subtotal - num(body.discountTotal) + num(taxTotal)
+    const read = wholeDiscountOf({ lines, roundsLines: rounds, discountTotal: body.discountTotal, taxTotal, total })
+    if (read) return { amount: read, taxTotal: round2(taxTotal) }
+  }
+  return NO_DISCOUNT
 }
 
 /** What the request said the VAT is, or the sum of its lines': theirs where they sent it, what their numbers make where not. */
@@ -93,24 +124,35 @@ function taxTotalOf(body: AmountsBody): number {
 }
 
 /** The header of a document that rounds its lines (#1537): the server's, from the lines, whatever was sent. */
-function roundedHeader(lines: AmountLine[], exchangeRate: unknown) {
-  const totals = invoiceTotalsOf(lines, true)
+function roundedHeader(lines: AmountLine[], exchangeRate: unknown, whole: WholeDiscount) {
+  const totals = invoiceTotalsOf(lines, true, whole)
   return { ...totals, totalBase: round2(totals.total * (num(exchangeRate) || 1)) }
 }
 
 /** What a new document leaves out; all of its amounts where it rounds its lines (`rounds`, #1537). */
 export function documentAmounts(body: AmountsBody, rounds = false) {
-  if (rounds) return { lines: (body.lines || []).map(l => withLineAmounts(l, true)), ...roundedHeader(body.lines || [], body.exchangeRate) }
+  if (rounds) return { lines: (body.lines || []).map(l => withLineAmounts(l, true)), ...roundedHeader(body.lines || [], body.exchangeRate, wholeOf(body, true)) }
+  const whole = wholeOf(body, false)
   return {
     lines: (body.lines || []).map(l => withLineAmounts(l)),
-    taxTotal: taxTotalOf(body),
+    taxTotal: whole.taxTotal ?? taxTotalOf(body),
     totalBase: body.totalBase ?? round2(num(body.total) * (body.exchangeRate || 1)),
   }
 }
 
-/** A line's money, as the terms it is sold on: its amounts are what these make them. */
-const termsOf = (lines: AmountLine[]) =>
-  lines.map(l => [num(l.quantity), num(l.unitPrice), num(l.discount), num(l.taxRate)].join('|')).sort().join(';')
+type StoredAmounts = { type?: string; direction?: string; roundsLines?: boolean; lines?: AmountLine[]; discountTotal?: number; taxTotal?: number; total?: number; exchangeRate?: number }
+
+/**
+ * #1784: an edit that says nothing of a discount the document has, and sends amounts without it: what the page of a purchase
+ * bill did before it knew discounts, and a tab opened then still does. Written as sent it raised what is owed. A line's
+ * discount is asked of a purchase invoice alone (every other page has always sent it); one of the whole document, of every
+ * document whose edit sends its lines and total. `discount: 0` and `discountTotal: 0` take a discount away.
+ */
+export function leavesDiscountOut(existing: StoredAmounts, body: AmountsBody): boolean {
+  if (!body.lines?.length || existing.type === 'cash_sale') return false
+  if (body.discountTotal === undefined && body.total !== undefined && wholeDiscountOf(existing)) return true
+  return isPurchaseInvoice(existing) && (existing.lines || []).some(l => num(l.discount)) && body.lines.every(l => l.discount === undefined)
+}
 
 /**
  * What an edit leaves out. Every line it sends is stored whole; the header only follows what moved.
@@ -123,22 +165,27 @@ const termsOf = (lines: AmountLine[]) =>
  * sale's header is totalled per VAT rate (`computePosTotals`), so it stays what its form computed.
  */
 export function editedAmounts(
-  existing: { type?: string; roundsLines?: boolean; lines?: AmountLine[]; total?: number; exchangeRate?: number }, body: AmountsBody,
+  existing: StoredAmounts, body: AmountsBody,
 ): Record<string, unknown> {
   const rounds = documentRoundsLines(existing)
+  const sameTerms = !!body.lines && termsOf(body.lines) === termsOf(existing.lines || [])
+  // #1784: a discount of the whole document stays where the body does not speak of it, with its VAT while the lines stand.
+  const whole = !body.lines || existing.type === 'cash_sale' ? NO_DISCOUNT
+    : body.discountTotal !== undefined ? wholeOf(body, rounds)
+      : { amount: wholeDiscountOf(existing), taxTotal: body.taxTotal ?? body.taxAmount ?? (sameTerms ? existing.taxTotal : undefined) }
   if (rounds && body.lines && existing.type !== 'cash_sale') {
-    return { lines: body.lines.map(l => withLineAmounts(l, true)), ...roundedHeader(body.lines, body.exchangeRate || existing.exchangeRate) }
+    return { lines: body.lines.map(l => withLineAmounts(l, true)), ...roundedHeader(body.lines, body.exchangeRate || existing.exchangeRate, whole) }
   }
   const out: Record<string, unknown> = {}
   let total = body.total
   if (body.lines) {
     out.lines = body.lines.map(l => withLineAmounts(l, rounds))
-    if (termsOf(body.lines) !== termsOf(existing.lines || [])) {
-      const taxTotal = taxTotalOf(body)
+    if (!sameTerms) {
+      const reckoned = invoiceTotalsOf(body.lines, false, whole)
+      const taxTotal = whole.amount ? reckoned.taxTotal : taxTotalOf(body)
       out.taxTotal = taxTotal
       // A total nobody sent cannot stay what it was: the base, the receipts' freeze and what is due all read it.
       if (total === undefined) {
-        const reckoned = invoiceTotalsOf(body.lines)
         const subtotal = body.subtotal ?? reckoned.subtotal
         const discountTotal = body.discountTotal ?? reckoned.discountTotal
         total = round2(subtotal - discountTotal + taxTotal)

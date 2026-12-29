@@ -184,11 +184,15 @@ async function companionSheet(name: string, parties?: { recipient?: object; supp
  * The credit note was re-taken on 2026-12-17 (#1340), when a credit note began to print its amounts with a minus
  * (owner: a credit note is money out). Its ten figures (two line values, the tax base, the VAT and the total, on each
  * copy) carry the minus and nothing else changed: with the minus taken out of them, it hashes to 3aa2db7b… again.
+ *
+ * The bill was re-taken on 2026-12-29 (#1784), when its form began to take a line discount: its second line prints 9.90 where
+ * it printed 10.00, the one difference (with 10.00 put back it hashes to 833273a7… again). A bill without a discount
+ * prints byte for byte as it did (`BILL_NO_DISCOUNT`, below).
  */
 const BEFORE: Record<string, string> = {
   'invoice: sales invoice, with its place (bg)': '78b6b1da7d180e0c0587d048ed2d108323ff3aa5f2456fc21fe41977dda1a8c1',
   'invoice: sales invoice, no place (en)': '1f0618ca347f31e4e277ccb702af8b21cb62ed919be91830ae37041d54e63ecb',
-  'invoice: bill (bg)': '833273a7cb03dcd6cffba6e944a14c8c3a97b1dfb2e1e2d09841cf27a368c7a2',
+  'invoice: bill (bg)': 'a2f3f88bc55ec062c311d6c65a467b2a5475215aacb9594cf67b158cdfa9426c',
   'invoice: credit note (de)': '47aa3a03feec094c6d962624daa6943fa6a68b42fb10035203561e8c99ea529a',
   'invoice: draft proforma (mk)': '3ee0b60a0c3ce1be881c6edb1a2f13b6f6a3e015246257af75efe7f1b82c0aa2',
   'invoice: cash sale (bg)': 'a7ff426804daa2666d05a3b743b17ce8fc3ecdb4530d176bdf1a88ff1f12a994',
@@ -204,6 +208,15 @@ const BEFORE: Record<string, string> = {
  * 2026-12-15 for the page foot in the margin (#1256, 0c26df57… before; above).
  */
 const CASH_SALE_NO_DISCOUNT = 'e30658780fcd3227512dfb9b74d70e6afeaddc2d46fec8ec98d2e15235ed46f5'
+
+/** A bill's print with no line discount, taken from the renderer before a bill took one (master at 7d2983b8, #1784). */
+const BILL_NO_DISCOUNT = '7d6eb9577f4b040de9a169aee03b5e5fff587f4bca9459fd6acb30b7e8c27f0c'
+
+describe('a bill without a discount prints exactly as before a bill took one (#1784)', () => {
+  it('the invoice form: bill (bg), its lines without a discount', () => {
+    expect(sha(invoiceHtml('bill (bg)', ORG, CONTACT, { lines: LINES.map(l => ({ ...l, discount: 0 })) }))).toBe(BILL_NO_DISCOUNT)
+  })
+})
 
 describe('a cash sale without a discount prints exactly as before a cash sale took one (2026-12-13)', () => {
   it('the invoice form: cash sale (bg), its lines without a discount', () => {
