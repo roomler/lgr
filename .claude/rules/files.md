@@ -51,6 +51,9 @@ folder, a worktree, a plan), open it by hand before you change what it covers.**
 
 - ⚠ **A removal takes the document's own file, by its checksum, never what lies at its path** (`files/doc-trash.ts#removeDocument`, #1812): giving back what was
   booked takes long, and another paper can have the name by then. The name in the trash, the document's row, its upload's row, then the name it had.
+- ⚠ **Only a movement that a document's removal reversed is out of the way of its paper** (`doc-import/dedupe.ts#undoneByRemoval`, #1818), by the note of the
+  reversal, and only while everything that removal booked stands. `reversedBy` alone is not enough: a person's own revert is asked about. Before a paper is
+  booked again, goods like its own entered since are asked about (`hand-delivery.ts#enteredSince`). Loosen neither: each keeps a paper from being booked twice.
 - ⚠ **Never take a name that a row still has** (`settle-file.ts#leaveName`): two documents can be of equal bytes. `takeName` alone only for a name made just now.
 - ⚠ **The sweep of `.<id>.part` names deletes** (`files/private-names.ts`): only `isOwnName`, a day old by its change time (a second name has its paper's dates),
   and only where a row opens the same bytes under a real name, read then and there. Each rule there has a test in `private-names.flow` that
